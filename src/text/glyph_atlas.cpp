@@ -1,0 +1,71 @@
+#include "glyph_atlas.hpp"
+
+#include <algorithm>
+
+namespace wb::text::detail {
+
+std::optional<Point> ShelfPacker::insert(int w, int h) {
+    if (w <= 0 || h <= 0 || w > size_ || h > size_) return std::nullopt;
+    for (auto& s : shelves_) {
+        if (s.height >= h && size_ - s.used >= w) {
+            Point p{s.used, s.y};
+            s.used += w;
+            return p;
+        }
+    }
+    if (size_ - nextY_ < h) return std::nullopt;
+    shelves_.push_back({nextY_, h, w});
+    Point p{0, nextY_};
+    nextY_ += h;
+    return p;
+}
+
+GlyphAtlas::GlyphAtlas(Context& ctx, int pageSize) : ctx_(ctx), pageSize_(pageSize) { addPage(); }
+
+GlyphAtlas::~GlyphAtlas() {
+    for (auto id : pages_) ctx_.destroyTexture(id);
+}
+
+bool GlyphAtlas::addPage() {
+    const std::vector<std::byte> zeros(static_cast<std::size_t>(pageSize_) * static_cast<std::size_t>(pageSize_));
+    const auto id = ctx_.createTexture({pageSize_, pageSize_, PixelFormat::R8}, zeros);
+    if (id == TextureId::Invalid) return false;
+    pages_.push_back(id);
+    packers_.emplace_back(pageSize_);
+    return true;
+}
+
+std::optional<AtlasSlot> GlyphAtlas::add(int w, int h, std::span<const std::byte> coverage) {
+    if (w <= 0 || h <= 0 || w > pageSize_ - 2 || h > pageSize_ - 2) return std::nullopt;
+    const auto uw = static_cast<std::size_t>(w), uh = static_cast<std::size_t>(h);
+    if (coverage.size() < uw * uh) return std::nullopt;
+    if (pages_.empty() && !addPage()) return std::nullopt;
+
+    const int pw = w + 2, ph = h + 2;
+    auto pos = packers_.back().insert(pw, ph);
+    if (!pos) {
+        if (!addPage()) return std::nullopt;
+        pos = packers_.back().insert(pw, ph);
+        if (!pos) return std::nullopt;
+    }
+
+    std::vector<std::byte> padded(static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph));
+    for (std::size_t row = 0; row < uh; ++row)
+        std::copy_n(coverage.begin() + static_cast<std::ptrdiff_t>(row * uw), uw,
+                    padded.begin() + static_cast<std::ptrdiff_t>((row + 1) * static_cast<std::size_t>(pw) + 1));
+    ctx_.updateTexture(pages_.back(), pos->x, pos->y, pw, ph, padded);
+
+    const auto size = static_cast<float>(pageSize_);
+    return AtlasSlot{pages_.back(),
+                     {static_cast<float>(pos->x + 1) / size, static_cast<float>(pos->y + 1) / size,
+                      static_cast<float>(w) / size, static_cast<float>(h) / size}};
+}
+
+void GlyphAtlas::reset() {
+    for (std::size_t i = 1; i < pages_.size(); ++i) ctx_.destroyTexture(pages_[i]);
+    if (pages_.size() > 1) pages_.erase(pages_.begin() + 1, pages_.end());
+    if (packers_.size() > 1) packers_.erase(packers_.begin() + 1, packers_.end());
+    for (auto& p : packers_) p.reset();
+}
+
+}  // namespace wb::text::detail
