@@ -108,7 +108,9 @@ public:
     void invalidateLayout();
     void invalidatePaint();
 
-    LayoutParams& layout() { return layout_; }
+    // Mutable access invalidates layout, so edits apply on the next update().
+    LayoutParams& layout() { invalidateLayout(); return layout_; }
+    const LayoutParams& layout() const { return layout_; }
 
     // Scopes a theme to this widget's subtree (null: inherit again). Re-resolves the subtree
     // without animating and invalidates layout and paint.

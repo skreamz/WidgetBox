@@ -2,10 +2,12 @@
 
 #include <cmath>
 #include <limits>
+#include <vector>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/widget.hpp"
+#include "widgetbox/widgets.hpp"
 
 namespace {
 struct Fixed : wb::Widget {
@@ -140,4 +142,43 @@ TEST_CASE("hostile sizes never produce negative or NaN bounds") {
         for (auto* k : {static_cast<wb::Widget*>(&row), static_cast<wb::Widget*>(&col), static_cast<wb::Widget*>(&g), static_cast<wb::Widget*>(&cv)})
             CHECK(sane(k->bounds()));
     }
+}
+TEST_CASE("changing layout params after an update takes effect on the next update") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<Fixed>(wb::Size{10,10});
+    ctx.update(0);
+    CHECK(a.bounds().w == 10);
+    a.layout().minSize = {50, 0};
+    ctx.update(0);
+    CHECK(a.bounds().w == 50);
+    const wb::Widget& ca = a;
+    CHECK(ca.layout().minSize.w == 50);  // const read access
+}
+TEST_CASE("Canvas point anchors size children at their measured size") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,300}});
+    auto& cv = w.root().add<wb::Canvas>();
+    auto& b = cv.add<wb::Button>("Play");
+    auto& box = cv.add<Fixed>(wb::Size{100,50});
+    box.layout().anchors = {.5f,.5f,.5f,.5f};
+    ctx.update(0);
+    CHECK(b.bounds().w > 0); CHECK(b.bounds().h > 0);
+    CHECK(b.bounds().x == 0); CHECK(b.bounds().y == 0);
+    CHECK(box.bounds().x == 200); CHECK(box.bounds().y == 150);
+    CHECK(box.bounds().w == 100); CHECK(box.bounds().h == 50);
+}
+TEST_CASE("Canvas with huge finite offsets gives finite, non-negative rects") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,300}});
+    auto& cv = w.root().add<wb::Canvas>();
+    std::vector<wb::Widget*> kids;
+    for (float big : {1e30f, 3e38f}) {
+        auto& a = cv.add<Fixed>(wb::Size{10,10}); a.layout().offsets = {big, big, big, big};
+        auto& b = cv.add<Fixed>(wb::Size{10,10}); b.layout().offsets = {-big, -big, big, big};
+        auto& c = cv.add<Fixed>(wb::Size{10,10}); c.layout().offsets = {-big, -big, -big, -big};
+        auto& d = cv.add<Fixed>(wb::Size{10,10}); d.layout().anchors = {0, 0, 1e30f, 1e30f};
+        d.layout().offsets = {-big, -big, big, big};
+        kids.insert(kids.end(), {&a, &b, &c, &d});
+    }
+    ctx.update(0);
+    for (auto* k : kids) CHECK(sane(k->bounds()));
 }

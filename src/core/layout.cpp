@@ -19,6 +19,9 @@ Rect cleanRect(Rect r) {
     return {std::isfinite(r.x) ? r.x : 0.f, std::isfinite(r.y) ? r.y : 0.f, clean(r.w), clean(r.h)};
 }
 
+// Read-only access: the non-const Widget::layout() would invalidate layout mid-arrange.
+const LayoutParams& paramsOf(const Widget& w) { return w.layout(); }
+
 struct Limits { Size min, max; };
 
 Limits limitsOf(const LayoutParams& lp) {
@@ -29,7 +32,7 @@ Limits limitsOf(const LayoutParams& lp) {
 }
 
 Size preferredOf(Widget& c, Size avail, const Limits& l) {
-    const auto& lp = c.layout();
+    const auto& lp = paramsOf(c);
     Size p = lp.preferred ? *lp.preferred : c.measure(avail);
     return {clampTo(clean(p.w), l.min.w, l.max.w), clampTo(clean(p.h), l.min.h, l.max.h)};
 }
@@ -54,7 +57,7 @@ std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
     std::vector<BoxItem> items;
     for (auto& c : self.children()) {
         if (!c->visible()) continue;
-        const auto& lp = c->layout();
+        const auto& lp = paramsOf(*c);
         Limits l = limitsOf(lp);
         Size p = preferredOf(*c, avail, l);
         Insets m = cleanInsets(lp.margin);
@@ -142,7 +145,7 @@ void BoxLayout::arrange(Rect rect) {
     float pos = vertical_ ? inner.y : inner.x;
     for (auto& it : items) {
         float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
-        Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, it.w->layout().crossAlign);
+        Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, paramsOf(*it.w).crossAlign);
         float crossPos = (vertical_ ? inner.x : inner.y) + it.crossLead + c.offset;
         pos += it.lead;
         Rect out = vertical_ ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
@@ -171,7 +174,7 @@ GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, Size ava
     GridMetrics g;
     for (auto& c : self.children()) {
         if (!c->visible()) continue;
-        const auto& lp = c->layout();
+        const auto& lp = paramsOf(*c);
         Cell cell{};
         cell.w = c.get();
         cell.col = std::clamp(lp.gridColumn, 0, 1 << 16);
@@ -240,7 +243,7 @@ void Grid::arrange(Rect rect) {
         auto r0 = static_cast<std::size_t>(c.row), r1 = static_cast<std::size_t>(c.row + c.rowSpan);
         float cw = colX[c1] - gx - colX[c0], ch = rowY[r1] - gy - rowY[r0];
         float aw = std::max(0.f, cw - c.m.left - c.m.right), ah = std::max(0.f, ch - c.m.top - c.m.bottom);
-        Align a = c.w->layout().crossAlign;
+        Align a = paramsOf(*c.w).crossAlign;
         Placed px = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, a);
         Placed py = alignIn(ah, c.pref.h, c.lim.min.h, c.lim.max.h, a);
         c.w->arrange({colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size});
@@ -252,7 +255,7 @@ Size Canvas::measure(Size available) {
     float w = 0, h = 0;
     for (auto& c : children()) {
         if (!c->visible()) continue;
-        const auto& lp = c->layout();
+        const auto& lp = paramsOf(*c);
         Size p = preferredOf(*c, avail, limitsOf(lp));
         w = std::max(w, p.w + clean(lp.offsets.left));
         h = std::max(h, p.h + clean(lp.offsets.top));
@@ -266,17 +269,19 @@ void Canvas::arrange(Rect rect) {
     auto f = [](float v) { return std::isfinite(v) ? v : 0.f; };
     for (auto& c : children()) {
         if (!c->visible()) continue;
-        const auto& lp = c->layout();
+        const auto& lp = paramsOf(*c);
         Limits l = limitsOf(lp);
         Size p = preferredOf(*c, {r.w, r.h}, l);
         float x0 = r.w * f(lp.anchors.left) + f(lp.offsets.left);
         float y0 = r.h * f(lp.anchors.top) + f(lp.offsets.top);
         float x1 = r.w * f(lp.anchors.right) + f(lp.offsets.right);
         float y1 = r.h * f(lp.anchors.bottom) + f(lp.offsets.bottom);
-        if (x1 < x0) x1 = x0 + p.w;
-        if (y1 < y0) y1 = y0 + p.h;
+        // Point anchors (no span, including the default) use the measured size.
+        if (x1 <= x0) x1 = x0 + p.w;
+        if (y1 <= y0) y1 = y0 + p.h;
         float w = clampTo(x1 - x0, l.min.w, l.max.w), h = clampTo(y1 - y0, l.min.h, l.max.h);
-        c->arrange({r.x + x0, r.y + y0, w, h});
+        // Huge finite anchors or offsets can still overflow to inf (or inf - inf = NaN).
+        c->arrange(cleanRect({r.x + x0, r.y + y0, w, h}));
     }
 }
 
