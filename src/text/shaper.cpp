@@ -216,6 +216,8 @@ std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::str
     std::vector<ShapedGlyphPx> out;
     for (const Run& r : itemize(text, begin, end)) {
         auto g = RunShaper(chain, text, r, px).shape();
+        const bool rtl = isRtl(r.script);
+        for (auto& glyph : g) glyph.rtl = rtl;
         out.insert(out.end(), g.begin(), g.end());
     }
     return out;

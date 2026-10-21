@@ -16,6 +16,7 @@ struct ShapedGlyphPx {
     int chainIndex;
     std::uint32_t glyph, cluster;
     float advance, dx, dy;
+    bool rtl = false;  // the glyph's run is shaped right-to-left
 };
 
 // Shapes text[begin, end) at `px` pixels per em.

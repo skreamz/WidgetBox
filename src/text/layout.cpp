@@ -1,6 +1,7 @@
 #include "layout.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 #include "shaper.hpp"
@@ -58,8 +59,18 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
 
     for (const auto para : wb::detail::splitParagraphs(utf8)) {
         const Paragraph p = shapeClusters(chain, utf8, para, px);
-        for (const auto& ln : wb::detail::breakLines(p.cs, maxWidthPx, wrap)) {
-            const int baseline = out.lineCount * out.metrics.lineHeight + out.metrics.ascent;
+        const auto lines = wb::detail::breakLines(p.cs, maxWidthPx, wrap);
+        // Bucket glyph indices by line in one pass (shaped order kept within each line).
+        std::vector<std::size_t> lineOfCluster(p.cs.size(), 0);
+        for (std::size_t l = 0; l < lines.size(); ++l)
+            for (std::size_t c = lines[l].first; c < lines[l].last; ++c) lineOfCluster[c] = l;
+        std::vector<std::vector<std::size_t>> lineGlyphs(lines.size());
+        for (std::size_t i = 0; i < p.glyphs.size(); ++i) lineGlyphs[lineOfCluster[p.clusterOfGlyph[i]]].push_back(i);
+
+        for (std::size_t l = 0; l < lines.size(); ++l) {
+            const auto& ln = lines[l];
+            const long long b = static_cast<long long>(out.lineCount) * out.metrics.lineHeight + out.metrics.ascent;
+            const int baseline = static_cast<int>(std::min<long long>(b, INT_MAX));
             std::size_t keep = ln.last - ln.first;
             float width = ln.width;
             bool addEllipsis = false;
@@ -71,22 +82,45 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
                 width = 0;
                 for (std::size_t k = 0; k < keep; ++k) width += line[k].advance;
                 if (addEllipsis) width += ellipsisWidth;
+            } else {
+                while (keep > 0 && p.cs[ln.first + keep - 1].space) --keep;  // invisible trailing spaces
             }
             const std::size_t keepEnd = ln.first + keep;
+            const std::size_t base = out.glyphs.size();
+            std::vector<float> pens;
             float pen = 0;
-            for (std::size_t i = 0; i < p.glyphs.size(); ++i) {
-                const std::size_t c = p.clusterOfGlyph[i];
-                if (c < ln.first || c >= keepEnd) continue;
+            for (std::size_t i : lineGlyphs[l]) {
+                if (p.clusterOfGlyph[i] >= keepEnd) continue;
                 const auto& g = p.glyphs[i];
                 out.glyphs.push_back({g.chainIndex, g.glyph, g.cluster, pen + g.dx, baseline, g.dy});
+                pens.push_back(pen);
                 pen += g.advance;
             }
             if (addEllipsis) {
-                const std::uint32_t at = keepEnd < p.cs.size() ? p.cs[keepEnd].byte : static_cast<std::uint32_t>(para.end);
-                for (const auto& g : ellipsis) {
-                    out.glyphs.push_back({g.chainIndex, g.glyph, at, pen + g.dx, baseline, g.dy});
-                    pen += g.advance;
+                // Insert before the glyphs of the last kept cluster when it is RTL, else at the end.
+                std::size_t at = pens.size();
+                if (keep > 0) {
+                    const std::size_t last = keepEnd - 1;
+                    std::size_t n = 0;
+                    for (std::size_t i : lineGlyphs[l]) {
+                        if (p.clusterOfGlyph[i] >= keepEnd) continue;
+                        if (p.clusterOfGlyph[i] == last && p.glyphs[i].rtl) {
+                            at = n;
+                            break;
+                        }
+                        ++n;
+                    }
                 }
+                const float x0 = at < pens.size() ? pens[at] : pen;
+                for (std::size_t j = base + at; j < out.glyphs.size(); ++j) out.glyphs[j].x += ellipsisWidth;
+                const std::uint32_t cb = keepEnd < p.cs.size() ? p.cs[keepEnd].byte : static_cast<std::uint32_t>(para.end);
+                std::vector<PlacedGlyph> ell;
+                float ep = x0;
+                for (const auto& g : ellipsis) {
+                    ell.push_back({g.chainIndex, g.glyph, cb, ep + g.dx, baseline, g.dy});
+                    ep += g.advance;
+                }
+                out.glyphs.insert(out.glyphs.begin() + static_cast<std::ptrdiff_t>(base + at), ell.begin(), ell.end());
             }
             out.width = std::max(out.width, width);
             ++out.lineCount;

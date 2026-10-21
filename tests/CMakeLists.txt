@@ -51,6 +51,8 @@ if(TARGET widgetbox_text)
 
   add_executable(widgetbox_text_tests ${WB_TEXT_TEST_SOURCES})
   target_link_libraries(widgetbox_text_tests PRIVATE widgetbox::text doctest::doctest)
+ # layout tests call the private layoutText directly, which needs the FreeType/HarfBuzz headers
+  target_link_libraries(widgetbox_text_tests PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET})
   target_include_directories(widgetbox_text_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/text")
   target_compile_definitions(widgetbox_text_tests PRIVATE

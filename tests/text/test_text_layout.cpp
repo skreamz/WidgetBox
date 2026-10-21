@@ -1,8 +1,13 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
 #include <string_view>
 
+#include "layout.hpp"
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/text.hpp"
@@ -26,7 +31,7 @@ TEST_CASE("measure: single line, kerning, empty text and degenerate sizes") {
 TEST_CASE("measure: degenerate scale gives an empty result") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
-    for (float sc : {0.f, -1.f, std::nanf("")}) {
+    for (float sc : {0.f, -1.f, std::nanf(""), INFINITY}) {
         auto m = fs.measure("Hi", "Inter", 16, sc, {});
         CHECK(m.w == 0);
         CHECK(m.h == 0);
@@ -70,6 +75,9 @@ TEST_CASE("huge sizes clamp instead of overflowing") {
     CHECK(std::isfinite(m.w));
     CHECK(m.w > 0);
     CHECK(m.w < 8192);
+    auto cap = fs.measure("A", "Inter", 8192, 1, {});
+    CHECK(m.w == cap.w);
+    CHECK(m.h == cap.h);
 }
 TEST_CASE("fallback measure matches the covering font") {
     wb::Context ctx;
@@ -80,4 +88,113 @@ TEST_CASE("fallback measure matches the covering font") {
     std::string_view shalom = "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D";
     CHECK(fs.measure(shalom, "Inter", 16, 1, {}).w == hebOnly.measure(shalom, "H", 16, 1, {}).w);
     CHECK(fs.measure(shalom, "Inter", 16, 1, {}).w == 36);
+}
+
+namespace {
+struct Rig {
+    FT_Library lib = nullptr;
+    std::vector<std::byte> inter, heb;
+    std::unique_ptr<wb::text::detail::Face> fInter, fHeb;
+    Rig() {
+        FT_Init_FreeType(&lib);
+        inter.assign(wb::text::interRegular().begin(), wb::text::interRegular().end());
+        heb = wb::test::hebrewFont();
+        fInter = wb::text::detail::Face::load(lib, inter);
+        fHeb = wb::text::detail::Face::load(lib, heb);
+    }
+    ~Rig() {
+        fInter.reset();
+        fHeb.reset();
+        FT_Done_FreeType(lib);
+    }
+};
+}  // namespace
+
+TEST_CASE("layoutText: wrapped Hebrew keeps trailing spaces off the line and within maxWidth") {
+    Rig r;
+    wb::text::detail::Face* chain[] = {r.fHeb.get()};
+    std::string_view one = "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D";
+    const std::string text = std::string(one) + " " + std::string(one) + " " + std::string(one);
+    const float w1 = wb::text::detail::layoutText(chain, one, 16, INFINITY, false, false).width;
+    const float maxW = w1 + 1;
+    auto l = wb::text::detail::layoutText(chain, text, 16, maxW, true, false);
+    CHECK(l.lineCount == 3);
+    float lo = 1e9f, hi = 0;
+    for (auto& g : l.glyphs) {
+        CHECK(g.x >= -1e-3f);
+        lo = std::min(lo, g.x);
+    }
+    // Per-line extent: re-measure each line's right edge from the single-word layout.
+    auto ref = wb::text::detail::layoutText(chain, one, 16, INFINITY, false, false);
+    for (auto& g : l.glyphs) hi = std::max(hi, g.x);
+    float refHi = 0;
+    for (auto& g : ref.glyphs) refHi = std::max(refHi, g.x);
+    CHECK(hi == doctest::Approx(refHi).epsilon(1e-4));
+    CHECK(l.width == doctest::Approx(w1));
+    CHECK(l.width <= maxW + 1e-3f);
+    for (int k = 0; k < 3; ++k) {
+        int n = 0;
+        for (auto& g : l.glyphs)
+            if (g.baseline == k * l.metrics.lineHeight + l.metrics.ascent) ++n;
+        CHECK(n == static_cast<int>(ref.glyphs.size()));
+    }
+}
+
+TEST_CASE("layoutText: pointed Hebrew marks stay on their base's line, baselines step by lineHeight") {
+    Rig r;
+    wb::text::detail::Face* chain[] = {r.fHeb.get()};
+    // shin + shin-dot + lamed + qamats, three times
+    std::string_view w = "\xD7\xA9\xD7\x81\xD7\x9C\xD7\xB8";
+    const std::string text = std::string(w) + " " + std::string(w) + " " + std::string(w);
+    const float w1 = wb::text::detail::layoutText(chain, w, 16, INFINITY, false, false).width;
+    auto l = wb::text::detail::layoutText(chain, text, 16, w1 + 1, true, false);
+    REQUIRE(l.lineCount == 3);
+    for (auto& g : l.glyphs) {
+        const int line = (g.baseline - l.metrics.ascent) / l.metrics.lineHeight;
+        CHECK(g.baseline == line * l.metrics.lineHeight + l.metrics.ascent);
+        // clusters 0..7 on line 0, 9..16 on line 1, 18..25 on line 2
+        CHECK(static_cast<int>(g.cluster) / 9 == line);
+        CHECK(g.x >= -1e-3f);
+    }
+}
+
+TEST_CASE("layoutText: RTL ellipsis sits at the logical end, left of the kept glyphs") {
+    Rig r;
+    wb::text::detail::Face* chain[] = {r.fHeb.get()};
+    const std::string text = "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D \xD7\xA2\xD7\x95\xD7\x9C\xD7\x9D \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D";
+    auto l = wb::text::detail::layoutText(chain, text, 16, 50, false, true);
+    REQUIRE(l.elided);
+    REQUIRE(l.glyphs.size() > 1);
+    CHECK(l.width <= 50 + 1e-3f);
+    const auto ell = *std::min_element(l.glyphs.begin(), l.glyphs.end(),
+                                       [](auto& a, auto& b) { return a.x < b.x; });
+    // The ellipsis glyph is the one with the largest cluster byte (first undrawn cluster).
+    std::uint32_t maxCluster = 0;
+    for (auto& g : l.glyphs) maxCluster = std::max(maxCluster, g.cluster);
+    CHECK(ell.cluster == maxCluster);
+    CHECK(ell.x == doctest::Approx(0).epsilon(1e-3));
+    int atMax = 0;
+    for (auto& g : l.glyphs) {
+        if (g.cluster == maxCluster) {
+            ++atMax;
+            CHECK(g.x <= ell.x + 1e-3f);
+        } else {
+            CHECK(g.x > ell.x);
+        }
+    }
+    CHECK(atMax == 1);
+    CHECK(maxCluster > 0);
+    CHECK(maxCluster < text.size());
+}
+
+TEST_CASE("layoutText: LTR ellipsis is appended and its cluster is the first undrawn byte") {
+    Rig r;
+    wb::text::detail::Face* chain[] = {r.fInter.get()};
+    auto l = wb::text::detail::layoutText(chain, "Hello world", 16, 60, false, true);
+    REQUIRE(l.elided);
+    REQUIRE(l.glyphs.size() == 6);  // H e l l o + ellipsis
+    CHECK(l.glyphs.back().cluster == 5);  // the space is the first undrawn cluster
+    CHECK(l.glyphs.back().x > l.glyphs[4].x);
+    CHECK(l.glyphs[0].x == 0);
+    CHECK(l.glyphs[0].baseline == l.metrics.ascent);
 }

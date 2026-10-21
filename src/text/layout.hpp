@@ -29,11 +29,12 @@ struct TextLayoutPx {
 
 // Lays out `utf8` at `px` pixels per em. Paragraphs split at '\n'. Clusters (glyphs sharing a
 // cluster value) are the break unit, taken in logical (byte) order, so RTL runs wrap correctly;
-// each line's glyphs keep shaped order. `elide` applies only when !wrap and maxWidthPx is finite:
-// an over-wide line keeps a prefix of clusters plus "…", which is appended after the kept glyphs
-// (so in an RTL line it sits at the visual end, not the logical end). NaN or +inf maxWidthPx is
-// unbounded. With wrap, maxWidthPx <= 0 gives one cluster per line. A line's width excludes its
-// trailing spaces. `chain` must be non-empty; otherwise the result is empty with lineCount 0.
+// each line's glyphs keep shaped order. A line's trailing space clusters are not emitted (they
+// are invisible and would shift RTL text), and its width excludes them. `elide` applies only when
+// !wrap and maxWidthPx is finite: an over-wide line keeps a prefix of clusters plus "…" at the
+// LOGICAL end. If the last kept cluster is in an RTL run, the "…" goes at that run's visual left
+// edge and the glyphs from there to the right shift by its width (all-RTL line: "…" at x = 0).
+// NaN or +inf maxWidthPx is unbounded. With wrap, maxWidthPx <= 0 gives one cluster per line. `chain` must be non-empty; otherwise the result is empty with lineCount 0.
 TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, float px, float maxWidthPx, bool wrap,
                         bool elide);
 

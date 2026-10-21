@@ -132,7 +132,7 @@ Size FontSystem::measure(std::string_view utf8, std::string_view family, float s
     if (px == 0 || !indices || indices->empty()) return {};
     const auto chain = impl_->chain(*indices);
     const auto l = detail::layoutText(chain, utf8, px, opts.maxWidth * scale, opts.wrap, opts.elide);
-    return {std::ceil(l.width) / scale, static_cast<float>(l.lineCount * l.metrics.lineHeight) / scale};
+    return {std::ceil(l.width) / scale, static_cast<float>(l.lineCount) * static_cast<float>(l.metrics.lineHeight) / scale};
 }
 
 GlyphRun FontSystem::shape(std::string_view, std::string_view, float, float, const TextOptions&) { return {}; }
