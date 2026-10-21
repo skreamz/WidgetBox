@@ -1,6 +1,11 @@
 #pragma once
 #include <cstdint>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
 
+#include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -12,7 +17,71 @@ struct TestAccess {
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
-// Stands in for render()'s clear until Task 10.
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }
+
+// Records every call. Draw lists are deep-copied so they can be inspected after render returns.
+struct RecordingRenderer : RendererBackend {
+    struct Frame {
+        WindowId window;
+        Size pixelSize;
+        float scale;
+        DrawList drawList;
+    };
+    struct Texture {
+        TextureDesc desc;
+        std::vector<std::byte> pixels;
+    };
+    std::map<TextureId, Texture> textures;
+    std::vector<std::vector<Frame>> renderCalls;
+    int createCalls = 0, updateCalls = 0, destroyCalls = 0;
+
+    int textureCalls() const { return createCalls + updateCalls + destroyCalls; }
+
+    void createTexture(TextureId id, const TextureDesc& d, std::span<const std::byte> px) override {
+        ++createCalls;
+        textures[id] = {d, {px.begin(), px.end()}};
+    }
+    void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> px) override {
+        ++updateCalls;
+        auto it = textures.find(id);
+        if (it == textures.end()) return;
+        const int bpp = bytesPerPixel(it->second.desc.format);
+        for (int row = 0; row < h; ++row)
+            for (int i = 0; i < w * bpp; ++i)
+                it->second.pixels[static_cast<std::size_t>(((y + row) * it->second.desc.width + x) * bpp + i)] =
+                    px[static_cast<std::size_t>(row * w * bpp + i)];
+    }
+    void destroyTexture(TextureId id) override {
+        ++destroyCalls;
+        textures.erase(id);
+    }
+    void render(std::span<const FrameOutput> outs) override {
+        auto& call = renderCalls.emplace_back();
+        for (const auto& o : outs) call.push_back({o.window, o.pixelSize, o.scale, *o.drawList});
+    }
+    float lastMaxVertexX() const {
+        float m = 0;
+        if (renderCalls.empty()) return m;
+        for (const auto& f : renderCalls.back())
+            for (const auto& v : f.drawList.vertices) m = std::max(m, v.pos.x);
+        return m;
+    }
+};
+
+struct FakePlatform : PlatformBackend {
+    bool multi = true;
+    std::vector<WindowId> created, destroyed;
+    std::string clipboard;
+    Cursor cursor = Cursor::Arrow;
+
+    bool supportsMultipleWindows() const override { return multi; }
+    void createWindow(WindowId id, const WindowDesc&) override { created.push_back(id); }
+    void destroyWindow(WindowId id) override { destroyed.push_back(id); }
+    void setWindowRect(WindowId, Rect) override {}
+    void setWindowTitle(WindowId, std::string_view) override {}
+    void setClipboardText(std::string_view t) override { clipboard = t; }
+    std::string clipboardText() override { return clipboard; }
+    void setCursor(Cursor c) override { cursor = c; }
+};
 }  // namespace test
 }  // namespace wb

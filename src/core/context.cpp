@@ -46,7 +46,7 @@ void Window::setDpiScale(float s) {
     rootPtr_->invalidateLayout();
 }
 
-Context::Context() = default;
+Context::Context() { registerBuiltinTextures(); }
 
 void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
     fonts_ = f ? std::move(f) : std::make_unique<MonoTestFont>();
@@ -54,7 +54,10 @@ void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
 }
 
 Context::~Context() {
-    // Tear everything down while all members are alive; queued jobs are dropped unrun.
+    // Tear everything down while all members are alive; queued jobs are dropped unrun. The
+    // backends are non-owning and may already be gone, so they are not called from here.
+    renderer_ = nullptr;
+    platform_ = nullptr;
     while (!windows_.empty()) {
         DispatchGuard guard(*this);
         destroyWindowNow(*windows_.back());
@@ -72,6 +75,14 @@ Window& Context::createWindow(WindowDesc desc) {
     auto id = static_cast<WindowId>(nextId_++);
     windows_.push_back(std::unique_ptr<Window>(new Window(*this, id, desc)));
     Window* w = windows_.back().get();
+    if (desc.detached) {
+        if (platform_ && platform_->supportsMultipleWindows()) {
+            w->platformWindow_ = true;
+            platform_->createWindow(id, desc);
+        } else {
+            w->fallbackFloating_ = true;
+        }
+    }
     windowPtrs_.push_back(w);
     requestRedraw();
     return *w;
@@ -97,6 +108,7 @@ void Context::destroyWindowNow(Window& w) {
     std::erase(pendingWindows_, &w);
     requestRedraw();
     DispatchGuard guard(*this);
+    if (owned->platformWindow_ && platform_) platform_->destroyWindow(owned->id());
     owned->teardown();
     owned.reset();
 }

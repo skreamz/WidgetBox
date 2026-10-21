@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -32,6 +33,9 @@ public:
     float dpiScale() const { return dpi_; }
     void setDpiScale(float s);
     Context& context() { return *ctx_; }
+    // True for a detached window that has no OS window of its own (no platform, or one without
+    // multi-window support): the layer above should float it inside the host window.
+    bool isFallbackFloating() const { return fallbackFloating_; }
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
     // When true, paintWindow fills the window with the theme background (default false).
@@ -81,6 +85,8 @@ private:
     float dpi_;
     bool layoutDirty_ = true;
     bool clearBackground_ = false;
+    bool fallbackFloating_ = false;
+    bool platformWindow_ = false;  // created through PlatformBackend::createWindow
     DrawList drawList_;
     Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
     std::unique_ptr<Widget> root_;
@@ -132,6 +138,34 @@ public:
     void setUserScale(float s);
     float userScale() const { return userScale_; }
 
+    // Both are non-owning and may be null (headless). A renderer attached late is given every
+    // registered texture; destroying a detached window calls platform->destroyWindow, except
+    // during ~Context, which never calls either backend.
+    void setRenderer(RendererBackend* r);
+    void setPlatform(PlatformBackend* p);
+
+    // Textures live in a CPU-side registry and are forwarded to the renderer. TextureId{1} is a
+    // built-in 1x1 white RGBA8 texture (the default font atlas); user ids start at 2.
+    // createTexture returns TextureId::None (registering nothing) for a non-positive size or a
+    // pixel span that is not width*height*bytesPerPixel. updateTexture ignores an out-of-bounds
+    // region or a wrong-size span; destroyTexture ignores unknown ids and id 1.
+    TextureId createTexture(TextureDesc desc, std::span<const std::byte> pixels);
+    void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels);
+    void destroyTexture(TextureId id);
+
+    // Paints every window (in windows() order, empty ones included) and calls
+    // renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
+    // a DispatchGuard, so removals requested by the renderer are deferred. Always clears
+    // needsRedraw. While suspended (or after deviceLost) it makes no renderer calls.
+    void render();
+
+    // suspend(): no renderer calls; texture changes update the registry only.
+    // deviceLost(): the renderer's textures are gone (no renderer calls until resume()).
+    // resume(): re-creates every registry texture on the renderer and requests a redraw.
+    void suspend();
+    void deviceLost();
+    void resume();
+
     bool dispatching() const { return dispatchDepth_ > 0; }
 
     // RAII dispatch scope. Deferred removals run when the outermost scope ends.
@@ -150,6 +184,13 @@ private:
     friend class Window;
     friend struct TestAccess;
 
+    struct Texture {
+        TextureDesc desc;
+        std::vector<std::byte> pixels;
+    };
+    void registerBuiltinTextures();
+    void uploadAllTextures();
+    bool rendererUsable() const { return renderer_ && !suspended_ && !deviceLost_; }
     void layoutWindows();
     void updateStyles(float dt);
     void requestRedraw() { needsRedraw_ = true; }
@@ -177,6 +218,12 @@ private:
     float userScale_ = 1.0f;
     std::unique_ptr<FontProvider> fonts_ = std::make_unique<MonoTestFont>();
     std::uint32_t nextId_ = 1;
+    RendererBackend* renderer_ = nullptr;
+    PlatformBackend* platform_ = nullptr;
+    std::map<TextureId, Texture> textures_;
+    std::uint32_t nextTexture_ = 2;
+    bool suspended_ = false;
+    bool deviceLost_ = false;
 };
 
 }  // namespace wb

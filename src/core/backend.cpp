@@ -1,0 +1,96 @@
+// Context: renderer/platform attachment, texture registry, multi-window render and lifecycle.
+#include <algorithm>
+#include <cstdint>
+
+#include "widgetbox/context.hpp"
+
+namespace wb {
+
+namespace {
+constexpr auto kBuiltinWhite = TextureId{1};
+}  // namespace
+
+void Context::registerBuiltinTextures() {
+    textures_[kBuiltinWhite] = {{1, 1, PixelFormat::RGBA8}, std::vector<std::byte>(4, std::byte{255})};
+}
+
+void Context::uploadAllTextures() {
+    if (!rendererUsable()) return;
+    for (const auto& [id, t] : textures_) renderer_->createTexture(id, t.desc, t.pixels);
+}
+
+void Context::setRenderer(RendererBackend* r) {
+    renderer_ = r;
+    uploadAllTextures();
+    requestRedraw();
+}
+
+void Context::setPlatform(PlatformBackend* p) { platform_ = p; }
+
+TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pixels) {
+    if (desc.width <= 0 || desc.height <= 0) return TextureId::None;
+    const auto expected = static_cast<std::uint64_t>(desc.width) * static_cast<std::uint64_t>(desc.height) *
+                          static_cast<std::uint64_t>(bytesPerPixel(desc.format));
+    if (pixels.size() != expected) return TextureId::None;
+    auto id = static_cast<TextureId>(nextTexture_++);
+    auto& t = textures_[id] = {desc, std::vector<std::byte>(pixels.begin(), pixels.end())};
+    if (rendererUsable()) renderer_->createTexture(id, t.desc, t.pixels);
+    return id;
+}
+
+void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) {
+    auto it = textures_.find(id);
+    if (it == textures_.end()) return;
+    Texture& t = it->second;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0) return;
+    // 64-bit sums: the ints are only known to be non-negative here.
+    if (static_cast<std::int64_t>(x) + w > t.desc.width || static_cast<std::int64_t>(y) + h > t.desc.height) return;
+    const auto bpp = static_cast<std::size_t>(bytesPerPixel(t.desc.format));
+    const auto rowBytes = static_cast<std::size_t>(w) * bpp;
+    if (pixels.size() != rowBytes * static_cast<std::size_t>(h)) return;
+    for (int row = 0; row < h; ++row) {
+        auto dst = (static_cast<std::size_t>(y + row) * static_cast<std::size_t>(t.desc.width) + static_cast<std::size_t>(x)) * bpp;
+        std::copy_n(pixels.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) * rowBytes), rowBytes,
+                    t.pixels.begin() + static_cast<std::ptrdiff_t>(dst));
+    }
+    if (rendererUsable()) renderer_->updateTexture(id, x, y, w, h, pixels);
+    requestRedraw();
+}
+
+void Context::destroyTexture(TextureId id) {
+    if (id == kBuiltinWhite || textures_.erase(id) == 0) return;
+    if (rendererUsable()) renderer_->destroyTexture(id);
+}
+
+void Context::render() {
+    DispatchGuard guard(*this);  // removals and window destruction by backends or paint overrides wait
+    if (!suspended_ && !deviceLost_) {
+        std::vector<FrameOutput> outputs;
+        outputs.reserve(windowPtrs_.size());
+        auto wins = windowPtrs_;
+        const float scaleFactor = userScale_;
+        for (Window* w : wins) {
+            const DrawList& dl = paintWindow(*w);
+            const float scale = w->dpiScale() * scaleFactor;
+            outputs.push_back({w->id(), {w->size().w * scale, w->size().h * scale}, scale, &dl});
+        }
+        // Cleared before the call so a renderer that invalidates something asks for another frame.
+        needsRedraw_ = false;
+        if (renderer_) renderer_->render(outputs);
+    } else {
+        needsRedraw_ = false;
+    }
+}
+
+void Context::suspend() { suspended_ = true; }
+
+void Context::deviceLost() { deviceLost_ = true; }
+
+void Context::resume() {
+    suspended_ = false;
+    deviceLost_ = false;
+    uploadAllTextures();
+    requestRedraw();
+}
+
+}  // namespace wb
