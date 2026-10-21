@@ -37,7 +37,9 @@ struct ShapedGlyph {
 
 /// FreeType + HarfBuzz font provider. A family is a fallback chain of faces: its first face is
 /// the primary (line metrics, .notdef); glyphs it lacks are reshaped with the next face, and so
-/// on, per cluster (a base plus its marks); a cluster no face covers shows the primary's .notdef.
+/// on, per cluster (a base plus its marks). A cluster no face covers whole goes to the first face
+/// that covers its base (a mark that face lacks shows as its .notdef); a base no face covers
+/// shows the primary's .notdef.
 /// An unknown family uses the default family, which is the first family added.
 /// Must not outlive the Context it was created with. Not thread-safe: use it from the UI thread
 /// only (shaping mutates per-face HarfBuzz state).
@@ -56,7 +58,8 @@ public:
     /// each script run; runs are in logical order. There is no UAX #9 bidi: a mixed line such as
     /// "a ש b" reads correctly, but digits and other neutrals inside an RTL run are reversed with
     /// it ("ש 12" shows "21"). Neutrals between an RTL run and a following LTR run join the LTR
-    /// run. Empty if scale or size * scale is not a positive finite number, or if the family
+    /// run, but a trailing neutral after an RTL run at the end of the line stays in the RTL run
+    /// ("a ש." shows the "." left of "ש"). Empty if scale or size * scale is not a positive finite number, or if the family
     /// chain has no faces. px is clamped to 8192.
     std::vector<ShapedGlyph> shapeLine(std::string_view utf8, std::string_view family, float size, float scale);
 

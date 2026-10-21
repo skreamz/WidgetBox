@@ -190,21 +190,21 @@ TEST_CASE("fallback is per cluster: a space and its Hebrew mark go whole to the 
         CHECK(x.glyph != 0);
     }
     CHECK(totalAdvance(g) == doctest::Approx(totalAdvance(hebOnly.shapeLine(s, "H", 16, 1))));
-    checkInvariants(g, {{0, true}});
+    checkInvariants(g, {{0, false}});  // no strong character: one Common (LTR) run
 }
 
-TEST_CASE("a cluster no single face covers stays whole with the primary") {
+TEST_CASE("a cluster no face covers whole goes to the first face that covers its base") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
-    fs.addFont("Inter", wb::test::hebrewFont());
+    int heb = fs.addFont("Inter", wb::test::hebrewFont());
     wb::text::FontSystem hebOnly(ctx, {.embeddedInter = false});
     hebOnly.addFont("H", wb::test::hebrewFont());
     // Premises: Noto Sans Hebrew lacks "a" and U+0301, and Inter lacks U+05B8 and U+05E9.
     REQUIRE(hebOnly.shapeLine("a", "H", 16, 1).at(0).glyph == 0);
     REQUIRE(hebOnly.shapeLine("\xCC\x81", "H", 16, 1).at(0).glyph == 0);
 
-    // "a" + qamats: the mark stays in the Latin run with its base, and since no face has both,
-    // the whole cluster is Inter's: "a" and the primary .notdef.
+    // "a" + qamats: the mark stays in the Latin run with its base. Inter covers the base, so the
+    // whole cluster is Inter's: "a" and Inter's .notdef for the mark.
     auto a = fs.shapeLine("a\xD6\xB8", "Inter", 16, 1);
     REQUIRE(a.size() == 2);
     for (auto& x : a) {
@@ -215,17 +215,34 @@ TEST_CASE("a cluster no single face covers stays whole with the primary") {
     CHECK(a[1].glyph == 0);
     checkInvariants(a, {{0, false}});
 
-    // shin + combining acute: same rule, the whole cluster is Inter's (.notdef plus the acute).
+    // shin + combining acute: Noto covers the base, so the whole cluster is Noto's: its shin
+    // plus whatever Noto gives the acute it lacks.
+    const std::uint32_t shin = hebOnly.shapeLine("\xD7\xA9", "H", 16, 1).at(0).glyph;
     auto sa = fs.shapeLine("\xD7\xA9\xCC\x81", "Inter", 16, 1);
     REQUIRE(sa.size() == 2);
-    int notdefs = 0;
+    int shins = 0;
     for (auto& x : sa) {
-        CHECK(x.face == 0);
+        CHECK(x.face == heb);
         CHECK(x.cluster == 0);
-        notdefs += x.glyph == 0;
+        shins += x.glyph == shin;
     }
-    CHECK(notdefs == 1);
+    CHECK(shins == 1);
     checkInvariants(sa, {{0, true}});
+
+    // U+1F600 + qamats: no face covers the base, so the cluster stays with the primary.
+    auto e = fs.shapeLine("\xF0\x9F\x98\x80\xD6\xB8", "Inter", 16, 1);
+    REQUIRE(e.size() == 2);
+    for (auto& x : e) {
+        CHECK(x.face == 0);
+        CHECK(x.glyph == 0);
+        CHECK(x.cluster == 0);
+    }
+    auto again = fs.shapeLine("\xF0\x9F\x98\x80\xD6\xB8", "Inter", 16, 1);
+    REQUIRE(again.size() == e.size());
+    for (std::size_t i = 0; i < e.size(); ++i) {
+        CHECK(again[i].glyph == e[i].glyph);
+        CHECK(again[i].advance == e[i].advance);
+    }
 }
 
 TEST_CASE("mixed covered and uncovered spans use the primary .notdef for the gap") {
@@ -272,6 +289,32 @@ TEST_CASE("neutrals between an RTL run and a following LTR run join the LTR run"
     CHECK(g[3].face == 0);
     checkInvariants(g, {{0, false}, {2, true}, {4, false}});
     checkInvariants(fs.shapeLine("abc\xD7\xA9\xD7\x9C", "Inter", 16, 1), {{0, false}, {3, true}});
+}
+
+TEST_CASE("a leading Hebrew mark does not make an LTR run right to left") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    fs.addFont("Inter", wb::test::hebrewFont());
+    // shin, space, qamats, b: the space and the mark join the Latin run, which stays LTR.
+    auto g = fs.shapeLine("\xD7\xA9 \xD6\xB8" "b", "Inter", 16, 1);
+    // The space + qamats cluster has two glyphs, both from Noto (the only face with the mark),
+    // in LTR order: space, then mark.
+    REQUIRE(g.size() == 4);
+    std::vector<std::uint32_t> clusters;
+    for (auto& x : g) clusters.push_back(x.cluster);
+    CHECK(clusters == std::vector<std::uint32_t>{0, 2, 2, 5});
+    CHECK(g[1].advance > 0);
+    CHECK(g[2].advance == 0);
+    CHECK(g[3].face == 0);
+    checkInvariants(g, {{0, true}, {2, false}});
+    // qamats, a: a leading mark alone, then Latin, in one LTR run with "a" shaped by Inter.
+    auto q = fs.shapeLine("\xD6\xB8" "a", "Inter", 16, 1);
+    REQUIRE(q.size() == 2);
+    CHECK(q[0].cluster == 0);
+    CHECK(q[1].cluster == 2);
+    CHECK(q[1].face == 0);
+    CHECK(q[1].glyph != 0);
+    checkInvariants(q, {{0, false}});
 }
 
 TEST_CASE("a zero vertical offset is +0, not -0") {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <utility>
 
 #include "widgetbox/detail/text_layout.hpp"
 
@@ -10,6 +11,11 @@ namespace {
 
 struct Range {
     std::size_t begin, end;
+};
+
+struct Run {
+    Range range;
+    hb_script_t script;  // the run's strong script, or Common when it has none
 };
 
 bool isNeutral(hb_script_t s) {
@@ -31,9 +37,10 @@ bool isRtl(hb_script_t s) { return hb_script_get_horizontal_direction(s) == HB_D
 // an RTL run and a following non-RTL run join the following run, so "a ש b" keeps the space
 // before "b" on its side. Combining marks (Inherited script, or general category M of any script,
 // e.g. Hebrew points) always stay with what precedes them, so a base and its marks are never split
-// across runs. Leading neutrals join the first strong run.
-std::vector<Range> itemize(std::string_view text, std::size_t begin, std::size_t end) {
-    std::vector<Range> runs;
+// across runs. Leading neutrals join the first strong run. A range with no strong character at
+// all is one Common (LTR) run.
+std::vector<Run> itemize(std::string_view text, std::size_t begin, std::size_t end) {
+    std::vector<Run> runs;
     hb_unicode_funcs_t* uf = hb_unicode_funcs_get_default();
     const std::string_view s = text.substr(0, end);  // decoding never crosses `end`
     hb_script_t current = HB_SCRIPT_INVALID;         // INVALID: only neutrals so far
@@ -52,31 +59,33 @@ std::vector<Range> itemize(std::string_view text, std::size_t begin, std::size_t
             current = sc;
         } else if (sc != current) {
             const std::size_t cut = (isRtl(current) && !isRtl(sc) && neutralBegin != end) ? neutralBegin : at;
-            runs.push_back({runBegin, cut});
+            runs.push_back({{runBegin, cut}, current});
             runBegin = cut;
             current = sc;
         }
         neutralBegin = end;
     }
-    if (runBegin < end) runs.push_back({runBegin, end});
+    if (runBegin < end) runs.push_back({{runBegin, end}, current == HB_SCRIPT_INVALID ? HB_SCRIPT_COMMON : current});
     return runs;
 }
 
 class RunShaper {
 public:
-    RunShaper(std::span<Face* const> chain, std::string_view text, Range run, float px)
-        : chain_(chain), text_(text), px_(px) {
-        // One set of segment properties per script run, so a sub-range made only of neutrals or
-        // marks keeps the run's direction when it is reshaped with a fallback face.
+    RunShaper(std::span<Face* const> chain, std::string_view text, Run run, float px)
+        : chain_(chain), text_(text), px_(px), run_(run.range) {
+        // Script and direction come from the itemizer (never guessed, so a leading RTL mark cannot
+        // flip an LTR run). Only the language is guessed (the default language). Every sub-range
+        // reshaped with a fallback face uses these same properties.
         hb_buffer_t* buf = hb_buffer_create();
-        hb_buffer_add_utf8(buf, text_.data(), static_cast<int>(text_.size()), static_cast<unsigned>(run.begin),
-                           static_cast<int>(run.end - run.begin));
+        hb_buffer_set_script(buf, run.script);
+        const hb_direction_t dir = hb_script_get_horizontal_direction(run.script);
+        hb_buffer_set_direction(buf, dir == HB_DIRECTION_RTL ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
         hb_buffer_guess_segment_properties(buf);
         hb_buffer_get_segment_properties(buf, &props_);
         hb_buffer_destroy(buf);
     }
 
-    std::vector<ShapedGlyphPx> shape(Range run) { return fillGaps(shapeWith(0, run), run, 0); }
+    std::vector<ShapedGlyphPx> shape() { return fillGaps(shapeWith(0, run_), run_, 0); }
 
 private:
     std::vector<ShapedGlyphPx> shapeWith(std::size_t k, Range r) {
@@ -102,11 +111,43 @@ private:
         return out;
     }
 
-    // `r` shaped with face k or, failing that, with the faces after it. Below the last face the
-    // range is shaped with the primary, so uncovered code points show the primary's .notdef.
-    std::vector<ShapedGlyphPx> resolve(Range r, std::size_t k) {
-        if (k >= chain_.size()) return shapeWith(0, r);
+    // `r` (whose clusters start at `starts`) shaped with face k or, failing that, with the faces
+    // after it. Below the last face no face covers these clusters whole: see byBase.
+    std::vector<ShapedGlyphPx> resolve(Range r, const std::vector<std::uint32_t>& starts, std::size_t k) {
+        if (k >= chain_.size()) return byBase(r, starts);
         return fillGaps(shapeWith(k, r), r, k);
+    }
+
+    // Each cluster goes to the first face that covers its base (first) code point, so a mark that
+    // face lacks shows as that face's .notdef. A base no face covers stays with the primary, so it
+    // shows the primary's .notdef. Consecutive clusters with the same face are shaped together.
+    std::vector<ShapedGlyphPx> byBase(Range r, const std::vector<std::uint32_t>& starts) {
+        const std::string_view s = text_.substr(0, r.end);
+        std::vector<std::pair<std::size_t, Range>> pieces;  // (face, range) in logical order
+        for (std::size_t c = 0; c < starts.size(); ++c) {
+            std::size_t i = starts[c];
+            const auto cp = static_cast<hb_codepoint_t>(wb::detail::decodeUtf8(s, i));
+            std::size_t face = 0;
+            for (std::size_t k = 0; k < chain_.size(); ++k) {
+                hb_codepoint_t gid = 0;
+                if (hb_font_get_nominal_glyph(chain_[k]->hb(), cp, &gid) && gid != 0) {
+                    face = k;
+                    break;
+                }
+            }
+            const std::size_t end = c + 1 < starts.size() ? starts[c + 1] : r.end;
+            if (!pieces.empty() && pieces.back().first == face)
+                pieces.back().second.end = end;
+            else
+                pieces.push_back({face, {starts[c], end}});
+        }
+        if (HB_DIRECTION_IS_BACKWARD(props_.direction)) std::ranges::reverse(pieces);
+        std::vector<ShapedGlyphPx> out;
+        for (const auto& [face, range] : pieces) {
+            const auto g = shapeWith(face, range);
+            out.insert(out.end(), g.begin(), g.end());
+        }
+        return out;
     }
 
     // Replaces each maximal span of clusters that contain a .notdef (whole clusters: a base and
@@ -130,10 +171,12 @@ private:
                 merged.push_back(c);
         }
         std::vector<Range> spans;  // logical order, disjoint
+        std::vector<std::vector<std::uint32_t>> spanStarts;
         for (std::size_t i = 0; i < merged.size(); ++i) {
             if (!merged[i].bad) continue;
             std::size_t j = i;
-            while (j < merged.size() && merged[j].bad) ++j;
+            spanStarts.emplace_back();
+            while (j < merged.size() && merged[j].bad) spanStarts.back().push_back(merged[j++].start);
             spans.push_back({merged[i].start, j < merged.size() ? merged[j].start : r.end});
             i = j;
         }
@@ -151,7 +194,7 @@ private:
             const auto s = static_cast<std::size_t>(std::prev(it) - spans.begin());
             if (emitted[s]) continue;
             emitted[s] = true;
-            const auto repl = resolve(spans[s], k + 1);
+            const auto repl = resolve(spans[s], spanStarts[s], k + 1);
             out.insert(out.end(), repl.begin(), repl.end());
         }
         return out;
@@ -160,6 +203,7 @@ private:
     std::span<Face* const> chain_;
     std::string_view text_;
     float px_;
+    Range run_;
     hb_segment_properties_t props_{};
 };
 
@@ -170,8 +214,8 @@ std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::str
     end = std::min(end, text.size());
     if (chain.empty() || begin >= end || text.size() > static_cast<std::size_t>(INT_MAX)) return {};
     std::vector<ShapedGlyphPx> out;
-    for (Range r : itemize(text, begin, end)) {
-        auto g = RunShaper(chain, text, r, px).shape(r);
+    for (const Run& r : itemize(text, begin, end)) {
+        auto g = RunShaper(chain, text, r, px).shape();
         out.insert(out.end(), g.begin(), g.end());
     }
     return out;
