@@ -1,0 +1,132 @@
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "face.hpp"
+#include "shaper.hpp"
+#include "widgetbox/text.hpp"
+
+namespace wb::text {
+namespace {
+
+constexpr float kMaxPx = 8192;
+
+// Physical px for a request, or 0 when size or scale is not a positive finite number.
+float sanitizePx(float size, float scale) {
+    if (!std::isfinite(scale) || !(scale > 0)) return 0;
+    const float px = size * scale;
+    if (!std::isfinite(px) || !(px > 0)) return 0;
+    return std::min(px, kMaxPx);
+}
+
+FontSystemOptions clampOptions(FontSystemOptions o) {
+    o.pageSize = std::clamp(o.pageSize, 32, 8192);
+    o.maxPages = std::max(o.maxPages, 1);
+    o.maxRasterPx = std::isnan(o.maxRasterPx) ? 256.0f : std::clamp(o.maxRasterPx, 8.0f, 1024.0f);
+    return o;
+}
+
+}  // namespace
+
+struct FontSystem::Impl {
+    struct Entry {
+        std::vector<std::byte> bytes;  // owned copy (empty for borrowed embedded data); outlives `face`
+        std::unique_ptr<detail::Face> face;
+    };
+
+    Context& ctx;
+    FontSystemOptions opts;
+    FT_Library ft = nullptr;
+    std::vector<Entry> faces;  // index = face index
+    std::map<std::string, std::vector<int>, std::less<>> families;
+    std::string defaultFamily;
+
+    Impl(Context& c, FontSystemOptions o) : ctx(c), opts(clampOptions(o)) {
+        if (FT_Init_FreeType(&ft) != 0) ft = nullptr;
+    }
+    ~Impl() {
+        faces.clear();  // every FT_Face before its library
+        if (ft) FT_Done_FreeType(ft);
+    }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+
+    int add(std::string_view family, std::vector<std::byte> owned, std::span<const std::byte> data) {
+        auto face = detail::Face::load(ft, data);
+        if (!face) return -1;
+        faces.push_back({std::move(owned), std::move(face)});
+        const int index = static_cast<int>(faces.size()) - 1;
+        auto it = families.find(family);
+        if (it == families.end()) it = families.emplace(std::string(family), std::vector<int>{}).first;
+        it->second.push_back(index);
+        if (defaultFamily.empty()) defaultFamily = family;
+        return index;
+    }
+
+    // The family's face indices; an unknown family falls back to the default one.
+    const std::vector<int>* chainIndices(std::string_view family) const {
+        auto it = families.find(family);
+        if (it == families.end()) it = families.find(defaultFamily);
+        return it == families.end() ? nullptr : &it->second;
+    }
+
+    std::vector<detail::Face*> chain(const std::vector<int>& indices) const {
+        std::vector<detail::Face*> out;
+        out.reserve(indices.size());
+        for (int i : indices) out.push_back(faces[static_cast<std::size_t>(i)].face.get());
+        return out;
+    }
+};
+
+FontSystem::FontSystem(Context& ctx, FontSystemOptions opts) : impl_(std::make_unique<Impl>(ctx, opts)) {
+    if (impl_->opts.embeddedInter) {
+        impl_->add("Inter", {}, interRegular());
+        impl_->add("Inter SemiBold", {}, interSemiBold());
+    }
+}
+
+FontSystem::~FontSystem() = default;
+
+int FontSystem::addFont(std::string_view family, std::span<const std::byte> data) {
+    std::vector<std::byte> copy(data.begin(), data.end());
+    const std::span<const std::byte> view(copy);  // the heap buffer survives the move into Entry
+    return impl_->add(family, std::move(copy), view);
+}
+
+std::vector<ShapedGlyph> FontSystem::shapeLine(std::string_view utf8, std::string_view family, float size,
+                                               float scale) {
+    const float px = sanitizePx(size, scale);
+    const std::vector<int>* indices = impl_->chainIndices(family);
+    if (px == 0 || !indices) return {};
+    const auto chain = impl_->chain(*indices);
+    const auto shaped = detail::shapeParagraph(chain, utf8, 0, utf8.size(), px);
+    std::vector<ShapedGlyph> out;
+    out.reserve(shaped.size());
+    for (const auto& g : shaped) {
+        out.push_back({(*indices)[static_cast<std::size_t>(g.chainIndex)], g.glyph, g.cluster, g.advance / scale,
+                       g.dx / scale, g.dy / scale});
+    }
+    return out;
+}
+
+FontMetrics FontSystem::metrics(std::string_view family, float sizeLogical, float scale) {
+    const float px = sanitizePx(sizeLogical, scale);
+    const std::vector<int>* indices = impl_->chainIndices(family);
+    if (px == 0 || !indices || indices->empty()) return {};
+    const auto m = detail::lineMetrics(*impl_->faces[static_cast<std::size_t>(indices->front())].face, px);
+    return {static_cast<float>(m.ascent) / scale, static_cast<float>(m.descent) / scale,
+            static_cast<float>(m.lineHeight) / scale};
+}
+
+Size FontSystem::measure(std::string_view, std::string_view, float, float, const TextOptions&) { return {}; }
+
+GlyphRun FontSystem::shape(std::string_view, std::string_view, float, float, const TextOptions&) { return {}; }
+
+void FontSystem::beginFrame() {}
+
+}  // namespace wb::text
