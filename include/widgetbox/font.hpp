@@ -8,7 +8,7 @@
 
 namespace wb {
 
-// `dst` rects are relative to the text origin, in logical units.
+// `dst` rects are relative to the text origin, in layout units.
 struct GlyphRun {
     TextureId atlas{TextureId::Invalid};
     Effect effect{Effect::Textured};
@@ -18,7 +18,7 @@ struct GlyphRun {
 };
 
 // Text measuring and shaping seam. `scale` (dpi * user scale) lets an implementation rasterize
-// at physical size; all returned geometry stays in logical units.
+// at physical size; all returned geometry stays in layout units.
 class FontProvider {
 public:
     virtual ~FontProvider() = default;

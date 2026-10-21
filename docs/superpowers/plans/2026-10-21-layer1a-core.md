@@ -17,7 +17,7 @@
 - The core has no dependencies in this plan. Tests depend on doctest only.
 - MIT license. Namespace `wb`. Public headers go in `include/widgetbox/`, sources in `src/core/`, tests in `tests/core/`.
 - Warnings-clean with `-Wall -Wextra -Wpedantic -Werror` (GCC/Clang) and `/W4 /WX /permissive-` (MSVC).
-- All layout values are logical units. Painter output is in physical pixels = logical × `window.dpiScale() * context.userScale()`.
+- All layout values are layout units (see the units block in `include/widgetbox/context.hpp`). Painter output is in physical pixels = layout × `window.dpiScale() * context.userScale()`.
 - The UI tree is single-threaded. `Context::post` is the only thread-safe entry point.
 
 ## Review Focus
@@ -181,13 +181,13 @@ TEST_CASE("Connection outliving its Signal is harmless") {
 
 **Interfaces:**
 - Produces:
-  - `enum class TextureId : std::uint32_t { None = 0 };`
+  - `enum class TextureId : std::uint32_t { Invalid = 0 };`
   - `enum class Effect : std::uint8_t { Solid, Textured, SdfText, Shadow };`
   - `struct Vertex { Vec2 pos; Vec2 uv; std::uint32_t color; }` (`color` = `Color::packABGR()`)
   - `struct DrawCmd { TextureId texture; Effect effect; Rect clip; std::uint32_t indexOffset, indexCount; Vec2 shadowParams{}; }` (`shadowParams` = {radius, blur} in px for `Effect::Shadow`)
   - `struct DrawList { std::vector<Vertex> vertices; std::vector<std::uint32_t> indices; std::vector<DrawCmd> commands; void clear(); }`
   - `class Painter { explicit Painter(DrawList&, float scale, Rect viewportLogical); void fillRect(Rect, Color); void fillRoundedRect(Rect, float radius, Color); void strokeRoundedRect(Rect, float radius, float width, Color); void shadow(Rect, float radius, float blur, Vec2 offset, Color); void image(TextureId, Rect dst, Rect uv, Color tint = {255,255,255,255}); void nineSlice(TextureId, Rect dst, Insets slicePx, Size textureSize, Color tint = {255,255,255,255}); void glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const Rect> uv, Color, Effect = Effect::Textured); void pushClip(Rect); void popClip(); float scale() const; }`
-  - All `Rect` inputs are logical. Painter multiplies by `scale`.
+  - All `Rect` inputs are layout units (see the context.hpp units block). Painter multiplies by `scale`.
 - A new `DrawCmd` starts only when the texture, effect or clip changes. Consecutive draws with the same state merge.
 
 - [ ] **Step 1: Write the failing tests**
@@ -272,7 +272,7 @@ TEST_CASE("shadow uses Shadow effect with pixel params") {
     - `Widget* parent() const`
     - `std::span<const std::unique_ptr<Widget>> children() const`
     - `Window* window() const`, `Context* context() const`
-    - `Rect bounds() const` (logical, window-relative)
+    - `Rect bounds() const` (layout units, window-relative)
     - `void setVisible(bool)`, `bool visible() const`
     - `void setEnabled(bool)`, `bool enabled() const` (effective: false if any ancestor is disabled)
     - `void setTag(std::string)`, `const std::string& tag() const`
@@ -295,7 +295,7 @@ TEST_CASE("shadow uses Shadow effect with pixel params") {
   - `class Window`:
     - `WindowId id() const`
     - `Widget& root()`
-    - `Size size() const` (logical), `void resize(Size logical)`
+    - `Size size() const` (layout units), `void resize(Size layout)`
     - `float dpiScale() const`, `void setDpiScale(float)`
     - `Context& context()`
   - (`WindowDesc`/`WindowId` are declared in `backend.hpp` here and extended in Task 10: `struct WindowDesc { std::string title; Size size{800,600}; float dpiScale = 1.0f; bool detached = false; }`, `enum class WindowId : std::uint32_t {};`)
@@ -547,7 +547,7 @@ TEST_CASE("built-in dark theme pins tokens") {
 **Interfaces:**
 - Consumes: Painter (Task 3), Theme/Style (Task 6), layout (Task 5)
 - Produces:
-  - `struct GlyphRun { TextureId atlas; Effect effect; std::vector<Rect> dst; std::vector<Rect> uv; Size size; };` (dst is relative to the text origin, in logical units)
+  - `struct GlyphRun { TextureId atlas; Effect effect; std::vector<Rect> dst; std::vector<Rect> uv; Size size; };` (dst is relative to the text origin, in layout units)
   - `class FontProvider { public: virtual ~FontProvider() = default; virtual Size measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale) = 0; virtual GlyphRun shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale) = 0; };`. Plan 1b supplies the HarfBuzz implementation. `scale` lets it rasterize at physical size.
   - `class MonoTestFont : public FontProvider`: each code point is `0.6*size` wide and `1.2*size` tall. Atlas is `TextureId{1}`. Each glyph uv is `{0,0,1,1}`. It is installed by default in `Context` until 1b replaces the default.
   - `Context::setFontProvider(std::unique_ptr<FontProvider>)`, `FontProvider& Context::fonts()`
@@ -619,7 +619,7 @@ TEST_CASE("hidden subtree emits nothing") {
 - Consumes: tree (Task 4), layout (Task 5), state transitions (Task 6)
 - Produces:
   - `enum class PointerType { Mouse, Touch, Pen }; enum class PointerAction { Down, Up, Move, Cancel, Leave };`
-  - `struct PointerEvent { PointerAction action; PointerType type = PointerType::Mouse; Vec2 pos; int button = 0; std::uint64_t pointerId = 0; }` (pos is logical, window-relative)
+  - `struct PointerEvent { PointerAction action; PointerType type = PointerType::Mouse; Vec2 pos; int button = 0; std::uint64_t pointerId = 0; }` (pos is window-relative: platform logical units when queued, layout units in handleEvent)
   - `enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End, Backspace, Delete, A, C, V, X, Z /* extend in 1e */ };`
   - `struct Modifiers { bool shift=false, ctrl=false, alt=false, super=false; };`
   - `struct KeyEvent { Key key; bool down; bool repeat = false; Modifiers mods{}; };`
@@ -798,7 +798,7 @@ TEST_CASE("focused button paints a focus ring") {
   - `class RendererBackend { public: virtual ~RendererBackend() = default; virtual void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels) = 0; virtual void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels) = 0; virtual void destroyTexture(TextureId) = 0; virtual void render(std::span<const FrameOutput>) = 0; };`. The renderer never owns or submits on behalf of the host unless its own implementation chooses to (spec §6.2 owning vs borrowing is the backend's concern, in plan 1c).
   - `class PlatformBackend { public: virtual ~PlatformBackend() = default; virtual bool supportsMultipleWindows() const = 0; virtual void createWindow(WindowId, const WindowDesc&) = 0; virtual void destroyWindow(WindowId) = 0; virtual void setWindowRect(WindowId, Rect screenLogical) = 0; virtual void setWindowTitle(WindowId, std::string_view) = 0; virtual void setClipboardText(std::string_view) = 0; virtual std::string clipboardText() = 0; enum class Cursor { Arrow, IBeam, Hand, ResizeH, ResizeV, Move }; virtual void setCursor(Cursor) = 0; };`
   - `Context::setRenderer(RendererBackend*)`, `Context::setPlatform(PlatformBackend*)`. Both are non-owning. Either may be null for headless use.
-  - `TextureId Context::createTexture(TextureDesc, std::span<const std::byte>)`: Context keeps a CPU copy in a registry and forwards to the renderer if one is set. `void Context::updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte>)` updates both copies. `void Context::destroyTexture(TextureId)`. IDs start at 2 (1 is reserved for the MonoTestFont atlas, 0 is None).
+  - `TextureId Context::createTexture(TextureDesc, std::span<const std::byte>)`: Context keeps a CPU copy in a registry and forwards to the renderer if one is set. `void Context::updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte>)` updates both copies. `void Context::destroyTexture(TextureId)`. IDs start at 2 (1 is reserved for the MonoTestFont atlas, 0 is Invalid).
   - `void Context::render()`: for each window it paints (Task 7) and builds `FrameOutput`s, calls `renderer->render(outputs)` once with all windows, and clears `needsRedraw`.
   - **Lifecycle:** `void Context::suspend()` stops calling the renderer. `void Context::deviceLost()` forgets the renderer's textures. `void Context::resume()` re-creates every registry texture on the renderer and marks all windows for redraw.
   - **Window/DPI:** `Window::setDpiScale` invalidates layout and paint. `Context::createWindow` calls `platform->createWindow` when a platform is set and `desc.detached` is true. If `!platform->supportsMultipleWindows()` and `desc.detached`, the window is still created logically but flagged `Window::isFallbackFloating() == true` (layer 2 docking uses this, per spec §6.3).

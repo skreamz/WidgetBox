@@ -9,8 +9,8 @@
 
 namespace wb {
 
-// Turns shapes into anti-aliased triangles in physical pixels. All Rect inputs are logical
-// and are multiplied by the scale. Degenerate input (non-positive size) emits nothing.
+// Turns shapes into anti-aliased triangles in physical pixels. All Rect inputs are layout units,
+// multiplied by scale (dpiScale × userScale). Degenerate input (non-positive size) emits nothing.
 class Painter {
 public:
     Painter(DrawList& list, float scale, Rect viewportLogical);
@@ -25,7 +25,7 @@ public:
     // 1.5 * blur (3 sigma) on every side. The un-expanded rect goes in DrawCmd::shadowRect.
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);
     void image(TextureId tex, Rect dst, Rect uv, Color tint = {255, 255, 255, 255});
-    // slicePx: border sizes in texture pixels; also used as the logical corner sizes on dst
+    // slicePx: border sizes in texture pixels; also used as the corner sizes on dst in layout units
     // (shrunk proportionally if dst is smaller than the borders).
     void nineSlice(TextureId tex, Rect dst, Insets slicePx, Size textureSize,
                    Color tint = {255, 255, 255, 255});

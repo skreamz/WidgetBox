@@ -130,7 +130,7 @@ Tear-off is **opt-in per panel through the widget's own properties**, for exampl
 
 - Box layouts (row and column, with stretch factors, alignment and spacing), grid, and anchors/margins (Godot-style) for free-positioned game UI
 - size constraints (min, max, preferred) and scroll containers
-- **logical units** scaled by DPI and a user scale factor, so the same UI works on 4K monitors, phones and TVs
+- **layout units** (platform logical units ÷ user scale; physical pixels = layout × DPI × user scale), so the same UI works on 4K monitors, phones and TVs
 
 ### 6.6 Text
 

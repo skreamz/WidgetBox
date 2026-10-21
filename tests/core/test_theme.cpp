@@ -43,6 +43,10 @@ TEST_CASE("WidgetState flags combine into a state mask without narrowing") {
     static_assert(std::is_same_v<decltype(wb::Hovered | wb::Pressed), std::uint8_t>);
     static_assert(std::is_same_v<decltype(std::uint8_t{1} | wb::Pressed), std::uint8_t>);
     static_assert((wb::Hovered | wb::Pressed) == 3);
+    static_assert(std::is_same_v<decltype(1 | wb::Pressed), std::uint8_t>);
+    static_assert((1 | wb::Pressed) == 3);
+    int dynamicMask = 4;
+    CHECK((dynamicMask | wb::Hovered) == 5);
 }
 
 TEST_CASE("scoped theme applies to subtree only") {

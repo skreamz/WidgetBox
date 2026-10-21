@@ -11,7 +11,8 @@ namespace wb {
 enum class PointerType { Mouse, Touch, Pen };
 enum class PointerAction { Down, Up, Move, Cancel, Leave };
 
-// pos is logical, window-relative.
+// pos is window-relative: platform logical units when queued, layout units (divided by
+// userScale) when a widget's handleEvent sees it.
 struct PointerEvent {
     PointerAction action;
     PointerType type = PointerType::Mouse;

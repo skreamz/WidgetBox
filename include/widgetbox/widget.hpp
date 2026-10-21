@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cassert>
+#include <concepts>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -32,8 +33,9 @@ enum WidgetState : std::uint8_t {
 constexpr std::uint8_t operator|(WidgetState a, WidgetState b) {
     return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
 }
-constexpr std::uint8_t operator|(std::uint8_t a, WidgetState b) {
-    return static_cast<std::uint8_t>(a | static_cast<std::uint8_t>(b));
+template<std::integral I>
+constexpr std::uint8_t operator|(I a, WidgetState b) {
+    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
 }
 
 enum class Align { Start, Center, End, Fill };
@@ -80,7 +82,7 @@ public:
     Window* window() const { return window_; }
     Context* context() const;
 
-    Rect bounds() const { return bounds_; }  // logical, window-relative
+    Rect bounds() const { return bounds_; }  // layout units, window-relative
 
     // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
     // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer

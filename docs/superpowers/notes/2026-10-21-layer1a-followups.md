@@ -3,14 +3,14 @@
 These items came out of the Layer 1a reviews. Each one is assigned to the plan that should handle it, and each later plan should fold it into its Global Constraints or tasks.
 
 ## Do first, at the start of 1b
-- **`operator|` ambiguity on Clang and MSVC.** `operator|(std::uint8_t, WidgetState)` makes `int | WidgetState` ambiguous there. Replace it with a `template<std::integral I> constexpr std::uint8_t operator|(I, WidgetState)` overload.
-- **Header comments still use the old units.** Several say "logical" where they now mean *layout* units: widget.hpp (`bounds`), event.hpp (`pos`: platform units when queued, layout units in `handleEvent`), painter.hpp and font.hpp. context.hpp has the authoritative units block.
-- **The plan and spec use stale wording.** They still describe the old units contract and use `TextureId::None` (now `TextureId::Invalid`).
+- **`operator|` ambiguity on Clang and MSVC.** `operator|(std::uint8_t, WidgetState)` makes `int | WidgetState` ambiguous there. Replace it with a `template<std::integral I> constexpr std::uint8_t operator|(I, WidgetState)` overload. → 1b Task 1
+- **Header comments still use the old units.** Several say "logical" where they now mean *layout* units: widget.hpp (`bounds`), event.hpp (`pos`: platform units when queued, layout units in `handleEvent`), painter.hpp and font.hpp. context.hpp has the authoritative units block. → 1b Task 1
+- **The plan and spec use stale wording.** They still describe the old units contract and use `TextureId::None` (now `TextureId::Invalid`). → 1b Task 1
 
 ## 1b: text
-- Pixel snapping for glyphs and the nine-slice.
-- `BoxLayout::measure` should subtract padding from `available` (needed for text wrapping).
-- Label text overflows its bounds; elide or clip it.
+- Pixel snapping for glyphs and the nine-slice. → 1b Task 4
+- `BoxLayout::measure` should subtract padding from `available` (needed for text wrapping). → 1b Task 5
+- Label text overflows its bounds; elide or clip it. → 1b Task 5
 
 ## 1c: SDL3 backend and run modes
 - A wake hook for `post()` from other threads, plus a timer/next-deadline seam (needed for a blocking standalone loop, caret blink and tooltips).
