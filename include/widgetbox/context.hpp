@@ -32,6 +32,8 @@ public:
     float dpiScale() const { return dpi_; }
     void setDpiScale(float s);
     Context& context() { return *ctx_; }
+    // The window's focused widget, or null. Focus is per window.
+    Widget* focusedWidget() const { return focused_; }
     // When true, paintWindow fills the window with the theme background (default false).
     void setClearBackground(bool b) { clearBackground_ = b; }
     bool clearBackground() const { return clearBackground_; }
@@ -47,19 +49,29 @@ private:
     struct PointerCapture {
         std::uint64_t pointerId;
         Widget* widget;  // null: dropped; this pointer's events are ignored until its next Down
+        std::uint32_t buttons;  // bit set of the buttons held down; the capture ends when it empties
+        bool primary;           // button 0 was part of the press: the release may be a click
     };
     void routeEvent(const Event& e);
     void routePointer(const PointerEvent& e);
     Widget* hitTest(Vec2 p) const;
     static Widget* hitTest(Widget& w, Vec2 p);
     // Offers e to target, then to each ancestor until one returns true.
-    static void dispatch(Widget* target, const Event& e);
+    // Returns whether one handled it.
+    static bool dispatch(Widget* target, const Event& e);
     std::vector<PointerCapture>::iterator findCapture(std::uint64_t pointerId);
     void setHover(Widget* w, std::uint64_t pointerId);
     void refreshPressed(Widget& w);
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.
     void onSubtreeUnavailable(Widget& w);
+
+    // Focus and navigation (focus.cpp).
+    void routeKeyboard(const Event& e);
+    void setFocus(Widget* w);  // w is null or focusable, visible and enabled
+    void navigateTab(bool backwards);
+    void navigateSpatial(Vec2 direction);
+    void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
 
     Context* ctx_;
     WindowId id_;
@@ -74,6 +86,7 @@ private:
     Widget* hover_ = nullptr;
     std::uint64_t hoverPointer_ = 0;
     std::vector<PointerCapture> captures_;
+    Widget* focused_ = nullptr;
 };
 
 class Context {

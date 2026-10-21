@@ -16,6 +16,10 @@ void Widget::paint(Painter& p) {
         p.fillRoundedRect(r, s.radius, s.background);
     if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
     paintContent(p);
+    if (state() & Focused) {
+        Rect ring{r.x - 2, r.y - 2, r.w + 4, r.h + 4};
+        p.strokeRoundedRect(ring, s.radius + 2, 2, theme().tokens().palette.focusRing);
+    }
 }
 
 void Widget::paintTree(Widget& w, Painter& p, Rect clip) {

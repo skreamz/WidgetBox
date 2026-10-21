@@ -27,6 +27,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/widgets.cpp
   src/core/render.cpp
   src/core/input.cpp
+  src/core/focus.cpp
 )
 
 add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})

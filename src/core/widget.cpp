@@ -16,6 +16,7 @@ void Widget::teardown(std::unique_ptr<Widget> self) noexcept {
     std::optional<Context::DispatchGuard> guard;
     if (auto* c = self->context()) guard.emplace(*c);
     self->dying_ = true;
+    self->notifyUnavailable();  // clears focus (and blurred fires) while the widget is fully alive
     while (!self->children_.empty()) {
         auto child = std::move(self->children_.back());
         self->children_.pop_back();

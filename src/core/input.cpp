@@ -13,6 +13,10 @@ namespace {
 // Disabled widgets are hit (they block what is underneath) but are never targets.
 Widget* enabledOrNull(Widget* w) { return w && w->enabled() ? w : nullptr; }
 
+std::uint32_t buttonBit(int button) {
+    return std::uint32_t{1} << (button < 0 ? 0 : button > 31 ? 31 : button);
+}
+
 bool within(const Widget* x, const Widget& root) {
     for (; x; x = x->parent()) if (x == &root) return true;
     return false;
@@ -51,8 +55,9 @@ void Window::routeEvent(const Event& e) {
             routePointer(ev);
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             if (Widget* t = enabledOrNull(hitTest(ev.pos))) dispatch(t, ev);
+        } else {
+            routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }
-        // Key, text and gamepad events have no target until focus exists (Task 9).
     }, e);
 }
 
@@ -67,11 +72,12 @@ Widget* Window::hitTest(Widget& w, Vec2 p) {
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 
-void Window::dispatch(Widget* target, const Event& e) {
+bool Window::dispatch(Widget* target, const Event& e) {
     for (Widget* w = target; w; w = w->parent_) {
-        if (!w->enabled()) return;  // a handler may have disabled the rest of the chain
-        if (w->handleEvent(e)) return;
+        if (!w->enabled()) return false;  // a handler may have disabled the rest of the chain
+        if (w->handleEvent(e)) return true;
     }
+    return false;
 }
 
 std::vector<Window::PointerCapture>::iterator Window::findCapture(std::uint64_t pointerId) {
@@ -100,7 +106,7 @@ void Window::onSubtreeUnavailable(Widget& w) {
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
     }
-    // Task 9: clear focus here as well.
+    if (within(focused_, w)) setFocus(nullptr);
 }
 
 void Window::routePointer(const PointerEvent& e) {
@@ -110,7 +116,16 @@ void Window::routePointer(const PointerEvent& e) {
 
     switch (e.action) {
     case PointerAction::Down: {
-        if (cap != captures_.end()) {  // a Down without the previous Up: release, no click
+        const std::uint32_t bit = buttonBit(e.button);
+        if (cap != captures_.end()) {
+            if (!(cap->buttons & bit)) {
+                // A chorded press on a captured pointer joins the capture; it never steals it.
+                cap->buttons |= bit;
+                cap->primary = cap->primary || e.button == 0;
+                if (cap->widget) dispatch(cap->widget, e);
+                return;
+            }
+            // A Down without the previous Up for this button: release, no click.
             Widget* old = cap->widget;
             captures_.erase(cap);
             if (old) refreshPressed(*old);
@@ -118,8 +133,9 @@ void Window::routePointer(const PointerEvent& e) {
         Widget* target = enabledOrNull(hitTest(e.pos));
         if (target || !touch) setHover(target, id);
         if (!target) return;
-        captures_.push_back({id, target});
+        captures_.push_back({id, target, bit, e.button == 0});
         refreshPressed(*target);
+        if (target->focusable()) target->focus();
         dispatch(target, e);
         return;
     }
@@ -146,19 +162,27 @@ void Window::routePointer(const PointerEvent& e) {
             if (target) dispatch(target, e);
             return;
         }
+        const std::uint32_t bit = buttonBit(e.button);
+        if (e.action == PointerAction::Up) {
+            if (!(cap->buttons & bit)) return;  // not a button of this capture: ignore
+        }
         Widget* c = cap->widget;
-        if (!c) {  // dropped: the release is ignored too
-            captures_.erase(cap);
+        if (!c) {  // dropped: releases are ignored, and the drop ends with the last button
+            cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
+            if (!cap->buttons) captures_.erase(cap);
             return;
         }
         dispatch(c, e);
         // Handlers cannot add or erase captures, but hiding or disabling may have dropped this one.
         cap = findCapture(id);
         bool stillCaptured = cap->widget == c;
+        cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
+        if (cap->buttons) return;  // other buttons are still held: the capture continues
+        const bool primary = cap->primary;
         captures_.erase(cap);
         if (stillCaptured) {
             refreshPressed(*c);
-            if (e.action == PointerAction::Up && c->bounds().contains(e.pos) &&
+            if (e.action == PointerAction::Up && primary && c->bounds().contains(e.pos) &&
                 !ctx_->removalPending(*c))
                 c->activate();
         }

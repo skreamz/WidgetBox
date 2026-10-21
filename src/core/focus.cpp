@@ -1,0 +1,121 @@
+// Focus: the per-window focused widget, keyboard/gamepad routing, Tab order and spatial navigation.
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <type_traits>
+
+#include "widgetbox/context.hpp"
+
+namespace wb {
+
+namespace {
+
+bool effectivelyVisible(const Widget* w) {
+    for (; w; w = w->parent())
+        if (!w->visible()) return false;
+    return true;
+}
+
+}  // namespace
+
+void Widget::focus() {
+    if (!window_ || dying_ || !focusable() || !enabled() || !effectivelyVisible(this)) return;
+    if (context()->removalPending(*this)) return;
+    window_->setFocus(this);
+}
+
+void Window::setFocus(Widget* w) {
+    if (focused_ == w) return;
+    // Handlers run under a dispatch scope, so a widget they remove outlives this call.
+    Context::DispatchGuard guard(*ctx_);
+    Widget* old = std::exchange(focused_, w);
+    if (old) old->setStateFlag(Focused, false);
+    if (w) w->setStateFlag(Focused, true);
+    ctx_->requestRedraw();
+    if (old) old->blurred.emit();
+    // A blurred handler may have moved focus again; then w's focused signal would be stale.
+    if (w && focused_ == w) w->focused.emit();
+}
+
+void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
+    if (!w.visible() || !w.enabled()) return;  // a disabled or hidden widget hides its subtree
+    if (w.focusable()) out.push_back(&w);
+    for (auto& c : w.children_) collectFocusable(*c, out);
+}
+
+void Window::navigateTab(bool backwards) {
+    std::vector<Widget*> list;
+    collectFocusable(*rootPtr_, list);
+    if (list.empty()) return;
+    auto it = std::find(list.begin(), list.end(), focused_);
+    std::size_t n = list.size(), i;
+    if (it == list.end()) i = backwards ? n - 1 : 0;
+    else {
+        auto cur = static_cast<std::size_t>(it - list.begin());
+        i = backwards ? (cur + n - 1) % n : (cur + 1) % n;
+    }
+    setFocus(list[i]);
+}
+
+// direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
+void Window::navigateSpatial(Vec2 dir) {
+    std::vector<Widget*> list;
+    collectFocusable(*rootPtr_, list);
+    if (list.empty()) return;
+    if (!focused_) {
+        setFocus(list.front());
+        return;
+    }
+    const Vec2 from = focused_->bounds().center();
+    Widget* best = nullptr;
+    float bestScore = 0;
+    for (Widget* c : list) {
+        if (c == focused_) continue;
+        Vec2 to = c->bounds().center();
+        float dx = to.x - from.x, dy = to.y - from.y;
+        float primary = dx * dir.x + dy * dir.y;
+        float perp = std::abs(dx * dir.y - dy * dir.x);
+        if (!(primary > 0) || perp > primary) continue;
+        float score = primary + 2 * perp;
+        if (!best || score < bestScore) { best = c; bestScore = score; }
+    }
+    if (best) setFocus(best);
+}
+
+void Window::routeKeyboard(const Event& e) {
+    if (focused_ && dispatch(focused_, e)) return;
+    // Built-in navigation and activation: key-down and gamepad-down only.
+    bool tab = false, backwards = false, activate = false;
+    std::optional<Vec2> dir;
+    if (auto* k = std::get_if<KeyEvent>(&e)) {
+        if (!k->down) return;
+        switch (k->key) {
+        case Key::Tab: tab = true; backwards = k->mods.shift; break;
+        case Key::Left: dir = Vec2{-1, 0}; break;
+        case Key::Right: dir = Vec2{1, 0}; break;
+        case Key::Up: dir = Vec2{0, -1}; break;
+        case Key::Down: dir = Vec2{0, 1}; break;
+        case Key::Enter:
+        case Key::Space: activate = !k->repeat; break;
+        default: break;
+        }
+    } else if (auto* g = std::get_if<GamepadEvent>(&e)) {
+        if (!g->down) return;
+        switch (g->button) {
+        case GamepadButton::DPadLeft: dir = Vec2{-1, 0}; break;
+        case GamepadButton::DPadRight: dir = Vec2{1, 0}; break;
+        case GamepadButton::DPadUp: dir = Vec2{0, -1}; break;
+        case GamepadButton::DPadDown: dir = Vec2{0, 1}; break;
+        case GamepadButton::A: activate = true; break;
+        default: break;
+        }
+    } else {
+        return;  // text input has no built-in behavior
+    }
+    if (tab) navigateTab(backwards);
+    else if (dir) navigateSpatial(*dir);
+    else if (activate && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
+        focused_->activate();
+}
+
+}  // namespace wb

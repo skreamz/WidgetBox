@@ -450,3 +450,66 @@ TEST_CASE("touch sets hover only while down; touch moves without contact do not 
     pointer(ctx, w, A::Move, {10,10}, wb::PointerType::Pen, 3);
     CHECK(has(p, wb::Hovered));
 }
+
+// ---- Pointer buttons ----
+
+namespace {
+void button(wb::Context& c, wb::Window& w, wb::PointerAction a, int btn, wb::Vec2 p) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, btn, 0});
+    c.update(0);
+}
+}  // namespace
+
+TEST_CASE("only the primary button activates; a right click does not") {
+    using A = wb::PointerAction;
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& p = w.root().add<Probe>(); ctx.update(0);
+    button(ctx, w, A::Down, 1, {5,5}); button(ctx, w, A::Up, 1, {5,5});
+    CHECK(p.activations == 0);
+    CHECK_FALSE(has(p, wb::Pressed));
+    button(ctx, w, A::Down, 0, {5,5}); button(ctx, w, A::Up, 0, {5,5});
+    CHECK(p.activations == 1);
+}
+
+TEST_CASE("left-down, right-down, right-up, left-up inside activates once") {
+    using A = wb::PointerAction;
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& p = w.root().add<Probe>(); ctx.update(0);
+    button(ctx, w, A::Down, 0, {5,5});
+    button(ctx, w, A::Down, 1, {5,5});
+    button(ctx, w, A::Up, 1, {5,5});
+    CHECK(p.activations == 0);
+    CHECK(has(p, wb::Pressed));      // the right release did not end the capture
+    button(ctx, w, A::Up, 0, {5,5});
+    CHECK(p.activations == 1);
+    CHECK_FALSE(has(p, wb::Pressed));
+}
+
+TEST_CASE("a left drag with a right chord does not move the capture") {
+    using A = wb::PointerAction;
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& cv = w.root().add<wb::Canvas>();
+    auto& a = place(cv.add<Probe>(), 0, 0, 50, 50);
+    auto& b = place(cv.add<Probe>(), 100, 0, 150, 50);
+    ctx.update(0);
+    button(ctx, w, A::Down, 0, {10,10});
+    button(ctx, w, A::Down, 1, {120,10});    // chord lands over b: must not capture b
+    CHECK(b.got.empty());
+    CHECK_FALSE(has(b, wb::Pressed));
+    button(ctx, w, A::Move, 0, {120,10});
+    CHECK(b.got.empty());
+    button(ctx, w, A::Up, 1, {120,10});
+    button(ctx, w, A::Up, 0, {120,10});      // released outside a: no click
+    CHECK(a.activations == 0); CHECK(b.activations == 0);
+    CHECK_FALSE(has(a, wb::Pressed));
+}
+
+TEST_CASE("a chorded press alone never produces a click") {
+    using A = wb::PointerAction;
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& p = w.root().add<Probe>(); ctx.update(0);
+    button(ctx, w, A::Down, 1, {5,5}); button(ctx, w, A::Down, 2, {5,5});
+    button(ctx, w, A::Up, 2, {5,5}); button(ctx, w, A::Up, 1, {5,5});
+    CHECK(p.activations == 0);
+    CHECK_FALSE(has(p, wb::Pressed));
+}

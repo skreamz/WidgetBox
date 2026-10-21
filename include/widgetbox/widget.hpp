@@ -96,6 +96,12 @@ public:
     std::string_view label() const { return label_; }
     void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
 
+    // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
+    // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
+    // this widget's `focused`; both widgets' Focused state is already updated.
+    void focus();
+    bool hasFocus() const { return (state_ & Focused) != 0; }
+
     // Includes Disabled when the widget is effectively disabled.
     std::uint8_t state() const;
 
@@ -127,6 +133,7 @@ public:
     // teardown (never for widgets outside a window tree). Handlers must not throw (teardown is
     // noexcept, so a throw terminates) and must not add children to a dying widget (debug assert).
     Signal<> destroyed;
+    Signal<> focused, blurred;
 
 protected:
     virtual void paintContent(Painter&) {}
