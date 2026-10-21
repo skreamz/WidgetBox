@@ -66,13 +66,26 @@ public:
     FontMetrics metrics(std::string_view family, float sizeLogical, float scale) override;
     Size measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
                  const TextOptions& opts) override;
+    /// One quad per visible glyph (blank glyphs such as spaces get none), rasterized into R8
+    /// atlas pages at the physical size and snapped so every quad is whole physical px. A size
+    /// above maxRasterPx, or a glyph too big for a page, is rasterized smaller and its quad scaled
+    /// up. `size`, `lineCount` and `elided` match measure() and the layout.
     GlyphRun shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
                    const TextOptions& opts) override;
     void beginFrame() override;
+
+    /// The atlas pages (R8 textures registered with the Context), in creation order.
+    std::size_t pageCount() const;
+    std::span<const TextureId> pages() const;
+    /// Rasterized glyph variants held (face, glyph, size and subpixel position).
+    std::size_t cachedGlyphCount() const;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// Creates a FontSystem, makes it `ctx`'s font provider (owned by the Context) and returns it.
+FontSystem& install(Context& ctx, FontSystemOptions opts = {});
 
 }  // namespace wb::text

@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "face.hpp"
+#include "glyph_atlas.hpp"
+#include "glyph_cache.hpp"
 #include "layout.hpp"
 #include "shaper.hpp"
 #include "widgetbox/text.hpp"
@@ -47,8 +49,10 @@ struct FontSystem::Impl {
     std::vector<Entry> faces;  // index = face index
     std::map<std::string, std::vector<int>, std::less<>> families;
     std::optional<std::string> defaultFamily;  // the first family added
+    detail::GlyphAtlas atlas;
+    detail::GlyphCache cache{atlas};
 
-    Impl(Context& c, FontSystemOptions o) : ctx(c), opts(clampOptions(o)) {
+    Impl(Context& c, FontSystemOptions o) : ctx(c), opts(clampOptions(o)), atlas(c, opts.pageSize) {
         if (FT_Init_FreeType(&ft) != 0) ft = nullptr;
     }
     ~Impl() {
@@ -135,8 +139,58 @@ Size FontSystem::measure(std::string_view utf8, std::string_view family, float s
     return {std::ceil(l.width) / scale, static_cast<float>(l.lineCount) * static_cast<float>(l.metrics.lineHeight) / scale};
 }
 
-GlyphRun FontSystem::shape(std::string_view, std::string_view, float, float, const TextOptions&) { return {}; }
+GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+                           const TextOptions& opts) {
+    const float px = sanitizePx(sizeLogical, scale);
+    const std::vector<int>* indices = impl_->chainIndices(family);
+    if (px == 0 || !indices || indices->empty()) return {};
+    const auto chain = impl_->chain(*indices);
+    const auto l = detail::layoutText(chain, utf8, px, opts.maxWidth * scale, opts.wrap, opts.elide);
+
+    GlyphRun run;
+    run.size = {std::ceil(l.width) / scale,
+                static_cast<float>(l.lineCount) * static_cast<float>(l.metrics.lineHeight) / scale};
+    run.lineCount = l.lineCount;
+    run.elided = l.elided;
+    run.dst.reserve(l.glyphs.size());
+    run.uv.reserve(l.glyphs.size());
+    run.pages.reserve(l.glyphs.size());
+    run.clusters.reserve(l.glyphs.size());
+    for (const auto& g : l.glyphs) {
+        const float fx = std::floor(g.x);
+        const int bucket = std::clamp(static_cast<int>((g.x - fx) * 4.0f), 0, 3);
+        const auto ci = static_cast<std::size_t>(g.chainIndex);
+        const auto& c = impl_->cache.get(*chain[ci], (*indices)[ci], g.glyph, px, bucket, impl_->opts.maxRasterPx);
+        if (!c.slot) continue;
+        // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
+        // (k == 1 for all but oversized glyphs, so then nothing is rounded but dy).
+        const float k = px / c.rasterPx;
+        const float x = fx + std::round(static_cast<float>(c.left) * k);
+        const float y = static_cast<float>(g.baseline) + std::round(g.dy) - std::round(static_cast<float>(c.top) * k);
+        const float w = std::max(1.0f, std::round(static_cast<float>(c.w) * k));
+        const float h = std::max(1.0f, std::round(static_cast<float>(c.h) * k));
+        run.dst.push_back({x / scale, y / scale, w / scale, h / scale});
+        run.uv.push_back(c.slot->uv);
+        run.pages.push_back(c.slot->page);
+        run.clusters.push_back(g.cluster);
+    }
+    run.atlas = run.pages.empty() ? TextureId::Invalid : run.pages.front();
+    return run;
+}
 
 void FontSystem::beginFrame() {}
+
+std::size_t FontSystem::pageCount() const { return impl_->atlas.pages().size(); }
+
+std::span<const TextureId> FontSystem::pages() const { return impl_->atlas.pages(); }
+
+std::size_t FontSystem::cachedGlyphCount() const { return impl_->cache.size(); }
+
+FontSystem& install(Context& ctx, FontSystemOptions opts) {
+    auto fs = std::make_unique<FontSystem>(ctx, opts);
+    FontSystem& ref = *fs;
+    ctx.setFontProvider(std::move(fs));
+    return ref;
+}
 
 }  // namespace wb::text
