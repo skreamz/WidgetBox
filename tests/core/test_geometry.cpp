@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <limits>
 #include <widgetbox/color.hpp>
 #include <widgetbox/geometry.hpp>
 
@@ -35,4 +36,10 @@ TEST_CASE("Color packABGR and withAlpha") {
     CHECK(wb::Color{1,2,3,255}.withAlpha(0.f).a == 0);
     CHECK(wb::Color{1,2,3,0}.withAlpha(1.f).a == 255);
     CHECK(wb::Color{1,2,3,0}.withAlpha(2.f).a == 255);
+}
+TEST_CASE("lerp handles NaN and out-of-range t") {
+    wb::Color a{10, 20, 30, 40}, b{200, 100, 50, 255};
+    CHECK(lerp(a, b, std::numeric_limits<float>::quiet_NaN()) == a);
+    CHECK(lerp(a, b, -1.f) == a);
+    CHECK(lerp(a, b, 2.f) == b);
 }
