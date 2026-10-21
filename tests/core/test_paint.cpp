@@ -312,6 +312,11 @@ TEST_CASE("setWrap and setElide invalidate layout") {
     l.setElide(true); ctx.update(0);
     CHECK(l.elide());
     CHECK(l.bounds().w <= 50 + 1e-3f);
+    auto& dl = ctx.paintWindow(w);
+    auto it = std::ranges::find_if(dl.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
+    REQUIRE(it != dl.commands.end());
+    CHECK(it->indexCount > 0);
+    CHECK(it->indexCount < 9 * 6);  // elided: fewer glyphs than the nine letters
 }
 
 TEST_CASE("vertical overflow pushes a clip") {

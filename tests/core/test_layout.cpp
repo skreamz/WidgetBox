@@ -203,13 +203,14 @@ TEST_CASE("a wrapping Label in a padded Column wraps at the inner width") {
 TEST_CASE("a Row of wrapping Labels measures height at the arranged widths") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,200}});
     auto& row = w.root().add<wb::Row>();
-    auto& a = row.add<wb::Label>("aaa bbb ccc ddd"); a.setWrap(true);
-    auto& b = row.add<wb::Label>("eee fff ggg hhh"); b.setWrap(true);
+    auto& a = row.add<wb::Label>("aaa bbb ccc ddd"); a.setWrap(true); a.layout().crossAlign = wb::Align::Start;
+    auto& b = row.add<wb::Label>("eee fff ggg hhh"); b.setWrap(true); b.layout().crossAlign = wb::Align::Start;
     CHECK(row.measure({100, 1000}).h == doctest::Approx(67.2));  // four lines at 50 wide
     ctx.update(0);
     CHECK(a.bounds().w == doctest::Approx(50));
-    CHECK(a.measure({a.bounds().w, 1000}).h <= row.bounds().h + 1e-3f);
-    CHECK(b.measure({b.bounds().w, 1000}).h <= row.bounds().h + 1e-3f);
+    CHECK(a.bounds().h >= a.measure({a.bounds().w, 1000}).h - 1e-3f);
+    CHECK(b.bounds().h >= b.measure({b.bounds().w, 1000}).h - 1e-3f);
+    CHECK(a.bounds().h == doctest::Approx(67.2));
     auto& dl = ctx.paintWindow(w);
     int texts = 0;
     for (auto& c : dl.commands)
@@ -244,4 +245,18 @@ TEST_CASE("wrapping Labels in Grid and Canvas and under NaN available wrap sanel
     auto& l = col.add<wb::Label>("aaa bbb ccc"); l.setWrap(true);
     CHECK(col.measure({nan, nan}).h == doctest::Approx(16.8));
     CHECK(col.measure({-inf, inf}).h == doctest::Approx(16.8));
+}
+
+TEST_CASE("a wrapping Label with horizontal margins in a Column measures at the reduced width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("aaa bbb ccc ddd"); l.setWrap(true);
+    l.layout().margin = {25, 0, 25, 0};
+    CHECK(col.measure({100, 1000}).h == doctest::Approx(67.2));  // four lines at 50 wide
+    ctx.update(0);
+    CHECK(l.bounds().w == doctest::Approx(50));
+    CHECK(l.bounds().h >= 67.2f - 1e-3f);
+    auto& dl = ctx.paintWindow(w);
+    for (auto& c : dl.commands)
+        if (c.texture == wb::TextureId{1}) CHECK(c.clip.w == doctest::Approx(100));
 }

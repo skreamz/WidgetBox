@@ -64,8 +64,12 @@ std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
         if (!c->visible()) continue;
         const auto& lp = paramsOf(*c);
         Limits l = limitsOf(lp);
-        Size p = preferredOf(*c, avail, l);
         Insets m = cleanInsets(lp.margin);
+        // Measure within the cross extent left after the child's cross margins.
+        Size ca = avail;
+        if (vertical && std::isfinite(ca.w)) ca.w = std::max(0.f, ca.w - m.left - m.right);
+        if (!vertical && std::isfinite(ca.h)) ca.h = std::max(0.f, ca.h - m.top - m.bottom);
+        Size p = preferredOf(*c, ca, l);
         BoxItem it{};
         it.w = c.get();
         it.stretch = clean(lp.stretch);
