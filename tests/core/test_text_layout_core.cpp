@@ -99,11 +99,16 @@ TEST_CASE("splitParagraphs hostile input") {
 TEST_CASE("breakLines edge clusters and tiling") {
     std::vector<wb::detail::Cluster> z{{0, 1, false}, {1, 0, false}, {2, 1, false}};
     auto lz = wb::detail::breakLines(z, 1, true);
-    CHECK(lz.size() >= 1);
+    REQUIRE(lz.size() == 2);
+    CHECK((lz[0].first == 0 && lz[0].last == 2 && lz[0].width == 1));
+    CHECK((lz[1].first == 2 && lz[1].last == 3 && lz[1].width == 1));
     auto sp = wb::detail::breakLines(cl("     "), 2, true);
     for (auto& l : sp) CHECK(l.width == 0);
     auto lead = wb::detail::breakLines(cl("  abc"), 2, true);
-    CHECK(lead[0].first == 0);
+    REQUIRE(lead.size() == 3);
+    CHECK((lead[0].first == 0 && lead[0].last == 2 && lead[0].width == 0));
+    CHECK((lead[1].first == 2 && lead[1].last == 4 && lead[1].width == 2));
+    CHECK((lead[2].first == 4 && lead[2].last == 5 && lead[2].width == 1));
     for (auto text : {"  abc def  ", "     ", "aaaaaaaaaaaa", "a b c d e f", ""}) {
         auto c = cl(text);
         for (float w : {-1.0f, 0.0f, 0.5f, 1.0f, 2.0f, 3.5f, 5.0f, 100.0f}) {
