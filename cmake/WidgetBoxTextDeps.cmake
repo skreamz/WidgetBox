@@ -40,8 +40,10 @@ else()
     FetchContent_MakeAvailable(freetype harfbuzz)
 
     # HarfBuzz's amalgamated source, built without our warning flags and without FreeType glue.
+    find_package(Threads REQUIRED)
     add_library(wb_harfbuzz STATIC "${harfbuzz_SOURCE_DIR}/src/harfbuzz.cc")
     target_include_directories(wb_harfbuzz SYSTEM PUBLIC "${harfbuzz_SOURCE_DIR}/src")
+    target_link_libraries(wb_harfbuzz PUBLIC Threads::Threads)
     set_target_properties(wb_harfbuzz PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
       POSITION_INDEPENDENT_CODE ON)
 

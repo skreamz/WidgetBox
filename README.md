@@ -30,7 +30,7 @@ Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-l
 ## Third-party notices
 
 - Inter 4.1 (embedded font): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
-- HarfBuzz: MIT license.
+- HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
 - FreeType: Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 
 ## License
