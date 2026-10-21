@@ -7,7 +7,8 @@
 
 namespace wb {
 
-enum class TextureId : std::uint32_t { None = 0 };
+// `Invalid` (not `None`): X11 defines a `None` macro.
+enum class TextureId : std::uint32_t { Invalid = 0 };
 
 enum class Effect : std::uint8_t { Solid, Textured, SdfText, Shadow };
 
@@ -26,7 +27,7 @@ struct Vertex {
 // on every side. The backend shader evaluates a blurred rounded rect from these, using vertex
 // positions. Every Shadow draw is its own DrawCmd (they never merge).
 struct DrawCmd {
-    TextureId texture{TextureId::None};
+    TextureId texture{TextureId::Invalid};
     Effect effect{Effect::Solid};
     Rect clip{};
     std::uint32_t indexOffset{}, indexCount{};

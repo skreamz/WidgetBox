@@ -31,10 +31,10 @@ void Context::setRenderer(RendererBackend* r) {
 void Context::setPlatform(PlatformBackend* p) { platform_ = p; }
 
 TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pixels) {
-    if (desc.width <= 0 || desc.height <= 0) return TextureId::None;
+    if (desc.width <= 0 || desc.height <= 0) return TextureId::Invalid;
     const auto expected = static_cast<std::uint64_t>(desc.width) * static_cast<std::uint64_t>(desc.height) *
                           static_cast<std::uint64_t>(bytesPerPixel(desc.format));
-    if (pixels.size() != expected) return TextureId::None;
+    if (pixels.size() != expected) return TextureId::Invalid;
     auto id = static_cast<TextureId>(nextTexture_++);
     auto& t = textures_[id] = {desc, std::vector<std::byte>(pixels.begin(), pixels.end())};
     if (rendererUsable()) renderer_->createTexture(id, t.desc, t.pixels);

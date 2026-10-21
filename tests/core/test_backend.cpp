@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <stdexcept>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -195,13 +196,13 @@ TEST_CASE("setRenderer uploads existing textures and null detaches") {
 TEST_CASE("texture validation") {
     wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
     int base = r.createCalls;
-    CHECK(ctx.createTexture({0, 4, wb::PixelFormat::R8}, bytes(0)) == wb::TextureId::None);
-    CHECK(ctx.createTexture({4, -1, wb::PixelFormat::R8}, bytes(0)) == wb::TextureId::None);
-    CHECK(ctx.createTexture({2, 2, wb::PixelFormat::RGBA8}, bytes(4)) == wb::TextureId::None);
-    CHECK(ctx.createTexture({2, 2, wb::PixelFormat::R8}, bytes(5)) == wb::TextureId::None);
+    CHECK(ctx.createTexture({0, 4, wb::PixelFormat::R8}, bytes(0)) == wb::TextureId::Invalid);
+    CHECK(ctx.createTexture({4, -1, wb::PixelFormat::R8}, bytes(0)) == wb::TextureId::Invalid);
+    CHECK(ctx.createTexture({2, 2, wb::PixelFormat::RGBA8}, bytes(4)) == wb::TextureId::Invalid);
+    CHECK(ctx.createTexture({2, 2, wb::PixelFormat::R8}, bytes(5)) == wb::TextureId::Invalid);
     CHECK(r.createCalls == base);
     auto id = ctx.createTexture({2, 2, wb::PixelFormat::R8}, bytes(4));
-    REQUIRE(id != wb::TextureId::None);
+    REQUIRE(id != wb::TextureId::Invalid);
     int up = r.updateCalls;
     ctx.updateTexture(id, 1, 1, 2, 1, bytes(2));   // out of bounds
     ctx.updateTexture(id, -1, 0, 1, 1, bytes(1));
@@ -231,6 +232,23 @@ TEST_CASE("non-detached windows never reach the platform, no platform means fall
     CHECK_FALSE(host.isFallbackFloating()); CHECK(p.created.empty());
     ctx.setPlatform(nullptr);
     CHECK(ctx.createWindow({.detached = true}).isFallbackFloating());
+}
+TEST_CASE("a throwing platform createWindow leaves no window behind") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& host = ctx.createWindow({});
+    p.throwOnCreate = true;
+    CHECK_THROWS_AS(ctx.createWindow({.detached = true}), std::runtime_error);
+    CHECK(ctx.windows().size() == 1);
+    CHECK(ctx.windows()[0] == &host);
+    CHECK(wb::test::ownedWindows(ctx) == 1);
+    CHECK(p.destroyed.empty());
+    p.throwOnCreate = false;
+    auto& det = ctx.createWindow({.detached = true});
+    CHECK(ctx.windows().size() == 2);
+    CHECK(wb::test::ownedWindows(ctx) == 2);
+    ctx.update(0); ctx.render();
+    ctx.destroyWindow(det);
+    CHECK(p.destroyed.size() == 1);
 }
 TEST_CASE("destroying a platform window destroys it on the platform") {
     wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);

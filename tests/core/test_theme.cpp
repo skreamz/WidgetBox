@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <type_traits>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
@@ -31,6 +32,17 @@ TEST_CASE("selector specificity and matching") {
     CHECK(s.matches("Button", "x", wb::Hovered | wb::Pressed | wb::Focused));
     CHECK_FALSE(s.matches("Button", "x", wb::Hovered));
     CHECK_FALSE(s.matches("Label", "x", wb::Hovered | wb::Pressed));
+}
+
+TEST_CASE("WidgetState flags combine into a state mask without narrowing") {
+    wb::Selector s{"Button", "", wb::Hovered | wb::Pressed};
+    CHECK(s.states == (wb::Hovered | wb::Pressed));
+    wb::WidgetState h = wb::Hovered;  // non-constant operands must not narrow either
+    wb::Selector t{"Button", "", h | wb::Pressed | wb::Focused};
+    CHECK(t.states == 7);
+    static_assert(std::is_same_v<decltype(wb::Hovered | wb::Pressed), std::uint8_t>);
+    static_assert(std::is_same_v<decltype(std::uint8_t{1} | wb::Pressed), std::uint8_t>);
+    static_assert((wb::Hovered | wb::Pressed) == 3);
 }
 
 TEST_CASE("scoped theme applies to subtree only") {

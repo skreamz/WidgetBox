@@ -167,7 +167,7 @@ public:
 
     // Textures live in a CPU-side registry and are forwarded to the renderer. TextureId{1} is a
     // built-in 1x1 white RGBA8 texture (the default font atlas); user ids start at 2.
-    // createTexture returns TextureId::None (registering nothing) for a non-positive size or a
+    // createTexture returns TextureId::Invalid (registering nothing) for a non-positive size or a
     // pixel span that is not width*height*bytesPerPixel. updateTexture ignores an out-of-bounds
     // region or a wrong-size span; destroyTexture ignores unknown ids and id 1.
     TextureId createTexture(TextureDesc desc, std::span<const std::byte> pixels);

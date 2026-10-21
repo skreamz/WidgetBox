@@ -463,7 +463,6 @@ void button(wb::Context& c, wb::Window& w, wb::PointerAction a, int btn, wb::Vec
 }  // namespace
 
 TEST_CASE("only the primary button activates, a right click does not") {
-    using A = wb::PointerAction;
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
     auto& p = w.root().add<Probe>(); ctx.update(0);
     button(ctx, w, A::Down, 1, {5,5}); button(ctx, w, A::Up, 1, {5,5});
@@ -474,7 +473,6 @@ TEST_CASE("only the primary button activates, a right click does not") {
 }
 
 TEST_CASE("left-down, right-down, right-up, left-up inside activates once") {
-    using A = wb::PointerAction;
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
     auto& p = w.root().add<Probe>(); ctx.update(0);
     button(ctx, w, A::Down, 0, {5,5});
@@ -488,7 +486,6 @@ TEST_CASE("left-down, right-down, right-up, left-up inside activates once") {
 }
 
 TEST_CASE("a left drag with a right chord does not move the capture") {
-    using A = wb::PointerAction;
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& cv = w.root().add<wb::Canvas>();
     auto& a = place(cv.add<Probe>(), 0, 0, 50, 50);
@@ -507,7 +504,6 @@ TEST_CASE("a left drag with a right chord does not move the capture") {
 }
 
 TEST_CASE("a chorded press alone never produces a click") {
-    using A = wb::PointerAction;
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
     auto& p = w.root().add<Probe>(); ctx.update(0);
     button(ctx, w, A::Down, 1, {5,5}); button(ctx, w, A::Down, 2, {5,5});
@@ -517,7 +513,6 @@ TEST_CASE("a chorded press alone never produces a click") {
 }
 
 TEST_CASE("a primary release outside the capturer is not a click, even if a chord releases inside") {
-    using A = wb::PointerAction;
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& p = place(w.root().add<wb::Canvas>().add<Probe>(), 0, 0, 50, 50);
     ctx.update(0);

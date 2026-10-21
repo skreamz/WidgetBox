@@ -21,7 +21,7 @@ struct Shadow {
 };
 
 struct NineSlice {
-    TextureId texture{TextureId::None};
+    TextureId texture{TextureId::Invalid};
     Insets slice{};
     Size textureSize{};
 };

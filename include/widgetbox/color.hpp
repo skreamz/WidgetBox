@@ -21,4 +21,7 @@ struct Color {
     friend constexpr bool operator==(Color, Color) = default;
 };
 
+// Also declared at namespace scope so it can be called qualified, as wb::lerp(a, b, t).
+Color lerp(Color a, Color b, float t);
+
 }  // namespace wb

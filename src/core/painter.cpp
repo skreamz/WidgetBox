@@ -113,7 +113,7 @@ void Painter::addQuadPx(Rect px, Rect uv, std::uint32_t color) {
 void Painter::fillRect(Rect r, Color c) {
     Rect px = scaled(r, scale_);
     if (!validRect(px)) return;
-    ensureCmd(TextureId::None, Effect::Solid);
+    ensureCmd(TextureId::Invalid, Effect::Solid);
     addQuadPx(px, {}, c.packABGR());
 }
 
@@ -122,7 +122,7 @@ void Painter::fillPolygon(const std::vector<Vec2>& pts, float insetPx, Color c) 
     if (n < 3) return;
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
     const auto normals = outwardNormals(pts);
-    ensureCmd(TextureId::None, Effect::Solid);
+    ensureCmd(TextureId::Invalid, Effect::Solid);
     const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
     for (std::size_t i = 0; i < n; ++i) addVertex(pts[i] - normals[i] * insetPx, {}, solid);
     for (std::size_t i = 0; i < n; ++i) addVertex(pts[i] + normals[i] * kFringe, {}, clear);
@@ -162,7 +162,7 @@ void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
     const float offs[4] = {-(hw + kFringe), -(hw - kFringe), hw - kFringe, hw + kFringe};
     const std::uint32_t cols[4] = {clear, solid, solid, clear};
-    ensureCmd(TextureId::None, Effect::Solid);
+    ensureCmd(TextureId::Invalid, Effect::Solid);
     const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
     const std::uint32_t N = static_cast<std::uint32_t>(n);
     for (int ring = 0; ring < 4; ++ring)
@@ -182,7 +182,7 @@ void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {
     Rect px = scaled({r.x + offset.x, r.y + offset.y, r.w, r.h}, scale_);
     if (!validRect(px) || !std::isfinite(radius) || !std::isfinite(blur)) return;
     const float radiusPx = std::max(radius, 0.f) * scale_, blurPx = std::max(blur, 0.f) * scale_;
-    ensureCmd(TextureId::None, Effect::Shadow);
+    ensureCmd(TextureId::Invalid, Effect::Shadow);
     list_->commands.back().shadowParams = {radiusPx, blurPx};
     list_->commands.back().shadowRect = px;
     const float e = 1.5f * blurPx;  // 3 sigma, sigma = blur / 2

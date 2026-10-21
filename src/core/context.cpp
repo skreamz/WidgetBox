@@ -83,16 +83,27 @@ Context::~Context() {
 
 Window& Context::createWindow(WindowDesc desc) {
     auto id = static_cast<WindowId>(nextId_++);
-    windows_.push_back(std::unique_ptr<Window>(new Window(*this, id, desc)));
-    Window* w = windows_.back().get();
+    auto owned = std::unique_ptr<Window>(new Window(*this, id, desc));
+    Window* w = owned.get();
+    // Reserve first so registering the window cannot throw after the platform window exists.
+    windows_.reserve(windows_.size() + 1);
+    windowPtrs_.reserve(windowPtrs_.size() + 1);
     if (desc.detached) {
         if (platform_ && platform_->supportsMultipleWindows()) {
+            try {
+                platform_->createWindow(id, desc);
+            } catch (...) {
+                // Roll back: the window was never registered, so only its tree needs tearing down.
+                DispatchGuard guard(*this);
+                owned->teardown();
+                throw;
+            }
             w->platformWindow_ = true;
-            platform_->createWindow(id, desc);
         } else {
             w->fallbackFloating_ = true;
         }
     }
+    windows_.push_back(std::move(owned));
     windowPtrs_.push_back(w);
     requestRedraw();
     return *w;

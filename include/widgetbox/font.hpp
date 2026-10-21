@@ -10,7 +10,7 @@ namespace wb {
 
 // `dst` rects are relative to the text origin, in logical units.
 struct GlyphRun {
-    TextureId atlas{TextureId::None};
+    TextureId atlas{TextureId::Invalid};
     Effect effect{Effect::Textured};
     std::vector<Rect> dst;
     std::vector<Rect> uv;

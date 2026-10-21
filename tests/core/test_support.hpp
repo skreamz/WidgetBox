@@ -1,6 +1,8 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,11 +15,13 @@ namespace wb {
 struct TestAccess {
     static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
+    static std::size_t ownedWindows(const Context& c) { return c.windows_.size(); }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }
+inline std::size_t ownedWindows(const Context& c) { return TestAccess::ownedWindows(c); }
 
 // Records every call. Draw lists are deep-copied so they can be inspected after render returns.
 struct RecordingRenderer : RendererBackend {
@@ -70,12 +74,16 @@ struct RecordingRenderer : RendererBackend {
 
 struct FakePlatform : PlatformBackend {
     bool multi = true;
+    bool throwOnCreate = false;
     std::vector<WindowId> created, destroyed;
     std::string clipboard;
     Cursor cursor = Cursor::Arrow;
 
     bool supportsMultipleWindows() const override { return multi; }
-    void createWindow(WindowId id, const WindowDesc&) override { created.push_back(id); }
+    void createWindow(WindowId id, const WindowDesc&) override {
+        if (throwOnCreate) throw std::runtime_error("createWindow failed");
+        created.push_back(id);
+    }
     void destroyWindow(WindowId id) override { destroyed.push_back(id); }
     void setWindowRect(WindowId, Rect) override {}
     void setWindowTitle(WindowId, std::string_view) override {}

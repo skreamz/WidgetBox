@@ -29,13 +29,13 @@ struct Rect {
     }
     constexpr Rect inset(Insets i) const {
         return {x + i.left, y + i.top,
-                std::max(0.f, w - i.left - i.right),
-                std::max(0.f, h - i.top - i.bottom)};
+                (std::max)(0.f, w - i.left - i.right),
+                (std::max)(0.f, h - i.top - i.bottom)};
     }
     constexpr Rect intersect(Rect o) const {
-        float x0 = std::max(x, o.x), y0 = std::max(y, o.y);
-        float x1 = std::min(x + w, o.x + o.w), y1 = std::min(y + h, o.y + o.h);
-        return {x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};
+        float x0 = (std::max)(x, o.x), y0 = (std::max)(y, o.y);
+        float x1 = (std::min)(x + w, o.x + o.w), y1 = (std::min)(y + h, o.y + o.h);
+        return {x0, y0, (std::max)(0.f, x1 - x0), (std::max)(0.f, y1 - y0)};
     }
     constexpr Vec2 center() const { return {x + w * 0.5f, y + h * 0.5f}; }
     constexpr bool empty() const { return w <= 0.f || h <= 0.f; }

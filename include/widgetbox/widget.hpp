@@ -28,6 +28,14 @@ enum WidgetState : std::uint8_t {
     Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16
 };
 
+// Combining flags yields a std::uint8_t mask (as Selector::states takes), never a narrowing int.
+constexpr std::uint8_t operator|(WidgetState a, WidgetState b) {
+    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+}
+constexpr std::uint8_t operator|(std::uint8_t a, WidgetState b) {
+    return static_cast<std::uint8_t>(a | static_cast<std::uint8_t>(b));
+}
+
 enum class Align { Start, Center, End, Fill };
 
 // Fractions of the parent rect (as in Godot).

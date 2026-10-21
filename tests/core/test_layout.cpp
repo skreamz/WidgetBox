@@ -12,7 +12,7 @@
 namespace {
 struct Fixed : wb::Widget {
     wb::Size s;
-    explicit Fixed(wb::Size s) : s(s) {}
+    explicit Fixed(wb::Size size) : s(size) {}
     wb::Size measure(wb::Size) override { return s; }
 };
 bool sane(wb::Rect r) {

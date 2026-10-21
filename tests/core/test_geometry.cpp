@@ -43,3 +43,7 @@ TEST_CASE("lerp handles NaN and out-of-range t") {
     CHECK(lerp(a, b, -1.f) == a);
     CHECK(lerp(a, b, 2.f) == b);
 }
+TEST_CASE("Color lerp can be called qualified") {
+    const wb::Color a{0, 0, 0, 255}, b{200, 100, 50, 255};
+    CHECK(wb::lerp(a, b, 0.5f) == wb::Color{100, 50, 25, 255});
+}
