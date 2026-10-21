@@ -65,12 +65,25 @@ void Widget::removeNow() {
 void Widget::setVisible(bool v) {
     if (visible_ == v) return;
     visible_ = v;
+    if (!v) notifyUnavailable();
     invalidateLayout();
 }
 
 void Widget::setEnabled(bool e) {
     if (enabled_ == e) return;
     enabled_ = e;
+    if (!e) notifyUnavailable();
+    invalidatePaint();
+}
+
+void Widget::notifyUnavailable() {
+    if (window_) window_->onSubtreeUnavailable(*this);
+}
+
+void Widget::setStateFlag(std::uint8_t flag, bool on) {
+    auto next = static_cast<std::uint8_t>(on ? state_ | flag : state_ & ~flag);
+    if (next == state_) return;
+    state_ = next;
     invalidatePaint();
 }
 

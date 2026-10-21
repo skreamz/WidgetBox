@@ -1,0 +1,452 @@
+#include <doctest/doctest.h>
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+auto click(wb::Context& c, wb::Window& w, wb::Vec2 p) {
+    c.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, p});
+    c.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, p});
+    c.update(0);
+}
+
+void pointer(wb::Context& c, wb::Window& w, wb::PointerAction a, wb::Vec2 p,
+             wb::PointerType t = wb::PointerType::Mouse, std::uint64_t id = 0) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, t, p, 0, id});
+    c.update(0);
+}
+
+bool has(const wb::Widget& w, std::uint8_t flag) { return (w.state() & flag) != 0; }
+
+// Places a Canvas child at the window-relative rect (x0, y0)-(x1, y1).
+template <class T>
+T& place(T& w, float x0, float y0, float x1, float y1) {
+    w.layout().offsets = {x0, y0, x1, y1};
+    return w;
+}
+
+// Records the pointer actions it receives; counts activations.
+struct Probe : wb::Widget {
+    std::vector<wb::PointerAction> got;
+    int scrolls = 0;
+    int activations = 0;
+    bool consume = false;
+    std::function<void(const wb::PointerEvent&)> onPointer;
+    std::function<void()> onActivate;
+
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* p = std::get_if<wb::PointerEvent>(&e)) {
+            got.push_back(p->action);
+            if (onPointer) onPointer(*p);
+        } else if (std::holds_alternative<wb::ScrollEvent>(e)) {
+            ++scrolls;
+        }
+        return consume;
+    }
+
+protected:
+    void activate() override {
+        ++activations;
+        if (onActivate) onActivate();
+    }
+};
+
+using A = wb::PointerAction;
+
+}  // namespace
+
+// ---- From the brief ----
+
+TEST_CASE("onClick fires on press+release inside") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    int n = 0; auto& b = w.root().add<wb::Canvas>().add<wb::Button>("OK");
+    b.layout().offsets = {10,10,110,40};
+    b.onClick([&]{ ++n; });
+    ctx.update(0); click(ctx, w, {20,20});
+    CHECK(n == 1);
+}
+TEST_CASE("release outside cancels click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    int n = 0; auto& b = w.root().add<wb::Button>("OK"); b.onClick([&]{ ++n; });
+    ctx.update(0);
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {5,5}});
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {500,500}});
+    ctx.update(0); CHECK(n == 0);
+}
+TEST_CASE("disabled button blocks but does not click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    int under = 0, n = 0;
+    auto& back = w.root().add<wb::Button>("back"); back.onClick([&]{ ++under; });
+    auto& b = w.root().add<wb::Button>("front"); b.onClick([&]{ ++n; }); b.setEnabled(false);
+    ctx.update(0); click(ctx, w, {5,5});
+    CHECK(n == 0); CHECK(under == 0);
+}
+TEST_CASE("button removing itself (and its parent) in onClick is safe") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& panel = w.root().add<wb::Panel>();
+    auto& b = panel.add<wb::Button>("x");
+    b.onClick([&]{ b.remove(); panel.remove(); });
+    ctx.update(0); click(ctx, w, {20,20});
+    CHECK(w.root().children().empty());
+    click(ctx, w, {20,20});   // no crash on stale hover/capture
+}
+TEST_CASE("hover state set and cleared; disabling hovered clears it") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {5,5}}); ctx.update(0);
+    CHECK((b.state() & wb::Hovered) != 0);
+    b.setEnabled(false);
+    CHECK((b.state() & wb::Hovered) == 0);
+}
+TEST_CASE("events are per window") {
+    wb::Context ctx; auto& w1 = ctx.createWindow({.size{100,100}}); auto& w2 = ctx.createWindow({.size{100,100}});
+    int n1 = 0, n2 = 0;
+    w1.root().add<wb::Button>("a").onClick([&]{ ++n1; });
+    w2.root().add<wb::Button>("b").onClick([&]{ ++n2; });
+    ctx.update(0); click(ctx, w2, {5,5});
+    CHECK(n1 == 0); CHECK(n2 == 1);
+}
+
+// ---- Button ----
+
+TEST_CASE("Button: typeName, role, focusable, onClick chains, setText") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    int n = 0;
+    auto& b = w.root().add<wb::Button>("OK").onClick([&]{ ++n; }).onClick([&]{ n += 10; });
+    CHECK(b.typeName() == "Button");
+    CHECK(b.role() == wb::Role::Button);
+    CHECK(b.focusable());
+    CHECK(b.text() == "OK");
+    CHECK(&b.setText("Cancel") == &b);
+    CHECK(b.text() == "Cancel");
+    ctx.update(0); click(ctx, w, {5,5});
+    CHECK(n == 11);
+    CHECK(b.clicked.size() == 2);
+}
+TEST_CASE("Button measures label plus padding and lays the label out in its content box") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& b = row.add<wb::Button>("Hello");
+    b.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    const wb::Insets pad = b.style().padding;
+    REQUIRE(pad.left == 12); REQUIRE(pad.top == 6);
+    CHECK(b.bounds().w == doctest::Approx(5 * 0.6f * 14 + 24));
+    CHECK(b.bounds().h == doctest::Approx(1.2f * 14 + 12));
+    REQUIRE(b.children().size() == 1);
+    auto& label = *b.children()[0];
+    CHECK(label.typeName() == "Label");
+    CHECK_FALSE(label.hitTestVisible());
+    CHECK(label.bounds().x == doctest::Approx(b.bounds().x + 12));
+    CHECK(label.bounds().y == doctest::Approx(b.bounds().y + 6));
+    CHECK(label.bounds().w == doctest::Approx(5 * 0.6f * 14));
+}
+TEST_CASE("clicking on the Button's label text lands on the Button") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,100}});
+    int n = 0; auto& b = w.root().add<wb::Row>().add<wb::Button>("Hello");
+    b.onClick([&]{ ++n; });
+    ctx.update(0);
+    click(ctx, w, b.children()[0]->bounds().center());
+    CHECK(n == 1);
+}
+TEST_CASE("Button label paints in the Button's foreground, following its state") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& b = w.root().add<wb::Button>("x");
+    ctx.update(0);
+    auto glyphColor = [&] {
+        auto& dl = ctx.paintWindow(w);
+        for (auto& c : dl.commands)
+            if (c.texture == wb::TextureId{1}) return dl.vertices[dl.indices[c.indexOffset]].color;
+        return 0u;
+    };
+    CHECK(glyphColor() == b.style().foreground.packABGR());
+    b.setEnabled(false);
+    ctx.update(10);  // past any transition
+    CHECK(glyphColor() == b.style().foreground.packABGR());
+    CHECK(b.style().foreground.packABGR() == ctx.theme().tokens().palette.textMuted.packABGR());
+}
+
+// ---- Hit testing ----
+
+TEST_CASE("topmost child wins; a widget under a hidden ancestor is never hit") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& under = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    auto& hidden = place(canvas.add<wb::Canvas>(), 0, 0, 100, 100);
+    auto& over = place(hidden.add<Probe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    click(ctx, w, {5,5});
+    CHECK(over.activations == 1); CHECK(under.activations == 0);
+    hidden.setVisible(false); ctx.update(0);
+    click(ctx, w, {5,5});
+    CHECK(over.activations == 1); CHECK(under.activations == 1);
+}
+TEST_CASE("a widget that is not hit-test visible is skipped but its children are tested") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& under = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    auto& ghost = place(canvas.add<wb::Canvas>(), 0, 0, 100, 100);
+    ghost.setHitTestVisible(false);
+    CHECK_FALSE(ghost.hitTestVisible());
+    auto& child = place(ghost.add<Probe>(), 50, 0, 100, 100);
+    ctx.update(0);
+    click(ctx, w, {10,10});
+    click(ctx, w, {60,10});
+    CHECK(under.activations == 1); CHECK(child.activations == 1);
+}
+TEST_CASE("disabled widget blocks the widget underneath and receives no events") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& under = w.root().add<Probe>();
+    auto& over = w.root().add<Probe>(); over.setEnabled(false);
+    ctx.update(0);
+    click(ctx, w, {5,5});
+    pointer(ctx, w, A::Move, {6,6});
+    CHECK(over.got.empty()); CHECK(under.got.empty());
+    CHECK_FALSE(has(over, wb::Hovered)); CHECK_FALSE(has(under, wb::Hovered));
+}
+TEST_CASE("clicking empty space hits nothing (the window root is not a target)") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    ctx.update(0);
+    click(ctx, w, {5,5});
+    CHECK_FALSE(has(w.root(), wb::Hovered));
+    CHECK_FALSE(has(w.root(), wb::Pressed));
+}
+
+// ---- Hover / capture / pressed ----
+
+TEST_CASE("Down presses and captures; Up releases; Move and Up go to the capturer") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<Probe>(), 0, 0, 50, 50);
+    auto& b = place(canvas.add<Probe>(), 100, 0, 150, 50);
+    ctx.update(0);
+    pointer(ctx, w, A::Down, {10,10});
+    CHECK(has(a, wb::Pressed)); CHECK(has(a, wb::Hovered));
+    pointer(ctx, w, A::Move, {110,10});
+    CHECK(b.got.empty());
+    CHECK_FALSE(has(b, wb::Hovered));   // hover only applies to the capturer while captured
+    CHECK_FALSE(has(a, wb::Hovered));   // pointer is outside the capturer
+    CHECK(has(a, wb::Pressed));
+    pointer(ctx, w, A::Move, {20,20});
+    CHECK(has(a, wb::Hovered));
+    pointer(ctx, w, A::Up, {20,20});
+    CHECK_FALSE(has(a, wb::Pressed)); CHECK(has(a, wb::Hovered));
+    CHECK(a.got == std::vector{A::Down, A::Move, A::Move, A::Up});
+    CHECK(a.activations == 1);
+    // A plain move now goes to the widget under the pointer.
+    pointer(ctx, w, A::Move, {110,10});
+    CHECK(has(b, wb::Hovered)); CHECK_FALSE(has(a, wb::Hovered));
+    CHECK(b.got == std::vector{A::Move});
+}
+TEST_CASE("Cancel releases capture without a click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = w.root().add<Probe>(); ctx.update(0);
+    pointer(ctx, w, A::Down, {5,5});
+    pointer(ctx, w, A::Cancel, {5,5});
+    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK(p.activations == 0);
+    CHECK(p.got == std::vector{A::Down, A::Cancel});
+    pointer(ctx, w, A::Up, {5,5});   // no capture: an ordinary Up, no click
+    CHECK(p.activations == 0);
+}
+TEST_CASE("Leave clears hover") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
+    pointer(ctx, w, A::Move, {5,5});
+    REQUIRE(has(b, wb::Hovered));
+    pointer(ctx, w, A::Leave, {});
+    CHECK_FALSE(has(b, wb::Hovered));
+}
+TEST_CASE("hover changes drive the Button's style transition") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
+    auto normal = b.style().background;
+    pointer(ctx, w, A::Move, {5,5});
+    ctx.update(10);
+    CHECK(b.style().background.packABGR() != normal.packABGR());
+}
+
+// ---- Bubbling ----
+
+TEST_CASE("unhandled pointer and scroll events bubble to the parent") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& parent = w.root().add<Probe>();
+    auto& child = parent.add<Probe>();
+    ctx.update(0);
+    child.arrange({0, 0, 50, 50});
+    ctx.queueEvent(w.id(), wb::ScrollEvent{{5,5}, {0,1}});
+    pointer(ctx, w, A::Down, {5,5});
+    CHECK(child.got == std::vector{A::Down}); CHECK(parent.got == std::vector{A::Down});
+    CHECK(child.scrolls == 1); CHECK(parent.scrolls == 1);
+    child.consume = true;
+    pointer(ctx, w, A::Up, {5,5});
+    CHECK(child.got == std::vector{A::Down, A::Up}); CHECK(parent.got == std::vector{A::Down});
+    CHECK(child.activations == 1); CHECK(parent.activations == 0);
+}
+
+// ---- Removing, hiding, disabling ----
+
+TEST_CASE("hiding an ancestor of the captured widget clears pressed/hover and drops the capture") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& box = w.root().add<wb::Canvas>();
+    auto& p = place(box.add<Probe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    pointer(ctx, w, A::Down, {5,5});
+    REQUIRE(has(p, wb::Pressed)); REQUIRE(has(p, wb::Hovered));
+    box.setVisible(false);
+    CHECK_FALSE(has(p, wb::Pressed)); CHECK_FALSE(has(p, wb::Hovered));
+    box.setVisible(true); ctx.update(0);
+    pointer(ctx, w, A::Move, {6,6});
+    pointer(ctx, w, A::Up, {6,6});
+    CHECK(p.got == std::vector{A::Down});   // dropped until the next Down
+    CHECK(p.activations == 0);
+    CHECK_FALSE(has(p, wb::Hovered));
+    click(ctx, w, {5,5});
+    CHECK(p.activations == 1);
+}
+TEST_CASE("disabling an ancestor of the captured widget drops the capture") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& box = w.root().add<wb::Canvas>();
+    auto& p = place(box.add<Probe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    pointer(ctx, w, A::Down, {5,5});
+    box.setEnabled(false);
+    CHECK_FALSE(has(p, wb::Pressed)); CHECK_FALSE(has(p, wb::Hovered));
+    box.setEnabled(true);
+    pointer(ctx, w, A::Up, {5,5});
+    CHECK(p.activations == 0);
+    CHECK(p.got == std::vector{A::Down});
+}
+TEST_CASE("destroying the captured, hovered widget mid-drag is safe; its pointer is dropped") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& doomed = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    auto& other = place(canvas.add<Probe>(), 100, 0, 200, 100);
+    ctx.update(0);
+    pointer(ctx, w, A::Down, {5,5});
+    doomed.remove();   // immediate: not dispatching
+    pointer(ctx, w, A::Move, {150,5});
+    pointer(ctx, w, A::Up, {150,5});
+    CHECK(other.got.empty());   // the dropped capture swallows Move and Up
+    CHECK(other.activations == 0);
+    pointer(ctx, w, A::Move, {150,5});
+    CHECK(has(other, wb::Hovered));
+    click(ctx, w, {150,5});
+    CHECK(other.activations == 1);
+}
+TEST_CASE("removing the widget from its Down handler is safe and suppresses the click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = w.root().add<Probe>();
+    bool gone = false; p.destroyed.connect([&]{ gone = true; });
+    p.onPointer = [&](const wb::PointerEvent& e) {
+        if (e.action == A::Down) { p.remove(); CHECK_FALSE(gone); }
+    };
+    ctx.update(0);
+    click(ctx, w, {5,5});   // Down and Up in the same update: Up must not reach a dead widget
+    CHECK(gone);
+    CHECK(w.root().children().empty());
+}
+TEST_CASE("removing the widget from its Up handler suppresses the click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = w.root().add<Probe>();
+    int activations = 0;
+    p.onPointer = [&](const wb::PointerEvent& e) {
+        if (e.action == A::Up) { activations = p.activations; p.remove(); }
+    };
+    p.onActivate = [&] { ++activations; };
+    ctx.update(0);
+    click(ctx, w, {5,5});
+    CHECK(activations == 0);
+    CHECK(w.root().children().empty());
+}
+TEST_CASE("disabling the widget from its Up handler suppresses the click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = w.root().add<Probe>();
+    p.onPointer = [&](const wb::PointerEvent& e) { if (e.action == A::Up) p.setEnabled(false); };
+    ctx.update(0);
+    click(ctx, w, {5,5});
+    CHECK(p.activations == 0);
+    CHECK_FALSE(has(p, wb::Pressed));
+}
+TEST_CASE("destroying the window from onClick is safe; later events for it are dropped") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto id = w.id();
+    int n = 0;
+    w.root().add<wb::Button>("x").onClick([&]{ ++n; ctx.destroyWindow(w); });
+    ctx.update(0);
+    ctx.queueEvent(id, wb::PointerEvent{A::Down, {}, {5,5}});
+    ctx.queueEvent(id, wb::PointerEvent{A::Up, {}, {5,5}});
+    ctx.queueEvent(id, wb::PointerEvent{A::Down, {}, {5,5}});
+    ctx.queueEvent(id, wb::PointerEvent{A::Up, {}, {5,5}});
+    ctx.update(0);
+    CHECK(n == 1);
+    CHECK(ctx.windows().empty());
+    ctx.queueEvent(id, wb::PointerEvent{A::Move, {}, {5,5}});
+    ctx.queueEvent(wb::WindowId{999}, wb::PointerEvent{A::Move, {}, {5,5}});
+    ctx.update(0);
+}
+TEST_CASE("events run in queue order before posted jobs") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    std::string order;
+    auto& p = w.root().add<Probe>();
+    p.onPointer = [&](const wb::PointerEvent& e) { order += e.action == A::Down ? 'd' : 'u'; };
+    ctx.update(0);
+    ctx.post([&]{ order += 'j'; });
+    ctx.queueEvent(w.id(), wb::PointerEvent{A::Down, {}, {5,5}});
+    ctx.queueEvent(w.id(), wb::PointerEvent{A::Up, {}, {5,5}});
+    ctx.update(0);
+    CHECK(order == "duj");
+}
+
+// ---- Multiple pointers ----
+
+TEST_CASE("each pointerId has its own capture") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    auto& b = place(canvas.add<Probe>(), 100, 0, 200, 100);
+    ctx.update(0);
+    const auto T = wb::PointerType::Touch;
+    pointer(ctx, w, A::Down, {10,10}, T, 1);
+    pointer(ctx, w, A::Down, {110,10}, T, 2);
+    CHECK(has(a, wb::Pressed)); CHECK(has(b, wb::Pressed));
+    pointer(ctx, w, A::Up, {110,10}, T, 2);
+    CHECK(b.activations == 1); CHECK(a.activations == 0);
+    CHECK(has(a, wb::Pressed)); CHECK_FALSE(has(b, wb::Pressed));
+    pointer(ctx, w, A::Up, {10,10}, T, 1);
+    CHECK(a.activations == 1);
+    CHECK_FALSE(has(a, wb::Pressed));
+}
+TEST_CASE("a widget captured by two pointers stays pressed until both release") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = w.root().add<Probe>(); ctx.update(0);
+    const auto T = wb::PointerType::Touch;
+    pointer(ctx, w, A::Down, {10,10}, T, 1);
+    pointer(ctx, w, A::Down, {20,20}, T, 2);
+    pointer(ctx, w, A::Up, {10,10}, T, 1);
+    CHECK(has(p, wb::Pressed));
+    pointer(ctx, w, A::Up, {20,20}, T, 2);
+    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK(p.activations == 2);
+}
+TEST_CASE("touch sets hover only while down; touch moves without contact do not hover") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = w.root().add<Probe>(); ctx.update(0);
+    const auto T = wb::PointerType::Touch;
+    pointer(ctx, w, A::Move, {10,10}, T, 7);
+    CHECK_FALSE(has(p, wb::Hovered));
+    pointer(ctx, w, A::Down, {10,10}, T, 7);
+    CHECK(has(p, wb::Hovered));
+    pointer(ctx, w, A::Up, {10,10}, T, 7);
+    CHECK_FALSE(has(p, wb::Hovered));
+    CHECK(p.activations == 1);
+    pointer(ctx, w, A::Move, {10,10}, wb::PointerType::Pen, 3);
+    CHECK(has(p, wb::Hovered));
+}

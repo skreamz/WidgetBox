@@ -74,11 +74,18 @@ public:
 
     Rect bounds() const { return bounds_; }  // logical, window-relative
 
+    // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
+    // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
+    // capture state for it and its descendants.
     void setVisible(bool v);
     bool visible() const { return visible_; }
     // enabled() is effective: false if any ancestor is disabled.
     void setEnabled(bool e);
     bool enabled() const;
+
+    // Hit-testing skips a widget that is not hit-test visible, but still tests its children.
+    void setHitTestVisible(bool v) { hitTestVisible_ = v; }
+    bool hitTestVisible() const { return hitTestVisible_; }
 
     // A different tag re-resolves the style without animating.
     void setTag(std::string t);
@@ -123,6 +130,9 @@ public:
 
 protected:
     virtual void paintContent(Painter&) {}
+    // Called by the input router when a click completes (pointer Down, then Up inside this
+    // widget, with the same pointer captured throughout).
+    virtual void activate() {}
     // Children are clipped to bounds() while painting.
     virtual bool clipsChildren() const { return false; }
 
@@ -137,6 +147,9 @@ private:
     void setWindow(Window* w);
     void removeNow();
     void setState(std::uint8_t s) { state_ = s; }
+    void setStateFlag(std::uint8_t flag, bool on);
+    // Tells the window that this subtree can no longer be hovered, pressed or captured.
+    void notifyUnavailable();
     void snapStyle() const;
     // Starts a transition when the state changed, then advances it. Returns true while animating.
     bool updateStyle(float dt);
@@ -152,6 +165,7 @@ private:
     bool visible_ = true;
     bool enabled_ = true;
     bool dying_ = false;
+    bool hitTestVisible_ = true;
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
     std::string label_;

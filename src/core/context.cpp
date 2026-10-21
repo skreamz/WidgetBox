@@ -11,6 +11,7 @@ bool validScale(float s) { return std::isfinite(s) && s > 0.f; }
 
 class RootWidget final : public Widget {
 public:
+    RootWidget() { setHitTestVisible(false); }  // empty window space is not a pointer target
     // Every visible child fills the whole window.
     void arrange(Rect r) override {
         Widget::arrange(r);
@@ -110,6 +111,7 @@ void Context::update(double dtSeconds) {
     if (draining_) return;
     struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
     draining_ = true;
+    routeEvents();
     {
         // Leaving this scope flushes deferred removals, before layout runs.
         DispatchGuard guard(*this);
@@ -172,8 +174,19 @@ void Context::deferRemove(Widget& w) {
         pendingWidgets_.push_back(&w);
 }
 
-// Called from ~Widget so the pending list never holds a dangling pointer.
-void Context::forget(Widget& w) { std::erase(pendingWidgets_, &w); }
+// Called from ~Widget so neither the pending list nor the window's pointer state holds a
+// dangling pointer.
+void Context::forget(Widget& w) {
+    std::erase(pendingWidgets_, &w);
+    if (w.window_) w.window_->onSubtreeUnavailable(w);
+}
+
+bool Context::removalPending(const Widget& w) const {
+    for (const Widget* x = &w; x; x = x->parent_)
+        if (std::find(pendingWidgets_.begin(), pendingWidgets_.end(), x) != pendingWidgets_.end())
+            return true;
+    return false;
+}
 
 void Context::flushDeferred() {
     if (flushing_) return;

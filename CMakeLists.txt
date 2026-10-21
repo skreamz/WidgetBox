@@ -26,6 +26,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/mono_test_font.cpp
   src/core/widgets.cpp
   src/core/render.cpp
+  src/core/input.cpp
 )
 
 add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})

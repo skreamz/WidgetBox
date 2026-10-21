@@ -4,10 +4,12 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/draw.hpp"
+#include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/theme.hpp"
@@ -41,6 +43,24 @@ private:
 
     void teardown() noexcept;
 
+    // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
+    struct PointerCapture {
+        std::uint64_t pointerId;
+        Widget* widget;  // null: dropped; this pointer's events are ignored until its next Down
+    };
+    void routeEvent(const Event& e);
+    void routePointer(const PointerEvent& e);
+    Widget* hitTest(Vec2 p) const;
+    static Widget* hitTest(Widget& w, Vec2 p);
+    // Offers e to target, then to each ancestor until one returns true.
+    static void dispatch(Widget* target, const Event& e);
+    std::vector<PointerCapture>::iterator findCapture(std::uint64_t pointerId);
+    void setHover(Widget* w, std::uint64_t pointerId);
+    void refreshPressed(Widget& w);
+    // The single place that forgets per-window pointer state for w's subtree, called when w is
+    // hidden, disabled or destroyed.
+    void onSubtreeUnavailable(Widget& w);
+
     Context* ctx_;
     WindowId id_;
     Size size_;
@@ -50,6 +70,10 @@ private:
     DrawList drawList_;
     Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
     std::unique_ptr<Widget> root_;
+    // One hovered widget per window, set by mouse/pen moves and by touch while down.
+    Widget* hover_ = nullptr;
+    std::uint64_t hoverPointer_ = 0;
+    std::vector<PointerCapture> captures_;
 };
 
 class Context {
@@ -69,6 +93,11 @@ public:
     // A re-entrant update() (called from a job) does nothing. If a job throws, the exception
     // propagates and the jobs not yet run go back to the front of the queue.
     void update(double dtSeconds);
+
+    // Not thread-safe (use post() from other threads). Events are routed in queue order at the
+    // start of the next update(), before posted jobs; events queued while routing wait for the
+    // update after. Events for an unknown or destroyed window are dropped.
+    void queueEvent(WindowId window, Event e);
 
     // Default themes::dark(). A null theme restores the default. Re-resolves every widget
     // without animating and invalidates layout and paint.
@@ -102,6 +131,7 @@ public:
 
 private:
     friend class Widget;
+    friend class Window;
     friend struct TestAccess;
 
     void layoutWindows();
@@ -111,6 +141,9 @@ private:
     void forget(Widget& w);  // widget is being destroyed
     void flushDeferred();
     void destroyWindowNow(Window& w);
+    void routeEvents();
+    // True if w or an ancestor is waiting for a deferred removal.
+    bool removalPending(const Widget& w) const;
 
     // Declared before windows_ so it outlives widget destructors.
     std::vector<Widget*> pendingWidgets_;
@@ -119,6 +152,7 @@ private:
     std::vector<Window*> windowPtrs_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
+    std::vector<std::pair<WindowId, Event>> eventQueue_;
     int dispatchDepth_ = 0;
     bool flushing_ = false;
     bool draining_ = false;
