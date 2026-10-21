@@ -180,7 +180,7 @@ TEST_CASE("a skin paints through nineSlice with its texture") {
     REQUIRE(dl.commands.size() == 1);
     CHECK(dl.commands[0].texture == wb::TextureId{7});
 }
-TEST_CASE("Panel clips children to its bounds; children paint after the parent in order") {
+TEST_CASE("Panel clips children to its bounds, children paint after the parent in order") {
     wb::Context ctx; ctx.setUserScale(2.0f);
     auto& w = ctx.createWindow({.size{200,200}});
     auto& row = w.root().add<wb::Row>();

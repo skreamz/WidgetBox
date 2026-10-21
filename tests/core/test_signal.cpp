@@ -34,7 +34,7 @@ TEST_CASE("Connection outliving its Signal is harmless") {
     CHECK_FALSE(c.connected());
     c.disconnect();
 }
-TEST_CASE("size counts live slots; clear disconnects all") {
+TEST_CASE("size counts live slots, clear disconnects all") {
     wb::Signal<> s; int n = 0;
     auto c = s.connect([&]{ ++n; });
     s.connect([&]{ ++n; });
@@ -80,7 +80,7 @@ TEST_CASE("exception from a slot leaves the signal usable and reclaims slots") {
     CHECK_THROWS(s.emit());
     CHECK(token.use_count() == 1);
 }
-TEST_CASE("Signal is movable; moved-from signal stays usable") {
+TEST_CASE("Signal is movable, moved-from signal stays usable") {
     wb::Signal<> a; int n = 0;
     a.connect([&]{ ++n; });
     wb::Signal<> b = std::move(a);

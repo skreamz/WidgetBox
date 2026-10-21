@@ -58,7 +58,7 @@ TEST_CASE("degenerate input emits nothing and never produces NaN") {
     p.nineSlice(wb::TextureId{1}, {0,0,10,10}, wb::Insets::all(2), {0,0});
     CHECK(dl.vertices.empty()); CHECK(dl.indices.empty()); CHECK(dl.commands.empty());
 }
-TEST_CASE("non-positive radius is a sharp corner; tiny shapes have finite vertices") {
+TEST_CASE("non-positive radius is a sharp corner, tiny shapes have finite vertices") {
     wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
     p.fillRoundedRect({0,0,10,10}, 0, {255,255,255,255});
     p.fillRoundedRect({0,0,10,10}, -3, {255,255,255,255});

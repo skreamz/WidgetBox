@@ -148,7 +148,7 @@ TEST_CASE("detached window asks platform, falls back when unsupported") {
     p.multi = true; auto& w2 = ctx.createWindow({.detached = true});
     CHECK_FALSE(w2.isFallbackFloating()); CHECK(p.created.size() == 1);
 }
-TEST_CASE("non-detached windows never reach the platform; no platform means fallback") {
+TEST_CASE("non-detached windows never reach the platform, no platform means fallback") {
     wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
     auto& host = ctx.createWindow({});
     CHECK_FALSE(host.isFallbackFloating()); CHECK(p.created.empty());

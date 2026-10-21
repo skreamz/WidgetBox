@@ -78,7 +78,7 @@ TEST_CASE("gamepad dpad moves spatially and A activates") {
     pad(ctx, w, B::A, false); CHECK(n == 1);            // release does nothing
 }
 
-TEST_CASE("arrow keys navigate; Enter and Space activate, repeat and key-up do not") {
+TEST_CASE("arrow keys navigate, Enter and Space activate, repeat and key-up do not") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{300,100}});
     auto& row = w.root().add<wb::Row>();
     auto& a = row.add<wb::Button>("a"); auto& b = row.add<wb::Button>("b");
@@ -217,7 +217,7 @@ TEST_CASE("focus() is a no-op for ineligible widgets") {
     CHECK_FALSE(detached.hasFocus());
 }
 
-TEST_CASE("focus signals fire blurred then focused with state already updated; refocus is silent") {
+TEST_CASE("focus signals fire blurred then focused with state already updated, refocus is silent") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& row = w.root().add<wb::Row>();
     auto& a = row.add<wb::Button>("a"); auto& b = row.add<wb::Button>("b");
@@ -243,7 +243,7 @@ TEST_CASE("focus changes request a redraw") {
     CHECK(ctx.needsRedraw());
 }
 
-TEST_CASE("pointer Down focuses a focusable widget; a non-focusable one leaves focus alone") {
+TEST_CASE("pointer Down focuses a focusable widget, a non-focusable one leaves focus alone") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& cv = w.root().add<wb::Canvas>();
     auto& a = cv.add<wb::Button>("a"); auto& b = cv.add<wb::Button>("b");

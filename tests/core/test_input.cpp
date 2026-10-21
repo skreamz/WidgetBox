@@ -97,7 +97,7 @@ TEST_CASE("button removing itself (and its parent) in onClick is safe") {
     CHECK(w.root().children().empty());
     click(ctx, w, {20,20});   // no crash on stale hover/capture
 }
-TEST_CASE("hover state set and cleared; disabling hovered clears it") {
+TEST_CASE("hover state set and cleared, disabling hovered clears it") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
     ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {5,5}}); ctx.update(0);
@@ -175,7 +175,7 @@ TEST_CASE("Button label paints in the Button's foreground, following its state")
 
 // ---- Hit testing ----
 
-TEST_CASE("topmost child wins; a widget under a hidden ancestor is never hit") {
+TEST_CASE("topmost child wins, a widget under a hidden ancestor is never hit") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& canvas = w.root().add<wb::Canvas>();
     auto& under = place(canvas.add<Probe>(), 0, 0, 100, 100);
@@ -221,7 +221,7 @@ TEST_CASE("clicking empty space hits nothing (the window root is not a target)")
 
 // ---- Hover / capture / pressed ----
 
-TEST_CASE("Down presses and captures; Up releases; Move and Up go to the capturer") {
+TEST_CASE("Down presses and captures, Up releases, Move and Up go to the capturer") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& canvas = w.root().add<wb::Canvas>();
     auto& a = place(canvas.add<Probe>(), 0, 0, 50, 50);
@@ -324,7 +324,7 @@ TEST_CASE("disabling an ancestor of the captured widget drops the capture") {
     CHECK(p.activations == 0);
     CHECK(p.got == std::vector{A::Down});
 }
-TEST_CASE("destroying the captured, hovered widget mid-drag is safe; its pointer is dropped") {
+TEST_CASE("destroying the captured, hovered widget mid-drag is safe, its pointer is dropped") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& canvas = w.root().add<wb::Canvas>();
     auto& doomed = place(canvas.add<Probe>(), 0, 0, 100, 100);
@@ -375,7 +375,7 @@ TEST_CASE("disabling the widget from its Up handler suppresses the click") {
     CHECK(p.activations == 0);
     CHECK_FALSE(has(p, wb::Pressed));
 }
-TEST_CASE("destroying the window from onClick is safe; later events for it are dropped") {
+TEST_CASE("destroying the window from onClick is safe, later events for it are dropped") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto id = w.id();
     int n = 0;
@@ -436,7 +436,7 @@ TEST_CASE("a widget captured by two pointers stays pressed until both release") 
     CHECK_FALSE(has(p, wb::Pressed));
     CHECK(p.activations == 2);
 }
-TEST_CASE("touch sets hover only while down; touch moves without contact do not hover") {
+TEST_CASE("touch sets hover only while down, touch moves without contact do not hover") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& p = w.root().add<Probe>(); ctx.update(0);
     const auto T = wb::PointerType::Touch;
@@ -460,7 +460,7 @@ void button(wb::Context& c, wb::Window& w, wb::PointerAction a, int btn, wb::Vec
 }
 }  // namespace
 
-TEST_CASE("only the primary button activates; a right click does not") {
+TEST_CASE("only the primary button activates, a right click does not") {
     using A = wb::PointerAction;
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
     auto& p = w.root().add<Probe>(); ctx.update(0);
