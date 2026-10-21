@@ -70,7 +70,8 @@ void Label::paintContent(Painter& p) {
     }
     GlyphRun run = ctx->fonts().shape(text_, theme().tokens().fontFamily, s.fontSize, p.scale(), opts);
     Vec2 origin{content.x, content.y + (content.h - run.size.h) * 0.5f};
-    bool overflow = run.size.w > content.w || run.size.h > content.h;
+    constexpr float kEps = 1e-3f;
+    bool overflow = run.size.w > content.w + kEps || run.size.h > content.h + kEps;
     if (overflow) p.pushClip(bounds());
     p.glyphRun(run, origin, color);
     if (overflow) p.popClip();

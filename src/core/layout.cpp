@@ -12,6 +12,10 @@ constexpr float kInf = std::numeric_limits<float>::infinity();
 
 // NaN, infinite and negative values all become 0.
 float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+// An available size: NaN and any infinity mean unbounded (+inf); negatives become 0.
+float availOf(float v) { return std::isfinite(v) ? std::max(v, 0.f) : kInf; }
+// Available size minus padding, clamped at 0; unbounded stays unbounded.
+float availInner(float v, float pad) { return std::isfinite(v) ? std::max(0.f, v - pad) : kInf; }
 float cleanMax(float v) { return std::isnan(v) ? kInf : std::max(v, 0.f); }
 float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
 Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
@@ -33,7 +37,8 @@ Limits limitsOf(const LayoutParams& lp) {
 
 Size preferredOf(Widget& c, Size avail, const Limits& l) {
     const auto& lp = paramsOf(c);
-    Size p = lp.preferred ? *lp.preferred : c.measure(avail);
+    // A child never gets more room than its own maximum (so wrapping honours maxSize).
+    Size p = lp.preferred ? *lp.preferred : c.measure({std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)});
     return {clampTo(clean(p.w), l.min.w, l.max.w), clampTo(clean(p.h), l.min.h, l.max.h)};
 }
 
@@ -113,14 +118,39 @@ void distribute(std::vector<BoxItem>& items, float free) {
     }
 }
 
+// Shared by measure() and arrange(): height-for-width. Resolves each item's main size with
+// distribute() (preferred sizes when the main axis is unbounded), then re-measures every Row child
+// at that main size and the cross space to get its cross size.
+std::vector<BoxItem> resolveBox(Widget& self, bool vertical, Size inner, float gap) {
+    auto items = gatherBox(self, vertical, inner);
+    float innerMain = vertical ? inner.h : inner.w;
+    float innerCross = vertical ? inner.w : inner.h;
+    if (items.empty()) return items;
+    if (std::isfinite(innerMain)) {
+        float used = gap * static_cast<float>(items.size() - 1);
+        for (auto& it : items) used += it.pref + it.lead + it.trail;
+        distribute(items, innerMain - used);
+    }
+    // A Column's children were already measured at the full cross width, so only a Row needs this.
+    if (!vertical) {
+        for (auto& it : items) {
+            const auto& lp = paramsOf(*it.w);
+            if (lp.preferred) continue;
+            float crossAvail = std::isfinite(innerCross) ? std::max(0.f, innerCross - it.crossLead - it.crossTrail) : kInf;
+            Size p = preferredOf(*it.w, {it.size, crossAvail}, limitsOf(lp));
+            it.cross = p.h;
+        }
+    }
+    return items;
+}
+
 }  // namespace
 
 Size BoxLayout::measure(Size available) {
     Insets pad = cleanInsets(padding_);
-    // Available minus padding, clamped at 0; an unbounded (+inf) axis stays unbounded.
-    auto inner = [](float a, float p) { return a == kInf ? kInf : std::max(0.f, clean(a) - p); };
-    auto items = gatherBox(*this, vertical_,
-                           {inner(available.w, pad.left + pad.right), inner(available.h, pad.top + pad.bottom)});
+    auto items = resolveBox(*this, vertical_,
+                            {availInner(available.w, pad.left + pad.right), availInner(available.h, pad.top + pad.bottom)},
+                            clean(spacing_));
     float main = 0, cross = 0;
     for (auto& it : items) {
         main += it.pref + it.lead + it.trail;
@@ -136,14 +166,10 @@ void BoxLayout::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
     Rect inner = r.inset(cleanInsets(padding_));
-    auto items = gatherBox(*this, vertical_, {inner.w, inner.h});
-    if (items.empty()) return;
-    float innerMain = vertical_ ? inner.h : inner.w;
-    float innerCross = vertical_ ? inner.w : inner.h;
     float gap = clean(spacing_);
-    float used = gap * static_cast<float>(items.size() - 1);
-    for (auto& it : items) used += it.pref + it.lead + it.trail;
-    distribute(items, innerMain - used);
+    auto items = resolveBox(*this, vertical_, {inner.w, inner.h}, gap);
+    if (items.empty()) return;
+    float innerCross = vertical_ ? inner.w : inner.h;
 
     float pos = vertical_ ? inner.y : inner.x;
     for (auto& it : items) {
@@ -212,7 +238,7 @@ GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, Size ava
 }  // namespace
 
 Size Grid::measure(Size available) {
-    auto g = gatherGrid(*this, columns_, {clean(available.w), clean(available.h)});
+    auto g = gatherGrid(*this, columns_, {availOf(available.w), availOf(available.h)});
     float w = 0, h = 0;
     for (float v : g.colContent) w += v;
     for (float v : g.rowContent) h += v;
@@ -254,7 +280,7 @@ void Grid::arrange(Rect rect) {
 }
 
 Size Canvas::measure(Size available) {
-    Size avail{clean(available.w), clean(available.h)};
+    Size avail{availOf(available.w), availOf(available.h)};
     float w = 0, h = 0;
     for (auto& c : children()) {
         if (!c->visible()) continue;

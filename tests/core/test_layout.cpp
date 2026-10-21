@@ -199,3 +199,49 @@ TEST_CASE("a wrapping Label in a padded Column wraps at the inner width") {
     CHECK(col.measure({110, 1000}).h == doctest::Approx(33.6));  // 92.4 > 90: two lines
     CHECK(l.measure({1000, 1000}).h == doctest::Approx(16.8));
 }
+
+TEST_CASE("a Row of wrapping Labels measures height at the arranged widths") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,200}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Label>("aaa bbb ccc ddd"); a.setWrap(true);
+    auto& b = row.add<wb::Label>("eee fff ggg hhh"); b.setWrap(true);
+    CHECK(row.measure({100, 1000}).h == doctest::Approx(67.2));  // four lines at 50 wide
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(50));
+    CHECK(a.measure({a.bounds().w, 1000}).h <= row.bounds().h + 1e-3f);
+    CHECK(b.measure({b.bounds().w, 1000}).h <= row.bounds().h + 1e-3f);
+    auto& dl = ctx.paintWindow(w);
+    int texts = 0;
+    for (auto& c : dl.commands)
+        if (c.texture == wb::TextureId{1}) { ++texts; CHECK(c.clip.w == doctest::Approx(100)); }
+    CHECK(texts >= 1);
+}
+
+TEST_CASE("a wrapping Label wraps at its maxSize width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("aaa bbb ccc ddd"); l.setWrap(true); l.layout().maxSize = {60, 1000};
+    CHECK(col.measure({400, 1000}).h == doctest::Approx(33.6));  // "aaa bbb" = 58.8 fits: 2 lines
+    ctx.update(0);
+    CHECK(l.bounds().w <= 60 + 1e-3f);
+    CHECK(l.bounds().h == doctest::Approx(33.6));
+}
+
+TEST_CASE("wrapping Labels in Grid and Canvas and under NaN available wrap sanely") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,200}});
+    auto& g = w.root().add<wb::Grid>();
+    auto& gl = g.add<wb::Label>("aaa bbb ccc"); gl.setWrap(true);
+    auto& cv = w.root().add<wb::Canvas>();
+    auto& cl = cv.add<wb::Label>("aaa bbb ccc"); cl.setWrap(true);
+    CHECK(g.measure({400, 200}).h == doctest::Approx(16.8));
+    CHECK(g.measure({-inf, nan}).h == doctest::Approx(16.8));
+    CHECK(cv.measure({400, 200}).h == doctest::Approx(16.8));
+    CHECK(cv.measure({nan, inf}).h == doctest::Approx(16.8));
+    CHECK(gl.measure({nan, 100}).h == doctest::Approx(16.8));
+    auto& col = w.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("aaa bbb ccc"); l.setWrap(true);
+    CHECK(col.measure({nan, nan}).h == doctest::Approx(16.8));
+    CHECK(col.measure({-inf, inf}).h == doctest::Approx(16.8));
+}

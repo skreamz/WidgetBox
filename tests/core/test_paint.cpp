@@ -283,3 +283,52 @@ TEST_CASE("an overflowing Label clips to its bounds, a fitting one adds no clip"
     auto it2 = std::ranges::find_if(dl2.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
     CHECK(it2->clip.w == doctest::Approx(400));
 }
+
+TEST_CASE("wrap paints multiple lines and wins over elide") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{50,100}});
+    auto& l = w.root().add<wb::Label>("aaa bbb ccc"); l.setWrap(true); l.setElide(true);
+    CHECK(l.measure({50, 100}).h == doctest::Approx(50.4));  // three lines, not elided
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    auto it = std::ranges::find_if(dl.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
+    REQUIRE(it != dl.commands.end());
+    CHECK(it->indexCount == 9 * 6);  // all nine letters, no ellipsis
+    float y0 = dl.vertices[dl.indices[it->indexOffset]].pos.y, y1 = y0;
+    for (unsigned i = 0; i < it->indexCount; ++i) y1 = std::max(y1, dl.vertices[dl.indices[it->indexOffset + i]].pos.y);
+    CHECK(y1 - y0 > 10);
+}
+
+TEST_CASE("setWrap and setElide invalidate layout") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{50,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& l = row.add<wb::Label>("aaa bbb ccc");
+    l.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(l.bounds().h == doctest::Approx(16.8));
+    l.setWrap(true); ctx.update(0);
+    CHECK(l.bounds().h == doctest::Approx(50.4));
+    l.setWrap(false); ctx.update(0);
+    CHECK(l.bounds().h == doctest::Approx(16.8));
+    l.setElide(true); ctx.update(0);
+    CHECK(l.elide());
+    CHECK(l.bounds().w <= 50 + 1e-3f);
+}
+
+TEST_CASE("vertical overflow pushes a clip") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& l = row.add<wb::Label>("Hello"); l.layout().maxSize = {400, 10};
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    auto it = std::ranges::find_if(dl.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
+    REQUIRE(it != dl.commands.end());
+    CHECK(it->clip.h == doctest::Approx(10));
+}
+
+TEST_CASE("elide shapes an elided non-empty run") {
+    wb::Context ctx; ctx.createWindow({.size{50,100}});
+    wb::GlyphRun r = ctx.fonts().shape("Hello world", "Inter", 14, 1.f, {.maxWidth = 50, .wrap = false, .elide = true});
+    CHECK(r.elided);
+    CHECK_FALSE(r.dst.empty());
+    CHECK(r.size.w <= 50 + 1e-3f);
+}
