@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -18,5 +19,24 @@ TEST_CASE("job posted from inside a job runs next update") {
     wb::Context ctx; int order = 0, inner = -1;
     ctx.post([&]{ ctx.post([&]{ inner = ++order; }); });
     ctx.update(0); CHECK(inner == -1);
+    ctx.update(0); CHECK(inner == 1);
+}
+TEST_CASE("exception from a job propagates and unrun jobs are kept in order") {
+    wb::Context ctx; std::vector<int> ran;
+    ctx.post([&]{ ran.push_back(1); });
+    ctx.post([&]{ throw std::runtime_error("boom"); });
+    ctx.post([&]{ ran.push_back(3); });
+    ctx.post([&]{ ran.push_back(4); });
+    CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+    CHECK_FALSE(ctx.dispatching());
+    CHECK(ran == std::vector<int>{1});
+    ctx.post([&]{ ran.push_back(5); });
+    ctx.update(0);
+    CHECK(ran == std::vector<int>{1, 3, 4, 5});
+}
+TEST_CASE("re-entrant update does not drain the queue") {
+    wb::Context ctx; int inner = 0;
+    ctx.post([&]{ ctx.post([&]{ ++inner; }); ctx.update(0); CHECK(inner == 0); });
+    ctx.update(0); CHECK(inner == 0);
     ctx.update(0); CHECK(inner == 1);
 }

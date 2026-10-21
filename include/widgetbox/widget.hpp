@@ -81,6 +81,9 @@ public:
     virtual bool handleEvent(const Event&) { return false; }
     virtual bool focusable() const { return false; }
 
+    // Fires children-first, while the widget is still fully alive (derived parts intact) and
+    // already detached from its parent. remove()/destroyWindow() calls made from a handler are
+    // deferred until the outermost dispatch scope ends. ~Widget itself runs no user code.
     Signal<> destroyed;
 
 private:
@@ -91,6 +94,9 @@ private:
     void attach(std::unique_ptr<Widget> child);
     void setWindow(Window* w);
     void removeNow();
+    void setState(std::uint8_t s) { state_ = s; }
+    // The single destruction path: guard, children first (each detached), mark dying, emit, delete.
+    static void teardown(std::unique_ptr<Widget> self);
 
     Widget* parent_ = nullptr;
     Window* window_ = nullptr;
@@ -98,6 +104,7 @@ private:
     Rect bounds_{};
     bool visible_ = true;
     bool enabled_ = true;
+    bool dying_ = false;
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
     std::string label_;

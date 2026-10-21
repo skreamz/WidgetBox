@@ -21,7 +21,7 @@ public:
     Window& operator=(const Window&) = delete;
 
     WindowId id() const { return id_; }
-    Widget& root() { return *root_; }
+    Widget& root() { return *rootPtr_; }
     Size size() const { return size_; }  // logical
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
@@ -32,10 +32,13 @@ private:
     friend class Context;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
+    void teardown();
+
     Context* ctx_;
     WindowId id_;
     Size size_;
     float dpi_;
+    Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
     std::unique_ptr<Widget> root_;
 };
 
@@ -53,6 +56,8 @@ public:
 
     // Thread-safe. Jobs run on the next update(), never during the drain that queued them.
     void post(std::function<void()> job);
+    // A re-entrant update() (called from a job) does nothing. If a job throws, the exception
+    // propagates and the jobs not yet run go back to the front of the queue.
     void update(double dtSeconds);
 
     bool needsRedraw() const { return needsRedraw_; }
@@ -89,6 +94,8 @@ private:
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
     int dispatchDepth_ = 0;
+    bool flushing_ = false;
+    bool draining_ = false;
     bool needsRedraw_ = false;
     float userScale_ = 1.0f;
     std::uint32_t nextId_ = 1;

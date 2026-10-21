@@ -3,7 +3,12 @@
 
 #include "widgetbox/widget.hpp"
 
-namespace wb::test {
+namespace wb {
+struct TestAccess {
+    static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
+};
+namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
-void setState(Widget&, std::uint8_t);
-}  // namespace wb::test
+inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
+}  // namespace test
+}  // namespace wb

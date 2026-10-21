@@ -1,16 +1,29 @@
 #include "widgetbox/widget.hpp"
 
 #include <algorithm>
+#include <optional>
 
 #include "widgetbox/context.hpp"
 
 namespace wb {
 
+// Runs no user code: all teardown (and the destroyed signal) happens in teardown().
 Widget::~Widget() {
     if (auto* c = context()) c->forget(*this);
-    // Children first; each emits its own destroyed. Their parent_ is not touched.
-    children_.clear();
-    destroyed.emit();
+}
+
+void Widget::teardown(std::unique_ptr<Widget> self) {
+    std::optional<Context::DispatchGuard> guard;
+    if (auto* c = self->context()) guard.emplace(*c);
+    self->dying_ = true;
+    while (!self->children_.empty()) {
+        auto child = std::move(self->children_.back());
+        self->children_.pop_back();
+        child->parent_ = nullptr;
+        teardown(std::move(child));
+    }
+    self->destroyed.emit();
+    self.reset();
 }
 
 Context* Widget::context() const { return window_ ? &window_->context() : nullptr; }
@@ -28,7 +41,7 @@ void Widget::setWindow(Window* w) {
 }
 
 void Widget::remove() {
-    if (!parent_) return;  // window roots (and detached widgets) cannot be removed
+    if (!parent_ || dying_) return;  // window roots (and detached widgets) cannot be removed
     if (auto* c = context(); c && c->dispatching()) {
         c->deferRemove(*this);
         return;
@@ -44,8 +57,9 @@ void Widget::removeNow() {
     if (it == p->children_.end()) return;
     auto self = std::move(*it);
     p->children_.erase(it);
+    parent_ = nullptr;
     p->invalidateLayout();
-    self.reset();  // destroys this subtree
+    teardown(std::move(self));
 }
 
 void Widget::setVisible(bool v) {

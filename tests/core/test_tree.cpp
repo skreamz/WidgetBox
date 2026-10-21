@@ -1,20 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <limits>
+#include <memory>
 #include <string>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/widget.hpp"
-
-namespace wb {
-struct TestAccess {
-    static void setState(Widget& w, std::uint8_t s) { w.state_ = s; }
-};
-}  // namespace wb
-
-namespace wb::test {
-void setState(Widget& w, std::uint8_t s) { wb::TestAccess::setState(w, s); }
-}  // namespace wb::test
 
 TEST_CASE("add returns typed reference owned by parent") {
     wb::Context ctx; auto& w = ctx.createWindow({});
@@ -129,4 +121,105 @@ TEST_CASE("dispatching is true only inside update") {
     ctx.post([&]{ inside = ctx.dispatching(); });
     ctx.update(0);
     CHECK(inside); CHECK_FALSE(ctx.dispatching());
+}
+
+TEST_CASE("destroyed handler removing a dying ancestor, outside dispatch") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& g = w.root().add<wb::Widget>(); auto& p = g.add<wb::Widget>(); auto& c = p.add<wb::Widget>();
+    int n = 0;
+    p.destroyed.connect([&]{ ++n; });
+    c.destroyed.connect([&]{ p.remove(); g.remove(); ++n; });
+    g.remove();
+    CHECK(n == 2);
+    CHECK(w.root().children().empty());
+}
+TEST_CASE("destroyed handler removing a dying ancestor, flushed by update") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& g = w.root().add<wb::Widget>(); auto& p = g.add<wb::Widget>(); auto& c = p.add<wb::Widget>();
+    int n = 0;
+    p.destroyed.connect([&]{ ++n; });
+    c.destroyed.connect([&]{ p.remove(); ++n; });
+    ctx.post([&]{ g.remove(); });
+    ctx.update(0);
+    CHECK(n == 2);
+    CHECK(w.root().children().empty());
+}
+TEST_CASE("destroyed handler removing ancestor during destroyWindow") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& p = w.root().add<wb::Widget>(); auto& c = p.add<wb::Widget>();
+    int n = 0;
+    p.destroyed.connect([&]{ ++n; });
+    c.destroyed.connect([&]{ p.remove(); w.root().remove(); ++n; });
+    ctx.destroyWindow(w);
+    CHECK(n == 2);
+    CHECK(ctx.windows().empty());
+}
+TEST_CASE("destroyed handler removing a sibling during parent teardown") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& p = w.root().add<wb::Widget>(); auto& a = p.add<wb::Widget>(); auto& b = p.add<wb::Widget>();
+    int n = 0;
+    // Children are torn down back-to-front: b is gone before a's handler runs, so only b's
+    // handler touches its (still alive) sibling.
+    a.destroyed.connect([&]{ ++n; });
+    b.destroyed.connect([&]{ a.remove(); ++n; });
+    p.remove();
+    CHECK(n == 2);
+}
+TEST_CASE("destroyed handler sees a parentless, intact widget") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& p = w.root().add<wb::Widget>(); p.setTag("p");
+    wb::Widget* seenParent = &w.root(); std::string tag;
+    p.destroyed.connect([&]{ seenParent = p.parent(); tag = p.tag(); });
+    p.remove();
+    CHECK(seenParent == nullptr);
+    CHECK(tag == "p");
+}
+TEST_CASE("window teardown handler may create and destroy other windows") {
+    wb::Context ctx; auto& w1 = ctx.createWindow({}); auto& w2 = ctx.createWindow({});
+    auto& a = w1.root().add<wb::Widget>();
+    a.destroyed.connect([&]{ ctx.createWindow({}); ctx.destroyWindow(w2); });
+    ctx.destroyWindow(w1);
+    CHECK(ctx.windows().size() == 1);
+    CHECK(ctx.windows()[0] != &w2);
+}
+TEST_CASE("destroyed handler posting during ~Context does not leak or run") {
+    auto token = std::make_shared<int>(0);
+    bool ran = false;
+    {
+        wb::Context ctx; auto& w = ctx.createWindow({});
+        auto& a = w.root().add<wb::Widget>();
+        a.destroyed.connect([&ctx, token, &ran]{ ctx.post([token, &ran]{ ran = true; }); });
+        ctx.post([token, &ran]{ ran = true; });
+    }
+    CHECK_FALSE(ran);
+    CHECK(token.use_count() == 1);
+}
+TEST_CASE("nested dispatch guards flush only at the outermost") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& a = w.root().add<wb::Widget>();
+    bool destroyed = false; a.destroyed.connect([&]{ destroyed = true; });
+    {
+        wb::Context::DispatchGuard g1(ctx);
+        {
+            wb::Context::DispatchGuard g2(ctx);
+            a.remove();
+        }
+        CHECK_FALSE(destroyed);
+    }
+    CHECK(destroyed);
+}
+TEST_CASE("ancestor pending before descendant removal is safe") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& p = w.root().add<wb::Widget>(); auto& c = p.add<wb::Widget>();
+    int n = 0; p.destroyed.connect([&]{ ++n; }); c.destroyed.connect([&]{ ++n; });
+    ctx.post([&]{ p.remove(); c.remove(); });
+    ctx.update(0);
+    CHECK(n == 2);
+}
+TEST_CASE("invalid scales are ignored") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title = "", .size = {800, 600}, .dpiScale = 2.0f});
+    for (float bad : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN()}) {
+        w.setDpiScale(bad); CHECK(w.dpiScale() == 2.0f);
+        ctx.setUserScale(bad); CHECK(ctx.userScale() == 1.0f);
+    }
 }
