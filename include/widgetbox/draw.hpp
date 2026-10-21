@@ -18,14 +18,20 @@ struct Vertex {
     std::uint32_t color{};
 };
 
-// `clip` is in physical pixels (usable directly as a scissor rect).
-// `shadowParams` = {radius, blur} in physical pixels, used by Effect::Shadow only.
+// `clip` is in physical pixels. It may be fractional; backends round it outward to whole pixels
+// when using it as a scissor rect.
+// Effect::Shadow only: `shadowRect` is the un-expanded shadow rect (offset already applied) in
+// physical pixels, and `shadowParams` = {corner radius, blur} in physical pixels. `blur` has CSS
+// box-shadow semantics (Gaussian sigma = blur / 2); the quad is expanded by 1.5 * blur (3 sigma)
+// on every side. The backend shader evaluates a blurred rounded rect from these, using vertex
+// positions. Every Shadow draw is its own DrawCmd (they never merge).
 struct DrawCmd {
     TextureId texture{TextureId::None};
     Effect effect{Effect::Solid};
     Rect clip{};
     std::uint32_t indexOffset{}, indexCount{};
     Vec2 shadowParams{};
+    Rect shadowRect{};
 };
 
 struct DrawList {

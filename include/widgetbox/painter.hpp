@@ -15,18 +15,22 @@ class Painter {
 public:
     Painter(DrawList& list, float scale, Rect viewportLogical);
 
+    // Pixel-aligned quad, not anti-aliased by design (use fillRoundedRect for AA edges).
     void fillRect(Rect r, Color c);
     // radius <= 0 behaves like fillRect; radius is clamped to half the smaller side.
     void fillRoundedRect(Rect r, float radius, Color c);
     // The stroke lies inside `r` (like a CSS border); the outer edge matches fillRoundedRect.
     void strokeRoundedRect(Rect r, float radius, float width, Color c);
-    // Quad expanded by `blur` on every side. Vertex uv = pixel offset from the shadow rect's center.
+    // `blur` follows CSS box-shadow semantics (sigma = blur / 2); the quad is expanded by
+    // 1.5 * blur (3 sigma) on every side. The un-expanded rect goes in DrawCmd::shadowRect.
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);
     void image(TextureId tex, Rect dst, Rect uv, Color tint = {255, 255, 255, 255});
     // slicePx: border sizes in texture pixels; also used as the logical corner sizes on dst
     // (shrunk proportionally if dst is smaller than the borders).
     void nineSlice(TextureId tex, Rect dst, Insets slicePx, Size textureSize,
                    Color tint = {255, 255, 255, 255});
+    // effect must be Textured or SdfText (anything else falls back to Textured). SdfText
+    // smoothing is derived by the backend from the scale and the atlas.
     void glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const Rect> uv, Color c,
                 Effect effect = Effect::Textured);
 
@@ -35,7 +39,7 @@ public:
     float scale() const { return scale_; }
 
 private:
-    void ensureCmd(TextureId tex, Effect effect, Vec2 shadowParams);
+    void ensureCmd(TextureId tex, Effect effect);
     std::uint32_t addVertex(Vec2 pos, Vec2 uv, std::uint32_t color);
     void addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c);
     void addQuadPx(Rect px, Rect uv, std::uint32_t color);

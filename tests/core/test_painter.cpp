@@ -137,6 +137,23 @@ TEST_CASE("shadow quad is expanded by blur on every side and offset") {
     p.shadow({10,10,20,20}, 4, 8, {0,2}, {0,0,0,128});
     auto [minX, maxX] = std::ranges::minmax(dl.vertices | std::views::transform([](auto& v){ return v.pos.x; }));
     auto [minY, maxY] = std::ranges::minmax(dl.vertices | std::views::transform([](auto& v){ return v.pos.y; }));
-    CHECK(minX == doctest::Approx(2)); CHECK(maxX == doctest::Approx(38));
-    CHECK(minY == doctest::Approx(4)); CHECK(maxY == doctest::Approx(40));
+    CHECK(minX == doctest::Approx(-2)); CHECK(maxX == doctest::Approx(42));   // 1.5 * blur
+    CHECK(minY == doctest::Approx(0)); CHECK(maxY == doctest::Approx(44));
+}
+TEST_CASE("each shadow is its own command carrying its pixel shadowRect") {
+    wb::DrawList dl; wb::Painter p(dl, 2.0f, {0,0,100,100});
+    p.shadow({10,10,20,20}, 4, 8, {0,2}, {0,0,0,128});
+    p.shadow({0,0,5,6}, 4, 8, {1,1}, {0,0,0,128});
+    REQUIRE(dl.commands.size() == 2);
+    CHECK(dl.commands[0].shadowRect.x == doctest::Approx(20)); CHECK(dl.commands[0].shadowRect.y == doctest::Approx(24));
+    CHECK(dl.commands[0].shadowRect.w == doctest::Approx(40)); CHECK(dl.commands[0].shadowRect.h == doctest::Approx(40));
+    CHECK(dl.commands[1].shadowRect.x == doctest::Approx(2)); CHECK(dl.commands[1].shadowRect.w == doctest::Approx(10));
+    CHECK(dl.commands[1].shadowRect.h == doctest::Approx(12));
+}
+TEST_CASE("stroke with a radius smaller than the width stays valid") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.strokeRoundedRect({0,0,30,30}, 2, 3, {255,255,255,255});
+    REQUIRE(!dl.vertices.empty());
+    for (auto& v : dl.vertices) { CHECK(std::isfinite(v.pos.x)); CHECK(std::isfinite(v.pos.y)); }
+    for (auto i : dl.indices) CHECK(i < dl.vertices.size());
 }

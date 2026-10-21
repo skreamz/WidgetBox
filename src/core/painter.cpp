@@ -1,6 +1,7 @@
 #include "widgetbox/painter.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <numbers>
 
@@ -78,16 +79,16 @@ std::vector<Vec2> outwardNormals(const std::vector<Vec2>& pts) {
 Painter::Painter(DrawList& list, float scale, Rect viewportLogical)
     : list_(&list), scale_(scale), clips_{scaled(viewportLogical, scale)} {}
 
-void Painter::ensureCmd(TextureId tex, Effect effect, Vec2 sp) {
+void Painter::ensureCmd(TextureId tex, Effect effect) {
     const Rect clip = clips_.back();
     if (!list_->commands.empty()) {
         const DrawCmd& last = list_->commands.back();
-        if (last.texture == tex && last.effect == effect && sameRect(last.clip, clip) &&
-            last.shadowParams == sp)
+        if (last.texture == tex && last.effect == effect && effect != Effect::Shadow &&
+            sameRect(last.clip, clip))
             return;
     }
     list_->commands.push_back(
-        {tex, effect, clip, static_cast<std::uint32_t>(list_->indices.size()), 0, sp});
+        {tex, effect, clip, static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}});
 }
 
 std::uint32_t Painter::addVertex(Vec2 pos, Vec2 uv, std::uint32_t color) {
@@ -112,7 +113,7 @@ void Painter::addQuadPx(Rect px, Rect uv, std::uint32_t color) {
 void Painter::fillRect(Rect r, Color c) {
     Rect px = scaled(r, scale_);
     if (!validRect(px)) return;
-    ensureCmd(TextureId::None, Effect::Solid, {});
+    ensureCmd(TextureId::None, Effect::Solid);
     addQuadPx(px, {}, c.packABGR());
 }
 
@@ -121,7 +122,7 @@ void Painter::fillPolygon(const std::vector<Vec2>& pts, float insetPx, Color c) 
     if (n < 3) return;
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
     const auto normals = outwardNormals(pts);
-    ensureCmd(TextureId::None, Effect::Solid, {});
+    ensureCmd(TextureId::None, Effect::Solid);
     const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
     for (std::size_t i = 0; i < n; ++i) addVertex(pts[i] - normals[i] * insetPx, {}, solid);
     for (std::size_t i = 0; i < n; ++i) addVertex(pts[i] + normals[i] * kFringe, {}, clear);
@@ -151,6 +152,9 @@ void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
     Rect path = px.inset(Insets::all(hw));
     if (path.w <= 0.f || path.h <= 0.f) return fillRoundedRect(r, radius, c);
     float rad = std::isfinite(radius) ? std::max(radius * scale_ - hw, 0.f) : 0.f;
+    // The inner fringe ring has radius rad - (hw + 0.5); if that is <= 0 the inner arcs would
+    // invert, so use sharp corners.
+    if (rad - (hw + kFringe) <= 0.f) rad = 0.f;
     const auto pts = roundedOutline(path, rad);
     const std::size_t n = pts.size();
     if (n < 3) return;
@@ -158,7 +162,7 @@ void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
     const float offs[4] = {-(hw + kFringe), -(hw - kFringe), hw - kFringe, hw + kFringe};
     const std::uint32_t cols[4] = {clear, solid, solid, clear};
-    ensureCmd(TextureId::None, Effect::Solid, {});
+    ensureCmd(TextureId::None, Effect::Solid);
     const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
     const std::uint32_t N = static_cast<std::uint32_t>(n);
     for (int ring = 0; ring < 4; ++ring)
@@ -178,8 +182,11 @@ void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {
     Rect px = scaled({r.x + offset.x, r.y + offset.y, r.w, r.h}, scale_);
     if (!validRect(px) || !std::isfinite(radius) || !std::isfinite(blur)) return;
     const float radiusPx = std::max(radius, 0.f) * scale_, blurPx = std::max(blur, 0.f) * scale_;
-    ensureCmd(TextureId::None, Effect::Shadow, {radiusPx, blurPx});
-    const Rect q{px.x - blurPx, px.y - blurPx, px.w + 2 * blurPx, px.h + 2 * blurPx};
+    ensureCmd(TextureId::None, Effect::Shadow);
+    list_->commands.back().shadowParams = {radiusPx, blurPx};
+    list_->commands.back().shadowRect = px;
+    const float e = 1.5f * blurPx;  // 3 sigma, sigma = blur / 2
+    const Rect q{px.x - e, px.y - e, px.w + 2 * e, px.h + 2 * e};
     const Vec2 ctr = px.center();
     addQuadPx(q, {q.x - ctr.x, q.y - ctr.y, q.w, q.h}, c.packABGR());
 }
@@ -187,7 +194,7 @@ void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {
 void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint) {
     Rect px = scaled(dst, scale_);
     if (!validRect(px)) return;
-    ensureCmd(tex, Effect::Textured, {});
+    ensureCmd(tex, Effect::Textured);
     addQuadPx(px, uv, tint.packABGR());
 }
 
@@ -202,7 +209,7 @@ void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) 
     const float ys[4] = {px.y, px.y + s.top * scale_ * ky, px.y + px.h - s.bottom * scale_ * ky, px.y + px.h};
     const float us[4] = {0.f, s.left / ts.w, 1.f - s.right / ts.w, 1.f};
     const float vs[4] = {0.f, s.top / ts.h, 1.f - s.bottom / ts.h, 1.f};
-    ensureCmd(tex, Effect::Textured, {});
+    ensureCmd(tex, Effect::Textured);
     const std::uint32_t col = tint.packABGR();
     for (int j = 0; j < 3; ++j)
         for (int i = 0; i < 3; ++i)
@@ -212,9 +219,11 @@ void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) 
 
 void Painter::glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const Rect> uv, Color c,
                      Effect effect) {
+    assert(effect == Effect::Textured || effect == Effect::SdfText);
+    if (effect != Effect::SdfText) effect = Effect::Textured;
     const std::size_t n = std::min(dst.size(), uv.size());
     if (n == 0) return;
-    ensureCmd(atlas, effect, {});
+    ensureCmd(atlas, effect);
     for (std::size_t i = 0; i < n; ++i) addQuadPx(scaled(dst[i], scale_), uv[i], c.packABGR());
 }
 
