@@ -113,6 +113,64 @@ TEST_CASE("built-in button rules") {
     }
 }
 
+TEST_CASE("tagged buttons keep their colour while hovered and pressed") {
+    for (bool dark : {true, false}) {
+        CAPTURE(dark);
+        auto th = dark ? wb::themes::dark() : wb::themes::light();
+        auto& p = th->tokens().palette;
+        auto hoverOf = [&](wb::Color c) {
+            return dark ? lerp(c, wb::Color{255, 255, 255, 255}, 0.06f) : lerp(c, wb::Color{0, 0, 0, 255}, 0.04f);
+        };
+        for (std::uint8_t st : {std::uint8_t{wb::Hovered}, std::uint8_t{wb::Pressed}}) {
+            CAPTURE(int{st});
+            auto danger = th->resolve("Button", "danger", st);
+            CHECK(danger.background.r > danger.background.g);
+            CHECK(danger.background.r > danger.background.b);
+            CHECK(danger.foreground == p.onPrimary);
+            auto primary = th->resolve("Button", "primary", st);
+            CHECK(primary.background.b > primary.background.r);
+            CHECK(primary.background.b > primary.background.g);
+            CHECK(primary.foreground == p.onPrimary);
+        }
+        CHECK(th->resolve("Button", "danger", wb::Hovered).background == hoverOf(p.danger));
+        CHECK(th->resolve("Button", "primary", wb::Hovered).background == hoverOf(p.primary));
+        CHECK(th->resolve("Button", "danger", wb::Pressed).background == lerp(p.danger, wb::Color{0, 0, 0, 255}, 0.12f));
+        CHECK(th->resolve("Button", "primary", wb::Pressed).background == lerp(p.primary, wb::Color{0, 0, 0, 255}, 0.12f));
+    }
+}
+
+TEST_CASE("token accessors match the built-in themes") {
+    auto d = wb::themes::darkTokens();
+    auto l = wb::themes::lightTokens();
+    CHECK_FALSE(d.isLight);
+    CHECK(l.isLight);
+    CHECK(d.palette.primary == wb::themes::dark()->tokens().palette.primary);
+    CHECK(l.palette.primary == wb::themes::light()->tokens().palette.primary);
+    CHECK(l.palette.background == wb::themes::light()->tokens().palette.background);
+    CHECK(wb::themes::light()->tokens().isLight);
+}
+
+TEST_CASE("fromTokens builds a mutable theme from edited tokens") {
+    auto tokens = wb::themes::darkTokens();
+    const wb::Color brand{10, 200, 30, 255};
+    tokens.palette.primary = brand;
+    std::shared_ptr<wb::Theme> t = wb::themes::fromTokens(tokens);
+    CHECK(t->resolve("Button", "primary", 0).background == brand);
+    CHECK(t->resolve("Button", "primary", wb::Hovered).background == lerp(brand, wb::Color{255, 255, 255, 255}, 0.06f));
+    auto plain = t->resolve("Button", "", 0);
+    CHECK(plain.background.a > 0);
+    CHECK(plain.padding.left > 0);
+    CHECK(plain.padding.top > 0);
+    // Users can extend it in place.
+    t->rule({"Button", "brand"}, {.background = wb::Color{1, 2, 3, 255}});
+    CHECK(t->resolve("Button", "brand", 0).background == wb::Color{1, 2, 3, 255});
+    // Copying a built-in theme gives an independent, mutable theme.
+    auto copy = std::make_shared<wb::Theme>(*wb::themes::dark());
+    copy->rule({"Label"}, {.foreground = brand});
+    CHECK(copy->resolve("Label", "", 0).foreground == brand);
+    CHECK(wb::themes::dark()->resolve("Label", "", 0).foreground != brand);
+}
+
 TEST_CASE("style lerp: floats interpolate, optionals snap at 0.5") {
     wb::Style a, b;
     a.radius = 0; b.radius = 10;

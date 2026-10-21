@@ -1,4 +1,8 @@
 #include "widgetbox/theme.hpp"
+
+#include <cstdint>
+#include <utility>
+
 #include "widgetbox/widget.hpp"
 
 namespace wb::themes {
@@ -8,7 +12,12 @@ namespace {
 constexpr Color kWhite{255, 255, 255, 255};
 constexpr Color kBlack{0, 0, 0, 255};
 
-void addRules(Theme& t, Color hoverBackground) {
+// Hover: lightened 6% toward white (dark themes) or darkened 4% toward black (light themes).
+Color hovered(Color c, bool isLight) { return isLight ? lerp(c, kBlack, 0.04f) : lerp(c, kWhite, 0.06f); }
+// Pressed: darkened 12% toward black.
+Color pressed(Color c) { return lerp(c, kBlack, 0.12f); }
+
+void addRules(Theme& t) {
     const ThemeTokens& k = t.tokens();
     const auto& p = k.palette;
     t.rule({"Panel"}, {.background = p.surface,
@@ -22,17 +31,21 @@ void addRules(Theme& t, Color hoverBackground) {
                         .padding = Insets{12, 6, 12, 6},
                         .shadow = k.elevation1,
                         .transitionSeconds = k.transitionSeconds});
-    t.rule({"Button", "", Hovered}, {.background = hoverBackground});
+    t.rule({"Button", "", Hovered}, {.background = hovered(p.surfaceRaised, k.isLight)});
     t.rule({"Button", "", Pressed}, {.background = p.primary, .foreground = p.onPrimary});
     t.rule({"Button", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
-    t.rule({"Button", "primary"},
-           {.background = p.primary, .foreground = p.onPrimary, .border = p.primary});
-    t.rule({"Button", "danger"},
-           {.background = p.danger, .foreground = p.onPrimary, .border = p.danger});
+    // Tagged buttons keep their colour in every state (these outrank the untagged state rules).
+    for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}}) {
+        t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
+        t.rule({"Button", tag, Hovered}, {.background = hovered(c, k.isLight), .foreground = p.onPrimary});
+        t.rule({"Button", tag, Pressed}, {.background = pressed(c), .foreground = p.onPrimary});
+    }
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
 }
 
-std::shared_ptr<const Theme> makeDark() {
+}  // namespace
+
+ThemeTokens darkTokens() {
     ThemeTokens k;
     k.palette = {.background = Color::fromHex(0x16171BFF),
                  .surface = Color::fromHex(0x1F2127FF),
@@ -49,13 +62,12 @@ std::shared_ptr<const Theme> makeDark() {
     k.elevation1 = {{0, 1}, 3, Color::fromHex(0x00000059)};
     k.elevation2 = {{0, 4}, 12, Color::fromHex(0x00000066)};
     k.transitionSeconds = 0.12f;
-    auto t = std::make_shared<Theme>(k);
-    addRules(*t, lerp(k.palette.surfaceRaised, kWhite, 0.06f));  // lightened by 6%
-    return t;
+    return k;
 }
 
-std::shared_ptr<const Theme> makeLight() {
-    ThemeTokens k = makeDark()->tokens();
+ThemeTokens lightTokens() {
+    ThemeTokens k = darkTokens();
+    k.isLight = true;
     k.palette.background = Color::fromHex(0xF6F7F9FF);
     k.palette.surface = Color::fromHex(0xFFFFFFFF);
     k.palette.surfaceRaised = Color::fromHex(0xFFFFFFFF);
@@ -67,20 +79,22 @@ std::shared_ptr<const Theme> makeLight() {
     // Half of dark's shadow alpha (integer division: 0x59 -> 44, 0x66 -> 51).
     k.elevation1.color.a = static_cast<std::uint8_t>(k.elevation1.color.a / 2);
     k.elevation2.color.a = static_cast<std::uint8_t>(k.elevation2.color.a / 2);
-    auto t = std::make_shared<Theme>(k);
-    addRules(*t, lerp(k.palette.surfaceRaised, kBlack, 0.04f));  // darkened by 4%
+    return k;
+}
+
+std::shared_ptr<Theme> fromTokens(ThemeTokens tokens) {
+    auto t = std::make_shared<Theme>(std::move(tokens));
+    addRules(*t);
     return t;
 }
 
-}  // namespace
-
 std::shared_ptr<const Theme> dark() {
-    static const std::shared_ptr<const Theme> t = makeDark();
+    static const std::shared_ptr<const Theme> t = fromTokens(darkTokens());
     return t;
 }
 
 std::shared_ptr<const Theme> light() {
-    static const std::shared_ptr<const Theme> t = makeLight();
+    static const std::shared_ptr<const Theme> t = fromTokens(lightTokens());
     return t;
 }
 

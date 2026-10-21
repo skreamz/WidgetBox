@@ -38,6 +38,9 @@ struct ThemeTokens {
     std::string fontFamily;
     Shadow elevation1, elevation2;
     float transitionSeconds = 0;
+    // Picks the built-in hover math in themes::fromTokens: false lightens toward white
+    // (dark themes), true darkens toward black (light themes).
+    bool isLight = false;
 };
 
 // The resolved look of one widget in one state.
@@ -102,7 +105,17 @@ private:
 };
 
 namespace themes {
-// Each returns the same shared instance on every call.
+// The tokens of the built-in themes, as a starting point for edits.
+ThemeTokens darkTokens();
+ThemeTokens lightTokens();
+// A new, mutable theme with every built-in rule generated from `tokens` (hover, pressed and
+// tag colours derive from its palette; tokens.isLight picks the hover math). Add or override
+// rules with ->rule(...).
+std::shared_ptr<Theme> fromTokens(ThemeTokens tokens);
+// fromTokens(darkTokens()) and fromTokens(lightTokens()); each returns the same shared
+// instance on every call. To customise one, copy it:
+//     auto t = std::make_shared<Theme>(*themes::dark());
+//     t->rule({"Button"}, {.radius = 8});
 std::shared_ptr<const Theme> dark();
 std::shared_ptr<const Theme> light();
 }  // namespace themes
