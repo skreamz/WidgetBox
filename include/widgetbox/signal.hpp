@@ -56,8 +56,22 @@ template <class... Args>
 class Signal {
 public:
     Signal() : block_(std::make_shared<Block>()) {}
+    Signal(const Signal&) = delete;
+    Signal& operator=(const Signal&) = delete;
+    // A moved-from Signal is left valid and empty.
+    Signal(Signal&& o) noexcept : block_(std::exchange(o.block_, std::make_shared<Block>())) {}
+    Signal& operator=(Signal&& o) noexcept {
+        if (this != &o) {
+            disconnectAll();
+            block_ = std::exchange(o.block_, std::make_shared<Block>());
+        }
+        return *this;
+    }
+    // Disconnects everything so an in-progress emit stops calling slots.
+    ~Signal() { disconnectAll(); }
 
     Connection connect(std::function<void(Args...)> fn) {
+        if (!fn) return {};
         compact();
         auto alive = std::make_shared<bool>(true);
         block_->slots.push_back(std::make_shared<Entry>(Entry{std::move(fn), alive}));
@@ -70,12 +84,15 @@ public:
         auto block = block_;
         const std::size_t n = block->slots.size();
         ++block->depth;
+        struct Guard {
+            Block& b;
+            ~Guard() { --b.depth; b.compact(); }
+        } guard{*block};
         for (std::size_t i = 0; i < n; ++i) {
             // Hold the entry: the vector may reallocate if a slot connects.
             auto entry = block->slots[i];
             if (entry->isAlive()) entry->fn(args...);
         }
-        if (--block->depth == 0) block->compact();
     }
 
     std::size_t size() const {
@@ -84,10 +101,7 @@ public:
             [](const std::shared_ptr<Entry>& e) { return e->isAlive(); }));
     }
 
-    void clear() {
-        for (auto& e : block_->slots) *e->alive = false;
-        compact();
-    }
+    void clear() { disconnectAll(); }
 
 private:
     struct Entry {
@@ -104,6 +118,10 @@ private:
         }
     };
     void compact() { block_->compact(); }
+    void disconnectAll() {
+        for (auto& e : block_->slots) *e->alive = false;
+        compact();
+    }
 
     std::shared_ptr<Block> block_;
 };

@@ -70,3 +70,40 @@ TEST_CASE("ScopedConnection is move-only and moves ownership") {
     s.emit();
     CHECK(n == 1);
 }
+TEST_CASE("exception from a slot leaves the signal usable and reclaims slots") {
+    wb::Signal<> s;
+    auto token = std::make_shared<int>(0);
+    wb::Connection c = s.connect([token]{ });
+    s.connect([]{ throw 1; });
+    CHECK(token.use_count() == 2);
+    c.disconnect();
+    CHECK_THROWS(s.emit());
+    CHECK(token.use_count() == 1);
+}
+TEST_CASE("Signal is movable; moved-from signal stays usable") {
+    wb::Signal<> a; int n = 0;
+    a.connect([&]{ ++n; });
+    wb::Signal<> b = std::move(a);
+    b.emit();
+    CHECK(n == 1);
+    CHECK(a.size() == 0);
+    a.connect([&]{ n += 10; });
+    a.emit();
+    CHECK(n == 11);
+}
+TEST_CASE("Signal destroyed mid-emit stops remaining slots") {
+    auto* s = new wb::Signal<>; int second = 0;
+    wb::Connection c2;
+    s->connect([&]{ delete s; });
+    c2 = s->connect([&]{ ++second; });
+    s->emit();
+    CHECK(second == 0);
+    CHECK_FALSE(c2.connected());
+}
+TEST_CASE("connecting an empty function is ignored") {
+    wb::Signal<int> s;
+    auto c = s.connect(nullptr);
+    CHECK_FALSE(c.connected());
+    CHECK(s.size() == 0);
+    CHECK_NOTHROW(s.emit(1));
+}
