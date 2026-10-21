@@ -124,3 +124,28 @@ TEST_CASE("breakLines edge clusters and tiling") {
         }
     }
 }
+
+#include <widgetbox/font.hpp>
+
+TEST_CASE("MonoTestFont metrics, newlines, wrap and elide") {
+    wb::MonoTestFont f;  // size 10: cell 6 wide, line 12
+    auto m = f.metrics("", 10, 1);
+    CHECK(m.ascent == doctest::Approx(8)); CHECK(m.descent == doctest::Approx(2)); CHECK(m.lineHeight == doctest::Approx(12));
+    auto nl = f.shape("ab\ncde", "", 10, 1, {});
+    CHECK(nl.lineCount == 2); CHECK(nl.size.w == doctest::Approx(18)); CHECK(nl.size.h == doctest::Approx(24));
+    CHECK(nl.dst.back().y == doctest::Approx(12)); CHECK(nl.clusters == std::vector<std::uint32_t>{0, 1, 3, 4, 5});
+    auto w = f.measure("aaa bbb ccc", "", 10, 1, {.maxWidth = 45, .wrap = true});
+    CHECK(w.w == doctest::Approx(42)); CHECK(w.h == doctest::Approx(24));
+    auto e = f.shape("Hello world", "", 10, 1, {.maxWidth = 31, .elide = true});
+    CHECK(e.elided); CHECK(e.dst.size() == 5); CHECK(e.size.w == doctest::Approx(30));
+}
+TEST_CASE("MonoTestFont degenerate sizes and empty text") {
+    wb::MonoTestFont f;
+    for (float s : {0.f, -3.f, std::nanf(""), INFINITY}) {
+        CHECK(f.measure("x", "", s, 1, {}).w == 0);
+        CHECK(f.shape("x", "", s, 1, {}).dst.empty());
+        CHECK(f.shape("x", "", s, 1, {}).lineCount == 0);
+    }
+    CHECK(f.measure("", "", 10, 1, {}).h == doctest::Approx(12));
+    CHECK(f.shape("", "", 10, 1, {}).lineCount == 1);
+}

@@ -1,32 +1,77 @@
 #include "widgetbox/font.hpp"
 
-#include <cstddef>
+#include <algorithm>
+#include <cmath>
+#include <span>
+
+#include "widgetbox/detail/text_layout.hpp"
 
 namespace wb {
 
 namespace {
-std::size_t codePoints(std::string_view s) {
-    std::size_t n = 0;
-    for (char c : s)
-        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++n;
-    return n;
+bool badSize(float size, float scale) {
+    return !std::isfinite(size) || size <= 0 || !std::isfinite(scale) || scale <= 0;
 }
 }  // namespace
 
-Size MonoTestFont::measure(std::string_view utf8, std::string_view, float size, float) {
-    return {static_cast<float>(codePoints(utf8)) * 0.6f * size, 1.2f * size};
+FontMetrics MonoTestFont::metrics(std::string_view, float size, float scale) {
+    if (badSize(size, scale)) return {};
+    return {0.8f * size, 0.2f * size, 1.2f * size};
 }
 
-GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view family, float size, float scale) {
+Size MonoTestFont::measure(std::string_view utf8, std::string_view family, float size, float scale,
+                           const TextOptions& opts) {
+    return shape(utf8, family, size, scale, opts).size;
+}
+
+GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size, float scale,
+                             const TextOptions& opts) {
     GlyphRun run;
     run.atlas = TextureId{1};
     run.effect = Effect::Textured;
-    run.size = measure(utf8, family, size, scale);
-    std::size_t n = codePoints(utf8);
-    for (std::size_t i = 0; i < n; ++i) {
-        run.dst.push_back({static_cast<float>(i) * 0.6f * size, 0, 0.6f * size, 1.2f * size});
+    if (badSize(size, scale)) return run;
+    const float cell = 0.6f * size, lineH = 1.2f * size;
+    float y = 0, maxW = 0;
+    auto emit = [&](float x, std::uint32_t byte) {
+        run.dst.push_back({x, y, cell, lineH});
         run.uv.push_back({0, 0, 1, 1});
+        run.clusters.push_back(byte);
+    };
+    for (auto para : detail::splitParagraphs(utf8)) {
+        std::vector<detail::Cluster> cs;
+        for (std::size_t i = para.begin; i < para.end;) {
+            std::size_t at = i;
+            char32_t cp = detail::decodeUtf8(utf8.substr(0, para.end), i);
+            cs.push_back({static_cast<std::uint32_t>(at), cell, cp == U' ' || cp == U'\t'});
+        }
+        for (auto ln : detail::breakLines(cs, opts.maxWidth, opts.wrap)) {
+            std::span<const detail::Cluster> line(cs.data() + ln.first, ln.last - ln.first);
+            std::size_t keep = line.size();
+            float width = ln.width;
+            bool ellipsis = false;
+            if (opts.elide && !opts.wrap && !std::isnan(opts.maxWidth) && width > opts.maxWidth) {
+                keep = detail::elideKeep(line, opts.maxWidth, cell);
+                run.elided = true;
+                ellipsis = cell <= opts.maxWidth;
+                width = 0;
+                for (std::size_t k = 0; k < keep; ++k) width += line[k].advance;
+                if (ellipsis) width += cell;
+            }
+            float x = 0;
+            for (std::size_t k = 0; k < keep; ++k) {
+                if (!line[k].space) emit(x, line[k].byte);
+                x += line[k].advance;
+            }
+            if (ellipsis) {
+                std::uint32_t byte = keep < line.size() ? line[keep].byte : static_cast<std::uint32_t>(para.end);
+                emit(x, byte);
+            }
+            maxW = std::max(maxW, width);
+            y += lineH;
+            ++run.lineCount;
+        }
     }
+    run.size = {maxW, y};
     return run;
 }
 

@@ -29,7 +29,7 @@ Size Label::measure(Size) {
     if (!ctx) return {0, 0};
     const Style& s = style();
     float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
-    Size t = ctx->fonts().measure(text_, theme().tokens().fontFamily, s.fontSize, scale);
+    Size t = ctx->fonts().measure(text_, theme().tokens().fontFamily, s.fontSize, scale, {});
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
 }
 
@@ -38,7 +38,7 @@ void Label::paintContent(Painter& p) {
     const Style& s = style();
     Color color = textColor();
     if (!ctx || text_.empty() || color.a == 0) return;
-    GlyphRun run = ctx->fonts().shape(text_, theme().tokens().fontFamily, s.fontSize, p.scale());
+    GlyphRun run = ctx->fonts().shape(text_, theme().tokens().fontFamily, s.fontSize, p.scale(), {});
     Rect content = bounds().inset(s.padding);
     Vec2 origin{content.x, content.y + (content.h - run.size.h) * 0.5f};
     for (auto& d : run.dst) {

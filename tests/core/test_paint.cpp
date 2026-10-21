@@ -99,8 +99,9 @@ TEST_CASE("paintWindow reuses the window's list") {
 }
 TEST_CASE("setFontProvider swaps the font") {
     struct Wide : wb::FontProvider {
-        wb::Size measure(std::string_view, std::string_view, float, float) override { return {99, 10}; }
-        wb::GlyphRun shape(std::string_view, std::string_view, float, float) override { return {}; }
+        wb::FontMetrics metrics(std::string_view, float, float) override { return {8, 2, 10}; }
+        wb::Size measure(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {99, 10}; }
+        wb::GlyphRun shape(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {}; }
     };
     wb::Context ctx; ctx.setFontProvider(std::make_unique<Wide>());
     auto& w = ctx.createWindow({.size{400,100}});

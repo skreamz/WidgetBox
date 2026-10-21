@@ -280,3 +280,25 @@ TEST_CASE("headless: no renderer, render() still paints and clears redraw") {
     wb::Context ctx; ctx.createWindow({}); ctx.update(0); ctx.render();
     CHECK_FALSE(ctx.needsRedraw());
 }
+
+TEST_CASE("render calls the font provider's beginFrame once per frame") {
+    struct Counting : wb::MonoTestFont { int frames = 0; void beginFrame() override { ++frames; } };
+    wb::Context ctx; auto c = std::make_unique<Counting>(); auto* raw = c.get();
+    ctx.setFontProvider(std::move(c)); ctx.createWindow({});
+    ctx.render(); ctx.render();
+    CHECK(raw->frames == 2);
+}
+TEST_CASE("a font provider may destroy its textures in its destructor during ~Context") {
+    wb::test::RecordingRenderer r;
+    struct Owning : wb::MonoTestFont {
+        wb::Context& c; wb::TextureId t;
+        explicit Owning(wb::Context& cx) : c(cx) { std::byte px[1]{}; t = c.createTexture({1, 1, wb::PixelFormat::R8}, px); }
+        ~Owning() override { c.destroyTexture(t); }
+    };
+    {
+        wb::Context ctx; ctx.setRenderer(&r);
+        ctx.setFontProvider(std::make_unique<Owning>(ctx));
+        r.destroyCalls = 0;
+    }
+    CHECK(r.destroyCalls == 0);  // ~Context never calls the renderer; ASan build must be clean
+}

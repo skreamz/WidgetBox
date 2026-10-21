@@ -74,6 +74,9 @@ Context::~Context() {
     }
     pendingWidgets_.clear();
     pendingWindows_.clear();
+    // The provider may destroy its textures here, so it must die while textures_ is alive.
+    // renderer_ is already null, so destroyTexture never reaches the backend.
+    fonts_.reset();
     std::vector<std::function<void()>> dropped;
     {
         std::lock_guard lock(postMutex_);

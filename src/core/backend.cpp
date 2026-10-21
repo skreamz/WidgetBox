@@ -77,6 +77,7 @@ void Context::render() {
     if (!suspended_ && !deviceLost_) {
         std::vector<FrameOutput> outputs;
         outputs.reserve(windowPtrs_.size());
+        fonts_->beginFrame();
         auto wins = windowPtrs_;
         const float scaleFactor = userScale_;
         for (Window* w : wins) {
