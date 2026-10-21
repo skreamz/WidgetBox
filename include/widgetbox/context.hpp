@@ -32,7 +32,7 @@ private:
     friend class Context;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
-    void teardown();
+    void teardown() noexcept;
 
     Context* ctx_;
     WindowId id_;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -37,6 +38,7 @@ public:
     // Creates a child of type T owned by this widget.
     template <class T, class... A>
     T& add(A&&... args) {
+        assert(!dying_ && "do not add children from a destroyed handler");
         auto child = std::make_unique<T>(std::forward<A>(args)...);
         T& ref = *child;
         attach(std::move(child));
@@ -84,6 +86,9 @@ public:
     // Fires children-first, while the widget is still fully alive (derived parts intact) and
     // already detached from its parent. remove()/destroyWindow() calls made from a handler are
     // deferred until the outermost dispatch scope ends. ~Widget itself runs no user code.
+    // Siblings are torn down back to front. It fires only on removal or window/context
+    // teardown (never for widgets outside a window tree). Handlers must not throw (teardown is
+    // noexcept, so a throw terminates) and must not add children to a dying widget (debug assert).
     Signal<> destroyed;
 
 private:
@@ -96,7 +101,7 @@ private:
     void removeNow();
     void setState(std::uint8_t s) { state_ = s; }
     // The single destruction path: guard, children first (each detached), mark dying, emit, delete.
-    static void teardown(std::unique_ptr<Widget> self);
+    static void teardown(std::unique_ptr<Widget> self) noexcept;
 
     Widget* parent_ = nullptr;
     Window* window_ = nullptr;

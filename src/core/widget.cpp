@@ -12,7 +12,7 @@ Widget::~Widget() {
     if (auto* c = context()) c->forget(*this);
 }
 
-void Widget::teardown(std::unique_ptr<Widget> self) {
+void Widget::teardown(std::unique_ptr<Widget> self) noexcept {
     std::optional<Context::DispatchGuard> guard;
     if (auto* c = self->context()) guard.emplace(*c);
     self->dying_ = true;

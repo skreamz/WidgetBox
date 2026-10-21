@@ -223,3 +223,11 @@ TEST_CASE("invalid scales are ignored") {
         ctx.setUserScale(bad); CHECK(ctx.userScale() == 1.0f);
     }
 }
+TEST_CASE("resize and setDpiScale from a destroyed handler during window teardown") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& p = w.root().add<wb::Widget>();
+    p.destroyed.connect([&]{ w.resize({10, 10}); w.setDpiScale(2.0f); });
+    w.root().destroyed.connect([&]{ w.resize({20, 20}); w.setDpiScale(3.0f); });
+    ctx.destroyWindow(w);
+    CHECK(ctx.windows().empty());
+}

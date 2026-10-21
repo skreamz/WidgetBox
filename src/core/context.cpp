@@ -27,16 +27,16 @@ Window::~Window() = default;
 
 void Window::resize(Size logical) {
     size_ = logical;
-    root_->arrange({0, 0, logical.w, logical.h});
-    root_->invalidateLayout();
+    rootPtr_->arrange({0, 0, logical.w, logical.h});
+    rootPtr_->invalidateLayout();
 }
 
-void Window::teardown() { Widget::teardown(std::move(root_)); }
+void Window::teardown() noexcept { Widget::teardown(std::move(root_)); }
 
 void Window::setDpiScale(float s) {
     if (!validScale(s)) return;
     dpi_ = s;
-    root_->invalidateLayout();
+    rootPtr_->invalidateLayout();
 }
 
 Context::Context() = default;
