@@ -41,11 +41,7 @@ void Label::paintContent(Painter& p) {
     GlyphRun run = ctx->fonts().shape(text_, theme().tokens().fontFamily, s.fontSize, p.scale(), {});
     Rect content = bounds().inset(s.padding);
     Vec2 origin{content.x, content.y + (content.h - run.size.h) * 0.5f};
-    for (auto& d : run.dst) {
-        d.x += origin.x;
-        d.y += origin.y;
-    }
-    p.glyphs(run.atlas, run.dst, run.uv, color, run.effect);
+    p.glyphRun(run, origin, color);
 }
 
 Color Label::textColor() const { return style().foreground; }

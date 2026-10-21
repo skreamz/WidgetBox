@@ -9,6 +9,8 @@
 
 namespace wb {
 
+struct GlyphRun;
+
 // Turns shapes into anti-aliased triangles in physical pixels. All Rect inputs are layout units,
 // multiplied by scale (dpiScale × userScale). Degenerate input (non-positive size) emits nothing.
 class Painter {
@@ -26,13 +28,18 @@ public:
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);
     void image(TextureId tex, Rect dst, Rect uv, Color tint = {255, 255, 255, 255});
     // slicePx: border sizes in texture pixels; also used as the corner sizes on dst in layout units
-    // (shrunk proportionally if dst is smaller than the borders).
+    // (shrunk proportionally if dst is smaller than the borders). Grid lines snap to whole pixels.
     void nineSlice(TextureId tex, Rect dst, Insets slicePx, Size textureSize,
                    Color tint = {255, 255, 255, 255});
-    // effect must be Textured or SdfText (anything else falls back to Textured). SdfText
-    // smoothing is derived by the backend from the scale and the atlas.
+    // effect must be Textured or SdfText (anything else falls back to Textured). Each quad's origin
+    // is rounded to whole pixels, its size is kept. SdfText smoothing is derived by the backend from the scale and the atlas.
     void glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const Rect> uv, Color c,
                 Effect effect = Effect::Textured);
+
+    // Draws `run` with its top-left at originLayout. The origin is snapped to whole physical
+    // pixels once, then each glyph is offset by its rounded scaled position. Consecutive glyphs
+    // on the same page (run.pages[i], or run.atlas when pages is empty) share one command.
+    void glyphRun(const GlyphRun& run, Vec2 originLayout, Color c);
 
     void pushClip(Rect r);
     void popClip();

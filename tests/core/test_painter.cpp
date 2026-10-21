@@ -157,3 +157,32 @@ TEST_CASE("stroke with a radius smaller than the width stays valid") {
     for (auto& v : dl.vertices) { CHECK(std::isfinite(v.pos.x)); CHECK(std::isfinite(v.pos.y)); }
     for (auto i : dl.indices) CHECK(i < dl.vertices.size());
 }
+
+#include "widgetbox/font.hpp"
+
+TEST_CASE("glyphs snap quad origins to physical pixels") {
+    wb::DrawList dl; wb::Painter p(dl, 1.5f, {0,0,100,100});
+    wb::Rect d[1] = {{10.3f, 5.1f, 4, 4}}, u[1] = {{0,0,1,1}};
+    p.glyphs(wb::TextureId{2}, d, u, {});
+    float minX = 1e9f, minY = 1e9f, maxX = 0;
+    for (auto& v : dl.vertices) { minX = std::min(minX, v.pos.x); minY = std::min(minY, v.pos.y); maxX = std::max(maxX, v.pos.x); }
+    CHECK(minX == 15); CHECK(minY == 8); CHECK(maxX == 21);  // round(15.45), round(7.65), 15 + 6
+}
+TEST_CASE("glyphRun snaps the origin once and batches by page") {
+    wb::DrawList dl; wb::Painter p(dl, 1.5f, {0,0,100,100});
+    wb::GlyphRun run;
+    run.dst = {{0,0,4,4}, {4,0,4,4}, {8,0,4,4}}; run.uv = {{0,0,1,1}, {0,0,1,1}, {0,0,1,1}};
+    run.pages = {wb::TextureId{2}, wb::TextureId{2}, wb::TextureId{3}};
+    p.glyphRun(run, {10.3f, 5.1f}, {255,255,255,255});
+    REQUIRE(dl.commands.size() == 2);
+    CHECK(dl.commands[0].texture == wb::TextureId{2}); CHECK(dl.commands[0].indexCount == 12);
+    CHECK(dl.commands[1].texture == wb::TextureId{3});
+    for (auto& v : dl.vertices) { CHECK(v.pos.x == std::round(v.pos.x)); CHECK(v.pos.y == std::round(v.pos.y)); }
+    float q2 = 1e9f; for (int i = 4; i < 8; ++i) q2 = std::min(q2, dl.vertices[i].pos.x);
+    CHECK(q2 == 21);  // second quad starts at 15 + round(6)
+}
+TEST_CASE("nineSlice grid lines land on whole pixels") {
+    wb::DrawList dl; wb::Painter p(dl, 1.5f, {0,0,200,200});
+    p.nineSlice(wb::TextureId{7}, {0.3f, 0.3f, 33.3f, 20.1f}, wb::Insets::all(3), {32,32});
+    for (auto& v : dl.vertices) { CHECK(v.pos.x == std::round(v.pos.x)); CHECK(v.pos.y == std::round(v.pos.y)); }
+}

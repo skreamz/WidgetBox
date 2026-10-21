@@ -32,7 +32,7 @@ TEST_CASE("Label glyphs are placed in the padded content box, vertically centere
     auto& dl = ctx.paintWindow(w);
     // Label fills the window (100 tall); glyph is 16.8 tall, centered.
     float minY = 1e9f; for (auto& v : dl.vertices) minY = std::min(minY, v.pos.y);
-    CHECK(minY == doctest::Approx((100 - 16.8f) / 2).epsilon(0.01));
+    CHECK(minY == 42);  // 41.6 snapped
 }
 TEST_CASE("Panel paints an opaque background") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,200}});

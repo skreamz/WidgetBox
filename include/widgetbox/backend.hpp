@@ -22,6 +22,7 @@ struct WindowDesc {
     bool detached = false;
 };
 
+// R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases are R8.
 enum class PixelFormat { RGBA8, R8 };
 
 constexpr int bytesPerPixel(PixelFormat f) { return f == PixelFormat::RGBA8 ? 4 : 1; }

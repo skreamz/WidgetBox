@@ -5,6 +5,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "widgetbox/font.hpp"
+
 namespace wb {
 
 namespace {
@@ -205,8 +207,10 @@ void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) 
     // Destination borders in pixels, shrunk proportionally if they don't fit.
     float fx = (s.left + s.right) * scale_, fy = (s.top + s.bottom) * scale_;
     float kx = fx > px.w ? px.w / fx : 1.f, ky = fy > px.h ? px.h / fy : 1.f;
-    const float xs[4] = {px.x, px.x + s.left * scale_ * kx, px.x + px.w - s.right * scale_ * kx, px.x + px.w};
-    const float ys[4] = {px.y, px.y + s.top * scale_ * ky, px.y + px.h - s.bottom * scale_ * ky, px.y + px.h};
+    const float xs[4] = {std::round(px.x), std::round(px.x + s.left * scale_ * kx),
+                         std::round(px.x + px.w - s.right * scale_ * kx), std::round(px.x + px.w)};
+    const float ys[4] = {std::round(px.y), std::round(px.y + s.top * scale_ * ky),
+                         std::round(px.y + px.h - s.bottom * scale_ * ky), std::round(px.y + px.h)};
     const float us[4] = {0.f, s.left / ts.w, 1.f - s.right / ts.w, 1.f};
     const float vs[4] = {0.f, s.top / ts.h, 1.f - s.bottom / ts.h, 1.f};
     ensureCmd(tex, Effect::Textured);
@@ -224,7 +228,28 @@ void Painter::glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const
     const std::size_t n = std::min(dst.size(), uv.size());
     if (n == 0) return;
     ensureCmd(atlas, effect);
-    for (std::size_t i = 0; i < n; ++i) addQuadPx(scaled(dst[i], scale_), uv[i], c.packABGR());
+    for (std::size_t i = 0; i < n; ++i) {
+        Rect px = scaled(dst[i], scale_);
+        px.x = std::round(px.x);
+        px.y = std::round(px.y);
+        addQuadPx(px, uv[i], c.packABGR());
+    }
+}
+
+void Painter::glyphRun(const GlyphRun& run, Vec2 originLayout, Color c) {
+    const std::size_t n = std::min(run.dst.size(), run.uv.size());
+    if (n == 0 || !std::isfinite(originLayout.x) || !std::isfinite(originLayout.y)) return;
+    const Effect effect = run.effect == Effect::SdfText ? Effect::SdfText : Effect::Textured;
+    const float ox = std::round(originLayout.x * scale_), oy = std::round(originLayout.y * scale_);
+    const std::uint32_t col = c.packABGR();
+    for (std::size_t i = 0; i < n; ++i) {
+        const Rect& d = run.dst[i];
+        const Rect px{ox + std::round(d.x * scale_), oy + std::round(d.y * scale_), d.w * scale_,
+                      d.h * scale_};
+        if (!validRect(px)) continue;
+        ensureCmd(i < run.pages.size() ? run.pages[i] : run.atlas, effect);
+        addQuadPx(px, run.uv[i], col);
+    }
 }
 
 void Painter::pushClip(Rect r) { clips_.push_back(clips_.back().intersect(scaled(r, scale_))); }
