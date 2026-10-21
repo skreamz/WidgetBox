@@ -107,7 +107,9 @@ public:
 
     virtual Size measure(Size /*available*/) { return {0, 0}; }
     virtual void arrange(Rect r) { bounds_ = r; }
-    virtual void paint(Painter&) {}
+    // Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
+    // emit nothing. Children are painted afterwards by Context::paintWindow.
+    virtual void paint(Painter&);
     virtual bool handleEvent(const Event&) { return false; }
     virtual bool focusable() const { return false; }
 
@@ -119,11 +121,18 @@ public:
     // noexcept, so a throw terminates) and must not add children to a dying widget (debug assert).
     Signal<> destroyed;
 
+protected:
+    virtual void paintContent(Painter&) {}
+    // Children are clipped to bounds() while painting.
+    virtual bool clipsChildren() const { return false; }
+
 private:
     friend class Window;
     friend class Context;
     friend struct TestAccess;
 
+    static void paintTree(Widget& w, Painter& p, Rect clip);
+    static void paintChildren(Widget& w, Painter& p, Rect clip);
     void attach(std::unique_ptr<Widget> child);
     void setWindow(Window* w);
     void removeNow();

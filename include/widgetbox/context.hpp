@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "widgetbox/backend.hpp"
+#include "widgetbox/draw.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
@@ -28,6 +30,9 @@ public:
     float dpiScale() const { return dpi_; }
     void setDpiScale(float s);
     Context& context() { return *ctx_; }
+    // When true, paintWindow fills the window with the theme background (default false).
+    void setClearBackground(bool b) { clearBackground_ = b; }
+    bool clearBackground() const { return clearBackground_; }
 
 private:
     friend class Context;
@@ -41,6 +46,8 @@ private:
     Size size_;
     float dpi_;
     bool layoutDirty_ = true;
+    bool clearBackground_ = false;
+    DrawList drawList_;
     Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
     std::unique_ptr<Widget> root_;
 };
@@ -67,6 +74,14 @@ public:
     // without animating and invalidates layout and paint.
     void setTheme(std::shared_ptr<const Theme> t);
     const Theme& theme() const { return *theme_; }
+
+    // Defaults to MonoTestFont. A null provider restores the default.
+    void setFontProvider(std::unique_ptr<FontProvider> f);
+    FontProvider& fonts() { return *fonts_; }
+
+    // Paints the tree depth-first into the window's own DrawList (cleared first). The reference
+    // stays valid until the next paintWindow of that window or its destruction. Does not lay out.
+    const DrawList& paintWindow(Window& w);
 
     bool needsRedraw() const { return needsRedraw_; }
     void setUserScale(float s);
@@ -110,6 +125,7 @@ private:
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;
+    std::unique_ptr<FontProvider> fonts_ = std::make_unique<MonoTestFont>();
     std::uint32_t nextId_ = 1;
 };
 

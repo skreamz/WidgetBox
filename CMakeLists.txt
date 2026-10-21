@@ -23,6 +23,9 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/layout.cpp
   src/core/theme.cpp
   src/core/themes_builtin.cpp
+  src/core/mono_test_font.cpp
+  src/core/widgets.cpp
+  src/core/render.cpp
 )
 
 add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})

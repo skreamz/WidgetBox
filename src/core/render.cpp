@@ -1,0 +1,49 @@
+#include <algorithm>
+
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+
+namespace wb {
+
+void Widget::paint(Painter& p) {
+    const Style& s = style();
+    Rect r = bounds();
+    if (s.shadow && s.shadow->color.a > 0)
+        p.shadow(r, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
+    if (s.skin)
+        p.nineSlice(s.skin->texture, r, s.skin->slice, s.skin->textureSize);
+    else if (s.background.a > 0)
+        p.fillRoundedRect(r, s.radius, s.background);
+    if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
+    paintContent(p);
+}
+
+void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
+    if (!w.visible() || w.bounds().intersect(clip).empty()) return;
+    w.paint(p);
+    paintChildren(w, p, clip);
+}
+
+void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
+    bool clipped = w.clipsChildren();
+    if (clipped) {
+        p.pushClip(w.bounds());
+        clip = clip.intersect(w.bounds());
+    }
+    for (auto& c : w.children_) paintTree(*c, p, clip);
+    if (clipped) p.popClip();
+}
+
+const DrawList& Context::paintWindow(Window& w) {
+    DrawList& dl = w.drawList_;
+    dl.clear();
+    Size sz = w.size();
+    if (!(sz.w > 0.f) || !(sz.h > 0.f)) return dl;
+    Rect view{0, 0, sz.w, sz.h};
+    Painter p(dl, w.dpiScale() * userScale(), view);
+    if (w.clearBackground_) p.fillRect(view, theme_->tokens().palette.background);
+    Widget::paintTree(*w.rootPtr_, p, view);
+    return dl;
+}
+
+}  // namespace wb

@@ -47,6 +47,11 @@ void Window::setDpiScale(float s) {
 
 Context::Context() = default;
 
+void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
+    fonts_ = f ? std::move(f) : std::make_unique<MonoTestFont>();
+    requestRedraw();
+}
+
 Context::~Context() {
     // Tear everything down while all members are alive; queued jobs are dropped unrun.
     while (!windows_.empty()) {
