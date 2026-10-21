@@ -51,6 +51,7 @@ private:
         Widget* widget;  // null: dropped; this pointer's events are ignored until its next Down
         std::uint32_t buttons;  // bit set of the buttons held down; the capture ends when it empties
         bool primary;           // button 0 was part of the press: the release may be a click
+        bool primaryInside = false;  // button 0 was released inside the capturer
     };
     void routeEvent(const Event& e);
     void routePointer(const PointerEvent& e);
@@ -64,7 +65,8 @@ private:
     void refreshPressed(Widget& w);
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.
-    void onSubtreeUnavailable(Widget& w);
+    // `silent` (destruction safety net) clears focus without emitting blurred.
+    void onSubtreeUnavailable(Widget& w, bool silent = false);
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
@@ -87,6 +89,7 @@ private:
     std::uint64_t hoverPointer_ = 0;
     std::vector<PointerCapture> captures_;
     Widget* focused_ = nullptr;
+    bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
 };
 
 class Context {

@@ -19,7 +19,10 @@ bool effectivelyVisible(const Widget* w) {
 }  // namespace
 
 void Widget::focus() {
-    if (!window_ || dying_ || !focusable() || !enabled() || !effectivelyVisible(this)) return;
+    if (!window_ || !focusable() || !enabled() || !effectivelyVisible(this)) return;
+    // Not in a subtree that is being destroyed or waits for a deferred removal.
+    for (const Widget* w = this; w; w = w->parent_)
+        if (w->dying_) return;
     if (context()->removalPending(*this)) return;
     window_->setFocus(this);
 }
@@ -29,16 +32,22 @@ void Window::setFocus(Widget* w) {
     // Handlers run under a dispatch scope, so a widget they remove outlives this call.
     Context::DispatchGuard guard(*ctx_);
     Widget* old = std::exchange(focused_, w);
+    // blurred is only owed to a widget whose focused signal was emitted.
+    const bool owed = std::exchange(focusAnnounced_, false);
     if (old) old->setStateFlag(Focused, false);
     if (w) w->setStateFlag(Focused, true);
     ctx_->requestRedraw();
-    if (old) old->blurred.emit();
+    if (old && owed) old->blurred.emit();
     // A blurred handler may have moved focus again; then w's focused signal would be stale.
-    if (w && focused_ == w) w->focused.emit();
+    if (w && focused_ == w) {
+        focusAnnounced_ = true;
+        w->focused.emit();
+    }
 }
 
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
-    if (!w.visible() || !w.enabled()) return;  // a disabled or hidden widget hides its subtree
+    if (!w.visible() || !w.enabled() || w.dying_ || ctx_->removalPending(w)) return;
+    // (a hidden, disabled or doomed widget hides its whole subtree)
     if (w.focusable()) out.push_back(&w);
     for (auto& c : w.children_) collectFocusable(*c, out);
 }

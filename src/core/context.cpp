@@ -178,7 +178,7 @@ void Context::deferRemove(Widget& w) {
 // dangling pointer.
 void Context::forget(Widget& w) {
     std::erase(pendingWidgets_, &w);
-    if (w.window_) w.window_->onSubtreeUnavailable(w);
+    if (w.window_) w.window_->onSubtreeUnavailable(w, true);
 }
 
 bool Context::removalPending(const Widget& w) const {

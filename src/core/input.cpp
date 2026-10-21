@@ -99,14 +99,23 @@ void Window::refreshPressed(Widget& w) {
     w.setStateFlag(Pressed, pressed);
 }
 
-void Window::onSubtreeUnavailable(Widget& w) {
+void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     if (within(hover_, w)) setHover(nullptr, hoverPointer_);
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
     }
-    if (within(focused_, w)) setFocus(nullptr);
+    if (within(focused_, w)) {
+        if (!silent) {
+            setFocus(nullptr);
+        } else {  // the widget is being destroyed: no user code may run
+            focused_->setStateFlag(Focused, false);
+            focused_ = nullptr;
+            focusAnnounced_ = false;
+            ctx_->requestRedraw();
+        }
+    }
 }
 
 void Window::routePointer(const PointerEvent& e) {
@@ -135,7 +144,13 @@ void Window::routePointer(const PointerEvent& e) {
         if (!target) return;
         captures_.push_back({id, target, bit, e.button == 0});
         refreshPressed(*target);
-        if (target->focusable()) target->focus();
+        if (target->focusable()) {
+            target->focus();
+            // Focus handlers are user code: they may have hidden, disabled or removed the target.
+            cap = findCapture(id);
+            if (cap == captures_.end() || cap->widget != target || ctx_->removalPending(*target))
+                return;
+        }
         dispatch(target, e);
         return;
     }
@@ -176,14 +191,15 @@ void Window::routePointer(const PointerEvent& e) {
         // Handlers cannot add or erase captures, but hiding or disabling may have dropped this one.
         cap = findCapture(id);
         bool stillCaptured = cap->widget == c;
+        if (stillCaptured && e.action == PointerAction::Up && e.button == 0)
+            cap->primaryInside = c->bounds().contains(e.pos);
         cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
         if (cap->buttons) return;  // other buttons are still held: the capture continues
-        const bool primary = cap->primary;
+        const bool click = cap->primary && cap->primaryInside;
         captures_.erase(cap);
         if (stillCaptured) {
             refreshPressed(*c);
-            if (e.action == PointerAction::Up && primary && c->bounds().contains(e.pos) &&
-                !ctx_->removalPending(*c))
+            if (e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
                 c->activate();
         }
         if (touch) {

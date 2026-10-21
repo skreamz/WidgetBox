@@ -133,6 +133,9 @@ public:
     // teardown (never for widgets outside a window tree). Handlers must not throw (teardown is
     // noexcept, so a throw terminates) and must not add children to a dying widget (debug assert).
     Signal<> destroyed;
+    // blurred fires when the widget loses focus: another widget is focused, or the widget is
+    // removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
+    // It is only emitted for a widget whose focused signal fired.
     Signal<> focused, blurred;
 
 protected:
@@ -162,7 +165,8 @@ private:
     bool updateStyle(float dt);
     static bool updateStyleTree(Widget& w, float dt);
     static void snapStyleTree(const Widget& w);
-    // The single destruction path: guard, children first (each detached), mark dying, emit, delete.
+    // The single destruction path: guard, mark dying, clear the window's focus/hover/capture for the
+    // subtree (blurred fires), children first (each detached), emit destroyed, delete.
     static void teardown(std::unique_ptr<Widget> self) noexcept;
 
     Widget* parent_ = nullptr;

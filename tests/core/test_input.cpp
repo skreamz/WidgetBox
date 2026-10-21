@@ -513,3 +513,16 @@ TEST_CASE("a chorded press alone never produces a click") {
     CHECK(p.activations == 0);
     CHECK_FALSE(has(p, wb::Pressed));
 }
+
+TEST_CASE("a primary release outside the capturer is not a click, even if a chord releases inside") {
+    using A = wb::PointerAction;
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<Probe>(), 0, 0, 50, 50);
+    ctx.update(0);
+    button(ctx, w, A::Down, 0, {5,5});
+    button(ctx, w, A::Down, 1, {5,5});
+    button(ctx, w, A::Up, 0, {150,5});   // primary released outside
+    button(ctx, w, A::Up, 1, {5,5});     // chord released inside
+    CHECK(p.activations == 0);
+    CHECK_FALSE(has(p, wb::Pressed));
+}

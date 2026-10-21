@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <string>
 
 #include "test_support.hpp"
@@ -24,12 +25,13 @@ void pad(wb::Context& c, wb::Window& w, wb::GamepadButton b, bool down = true) {
 
 // A focusable widget that records the keys it sees and can consume them.
 struct KeyProbe : wb::Widget {
-    int keys = 0, texts = 0, activations = 0;
+    int keys = 0, texts = 0, activations = 0, downs = 0;
     bool consume = false;
     bool focusable() const override { return true; }
     bool handleEvent(const wb::Event& e) override {
         if (std::holds_alternative<wb::KeyEvent>(e) || std::holds_alternative<wb::GamepadEvent>(e)) ++keys;
         if (std::holds_alternative<wb::TextInputEvent>(e)) ++texts;
+        if (auto* p = std::get_if<wb::PointerEvent>(&e); p && p->action == wb::PointerAction::Down) ++downs;
         return consume;
     }
 protected:
@@ -271,13 +273,108 @@ TEST_CASE("pointer Down on a disabled button does not focus it") {
     CHECK(w.focusedWidget() == nullptr);
 }
 
+TEST_CASE("a blurred handler that hides the clicked popup swallows the Down") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& cv = w.root().add<wb::Canvas>();
+    auto& a = cv.add<KeyProbe>(); a.layout().offsets = {0, 0, 40, 40};
+    auto& popup = cv.add<wb::Panel>(); popup.layout().offsets = {100, 0, 180, 100};
+    auto& item = popup.add<KeyProbe>(); item.layout().minSize = {40, 40};
+    ctx.update(0); a.focus();
+    a.blurred.connect([&]{ popup.setVisible(false); });
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {130, 30}});
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {130, 30}});
+    ctx.update(0);
+    CHECK(item.downs == 0);
+    CHECK(item.activations == 0);
+    CHECK_FALSE(item.hasFocus());
+    CHECK((item.state() & wb::Pressed) == 0);
+    CHECK(w.focusedWidget() == nullptr);
+}
+
+TEST_CASE("blurred is never emitted without a matching focused (nested move)") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Button>("a"); auto& b = row.add<wb::Button>("b"); auto& c = row.add<wb::Button>("c");
+    ctx.update(0); a.focus();
+    int bFocused = 0, bBlurred = 0, cFocused = 0;
+    a.blurred.connect([&]{ c.focus(); });   // moves focus while B's focus is still being set
+    b.focused.connect([&]{ ++bFocused; });
+    b.blurred.connect([&]{ ++bBlurred; });
+    c.focused.connect([&]{ ++cFocused; });
+    b.focus();
+    CHECK(w.focusedWidget() == &c);
+    CHECK(cFocused == 1);
+    CHECK(bFocused == 0);
+    CHECK(bBlurred == 0);   // b never announced focus, so no blurred
+    CHECK_FALSE(b.hasFocus());
+}
+
+TEST_CASE("a destroyed handler cannot focus a sibling in the doomed subtree") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& p = w.root().add<wb::Panel>();
+    auto& a = p.add<wb::Button>("a"); auto& b = p.add<wb::Button>("b");
+    ctx.update(0);
+    wb::Widget* seen = &a;
+    b.destroyed.connect([&]{ a.focus(); seen = w.focusedWidget(); });  // a is still in the doomed subtree
+    p.remove();
+    CHECK(seen == nullptr);
+    CHECK(w.focusedWidget() == nullptr);
+}
+
+TEST_CASE("focus() and navigation skip widgets pending removal") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Button>("a"); auto& b = row.add<wb::Button>("b");
+    ctx.update(0); a.focus();
+    a.onClick([&]{ b.remove(); b.focus(); });   // removal is deferred during dispatch
+    key(ctx, w, Key::Enter);
+    CHECK(w.focusedWidget() == &a);
+    ctx.update(0);
+    CHECK(w.focusedWidget() == &a);
+}
+
+TEST_CASE("destroying a window with a focused widget emits blurred once") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& b = w.root().add<wb::Button>("x"); ctx.update(0); b.focus();
+    int n = 0; b.blurred.connect([&]{ ++n; });
+    ctx.destroyWindow(w); ctx.update(0);
+    CHECK(n == 1);
+}
+
+namespace {
+// Vertices drawn in the focus ring color (the AA fringe keeps the RGB), as an outer extent.
+struct Extent { int count = 0; float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; };
+Extent ringExtent(const wb::DrawList& dl, wb::Color ring) {
+    Extent e;
+    for (auto& v : dl.vertices) {
+        if ((v.color & 0xFFFFFF) != (ring.packABGR() & 0xFFFFFF)) continue;
+        ++e.count;
+        e.x0 = std::min(e.x0, v.pos.x); e.y0 = std::min(e.y0, v.pos.y);
+        e.x1 = std::max(e.x1, v.pos.x); e.y1 = std::max(e.y1, v.pos.y);
+    }
+    return e;
+}
+}  // namespace
+
 TEST_CASE("focused button paints a focus ring") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
     auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
+    const wb::Color ring = ctx.theme().tokens().palette.focusRing;
+    CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);   // unfocused baseline
     auto before = ctx.paintWindow(w).vertices.size();
     b.focus(); ctx.update(1.0);
-    CHECK(ctx.paintWindow(w).vertices.size() > before);
+    auto& dl = ctx.paintWindow(w);
+    CHECK(dl.vertices.size() > before);
+    auto e = ringExtent(dl, ring);
+    CHECK(e.count > 0);
+    wb::Rect r = b.bounds();
+    // Outset by 2, plus at most the 1px anti-aliasing fringe.
+    CHECK(e.x0 <= r.x - 2); CHECK(e.x0 >= r.x - 2 - 1.5f);
+    CHECK(e.y0 <= r.y - 2); CHECK(e.y0 >= r.y - 2 - 1.5f);
+    CHECK(e.x1 >= r.x + r.w + 2); CHECK(e.x1 <= r.x + r.w + 2 + 1.5f);
+    CHECK(e.y1 >= r.y + r.h + 2); CHECK(e.y1 <= r.y + r.h + 2 + 1.5f);
     b.setEnabled(false);   // clears focus: the ring goes away
-    ctx.update(1.0);
-    CHECK(ctx.paintWindow(w).vertices.size() <= before + 0);
+    b.setEnabled(true); ctx.update(1.0);
+    CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);
+    CHECK(ctx.paintWindow(w).vertices.size() == before);
 }
