@@ -24,6 +24,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/theme.cpp
   src/core/themes_builtin.cpp
   src/core/mono_test_font.cpp
+  src/core/text_layout.cpp
   src/core/widgets.cpp
   src/core/render.cpp
   src/core/input.cpp
