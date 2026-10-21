@@ -7,16 +7,19 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 FetchContent_MakeAvailable(doctest)
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
 
-file(GLOB WB_CORE_TEST_SOURCES CONFIGURE_DEPENDS core/*.cpp)
-
 # doctest_discover_tests splits test names at ';' (a CMake list separator), so such a case
 # would silently never run under ctest. Reject them at configure time.
-foreach(_wb_src IN LISTS WB_CORE_TEST_SOURCES)
-  file(STRINGS "${_wb_src}" _wb_bad REGEX "TEST_CASE\\(\"[^\"]*;")
-  if(_wb_bad)
-    message(FATAL_ERROR "${_wb_src}: TEST_CASE names must not contain ';' (use ','):\n${_wb_bad}")
-  endif()
-endforeach()
+function(wb_reject_semicolon_test_names)
+  foreach(_wb_src IN LISTS ARGN)
+    file(STRINGS "${_wb_src}" _wb_bad REGEX "TEST_CASE\\(\"[^\"]*;")
+    if(_wb_bad)
+      message(FATAL_ERROR "${_wb_src}: TEST_CASE names must not contain ';' (use ','):\n${_wb_bad}")
+    endif()
+  endforeach()
+endfunction()
+
+file(GLOB WB_CORE_TEST_SOURCES CONFIGURE_DEPENDS core/*.cpp)
+wb_reject_semicolon_test_names(${WB_CORE_TEST_SOURCES})
 
 add_executable(widgetbox_core_tests ${WB_CORE_TEST_SOURCES})
 target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::core doctest::doctest)
@@ -28,3 +31,34 @@ endif()
 doctest_discover_tests(widgetbox_core_tests)
 # Backstop: the whole suite as one ctest entry, so a case discovery misses still runs.
 add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
+
+if(TARGET widgetbox_text)
+  # Test-only fallback font (Hebrew), not shipped.
+  FetchContent_Declare(wb_noto_hebrew
+    URL https://github.com/notofonts/hebrew/releases/download/NotoSansHebrew-v3.001/NotoSansHebrew-v3.001.zip
+    URL_HASH SHA256=df0a71814b4e63644cf40fcc4529111b61266b7a2dafbe95068b29a7520cc3cb
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(wb_noto_hebrew)
+  set(WB_TEST_HEBREW_FONT_PATH
+    "${wb_noto_hebrew_SOURCE_DIR}/NotoSansHebrew/unhinted/ttf/NotoSansHebrew-Regular.ttf")
+  file(SHA256 "${WB_TEST_HEBREW_FONT_PATH}" _wb_h)
+  if(NOT _wb_h STREQUAL "04272f5600d0ec816d31d0df73b23aa8d3501ea359ebe820da31c11ffcf00853")
+    message(FATAL_ERROR "NotoSansHebrew-Regular.ttf SHA256 mismatch: ${_wb_h}")
+  endif()
+
+  file(GLOB WB_TEXT_TEST_SOURCES CONFIGURE_DEPENDS text/*.cpp)
+  wb_reject_semicolon_test_names(${WB_TEXT_TEST_SOURCES})
+
+  add_executable(widgetbox_text_tests ${WB_TEXT_TEST_SOURCES})
+  target_link_libraries(widgetbox_text_tests PRIVATE widgetbox::text doctest::doctest)
+  target_include_directories(widgetbox_text_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/text")
+  target_compile_definitions(widgetbox_text_tests PRIVATE
+    WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}")
+  wb_set_warnings(widgetbox_text_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(widgetbox_text_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_text_tests TEST_PREFIX "text: ")
+  add_test(NAME widgetbox_text_all COMMAND widgetbox_text_tests)
+endif()
