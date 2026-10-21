@@ -12,8 +12,10 @@ void StylePatch::applyTo(Style& s) const {
     if (borderWidth) s.borderWidth = *borderWidth;
     if (radius) s.radius = *radius;
     if (padding) s.padding = *padding;
-    if (shadow) s.shadow = *shadow;
-    if (skin) s.skin = *skin;
+    if (shadow) s.shadow = shadow;
+    if (clearShadow) s.shadow.reset();
+    if (skin) s.skin = skin;
+    if (clearSkin) s.skin.reset();
     if (fontSize) s.fontSize = *fontSize;
     if (transitionSeconds) s.transitionSeconds = *transitionSeconds;
 }

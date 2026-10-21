@@ -52,15 +52,15 @@ struct Style {
 };
 
 // Every Style field, optional. A set field overrides the style it is applied to.
-// To clear the shadow or skin, set the field to an empty inner optional, e.g.
-// `.shadow = std::optional<Shadow>{}` (not std::nullopt, which leaves it unset).
+// shadow/skin are removed with clearShadow/clearSkin, which win over a value set in the
+// same patch. Member initializers keep partial designated initialization warning-free.
 struct StylePatch {
-    // Member initializers keep partial designated initialization warning-free.
     std::optional<Color> background{}, foreground{}, border{};
     std::optional<float> borderWidth{}, radius{};
     std::optional<Insets> padding{};
-    std::optional<std::optional<Shadow>> shadow{};
-    std::optional<std::optional<NineSlice>> skin{};
+    std::optional<Shadow> shadow{};
+    std::optional<NineSlice> skin{};
+    bool clearShadow = false, clearSkin = false;
     std::optional<float> fontSize{};
     std::optional<float> transitionSeconds{};
 

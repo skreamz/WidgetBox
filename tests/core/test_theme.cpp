@@ -50,11 +50,17 @@ TEST_CASE("state change animates over transitionSeconds") {
     ctx.setTheme(t);
     auto& x = w.root().add<wb::Widget>(); ctx.update(0);
     wb::test::setState(x, wb::Hovered);
+    wb::test::clearRedraw(ctx);
     ctx.update(0.5);
     CHECK(x.style().background.r == 100);
     CHECK(ctx.needsRedraw());
-    ctx.update(0.6);
+    wb::test::clearRedraw(ctx);
+    ctx.update(0.6);  // completing frame must still redraw
     CHECK(x.style().background.r == 200);
+    CHECK(ctx.needsRedraw());
+    wb::test::clearRedraw(ctx);
+    ctx.update(0.1);  // idle
+    CHECK_FALSE(ctx.needsRedraw());
 }
 
 TEST_CASE("built-in dark theme pins tokens") {
@@ -164,10 +170,51 @@ TEST_CASE("non-positive or NaN transitionSeconds snaps") {
     }
 }
 
+namespace {
+struct Counting : wb::Widget {
+    int n = 0;
+    void arrange(wb::Rect r) override { ++n; wb::Widget::arrange(r); }
+};
+}
+
 TEST_CASE("theme change invalidates layout and paint") {
-    wb::Context ctx;
-    auto& w = ctx.createWindow({}); ctx.update(0);
-    auto& x = w.root().add<wb::Widget>(); ctx.update(0);
-    x.setTheme(wb::themes::light());
+    for (bool onContext : {false, true}) {
+        wb::Context ctx;
+        auto& w = ctx.createWindow({});
+        auto& x = w.root().add<Counting>(); ctx.update(0);
+        int before = x.n;
+        wb::test::clearRedraw(ctx);
+        if (onContext) ctx.setTheme(wb::themes::light()); else x.setTheme(wb::themes::light());
+        CHECK(ctx.needsRedraw());
+        ctx.update(0);
+        CHECK(x.n == before + 1);
+    }
+}
+
+TEST_CASE("setTag re-resolves without animating and invalidates") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Widget"}, {.background = wb::Color{0,0,0,255}, .transitionSeconds = 1.0f});
+    t->rule({"", "hot"}, {.background = wb::Color{200,0,0,255}});
+    ctx.setTheme(t);
+    auto& x = w.root().add<Counting>(); ctx.update(0);
+    int before = x.n;
+    wb::test::clearRedraw(ctx);
+    x.setTag("hot");
+    CHECK(x.style().background.r == 200);
     CHECK(ctx.needsRedraw());
+    ctx.update(0.1);
+    CHECK(x.style().background.r == 200);
+    CHECK(x.n == before + 1);
+}
+
+TEST_CASE("StylePatch clear flags remove shadow and skin and win over values") {
+    wb::Style s;
+    s.shadow = wb::Shadow{}; s.skin = wb::NineSlice{};
+    wb::StylePatch{.clearShadow = true, .clearSkin = true}.applyTo(s);
+    CHECK_FALSE(s.shadow.has_value()); CHECK_FALSE(s.skin.has_value());
+    wb::StylePatch{.shadow = wb::Shadow{{0, 1}, 2, {}}}.applyTo(s);
+    CHECK(s.shadow.has_value());
+    wb::StylePatch{.shadow = wb::Shadow{}, .clearShadow = true}.applyTo(s);
+    CHECK_FALSE(s.shadow.has_value());
 }

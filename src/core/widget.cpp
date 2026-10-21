@@ -91,6 +91,13 @@ void Widget::setTheme(std::shared_ptr<const Theme> t) {
     invalidateLayout();
 }
 
+void Widget::setTag(std::string t) {
+    if (t == tag_) return;
+    tag_ = std::move(t);
+    snapStyle();
+    invalidateLayout();
+}
+
 const Theme& Widget::theme() const {
     for (const Widget* w = this; w; w = w->parent_)
         if (w->theme_) return *w->theme_;
@@ -140,19 +147,13 @@ bool Widget::updateStyle(float dt) {
     }
     if (!s.animating) return false;
     float duration = s.to.transitionSeconds;
-    if (!(duration > 0.f)) {  // also catches NaN
-        s.current = s.to;
-        s.animating = false;
-        return false;
-    }
     s.elapsed += dt;
-    if (s.elapsed >= duration) {
-        s.current = s.to;
-        s.animating = false;
-        return false;
-    }
-    s.current = lerp(s.from, s.to, smoothstep(s.elapsed / duration));
-    return true;
+    // A non-positive or NaN duration snaps.
+    bool done = !(duration > 0.f) || s.elapsed >= duration;
+    s.current = done ? s.to : lerp(s.from, s.to, smoothstep(s.elapsed / duration));
+    s.animating = !done;
+    if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
+    return s.animating;
 }
 
 bool Widget::updateStyleTree(Widget& w, float dt) {

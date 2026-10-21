@@ -80,7 +80,8 @@ public:
     void setEnabled(bool e);
     bool enabled() const;
 
-    void setTag(std::string t) { tag_ = std::move(t); }
+    // A different tag re-resolves the style without animating.
+    void setTag(std::string t);
     const std::string& tag() const { return tag_; }
 
     virtual std::string_view typeName() const { return "Widget"; }

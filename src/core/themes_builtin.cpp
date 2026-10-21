@@ -24,7 +24,7 @@ void addRules(Theme& t, Color hoverBackground) {
                         .transitionSeconds = k.transitionSeconds});
     t.rule({"Button", "", Hovered}, {.background = hoverBackground});
     t.rule({"Button", "", Pressed}, {.background = p.primary, .foreground = p.onPrimary});
-    t.rule({"Button", "", Disabled}, {.foreground = p.textMuted, .shadow = std::optional<Shadow>{}});
+    t.rule({"Button", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
     t.rule({"Button", "primary"},
            {.background = p.primary, .foreground = p.onPrimary, .border = p.primary});
     t.rule({"Button", "danger"},

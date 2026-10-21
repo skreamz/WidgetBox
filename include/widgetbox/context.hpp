@@ -87,6 +87,7 @@ public:
 
 private:
     friend class Widget;
+    friend struct TestAccess;
 
     void layoutWindows();
     void updateStyles(float dt);
