@@ -48,13 +48,20 @@ void Context::routeEvents() {
     }
 }
 
+// Pointer and scroll positions arrive in platform logical units; they are converted to layout
+// units (divided by userScale) before hit-testing and dispatch.
 void Window::routeEvent(const Event& e) {
-    std::visit([this](const auto& ev) {
+    const float toLayout = 1.0f / ctx_->userScale();
+    std::visit([this, toLayout](const auto& ev) {
         using T = std::decay_t<decltype(ev)>;
         if constexpr (std::is_same_v<T, PointerEvent>) {
-            routePointer(ev);
+            PointerEvent scaled = ev;
+            scaled.pos = ev.pos * toLayout;
+            routePointer(scaled);
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
-            if (Widget* t = enabledOrNull(hitTest(ev.pos))) dispatch(t, ev);
+            ScrollEvent scaled = ev;
+            scaled.pos = ev.pos * toLayout;
+            if (Widget* t = enabledOrNull(hitTest(scaled.pos))) dispatch(t, scaled);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }

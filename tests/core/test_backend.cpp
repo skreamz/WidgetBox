@@ -29,9 +29,24 @@ TEST_CASE("render output follows windows() order and includes userScale") {
     CHECK(r.renderCalls[0][0].window == a.id());
     CHECK(r.renderCalls[0][1].window == b.id());
     CHECK(r.renderCalls[0][1].scale == doctest::Approx(3.f));
-    CHECK(r.renderCalls[0][1].pixelSize.w == doctest::Approx(90.f));
-    CHECK(r.renderCalls[0][1].pixelSize.h == doctest::Approx(120.f));
+    // pixelSize is size * dpiScale: userScale zooms the content, not the window.
+    CHECK(r.renderCalls[0][1].pixelSize.w == doctest::Approx(60.f));
+    CHECK(r.renderCalls[0][1].pixelSize.h == doctest::Approx(80.f));
     CHECK(r.renderCalls[0][0].drawList.vertices.empty());  // empty windows are still sent
+}
+TEST_CASE("userScale shrinks layout space but not the window's pixels") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    ctx.setUserScale(2.0f);
+    auto& w = ctx.createWindow({.size{400, 300}});
+    auto& panel = w.root().add<wb::Panel>();
+    ctx.update(0); ctx.render();
+    CHECK(panel.bounds().w == doctest::Approx(200));
+    CHECK(panel.bounds().h == doctest::Approx(150));
+    REQUIRE(r.renderCalls.size() == 1);
+    CHECK(r.renderCalls[0][0].pixelSize.w == doctest::Approx(400));
+    CHECK(r.renderCalls[0][0].pixelSize.h == doctest::Approx(300));
+    CHECK(r.renderCalls[0][0].scale == doctest::Approx(2));
+    CHECK(r.lastMaxVertexX() == doctest::Approx(400).epsilon(0.01));
 }
 TEST_CASE("dpi change re-lays out and rescales next frame") {
     wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);

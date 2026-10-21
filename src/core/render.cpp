@@ -42,7 +42,7 @@ const DrawList& Context::paintWindow(Window& w) {
     DispatchGuard guard(*this);  // removals requested by paint overrides apply after painting
     DrawList& dl = w.drawList_;
     dl.clear();
-    Size sz = w.size();
+    Size sz = w.layoutSize();
     if (!(sz.w > 0.f) || !(sz.h > 0.f)) return dl;
     Rect view{0, 0, sz.w, sz.h};
     Painter p(dl, w.dpiScale() * userScale(), view);

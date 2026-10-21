@@ -49,7 +49,8 @@ TEST_CASE("paint scales by dpi times user scale") {
     ctx.update(0);
     auto& dl = ctx.paintWindow(w);
     float maxX = 0; for (auto& v : dl.vertices) maxX = std::max(maxX, v.pos.x);
-    CHECK(maxX == doctest::Approx(300).epsilon(0.01));
+    // The panel fills the layout space (100 / 1.5), painted at 2 * 1.5: the window's 200 pixels.
+    CHECK(maxX == doctest::Approx(200).epsilon(0.01));
 }
 TEST_CASE("hidden subtree emits nothing") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
@@ -182,7 +183,7 @@ TEST_CASE("a skin paints through nineSlice with its texture") {
 }
 TEST_CASE("Panel clips children to its bounds, children paint after the parent in order") {
     wb::Context ctx; ctx.setUserScale(2.0f);
-    auto& w = ctx.createWindow({.size{200,200}});
+    auto& w = ctx.createWindow({.size{300,300}});
     auto& row = w.root().add<wb::Row>();
     auto& p = row.add<wb::Panel>();
     p.layout().preferred = wb::Size{100, 100};

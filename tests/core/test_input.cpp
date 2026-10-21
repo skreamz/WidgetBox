@@ -36,6 +36,7 @@ T& place(T& w, float x0, float y0, float x1, float y1) {
 struct Probe : wb::Widget {
     std::vector<wb::PointerAction> got;
     int scrolls = 0;
+    wb::Vec2 lastScrollPos{};
     int activations = 0;
     bool consume = false;
     std::function<void(const wb::PointerEvent&)> onPointer;
@@ -45,8 +46,9 @@ struct Probe : wb::Widget {
         if (auto* p = std::get_if<wb::PointerEvent>(&e)) {
             got.push_back(p->action);
             if (onPointer) onPointer(*p);
-        } else if (std::holds_alternative<wb::ScrollEvent>(e)) {
+        } else if (auto* sc = std::get_if<wb::ScrollEvent>(&e)) {
             ++scrolls;
+            lastScrollPos = sc->pos;
         }
         return consume;
     }
@@ -525,4 +527,26 @@ TEST_CASE("a primary release outside the capturer is not a click, even if a chor
     button(ctx, w, A::Up, 1, {5,5});     // chord released inside
     CHECK(p.activations == 0);
     CHECK_FALSE(has(p, wb::Pressed));
+}
+
+TEST_CASE("pointer and scroll positions are divided by userScale before routing") {
+    wb::Context ctx; ctx.setUserScale(2.0f);
+    auto& w = ctx.createWindow({.size = {400, 300}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    int clicks = 0;
+    place(canvas.add<wb::Button>("b"), 140, 0, 160, 20).onClick([&] { ++clicks; });
+    auto& probe = place(canvas.add<Probe>(), 0, 100, 50, 140);
+    ctx.update(0);
+    click(ctx, w, {300, 10});  // layout (150, 5): inside the button's 140..160
+    CHECK(clicks == 1);
+    click(ctx, w, {150, 10});  // layout (75, 5): outside it
+    CHECK(clicks == 1);
+    wb::Vec2 seen{};
+    probe.onPointer = [&](const wb::PointerEvent& e) { seen = e.pos; };
+    pointer(ctx, w, wb::PointerAction::Move, {40, 240});
+    CHECK(seen == wb::Vec2{20, 120});
+    ctx.queueEvent(w.id(), wb::ScrollEvent{{60, 220}, {0, 1}});
+    ctx.update(0);
+    CHECK(probe.scrolls == 1);
+    CHECK(probe.lastScrollPos == wb::Vec2{30, 110});
 }

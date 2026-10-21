@@ -35,8 +35,8 @@ struct TextureDesc {
 // One window's frame. `drawList` is valid only for the duration of RendererBackend::render.
 struct FrameOutput {
     WindowId window;
-    Size pixelSize;  // logical size * dpiScale * userScale
-    float scale;     // dpiScale * userScale
+    Size pixelSize;  // window size * dpiScale (userScale does not apply)
+    float scale;     // dpiScale * userScale: layout units to physical pixels
     const DrawList* drawList;
 };
 

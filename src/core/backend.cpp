@@ -71,8 +71,8 @@ void Context::render() {
         const float scaleFactor = userScale_;
         for (Window* w : wins) {
             const DrawList& dl = paintWindow(*w);
-            const float scale = w->dpiScale() * scaleFactor;
-            outputs.push_back({w->id(), {w->size().w * scale, w->size().h * scale}, scale, &dl});
+            const float dpi = w->dpiScale();
+            outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl});
         }
         // Cleared before the call so a renderer that invalidates something asks for another frame.
         needsRedraw_ = false;

@@ -20,6 +20,18 @@ namespace wb {
 
 class Context;
 
+// Units and scales.
+// - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
+//   units: physical pixels / dpiScale.
+// - Context::userScale() zooms the UI. Layout space is size / userScale: the root arranges its
+//   children in {0, 0, size.w / userScale, size.h / userScale}, and widget bounds are in these
+//   layout units.
+// - Input routing divides pointer and scroll positions by userScale before hit-testing and
+//   dispatch, so widgets always see layout units.
+// - Painting multiplies layout units by dpiScale * userScale (FrameOutput::scale), and
+//   FrameOutput::pixelSize = size * dpiScale (userScale does not change the window's pixels).
+// - setUserScale and setDpiScale invalidate layout and request a redraw. resize treats NaN and
+//   negative components as 0.
 class Window {
 public:
     ~Window();
@@ -28,7 +40,9 @@ public:
 
     WindowId id() const { return id_; }
     Widget& root() { return *rootPtr_; }
-    Size size() const { return size_; }  // logical
+    Size size() const { return size_; }  // platform logical units
+    // The space the root lays out in: size() / userScale.
+    Size layoutSize() const;
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
     void setDpiScale(float s);

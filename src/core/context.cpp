@@ -8,6 +8,9 @@ namespace wb {
 
 namespace {
 bool validScale(float s) { return std::isfinite(s) && s > 0.f; }
+// NaN, infinite and negative values become 0.
+float cleanSize(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+Size cleanSize(Size s) { return {cleanSize(s.w), cleanSize(s.h)}; }
 
 class RootWidget final : public Widget {
 public:
@@ -24,17 +27,24 @@ public:
 }  // namespace
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
-    : ctx_(&ctx), id_(id), size_(desc.size), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f), root_(std::make_unique<RootWidget>()) {
+    : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f), root_(std::make_unique<RootWidget>()) {
     rootPtr_ = root_.get();
     root_->setWindow(this);
-    root_->arrange({0, 0, size_.w, size_.h});
+    Size l = layoutSize();
+    root_->arrange({0, 0, l.w, l.h});
 }
 
 Window::~Window() = default;
 
+Size Window::layoutSize() const {
+    const float us = ctx_->userScale();
+    return {size_.w / us, size_.h / us};
+}
+
 void Window::resize(Size logical) {
-    size_ = logical;
-    rootPtr_->Widget::arrange({0, 0, logical.w, logical.h});  // bounds only; children follow in update()
+    size_ = cleanSize(logical);
+    Size l = layoutSize();
+    rootPtr_->Widget::arrange({0, 0, l.w, l.h});  // bounds only; children follow in update()
     rootPtr_->invalidateLayout();
 }
 
@@ -169,8 +179,8 @@ void Context::layoutWindows() {
     for (Window* w : wins) {
         if (!w->layoutDirty_) continue;
         w->layoutDirty_ = false;
-        auto clean = [](float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; };
-        w->rootPtr_->arrange({0, 0, clean(w->size_.w), clean(w->size_.h)});
+        Size l = w->layoutSize();
+        w->rootPtr_->arrange({0, 0, l.w, l.h});
         requestRedraw();
     }
 }
@@ -178,6 +188,7 @@ void Context::layoutWindows() {
 void Context::setUserScale(float s) {
     if (!validScale(s)) return;
     userScale_ = s;
+    for (Window* w : windowPtrs_) w->rootPtr_->invalidateLayout();
     requestRedraw();
 }
 

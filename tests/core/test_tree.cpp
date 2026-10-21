@@ -115,6 +115,30 @@ TEST_CASE("window size, dpi and user scale") {
     CHECK(&w.context() == &ctx);
     CHECK(ctx.windows()[0] == &w);
 }
+TEST_CASE("setUserScale re-lays out every window") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {400, 300}});
+    auto& c = w.root().add<wb::Widget>();
+    ctx.update(0);
+    CHECK(c.bounds().w == 400);
+    wb::test::clearRedraw(ctx);
+    ctx.setUserScale(2.0f);
+    CHECK(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(c.bounds().w == 200);
+    CHECK(c.bounds().h == 150);
+    CHECK(w.size().w == 400);  // the window's own size is unchanged
+}
+TEST_CASE("resize treats NaN and negative sizes as 0") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {400, 300}});
+    auto& c = w.root().add<wb::Widget>();
+    w.resize({std::numeric_limits<float>::quiet_NaN(), -5});
+    CHECK(w.size().w == 0); CHECK(w.size().h == 0);
+    CHECK(w.root().bounds().w == 0); CHECK(w.root().bounds().h == 0);
+    ctx.update(0);
+    CHECK(c.bounds().w == 0); CHECK(c.bounds().h == 0);
+}
 TEST_CASE("dispatching is true only inside update") {
     wb::Context ctx; bool inside = false;
     CHECK_FALSE(ctx.dispatching());
