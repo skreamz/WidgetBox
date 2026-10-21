@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "face.hpp"
+#include "layout.hpp"
 #include "shaper.hpp"
 #include "widgetbox/text.hpp"
 
@@ -124,7 +125,15 @@ FontMetrics FontSystem::metrics(std::string_view family, float sizeLogical, floa
             static_cast<float>(m.lineHeight) / scale};
 }
 
-Size FontSystem::measure(std::string_view, std::string_view, float, float, const TextOptions&) { return {}; }
+Size FontSystem::measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+                         const TextOptions& opts) {
+    const float px = sanitizePx(sizeLogical, scale);
+    const std::vector<int>* indices = impl_->chainIndices(family);
+    if (px == 0 || !indices || indices->empty()) return {};
+    const auto chain = impl_->chain(*indices);
+    const auto l = detail::layoutText(chain, utf8, px, opts.maxWidth * scale, opts.wrap, opts.elide);
+    return {std::ceil(l.width) / scale, static_cast<float>(l.lineCount * l.metrics.lineHeight) / scale};
+}
 
 GlyphRun FontSystem::shape(std::string_view, std::string_view, float, float, const TextOptions&) { return {}; }
 
