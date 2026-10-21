@@ -11,6 +11,12 @@ bool validScale(float s) { return std::isfinite(s) && s > 0.f; }
 
 class RootWidget final : public Widget {
 public:
+    // Every visible child fills the whole window.
+    void arrange(Rect r) override {
+        Widget::arrange(r);
+        for (auto& c : children())
+            if (c->visible()) c->arrange(r);
+    }
     std::string_view typeName() const override { return "Window"; }
     Role role() const override { return Role::Window; }
 };
@@ -27,7 +33,7 @@ Window::~Window() = default;
 
 void Window::resize(Size logical) {
     size_ = logical;
-    rootPtr_->arrange({0, 0, logical.w, logical.h});
+    rootPtr_->Widget::arrange({0, 0, logical.w, logical.h});  // bounds only; children follow in update()
     rootPtr_->invalidateLayout();
 }
 
@@ -96,23 +102,41 @@ void Context::post(std::function<void()> job) {
 }
 
 void Context::update(double /*dtSeconds*/) {
-    DispatchGuard guard(*this);
     if (draining_) return;
     struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
     draining_ = true;
-    std::vector<std::function<void()>> jobs;
     {
-        std::lock_guard lock(postMutex_);
-        jobs.swap(postQueue_);
+        // Leaving this scope flushes deferred removals, before layout runs.
+        DispatchGuard guard(*this);
+        std::vector<std::function<void()>> jobs;
+        {
+            std::lock_guard lock(postMutex_);
+            jobs.swap(postQueue_);
+        }
+        std::size_t i = 0;
+        try {
+            for (; i < jobs.size(); ++i) jobs[i]();
+        } catch (...) {
+            std::lock_guard lock(postMutex_);
+            postQueue_.insert(postQueue_.begin(), std::make_move_iterator(jobs.begin() + static_cast<std::ptrdiff_t>(i) + 1),
+                              std::make_move_iterator(jobs.end()));
+            throw;
+        }
     }
-    std::size_t i = 0;
-    try {
-        for (; i < jobs.size(); ++i) jobs[i]();
-    } catch (...) {
-        std::lock_guard lock(postMutex_);
-        postQueue_.insert(postQueue_.begin(), std::make_move_iterator(jobs.begin() + static_cast<std::ptrdiff_t>(i) + 1),
-                          std::make_move_iterator(jobs.end()));
-        throw;
+    layoutWindows();
+}
+
+// The dirty flag is cleared before arranging, so an arrange() that invalidates again
+// is simply laid out on the next update.
+void Context::layoutWindows() {
+    DispatchGuard guard(*this);
+    auto wins = windowPtrs_;
+    for (Window* w : wins) {
+        if (!w->layoutDirty_) continue;
+        w->layoutDirty_ = false;
+        auto clean = [](float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; };
+        w->rootPtr_->arrange({0, 0, clean(w->size_.w), clean(w->size_.h)});
+        requestRedraw();
     }
 }
 

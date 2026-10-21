@@ -1,0 +1,143 @@
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <limits>
+
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace {
+struct Fixed : wb::Widget {
+    wb::Size s;
+    explicit Fixed(wb::Size s) : s(s) {}
+    wb::Size measure(wb::Size) override { return s; }
+};
+bool sane(wb::Rect r) {
+    return std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.w) && std::isfinite(r.h) && r.w >= 0 && r.h >= 0;
+}
+}  // namespace
+
+TEST_CASE("Row distributes free space by stretch") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{300,100}});
+    auto& row = w.root().add<wb::Row>(); row.setSpacing(10).setPadding(wb::Insets::all(5));
+    auto& a = row.add<Fixed>(wb::Size{50,20});
+    auto& b = row.add<Fixed>(wb::Size{50,20}); b.layout().stretch = 1;
+    auto& c = row.add<Fixed>(wb::Size{50,20}); c.layout().stretch = 3;
+    ctx.update(0);
+    // inner 290, fixed 150 + spacing 20 => free 120 => b +30, c +90
+    CHECK(a.bounds().w == 50); CHECK(b.bounds().w == 80); CHECK(c.bounds().w == 140);
+    CHECK(b.bounds().x == doctest::Approx(65));
+    CHECK(a.bounds().h == 90);   // crossAlign Fill, inner height
+}
+TEST_CASE("Column shrinks toward min and never goes negative") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{100,30}});
+    auto& col = w.root().add<wb::Column>();
+    auto& a = col.add<Fixed>(wb::Size{10,40}); a.layout().minSize = {0,10};
+    auto& b = col.add<Fixed>(wb::Size{10,40}); b.layout().minSize = {0,30};
+    ctx.update(0);
+    CHECK(a.bounds().h >= 10); CHECK(b.bounds().h >= 30);
+    w.resize({0, 0}); ctx.update(0);
+    for (auto* x : {&a, &b}) { CHECK(x->bounds().w >= 0); CHECK_FALSE(std::isnan(x->bounds().h)); }
+}
+TEST_CASE("hidden children take no space") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{100,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<Fixed>(wb::Size{30,10}); a.setVisible(false);
+    auto& b = row.add<Fixed>(wb::Size{30,10});
+    ctx.update(0); CHECK(b.bounds().x == 0);
+}
+TEST_CASE("Canvas anchors: full-width bottom bar and centered box") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{400,300}});
+    auto& cv = w.root().add<wb::Canvas>();
+    auto& bar = cv.add<Fixed>(wb::Size{0,40});
+    bar.layout().anchors = {0,1,1,1}; bar.layout().offsets = {0,-40,0,0};
+    auto& box = cv.add<Fixed>(wb::Size{100,50});
+    box.layout().anchors = {.5f,.5f,.5f,.5f}; box.layout().offsets = {-50,-25,50,25};
+    ctx.update(0);
+    CHECK(bar.bounds().y == 260); CHECK(bar.bounds().w == 400); CHECK(bar.bounds().h == 40);
+    CHECK(box.bounds().x == 150); CHECK(box.bounds().y == 125);
+}
+TEST_CASE("Grid places by column with stretch weights") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{300,100}});
+    auto& g = w.root().add<wb::Grid>(); g.setColumns({1, 2});
+    auto& a = g.add<Fixed>(wb::Size{10,20}); a.layout().gridColumn = 0;
+    auto& b = g.add<Fixed>(wb::Size{10,30}); b.layout().gridColumn = 1;
+    ctx.update(0);
+    CHECK(a.bounds().w == 100); CHECK(b.bounds().w == 200); CHECK(b.bounds().x == 100);
+}
+TEST_CASE("layout only re-runs when dirty") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{100,100}});
+    struct Counting : Fixed { int n = 0; using Fixed::Fixed; void arrange(wb::Rect r) override { ++n; Fixed::arrange(r); } };
+    auto& c = w.root().add<Counting>(wb::Size{10,10});
+    ctx.update(0); ctx.update(0);
+    CHECK(c.n == 1);
+    c.invalidateLayout(); ctx.update(0); CHECK(c.n == 2);
+}
+TEST_CASE("layout is re-run by resize, dpi change, add, remove and visibility") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{100,100}});
+    struct Counting : Fixed { int n = 0; using Fixed::Fixed; void arrange(wb::Rect r) override { ++n; Fixed::arrange(r); } };
+    auto& c = w.root().add<Counting>(wb::Size{10,10});
+    ctx.update(0); CHECK(c.n == 1);
+    w.resize({50, 60}); ctx.update(0); CHECK(c.n == 2); CHECK(c.bounds().w == 50);
+    w.setDpiScale(2); ctx.update(0); CHECK(c.n == 3);
+    w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 4);
+    c.setVisible(false); c.setVisible(true); ctx.update(0); CHECK(c.n == 5);
+    auto& other = w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 6);
+    other.remove(); ctx.update(0); CHECK(c.n == 7);
+    // removal deferred from a posted job is laid out in the same update
+    auto& o2 = w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 8);
+    ctx.post([&] { o2.remove(); }); ctx.update(0); CHECK(c.n == 9);
+}
+TEST_CASE("max size caps stretch and overflow goes to other stretchers") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{300,50}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<Fixed>(wb::Size{0,10}); a.layout().stretch = 1; a.layout().maxSize = {50, 1000};
+    auto& b = row.add<Fixed>(wb::Size{0,10}); b.layout().stretch = 1;
+    ctx.update(0);
+    CHECK(a.bounds().w == 50); CHECK(b.bounds().w == 250);
+}
+TEST_CASE("Column alignment, margins and spacing") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{100,100}});
+    auto& col = w.root().add<wb::Column>(); col.setSpacing(4);
+    auto& a = col.add<Fixed>(wb::Size{20,10}); a.layout().crossAlign = wb::Align::Center; a.layout().margin = {0,2,0,3};
+    auto& b = col.add<Fixed>(wb::Size{20,10}); b.layout().crossAlign = wb::Align::End;
+    ctx.update(0);
+    CHECK(a.bounds().x == 40); CHECK(a.bounds().y == 2); CHECK(a.bounds().w == 20);
+    CHECK(b.bounds().x == 80); CHECK(b.bounds().y == doctest::Approx(2 + 10 + 3 + 4));
+}
+TEST_CASE("Grid rows size to content, spans and spacing") {
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{110,100}});
+    auto& g = w.root().add<wb::Grid>(); g.setColumns({0, 1}); g.setSpacing({10, 5});
+    auto& a = g.add<Fixed>(wb::Size{30,20});
+    auto& b = g.add<Fixed>(wb::Size{5,10}); b.layout().gridColumn = 1;
+    auto& c = g.add<Fixed>(wb::Size{5,10}); c.layout().gridRow = 1; c.layout().gridColumnSpan = 2;
+    ctx.update(0);
+    CHECK(a.bounds().w == 30); CHECK(b.bounds().x == 40); CHECK(b.bounds().w == 70);
+    CHECK(c.bounds().y == 25); CHECK(c.bounds().w == 110);
+}
+TEST_CASE("hostile sizes never produce negative or NaN bounds") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    wb::Context ctx; auto& w = ctx.createWindow({.title{}, .size{100,100}});
+    auto& row = w.root().add<wb::Row>(); row.setSpacing(nan).setPadding({nan, -5, 1e9f, -inf});
+    auto& col = w.root().add<wb::Column>(); col.setSpacing(-3);
+    auto& g = w.root().add<wb::Grid>(); g.setColumns({nan, -1, inf}); g.setSpacing({nan, -2});
+    auto& cv = w.root().add<wb::Canvas>();
+    std::vector<wb::Widget*> kids;
+    for (wb::Widget* p : {static_cast<wb::Widget*>(&row), static_cast<wb::Widget*>(&col), static_cast<wb::Widget*>(&g), static_cast<wb::Widget*>(&cv)}) {
+        auto& a = p->add<Fixed>(wb::Size{nan, -10}); a.layout().stretch = nan;
+        auto& b = p->add<Fixed>(wb::Size{-inf, inf}); b.layout().stretch = -1; b.layout().minSize = {nan, -4};
+        b.layout().maxSize = {nan, -1}; b.layout().margin = {nan, -inf, 1e9f, 5};
+        auto& c = p->add<Fixed>(wb::Size{40, 40}); c.layout().stretch = inf; c.layout().minSize = {500, 500};
+        c.layout().anchors = {nan, inf, -1, 2}; c.layout().offsets = {nan, inf, -inf, 1e9f};
+        c.layout().gridColumn = -3; c.layout().gridColumnSpan = 0; c.layout().gridRowSpan = -9;
+        kids.insert(kids.end(), {&a, &b, &c});
+    }
+    for (auto sz : {wb::Size{100,100}, wb::Size{0,0}, wb::Size{-5, nan}, wb::Size{nan, inf}}) {
+        w.resize(sz); ctx.update(0);
+        for (auto* k : kids) CHECK(sane(k->bounds()));
+        for (auto* k : {static_cast<wb::Widget*>(&row), static_cast<wb::Widget*>(&col), static_cast<wb::Widget*>(&g), static_cast<wb::Widget*>(&cv)})
+            CHECK(sane(k->bounds()));
+    }
+}

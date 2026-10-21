@@ -1,0 +1,283 @@
+#include "widgetbox/layout.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace wb {
+
+namespace {
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+
+// NaN, infinite and negative values all become 0.
+float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+float cleanMax(float v) { return std::isnan(v) ? kInf : std::max(v, 0.f); }
+float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
+Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
+Rect cleanRect(Rect r) {
+    return {std::isfinite(r.x) ? r.x : 0.f, std::isfinite(r.y) ? r.y : 0.f, clean(r.w), clean(r.h)};
+}
+
+struct Limits { Size min, max; };
+
+Limits limitsOf(const LayoutParams& lp) {
+    Limits l{{clean(lp.minSize.w), clean(lp.minSize.h)}, {cleanMax(lp.maxSize.w), cleanMax(lp.maxSize.h)}};
+    l.max.w = std::max(l.max.w, l.min.w);
+    l.max.h = std::max(l.max.h, l.min.h);
+    return l;
+}
+
+Size preferredOf(Widget& c, Size avail, const Limits& l) {
+    const auto& lp = c.layout();
+    Size p = lp.preferred ? *lp.preferred : c.measure(avail);
+    return {clampTo(clean(p.w), l.min.w, l.max.w), clampTo(clean(p.h), l.min.h, l.max.h)};
+}
+
+struct Placed { float offset, size; };
+
+// Position and size of a child inside `avail` (margins already removed).
+Placed alignIn(float avail, float pref, float lo, float hi, Align a) {
+    float size = a == Align::Fill ? clampTo(avail, lo, hi) : clampTo(std::min(pref, avail), lo, hi);
+    float off = 0;
+    if (a == Align::Center) off = (avail - size) * 0.5f;
+    else if (a == Align::End) off = avail - size;
+    return {off, size};
+}
+
+struct BoxItem {
+    Widget* w;
+    float pref, lo, hi, size, cross, crossLo, crossHi, stretch, lead, trail, crossLead, crossTrail;
+};
+
+std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
+    std::vector<BoxItem> items;
+    for (auto& c : self.children()) {
+        if (!c->visible()) continue;
+        const auto& lp = c->layout();
+        Limits l = limitsOf(lp);
+        Size p = preferredOf(*c, avail, l);
+        Insets m = cleanInsets(lp.margin);
+        BoxItem it{};
+        it.w = c.get();
+        it.stretch = clean(lp.stretch);
+        if (vertical) {
+            it.pref = p.h; it.lo = l.min.h; it.hi = l.max.h;
+            it.cross = p.w; it.crossLo = l.min.w; it.crossHi = l.max.w;
+            it.lead = m.top; it.trail = m.bottom; it.crossLead = m.left; it.crossTrail = m.right;
+        } else {
+            it.pref = p.w; it.lo = l.min.w; it.hi = l.max.w;
+            it.cross = p.h; it.crossLo = l.min.h; it.crossHi = l.max.h;
+            it.lead = m.left; it.trail = m.right; it.crossLead = m.top; it.crossTrail = m.bottom;
+        }
+        it.size = it.pref;
+        items.push_back(it);
+    }
+    return items;
+}
+
+void distribute(std::vector<BoxItem>& items, float free) {
+    if (free > 0) {
+        float total = 0;
+        for (auto& it : items) total += it.stretch;
+        if (total <= 0) return;
+        float leftover = 0;
+        std::vector<bool> capped(items.size(), false);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            auto& it = items[i];
+            if (it.stretch <= 0) continue;
+            float target = it.pref + free * it.stretch / total;
+            if (target > it.hi) { leftover += target - it.hi; target = it.hi; capped[i] = true; }
+            it.size = target;
+        }
+        if (leftover <= 0) return;
+        float rest = 0;
+        for (std::size_t i = 0; i < items.size(); ++i)
+            if (items[i].stretch > 0 && !capped[i]) rest += items[i].stretch;
+        if (rest <= 0) return;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            auto& it = items[i];
+            if (it.stretch > 0 && !capped[i]) it.size = std::min(it.hi, it.size + leftover * it.stretch / rest);
+        }
+    } else if (free < 0) {
+        float deficit = -free, room = 0;
+        for (auto& it : items) room += std::max(0.f, it.pref - it.lo);
+        if (room <= 0) return;
+        for (auto& it : items) {
+            float share = std::max(0.f, it.pref - it.lo);
+            it.size = it.pref - std::min(share, deficit * share / room);
+        }
+    }
+}
+
+}  // namespace
+
+Size BoxLayout::measure(Size available) {
+    Insets pad = cleanInsets(padding_);
+    auto items = gatherBox(*this, vertical_, {clean(available.w), clean(available.h)});
+    float main = 0, cross = 0;
+    for (auto& it : items) {
+        main += it.pref + it.lead + it.trail;
+        cross = std::max(cross, it.cross + it.crossLead + it.crossTrail);
+    }
+    if (!items.empty()) main += clean(spacing_) * static_cast<float>(items.size() - 1);
+    float pm = vertical_ ? pad.top + pad.bottom : pad.left + pad.right;
+    float pc = vertical_ ? pad.left + pad.right : pad.top + pad.bottom;
+    return vertical_ ? Size{cross + pc, main + pm} : Size{main + pm, cross + pc};
+}
+
+void BoxLayout::arrange(Rect rect) {
+    Rect r = cleanRect(rect);
+    Widget::arrange(r);
+    Rect inner = r.inset(cleanInsets(padding_));
+    auto items = gatherBox(*this, vertical_, {inner.w, inner.h});
+    if (items.empty()) return;
+    float innerMain = vertical_ ? inner.h : inner.w;
+    float innerCross = vertical_ ? inner.w : inner.h;
+    float gap = clean(spacing_);
+    float used = gap * static_cast<float>(items.size() - 1);
+    for (auto& it : items) used += it.pref + it.lead + it.trail;
+    distribute(items, innerMain - used);
+
+    float pos = vertical_ ? inner.y : inner.x;
+    for (auto& it : items) {
+        float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
+        Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, it.w->layout().crossAlign);
+        float crossPos = (vertical_ ? inner.x : inner.y) + it.crossLead + c.offset;
+        pos += it.lead;
+        Rect out = vertical_ ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+        it.w->arrange(out);
+        pos += it.size + it.trail + gap;
+    }
+}
+
+namespace {
+
+struct Cell {
+    Widget* w;
+    int col, row, colSpan, rowSpan;
+    Size pref;
+    Limits lim;
+    Insets m;
+};
+
+struct GridMetrics {
+    std::vector<Cell> cells;
+    std::vector<float> colContent, rowContent, weight;
+    int ncols = 0, nrows = 0;
+};
+
+GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, Size avail) {
+    GridMetrics g;
+    for (auto& c : self.children()) {
+        if (!c->visible()) continue;
+        const auto& lp = c->layout();
+        Cell cell{};
+        cell.w = c.get();
+        cell.col = std::clamp(lp.gridColumn, 0, 1 << 16);
+        cell.row = std::clamp(lp.gridRow, 0, 1 << 16);
+        cell.colSpan = std::clamp(lp.gridColumnSpan, 1, 1 << 16);
+        cell.rowSpan = std::clamp(lp.gridRowSpan, 1, 1 << 16);
+        cell.lim = limitsOf(lp);
+        cell.pref = preferredOf(*c, avail, cell.lim);
+        cell.m = cleanInsets(lp.margin);
+        g.ncols = std::max(g.ncols, cell.col + cell.colSpan);
+        g.nrows = std::max(g.nrows, cell.row + cell.rowSpan);
+        g.cells.push_back(cell);
+    }
+    g.ncols = std::max(g.ncols, static_cast<int>(std::min<std::size_t>(columns.size(), 1 << 16)));
+    g.colContent.assign(static_cast<std::size_t>(g.ncols), 0.f);
+    g.rowContent.assign(static_cast<std::size_t>(g.nrows), 0.f);
+    g.weight.assign(static_cast<std::size_t>(g.ncols), 1.f);
+    for (std::size_t i = 0; i < g.weight.size() && i < columns.size(); ++i) g.weight[i] = clean(columns[i]);
+    for (auto& c : g.cells) {
+        if (c.colSpan == 1) {
+            auto& v = g.colContent[static_cast<std::size_t>(c.col)];
+            v = std::max(v, c.pref.w + c.m.left + c.m.right);
+        }
+        if (c.rowSpan == 1) {
+            auto& v = g.rowContent[static_cast<std::size_t>(c.row)];
+            v = std::max(v, c.pref.h + c.m.top + c.m.bottom);
+        }
+    }
+    return g;
+}
+
+}  // namespace
+
+Size Grid::measure(Size available) {
+    auto g = gatherGrid(*this, columns_, {clean(available.w), clean(available.h)});
+    float w = 0, h = 0;
+    for (float v : g.colContent) w += v;
+    for (float v : g.rowContent) h += v;
+    if (g.ncols > 1) w += clean(spacing_.x) * static_cast<float>(g.ncols - 1);
+    if (g.nrows > 1) h += clean(spacing_.y) * static_cast<float>(g.nrows - 1);
+    return {w, h};
+}
+
+void Grid::arrange(Rect rect) {
+    Rect r = cleanRect(rect);
+    Widget::arrange(r);
+    auto g = gatherGrid(*this, columns_, {r.w, r.h});
+    if (g.cells.empty()) return;
+    float gx = clean(spacing_.x), gy = clean(spacing_.y);
+    float fixed = 0, totalWeight = 0;
+    for (std::size_t i = 0; i < g.colContent.size(); ++i) {
+        if (g.weight[i] > 0) totalWeight += g.weight[i];
+        else fixed += g.colContent[i];
+    }
+    float share = std::max(0.f, r.w - fixed - gx * static_cast<float>(std::max(0, g.ncols - 1)));
+    std::vector<float> colX(g.colContent.size() + 1), rowY(g.rowContent.size() + 1), colW(g.colContent.size());
+    colX[0] = r.x;
+    for (std::size_t i = 0; i < colW.size(); ++i) {
+        colW[i] = g.weight[i] > 0 ? share * g.weight[i] / totalWeight : g.colContent[i];
+        colX[i + 1] = colX[i] + colW[i] + gx;
+    }
+    rowY[0] = r.y;
+    for (std::size_t i = 0; i < g.rowContent.size(); ++i) rowY[i + 1] = rowY[i] + g.rowContent[i] + gy;
+    for (auto& c : g.cells) {
+        auto c0 = static_cast<std::size_t>(c.col), c1 = static_cast<std::size_t>(c.col + c.colSpan);
+        auto r0 = static_cast<std::size_t>(c.row), r1 = static_cast<std::size_t>(c.row + c.rowSpan);
+        float cw = colX[c1] - gx - colX[c0], ch = rowY[r1] - gy - rowY[r0];
+        float aw = std::max(0.f, cw - c.m.left - c.m.right), ah = std::max(0.f, ch - c.m.top - c.m.bottom);
+        Align a = c.w->layout().crossAlign;
+        Placed px = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, a);
+        Placed py = alignIn(ah, c.pref.h, c.lim.min.h, c.lim.max.h, a);
+        c.w->arrange({colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size});
+    }
+}
+
+Size Canvas::measure(Size available) {
+    Size avail{clean(available.w), clean(available.h)};
+    float w = 0, h = 0;
+    for (auto& c : children()) {
+        if (!c->visible()) continue;
+        const auto& lp = c->layout();
+        Size p = preferredOf(*c, avail, limitsOf(lp));
+        w = std::max(w, p.w + clean(lp.offsets.left));
+        h = std::max(h, p.h + clean(lp.offsets.top));
+    }
+    return {w, h};
+}
+
+void Canvas::arrange(Rect rect) {
+    Rect r = cleanRect(rect);
+    Widget::arrange(r);
+    auto f = [](float v) { return std::isfinite(v) ? v : 0.f; };
+    for (auto& c : children()) {
+        if (!c->visible()) continue;
+        const auto& lp = c->layout();
+        Limits l = limitsOf(lp);
+        Size p = preferredOf(*c, {r.w, r.h}, l);
+        float x0 = r.w * f(lp.anchors.left) + f(lp.offsets.left);
+        float y0 = r.h * f(lp.anchors.top) + f(lp.offsets.top);
+        float x1 = r.w * f(lp.anchors.right) + f(lp.offsets.right);
+        float y1 = r.h * f(lp.anchors.bottom) + f(lp.offsets.bottom);
+        if (x1 < x0) x1 = x0 + p.w;
+        if (y1 < y0) y1 = y0 + p.h;
+        float w = clampTo(x1 - x0, l.min.w, l.max.w), h = clampTo(y1 - y0, l.min.h, l.max.h);
+        c->arrange({r.x + x0, r.y + y0, w, h});
+    }
+}
+
+}  // namespace wb

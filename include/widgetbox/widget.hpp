@@ -2,7 +2,9 @@
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,8 +27,24 @@ enum WidgetState : std::uint8_t {
     Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16
 };
 
-// Placeholder; Task 5 fills in the fields.
-struct LayoutParams {};
+enum class Align { Start, Center, End, Fill };
+
+// Fractions of the parent rect (as in Godot).
+struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
+
+// Non-finite or negative sizes, margins and stretch are treated as 0 by the layouts
+// (maxSize: NaN means unbounded).
+struct LayoutParams {
+    Size minSize{};
+    Size maxSize{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
+    std::optional<Size> preferred;
+    float stretch = 0;
+    Align crossAlign = Align::Fill;
+    Insets margin{};
+    Anchors anchors{};
+    Insets offsets{};
+    int gridColumn = 0, gridRow = 0, gridColumnSpan = 1, gridRowSpan = 1;
+};
 
 class Widget {
 public:

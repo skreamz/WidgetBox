@@ -30,6 +30,7 @@ public:
 
 private:
     friend class Context;
+    friend class Widget;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     void teardown() noexcept;
@@ -38,6 +39,7 @@ private:
     WindowId id_;
     Size size_;
     float dpi_;
+    bool layoutDirty_ = true;
     Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
     std::unique_ptr<Widget> root_;
 };
@@ -80,6 +82,7 @@ public:
 private:
     friend class Widget;
 
+    void layoutWindows();
     void requestRedraw() { needsRedraw_ = true; }
     void deferRemove(Widget& w);
     void forget(Widget& w);  // widget is being destroyed

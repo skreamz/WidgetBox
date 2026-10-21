@@ -20,6 +20,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/painter.cpp
   src/core/widget.cpp
   src/core/context.cpp
+  src/core/layout.cpp
 )
 
 add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})

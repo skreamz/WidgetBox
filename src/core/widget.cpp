@@ -86,6 +86,7 @@ std::uint8_t Widget::state() const {
 }
 
 void Widget::invalidateLayout() {
+    if (window_) window_->layoutDirty_ = true;
     if (auto* c = context()) c->requestRedraw();
 }
 
