@@ -16,12 +16,14 @@ struct TestAccess {
     static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
     static std::size_t ownedWindows(const Context& c) { return c.windows_.size(); }
+    static std::size_t textureCount(const Context& c) { return c.textures_.size(); }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }
 inline std::size_t ownedWindows(const Context& c) { return TestAccess::ownedWindows(c); }
+inline std::size_t registeredTextures(const Context& c) { return TestAccess::textureCount(c); }
 
 // Records every call. Draw lists are deep-copied so they can be inspected after render returns.
 struct RecordingRenderer : RendererBackend {

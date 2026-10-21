@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <widgetbox/detail/text_layout.hpp>
+#include <widgetbox/font.hpp>
 
 #include <cmath>
 #include <string_view>
@@ -125,8 +126,6 @@ TEST_CASE("breakLines edge clusters and tiling") {
     }
 }
 
-#include <widgetbox/font.hpp>
-
 TEST_CASE("MonoTestFont metrics, newlines, wrap and elide") {
     wb::MonoTestFont f;  // size 10: cell 6 wide, line 12
     auto m = f.metrics("", 10, 1);
@@ -148,4 +147,13 @@ TEST_CASE("MonoTestFont degenerate sizes and empty text") {
     }
     CHECK(f.measure("", "", 10, 1, {}).h == doctest::Approx(12));
     CHECK(f.shape("", "", 10, 1, {}).lineCount == 1);
+}
+TEST_CASE("MonoTestFont elide edge cases") {
+    wb::MonoTestFont f;
+    auto tiny = f.shape("Hello", "", 10, 1, {.maxWidth = 5, .elide = true});
+    CHECK(tiny.elided); CHECK(tiny.dst.empty());
+    auto fits = f.shape("Hello", "", 10, 1, {.maxWidth = 30, .elide = true});
+    CHECK_FALSE(fits.elided); CHECK(fits.dst.size() == 5);
+    auto wrapped = f.shape("aaa bbb ccc", "", 10, 1, {.maxWidth = 25, .wrap = true, .elide = true});
+    CHECK_FALSE(wrapped.elided); CHECK(wrapped.lineCount == 3);
 }

@@ -288,17 +288,34 @@ TEST_CASE("render calls the font provider's beginFrame once per frame") {
     ctx.render(); ctx.render();
     CHECK(raw->frames == 2);
 }
+TEST_CASE("beginFrame is not called while suspended or device-lost") {
+    struct Counting : wb::MonoTestFont { int frames = 0; void beginFrame() override { ++frames; } };
+    wb::Context ctx; auto c = std::make_unique<Counting>(); auto* raw = c.get();
+    ctx.setFontProvider(std::move(c)); ctx.createWindow({});
+    ctx.suspend(); ctx.render();
+    CHECK(raw->frames == 0);
+    ctx.resume(); ctx.deviceLost(); ctx.render();
+    CHECK(raw->frames == 0);
+    ctx.resume(); ctx.render();
+    CHECK(raw->frames == 1);
+}
 TEST_CASE("a font provider may destroy its textures in its destructor during ~Context") {
     wb::test::RecordingRenderer r;
+    std::size_t registeredInDtor = 99, registeredAfterCreate = 0;
     struct Owning : wb::MonoTestFont {
-        wb::Context& c; wb::TextureId t;
-        explicit Owning(wb::Context& cx) : c(cx) { std::byte px[1]{}; t = c.createTexture({1, 1, wb::PixelFormat::R8}, px); }
-        ~Owning() override { c.destroyTexture(t); }
+        wb::Context& c; wb::TextureId t; std::size_t& seen;
+        Owning(wb::Context& cx, std::size_t& s, std::size_t& afterCreate) : c(cx), seen(s) {
+            std::byte px[1]{}; t = c.createTexture({1, 1, wb::PixelFormat::R8}, px);
+            afterCreate = wb::test::registeredTextures(c);
+        }
+        ~Owning() override { seen = wb::test::registeredTextures(c); c.destroyTexture(t); }
     };
     {
         wb::Context ctx; ctx.setRenderer(&r);
-        ctx.setFontProvider(std::make_unique<Owning>(ctx));
+        ctx.setFontProvider(std::make_unique<Owning>(ctx, registeredInDtor, registeredAfterCreate));
         r.destroyCalls = 0;
     }
-    CHECK(r.destroyCalls == 0);  // ~Context never calls the renderer; ASan build must be clean
+    // The registry (holding the provider's texture) must still be alive when the provider dies.
+    CHECK(registeredInDtor == registeredAfterCreate);
+    CHECK(r.destroyCalls == 0);  // ~Context never calls the renderer
 }

@@ -11,7 +11,7 @@
 namespace wb {
 
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
-/// with `wrap` a NaN-free maxWidth <= 0 gives one cluster per line. `elide` is ignored when
+/// with `wrap`, maxWidth <= 0 gives one cluster per line. `elide` is ignored when
 /// `wrap` is set.
 struct TextOptions {
     float maxWidth = std::numeric_limits<float>::infinity();
@@ -31,10 +31,13 @@ struct GlyphRun {
     std::vector<Rect> dst;
     std::vector<Rect> uv;
     std::vector<TextureId> pages;         // per glyph; empty means every glyph uses `atlas`
-    std::vector<std::uint32_t> clusters;  // per glyph: byte offset into the input
+    // Per glyph: byte offset of the glyph's cluster start in the input. For ligatures many bytes
+    // map to one glyph; for combining marks many glyphs map to one cluster. Spaces have no quad.
+    // The ellipsis glyph's cluster is the byte offset of the first dropped character.
+    std::vector<std::uint32_t> clusters;
     Size size{};
     int lineCount = 0;
-    bool elided = false;
+    bool elided = false;  // text was truncated, even if the ellipsis did not fit and was omitted
 };
 
 // Text measuring and shaping seam. `scale` (dpi * user scale) lets an implementation rasterize
@@ -47,7 +50,8 @@ public:
                          const TextOptions& opts) = 0;
     virtual GlyphRun shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
                            const TextOptions& opts) = 0;
-    /// Called by Context::render() before painting any window. Glyph data referenced by an
+    /// Called by Context::render() before painting any window. Not called while the context is
+    /// suspended or device-lost, because no frame is painted then. Glyph data referenced by an
     /// earlier frame may be recycled here and only here.
     virtual void beginFrame() {}
 };
