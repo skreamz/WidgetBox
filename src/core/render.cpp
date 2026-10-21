@@ -35,6 +35,7 @@ void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
 }
 
 const DrawList& Context::paintWindow(Window& w) {
+    DispatchGuard guard(*this);  // removals requested by paint overrides apply after painting
     DrawList& dl = w.drawList_;
     dl.clear();
     Size sz = w.size();

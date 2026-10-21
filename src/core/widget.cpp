@@ -146,12 +146,17 @@ bool Widget::updateStyle(float dt) {
         if (Context* c = context()) c->requestRedraw();
     }
     if (!s.animating) return false;
+    Insets oldPad = s.current.padding;
+    float oldFont = s.current.fontSize;
     float duration = s.to.transitionSeconds;
     s.elapsed += dt;
     // A non-positive or NaN duration snaps.
     bool done = !(duration > 0.f) || s.elapsed >= duration;
     s.current = done ? s.to : lerp(s.from, s.to, smoothstep(s.elapsed / duration));
     s.animating = !done;
+    const Insets& np = s.current.padding;
+    if (np.left != oldPad.left || np.top != oldPad.top || np.right != oldPad.right ||
+        np.bottom != oldPad.bottom || s.current.fontSize != oldFont) invalidateLayout();
     if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
     return s.animating;
 }

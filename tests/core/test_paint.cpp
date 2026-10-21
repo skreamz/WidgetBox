@@ -2,8 +2,10 @@
 
 #include <doctest/doctest.h>
 
+#include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/painter.hpp"
 #include "widgetbox/widgets.hpp"
 
 TEST_CASE("Label measures through the font provider") {
@@ -58,6 +60,8 @@ TEST_CASE("hidden subtree emits nothing") {
 TEST_CASE("plain containers and transparent colors emit nothing") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
     w.root().add<wb::Row>().add<wb::Column>();
+    w.root().add<wb::Canvas>();
+    w.root().add<wb::Widget>();
     ctx.update(0);
     CHECK(ctx.paintWindow(w).vertices.empty());
 }
@@ -102,4 +106,152 @@ TEST_CASE("setFontProvider swaps the font") {
     auto& l = w.root().add<wb::Row>().add<wb::Label>("x");
     ctx.update(0);
     CHECK(l.bounds().w == doctest::Approx(99));
+}
+
+namespace {
+struct Marker : wb::Widget {
+    wb::Color color{1, 2, 3, 255};
+    std::string_view typeName() const override { return "Marker"; }
+    void paintContent(wb::Painter& p) override { if (color.a) p.fillRect(bounds(), color); }
+};
+struct SelfRemover : wb::Widget {
+    bool target_parent = false;
+    int painted = 0;
+    void paintContent(wb::Painter&) override {
+        ++painted;
+        if (target_parent) parent()->remove(); else remove();
+    }
+};
+struct LayoutCounter : wb::Widget {
+    int measures = 0, arranges = 0;
+    wb::Size measure(wb::Size) override { ++measures; return {10, 10}; }
+    void arrange(wb::Rect r) override { ++arranges; Widget::arrange(r); }
+};
+std::shared_ptr<wb::Theme> markerTheme(bool opaque) {
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    wb::Color a = opaque ? wb::Color{255, 0, 0, 255} : wb::Color{255, 0, 0, 0};
+    t->rule({"Marker"}, {.background = wb::Color{0, 255, 0, 255}, .border = a, .borderWidth = 2.f,
+                         .shadow = wb::Shadow{{0, 2}, 6.f, a}});
+    return t;
+}
+}  // namespace
+
+TEST_CASE("paint order is shadow, background, border, content") {
+    wb::Context ctx; ctx.setTheme(markerTheme(true));
+    auto& w = ctx.createWindow({.size{100,100}});
+    w.root().add<Marker>();
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    REQUIRE(dl.commands.size() == 2);  // the shadow, then one merged solid command
+    CHECK(dl.commands[0].effect == wb::Effect::Shadow);
+    CHECK(dl.commands[1].effect == wb::Effect::Solid);
+    // Index order within the solid command: green background, red border, then the content.
+    std::vector<std::uint32_t> seq;
+    for (auto i = dl.commands[1].indexOffset; i < dl.commands[1].indexOffset + dl.commands[1].indexCount; ++i) {
+        auto c = dl.vertices[dl.indices[i]].color;
+        if ((c >> 24) == 0xFF && (seq.empty() || seq.back() != c)) seq.push_back(c);
+    }
+    std::vector<std::uint32_t> want{wb::Color{0, 255, 0, 255}.packABGR(), wb::Color{255, 0, 0, 255}.packABGR(),
+                                    wb::Color{1, 2, 3, 255}.packABGR()};
+    // Anti-aliased shapes interleave fringe vertices, so compare the first appearance of each color.
+    std::vector<std::uint32_t> firsts;
+    for (auto c : seq) if (std::ranges::find(firsts, c) == firsts.end()) firsts.push_back(c);
+    CHECK(firsts == want);
+}
+TEST_CASE("transparent border and shadow emit nothing") {
+    wb::Context ctx; ctx.setTheme(markerTheme(false));
+    auto& w = ctx.createWindow({.size{100,100}});
+    w.root().add<Marker>();
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    CHECK(dl.commands.size() == 1);  // background + content only
+    CHECK(std::ranges::none_of(dl.commands, [](auto& c){ return c.effect == wb::Effect::Shadow; }));
+    CHECK(std::ranges::none_of(dl.vertices, [](auto& v){ return (v.color & 0xFFFFFF) == 0x0000FF; }));
+}
+TEST_CASE("a skin paints through nineSlice with its texture") {
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Marker"}, {.skin = wb::NineSlice{wb::TextureId{7}, wb::Insets::all(4), {32, 32}}});
+    wb::Context ctx; ctx.setTheme(t);
+    auto& w = ctx.createWindow({.size{100,100}});
+    auto& m = w.root().add<Marker>();
+    m.color.a = 0;
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    REQUIRE(dl.commands.size() == 1);
+    CHECK(dl.commands[0].texture == wb::TextureId{7});
+}
+TEST_CASE("Panel clips children to its bounds; children paint after the parent in order") {
+    wb::Context ctx; ctx.setUserScale(2.0f);
+    auto& w = ctx.createWindow({.size{200,200}});
+    auto& row = w.root().add<wb::Row>();
+    auto& p = row.add<wb::Panel>();
+    p.layout().preferred = wb::Size{100, 100};
+    p.layout().crossAlign = wb::Align::Start;
+    auto& m1 = p.add<Marker>();
+    auto& m2 = p.add<Marker>();
+    m1.color = {10, 0, 0, 255}; m2.color = {20, 0, 0, 255};
+    m1.layout().preferred = wb::Size{20, 20}; m2.layout().preferred = wb::Size{20, 20};
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    REQUIRE(dl.commands.size() == 2);
+    auto firstColor = [&](const wb::DrawCmd& c) { return dl.vertices[dl.indices[c.indexOffset]].color; };
+    // The Panel background comes first (unclipped), then the children, in child order.
+    CHECK(firstColor(dl.commands[0]) == p.style().background.packABGR());
+    auto& c1 = dl.commands[1];
+    CHECK(firstColor(c1) == wb::Color{10, 0, 0, 255}.packABGR());
+    CHECK(dl.vertices[dl.indices[c1.indexOffset + c1.indexCount - 1]].color ==
+          wb::Color{20, 0, 0, 255}.packABGR());
+    wb::Rect b = p.bounds();
+    CHECK(c1.clip.x == doctest::Approx(b.x * 2));
+    CHECK(c1.clip.y == doctest::Approx(b.y * 2));
+    CHECK(c1.clip.w == doctest::Approx(b.w * 2));
+    CHECK(c1.clip.h == doctest::Approx(b.h * 2));
+}
+TEST_CASE("painting does not lay out") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& c = w.root().add<wb::Row>().add<LayoutCounter>();
+    ctx.update(0);
+    int m = c.measures, a = c.arranges;
+    ctx.paintWindow(w);
+    CHECK(c.measures == m);
+    CHECK(c.arranges == a);
+}
+TEST_CASE("a widget removing itself or its parent during paint is safe and deferred") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    w.root().add<SelfRemover>();
+    auto& p = w.root().add<wb::Panel>();
+    auto& child = p.add<SelfRemover>();
+    child.target_parent = true;
+    child.layout().preferred = wb::Size{10, 10};
+    p.add<wb::Label>("sibling");
+    ctx.update(0);
+    ctx.paintWindow(w);
+    CHECK(w.root().children().size() == 0);
+}
+TEST_CASE("Label measure is the border box and paints inside its padding") {
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Label"}, {.padding = wb::Insets{3, 5, 7, 9}});
+    wb::Context ctx; ctx.setTheme(t);
+    auto& w = ctx.createWindow({.size{400,100}});
+    auto& l = w.root().add<wb::Row>().add<wb::Label>("AB");
+    l.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(l.bounds().w == doctest::Approx(2 * 0.6f * 14 + 10));
+    CHECK(l.bounds().h == doctest::Approx(1.2f * 14 + 14));
+    auto& dl = ctx.paintWindow(w);
+    float minX = 1e9f; for (auto& v : dl.vertices) minX = std::min(minX, v.pos.x);
+    CHECK(minX == doctest::Approx(l.bounds().x + 3));
+}
+TEST_CASE("a state change that alters padding re-lays out") {
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Label"}, {.padding = wb::Insets::all(2)});
+    t->rule({"Label", "", wb::Hovered}, {.padding = wb::Insets::all(10)});
+    wb::Context ctx; ctx.setTheme(t);
+    auto& w = ctx.createWindow({.size{400,100}});
+    auto& l = w.root().add<wb::Row>().add<wb::Label>("A");
+    ctx.update(0);
+    float before = l.bounds().w;
+    wb::test::setState(l, wb::Hovered);
+    ctx.update(0);
+    CHECK(l.bounds().w == doctest::Approx(before + 16));
 }

@@ -27,6 +27,7 @@ public:
     explicit Label(std::string text) : text_(std::move(text)) {}
     Label& setText(std::string t);
     const std::string& text() const { return text_; }
+    // Returns the border-box size: text size plus padding.
     Size measure(Size available) override;
     std::string_view typeName() const override { return "Label"; }
     Role role() const override { return Role::Label; }
