@@ -8,6 +8,7 @@
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -62,6 +63,11 @@ public:
     // propagates and the jobs not yet run go back to the front of the queue.
     void update(double dtSeconds);
 
+    // Default themes::dark(). A null theme restores the default. Re-resolves every widget
+    // without animating and invalidates layout and paint.
+    void setTheme(std::shared_ptr<const Theme> t);
+    const Theme& theme() const { return *theme_; }
+
     bool needsRedraw() const { return needsRedraw_; }
     void setUserScale(float s);
     float userScale() const { return userScale_; }
@@ -83,6 +89,7 @@ private:
     friend class Widget;
 
     void layoutWindows();
+    void updateStyles(float dt);
     void requestRedraw() { needsRedraw_ = true; }
     void deferRemove(Widget& w);
     void forget(Widget& w);  // widget is being destroyed
@@ -100,6 +107,7 @@ private:
     bool flushing_ = false;
     bool draining_ = false;
     bool needsRedraw_ = false;
+    std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;
     std::uint32_t nextId_ = 1;
 };

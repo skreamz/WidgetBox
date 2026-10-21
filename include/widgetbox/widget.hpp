@@ -14,6 +14,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/theme.hpp"
 
 namespace wb {
 
@@ -95,6 +96,14 @@ public:
 
     LayoutParams& layout() { return layout_; }
 
+    // Scopes a theme to this widget's subtree (null: inherit again). Re-resolves the subtree
+    // without animating and invalidates layout and paint.
+    void setTheme(std::shared_ptr<const Theme> t);
+    // The nearest scoped theme, else the context's (themes::dark() for a detached widget).
+    const Theme& theme() const;
+    // The current, animated style. The first call resolves it.
+    const Style& style() const;
+
     virtual Size measure(Size /*available*/) { return {0, 0}; }
     virtual void arrange(Rect r) { bounds_ = r; }
     virtual void paint(Painter&) {}
@@ -118,6 +127,11 @@ private:
     void setWindow(Window* w);
     void removeNow();
     void setState(std::uint8_t s) { state_ = s; }
+    void snapStyle() const;
+    // Starts a transition when the state changed, then advances it. Returns true while animating.
+    bool updateStyle(float dt);
+    static bool updateStyleTree(Widget& w, float dt);
+    static void snapStyleTree(const Widget& w);
     // The single destruction path: guard, children first (each detached), mark dying, emit, delete.
     static void teardown(std::unique_ptr<Widget> self) noexcept;
 
@@ -132,6 +146,17 @@ private:
     std::string tag_;
     std::string label_;
     LayoutParams layout_;
+    std::shared_ptr<const Theme> theme_;
+
+    // Lazily resolved (hence mutable) so style() is valid before the first update().
+    struct StyleState {
+        Style current, from, to;
+        float elapsed = 0;
+        std::uint8_t resolvedState = 0;
+        bool resolved = false;
+        bool animating = false;
+    };
+    mutable StyleState style_;
 };
 
 }  // namespace wb

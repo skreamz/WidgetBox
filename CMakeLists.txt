@@ -21,6 +21,8 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/widget.cpp
   src/core/context.cpp
   src/core/layout.cpp
+  src/core/theme.cpp
+  src/core/themes_builtin.cpp
 )
 
 add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})

@@ -101,7 +101,7 @@ void Context::post(std::function<void()> job) {
     postQueue_.push_back(std::move(job));
 }
 
-void Context::update(double /*dtSeconds*/) {
+void Context::update(double dtSeconds) {
     if (draining_) return;
     struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
     draining_ = true;
@@ -123,7 +123,23 @@ void Context::update(double /*dtSeconds*/) {
             throw;
         }
     }
+    updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
+}
+
+void Context::updateStyles(float dt) {
+    bool animating = false;
+    for (Window* w : windowPtrs_) animating |= Widget::updateStyleTree(*w->rootPtr_, dt);
+    if (animating) requestRedraw();
+}
+
+void Context::setTheme(std::shared_ptr<const Theme> t) {
+    theme_ = t ? std::move(t) : themes::dark();
+    for (Window* w : windowPtrs_) {
+        Widget::snapStyleTree(*w->rootPtr_);
+        w->rootPtr_->invalidateLayout();
+    }
+    requestRedraw();
 }
 
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again

@@ -85,6 +85,82 @@ std::uint8_t Widget::state() const {
                      : static_cast<std::uint8_t>(state_ | Disabled);
 }
 
+void Widget::setTheme(std::shared_ptr<const Theme> t) {
+    theme_ = std::move(t);
+    snapStyleTree(*this);
+    invalidateLayout();
+}
+
+const Theme& Widget::theme() const {
+    for (const Widget* w = this; w; w = w->parent_)
+        if (w->theme_) return *w->theme_;
+    if (auto* c = context()) return c->theme();
+    static const std::shared_ptr<const Theme> fallback = themes::dark();
+    return *fallback;
+}
+
+const Style& Widget::style() const {
+    if (!style_.resolved) snapStyle();
+    return style_.current;
+}
+
+void Widget::snapStyle() const {
+    style_.resolvedState = state();
+    style_.current = style_.from = style_.to = theme().resolve(typeName(), tag_, style_.resolvedState);
+    style_.elapsed = 0;
+    style_.animating = false;
+    style_.resolved = true;
+}
+
+void Widget::snapStyleTree(const Widget& w) {
+    w.snapStyle();
+    for (auto& c : w.children_) snapStyleTree(*c);
+}
+
+namespace {
+float smoothstep(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+}  // namespace
+
+bool Widget::updateStyle(float dt) {
+    StyleState& s = style_;
+    if (!s.resolved) {
+        snapStyle();
+        return false;
+    }
+    if (std::uint8_t now = state(); now != s.resolvedState) {
+        s.resolvedState = now;
+        s.from = s.current;
+        s.to = theme().resolve(typeName(), tag_, now);
+        s.elapsed = 0;
+        s.animating = true;
+        if (Context* c = context()) c->requestRedraw();
+    }
+    if (!s.animating) return false;
+    float duration = s.to.transitionSeconds;
+    if (!(duration > 0.f)) {  // also catches NaN
+        s.current = s.to;
+        s.animating = false;
+        return false;
+    }
+    s.elapsed += dt;
+    if (s.elapsed >= duration) {
+        s.current = s.to;
+        s.animating = false;
+        return false;
+    }
+    s.current = lerp(s.from, s.to, smoothstep(s.elapsed / duration));
+    return true;
+}
+
+bool Widget::updateStyleTree(Widget& w, float dt) {
+    bool animating = w.updateStyle(dt);
+    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt);
+    return animating;
+}
+
 void Widget::invalidateLayout() {
     if (window_) window_->layoutDirty_ = true;
     if (auto* c = context()) c->requestRedraw();
