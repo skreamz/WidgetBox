@@ -37,8 +37,10 @@ struct ShapedGlyph {
 
 /// FreeType + HarfBuzz font provider. A family is a fallback chain of faces: its first face is
 /// the primary (line metrics, .notdef); glyphs it lacks are reshaped with the next face, and so
-/// on. An unknown family uses the default family, which is the first family added.
-/// Must not outlive the Context it was created with.
+/// on, per cluster (a base plus its marks); a cluster no face covers shows the primary's .notdef.
+/// An unknown family uses the default family, which is the first family added.
+/// Must not outlive the Context it was created with. Not thread-safe: use it from the UI thread
+/// only (shaping mutates per-face HarfBuzz state).
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -51,8 +53,11 @@ public:
     int addFont(std::string_view family, std::span<const std::byte> data);
 
     /// Shapes one line (no wrapping, no newline handling). Glyphs are in visual order within
-    /// each script run; runs are in logical order (no UAX #9). Empty if size * scale is not a
-    /// positive finite number, if scale is not, or if the family chain has no faces.
+    /// each script run; runs are in logical order. There is no UAX #9 bidi: a mixed line such as
+    /// "a ש b" reads correctly, but digits and other neutrals inside an RTL run are reversed with
+    /// it ("ש 12" shows "21"). Neutrals between an RTL run and a following LTR run join the LTR
+    /// run. Empty if scale or size * scale is not a positive finite number, or if the family
+    /// chain has no faces. px is clamped to 8192.
     std::vector<ShapedGlyph> shapeLine(std::string_view utf8, std::string_view family, float size, float scale);
 
     FontMetrics metrics(std::string_view family, float sizeLogical, float scale) override;

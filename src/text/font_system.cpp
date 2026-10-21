@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,7 +45,7 @@ struct FontSystem::Impl {
     FT_Library ft = nullptr;
     std::vector<Entry> faces;  // index = face index
     std::map<std::string, std::vector<int>, std::less<>> families;
-    std::string defaultFamily;
+    std::optional<std::string> defaultFamily;  // the first family added
 
     Impl(Context& c, FontSystemOptions o) : ctx(c), opts(clampOptions(o)) {
         if (FT_Init_FreeType(&ft) != 0) ft = nullptr;
@@ -64,14 +65,14 @@ struct FontSystem::Impl {
         auto it = families.find(family);
         if (it == families.end()) it = families.emplace(std::string(family), std::vector<int>{}).first;
         it->second.push_back(index);
-        if (defaultFamily.empty()) defaultFamily = family;
+        if (!defaultFamily) defaultFamily = std::string(family);
         return index;
     }
 
     // The family's face indices; an unknown family falls back to the default one.
     const std::vector<int>* chainIndices(std::string_view family) const {
         auto it = families.find(family);
-        if (it == families.end()) it = families.find(defaultFamily);
+        if (it == families.end() && defaultFamily) it = families.find(*defaultFamily);
         return it == families.end() ? nullptr : &it->second;
     }
 

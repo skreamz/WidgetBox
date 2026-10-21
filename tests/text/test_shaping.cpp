@@ -3,12 +3,52 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string_view>
 #include <vector>
 
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/text.hpp"
+
+namespace {
+struct ExpectedRun {
+    std::size_t begin;  // byte offset where the script run starts
+    bool rtl;
+};
+
+// Shaping invariants: every cluster comes from one face, a cluster's glyphs are contiguous (no
+// glyph is duplicated elsewhere), runs appear in logical order and clusters are monotone within a
+// run (non-decreasing for LTR, non-increasing for RTL).
+void checkInvariants(const std::vector<wb::text::ShapedGlyph>& g, const std::vector<ExpectedRun>& runs) {
+    std::map<std::uint32_t, int> faceOf;
+    std::map<std::uint32_t, std::size_t> lastIndexOf;
+    std::size_t prevRun = 0;
+    for (std::size_t i = 0; i < g.size(); ++i) {
+        const auto c = g[i].cluster;
+        auto [it, fresh] = faceOf.try_emplace(c, g[i].face);
+        CHECK(it->second == g[i].face);
+        if (!fresh) CHECK(lastIndexOf[c] + 1 == i);  // same cluster only as an unbroken block
+        lastIndexOf[c] = i;
+        std::size_t r = 0;
+        while (r + 1 < runs.size() && runs[r + 1].begin <= c) ++r;
+        CHECK(r >= prevRun);
+        if (i > 0 && r == prevRun) {
+            if (runs[r].rtl)
+                CHECK(c <= g[i - 1].cluster);
+            else
+                CHECK(c >= g[i - 1].cluster);
+        }
+        prevRun = r;
+    }
+}
+
+float totalAdvance(const std::vector<wb::text::ShapedGlyph>& g) {
+    float a = 0;
+    for (const auto& x : g) a += x.advance;
+    return a;
+}
+}  // namespace
 
 TEST_CASE("Inter metrics snap to whole pixels") {
     wb::Context ctx;
@@ -133,4 +173,109 @@ TEST_CASE("shapeLine advances are in layout units") {
     // HarfBuzz rounds advances to 1/64 px at each size, so allow one 26.6 unit of difference.
     CHECK(std::fabs(a2[0].advance - a1[0].advance) <= 1.0f / 64);
     CHECK(a2[0].advance == doctest::Approx(11.047).epsilon(0.001));
+}
+
+TEST_CASE("fallback is per cluster: a space and its Hebrew mark go whole to the fallback face") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    int heb = fs.addFont("Inter", wb::test::hebrewFont());
+    wb::text::FontSystem hebOnly(ctx, {.embeddedInter = false});
+    hebOnly.addFont("H", wb::test::hebrewFont());
+    const std::string_view s = " \xD6\xB8";  // space + U+05B8 qamats: one cluster, Inter lacks the mark
+    auto g = fs.shapeLine(s, "Inter", 16, 1);
+    REQUIRE(g.size() == 2);  // the space once, not Inter's space plus Noto's
+    for (auto& x : g) {
+        CHECK(x.face == heb);
+        CHECK(x.cluster == 0);
+        CHECK(x.glyph != 0);
+    }
+    CHECK(totalAdvance(g) == doctest::Approx(totalAdvance(hebOnly.shapeLine(s, "H", 16, 1))));
+    checkInvariants(g, {{0, true}});
+}
+
+TEST_CASE("a cluster no single face covers stays whole with the primary") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    fs.addFont("Inter", wb::test::hebrewFont());
+    wb::text::FontSystem hebOnly(ctx, {.embeddedInter = false});
+    hebOnly.addFont("H", wb::test::hebrewFont());
+    // Premises: Noto Sans Hebrew lacks "a" and U+0301, and Inter lacks U+05B8 and U+05E9.
+    REQUIRE(hebOnly.shapeLine("a", "H", 16, 1).at(0).glyph == 0);
+    REQUIRE(hebOnly.shapeLine("\xCC\x81", "H", 16, 1).at(0).glyph == 0);
+
+    // "a" + qamats: the mark stays in the Latin run with its base, and since no face has both,
+    // the whole cluster is Inter's: "a" and the primary .notdef.
+    auto a = fs.shapeLine("a\xD6\xB8", "Inter", 16, 1);
+    REQUIRE(a.size() == 2);
+    for (auto& x : a) {
+        CHECK(x.face == 0);
+        CHECK(x.cluster == 0);
+    }
+    CHECK(a[0].glyph != 0);
+    CHECK(a[1].glyph == 0);
+    checkInvariants(a, {{0, false}});
+
+    // shin + combining acute: same rule, the whole cluster is Inter's (.notdef plus the acute).
+    auto sa = fs.shapeLine("\xD7\xA9\xCC\x81", "Inter", 16, 1);
+    REQUIRE(sa.size() == 2);
+    int notdefs = 0;
+    for (auto& x : sa) {
+        CHECK(x.face == 0);
+        CHECK(x.cluster == 0);
+        notdefs += x.glyph == 0;
+    }
+    CHECK(notdefs == 1);
+    checkInvariants(sa, {{0, true}});
+}
+
+TEST_CASE("mixed covered and uncovered spans use the primary .notdef for the gap") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    int heb = fs.addFont("Inter", wb::test::hebrewFont());
+    auto check = [&](std::string_view s, std::uint32_t shinCluster, std::uint32_t emojiCluster) {
+        auto g = fs.shapeLine(s, "Inter", 16, 1);
+        REQUIRE(g.size() == 2);
+        for (auto& x : g) {
+            if (x.cluster == shinCluster) {
+                CHECK(x.face == heb);
+                CHECK(x.glyph != 0);
+            } else {
+                CHECK(x.cluster == emojiCluster);
+                CHECK(x.face == 0);
+                CHECK(x.glyph == 0);
+                CHECK(x.advance == doctest::Approx(10.5));
+            }
+        }
+        checkInvariants(g, {{0, true}});
+    };
+    check("\xD7\xA9\xF0\x9F\x98\x80", 0, 2);  // shin then U+1F600
+    check("\xF0\x9F\x98\x80\xD7\xA9", 4, 0);  // U+1F600 then shin
+
+    auto word = fs.shapeLine("\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D\xF0\x9F\x98\x80", "Inter", 16, 1);
+    REQUIRE(word.size() == 5);
+    CHECK(word[0].face == 0);  // RTL: the emoji (logically last) is visually first
+    CHECK(word[0].glyph == 0);
+    for (std::size_t i = 1; i < word.size(); ++i) CHECK(word[i].face == heb);
+    checkInvariants(word, {{0, true}});
+}
+
+TEST_CASE("neutrals between an RTL run and a following LTR run join the LTR run") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    int heb = fs.addFont("Inter", wb::test::hebrewFont());
+    auto g = fs.shapeLine("a \xD7\xA9 b", "Inter", 16, 1);  // a, space, shin, space, b
+    REQUIRE(g.size() == 5);
+    std::vector<std::uint32_t> clusters;
+    for (auto& x : g) clusters.push_back(x.cluster);
+    CHECK(clusters == std::vector<std::uint32_t>{0, 1, 2, 4, 5});
+    CHECK(g[2].face == heb);
+    CHECK(g[3].face == 0);
+    checkInvariants(g, {{0, false}, {2, true}, {4, false}});
+    checkInvariants(fs.shapeLine("abc\xD7\xA9\xD7\x9C", "Inter", 16, 1), {{0, false}, {3, true}});
+}
+
+TEST_CASE("a zero vertical offset is +0, not -0") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    for (auto& x : fs.shapeLine("AV", "Inter", 16, 1)) CHECK_FALSE(std::signbit(x.dy));
 }
