@@ -117,7 +117,10 @@ void distribute(std::vector<BoxItem>& items, float free) {
 
 Size BoxLayout::measure(Size available) {
     Insets pad = cleanInsets(padding_);
-    auto items = gatherBox(*this, vertical_, {clean(available.w), clean(available.h)});
+    // Available minus padding, clamped at 0; an unbounded (+inf) axis stays unbounded.
+    auto inner = [](float a, float p) { return a == kInf ? kInf : std::max(0.f, clean(a) - p); };
+    auto items = gatherBox(*this, vertical_,
+                           {inner(available.w, pad.left + pad.right), inner(available.h, pad.top + pad.bottom)});
     float main = 0, cross = 0;
     for (auto& it : items) {
         main += it.pref + it.lead + it.trail;

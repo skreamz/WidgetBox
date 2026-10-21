@@ -257,3 +257,29 @@ TEST_CASE("a state change that alters padding re-lays out") {
     ctx.update(0);
     CHECK(l.bounds().w == doctest::Approx(before + 16));
 }
+
+TEST_CASE("an eliding Label measures and paints within its width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{50,100}});
+    auto& l = w.root().add<wb::Label>("Hello world"); l.setElide(true);
+    CHECK(l.measure({50, 100}).w <= 50);
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    auto it = std::ranges::find_if(dl.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
+    REQUIRE(it != dl.commands.end());
+    CHECK(it->indexCount == 5 * 6);  // "Hell" + "…"
+}
+
+TEST_CASE("an overflowing Label clips to its bounds, a fitting one adds no clip") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& l = row.add<wb::Label>("Hello world"); l.layout().maxSize = {50, 100};
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    auto it = std::ranges::find_if(dl.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
+    REQUIRE(it != dl.commands.end());
+    CHECK(it->clip.w == doctest::Approx(50));
+    l.setText("Hi"); ctx.update(0);
+    auto& dl2 = ctx.paintWindow(w);
+    auto it2 = std::ranges::find_if(dl2.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
+    CHECK(it2->clip.w == doctest::Approx(400));
+}

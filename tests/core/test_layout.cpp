@@ -182,3 +182,20 @@ TEST_CASE("Canvas with huge finite offsets gives finite, non-negative rects") {
     ctx.update(0);
     for (auto* k : kids) CHECK(sane(k->bounds()));
 }
+
+TEST_CASE("BoxLayout measures children within its padding") {
+    struct Probe : wb::Widget { wb::Size seen; wb::Size measure(wb::Size a) override { seen = a; return {}; } };
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,400}});
+    auto& col = w.root().add<wb::Column>(); col.setPadding({10, 5, 10, 5});
+    auto& p = col.add<Probe>();
+    col.measure({110, 100});
+    CHECK(p.seen.w == doctest::Approx(90)); CHECK(p.seen.h == doctest::Approx(90));
+}
+
+TEST_CASE("a wrapping Label in a padded Column wraps at the inner width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400,400}});
+    auto& col = w.root().add<wb::Column>(); col.setPadding({10, 0, 10, 0});
+    auto& l = col.add<wb::Label>("aaa bbb ccc"); l.setWrap(true);
+    CHECK(col.measure({110, 1000}).h == doctest::Approx(33.6));  // 92.4 > 90: two lines
+    CHECK(l.measure({1000, 1000}).h == doctest::Approx(16.8));
+}

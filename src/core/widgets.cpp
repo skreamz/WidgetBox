@@ -1,6 +1,7 @@
 #include "widgetbox/widgets.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -24,12 +25,34 @@ Label& Label::setText(std::string t) {
     return *this;
 }
 
-Size Label::measure(Size) {
+Label& Label::setWrap(bool on) {
+    if (wrap_ == on) return *this;
+    wrap_ = on;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+Label& Label::setElide(bool on) {
+    if (elide_ == on) return *this;
+    elide_ = on;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+Size Label::measure(Size available) {
     Context* ctx = context();
     if (!ctx) return {0, 0};
     const Style& s = style();
     float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
-    Size t = ctx->fonts().measure(text_, theme().tokens().fontFamily, s.fontSize, scale, {});
+    TextOptions opts;
+    if ((wrap_ || elide_) && std::isfinite(available.w)) {
+        opts.maxWidth = std::max(0.f, available.w - s.padding.left - s.padding.right);
+        opts.wrap = wrap_;
+        opts.elide = elide_ && !wrap_;
+    }
+    Size t = ctx->fonts().measure(text_, theme().tokens().fontFamily, s.fontSize, scale, opts);
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
 }
 
@@ -38,10 +61,19 @@ void Label::paintContent(Painter& p) {
     const Style& s = style();
     Color color = textColor();
     if (!ctx || text_.empty() || color.a == 0) return;
-    GlyphRun run = ctx->fonts().shape(text_, theme().tokens().fontFamily, s.fontSize, p.scale(), {});
     Rect content = bounds().inset(s.padding);
+    TextOptions opts;
+    if (wrap_ || elide_) {
+        opts.maxWidth = std::max(0.f, content.w);
+        opts.wrap = wrap_;
+        opts.elide = elide_ && !wrap_;
+    }
+    GlyphRun run = ctx->fonts().shape(text_, theme().tokens().fontFamily, s.fontSize, p.scale(), opts);
     Vec2 origin{content.x, content.y + (content.h - run.size.h) * 0.5f};
+    bool overflow = run.size.w > content.w || run.size.h > content.h;
+    if (overflow) p.pushClip(bounds());
     p.glyphRun(run, origin, color);
+    if (overflow) p.popClip();
 }
 
 Color Label::textColor() const { return style().foreground; }

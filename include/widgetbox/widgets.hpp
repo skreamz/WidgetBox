@@ -28,6 +28,12 @@ public:
     explicit Label(std::string text) : text_(std::move(text)) {}
     Label& setText(std::string t);
     const std::string& text() const { return text_; }
+    // Wrap breaks lines at the content width; elide ends one overflowing line with an ellipsis.
+    // Wrap wins when both are set. Both default to off.
+    Label& setWrap(bool on);
+    bool wrap() const { return wrap_; }
+    Label& setElide(bool on);
+    bool elide() const { return elide_; }
     // Returns the border-box size: text size plus padding.
     Size measure(Size available) override;
     std::string_view typeName() const override { return "Label"; }
@@ -40,6 +46,8 @@ protected:
 
 private:
     std::string text_;
+    bool wrap_ = false;
+    bool elide_ = false;
 };
 
 // A clickable text button. Its internal Label is not hit-test visible, so clicks on the text land
