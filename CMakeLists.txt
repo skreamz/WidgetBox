@@ -18,6 +18,8 @@ include(WidgetBoxWarnings)
 set(WIDGETBOX_CORE_SOURCES
   src/core/color.cpp
   src/core/painter.cpp
+  src/core/widget.cpp
+  src/core/context.cpp
 )
 
 add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})

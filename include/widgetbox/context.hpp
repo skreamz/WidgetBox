@@ -1,0 +1,97 @@
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <vector>
+
+#include "widgetbox/backend.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+class Context;
+
+class Window {
+public:
+    ~Window();
+    Window(const Window&) = delete;
+    Window& operator=(const Window&) = delete;
+
+    WindowId id() const { return id_; }
+    Widget& root() { return *root_; }
+    Size size() const { return size_; }  // logical
+    void resize(Size logical);
+    float dpiScale() const { return dpi_; }
+    void setDpiScale(float s);
+    Context& context() { return *ctx_; }
+
+private:
+    friend class Context;
+    Window(Context& ctx, WindowId id, const WindowDesc& desc);
+
+    Context* ctx_;
+    WindowId id_;
+    Size size_;
+    float dpi_;
+    std::unique_ptr<Widget> root_;
+};
+
+class Context {
+public:
+    Context();
+    ~Context();
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+
+    Window& createWindow(WindowDesc desc);
+    // Deferred while dispatching.
+    void destroyWindow(Window& w);
+    std::span<Window* const> windows() const { return windowPtrs_; }
+
+    // Thread-safe. Jobs run on the next update(), never during the drain that queued them.
+    void post(std::function<void()> job);
+    void update(double dtSeconds);
+
+    bool needsRedraw() const { return needsRedraw_; }
+    void setUserScale(float s);
+    float userScale() const { return userScale_; }
+
+    bool dispatching() const { return dispatchDepth_ > 0; }
+
+    // RAII dispatch scope. Deferred removals run when the outermost scope ends.
+    class DispatchGuard {
+    public:
+        explicit DispatchGuard(Context& c) : ctx_(c) { ++ctx_.dispatchDepth_; }
+        ~DispatchGuard();
+        DispatchGuard(const DispatchGuard&) = delete;
+        DispatchGuard& operator=(const DispatchGuard&) = delete;
+    private:
+        Context& ctx_;
+    };
+
+private:
+    friend class Widget;
+
+    void requestRedraw() { needsRedraw_ = true; }
+    void deferRemove(Widget& w);
+    void forget(Widget& w);  // widget is being destroyed
+    void flushDeferred();
+    void destroyWindowNow(Window& w);
+
+    // Declared before windows_ so it outlives widget destructors.
+    std::vector<Widget*> pendingWidgets_;
+    std::vector<Window*> pendingWindows_;
+    std::vector<std::unique_ptr<Window>> windows_;
+    std::vector<Window*> windowPtrs_;
+    std::mutex postMutex_;
+    std::vector<std::function<void()>> postQueue_;
+    int dispatchDepth_ = 0;
+    bool needsRedraw_ = false;
+    float userScale_ = 1.0f;
+    std::uint32_t nextId_ = 1;
+};
+
+}  // namespace wb

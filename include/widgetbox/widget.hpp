@@ -1,0 +1,107 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/event.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/signal.hpp"
+
+namespace wb {
+
+class Context;
+class Window;
+class Painter;
+
+enum class Role { Generic, Panel, Label, Button, Window };
+
+enum WidgetState : std::uint8_t {
+    Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16
+};
+
+// Placeholder; Task 5 fills in the fields.
+struct LayoutParams {};
+
+class Widget {
+public:
+    Widget() = default;
+    Widget(const Widget&) = delete;
+    Widget& operator=(const Widget&) = delete;
+    virtual ~Widget();
+
+    // Creates a child of type T owned by this widget.
+    template <class T, class... A>
+    T& add(A&&... args) {
+        auto child = std::make_unique<T>(std::forward<A>(args)...);
+        T& ref = *child;
+        attach(std::move(child));
+        return ref;
+    }
+
+    // Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
+    void remove();
+
+    Widget* parent() const { return parent_; }
+    std::span<const std::unique_ptr<Widget>> children() const { return children_; }
+    Window* window() const { return window_; }
+    Context* context() const;
+
+    Rect bounds() const { return bounds_; }  // logical, window-relative
+
+    void setVisible(bool v);
+    bool visible() const { return visible_; }
+    // enabled() is effective: false if any ancestor is disabled.
+    void setEnabled(bool e);
+    bool enabled() const;
+
+    void setTag(std::string t) { tag_ = std::move(t); }
+    const std::string& tag() const { return tag_; }
+
+    virtual std::string_view typeName() const { return "Widget"; }
+    virtual Role role() const { return Role::Generic; }
+    std::string_view label() const { return label_; }
+    void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
+
+    // Includes Disabled when the widget is effectively disabled.
+    std::uint8_t state() const;
+
+    void invalidateLayout();
+    void invalidatePaint();
+
+    LayoutParams& layout() { return layout_; }
+
+    virtual Size measure(Size /*available*/) { return {0, 0}; }
+    virtual void arrange(Rect r) { bounds_ = r; }
+    virtual void paint(Painter&) {}
+    virtual bool handleEvent(const Event&) { return false; }
+    virtual bool focusable() const { return false; }
+
+    Signal<> destroyed;
+
+private:
+    friend class Window;
+    friend class Context;
+    friend struct TestAccess;
+
+    void attach(std::unique_ptr<Widget> child);
+    void setWindow(Window* w);
+    void removeNow();
+
+    Widget* parent_ = nullptr;
+    Window* window_ = nullptr;
+    std::vector<std::unique_ptr<Widget>> children_;
+    Rect bounds_{};
+    bool visible_ = true;
+    bool enabled_ = true;
+    std::uint8_t state_ = Normal;  // Disabled is derived, never stored
+    std::string tag_;
+    std::string label_;
+    LayoutParams layout_;
+};
+
+}  // namespace wb
