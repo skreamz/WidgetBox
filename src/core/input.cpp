@@ -132,6 +132,7 @@ void Window::routePointer(const PointerEvent& e) {
 
     switch (e.action) {
     case PointerAction::Down: {
+        setFocusVisible(false);  // pointer interaction hides the focus ring
         const std::uint32_t bit = buttonBit(e.button);
         if (cap != captures_.end()) {
             if (!(cap->buttons & bit)) {

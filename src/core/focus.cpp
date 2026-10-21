@@ -91,7 +91,37 @@ void Window::navigateSpatial(Vec2 dir) {
     if (best) setFocus(best);
 }
 
+void Window::setFocusVisible(bool v) {
+    if (focusVisible_ == v) return;
+    focusVisible_ = v;
+    ctx_->requestRedraw();
+}
+
+namespace {
+// Keys and buttons that navigate or activate: pressing one makes focus visible.
+bool isNavigationInput(const Event& e) {
+    if (auto* k = std::get_if<KeyEvent>(&e)) {
+        if (!k->down) return false;
+        switch (k->key) {
+        case Key::Tab: case Key::Left: case Key::Right: case Key::Up: case Key::Down:
+        case Key::Enter: case Key::Space: return true;
+        default: return false;
+        }
+    }
+    if (auto* g = std::get_if<GamepadEvent>(&e)) {
+        if (!g->down) return false;
+        switch (g->button) {
+        case GamepadButton::DPadLeft: case GamepadButton::DPadRight: case GamepadButton::DPadUp:
+        case GamepadButton::DPadDown: case GamepadButton::A: return true;
+        default: return false;
+        }
+    }
+    return false;
+}
+}  // namespace
+
 void Window::routeKeyboard(const Event& e) {
+    if (isNavigationInput(e)) setFocusVisible(true);
     if (focused_ && dispatch(focused_, e)) return;
     // Built-in navigation and activation: key-down and gamepad-down only.
     bool tab = false, backwards = false, activate = false;

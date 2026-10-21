@@ -362,7 +362,8 @@ TEST_CASE("focused button paints a focus ring") {
     const wb::Color ring = ctx.theme().tokens().palette.focusRing;
     CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);   // unfocused baseline
     auto before = ctx.paintWindow(w).vertices.size();
-    b.focus(); ctx.update(1.0);
+    key(ctx, w, Key::Tab); ctx.update(1.0);   // keyboard focus: the ring is visible
+    REQUIRE(b.hasFocus());
     auto& dl = ctx.paintWindow(w);
     CHECK(dl.vertices.size() > before);
     auto e = ringExtent(dl, ring);
@@ -377,4 +378,66 @@ TEST_CASE("focused button paints a focus ring") {
     b.setEnabled(true); ctx.update(1.0);
     CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);
     CHECK(ctx.paintWindow(w).vertices.size() == before);
+}
+
+TEST_CASE("focusVisible: keyboard and gamepad show it, pointer Down hides it, focus() keeps it") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Button>("a");
+    auto& b = row.add<wb::Button>("b");
+    ctx.update(0);
+    CHECK_FALSE(w.focusVisible());
+    a.focus();
+    CHECK_FALSE(w.focusVisible());   // programmatic focus leaves it unchanged
+    key(ctx, w, Key::Tab);
+    CHECK(w.focusVisible());
+    b.focus();
+    CHECK(w.focusVisible());
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {199, 99}});  // empty space
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {199, 99}});
+    ctx.update(0);
+    CHECK_FALSE(w.focusVisible());
+    for (Key k : {Key::Right, Key::Left, Key::Up, Key::Down, Key::Enter, Key::Space}) {
+        CAPTURE(static_cast<int>(k));
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {199, 99}});
+        ctx.update(0);
+        REQUIRE_FALSE(w.focusVisible());
+        key(ctx, w, k);
+        CHECK(w.focusVisible());
+        key(ctx, w, k, false);
+    }
+    for (auto g : {wb::GamepadButton::DPadLeft, wb::GamepadButton::DPadRight, wb::GamepadButton::DPadUp,
+                   wb::GamepadButton::DPadDown, wb::GamepadButton::A}) {
+        CAPTURE(static_cast<int>(g));
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {199, 99}});
+        ctx.update(0);
+        REQUIRE_FALSE(w.focusVisible());
+        pad(ctx, w, g);
+        CHECK(w.focusVisible());
+        pad(ctx, w, g, false);
+    }
+}
+
+TEST_CASE("clicking a button focuses it without a ring, Tab shows it, pointer Down hides it") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Button>("a");
+    row.add<wb::Button>("b");
+    ctx.update(0);
+    const wb::Color ring = ctx.theme().tokens().palette.focusRing;
+    wb::Vec2 inA = a.bounds().center();
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, inA});
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, inA});
+    ctx.update(1.0);
+    REQUIRE(a.hasFocus());
+    CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);
+    wb::test::clearRedraw(ctx);
+    key(ctx, w, Key::Tab);
+    CHECK(ctx.needsRedraw());
+    ctx.update(1.0);
+    CHECK_FALSE(a.hasFocus());
+    CHECK(ringExtent(ctx.paintWindow(w), ring).count > 0);
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {199, 99}});
+    ctx.update(1.0);
+    CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);
 }

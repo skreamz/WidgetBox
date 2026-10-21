@@ -53,6 +53,10 @@ public:
     bool isFallbackFloating() const { return fallbackFloating_; }
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    // Whether the focus ring should show (CSS :focus-visible). Initially false. Keyboard and
+    // gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it; any
+    // pointer Down clears it; programmatic Widget::focus() leaves it unchanged.
+    bool focusVisible() const { return focusVisible_; }
     // When true, paintWindow fills the window with the theme background (default false).
     void setClearBackground(bool b) { clearBackground_ = b; }
     bool clearBackground() const { return clearBackground_; }
@@ -111,6 +115,8 @@ private:
     std::vector<PointerCapture> captures_;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
+    bool focusVisible_ = false;
+    void setFocusVisible(bool v);
 };
 
 class Context {
