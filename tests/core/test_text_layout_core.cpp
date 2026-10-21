@@ -61,3 +61,61 @@ TEST_CASE("splitParagraphs splits at newlines and drops CR before LF") {
     CHECK((p[2].begin == 5 && p[2].end == 5));
     CHECK(wb::detail::splitParagraphs("").size() == 1);
 }
+
+TEST_CASE("elideKeep treats NaN and infinite width as unbounded, and handles oversize ellipsis") {
+    auto c = cl("Hello world ");
+    CHECK(wb::detail::elideKeep(c, std::nanf(""), 1) == 11);
+    CHECK(wb::detail::elideKeep(c, HUGE_VALF, 1) == 11);
+    CHECK(wb::detail::elideKeep(c, 3, 5) == 0);
+    CHECK(wb::detail::elideKeep(cl("  abc"), 4, 1) == 3);
+}
+TEST_CASE("breakLines with -inf width gives one cluster per line") {
+    CHECK(wb::detail::breakLines(cl("abc"), -HUGE_VALF, true).size() == 3);
+}
+TEST_CASE("decodeUtf8 at or past the end yields U+FFFD and advances by 1") {
+    std::size_t i = 0;
+    CHECK(wb::detail::decodeUtf8("", i) == U'�'); CHECK(i == 1);
+    i = 5;
+    CHECK(wb::detail::decodeUtf8("ab", i) == U'�'); CHECK(i == 6);
+}
+TEST_CASE("decodeUtf8 hostile sequences") {
+    for (std::string_view bad : {"\xF0\x9F\x98", "\xE2\x28\xA1", "\xE0\x80\x80", "\xF4\x90\x80\x80",
+                                 "\x80", "\xC2", "\xE2", "\xF0"}) {
+        std::size_t i = 0;
+        CHECK(wb::detail::decodeUtf8(bad, i) == U'�'); CHECK(i == 1);
+    }
+    std::size_t i = 2;
+    CHECK(wb::detail::decodeUtf8("ab\xC3\xA9z", i) == U'é'); CHECK(i == 4);
+    CHECK(wb::detail::decodeUtf8("ab\xC3\xA9z", i) == U'z'); CHECK(i == 5);
+}
+TEST_CASE("splitParagraphs hostile input") {
+    auto p = wb::detail::splitParagraphs("\n\n");
+    REQUIRE(p.size() == 3);
+    for (auto& r : p) CHECK(r.begin == r.end);
+    auto q = wb::detail::splitParagraphs("a\r");
+    REQUIRE(q.size() == 1);
+    CHECK((q[0].begin == 0 && q[0].end == 2));
+}
+TEST_CASE("breakLines edge clusters and tiling") {
+    std::vector<wb::detail::Cluster> z{{0, 1, false}, {1, 0, false}, {2, 1, false}};
+    auto lz = wb::detail::breakLines(z, 1, true);
+    CHECK(lz.size() >= 1);
+    auto sp = wb::detail::breakLines(cl("     "), 2, true);
+    for (auto& l : sp) CHECK(l.width == 0);
+    auto lead = wb::detail::breakLines(cl("  abc"), 2, true);
+    CHECK(lead[0].first == 0);
+    for (auto text : {"  abc def  ", "     ", "aaaaaaaaaaaa", "a b c d e f", ""}) {
+        auto c = cl(text);
+        for (float w : {-1.0f, 0.0f, 0.5f, 1.0f, 2.0f, 3.5f, 5.0f, 100.0f}) {
+            for (auto cs : {std::span<const wb::detail::Cluster>(c), std::span<const wb::detail::Cluster>(z)}) {
+                auto ls = wb::detail::breakLines(cs, w, true);
+                REQUIRE(!ls.empty());
+                CHECK(ls.front().first == 0); CHECK(ls.back().last == cs.size());
+                for (std::size_t k = 0; k < ls.size(); ++k) {
+                    if (!cs.empty()) CHECK(ls[k].last > ls[k].first);
+                    if (k) CHECK(ls[k].first == ls[k - 1].last);
+                }
+            }
+        }
+    }
+}

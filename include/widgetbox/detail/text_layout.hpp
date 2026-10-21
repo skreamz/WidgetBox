@@ -10,6 +10,7 @@ namespace wb::detail {
 
 /// Decodes the code point at `i` and advances `i` by at least 1. An invalid, overlong,
 /// surrogate or truncated sequence yields U+FFFD and consumes exactly 1 byte.
+/// If `i >= s.size()` it returns U+FFFD and still advances `i` by 1 (never reads `s`).
 char32_t decodeUtf8(std::string_view s, std::size_t& i);
 
 struct ByteRange { std::size_t begin, end; };
@@ -28,7 +29,8 @@ struct Line { std::size_t first, last; float width; };
 std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap);
 
 /// Number of leading clusters to keep so that the kept text plus an ellipsis fits
-/// maxWidth; trailing spaces are removed. Returns 0 if nothing fits.
+/// maxWidth; trailing spaces are removed. Returns 0 if nothing fits. NaN or +inf maxWidth is
+/// unbounded: everything is kept (trailing spaces trimmed).
 std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellipsisWidth);
 
 } // namespace wb::detail

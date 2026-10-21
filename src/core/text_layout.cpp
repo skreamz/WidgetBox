@@ -6,6 +6,7 @@ namespace wb::detail {
 
 char32_t decodeUtf8(std::string_view s, std::size_t& i) {
     constexpr char32_t kBad = 0xFFFD;
+    if (i >= s.size()) { ++i; return kBad; }
     const auto b0 = static_cast<unsigned char>(s[i]);
     auto bad = [&]() { ++i; return kBad; };
     if (b0 < 0x80) { ++i; return b0; }
@@ -53,7 +54,7 @@ float contentWidth(std::span<const Cluster> c, std::size_t first, std::size_t la
 
 std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap) {
     if (c.empty()) return {{0, 0, 0}};
-    if (!wrap || std::isnan(maxWidth) || std::isinf(maxWidth))
+    if (!wrap || std::isnan(maxWidth) || maxWidth == HUGE_VALF)
         return {{0, c.size(), contentWidth(c, 0, c.size())}};
     std::vector<Line> out;
     std::size_t s = 0;
@@ -85,6 +86,11 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
 std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellipsisWidth) {
     std::size_t k = 0;
     float w = 0, content = 0;
+    if (std::isnan(maxWidth) || maxWidth == HUGE_VALF) {
+        k = line.size();
+        while (k > 0 && line[k - 1].space) --k;
+        return k;
+    }
     if (!(ellipsisWidth <= maxWidth)) return 0;
     for (std::size_t i = 0; i < line.size(); ++i) {
         w += line[i].advance;
