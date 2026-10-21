@@ -45,6 +45,8 @@ struct FrameOutput {
 class RendererBackend {
 public:
     virtual ~RendererBackend() = default;
+    // Calling it for an id the renderer already holds replaces that texture (Context::resume
+    // relies on this to replay textures changed while suspended).
     virtual void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels) = 0;
     virtual void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels) = 0;
     virtual void destroyTexture(TextureId) = 0;

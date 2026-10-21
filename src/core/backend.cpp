@@ -1,6 +1,7 @@
 // Context: renderer/platform attachment, texture registry, multi-window render and lifecycle.
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 #include "widgetbox/context.hpp"
 
@@ -21,6 +22,8 @@ void Context::uploadAllTextures() {
 
 void Context::setRenderer(RendererBackend* r) {
     renderer_ = r;
+    // While suspended the new renderer gets nothing yet: resume() must give it everything.
+    if (suspended_) deviceLost_ = true;
     uploadAllTextures();
     requestRedraw();
 }
@@ -35,6 +38,7 @@ TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pi
     auto id = static_cast<TextureId>(nextTexture_++);
     auto& t = textures_[id] = {desc, std::vector<std::byte>(pixels.begin(), pixels.end())};
     if (rendererUsable()) renderer_->createTexture(id, t.desc, t.pixels);
+    else if (suspended_) staleTextures_.insert(id);
     return id;
 }
 
@@ -54,12 +58,18 @@ void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<
                     t.pixels.begin() + static_cast<std::ptrdiff_t>(dst));
     }
     if (rendererUsable()) renderer_->updateTexture(id, x, y, w, h, pixels);
+    else if (suspended_) staleTextures_.insert(id);
     requestRedraw();
 }
 
 void Context::destroyTexture(TextureId id) {
     if (id == kBuiltinWhite || textures_.erase(id) == 0) return;
-    if (rendererUsable()) renderer_->destroyTexture(id);
+    if (rendererUsable()) {
+        renderer_->destroyTexture(id);
+    } else if (suspended_) {
+        staleTextures_.erase(id);
+        if (static_cast<std::uint32_t>(id) < firstSuspendedTexture_) orphanedTextures_.insert(id);
+    }
 }
 
 void Context::render() {
@@ -82,15 +92,30 @@ void Context::render() {
     }
 }
 
-void Context::suspend() { suspended_ = true; }
+void Context::suspend() {
+    if (suspended_) return;
+    suspended_ = true;
+    firstSuspendedTexture_ = nextTexture_;
+}
 
 void Context::deviceLost() { deviceLost_ = true; }
 
 void Context::resume() {
+    const bool fullUpload = deviceLost_;
     suspended_ = false;
     deviceLost_ = false;
-    uploadAllTextures();
+    auto stale = std::exchange(staleTextures_, {});
+    auto orphaned = std::exchange(orphanedTextures_, {});
     requestRedraw();
+    if (fullUpload) {
+        uploadAllTextures();
+        return;
+    }
+    if (!rendererUsable()) return;
+    for (TextureId id : orphaned) renderer_->destroyTexture(id);
+    for (TextureId id : stale)
+        if (auto it = textures_.find(id); it != textures_.end() && rendererUsable())
+            renderer_->createTexture(id, it->second.desc, it->second.pixels);
 }
 
 }  // namespace wb

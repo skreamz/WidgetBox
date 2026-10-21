@@ -82,12 +82,74 @@ TEST_CASE("textures are re-uploaded after device loss and resume") {
     CHECK(r.textures.contains(wb::TextureId{1}));
     CHECK(ctx.needsRedraw());
 }
-TEST_CASE("resume without deviceLost still re-uploads") {
+TEST_CASE("resume without changes or deviceLost makes no texture calls") {
     wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
     auto id = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    int calls = r.textureCalls();
     ctx.suspend(); ctx.resume();
+    CHECK(r.textureCalls() == calls);
+    CHECK(r.createCalls == 2);
     CHECK(r.textures.contains(id));
     CHECK(r.textures.size() == 2);
+    CHECK(ctx.needsRedraw());
+}
+TEST_CASE("resume replays textures destroyed while suspended") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    auto id = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    auto updated = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    auto keep = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    ctx.suspend();
+    ctx.destroyTexture(id);
+    ctx.updateTexture(updated, 0, 0, 1, 1, bytes(1, std::byte{5}));
+    ctx.destroyTexture(updated);  // updated, then destroyed: only the destroy is replayed
+    int creates = r.createCalls;
+    CHECK(r.destroyCalls == 0);
+    ctx.resume();
+    CHECK(r.destroyCalls == 2);
+    CHECK(r.createCalls == creates);
+    CHECK_FALSE(r.textures.contains(id));
+    CHECK_FALSE(r.textures.contains(updated));
+    CHECK(r.textures.contains(keep));
+}
+TEST_CASE("resume replaces only textures created or updated while suspended") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    auto untouched = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    auto updated = ctx.createTexture({2, 1, wb::PixelFormat::R8}, bytes(2));
+    ctx.suspend();
+    ctx.updateTexture(updated, 1, 0, 1, 1, bytes(1, std::byte{9}));
+    ctx.updateTexture(updated, 0, 0, 1, 1, bytes(1, std::byte{8}));
+    auto fresh = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1, std::byte{4}));
+    auto transient = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    ctx.destroyTexture(transient);  // never reached the renderer: nothing to replay
+    int creates = r.createCalls, destroys = r.destroyCalls;
+    ctx.resume();
+    CHECK(r.createCalls == creates + 2);
+    CHECK(r.destroyCalls == destroys);
+    REQUIRE(r.textures.contains(updated));
+    CHECK(r.textures[updated].pixels == std::vector<std::byte>{std::byte{8}, std::byte{9}});
+    REQUIRE(r.textures.contains(fresh));
+    CHECK(r.textures[fresh].pixels[0] == std::byte{4});
+    CHECK(r.textures.contains(untouched));
+    CHECK_FALSE(r.textures.contains(transient));
+}
+TEST_CASE("suspend, deviceLost, resume re-creates every texture") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    ctx.suspend(); ctx.deviceLost();
+    int creates = r.createCalls;
+    ctx.resume();
+    CHECK(r.createCalls == creates + 3);  // the built-in white texture and both user textures
+}
+TEST_CASE("a renderer attached while suspended gets every texture on resume") {
+    wb::Context ctx;
+    auto id = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    ctx.suspend();
+    wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    CHECK(r.textureCalls() == 0);
+    ctx.resume();
+    CHECK(r.textures.contains(id));
+    CHECK(r.textures.contains(wb::TextureId{1}));
 }
 TEST_CASE("suspended texture changes touch only the registry") {
     wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);

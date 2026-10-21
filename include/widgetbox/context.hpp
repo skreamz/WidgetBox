@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -175,7 +176,11 @@ public:
 
     // suspend(): no renderer calls; texture changes update the registry only.
     // deviceLost(): the renderer's textures are gone (no renderer calls until resume()).
-    // resume(): re-creates every registry texture on the renderer and requests a redraw.
+    // resume(): requests a redraw and brings the renderer up to date. After deviceLost() (or
+    // when the renderer was attached while suspended) it re-creates every registry texture;
+    // otherwise it replays only the changes made while suspended: destroyTexture for ids
+    // destroyed, createTexture (replacing) for ids created or updated. Untouched textures get
+    // no calls.
     void suspend();
     void deviceLost();
     void resume();
@@ -237,7 +242,12 @@ private:
     std::map<TextureId, Texture> textures_;
     std::uint32_t nextTexture_ = 2;
     bool suspended_ = false;
-    bool deviceLost_ = false;
+    bool deviceLost_ = false;  // also set when the renderer is attached while suspended
+    // Changes to replay on resume() (see there). Ids from firstSuspendedTexture_ on were
+    // created while suspended, so the renderer has never seen them.
+    std::uint32_t firstSuspendedTexture_ = 0;
+    std::set<TextureId> staleTextures_;
+    std::set<TextureId> orphanedTextures_;
 };
 
 }  // namespace wb
