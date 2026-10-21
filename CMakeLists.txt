@@ -17,6 +17,7 @@ include(WidgetBoxWarnings)
 # Add new core sources to this list.
 set(WIDGETBOX_CORE_SOURCES
   src/core/color.cpp
+  src/core/painter.cpp
 )
 
 add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})

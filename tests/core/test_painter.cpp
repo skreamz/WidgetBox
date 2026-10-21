@@ -1,0 +1,142 @@
+#include <algorithm>
+#include <cmath>
+#include <ranges>
+
+#include <doctest/doctest.h>
+
+#include "widgetbox/painter.hpp"
+
+TEST_CASE("fillRect emits one quad scaled to pixels") {
+    wb::DrawList dl; wb::Painter p(dl, 2.0f, {0,0,100,100});
+    p.fillRect({5, 5, 10, 10}, {255,0,0,255});
+    REQUIRE(dl.commands.size() == 1);
+    CHECK(dl.indices.size() == 6);
+    auto [minX, maxX] = std::ranges::minmax(dl.vertices | std::views::transform([](auto& v){ return v.pos.x; }));
+    CHECK(minX == doctest::Approx(10)); CHECK(maxX == doctest::Approx(30));
+}
+TEST_CASE("fillRoundedRect has an anti-aliased fringe") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.fillRoundedRect({10,10,40,20}, 6, {255,255,255,255});
+    bool hasTransparent = std::ranges::any_of(dl.vertices, [](auto& v){ return (v.color >> 24) == 0; });
+    CHECK(hasTransparent);          // outer fringe ring with alpha 0
+    CHECK(dl.vertices.size() > 8);  // corners tessellated
+}
+TEST_CASE("fringe vertices keep the RGB and zero the alpha") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.fillRoundedRect({10,10,40,20}, 6, {10,20,30,200});
+    for (auto& v : dl.vertices) {
+        if ((v.color >> 24) == 0) CHECK(v.color == (wb::Color{10,20,30,0}).packABGR());
+        else CHECK(v.color == (wb::Color{10,20,30,200}).packABGR());
+    }
+}
+TEST_CASE("radius is clamped to half the smaller side") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.fillRoundedRect({0,0,10,4}, 50, {255,255,255,255});
+    REQUIRE(!dl.vertices.empty());
+    for (auto& v : dl.vertices) { CHECK(v.pos.y >= -1.0f); CHECK(v.pos.y <= 5.0f); }
+}
+TEST_CASE("strokeRoundedRect is anti-aliased on both edges and stays in bounds") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.strokeRoundedRect({10,10,40,20}, 6, 2, {255,255,255,255});
+    auto clear = std::ranges::count_if(dl.vertices, [](auto& v){ return (v.color >> 24) == 0; });
+    auto solid = std::ranges::count_if(dl.vertices, [](auto& v){ return (v.color >> 24) == 255; });
+    CHECK(clear > 0); CHECK(clear == solid);   // two fringe rings, two solid rings
+    CHECK(clear + solid == (std::ptrdiff_t)dl.vertices.size());
+    for (auto& v : dl.vertices) {
+        CHECK(v.pos.x >= 9.4f); CHECK(v.pos.x <= 50.6f);
+        CHECK(v.pos.y >= 9.4f); CHECK(v.pos.y <= 30.6f);
+    }
+}
+TEST_CASE("degenerate input emits nothing and never produces NaN") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    const wb::Color c{255,255,255,255};
+    p.fillRect({0,0,0,10}, c); p.fillRect({0,0,10,-5}, c);
+    p.fillRoundedRect({0,0,0,0}, 4, c); p.fillRoundedRect({0,0,-3,10}, 4, c);
+    p.strokeRoundedRect({0,0,0,10}, 4, 2, c); p.strokeRoundedRect({0,0,10,10}, 4, 0, c);
+    p.shadow({0,0,0,10}, 4, 4, {}, c);
+    p.image(wb::TextureId{1}, {0,0,0,0}, {0,0,1,1});
+    p.nineSlice(wb::TextureId{1}, {0,0,10,10}, wb::Insets::all(2), {0,0});
+    CHECK(dl.vertices.empty()); CHECK(dl.indices.empty()); CHECK(dl.commands.empty());
+}
+TEST_CASE("non-positive radius is a sharp corner; tiny shapes have finite vertices") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.fillRoundedRect({0,0,10,10}, 0, {255,255,255,255});
+    p.fillRoundedRect({0,0,10,10}, -3, {255,255,255,255});
+    CHECK(dl.vertices.size() == 8);
+    CHECK(dl.indices.size() == 12);
+    p.fillRoundedRect({0,0,0.3f,0.3f}, 5, {255,255,255,255});
+    p.strokeRoundedRect({0,0,3,3}, 5, 4, {255,255,255,255});
+    p.strokeRoundedRect({0,0,20,20}, 5, 0.25f, {255,255,255,255});
+    for (auto& v : dl.vertices) { CHECK(std::isfinite(v.pos.x)); CHECK(std::isfinite(v.pos.y)); }
+    for (auto i : dl.indices) CHECK(i < dl.vertices.size());
+}
+TEST_CASE("clip changes split commands and clips intersect") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.fillRect({0,0,10,10}, {});
+    p.pushClip({0,0,50,50}); p.pushClip({25,25,50,50});
+    p.fillRect({0,0,10,10}, {});
+    p.popClip(); p.popClip();
+    p.fillRect({0,0,10,10}, {});
+    REQUIRE(dl.commands.size() == 3);
+    CHECK(dl.commands[1].clip.x == 25); CHECK(dl.commands[1].clip.w == 25);
+    CHECK(dl.commands[2].clip.w == 100);
+}
+TEST_CASE("clips are in physical pixels and popClip never underflows") {
+    wb::DrawList dl; wb::Painter p(dl, 2.0f, {0,0,100,100});
+    p.popClip();
+    p.pushClip({10,10,20,20});
+    p.fillRect({0,0,5,5}, {});
+    p.popClip();
+    p.fillRect({0,0,5,5}, {});
+    REQUIRE(dl.commands.size() == 2);
+    CHECK(dl.commands[0].clip.x == doctest::Approx(20)); CHECK(dl.commands[0].clip.w == doctest::Approx(40));
+    CHECK(dl.commands[1].clip.w == doctest::Approx(200));
+}
+TEST_CASE("same-state draws merge into one command") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.fillRect({0,0,1,1}, {}); p.fillRect({2,2,1,1}, {});
+    CHECK(dl.commands.size() == 1); CHECK(dl.commands[0].indexCount == 12);
+}
+TEST_CASE("texture or effect changes split commands with correct offsets") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.fillRect({0,0,1,1}, {});
+    p.image(wb::TextureId{3}, {0,0,4,4}, {0,0,1,1});
+    p.image(wb::TextureId{4}, {0,0,4,4}, {0,0,1,1});
+    REQUIRE(dl.commands.size() == 3);
+    CHECK(dl.commands[1].indexOffset == 6); CHECK(dl.commands[2].indexOffset == 12);
+    CHECK(dl.commands[1].effect == wb::Effect::Textured);
+}
+TEST_CASE("nineSlice emits 9 quads with corner uvs from slice insets") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+    p.nineSlice(wb::TextureId{7}, {0,0,100,50}, wb::Insets::all(8), {32,32});
+    CHECK(dl.indices.size() == 9 * 6);
+    CHECK(dl.commands[0].texture == wb::TextureId{7});
+    CHECK(std::ranges::any_of(dl.vertices, [](auto& v){ return v.uv.x == doctest::Approx(0.25f); }));
+}
+TEST_CASE("nineSlice shrinks borders when dst is smaller than the slices") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+    p.nineSlice(wb::TextureId{7}, {0,0,8,8}, wb::Insets::all(8), {32,32});
+    for (auto& v : dl.vertices) { CHECK(v.pos.x >= 0); CHECK(v.pos.x <= 8); CHECK(v.pos.y >= 0); CHECK(v.pos.y <= 8); }
+}
+TEST_CASE("glyphs emit one quad per rect with the given effect") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    wb::Rect d[2] = {{0,0,5,5}, {6,0,5,5}}, u[2] = {{0,0,.1f,.1f}, {.1f,0,.1f,.1f}};
+    p.glyphs(wb::TextureId{2}, d, u, {}, wb::Effect::SdfText);
+    CHECK(dl.indices.size() == 12);
+    CHECK(dl.commands[0].effect == wb::Effect::SdfText);
+}
+TEST_CASE("shadow uses Shadow effect with pixel params") {
+    wb::DrawList dl; wb::Painter p(dl, 2.0f, {0,0,100,100});
+    p.shadow({10,10,20,20}, 4, 8, {0,2}, {0,0,0,128});
+    CHECK(dl.commands[0].effect == wb::Effect::Shadow);
+    CHECK(dl.commands[0].shadowParams.x == doctest::Approx(8));   // radius * scale
+    CHECK(dl.commands[0].shadowParams.y == doctest::Approx(16));  // blur * scale
+}
+TEST_CASE("shadow quad is expanded by blur on every side and offset") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    p.shadow({10,10,20,20}, 4, 8, {0,2}, {0,0,0,128});
+    auto [minX, maxX] = std::ranges::minmax(dl.vertices | std::views::transform([](auto& v){ return v.pos.x; }));
+    auto [minY, maxY] = std::ranges::minmax(dl.vertices | std::views::transform([](auto& v){ return v.pos.y; }));
+    CHECK(minX == doctest::Approx(2)); CHECK(maxX == doctest::Approx(38));
+    CHECK(minY == doctest::Approx(4)); CHECK(maxY == doctest::Approx(40));
+}

@@ -1,0 +1,227 @@
+#include "widgetbox/painter.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace wb {
+
+namespace {
+
+constexpr float kFringe = 0.5f;
+
+Rect scaled(Rect r, float s) { return {r.x * s, r.y * s, r.w * s, r.h * s}; }
+
+bool validRect(Rect r) { return std::isfinite(r.x) && std::isfinite(r.y) && r.w > 0.f && r.h > 0.f && std::isfinite(r.w) && std::isfinite(r.h); }
+
+bool sameRect(Rect a, Rect b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
+
+std::uint32_t transparent(std::uint32_t abgr) { return abgr & 0x00FFFFFFu; }
+
+// Clockwise (y-down) outline of a rounded rect, with duplicate points removed.
+std::vector<Vec2> roundedOutline(Rect r, float radius) {
+    std::vector<Vec2> pts;
+    radius = std::min(radius, std::min(r.w, r.h) * 0.5f);
+    if (radius <= 0.f) {
+        pts = {{r.x, r.y}, {r.x + r.w, r.y}, {r.x + r.w, r.y + r.h}, {r.x, r.y + r.h}};
+        return pts;
+    }
+    int seg = std::clamp(static_cast<int>(std::ceil(radius / 2.f)), 2, 16);
+    const Vec2 centers[4] = {{r.x + radius, r.y + radius},
+                             {r.x + r.w - radius, r.y + radius},
+                             {r.x + r.w - radius, r.y + r.h - radius},
+                             {r.x + radius, r.y + r.h - radius}};
+    const float startAngle[4] = {std::numbers::pi_v<float>, 1.5f * std::numbers::pi_v<float>, 0.f,
+                                 0.5f * std::numbers::pi_v<float>};
+    for (int c = 0; c < 4; ++c) {
+        for (int i = 0; i <= seg; ++i) {
+            float a = startAngle[c] + (std::numbers::pi_v<float> * 0.5f) * float(i) / float(seg);
+            pts.push_back({centers[c].x + std::cos(a) * radius, centers[c].y + std::sin(a) * radius});
+        }
+    }
+    std::vector<Vec2> out;
+    for (Vec2 p : pts) {
+        if (out.empty() || (p - out.back()).x * (p - out.back()).x + (p - out.back()).y * (p - out.back()).y > 1e-6f)
+            out.push_back(p);
+    }
+    while (out.size() > 1) {
+        Vec2 d = out.back() - out.front();
+        if (d.x * d.x + d.y * d.y > 1e-6f) break;
+        out.pop_back();
+    }
+    return out;
+}
+
+// Per-point offset vector such that moving a point by `normal * d` moves the outline
+// by d perpendicular to its edges (miter, bounded).
+std::vector<Vec2> outwardNormals(const std::vector<Vec2>& pts) {
+    const std::size_t n = pts.size();
+    std::vector<Vec2> edgeN(n);  // normal of edge i -> i+1
+    for (std::size_t i = 0; i < n; ++i) {
+        Vec2 d = pts[(i + 1) % n] - pts[i];
+        float len = std::sqrt(d.x * d.x + d.y * d.y);
+        edgeN[i] = len > 0.f ? Vec2{d.y / len, -d.x / len} : Vec2{};
+    }
+    std::vector<Vec2> out(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        Vec2 a = edgeN[(i + n - 1) % n], b = edgeN[i];
+        Vec2 m = (a + b) * 0.5f;
+        float l2 = m.x * m.x + m.y * m.y;
+        float k = l2 > 1e-6f ? std::min(1.f / l2, 4.f) : 1.f;
+        out[i] = m * k;
+    }
+    return out;
+}
+
+}  // namespace
+
+Painter::Painter(DrawList& list, float scale, Rect viewportLogical)
+    : list_(&list), scale_(scale), clips_{scaled(viewportLogical, scale)} {}
+
+void Painter::ensureCmd(TextureId tex, Effect effect, Vec2 sp) {
+    const Rect clip = clips_.back();
+    if (!list_->commands.empty()) {
+        const DrawCmd& last = list_->commands.back();
+        if (last.texture == tex && last.effect == effect && sameRect(last.clip, clip) &&
+            last.shadowParams == sp)
+            return;
+    }
+    list_->commands.push_back(
+        {tex, effect, clip, static_cast<std::uint32_t>(list_->indices.size()), 0, sp});
+}
+
+std::uint32_t Painter::addVertex(Vec2 pos, Vec2 uv, std::uint32_t color) {
+    list_->vertices.push_back({pos, uv, color});
+    return static_cast<std::uint32_t>(list_->vertices.size() - 1);
+}
+
+void Painter::addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+    list_->indices.insert(list_->indices.end(), {a, b, c});
+    list_->commands.back().indexCount += 3;
+}
+
+void Painter::addQuadPx(Rect px, Rect uv, std::uint32_t color) {
+    auto a = addVertex({px.x, px.y}, {uv.x, uv.y}, color);
+    auto b = addVertex({px.x + px.w, px.y}, {uv.x + uv.w, uv.y}, color);
+    auto c = addVertex({px.x + px.w, px.y + px.h}, {uv.x + uv.w, uv.y + uv.h}, color);
+    auto d = addVertex({px.x, px.y + px.h}, {uv.x, uv.y + uv.h}, color);
+    addTri(a, b, c);
+    addTri(a, c, d);
+}
+
+void Painter::fillRect(Rect r, Color c) {
+    Rect px = scaled(r, scale_);
+    if (!validRect(px)) return;
+    ensureCmd(TextureId::None, Effect::Solid, {});
+    addQuadPx(px, {}, c.packABGR());
+}
+
+void Painter::fillPolygon(const std::vector<Vec2>& pts, float insetPx, Color c) {
+    const std::size_t n = pts.size();
+    if (n < 3) return;
+    const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
+    const auto normals = outwardNormals(pts);
+    ensureCmd(TextureId::None, Effect::Solid, {});
+    const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
+    for (std::size_t i = 0; i < n; ++i) addVertex(pts[i] - normals[i] * insetPx, {}, solid);
+    for (std::size_t i = 0; i < n; ++i) addVertex(pts[i] + normals[i] * kFringe, {}, clear);
+    for (std::uint32_t i = 1; i + 1 < n; ++i) addTri(base, base + i, base + i + 1);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        std::uint32_t j = static_cast<std::uint32_t>((i + 1) % n);
+        addTri(base + i, base + j, base + static_cast<std::uint32_t>(n) + j);
+        addTri(base + i, base + static_cast<std::uint32_t>(n) + j, base + static_cast<std::uint32_t>(n) + i);
+    }
+}
+
+void Painter::fillRoundedRect(Rect r, float radius, Color c) {
+    Rect px = scaled(r, scale_);
+    if (!validRect(px)) return;
+    float rad = std::isfinite(radius) ? radius * scale_ : 0.f;
+    if (rad <= 0.f) return fillRect(r, c);
+    fillPolygon(roundedOutline(px, rad), std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
+}
+
+void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
+    Rect px = scaled(r, scale_);
+    if (!validRect(px) || !(width > 0.f) || !std::isfinite(width)) return;
+    float wpx = width * scale_;
+    // Strokes thinner than one pixel render as a one-pixel line with proportional alpha.
+    if (wpx < 1.f) c.a = static_cast<std::uint8_t>(std::lround(float(c.a) * wpx));
+    const float hw = std::max(wpx, 1.f) * 0.5f;
+    Rect path = px.inset(Insets::all(hw));
+    if (path.w <= 0.f || path.h <= 0.f) return fillRoundedRect(r, radius, c);
+    float rad = std::isfinite(radius) ? std::max(radius * scale_ - hw, 0.f) : 0.f;
+    const auto pts = roundedOutline(path, rad);
+    const std::size_t n = pts.size();
+    if (n < 3) return;
+    const auto normals = outwardNormals(pts);
+    const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
+    const float offs[4] = {-(hw + kFringe), -(hw - kFringe), hw - kFringe, hw + kFringe};
+    const std::uint32_t cols[4] = {clear, solid, solid, clear};
+    ensureCmd(TextureId::None, Effect::Solid, {});
+    const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
+    const std::uint32_t N = static_cast<std::uint32_t>(n);
+    for (int ring = 0; ring < 4; ++ring)
+        for (std::size_t i = 0; i < n; ++i)
+            addVertex(pts[i] + normals[i] * offs[ring], {}, cols[ring]);
+    for (std::uint32_t ring = 0; ring < 3; ++ring) {
+        const std::uint32_t a = base + ring * N, b = base + (ring + 1) * N;
+        for (std::uint32_t i = 0; i < N; ++i) {
+            std::uint32_t j = (i + 1) % N;
+            addTri(a + i, a + j, b + j);
+            addTri(a + i, b + j, b + i);
+        }
+    }
+}
+
+void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {
+    Rect px = scaled({r.x + offset.x, r.y + offset.y, r.w, r.h}, scale_);
+    if (!validRect(px) || !std::isfinite(radius) || !std::isfinite(blur)) return;
+    const float radiusPx = std::max(radius, 0.f) * scale_, blurPx = std::max(blur, 0.f) * scale_;
+    ensureCmd(TextureId::None, Effect::Shadow, {radiusPx, blurPx});
+    const Rect q{px.x - blurPx, px.y - blurPx, px.w + 2 * blurPx, px.h + 2 * blurPx};
+    const Vec2 ctr = px.center();
+    addQuadPx(q, {q.x - ctr.x, q.y - ctr.y, q.w, q.h}, c.packABGR());
+}
+
+void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint) {
+    Rect px = scaled(dst, scale_);
+    if (!validRect(px)) return;
+    ensureCmd(tex, Effect::Textured, {});
+    addQuadPx(px, uv, tint.packABGR());
+}
+
+void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) {
+    Rect px = scaled(dst, scale_);
+    if (!validRect(px) || !(ts.w > 0.f) || !(ts.h > 0.f)) return;
+    s = {std::max(s.left, 0.f), std::max(s.top, 0.f), std::max(s.right, 0.f), std::max(s.bottom, 0.f)};
+    // Destination borders in pixels, shrunk proportionally if they don't fit.
+    float fx = (s.left + s.right) * scale_, fy = (s.top + s.bottom) * scale_;
+    float kx = fx > px.w ? px.w / fx : 1.f, ky = fy > px.h ? px.h / fy : 1.f;
+    const float xs[4] = {px.x, px.x + s.left * scale_ * kx, px.x + px.w - s.right * scale_ * kx, px.x + px.w};
+    const float ys[4] = {px.y, px.y + s.top * scale_ * ky, px.y + px.h - s.bottom * scale_ * ky, px.y + px.h};
+    const float us[4] = {0.f, s.left / ts.w, 1.f - s.right / ts.w, 1.f};
+    const float vs[4] = {0.f, s.top / ts.h, 1.f - s.bottom / ts.h, 1.f};
+    ensureCmd(tex, Effect::Textured, {});
+    const std::uint32_t col = tint.packABGR();
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i)
+            addQuadPx({xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]},
+                      {us[i], vs[j], us[i + 1] - us[i], vs[j + 1] - vs[j]}, col);
+}
+
+void Painter::glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const Rect> uv, Color c,
+                     Effect effect) {
+    const std::size_t n = std::min(dst.size(), uv.size());
+    if (n == 0) return;
+    ensureCmd(atlas, effect, {});
+    for (std::size_t i = 0; i < n; ++i) addQuadPx(scaled(dst[i], scale_), uv[i], c.packABGR());
+}
+
+void Painter::pushClip(Rect r) { clips_.push_back(clips_.back().intersect(scaled(r, scale_))); }
+
+void Painter::popClip() {
+    if (clips_.size() > 1) clips_.pop_back();
+}
+
+}  // namespace wb
