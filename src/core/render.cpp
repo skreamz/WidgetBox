@@ -47,7 +47,7 @@ const DrawList& Context::paintWindow(Window& w) {
     if (!(sz.w > 0.f) || !(sz.h > 0.f)) return dl;
     Rect view{0, 0, sz.w, sz.h};
     Painter p(dl, w.dpiScale() * userScale(), view);
-    if (w.clearBackground_) p.fillRect(view, theme_->tokens().palette.background);
+    if (w.clearBackground_) p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
     Widget::paintTree(*w.rootPtr_, p, view);
     return dl;
 }

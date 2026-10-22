@@ -79,6 +79,18 @@ TEST_CASE("clear background fills the window when enabled") {
     w.setClearBackground(true);
     CHECK_FALSE(ctx.paintWindow(w).vertices.empty());
 }
+TEST_CASE("clearBackground uses the root's scoped theme") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{50,50}});
+    ctx.setTheme(wb::themes::dark());
+    w.root().setTheme(wb::themes::light());
+    w.setClearBackground(true);
+    ctx.update(0);
+    auto& dl = ctx.paintWindow(w);
+    REQUIRE_FALSE(dl.vertices.empty());
+    auto light = wb::themes::light()->tokens().palette.background.packABGR();
+    CHECK(dl.vertices[0].color == light);
+    CHECK(light != wb::themes::dark()->tokens().palette.background.packABGR());
+}
 TEST_CASE("Panel lays out children as a Column inside its padding and clips them") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,200}});
     auto& p = w.root().add<wb::Panel>();

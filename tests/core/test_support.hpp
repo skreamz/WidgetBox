@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/backend.hpp"
@@ -78,17 +79,21 @@ struct FakePlatform : PlatformBackend {
     bool multi = true;
     bool throwOnCreate = false;
     std::vector<WindowId> created, destroyed;
+    std::vector<std::pair<WindowId, std::string>> titles;
+    std::vector<std::pair<WindowId, Rect>> rects;
+    std::vector<WindowDesc> createdDescs;
     std::string clipboard;
     Cursor cursor = Cursor::Arrow;
 
     bool supportsMultipleWindows() const override { return multi; }
-    void createWindow(WindowId id, const WindowDesc&) override {
+    void createWindow(WindowId id, const WindowDesc& d) override {
         if (throwOnCreate) throw std::runtime_error("createWindow failed");
         created.push_back(id);
+        createdDescs.push_back(d);
     }
     void destroyWindow(WindowId id) override { destroyed.push_back(id); }
-    void setWindowRect(WindowId, Rect) override {}
-    void setWindowTitle(WindowId, std::string_view) override {}
+    void setWindowRect(WindowId id, Rect r) override { rects.emplace_back(id, r); }
+    void setWindowTitle(WindowId id, std::string_view s) override { titles.emplace_back(id, std::string(s)); }
     void setClipboardText(std::string_view t) override { clipboard = t; }
     std::string clipboardText() override { return clipboard; }
     void setCursor(Cursor c) override { cursor = c; }

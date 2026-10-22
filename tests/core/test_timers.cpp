@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
 
+#include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -111,4 +113,31 @@ TEST_CASE("~Context drops pending timers unrun") {
     }
     CHECK(n == 0);
     CHECK(token.use_count() == 1);
+}
+
+TEST_CASE("addTimer returns Invalid when time plus delay is not finite") {
+    wb::Context ctx;
+    CHECK(ctx.addTimer(1e308 * 10, [] {}) == wb::TimerId::Invalid);
+    ctx.update(1e308);
+    CHECK(ctx.addTimer(1e308, [] {}) == wb::TimerId::Invalid);
+    CHECK_FALSE(ctx.timeUntilNextTimer().has_value());
+}
+TEST_CASE("a self-re-adding timer skips missed periods after a large dt") {
+    wb::Context ctx; int n = 0;
+    std::function<void()> tick = [&] { ++n; ctx.addTimer(0.25, tick); };
+    ctx.addTimer(0.25, tick);
+    ctx.update(1.0);  CHECK(n == 1);  // four periods elapsed, one firing
+    ctx.update(0.0);  CHECK(n == 1);
+    ctx.update(0.25); CHECK(n == 2);
+}
+TEST_CASE("a timer firing does not request a redraw unless the callback does") {
+    wb::Context ctx; ctx.createWindow({.size{10, 10}});
+    ctx.update(0);
+    wb::test::clearRedraw(ctx);
+    ctx.addTimer(0.1, [] {});
+    ctx.update(1);
+    CHECK_FALSE(ctx.needsRedraw());
+    ctx.addTimer(0.1, [&] { ctx.requestRedraw(); });
+    ctx.update(1);
+    CHECK(ctx.needsRedraw());
 }

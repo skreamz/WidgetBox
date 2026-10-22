@@ -59,3 +59,12 @@ TEST_CASE("re-entrant update does not drain the queue") {
     ctx.update(0); CHECK(inner == 0);
     ctx.update(0); CHECK(inner == 1);
 }
+
+TEST_CASE("a throwing wake hook propagates to the poster and the job stays queued") {
+    wb::Context ctx; int ran = 0;
+    ctx.setWakeHook([] { throw std::runtime_error("hook"); });
+    CHECK_THROWS_AS(ctx.post([&] { ++ran; }), std::runtime_error);
+    ctx.setWakeHook(nullptr);
+    ctx.update(0);
+    CHECK(ran == 1);
+}

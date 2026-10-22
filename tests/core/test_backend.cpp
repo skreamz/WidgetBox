@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <vector>
 
@@ -318,4 +319,127 @@ TEST_CASE("a font provider may destroy its textures in its destructor during ~Co
     // The registry (holding the provider's texture) must still be alive when the provider dies.
     CHECK(registeredInDtor == registeredAfterCreate);
     CHECK(r.destroyCalls == 0);  // ~Context never calls the renderer
+}
+
+TEST_CASE("setTitle and setScreenRect forward to the platform for any window") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.title = "a"});
+    CHECK(w.title() == "a");
+    w.setTitle("b"); w.setScreenRect({10, 20, 300, 200});
+    CHECK(w.title() == "b"); CHECK(p.titles.back().second == "b"); CHECK(p.titles.back().first == w.id());
+    CHECK(p.rects.back().second.w == 300); CHECK(p.rects.back().second.x == 10);
+    CHECK(w.size().w == 300); CHECK(w.size().h == 200);
+}
+TEST_CASE("setTitle and setScreenRect work without a platform") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.title = "a"});
+    w.setTitle("z"); w.setScreenRect({0, 0, 120, 90});
+    CHECK(w.title() == "z"); CHECK(w.size().w == 120); CHECK(w.size().h == 90);
+}
+TEST_CASE("setPlatform moves detached windows to the new platform") {
+    wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
+    auto& w = ctx.createWindow({.title = "t", .size{320, 240}, .detached = true});
+    w.setTitle("renamed"); w.resize({400, 300});
+    auto& plain = ctx.createWindow({});
+    ctx.setPlatform(&b);
+    CHECK(a.destroyed == std::vector{w.id()}); CHECK(b.created == std::vector{w.id()});
+    REQUIRE(b.createdDescs.size() == 1);
+    CHECK(b.createdDescs[0].title == "renamed");
+    CHECK(b.createdDescs[0].size.w == 400); CHECK(b.createdDescs[0].size.h == 300);
+    CHECK(b.createdDescs[0].detached);
+    CHECK_FALSE(w.isFallbackFloating());
+    CHECK_FALSE(plain.isFallbackFloating());
+    ctx.destroyWindow(w);
+    CHECK(b.destroyed.size() == 1); CHECK(a.destroyed.size() == 1);
+}
+TEST_CASE("setPlatform to a single-window platform floats detached windows, and back again") {
+    wb::Context ctx; wb::test::FakePlatform a, single, c; single.multi = false;
+    ctx.setPlatform(&a);
+    auto& w = ctx.createWindow({.detached = true});
+    ctx.setPlatform(&single);
+    CHECK(a.destroyed == std::vector{w.id()}); CHECK(single.created.empty());
+    CHECK(w.isFallbackFloating());
+    ctx.setPlatform(&c);
+    CHECK(c.created == std::vector{w.id()}); CHECK(single.destroyed.empty());
+    CHECK_FALSE(w.isFallbackFloating());
+}
+TEST_CASE("setPlatform(nullptr) releases detached windows and floats them, same platform is a no-op") {
+    wb::Context ctx; wb::test::FakePlatform a; ctx.setPlatform(&a);
+    auto& w = ctx.createWindow({.detached = true});
+    ctx.setPlatform(&a);
+    CHECK(a.destroyed.empty()); CHECK(a.created.size() == 1); CHECK_FALSE(w.isFallbackFloating());
+    ctx.setPlatform(nullptr);
+    CHECK(a.destroyed == std::vector{w.id()});
+    CHECK(w.isFallbackFloating());
+    ctx.destroyWindow(w);
+    CHECK(a.destroyed.size() == 1);  // no platform window left to destroy
+}
+TEST_CASE("a throwing createWindow during setPlatform leaves the window floating") {
+    wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
+    auto& w = ctx.createWindow({.detached = true});
+    auto& w2 = ctx.createWindow({.detached = true});
+    b.throwOnCreate = true;
+    CHECK_NOTHROW(ctx.setPlatform(&b));
+    CHECK(w.isFallbackFloating()); CHECK(w2.isFallbackFloating());
+    CHECK(ctx.windows().size() == 2);
+    ctx.destroyWindow(w);
+    CHECK(b.destroyed.empty());
+}
+TEST_CASE("platform windows clear their background by default, others do not, desc overrides") {
+    wb::Context ctx; wb::test::FakePlatform p;
+    CHECK_FALSE(ctx.createWindow({}).clearBackground());
+    CHECK_FALSE(ctx.createWindow({.detached = true}).clearBackground());  // no platform: floats
+    ctx.setPlatform(&p);
+    CHECK_FALSE(ctx.createWindow({}).clearBackground());
+    auto& det = ctx.createWindow({.detached = true});
+    CHECK(det.clearBackground());
+    CHECK_FALSE(ctx.createWindow({.detached = true, .clearBackground = false}).clearBackground());
+    CHECK(ctx.createWindow({.clearBackground = true}).clearBackground());
+    // resolved once: a platform swap does not change it
+    wb::test::FakePlatform single; single.multi = false;
+    ctx.setPlatform(&single);
+    CHECK(det.clearBackground());
+}
+TEST_CASE("destroyTexture requests a redraw") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    auto id = ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    wb::test::clearRedraw(ctx);
+    ctx.destroyTexture(wb::TextureId{99});
+    CHECK_FALSE(ctx.needsRedraw());
+    ctx.destroyTexture(id);
+    CHECK(ctx.needsRedraw());
+}
+TEST_CASE("deviceLost alone stops renderer calls until resume re-creates every texture") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    ctx.createWindow({});
+    ctx.deviceLost();
+    const auto frames = r.renderCalls.size();
+    ctx.render();
+    CHECK(r.renderCalls.size() == frames);
+    const int before = r.createCalls;
+    ctx.createTexture({1, 1, wb::PixelFormat::R8}, bytes(1));
+    CHECK(r.createCalls == before);
+    ctx.resume();
+    CHECK(r.createCalls - before == static_cast<int>(wb::test::registeredTextures(ctx)));
+    CHECK(wb::test::registeredTextures(ctx) == 3);
+    ctx.render();
+    CHECK(r.renderCalls.size() == frames + 1);
+}
+TEST_CASE("resize and setDpiScale are no-ops for unchanged values") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 80}, .dpiScale = 2});
+    ctx.update(0); ctx.render();
+    CHECK_FALSE(ctx.needsRedraw());
+    w.resize({100, 80}); w.setDpiScale(2);
+    CHECK_FALSE(ctx.needsRedraw());
+    w.resize({-5, std::nanf("")});  // cleans to {0, 0}, a change
+    ctx.update(0);
+    CHECK(ctx.needsRedraw());
+    ctx.render(); w.resize({0, 0});
+    CHECK_FALSE(ctx.needsRedraw());
+    w.setDpiScale(0);  // invalid
+    CHECK_FALSE(ctx.needsRedraw());
+    w.setDpiScale(3);
+    ctx.update(0);
+    CHECK(ctx.needsRedraw());
 }

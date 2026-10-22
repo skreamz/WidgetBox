@@ -8,7 +8,7 @@
 namespace wb {
 
 namespace {
-bool validScale(float s) { return std::isfinite(s) && s > 0.f; }
+bool validScale(float s) { return std::isfinite(s) && s >= 1.0f / 64 && s <= 64.0f; }
 // NaN, infinite and negative values become 0.
 float cleanSize(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
 Size cleanSize(Size s) { return {cleanSize(s.w), cleanSize(s.h)}; }
@@ -28,7 +28,8 @@ public:
 }  // namespace
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
-    : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f), root_(std::make_unique<RootWidget>()) {
+    : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
+      detached_(desc.detached), title_(desc.title), root_(std::make_unique<RootWidget>()) {
     rootPtr_ = root_.get();
     root_->setWindow(this);
     Size l = layoutSize();
@@ -43,16 +44,28 @@ Size Window::layoutSize() const {
 }
 
 void Window::resize(Size logical) {
-    size_ = cleanSize(logical);
+    const Size s = cleanSize(logical);
+    if (s.w == size_.w && s.h == size_.h) return;
+    size_ = s;
     Size l = layoutSize();
     rootPtr_->Widget::arrange({0, 0, l.w, l.h});  // bounds only; children follow in update()
     rootPtr_->invalidateLayout();
 }
 
+void Window::setTitle(std::string title) {
+    title_ = std::move(title);
+    if (ctx_->platform_) ctx_->platform_->setWindowTitle(id_, title_);
+}
+
+void Window::setScreenRect(Rect screenLogical) {
+    if (ctx_->platform_) ctx_->platform_->setWindowRect(id_, screenLogical);
+    resize({screenLogical.w, screenLogical.h});
+}
+
 void Window::teardown() noexcept { Widget::teardown(std::move(root_)); }
 
 void Window::setDpiScale(float s) {
-    if (!validScale(s)) return;
+    if (!validScale(s) || s == dpi_) return;
     dpi_ = s;
     rootPtr_->invalidateLayout();
 }
@@ -109,6 +122,7 @@ Window& Context::createWindow(WindowDesc desc) {
             w->fallbackFloating_ = true;
         }
     }
+    w->clearBackground_ = desc.clearBackground.value_or(w->platformWindow_);
     windows_.push_back(std::move(owned));
     windowPtrs_.push_back(w);
     requestRedraw();
@@ -153,8 +167,9 @@ void Context::setWakeHook(std::function<void()> hook) {
 }
 
 TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
-    if (!fn || delaySeconds == std::numeric_limits<double>::infinity()) return TimerId::Invalid;
+    if (!fn) return TimerId::Invalid;
     if (!(delaySeconds > 0)) delaySeconds = 0;  // NaN and negative
+    if (!std::isfinite(time_ + delaySeconds)) return TimerId::Invalid;
     auto seq = nextTimerSeq_++;
     auto id = static_cast<TimerId>(seq);
     timers_.push_back({id, time_ + delaySeconds, seq, std::move(fn)});

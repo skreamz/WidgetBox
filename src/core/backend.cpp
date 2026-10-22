@@ -28,7 +28,28 @@ void Context::setRenderer(RendererBackend* r) {
     requestRedraw();
 }
 
-void Context::setPlatform(PlatformBackend* p) { platform_ = p; }
+void Context::setPlatform(PlatformBackend* p) {
+    if (p == platform_) return;
+    PlatformBackend* old = platform_;
+    platform_ = p;
+    // Re-home every detached window as createWindow would have under p. Backend exceptions are
+    // swallowed: the window just floats.
+    for (Window* w : windowPtrs_) {
+        if (!w->detached_) continue;
+        if (w->platformWindow_ && old) {
+            try { old->destroyWindow(w->id_); } catch (...) {}
+        }
+        w->platformWindow_ = false;
+        w->fallbackFloating_ = true;
+        if (p && p->supportsMultipleWindows()) {
+            try {
+                p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true});
+                w->platformWindow_ = true;
+                w->fallbackFloating_ = false;
+            } catch (...) {}
+        }
+    }
+}
 
 TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pixels) {
     if (desc.width <= 0 || desc.height <= 0) return TextureId::Invalid;
@@ -64,6 +85,7 @@ void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<
 
 void Context::destroyTexture(TextureId id) {
     if (id == kBuiltinWhite || textures_.erase(id) == 0) return;
+    requestRedraw();
     if (rendererUsable()) {
         renderer_->destroyTexture(id);
     } else if (suspended_) {

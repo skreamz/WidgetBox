@@ -8,6 +8,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,7 @@ class Context;
 //   dispatch, so widgets always see layout units.
 // - Painting multiplies layout units by dpiScale * userScale (FrameOutput::scale), and
 //   FrameOutput::pixelSize = size * dpiScale (userScale does not change the window's pixels).
+// - Scales (user and dpi) must be finite and within [1/64, 64]; other values are ignored.
 // - setUserScale and setDpiScale invalidate layout and request a redraw. resize treats NaN and
 //   negative components as 0.
 class Window {
@@ -46,8 +48,10 @@ public:
     Size size() const { return size_; }  // platform logical units
     // The space the root lays out in: size() / userScale.
     Size layoutSize() const;
+    // A no-op when the cleaned size is unchanged.
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
+    // Ignores invalid values (see the scale range above) and is a no-op when unchanged.
     void setDpiScale(float s);
     Context& context() { return *ctx_; }
     // True for a detached window that has no OS window of its own (no platform, or one without
@@ -62,6 +66,13 @@ public:
     // When true, paintWindow fills the window with the theme background (default false).
     void setClearBackground(bool b) { clearBackground_ = b; }
     bool clearBackground() const { return clearBackground_; }
+    // The title starts as WindowDesc::title. While a platform is attached, setTitle and
+    // setScreenRect forward to PlatformBackend::setWindowTitle / setWindowRect for every window
+    // (the platform ignores ids it does not know). setScreenRect also calls
+    // resize({r.w, r.h}), so size() follows the rect.
+    void setTitle(std::string title);
+    const std::string& title() const { return title_; }
+    void setScreenRect(Rect screenLogical);
 
 private:
     friend class Context;
@@ -107,6 +118,8 @@ private:
     bool layoutDirty_ = true;
     bool clearBackground_ = false;
     bool fallbackFloating_ = false;
+    bool detached_ = false;
+    std::string title_;
     bool platformWindow_ = false;  // created through PlatformBackend::createWindow
     DrawList drawList_;
     Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
@@ -126,6 +139,10 @@ enum class TimerId : std::uint64_t { Invalid = 0 };
 class Context {
 public:
     Context();
+    // Destroys the windows (destroyed handlers fire), then the font provider. It never calls the
+    // platform or the renderer: detached OS windows and renderer textures belong to the
+    // backends, which free them in their own destructors. The recommended teardown order is:
+    // Context, then renderer, then platform, then SDL_Quit.
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -138,8 +155,10 @@ public:
     // Thread-safe. Jobs run on the next update(), never during the drain that queued them.
     // After queuing a non-empty job, post() calls the wake hook (see setWakeHook).
     void post(std::function<void()> job);
-    // UI thread only. The hook runs on the posting thread, while the post lock is held, so it
-    // must be cheap and thread-safe and must not call post(). A null hook means no calls.
+    // UI thread only. The hook runs on the posting thread, while the non-recursive post lock is
+    // held, so it must be cheap and thread-safe and must not call ANY Context method (not just
+    // post()). A null hook means no calls. An exception thrown by the hook propagates to the
+    // poster, and the job stays queued.
     void setWakeHook(std::function<void()> hook);
     // Order inside update(): route events, posted jobs, timers, styles, layout. A re-entrant
     // update() (called from a job or timer) does nothing. If a job throws, the exception
@@ -150,8 +169,11 @@ public:
 
     // The sum of the finite, positive dt values passed to update().
     double time() const { return time_; }
+    // Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
+    // dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     // Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
-    // A NaN or negative delay counts as 0. An empty fn or an infinite delay returns Invalid.
+    // A NaN or negative delay counts as 0. An empty fn, or a delay for which time() + delay is not finite,
+    // returns Invalid.
     // Due timers fire in due order, ties by creation order. A timer added by a timer callback
     // fires no earlier than the next update(). UI thread only. ~Context drops pending timers.
     TimerId addTimer(double delaySeconds, std::function<void()> fn);
@@ -159,6 +181,8 @@ public:
     void cancelTimer(TimerId id);
     // Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers.
     std::optional<double> timeUntilNextTimer() const;
+    // Firing a timer does not by itself request a redraw; a timer that changes what is shown
+    // must call requestRedraw() (or change widget state, which does).
     void requestRedraw() { needsRedraw_ = true; }
 
     // Not thread-safe (use post() from other threads). Events are routed in queue order at the
@@ -188,6 +212,12 @@ public:
     // Both are non-owning and may be null (headless). A renderer attached late is given every
     // registered texture; destroying a detached window calls platform->destroyWindow, except
     // during ~Context, which never calls either backend.
+    // setPlatform with a different platform re-homes every detached window as createWindow
+    // would under the new one: its OS window is destroyed on the old platform, then re-created on
+    // the new one (with the window's current title and size) if it supports multiple windows,
+    // and otherwise the window floats (isFallbackFloating). If the new platform's createWindow
+    // throws, the exception is swallowed and that window floats. WindowDesc::clearBackground is
+    // not re-resolved. The same platform is a no-op.
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
 
