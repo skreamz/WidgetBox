@@ -20,7 +20,7 @@ if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME example_embedded_smoke COMMAND widgetbox_embedded)
   set_tests_properties(example_embedded_smoke PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_EMBEDDED_SMOKE_ITERATIONS=3"
-    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu)
+    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
   # ASan builds: suppress the third-party leaks of SDL video init and the Vulkan driver (see the
   # file). string_append keeps a developer's own LSAN_OPTIONS.
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")

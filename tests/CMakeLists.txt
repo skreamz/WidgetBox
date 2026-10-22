@@ -136,8 +136,9 @@ if(TARGET widgetbox_sdl3)
   # RESOURCE_LOCK: GPU cases never run concurrently under ctest -j. There is no whole-suite
   # backstop entry: it would double GPU contention, and the configure-time ';' check already
   # guarantees discovery sees every case.
+  # TIMEOUT: a hung driver fails the case instead of holding the gpu lock for ctest's 1500 s.
   doctest_discover_tests(widgetbox_sdl3_gpu_tests TEST_PREFIX "gpu: "
-    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu)
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
   # The no-device gate: no backend skips (77), unless WB_REQUIRE_GPU turns it into a failure (1).
   add_test(NAME widgetbox_sdl3_gpu_gate_skips_without_backend
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=77 -DREQUIRE=OFF
@@ -146,7 +147,7 @@ if(TARGET widgetbox_sdl3)
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=1 -DREQUIRE=ON
       -P ${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu/expect_gate_exit.cmake)
   set_tests_properties(widgetbox_sdl3_gpu_gate_skips_without_backend
-    widgetbox_sdl3_gpu_gate_fails_when_required PROPERTIES LABELS gpu)
+    widgetbox_sdl3_gpu_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
 
   # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
   # the pinned shader tools (network, several minutes on first run), so it is opt-in.
@@ -155,7 +156,8 @@ if(TARGET widgetbox_sdl3)
     add_test(NAME widgetbox_shaders_up_to_date
       COMMAND ${CMAKE_COMMAND} -DCHECK=ON -DTOOLS_DIR=${CMAKE_BINARY_DIR}/shadertools
       -P ${PROJECT_SOURCE_DIR}/tools/compile_shaders.cmake)
-    set_tests_properties(widgetbox_shaders_up_to_date PROPERTIES TIMEOUT 3600)
+    # Below the linux-clang23 job's 60-minute limit, so ctest reports the timeout first.
+    set_tests_properties(widgetbox_shaders_up_to_date PROPERTIES TIMEOUT 2400)
   endif()
 
   # Configure-only: a consumer that already has an SDL3 target gets it reused, or named
