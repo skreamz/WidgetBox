@@ -41,7 +41,7 @@ int main() try {
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-Two runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window) and `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme). Both have headless smoke tests (`ctest -R example_`).
+Three runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first two are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
 ## SDL3 backend
 
@@ -49,7 +49,7 @@ Two runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples
 
 **Owning mode** (`sdl3::Renderer::createOwning`, used by `wb::App`): the renderer creates the SDL_GPUDevice and owns the whole frame. You claim each SDL window with `claimWindow`, and `Context::render` acquires the swapchain textures, clears them, records the frame and submits. Presentation is SDR with VSYNC through a non-sRGB swapchain.
 
-**Borrowing mode** (`sdl3::Renderer::createBorrowing(device)`): the host owns the device, the command buffer and the frame. Per frame the host calls `beginFrame(cmd)` and `setTarget` for each window, then `Context::render`, which records into `cmd` and never submits. The embedded example and guide arrive in Layer 1c-2.
+**Borrowing mode** (`sdl3::Renderer::createBorrowing(device)`): the host owns the device, the command buffer and the frame. Per frame the host calls `Context::update`, then `Context::prepareFrame` (which paints and creates every texture the frame needs before the command buffer exists), then acquires `cmd` and records its own passes, then calls `beginFrame(cmd)`, `setTarget` for each window and `Context::render`, which records into `cmd` and never submits; the host submits. See [Embedding WidgetBox in an SDL3 host](docs/guides/embedding-sdl3.md) and the `widgetbox_embedded` example, which also shows an external (host-rendered) texture and a detached window on the host's device.
 
 **Alpha and colour:** vertex colours and RGBA8 texture data are straight (non-premultiplied) alpha and sRGB-encoded, as in CSS. The backend premultiplies RGBA8 on upload and blends with `ONE, ONE_MINUS_SRC_ALPHA`, which is source-over in sRGB-encoded space. R8 textures are coverage or SDF distance. A borrowed target with an `_SRGB` format is supported, but it blends in linear space: opaque colours match, translucent ones do not (50 % white over black reads 188, not 128).
 
