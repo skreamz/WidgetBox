@@ -117,10 +117,20 @@ if(TARGET widgetbox_sdl3)
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_sdl3_gpu_tests PRIVATE "-Wno-#warnings")
   endif()
+  # RESOURCE_LOCK: GPU cases never run concurrently under ctest -j. There is no whole-suite
+  # backstop entry: it would double GPU contention, and the configure-time ';' check already
+  # guarantees discovery sees every case.
   doctest_discover_tests(widgetbox_sdl3_gpu_tests TEST_PREFIX "gpu: "
-    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
-  add_test(NAME widgetbox_sdl3_gpu_all COMMAND widgetbox_sdl3_gpu_tests)
-  set_tests_properties(widgetbox_sdl3_gpu_all PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu)
+  # The no-device gate: no backend skips (77), unless WB_REQUIRE_GPU turns it into a failure (1).
+  add_test(NAME widgetbox_sdl3_gpu_gate_skips_without_backend
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=77 -DREQUIRE=OFF
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu/expect_gate_exit.cmake)
+  add_test(NAME widgetbox_sdl3_gpu_gate_fails_when_required
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=1 -DREQUIRE=ON
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu/expect_gate_exit.cmake)
+  set_tests_properties(widgetbox_sdl3_gpu_gate_skips_without_backend
+    widgetbox_sdl3_gpu_gate_fails_when_required PROPERTIES LABELS gpu)
 
   # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
   # the pinned shader tools (network, several minutes on first run), so it is opt-in.

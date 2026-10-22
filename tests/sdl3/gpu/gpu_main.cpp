@@ -7,6 +7,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 #include <SDL3/SDL.h>
@@ -17,7 +18,9 @@
 // GPU pixel tests. Query runs (--list-test-cases, --count, ...) never touch SDL, so test
 // discovery works without a GPU. When tests are about to run, the listener below initializes
 // the offscreen video driver and creates the shared debug device. Without a device the process
-// exits with 77 (ctest SKIP_RETURN_CODE), or 1 when WB_REQUIRE_GPU is set.
+// exits with 77 (ctest SKIP_RETURN_CODE) only when no SDL_GPU backend exists at all (or video
+// cannot start), and 1 when WB_REQUIRE_GPU is set. If a backend exists but device creation fails,
+// it retries once after 200 ms and then exits 1: a real error is never reported as a skip.
 //
 // Vulkan validation layers (enabled by SDL in debug mode when installed) log to a per-process
 // file; every GpuFixture fails its test if new messages appeared, and main fails the run if
@@ -43,14 +46,25 @@ void setUpValidationLog() {
   g_ownsValidationLog = SDL_setenv_unsafe(kValidationLogVar, g_validationLog.string().c_str(), 1);
 }
 
-[[noreturn]] void exitWithoutDevice() {
+bool gpuRequired() {
   const char* require = SDL_getenv("WB_REQUIRE_GPU");
-  const bool required = require && *require;
-  std::fprintf(stderr, "No SDL_GPU device (%s): %s\n",
-               required ? "WB_REQUIRE_GPU is set, failing" : "skipping", SDL_GetError());
+  return require && *require;
+}
+
+[[noreturn]] void exitWithoutDevice(int code, const char* what) {
+  std::fprintf(stderr, "%s (%s): %s\n", what, code == 77 ? "skipping" : "failing", SDL_GetError());
   std::fflush(stderr);
   SDL_Quit();
-  std::exit(required ? 1 : 77);
+  std::exit(code);
+}
+
+// Prints one line when no validation layer wrote the log, so a clean run without validation
+// does not look validated.
+void noteValidationState() {
+  std::error_code ec;
+  if (g_validationLog.empty() || !std::filesystem::exists(g_validationLog, ec))
+    std::fprintf(stderr, "Note: no Vulkan validation layer is active (is VK_LAYER_KHRONOS_validation "
+                         "installed?); GPU tests run without validation.\n");
 }
 
 struct GpuGate final : doctest::IReporter {
@@ -58,12 +72,25 @@ struct GpuGate final : doctest::IReporter {
 
   // Called only when doctest is about to run tests, never for query runs.
   void test_run_start() override {
+    const bool required = gpuRequired();
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    if (!SDL_Init(SDL_INIT_VIDEO)) exitWithoutDevice();
+    using wb::sdl3::test::noDeviceExitCode;
+    if (!SDL_Init(SDL_INIT_VIDEO)) exitWithoutDevice(noDeviceExitCode(false, required), "No video driver");
+    if (!SDL_GPUSupportsShaderFormats(wb::sdl3::detail::kShaderFormats, nullptr))
+      exitWithoutDevice(noDeviceExitCode(false, required), "No SDL_GPU backend");
     SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_WARN);
     setUpValidationLog();
-    g_device = SDL_CreateGPUDevice(wb::sdl3::detail::kShaderFormats, true, nullptr);
-    if (!g_device) exitWithoutDevice();
+    // A backend exists, so a failure here is a real error (for example VK_ERROR_DEVICE_LOST while
+    // another process resets the GPU). Retry once, then fail rather than skip.
+    for (int attempt = 0; attempt < 2 && !g_device; ++attempt) {
+      if (attempt > 0) {
+        std::fprintf(stderr, "SDL_CreateGPUDevice failed (%s), retrying in 200 ms\n", SDL_GetError());
+        SDL_Delay(200);
+      }
+      g_device = SDL_CreateGPUDevice(wb::sdl3::detail::kShaderFormats, true, nullptr);
+    }
+    if (!g_device) exitWithoutDevice(noDeviceExitCode(true, required), "SDL_CreateGPUDevice failed");
+    if (std::string_view(SDL_GetGPUDeviceDriver(g_device)) == "vulkan") noteValidationState();
   }
 
   void report_query(const doctest::QueryData&) override {}
@@ -95,6 +122,8 @@ extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
 
 namespace wb::sdl3::test {
 
+int noDeviceExitCode(bool backendAvailable, bool required) { return !backendAvailable && !required ? 77 : 1; }
+
 SDL_GPUDevice* gpuDevice() { return g_device; }
 
 std::uintmax_t validationLogSize() {
@@ -112,6 +141,14 @@ std::string validationLogSince(std::uintmax_t offset) {
 }
 
 }  // namespace wb::sdl3::test
+
+TEST_CASE("the no-device exit code skips only when no backend exists and no GPU is required") {
+  using wb::sdl3::test::noDeviceExitCode;
+  CHECK(noDeviceExitCode(false, false) == 77);
+  CHECK(noDeviceExitCode(false, true) == 1);
+  CHECK(noDeviceExitCode(true, false) == 1);  // a backend exists: device creation failed for real
+  CHECK(noDeviceExitCode(true, true) == 1);
+}
 
 int main(int argc, char** argv) {
   int result = doctest::Context(argc, argv).run();

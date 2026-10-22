@@ -19,6 +19,9 @@ namespace wb::sdl3::test {
 // Defined in gpu_main.cpp. The device is created (debug = true) once per process, just before
 // doctest runs the first test, and destroyed after the run.
 SDL_GPUDevice* gpuDevice();
+// What the process exits with when it has no device: 77 (skip) only when no SDL_GPU backend exists
+// and WB_REQUIRE_GPU is unset, otherwise 1.
+int noDeviceExitCode(bool backendAvailable, bool required);
 // Vulkan validation-layer messages written since `offset` bytes into the layer's log file
 // (empty when there is no log). validationLogSize() is the current size.
 std::uintmax_t validationLogSize();
@@ -100,8 +103,9 @@ struct GpuFixture {
   }
 
   void wait(SDL_GPUFence* fence) {
-    CHECK(SDL_WaitForGPUFences(device, true, &fence, 1));
+    const bool signalled = SDL_WaitForGPUFences(device, true, &fence, 1);
     SDL_ReleaseGPUFence(device, fence);
+    REQUIRE_MESSAGE(signalled, SDL_GetError());
   }
 
   // Reads back a w x h colour target as RGBA bytes (any 4-byte RGBA format).
