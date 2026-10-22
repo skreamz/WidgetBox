@@ -179,12 +179,12 @@ endif()
 if(WIDGETBOX_INSTALL AND TARGET widgetbox_sdl3)
   # Installs this build tree into a staged prefix, then builds and runs a find_package consumer
   # against it. Nothing is downloaded. TIMEOUT: the consumer build is a full C++ compile and link.
-  # CXX_FLAGS: the consumer is compiled like the libraries it links (sanitizer builds).
+  # CXX_FLAGS, EXE_LINKER_FLAGS: the consumer is built like the libraries it links (sanitizer builds).
   add_test(NAME widgetbox_consumer_find_package
     COMMAND ${CMAKE_COMMAND} -DBIN=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
       -DSTAGE=${CMAKE_CURRENT_BINARY_DIR}/install-stage
       -DGENERATOR=${CMAKE_GENERATOR} -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
-      "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
+      "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}" "-DEXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
       -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/consumer_install
       -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_install/check.cmake)
   set_tests_properties(widgetbox_consumer_find_package PROPERTIES LABELS consumer TIMEOUT 1800

@@ -1,9 +1,10 @@
 # cmake -DBIN=... -DCONFIG=... -DSTAGE=... -DGENERATOR=... -DCXX_COMPILER=... [-DCXX_FLAGS=...]
-#       -DSOURCE=... -P check.cmake
+#       [-DEXE_LINKER_FLAGS=...] -DSOURCE=... -P check.cmake
 # Installs the WidgetBox build tree BIN into the prefix STAGE, then builds and runs the
 # find_package consumer in SOURCE against it. Never downloads anything.
 set(_build "${STAGE}-build")
-file(REMOVE_RECURSE "${STAGE}" "${_build}")
+set(_core_build "${STAGE}-build-core")
+file(REMOVE_RECURSE "${STAGE}" "${_build}" "${_core_build}")
 
 function(wb_run what)
   execute_process(COMMAND ${ARGN} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
@@ -32,20 +33,33 @@ endif()
 if(CXX_FLAGS)
   list(APPEND _args "-DCMAKE_CXX_FLAGS=${CXX_FLAGS}")
 endif()
-wb_run("consumer configure" "${CMAKE_COMMAND}" ${_args} --no-warn-unused-cli)
+if(EXE_LINKER_FLAGS)
+  list(APPEND _args "-DCMAKE_EXE_LINKER_FLAGS=${EXE_LINKER_FLAGS}")
+endif()
+# The consumer does not use FETCHCONTENT_FULLY_DISCONNECTED. CMake 4.4 deprecates the old flag.
+if(CMAKE_VERSION VERSION_LESS 4.4)
+  set(_no_warn_unused --no-warn-unused-cli)
+else()
+  set(_no_warn_unused -Wno-unused-cli)
+endif()
+wb_run("consumer configure" "${CMAKE_COMMAND}" ${_args} ${_no_warn_unused})
 wb_run("consumer build" "${CMAKE_COMMAND}" --build "${_build}" ${_config_args})
 
 # 3. Run it.
 # Script mode has no CMAKE_EXECUTABLE_SUFFIX. Multi-config generators add a ${CONFIG}/ subdir.
-set(_exe_suffix "")
-if(CMAKE_HOST_WIN32)
-  set(_exe_suffix .exe)
-endif()
-file(GLOB_RECURSE _exe LIST_DIRECTORIES false "${_build}/consumer${_exe_suffix}")
-list(LENGTH _exe _n)
-if(NOT _n EQUAL 1)
-  message(FATAL_ERROR "expected one consumer executable under ${_build}, found: ${_exe}")
-endif()
+function(wb_find_exe out dir name)
+  set(_suffix "")
+  if(CMAKE_HOST_WIN32)
+    set(_suffix .exe)
+  endif()
+  file(GLOB_RECURSE _found LIST_DIRECTORIES false "${dir}/${name}${_suffix}")
+  list(LENGTH _found _n)
+  if(NOT _n EQUAL 1)
+    message(FATAL_ERROR "expected one ${name} executable under ${dir}, found: ${_found}")
+  endif()
+  set(${out} "${_found}" PARENT_SCOPE)
+endfunction()
+wb_find_exe(_exe "${_build}" consumer)
 wb_run("consumer run" "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=offscreen "${_exe}")
 
 # 4. A fetched SDL3 is installed with WidgetBox and resolves from the prefix.
@@ -73,6 +87,22 @@ endif()
 if(EXISTS "${STAGE}/include/doctest")
   message(FATAL_ERROR "doctest was installed into ${STAGE}/include/doctest")
 endif()
+
+# A core-only consumer needs neither SDL3 nor the text dependencies: they are hidden here, and
+# find_package(WidgetBox COMPONENTS core) must still succeed and the consumer must build and run.
+# A fetched SDL3 lives in STAGE and is always found (the package needs it, see WidgetBoxConfig).
+set(_core_args ${_args})
+list(TRANSFORM _core_args REPLACE "^${_build}$" "${_core_build}")
+if(NOT _sdl3_config_dirs)
+  list(APPEND _core_args -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON)
+endif()
+wb_run("core-only consumer configure" "${CMAKE_COMMAND}" ${_core_args} ${_no_warn_unused}
+  -DWB_CONSUMER_CORE_ONLY=ON -DCMAKE_DISABLE_FIND_PACKAGE_Freetype=ON -DCMAKE_DISABLE_FIND_PACKAGE_harfbuzz=ON
+  -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -DCMAKE_DISABLE_FIND_PACKAGE_Threads=ON)
+wb_run("core-only consumer build" "${CMAKE_COMMAND}" --build "${_core_build}" ${_config_args})
+wb_find_exe(_core_exe "${_core_build}" consumer_core)
+wb_run("core-only consumer run" "${_core_exe}")
+file(REMOVE_RECURSE "${_core_build}")
 
 # 6. A component that does not exist fails find_package with a clear message.
 execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} -DWB_CONSUMER_BOGUS=ON
