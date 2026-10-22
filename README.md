@@ -129,7 +129,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - Apple Clang 17
 - Android NDK r28
 
-CI builds and tests every one of these except the NDK and iOS (plan 1d), plus GCC 16.2 and Clang 23.
+CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. The Android NDK and iOS have no CI yet (plan 1d).
 
 ## Third-party notices
 

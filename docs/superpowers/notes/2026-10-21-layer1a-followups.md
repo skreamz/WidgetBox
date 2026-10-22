@@ -65,16 +65,16 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `~DispatchGuard` runs `flushDeferred()` from a noexcept destructor: if a destroyed handler queues another window's destroy and that platform's `destroyWindow` throws, `std::terminate` runs (pre-existing; the 1c fix wave added the same exposure while the first exception unwinds). Collect and rethrow after the guard instead. → 1c-2 Task 2
 - sdl3.hpp: the `onWindowDestroying` paragraph should mention the `SDL_EVENT_WINDOW_DESTROYED` exception documented at `attachWindow`. → 1c-2 Task 5
 - test_platform createWindow-failure test: reset the OVERRIDE hint in a scope guard so a failed REQUIRE cannot poison later tests. → 1c-2 Task 1
-- The Canvas `<=` change: a fill-anchored child in a zero-width Canvas now overflows.
-- A throw in an Up handler leaves the capture live until the next Down.
-- `buttonBit` maps negative buttons to bit 0.
+- The Canvas `<=` change: a fill-anchored child in a zero-width Canvas now overflows. → out of scope (1c-2 leaves layout.cpp untouched)
+- A throw in an Up handler leaves the capture live until the next Down. → out of scope (1c-2 leaves input.cpp untouched)
+- `buttonBit` maps negative buttons to bit 0. → out of scope (1c-2 leaves input.cpp untouched)
 - `update()` called from a `destroyed` handler drains posts mid-teardown. → 1c-2 Task 2
-- `~Context` loops forever if teardown handlers keep creating windows.
-- Weak tests:
+- `~Context` loops forever if teardown handlers keep creating windows. → out of scope (it needs a policy for `createWindow` during teardown, throw or refuse, and 1c-2 changes no teardown path that reaches it)
+- Weak tests: → out of scope (1c-2 does not edit these tests)
   - Column shrink only asserts `>=`.
   - The small-radius stroke test only checks finiteness.
   - There is no test for skin lerp or `setTheme(nullptr)`.
-- Color tests live in test_geometry.cpp.
+- Color tests live in test_geometry.cpp. → out of scope (1c-2 does not edit these tests)
 
 ## From the 1b reviews (assigned to later plans)
 
@@ -104,5 +104,5 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 
 ### Small, whenever convenient
 - `-Wno-#warnings` on the test targets has no explanatory comment. → 1c-1 Task 1
-- A shrink that only reduces a glyph to fit a page (px ≤ maxRasterPx) keeps 4 subpixel buckets, which only wastes atlas space.
-- A zero-width control character prevents trailing-space trimming.
+- A shrink that only reduces a glyph to fit a page (px ≤ maxRasterPx) keeps 4 subpixel buckets, which only wastes atlas space. → out of scope (the cache key is computed before rasterization, so the fix needs a size probe. It wastes atlas space only.)
+- A zero-width control character prevents trailing-space trimming. → out of scope (1c-2 leaves `src/text/layout.cpp` untouched)

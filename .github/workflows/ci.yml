@@ -6,14 +6,19 @@
 # linux-lavapipe's driver call against a real GPU. Everything else is marked
 # "verified on first push" below.
 name: ci
-on: [push, pull_request]
+# Pushes to main, plus every pull request. Pushes to PR branches would otherwise run twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded runs are cancelled, except on main, where every commit keeps its result.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # Pinned llvm.sh (Clang 23 from apt.llvm.org). Bump the commit and the hash together.
@@ -30,6 +35,7 @@ jobs:
   # The container's apt step is verified on first push.
   linux-gcc16:
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     container:
       image: gcc:16.2@sha256:3f73339bf0d3d64081cac3f6d9fdafc6dd4cef2b9c49e0a09f91e97cb0eb139a
     env:
@@ -38,16 +44,22 @@ jobs:
       - name: Install build tools and SDL packages
         run: |
           apt-get update
-          apt-get install -y cmake ninja-build git pkg-config $SDL_PACKAGES
+          apt-get install -y --no-install-recommends ca-certificates git cmake ninja-build \
+            pkg-config $SDL_PACKAGES
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build and test
         run: cmake -DJOB=default -DCC=gcc -DCXX=g++ -P tools/ci/run.cmake
 
   # Clang 23 plus the check that the committed shader bytecode matches the GLSL sources.
   linux-clang23:
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Clang 23
         run: |
           curl -sSfL -o llvm.sh "$LLVM_SH_URL"
@@ -68,8 +80,11 @@ jobs:
   # The README's minimum GCC, preinstalled on the runner. Verified on first push.
   linux-min-gcc15:
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install SDL packages
         run: |
           sudo apt-get update
@@ -80,8 +95,11 @@ jobs:
   # The README's minimum Clang, preinstalled on the runner. Verified on first push.
   linux-min-clang20:
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install SDL packages
         run: |
           sudo apt-get update
@@ -93,8 +111,11 @@ jobs:
   # against the system SDL3, FreeType and HarfBuzz. Lavapipe itself is verified on first push.
   linux-lavapipe:
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Clang 23
         run: |
           curl -sSfL -o llvm.sh "$LLVM_SH_URL"
@@ -115,17 +136,22 @@ jobs:
 
   linux-tsan:
     runs-on: ubuntu-26.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Clang 23
         run: |
           curl -sSfL -o llvm.sh "$LLVM_SH_URL"
           echo "$LLVM_SH_SHA256  llvm.sh" | sha256sum -c
           sudo bash llvm.sh 23
-      - name: Install Ninja and SDL packages
+      # libclang-rt-23-dev holds the TSan runtime. llvm.sh installs it only with -all, and apt
+      # pulls it in only as a Recommends of libclang-common-23-dev, so it is named here.
+      - name: Install Ninja, the TSan runtime and SDL packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build $SDL_PACKAGES
+          sudo apt-get install -y ninja-build libclang-rt-23-dev $SDL_PACKAGES
       # TSan cannot map its shadow memory under Ubuntu's high-entropy ASLR. Verified on first push.
       - name: Lower ASLR entropy for TSan
         run: sudo sysctl vm.mmap_rnd_bits=28
@@ -136,8 +162,11 @@ jobs:
   # Verified on first push.
   windows-msvc:
     runs-on: windows-2025-vs2026
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build and test
         run: cmake -DJOB=msvc -P tools/ci/run.cmake
 
@@ -145,6 +174,7 @@ jobs:
   # see the runner's git. Verified on first push.
   windows-mingw:
     runs-on: windows-2025-vs2026
+    timeout-minutes: 60
     defaults:
       run:
         shell: msys2 {0}
@@ -159,13 +189,18 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build and test
         run: cmake -DJOB=default -P tools/ci/run.cmake
 
   # Apple Clang, plus metal -c over the committed .msl shaders. Verified on first push.
   macos-appleclang:
     runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build and test
         run: cmake -DJOB=macos -P tools/ci/run.cmake
