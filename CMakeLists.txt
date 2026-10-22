@@ -16,6 +16,7 @@ option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
 option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
 option(WIDGETBOX_INSTALL "Generate install rules and the WidgetBox CMake package" ${_wb_top})
+option(WIDGETBOX_BUILD_MOBILE_SMOKE "Build the mobile smoke app" ${WIDGETBOX_BUILD_TESTS})
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(WidgetBoxWarnings)
@@ -69,11 +70,18 @@ endif()
 if(WIDGETBOX_BACKEND_SDL3)
   include(WidgetBoxSDL3)
   add_subdirectory(src/sdl3)
+  # wb_add_app, for the examples and the mobile smoke app.
+  include(WidgetBoxApp)
 endif()
 
 if(WIDGETBOX_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+# After enable_testing(), so its ctests register.
+if(WIDGETBOX_BUILD_MOBILE_SMOKE AND TARGET widgetbox_sdl3)
+  add_subdirectory(tests/mobile)
 endif()
 
 if(WIDGETBOX_BUILD_EXAMPLES AND TARGET widgetbox_sdl3)
