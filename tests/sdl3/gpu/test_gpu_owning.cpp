@@ -137,7 +137,7 @@ TEST_CASE("releaseWindow ignores unknown ids, borrowing renderers cannot claim")
   CHECK(borrowing->claimedWindows().empty());
 }
 
-TEST_CASE("destroying a window the renderer failed to claim, then the renderer, is clean") {
+TEST_CASE("a failed claim holds no window, so destroying it and then the renderer is clean") {
   ValidationScope v;
   auto r = Renderer::createOwning();
   REQUIRE(r);

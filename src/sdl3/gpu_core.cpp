@@ -229,6 +229,22 @@ bool GpuCore::reserveTransfer(std::uint64_t bytes) {
   return true;
 }
 
+// Fallback when geometry cannot be recorded: a bare clear pass for every clearing target, so an
+// acquired swapchain image is never presented without a render pass.
+void GpuCore::clearOnly(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
+                        const std::function<const RenderTarget*(WindowId)>& targetOf) {
+  for (const FrameOutput& frame : frames) {
+    const RenderTarget* t = targetOf ? targetOf(frame.window) : nullptr;
+    if (!t || !t->texture || !t->clear) continue;
+    SDL_GPUColorTargetInfo color{};
+    color.texture = t->texture;
+    color.clear_color = t->clearColor;
+    color.load_op = SDL_GPU_LOADOP_CLEAR;
+    color.store_op = SDL_GPU_STOREOP_STORE;
+    if (SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &color, 1, nullptr)) SDL_EndGPURenderPass(pass);
+  }
+}
+
 void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
                      const std::function<const RenderTarget*(WindowId)>& targetOf) {
   if (!cmd) return;
@@ -250,19 +266,25 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
   std::uint64_t vertexCount = 0, indexCount = 0;
   for (const FrameOutput& frame : frames) {
     const RenderTarget* target = targetOf ? targetOf(frame.window) : nullptr;
-    if (!target || !target->texture || target->width == 0 || target->height == 0) continue;
+    if (!target || !target->texture) continue;
     Pass pass{target, frame.drawList, nullptr, {}, indexCount, vertexCount};
-    if (pass.list && indicesInRange(*pass.list))
+    // A zero-size target draws nothing, but a clearing target is still cleared: a swapchain image
+    // that was acquired must not be presented without a render pass.
+    if (pass.list && target->width != 0 && target->height != 0 && indicesInRange(*pass.list))
       pass.draws = planDraws(*pass.list, toInt(target->width), toInt(target->height),
                              isSrgbFormat(target->format), formatOf);
     if (pass.draws.empty() && !target->clear) continue;
     if (!pass.draws.empty()) {
       pass.pipeline = pipelineFor(target->format);
-      if (!pass.pipeline) continue;  // not a usable colour target: skip the window entirely
+      if (!pass.pipeline) pass.draws.clear();  // not a usable colour target: no geometry, clear only
+    }
+    if (pass.draws.empty() && !target->clear) continue;
+    if (!pass.draws.empty()) {
       vertexCount += pass.list->vertices.size();
       indexCount += pass.list->indices.size();
       if (vertexCount > INT32_MAX) {  // SDL_DrawGPUIndexedPrimitives takes a signed vertex offset
         SDL_SetError("wb::sdl3: too many vertices in one frame");
+        clearOnly(cmd, frames, targetOf);
         return;
       }
     }
@@ -290,9 +312,15 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     if (!reserveTransfer(size) ||
         (vertexBytes && !reserve(vertices_, SDL_GPU_BUFFERUSAGE_VERTEX, vertexBytes)) ||
         (indexBytes && !reserve(indices_, SDL_GPU_BUFFERUSAGE_INDEX, indexBytes)))
-      return;  // records nothing; the uploads stay queued
+    {
+      clearOnly(cmd, frames, targetOf);  // no geometry; the uploads stay queued
+      return;
+    }
     auto* mapped = static_cast<std::byte*>(SDL_MapGPUTransferBuffer(device_, transfer_, true));
-    if (!mapped) return;
+    if (!mapped) {
+      clearOnly(cmd, frames, targetOf);
+      return;
+    }
     for (std::size_t i = 0; i < pending.size(); ++i)
       std::memcpy(mapped + uploadOffsets[i], pending[i].pixels.data(), pending[i].pixels.size());
     if (uploadWhite) std::memset(mapped + whiteOffset, 0xff, 4);
@@ -307,7 +335,10 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
 
     // 3. One copy pass: texture uploads (cycling full replacements), then the buffers (cycled).
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
-    if (!copy) return;
+    if (!copy) {
+      clearOnly(cmd, frames, targetOf);
+      return;
+    }
     for (std::size_t i = 0; i < pending.size(); ++i) {
       const PendingUpload& u = pending[i];
       SDL_GPUTextureTransferInfo src{};

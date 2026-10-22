@@ -24,8 +24,8 @@ class GpuCore;
 }
 
 // Where one window's frame is drawn. `width` and `height` are the texture's size in pixels; they
-// (not FrameOutput::pixelSize) set the viewport and clamp the scissor. A null texture or a zero
-// size skips the window. `clear` clears to `clearColor` (even for an empty draw list); otherwise
+// (not FrameOutput::pixelSize) set the viewport and clamp the scissor. A null texture skips the window;
+// a zero size draws nothing, but a `clear` target is still cleared. `clear` clears to `clearColor` (even for an empty draw list); otherwise
 // the existing contents are loaded and drawn over.
 // A format ending in _SRGB is supported, but it blends in linear space: opaque colours match a
 // non-sRGB target, translucent ones do not (50% white over black reads 188, not 128).
@@ -87,7 +87,8 @@ public:
     bool owning() const { return owning_; }
 
     // Owning mode: claims `window` for presentation under `id` (SDR, VSYNC). False, with the SDL
-    // error kept, if claiming fails or in borrowing mode. Claiming an id again replaces its window.
+    // error kept, if claiming fails or in borrowing mode. Claiming an id again replaces its window:
+    // the old window is released first, so if the new claim fails the id is left unclaimed.
     // The window must stay alive until releaseWindow() or the renderer's destruction.
     bool claimWindow(WindowId id, SDL_Window* window);
     // Releases the window claimed under `id` from the device; ignores unknown ids. Call before

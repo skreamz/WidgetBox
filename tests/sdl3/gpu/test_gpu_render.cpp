@@ -354,7 +354,7 @@ TEST_CASE("a window without a target is skipped, and targets are consumed by ren
   CHECK(f.gpuWarnings == 0);
 }
 
-TEST_CASE("an empty draw list or a zero-size target renders nothing and does not fail") {
+TEST_CASE("an empty draw list draws nothing, and a zero-size clearing target is cleared without geometry") {
   GpuFixture f;
   f.ensureWhite();
   const auto fmt = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -380,9 +380,17 @@ TEST_CASE("an empty draw list or a zero-size target renders nothing and does not
   wb::DrawList red;
   wb::Painter r(red, 1, kFull);
   r.fillRect(kFull, {255, 0, 0, 255});
-  renderOne(red, GpuFixture::target(a, fmt, 0, 64, true));        // zero width
-  renderOne(red, GpuFixture::target(a, fmt, 64, 0, true));        // zero height
-  renderOne(red, GpuFixture::target(nullptr, fmt, 64, 64, true));  // no texture
+  renderOne(red, GpuFixture::target(nullptr, fmt, 64, 64, true));  // no texture: nothing to touch
+  CHECK(f.px(f.download(a), 32, 32) == Px{0, 255, 0, 255});
+  // A degenerate size draws no geometry, but the clearing target is still cleared (an acquired
+  // swapchain image must never be presented without a render pass).
+  renderOne(red, GpuFixture::target(a, fmt, 0, 64, true, {0, 0, 1, 1}));  // zero width
+  CHECK(f.px(f.download(a), 32, 32) == Px{0, 0, 255, 255});
+  renderOne(green, GpuFixture::target(a, fmt, 64, 64, true));
+  renderOne(red, GpuFixture::target(a, fmt, 64, 0, true, {1, 0, 0, 1}));  // zero height
+  CHECK(f.px(f.download(a), 32, 32) == Px{255, 0, 0, 255});
+  renderOne(green, GpuFixture::target(a, fmt, 64, 64, true));
+  renderOne(red, GpuFixture::target(a, fmt, 0, 0, false));  // zero size, no clear: untouched
   CHECK(f.px(f.download(a), 32, 32) == Px{0, 255, 0, 255});
 
   // A null draw list and a FrameOutput with a zero pixel size are tolerated too.

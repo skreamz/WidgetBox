@@ -37,8 +37,9 @@ public:
   bool hasTexture(TextureId id) const { return textures_.contains(id); }
 
   // Records the staged uploads and every frame that has a target into `cmd`: one copy pass,
-  // then one render pass per frame. Frames whose target is null, has no texture or a zero
-  // size are skipped. No pass may be open on `cmd`.
+  // then one render pass per frame. Frames whose target is null or has no texture are skipped.
+  // A clearing target is always cleared, even when its geometry cannot be recorded (zero size,
+  // no pipeline, buffer or vertex-count failure). No pass may be open on `cmd`.
   void record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
               const std::function<const RenderTarget*(WindowId)>& targetOf);
 
@@ -53,6 +54,8 @@ private:
   };
 
   explicit GpuCore(SDL_GPUDevice* device) : device_(device) {}
+  void clearOnly(SDL_GPUCommandBuffer*, std::span<const FrameOutput>,
+                 const std::function<const RenderTarget*(WindowId)>&);
   SDL_GPUGraphicsPipeline* pipelineFor(SDL_GPUTextureFormat);
   bool reserve(Buffer&, SDL_GPUBufferUsageFlags, std::uint64_t bytes);
   bool reserveTransfer(std::uint64_t bytes);
