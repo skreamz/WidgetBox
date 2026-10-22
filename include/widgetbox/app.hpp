@@ -48,6 +48,17 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 //      so showing requests one more frame.
 // Returns false once quit() has been called.
 //
+// Live resize: on Windows and macOS the OS runs a modal loop while the user drags a window edge,
+// so iterate() is stalled inside SDL's event pump. An SDL event watch then draws from inside
+// that loop: for each SDL_EVENT_WINDOW_EXPOSED with data1 == 1 it runs Platform::syncWindows,
+// requests a redraw and runs steps 4-5 (update with the real elapsed time, render, show). It
+// acts only on the thread that constructed the App, only while the App is idle (outside
+// iterate, or inside its SDL wait or poll, never during processEvent, update, render or the show
+// step) and never re-entrantly; any other event, thread or moment is left to the loop. Such an
+// event pushed by the host on the UI thread outside iterate is drawn the same way. An exception
+// from a watch frame never unwinds through SDL: the next iterate() rethrows it. Elsewhere (Linux)
+// nothing changes: there is no modal loop and data1 is never 1.
+//
 // Closing the main window calls quit(0); closing a detached window destroys it. Creating a
 // detached window throws std::runtime_error (and Context rolls it back) if the renderer cannot
 // claim it.
@@ -91,7 +102,7 @@ public:
     sdl3::Platform& platform();
     // Null when headless.
     sdl3::Renderer* renderer();
-    // Number of frames rendered (Context::render calls).
+    // Number of frames rendered (Context::render calls), including live-resize watch frames.
     std::uint64_t frameCount() const;
 
 private:

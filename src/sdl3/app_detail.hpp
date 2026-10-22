@@ -18,4 +18,10 @@ inline bool countsAsVisible(SDL_WindowFlags flags) {
   return (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
 }
 
+// A live-resize expose: Windows and macOS send SDL_EVENT_WINDOW_EXPOSED with data1 == 1 from
+// inside their modal resize loop, where wb::App's own loop is stalled. Never the wake event.
+inline bool isLiveResizeExpose(const SDL_Event& e) {
+  return e.type == SDL_EVENT_WINDOW_EXPOSED && e.window.data1 == 1;
+}
+
 }  // namespace wb::detail

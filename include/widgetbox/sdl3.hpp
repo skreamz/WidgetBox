@@ -224,9 +224,10 @@ private:
 // Callbacks: onWindowDestroying fires BEFORE SDL_DestroyWindow whenever a mapped window (owned or
 // attached) is forgotten: detachWindow, destroyWindow, syncWindows, a replaced mapping, a
 // createWindow rollback and ~Platform. So an owning renderer can releaseWindow() while the SDL
-// window is still alive. The Platform calls its callbacks for
-// as long as it lives: clear onWindowCreated and onWindowDestroying (set them to nullptr) before
-// destroying anything they capture.
+// window is still alive. Exception: a host window destroyed without detachWindow is dropped on
+// SDL_EVENT_WINDOW_DESTROYED without onWindowDestroying (see attachWindow). The Platform calls
+// its callbacks for as long as it lives: clear onWindowCreated and onWindowDestroying (set them
+// to nullptr) before destroying anything they capture.
 //
 // Teardown with an owning Renderer wired to these callbacks (destroy the Context first; it
 // calls neither backend), either:

@@ -3,9 +3,15 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <stdexcept>
 #include <optional>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/sdl3.hpp>
@@ -55,6 +61,51 @@ struct PaintProbe : Widget {
     SDL_Window* s = platform->sdlWindow(window()->id());
     hidden = s && (SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) != 0;
   }
+};
+
+// A window event built field by field: aggregate init would put data1 in the timestamp's slot.
+SDL_Event exposeEvent(SDL_WindowID sdlId, Sint32 data1) {
+  SDL_Event e{};
+  e.window.type = SDL_EVENT_WINDOW_EXPOSED;
+  e.window.windowID = sdlId;
+  e.window.data1 = data1;
+  return e;
+}
+
+// What Windows and macOS send from inside their modal live-resize loop.
+SDL_Event live(SDL_WindowID sdlId) { return exposeEvent(sdlId, 1); }
+
+SDL_WindowID mainSdlId(App& app) { return SDL_GetWindowID(app.platform().sdlWindow(app.window().id())); }
+
+// Aborts the process with a message if not disarmed within `seconds`, so a deadlocked test
+// reports instead of wedging (ctest's TIMEOUT is the backstop).
+class Watchdog {
+public:
+  Watchdog(const char* what, int seconds)
+      : thread_([this, what, seconds] {
+          std::unique_lock lock(m_);
+          if (!cv_.wait_for(lock, std::chrono::seconds(seconds), [this] { return done_; })) {
+            std::fprintf(stderr, "Watchdog: %s did not finish within %d s (deadlock?)\n", what, seconds);
+            std::fflush(stderr);
+            std::abort();
+          }
+        }) {}
+  ~Watchdog() {
+    {
+      std::lock_guard lock(m_);
+      done_ = true;
+    }
+    cv_.notify_one();
+    thread_.join();
+  }
+  Watchdog(const Watchdog&) = delete;
+  Watchdog& operator=(const Watchdog&) = delete;
+
+private:
+  std::mutex m_;
+  std::condition_variable cv_;
+  bool done_ = false;
+  std::thread thread_;
 };
 
 bool hasWindow(Context& ctx, WindowId id) {
@@ -374,4 +425,120 @@ TEST_CASE("~App leaves SDL subsystems a host initialized itself") {
   SDL_QuitSubSystem(SDL_INIT_EVENTS);
   CHECK(SDL_WasInit(0) == 0);
   SDL_Quit();
+}
+
+TEST_CASE("a live-resize expose on the UI thread renders a frame from the event watch") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  const auto f0 = app.frameCount();
+  SDL_Event e = live(mainSdlId(app));
+  REQUIRE(SDL_PushEvent(&e));
+  CHECK(app.frameCount() == f0 + 1);  // before any iterate
+}
+
+TEST_CASE("an ordinary expose or one pushed from another thread is left to the loop") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  const auto f0 = app.frameCount();
+  SDL_Event ordinary = exposeEvent(mainSdlId(app), 0);
+  REQUIRE(SDL_PushEvent(&ordinary));
+  CHECK(app.frameCount() == f0);
+  app.iterate(false);
+  CHECK(app.frameCount() == f0 + 1);
+
+  bool pushed = false;
+  std::thread other([&] {
+    SDL_Event e = live(mainSdlId(app));
+    pushed = SDL_PushEvent(&e);
+  });
+  other.join();
+  REQUIRE(pushed);
+  CHECK(app.frameCount() == f0 + 1);
+  app.iterate(false);
+  CHECK(app.frameCount() == f0 + 2);
+}
+
+TEST_CASE("an expose raised during the App's own update is not handled re-entrantly") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  const auto f0 = app.frameCount();
+  const SDL_WindowID id = mainSdlId(app);
+  bool pushed = false;
+  std::uint64_t framesAfterPush = 0;
+  app.context().post([&] {
+    SDL_Event e = live(id);
+    pushed = SDL_PushEvent(&e);
+    framesAfterPush = app.frameCount();
+    // After the push: a re-entrant watch frame would not absorb it, so the loop's own frame
+    // would come on top.
+    app.window().root().invalidatePaint();
+  });
+  app.iterate(false);
+  CHECK(pushed);
+  CHECK(framesAfterPush == f0);
+  CHECK(app.frameCount() == f0 + 1);
+}
+
+TEST_CASE("posts from worker threads during live-resize frames never deadlock") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  const auto f0 = app.frameCount();
+  const SDL_WindowID id = mainSdlId(app);
+  std::atomic<int> counter{0};
+  std::atomic<int> finished{0};
+  int exposes = 0;
+  {
+    Watchdog watchdog("the live-resize deadlock test", 90);
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t)
+      workers.emplace_back([&] {
+        for (int i = 0; i < 2000; ++i) app.context().post([&] { ++counter; });
+        ++finished;
+      });
+    // The wake hook is coalesced: a worker's post pushes the wake event only after processEvent
+    // consumed the last one. So each live expose (a watch frame) is followed by an iterate that
+    // consumes it, keeping the workers' wake pushes racing the watch frames until they finish.
+    while (exposes < 300 || finished.load() < 4) {
+      SDL_Event e = live(id);
+      REQUIRE(SDL_PushEvent(&e));
+      ++exposes;
+      app.iterate(false);
+    }
+    for (auto& w : workers) w.join();
+    for (int i = 0; i < 5 && counter.load() != 8000; ++i) app.iterate(false);
+  }
+  CAPTURE(exposes);
+  CHECK(counter.load() == 8000);
+  CHECK(app.frameCount() >= f0 + 300);
+}
+
+TEST_CASE("an exception from a live-resize frame is rethrown by the next iterate") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  app.context().post([] { throw std::runtime_error("job failed"); });
+  SDL_Event e = live(mainSdlId(app));
+  REQUIRE(SDL_PushEvent(&e));  // the watch frame runs the job and keeps its exception
+  CHECK_THROWS_WITH_AS(app.iterate(false), "job failed", std::runtime_error);
+  // Rethrown once: the App and its watch keep working.
+  CHECK(app.iterate(false));
+  const auto f0 = app.frameCount();
+  REQUIRE(SDL_PushEvent(&e));
+  CHECK(app.frameCount() == f0 + 1);
+}
+
+TEST_CASE("isLiveResizeExpose") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  const SDL_WindowID id = mainSdlId(app);
+  CHECK(detail::isLiveResizeExpose(exposeEvent(id, 1)));
+  CHECK_FALSE(detail::isLiveResizeExpose(exposeEvent(id, 0)));
+  SDL_Event wake{};
+  wake.type = app.platform().wakeEventType();
+  wake.window.data1 = 1;
+  CHECK_FALSE(detail::isLiveResizeExpose(wake));
 }

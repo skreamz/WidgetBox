@@ -3,6 +3,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <stdexcept>
 #include <utility>
 
@@ -31,6 +32,19 @@ bool envIs(const char* name, const char* value) {
 
 [[noreturn]] void throwSdlError() { throw std::runtime_error(SDL_GetError()); }
 
+// Sets `flag` to `value` for the guard's scope, then back to !value, even on a throw.
+class ScopedFlag {
+public:
+  ScopedFlag(bool& flag, bool value) : flag_(flag), value_(value) { flag_ = value_; }
+  ~ScopedFlag() { flag_ = !value_; }
+  ScopedFlag(const ScopedFlag&) = delete;
+  ScopedFlag& operator=(const ScopedFlag&) = delete;
+
+private:
+  bool& flag_;
+  bool value_;
+};
+
 }  // namespace
 
 struct App::Impl {
@@ -46,6 +60,12 @@ struct App::Impl {
   int exitCode = 0;
   std::uint64_t frames = 0;
   Uint64 lastTicks = 0;
+  // Live-resize watch state. owner is written before the watch is added; busy, inWatch and
+  // watchError are only touched on the owner thread.
+  SDL_ThreadID owner = 0;
+  bool busy = false;     // inside iterate, except in its SDL wait and polls
+  bool inWatch = false;  // inside a watch frame
+  std::exception_ptr watchError;  // thrown by a watch frame, rethrown by the next iterate
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -53,6 +73,8 @@ struct App::Impl {
 
   // Also runs after a constructor that threw part-way, so every step checks what exists.
   ~Impl() {
+    // First: no watch frame may start while the rest is torn down.
+    SDL_RemoveEventWatch(&Impl::liveResizeWatch, this);
     // ~Platform fires onWindowDestroying for its windows after the renderer is gone: clear the
     // callbacks first so nothing reaches a destroyed renderer or Context.
     if (platform) {
@@ -108,6 +130,11 @@ struct App::Impl {
       }
     };
     ctx->setWakeHook(platform->wakeHook());
+    // Safe only because the wake hook runs outside Context's post lock: no thread holds that
+    // lock while it waits for SDL's watch-list lock, which a watch frame holds while it takes it.
+    owner = SDL_GetCurrentThreadID();
+    if (!SDL_AddEventWatch(&Impl::liveResizeWatch, this))
+      SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::App: SDL_AddEventWatch failed: %s", SDL_GetError());
     if (o.installText) detail::installDefaultText(*ctx);
     lastTicks = SDL_GetTicksNS();
   }
@@ -130,18 +157,63 @@ struct App::Impl {
     return false;
   }
 
+  // Runs inside SDL_PushEvent on whatever thread pushed, holding SDL's watch-list lock. Acts
+  // only for a live-resize expose on the owner thread while the App is idle (not in its own
+  // processEvent, update, render or show step, and not already in a watch frame); otherwise it
+  // touches nothing. An exception is kept for the next iterate: it never unwinds through SDL.
+  static bool SDLCALL liveResizeWatch(void* userdata, SDL_Event* e) {
+    auto* self = static_cast<Impl*>(userdata);
+    if (SDL_GetCurrentThreadID() != self->owner) return true;  // first: never read App state
+    if (!detail::isLiveResizeExpose(*e) || self->busy || self->inWatch) return true;
+    ScopedFlag watching(self->inWatch, true);
+    try {
+      self->platform->syncWindows(*self->ctx);
+      self->frame(true);
+    } catch (...) {
+      if (!self->watchError) self->watchError = std::current_exception();
+    }
+    return true;
+  }
+
+  void rethrowWatchError() {
+    if (auto e = std::exchange(watchError, nullptr)) std::rethrow_exception(e);
+  }
+
   bool iterate(bool mayBlock) {
+    ScopedFlag busyGuard(busy, true);
+    rethrowWatchError();
     platform->syncWindows(*ctx);
     if (mayBlock && !quitRequested) {  // a requested quit never blocks
       const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), ctx->timeUntilNextTimer());
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
-      if (timeout != 0) SDL_WaitEventTimeout(nullptr, timeout);
+      if (timeout != 0) {
+        {
+          ScopedFlag idle(busy, false);  // a modal resize loop may run in here
+          SDL_WaitEventTimeout(nullptr, timeout);
+        }
+        rethrowWatchError();
+      }
     }
     SDL_Event e;
-    while (SDL_PollEvent(&e)) {
+    for (;;) {
+      bool got;
+      {
+        ScopedFlag idle(busy, false);
+        got = SDL_PollEvent(&e);
+      }
+      rethrowWatchError();
+      if (!got) break;
       if (e.type == SDL_EVENT_QUIT) requestQuit(0);
       platform->processEvent(*ctx, e);
     }
+    frame(false);
+    return !quitRequested;
+  }
+
+  // Loop steps 4-5 (see app.hpp), shared by iterate and the live-resize watch. forceRedraw
+  // requests a frame first: the watch always draws the new size.
+  void frame(bool forceRedraw) {
+    if (forceRedraw) ctx->requestRedraw();
     const Uint64 now = SDL_GetTicksNS();
     const double dt = static_cast<double>(now - lastTicks) / 1e9;
     lastTicks = now;
@@ -166,7 +238,6 @@ struct App::Impl {
       // rather than relying on the platform to send an expose after the show.
       if (showed && renderer) ctx->requestRedraw();
     }
-    return !quitRequested;
   }
 };
 
