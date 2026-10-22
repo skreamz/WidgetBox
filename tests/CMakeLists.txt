@@ -7,6 +7,8 @@ block()
   # doctest 2.4.12 declares cmake_minimum_required(VERSION 3.0), which CMake 4 rejects. The
   # override stays inside this block so it does not leak into later fetches.
   set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+  # Installing WidgetBox must not install the test framework.
+  set(DOCTEST_NO_INSTALL ON)
   FetchContent_MakeAvailable(doctest)
 endblock()
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
@@ -172,4 +174,19 @@ if(TARGET widgetbox_sdl3)
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3-shared -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
   set_tests_properties(widgetbox_consumer_reuses_sdl3 widgetbox_consumer_overrides_sdl3
     widgetbox_consumer_shared_libs_stay_static PROPERTIES LABELS consumer)
+endif()
+
+if(WIDGETBOX_INSTALL AND TARGET widgetbox_sdl3)
+  # Installs this build tree into a staged prefix, then builds and runs a find_package consumer
+  # against it. Nothing is downloaded. TIMEOUT: the consumer build is a full C++ compile and link.
+  # CXX_FLAGS: the consumer is compiled like the libraries it links (sanitizer builds).
+  add_test(NAME widgetbox_consumer_find_package
+    COMMAND ${CMAKE_COMMAND} -DBIN=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+      -DSTAGE=${CMAKE_CURRENT_BINARY_DIR}/install-stage
+      -DGENERATOR=${CMAKE_GENERATOR} -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+      "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
+      -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/consumer_install
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_install/check.cmake)
+  set_tests_properties(widgetbox_consumer_find_package PROPERTIES LABELS consumer TIMEOUT 1800
+    ${_wb_sdl3_tsan_env})
 endif()

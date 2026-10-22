@@ -1,0 +1,133 @@
+# Install rules and the WidgetBox CMake package: find_package(WidgetBox CONFIG COMPONENTS ...)
+# with the components core, text and sdl3 as widgetbox::core, widgetbox::text and widgetbox::sdl3.
+# Included at the end of the root CMakeLists.txt when WIDGETBOX_INSTALL is ON.
+#
+# A dependency can be exported only if the installed package can provide it again:
+#   - fetched FreeType and HarfBuzz are installed as internal archives in lib/widgetbox/
+#     (widgetbox::wb_freetype, widgetbox::wb_harfbuzz), so they never clash with system copies;
+#   - a fetched SDL3 is installed by SDL's own rules (SDL_INSTALL ON in WidgetBoxSDL3.cmake);
+#   - an imported package target is found again by WidgetBoxConfig.cmake.
+# A component whose dependency is neither (a plain target the consumer defined before
+# add_subdirectory) is not installed, and a status line says why.
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(_wb_cmake_dir "${CMAKE_INSTALL_LIBDIR}/cmake/WidgetBox")
+set(_wb_doc_dir "${CMAKE_INSTALL_DATADIR}/doc/WidgetBox")
+
+# <out> is TRUE when <target> (or the target it aliases) is an imported target.
+function(wb_is_imported out target)
+  set(${out} FALSE PARENT_SCOPE)
+  if(NOT TARGET "${target}")
+    return()
+  endif()
+  get_target_property(_wb_aliased "${target}" ALIASED_TARGET)
+  if(_wb_aliased)
+    set(target "${_wb_aliased}")
+  endif()
+  get_target_property(_wb_imported "${target}" IMPORTED)
+  if(_wb_imported)
+    set(${out} TRUE PARENT_SCOPE)
+  endif()
+endfunction()
+
+set(WB_INSTALLED_COMPONENTS core)
+set(WB_TEXT_DEPS "")
+set(WB_HARFBUZZ_KIND "")
+set(_wb_install_targets widgetbox_core)
+
+# text: FreeType and HarfBuzz both fetched, or both imported packages the config finds again.
+if(TARGET widgetbox_text)
+  wb_is_imported(_wb_ft_imported "${WB_FREETYPE_TARGET}")
+  wb_is_imported(_wb_hb_imported "${WB_HARFBUZZ_TARGET}")
+  set(_wb_skip "")
+  if(WB_FREETYPE_FETCHED AND WB_HARFBUZZ_FETCHED)
+    set(WB_TEXT_DEPS fetched)
+  elseif(_wb_ft_imported AND _wb_hb_imported)
+    set(WB_TEXT_DEPS system)
+    # The installed config recreates these names with find_dependency.
+    if(WB_HARFBUZZ_TARGET STREQUAL "harfbuzz::harfbuzz")
+      set(WB_HARFBUZZ_KIND config)
+    elseif(WB_HARFBUZZ_TARGET STREQUAL "PkgConfig::wb_hb")
+      set(WB_HARFBUZZ_KIND pkgconfig)
+    else()
+      set(_wb_skip "HarfBuzz target ${WB_HARFBUZZ_TARGET} is not harfbuzz::harfbuzz or PkgConfig::wb_hb, "
+                   "so the installed package cannot find it again")
+    endif()
+    if(NOT WB_FREETYPE_TARGET STREQUAL "Freetype::Freetype")
+      set(_wb_skip "FreeType target ${WB_FREETYPE_TARGET} is not Freetype::Freetype, "
+                   "so the installed package cannot find it again")
+    endif()
+  elseif((WB_FREETYPE_FETCHED OR _wb_ft_imported) AND (WB_HARFBUZZ_FETCHED OR _wb_hb_imported))
+    set(_wb_skip "FreeType (${WB_FREETYPE_TARGET}) and HarfBuzz (${WB_HARFBUZZ_TARGET}) must be both "
+                 "fetched or both installed packages")
+  elseif(NOT (WB_FREETYPE_FETCHED OR _wb_ft_imported))
+    set(_wb_skip "FreeType target ${WB_FREETYPE_TARGET} is neither fetched nor an imported package")
+  else()
+    set(_wb_skip "HarfBuzz target ${WB_HARFBUZZ_TARGET} is neither fetched nor an imported package")
+  endif()
+
+  if(_wb_skip)
+    string(JOIN "" _wb_skip ${_wb_skip})
+    message(STATUS "WidgetBox: not installing text: ${_wb_skip}")
+  else()
+    list(APPEND WB_INSTALLED_COMPONENTS text)
+    list(APPEND _wb_install_targets widgetbox_text)
+  endif()
+
+  if(WB_TEXT_DEPS STREQUAL "fetched" AND "text" IN_LIST WB_INSTALLED_COMPONENTS)
+    # Link-only internals of widgetbox::text: archives without headers, in their own directory.
+    set_target_properties(freetype PROPERTIES EXPORT_NAME wb_freetype)
+    set_target_properties(wb_harfbuzz PROPERTIES EXPORT_NAME wb_harfbuzz)
+    # FreeType's own INSTALL_INTERFACE names include/freetype2, which is not installed.
+    get_target_property(_wb_ft_includes freetype INTERFACE_INCLUDE_DIRECTORIES)
+    list(FILTER _wb_ft_includes EXCLUDE REGEX "INSTALL_INTERFACE")
+    set_target_properties(freetype PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${_wb_ft_includes}")
+    install(TARGETS freetype wb_harfbuzz EXPORT WidgetBoxTargets
+      ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}/widgetbox")
+    install(FILES "${PROJECT_SOURCE_DIR}/third_party/harfbuzz/COPYING"
+      DESTINATION "${_wb_doc_dir}" RENAME HarfBuzz-COPYING)
+    FetchContent_GetProperties(widgetbox_freetype SOURCE_DIR _wb_ft_src)
+    install(FILES "${_wb_ft_src}/LICENSE.TXT"
+      DESTINATION "${_wb_doc_dir}" RENAME FreeType-LICENSE.TXT)
+    install(FILES "${_wb_ft_src}/docs/FTL.TXT"
+      DESTINATION "${_wb_doc_dir}" RENAME FreeType-FTL.TXT)
+  endif()
+endif()
+
+# sdl3: SDL3 fetched (and installed by SDL) or an imported SDL3 package target, and text installed
+# whenever it is built, because widgetbox::sdl3 links it publicly.
+if(TARGET widgetbox_sdl3)
+  wb_is_imported(_wb_sdl3_imported "${WB_SDL3_TARGET}")
+  if(TARGET widgetbox_text AND NOT "text" IN_LIST WB_INSTALLED_COMPONENTS)
+    message(STATUS "WidgetBox: not installing sdl3: it links widgetbox::text, which is not installed")
+  elseif(NOT (WB_SDL3_FETCHED OR _wb_sdl3_imported))
+    message(STATUS "WidgetBox: not installing sdl3: SDL3 target ${WB_SDL3_TARGET} is neither fetched "
+                   "nor an imported package")
+  elseif(NOT WB_SDL3_FETCHED AND NOT WB_SDL3_TARGET MATCHES "^SDL3::")
+    message(STATUS "WidgetBox: not installing sdl3: SDL3 target ${WB_SDL3_TARGET} is not an SDL3:: "
+                   "target, so the installed package cannot find it again")
+  else()
+    list(APPEND WB_INSTALLED_COMPONENTS sdl3)
+    list(APPEND _wb_install_targets widgetbox_sdl3)
+  endif()
+endif()
+
+install(TARGETS ${_wb_install_targets} EXPORT WidgetBoxTargets
+  ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/widgetbox"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(EXPORT WidgetBoxTargets NAMESPACE widgetbox:: DESTINATION "${_wb_cmake_dir}")
+
+configure_package_config_file("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxConfig.cmake.in"
+  "${PROJECT_BINARY_DIR}/WidgetBoxConfig.cmake"
+  INSTALL_DESTINATION "${_wb_cmake_dir}")
+# 0.x: a minor version may break compatibility.
+write_basic_package_version_file("${PROJECT_BINARY_DIR}/WidgetBoxConfigVersion.cmake"
+  COMPATIBILITY SameMinorVersion)
+install(FILES "${PROJECT_BINARY_DIR}/WidgetBoxConfig.cmake"
+  "${PROJECT_BINARY_DIR}/WidgetBoxConfigVersion.cmake"
+  DESTINATION "${_wb_cmake_dir}")
+
+install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/third_party/inter/OFL.txt"
+  DESTINATION "${_wb_doc_dir}")

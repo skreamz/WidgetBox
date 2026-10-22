@@ -10,7 +10,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below).
+Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below), and `WIDGETBOX_INSTALL` (ON when top-level; see Installing and find_package, below).
 
 ## Quick start
 
@@ -98,6 +98,28 @@ Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or, for core onl
 ### Redistribution
 
 A binary that links `widgetbox::text` contains the Inter font, so it must ship the SIL Open Font License text (`third_party/inter/OFL.txt`) with it, for example in its notices or about box. FreeType's license requires the credit line below in your documentation.
+
+## Installing and find_package
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix /path/to/prefix
+```
+
+Then, in your project (with `/path/to/prefix` in `CMAKE_PREFIX_PATH`):
+
+```cmake
+find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
+target_link_libraries(app PRIVATE widgetbox::sdl3)
+```
+
+- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`) and `sdl3` (`widgetbox::sdl3`, which links `text` when it was built). No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
+- WidgetBox libraries are always static, also with `BUILD_SHARED_LIBS` ON.
+- A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never replace or clash with a system `libfreetype`. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again.
+- A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.
+- `WIDGETBOX_INSTALL=OFF` generates no install rules. That is the default when WidgetBox is not the top-level project.
+- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
 
 ## Compiler minimums (C++26 mode)
 

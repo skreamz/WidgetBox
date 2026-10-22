@@ -1,0 +1,56 @@
+# WidgetBox CMake package, generated from cmake/WidgetBoxConfig.cmake.in.
+#
+#   find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
+#   target_link_libraries(app PRIVATE widgetbox::sdl3)
+#
+# Components: core, text and sdl3 (widgetbox::<component>), of which this install has
+# @WB_INSTALLED_COMPONENTS@. No COMPONENTS means all installed ones. WidgetBox libraries are static.
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+set(_wb_installed "@WB_INSTALLED_COMPONENTS@")
+
+if("text" IN_LIST _wb_installed)
+  if("@WB_TEXT_DEPS@" STREQUAL "fetched")
+    # FreeType and HarfBuzz are installed with WidgetBox (widgetbox::wb_freetype, wb_harfbuzz).
+    find_dependency(Threads)
+  else()
+    find_dependency(Freetype)
+    if("@WB_HARFBUZZ_KIND@" STREQUAL "config")
+      find_dependency(harfbuzz CONFIG)
+    else()
+      find_dependency(PkgConfig)
+      pkg_check_modules(wb_hb REQUIRED IMPORTED_TARGET harfbuzz)
+    endif()
+  endif()
+endif()
+
+if("sdl3" IN_LIST _wb_installed)
+  # HINTS: an SDL3 installed into this prefix with WidgetBox wins over a system SDL3.
+  find_dependency(SDL3 3.2 CONFIG HINTS "${PACKAGE_PREFIX_DIR}")
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxTargets.cmake")
+
+set(_wb_requested ${WidgetBox_FIND_COMPONENTS})
+if(NOT _wb_requested)
+  set(_wb_requested ${_wb_installed})
+endif()
+list(JOIN _wb_installed ", " _wb_installed_text)
+foreach(_wb_c IN LISTS _wb_requested)
+  if(_wb_c IN_LIST _wb_installed AND TARGET widgetbox::${_wb_c})
+    set(WidgetBox_${_wb_c}_FOUND TRUE)
+  else()
+    set(WidgetBox_${_wb_c}_FOUND FALSE)
+    if(WidgetBox_FIND_REQUIRED_${_wb_c})
+      set(WidgetBox_FOUND FALSE)
+      set(WidgetBox_NOT_FOUND_MESSAGE
+        "WidgetBox component '${_wb_c}' is not installed (installed: ${_wb_installed_text})")
+    endif()
+  endif()
+endforeach()
+unset(_wb_c)
+unset(_wb_requested)
+unset(_wb_installed)
+unset(_wb_installed_text)
