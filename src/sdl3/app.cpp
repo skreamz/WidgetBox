@@ -63,7 +63,11 @@ struct App::Impl {
     ctx.reset();
     renderer.reset();
     platform.reset();
-    if (sdlUp) SDL_Quit();
+    if (sdlUp) {
+      // Only what App initialized: a host that also uses SDL (audio, say) keeps its subsystems.
+      SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+      if (SDL_WasInit(0) == 0) SDL_Quit();
+    }
   }
 
   void init(AppOptions o) {
@@ -106,7 +110,9 @@ struct App::Impl {
     lastTicks = SDL_GetTicksNS();
   }
 
+  // The first quit wins: a later one never overwrites the exit code.
   void requestQuit(int code) {
+    if (quitRequested) return;
     quitRequested = true;
     exitCode = code;
   }
@@ -115,7 +121,7 @@ struct App::Impl {
     for (Window* w : ctx->windows()) {
       SDL_Window* s = platform->sdlWindow(w->id());
       if (!s) continue;
-      if (s == mainSdl && !shown) return true;
+      if (w->id() == mainId && !shown) return true;
       if ((SDL_GetWindowFlags(s) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) == 0) return true;
     }
     return false;
@@ -123,7 +129,7 @@ struct App::Impl {
 
   bool iterate(bool mayBlock) {
     platform->syncWindows(*ctx);
-    if (mayBlock) {
+    if (mayBlock && !quitRequested) {  // a requested quit never blocks
       const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), ctx->timeUntilNextTimer());
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
       if (timeout != 0) SDL_WaitEventTimeout(nullptr, timeout);
@@ -141,8 +147,13 @@ struct App::Impl {
       ctx->render();
       ++frames;
       if (!shown) {
-        SDL_ShowWindow(mainSdl);
+        // Never touch a main window that was destroyed (unsupported, but not a crash).
+        if (platform->sdlWindow(mainId) == mainSdl) SDL_ShowWindow(mainSdl);
         shown = true;
+        // A hidden window has no swapchain image (the acquire returns null at once, on Wayland
+        // and X11), so the renderer skipped that frame: draw the first visible one now rather
+        // than relying on the platform to send an expose after the show.
+        if (renderer) ctx->requestRedraw();
       }
     }
     return !quitRequested;

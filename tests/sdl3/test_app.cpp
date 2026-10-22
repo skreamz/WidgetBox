@@ -155,12 +155,17 @@ TEST_CASE("a timer wakes a blocking iterate") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});
   app.iterate(false);
+  // Drain the events showing the main window queued, so only the timer can end the wait.
+  app.iterate(false);
+  REQUIRE_FALSE(SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST));
   bool fired = false;
   app.context().addTimer(0.05, [&] { fired = true; });
   const auto t0 = Clock::now();
   for (int i = 0; i < 3 && !fired; ++i) app.iterate(true);
+  const auto elapsed = msSince(t0);
   CHECK(fired);
-  CHECK(msSince(t0) < 1000);
+  CHECK(elapsed >= 40);  // it really blocked until the timer
+  CHECK(elapsed < 1000);
 }
 
 TEST_CASE("closing the main window ends run with 0, quit(3) from a job ends it with 3") {
@@ -176,6 +181,25 @@ TEST_CASE("closing the main window ends run with 0, quit(3) from a job ends it w
     App app(AppOptions{.headless = true});
     App* p = &app;
     app.context().post([p] { p->quit(3); });
+    CHECK(app.run() == 3);
+  }
+  {
+    // The first quit wins. Within one iterate events are drained before posted jobs run, so
+    // the job's quit(3) runs one iterate before the later main-window close, SDL_EVENT_QUIT
+    // and quit(5), none of which may overwrite it.
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    App* p = &app;
+    app.context().post([p] { p->quit(3); });
+    CHECK_FALSE(app.iterate(false));
+    pushCloseRequest(app.platform().sdlWindow(app.window().id()));
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_QUIT;
+    REQUIRE(SDL_PushEvent(&e));
+    app.context().post([p] { p->quit(5); });
+    CHECK_FALSE(app.iterate(false));
+    CHECK_FALSE(SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST));  // the close and quit were handled
     CHECK(app.run() == 3);
   }
   {
@@ -265,4 +289,21 @@ TEST_CASE("WIDGETBOX_APP_HEADLESS forces headless") {
     CHECK(app.frameCount() == 1);
   }
   SDL_unsetenv_unsafe("WIDGETBOX_APP_HEADLESS");
+}
+
+TEST_CASE("~App leaves SDL subsystems a host initialized itself") {
+  OffscreenDriver offscreen;
+  REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+  {
+    App app(AppOptions{.headless = true});
+    app.iterate(false);
+  }
+  CHECK(SDL_WasInit(SDL_INIT_EVENTS) != 0);
+  CHECK(SDL_WasInit(SDL_INIT_VIDEO) == 0);
+  // SDL was kept alive, so the hints survived the App.
+  const char* driver = SDL_GetHint(SDL_HINT_VIDEO_DRIVER);
+  CHECK((driver && std::string_view(driver) == "offscreen"));
+  SDL_QuitSubSystem(SDL_INIT_EVENTS);
+  CHECK(SDL_WasInit(0) == 0);
+  SDL_Quit();
 }

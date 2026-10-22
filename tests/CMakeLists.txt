@@ -88,6 +88,14 @@ if(TARGET widgetbox_text)
 endif()
 
 if(TARGET widgetbox_sdl3)
+  # TSan builds: suppress the libdbus-internal report from SDL_Init/SDL_Quit (see the file).
+  # string_append keeps a developer's own TSAN_OPTIONS.
+  set(_wb_sdl3_test_env "")
+  if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    set(_wb_sdl3_test_env ENVIRONMENT_MODIFICATION
+      "TSAN_OPTIONS=string_append::suppressions=${CMAKE_CURRENT_SOURCE_DIR}/sanitizers/tsan.supp")
+  endif()
+
   file(GLOB WB_SDL3_TEST_SOURCES CONFIGURE_DEPENDS sdl3/*.cpp)
   wb_reject_semicolon_test_names(${WB_SDL3_TEST_SOURCES})
 
@@ -100,8 +108,15 @@ if(TARGET widgetbox_sdl3)
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_sdl3_tests PRIVATE "-Wno-#warnings")
   endif()
-  doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: ")
+  if(_wb_sdl3_test_env)
+    doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: " PROPERTIES ${_wb_sdl3_test_env})
+  else()
+    doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: ")
+  endif()
   add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
+  if(_wb_sdl3_test_env)
+    set_tests_properties(widgetbox_sdl3_all PROPERTIES ${_wb_sdl3_test_env})
+  endif()
 
   # GPU pixel tests: a separate executable that exits 77 (skipped) without an SDL_GPU device,
   # or fails when WB_REQUIRE_GPU is set. Listing its tests needs no GPU.
