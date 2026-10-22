@@ -55,6 +55,10 @@ if(WIDGETBOX_USE_SYSTEM_DEPS)
 endif()
 
 if(NOT WB_FREETYPE_TARGET)
+  if(WB_HARFBUZZ_TARGET)
+    message(STATUS "WidgetBox: reusing HarfBuzz (${WB_HARFBUZZ_TARGET}) but fetching FreeType; if that HarfBuzz links "
+                   "its own FreeType, set WIDGETBOX_FREETYPE_TARGET to it to avoid two copies")
+  endif()
   block(PROPAGATE WB_FREETYPE_TARGET)
     set(FT_DISABLE_ZLIB ON)
     set(FT_DISABLE_BZIP2 ON)

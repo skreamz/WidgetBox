@@ -41,7 +41,7 @@ std::vector<ByteRange> splitParagraphs(std::string_view s) {
     return out;
 }
 
-bool fitsWidth(float w, float maxWidth) { return w <= maxWidth + 1e-3f * std::fmax(1.0f, maxWidth); }
+bool fitsWidth(float w, float maxWidth) { return w <= maxWidth + std::fmin(1e-3f * std::fmax(1.0f, maxWidth), 1.0f / 64); }
 
 namespace {
 float contentWidth(std::span<const Cluster> c, std::size_t first, std::size_t last) {

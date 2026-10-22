@@ -44,7 +44,8 @@ target_compile_options(widgetbox_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 wb_set_warnings(widgetbox_core)
 
 # Public headers must be pure ASCII, so they compile under any source encoding.
-file(GLOB_RECURSE _wb_public_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*")
+file(GLOB_RECURSE _wb_public_headers CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
 foreach(_wb_header IN LISTS _wb_public_headers)
   file(READ "${_wb_header}" _wb_hex HEX)
   string(REGEX REPLACE "([0-9a-f][0-9a-f])" " \\1" _wb_hex "${_wb_hex}")

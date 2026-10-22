@@ -164,9 +164,14 @@ TEST_CASE("breakLines and elideKeep tolerate float round-off at the width limit"
     CHECK(wb::detail::elideKeep(cl("abcd"), 4.0f * (1.0f - 1e-6f), 1) == 3);
     CHECK(wb::detail::elideKeep(cl("abcd"), 3.99f, 1) == 2);
     CHECK(wb::detail::elideKeep(cl("abcd"), 1.0f * (1.0f - 1e-6f), 1) == 0);  // the ellipsis alone fits
-    CHECK(wb::detail::fitsWidth(100.05f, 100.0f));
-    CHECK_FALSE(wb::detail::fitsWidth(100.2f, 100.0f));
+    CHECK(wb::detail::fitsWidth(100.01f, 100.0f));
+    CHECK_FALSE(wb::detail::fitsWidth(100.05f, 100.0f));  // tolerance is capped at 1/64 px
     CHECK_FALSE(wb::detail::fitsWidth(1.0f, std::nanf("")));
+}
+TEST_CASE("fitsWidth tolerance is capped so a wide line cannot overflow by several px") {
+    std::vector<wb::detail::Cluster> wide;
+    for (std::uint32_t i = 0; i < 20; ++i) wide.push_back({i, 100.0f, false});  // 2000 wide
+    CHECK(wb::detail::breakLines(wide, 1998.5f, true).size() == 2);
 }
 TEST_CASE("MonoTestFont: a tab is four blank cells, other control characters are invisible") {
     wb::MonoTestFont f;  // size 10: cell 6
