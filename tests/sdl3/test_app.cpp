@@ -9,6 +9,8 @@
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/sdl3.hpp>
+
+#include "app_detail.hpp"
 #if WB_SDL3_HAS_TEXT
 #include <widgetbox/text.hpp>
 #endif
@@ -39,6 +41,20 @@ struct OffscreenDriver {
   OffscreenDriver(const OffscreenDriver&) = delete;
   OffscreenDriver& operator=(const OffscreenDriver&) = delete;
   static void set() { SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen"); }
+};
+
+// Records, while it is painted, its window's dpi scale and whether the SDL window is hidden.
+struct PaintProbe : Widget {
+  sdl3::Platform* platform = nullptr;
+  int paints = 0;
+  float dpi = 0;
+  bool hidden = false;
+  void paintContent(Painter&) override {
+    ++paints;
+    dpi = window()->dpiScale();
+    SDL_Window* s = platform->sdlWindow(window()->id());
+    hidden = s && (SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) != 0;
+  }
 };
 
 bool hasWindow(Context& ctx, WindowId id) {
@@ -265,6 +281,58 @@ TEST_CASE("an iterate with nothing to do after a minimize does not spin") {
   app.iterate(true);
   CHECK(msSince(t0) >= 40);
   CHECK(fired);
+}
+
+TEST_CASE("only shown, unminimized, unoccluded windows count as visible") {
+  CHECK(detail::countsAsVisible(0));
+  CHECK(detail::countsAsVisible(SDL_WINDOW_RESIZABLE | SDL_WINDOW_INPUT_FOCUS));
+  CHECK_FALSE(detail::countsAsVisible(SDL_WINDOW_HIDDEN));
+  CHECK_FALSE(detail::countsAsVisible(SDL_WINDOW_MINIMIZED));
+  CHECK_FALSE(detail::countsAsVisible(SDL_WINDOW_OCCLUDED));
+  CHECK_FALSE(detail::countsAsVisible(SDL_WINDOW_OCCLUDED | SDL_WINDOW_RESIZABLE));
+}
+
+TEST_CASE("a detached window created in update is painted hidden at the display scale, then shown") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  PaintProbe* probe = nullptr;
+  WindowId id{};
+  app.context().post([&] {
+    // A dpi the display does not have: syncWindows must correct it before the first frame.
+    Window& w = app.context().createWindow({.title = "Tool", .size{200, 100}, .dpiScale = 3.0f, .detached = true});
+    id = w.id();
+    probe = &w.root().add<PaintProbe>();
+    probe->platform = &app.platform();
+  });
+  app.iterate(false);
+  REQUIRE(probe != nullptr);
+  SDL_Window* s = app.platform().sdlWindow(id);
+  REQUIRE(s != nullptr);
+  CHECK(probe->paints >= 1);
+  CHECK(probe->hidden);  // the first frame was painted before the show
+  CHECK(probe->dpi == doctest::Approx(SDL_GetWindowDisplayScale(s)));
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) == 0);
+}
+
+TEST_CASE("a detached window waiting for its first frame counts as visible") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  SDL_HideWindow(app.platform().sdlWindow(app.window().id()));
+  app.iterate(false);
+  // The only window that could show is the new, still hidden one: the loop must render it now
+  // rather than block. The timer only bounds a wrong wait.
+  Window& tool = app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true});
+  REQUIRE(app.platform().isPendingShow(tool.id()));
+  app.context().addTimer(1.0, [] {});
+  SDL_PumpEvents();
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  const auto t0 = Clock::now();
+  app.iterate(true);
+  CHECK(msSince(t0) < 500);
+  CHECK_FALSE(app.platform().isPendingShow(tool.id()));
+  CHECK((SDL_GetWindowFlags(app.platform().sdlWindow(tool.id())) & SDL_WINDOW_HIDDEN) == 0);
 }
 
 TEST_CASE("WIDGETBOX_APP_SMOKE_ITERATIONS bounds run") {

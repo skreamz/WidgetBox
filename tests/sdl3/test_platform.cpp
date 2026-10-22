@@ -243,10 +243,13 @@ TEST_CASE("createWindow throws when SDL cannot create the window and the context
   ctx.setPlatform(&p);
   v.reset();
   // SDL_CreateWindow re-initialises video on demand, so make that fail with an unknown driver.
-  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "no-such-driver");
+  // OVERRIDE priority: an SDL_VIDEODRIVER environment variable beats a normal-priority hint.
+  REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "no-such-driver", SDL_HINT_OVERRIDE));
   REQUIRE((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0);
   const auto before = ctx.windows().size();
   CHECK_THROWS_AS(ctx.createWindow({.title = "X", .size{100, 100}, .detached = true}), std::runtime_error);
+  // Drop the override, then restore the normal-priority hint test_main.cpp sets.
+  SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
   CHECK(ctx.windows().size() == before);
   ctx.setPlatform(nullptr);
@@ -299,6 +302,137 @@ TEST_CASE("a throwing onWindowDestroying still destroys the SDL window") {
     CHECK(windowCount() == before + 1);
   }  // the destructor swallows the exception
   CHECK(windowCount() == before);
+}
+
+TEST_CASE("a throwing onWindowCreated destroys the new SDL window and the context rolls back") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  SDL_Window* created = nullptr;
+  p.onWindowCreated = [&](WindowId, SDL_Window* s) {
+    created = s;
+    throw std::runtime_error("claim failed");
+  };
+  ctx.setPlatform(&p);
+  const int before = windowCount();
+  const auto contextBefore = ctx.windows().size();
+  CHECK_THROWS_AS(ctx.createWindow({.title = "X", .size{100, 100}, .detached = true}), std::runtime_error);
+  REQUIRE(created != nullptr);
+  CHECK(windowCount() == before);
+  CHECK(ctx.windows().size() == contextBefore);
+  CHECK(!p.windowId(SDL_GetWindowID(created)).has_value());
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a host window destroyed without detachWindow is forgotten on its DESTROYED event") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  int destroying = 0;
+  p.onWindowDestroying = [&](WindowId, SDL_Window*) { ++destroying; };
+  SDL_Window* host = SDL_CreateWindow("host", 100, 100, SDL_WINDOW_HIDDEN);
+  REQUIRE(host != nullptr);
+  const SDL_WindowID hostId = SDL_GetWindowID(host);
+  Window& w = ctx.createWindow({.title = "H", .size{100, 100}});
+  p.attachWindow(w, host);
+  SDL_PumpEvents();
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  SDL_DestroyWindow(host);
+  SDL_Event e;
+  int seen = 0;
+  while (SDL_PollEvent(&e)) {
+    if (e.type == SDL_EVENT_WINDOW_DESTROYED && e.window.windowID == hostId) ++seen;
+    p.processEvent(ctx, e);
+  }
+  REQUIRE(seen == 1);
+  CHECK(p.sdlWindow(w.id()) == nullptr);
+  CHECK(!p.windowId(hostId).has_value());
+  // The handle is already gone, so no callback receives it.
+  CHECK(destroying == 0);
+  p.syncWindows(ctx);  // nothing stale left to touch
+}
+
+TEST_CASE("a failed wake push clears the pending flag so the next post pushes again") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setWakeHook(p.wakeHook());
+  const Uint32 t = p.wakeEventType();
+  REQUIRE(t != 0);
+  SDL_PumpEvents();
+  SDL_FlushEvents(t, t);
+  // A filter that rejects the wake event makes SDL_PushEvent return false.
+  auto reject = [](void* type, SDL_Event* e) -> bool { return e->type != *static_cast<Uint32*>(type); };
+  Uint32 type = t;
+  SDL_SetEventFilter(reject, &type);
+  ctx.post([] {});
+  SDL_SetEventFilter(nullptr, nullptr);
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 0);
+  ctx.post([] {});
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+  SDL_FlushEvents(t, t);
+  ctx.setWakeHook(nullptr);
+}
+
+TEST_CASE("an unavailable system cursor is cached as null and leaves the cursor unchanged") {
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  SDL_Cursor* probe = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
+  if (probe) {
+    SDL_DestroyCursor(probe);
+    MESSAGE("this video driver has system cursors: the null path is not reachable here");
+    return;
+  }
+  SDL_Cursor* before = SDL_GetCursor();
+  SDL_ClearError();
+  p.setCursor(PlatformBackend::Cursor::IBeam);
+  CHECK(std::string(SDL_GetError()) != "");  // the creation was attempted and failed
+  CHECK(SDL_GetCursor() == before);
+  SDL_ClearError();
+  p.setCursor(PlatformBackend::Cursor::IBeam);
+  CHECK(std::string(SDL_GetError()).empty());  // cached: not attempted again
+  CHECK(SDL_GetCursor() == before);
+}
+
+TEST_CASE("windows created with createHidden stay hidden until showPendingWindows") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  p.createHidden = true;
+  ctx.setPlatform(&p);
+  Window& w = ctx.createWindow({.title = "Tool", .size{200, 100}, .detached = true});
+  SDL_Window* s = p.sdlWindow(w.id());
+  REQUIRE(s != nullptr);
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) != 0);
+  CHECK(p.isPendingShow(w.id()));
+  CHECK(p.showPendingWindows());
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) == 0);
+  CHECK_FALSE(p.isPendingShow(w.id()));
+  CHECK_FALSE(p.showPendingWindows());  // nothing left to show
+  // openWindow windows are the host's to show.
+  Window& m = ctx.createWindow({.title = "Main", .size{200, 100}});
+  REQUIRE(p.openWindow(m) != nullptr);
+  CHECK_FALSE(p.isPendingShow(m.id()));
+  CHECK_FALSE(p.showPendingWindows());
+  CHECK((SDL_GetWindowFlags(p.sdlWindow(m.id())) & SDL_WINDOW_HIDDEN) != 0);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("resizeToPixels sizes the window with the scale it accepted") {
+  Context ctx;
+  Window& w = ctx.createWindow({.title = "S", .size{100, 100}, .dpiScale = 2.0f});
+  // A display scale setDpiScale rejects (out of range) leaves the window at 2.
+  w.setDpiScale(100.0f);
+  REQUIRE(w.dpiScale() == 2.0f);
+  sdl3::detail::resizeToPixels(w, 400, 300);
+  CHECK(w.size().w == 200.0f);
+  CHECK(w.size().h == 150.0f);
+  ctx.update(0);
+  ctx.render();
+  CHECK(!ctx.needsRedraw());
+  sdl3::detail::resizeToPixels(w, 400, 300);  // unchanged: no relayout
+  ctx.update(0);
+  CHECK(!ctx.needsRedraw());
 }
 
 TEST_CASE("logical and SDL coordinates convert with a non-1 factor") {

@@ -270,6 +270,18 @@ TEST_CASE("wheel delta undoes the flipped direction") {
   CHECK(std::get<ScrollEvent>(sdl3::translateEvent(e, lookup)->event).delta.y == 1.0f);
 }
 
+TEST_CASE("wheel events SDL synthesizes from touch or pen are dropped") {
+  SDL_Event e = ev(SDL_EVENT_MOUSE_WHEEL);
+  e.wheel.windowID = 3;
+  e.wheel.y = 1;
+  e.wheel.which = 1;
+  CHECK(sdl3::translateEvent(e, lookup).has_value());
+  for (SDL_MouseID synthetic : {SDL_TOUCH_MOUSEID, SDL_PEN_MOUSEID}) {
+    e.wheel.which = synthetic;
+    CHECK(!sdl3::translateEvent(e, lookup));
+  }
+}
+
 TEST_CASE("events for unknown windows are dropped") {
   SDL_Event e = mouseButton(SDL_EVENT_MOUSE_BUTTON_DOWN, 1, 1, 1);
   e.button.windowID = 99;
@@ -319,6 +331,42 @@ TEST_CASE("the lifecycle event watch records state that the next processEvent ap
   ctx.requestRedraw();
   ctx.render();
   CHECK(r.renders == base + 1);
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+TEST_CASE("background then foreground pushed back to back leaves the context running") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  CountingRenderer r;
+  ctx.setRenderer(&r);
+  ctx.createWindow({.title = "A", .size{100, 100}});
+  ctx.render();
+  const int base = r.renders;
+  SDL_PumpEvents();
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  SDL_Event bg = ev(SDL_EVENT_DID_ENTER_BACKGROUND), fg = ev(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  REQUIRE(SDL_PushEvent(&bg));
+  REQUIRE(SDL_PushEvent(&fg));
+  // The watch keeps only the latest state, foreground: applying it leaves the context running.
+  CHECK(!p.processEvent(ctx, ev(SDL_EVENT_KEYMAP_CHANGED)));
+  ctx.requestRedraw();
+  ctx.render();
+  CHECK(r.renders == base + 1);
+  // The queued events then suspend and resume in order.
+  SDL_Event e;
+  REQUIRE(SDL_PollEvent(&e));
+  CHECK(e.type == SDL_EVENT_DID_ENTER_BACKGROUND);
+  CHECK(p.processEvent(ctx, e));
+  ctx.requestRedraw();
+  ctx.render();
+  CHECK(r.renders == base + 1);
+  REQUIRE(SDL_PollEvent(&e));
+  CHECK(e.type == SDL_EVENT_WILL_ENTER_FOREGROUND);
+  CHECK(p.processEvent(ctx, e));
+  CHECK(ctx.needsRedraw());
+  ctx.render();
+  CHECK(r.renders == base + 2);
   SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 }
 
@@ -376,7 +424,9 @@ TEST_CASE("a click delivered through processEvent clicks a Button") {
   w.root().add<Button>("Go").onClick([&] { ++clicks; });
   ctx.update(0);
   const SDL_WindowID id = SDL_GetWindowID(s);
-  CHECK(p.processEvent(ctx, mouseButton(SDL_EVENT_MOUSE_BUTTON_DOWN, 1, 5, 5)) == false);  // window 3 is unknown
+  SDL_Event unknown = mouseButton(SDL_EVENT_MOUSE_BUTTON_DOWN, 1, 5, 5);
+  unknown.button.windowID = id + 1000;
+  CHECK(p.processEvent(ctx, unknown) == false);
   SDL_Event d = mouseButton(SDL_EVENT_MOUSE_BUTTON_DOWN, 1, 5, 5);
   d.button.windowID = id;
   SDL_Event u = mouseButton(SDL_EVENT_MOUSE_BUTTON_UP, 1, 5, 5);

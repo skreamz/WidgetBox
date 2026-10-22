@@ -37,15 +37,20 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 //   1. Platform::syncWindows.
 //   2. If mayBlock and no quit was requested, wait for an event, up to waitTimeoutMs(needsRedraw,
 //      any window visible, timeUntilNextTimer). A window not yet shown counts as visible; a
-//      minimized or hidden one does not. The wait never consumes the event.
+//      minimized, occluded or hidden one does not. The wait never consumes the event.
 //   3. Drain every pending SDL event through Platform::processEvent. SDL_EVENT_QUIT calls quit(0).
-//   4. Context::update with the real elapsed time.
-//   5. Context::render if a redraw is needed. The main window is created hidden and shown after
-//      the first rendered frame. With a renderer that frame was not presented (a hidden window
-//      has no swapchain image), so showing requests one more frame.
+//   4. Context::update with the real elapsed time, then Platform::syncWindows again, so a
+//      window created during update has the display's scale before its first frame (if that
+//      changed anything, one more frame is requested to lay it out).
+//   5. Context::render if a redraw is needed. The main window and detached windows
+//      (Platform::createHidden) are created hidden and shown after their first rendered frame.
+//      With a renderer that frame was not presented (a hidden window has no swapchain image),
+//      so showing requests one more frame.
 // Returns false once quit() has been called.
 //
-// Closing the main window calls quit(0); closing a detached window destroys it.
+// Closing the main window calls quit(0); closing a detached window destroys it. Creating a
+// detached window throws std::runtime_error (and Context rolls it back) if the renderer cannot
+// claim it.
 //
 // Environment (smoke tests): WIDGETBOX_APP_HEADLESS=1 forces headless;
 // WIDGETBOX_APP_SMOKE_ITERATIONS=N makes run() call iterate(false) N times and return 0.

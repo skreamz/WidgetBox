@@ -75,6 +75,7 @@ struct App::Impl {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) throwSdlError();
     sdlUp = true;
     platform = std::make_unique<sdl3::Platform>();
+    platform->createHidden = true;  // detached windows are shown after their first frame
     ctx = std::make_unique<Context>();
     main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
     mainId = main->id();
@@ -87,8 +88,9 @@ struct App::Impl {
       if (!renderer->claimWindow(mainId, mainSdl)) throwSdlError();
       ctx->setRenderer(renderer.get());
     }
+    // A throw makes Platform::createWindow destroy the SDL window and Context roll back.
     platform->onWindowCreated = [this](WindowId id, SDL_Window* s) {
-      if (renderer) renderer->claimWindow(id, s);
+      if (renderer && !renderer->claimWindow(id, s)) throwSdlError();
     };
     platform->onWindowDestroying = [this](WindowId id, SDL_Window*) {
       if (renderer) renderer->releaseWindow(id);
@@ -121,8 +123,9 @@ struct App::Impl {
     for (Window* w : ctx->windows()) {
       SDL_Window* s = platform->sdlWindow(w->id());
       if (!s) continue;
-      if (w->id() == mainId && !shown) return true;
-      if ((SDL_GetWindowFlags(s) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) == 0) return true;
+      // Windows not shown yet count: rendering their first frame is what shows them.
+      if ((w->id() == mainId && !shown) || platform->isPendingShow(w->id())) return true;
+      if (detail::countsAsVisible(SDL_GetWindowFlags(s))) return true;
     }
     return false;
   }
@@ -143,18 +146,25 @@ struct App::Impl {
     const double dt = static_cast<double>(now - lastTicks) / 1e9;
     lastTicks = now;
     ctx->update(dt);
+    // Windows created during update (jobs, timers, handlers) get the display's scale and size
+    // before their first frame. Layout only runs in update(), so a change here is laid out and
+    // drawn again in the next frame.
+    const bool resynced = platform->syncWindows(*ctx);
     if (ctx->needsRedraw()) {
       ctx->render();
+      if (resynced) ctx->requestRedraw();
       ++frames;
+      bool showed = platform->showPendingWindows();
       if (!shown) {
         // Never touch a main window that was destroyed (unsupported, but not a crash).
         if (platform->sdlWindow(mainId) == mainSdl) SDL_ShowWindow(mainSdl);
         shown = true;
-        // A hidden window has no swapchain image (the acquire returns null at once, on Wayland
-        // and X11), so the renderer skipped that frame: draw the first visible one now rather
-        // than relying on the platform to send an expose after the show.
-        if (renderer) ctx->requestRedraw();
+        showed = true;
       }
+      // A hidden window has no swapchain image (the acquire returns null at once, on Wayland
+      // and X11), so the renderer skipped it in that frame: draw the first visible one now
+      // rather than relying on the platform to send an expose after the show.
+      if (showed && renderer) ctx->requestRedraw();
     }
     return !quitRequested;
   }

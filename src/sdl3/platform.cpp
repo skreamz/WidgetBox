@@ -42,7 +42,9 @@ Window* findWindow(Context& ctx, WindowId id) {
 
 Platform::Platform() : wake_(std::make_shared<WakeState>()) {
   wake_->type = SDL_RegisterEvents(1);
-  SDL_AddEventWatch(&Platform::lifecycleWatch, this);
+  // Without the watch, background/foreground still arrive through processEvent, only later.
+  if (!SDL_AddEventWatch(&Platform::lifecycleWatch, this))
+    SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::sdl3: SDL_AddEventWatch failed: %s", SDL_GetError());
 }
 
 // May run on any thread, inside SDL_PushEvent (under Context's post lock when the wake hook
@@ -50,9 +52,9 @@ Platform::Platform() : wake_(std::make_shared<WakeState>()) {
 bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
   auto* self = static_cast<Platform*>(userdata);
   if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
-    self->lifecycle_ = 1;
+    self->lifecycle_ = kBackground;
   else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
-    self->lifecycle_ = 2;
+    self->lifecycle_ = kForeground;
   return true;
 }
 
@@ -85,22 +87,25 @@ SDL_Window* Platform::openWindow(Window& w) {
   SDL_Window* s = makeWindow(w.title(), w.size(), false, factor);
   if (!s) return nullptr;
   if (windows_.count(w.id())) detachWindow(w.id());
-  windows_[w.id()] = Entry{s, true, factor};
-  bySdlId_[SDL_GetWindowID(s)] = w.id();
+  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false});
   return s;
 }
 
 void Platform::attachWindow(Window& w, SDL_Window* host) {
   if (!host) return;
   if (windows_.count(w.id())) detachWindow(w.id());
-  windows_[w.id()] = Entry{host, false, factorOf(host)};
-  bySdlId_[SDL_GetWindowID(host)] = w.id();
+  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false});
+}
+
+void Platform::map(WindowId id, const Entry& e) {
+  windows_[id] = e;
+  bySdlId_[e.sdlId] = id;
 }
 
 void Platform::forget(std::map<WindowId, Entry>::iterator it, bool swallow) {
   const WindowId id = it->first;
   const Entry e = it->second;
-  bySdlId_.erase(SDL_GetWindowID(e.window));
+  bySdlId_.erase(e.sdlId);
   windows_.erase(it);
   // The renderer must release the window while SDL still owns it.
   // A throwing callback still gets the SDL window destroyed: rethrown, or swallowed when
@@ -131,8 +136,9 @@ std::optional<WindowId> Platform::windowId(SDL_WindowID id) const {
   return it->second;
 }
 
-void Platform::syncWindows(Context& ctx) {
+bool Platform::syncWindows(Context& ctx) {
   std::vector<WindowId> gone;
+  bool changed = false;
   for (auto& [id, e] : windows_) {
     Window* w = findWindow(ctx, id);
     if (!w) {
@@ -141,16 +147,17 @@ void Platform::syncWindows(Context& ctx) {
     }
     const float scale = SDL_GetWindowDisplayScale(e.window);
     if (std::isfinite(scale) && scale > 0.0f) {
-      if (w->dpiScale() != scale) w->setDpiScale(scale);
+      const float dpi = w->dpiScale();
+      const Size size = w->size();
+      if (dpi != scale) w->setDpiScale(scale);
       int pw = 0, ph = 0;
-      if (SDL_GetWindowSizeInPixels(e.window, &pw, &ph)) {
-        const Size logical = detail::logicalFromPixels(pw, ph, scale);
-        if (w->size().w != logical.w || w->size().h != logical.h) w->resize(logical);
-      }
+      if (SDL_GetWindowSizeInPixels(e.window, &pw, &ph)) detail::resizeToPixels(*w, pw, ph);
+      changed |= w->dpiScale() != dpi || w->size().w != size.w || w->size().h != size.h;
     }
     e.factor = factorOf(e.window);
   }
   for (WindowId id : gone) detachWindow(id);
+  return changed;
 }
 
 void Platform::setTextInput(WindowId id, bool active) {
@@ -191,20 +198,32 @@ std::optional<WindowInfo> Platform::lookupWindow(Context& ctx, SDL_WindowID id) 
   return WindowInfo{*wid, windows_.at(*wid).factor, w->size()};
 }
 
+void Platform::applyLifecycle(Context& ctx, int state) {
+  if (state == kBackground)
+    ctx.suspend();
+  else if (state == kForeground)
+    ctx.resume();
+}
+
 bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
   // Apply what the event watch recorded since the last call.
-  switch (lifecycle_.exchange(0)) {
-    case 1: ctx.suspend(); break;
-    case 2: ctx.resume(); break;
-    default: break;
-  }
+  applyLifecycle(ctx, lifecycle_.exchange(0));
   if (e.type == wake_->type.load()) {
     wake_->pending = false;
     return true;
   }
   switch (e.type) {
-    case SDL_EVENT_DID_ENTER_BACKGROUND: ctx.suspend(); return true;
-    case SDL_EVENT_WILL_ENTER_FOREGROUND: ctx.resume(); return true;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: applyLifecycle(ctx, kBackground); return true;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: applyLifecycle(ctx, kForeground); return true;
+    case SDL_EVENT_WINDOW_DESTROYED:
+      // Only a window destroyed behind the Platform's back is still mapped (a host window
+      // destroyed without detachWindow). Its handle is gone, so drop the mapping without
+      // onWindowDestroying.
+      if (auto it = bySdlId_.find(e.window.windowID); it != bySdlId_.end()) {
+        windows_.erase(it->second);
+        bySdlId_.erase(it);
+      }
+      return true;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: syncWindows(ctx); return true;
     case SDL_EVENT_WINDOW_EXPOSED: ctx.requestRedraw(); return true;
@@ -236,12 +255,33 @@ bool Platform::supportsMultipleWindows() const {
 
 void Platform::createWindow(WindowId id, const WindowDesc& desc) {
   float factor = 1.0f;
-  SDL_Window* s = makeWindow(desc.title, desc.size, true, factor);
+  SDL_Window* s = makeWindow(desc.title, desc.size, !createHidden, factor);
   if (!s) throw std::runtime_error(SDL_GetError());
   if (windows_.count(id)) detachWindow(id);
-  windows_[id] = Entry{s, true, factor};
-  bySdlId_[SDL_GetWindowID(s)] = id;
-  if (onWindowCreated) onWindowCreated(id, s);
+  map(id, Entry{s, SDL_GetWindowID(s), true, factor, createHidden});
+  try {
+    if (onWindowCreated) onWindowCreated(id, s);
+  } catch (...) {
+    // Context rolls the window back, so the SDL window must not outlive the throw.
+    forget(windows_.find(id), true);
+    throw;
+  }
+}
+
+bool Platform::isPendingShow(WindowId id) const {
+  auto it = windows_.find(id);
+  return it != windows_.end() && it->second.pendingShow;
+}
+
+bool Platform::showPendingWindows() {
+  bool any = false;
+  for (auto& [id, e] : windows_) {
+    if (!e.pendingShow) continue;
+    e.pendingShow = false;
+    SDL_ShowWindow(e.window);
+    any = true;
+  }
+  return any;
 }
 
 void Platform::destroyWindow(WindowId id) { detachWindow(id); }
