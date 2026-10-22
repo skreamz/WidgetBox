@@ -289,7 +289,7 @@ TEST_CASE("an eliding Label measures and paints within its width") {
     auto& dl = ctx.paintWindow(w);
     auto it = std::ranges::find_if(dl.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
     REQUIRE(it != dl.commands.end());
-    CHECK(it->indexCount == 5 * 6);  // "Hell" + "…"
+    CHECK(it->indexCount == 5 * 6);  // "Hell" + U+2026 (ellipsis)
 }
 
 TEST_CASE("an overflowing Label clips to its bounds, a fitting one adds no clip") {

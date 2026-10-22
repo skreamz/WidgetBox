@@ -48,9 +48,9 @@ TEST_CASE("elideKeep trims trailing spaces before the ellipsis") {
 }
 TEST_CASE("decodeUtf8 replaces invalid bytes one at a time") {
     std::size_t i = 0;
-    CHECK(wb::detail::decodeUtf8("\xC3\xA9", i) == U'é'); CHECK(i == 2);
+    CHECK(wb::detail::decodeUtf8("\xC3\xA9", i) == U'\u00E9'); CHECK(i == 2);
     for (std::string_view bad : {"\xFF", "\xE2\x82", "\xC0\xAF", "\xED\xA0\x80"}) {
-        i = 0; CHECK(wb::detail::decodeUtf8(bad, i) == U'�'); CHECK(i == 1);
+        i = 0; CHECK(wb::detail::decodeUtf8(bad, i) == U'\uFFFD'); CHECK(i == 1);
     }
     i = 0;
     CHECK(wb::detail::decodeUtf8("\xF0\x9F\x98\x80", i) == U'\U0001F600'); CHECK(i == 4);
@@ -75,18 +75,18 @@ TEST_CASE("breakLines with -inf width gives one cluster per line") {
 }
 TEST_CASE("decodeUtf8 at or past the end yields U+FFFD and advances by 1") {
     std::size_t i = 0;
-    CHECK(wb::detail::decodeUtf8("", i) == U'�'); CHECK(i == 1);
+    CHECK(wb::detail::decodeUtf8("", i) == U'\uFFFD'); CHECK(i == 1);
     i = 5;
-    CHECK(wb::detail::decodeUtf8("ab", i) == U'�'); CHECK(i == 6);
+    CHECK(wb::detail::decodeUtf8("ab", i) == U'\uFFFD'); CHECK(i == 6);
 }
 TEST_CASE("decodeUtf8 hostile sequences") {
     for (std::string_view bad : {"\xF0\x9F\x98", "\xE2\x28\xA1", "\xE0\x80\x80", "\xF4\x90\x80\x80",
                                  "\x80", "\xC2", "\xE2", "\xF0"}) {
         std::size_t i = 0;
-        CHECK(wb::detail::decodeUtf8(bad, i) == U'�'); CHECK(i == 1);
+        CHECK(wb::detail::decodeUtf8(bad, i) == U'\uFFFD'); CHECK(i == 1);
     }
     std::size_t i = 2;
-    CHECK(wb::detail::decodeUtf8("ab\xC3\xA9z", i) == U'é'); CHECK(i == 4);
+    CHECK(wb::detail::decodeUtf8("ab\xC3\xA9z", i) == U'\u00E9'); CHECK(i == 4);
     CHECK(wb::detail::decodeUtf8("ab\xC3\xA9z", i) == U'z'); CHECK(i == 5);
 }
 TEST_CASE("splitParagraphs hostile input") {

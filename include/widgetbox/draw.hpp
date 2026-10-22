@@ -10,7 +10,7 @@ namespace wb {
 // `Invalid` (not `None`): X11 defines a `None` macro.
 enum class TextureId : std::uint32_t { Invalid = 0 };
 
-// Textured with an R8 texture: the texel is coverage. Backends sample it as (1, 1, 1, r) × vertex
+// Textured with an R8 texture: the texel is coverage. Backends sample it as (1, 1, 1, r) * vertex
 // color (tinting is via the vertex color). Glyph atlases are R8.
 enum class Effect : std::uint8_t { Solid, Textured, SdfText, Shadow };
 

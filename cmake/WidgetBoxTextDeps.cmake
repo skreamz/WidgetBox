@@ -46,6 +46,10 @@ else()
     target_link_libraries(wb_harfbuzz PUBLIC Threads::Threads)
     set_target_properties(wb_harfbuzz PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
       POSITION_INDEPENDENT_CODE ON)
+    # The amalgamated harfbuzz.cc exceeds the default COFF section limit.
+    target_compile_options(wb_harfbuzz PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/bigobj /utf-8>
+      $<$<AND:$<BOOL:${MINGW}>,$<CXX_COMPILER_ID:GNU>>:-Wa,-mbig-obj>)
 
     set(WB_FREETYPE_TARGET freetype)
     set(WB_HARFBUZZ_TARGET wb_harfbuzz)

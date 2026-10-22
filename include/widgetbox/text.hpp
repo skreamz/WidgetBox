@@ -73,11 +73,12 @@ public:
 
     /// Shapes one line (no wrapping, no newline handling). Glyphs are in visual order within
     /// each script run; runs are in logical order. There is no UAX #9 bidi: a mixed line such as
-    /// "a ש b" reads correctly, but digits and other neutrals inside an RTL run are reversed with
-    /// it ("ש 12" shows "21"). Neutrals between an RTL run and a following LTR run join the LTR
-    /// run, but a trailing neutral after an RTL run at the end of the line stays in the RTL run
-    /// ("a ש." shows the "." left of "ש"). Empty if scale or size * scale is not a positive finite number, or if the family
-    /// chain has no faces. px is clamped to 8192.
+    /// "a <Hebrew letter shin> b" reads correctly, but digits and other neutrals inside an RTL run
+    /// are reversed with it ("<shin> 12" shows "21"). Neutrals between an RTL run and a following
+    /// LTR run join the LTR run, but a trailing neutral after an RTL run at the end of the line
+    /// stays in the RTL run ("a <shin>." shows the "." left of the shin). Empty if scale or
+    /// size * scale is not a positive finite number, or if the family chain has no faces. px is
+    /// clamped to 8192.
     std::vector<ShapedGlyph> shapeLine(std::string_view utf8, std::string_view family, float size, float scale);
 
     FontMetrics metrics(std::string_view family, float sizeLogical, float scale) override;

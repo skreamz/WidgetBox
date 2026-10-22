@@ -12,7 +12,7 @@ namespace wb {
 struct GlyphRun;
 
 // Turns shapes into anti-aliased triangles in physical pixels. All Rect inputs are layout units,
-// multiplied by scale (dpiScale × userScale). Degenerate input (non-positive size) emits nothing.
+// multiplied by scale (dpiScale * userScale). Degenerate input (non-positive size) emits nothing.
 class Painter {
 public:
     Painter(DrawList& list, float scale, Rect viewportLogical);

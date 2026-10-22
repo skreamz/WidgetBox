@@ -57,7 +57,7 @@ TEST_CASE("measure elides a single line to fit") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
     auto m = fs.measure("Hello world", "Inter", 16, 1, {.maxWidth = 60, .elide = true});
-    CHECK(m.w == 53);  // "Hello" 38.56 + "…" 13.83, trailing space trimmed
+    CHECK(m.w == 53);  // "Hello" 38.56 + U+2026 13.83, trailing space trimmed
     CHECK(fs.measure("Hello", "Inter", 16, 1, {.maxWidth = 60, .elide = true}).w == 39);
     CHECK(fs.measure("Hello world", "Inter", 16, 1, {.maxWidth = 60, .wrap = true, .elide = true}).h == 40);  // wrap wins
 }

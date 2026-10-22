@@ -38,7 +38,19 @@ add_library(widgetbox::core ALIAS widgetbox_core)
 target_include_directories(widgetbox_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(widgetbox_core PUBLIC cxx_std_26)
+# Consumers' MSVC must read our sources and headers as UTF-8, not the active code page.
+target_compile_options(widgetbox_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 wb_set_warnings(widgetbox_core)
+
+# Public headers must be pure ASCII, so they compile under any source encoding.
+file(GLOB_RECURSE _wb_public_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*")
+foreach(_wb_header IN LISTS _wb_public_headers)
+  file(READ "${_wb_header}" _wb_hex HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" " \\1" _wb_hex "${_wb_hex}")
+  if(_wb_hex MATCHES " [89a-f][0-9a-f]")
+    message(FATAL_ERROR "${_wb_header}: public headers must be pure ASCII (found a byte >= 0x80)")
+  endif()
+endforeach()
 
 if(WIDGETBOX_TEXT)
   include(WidgetBoxTextDeps)
