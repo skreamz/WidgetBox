@@ -385,6 +385,29 @@ TEST_CASE("a throwing createWindow during setPlatform leaves the window floating
     ctx.destroyWindow(w);
     CHECK(b.destroyed.empty());
 }
+TEST_CASE("a throwing platform destroyWindow still tears the window down, then rethrows") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& det = ctx.createWindow({.detached = true});
+    int destroyed = 0;
+    det.root().destroyed.connect([&] { ++destroyed; });
+    det.root().add<wb::Widget>().destroyed.connect([&] { ++destroyed; });
+    p.throwOnDestroy = true;
+    CHECK_THROWS_AS(ctx.destroyWindow(det), std::runtime_error);
+    CHECK(destroyed == 2);
+    CHECK(ctx.windows().empty());
+    CHECK(wb::test::ownedWindows(ctx) == 0);
+    CHECK(p.destroyed.size() == 1);
+}
+TEST_CASE("setPlatform swallows a throwing destroyWindow on the old platform and re-homes the window") {
+    wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
+    auto& w = ctx.createWindow({.detached = true});
+    a.throwOnDestroy = true;
+    CHECK_NOTHROW(ctx.setPlatform(&b));
+    CHECK(a.destroyed == std::vector{w.id()});
+    CHECK(b.created == std::vector{w.id()});
+    CHECK_FALSE(w.isFallbackFloating());
+    ctx.setPlatform(nullptr);
+}
 TEST_CASE("platform windows clear their background by default, others do not, desc overrides") {
     wb::Context ctx; wb::test::FakePlatform p;
     CHECK_FALSE(ctx.createWindow({}).clearBackground());

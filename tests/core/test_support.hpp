@@ -78,6 +78,7 @@ struct RecordingRenderer : RendererBackend {
 struct FakePlatform : PlatformBackend {
     bool multi = true;
     bool throwOnCreate = false;
+    bool throwOnDestroy = false;
     std::vector<WindowId> created, destroyed;
     std::vector<std::pair<WindowId, std::string>> titles;
     std::vector<std::pair<WindowId, Rect>> rects;
@@ -91,7 +92,10 @@ struct FakePlatform : PlatformBackend {
         created.push_back(id);
         createdDescs.push_back(d);
     }
-    void destroyWindow(WindowId id) override { destroyed.push_back(id); }
+    void destroyWindow(WindowId id) override {
+        destroyed.push_back(id);
+        if (throwOnDestroy) throw std::runtime_error("destroyWindow failed");
+    }
     void setWindowRect(WindowId id, Rect r) override { rects.emplace_back(id, r); }
     void setWindowTitle(WindowId id, std::string_view s) override { titles.emplace_back(id, std::string(s)); }
     void setClipboardText(std::string_view t) override { clipboard = t; }

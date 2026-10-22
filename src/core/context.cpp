@@ -149,7 +149,15 @@ void Context::destroyWindowNow(Window& w) {
     std::erase(pendingWindows_, &w);
     requestRedraw();
     DispatchGuard guard(*this);
-    if (owned->platformWindow_ && platform_) platform_->destroyWindow(owned->id());
+    if (owned->platformWindow_ && platform_) {
+        try {
+            platform_->destroyWindow(owned->id());
+        } catch (...) {
+            // The window is already unregistered: still run the destroyed handlers.
+            owned->teardown();
+            throw;
+        }
+    }
     owned->teardown();
     owned.reset();
 }

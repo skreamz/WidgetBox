@@ -68,8 +68,8 @@ public:
     bool clearBackground() const { return clearBackground_; }
     // The title starts as WindowDesc::title. While a platform is attached, setTitle and
     // setScreenRect forward to PlatformBackend::setWindowTitle / setWindowRect for every window
-    // (the platform ignores ids it does not know). setScreenRect also calls
-    // resize({r.w, r.h}), so size() follows the rect.
+    // (the platform ignores ids it does not know). setScreenRect then calls resize({r.w, r.h}),
+    // so size() follows the rect; if setWindowRect throws, the size is left unchanged.
     void setTitle(std::string title);
     const std::string& title() const { return title_; }
     void setScreenRect(Rect screenLogical);
@@ -141,14 +141,17 @@ public:
     Context();
     // Destroys the windows (destroyed handlers fire), then the font provider. It never calls the
     // platform or the renderer: detached OS windows and renderer textures belong to the
-    // backends, which free them in their own destructors. The recommended teardown order is:
-    // Context, then renderer, then platform, then SDL_Quit.
+    // backends, which free them in their own destructors. Destroy the Context first, then the
+    // backends, then SDL_Quit. The order between the backends is the backend's to define: a
+    // platform callback that captures the renderer must be cleared before the renderer goes (see
+    // the teardown notes on wb::sdl3::Platform).
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
 
     Window& createWindow(WindowDesc desc);
-    // Deferred while dispatching.
+    // Deferred while dispatching. If the platform's destroyWindow throws, the window is still
+    // removed and torn down (its destroyed handlers run), then the exception propagates.
     void destroyWindow(Window& w);
     std::span<Window* const> windows() const { return windowPtrs_; }
 
@@ -215,9 +218,10 @@ public:
     // setPlatform with a different platform re-homes every detached window as createWindow
     // would under the new one: its OS window is destroyed on the old platform, then re-created on
     // the new one (with the window's current title and size) if it supports multiple windows,
-    // and otherwise the window floats (isFallbackFloating). If the new platform's createWindow
-    // throws, the exception is swallowed and that window floats. WindowDesc::clearBackground is
-    // not re-resolved. The same platform is a no-op.
+    // and otherwise the window floats (isFallbackFloating). Exceptions from either backend are
+    // swallowed: a throwing destroyWindow on the old platform is ignored and the window is
+    // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
+    // WindowDesc::clearBackground is not re-resolved. The same platform is a no-op.
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
 
