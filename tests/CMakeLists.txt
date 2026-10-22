@@ -93,7 +93,8 @@ if(TARGET widgetbox_sdl3)
 
   add_executable(widgetbox_sdl3_tests ${WB_SDL3_TEST_SOURCES})
   target_link_libraries(widgetbox_sdl3_tests PRIVATE widgetbox::sdl3 doctest::doctest)
-  target_include_directories(widgetbox_sdl3_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdl3")
+  target_include_directories(widgetbox_sdl3_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${PROJECT_SOURCE_DIR}/src/sdl3")
   wb_set_warnings(widgetbox_sdl3_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
@@ -101,6 +102,15 @@ if(TARGET widgetbox_sdl3)
   endif()
   doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: ")
   add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
+
+  # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
+  # the pinned shader tools (network, several minutes on first run), so it is opt-in.
+  option(WIDGETBOX_CHECK_SHADERS "Add a test that the committed shader bytecode is up to date" OFF)
+  if(WIDGETBOX_CHECK_SHADERS)
+    add_test(NAME widgetbox_shaders_up_to_date
+      COMMAND ${CMAKE_COMMAND} -DCHECK=ON -P ${PROJECT_SOURCE_DIR}/tools/compile_shaders.cmake)
+    set_tests_properties(widgetbox_shaders_up_to_date PROPERTIES TIMEOUT 3600)
+  endif()
 
   # Configure-only: a consumer that already has an SDL3 target gets it reused, or named
   # through WIDGETBOX_SDL3_TARGET. Nothing is downloaded.

@@ -1,0 +1,90 @@
+#include <doctest/doctest.h>
+
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+#include "shaders.hpp"
+
+using wb::sdl3::detail::kShaderFormats;
+using wb::sdl3::detail::shaderBlob;
+using wb::sdl3::detail::ShaderStage;
+
+namespace {
+constexpr ShaderStage kStages[] = {ShaderStage::Vertex, ShaderStage::Fragment};
+
+std::string_view text(std::span<const std::uint8_t> code) {
+  return {reinterpret_cast<const char*>(code.data()), code.size()};
+}
+}  // namespace
+
+TEST_CASE("SPIR-V blobs start with the SPIR-V magic") {
+  for (auto st : kStages) {
+    auto b = shaderBlob(st, SDL_GPU_SHADERFORMAT_SPIRV);
+    REQUIRE(b);
+    CHECK(b->format == SDL_GPU_SHADERFORMAT_SPIRV);
+    REQUIRE(b->code.size() > 20);
+    REQUIRE(b->code.size() % 4 == 0);
+    // Vulkan reads the code as uint32_t words.
+    CHECK(reinterpret_cast<std::uintptr_t>(b->code.data()) % 4 == 0);
+    std::uint32_t w;
+    std::memcpy(&w, b->code.data(), 4);
+    CHECK(w == 0x07230203u);
+    CHECK(std::string_view(b->entry) == "main");
+  }
+}
+
+TEST_CASE("DXIL blobs are DXBC containers") {
+  for (auto st : kStages) {
+    auto b = shaderBlob(st, SDL_GPU_SHADERFORMAT_DXIL);
+    REQUIRE(b);
+    CHECK(b->format == SDL_GPU_SHADERFORMAT_DXIL);
+    REQUIRE(b->code.size() > 32);
+    CHECK(text(b->code).substr(0, 4) == "DXBC");
+    // The container header's total size (offset 24) equals the blob size.
+    std::uint32_t total;
+    std::memcpy(&total, b->code.data() + 24, 4);
+    CHECK(total == b->code.size());
+    CHECK(std::string_view(b->entry) == "main");
+  }
+}
+
+TEST_CASE("MSL blobs are NUL-terminated source with main0") {
+  for (auto st : kStages) {
+    auto b = shaderBlob(st, SDL_GPU_SHADERFORMAT_MSL);
+    REQUIRE(b);
+    CHECK(b->format == SDL_GPU_SHADERFORMAT_MSL);
+    auto src = text(b->code);
+    CHECK(src.find("#include <metal_stdlib>") != std::string_view::npos);
+    CHECK(src.find(st == ShaderStage::Vertex ? "vertex main0_out main0(" : "fragment main0_out main0(") !=
+          std::string_view::npos);
+    CHECK(src.find('\0') == std::string_view::npos);
+    CHECK(b->code.data()[b->code.size()] == 0);
+    CHECK(std::string_view(b->entry) == "main0");
+  }
+}
+
+TEST_CASE("vertex and fragment blobs differ in every format") {
+  for (auto f : {SDL_GPU_SHADERFORMAT_SPIRV, SDL_GPU_SHADERFORMAT_DXIL, SDL_GPU_SHADERFORMAT_MSL}) {
+    auto v = shaderBlob(ShaderStage::Vertex, f);
+    auto fr = shaderBlob(ShaderStage::Fragment, f);
+    REQUIRE(v);
+    REQUIRE(fr);
+    CHECK(text(v->code) != text(fr->code));
+  }
+}
+
+TEST_CASE("shaderBlob prefers SPIR-V, then DXIL, then MSL, and needs one of them") {
+  for (auto st : kStages) {
+    CHECK(shaderBlob(st, kShaderFormats)->format == SDL_GPU_SHADERFORMAT_SPIRV);
+    CHECK(shaderBlob(st, SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL)->format ==
+          SDL_GPU_SHADERFORMAT_SPIRV);
+    CHECK(shaderBlob(st, SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL)->format ==
+          SDL_GPU_SHADERFORMAT_DXIL);
+    CHECK(shaderBlob(st, SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB)->format ==
+          SDL_GPU_SHADERFORMAT_MSL);
+    CHECK(!shaderBlob(st, SDL_GPU_SHADERFORMAT_METALLIB));
+    CHECK(!shaderBlob(st, SDL_GPU_SHADERFORMAT_DXBC | SDL_GPU_SHADERFORMAT_PRIVATE));
+    CHECK(!shaderBlob(st, SDL_GPU_SHADERFORMAT_INVALID));
+  }
+}
