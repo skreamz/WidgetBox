@@ -53,7 +53,11 @@ struct ShapedGlyph {
 ///   already queued in this frame's DrawList is never moved, evicted or overwritten.
 /// - Eviction happens only at frame start, in beginFrame() (called by Context::render()): if more
 ///   than `maxPages` pages exist, the glyph cache is cleared and every page but the first is
-///   destroyed (the first is re-zeroed). A host that only calls Context::paintWindow never evicts.
+///   destroyed (the first is re-zeroed). A host that paints with Context::paintWindow alone (no
+///   Context::render) should call `ctx.fonts().beginFrame()` at the start of each frame, or it
+///   never evicts.
+/// - Eviction is all-or-nothing: if one frame's glyphs need more than `maxPages` pages, every
+///   frame evicts and re-rasterizes them all (thrashing). Raise `maxPages` or `pageSize` then.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
 ///   the registry.
 ///
@@ -81,14 +85,14 @@ public:
     /// clamped to 8192.
     std::vector<ShapedGlyph> shapeLine(std::string_view utf8, std::string_view family, float size, float scale);
 
-    FontMetrics metrics(std::string_view family, float sizeLogical, float scale) override;
-    Size measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+    FontMetrics metrics(std::string_view family, float size, float scale) override;
+    Size measure(std::string_view utf8, std::string_view family, float size, float scale,
                  const TextOptions& opts) override;
     /// One quad per visible glyph (blank glyphs such as spaces get none), rasterized into R8
     /// atlas pages at the physical size and snapped so every quad is whole physical px. A size
     /// above maxRasterPx, or a glyph too big for a page, is rasterized smaller and its quad scaled
     /// up. `size`, `lineCount` and `elided` match measure() and the layout.
-    GlyphRun shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+    GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                    const TextOptions& opts) override;
     /// Evicts at frame start when the atlas holds more than `maxPages` pages (see above);
     /// otherwise does nothing.
@@ -106,6 +110,8 @@ private:
 };
 
 /// Creates a FontSystem, makes it `ctx`'s font provider (owned by the Context) and returns it.
+/// The returned reference dangles once the Context drops this FontSystem: after
+/// Context::setFontProvider, a second install(), or the Context's destruction.
 FontSystem& install(Context& ctx, FontSystemOptions opts = {});
 
 }  // namespace wb::text

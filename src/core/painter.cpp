@@ -78,8 +78,8 @@ std::vector<Vec2> outwardNormals(const std::vector<Vec2>& pts) {
 
 }  // namespace
 
-Painter::Painter(DrawList& list, float scale, Rect viewportLogical)
-    : list_(&list), scale_(scale), clips_{scaled(viewportLogical, scale)} {}
+Painter::Painter(DrawList& list, float scale, Rect viewport)
+    : list_(&list), scale_(scale), clips_{scaled(viewport, scale)} {}
 
 void Painter::ensureCmd(TextureId tex, Effect effect) {
     const Rect clip = clips_.back();

@@ -26,6 +26,7 @@ file(GLOB WB_TEXT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 add_library(widgetbox_text STATIC ${WB_TEXT_SOURCES}
   "${_wb_gen}/inter_regular.cpp" "${_wb_gen}/inter_semibold.cpp")
 add_library(widgetbox::text ALIAS widgetbox_text)
+set_target_properties(widgetbox_text PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(widgetbox_text
   PUBLIC widgetbox::core
   PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET})

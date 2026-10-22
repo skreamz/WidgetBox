@@ -40,15 +40,16 @@ struct GlyphRun {
     bool elided = false;  // text was truncated, even if the ellipsis did not fit and was omitted
 };
 
-// Text measuring and shaping seam. `scale` (dpi * user scale) lets an implementation rasterize
-// at physical size; all returned geometry stays in layout units.
+// Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
+// painter scale (dpiScale * userScale), so the physical size is size * scale and an
+// implementation can rasterize at it. All returned geometry stays in layout units.
 class FontProvider {
 public:
     virtual ~FontProvider() = default;
-    virtual FontMetrics metrics(std::string_view family, float sizeLogical, float scale) = 0;
-    virtual Size measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+    virtual FontMetrics metrics(std::string_view family, float size, float scale) = 0;
+    virtual Size measure(std::string_view utf8, std::string_view family, float size, float scale,
                          const TextOptions& opts) = 0;
-    virtual GlyphRun shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+    virtual GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                            const TextOptions& opts) = 0;
     /// Called by Context::render() before painting any window. Not called while the context is
     /// suspended or device-lost, because no frame is painted then. Glyph data referenced by an
@@ -62,10 +63,10 @@ public:
 // quad, as with FontSystem. The ellipsis is one cell.
 class MonoTestFont : public FontProvider {
 public:
-    FontMetrics metrics(std::string_view family, float sizeLogical, float scale) override;
-    Size measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+    FontMetrics metrics(std::string_view family, float size, float scale) override;
+    Size measure(std::string_view utf8, std::string_view family, float size, float scale,
                  const TextOptions& opts) override;
-    GlyphRun shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+    GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                    const TextOptions& opts) override;
 };
 

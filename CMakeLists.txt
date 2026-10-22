@@ -38,6 +38,7 @@ add_library(widgetbox::core ALIAS widgetbox_core)
 target_include_directories(widgetbox_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(widgetbox_core PUBLIC cxx_std_26)
+set_target_properties(widgetbox_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Consumers' MSVC must read our sources and headers as UTF-8, not the active code page.
 target_compile_options(widgetbox_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 wb_set_warnings(widgetbox_core)

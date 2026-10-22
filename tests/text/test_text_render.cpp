@@ -317,3 +317,23 @@ TEST_CASE("a tab is four spaces wide and control characters draw nothing") {
     // A tab is a break opportunity like a space, and hangs at the end of a wrapped line.
     CHECK(fs.shape("aaaa\tbbbb", "Inter", 16, 1, {.maxWidth = 40, .wrap = true}).lineCount == 2);
 }
+
+TEST_CASE("above maxRasterPx a glyph's pen x rounds to the nearest whole px") {
+    wb::Context ctx; wb::text::FontSystem fs(ctx, {.maxRasterPx = 64});
+    int roundedUp = 0;
+    for (const char* pair : {"AV", "Hi", "ab", "To", "xy", "Wa", "fj", "Te"}) {
+        const auto line = fs.shapeLine(pair, "Inter", 300, 1);
+        REQUIRE(line.size() == 2);
+        const float pen = line[0].advance + line[1].dx;
+        const auto alone = fs.shape(std::string(1, pair[1]), "Inter", 300, 1, {});
+        const auto run = fs.shape(pair, "Inter", 300, 1, {});
+        REQUIRE(alone.dst.size() == 1);
+        REQUIRE(run.dst.size() == 2);
+        const std::string text = pair;
+        CAPTURE(text);
+        CAPTURE(pen);
+        CHECK(run.dst[1].x == std::round(pen) + alone.dst[0].x);
+        if (pen - std::floor(pen) >= 0.5f) ++roundedUp;
+    }
+    REQUIRE(roundedUp > 0);  // at least one pen x where round and floor differ
+}

@@ -15,7 +15,8 @@ struct GlyphRun;
 // multiplied by scale (dpiScale * userScale). Degenerate input (non-positive size) emits nothing.
 class Painter {
 public:
-    Painter(DrawList& list, float scale, Rect viewportLogical);
+    // `viewport` is the initial clip, in layout units.
+    Painter(DrawList& list, float scale, Rect viewport);
 
     // Pixel-aligned quad, not anti-aliased by design (use fillRoundedRect for AA edges).
     void fillRect(Rect r, Color c);

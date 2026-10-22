@@ -72,6 +72,8 @@ if(NOT WB_FREETYPE_TARGET)
       SYSTEM
       EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(widgetbox_freetype)
+    # Position-independent like every WidgetBox target, so all of them can go into a shared library.
+    set_target_properties(freetype PROPERTIES POSITION_INDEPENDENT_CODE ON)
     set(WB_FREETYPE_TARGET freetype)
   endblock()
 endif()

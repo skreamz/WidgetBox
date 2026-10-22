@@ -98,7 +98,7 @@ struct FontSystem::Impl {
         detail::TextLayoutPx layout;
     };
     // nullopt when size or scale is unusable or the family chain is empty.
-    std::optional<Laid> lay(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+    std::optional<Laid> lay(std::string_view utf8, std::string_view family, float size, float scale,
                             const TextOptions& o);
 
     std::vector<detail::Face*> chain(const std::vector<int>& indices) const {
@@ -140,8 +140,8 @@ std::vector<ShapedGlyph> FontSystem::shapeLine(std::string_view utf8, std::strin
     return out;
 }
 
-FontMetrics FontSystem::metrics(std::string_view family, float sizeLogical, float scale) {
-    const float px = sanitizePx(sizeLogical, scale);
+FontMetrics FontSystem::metrics(std::string_view family, float size, float scale) {
+    const float px = sanitizePx(size, scale);
     const std::vector<int>* indices = impl_->chainIndices(family);
     if (px == 0 || !indices || indices->empty()) return {};
     const auto m = detail::lineMetrics(*impl_->faces[static_cast<std::size_t>(indices->front())].face, px);
@@ -160,8 +160,8 @@ Size layoutSize(const detail::TextLayoutPx& l, float scale) {
 }  // namespace
 
 std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf8, std::string_view family,
-                                                            float sizeLogical, float scale, const TextOptions& o) {
-    const float px = sanitizePx(sizeLogical, scale);
+                                                            float size, float scale, const TextOptions& o) {
+    const float px = sanitizePx(size, scale);
     const std::vector<int>* indices = chainIndices(family);
     if (px == 0 || !indices || indices->empty()) return std::nullopt;
     Laid out{px, indices, chain(*indices), {}};
@@ -169,15 +169,15 @@ std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf
     return out;
 }
 
-Size FontSystem::measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+Size FontSystem::measure(std::string_view utf8, std::string_view family, float size, float scale,
                          const TextOptions& opts) {
-    const auto laid = impl_->lay(utf8, family, sizeLogical, scale, opts);
+    const auto laid = impl_->lay(utf8, family, size, scale, opts);
     return laid ? layoutSize(laid->layout, scale) : Size{};
 }
 
-GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float size, float scale,
                            const TextOptions& opts) {
-    const auto laid = impl_->lay(utf8, family, sizeLogical, scale, opts);
+    const auto laid = impl_->lay(utf8, family, size, scale, opts);
     if (!laid) return {};
     const float px = laid->px;
     const auto& l = laid->layout;
@@ -193,8 +193,10 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
     run.pages.reserve(l.glyphs.size());
     run.clusters.reserve(l.glyphs.size());
     for (const auto& g : l.glyphs) {
-        const float fx = std::floor(g.x);
-        const int bucket = std::clamp(static_cast<int>((g.x - fx) * 4.0f), 0, 3);
+        // Above maxRasterPx every bucket shares one bitmap, so snap the pen to the nearest pixel.
+        const bool oneBucket = px > impl_->opts.maxRasterPx;
+        const float fx = oneBucket ? std::round(g.x) : std::floor(g.x);
+        const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((g.x - fx) * 4.0f), 0, 3);
         const auto ci = static_cast<std::size_t>(g.chainIndex);
         const auto& c = impl_->cache.get(*chain[ci], indices[ci], g.glyph, px, bucket, impl_->opts.maxRasterPx);
         if (!c.slot) continue;
