@@ -75,6 +75,16 @@ struct App::Impl {
   ~Impl() {
     // First: no watch frame may start while the rest is torn down.
     SDL_RemoveEventWatch(&Impl::liveResizeWatch, this);
+    if (watchError) {
+      // No later iterate() saw it: report rather than drop it silently.
+      try {
+        std::rethrow_exception(watchError);
+      } catch (const std::exception& ex) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: a live-resize frame threw: %s", ex.what());
+      } catch (...) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: a live-resize frame threw");
+      }
+    }
     // ~Platform fires onWindowDestroying for its windows after the renderer is gone: clear the
     // callbacks first so nothing reaches a destroyed renderer or Context.
     if (platform) {
@@ -130,13 +140,14 @@ struct App::Impl {
       }
     };
     ctx->setWakeHook(platform->wakeHook());
+    if (o.installText) detail::installDefaultText(*ctx);
+    lastTicks = SDL_GetTicksNS();
+    // Last: a watch frame may run as soon as the watch is added.
     // Safe only because the wake hook runs outside Context's post lock: no thread holds that
     // lock while it waits for SDL's watch-list lock, which a watch frame holds while it takes it.
     owner = SDL_GetCurrentThreadID();
     if (!SDL_AddEventWatch(&Impl::liveResizeWatch, this))
       SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::App: SDL_AddEventWatch failed: %s", SDL_GetError());
-    if (o.installText) detail::installDefaultText(*ctx);
-    lastTicks = SDL_GetTicksNS();
   }
 
   // The first quit wins: a later one never overwrites the exit code.
@@ -187,25 +198,25 @@ struct App::Impl {
       const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), ctx->timeUntilNextTimer());
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
       if (timeout != 0) {
-        {
-          ScopedFlag idle(busy, false);  // a modal resize loop may run in here
-          SDL_WaitEventTimeout(nullptr, timeout);
-        }
-        rethrowWatchError();
+        ScopedFlag idle(busy, false);  // a modal resize loop may run in here
+        SDL_WaitEventTimeout(nullptr, timeout);
       }
     }
+    // A watch frame that threw in the wait or a poll is rethrown only once the queue is drained:
+    // never with an event dequeued but unprocessed (a lost wake event would stall every later
+    // post, a lost SDL_EVENT_QUIT the exit).
     SDL_Event e;
     for (;;) {
       bool got;
       {
-        ScopedFlag idle(busy, false);
+        ScopedFlag idle(busy, false);  // and in here
         got = SDL_PollEvent(&e);
       }
-      rethrowWatchError();
       if (!got) break;
       if (e.type == SDL_EVENT_QUIT) requestQuit(0);
       platform->processEvent(*ctx, e);
     }
+    rethrowWatchError();
     frame(false);
     return !quitRequested;
   }

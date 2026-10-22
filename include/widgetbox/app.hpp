@@ -56,8 +56,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // iterate, or inside its SDL wait or poll, never during processEvent, update, render or the show
 // step) and never re-entrantly; any other event, thread or moment is left to the loop. Such an
 // event pushed by the host on the UI thread outside iterate is drawn the same way. An exception
-// from a watch frame never unwinds through SDL: the next iterate() rethrows it. Elsewhere (Linux)
-// nothing changes: there is no modal loop and data1 is never 1.
+// from a watch frame never unwinds through SDL: the next iterate() rethrows it (the first one,
+// after draining the pending events, before its own update), or ~App logs it with SDL_LogError
+// if no iterate() follows. Elsewhere (Linux) nothing changes: there is no modal loop and data1 is
+// never 1.
 //
 // Closing the main window calls quit(0); closing a detached window destroys it. Creating a
 // detached window throws std::runtime_error (and Context rolls it back) if the renderer cannot

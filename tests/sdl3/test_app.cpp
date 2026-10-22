@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <optional>
 #include <string_view>
 #include <thread>
@@ -494,6 +495,14 @@ TEST_CASE("posts from worker threads during live-resize frames never deadlock") 
   {
     Watchdog watchdog("the live-resize deadlock test", 90);
     std::vector<std::thread> workers;
+    // Joined even when a REQUIRE throws, so a failure reports instead of std::terminate.
+    struct JoinAll {
+      std::vector<std::thread>& threads;
+      ~JoinAll() {
+        for (auto& t : threads)
+          if (t.joinable()) t.join();
+      }
+    } joinAll{workers};
     for (int t = 0; t < 4; ++t)
       workers.emplace_back([&] {
         for (int i = 0; i < 2000; ++i) app.context().post([&] { ++counter; });
@@ -529,6 +538,70 @@ TEST_CASE("an exception from a live-resize frame is rethrown by the next iterate
   const auto f0 = app.frameCount();
   REQUIRE(SDL_PushEvent(&e));
   CHECK(app.frameCount() == f0 + 1);
+}
+
+TEST_CASE("an event dequeued by the poll a watch frame threw in is still processed") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  app.iterate(false);  // drain the show and focus events
+  const SDL_WindowID id = mainSdlId(app);
+  const Uint32 wakeType = app.platform().wakeEventType();
+  bool quitFirst = false;
+  SUBCASE("the wake event") {}
+  SUBCASE("SDL_EVENT_QUIT") { quitFirst = true; }
+  if (quitFirst) {
+    SDL_Event q{};
+    q.type = SDL_EVENT_QUIT;
+    REQUIRE(SDL_PushEvent(&q));
+  }
+  // The post queues the wake event (behind the quit, if any).
+  app.context().post([] { throw std::runtime_error("job failed"); });
+  // A main-thread callback runs inside the next SDL_PollEvent's pump, while the App is idle, as
+  // a modal resize loop does: its live expose runs a watch frame there, which runs the job.
+  static SDL_WindowID target;
+  target = id;
+  std::thread other([] {
+    SDL_RunOnMainThread(
+        [](void*) {
+          SDL_Event e = live(target);
+          SDL_PushEvent(&e);
+        },
+        nullptr, false);
+  });
+  other.join();
+  CHECK_THROWS_WITH_AS(app.iterate(false), "job failed", std::runtime_error);
+  if (quitFirst) {
+    CHECK_FALSE(app.iterate(false));  // the quit was not lost
+  } else {
+    // The wake event was consumed through processEvent: the next post pushes a new one.
+    REQUIRE_FALSE(SDL_HasEvent(wakeType));
+    app.context().post([] {});
+    CHECK(SDL_HasEvent(wakeType));
+  }
+}
+
+TEST_CASE("~App logs a live-resize frame error no iterate rethrew") {
+  OffscreenDriver offscreen;
+  SDL_LogOutputFunction oldFn = nullptr;
+  void* oldData = nullptr;
+  SDL_GetLogOutputFunction(&oldFn, &oldData);
+  static std::string logged;
+  logged.clear();
+  SDL_SetLogOutputFunction(
+      [](void*, int, SDL_LogPriority priority, const char* message) {
+        if (priority == SDL_LOG_PRIORITY_ERROR) logged += message;
+      },
+      nullptr);
+  {
+    App app(AppOptions{.headless = true});
+    app.iterate(false);
+    app.context().post([] { throw std::runtime_error("job failed"); });
+    SDL_Event e = live(mainSdlId(app));
+    REQUIRE(SDL_PushEvent(&e));
+  }
+  SDL_SetLogOutputFunction(oldFn, oldData);
+  CHECK(logged == "wb::App: a live-resize frame threw: job failed");
 }
 
 TEST_CASE("isLiveResizeExpose") {
