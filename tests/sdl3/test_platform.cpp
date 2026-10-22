@@ -149,8 +149,8 @@ TEST_CASE("syncWindows applies scale and size and drops windows the context dest
   CHECK(w.dpiScale() == doctest::Approx(scale));
   int pw = 0, ph = 0;
   SDL_GetWindowSizeInPixels(s, &pw, &ph);
-  CHECK(w.size().w == doctest::Approx(pw / scale));
-  CHECK(w.size().h == doctest::Approx(ph / scale));
+  CHECK(w.size().w == doctest::Approx(static_cast<float>(pw) / scale));
+  CHECK(w.size().h == doctest::Approx(static_cast<float>(ph) / scale));
 
   // Unchanged values do not request a redraw.
   ctx.render();
@@ -244,13 +244,18 @@ TEST_CASE("createWindow throws when SDL cannot create the window and the context
   v.reset();
   // SDL_CreateWindow re-initialises video on demand, so make that fail with an unknown driver.
   // OVERRIDE priority: an SDL_VIDEODRIVER environment variable beats a normal-priority hint.
+  // The guard drops the override, then restores the normal-priority hint test_main.cpp sets,
+  // even when a REQUIRE or CHECK below throws.
+  struct HintGuard {
+    ~HintGuard() {
+      SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+      SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    }
+  } hintGuard;
   REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "no-such-driver", SDL_HINT_OVERRIDE));
   REQUIRE((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0);
   const auto before = ctx.windows().size();
   CHECK_THROWS_AS(ctx.createWindow({.title = "X", .size{100, 100}, .detached = true}), std::runtime_error);
-  // Drop the override, then restore the normal-priority hint test_main.cpp sets.
-  SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
-  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
   CHECK(ctx.windows().size() == before);
   ctx.setPlatform(nullptr);
 }

@@ -58,7 +58,7 @@ const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyp
     const auto snap = [](float v) { return static_cast<float>(std::lround(v * 64.0f)) / 64.0f; };
     float rasterPx = snap(std::min(px, maxRasterPx));
     // The subpixel shift is bucket / 4 px of the final quad, i.e. that times rasterPx / px here.
-    const auto shiftFor = [&](float r) { return static_cast<FT_Pos>(std::lround(bucket * 16.0f * r / px)); };
+    const auto shiftFor = [&](float r) { return static_cast<FT_Pos>(std::lround(static_cast<float>(bucket) * 16.0f * r / px)); };
     Bitmap bm = rasterize(face.ft(), glyph, rasterPx, shiftFor(rasterPx));
 
     // Too big for a page even when empty: shrink until the padded bitmap fits. Each step aims

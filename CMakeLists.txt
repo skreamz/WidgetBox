@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.30)
 project(WidgetBox VERSION 0.1.0 LANGUAGES CXX)
 
+if(BUILD_SHARED_LIBS)
+  message(STATUS "WidgetBox: BUILD_SHARED_LIBS is ON, but WidgetBox libraries are always static (DLL exports are not supported yet)")
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
   set(_wb_top ON)
 else()
@@ -33,7 +37,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/backend.cpp
 )
 
-add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})
+add_library(widgetbox_core STATIC ${WIDGETBOX_CORE_SOURCES})
 add_library(widgetbox::core ALIAS widgetbox_core)
 target_include_directories(widgetbox_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

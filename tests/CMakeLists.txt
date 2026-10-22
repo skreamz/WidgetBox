@@ -84,7 +84,9 @@ if(TARGET widgetbox_text)
     add_test(NAME widgetbox_consumer_reuses_freetype_builds_harfbuzz
       COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHARFBUZZ_SRC=${widgetbox_harfbuzz_src_SOURCE_DIR}
         -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-freetype -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+    set_tests_properties(widgetbox_consumer_reuses_freetype_builds_harfbuzz PROPERTIES LABELS consumer)
   endif()
+  set_tests_properties(widgetbox_consumer_reuses_freetype_and_harfbuzz PROPERTIES LABELS consumer)
 endif()
 
 if(TARGET widgetbox_sdl3)
@@ -165,4 +167,9 @@ if(TARGET widgetbox_sdl3)
   add_test(NAME widgetbox_consumer_overrides_sdl3
     COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args} -DOVERRIDE=ON
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3-override -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
+  add_test(NAME widgetbox_consumer_shared_libs_stay_static
+    COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args} -DSHARED=ON
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3-shared -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
+  set_tests_properties(widgetbox_consumer_reuses_sdl3 widgetbox_consumer_overrides_sdl3
+    widgetbox_consumer_shared_libs_stay_static PROPERTIES LABELS consumer)
 endif()
