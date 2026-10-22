@@ -40,6 +40,8 @@ struct GpuFixture {
   std::unique_ptr<wb::sdl3::Renderer> renderer;
   // SDL_LOG_CATEGORY_GPU messages at WARN or above since setup.
   int gpuWarnings = 0;
+  // Of those, the ones at ERROR or above: visible under SDL's default log priorities.
+  int gpuErrors = 0;
 
   GpuFixture() {
     REQUIRE(device != nullptr);
@@ -49,6 +51,7 @@ struct GpuFixture {
     renderer = wb::sdl3::Renderer::createBorrowing(device);
     REQUIRE(renderer != nullptr);
     gpuWarnings = 0;
+    gpuErrors = 0;
   }
 
   ~GpuFixture() {
@@ -171,6 +174,7 @@ private:
   static void log(void* self, int category, SDL_LogPriority priority, const char* message) {
     auto* f = static_cast<GpuFixture*>(self);
     if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_WARN) ++f->gpuWarnings;
+    if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_ERROR) ++f->gpuErrors;
     if (f->prevLog_) f->prevLog_(f->prevLogData_, category, priority, message);
   }
 

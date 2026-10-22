@@ -139,6 +139,7 @@ TEST_CASE("the old order without prepareFrame warns once and still draws") {
   WB_CHECK_PX(f.px(img, 16, 32), (Px{255, 0, 0, 255}), 2);
   CHECK(f.px(img, 48, 32) == Px{0, 0, 0, 255});
   CHECK(f.gpuWarnings == 1);
+  CHECK(f.gpuErrors == 1);  // logged at ERROR, so SDL shows it with no host setup
 
   // A second late texture in the next old-order frame does not warn again.
   addAt(canvas, {32, 0, 64, 64});
@@ -153,6 +154,7 @@ TEST_CASE("the old order without prepareFrame warns once and still draws") {
   const auto img2 = f.download(t2);
   WB_CHECK_PX(f.px(img2, 48, 32), (Px{255, 0, 0, 255}), 2);
   CHECK(f.gpuWarnings == 1);
+  CHECK(f.gpuErrors == 1);
 }
 
 TEST_CASE("owning-mode texture creation never warns") {

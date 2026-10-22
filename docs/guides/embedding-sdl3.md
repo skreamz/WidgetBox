@@ -42,19 +42,19 @@ A window attached with `attachWindow` gets no theme background by default (`Wind
 3. `ctx.update(dtSeconds)`: input routing, posted jobs, timers, styles, layout.
 4. `ctx.prepareFrame()`: paints every window now.
 5. `cmd = SDL_AcquireGPUCommandBuffer(device)`.
-6. The host's own passes (its scene, its render-to-texture work, clearing the swapchains).
+6. The host's own passes (its scene, its render-to-texture work).
 7. `renderer->beginFrame(cmd)`.
-8. For each window to draw: get its target (`SDL_WaitAndAcquireGPUSwapchainTexture`, or a texture of your own) and call `renderer->setTarget(id, {texture, format, width, height, clear})`. With `clear = false` WidgetBox loads the target and draws over it.
+8. For each window to draw: acquire its target (`SDL_WaitAndAcquireGPUSwapchainTexture`, or a texture of your own), record any host pass on it (a clear to your background, say), then call `renderer->setTarget(id, {texture, format, width, height, clear = false})`. With `clear = false` WidgetBox loads the target and draws over it; `clear = true` makes WidgetBox clear it to `clearColor` instead.
 9. `ctx.render()`: records one copy pass and one render pass per targeted window into `cmd`. It never acquires a swapchain and never submits. No pass may be open on `cmd` when it runs.
 10. `SDL_SubmitGPUCommandBuffer(cmd)`.
 
-`beginFrame` and the targets are forgotten after each `render()`, so every frame needs both again.
+Host passes may be recorded anywhere between acquiring `cmd` and `render()`, also between `beginFrame` and `render()`, as long as none is open when `render()` runs. `beginFrame` and the targets are forgotten after each `render()`, so every frame needs both again.
 
 **Why `prepareFrame`.** Painting can create GPU textures: a new glyph atlas page, an image the first time a widget draws it. `SDL_CreateGPUTexture` is not harmless while your command buffer is open: on Vulkan it submits an internal command buffer and can defragment memory that textures referenced by `cmd` use. `prepareFrame()` runs the font provider's `beginFrame()` (atlas eviction) and paints every window before `cmd` exists, so every texture the frame needs is created at a safe moment; the next `render()` paints nothing and creates no texture.
 
 The prepared frame is consumed by the next `render()`. `update()`, creating or destroying a window, `Window::resize`, `Window::setDpiScale`, `setUserScale` (each when the value changes), `setTheme`, `setFontProvider`, `suspend()` and `deviceLost()` discard it; `render()` then paints itself, as it does without `prepareFrame`. So keep steps 3 and 4 together and do nothing between `prepareFrame()` and `render()` that changes the UI.
 
-**The old order** (`beginFrame(cmd)` then `render()`, no `prepareFrame`) still draws correctly, but if a texture is created while `cmd` is open the renderer logs one warning per renderer in `SDL_LOG_CATEGORY_GPU`, naming `Context::prepareFrame()`. SDL filters warnings out by default; call `SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_WARN)` to see it. `Renderer::gpuTexturesCreated()` counts the textures the renderer has created, if you want to assert it in a test.
+**The old order** (`beginFrame(cmd)` then `render()`, no `prepareFrame`) still draws correctly, but if a texture is created while `cmd` is open the renderer logs one message per renderer in `SDL_LOG_CATEGORY_GPU`, naming `Context::prepareFrame()`. It is logged with `SDL_LogError`, so SDL shows it under its default log priorities, with no setup on your side. `Renderer::gpuTexturesCreated()` counts the textures the renderer has created, if you want to assert it in a test.
 
 ## 3. Hosts that only call `paintWindow`
 
@@ -88,7 +88,7 @@ A host that renders continuously (as the example does) does not need to wait, bu
 - `onWindowDestroying(id, sdlWindow)`: called before `SDL_DestroyWindow` whenever a mapped window is forgotten (`detachWindow`, `destroyWindow`, `syncWindows`, a replaced mapping, a rollback, `~Platform`). Wait for the GPU (`SDL_WaitForGPUIdle`, so no frame in flight still uses its swapchain) and release the claim.
 - `onCloseRequested(id)`: the user clicked a window's close button. The example stops its loop for the main window and calls `ctx.destroyWindow(w)` for the others.
 
-Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `WindowId`; `onWindowDestroying` releases only what the record says it holds, so a window that was never claimed is never released.
+Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); `onWindowDestroying` releases only what the record says it holds, so a window that was never claimed is never released.
 
 `onWindowDestroying` is not called for a host window you destroy without `detachWindow` first: `processEvent` drops it on `SDL_EVENT_WINDOW_DESTROYED`, when the handle is already gone. So call `platform.detachWindow(id)` before `SDL_DestroyWindow` on a window you attached.
 
@@ -110,7 +110,7 @@ And never:
 - destroy the Renderer (or whatever else a callback captures) while a callback that captures it is still set: `~Platform` would call into it;
 - destroy the Platform before the Renderer with the callbacks cleared, when the Renderer claims the windows: it would still claim destroyed windows.
 
-In borrowing mode the claims belong to the host, and the example's callbacks capture only the host's device and its window records, which outlive the Platform. So it destroys the Context, then the Renderer, then the Platform with the callbacks still set (`~Platform` releases every claim), then releases its own textures, destroys the device, destroys its main window and calls `SDL_Quit`. `onCloseRequested` captures the Context, so it is cleared before the Context goes.
+In borrowing mode the claims belong to the host. When no callback captures the Renderer, the order between the Renderer and the Platform does not matter; keep the callbacks set while the Platform is destroyed, so that `~Platform` releases the host's claims through `onWindowDestroying`. The example's callbacks capture only the host's device and its window records, which outlive the Platform. So it destroys the Context, then the Renderer, then the Platform with the callbacks still set (`~Platform` releases every claim), then releases its own textures, destroys the device, destroys its main window and calls `SDL_Quit`. Its `onCloseRequested` captures the Context, which goes first; that is safe because only `processEvent` calls `onCloseRequested`, never `~Platform`. The example keeps everything it owns in one `Host` object, declared before the WidgetBox objects, whose destructor does this host teardown on the normal path and when something throws; a command buffer that a throwing frame never submitted is cancelled (or submitted, once a swapchain texture was acquired on it, because SDL cannot cancel those).
 
 ## 7. External textures
 

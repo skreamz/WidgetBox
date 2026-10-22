@@ -95,9 +95,9 @@ std::uint64_t Renderer::gpuTexturesCreated() const { return core_->texturesCreat
 void Renderer::createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) {
   // cmd_ is set only in borrowing mode, between beginFrame and the end of render(). The texture is
   // still created, so the frame draws, but SDL_CreateGPUTexture may submit while the host's `cmd`
-  // is open (see "Frame order" in sdl3.hpp).
+  // is open (see "Frame order" in sdl3.hpp). Logged at ERROR, which SDL shows by default.
   if (cmd_ && !std::exchange(warnedLateTexture_, true))
-    SDL_LogWarn(SDL_LOG_CATEGORY_GPU,
+    SDL_LogError(SDL_LOG_CATEGORY_GPU,
                 "wb::sdl3: texture created while the host's command buffer is open; call "
                 "Context::prepareFrame() before acquiring it (see sdl3.hpp)");
   core_->createTexture(id, desc, pixels);

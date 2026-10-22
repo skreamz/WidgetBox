@@ -98,7 +98,8 @@ struct RendererOptions {
 // must call ctx.fonts().beginFrame() once per frame first, and paint before acquiring `cmd`.
 // The old order (beginFrame(cmd) -> Context::render() with no prepareFrame()) still works: a
 // texture created while `cmd` is open is still created, so the frame draws, but the renderer
-// logs one SDL_LOG_CATEGORY_GPU warning naming Context::prepareFrame(). render() itself (the
+// logs one SDL_LOG_CATEGORY_GPU message naming Context::prepareFrame(), once per renderer. It is
+// logged with SDL_LogError, so SDL shows it under its default log priorities. render() itself (the
 // recording) creates only buffers, transfer buffers and pipelines, which never submit.
 // Owning mode is not affected: it acquires its command buffer only inside render(), after painting.
 //
