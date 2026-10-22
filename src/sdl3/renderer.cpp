@@ -69,12 +69,15 @@ bool Renderer::recreateDevice() {
   if (!owning_) return SDL_SetError("wb::sdl3: recreateDevice needs an owning renderer");
   releaseDevice();
   frameFailures_ = 0;
+  submittedFrames_ = 0;
   if (std::exchange(injectedRecreateFailure_, false))
     return SDL_SetError("wb::sdl3: re-creation failure injected by injectRecreateFailure()");
   return createDevice();
 }
 
 std::uint32_t Renderer::consecutiveFrameFailures() const { return frameFailures_; }
+
+std::uint64_t Renderer::submittedFrames() const { return submittedFrames_; }
 
 void Renderer::injectFrameFailures(std::uint32_t n) { injectedFrameFailures_ = n; }
 
@@ -240,7 +243,12 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
     return it == targets.end() ? nullptr : &it->second;
   });
   // On failure SDL_GetError() says why.
-  frameFailures_ = SDL_SubmitGPUCommandBuffer(cmd) ? 0 : frameFailures_ + 1;
+  if (SDL_SubmitGPUCommandBuffer(cmd)) {
+    frameFailures_ = 0;
+    ++submittedFrames_;
+  } else {
+    ++frameFailures_;
+  }
 }
 
 }  // namespace wb::sdl3

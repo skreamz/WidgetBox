@@ -133,7 +133,11 @@ TextureId id = renderer->registerExternal(ctx, hostTexture, width, height);
 
 **One binding per renderer.** A binding lives on the renderer it was made on. Call `registerExternal` only on the renderer currently attached to `ctx`. If you switch renderers with `Context::setRenderer`, call `setExternalTexture(id, nullptr)` on the old one yourself and bind again on the new one: Context tells only the attached renderer (or the next usable one) when an id is destroyed.
 
-**Suspend and device loss.** `Context::deviceLost()` and `resume()` never re-create or release external textures; `resume()` unbinds ids destroyed while the renderer was unusable. After a real device loss you re-create your texture and re-bind it with `setExternalTexture`.
+**Suspend and device loss.** `Context::deviceLost()` and `resume()` never re-create or release external textures; `resume()` unbinds ids destroyed while the renderer was unusable. After a device loss, every external texture was created on the old device:
+
+- Release them before you destroy the old device, or, if the device is already gone (an owning renderer's `recreateDevice()`, or `wb::App`'s `Lifecycle::DeviceReset`), drop the handles and never pass them to `SDL_ReleaseGPUTexture`. The Destruction rule above does not apply to textures of a destroyed device.
+- For each id still in use, create a new texture on the new device (`renderer->device()`) and call `renderer->setExternalTexture(id, newTexture)`.
+- Until then the id is skipped like an unbound id.
 
 ## 8. Live resize in a host loop
 

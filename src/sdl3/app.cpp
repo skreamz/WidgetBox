@@ -30,19 +30,19 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 namespace detail {
 
 DeviceLossPolicy::Action DeviceLossPolicy::onFrame(std::uint32_t consecutiveFailures, double now) const {
-  if (failedAttempts_ >= kMaxAttempts) return Action::GiveUp;
-  if ((consecutiveFailures >= kFailedFrames || pending_) && now >= nextAttempt_) return Action::Recreate;
-  return Action::None;
+  if (consecutiveFailures < kFailedFrames && !pending_) return Action::None;
+  if (attempts_ >= kMaxAttempts) return Action::GiveUp;
+  return now >= nextAttempt_ ? Action::Recreate : Action::None;
 }
 
 void DeviceLossPolicy::onRecreate(bool ok, double now) {
-  if (ok) {
-    *this = DeviceLossPolicy{};
-    return;
-  }
-  ++failedAttempts_;
-  pending_ = true;
-  nextAttempt_ = now + kRetrySeconds;
+  ++attempts_;
+  pending_ = !ok;
+  nextAttempt_ = ok ? 0 : now + kRetrySeconds;
+}
+
+void DeviceLossPolicy::onFrameSubmitted() {
+  if (!pending_) attempts_ = 0;
 }
 
 std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& host, std::uint32_t& lastFailures,
@@ -50,6 +50,7 @@ std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& h
   // Backgrounded: no device, no resume, no frame and no wake until the foreground (iOS kills an
   // app that submits GPU work in the background).
   if (host.suspended()) return std::nullopt;
+  if (host.frameSubmitted()) policy.onFrameSubmitted();
   const std::uint32_t failures = host.failures();
   if (failures > lastFailures) host.requestRedraw();
   lastFailures = failures;
@@ -79,6 +80,7 @@ std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& h
 
 std::uint32_t AppDeviceLossHost::failures() { return renderer_.consecutiveFrameFailures(); }
 bool AppDeviceLossHost::suspended() const { return ctx_.suspended() || renderer_.paused(); }
+bool AppDeviceLossHost::frameSubmitted() { return renderer_.submittedFrames() > 0; }
 bool AppDeviceLossHost::recreate() { return renderer_.recreateDevice(); }
 void AppDeviceLossHost::deviceLost() { ctx_.deviceLost(); }
 void AppDeviceLossHost::resume() { ctx_.resume(); }
@@ -410,11 +412,7 @@ struct App::Impl {
     applyPending();
     platform->syncWindows(*ctx);
     if (mayBlock && !quitRequested) {  // a requested quit never blocks
-      std::optional<double> next = ctx->timeUntilNextTimer();
-      if (deviceLossRetryAt) {
-        const double retry = *deviceLossRetryAt - nowSeconds();
-        next = next ? std::min(*next, retry) : retry;
-      }
+      const std::optional<double> next = detail::capWait(ctx->timeUntilNextTimer(), deviceLossRetryAt, nowSeconds());
       const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), next);
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
       if (timeout != 0) {

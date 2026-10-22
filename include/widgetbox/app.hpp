@@ -127,11 +127,16 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // failed frames it calls Context::deviceLost() and Renderer::recreateDevice(); on success
 // Context::resume() re-creates every texture (the font atlas included) and onLifecycle receives
 // DeviceReset. A failed attempt is retried 1 s later, also while the UI is idle (the loop's wait
-// is capped at the next attempt); after 5 failed attempts iterate() throws std::runtime_error
+// is capped at the next attempt). After 5 attempts with no frame submitted on a new device
+// (failed re-creations, or devices that fail every frame) iterate() throws std::runtime_error
 // ("wb::App: the GPU device was lost and could not be re-created: " + SDL_GetError()). While
 // suspended (or the renderer is paused) no attempt is made and the loop is not woken for one;
-// recovery continues after the app returns to the foreground. External textures must be bound
-// again after DeviceReset.
+// recovery continues after the app returns to the foreground.
+// External textures after DeviceReset: each one was created on the destroyed device. Drop the
+// old handles and never call SDL_ReleaseGPUTexture on them (their device is gone). For each id
+// still in use, create a new texture on renderer()->device() and call
+// renderer()->setExternalTexture(id, newTexture); until then the id is skipped like an unbound
+// id (see "External textures" in sdl3.hpp).
 //
 // The first rendered frame is logged once, at INFO in SDL_LOG_CATEGORY_APPLICATION:
 // "wb::App: first frame <w>x<h> px" (the main window's size in pixels).

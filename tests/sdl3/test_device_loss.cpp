@@ -7,6 +7,7 @@
 
 #include "app_detail.hpp"
 
+using wb::detail::capWait;
 using wb::detail::DeviceLossHost;
 using wb::detail::DeviceLossPolicy;
 using wb::detail::stepDeviceLoss;
@@ -18,12 +19,14 @@ namespace {
 struct FakeHost final : DeviceLossHost {
   std::uint32_t failureCount = 0;
   bool isSuspended = false;
+  bool submitted = false;  // a frame was submitted on the current device
   std::vector<bool> recreateResults;  // consumed front to back; true once exhausted
   std::vector<std::string> calls;
   int redraws = 0;
 
   std::uint32_t failures() override { return failureCount; }
   bool suspended() const override { return isSuspended; }
+  bool frameSubmitted() override { return submitted; }
   bool recreate() override {
     calls.emplace_back("recreate");
     if (recreateResults.empty()) return true;
@@ -61,7 +64,7 @@ TEST_CASE("DeviceLossPolicy recreates after 3 failed frames and retries 1 s apar
   CHECK(p.onFrame(0, 1.0) == Action::Recreate);
 }
 
-TEST_CASE("DeviceLossPolicy gives up after 5 failed attempts and resets on success") {
+TEST_CASE("DeviceLossPolicy gives up after 5 failed attempts and resets once a frame is submitted") {
   DeviceLossPolicy p;
   double now = 0;
   for (int attempt = 0; attempt < 5; ++attempt) {
@@ -78,6 +81,7 @@ TEST_CASE("DeviceLossPolicy gives up after 5 failed attempts and resets on succe
   q.onRecreate(true, 4);
   CHECK_FALSE(q.pending());
   CHECK(q.onFrame(0, 4) == Action::None);
+  q.onFrameSubmitted();  // the new device works: the attempts are forgiven
   CHECK(q.onFrame(3, 4) == Action::Recreate);  // a fresh loss starts again, without delay
   // After a success, five new failed attempts are needed to give up.
   for (int attempt = 0; attempt < 4; ++attempt) q.onRecreate(false, 5 + attempt);
@@ -173,4 +177,52 @@ TEST_CASE("stepDeviceLoss waits while suspended and recovers after the app retur
   h.isSuspended = false;
   CHECK_FALSE(stepDeviceLoss(p, h, last, 10).has_value());
   CHECK(h.calls == std::vector<std::string>{"deviceLost", "recreate", "resume", "notifyReset"});
+}
+
+TEST_CASE("a device that is re-created but never submits a frame gives up after 5 attempts") {
+  DeviceLossPolicy p;
+  FakeHost h;
+  std::uint32_t last = 0;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    CAPTURE(attempt);
+    h.failureCount = 3;
+    CHECK_FALSE(stepDeviceLoss(p, h, last, attempt).has_value());
+    h.failureCount = 0;  // the new device starts at 0, then fails every submit again
+  }
+  CHECK(h.count("recreate") == 5);
+  CHECK(h.count("notifyReset") == 5);
+  h.failureCount = 3;
+  CHECK_THROWS_WITH(stepDeviceLoss(p, h, last, 5),
+                    "wb::App: the GPU device was lost and could not be re-created: fake error");
+  CHECK(h.count("recreate") == 5);
+}
+
+TEST_CASE("a frame submitted after a re-creation resets the attempts") {
+  DeviceLossPolicy p;
+  FakeHost h;
+  std::uint32_t last = 0;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    h.failureCount = 3;
+    stepDeviceLoss(p, h, last, attempt);
+    h.failureCount = 0;
+  }
+  h.submitted = true;
+  CHECK_FALSE(stepDeviceLoss(p, h, last, 4).has_value());
+  h.submitted = false;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    h.failureCount = 3;
+    CHECK_NOTHROW(stepDeviceLoss(p, h, last, 5 + attempt));
+    h.failureCount = 0;
+  }
+  CHECK(h.count("recreate") == 9);
+}
+
+TEST_CASE("capWait folds the pending re-creation into the timer wait") {
+  CHECK_FALSE(capWait(std::nullopt, std::nullopt, 10).has_value());
+  CHECK(capWait(2.5, std::nullopt, 10) == 2.5);
+  CHECK(capWait(std::nullopt, 11.0, 10) == doctest::Approx(1.0));
+  CHECK(capWait(0.25, 11.0, 10) == 0.25);
+  CHECK(capWait(5.0, 11.0, 10) == doctest::Approx(1.0));
+  CHECK(capWait(5.0, 9.0, 10) == doctest::Approx(-1.0));  // overdue: waitTimeoutMs treats <= 0 as 0
+  CHECK(wb::waitTimeoutMs(false, true, capWait(5.0, 10.0004, 10)) == 1);  // ceil to ms
 }

@@ -70,18 +70,23 @@ public:
   static constexpr int kMaxAttempts = 5;
   static constexpr double kRetrySeconds = 1.0;
 
-  // GiveUp after kMaxAttempts failed attempts; Recreate when `consecutiveFailures` reached
-  // kFailedFrames or a failed attempt is pending, and `now` >= nextAttempt(); otherwise None.
+  // When `consecutiveFailures` reached kFailedFrames or a failed attempt is pending: GiveUp
+  // after kMaxAttempts unconfirmed attempts, otherwise Recreate once `now` >= nextAttempt().
+  // None otherwise.
   Action onFrame(std::uint32_t consecutiveFailures, double now) const;
-  // The outcome of an attempt made at `now`: success resets the policy; a failure counts the
-  // attempt and schedules the next one kRetrySeconds later.
+  // The outcome of an attempt made at `now`. Every attempt counts, also a successful one: a
+  // device that is re-created but fails every submit must still reach GiveUp. A failure
+  // schedules the next attempt kRetrySeconds later; a success clears the pending retry.
   void onRecreate(bool ok, double now);
+  // A frame was submitted on the current device: the attempts made so far are forgiven (unless
+  // a failed attempt is pending).
+  void onFrameSubmitted();
   // Whether a failed attempt waits for a retry.
   bool pending() const { return pending_; }
   double nextAttempt() const { return nextAttempt_; }
 
 private:
-  int failedAttempts_ = 0;
+  int attempts_ = 0;  // since the last frame submitted on a working device
   bool pending_ = false;
   double nextAttempt_ = 0;
 };
@@ -92,6 +97,7 @@ public:
   virtual ~DeviceLossHost() = default;
   virtual std::uint32_t failures() = 0;  // the renderer's consecutive failed frames
   virtual bool suspended() const = 0;    // backgrounded: no GPU work may start
+  virtual bool frameSubmitted() = 0;     // a frame was submitted on the current device
   virtual bool recreate() = 0;           // re-creates the device; false on failure
   virtual void deviceLost() = 0;
   virtual void resume() = 0;
@@ -103,14 +109,26 @@ public:
 // One device-loss step, run on every iterate after the frame:
 //   - While suspended: nothing (a pending attempt stays pending); returns nullopt, so the loop
 //     does not wake in the background. Recovery continues after the foreground.
+//   - When frameSubmitted(): policy.onFrameSubmitted().
 //   - When failures() rose above `lastFailures`: requestRedraw(), so an idle UI keeps rendering
 //     the frames that detect the loss. `lastFailures` follows failures().
 //   - On Recreate: deviceLost(), recreate(), then on success resume() and notifyReset().
-//   - On GiveUp (also right after the last failed attempt) throws std::runtime_error("wb::App:
+//   - On GiveUp (also right after the last failed attempt; a re-created device that never
+//     submits a frame counts its attempts too) throws std::runtime_error("wb::App:
 //     the GPU device was lost and could not be re-created: " + error()).
 // Returns the seconds until the next attempt while one is pending, otherwise nullopt.
 std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& host, std::uint32_t& lastFailures,
                                      double now);
+
+// The loop's wait in seconds: the earlier of `timerSeconds` (the next Context timer) and the
+// time left until `retryAt` (a pending re-creation attempt, on the clock of `now`). nullopt when
+// neither is set. Can be <= 0 (overdue), which waitTimeoutMs turns into no wait.
+inline std::optional<double> capWait(std::optional<double> timerSeconds, std::optional<double> retryAt,
+                                     double now) {
+  if (!retryAt) return timerSeconds;
+  const double retry = *retryAt - now;
+  return timerSeconds && *timerSeconds < retry ? *timerSeconds : retry;
+}
 
 // wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the
 // renderer is paused (a DID_ENTER_BACKGROUND raised off the owner thread pauses it before the
@@ -122,6 +140,7 @@ public:
 
   std::uint32_t failures() override;
   bool suspended() const override;
+  bool frameSubmitted() override;
   bool recreate() override;
   void deviceLost() override;
   void resume() override;

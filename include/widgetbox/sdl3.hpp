@@ -147,7 +147,14 @@ struct RendererOptions {
 //   - The renderer never releases an external texture, not even in ~Renderer, and never creates
 //     one (gpuTexturesCreated() does not count it). Context::deviceLost() and resume() never
 //     re-create or release externals; resume() unbinds ids destroyed while the renderer was
-//     unusable. After a real device loss the host re-binds.
+//     unusable.
+//   - After a device re-creation (owning mode: recreateDevice(), or wb::App's
+//     Lifecycle::DeviceReset), every external texture was created on the destroyed device:
+//     drop those handles and never pass them to SDL_ReleaseGPUTexture (that device is gone; the
+//     Destruction rule above no longer applies to them). The renderer has already forgotten the
+//     bindings. For each id still in use, create a new texture on device() and call
+//     setExternalTexture(id, newTexture); until then the id is skipped like an unbound id.
+//     A borrowing host that replaces its device does the same with its new device.
 //
 // Pause (lifecycle): while paused (setPaused(true)), render() acquires, records and submits
 // nothing in either mode: owning mode returns before acquiring a command buffer; borrowing mode
@@ -165,7 +172,9 @@ struct RendererOptions {
 //     window) and a paused render() are not failures. Borrowing mode counts nothing.
 //   - wb::App re-creates the device after 3 failed frames (up to 5 attempts, 1 s apart; see
 //     app.hpp): Context::deviceLost(), recreateDevice(), then Context::resume(), which
-//     re-creates every texture, the font atlas included.
+//     re-creates every texture, the font atlas included. An attempt counts until a frame is
+//     submitted on the new device (submittedFrames()), so a device that is re-created but
+//     never submits also ends in the give-up error.
 //   - Failed state: when recreateDevice() fails, the renderer has no device. device() returns
 //     null, the counts return 0, hasTexture() and hasExternalTexture() return false, the texture
 //     calls, render() and waitIdle() do nothing, and the destructor only frees memory. A later
@@ -174,7 +183,8 @@ struct RendererOptions {
 //   - Borrowing hosts own the device, so they detect and handle a loss themselves:
 //     ctx.deviceLost(), create a new device and Renderer::createBorrowing(newDevice),
 //     ctx.setRenderer(newRenderer), ctx.resume(), then destroy the old renderer and device.
-//     External textures are bound again by the host in either mode.
+//     External textures are re-created and bound again by the host in either mode (see
+//     "External textures" above).
 class Renderer final : public RendererBackend {
 public:
     // Null (with SDL_SetError) if `device` is null or supports none of the embedded shader
@@ -241,6 +251,8 @@ public:
     // Device loss (see above). Owning mode only.
     // Consecutive failed frames; 0 after a successful submit and after recreateDevice().
     std::uint32_t consecutiveFrameFailures() const;
+    // Frames submitted successfully on the current device; 0 after recreateDevice().
+    std::uint64_t submittedFrames() const;
     // Re-creates the device from the options given to createOwning(): waits for the GPU to go
     // idle (a failure is ignored), releases every GPU object and claimed window, destroys the
     // device, then creates a new device and re-claims every window. The renderer then holds no
@@ -279,6 +291,7 @@ private:
     bool owning_ = false;
     StoredOptions options_{};
     std::uint32_t frameFailures_ = 0;
+    std::uint64_t submittedFrames_ = 0;
     std::uint32_t injectedFrameFailures_ = 0;
     bool injectedRecreateFailure_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;

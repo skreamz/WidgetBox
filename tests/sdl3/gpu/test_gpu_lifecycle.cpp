@@ -135,6 +135,7 @@ TEST_CASE("injected failures are counted and a successful submit resets the coun
   OwningScene s;
   renderFrame(s.ctx);
   CHECK(s.renderer->consecutiveFrameFailures() == 0);
+  CHECK(s.renderer->submittedFrames() == 1);
   s.renderer->injectFrameFailures(2);
   renderFrame(s.ctx);
   CHECK(s.renderer->consecutiveFrameFailures() == 1);
@@ -172,11 +173,13 @@ TEST_CASE("recreateDevice and Context deviceLost/resume re-upload every texture 
   CHECK(s.renderer->textureCount() == 0);
   CHECK(s.renderer->gpuTexturesCreated() == 0);
   CHECK(s.renderer->consecutiveFrameFailures() == 0);
+  CHECK(s.renderer->submittedFrames() == 0);
   s.ctx.resume();
   CHECK(s.renderer->textureCount() == n);
   CHECK(s.renderer->gpuTexturesCreated() == n);
   renderFrame(s.ctx);
   CHECK(s.renderer->consecutiveFrameFailures() == 0);
+  CHECK(s.renderer->submittedFrames() == 1);
 }
 
 TEST_CASE("recreateDevice refuses in borrowing mode") {
