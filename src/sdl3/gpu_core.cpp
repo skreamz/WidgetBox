@@ -144,6 +144,7 @@ void GpuCore::updateTexture(TextureId id, int x, int y, int w, int h, std::span<
 }
 
 void GpuCore::destroyTexture(TextureId id) {
+  externals_.erase(id);
   uploads_.forget(id);
   const auto it = textures_.find(id);
   if (it == textures_.end()) return;
@@ -151,9 +152,19 @@ void GpuCore::destroyTexture(TextureId id) {
   textures_.erase(it);
 }
 
+void GpuCore::setExternal(TextureId id, SDL_GPUTexture* texture) {
+  if (!texture) {
+    externals_.erase(id);
+    return;
+  }
+  destroyTexture(id);
+  externals_[id] = texture;
+}
+
 SDL_GPUTexture* GpuCore::textureFor(TextureId id) const {
-  const auto it = textures_.find(id);
-  return it == textures_.end() ? nullptr : it->second.gpu;
+  if (const auto it = textures_.find(id); it != textures_.end()) return it->second.gpu;
+  const auto ext = externals_.find(id);
+  return ext == externals_.end() ? nullptr : ext->second;
 }
 
 SDL_GPUGraphicsPipeline* GpuCore::pipelineFor(SDL_GPUTextureFormat format) {
@@ -259,9 +270,9 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     std::uint64_t firstIndex, firstVertex;
   };
   const auto formatOf = [this](TextureId id) -> std::optional<PixelFormat> {
-    const auto it = textures_.find(id);
-    if (it == textures_.end()) return std::nullopt;
-    return it->second.desc.format;
+    if (const auto it = textures_.find(id); it != textures_.end()) return it->second.desc.format;
+    if (externals_.contains(id)) return PixelFormat::RGBA8;  // drawn in TextureRGBA mode
+    return std::nullopt;
   };
   std::vector<Pass> passes;
   std::uint64_t vertexCount = 0, indexCount = 0;

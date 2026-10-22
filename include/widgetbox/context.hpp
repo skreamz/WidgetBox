@@ -240,6 +240,15 @@ public:
     TextureId createTexture(TextureDesc desc, std::span<const std::byte> pixels);
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels);
     void destroyTexture(TextureId id);
+    // Registers a texture the renderer gets from elsewhere (a host-owned GPU texture bound with
+    // the backend's own call, such as wb::sdl3::Renderer::registerExternal). The registry keeps
+    // only `desc`, no pixels, and makes no renderer call for it, also while suspended:
+    // updateTexture ignores it, and it is never uploaded by setRenderer or resume(), nor
+    // replayed. destroyTexture works as for any texture: it erases the entry, requests a redraw
+    // and calls renderer->destroyTexture; while the renderer is unusable (suspended, device-lost
+    // or detached) the call is sent on the next resume(). Returns TextureId::Invalid
+    // (registering nothing) for a non-positive size.
+    TextureId createExternalTexture(TextureDesc desc);
 
     // Paints every window (in windows() order, empty ones included) and calls
     // renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
@@ -267,7 +276,8 @@ public:
     // when the renderer was attached while suspended) it re-creates every registry texture;
     // otherwise it replays only the changes made while suspended: destroyTexture for ids
     // destroyed, createTexture (replacing) for ids created or updated. Untouched textures get
-    // no calls.
+    // no calls. External textures (createExternalTexture) destroyed meanwhile always get their
+    // destroyTexture, also before a full re-upload; they are never re-created.
     void suspend();
     void deviceLost();
     void resume();
@@ -301,6 +311,7 @@ private:
     struct Texture {
         TextureDesc desc;
         std::vector<std::byte> pixels;
+        bool external = false;  // see createExternalTexture: no pixels, never uploaded
     };
     void registerBuiltinTextures();
     void uploadAllTextures();

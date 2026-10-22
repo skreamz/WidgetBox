@@ -112,6 +112,23 @@ struct RendererOptions {
 // creates a texture between acquiring the command buffer and submitting it, because on Vulkan
 // SDL_CreateGPUTexture submits an internal command buffer that can trigger memory defragmentation.
 //
+// External textures: a host (an editor viewport, say) can render into its own SDL_GPUTexture
+// and have widgets draw it with Painter::image, under an id from registerExternal().
+//   - Requirements: the texture is created on device(), as a 2D texture with
+//     SDL_GPU_TEXTUREUSAGE_SAMPLER. It is sampled in TextureRGBA mode, the same as the renderer's
+//     own RGBA8 textures after upload, so its contents must be premultiplied and sRGB-encoded,
+//     in a non-sRGB format (R8G8B8A8_UNORM, say). If the host renders into it in the same
+//     command buffer, it must do so before Context::render(); SDL_GPU orders the passes within
+//     one command buffer.
+//   - Destruction rule: before SDL_ReleaseGPUTexture, the host calls ctx.destroyTexture(id) (or
+//     setExternalTexture(id, nullptr) to keep the id). Frames already submitted are safe,
+//     because SDL defers the release until they finish. Releasing a texture that is still bound
+//     and then rendering is undefined: the renderer holds a raw pointer it cannot validate. An
+//     unbound id is skipped like any unknown texture.
+//   - The renderer never releases an external texture, not even in ~Renderer, and never creates
+//     one (gpuTexturesCreated() does not count it). Context::deviceLost() and resume() never
+//     touch externals; after a real device loss the host re-binds.
+//
 // Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
 // SDL_GetError(); render() never throws on them.
 class Renderer final : public RendererBackend {
@@ -124,8 +141,9 @@ public:
     // Null (with SDL_SetError) if no device can be created or it supports no embedded shader format.
     static std::unique_ptr<Renderer> createOwning(const RendererOptions& options = {});
 
-    // Releases every GPU object the renderer created; never a borrowed device or targets. An owning
-    // renderer also waits for the GPU to go idle, releases the claimed windows and destroys its device.
+    // Releases every GPU object the renderer created; never a borrowed device, targets or external
+    // textures. An owning renderer also waits for the GPU to go idle, releases the claimed windows
+    // and destroys its device.
     ~Renderer() override;
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
@@ -152,6 +170,18 @@ public:
     // How many GPU textures createTexture() has created (successful SDL_CreateGPUTexture calls),
     // for tests and diagnostics.
     std::uint64_t gpuTexturesCreated() const;
+
+    // External textures (see above). registerExternal registers `texture` with
+    // ctx.createExternalTexture({width, height, RGBA8}) and binds it under the new id; it returns
+    // TextureId::Invalid (with SDL_SetError) for a null texture or a non-positive size.
+    TextureId registerExternal(Context& ctx, SDL_GPUTexture* texture, int width, int height);
+    // Binds `texture` under `id`, replacing and releasing a texture the renderer created under
+    // `id` (and dropping its queued uploads); null unbinds. Ignores TextureId::Invalid and
+    // TextureId{1} (with SDL_SetError). destroyTexture(id) and createTexture(id, ...) unbind it.
+    void setExternalTexture(TextureId id, SDL_GPUTexture* texture);
+    // Whether a host texture is bound under `id`. textureCount() and hasTexture() count only
+    // the textures the renderer created.
+    bool hasExternalTexture(TextureId id) const;
 
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;

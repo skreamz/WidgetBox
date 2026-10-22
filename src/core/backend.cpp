@@ -17,7 +17,8 @@ void Context::registerBuiltinTextures() {
 
 void Context::uploadAllTextures() {
     if (!rendererUsable()) return;
-    for (const auto& [id, t] : textures_) renderer_->createTexture(id, t.desc, t.pixels);
+    for (const auto& [id, t] : textures_)
+        if (!t.external) renderer_->createTexture(id, t.desc, t.pixels);
 }
 
 void Context::setRenderer(RendererBackend* r) {
@@ -63,9 +64,16 @@ TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pi
     return id;
 }
 
+TextureId Context::createExternalTexture(TextureDesc desc) {
+    if (desc.width <= 0 || desc.height <= 0) return TextureId::Invalid;
+    auto id = static_cast<TextureId>(nextTexture_++);
+    textures_[id] = {desc, {}, true};
+    return id;
+}
+
 void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) {
     auto it = textures_.find(id);
-    if (it == textures_.end()) return;
+    if (it == textures_.end() || it->second.external) return;
     Texture& t = it->second;
     if (x < 0 || y < 0 || w <= 0 || h <= 0) return;
     // 64-bit sums: the ints are only known to be non-negative here.
@@ -84,10 +92,18 @@ void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<
 }
 
 void Context::destroyTexture(TextureId id) {
-    if (id == kBuiltinWhite || textures_.erase(id) == 0) return;
+    if (id == kBuiltinWhite) return;
+    const auto it = textures_.find(id);
+    if (it == textures_.end()) return;
+    const bool external = it->second.external;
+    textures_.erase(it);
     requestRedraw();
     if (rendererUsable()) {
         renderer_->destroyTexture(id);
+    } else if (external) {
+        // The host may have bound it on the renderer at any time, even within this suspension,
+        // and a full re-upload would not unbind it: resume() always sends the destroy.
+        orphanedTextures_.insert(id);
     } else if (suspended_) {
         staleTextures_.erase(id);
         if (static_cast<std::uint32_t>(id) < firstSuspendedTexture_) orphanedTextures_.insert(id);
@@ -163,12 +179,12 @@ void Context::resume() {
     auto stale = std::exchange(staleTextures_, {});
     auto orphaned = std::exchange(orphanedTextures_, {});
     requestRedraw();
+    if (!rendererUsable()) return;
+    for (TextureId id : orphaned) renderer_->destroyTexture(id);
     if (fullUpload) {
         uploadAllTextures();
         return;
     }
-    if (!rendererUsable()) return;
-    for (TextureId id : orphaned) renderer_->destroyTexture(id);
     for (TextureId id : stale)
         if (auto it = textures_.find(id); it != textures_.end() && rendererUsable())
             renderer_->createTexture(id, it->second.desc, it->second.pixels);

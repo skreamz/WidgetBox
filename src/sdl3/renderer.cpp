@@ -109,6 +109,26 @@ void Renderer::updateTexture(TextureId id, int x, int y, int w, int h, std::span
 
 void Renderer::destroyTexture(TextureId id) { core_->destroyTexture(id); }
 
+void Renderer::setExternalTexture(TextureId id, SDL_GPUTexture* texture) {
+  if (id == TextureId::Invalid || id == TextureId{1}) {
+    SDL_SetError("wb::sdl3: setExternalTexture needs a user texture id (not Invalid or 1)");
+    return;
+  }
+  core_->setExternal(id, texture);
+}
+
+bool Renderer::hasExternalTexture(TextureId id) const { return core_->hasExternal(id); }
+
+TextureId Renderer::registerExternal(Context& ctx, SDL_GPUTexture* texture, int width, int height) {
+  if (!texture || width <= 0 || height <= 0) {
+    SDL_SetError("wb::sdl3: registerExternal needs a texture and a positive size");
+    return TextureId::Invalid;
+  }
+  const TextureId id = ctx.createExternalTexture({width, height, PixelFormat::RGBA8});
+  setExternalTexture(id, texture);
+  return id;
+}
+
 void Renderer::render(std::span<const FrameOutput> frames) {
   if (owning_) {
     renderOwning(frames);
