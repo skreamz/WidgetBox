@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 
 namespace wb {
 
@@ -75,6 +76,7 @@ Context::~Context() {
     }
     pendingWidgets_.clear();
     pendingWindows_.clear();
+    timers_.clear();
     // The provider may destroy its textures here, so it must die while textures_ is alive.
     // renderer_ is already null, so destroyTexture never reaches the backend.
     fonts_.reset();
@@ -142,12 +144,40 @@ void Context::post(std::function<void()> job) {
     if (!job) return;
     std::lock_guard lock(postMutex_);
     postQueue_.push_back(std::move(job));
+    if (wakeHook_) wakeHook_();
+}
+
+void Context::setWakeHook(std::function<void()> hook) {
+    std::lock_guard lock(postMutex_);
+    wakeHook_ = std::move(hook);
+}
+
+TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
+    if (!fn || delaySeconds == std::numeric_limits<double>::infinity()) return TimerId::Invalid;
+    if (!(delaySeconds > 0)) delaySeconds = 0;  // NaN and negative
+    auto seq = nextTimerSeq_++;
+    auto id = static_cast<TimerId>(seq);
+    timers_.push_back({id, time_ + delaySeconds, seq, std::move(fn)});
+    return id;
+}
+
+void Context::cancelTimer(TimerId id) {
+    if (id == TimerId::Invalid) return;
+    std::erase_if(timers_, [&](const Timer& t) { return t.id == id; });
+}
+
+std::optional<double> Context::timeUntilNextTimer() const {
+    if (timers_.empty()) return std::nullopt;
+    double due = timers_.front().due;
+    for (const Timer& t : timers_) due = std::min(due, t.due);
+    return std::max(0.0, due - time_);
 }
 
 void Context::update(double dtSeconds) {
     if (draining_) return;
     struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
     draining_ = true;
+    if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
     routeEvents();
     {
         // Leaving this scope flushes deferred removals, before layout runs.
@@ -165,6 +195,21 @@ void Context::update(double dtSeconds) {
             postQueue_.insert(postQueue_.begin(), std::make_move_iterator(jobs.begin() + static_cast<std::ptrdiff_t>(i) + 1),
                               std::make_move_iterator(jobs.end()));
             throw;
+        }
+        // Timers added while this loop runs have seq >= seqAtStart and wait for the next update.
+        const std::uint64_t seqAtStart = nextTimerSeq_;
+        for (;;) {
+            auto best = timers_.end();
+            for (auto it = timers_.begin(); it != timers_.end(); ++it) {
+                if (it->due > time_ || it->seq >= seqAtStart) continue;
+                if (best == timers_.end() || it->due < best->due ||
+                    (it->due == best->due && it->seq < best->seq))
+                    best = it;
+            }
+            if (best == timers_.end()) break;
+            auto fn = std::move(best->fn);
+            timers_.erase(best);
+            fn();
         }
     }
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);

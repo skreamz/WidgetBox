@@ -1,9 +1,11 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <utility>
@@ -119,6 +121,8 @@ private:
     void setFocusVisible(bool v);
 };
 
+enum class TimerId : std::uint64_t { Invalid = 0 };
+
 class Context {
 public:
     Context();
@@ -132,10 +136,30 @@ public:
     std::span<Window* const> windows() const { return windowPtrs_; }
 
     // Thread-safe. Jobs run on the next update(), never during the drain that queued them.
+    // After queuing a non-empty job, post() calls the wake hook (see setWakeHook).
     void post(std::function<void()> job);
-    // A re-entrant update() (called from a job) does nothing. If a job throws, the exception
-    // propagates and the jobs not yet run go back to the front of the queue.
+    // UI thread only. The hook runs on the posting thread, while the post lock is held, so it
+    // must be cheap and thread-safe and must not call post(). A null hook means no calls.
+    void setWakeHook(std::function<void()> hook);
+    // Order inside update(): route events, posted jobs, timers, styles, layout. A re-entrant
+    // update() (called from a job or timer) does nothing. If a job throws, the exception
+    // propagates and the jobs not yet run go back to the front of the queue. Timers run inside
+    // a DispatchGuard; if one throws, the exception propagates and the other due timers stay
+    // queued for the next update().
     void update(double dtSeconds);
+
+    // The sum of the finite, positive dt values passed to update().
+    double time() const { return time_; }
+    // Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
+    // A NaN or negative delay counts as 0. An empty fn or an infinite delay returns Invalid.
+    // Due timers fire in due order, ties by creation order. A timer added by a timer callback
+    // fires no earlier than the next update(). UI thread only. ~Context drops pending timers.
+    TimerId addTimer(double delaySeconds, std::function<void()> fn);
+    // Ignores unknown or already-fired ids.
+    void cancelTimer(TimerId id);
+    // Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers.
+    std::optional<double> timeUntilNextTimer() const;
+    void requestRedraw() { needsRedraw_ = true; }
 
     // Not thread-safe (use post() from other threads). Events are routed in queue order at the
     // start of the next update(), before posted jobs; events queued while routing wait for the
@@ -220,7 +244,6 @@ private:
     bool rendererUsable() const { return renderer_ && !suspended_ && !deviceLost_; }
     void layoutWindows();
     void updateStyles(float dt);
-    void requestRedraw() { needsRedraw_ = true; }
     void deferRemove(Widget& w);
     void forget(Widget& w);  // widget is being destroyed
     void flushDeferred();
@@ -236,6 +259,16 @@ private:
     std::vector<Window*> windowPtrs_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
+    std::function<void()> wakeHook_;  // guarded by postMutex_
+    struct Timer {
+        TimerId id;
+        double due;
+        std::uint64_t seq;
+        std::function<void()> fn;
+    };
+    std::vector<Timer> timers_;
+    std::uint64_t nextTimerSeq_ = 1;
+    double time_ = 0;
     std::vector<std::pair<WindowId, Event>> eventQueue_;
     int dispatchDepth_ = 0;
     bool flushing_ = false;
