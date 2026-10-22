@@ -88,6 +88,10 @@ public:
     virtual void setClipboardText(std::string_view) = 0;
     virtual std::string clipboardText() = 0;
     virtual void setCursor(Cursor) = 0;
+    // Starts or stops text input (the on-screen keyboard on phones) for a window. Window calls it
+    // when focus moves between a widget that accepts text input and one that does not (see
+    // Widget::acceptsTextInput). The default does nothing, so custom backends still compile.
+    virtual void setTextInput(WindowId, bool /*active*/) {}
 };
 
 }  // namespace wb

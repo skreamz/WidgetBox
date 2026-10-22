@@ -129,6 +129,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
             focused_ = nullptr;
             focusAnnounced_ = false;
             ctx_->requestRedraw();
+            syncTextInput(true);
         }
     }
 }

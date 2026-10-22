@@ -85,6 +85,7 @@ struct FakePlatform : PlatformBackend {
     std::vector<WindowDesc> createdDescs;
     std::string clipboard;
     Cursor cursor = Cursor::Arrow;
+    std::vector<std::pair<WindowId, bool>> textInput;  // every setTextInput call, in order
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
@@ -101,6 +102,7 @@ struct FakePlatform : PlatformBackend {
     void setClipboardText(std::string_view t) override { clipboard = t; }
     std::string clipboardText() override { return clipboard; }
     void setCursor(Cursor c) override { cursor = c; }
+    void setTextInput(WindowId id, bool active) override { textInput.emplace_back(id, active); }
 };
 }  // namespace test
 }  // namespace wb

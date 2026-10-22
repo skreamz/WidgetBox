@@ -18,6 +18,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -33,6 +34,10 @@ class Context;
 //   layout units.
 // - Input routing divides pointer and scroll positions by userScale before hit-testing and
 //   dispatch, so widgets always see layout units.
+// - Window::safeInsets() are platform logical units, like size(). Layout divides them by
+//   userScale: with respectSafeArea() the root is arranged in contentRect(), which is
+//   {0, 0, layoutSize()} inset by safeInsets / userScale. The background clear still covers
+//   the whole window.
 // - Painting multiplies layout units by dpiScale * userScale (FrameOutput::scale), and
 //   FrameOutput::pixelSize = size * dpiScale (userScale does not change the window's pixels).
 // - Scales (user and dpi) must be finite and within [1/64, 64]; other values are ignored.
@@ -47,8 +52,20 @@ public:
     WindowId id() const { return id_; }
     Widget& root() { return *rootPtr_; }
     Size size() const { return size_; }  // platform logical units
-    // The space the root lays out in: size() / userScale.
+    // The window's space in layout units: size() / userScale.
     Size layoutSize() const;
+    // The area the window must keep content out of (notches, status and navigation bars), in
+    // platform logical units. NaN and negative components become 0. A no-op when unchanged;
+    // otherwise it invalidates layout and requests a redraw.
+    void setSafeInsets(Insets platformLogical);
+    Insets safeInsets() const { return safeInsets_; }
+    // Whether the root is laid out inside the safe insets (default true). A change invalidates
+    // layout and requests a redraw.
+    void setRespectSafeArea(bool b);
+    bool respectSafeArea() const { return respectSafeArea_; }
+    // The rect the root is arranged in, in layout units: {0, 0, layoutSize()}, inset by
+    // safeInsets / userScale when respectSafeArea().
+    Rect contentRect() const;
     // A no-op when the cleaned size is unchanged.
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
@@ -74,6 +91,11 @@ public:
     void setTitle(std::string title);
     const std::string& title() const { return title_; }
     void setScreenRect(Rect screenLogical);
+
+    // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
+    // focused widget and its ancestors all returned false. Runs inside the event's dispatch
+    // scope, so removals requested by a handler are deferred.
+    Signal<> backRequested;
 
 private:
     friend class Context;
@@ -120,6 +142,9 @@ private:
     void navigateTab(bool backwards);
     void navigateSpatial(Vec2 direction);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
+    // Starts or stops the platform's text input when the focused widget's acceptsTextInput()
+    // differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
+    void syncTextInput(bool silent);
 
     Context* ctx_;
     WindowId id_;
@@ -143,6 +168,9 @@ private:
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
     bool focusVisible_ = false;
+    bool textInputActive_ = false;  // the last state sent to PlatformBackend::setTextInput
+    Insets safeInsets_{};
+    bool respectSafeArea_ = true;
     void setFocusVisible(bool v);
 };
 
@@ -301,6 +329,8 @@ public:
     void suspend();
     void deviceLost();
     void resume();
+    // Between suspend() and resume().
+    bool suspended() const { return suspended_; }
 
     bool dispatching() const { return dispatchDepth_ > 0; }
 

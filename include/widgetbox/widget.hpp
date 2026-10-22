@@ -137,6 +137,9 @@ public:
     virtual void paint(Painter&);
     virtual bool handleEvent(const Event&) { return false; }
     virtual bool focusable() const { return false; }
+    // Whether the widget takes text input while focused. Focusing such a widget starts the
+    // platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
+    virtual bool acceptsTextInput() const { return false; }
 
     // Fires children-first, while the widget is still fully alive (derived parts intact) and
     // already detached from its parent. remove()/destroyWindow() calls made from a handler are

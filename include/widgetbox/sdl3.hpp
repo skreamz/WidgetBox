@@ -278,7 +278,7 @@ public:
     // Returns whether any window's dpi scale or size changed.
     bool syncWindows(Context& ctx);
 
-    void setTextInput(WindowId id, bool active);
+    void setTextInput(WindowId id, bool active) override;
 
     // A thread-safe callable that pushes one wake event unless one is already pending. It runs
     // on the posting thread with no Context lock held, so it calls no Context method other than
