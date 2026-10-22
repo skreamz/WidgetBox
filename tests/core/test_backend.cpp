@@ -658,3 +658,17 @@ TEST_CASE("a deferred-flush error stored while painting is rethrown by paintWind
     CHECK_FALSE(ctx.framePrepared());  // the destroyed window discarded the frame
     CHECK_NOTHROW(ctx.prepareFrame());
 }
+TEST_CASE("prepareFrame rethrows a stored deferred-flush error while suspended") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& det = ctx.createWindow({.detached = true});
+    p.throwOnDestroy = true;
+    {
+        wb::Context::DispatchGuard guard(ctx);
+        ctx.destroyWindow(det);  // deferred: the flush at the guard's end stores the error
+    }
+    CHECK(ctx.windows().empty());
+    ctx.suspend();
+    CHECK_THROWS_AS(ctx.prepareFrame(), std::runtime_error);
+    CHECK_FALSE(ctx.framePrepared());
+    CHECK_NOTHROW(ctx.prepareFrame());
+}

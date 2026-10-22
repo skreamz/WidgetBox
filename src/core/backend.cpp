@@ -111,13 +111,14 @@ std::vector<FrameOutput> Context::paintFrame() {
 void Context::prepareFrame() {
     {
         DispatchGuard guard(*this);  // a window destroyed while painting goes after, and discards the frame
-        if (suspended_ || deviceLost_) return;
-        discardPreparedFrame();
-        auto outputs = paintFrame();
-        preparedIds_.reserve(outputs.size());
-        for (const FrameOutput& o : outputs) preparedIds_.push_back(o.window);
-        prepared_ = std::move(outputs);
-        framePrepared_ = true;
+        if (!suspended_ && !deviceLost_) {
+            discardPreparedFrame();
+            auto outputs = paintFrame();
+            preparedIds_.reserve(outputs.size());
+            for (const FrameOutput& o : outputs) preparedIds_.push_back(o.window);
+            prepared_ = std::move(outputs);
+            framePrepared_ = true;
+        }
     }
     rethrowDeferred();
 }

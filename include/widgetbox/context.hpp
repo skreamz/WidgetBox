@@ -163,7 +163,10 @@ public:
     // UI thread only. The hook runs on the posting thread with no Context lock held; it may call
     // post(); it must be cheap and thread-safe and call no other Context method. A null hook
     // means no calls. An exception thrown by the hook propagates to the poster, and the job
-    // stays queued.
+    // stays queued. A post() already running on another thread may still call the PREVIOUS hook
+    // after setWakeHook returns: the callable itself is kept alive, but nothing it captures by
+    // reference is. Whatever a hook uses must outlive any concurrent post(), so own it through
+    // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
     // Order inside update(): route events, posted jobs, timers, styles, layout. A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
