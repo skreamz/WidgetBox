@@ -83,8 +83,14 @@ private:
     void teardown() noexcept;
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
+    // Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
+    struct PointerKey {
+        PointerType type;
+        std::uint64_t id;
+        friend bool operator==(PointerKey, PointerKey) = default;
+    };
     struct PointerCapture {
-        std::uint64_t pointerId;
+        PointerKey pointer;
         Widget* widget;  // null: dropped; this pointer's events are ignored until its next Down
         std::uint32_t buttons;  // bit set of the buttons held down; the capture ends when it empties
         bool primary;           // button 0 was part of the press: the release may be a click
@@ -97,8 +103,11 @@ private:
     // Offers e to target, then to each ancestor until one returns true.
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
-    std::vector<PointerCapture>::iterator findCapture(std::uint64_t pointerId);
-    void setHover(Widget* w, std::uint64_t pointerId);
+    std::vector<PointerCapture>::iterator findCapture(PointerKey k);
+    // Sets hover_ to w; k becomes the owner, or there is no owner when w is null.
+    void setHover(Widget* w, PointerKey k);
+    // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
+    bool mayHover(PointerKey k) const;
     void refreshPressed(Widget& w);
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.
@@ -125,9 +134,11 @@ private:
     DrawList drawList_;
     Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
     std::unique_ptr<Widget> root_;
-    // One hovered widget per window, set by mouse/pen moves and by touch while down.
+    // One hovered widget per window, set by mouse/pen moves and by touch while down. The
+    // pointer that set it owns it; while the owner holds a live capture, no other pointer
+    // may change it.
     Widget* hover_ = nullptr;
-    std::uint64_t hoverPointer_ = 0;
+    std::optional<PointerKey> hoverOwner_;
     std::vector<PointerCapture> captures_;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted

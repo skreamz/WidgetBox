@@ -453,6 +453,70 @@ TEST_CASE("touch sets hover only while down, touch moves without contact do not 
     CHECK(has(p, wb::Hovered));
 }
 
+TEST_CASE("a second touch never steals hover from a pointer that holds a capture") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    auto& b = place(canvas.add<Probe>(), 100, 0, 200, 100);
+    ctx.update(0);
+    const auto T = wb::PointerType::Touch;
+    pointer(ctx, w, A::Down, {10,10}, T, 1);
+    CHECK(has(a, wb::Hovered));
+    pointer(ctx, w, A::Down, {110,10}, T, 2);
+    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    CHECK(has(b, wb::Pressed));
+    pointer(ctx, w, A::Move, {120,20}, T, 2);
+    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    pointer(ctx, w, A::Up, {10,10}, T, 1);
+    CHECK_FALSE(has(a, wb::Hovered));
+    CHECK(a.activations == 1);
+    pointer(ctx, w, A::Move, {130,30}, T, 2);
+    CHECK(has(b, wb::Hovered));
+    pointer(ctx, w, A::Up, {130,30}, T, 2);
+    CHECK(b.activations == 1);
+    CHECK_FALSE(has(b, wb::Hovered));
+}
+TEST_CASE("mouse moves do not steal hover from a captured touch") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    auto& b = place(canvas.add<Probe>(), 100, 0, 200, 100);
+    ctx.update(0);
+    const auto T = wb::PointerType::Touch;
+    pointer(ctx, w, A::Down, {10,10}, T, 7);
+    pointer(ctx, w, A::Move, {110,10});
+    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    pointer(ctx, w, A::Up, {10,10}, T, 7);
+    CHECK_FALSE(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    pointer(ctx, w, A::Move, {110,10});
+    CHECK(has(b, wb::Hovered));
+}
+TEST_CASE("a touch with pointerId 0 and the mouse keep separate captures and hover") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    auto& b = place(canvas.add<Probe>(), 100, 0, 200, 100);
+    ctx.update(0);
+    const auto T = wb::PointerType::Touch;
+    pointer(ctx, w, A::Down, {10,10});
+    pointer(ctx, w, A::Down, {110,10}, T, 0);
+    CHECK(has(a, wb::Pressed)); CHECK(has(b, wb::Pressed));
+    pointer(ctx, w, A::Up, {110,10}, T, 0);
+    CHECK(b.activations == 1);
+    CHECK(has(a, wb::Pressed));
+    pointer(ctx, w, A::Up, {10,10});
+    CHECK(a.activations == 1);
+}
+TEST_CASE("Leave from a pointer that does not own hover changes nothing") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<Probe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    pointer(ctx, w, A::Down, {10,10}, wb::PointerType::Touch, 3);
+    pointer(ctx, w, A::Leave, {});
+    CHECK(has(a, wb::Hovered));
+}
+
 // ---- Pointer buttons ----
 
 namespace {

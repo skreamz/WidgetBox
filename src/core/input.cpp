@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <optional>
 #include <type_traits>
 
 #include "widgetbox/context.hpp"
@@ -87,17 +88,24 @@ bool Window::dispatch(Widget* target, const Event& e) {
     return false;
 }
 
-std::vector<Window::PointerCapture>::iterator Window::findCapture(std::uint64_t pointerId) {
+std::vector<Window::PointerCapture>::iterator Window::findCapture(PointerKey k) {
     return std::find_if(captures_.begin(), captures_.end(),
-                        [&](const PointerCapture& c) { return c.pointerId == pointerId; });
+                        [&](const PointerCapture& c) { return c.pointer == k; });
 }
 
-void Window::setHover(Widget* w, std::uint64_t pointerId) {
-    hoverPointer_ = pointerId;
+void Window::setHover(Widget* w, PointerKey k) {
+    hoverOwner_ = w ? std::optional(k) : std::nullopt;
     if (hover_ == w) return;
     if (hover_) hover_->setStateFlag(Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(Hovered, true);
+}
+
+bool Window::mayHover(PointerKey k) const {
+    if (!hoverOwner_ || *hoverOwner_ == k) return true;
+    return std::none_of(captures_.begin(), captures_.end(), [&](const PointerCapture& c) {
+        return c.pointer == *hoverOwner_ && c.widget;
+    });
 }
 
 void Window::refreshPressed(Widget& w) {
@@ -107,7 +115,7 @@ void Window::refreshPressed(Widget& w) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
-    if (within(hover_, w)) setHover(nullptr, hoverPointer_);
+    if (within(hover_, w)) setHover(nullptr, {});  // clears the owner too
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
@@ -127,8 +135,8 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
 
 void Window::routePointer(const PointerEvent& e) {
     const bool touch = e.type == PointerType::Touch;
-    const std::uint64_t id = e.pointerId;
-    auto cap = findCapture(id);
+    const PointerKey key{e.type, e.pointerId};
+    auto cap = findCapture(key);
 
     switch (e.action) {
     case PointerAction::Down: {
@@ -148,14 +156,14 @@ void Window::routePointer(const PointerEvent& e) {
             if (old) refreshPressed(*old);
         }
         Widget* target = enabledOrNull(hitTest(e.pos));
-        if (target || !touch) setHover(target, id);
+        if ((target || !touch) && mayHover(key)) setHover(target, key);
         if (!target) return;
-        captures_.push_back({id, target, bit, e.button == 0});
+        captures_.push_back({key, target, bit, e.button == 0});
         refreshPressed(*target);
         if (target->focusable()) {
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.
-            cap = findCapture(id);
+            cap = findCapture(key);
             if (cap == captures_.end() || cap->widget != target || ctx_->removalPending(*target))
                 return;
         }
@@ -167,12 +175,12 @@ void Window::routePointer(const PointerEvent& e) {
             Widget* c = cap->widget;
             if (!c) return;
             // While captured, hover only applies to the capturer.
-            setHover(c->bounds().contains(e.pos) ? c : nullptr, id);
+            if (mayHover(key)) setHover(c->bounds().contains(e.pos) ? c : nullptr, key);
             dispatch(c, e);
             return;
         }
         Widget* target = enabledOrNull(hitTest(e.pos));
-        if (!touch) setHover(target, id);
+        if (!touch && mayHover(key)) setHover(target, key);
         if (target) dispatch(target, e);
         return;
     }
@@ -181,7 +189,7 @@ void Window::routePointer(const PointerEvent& e) {
         if (cap == captures_.end()) {
             if (e.action == PointerAction::Cancel) return;
             Widget* target = enabledOrNull(hitTest(e.pos));
-            if (!touch) setHover(target, id);
+            if (!touch && mayHover(key)) setHover(target, key);
             if (target) dispatch(target, e);
             return;
         }
@@ -197,7 +205,7 @@ void Window::routePointer(const PointerEvent& e) {
         }
         dispatch(c, e);
         // Handlers cannot add or erase captures, but hiding or disabling may have dropped this one.
-        cap = findCapture(id);
+        cap = findCapture(key);
         bool stillCaptured = cap->widget == c;
         if (stillCaptured && e.action == PointerAction::Up && e.button == 0)
             cap->primaryInside = c->bounds().contains(e.pos);
@@ -211,14 +219,14 @@ void Window::routePointer(const PointerEvent& e) {
                 c->activate();
         }
         if (touch) {
-            if (hoverPointer_ == id) setHover(nullptr, id);
-        } else {
-            setHover(enabledOrNull(hitTest(e.pos)), id);
+            if (hoverOwner_ == key) setHover(nullptr, key);
+        } else if (mayHover(key)) {
+            setHover(enabledOrNull(hitTest(e.pos)), key);
         }
         return;
     }
     case PointerAction::Leave:
-        setHover(nullptr, id);
+        if (hoverOwner_ == key) setHover(nullptr, key);
         return;
     }
 }
