@@ -35,6 +35,8 @@ public:
   void destroyTexture(TextureId);
   std::size_t textureCount() const { return textures_.size(); }
   bool hasTexture(TextureId id) const { return textures_.contains(id); }
+  // Successful SDL_CreateGPUTexture calls made by createTexture (not the fallback white texture).
+  std::uint64_t texturesCreated() const { return texturesCreated_; }
 
   // Records the staged uploads and every frame that has a target into `cmd`: one copy pass,
   // then one render pass per frame. Frames whose target is null or has no texture are skipped.
@@ -74,6 +76,7 @@ private:
   Buffer vertices_, indices_;
   SDL_GPUTransferBuffer* transfer_ = nullptr;
   std::uint32_t transferCapacity_ = 0;
+  std::uint64_t texturesCreated_ = 0;
 };
 
 }  // namespace wb::sdl3::detail

@@ -131,6 +131,7 @@ void GpuCore::createTexture(TextureId id, const TextureDesc& desc, std::span<con
   ti.num_levels = 1;
   SDL_GPUTexture* gpu = SDL_CreateGPUTexture(device_, &ti);
   if (!gpu) return;  // SDL_GetError() says why
+  ++texturesCreated_;
   textures_.emplace(id, Texture{desc, gpu});
   uploads_.add(id, desc, 0, 0, desc.width, desc.height, pixels);
 }

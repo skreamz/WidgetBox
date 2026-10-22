@@ -87,17 +87,20 @@ struct RendererOptions {
 // uploads queued for the next frame. The host submits `cmd`; textures and buffers stay alive
 // for command buffers in flight.
 //
-// Known hazard (borrowing mode, Vulkan): Context::render() paints before it calls render(), and
-// painting can create textures (a new glyph atlas page, say) through createTexture(), which calls
-// SDL_CreateGPUTexture. In the order above that happens while the host's `cmd` is acquired and
-// not yet submitted, and SDL's Vulkan backend may then defragment memory used by textures that
-// `cmd` already references. Until this is fixed (tracked for 1c-2), create the textures before
-// acquiring `cmd`: call Context::update(), ctx.fonts().beginFrame() and Context::paintWindow()
-// for every window (this creates any new textures, and the paint inside render() reuses them),
-// then acquire `cmd`, beginFrame(cmd), setTarget() and Context::render(). This narrows the
-// hazard but does not close it: a frame whose glyphs overflow the atlas page limit makes
-// render() evict and create pages again. Owning mode is not affected: it acquires its command
-// buffer only inside render(), after painting.
+// Frame order (borrowing mode): Context::update() -> Context::prepareFrame() -> acquire `cmd` ->
+// the host's own passes -> beginFrame(cmd) -> setTarget() -> Context::render() -> submit `cmd`.
+// Painting can create textures (a new glyph atlas page, say) through createTexture(), which calls
+// SDL_CreateGPUTexture. On Vulkan that submits an internal command buffer and can defragment
+// memory that textures referenced by `cmd` use, so no texture may be created while `cmd` is open.
+// prepareFrame() paints every window, which runs the font provider's beginFrame() (atlas
+// eviction) and creates every texture the frame needs, before `cmd` exists; render() after it
+// paints nothing and creates no texture. Hosts that call only Context::paintWindow() instead
+// must call ctx.fonts().beginFrame() once per frame first, and paint before acquiring `cmd`.
+// The old order (beginFrame(cmd) -> Context::render() with no prepareFrame()) still works: a
+// texture created while `cmd` is open is still created, so the frame draws, but the renderer
+// logs one SDL_LOG_CATEGORY_GPU warning naming Context::prepareFrame(). render() itself (the
+// recording) creates only buffers, transfer buffers and pipelines, which never submit.
+// Owning mode is not affected: it acquires its command buffer only inside render(), after painting.
 //
 // Owning mode (createOwning): the renderer creates the SDL_GPUDevice and owns the whole frame.
 // The host registers each SDL window with claimWindow(); render() then acquires one command
@@ -146,6 +149,9 @@ public:
 
     std::size_t textureCount() const;
     bool hasTexture(TextureId id) const;
+    // How many GPU textures createTexture() has created (successful SDL_CreateGPUTexture calls),
+    // for tests and diagnostics.
+    std::uint64_t gpuTexturesCreated() const;
 
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
@@ -160,6 +166,7 @@ private:
     std::unique_ptr<detail::GpuCore> core_;
     bool owning_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
+    bool warnedLateTexture_ = false;  // the old-frame-order warning is logged once
     std::map<WindowId, RenderTarget> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
 };
