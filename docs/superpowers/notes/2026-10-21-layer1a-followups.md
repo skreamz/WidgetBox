@@ -68,3 +68,34 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
   - The small-radius stroke test only checks finiteness.
   - There is no test for skin lerp or `setTheme(nullptr)`.
 - Color tests live in test_geometry.cpp.
+
+## From the 1b reviews (assigned to later plans)
+
+### 1c (SDL3 backend and run modes)
+- `Effect::Textured` covers both RGBA8 and R8 (coverage) textures. Either the backend picks the shader from each texture's format, or a separate `Effect::Coverage` is added. SDL_GPU has no swizzle.
+- `updateTexture` is called once per glyph during painting. The backend must stage these uploads and record the copy pass before the render pass.
+- The page-0 re-zero on eviction is a 1 MB upload that can happen while the previous frame is still in flight. Use `cycle=true`.
+- Embedded-mode docs: hosts that only call `paintWindow` must call `ctx.fonts().beginFrame()` once per frame.
+- Packaging:
+  - install/export and `find_package` (spec §5), including the PRIVATE freetype/wb_harfbuzz targets.
+  - With `BUILD_SHARED_LIBS=ON`, Windows DLLs have no exports.
+  - MinGW `-mbig-obj` is untested.
+- Atlas edge tests: 1×1, w == page−2/page−1, short coverage span, and checking the border on all 4 sides.
+
+### 1d (mobile)
+- Tests for eviction while suspended, and that every texture is still live after an eviction.
+
+### 1e (widget set and theme files)
+- TextField needs a caret and hit-test API on `FontProvider`: line ranges, and the caret x for every cluster, including spaces and trailing spaces, which layout drops. Never use `measure(prefix)` for this.
+  - The HarfBuzz path emits glyphs for interior spaces and MonoTestFont doesn't, so don't rely on either behaviour.
+  - Real tab stops are also needed. Today a tab is a fixed 4 × space advance.
+- Any widget-level GlyphRun cache must be invalidated on atlas eviction. Consider adding a generation counter.
+- Make `maxPages` adaptive. Eviction thrashes when one frame's working set exceeds it.
+- Nine-slice: tests for adjacent cells meeting, shrink, and fractional scales. Borders shift by ±1 px with no uv adjustment.
+- Painter test gaps: SdfText passthrough, the A,B,A page pattern, and a short pages array.
+- `WidgetState | int` yields `int` (asymmetric).
+
+### Small, whenever convenient
+- `-Wno-#warnings` on the test targets has no explanatory comment.
+- A shrink that only reduces a glyph to fit a page (px ≤ maxRasterPx) keeps 4 subpixel buckets, which only wastes atlas space.
+- A zero-width control character prevents trailing-space trimming.
