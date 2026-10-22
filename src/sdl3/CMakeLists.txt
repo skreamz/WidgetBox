@@ -23,6 +23,7 @@ endforeach()
 
 # Later tasks add .cpp files here.
 add_library(widgetbox_sdl3 STATIC
+  draw_plan.cpp
   events.cpp
   shaders.cpp
   ${_wb_shader_sources})
