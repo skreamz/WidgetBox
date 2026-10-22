@@ -29,6 +29,32 @@ namespace detail {
 class GpuCore;
 }
 
+// Pointer id bits for touch and pen streams (see the conventions in event.hpp).
+inline constexpr std::uint64_t kTouchPointerBit = 1ull << 63, kPenPointerBit = 1ull << 62;
+
+// What translateEvent needs to know about the window an SDL event belongs to.
+struct WindowInfo {
+    WindowId id;
+    float toLogical;   // SDL window coordinates -> platform logical units
+    Size logicalSize;  // the window's size in platform logical units
+};
+
+struct Translated {
+    WindowId window;
+    Event event;
+};
+
+// Pure SDL event -> WidgetBox event mapping; it makes no SDL calls. `lookup` maps an SDL window id
+// to its WindowInfo (nullopt: unknown window, the event is dropped). lookup(0) means "the window
+// that receives gamepad events". Returns nullopt for events with no mapping, for events of
+// unknown windows, and for mouse or touch events SDL synthesizes from touch, pen or mouse
+// (SDL_TOUCH_MOUSEID, SDL_PEN_MOUSEID, SDL_MOUSE_TOUCHID, SDL_PEN_TOUCHID).
+std::optional<Translated> translateEvent(const SDL_Event& e,
+                                         const std::function<std::optional<WindowInfo>(SDL_WindowID)>& lookup);
+Key keyFromSdl(SDL_Keycode k);
+Modifiers modsFromSdl(SDL_Keymod m);
+std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 sdlGamepadButton);
+
 // Where one window's frame is drawn. `width` and `height` are the texture's size in pixels; they
 // (not FrameOutput::pixelSize) set the viewport and clamp the scissor. A null texture skips the window;
 // a zero size draws nothing, but a `clear` target is still cleared. `clear` clears to `clearColor` (even for an empty draw list); otherwise
@@ -176,7 +202,12 @@ public:
     Uint32 wakeEventType() const;
 
     // Handles one SDL event. Returns true if it was consumed. The wake event clears the pending
-    // flag so the next post pushes a new one.
+    // flag so the next post pushes a new one. Window events re-sync (pixel size, display scale),
+    // request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
+    // gamepad (a failed open is ignored); everything translateEvent maps is queued with
+    // ctx.queueEvent. Lifecycle: DID_ENTER_BACKGROUND suspends and WILL_ENTER_FOREGROUND resumes
+    // the context. An SDL event watch also records those two events (it must not touch the
+    // Context), and the next processEvent call, for any event, applies the recorded state first.
     bool processEvent(Context& ctx, const SDL_Event& e);
 
     std::function<void(WindowId, SDL_Window*)> onWindowCreated, onWindowDestroying;
@@ -206,6 +237,9 @@ private:
         std::atomic<Uint32> type{0};
     };
 
+    static bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e);
+    std::optional<WindowInfo> lookupWindow(Context& ctx, SDL_WindowID id) const;
+
     SDL_Window* makeWindow(const std::string& title, Size logical, bool shown, float& factor);
     void forget(std::map<WindowId, Entry>::iterator it, bool swallow = false);
 
@@ -214,6 +248,8 @@ private:
     std::map<Cursor, SDL_Cursor*> cursors_;
     std::map<SDL_JoystickID, SDL_Gamepad*> gamepads_;
     std::shared_ptr<WakeState> wake_;
+    // Latest lifecycle state seen by the event watch: 0 none, 1 background, 2 foreground.
+    std::atomic<int> lifecycle_{0};
 };
 
 }  // namespace wb::sdl3

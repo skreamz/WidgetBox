@@ -40,9 +40,24 @@ Window* findWindow(Context& ctx, WindowId id) {
 
 }  // namespace
 
-Platform::Platform() : wake_(std::make_shared<WakeState>()) { wake_->type = SDL_RegisterEvents(1); }
+Platform::Platform() : wake_(std::make_shared<WakeState>()) {
+  wake_->type = SDL_RegisterEvents(1);
+  SDL_AddEventWatch(&Platform::lifecycleWatch, this);
+}
+
+// May run on any thread, inside SDL_PushEvent (under Context's post lock when the wake hook
+// pushes): it only records the state and never calls a Context method.
+bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
+  auto* self = static_cast<Platform*>(userdata);
+  if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
+    self->lifecycle_ = 1;
+  else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
+    self->lifecycle_ = 2;
+  return true;
+}
 
 Platform::~Platform() {
+  SDL_RemoveEventWatch(&Platform::lifecycleWatch, this);
   while (!windows_.empty()) forget(windows_.begin(), true);
   for (auto& [id, g] : gamepads_) SDL_CloseGamepad(g);
   for (auto& [c, cur] : cursors_)
@@ -161,12 +176,57 @@ std::function<void()> Platform::wakeHook() {
 
 Uint32 Platform::wakeEventType() const { return wake_->type; }
 
-bool Platform::processEvent(Context&, const SDL_Event& e) {
+std::optional<WindowInfo> Platform::lookupWindow(Context& ctx, SDL_WindowID id) const {
+  std::optional<WindowId> wid;
+  if (id == 0) {
+    // Gamepad events go to the focused window, else the first mapped one.
+    if (SDL_Window* focus = SDL_GetKeyboardFocus()) wid = windowId(SDL_GetWindowID(focus));
+    if (!wid && !windows_.empty()) wid = windows_.begin()->first;
+  } else {
+    wid = windowId(id);
+  }
+  if (!wid) return std::nullopt;
+  const Window* w = findWindow(ctx, *wid);
+  if (!w) return std::nullopt;
+  return WindowInfo{*wid, windows_.at(*wid).factor, w->size()};
+}
+
+bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
+  // Apply what the event watch recorded since the last call.
+  switch (lifecycle_.exchange(0)) {
+    case 1: ctx.suspend(); break;
+    case 2: ctx.resume(); break;
+    default: break;
+  }
   if (e.type == wake_->type.load()) {
     wake_->pending = false;
     return true;
   }
-  return false;
+  switch (e.type) {
+    case SDL_EVENT_DID_ENTER_BACKGROUND: ctx.suspend(); return true;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: ctx.resume(); return true;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: syncWindows(ctx); return true;
+    case SDL_EVENT_WINDOW_EXPOSED: ctx.requestRedraw(); return true;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+      if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);
+      return true;
+    case SDL_EVENT_GAMEPAD_ADDED:
+      if (!gamepads_.count(e.gdevice.which))
+        if (SDL_Gamepad* g = SDL_OpenGamepad(e.gdevice.which)) gamepads_[e.gdevice.which] = g;
+      return true;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+      if (auto it = gamepads_.find(e.gdevice.which); it != gamepads_.end()) {
+        SDL_CloseGamepad(it->second);
+        gamepads_.erase(it);
+      }
+      return true;
+    default: break;
+  }
+  auto t = translateEvent(e, [&](SDL_WindowID id) { return lookupWindow(ctx, id); });
+  if (!t) return false;
+  ctx.queueEvent(t->window, std::move(t->event));
+  return true;
 }
 
 bool Platform::supportsMultipleWindows() const {
