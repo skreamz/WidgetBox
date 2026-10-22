@@ -2,15 +2,21 @@
 #pragma once
 
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include <SDL3/SDL.h>
 
 #include "widgetbox/backend.hpp"
+#include "widgetbox/context.hpp"
 
 namespace wb::sdl3 {
 
@@ -118,6 +124,88 @@ private:
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     std::map<WindowId, RenderTarget> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
+};
+
+// SDL3 platform: windows, clipboard, cursors, text input, DPI sync and the coalesced wake event.
+// Requires SDL_INIT_VIDEO to be initialised and outlive the Platform. It has no Context member:
+// methods take the Context they act on. UI thread only, except wakeHook()'s callable.
+//
+// Units: platform logical units = SDL window coordinates x pixelDensity / displayScale
+// (toLogicalFactor). Each mapped window caches that factor; syncWindows refreshes it.
+//
+// Teardown order: onWindowDestroying fires BEFORE SDL_DestroyWindow for every mapped window
+// (owned or attached), so a renderer can releaseWindow() while the SDL window is still alive.
+class Platform final : public PlatformBackend {
+public:
+    // Registers the wake event type with SDL_RegisterEvents(1).
+    Platform();
+    // Fires onWindowDestroying for each mapped window, destroys the owned ones, closes open
+    // gamepads and frees cached cursors. Host windows from attachWindow are never destroyed.
+    ~Platform() override;
+    Platform(const Platform&) = delete;
+    Platform& operator=(const Platform&) = delete;
+
+    // Creates an owned SDL window (HIDDEN | RESIZABLE | HIGH_PIXEL_DENSITY) for `w`, titled
+    // w.title(), sized w.size() converted with the primary display's content scale. Null (with
+    // the SDL error kept) on failure. Does not fire onWindowCreated.
+    SDL_Window* openWindow(Window& w);
+    // Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping.
+    void attachWindow(Window& w, SDL_Window* host);
+    // Forgets the mapping (firing onWindowDestroying first) and destroys the window if owned.
+    void detachWindow(WindowId id);
+    SDL_Window* sdlWindow(WindowId id) const;
+    std::optional<WindowId> windowId(SDL_WindowID id) const;
+
+    // For every mapping whose context window exists: setDpiScale(display scale) and
+    // resize(pixel size / dpi) when the values changed, and refresh the cached factor. Mappings
+    // whose context window is gone are dropped as detachWindow does.
+    void syncWindows(Context& ctx);
+
+    void setTextInput(WindowId id, bool active);
+
+    // A thread-safe callable that pushes one wake event unless one is already pending. It runs
+    // under Context's post lock, so it calls no Context method. It shares state with this
+    // Platform and stays safe to call after the Platform is gone (it then pushes an event
+    // nobody reads, which SDL discards).
+    std::function<void()> wakeHook();
+    Uint32 wakeEventType() const;
+
+    // Handles one SDL event. Returns true if it was consumed. The wake event clears the pending
+    // flag so the next post pushes a new one.
+    bool processEvent(Context& ctx, const SDL_Event& e);
+
+    std::function<void(WindowId, SDL_Window*)> onWindowCreated, onWindowDestroying;
+    std::function<void(WindowId)> onCloseRequested;
+
+    bool supportsMultipleWindows() const override;
+    // Creates an owned, shown window and fires onWindowCreated.
+    void createWindow(WindowId id, const WindowDesc& desc) override;
+    void destroyWindow(WindowId id) override;
+    void setWindowRect(WindowId id, Rect screenLogical) override;
+    void setWindowTitle(WindowId id, std::string_view title) override;
+    void setClipboardText(std::string_view text) override;
+    std::string clipboardText() override;
+    void setCursor(Cursor c) override;
+
+private:
+    struct Entry {
+        SDL_Window* window = nullptr;
+        bool owned = false;
+        float factor = 1.0f;
+    };
+    struct WakeState {
+        std::atomic<bool> pending{false};
+        std::atomic<Uint32> type{0};
+    };
+
+    SDL_Window* makeWindow(const std::string& title, Size logical, bool shown, float& factor);
+    void forget(std::map<WindowId, Entry>::iterator it);
+
+    std::map<WindowId, Entry> windows_;
+    std::map<SDL_WindowID, WindowId> bySdlId_;
+    std::map<Cursor, SDL_Cursor*> cursors_;
+    std::map<SDL_JoystickID, SDL_Gamepad*> gamepads_;
+    std::shared_ptr<WakeState> wake_;
 };
 
 }  // namespace wb::sdl3
