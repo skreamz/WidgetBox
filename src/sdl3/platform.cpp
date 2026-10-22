@@ -1,0 +1,318 @@
+#include <widgetbox/sdl3.hpp>
+
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+#include "platform_math.hpp"
+
+namespace wb::sdl3 {
+
+namespace {
+
+float primaryContentScale() {
+  const float s = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+  return (std::isfinite(s) && s > 0.0f) ? s : 1.0f;
+}
+
+SDL_SystemCursor systemCursor(PlatformBackend::Cursor c) {
+  switch (c) {
+    case PlatformBackend::Cursor::Arrow: return SDL_SYSTEM_CURSOR_DEFAULT;
+    case PlatformBackend::Cursor::IBeam: return SDL_SYSTEM_CURSOR_TEXT;
+    case PlatformBackend::Cursor::Hand: return SDL_SYSTEM_CURSOR_POINTER;
+    case PlatformBackend::Cursor::ResizeH: return SDL_SYSTEM_CURSOR_EW_RESIZE;
+    case PlatformBackend::Cursor::ResizeV: return SDL_SYSTEM_CURSOR_NS_RESIZE;
+    case PlatformBackend::Cursor::Move: return SDL_SYSTEM_CURSOR_MOVE;
+  }
+  return SDL_SYSTEM_CURSOR_DEFAULT;
+}
+
+float factorOf(SDL_Window* w) {
+  return toLogicalFactor(SDL_GetWindowPixelDensity(w), SDL_GetWindowDisplayScale(w));
+}
+
+Window* findWindow(Context& ctx, WindowId id) {
+  for (Window* w : ctx.windows())
+    if (w->id() == id) return w;
+  return nullptr;
+}
+
+}  // namespace
+
+Platform::Platform() : wake_(std::make_shared<WakeState>()) {
+  wake_->type = SDL_RegisterEvents(1);
+  // Without the watch, background/foreground still arrive through processEvent, only later.
+  if (!SDL_AddEventWatch(&Platform::lifecycleWatch, this))
+    SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::sdl3: SDL_AddEventWatch failed: %s", SDL_GetError());
+}
+
+// May run on any thread, inside SDL_PushEvent (under Context's post lock when the wake hook
+// pushes): it only records the state and never calls a Context method.
+bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
+  auto* self = static_cast<Platform*>(userdata);
+  if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
+    self->lifecycle_ = kBackground;
+  else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
+    self->lifecycle_ = kForeground;
+  return true;
+}
+
+Platform::~Platform() {
+  SDL_RemoveEventWatch(&Platform::lifecycleWatch, this);
+  while (!windows_.empty()) forget(windows_.begin(), true);
+  for (auto& [id, g] : gamepads_) SDL_CloseGamepad(g);
+  for (auto& [c, cur] : cursors_)
+    if (cur) SDL_DestroyCursor(cur);
+}
+
+SDL_Window* Platform::makeWindow(const std::string& title, Size logical, bool shown, float& factor) {
+  const float scale = primaryContentScale();
+  SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+  if (!shown) flags |= SDL_WINDOW_HIDDEN;
+  SDL_Window* s = SDL_CreateWindow(title.c_str(), detail::sdlCoord(logical.w, 1.0f / scale), detail::sdlCoord(logical.h, 1.0f / scale), flags);
+  if (!s) return nullptr;
+  // The pixel density is only known once the window exists: correct the size if the first guess
+  // (density 1) was off, so that coords x factor = the requested logical size.
+  factor = factorOf(s);
+  const int cw = detail::sdlCoord(logical.w, factor), ch = detail::sdlCoord(logical.h, factor);
+  int gw = 0, gh = 0;
+  SDL_GetWindowSize(s, &gw, &gh);
+  if (gw != cw || gh != ch) SDL_SetWindowSize(s, cw, ch);
+  return s;
+}
+
+SDL_Window* Platform::openWindow(Window& w) {
+  float factor = 1.0f;
+  SDL_Window* s = makeWindow(w.title(), w.size(), false, factor);
+  if (!s) return nullptr;
+  if (windows_.count(w.id())) detachWindow(w.id());
+  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false});
+  return s;
+}
+
+void Platform::attachWindow(Window& w, SDL_Window* host) {
+  if (!host) return;
+  if (windows_.count(w.id())) detachWindow(w.id());
+  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false});
+}
+
+void Platform::map(WindowId id, const Entry& e) {
+  windows_[id] = e;
+  bySdlId_[e.sdlId] = id;
+}
+
+void Platform::forget(std::map<WindowId, Entry>::iterator it, bool swallow) {
+  const WindowId id = it->first;
+  const Entry e = it->second;
+  bySdlId_.erase(e.sdlId);
+  windows_.erase(it);
+  // The renderer must release the window while SDL still owns it.
+  // A throwing callback still gets the SDL window destroyed: rethrown, or swallowed when
+  // swallow is set (destructor).
+  try {
+    if (onWindowDestroying) onWindowDestroying(id, e.window);
+  } catch (...) {
+    if (e.owned) SDL_DestroyWindow(e.window);
+    if (swallow) return;
+    throw;
+  }
+  if (e.owned) SDL_DestroyWindow(e.window);
+}
+
+void Platform::detachWindow(WindowId id) {
+  auto it = windows_.find(id);
+  if (it != windows_.end()) forget(it);
+}
+
+SDL_Window* Platform::sdlWindow(WindowId id) const {
+  auto it = windows_.find(id);
+  return it == windows_.end() ? nullptr : it->second.window;
+}
+
+std::optional<WindowId> Platform::windowId(SDL_WindowID id) const {
+  auto it = bySdlId_.find(id);
+  if (it == bySdlId_.end()) return std::nullopt;
+  return it->second;
+}
+
+bool Platform::syncWindows(Context& ctx) {
+  std::vector<WindowId> gone;
+  bool changed = false;
+  for (auto& [id, e] : windows_) {
+    Window* w = findWindow(ctx, id);
+    if (!w) {
+      gone.push_back(id);
+      continue;
+    }
+    const float scale = SDL_GetWindowDisplayScale(e.window);
+    if (std::isfinite(scale) && scale > 0.0f) {
+      const float dpi = w->dpiScale();
+      const Size size = w->size();
+      if (dpi != scale) w->setDpiScale(scale);
+      int pw = 0, ph = 0;
+      if (SDL_GetWindowSizeInPixels(e.window, &pw, &ph)) detail::resizeToPixels(*w, pw, ph);
+      changed |= w->dpiScale() != dpi || w->size().w != size.w || w->size().h != size.h;
+    }
+    e.factor = factorOf(e.window);
+  }
+  for (WindowId id : gone) detachWindow(id);
+  return changed;
+}
+
+void Platform::setTextInput(WindowId id, bool active) {
+  SDL_Window* s = sdlWindow(id);
+  if (!s) return;
+  if (active)
+    SDL_StartTextInput(s);
+  else
+    SDL_StopTextInput(s);
+}
+
+std::function<void()> Platform::wakeHook() {
+  return [st = wake_] {
+    const Uint32 type = st->type.load();
+    if (type == 0) return;
+    if (st->pending.exchange(true)) return;
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = type;
+    if (!SDL_PushEvent(&ev)) st->pending = false;
+  };
+}
+
+Uint32 Platform::wakeEventType() const { return wake_->type; }
+
+std::optional<WindowInfo> Platform::lookupWindow(Context& ctx, SDL_WindowID id) const {
+  std::optional<WindowId> wid;
+  if (id == 0) {
+    // Gamepad events go to the focused window, else the first mapped one.
+    if (SDL_Window* focus = SDL_GetKeyboardFocus()) wid = windowId(SDL_GetWindowID(focus));
+    if (!wid && !windows_.empty()) wid = windows_.begin()->first;
+  } else {
+    wid = windowId(id);
+  }
+  if (!wid) return std::nullopt;
+  const Window* w = findWindow(ctx, *wid);
+  if (!w) return std::nullopt;
+  return WindowInfo{*wid, windows_.at(*wid).factor, w->size()};
+}
+
+void Platform::applyLifecycle(Context& ctx, int state) {
+  if (state == kBackground)
+    ctx.suspend();
+  else if (state == kForeground)
+    ctx.resume();
+}
+
+bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
+  // Apply what the event watch recorded since the last call.
+  applyLifecycle(ctx, lifecycle_.exchange(0));
+  if (e.type == wake_->type.load()) {
+    wake_->pending = false;
+    return true;
+  }
+  switch (e.type) {
+    case SDL_EVENT_DID_ENTER_BACKGROUND: applyLifecycle(ctx, kBackground); return true;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: applyLifecycle(ctx, kForeground); return true;
+    case SDL_EVENT_WINDOW_DESTROYED:
+      // Only a window destroyed behind the Platform's back is still mapped (a host window
+      // destroyed without detachWindow). Its handle is gone, so drop the mapping without
+      // onWindowDestroying.
+      if (auto it = bySdlId_.find(e.window.windowID); it != bySdlId_.end()) {
+        windows_.erase(it->second);
+        bySdlId_.erase(it);
+      }
+      return true;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: syncWindows(ctx); return true;
+    case SDL_EVENT_WINDOW_EXPOSED: ctx.requestRedraw(); return true;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+      if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);
+      return true;
+    case SDL_EVENT_GAMEPAD_ADDED:
+      if (!gamepads_.count(e.gdevice.which))
+        if (SDL_Gamepad* g = SDL_OpenGamepad(e.gdevice.which)) gamepads_[e.gdevice.which] = g;
+      return true;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+      if (auto it = gamepads_.find(e.gdevice.which); it != gamepads_.end()) {
+        SDL_CloseGamepad(it->second);
+        gamepads_.erase(it);
+      }
+      return true;
+    default: break;
+  }
+  auto t = translateEvent(e, [&](SDL_WindowID id) { return lookupWindow(ctx, id); });
+  if (!t) return false;
+  ctx.queueEvent(t->window, std::move(t->event));
+  return true;
+}
+
+bool Platform::supportsMultipleWindows() const {
+  const char* p = SDL_GetPlatform();
+  return !(p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0));
+}
+
+void Platform::createWindow(WindowId id, const WindowDesc& desc) {
+  float factor = 1.0f;
+  SDL_Window* s = makeWindow(desc.title, desc.size, !createHidden, factor);
+  if (!s) throw std::runtime_error(SDL_GetError());
+  if (windows_.count(id)) detachWindow(id);
+  map(id, Entry{s, SDL_GetWindowID(s), true, factor, createHidden});
+  try {
+    if (onWindowCreated) onWindowCreated(id, s);
+  } catch (...) {
+    // Context rolls the window back, so the SDL window must not outlive the throw.
+    forget(windows_.find(id), true);
+    throw;
+  }
+}
+
+bool Platform::isPendingShow(WindowId id) const {
+  auto it = windows_.find(id);
+  return it != windows_.end() && it->second.pendingShow;
+}
+
+bool Platform::showPendingWindows() {
+  bool any = false;
+  for (auto& [id, e] : windows_) {
+    if (!e.pendingShow) continue;
+    e.pendingShow = false;
+    SDL_ShowWindow(e.window);
+    any = true;
+  }
+  return any;
+}
+
+void Platform::destroyWindow(WindowId id) { detachWindow(id); }
+
+void Platform::setWindowRect(WindowId id, Rect r) {
+  auto it = windows_.find(id);
+  if (it == windows_.end()) return;
+  const float f = it->second.factor;
+  SDL_SetWindowPosition(it->second.window, static_cast<int>(std::lround(r.x / f)),
+                        static_cast<int>(std::lround(r.y / f)));
+  SDL_SetWindowSize(it->second.window, detail::sdlCoord(r.w, f), detail::sdlCoord(r.h, f));
+}
+
+void Platform::setWindowTitle(WindowId id, std::string_view title) {
+  if (SDL_Window* s = sdlWindow(id)) SDL_SetWindowTitle(s, std::string(title).c_str());
+}
+
+void Platform::setClipboardText(std::string_view text) { SDL_SetClipboardText(std::string(text).c_str()); }
+
+std::string Platform::clipboardText() {
+  char* t = SDL_GetClipboardText();
+  if (!t) return {};
+  std::string s(t);
+  SDL_free(t);
+  return s;
+}
+
+void Platform::setCursor(Cursor c) {
+  auto it = cursors_.find(c);
+  if (it == cursors_.end()) it = cursors_.emplace(c, SDL_CreateSystemCursor(systemCursor(c))).first;
+  if (it->second) SDL_SetCursor(it->second);
+}
+
+}  // namespace wb::sdl3

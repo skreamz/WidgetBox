@@ -1,0 +1,5 @@
+# ThreadSanitizer suppressions for the SDL3 test executables (applied by tests/CMakeLists.txt only
+# in TSan builds). SDL_Init starts D-Bus and SDL_Quit shuts it down; TSan reports a lock-order
+# inversion between those two paths inside libdbus itself, on the main thread, with no WidgetBox
+# frames involved.
+deadlock:libdbus-1.so

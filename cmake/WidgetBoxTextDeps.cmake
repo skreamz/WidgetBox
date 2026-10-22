@@ -9,30 +9,12 @@
 #      widgetbox_harfbuzz_src, so FETCHCONTENT_SOURCE_DIR_WIDGETBOX_FREETYPE and
 #      FETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC point them at local copies for offline builds).
 include(FetchContent)
+include(WidgetBoxDeps)
 
-option(WIDGETBOX_USE_SYSTEM_DEPS "Use installed FreeType and HarfBuzz instead of fetching them" OFF)
 set(WIDGETBOX_FREETYPE_TARGET "" CACHE STRING
   "Existing FreeType target to link instead of fetching FreeType (empty: auto)")
 set(WIDGETBOX_HARFBUZZ_TARGET "" CACHE STRING
   "Existing HarfBuzz target to link instead of fetching HarfBuzz (empty: auto)")
-
-# Sets <out> to the first of WIDGETBOX_<lib>_TARGET, then the candidate targets, that exists.
-function(wb_existing_target out override)
-  if(override)
-    if(NOT TARGET "${override}")
-      message(FATAL_ERROR "WidgetBox: '${override}' is not a target. Define it before add_subdirectory(WidgetBox).")
-    endif()
-    set(${out} "${override}" PARENT_SCOPE)
-    return()
-  endif()
-  foreach(_wb_candidate IN LISTS ARGN)
-    if(TARGET "${_wb_candidate}")
-      set(${out} "${_wb_candidate}" PARENT_SCOPE)
-      return()
-    endif()
-  endforeach()
-  set(${out} "" PARENT_SCOPE)
-endfunction()
 
 wb_existing_target(WB_FREETYPE_TARGET "${WIDGETBOX_FREETYPE_TARGET}" freetype Freetype::Freetype)
 wb_existing_target(WB_HARFBUZZ_TARGET "${WIDGETBOX_HARFBUZZ_TARGET}" harfbuzz::harfbuzz harfbuzz)

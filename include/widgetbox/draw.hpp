@@ -11,7 +11,9 @@ namespace wb {
 enum class TextureId : std::uint32_t { Invalid = 0 };
 
 // Textured with an R8 texture: the texel is coverage. Backends sample it as (1, 1, 1, r) * vertex
-// color (tinting is via the vertex color). Glyph atlases are R8.
+// color (tinting is via the vertex color). Glyph atlases are R8. The backend chooses coverage or
+// RGBA sampling from the texture's registered format (PixelFormat), so there is no separate
+// Effect for coverage.
 enum class Effect : std::uint8_t { Solid, Textured, SdfText, Shadow };
 
 // Positions are physical pixels. `color` is Color::packABGR().

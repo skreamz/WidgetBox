@@ -260,3 +260,18 @@ TEST_CASE("a wrapping Label with horizontal margins in a Column measures at the 
     for (auto& c : dl.commands)
         if (c.texture == wb::TextureId{1}) CHECK(c.clip.w == doctest::Approx(100));
 }
+
+TEST_CASE("userScale and dpiScale ignore denormal and out-of-range values") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 50}});
+    for (float bad : {1e-40f, 0.01f, 100.f}) {
+        ctx.setUserScale(bad); CHECK(ctx.userScale() == 1.0f);
+        w.setDpiScale(bad); CHECK(w.dpiScale() == 1.0f);
+        CHECK(std::isfinite(w.layoutSize().w)); CHECK(std::isfinite(w.layoutSize().h));
+    }
+    ctx.setUserScale(1.0f / 64); CHECK(ctx.userScale() == 1.0f / 64);
+    CHECK(std::isfinite(w.layoutSize().w));
+    ctx.setUserScale(64); CHECK(ctx.userScale() == 64);
+    w.setDpiScale(1.0f / 64); CHECK(w.dpiScale() == 1.0f / 64);
+    w.setDpiScale(64); CHECK(w.dpiScale() == 64);
+    CHECK(std::isfinite(w.layoutSize().w));
+}

@@ -1,0 +1,35 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct VertexUniforms
+{
+    float4 viewport;
+};
+
+struct main0_out
+{
+    float2 vUv [[user(locn0)]];
+    float4 vColor [[user(locn1)]];
+    float2 vPos [[user(locn2)]];
+    float4 gl_Position [[position]];
+};
+
+struct main0_in
+{
+    float2 inPos [[attribute(0)]];
+    float2 inUv [[attribute(1)]];
+    float4 inColor [[attribute(2)]];
+};
+
+vertex main0_out main0(main0_in in [[stage_in]], constant VertexUniforms& _36 [[buffer(0)]])
+{
+    main0_out out = {};
+    out.vUv = in.inUv;
+    out.vColor = in.inColor;
+    out.vPos = in.inPos;
+    out.gl_Position = float4(((in.inPos.x / _36.viewport.x) * 2.0) - 1.0, 1.0 - ((in.inPos.y / _36.viewport.y) * 2.0), 0.0, 1.0);
+    return out;
+}
+

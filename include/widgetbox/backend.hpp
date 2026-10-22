@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,9 +21,26 @@ struct WindowDesc {
     // Asks the platform for its own OS window. Without a platform that supports multiple
     // windows, the window is still created logically and Window::isFallbackFloating() is true.
     bool detached = false;
+    // Whether paintWindow fills the window with the theme background first. Empty means true
+    // for a window that got an OS window from PlatformBackend::createWindow, and false for any
+    // other. Resolved once, when the window is created; a later setPlatform does not change it.
+    std::optional<bool> clearBackground{};
 };
 
-// R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases are R8.
+// Alpha and colour contract for every RendererBackend:
+// - Vertex colours (Color::packABGR) and RGBA8 texture data are straight (non-premultiplied)
+//   alpha and sRGB-encoded, as in CSS.
+// - A backend must produce source-over compositing in sRGB-encoded space, so 50% white over
+//   black reads 128. A backend that premultiplies (on upload and in its shader) must do so
+//   internally and keep this result.
+// - R8 textures are coverage masks (Effect::Textured) or distance fields (Effect::SdfText),
+//   sampled as (1, 1, 1, r). The backend picks coverage or RGBA sampling from the texture's
+//   registered format.
+// - A render target in an sRGB format blends in linear space, so only opaque colours are
+//   guaranteed to match a non-sRGB target there; translucent pixels differ.
+//
+// R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
+// are R8. RGBA8 pixel data is straight alpha.
 enum class PixelFormat { RGBA8, R8 };
 
 constexpr int bytesPerPixel(PixelFormat f) { return f == PixelFormat::RGBA8 ? 4 : 1; }
@@ -54,7 +72,9 @@ public:
     virtual void render(std::span<const FrameOutput>) = 0;
 };
 
-// OS services. Never owned by the Context.
+// OS services. Never owned by the Context. setWindowRect and setWindowTitle may be called with
+// ids this platform did not create (for example a floating window, or one created before a
+// platform swap); ignore unknown ids.
 class PlatformBackend {
 public:
     enum class Cursor { Arrow, IBeam, Hand, ResizeH, ResizeV, Move };

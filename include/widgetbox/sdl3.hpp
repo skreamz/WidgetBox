@@ -1,0 +1,304 @@
+// SDL3 backend for WidgetBox. Includes <SDL3/SDL.h>.
+#pragma once
+
+#include <cstddef>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <SDL3/SDL.h>
+
+#include "widgetbox/backend.hpp"
+#include "widgetbox/context.hpp"
+
+namespace wb::sdl3 {
+
+// Factor that converts SDL window coordinates to platform logical units
+// (physical pixels / dpiScale): pixelDensity / displayScale. Returns 1 if either value is
+// not finite and > 0.
+float toLogicalFactor(float pixelDensity, float displayScale);
+
+namespace detail {
+class GpuCore;
+}
+
+// Pointer id bits for touch and pen streams (see the conventions in event.hpp).
+inline constexpr std::uint64_t kTouchPointerBit = 1ull << 63, kPenPointerBit = 1ull << 62;
+
+// What translateEvent needs to know about the window an SDL event belongs to.
+struct WindowInfo {
+    WindowId id;
+    float toLogical;   // SDL window coordinates -> platform logical units
+    Size logicalSize;  // the window's size in platform logical units
+};
+
+struct Translated {
+    WindowId window;
+    Event event;
+};
+
+// Pure SDL event -> WidgetBox event mapping; it makes no SDL calls. `lookup` maps an SDL window id
+// to its WindowInfo (nullopt: unknown window, the event is dropped). lookup(0) means "the window
+// that receives gamepad events". Returns nullopt for events with no mapping, for events of
+// unknown windows, and for mouse or touch events SDL synthesizes from touch, pen or mouse
+// (SDL_TOUCH_MOUSEID, SDL_PEN_MOUSEID, SDL_MOUSE_TOUCHID, SDL_PEN_TOUCHID).
+std::optional<Translated> translateEvent(const SDL_Event& e,
+                                         const std::function<std::optional<WindowInfo>(SDL_WindowID)>& lookup);
+Key keyFromSdl(SDL_Keycode k);
+Modifiers modsFromSdl(SDL_Keymod m);
+std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 sdlGamepadButton);
+
+// Where one window's frame is drawn. `width` and `height` are the texture's size in pixels; they
+// (not FrameOutput::pixelSize) set the viewport and clamp the scissor. A null texture skips the window;
+// a zero size draws nothing, but a `clear` target is still cleared. `clear` clears to `clearColor` (even for an empty draw list); otherwise
+// the existing contents are loaded and drawn over.
+// A format ending in _SRGB is supported, but it blends in linear space: opaque colours match a
+// non-sRGB target, translucent ones do not (50% white over black reads 188, not 128).
+struct RenderTarget {
+    SDL_GPUTexture* texture = nullptr;
+    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    std::uint32_t width = 0, height = 0;
+    bool clear = false;
+    SDL_FColor clearColor{0, 0, 0, 0};
+};
+
+struct RendererOptions {
+    bool debug = false;
+    const char* driver = nullptr;
+};
+
+// SDL_GPU renderer. Vertex colours and RGBA8 textures follow the alpha contract in backend.hpp;
+// RGBA8 textures are premultiplied on upload and blended with ONE, ONE_MINUS_SRC_ALPHA.
+//
+// Borrowing mode (createBorrowing): the host owns the device, the command buffer and the frame.
+// Per frame the host calls beginFrame(cmd) and setTarget() for each window to draw, then
+// Context::render(), which calls render(). render() records one copy pass (texture uploads and
+// geometry) and one render pass per targeted window into `cmd`; it never acquires a swapchain
+// texture or submits. No pass may be open on `cmd` when render() runs. Afterwards the command
+// buffer and the targets are forgotten, so every frame needs a new beginFrame() and setTarget().
+// render() without beginFrame() records nothing and drops the targets, but keeps the texture
+// uploads queued for the next frame. The host submits `cmd`; textures and buffers stay alive
+// for command buffers in flight.
+//
+// Known hazard (borrowing mode, Vulkan): Context::render() paints before it calls render(), and
+// painting can create textures (a new glyph atlas page, say) through createTexture(), which calls
+// SDL_CreateGPUTexture. In the order above that happens while the host's `cmd` is acquired and
+// not yet submitted, and SDL's Vulkan backend may then defragment memory used by textures that
+// `cmd` already references. Until this is fixed (tracked for 1c-2), create the textures before
+// acquiring `cmd`: call Context::update(), ctx.fonts().beginFrame() and Context::paintWindow()
+// for every window (this creates any new textures, and the paint inside render() reuses them),
+// then acquire `cmd`, beginFrame(cmd), setTarget() and Context::render(). This narrows the
+// hazard but does not close it: a frame whose glyphs overflow the atlas page limit makes
+// render() evict and create pages again. Owning mode is not affected: it acquires its command
+// buffer only inside render(), after painting.
+//
+// Owning mode (createOwning): the renderer creates the SDL_GPUDevice and owns the whole frame.
+// The host registers each SDL window with claimWindow(); render() then acquires one command
+// buffer, acquires the swapchain texture of every claimed window named by a FrameOutput (a null
+// texture, such as a minimized window, skips that window), clears it to opaque black, records the
+// frame and submits (also when no window was acquired, so queued uploads still land). Presentation
+// is SDR with VSYNC through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
+// Textures are created when Context calls createTexture(), before render(); render() itself never
+// creates a texture between acquiring the command buffer and submitting it, because on Vulkan
+// SDL_CreateGPUTexture submits an internal command buffer that can trigger memory defragmentation.
+//
+// Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
+// SDL_GetError(); render() never throws on them.
+class Renderer final : public RendererBackend {
+public:
+    // Null (with SDL_SetError) if `device` is null or supports none of the embedded shader
+    // formats (SPIR-V, DXIL, MSL).
+    static std::unique_ptr<Renderer> createBorrowing(SDL_GPUDevice* device);
+
+    // Creates its own device (debug layers if options.debug, a specific backend if options.driver).
+    // Null (with SDL_SetError) if no device can be created or it supports no embedded shader format.
+    static std::unique_ptr<Renderer> createOwning(const RendererOptions& options = {});
+
+    // Releases every GPU object the renderer created; never a borrowed device or targets. An owning
+    // renderer also waits for the GPU to go idle, releases the claimed windows and destroys its device.
+    ~Renderer() override;
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    SDL_GPUDevice* device() const;
+    bool owning() const { return owning_; }
+
+    // Owning mode: claims `window` for presentation under `id` (SDR, VSYNC). False, with the SDL
+    // error kept, if claiming fails or in borrowing mode. Claiming an id again replaces its window:
+    // the old window is released first, so if the new claim fails the id is left unclaimed.
+    // The window must stay alive until releaseWindow() or the renderer's destruction.
+    bool claimWindow(WindowId id, SDL_Window* window);
+    // Releases the window claimed under `id` from the device; ignores unknown ids. Call before
+    // destroying the SDL window.
+    void releaseWindow(WindowId id);
+    std::vector<WindowId> claimedWindows() const;
+
+    // Borrowing mode: the command buffer and the targets for the next render().
+    void beginFrame(SDL_GPUCommandBuffer* cmd);
+    void setTarget(WindowId window, const RenderTarget& target);
+
+    std::size_t textureCount() const;
+    bool hasTexture(TextureId id) const;
+
+    void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
+    void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
+    void destroyTexture(TextureId id) override;
+    void render(std::span<const FrameOutput> frames) override;
+
+private:
+    Renderer(std::unique_ptr<detail::GpuCore> core, bool owning);
+
+    void renderOwning(std::span<const FrameOutput> frames);
+
+    std::unique_ptr<detail::GpuCore> core_;
+    bool owning_ = false;
+    SDL_GPUCommandBuffer* cmd_ = nullptr;
+    std::map<WindowId, RenderTarget> targets_;
+    std::map<WindowId, SDL_Window*> windows_;  // owning mode
+};
+
+// SDL3 platform: windows, clipboard, cursors, text input, DPI sync and the coalesced wake event.
+// Requires SDL_INIT_VIDEO to be initialised and outlive the Platform. It has no Context member:
+// methods take the Context they act on. UI thread only, except wakeHook()'s callable.
+//
+// Units: platform logical units = SDL window coordinates x pixelDensity / displayScale
+// (toLogicalFactor). Each mapped window caches that factor; syncWindows refreshes it.
+//
+// Wake event: never consume or flush it except through processEvent(), or the pending flag stays
+// set and no further wake is pushed. SDL event watches and filters must not call any Context
+// method: the wake hook runs inside SDL_PushEvent under Context's post lock.
+// ~Platform must run before SDL_Quit (it destroys windows and cursors).
+//
+// Callbacks: onWindowDestroying fires BEFORE SDL_DestroyWindow whenever a mapped window (owned or
+// attached) is forgotten: detachWindow, destroyWindow, syncWindows, a replaced mapping, a
+// createWindow rollback and ~Platform. So an owning renderer can releaseWindow() while the SDL
+// window is still alive. The Platform calls its callbacks for
+// as long as it lives: clear onWindowCreated and onWindowDestroying (set them to nullptr) before
+// destroying anything they capture.
+//
+// Teardown with an owning Renderer wired to these callbacks (destroy the Context first; it
+// calls neither backend), either:
+//   - clear the callbacks, destroy the Renderer (it releases the windows it still claims, which
+//     are alive), then the Platform (this is what wb::App does); or
+//   - destroy the Platform first, callbacks still set: ~Platform releases each window through
+//     onWindowDestroying while the Renderer is alive, then destroys it. Destroy the Renderer
+//     after.
+// Never destroy the Renderer while a callback that captures it is still set: ~Platform would
+// call into it. Never destroy the Platform before the Renderer with the callbacks cleared: the
+// Renderer would still claim destroyed windows.
+class Platform final : public PlatformBackend {
+public:
+    // Registers the wake event type with SDL_RegisterEvents(1).
+    Platform();
+    // Fires onWindowDestroying for each mapped window, destroys the owned ones, closes open
+    // gamepads and frees cached cursors. Host windows from attachWindow are never destroyed.
+    ~Platform() override;
+    Platform(const Platform&) = delete;
+    Platform& operator=(const Platform&) = delete;
+
+    // Creates an owned SDL window (HIDDEN | RESIZABLE | HIGH_PIXEL_DENSITY) for `w`, titled
+    // w.title(), sized w.size() converted with the primary display's content scale. Null (with
+    // the SDL error kept) on failure. Does not fire onWindowCreated.
+    SDL_Window* openWindow(Window& w);
+    // Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping.
+    // Call detachWindow before SDL_DestroyWindow(host): that fires onWindowDestroying while the
+    // window is alive, so a renderer can release it. A host window destroyed without detaching
+    // is dropped from the mapping when processEvent sees its SDL_EVENT_WINDOW_DESTROYED, without
+    // onWindowDestroying (the handle is already gone).
+    void attachWindow(Window& w, SDL_Window* host);
+    // Forgets the mapping (firing onWindowDestroying first) and destroys the window if owned.
+    void detachWindow(WindowId id);
+    SDL_Window* sdlWindow(WindowId id) const;
+    std::optional<WindowId> windowId(SDL_WindowID id) const;
+
+    // For every mapping whose context window exists: setDpiScale(display scale) and
+    // resize(pixel size / the dpi the window then has) when the values changed, and refresh the
+    // cached factor. Mappings whose context window is gone are dropped as detachWindow does.
+    // Returns whether any window's dpi scale or size changed.
+    bool syncWindows(Context& ctx);
+
+    void setTextInput(WindowId id, bool active);
+
+    // A thread-safe callable that pushes one wake event unless one is already pending. It runs
+    // under Context's post lock, so it calls no Context method. It shares state with this
+    // Platform and stays safe to call after the Platform is gone (it then pushes an event
+    // nobody reads, which SDL discards).
+    std::function<void()> wakeHook();
+    Uint32 wakeEventType() const;
+
+    // Handles one SDL event. Returns true if it was consumed. The wake event clears the pending
+    // flag so the next post pushes a new one. Window events re-sync (pixel size, display scale),
+    // request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
+    // gamepad (a failed open is ignored); everything translateEvent maps is queued with
+    // ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
+    // Lifecycle: DID_ENTER_BACKGROUND suspends and WILL_ENTER_FOREGROUND resumes
+    // the context. An SDL event watch also records those two events (it must not touch the
+    // Context), and the next processEvent call, for any event, applies the recorded state first.
+    bool processEvent(Context& ctx, const SDL_Event& e);
+
+    // onWindowCreated may throw (a renderer that cannot claim the window, say): createWindow then
+    // destroys the new SDL window and rethrows, so Context rolls the window back.
+    std::function<void(WindowId, SDL_Window*)> onWindowCreated, onWindowDestroying;
+    std::function<void(WindowId)> onCloseRequested;
+
+    // When true, createWindow creates its windows hidden and showPendingWindows() shows them, so
+    // a host can show a window only after its first frame was rendered at the right scale
+    // (wb::App sets it). Default false: createWindow windows are shown at once.
+    bool createHidden = false;
+    // Whether `id` was created hidden by createWindow and not shown yet.
+    bool isPendingShow(WindowId id) const;
+    // Shows every window still pending; returns whether there was any.
+    bool showPendingWindows();
+
+    bool supportsMultipleWindows() const override;
+    // Creates an owned window (shown, or hidden when createHidden is set) and fires
+    // onWindowCreated. The size is desc.size converted with the real display scale; desc.dpiScale
+    // is ignored (syncWindows applies the display's). Throws std::runtime_error with
+    // SDL_GetError() if SDL cannot create the window, so Context rolls back or floats the window.
+    void createWindow(WindowId id, const WindowDesc& desc) override;
+    void destroyWindow(WindowId id) override;
+    void setWindowRect(WindowId id, Rect screenLogical) override;
+    void setWindowTitle(WindowId id, std::string_view title) override;
+    void setClipboardText(std::string_view text) override;
+    std::string clipboardText() override;
+    void setCursor(Cursor c) override;
+
+private:
+    struct Entry {
+        SDL_Window* window = nullptr;
+        SDL_WindowID sdlId = 0;  // kept: SDL_GetWindowID fails once the handle is destroyed
+        bool owned = false;
+        float factor = 1.0f;
+        bool pendingShow = false;
+    };
+    static constexpr int kBackground = 1, kForeground = 2;
+    struct WakeState {
+        std::atomic<bool> pending{false};
+        std::atomic<Uint32> type{0};
+    };
+
+    static bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e);
+    static void applyLifecycle(Context& ctx, int state);
+    std::optional<WindowInfo> lookupWindow(Context& ctx, SDL_WindowID id) const;
+
+    SDL_Window* makeWindow(const std::string& title, Size logical, bool shown, float& factor);
+    void map(WindowId id, const Entry& e);
+    void forget(std::map<WindowId, Entry>::iterator it, bool swallow = false);
+
+    std::map<WindowId, Entry> windows_;
+    std::map<SDL_WindowID, WindowId> bySdlId_;
+    std::map<Cursor, SDL_Cursor*> cursors_;
+    std::map<SDL_JoystickID, SDL_Gamepad*> gamepads_;
+    std::shared_ptr<WakeState> wake_;
+    // Latest lifecycle state seen by the event watch: 0 none, kBackground or kForeground.
+    std::atomic<int> lifecycle_{0};
+};
+
+}  // namespace wb::sdl3

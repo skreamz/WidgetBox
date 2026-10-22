@@ -1,0 +1,176 @@
+#include <widgetbox/sdl3.hpp>
+
+#include <cmath>
+#include <functional>
+#include <optional>
+
+namespace wb::sdl3 {
+
+float toLogicalFactor(float pixelDensity, float displayScale) {
+  if (!std::isfinite(pixelDensity) || !std::isfinite(displayScale) || !(pixelDensity > 0.0f) ||
+      !(displayScale > 0.0f)) {
+    return 1.0f;
+  }
+  return pixelDensity / displayScale;
+}
+
+}  // namespace wb::sdl3
+
+namespace wb::sdl3 {
+
+Key keyFromSdl(SDL_Keycode k) {
+  switch (k) {
+    case SDLK_TAB: return Key::Tab;
+    case SDLK_RETURN:
+    case SDLK_RETURN2:
+    case SDLK_KP_ENTER: return Key::Enter;
+    case SDLK_SPACE: return Key::Space;
+    case SDLK_ESCAPE: return Key::Escape;
+    case SDLK_LEFT: return Key::Left;
+    case SDLK_RIGHT: return Key::Right;
+    case SDLK_UP: return Key::Up;
+    case SDLK_DOWN: return Key::Down;
+    case SDLK_HOME: return Key::Home;
+    case SDLK_END: return Key::End;
+    case SDLK_BACKSPACE: return Key::Backspace;
+    case SDLK_DELETE: return Key::Delete;
+    case SDLK_A: return Key::A;
+    case SDLK_C: return Key::C;
+    case SDLK_V: return Key::V;
+    case SDLK_X: return Key::X;
+    case SDLK_Z: return Key::Z;
+    default: return Key::Unknown;
+  }
+}
+
+Modifiers modsFromSdl(SDL_Keymod m) {
+  Modifiers r;
+  r.shift = (m & SDL_KMOD_SHIFT) != 0;
+  r.ctrl = (m & SDL_KMOD_CTRL) != 0;
+  r.alt = (m & SDL_KMOD_ALT) != 0;
+  r.super = (m & SDL_KMOD_GUI) != 0;
+  return r;
+}
+
+std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 b) {
+  switch (b) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return GamepadButton::A;
+    case SDL_GAMEPAD_BUTTON_EAST: return GamepadButton::B;
+    case SDL_GAMEPAD_BUTTON_WEST: return GamepadButton::X;
+    case SDL_GAMEPAD_BUTTON_NORTH: return GamepadButton::Y;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return GamepadButton::DPadUp;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return GamepadButton::DPadDown;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return GamepadButton::DPadLeft;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return GamepadButton::DPadRight;
+    case SDL_GAMEPAD_BUTTON_START: return GamepadButton::Start;
+    case SDL_GAMEPAD_BUTTON_BACK: return GamepadButton::Back;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return GamepadButton::LeftShoulder;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return GamepadButton::RightShoulder;
+    default: return std::nullopt;
+  }
+}
+
+namespace {
+
+bool syntheticMouse(SDL_MouseID which) { return which == SDL_TOUCH_MOUSEID || which == SDL_PEN_MOUSEID; }
+
+Vec2 scaled(float x, float y, float f) { return Vec2{x * f, y * f}; }
+
+}  // namespace
+
+std::optional<Translated> translateEvent(const SDL_Event& e,
+                                         const std::function<std::optional<WindowInfo>(SDL_WindowID)>& lookup) {
+  auto make = [&](SDL_WindowID sdlWindow, auto&& build) -> std::optional<Translated> {
+    const auto info = lookup(sdlWindow);
+    if (!info) return std::nullopt;
+    return Translated{info->id, build(*info)};
+  };
+  auto pointer = [](PointerAction a, PointerType t, Vec2 pos, int button, std::uint64_t id) {
+    return Event{PointerEvent{a, t, pos, button, id}};
+  };
+
+  switch (e.type) {
+    case SDL_EVENT_MOUSE_MOTION:
+      if (syntheticMouse(e.motion.which)) return std::nullopt;
+      return make(e.motion.windowID, [&](const WindowInfo& w) {
+        return pointer(PointerAction::Move, PointerType::Mouse, scaled(e.motion.x, e.motion.y, w.toLogical), 0, 0);
+      });
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+      if (syntheticMouse(e.button.which)) return std::nullopt;
+      return make(e.button.windowID, [&](const WindowInfo& w) {
+        return pointer(e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? PointerAction::Down : PointerAction::Up,
+                       PointerType::Mouse, scaled(e.button.x, e.button.y, w.toLogical), static_cast<int>(e.button.button) - 1, 0);
+      });
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+      return make(e.window.windowID, [&](const WindowInfo&) {
+        return pointer(PointerAction::Leave, PointerType::Mouse, Vec2{}, 0, 0);
+      });
+    case SDL_EVENT_MOUSE_WHEEL: {
+      if (syntheticMouse(e.wheel.which)) return std::nullopt;
+      const float sign = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+      return make(e.wheel.windowID, [&](const WindowInfo& w) {
+        return Event{ScrollEvent{scaled(e.wheel.mouse_x, e.wheel.mouse_y, w.toLogical), Vec2{e.wheel.x * sign, e.wheel.y * sign}}};
+      });
+    }
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_CANCELED: {
+      const SDL_TouchFingerEvent& f = e.tfinger;
+      if (f.touchID == SDL_MOUSE_TOUCHID || f.touchID == SDL_PEN_TOUCHID) return std::nullopt;
+      const PointerAction a = e.type == SDL_EVENT_FINGER_DOWN     ? PointerAction::Down
+                              : e.type == SDL_EVENT_FINGER_UP     ? PointerAction::Up
+                              : e.type == SDL_EVENT_FINGER_MOTION ? PointerAction::Move
+                                                                  : PointerAction::Cancel;
+      return make(f.windowID, [&](const WindowInfo& w) {
+        return pointer(a, PointerType::Touch, Vec2{f.x * w.logicalSize.w, f.y * w.logicalSize.h}, 0,
+                       kTouchPointerBit | f.fingerID);
+      });
+    }
+    case SDL_EVENT_PEN_DOWN:
+    case SDL_EVENT_PEN_UP:
+      return make(e.ptouch.windowID, [&](const WindowInfo& w) {
+        return pointer(e.type == SDL_EVENT_PEN_DOWN ? PointerAction::Down : PointerAction::Up, PointerType::Pen,
+                       scaled(e.ptouch.x, e.ptouch.y, w.toLogical), 0, kPenPointerBit | e.ptouch.which);
+      });
+    case SDL_EVENT_PEN_MOTION:
+      return make(e.pmotion.windowID, [&](const WindowInfo& w) {
+        return pointer(PointerAction::Move, PointerType::Pen, scaled(e.pmotion.x, e.pmotion.y, w.toLogical), 0,
+                       kPenPointerBit | e.pmotion.which);
+      });
+    case SDL_EVENT_PEN_BUTTON_DOWN:
+    case SDL_EVENT_PEN_BUTTON_UP: {
+      const int b = e.pbutton.button;
+      return make(e.pbutton.windowID, [&](const WindowInfo& w) {
+        return pointer(e.type == SDL_EVENT_PEN_BUTTON_DOWN ? PointerAction::Down : PointerAction::Up, PointerType::Pen,
+                       scaled(e.pbutton.x, e.pbutton.y, w.toLogical), b == 1 ? 2 : b + 2,
+                       kPenPointerBit | e.pbutton.which);
+      });
+    }
+    case SDL_EVENT_PEN_PROXIMITY_OUT:
+      return make(e.pproximity.windowID, [&](const WindowInfo&) {
+        return pointer(PointerAction::Leave, PointerType::Pen, Vec2{}, 0, kPenPointerBit | e.pproximity.which);
+      });
+    case SDL_EVENT_TEXT_INPUT:
+      return make(e.text.windowID, [&](const WindowInfo&) {
+        return Event{TextInputEvent{e.text.text ? e.text.text : ""}};
+      });
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+      return make(e.key.windowID, [&](const WindowInfo&) {
+        return Event{KeyEvent{keyFromSdl(e.key.key), e.key.down, e.key.repeat, modsFromSdl(e.key.mod)}};
+      });
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+      const auto b = gamepadButtonFromSdl(e.gbutton.button);
+      if (!b) return std::nullopt;
+      return make(0, [&](const WindowInfo&) {
+        return Event{GamepadEvent{*b, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, static_cast<int>(e.gbutton.which)}};
+      });
+    }
+    default: return std::nullopt;
+  }
+}
+
+}  // namespace wb::sdl3

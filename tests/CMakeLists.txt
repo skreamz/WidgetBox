@@ -3,8 +3,12 @@ FetchContent_Declare(doctest
   GIT_REPOSITORY https://github.com/doctest/doctest.git
   GIT_TAG v2.4.12
   SYSTEM)
-set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-FetchContent_MakeAvailable(doctest)
+block()
+  # doctest 2.4.12 declares cmake_minimum_required(VERSION 3.0), which CMake 4 rejects. The
+  # override stays inside this block so it does not leak into later fetches.
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+  FetchContent_MakeAvailable(doctest)
+endblock()
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
 
 # doctest_discover_tests splits test names at ';' (a CMake list separator), so such a case
@@ -59,6 +63,7 @@ if(TARGET widgetbox_text)
     WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}")
   wb_set_warnings(widgetbox_text_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_text_tests PRIVATE "-Wno-#warnings")
   endif()
   doctest_discover_tests(widgetbox_text_tests TEST_PREFIX "text: ")
@@ -80,4 +85,84 @@ if(TARGET widgetbox_text)
       COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHARFBUZZ_SRC=${widgetbox_harfbuzz_src_SOURCE_DIR}
         -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-freetype -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
   endif()
+endif()
+
+if(TARGET widgetbox_sdl3)
+  # TSan builds: suppress the libdbus-internal report from SDL_Init/SDL_Quit (see the file).
+  # string_append keeps a developer's own TSAN_OPTIONS. Empty otherwise, so it can be expanded
+  # into any PROPERTIES list.
+  set(_wb_sdl3_test_props "")
+  if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    set(_wb_sdl3_test_props PROPERTIES ENVIRONMENT_MODIFICATION
+      "TSAN_OPTIONS=string_append::suppressions=${CMAKE_CURRENT_SOURCE_DIR}/sanitizers/tsan.supp")
+  endif()
+
+  file(GLOB WB_SDL3_TEST_SOURCES CONFIGURE_DEPENDS sdl3/*.cpp)
+  wb_reject_semicolon_test_names(${WB_SDL3_TEST_SOURCES})
+
+  add_executable(widgetbox_sdl3_tests ${WB_SDL3_TEST_SOURCES})
+  target_link_libraries(widgetbox_sdl3_tests PRIVATE widgetbox::sdl3 doctest::doctest)
+  target_include_directories(widgetbox_sdl3_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${PROJECT_SOURCE_DIR}/src/sdl3")
+  wb_set_warnings(widgetbox_sdl3_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_sdl3_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: " ${_wb_sdl3_test_props})
+  add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
+  if(_wb_sdl3_test_props)
+    set_tests_properties(widgetbox_sdl3_all ${_wb_sdl3_test_props})
+  endif()
+
+  # GPU pixel tests: a separate executable that exits 77 (skipped) without an SDL_GPU device,
+  # or fails when WB_REQUIRE_GPU is set. Listing its tests needs no GPU.
+  file(GLOB WB_SDL3_GPU_TEST_SOURCES CONFIGURE_DEPENDS sdl3/gpu/*.cpp)
+  wb_reject_semicolon_test_names(${WB_SDL3_GPU_TEST_SOURCES})
+
+  add_executable(widgetbox_sdl3_gpu_tests ${WB_SDL3_GPU_TEST_SOURCES})
+  target_link_libraries(widgetbox_sdl3_gpu_tests PRIVATE widgetbox::sdl3 doctest::doctest)
+  target_include_directories(widgetbox_sdl3_gpu_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu" "${PROJECT_SOURCE_DIR}/src/sdl3")
+  wb_set_warnings(widgetbox_sdl3_gpu_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_sdl3_gpu_tests PRIVATE "-Wno-#warnings")
+  endif()
+  # RESOURCE_LOCK: GPU cases never run concurrently under ctest -j. There is no whole-suite
+  # backstop entry: it would double GPU contention, and the configure-time ';' check already
+  # guarantees discovery sees every case.
+  doctest_discover_tests(widgetbox_sdl3_gpu_tests TEST_PREFIX "gpu: "
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu)
+  # The no-device gate: no backend skips (77), unless WB_REQUIRE_GPU turns it into a failure (1).
+  add_test(NAME widgetbox_sdl3_gpu_gate_skips_without_backend
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=77 -DREQUIRE=OFF
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu/expect_gate_exit.cmake)
+  add_test(NAME widgetbox_sdl3_gpu_gate_fails_when_required
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=1 -DREQUIRE=ON
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu/expect_gate_exit.cmake)
+  set_tests_properties(widgetbox_sdl3_gpu_gate_skips_without_backend
+    widgetbox_sdl3_gpu_gate_fails_when_required PROPERTIES LABELS gpu)
+
+  # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
+  # the pinned shader tools (network, several minutes on first run), so it is opt-in.
+  option(WIDGETBOX_CHECK_SHADERS "Add a test that the committed shader bytecode is up to date" OFF)
+  if(WIDGETBOX_CHECK_SHADERS)
+    add_test(NAME widgetbox_shaders_up_to_date
+      COMMAND ${CMAKE_COMMAND} -DCHECK=ON -P ${PROJECT_SOURCE_DIR}/tools/compile_shaders.cmake)
+    set_tests_properties(widgetbox_shaders_up_to_date PROPERTIES TIMEOUT 3600)
+  endif()
+
+  # Configure-only: a consumer that already has an SDL3 target gets it reused, or named
+  # through WIDGETBOX_SDL3_TARGET. Nothing is downloaded.
+  set(_wb_sdl3_consumer_args
+    -DWIDGETBOX_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DGENERATOR=${CMAKE_GENERATOR}
+    -DCXX_COMPILER=${CMAKE_CXX_COMPILER})
+  add_test(NAME widgetbox_consumer_reuses_sdl3
+    COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args}
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3 -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
+  add_test(NAME widgetbox_consumer_overrides_sdl3
+    COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args} -DOVERRIDE=ON
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3-override -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
 endif()

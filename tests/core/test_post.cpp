@@ -15,6 +15,25 @@ TEST_CASE("post from 8 threads runs every job exactly once") {
     ctx.update(0);
     CHECK(n == 8000);
 }
+TEST_CASE("post calls the wake hook once per non-empty post") {
+    wb::Context ctx; std::atomic<int> wakes{0};
+    ctx.setWakeHook([&] { ++wakes; });
+    ctx.post([] {}); ctx.post([] {}); ctx.post({});
+    CHECK(wakes == 2);
+    ctx.setWakeHook(nullptr); ctx.post([] {});
+    CHECK(wakes == 2);
+}
+TEST_CASE("post from 8 threads wakes once per post") {
+    wb::Context ctx; std::atomic<int> wakes{0}, ran{0};
+    ctx.setWakeHook([&] { ++wakes; });
+    {
+        std::vector<std::jthread> ts;
+        for (int t = 0; t < 8; ++t) ts.emplace_back([&]{ for (int i = 0; i < 1000; ++i) ctx.post([&]{ ++ran; }); });
+    }
+    CHECK(wakes == 8000);
+    ctx.update(0);
+    CHECK(ran == 8000);
+}
 TEST_CASE("job posted from inside a job runs next update") {
     wb::Context ctx; int order = 0, inner = -1;
     ctx.post([&]{ ctx.post([&]{ inner = ++order; }); });
@@ -39,4 +58,13 @@ TEST_CASE("re-entrant update does not drain the queue") {
     ctx.post([&]{ ctx.post([&]{ ++inner; }); ctx.update(0); CHECK(inner == 0); });
     ctx.update(0); CHECK(inner == 0);
     ctx.update(0); CHECK(inner == 1);
+}
+
+TEST_CASE("a throwing wake hook propagates to the poster and the job stays queued") {
+    wb::Context ctx; int ran = 0;
+    ctx.setWakeHook([] { throw std::runtime_error("hook"); });
+    CHECK_THROWS_AS(ctx.post([&] { ++ran; }), std::runtime_error);
+    ctx.setWakeHook(nullptr);
+    ctx.update(0);
+    CHECK(ran == 1);
 }

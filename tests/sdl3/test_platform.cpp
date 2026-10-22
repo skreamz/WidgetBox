@@ -1,0 +1,447 @@
+#include <doctest/doctest.h>
+
+#include <atomic>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+#include <widgetbox/sdl3.hpp>
+
+#include "platform_math.hpp"
+#include "sdl_support.hpp"
+
+using namespace wb;
+
+namespace {
+int windowCount() {
+  int n = 0;
+  SDL_Window** w = SDL_GetWindows(&n);
+  SDL_free(w);
+  return n;
+}
+}  // namespace
+
+TEST_CASE("openWindow maps a context window to a hidden SDL window with its title and size") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "Main", .size{320, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  CHECK(std::string(SDL_GetWindowTitle(s)) == "Main");
+  int sw = 0, sh = 0;
+  SDL_GetWindowSize(s, &sw, &sh);
+  CHECK(sw == 320);
+  CHECK(sh == 200);
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) != 0);
+  CHECK(p.sdlWindow(w.id()) == s);
+  auto id = p.windowId(SDL_GetWindowID(s));
+  REQUIRE(id.has_value());
+  CHECK(*id == w.id());
+  CHECK(!p.windowId(SDL_GetWindowID(s) + 1000).has_value());
+}
+
+TEST_CASE("a detached context window gets an SDL window and destroyWindow destroys it") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  std::vector<WindowId> created, destroying;
+  p.onWindowCreated = [&](WindowId id, SDL_Window* s) {
+    CHECK(s != nullptr);
+    created.push_back(id);
+  };
+  p.onWindowDestroying = [&](WindowId id, SDL_Window* s) {
+    // The SDL window must still be alive when the callback runs.
+    CHECK(SDL_GetWindowID(s) != 0);
+    destroying.push_back(id);
+  };
+  ctx.setPlatform(&p);
+  CHECK(p.supportsMultipleWindows());
+  const int before = windowCount();
+  Window& w = ctx.createWindow({.title = "Tool", .size{200, 100}, .detached = true});
+  CHECK(windowCount() == before + 1);
+  REQUIRE(created.size() == 1);
+  CHECK(created[0] == w.id());
+  CHECK(p.sdlWindow(w.id()) != nullptr);
+  CHECK((SDL_GetWindowFlags(p.sdlWindow(w.id())) & SDL_WINDOW_HIDDEN) == 0);
+  const WindowId id = w.id();
+  ctx.destroyWindow(w);
+  CHECK(windowCount() == before);
+  REQUIRE(destroying.size() == 1);
+  CHECK(destroying[0] == id);
+  CHECK(p.sdlWindow(id) == nullptr);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("Window::setTitle and setScreenRect reach the SDL window") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  // The offscreen driver ignores SDL_SetWindowPosition on a window that is shown, so the
+  // position is checked on a hidden (openWindow) window; the platform path is the same.
+  Window& w = ctx.createWindow({.title = "A", .size{200, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  w.setTitle("Renamed");
+  w.setScreenRect({10, 20, 400, 300});
+  SDL_SyncWindow(s);
+  CHECK(std::string(SDL_GetWindowTitle(s)) == "Renamed");
+  int x = 0, y = 0, sw = 0, sh = 0;
+  SDL_GetWindowSize(s, &sw, &sh);
+  SDL_GetWindowPosition(s, &x, &y);
+  CHECK(sw == 400);
+  CHECK(sh == 300);
+  CHECK(x == 10);
+  CHECK(y == 20);
+  // Unknown ids are ignored.
+  p.setWindowTitle(WindowId{9999}, "x");
+  p.setWindowRect(WindowId{9999}, {0, 0, 1, 1});
+  p.setTextInput(WindowId{9999}, true);
+  p.destroyWindow(WindowId{9999});
+  // A shown detached window takes the size too.
+  Window& d = ctx.createWindow({.title = "D", .size{200, 100}, .detached = true});
+  d.setScreenRect({0, 0, 250, 150});
+  SDL_SyncWindow(p.sdlWindow(d.id()));
+  SDL_GetWindowSize(p.sdlWindow(d.id()), &sw, &sh);
+  CHECK(sw == 250);
+  CHECK(sh == 150);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("attachWindow never destroys a host window") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  SDL_Window* host = SDL_CreateWindow("host", 100, 100, SDL_WINDOW_HIDDEN);
+  REQUIRE(host != nullptr);
+  const SDL_WindowID hostId = SDL_GetWindowID(host);
+  int destroying = 0;
+  {
+    sdl3::Platform p;
+    p.onWindowDestroying = [&](WindowId, SDL_Window*) { ++destroying; };
+    Window& w = ctx.createWindow({.title = "H", .size{100, 100}});
+    p.attachWindow(w, host);
+    CHECK(p.sdlWindow(w.id()) == host);
+    CHECK(*p.windowId(hostId) == w.id());
+    p.detachWindow(w.id());
+    CHECK(SDL_GetWindowID(host) == hostId);
+    p.attachWindow(w, host);
+  }
+  CHECK(destroying == 2);
+  CHECK(SDL_GetWindowID(host) == hostId);
+  SDL_DestroyWindow(host);
+}
+
+TEST_CASE("syncWindows applies scale and size and drops windows the context destroyed") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  std::vector<WindowId> destroying;
+  p.onWindowDestroying = [&](WindowId id, SDL_Window*) { destroying.push_back(id); };
+  Window& w = ctx.createWindow({.title = "M", .size{320, 200}, .dpiScale = 3.0f});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  SDL_SetWindowSize(s, 640, 480);
+  SDL_SyncWindow(s);
+  p.syncWindows(ctx);
+  const float scale = SDL_GetWindowDisplayScale(s);
+  CHECK(w.dpiScale() == doctest::Approx(scale));
+  int pw = 0, ph = 0;
+  SDL_GetWindowSizeInPixels(s, &pw, &ph);
+  CHECK(w.size().w == doctest::Approx(pw / scale));
+  CHECK(w.size().h == doctest::Approx(ph / scale));
+
+  // Unchanged values do not request a redraw.
+  ctx.render();
+  CHECK(!ctx.needsRedraw());
+  p.syncWindows(ctx);
+  CHECK(!ctx.needsRedraw());
+
+  const WindowId id = w.id();
+  const int before = windowCount();
+  ctx.destroyWindow(w);
+  p.syncWindows(ctx);
+  CHECK(windowCount() == before - 1);
+  REQUIRE(destroying.size() == 1);
+  CHECK(destroying[0] == id);
+  CHECK(p.sdlWindow(id) == nullptr);
+}
+
+TEST_CASE("clipboard round-trips and an unsupported cursor is a no-op") {
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  p.setClipboardText("hello \xC3\xA9 clip");
+  CHECK(p.clipboardText() == "hello \xC3\xA9 clip");
+  p.setClipboardText("");
+  CHECK(p.clipboardText().empty());
+  for (auto c : {PlatformBackend::Cursor::Arrow, PlatformBackend::Cursor::IBeam, PlatformBackend::Cursor::Hand,
+                 PlatformBackend::Cursor::ResizeH, PlatformBackend::Cursor::ResizeV, PlatformBackend::Cursor::Move}) {
+    // System cursors may be unavailable (offscreen): this must be a quiet no-op.
+    CHECK_NOTHROW(p.setCursor(c));
+    CHECK_NOTHROW(p.setCursor(c));
+  }
+}
+
+TEST_CASE("setTextInput starts and stops text input") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{100, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  CHECK(!SDL_TextInputActive(s));
+  p.setTextInput(w.id(), true);
+  CHECK(SDL_TextInputActive(s));
+  p.setTextInput(w.id(), false);
+  CHECK(!SDL_TextInputActive(s));
+}
+
+TEST_CASE("the wake hook pushes one event however many posts arrive") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setWakeHook(p.wakeHook());
+  const Uint32 t = p.wakeEventType();
+  REQUIRE(t != 0);
+  SDL_PumpEvents();
+  SDL_FlushEvents(t, t);
+
+  std::atomic<int> ran{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 4; ++i)
+    threads.emplace_back([&] {
+      for (int k = 0; k < 250; ++k) ctx.post([&] { ++ran; });
+    });
+  for (auto& th : threads) th.join();
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+
+  SDL_Event e;
+  int drained = 0;
+  while (SDL_PollEvent(&e)) {
+    if (e.type == t) {
+      CHECK(p.processEvent(ctx, e));
+      ++drained;
+    }
+  }
+  CHECK(drained == 1);
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 0);
+
+  ctx.post([&] { ++ran; });
+  ctx.post([&] { ++ran; });
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+  ctx.update(0.0);
+  CHECK(ran == 1002);
+  ctx.setWakeHook(nullptr);
+}
+
+TEST_CASE("createWindow throws when SDL cannot create the window and the context rolls back") {
+  std::optional<sdl3::test::SdlVideo> v;
+  v.emplace();
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  v.reset();
+  // SDL_CreateWindow re-initialises video on demand, so make that fail with an unknown driver.
+  // OVERRIDE priority: an SDL_VIDEODRIVER environment variable beats a normal-priority hint.
+  REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "no-such-driver", SDL_HINT_OVERRIDE));
+  REQUIRE((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0);
+  const auto before = ctx.windows().size();
+  CHECK_THROWS_AS(ctx.createWindow({.title = "X", .size{100, 100}, .detached = true}), std::runtime_error);
+  // Drop the override, then restore the normal-priority hint test_main.cpp sets.
+  SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+  CHECK(ctx.windows().size() == before);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("setPlatform re-homes a detached window onto a second real Platform") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform a, b;
+  std::vector<WindowId> aDestroying;
+  std::vector<std::pair<WindowId, SDL_Window*>> bCreated;
+  a.onWindowDestroying = [&](WindowId id, SDL_Window*) { aDestroying.push_back(id); };
+  b.onWindowCreated = [&](WindowId id, SDL_Window* s) { bCreated.emplace_back(id, s); };
+  ctx.setPlatform(&a);
+  Window& w = ctx.createWindow({.title = "Orig", .size{320, 200}, .detached = true});
+  w.setTitle("Kept");
+  const WindowId id = w.id();
+  const int before = windowCount();
+  ctx.setPlatform(&b);
+  CHECK(a.sdlWindow(id) == nullptr);
+  REQUIRE(aDestroying.size() == 1);
+  CHECK(aDestroying[0] == id);
+  REQUIRE(bCreated.size() == 1);
+  CHECK(bCreated[0].first == id);
+  CHECK(windowCount() == before);  // one destroyed, one created
+  SDL_Window* s = b.sdlWindow(id);
+  REQUIRE(s != nullptr);
+  CHECK(std::string(SDL_GetWindowTitle(s)) == "Kept");
+  int sw = 0, sh = 0;
+  SDL_GetWindowSize(s, &sw, &sh);
+  CHECK(sw == 320);
+  CHECK(sh == 200);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a throwing onWindowDestroying still destroys the SDL window") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  const int before = windowCount();
+  {
+    sdl3::Platform p;
+    p.onWindowDestroying = [](WindowId, SDL_Window*) { throw std::runtime_error("boom"); };
+    Window& w = ctx.createWindow({.title = "T", .size{100, 100}});
+    REQUIRE(p.openWindow(w) != nullptr);
+    CHECK(windowCount() == before + 1);
+    CHECK_THROWS_AS(p.detachWindow(w.id()), std::runtime_error);
+    CHECK(windowCount() == before);
+    Window& w2 = ctx.createWindow({.title = "T2", .size{100, 100}});
+    REQUIRE(p.openWindow(w2) != nullptr);
+    CHECK(windowCount() == before + 1);
+  }  // the destructor swallows the exception
+  CHECK(windowCount() == before);
+}
+
+TEST_CASE("a throwing onWindowCreated destroys the new SDL window and the context rolls back") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  SDL_Window* created = nullptr;
+  p.onWindowCreated = [&](WindowId, SDL_Window* s) {
+    created = s;
+    throw std::runtime_error("claim failed");
+  };
+  ctx.setPlatform(&p);
+  const int before = windowCount();
+  const auto contextBefore = ctx.windows().size();
+  CHECK_THROWS_AS(ctx.createWindow({.title = "X", .size{100, 100}, .detached = true}), std::runtime_error);
+  REQUIRE(created != nullptr);
+  CHECK(windowCount() == before);
+  CHECK(ctx.windows().size() == contextBefore);
+  CHECK(!p.windowId(SDL_GetWindowID(created)).has_value());
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a host window destroyed without detachWindow is forgotten on its DESTROYED event") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  int destroying = 0;
+  p.onWindowDestroying = [&](WindowId, SDL_Window*) { ++destroying; };
+  SDL_Window* host = SDL_CreateWindow("host", 100, 100, SDL_WINDOW_HIDDEN);
+  REQUIRE(host != nullptr);
+  const SDL_WindowID hostId = SDL_GetWindowID(host);
+  Window& w = ctx.createWindow({.title = "H", .size{100, 100}});
+  p.attachWindow(w, host);
+  SDL_PumpEvents();
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  SDL_DestroyWindow(host);
+  SDL_Event e;
+  int seen = 0;
+  while (SDL_PollEvent(&e)) {
+    if (e.type == SDL_EVENT_WINDOW_DESTROYED && e.window.windowID == hostId) ++seen;
+    p.processEvent(ctx, e);
+  }
+  REQUIRE(seen == 1);
+  CHECK(p.sdlWindow(w.id()) == nullptr);
+  CHECK(!p.windowId(hostId).has_value());
+  // The handle is already gone, so no callback receives it.
+  CHECK(destroying == 0);
+  p.syncWindows(ctx);  // nothing stale left to touch
+}
+
+TEST_CASE("a failed wake push clears the pending flag so the next post pushes again") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setWakeHook(p.wakeHook());
+  const Uint32 t = p.wakeEventType();
+  REQUIRE(t != 0);
+  SDL_PumpEvents();
+  SDL_FlushEvents(t, t);
+  // A filter that rejects the wake event makes SDL_PushEvent return false.
+  auto reject = [](void* type, SDL_Event* e) -> bool { return e->type != *static_cast<Uint32*>(type); };
+  Uint32 type = t;
+  SDL_SetEventFilter(reject, &type);
+  ctx.post([] {});
+  SDL_SetEventFilter(nullptr, nullptr);
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 0);
+  ctx.post([] {});
+  CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+  SDL_FlushEvents(t, t);
+  ctx.setWakeHook(nullptr);
+}
+
+TEST_CASE("an unavailable system cursor is cached as null and leaves the cursor unchanged") {
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  SDL_Cursor* probe = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
+  if (probe) {
+    SDL_DestroyCursor(probe);
+    MESSAGE("this video driver has system cursors: the null path is not reachable here");
+    return;
+  }
+  SDL_Cursor* before = SDL_GetCursor();
+  SDL_ClearError();
+  p.setCursor(PlatformBackend::Cursor::IBeam);
+  CHECK(std::string(SDL_GetError()) != "");  // the creation was attempted and failed
+  CHECK(SDL_GetCursor() == before);
+  SDL_ClearError();
+  p.setCursor(PlatformBackend::Cursor::IBeam);
+  CHECK(std::string(SDL_GetError()).empty());  // cached: not attempted again
+  CHECK(SDL_GetCursor() == before);
+}
+
+TEST_CASE("windows created with createHidden stay hidden until showPendingWindows") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  p.createHidden = true;
+  ctx.setPlatform(&p);
+  Window& w = ctx.createWindow({.title = "Tool", .size{200, 100}, .detached = true});
+  SDL_Window* s = p.sdlWindow(w.id());
+  REQUIRE(s != nullptr);
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) != 0);
+  CHECK(p.isPendingShow(w.id()));
+  CHECK(p.showPendingWindows());
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) == 0);
+  CHECK_FALSE(p.isPendingShow(w.id()));
+  CHECK_FALSE(p.showPendingWindows());  // nothing left to show
+  // openWindow windows are the host's to show.
+  Window& m = ctx.createWindow({.title = "Main", .size{200, 100}});
+  REQUIRE(p.openWindow(m) != nullptr);
+  CHECK_FALSE(p.isPendingShow(m.id()));
+  CHECK_FALSE(p.showPendingWindows());
+  CHECK((SDL_GetWindowFlags(p.sdlWindow(m.id())) & SDL_WINDOW_HIDDEN) != 0);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("resizeToPixels sizes the window with the scale it accepted") {
+  Context ctx;
+  Window& w = ctx.createWindow({.title = "S", .size{100, 100}, .dpiScale = 2.0f});
+  // A display scale setDpiScale rejects (out of range) leaves the window at 2.
+  w.setDpiScale(100.0f);
+  REQUIRE(w.dpiScale() == 2.0f);
+  sdl3::detail::resizeToPixels(w, 400, 300);
+  CHECK(w.size().w == 200.0f);
+  CHECK(w.size().h == 150.0f);
+  ctx.update(0);
+  ctx.render();
+  CHECK(!ctx.needsRedraw());
+  sdl3::detail::resizeToPixels(w, 400, 300);  // unchanged: no relayout
+  ctx.update(0);
+  CHECK(!ctx.needsRedraw());
+}
+
+TEST_CASE("logical and SDL coordinates convert with a non-1 factor") {
+  // pixelDensity 1.5 at displayScale 1 => factor 1.5: 300 logical = 200 SDL coords.
+  CHECK(sdl3::toLogicalFactor(1.5f, 1.0f) == doctest::Approx(1.5f));
+  CHECK(sdl3::detail::sdlCoord(300.0f, 1.5f) == 200);
+  CHECK(sdl3::detail::sdlCoord(0.0f, 1.5f) == 1);
+  // 600x450 pixels at dpiScale 1.5 are 400x300 logical units.
+  const Size s = sdl3::detail::logicalFromPixels(600, 450, 1.5f);
+  CHECK(s.w == doctest::Approx(400.0f));
+  CHECK(s.h == doctest::Approx(300.0f));
+}

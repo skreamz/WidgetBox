@@ -13,21 +13,25 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Label text overflows its bounds; elide or clip it. → 1b Task 5
 
 ## 1c: SDL3 backend and run modes
-- A wake hook for `post()` from other threads, plus a timer/next-deadline seam (needed for a blocking standalone loop, caret blink and tooltips).
-- External GPU texture registration (`registerExternalTexture`), for render-to-texture and editor viewports.
-- Document the alpha model (straight or premultiplied) and sRGB blending for every backend.
-- Document `~Context` teardown order: detached OS windows and renderer textures are not freed by `~Context`.
-- A `setPlatform` swap after detached windows exist misroutes `destroyWindow`.
-- `setWindowRect` and `setWindowTitle` are never called yet.
-- `paintWindow` clears using the context theme, not the root's scoped theme. `wb::App` should enable `clearBackground`.
-- Pin `llvm.sh` in CI. **CI has never run, and MSVC and Apple Clang have never compiled this code.**
-- Clean up `CMAKE_POLICY_VERSION_MINIMUM` in tests/CMakeLists.txt. The README lists `WIDGETBOX_BACKEND_SDL3`, which is not wired up yet.
-- No test covers `deviceLost()` on its own. `destroyTexture` doesn't request a redraw. `layoutSize()` isn't cleaned for a denormal userScale.
+- A wake hook for `post()` from other threads, plus a timer/next-deadline seam (needed for a blocking standalone loop, caret blink and tooltips). → 1c-1 Tasks 2, 8, 10
+- External GPU texture registration (`registerExternalTexture`), for render-to-texture and editor viewports. → 1c-2
+- Document the alpha model (straight or premultiplied) and sRGB blending for every backend. → 1c-1 Tasks 3, 6
+- Document `~Context` teardown order: detached OS windows and renderer textures are not freed by `~Context`. → 1c-1 Task 3
+- A `setPlatform` swap after detached windows exist misroutes `destroyWindow`. → 1c-1 Task 3
+- `setWindowRect` and `setWindowTitle` are never called yet. → 1c-1 Tasks 3, 8
+- `paintWindow` clears using the context theme, not the root's scoped theme. `wb::App` should enable `clearBackground`. → 1c-1 Tasks 3, 10
+- Pin `llvm.sh` in CI. **CI has never run, and MSVC and Apple Clang have never compiled this code.** → 1c-2
+- Borrowing mode, Vulkan: `Context::render()` paints after the host has acquired its command buffer, and painting can call `SDL_CreateGPUTexture` (a new atlas page), which may defragment textures that buffer already references. The documented workaround (sdl3.hpp: paint once before acquiring) narrows it but does not close it. Fix: defer `SDL_CreateGPUTexture` to `record()`, before the copy pass, or make the pre-pass `ctx.update` + paint an API that guarantees no texture creation inside `render()`. → 1c-2
+- Clean up `CMAKE_POLICY_VERSION_MINIMUM` in tests/CMakeLists.txt. The README lists `WIDGETBOX_BACKEND_SDL3`, which is not wired up yet. → 1c-1 Task 1
+- No test covers `deviceLost()` on its own. `destroyTexture` doesn't request a redraw. `layoutSize()` isn't cleaned for a denormal userScale. → 1c-1 Task 3
 
 ## 1d: mobile
 - Multi-touch hover: another pointer can steal hover from a capturer, and touch id 0 shares `hoverPointer_` with the mouse.
+- iOS lifecycle: the SDL3 Platform event watch only records background/foreground in an atomic, which processEvent applies later (it must not call Context, or it deadlocks under the post lock). iOS requires GPU work to stop before DID_ENTER_BACKGROUND returns, so 1d needs a synchronous path that stays deadlock-safe, e.g. the watch stops the renderer directly without taking Context locks.
 
 ## 1e: widget set and theme files
+- Text input: SDL3 sends no `SDL_EVENT_TEXT_INPUT` until `SDL_StartTextInput`, and nothing calls `sdl3::Platform::setTextInput` yet. Focus changes (a text widget gaining or losing focus) must drive it through a `PlatformBackend` hook (e.g. `setTextInput(WindowId, bool)`), or text fields never receive text.
+- `LayoutParams::preferred` is all-or-nothing (`optional<Size>`): a fixed width with content-sized height is impossible (`{420, 0}` means zero height). Make it per-axis optional, or document it loudly. Found by the 1c hello-world example.
 - **Must fix:** `Button::label_` is a raw pointer, and it dangles if user code removes `children()[0]`. Extra children added to a Button are never arranged.
 - **Must fix, together with ScrollArea:**
   - Click and hover inside-tests ignore ancestor clips.
@@ -55,9 +59,12 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Font weights and styles via the theme (1e). Today only family names select a face.
 - A shaped-run cache (Layer 2 performance). Every paint reshapes its text.
 - `nineSlice` atlas sub-regions. Still listed under 1e.
-- One `updateTexture` call per rasterized glyph. A backend may want them batched (1c).
+- One `updateTexture` call per rasterized glyph. A backend may want them batched (1c). → 1c-1 Tasks 5, 6
 
 ## Small, whenever convenient
+- `~DispatchGuard` runs `flushDeferred()` from a noexcept destructor: if a destroyed handler queues another window's destroy and that platform's `destroyWindow` throws, `std::terminate` runs (pre-existing; the 1c fix wave added the same exposure while the first exception unwinds). Collect and rethrow after the guard instead.
+- sdl3.hpp: the `onWindowDestroying` paragraph should mention the `SDL_EVENT_WINDOW_DESTROYED` exception documented at `attachWindow`.
+- test_platform createWindow-failure test: reset the OVERRIDE hint in a scope guard so a failed REQUIRE cannot poison later tests.
 - The Canvas `<=` change: a fill-anchored child in a zero-width Canvas now overflows.
 - A throw in an Up handler leaves the capture live until the next Down.
 - `buttonBit` maps negative buttons to bit 0.
@@ -72,15 +79,15 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 ## From the 1b reviews (assigned to later plans)
 
 ### 1c (SDL3 backend and run modes)
-- `Effect::Textured` covers both RGBA8 and R8 (coverage) textures. Either the backend picks the shader from each texture's format, or a separate `Effect::Coverage` is added. SDL_GPU has no swizzle.
-- `updateTexture` is called once per glyph during painting. The backend must stage these uploads and record the copy pass before the render pass.
-- The page-0 re-zero on eviction is a 1 MB upload that can happen while the previous frame is still in flight. Use `cycle=true`.
-- Embedded-mode docs: hosts that only call `paintWindow` must call `ctx.fonts().beginFrame()` once per frame.
-- Packaging:
+- `Effect::Textured` covers both RGBA8 and R8 (coverage) textures. Either the backend picks the shader from each texture's format, or a separate `Effect::Coverage` is added. SDL_GPU has no swizzle. → 1c-1 Task 5 (the backend picks by format; no new Effect)
+- `updateTexture` is called once per glyph during painting. The backend must stage these uploads and record the copy pass before the render pass. → 1c-1 Tasks 5, 6
+- The page-0 re-zero on eviction is a 1 MB upload that can happen while the previous frame is still in flight. Use `cycle=true`. → 1c-1 Tasks 5, 6
+- Embedded-mode docs: hosts that only call `paintWindow` must call `ctx.fonts().beginFrame()` once per frame. → 1c-2
+- Packaging: → 1c-2
   - install/export and `find_package` (spec §5), including the PRIVATE freetype/wb_harfbuzz targets.
   - With `BUILD_SHARED_LIBS=ON`, Windows DLLs have no exports.
   - MinGW `-mbig-obj` is untested.
-- Atlas edge tests: 1×1, w == page−2/page−1, short coverage span, and checking the border on all 4 sides.
+- Atlas edge tests: 1×1, w == page−2/page−1, short coverage span, and checking the border on all 4 sides. → 1c-2
 
 ### 1d (mobile)
 - Tests for eviction while suspended, and that every texture is still live after an eviction.
@@ -96,6 +103,6 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `WidgetState | int` yields `int` (asymmetric).
 
 ### Small, whenever convenient
-- `-Wno-#warnings` on the test targets has no explanatory comment.
+- `-Wno-#warnings` on the test targets has no explanatory comment. → 1c-1 Task 1
 - A shrink that only reduces a glyph to fit a page (px ≤ maxRasterPx) keeps 4 subpixel buckets, which only wastes atlas space.
 - A zero-width control character prevents trailing-space trimming.

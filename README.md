@@ -10,11 +10,56 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below).
+Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below).
+
+## Quick start
+
+Standalone apps let WidgetBox own the window and the loop. The app redraws only when something changes (input, animation, invalidation), so an idle app uses about 0 % CPU.
+
+```cpp
+#include <cstdio>
+#include <exception>
+
+#include <widgetbox/app.hpp>
+#include <widgetbox/widgets.hpp>
+
+int main() try {
+    wb::App app{"My App"};
+    auto& root = app.window().root();
+    root.add<wb::Button>("Click me").onClick([] { /* ... */ });
+    return app.run();
+} catch (const std::exception& e) {
+    // wb::App throws if SDL cannot open a window or create a GPU device.
+    std::fprintf(stderr, "%s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
+    return 1;
+}
+```
+
+`WIDGETBOX_APP_HEADLESS=1` runs the window and the loop with no GPU renderer (nothing is presented), which is enough to check that an app starts.
+
+```cmake
+target_link_libraries(app PRIVATE widgetbox::sdl3)
+```
+
+Two runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window) and `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme). Both have headless smoke tests (`ctest -R example_`).
+
+## SDL3 backend
+
+`widgetbox::sdl3` has an SDL_GPU renderer and an SDL3 platform. The renderer targets Vulkan, Metal and Direct3D 12; so far only Vulkan has been run. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
+
+**Owning mode** (`sdl3::Renderer::createOwning`, used by `wb::App`): the renderer creates the SDL_GPUDevice and owns the whole frame. You claim each SDL window with `claimWindow`, and `Context::render` acquires the swapchain textures, clears them, records the frame and submits. Presentation is SDR with VSYNC through a non-sRGB swapchain.
+
+**Borrowing mode** (`sdl3::Renderer::createBorrowing(device)`): the host owns the device, the command buffer and the frame. Per frame the host calls `beginFrame(cmd)` and `setTarget` for each window, then `Context::render`, which records into `cmd` and never submits. The embedded example and guide arrive in Layer 1c-2.
+
+**Alpha and colour:** vertex colours and RGBA8 texture data are straight (non-premultiplied) alpha and sRGB-encoded, as in CSS. The backend premultiplies RGBA8 on upload and blends with `ONE, ONE_MINUS_SRC_ALPHA`, which is source-over in sRGB-encoded space. R8 textures are coverage or SDF distance. A borrowed target with an `_SRGB` format is supported, but it blends in linear space: opaque colours match, translucent ones do not (50 % white over black reads 188, not 128).
+
+**Threading:** the UI is single-threaded. Only `Context::post` may be called from other threads. It queues the job and calls the wake hook, which pushes one coalesced SDL event, so a blocked loop wakes within milliseconds. From a worker thread, stop the app with `app.context().post([&] { app.quit(); })`.
+
+**Shaders:** the compiled shader bytecode is committed in `src/sdl3/shaders/compiled/`, so builds never need shader tools. Maintainers regenerate it with `cmake -P tools/compile_shaders.cmake` (add `-DCHECK=ON` to verify the committed files). The tools are pinned: glslang 16.6.0 (tag `vulkan-sdk-1.4.363.0`), SPIRV-Cross (the same tag) and DXC v1.9.2609. It runs on Linux x86_64 and Windows x64.
 
 ## Text
 
-`widgetbox::core` has no dependencies and ships only a monospace test font. Real text lives in the separate `widgetbox::text` target: HarfBuzz shapes it, FreeType rasterizes it, and the Inter font is embedded. It is opt-in: link it and install it on your `Context`. (The upcoming `wb::App` will call `install` automatically.)
+`widgetbox::core` has no dependencies and ships only a monospace test font. Real text lives in the separate `widgetbox::text` target: HarfBuzz shapes it, FreeType rasterizes it, and the Inter font is embedded. It is opt-in: link it and install it on your `Context`. `wb::App` calls `install` automatically when `widgetbox::text` is built.
 
 ```cmake
 target_link_libraries(app PRIVATE widgetbox::text)
@@ -29,23 +74,26 @@ wb::text::install(ctx);  // every Label and Button now renders Inter
 
 Options:
 
-- `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` only core is configured and FreeType and HarfBuzz are never downloaded. (The tests still download doctest when `WIDGETBOX_BUILD_TESTS` is ON.)
+- `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` FreeType and HarfBuzz are never downloaded, but `WIDGETBOX_BACKEND_SDL3` (ON by default) still resolves SDL3, which may download about 15.6 MB. A core-only configure that downloads nothing needs `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF`, plus `-DWIDGETBOX_BUILD_TESTS=OFF` when fully offline (the tests download doctest).
 - `WIDGETBOX_FREETYPE_TARGET`, `WIDGETBOX_HARFBUZZ_TARGET` (default empty): link this existing target instead of fetching the library. When they are empty, a target the consumer already defined before `add_subdirectory(WidgetBox)` is reused (`freetype` or `Freetype::Freetype`; `harfbuzz::harfbuzz` or `harfbuzz`), so an engine that already builds FreeType or HarfBuzz gets no second copy. Only what is still missing is fetched. If your HarfBuzz target links FreeType, also set `WIDGETBOX_FREETYPE_TARGET` to that FreeType.
-- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType and HarfBuzz instead of fetching pinned versions.
+- `WIDGETBOX_BACKEND_SDL3` (default ON): build `widgetbox::sdl3`. SDL3 is resolved in this order: `WIDGETBOX_SDL3_TARGET`, an existing `SDL3::SDL3` target, `find_package(SDL3 3.2.0 CONFIG)`, then the pinned 3.4.18 tarball built static.
+- `WIDGETBOX_SDL3_TARGET` (default empty): link this existing target instead of finding or fetching SDL3.
+- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType, HarfBuzz and SDL3 instead of fetching pinned versions.
 
 ### Downloads and offline builds
 
-Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB). Inter is vendored in `third_party/inter/`, so it is never downloaded. The tests also fetch doctest and a Hebrew test font.
+Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB), and, with the SDL3 backend, SDL3 3.4.18 (about 15.6 MB). Inter is vendored in `third_party/inter/`, so it is never downloaded. The tests also fetch doctest and a Hebrew test font.
 
 To configure offline, point FetchContent at local copies of the extracted sources:
 
 ```sh
 cmake -S . -B build \
   -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_FREETYPE=/path/to/freetype-2.14.3 \
-  -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC=/path/to/harfbuzz-14.6.0
+  -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC=/path/to/harfbuzz-14.6.0 \
+  -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=/path/to/SDL3-3.4.18
 ```
 
-Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or `-DWIDGETBOX_TEXT=OFF`.
+Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or, for core only, `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF` (and `-DWIDGETBOX_BUILD_TESTS=OFF` to skip the doctest download).
 
 ### Redistribution
 
@@ -63,6 +111,7 @@ A binary that links `widgetbox::text` contains the Inter font, so it must ship t
 
 - Inter 4.1 (embedded font, vendored in `third_party/inter/`): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
 - HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
+- SDL3 3.4.18: zlib license.
 - FreeType: Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 
 ## License

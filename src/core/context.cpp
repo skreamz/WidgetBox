@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 
 namespace wb {
 
 namespace {
-bool validScale(float s) { return std::isfinite(s) && s > 0.f; }
+bool validScale(float s) { return std::isfinite(s) && s >= 1.0f / 64 && s <= 64.0f; }
 // NaN, infinite and negative values become 0.
 float cleanSize(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
 Size cleanSize(Size s) { return {cleanSize(s.w), cleanSize(s.h)}; }
@@ -27,7 +28,8 @@ public:
 }  // namespace
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
-    : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f), root_(std::make_unique<RootWidget>()) {
+    : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
+      detached_(desc.detached), title_(desc.title), root_(std::make_unique<RootWidget>()) {
     rootPtr_ = root_.get();
     root_->setWindow(this);
     Size l = layoutSize();
@@ -42,16 +44,28 @@ Size Window::layoutSize() const {
 }
 
 void Window::resize(Size logical) {
-    size_ = cleanSize(logical);
+    const Size s = cleanSize(logical);
+    if (s.w == size_.w && s.h == size_.h) return;
+    size_ = s;
     Size l = layoutSize();
     rootPtr_->Widget::arrange({0, 0, l.w, l.h});  // bounds only; children follow in update()
     rootPtr_->invalidateLayout();
 }
 
+void Window::setTitle(std::string title) {
+    title_ = std::move(title);
+    if (ctx_->platform_) ctx_->platform_->setWindowTitle(id_, title_);
+}
+
+void Window::setScreenRect(Rect screenLogical) {
+    if (ctx_->platform_) ctx_->platform_->setWindowRect(id_, screenLogical);
+    resize({screenLogical.w, screenLogical.h});
+}
+
 void Window::teardown() noexcept { Widget::teardown(std::move(root_)); }
 
 void Window::setDpiScale(float s) {
-    if (!validScale(s)) return;
+    if (!validScale(s) || s == dpi_) return;
     dpi_ = s;
     rootPtr_->invalidateLayout();
 }
@@ -75,6 +89,7 @@ Context::~Context() {
     }
     pendingWidgets_.clear();
     pendingWindows_.clear();
+    timers_.clear();
     // The provider may destroy its textures here, so it must die while textures_ is alive.
     // renderer_ is already null, so destroyTexture never reaches the backend.
     fonts_.reset();
@@ -107,6 +122,7 @@ Window& Context::createWindow(WindowDesc desc) {
             w->fallbackFloating_ = true;
         }
     }
+    w->clearBackground_ = desc.clearBackground.value_or(w->platformWindow_);
     windows_.push_back(std::move(owned));
     windowPtrs_.push_back(w);
     requestRedraw();
@@ -133,7 +149,15 @@ void Context::destroyWindowNow(Window& w) {
     std::erase(pendingWindows_, &w);
     requestRedraw();
     DispatchGuard guard(*this);
-    if (owned->platformWindow_ && platform_) platform_->destroyWindow(owned->id());
+    if (owned->platformWindow_ && platform_) {
+        try {
+            platform_->destroyWindow(owned->id());
+        } catch (...) {
+            // The window is already unregistered: still run the destroyed handlers.
+            owned->teardown();
+            throw;
+        }
+    }
     owned->teardown();
     owned.reset();
 }
@@ -142,12 +166,41 @@ void Context::post(std::function<void()> job) {
     if (!job) return;
     std::lock_guard lock(postMutex_);
     postQueue_.push_back(std::move(job));
+    if (wakeHook_) wakeHook_();
+}
+
+void Context::setWakeHook(std::function<void()> hook) {
+    std::lock_guard lock(postMutex_);
+    wakeHook_ = std::move(hook);
+}
+
+TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
+    if (!fn) return TimerId::Invalid;
+    if (!(delaySeconds > 0)) delaySeconds = 0;  // NaN and negative
+    if (!std::isfinite(time_ + delaySeconds)) return TimerId::Invalid;
+    auto seq = nextTimerSeq_++;
+    auto id = static_cast<TimerId>(seq);
+    timers_.push_back({id, time_ + delaySeconds, seq, std::move(fn)});
+    return id;
+}
+
+void Context::cancelTimer(TimerId id) {
+    if (id == TimerId::Invalid) return;
+    std::erase_if(timers_, [&](const Timer& t) { return t.id == id; });
+}
+
+std::optional<double> Context::timeUntilNextTimer() const {
+    if (timers_.empty()) return std::nullopt;
+    double due = timers_.front().due;
+    for (const Timer& t : timers_) due = std::min(due, t.due);
+    return std::max(0.0, due - time_);
 }
 
 void Context::update(double dtSeconds) {
     if (draining_) return;
     struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
     draining_ = true;
+    if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
     routeEvents();
     {
         // Leaving this scope flushes deferred removals, before layout runs.
@@ -165,6 +218,21 @@ void Context::update(double dtSeconds) {
             postQueue_.insert(postQueue_.begin(), std::make_move_iterator(jobs.begin() + static_cast<std::ptrdiff_t>(i) + 1),
                               std::make_move_iterator(jobs.end()));
             throw;
+        }
+        // Timers added while this loop runs have seq >= seqAtStart and wait for the next update.
+        const std::uint64_t seqAtStart = nextTimerSeq_;
+        for (;;) {
+            auto best = timers_.end();
+            for (auto it = timers_.begin(); it != timers_.end(); ++it) {
+                if (it->due > time_ || it->seq >= seqAtStart) continue;
+                if (best == timers_.end() || it->due < best->due ||
+                    (it->due == best->due && it->seq < best->seq))
+                    best = it;
+            }
+            if (best == timers_.end()) break;
+            auto fn = std::move(best->fn);
+            timers_.erase(best);
+            fn();
         }
     }
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
