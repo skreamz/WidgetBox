@@ -21,8 +21,16 @@ foreach(_wb_stage IN ITEMS vert frag)
   endforeach()
 endforeach()
 
-# Later tasks add .cpp files here.
+# wb::App installs wb::text when it is built (app_text.cpp), else app_notext.cpp is a no-op.
+if(TARGET widgetbox_text)
+  set(_wb_app_text app_text.cpp)
+else()
+  set(_wb_app_text app_notext.cpp)
+endif()
+
 add_library(widgetbox_sdl3 STATIC
+  app.cpp
+  ${_wb_app_text}
   draw_plan.cpp
   events.cpp
   gpu_core.cpp
@@ -38,6 +46,8 @@ target_include_directories(widgetbox_sdl3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 if(TARGET widgetbox_text)
   target_link_libraries(widgetbox_sdl3 PUBLIC widgetbox::text)
   target_compile_definitions(widgetbox_sdl3 PUBLIC WB_SDL3_HAS_TEXT=1)
+else()
+  target_compile_definitions(widgetbox_sdl3 PUBLIC WB_SDL3_HAS_TEXT=0)
 endif()
 target_compile_options(widgetbox_sdl3 PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 wb_set_warnings(widgetbox_sdl3)

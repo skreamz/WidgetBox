@@ -1,0 +1,268 @@
+#include <doctest/doctest.h>
+
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <optional>
+#include <string_view>
+#include <thread>
+
+#include <widgetbox/app.hpp>
+#include <widgetbox/sdl3.hpp>
+#if WB_SDL3_HAS_TEXT
+#include <widgetbox/text.hpp>
+#endif
+
+using namespace wb;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+long long msSince(Clock::time_point t0) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+}
+
+void pushCloseRequest(SDL_Window* s) {
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+  e.window.windowID = SDL_GetWindowID(s);
+  REQUIRE(SDL_PushEvent(&e));
+}
+
+// SDL_Quit (run by ~App) resets every hint, including the offscreen driver test_main.cpp sets.
+// Declared before the App: it sets the hint for the App and restores it after ~App.
+struct OffscreenDriver {
+  OffscreenDriver() { set(); }
+  ~OffscreenDriver() { set(); }
+  OffscreenDriver(const OffscreenDriver&) = delete;
+  OffscreenDriver& operator=(const OffscreenDriver&) = delete;
+  static void set() { SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen"); }
+};
+
+bool hasWindow(Context& ctx, WindowId id) {
+  for (Window* w : ctx.windows())
+    if (w->id() == id) return true;
+  return false;
+}
+
+}  // namespace
+
+TEST_CASE("waitTimeoutMs") {
+  CHECK(wb::waitTimeoutMs(true, true, std::nullopt) == 0);
+  CHECK(wb::waitTimeoutMs(false, true, std::nullopt) == -1);
+  CHECK(wb::waitTimeoutMs(false, true, 0.0105) == 11);
+  CHECK(wb::waitTimeoutMs(true, false, std::nullopt) == -1);  // minimized and animating: no spin
+  CHECK(wb::waitTimeoutMs(true, false, 0.5) == 500);
+  CHECK(wb::waitTimeoutMs(false, true, -1.0) == 0);
+  CHECK(wb::waitTimeoutMs(false, true, 1e12) == INT_MAX);
+}
+
+TEST_CASE("App creates a titled main window that clears its background") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.title = "Hello", .size{400, 300}, .headless = true});
+  CHECK(std::string_view(SDL_GetCurrentVideoDriver()) == "offscreen");
+  CHECK(app.renderer() == nullptr);
+  Window& w = app.window();
+  CHECK(w.title() == "Hello");
+  CHECK(w.clearBackground());
+  CHECK_FALSE(w.isFallbackFloating());
+  REQUIRE(app.context().windows().size() == 1);
+  CHECK(app.context().windows()[0] == &w);
+  SDL_Window* s = app.platform().sdlWindow(w.id());
+  REQUIRE(s != nullptr);
+  CHECK(std::string(SDL_GetWindowTitle(s)) == "Hello");
+  int sw = 0, sh = 0;
+  SDL_GetWindowSize(s, &sw, &sh);
+  CHECK(sw == 400);
+  CHECK(sh == 300);
+  // Hidden until the first frame is rendered, then shown.
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) != 0);
+  CHECK(app.frameCount() == 0);
+  app.iterate(false);
+  CHECK(app.frameCount() == 1);
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) == 0);
+}
+
+TEST_CASE("App installs wb::text when it is built, unless told not to") {
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+#if WB_SDL3_HAS_TEXT
+    CHECK(dynamic_cast<wb::text::FontSystem*>(&app.context().fonts()) != nullptr);
+#else
+    CHECK(dynamic_cast<wb::MonoTestFont*>(&app.context().fonts()) != nullptr);
+#endif
+  }
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.installText = false, .headless = true});
+    CHECK(dynamic_cast<wb::MonoTestFont*>(&app.context().fonts()) != nullptr);
+  }
+}
+
+TEST_CASE("iterate renders only on demand") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  CHECK(app.iterate(false));
+  CHECK(app.frameCount() == 1);
+  CHECK(app.iterate(false));
+  CHECK(app.frameCount() == 1);
+  app.window().root().invalidatePaint();
+  CHECK(app.iterate(false));
+  CHECK(app.frameCount() == 2);
+  CHECK(app.iterate(false));
+  CHECK(app.frameCount() == 2);
+  // A resize of the SDL window is picked up by syncWindows and redraws.
+  SDL_Window* s = app.platform().sdlWindow(app.window().id());
+  REQUIRE(s != nullptr);
+  REQUIRE(SDL_SetWindowSize(s, 500, 320));
+  SDL_SyncWindow(s);
+  CHECK(app.iterate(false));
+  CHECK(app.window().size().w == doctest::Approx(500));
+  CHECK(app.frameCount() == 3);
+}
+
+TEST_CASE("post from another thread wakes a blocking iterate") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);  // consume the initial redraw
+  // Showing the main window queued events (shown, focus); drain them so only the post can end
+  // the wait.
+  app.iterate(false);
+  REQUIRE_FALSE(SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST));
+  // Two rounds: the first wake event must be consumed through processEvent, or the coalesced
+  // wake hook never pushes the second.
+  for (int round = 0; round < 2; ++round) {
+    CAPTURE(round);
+    std::atomic<bool> ran{false};
+    const auto t0 = Clock::now();
+    std::thread poster([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      app.context().post([&] { ran = true; });
+    });
+    CHECK(app.iterate(true));
+    const auto elapsed = msSince(t0);
+    poster.join();
+    CHECK(ran.load());
+    CHECK(elapsed >= 40);  // it really blocked until the post
+    CHECK(elapsed < 1500);
+  }
+}
+
+TEST_CASE("a timer wakes a blocking iterate") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  bool fired = false;
+  app.context().addTimer(0.05, [&] { fired = true; });
+  const auto t0 = Clock::now();
+  for (int i = 0; i < 3 && !fired; ++i) app.iterate(true);
+  CHECK(fired);
+  CHECK(msSince(t0) < 1000);
+}
+
+TEST_CASE("closing the main window ends run with 0, quit(3) from a job ends it with 3") {
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    app.iterate(false);
+    pushCloseRequest(app.platform().sdlWindow(app.window().id()));
+    CHECK(app.run() == 0);
+  }
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    App* p = &app;
+    app.context().post([p] { p->quit(3); });
+    CHECK(app.run() == 3);
+  }
+  {
+    // SDL_EVENT_QUIT ends the loop too.
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_QUIT;
+    REQUIRE(SDL_PushEvent(&e));
+    CHECK(app.run() == 0);
+  }
+}
+
+TEST_CASE("closing a detached window destroys it") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  Window& tool = app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true});
+  const WindowId id = tool.id();
+  SDL_Window* s = app.platform().sdlWindow(id);
+  REQUIRE(s != nullptr);
+  pushCloseRequest(s);
+  CHECK(app.iterate(false));  // the app keeps running
+  CHECK_FALSE(hasWindow(app.context(), id));
+  CHECK(app.platform().sdlWindow(id) == nullptr);
+  CHECK(hasWindow(app.context(), app.window().id()));
+}
+
+TEST_CASE("destroying an App with detached windows tears down cleanly") {
+  // Run under ASan: ~App clears the platform callbacks before the renderer goes away, and
+  // ~Platform then destroys the detached SDL windows.
+  int destroyed = 0;
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    for (int i = 0; i < 3; ++i) {
+      Window& w = app.context().createWindow({.title = "Tool", .size{120, 80}, .detached = true});
+      w.root().destroyed.connect([&] { ++destroyed; });
+      REQUIRE(app.platform().sdlWindow(w.id()) != nullptr);
+    }
+    app.iterate(false);
+    CHECK(app.context().windows().size() == 4);
+  }
+  CHECK(destroyed == 3);
+  // SDL_Quit ran: video is down again.
+  CHECK(SDL_WasInit(SDL_INIT_VIDEO) == 0);
+}
+
+TEST_CASE("an iterate with nothing to do after a minimize does not spin") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  SDL_Window* s = app.platform().sdlWindow(app.window().id());
+  REQUIRE(s != nullptr);
+  SDL_HideWindow(s);  // hidden after its first show: no longer visible
+  app.iterate(false);
+  app.context().requestRedraw();
+  bool fired = false;
+  app.context().addTimer(0.05, [&] { fired = true; });
+  // needsRedraw with no visible window waits for the timer instead of returning at once.
+  const auto t0 = Clock::now();
+  app.iterate(true);
+  CHECK(msSince(t0) >= 40);
+  CHECK(fired);
+}
+
+TEST_CASE("WIDGETBOX_APP_SMOKE_ITERATIONS bounds run") {
+  REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS", "3", 1) == 0);
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    // Returns without a quit: three non-blocking iterations, only the first of which renders.
+    CHECK(app.run() == 0);
+    CHECK(app.frameCount() == 1);
+  }
+  SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");
+}
+
+TEST_CASE("WIDGETBOX_APP_HEADLESS forces headless") {
+  REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_HEADLESS", "1", 1) == 0);
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = false});
+    CHECK(app.renderer() == nullptr);
+    app.iterate(false);
+    CHECK(app.frameCount() == 1);
+  }
+  SDL_unsetenv_unsafe("WIDGETBOX_APP_HEADLESS");
+}
