@@ -1,21 +1,61 @@
 # FreeType and HarfBuzz for widgetbox::text. Sets WB_FREETYPE_TARGET and WB_HARFBUZZ_TARGET.
+#
+# Each library is resolved on its own, first match wins:
+#   1. WIDGETBOX_FREETYPE_TARGET / WIDGETBOX_HARFBUZZ_TARGET: that existing target, nothing fetched.
+#   2. A target the consumer already defined before add_subdirectory(WidgetBox):
+#      FreeType: freetype, Freetype::Freetype. HarfBuzz: harfbuzz::harfbuzz, harfbuzz.
+#   3. WIDGETBOX_USE_SYSTEM_DEPS: the installed package.
+#   4. The pinned release tarball, via FetchContent (names widgetbox_freetype and
+#      widgetbox_harfbuzz_src, so FETCHCONTENT_SOURCE_DIR_WIDGETBOX_FREETYPE and
+#      FETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC point them at local copies for offline builds).
 include(FetchContent)
 
 option(WIDGETBOX_USE_SYSTEM_DEPS "Use installed FreeType and HarfBuzz instead of fetching them" OFF)
+set(WIDGETBOX_FREETYPE_TARGET "" CACHE STRING
+  "Existing FreeType target to link instead of fetching FreeType (empty: auto)")
+set(WIDGETBOX_HARFBUZZ_TARGET "" CACHE STRING
+  "Existing HarfBuzz target to link instead of fetching HarfBuzz (empty: auto)")
+
+# Sets <out> to the first of WIDGETBOX_<lib>_TARGET, then the candidate targets, that exists.
+function(wb_existing_target out override)
+  if(override)
+    if(NOT TARGET "${override}")
+      message(FATAL_ERROR "WidgetBox: '${override}' is not a target. Define it before add_subdirectory(WidgetBox).")
+    endif()
+    set(${out} "${override}" PARENT_SCOPE)
+    return()
+  endif()
+  foreach(_wb_candidate IN LISTS ARGN)
+    if(TARGET "${_wb_candidate}")
+      set(${out} "${_wb_candidate}" PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
+  set(${out} "" PARENT_SCOPE)
+endfunction()
+
+wb_existing_target(WB_FREETYPE_TARGET "${WIDGETBOX_FREETYPE_TARGET}" freetype Freetype::Freetype)
+wb_existing_target(WB_HARFBUZZ_TARGET "${WIDGETBOX_HARFBUZZ_TARGET}" harfbuzz::harfbuzz harfbuzz)
 
 if(WIDGETBOX_USE_SYSTEM_DEPS)
-  find_package(Freetype REQUIRED)
-  set(WB_FREETYPE_TARGET Freetype::Freetype)
-  find_package(harfbuzz CONFIG QUIET)
-  if(TARGET harfbuzz::harfbuzz)
-    set(WB_HARFBUZZ_TARGET harfbuzz::harfbuzz)
-  else()
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(wb_hb REQUIRED IMPORTED_TARGET harfbuzz)
-    set(WB_HARFBUZZ_TARGET PkgConfig::wb_hb)
+  if(NOT WB_FREETYPE_TARGET)
+    find_package(Freetype REQUIRED)
+    set(WB_FREETYPE_TARGET Freetype::Freetype)
   endif()
-else()
-  block(PROPAGATE WB_FREETYPE_TARGET WB_HARFBUZZ_TARGET)
+  if(NOT WB_HARFBUZZ_TARGET)
+    find_package(harfbuzz CONFIG QUIET)
+    if(TARGET harfbuzz::harfbuzz)
+      set(WB_HARFBUZZ_TARGET harfbuzz::harfbuzz)
+    else()
+      find_package(PkgConfig REQUIRED)
+      pkg_check_modules(wb_hb REQUIRED IMPORTED_TARGET harfbuzz)
+      set(WB_HARFBUZZ_TARGET PkgConfig::wb_hb)
+    endif()
+  endif()
+endif()
+
+if(NOT WB_FREETYPE_TARGET)
+  block(PROPAGATE WB_FREETYPE_TARGET)
     set(FT_DISABLE_ZLIB ON)
     set(FT_DISABLE_BZIP2 ON)
     set(FT_DISABLE_PNG ON)
@@ -24,34 +64,37 @@ else()
     set(SKIP_INSTALL_ALL ON)
     set(BUILD_SHARED_LIBS OFF)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-
-    FetchContent_Declare(freetype
-      GIT_REPOSITORY https://github.com/freetype/freetype.git
-      GIT_TAG VER-2-14-3
-      GIT_SHALLOW TRUE
+    FetchContent_Declare(widgetbox_freetype
+      URL https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz
+          https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz
+      URL_HASH SHA256=36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
       SYSTEM
       EXCLUDE_FROM_ALL)
-    # SOURCE_SUBDIR names a directory without a CMakeLists.txt: populate only, no add_subdirectory.
-    FetchContent_Declare(harfbuzz
-      GIT_REPOSITORY https://github.com/harfbuzz/harfbuzz.git
-      GIT_TAG 14.6.0
-      GIT_SHALLOW TRUE
-      SOURCE_SUBDIR wb-no-cmake)
-    FetchContent_MakeAvailable(freetype harfbuzz)
-
-    # HarfBuzz's amalgamated source, built without our warning flags and without FreeType glue.
-    find_package(Threads REQUIRED)
-    add_library(wb_harfbuzz STATIC "${harfbuzz_SOURCE_DIR}/src/harfbuzz.cc")
-    target_include_directories(wb_harfbuzz SYSTEM PUBLIC "${harfbuzz_SOURCE_DIR}/src")
-    target_link_libraries(wb_harfbuzz PUBLIC Threads::Threads)
-    set_target_properties(wb_harfbuzz PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
-      POSITION_INDEPENDENT_CODE ON)
-    # The amalgamated harfbuzz.cc exceeds the default COFF section limit.
-    target_compile_options(wb_harfbuzz PRIVATE
-      $<$<CXX_COMPILER_ID:MSVC>:/bigobj /utf-8>
-      $<$<AND:$<BOOL:${MINGW}>,$<CXX_COMPILER_ID:GNU>>:-Wa,-mbig-obj>)
-
+    FetchContent_MakeAvailable(widgetbox_freetype)
     set(WB_FREETYPE_TARGET freetype)
-    set(WB_HARFBUZZ_TARGET wb_harfbuzz)
   endblock()
+endif()
+
+if(NOT WB_HARFBUZZ_TARGET)
+  # SOURCE_SUBDIR names a directory without a CMakeLists.txt: populate only, no add_subdirectory.
+  FetchContent_Declare(widgetbox_harfbuzz_src
+    URL https://github.com/harfbuzz/harfbuzz/releases/download/14.6.0/harfbuzz-14.6.0.tar.xz
+    URL_HASH SHA256=d07a007327277708a2a73ae437887cdbaf282937f6d03ca5467723e9099af586
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR wb-no-cmake)
+  FetchContent_MakeAvailable(widgetbox_harfbuzz_src)
+
+  # HarfBuzz's amalgamated source, built without our warning flags and without FreeType glue.
+  find_package(Threads REQUIRED)
+  add_library(wb_harfbuzz STATIC "${widgetbox_harfbuzz_src_SOURCE_DIR}/src/harfbuzz.cc")
+  target_include_directories(wb_harfbuzz SYSTEM PUBLIC "${widgetbox_harfbuzz_src_SOURCE_DIR}/src")
+  target_link_libraries(wb_harfbuzz PUBLIC Threads::Threads)
+  set_target_properties(wb_harfbuzz PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+    POSITION_INDEPENDENT_CODE ON)
+  # The amalgamated harfbuzz.cc exceeds the default COFF section limit.
+  target_compile_options(wb_harfbuzz PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/bigobj /utf-8>
+    $<$<AND:$<BOOL:${MINGW}>,$<CXX_COMPILER_ID:GNU>>:-Wa,-mbig-obj>)
+  set(WB_HARFBUZZ_TARGET wb_harfbuzz)
 endif()

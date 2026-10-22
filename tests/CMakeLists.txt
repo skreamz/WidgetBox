@@ -64,3 +64,20 @@ if(TARGET widgetbox_text)
   doctest_discover_tests(widgetbox_text_tests TEST_PREFIX "text: ")
   add_test(NAME widgetbox_text_all COMMAND widgetbox_text_tests)
 endif()
+
+if(TARGET widgetbox_text)
+  # Configure-only: a consumer that already has FreeType (and HarfBuzz) targets can add WidgetBox,
+  # which reuses them and fetches only what is missing. Nothing is downloaded.
+  set(_wb_consumer_args
+    -DWIDGETBOX_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DGENERATOR=${CMAKE_GENERATOR}
+    -DCXX_COMPILER=${CMAKE_CXX_COMPILER})
+  add_test(NAME widgetbox_consumer_reuses_freetype_and_harfbuzz
+    COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHAS_HARFBUZZ=ON
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-both -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+  if(TARGET wb_harfbuzz)
+    add_test(NAME widgetbox_consumer_reuses_freetype_builds_harfbuzz
+      COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHARFBUZZ_SRC=${widgetbox_harfbuzz_src_SOURCE_DIR}
+        -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-freetype -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+  endif()
+endif()

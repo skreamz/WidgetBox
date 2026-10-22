@@ -10,14 +10,46 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3`, `WIDGETBOX_TEXT` (ON by default, see below), `WIDGETBOX_USE_SYSTEM_DEPS`.
+Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below).
 
 ## Text
 
-`widgetbox::core` has no dependencies and ships only a monospace test font. Real text (FreeType shaping via HarfBuzz, with an embedded Inter font) lives in the separate `widgetbox::text` target, which is opt-in: link it and call `wb::text::install(ctx)` to give a `Context` real text. (The upcoming `wb::App` will call it automatically.)
+`widgetbox::core` has no dependencies and ships only a monospace test font. Real text lives in the separate `widgetbox::text` target: HarfBuzz shapes it, FreeType rasterizes it, and the Inter font is embedded. It is opt-in: link it and install it on your `Context`. (The upcoming `wb::App` will call `install` automatically.)
 
-- `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` only core is configured and nothing is downloaded.
-- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType and HarfBuzz instead of fetching pinned versions with FetchContent. The Inter font is always fetched (it is data).
+```cmake
+target_link_libraries(app PRIVATE widgetbox::text)
+```
+
+```cpp
+#include <widgetbox/text.hpp>
+
+wb::Context ctx;
+wb::text::install(ctx);  // every Label and Button now renders Inter
+```
+
+Options:
+
+- `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` only core is configured and FreeType and HarfBuzz are never downloaded. (The tests still download doctest when `WIDGETBOX_BUILD_TESTS` is ON.)
+- `WIDGETBOX_FREETYPE_TARGET`, `WIDGETBOX_HARFBUZZ_TARGET` (default empty): link this existing target instead of fetching the library. When they are empty, a target the consumer already defined before `add_subdirectory(WidgetBox)` is reused (`freetype` or `Freetype::Freetype`; `harfbuzz::harfbuzz` or `harfbuzz`), so an engine that already builds FreeType or HarfBuzz gets no second copy. Only what is still missing is fetched.
+- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType and HarfBuzz instead of fetching pinned versions.
+
+### Downloads and offline builds
+
+Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB). Inter is vendored in `third_party/inter/`, so it is never downloaded. The tests also fetch doctest and a Hebrew test font.
+
+To configure offline, point FetchContent at local copies of the extracted sources:
+
+```sh
+cmake -S . -B build \
+  -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_FREETYPE=/path/to/freetype-2.14.3 \
+  -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC=/path/to/harfbuzz-14.6.0
+```
+
+Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or `-DWIDGETBOX_TEXT=OFF`.
+
+### Redistribution
+
+A binary that links `widgetbox::text` contains the Inter font, so it must ship the SIL Open Font License text (`third_party/inter/OFL.txt`) with it, for example in its notices or about box. FreeType's license requires the credit line below in your documentation.
 
 ## Compiler minimums (C++26 mode)
 
@@ -29,7 +61,7 @@ Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-l
 
 ## Third-party notices
 
-- Inter 4.1 (embedded font): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
+- Inter 4.1 (embedded font, vendored in `third_party/inter/`): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
 - HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
 - FreeType: Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 
