@@ -29,6 +29,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - iOS lifecycle: the SDL3 Platform event watch only records background/foreground in an atomic, which processEvent applies later (it must not call Context, or it deadlocks under the post lock). iOS requires GPU work to stop before DID_ENTER_BACKGROUND returns, so 1d needs a synchronous path that stays deadlock-safe, e.g. the watch stops the renderer directly without taking Context locks.
 
 ## 1e: widget set and theme files
+- `LayoutParams::preferred` is all-or-nothing (`optional<Size>`): a fixed width with content-sized height is impossible (`{420, 0}` means zero height). Make it per-axis optional, or document it loudly. Found by the 1c hello-world example.
 - **Must fix:** `Button::label_` is a raw pointer, and it dangles if user code removes `children()[0]`. Extra children added to a Button are never arranged.
 - **Must fix, together with ScrollArea:**
   - Click and hover inside-tests ignore ancestor clips.
