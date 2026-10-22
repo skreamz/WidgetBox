@@ -24,12 +24,17 @@ struct Cluster { std::uint32_t byte; float advance; bool space; };
 /// Cluster index range [first, last); `width` excludes trailing spaces.
 struct Line { std::size_t first, last; float width; };
 
-/// Greedy line breaking. Always returns at least one line ({0,0,0} for empty input).
+/// True when `w` fits `maxWidth` up to a small relative tolerance (1e-3 * max(1, maxWidth)), so
+/// text laid out at its own measured width still fits after a layout/physical px round trip.
+/// False for a NaN `maxWidth`.
+bool fitsWidth(float w, float maxWidth);
+
+/// Greedy line breaking (fits are tested with fitsWidth). Always returns at least one line ({0,0,0} for empty input).
 /// NaN/+inf maxWidth or !wrap gives one line; maxWidth <= 0 gives one cluster per line.
 std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap);
 
 /// Number of leading clusters to keep so that the kept text plus an ellipsis fits
-/// maxWidth; trailing spaces are removed. Returns 0 if nothing fits. NaN or +inf maxWidth is
+/// maxWidth (tested with fitsWidth); trailing spaces are removed. Returns 0 if nothing fits. NaN or +inf maxWidth is
 /// unbounded: everything is kept (trailing spaces trimmed).
 std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellipsisWidth);
 

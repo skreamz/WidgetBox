@@ -41,6 +41,8 @@ std::vector<ByteRange> splitParagraphs(std::string_view s) {
     return out;
 }
 
+bool fitsWidth(float w, float maxWidth) { return w <= maxWidth + 1e-3f * std::fmax(1.0f, maxWidth); }
+
 namespace {
 float contentWidth(std::span<const Cluster> c, std::size_t first, std::size_t last) {
     float w = 0, content = 0;
@@ -68,7 +70,7 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
                 if (c[i].space) {
                     w += c[i].advance;
                     lastBreak = i + 1;
-                } else if (w + c[i].advance > maxWidth) {
+                } else if (!fitsWidth(w + c[i].advance, maxWidth)) {
                     if (lastBreak > s) end = lastBreak;
                     else end = i > s ? i : s + 1;
                     break;
@@ -91,11 +93,11 @@ std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellip
         while (k > 0 && line[k - 1].space) --k;
         return k;
     }
-    if (!(ellipsisWidth <= maxWidth)) return 0;
+    if (!fitsWidth(ellipsisWidth, maxWidth)) return 0;
     for (std::size_t i = 0; i < line.size(); ++i) {
         w += line[i].advance;
         if (!line[i].space) content = w;
-        if (!(content + ellipsisWidth <= maxWidth)) break;
+        if (!fitsWidth(content + ellipsisWidth, maxWidth)) break;
         k = i + 1;
     }
     while (k > 0 && line[k - 1].space) --k;

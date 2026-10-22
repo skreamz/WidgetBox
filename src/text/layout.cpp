@@ -74,11 +74,13 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
             std::size_t keep = ln.last - ln.first;
             float width = ln.width;
             bool addEllipsis = false;
-            if (doElide && width > maxWidthPx) {
+            // 1/128 px of slack: a Label laid out at its own measured width gets back a maxWidth
+            // that went through layout units and may be a float ulp short of `width`.
+            if (doElide && width > maxWidthPx + 1.0f / 128) {
                 const std::span<const wb::detail::Cluster> line(p.cs.data() + ln.first, keep);
                 keep = wb::detail::elideKeep(line, maxWidthPx, ellipsisWidth);
                 out.elided = true;
-                addEllipsis = ellipsisWidth <= maxWidthPx;
+                addEllipsis = wb::detail::fitsWidth(ellipsisWidth, maxWidthPx);
                 width = 0;
                 for (std::size_t k = 0; k < keep; ++k) width += line[k].advance;
                 if (addEllipsis) width += ellipsisWidth;

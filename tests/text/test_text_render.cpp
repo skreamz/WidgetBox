@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -183,4 +184,112 @@ TEST_CASE("glyph cache keys separate size, face and subpixel bucket") {
         CHECK(cache.size() == 0);
     }
     FT_Done_FreeType(lib);
+}
+
+namespace {
+struct NaturalLabel {
+    bool elided = false;
+    int lineCount = 0;
+    bool clipped = false;
+    bool taller = false;  // measures taller than one line at its own width, i.e. the layout wraps it
+};
+
+// A Label laid out at its natural width in a padded Row, then shaped again at its content width.
+NaturalLabel layoutNatural(wb::Context& ctx, wb::Window& w, wb::text::FontSystem& fs,
+                           wb::test::RecordingRenderer& r, wb::Label& l, bool wrap) {
+    if (wrap) l.setWrap(true); else l.setElide(true);
+    ctx.update(0); ctx.render();
+    NaturalLabel out;
+    const wb::Rect content = l.bounds().inset(l.style().padding);
+    const float scale = ctx.userScale() * w.dpiScale();
+    const auto& family = l.theme().tokens().fontFamily;
+    const auto run = fs.shape(l.text(), family, l.style().fontSize, scale,
+                              {.maxWidth = content.w, .wrap = wrap, .elide = !wrap});
+    out.elided = run.elided;
+    out.lineCount = run.lineCount;
+    const float oneLine = fs.metrics(family, l.style().fontSize, scale).lineHeight;
+    const auto& pad = l.style().padding;
+    out.taller = l.measure({l.bounds().w, HUGE_VALF}).h > oneLine + pad.top + pad.bottom + 1e-3f;
+    // A clipped Label pushes a clip no wider than its own bounds onto its glyph commands.
+    const auto& dl = r.renderCalls.back()[0].drawList;
+    for (const auto& c : dl.commands)
+        if (std::ranges::find(fs.pages(), c.texture) != fs.pages().end() &&
+            c.clip.w <= l.bounds().w * scale + 1)
+            out.clipped = true;
+    return out;
+}
+}  // namespace
+
+TEST_CASE("a padded Label at its natural width neither elides nor wraps at dpi 1.1") {
+    for (bool wrap : {false, true}) {
+        CAPTURE(wrap);
+        wb::test::RecordingRenderer r; wb::Context ctx; ctx.setRenderer(&r);
+        auto th = std::make_shared<wb::Theme>(ctx.theme());
+        th->rule({"Label"}, {.padding = wb::Insets::all(4), .fontSize = 15});
+        ctx.setTheme(th);
+        auto& fs = wb::text::install(ctx);
+        auto& w = ctx.createWindow({.size{600, 200}, .dpiScale = 1.1f});
+        auto& row = w.root().add<wb::Row>();
+        row.setPadding(wb::Insets::all(4));
+        auto& l = row.add<wb::Label>("About WidgetBox");
+        const auto n = layoutNatural(ctx, w, fs, r, l, wrap);
+        CHECK_FALSE(n.elided);
+        CHECK(n.lineCount == 1);
+        CHECK_FALSE(n.clipped);
+        CHECK_FALSE(n.taller);
+    }
+}
+
+TEST_CASE("natural-width Labels never elide or wrap at fractional scales") {
+    static constexpr const char* kWords[] = {"About", "WidgetBox", "File", "Edit", "View", "Help", "Open",
+        "recent", "Save", "as", "Export", "selection", "Reset", "Apply", "changes", "Preferences", "Window",
+        "Cancel", "Quit", "now", "Tools", "Zoom", "in", "out", "Find", "Replace", "Settings", "Layers", "AV",
+        "To", "Wavy", "fjord", "Typography", "1.25x", "(beta)", "Hello,", "world!", "Delete...", "Next", "#42"};
+    std::vector<std::string> strings;
+    std::uint32_t seed = 12345;
+    auto next = [&](std::uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    while (strings.size() < 100) {
+        if (strings.size() == 9) {  // theme 9 is size 15, padding 4: the known dpi 1.1 failure
+            strings.emplace_back("About WidgetBox");
+            continue;
+        }
+        std::string s;
+        for (std::uint32_t k = 0, n = 1 + next(4); k < n; ++k)
+            s += (k ? " " : "") + std::string(kWords[next(std::size(kWords))]);
+        strings.push_back(s);
+    }
+    static constexpr float kSizes[] = {12, 13, 14, 15, 16, 18};
+    static constexpr float kPads[] = {4, 6.5f, 3.3f};
+    std::vector<std::shared_ptr<const wb::Theme>> themes;
+    for (float size : kSizes)
+        for (float pad : kPads) {
+            auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+            th->rule({"Label"}, {.padding = wb::Insets::all(pad), .fontSize = size});
+            themes.push_back(th);
+        }
+    int bad = 0, total = 0;
+    for (float dpi : {1.1f, 1.25f, 1.333f, 1.5f, 1.75f}) {
+        wb::test::RecordingRenderer r; wb::Context ctx; ctx.setRenderer(&r);
+        auto& fs = wb::text::install(ctx);
+        auto& w = ctx.createWindow({.size{900, 200}, .dpiScale = dpi});
+        for (std::size_t i = 0; i < strings.size(); ++i)
+            for (bool wrap : {false, true}) {
+                auto& row = w.root().add<wb::Row>();
+                row.setTheme(themes[i % themes.size()]);
+                row.setPadding(wb::Insets::all(4));
+                auto& l = row.add<wb::Label>(strings[i]);
+                const auto n = layoutNatural(ctx, w, fs, r, l, wrap);
+                row.remove();
+                ++total;
+                if ((n.elided || n.lineCount != 1 || n.clipped || n.taller) && ++bad <= 8) {
+                    const std::string msg = "'" + strings[i] + "' dpi " + std::to_string(dpi) +
+                                            (wrap ? " wrap" : " elide") + ": elided " + std::to_string(n.elided) +
+                                            ", lines " + std::to_string(n.lineCount) + ", clipped " +
+                                            std::to_string(n.clipped) + ", taller " + std::to_string(n.taller);
+                    MESSAGE(msg);
+                }
+            }
+    }
+    CHECK(total == 1000);
+    CHECK(bad == 0);
 }

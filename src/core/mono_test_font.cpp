@@ -49,10 +49,10 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
             std::size_t keep = line.size();
             float width = ln.width;
             bool ellipsis = false;
-            if (opts.elide && !opts.wrap && !std::isnan(opts.maxWidth) && width > opts.maxWidth) {
+            if (opts.elide && !opts.wrap && !std::isnan(opts.maxWidth) && !detail::fitsWidth(width, opts.maxWidth)) {
                 keep = detail::elideKeep(line, opts.maxWidth, cell);
                 run.elided = true;
-                ellipsis = cell <= opts.maxWidth;
+                ellipsis = detail::fitsWidth(cell, opts.maxWidth);
                 width = 0;
                 for (std::size_t k = 0; k < keep; ++k) width += line[k].advance;
                 if (ellipsis) width += cell;

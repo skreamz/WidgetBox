@@ -157,3 +157,14 @@ TEST_CASE("MonoTestFont elide edge cases") {
     auto wrapped = f.shape("aaa bbb ccc", "", 10, 1, {.maxWidth = 25, .wrap = true, .elide = true});
     CHECK_FALSE(wrapped.elided); CHECK(wrapped.lineCount == 3);
 }
+TEST_CASE("breakLines and elideKeep tolerate float round-off at the width limit") {
+    const float under = 3.0f * (1.0f - 1e-6f);  // 3 clusters measured, then scaled and unscaled
+    CHECK(wb::detail::breakLines(cl("abc"), under, true).size() == 1);
+    CHECK(wb::detail::breakLines(cl("abc"), 2.99f, true).size() == 2);  // a real overflow still wraps
+    CHECK(wb::detail::elideKeep(cl("abcd"), 4.0f * (1.0f - 1e-6f), 1) == 3);
+    CHECK(wb::detail::elideKeep(cl("abcd"), 3.99f, 1) == 2);
+    CHECK(wb::detail::elideKeep(cl("abcd"), 1.0f * (1.0f - 1e-6f), 1) == 0);  // the ellipsis alone fits
+    CHECK(wb::detail::fitsWidth(100.05f, 100.0f));
+    CHECK_FALSE(wb::detail::fitsWidth(100.2f, 100.0f));
+    CHECK_FALSE(wb::detail::fitsWidth(1.0f, std::nanf("")));
+}
