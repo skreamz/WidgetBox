@@ -129,6 +129,8 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - Apple Clang 17
 - Android NDK r28
 
+CI builds and tests every one of these except the NDK and iOS (plan 1d), plus GCC 16.2 and Clang 23.
+
 ## Third-party notices
 
 - Inter 4.1 (embedded font, vendored in `third_party/inter/`): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.

@@ -1,43 +1,171 @@
+# Every job calls tools/ci/run.cmake, which holds the configure, build and test commands, so a job
+# can be reproduced locally with the same driver call. Steps here only install toolchains.
+#
+# Locally verified before the first push: linux-gcc16's driver call (native GCC 16.2, not the
+# container), linux-clang23's driver call (native Clang 23), linux-tsan's driver call, and
+# linux-lavapipe's driver call against a real GPU. Everything else is marked
+# "verified on first push" below.
 name: ci
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned llvm.sh (Clang 23 from apt.llvm.org). Bump the commit and the hash together.
+  LLVM_SH_URL: https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/076c86e05ebae0ab66edeecd2f0f438ae15de0bb/llvm.sh
+  LLVM_SH_SHA256: da89c676166fd38eebc669b6355c7da27eb3971437059580e86161256d603dc5
+  # Dev packages for building the fetched SDL3 on Ubuntu and Debian (X11, Wayland, KMS, Vulkan).
+  SDL_PACKAGES: >-
+    libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev
+    libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libegl-dev libdbus-1-dev libudev-dev
+    libwayland-dev wayland-protocols libdecor-0-dev libvulkan-dev
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, name: gcc-15, cc: gcc-15, cxx: g++-15 }
-          - { os: ubuntu-latest, name: clang-20, cc: clang-20, cxx: clang++-20 }
-          - { os: windows-latest, name: msvc }
-          - { os: macos-latest, name: apple-clang }
-    name: ${{ matrix.os }} / ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+  # GCC 16.2 from the official image (Ubuntu 26.04's g++-16 is a pre-release snapshot).
+  # The container's apt step is verified on first push.
+  linux-gcc16:
+    runs-on: ubuntu-26.04
+    container:
+      image: gcc:16.2@sha256:3f73339bf0d3d64081cac3f6d9fdafc6dd4cef2b9c49e0a09f91e97cb0eb139a
+    env:
+      DEBIAN_FRONTEND: noninteractive
     steps:
-      - uses: actions/checkout@v4
-      - name: Install GCC 15 (Linux)
-        if: runner.os == 'Linux' && matrix.name == 'gcc-15'
+      - name: Install build tools and SDL packages
         run: |
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          apt-get update
+          apt-get install -y cmake ninja-build git pkg-config $SDL_PACKAGES
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test
+        run: cmake -DJOB=default -DCC=gcc -DCXX=g++ -P tools/ci/run.cmake
+
+  # Clang 23 plus the check that the committed shader bytecode matches the GLSL sources.
+  linux-clang23:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Clang 23
+        run: |
+          curl -sSfL -o llvm.sh "$LLVM_SH_URL"
+          echo "$LLVM_SH_SHA256  llvm.sh" | sha256sum -c
+          sudo bash llvm.sh 23
+      - name: Install Ninja and SDL packages
+        run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build g++-15
-      - name: Install Clang 20 (Linux)
-        if: runner.os == 'Linux' && matrix.name == 'clang-20'
+          sudo apt-get install -y ninja-build $SDL_PACKAGES
+      - name: Cache the pinned shader tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build-ci-shaders/shadertools
+          key: shadertools-${{ runner.os }}-${{ hashFiles('tools/compile_shaders.cmake') }}
+      - name: Build and test
+        run: cmake -DJOB=shaders -DCC=clang-23 -DCXX=clang++-23 -P tools/ci/run.cmake
+
+  # The README's minimum GCC, preinstalled on the runner. Verified on first push.
+  linux-min-gcc15:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install SDL packages
         run: |
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh 20
-          sudo apt-get install -y ninja-build
-      - name: Install Ninja (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ninja
-      - name: Configure (Linux)
-        if: runner.os == 'Linux'
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
-      - name: Configure
-        if: runner.os != 'Linux'
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        run: cmake --build build --config Release
-      - name: Test
-        run: ctest --test-dir build --build-config Release --output-on-failure
+          sudo apt-get update
+          sudo apt-get install -y $SDL_PACKAGES
+      - name: Build and test
+        run: cmake -DJOB=default -DCC=gcc-15 -DCXX=g++-15 -P tools/ci/run.cmake
+
+  # The README's minimum Clang, preinstalled on the runner. Verified on first push.
+  linux-min-clang20:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install SDL packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $SDL_PACKAGES
+      - name: Build and test
+        run: cmake -DJOB=default -DCC=clang-20 -DCXX=clang++-20 -P tools/ci/run.cmake
+
+  # GPU tests and the embedded example on Mesa's software Vulkan driver, with validation layers,
+  # against the system SDL3, FreeType and HarfBuzz. Lavapipe itself is verified on first push.
+  linux-lavapipe:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Clang 23
+        run: |
+          curl -sSfL -o llvm.sh "$LLVM_SH_URL"
+          echo "$LLVM_SH_SHA256  llvm.sh" | sha256sum -c
+          sudo bash llvm.sh 23
+      - name: Install lavapipe, validation layers and system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers libsdl3-dev \
+            libfreetype-dev libharfbuzz-dev ninja-build
+      - name: Select lavapipe
+        run: |
+          icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)
+          test -n "$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+      - name: Build and test
+        run: cmake -DJOB=lavapipe -DCC=clang-23 -DCXX=clang++-23 -P tools/ci/run.cmake
+
+  linux-tsan:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Clang 23
+        run: |
+          curl -sSfL -o llvm.sh "$LLVM_SH_URL"
+          echo "$LLVM_SH_SHA256  llvm.sh" | sha256sum -c
+          sudo bash llvm.sh 23
+      - name: Install Ninja and SDL packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build $SDL_PACKAGES
+      # TSan cannot map its shadow memory under Ubuntu's high-entropy ASLR. Verified on first push.
+      - name: Lower ASLR entropy for TSan
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Build and test
+        run: cmake -DJOB=tsan -DCC=clang-23 -DCXX=clang++-23 -P tools/ci/run.cmake
+
+  # Visual Studio 2026 (multi-config: the driver builds and tests --config/-C Release).
+  # Verified on first push.
+  windows-msvc:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test
+        run: cmake -DJOB=msvc -P tools/ci/run.cmake
+
+  # MSYS2 UCRT64 GCC (exercises -mbig-obj). git is for the doctest fetch: the MSYS2 shell does not
+  # see the runner's git. Verified on first push.
+  windows-mingw:
+    runs-on: windows-2025-vs2026
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        with:
+          msystem: UCRT64
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test
+        run: cmake -DJOB=default -P tools/ci/run.cmake
+
+  # Apple Clang, plus metal -c over the committed .msl shaders. Verified on first push.
+  macos-appleclang:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test
+        run: cmake -DJOB=macos -P tools/ci/run.cmake

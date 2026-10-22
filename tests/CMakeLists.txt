@@ -153,7 +153,8 @@ if(TARGET widgetbox_sdl3)
   option(WIDGETBOX_CHECK_SHADERS "Add a test that the committed shader bytecode is up to date" OFF)
   if(WIDGETBOX_CHECK_SHADERS)
     add_test(NAME widgetbox_shaders_up_to_date
-      COMMAND ${CMAKE_COMMAND} -DCHECK=ON -P ${PROJECT_SOURCE_DIR}/tools/compile_shaders.cmake)
+      COMMAND ${CMAKE_COMMAND} -DCHECK=ON -DTOOLS_DIR=${CMAKE_BINARY_DIR}/shadertools
+      -P ${PROJECT_SOURCE_DIR}/tools/compile_shaders.cmake)
     set_tests_properties(widgetbox_shaders_up_to_date PROPERTIES TIMEOUT 3600)
   endif()
 
