@@ -138,6 +138,7 @@ void Context::prepareFrame() {
             for (const FrameOutput& o : outputs) preparedIds_.push_back(o.window);
             prepared_ = std::move(outputs);
             framePrepared_ = true;
+            preparedGeneration_ = redrawGeneration_;  // after painting, as render() clears after it
         }
     }
     rethrowDeferred();
@@ -155,7 +156,8 @@ void Context::render() {
         if (!suspended_ && !deviceLost_) {
             if (!usePrepared) outputs = paintFrame();
             // Cleared before the call so a renderer that invalidates something asks for another frame.
-            needsRedraw_ = false;
+            // A prepared frame keeps the requests made since it was painted.
+            needsRedraw_ = usePrepared && redrawGeneration_ != preparedGeneration_;
             if (renderer_) renderer_->render(outputs);
         } else {
             needsRedraw_ = false;

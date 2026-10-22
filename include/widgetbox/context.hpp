@@ -192,7 +192,10 @@ public:
     std::optional<double> timeUntilNextTimer() const;
     // Firing a timer does not by itself request a redraw; a timer that changes what is shown
     // must call requestRedraw() (or change widget state, which does).
-    void requestRedraw() { needsRedraw_ = true; }
+    void requestRedraw() {
+        needsRedraw_ = true;
+        ++redrawGeneration_;
+    }
 
     // Not thread-safe (use post() from other threads). Events are routed in queue order at the
     // start of the next update(), before posted jobs; events queued while routing wait for the
@@ -253,8 +256,9 @@ public:
 
     // Paints every window (in windows() order, empty ones included) and calls
     // renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
-    // a DispatchGuard, so removals requested by the renderer are deferred. Always clears
-    // needsRedraw. While suspended (or after deviceLost) it makes no renderer calls.
+    // a DispatchGuard, so removals requested by the renderer are deferred. Clears needsRedraw,
+    // except for a redraw requested after the prepared frame it renders was painted (see
+    // prepareFrame). While suspended (or after deviceLost) it makes no renderer calls.
     // With a prepared frame (see prepareFrame) it skips the font provider's beginFrame and all
     // painting and renders the prepared outputs instead, consuming them.
     void render();
@@ -264,6 +268,9 @@ public:
     // window for the next render(). Borrowing hosts call it before acquiring their command
     // buffer: every texture painting needs (new atlas pages included) is created here, and the
     // next render() paints nothing. Runs inside a DispatchGuard and does not clear needsRedraw.
+    // A change made between prepareFrame() and render() (one that does not discard the frame,
+    // such as Label::setText) is not in the prepared frame: render() leaves needsRedraw set,
+    // so the change shows on the next frame.
     // While suspended or device-lost it does nothing.
     // The prepared frame is discarded (render() then paints itself) by update(), createWindow,
     // destroying a window, Window::resize and Window::setDpiScale, setUserScale (each when the
@@ -359,6 +366,10 @@ private:
     bool framePrepared_ = false;
     std::vector<FrameOutput> prepared_;
     std::vector<WindowId> preparedIds_;
+    // Counts requestRedraw() calls; prepareFrame() snapshots it so render() keeps a request made
+    // after the frame was painted.
+    std::uint64_t redrawGeneration_ = 0;
+    std::uint64_t preparedGeneration_ = 0;
     bool draining_ = false;
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();

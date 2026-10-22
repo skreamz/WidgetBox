@@ -585,6 +585,28 @@ TEST_CASE("update and window changes discard a prepared frame") {
     ctx.prepareFrame(); ctx.deviceLost();
     CHECK_FALSE(ctx.framePrepared());
 }
+TEST_CASE("a change between prepareFrame and render keeps its redraw request and shows next frame") {
+    // Paints a bar `width` wide; changing it invalidates paint, as a setText would.
+    struct Bar : wb::Widget {
+        float width = 10;
+        void set(float w) { width = w; invalidatePaint(); }
+        void paintContent(wb::Painter& p) override { p.fillRect({0, 0, width, 10}, {255, 0, 0, 255}); }
+    };
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    auto& bar = ctx.createWindow({.size{100, 100}}).root().add<Bar>();
+    ctx.update(0);
+    ctx.prepareFrame();
+    bar.set(50);
+    ctx.render();
+    CHECK(r.lastMaxVertexX() == doctest::Approx(10).epsilon(0.01));  // the prepared frame
+    CHECK(ctx.needsRedraw());
+    ctx.update(0); ctx.render();
+    CHECK(r.lastMaxVertexX() == doctest::Approx(50).epsilon(0.01));
+    CHECK_FALSE(ctx.needsRedraw());
+
+    ctx.prepareFrame(); ctx.render();  // no change in between: the flag clears
+    CHECK_FALSE(ctx.needsRedraw());
+}
 TEST_CASE("prepareFrame does nothing while suspended or device-lost") {
     wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
     int n = 0;
