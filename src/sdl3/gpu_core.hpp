@@ -1,0 +1,76 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <span>
+
+#include <SDL3/SDL_gpu.h>
+
+#include "draw_plan.hpp"
+#include "widgetbox/backend.hpp"
+#include "widgetbox/sdl3.hpp"
+
+namespace wb::sdl3::detail {
+
+// The device-level half of the renderer, shared by the owning and borrowing front-ends: GPU
+// textures, the staged uploads, the vertex/index/transfer buffers, the pipelines (one per
+// target format) and the recording of a frame into a caller's command buffer.
+class GpuCore {
+public:
+  // Null (with SDL_SetError) if the device is null, supports no embedded shader format, or a
+  // shader or the sampler cannot be created.
+  static std::unique_ptr<GpuCore> create(SDL_GPUDevice* device);
+  ~GpuCore();
+  GpuCore(const GpuCore&) = delete;
+  GpuCore& operator=(const GpuCore&) = delete;
+
+  SDL_GPUDevice* device() const { return device_; }
+
+  // Mirror RendererBackend. Uploads are staged and land in the next record().
+  void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels);
+  void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels);
+  void destroyTexture(TextureId);
+  std::size_t textureCount() const { return textures_.size(); }
+  bool hasTexture(TextureId id) const { return textures_.contains(id); }
+
+  // Records the staged uploads and every frame that has a target into `cmd`: one copy pass,
+  // then one render pass per frame. Frames whose target is null, has no texture or a zero
+  // size are skipped. No pass may be open on `cmd`.
+  void record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
+              const std::function<const RenderTarget*(WindowId)>& targetOf);
+
+private:
+  struct Texture {
+    TextureDesc desc;
+    SDL_GPUTexture* gpu;
+  };
+  struct Buffer {
+    SDL_GPUBuffer* buffer = nullptr;
+    std::uint32_t capacity = 0;
+  };
+
+  explicit GpuCore(SDL_GPUDevice* device) : device_(device) {}
+  SDL_GPUGraphicsPipeline* pipelineFor(SDL_GPUTextureFormat);
+  bool reserve(Buffer&, SDL_GPUBufferUsageFlags, std::uint64_t bytes);
+  bool reserveTransfer(std::uint64_t bytes);
+  SDL_GPUTexture* textureFor(TextureId) const;
+
+  SDL_GPUDevice* device_;
+  SDL_GPUShader* vertexShader_ = nullptr;
+  SDL_GPUShader* fragmentShader_ = nullptr;
+  SDL_GPUSampler* sampler_ = nullptr;
+  // Bound when a draw names kWhiteTexture and the host never registered it.
+  SDL_GPUTexture* fallbackWhite_ = nullptr;
+  bool fallbackUploaded_ = false;
+  std::map<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*> pipelines_;
+  std::map<TextureId, Texture> textures_;
+  UploadQueue uploads_;
+  Buffer vertices_, indices_;
+  SDL_GPUTransferBuffer* transfer_ = nullptr;
+  std::uint32_t transferCapacity_ = 0;
+};
+
+}  // namespace wb::sdl3::detail

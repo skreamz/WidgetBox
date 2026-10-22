@@ -103,6 +103,25 @@ if(TARGET widgetbox_sdl3)
   doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: ")
   add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
 
+  # GPU pixel tests: a separate executable that exits 77 (skipped) without an SDL_GPU device,
+  # or fails when WB_REQUIRE_GPU is set. Listing its tests needs no GPU.
+  file(GLOB WB_SDL3_GPU_TEST_SOURCES CONFIGURE_DEPENDS sdl3/gpu/*.cpp)
+  wb_reject_semicolon_test_names(${WB_SDL3_GPU_TEST_SOURCES})
+
+  add_executable(widgetbox_sdl3_gpu_tests ${WB_SDL3_GPU_TEST_SOURCES})
+  target_link_libraries(widgetbox_sdl3_gpu_tests PRIVATE widgetbox::sdl3 doctest::doctest)
+  target_include_directories(widgetbox_sdl3_gpu_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu" "${PROJECT_SOURCE_DIR}/src/sdl3")
+  wb_set_warnings(widgetbox_sdl3_gpu_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_sdl3_gpu_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_sdl3_gpu_tests TEST_PREFIX "gpu: "
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
+  add_test(NAME widgetbox_sdl3_gpu_all COMMAND widgetbox_sdl3_gpu_tests)
+  set_tests_properties(widgetbox_sdl3_gpu_all PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
+
   # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
   # the pinned shader tools (network, several minutes on first run), so it is opt-in.
   option(WIDGETBOX_CHECK_SHADERS "Add a test that the committed shader bytecode is up to date" OFF)

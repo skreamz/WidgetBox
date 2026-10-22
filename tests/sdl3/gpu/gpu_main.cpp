@@ -1,0 +1,133 @@
+#define DOCTEST_CONFIG_IMPLEMENT
+#include <doctest/doctest.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+#include <system_error>
+
+#include <SDL3/SDL.h>
+
+#include "gpu_support.hpp"
+#include "shaders.hpp"
+
+// GPU pixel tests. Query runs (--list-test-cases, --count, ...) never touch SDL, so test
+// discovery works without a GPU. When tests are about to run, the listener below initializes
+// the offscreen video driver and creates the shared debug device. Without a device the process
+// exits with 77 (ctest SKIP_RETURN_CODE), or 1 when WB_REQUIRE_GPU is set.
+//
+// Vulkan validation layers (enabled by SDL in debug mode when installed) log to a per-process
+// file; every GpuFixture fails its test if new messages appeared, and main fails the run if
+// destroying the device logs any (such as leaked objects).
+
+namespace {
+
+SDL_GPUDevice* g_device = nullptr;
+std::filesystem::path g_validationLog;
+bool g_ownsValidationLog = false;
+
+constexpr const char* kValidationLogVar = "VK_KHRONOS_VALIDATION_LOG_FILENAME";
+
+void setUpValidationLog() {
+  if (const char* existing = SDL_getenv(kValidationLogVar); existing && *existing) {
+    g_validationLog = existing;
+    return;
+  }
+  std::error_code ec;
+  const auto dir = std::filesystem::temp_directory_path(ec);
+  if (ec) return;
+  g_validationLog = dir / ("widgetbox_gpu_validation_" + std::to_string(std::random_device{}()) + ".log");
+  g_ownsValidationLog = SDL_setenv_unsafe(kValidationLogVar, g_validationLog.string().c_str(), 1);
+}
+
+[[noreturn]] void exitWithoutDevice() {
+  const char* require = SDL_getenv("WB_REQUIRE_GPU");
+  const bool required = require && *require;
+  std::fprintf(stderr, "No SDL_GPU device (%s): %s\n",
+               required ? "WB_REQUIRE_GPU is set, failing" : "skipping", SDL_GetError());
+  std::fflush(stderr);
+  SDL_Quit();
+  std::exit(required ? 1 : 77);
+}
+
+struct GpuGate final : doctest::IReporter {
+  explicit GpuGate(const doctest::ContextOptions&) {}
+
+  // Called only when doctest is about to run tests, never for query runs.
+  void test_run_start() override {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!SDL_Init(SDL_INIT_VIDEO)) exitWithoutDevice();
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_WARN);
+    setUpValidationLog();
+    g_device = SDL_CreateGPUDevice(wb::sdl3::detail::kShaderFormats, true, nullptr);
+    if (!g_device) exitWithoutDevice();
+  }
+
+  void report_query(const doctest::QueryData&) override {}
+  void test_run_end(const doctest::TestRunStats&) override {}
+  void test_case_start(const doctest::TestCaseData&) override {}
+  void test_case_reenter(const doctest::TestCaseData&) override {}
+  void test_case_end(const doctest::CurrentTestCaseStats&) override {}
+  void test_case_exception(const doctest::TestCaseException&) override {}
+  void subcase_start(const doctest::SubcaseSignature&) override {}
+  void subcase_end() override {}
+  void log_assert(const doctest::AssertData&) override {}
+  void log_message(const doctest::MessageData&) override {}
+  void test_case_skipped(const doctest::TestCaseData&) override {}
+};
+
+}  // namespace
+
+DOCTEST_REGISTER_LISTENER("widgetbox_gpu_gate", 0, GpuGate);
+
+#if defined(__GNUC__)
+// LeakSanitizer builds: third-party leaks these tests cannot fix. libdbus keeps allocations made
+// during SDL video init, and Vulkan driver threads allocate per-thread state under pthread_once
+// in modules that are unloaded (so nameless) before LeakSanitizer runs. WidgetBox never calls
+// pthread_once.
+extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
+  return "leak:libdbus-1.so\nleak:pthread_once\n";
+}
+#endif
+
+namespace wb::sdl3::test {
+
+SDL_GPUDevice* gpuDevice() { return g_device; }
+
+std::uintmax_t validationLogSize() {
+  std::error_code ec;
+  const auto size = g_validationLog.empty() ? 0 : std::filesystem::file_size(g_validationLog, ec);
+  return ec ? 0 : size;
+}
+
+std::string validationLogSince(std::uintmax_t offset) {
+  if (g_validationLog.empty()) return {};
+  std::ifstream in(g_validationLog, std::ios::binary);
+  if (!in) return {};
+  in.seekg(static_cast<std::streamoff>(offset));
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace wb::sdl3::test
+
+int main(int argc, char** argv) {
+  int result = doctest::Context(argc, argv).run();
+  if (g_device) {
+    const auto before = wb::sdl3::test::validationLogSize();
+    SDL_DestroyGPUDevice(g_device);
+    const std::string late = wb::sdl3::test::validationLogSince(before);
+    if (!late.empty()) {
+      std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
+      result = 1;
+    }
+    SDL_Quit();
+  }
+  if (g_ownsValidationLog) {
+    std::error_code ec;
+    std::filesystem::remove(g_validationLog, ec);
+  }
+  return result;
+}

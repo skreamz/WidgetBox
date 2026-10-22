@@ -25,6 +25,8 @@ endforeach()
 add_library(widgetbox_sdl3 STATIC
   draw_plan.cpp
   events.cpp
+  gpu_core.cpp
+  renderer.cpp
   shaders.cpp
   ${_wb_shader_sources})
 add_library(widgetbox::sdl3 ALIAS widgetbox_sdl3)
