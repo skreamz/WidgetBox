@@ -2,7 +2,10 @@
 
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
+
+#include "platform_math.hpp"
 
 namespace wb::sdl3 {
 
@@ -12,8 +15,6 @@ float primaryContentScale() {
   const float s = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
   return (std::isfinite(s) && s > 0.0f) ? s : 1.0f;
 }
-
-int toSdlCoord(float v) { return std::max(1, static_cast<int>(std::lround(v))); }
 
 SDL_SystemCursor systemCursor(PlatformBackend::Cursor c) {
   switch (c) {
@@ -42,7 +43,7 @@ Window* findWindow(Context& ctx, WindowId id) {
 Platform::Platform() : wake_(std::make_shared<WakeState>()) { wake_->type = SDL_RegisterEvents(1); }
 
 Platform::~Platform() {
-  while (!windows_.empty()) forget(windows_.begin());
+  while (!windows_.empty()) forget(windows_.begin(), true);
   for (auto& [id, g] : gamepads_) SDL_CloseGamepad(g);
   for (auto& [c, cur] : cursors_)
     if (cur) SDL_DestroyCursor(cur);
@@ -52,12 +53,12 @@ SDL_Window* Platform::makeWindow(const std::string& title, Size logical, bool sh
   const float scale = primaryContentScale();
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
   if (!shown) flags |= SDL_WINDOW_HIDDEN;
-  SDL_Window* s = SDL_CreateWindow(title.c_str(), toSdlCoord(logical.w * scale), toSdlCoord(logical.h * scale), flags);
+  SDL_Window* s = SDL_CreateWindow(title.c_str(), detail::sdlCoord(logical.w, 1.0f / scale), detail::sdlCoord(logical.h, 1.0f / scale), flags);
   if (!s) return nullptr;
   // The pixel density is only known once the window exists: correct the size if the first guess
   // (density 1) was off, so that coords x factor = the requested logical size.
   factor = factorOf(s);
-  const int cw = toSdlCoord(logical.w / factor), ch = toSdlCoord(logical.h / factor);
+  const int cw = detail::sdlCoord(logical.w, factor), ch = detail::sdlCoord(logical.h, factor);
   int gw = 0, gh = 0;
   SDL_GetWindowSize(s, &gw, &gh);
   if (gw != cw || gh != ch) SDL_SetWindowSize(s, cw, ch);
@@ -81,13 +82,21 @@ void Platform::attachWindow(Window& w, SDL_Window* host) {
   bySdlId_[SDL_GetWindowID(host)] = w.id();
 }
 
-void Platform::forget(std::map<WindowId, Entry>::iterator it) {
+void Platform::forget(std::map<WindowId, Entry>::iterator it, bool swallow) {
   const WindowId id = it->first;
   const Entry e = it->second;
   bySdlId_.erase(SDL_GetWindowID(e.window));
   windows_.erase(it);
   // The renderer must release the window while SDL still owns it.
-  if (onWindowDestroying) onWindowDestroying(id, e.window);
+  // A throwing callback still gets the SDL window destroyed: rethrown, or swallowed when
+  // swallow is set (destructor).
+  try {
+    if (onWindowDestroying) onWindowDestroying(id, e.window);
+  } catch (...) {
+    if (e.owned) SDL_DestroyWindow(e.window);
+    if (swallow) return;
+    throw;
+  }
   if (e.owned) SDL_DestroyWindow(e.window);
 }
 
@@ -120,7 +129,7 @@ void Platform::syncWindows(Context& ctx) {
       if (w->dpiScale() != scale) w->setDpiScale(scale);
       int pw = 0, ph = 0;
       if (SDL_GetWindowSizeInPixels(e.window, &pw, &ph)) {
-        const Size logical{static_cast<float>(pw) / scale, static_cast<float>(ph) / scale};
+        const Size logical = detail::logicalFromPixels(pw, ph, scale);
         if (w->size().w != logical.w || w->size().h != logical.h) w->resize(logical);
       }
     }
@@ -168,7 +177,7 @@ bool Platform::supportsMultipleWindows() const {
 void Platform::createWindow(WindowId id, const WindowDesc& desc) {
   float factor = 1.0f;
   SDL_Window* s = makeWindow(desc.title, desc.size, true, factor);
-  if (!s) return;
+  if (!s) throw std::runtime_error(SDL_GetError());
   if (windows_.count(id)) detachWindow(id);
   windows_[id] = Entry{s, true, factor};
   bySdlId_[SDL_GetWindowID(s)] = id;
@@ -183,7 +192,7 @@ void Platform::setWindowRect(WindowId id, Rect r) {
   const float f = it->second.factor;
   SDL_SetWindowPosition(it->second.window, static_cast<int>(std::lround(r.x / f)),
                         static_cast<int>(std::lround(r.y / f)));
-  SDL_SetWindowSize(it->second.window, toSdlCoord(r.w / f), toSdlCoord(r.h / f));
+  SDL_SetWindowSize(it->second.window, detail::sdlCoord(r.w, f), detail::sdlCoord(r.h, f));
 }
 
 void Platform::setWindowTitle(WindowId id, std::string_view title) {

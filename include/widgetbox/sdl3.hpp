@@ -133,6 +133,11 @@ private:
 // Units: platform logical units = SDL window coordinates x pixelDensity / displayScale
 // (toLogicalFactor). Each mapped window caches that factor; syncWindows refreshes it.
 //
+// Wake event: never consume or flush it except through processEvent(), or the pending flag stays
+// set and no further wake is pushed. SDL event watches and filters must not call any Context
+// method: the wake hook runs inside SDL_PushEvent under Context's post lock.
+// ~Platform must run before SDL_Quit (it destroys windows and cursors).
+//
 // Teardown order: onWindowDestroying fires BEFORE SDL_DestroyWindow for every mapped window
 // (owned or attached), so a renderer can releaseWindow() while the SDL window is still alive.
 class Platform final : public PlatformBackend {
@@ -178,7 +183,10 @@ public:
     std::function<void(WindowId)> onCloseRequested;
 
     bool supportsMultipleWindows() const override;
-    // Creates an owned, shown window and fires onWindowCreated.
+    // Creates an owned, shown window and fires onWindowCreated. The size is desc.size converted
+    // with the real display scale; desc.dpiScale is ignored (syncWindows applies the display's).
+    // Throws std::runtime_error with SDL_GetError() if SDL cannot create the window, so Context
+    // rolls back or floats the window.
     void createWindow(WindowId id, const WindowDesc& desc) override;
     void destroyWindow(WindowId id) override;
     void setWindowRect(WindowId id, Rect screenLogical) override;
@@ -199,7 +207,7 @@ private:
     };
 
     SDL_Window* makeWindow(const std::string& title, Size logical, bool shown, float& factor);
-    void forget(std::map<WindowId, Entry>::iterator it);
+    void forget(std::map<WindowId, Entry>::iterator it, bool swallow = false);
 
     std::map<WindowId, Entry> windows_;
     std::map<SDL_WindowID, WindowId> bySdlId_;

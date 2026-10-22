@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <optional>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include <widgetbox/sdl3.hpp>
 
+#include "platform_math.hpp"
 #include "sdl_support.hpp"
 
 using namespace wb;
@@ -230,4 +233,81 @@ TEST_CASE("the wake hook pushes one event however many posts arrive") {
   ctx.update(0.0);
   CHECK(ran == 1002);
   ctx.setWakeHook(nullptr);
+}
+
+TEST_CASE("createWindow throws when SDL cannot create the window and the context rolls back") {
+  std::optional<sdl3::test::SdlVideo> v;
+  v.emplace();
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  v.reset();
+  // SDL_CreateWindow re-initialises video on demand, so make that fail with an unknown driver.
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "no-such-driver");
+  REQUIRE((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0);
+  const auto before = ctx.windows().size();
+  CHECK_THROWS_AS(ctx.createWindow({.title = "X", .size{100, 100}, .detached = true}), std::runtime_error);
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+  CHECK(ctx.windows().size() == before);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("setPlatform re-homes a detached window onto a second real Platform") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform a, b;
+  std::vector<WindowId> aDestroying;
+  std::vector<std::pair<WindowId, SDL_Window*>> bCreated;
+  a.onWindowDestroying = [&](WindowId id, SDL_Window*) { aDestroying.push_back(id); };
+  b.onWindowCreated = [&](WindowId id, SDL_Window* s) { bCreated.emplace_back(id, s); };
+  ctx.setPlatform(&a);
+  Window& w = ctx.createWindow({.title = "Orig", .size{320, 200}, .detached = true});
+  w.setTitle("Kept");
+  const WindowId id = w.id();
+  const int before = windowCount();
+  ctx.setPlatform(&b);
+  CHECK(a.sdlWindow(id) == nullptr);
+  REQUIRE(aDestroying.size() == 1);
+  CHECK(aDestroying[0] == id);
+  REQUIRE(bCreated.size() == 1);
+  CHECK(bCreated[0].first == id);
+  CHECK(windowCount() == before);  // one destroyed, one created
+  SDL_Window* s = b.sdlWindow(id);
+  REQUIRE(s != nullptr);
+  CHECK(std::string(SDL_GetWindowTitle(s)) == "Kept");
+  int sw = 0, sh = 0;
+  SDL_GetWindowSize(s, &sw, &sh);
+  CHECK(sw == 320);
+  CHECK(sh == 200);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a throwing onWindowDestroying still destroys the SDL window") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  const int before = windowCount();
+  {
+    sdl3::Platform p;
+    p.onWindowDestroying = [](WindowId, SDL_Window*) { throw std::runtime_error("boom"); };
+    Window& w = ctx.createWindow({.title = "T", .size{100, 100}});
+    REQUIRE(p.openWindow(w) != nullptr);
+    CHECK(windowCount() == before + 1);
+    CHECK_THROWS_AS(p.detachWindow(w.id()), std::runtime_error);
+    CHECK(windowCount() == before);
+    Window& w2 = ctx.createWindow({.title = "T2", .size{100, 100}});
+    REQUIRE(p.openWindow(w2) != nullptr);
+    CHECK(windowCount() == before + 1);
+  }  // the destructor swallows the exception
+  CHECK(windowCount() == before);
+}
+
+TEST_CASE("logical and SDL coordinates convert with a non-1 factor") {
+  // pixelDensity 1.5 at displayScale 1 => factor 1.5: 300 logical = 200 SDL coords.
+  CHECK(sdl3::toLogicalFactor(1.5f, 1.0f) == doctest::Approx(1.5f));
+  CHECK(sdl3::detail::sdlCoord(300.0f, 1.5f) == 200);
+  CHECK(sdl3::detail::sdlCoord(0.0f, 1.5f) == 1);
+  // 600x450 pixels at dpiScale 1.5 are 400x300 logical units.
+  const Size s = sdl3::detail::logicalFromPixels(600, 450, 1.5f);
+  CHECK(s.w == doctest::Approx(400.0f));
+  CHECK(s.h == doctest::Approx(300.0f));
 }
