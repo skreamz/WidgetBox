@@ -47,6 +47,16 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
   - `collectFocusable` calls `removalPending` per node.
   - Signal compaction and `connect` are O(n).
 
+## Deferred from 1b
+- Full Unicode bidi (UAX #9). Neutrals and digits inside an RTL run reverse with it.
+- SDF/MSDF glyphs for scalable game UI (Layer 3).
+- UAX #14 line breaking. Lines break at spaces and newlines only.
+- Color emoji.
+- Font weights and styles via the theme (1e). Today only family names select a face.
+- A shaped-run cache (Layer 2 performance). Every paint reshapes its text.
+- `nineSlice` atlas sub-regions. Still listed under 1e.
+- One `updateTexture` call per rasterized glyph. A backend may want them batched (1c).
+
 ## Small, whenever convenient
 - The Canvas `<=` change: a fill-anchored child in a zero-width Canvas now overflows.
 - A throw in an Up handler leaves the capture live until the next Down.

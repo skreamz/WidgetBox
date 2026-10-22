@@ -43,27 +43,36 @@ struct FontSystem::Impl {
         std::unique_ptr<detail::Face> face;
     };
 
+    // Owns the FT_Library; declared before `faces` so every FT_Face dies before it.
+    struct Library {
+        FT_Library ft = nullptr;
+        Library() {
+            if (FT_Init_FreeType(&ft) != 0) ft = nullptr;
+        }
+        ~Library() {
+            if (ft) FT_Done_FreeType(ft);
+        }
+        Library(const Library&) = delete;
+        Library& operator=(const Library&) = delete;
+    };
+
+    // Members are destroyed in reverse order: the cache, then the atlas (its pages are destroyed
+    // through the Context), then the faces (HarfBuzz and FreeType), then the FreeType library.
     Context& ctx;
     FontSystemOptions opts;
-    FT_Library ft = nullptr;
+    Library library;
     std::vector<Entry> faces;  // index = face index
     std::map<std::string, std::vector<int>, std::less<>> families;
     std::optional<std::string> defaultFamily;  // the first family added
     detail::GlyphAtlas atlas;
     detail::GlyphCache cache{atlas};
 
-    Impl(Context& c, FontSystemOptions o) : ctx(c), opts(clampOptions(o)), atlas(c, opts.pageSize) {
-        if (FT_Init_FreeType(&ft) != 0) ft = nullptr;
-    }
-    ~Impl() {
-        faces.clear();  // every FT_Face before its library
-        if (ft) FT_Done_FreeType(ft);
-    }
+    Impl(Context& c, FontSystemOptions o) : ctx(c), opts(clampOptions(o)), atlas(c, opts.pageSize) {}
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
 
     int add(std::string_view family, std::vector<std::byte> owned, std::span<const std::byte> data) {
-        auto face = detail::Face::load(ft, data);
+        auto face = detail::Face::load(library.ft, data);
         if (!face) return -1;
         faces.push_back({std::move(owned), std::move(face)});
         const int index = static_cast<int>(faces.size()) - 1;
@@ -205,7 +214,13 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
     return run;
 }
 
-void FontSystem::beginFrame() {}
+void FontSystem::beginFrame() {
+    // Only here may slots be recycled: within a frame pages are only appended, so every glyph
+    // already queued in this frame's DrawList stays valid even past maxPages.
+    if (impl_->atlas.pages().size() <= static_cast<std::size_t>(impl_->opts.maxPages)) return;
+    impl_->cache.clear();  // every cached slot points into the pages reset() recycles
+    impl_->atlas.reset();
+}
 
 std::size_t FontSystem::pageCount() const { return impl_->atlas.pages().size(); }
 

@@ -3,6 +3,13 @@
 #include <algorithm>
 
 namespace wb::text::detail {
+namespace {
+
+std::vector<std::byte> zeroPage(int size) {
+    return std::vector<std::byte>(static_cast<std::size_t>(size) * static_cast<std::size_t>(size));
+}
+
+}  // namespace
 
 std::optional<Point> ShelfPacker::insert(int w, int h) {
     if (w <= 0 || h <= 0 || w > size_ || h > size_) return std::nullopt;
@@ -27,8 +34,7 @@ GlyphAtlas::~GlyphAtlas() {
 }
 
 bool GlyphAtlas::addPage() {
-    const std::vector<std::byte> zeros(static_cast<std::size_t>(pageSize_) * static_cast<std::size_t>(pageSize_));
-    const auto id = ctx_.createTexture({pageSize_, pageSize_, PixelFormat::R8}, zeros);
+    const auto id = ctx_.createTexture({pageSize_, pageSize_, PixelFormat::R8}, zeroPage(pageSize_));
     if (id == TextureId::Invalid) return false;
     pages_.push_back(id);
     packers_.emplace_back(pageSize_);
@@ -66,6 +72,9 @@ void GlyphAtlas::reset() {
     if (pages_.size() > 1) pages_.erase(pages_.begin() + 1, pages_.end());
     if (packers_.size() > 1) packers_.erase(packers_.begin() + 1, packers_.end());
     for (auto& p : packers_) p.reset();
+    // Re-zero the first page in one upload, so a slot reused after reset has a zero border no
+    // matter what an earlier, larger glyph left around it.
+    if (!pages_.empty()) ctx_.updateTexture(pages_.front(), 0, 0, pageSize_, pageSize_, zeroPage(pageSize_));
 }
 
 }  // namespace wb::text::detail

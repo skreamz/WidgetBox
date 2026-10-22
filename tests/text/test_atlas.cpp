@@ -60,6 +60,31 @@ TEST_CASE("GlyphAtlas uploads through the registry and adds pages when full") {
     CHECK_FALSE(r.textures.contains(p3));
 }
 
+TEST_CASE("GlyphAtlas reset re-zeroes the first page so a reused slot has a zero border") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::detail::GlyphAtlas a(ctx, 64);
+    REQUIRE(a.add(30, 30, std::vector<std::byte>(30 * 30, std::byte{255})));
+    a.reset();
+    auto small = a.add(10, 10, std::vector<std::byte>(10 * 10, std::byte{200}));
+    REQUIRE(small);
+    CHECK(small->page == a.pages()[0]);
+    CHECK(small->uv.x == doctest::Approx(1.f / 64));
+    CHECK(small->uv.y == doctest::Approx(1.f / 64));
+    // Every texel of the old 32x32 padded slot outside the new 10x10 glyph is zero again.
+    const auto& px = r.textures.at(a.pages()[0]).pixels;
+    int nonZero = 0;
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const bool inner = x >= 1 && x <= 10 && y >= 1 && y <= 10;
+            const auto v = px[static_cast<std::size_t>(y * 64 + x)];
+            if (inner) CHECK(v == std::byte{200});
+            else if (v != std::byte{0}) ++nonZero;
+        }
+    CHECK(nonZero == 0);
+}
+
 TEST_CASE("GlyphAtlas ignores empty glyphs and destroys its pages") {
     wb::test::RecordingRenderer r;
     wb::Context ctx;

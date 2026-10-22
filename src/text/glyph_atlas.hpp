@@ -49,7 +49,8 @@ public:
     // Stores a w*h coverage bitmap with a 1 texel zero border. nullopt for an empty glyph, a
     // coverage span smaller than w*h, or a padded size larger than a page.
     std::optional<AtlasSlot> add(int w, int h, std::span<const std::byte> coverage);
-    // Destroys every page but the first and clears all packing.
+    // Destroys every page but the first, re-zeroes the first (one full-page upload) and clears
+    // all packing. Every earlier slot is invalid afterwards.
     void reset();
     std::span<const TextureId> pages() const { return pages_; }
     int pageSize() const { return pageSize_; }

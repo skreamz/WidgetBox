@@ -41,8 +41,24 @@ struct ShapedGlyph {
 /// that covers its base (a mark that face lacks shows as its .notdef); a base no face covers
 /// shows the primary's .notdef.
 /// An unknown family uses the default family, which is the first family added.
-/// Must not outlive the Context it was created with. Not thread-safe: use it from the UI thread
-/// only (shaping mutates per-face HarfBuzz state).
+/// Must not outlive the Context it was created with: its destructor destroys the atlas pages
+/// through the Context, then its HarfBuzz and FreeType objects. Not thread-safe: use it from the
+/// UI thread only (shaping mutates per-face HarfBuzz state).
+///
+/// Atlas lifecycle:
+/// - Glyphs are cached by physical px, so a dpi or userScale change rasterizes new entries; the
+///   old ones stay until the next eviction.
+/// - Within a frame the atlas only appends pages, so `maxPages` is a soft limit there: a glyph
+///   already queued in this frame's DrawList is never moved, evicted or overwritten.
+/// - Eviction happens only at frame start, in beginFrame() (called by Context::render()): if more
+///   than `maxPages` pages exist, the glyph cache is cleared and every page but the first is
+///   destroyed (the first is re-zeroed). A host that only calls Context::paintWindow never evicts.
+/// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
+///   the registry.
+///
+/// Deferred (not in 1b): full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14
+/// line breaking, color emoji, font weight/style selection beyond family names, a shaped-run
+/// cache, and IME/text editing (1e).
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -72,6 +88,8 @@ public:
     /// up. `size`, `lineCount` and `elided` match measure() and the layout.
     GlyphRun shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
                    const TextOptions& opts) override;
+    /// Evicts at frame start when the atlas holds more than `maxPages` pages (see above);
+    /// otherwise does nothing.
     void beginFrame() override;
 
     /// The atlas pages (R8 textures registered with the Context), in creation order.
