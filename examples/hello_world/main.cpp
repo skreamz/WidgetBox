@@ -1,8 +1,11 @@
 // Hello world: a centred card with a counter, a second window and a quit button.
+#include <cstdio>
+#include <exception>
+
 #include <widgetbox/app.hpp>
 #include <widgetbox/widgets.hpp>
 
-int main() {
+int main() try {
     wb::App app{"Hello, WidgetBox", {720, 480}};
 
     // Start from the dark theme and add a card style and a muted text style.
@@ -49,4 +52,7 @@ int main() {
     quit.onClick([&] { app.quit(); });
 
     return app.run();
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "hello_world: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
+    return 1;
 }

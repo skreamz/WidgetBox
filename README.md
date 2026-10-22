@@ -17,16 +17,25 @@ Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-l
 Standalone apps let WidgetBox own the window and the loop. The app redraws only when something changes (input, animation, invalidation), so an idle app uses about 0 % CPU.
 
 ```cpp
+#include <cstdio>
+#include <exception>
+
 #include <widgetbox/app.hpp>
 #include <widgetbox/widgets.hpp>
 
-int main() {
+int main() try {
     wb::App app{"My App"};
     auto& root = app.window().root();
     root.add<wb::Button>("Click me").onClick([] { /* ... */ });
     return app.run();
+} catch (const std::exception& e) {
+    // wb::App throws if SDL cannot open a window or create a GPU device.
+    std::fprintf(stderr, "%s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
+    return 1;
 }
 ```
+
+`WIDGETBOX_APP_HEADLESS=1` runs the window and the loop with no GPU renderer (nothing is presented), which is enough to check that an app starts.
 
 ```cmake
 target_link_libraries(app PRIVATE widgetbox::sdl3)
@@ -36,7 +45,7 @@ Two runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples
 
 ## SDL3 backend
 
-`widgetbox::sdl3` has an SDL_GPU renderer (Vulkan, Metal and Direct3D 12) and an SDL3 platform. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
+`widgetbox::sdl3` has an SDL_GPU renderer and an SDL3 platform. The renderer targets Vulkan, Metal and Direct3D 12; so far only Vulkan has been run. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
 
 **Owning mode** (`sdl3::Renderer::createOwning`, used by `wb::App`): the renderer creates the SDL_GPUDevice and owns the whole frame. You claim each SDL window with `claimWindow`, and `Context::render` acquires the swapchain textures, clears them, records the frame and submits. Presentation is SDR with VSYNC through a non-sRGB swapchain.
 

@@ -21,6 +21,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `setWindowRect` and `setWindowTitle` are never called yet. → 1c-1 Tasks 3, 8
 - `paintWindow` clears using the context theme, not the root's scoped theme. `wb::App` should enable `clearBackground`. → 1c-1 Tasks 3, 10
 - Pin `llvm.sh` in CI. **CI has never run, and MSVC and Apple Clang have never compiled this code.** → 1c-2
+- Borrowing mode, Vulkan: `Context::render()` paints after the host has acquired its command buffer, and painting can call `SDL_CreateGPUTexture` (a new atlas page), which may defragment textures that buffer already references. The documented workaround (sdl3.hpp: paint once before acquiring) narrows it but does not close it. Fix: defer `SDL_CreateGPUTexture` to `record()`, before the copy pass, or make the pre-pass `ctx.update` + paint an API that guarantees no texture creation inside `render()`. → 1c-2
 - Clean up `CMAKE_POLICY_VERSION_MINIMUM` in tests/CMakeLists.txt. The README lists `WIDGETBOX_BACKEND_SDL3`, which is not wired up yet. → 1c-1 Task 1
 - No test covers `deviceLost()` on its own. `destroyTexture` doesn't request a redraw. `layoutSize()` isn't cleaned for a denormal userScale. → 1c-1 Task 3
 
@@ -29,6 +30,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - iOS lifecycle: the SDL3 Platform event watch only records background/foreground in an atomic, which processEvent applies later (it must not call Context, or it deadlocks under the post lock). iOS requires GPU work to stop before DID_ENTER_BACKGROUND returns, so 1d needs a synchronous path that stays deadlock-safe, e.g. the watch stops the renderer directly without taking Context locks.
 
 ## 1e: widget set and theme files
+- Text input: SDL3 sends no `SDL_EVENT_TEXT_INPUT` until `SDL_StartTextInput`, and nothing calls `sdl3::Platform::setTextInput` yet. Focus changes (a text widget gaining or losing focus) must drive it through a `PlatformBackend` hook (e.g. `setTextInput(WindowId, bool)`), or text fields never receive text.
 - `LayoutParams::preferred` is all-or-nothing (`optional<Size>`): a fixed width with content-sized height is impossible (`{420, 0}` means zero height). Make it per-axis optional, or document it loudly. Found by the 1c hello-world example.
 - **Must fix:** `Button::label_` is a raw pointer, and it dangles if user code removes `children()[0]`. Extra children added to a Button are never arranged.
 - **Must fix, together with ScrollArea:**
