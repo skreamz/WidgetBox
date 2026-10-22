@@ -6,6 +6,7 @@
 #include <exception>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <widgetbox/sdl3.hpp>
 
@@ -66,6 +67,11 @@ struct App::Impl {
   bool busy = false;     // inside iterate, except in its SDL wait and polls
   bool inWatch = false;  // inside a watch frame
   std::exception_ptr watchError;  // thrown by a watch frame, rethrown by the next iterate
+  std::function<bool()> backHandler;
+  // OS windows created since the last frame: onWindowCreated fires before Context registers the
+  // Window, so their backRequested is connected at the start of the next frame.
+  std::vector<WindowId> backPending;
+  bool loggedFirstFrame = false;
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -104,6 +110,10 @@ struct App::Impl {
 
   void init(AppOptions o) {
     if (envIs("WIDGETBOX_APP_HEADLESS", "1")) o.headless = true;
+#ifdef SDL_PLATFORM_ANDROID
+    // Back arrives as SDLK_AC_BACK instead of finishing the activity; systemBack() finishes it.
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) throwSdlError();
     sdlUp = true;
     platform = std::make_unique<sdl3::Platform>();
@@ -111,6 +121,7 @@ struct App::Impl {
     ctx = std::make_unique<Context>();
     main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
     mainId = main->id();
+    connectBack(*main);
     mainSdl = platform->openWindow(*main);
     if (!mainSdl) throwSdlError();
     ctx->setPlatform(platform.get());
@@ -123,6 +134,7 @@ struct App::Impl {
     // A throw makes Platform::createWindow destroy the SDL window and Context roll back.
     platform->onWindowCreated = [this](WindowId id, SDL_Window* s) {
       if (renderer && !renderer->claimWindow(id, s)) throwSdlError();
+      backPending.push_back(id);
     };
     platform->onWindowDestroying = [this](WindowId id, SDL_Window*) {
       if (renderer) renderer->releaseWindow(id);
@@ -148,6 +160,22 @@ struct App::Impl {
     owner = SDL_GetCurrentThreadID();
     if (!SDL_AddEventWatch(&Impl::liveResizeWatch, this))
       SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::App: SDL_AddEventWatch failed: %s", SDL_GetError());
+  }
+
+  // The Window owns the connection: it ends with the window, which never outlives the Impl.
+  void connectBack(Window& w) {
+    w.backRequested.connect([this] {
+      // A copy: the handler may replace itself through onBack.
+      const std::function<bool()> handler = backHandler;
+      if (!handler || !handler()) detail::systemBack();
+    });
+  }
+
+  // A pending id whose window is gone (rolled back or destroyed) is dropped.
+  void connectPendingBack() {
+    for (WindowId id : std::exchange(backPending, {}))
+      for (Window* w : ctx->windows())
+        if (w->id() == id) connectBack(*w);
   }
 
   // The first quit wins: a later one never overwrites the exit code.
@@ -225,6 +253,7 @@ struct App::Impl {
   // requests a frame first: the watch always draws the new size.
   void frame(bool forceRedraw) {
     if (forceRedraw) ctx->requestRedraw();
+    connectPendingBack();  // before update routes the drained events
     const Uint64 now = SDL_GetTicksNS();
     const double dt = static_cast<double>(now - lastTicks) / 1e9;
     lastTicks = now;
@@ -248,6 +277,12 @@ struct App::Impl {
       // and X11), so the renderer skipped it in that frame: draw the first visible one now
       // rather than relying on the platform to send an expose after the show.
       if (showed && renderer) ctx->requestRedraw();
+      if (!loggedFirstFrame && !ctx->suspended()) {
+        loggedFirstFrame = true;
+        int pw = 0, ph = 0;
+        if (platform->sdlWindow(mainId) == mainSdl) SDL_GetWindowSizeInPixels(mainSdl, &pw, &ph);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: first frame %dx%d px", pw, ph);
+      }
     }
   }
 };
@@ -276,6 +311,15 @@ int App::run() {
 bool App::iterate(bool mayBlock) { return impl_->iterate(mayBlock); }
 
 void App::quit(int exitCode) { impl_->requestQuit(exitCode); }
+
+void App::onBack(std::function<bool()> handler) { impl_->backHandler = std::move(handler); }
+
+bool App::mobile() const {
+  const char* p = SDL_GetPlatform();
+  return p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0);
+}
+
+bool App::supportsMultipleWindows() const { return impl_->platform->supportsMultipleWindows(); }
 
 sdl3::Platform& App::platform() { return *impl_->platform; }
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }

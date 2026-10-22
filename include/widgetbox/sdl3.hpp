@@ -25,6 +25,13 @@ namespace wb::sdl3 {
 // not finite and > 0.
 float toLogicalFactor(float pixelDensity, float displayScale);
 
+// Safe-area insets in platform logical units from SDL_GetWindowSafeArea's rect `safe`:
+// {safe.x, safe.y, windowW - (safe.x + safe.w), windowH - (safe.y + safe.h)}, each multiplied
+// by `toLogical` and clamped to >= 0. windowW and windowH are SDL_GetWindowSize's (window
+// coordinates, the space of the safe rect), never the size in pixels: on iOS points and pixels
+// differ. Zero insets for a safe rect with w <= 0 or h <= 0, or a non-finite factor.
+Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical);
+
 namespace detail {
 class GpuCore;
 }
@@ -275,9 +282,14 @@ public:
     // For every mapping whose context window exists: setDpiScale(display scale) and
     // resize(pixel size / the dpi the window then has) when the values changed, and refresh the
     // cached factor. Mappings whose context window is gone are dropped as detachWindow does.
-    // Returns whether any window's dpi scale or size changed.
+    // Then applies the safe area (SDL_GetWindowSafeArea, through safeInsetsFromRect with the
+    // refreshed factor) with Window::setSafeInsets.
+    // Returns whether any window's dpi scale, size or safe insets changed.
     bool syncWindows(Context& ctx);
 
+    // Starts or stops SDL text input (the on-screen keyboard on phones) on the window mapped
+    // to `id`; ignores unknown ids. Context calls it when focus moves to or from a widget whose
+    // acceptsTextInput() is true.
     void setTextInput(WindowId id, bool active) override;
 
     // A thread-safe callable that pushes one wake event unless one is already pending. It runs
@@ -288,7 +300,8 @@ public:
     Uint32 wakeEventType() const;
 
     // Handles one SDL event. Returns true if it was consumed. The wake event clears the pending
-    // flag so the next post pushes a new one. Window events re-sync (pixel size, display scale),
+    // flag so the next post pushes a new one. Window and display events re-sync (syncWindows: pixel
+    // size, display scale, resized, safe area, display orientation, display content scale),
     // request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
     // gamepad (a failed open is ignored); everything translateEvent maps is queued with
     // ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).

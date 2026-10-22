@@ -1,5 +1,6 @@
 #include <widgetbox/sdl3.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -39,6 +40,12 @@ Window* findWindow(Context& ctx, WindowId id) {
 }
 
 }  // namespace
+
+Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical) {
+  if (safe.w <= 0 || safe.h <= 0 || !std::isfinite(toLogical)) return {};
+  const auto side = [toLogical](int coords) { return std::max(0.0f, static_cast<float>(coords) * toLogical); };
+  return {side(safe.x), side(safe.y), side(windowW - (safe.x + safe.w)), side(windowH - (safe.y + safe.h))};
+}
 
 Platform::Platform() : wake_(std::make_shared<WakeState>()) {
   wake_->type = SDL_RegisterEvents(1);
@@ -155,6 +162,15 @@ bool Platform::syncWindows(Context& ctx) {
       changed |= w->dpiScale() != dpi || w->size().w != size.w || w->size().h != size.h;
     }
     e.factor = factorOf(e.window);
+    int ww = 0, wh = 0;
+    SDL_Rect safe{};
+    if (SDL_GetWindowSize(e.window, &ww, &wh) && SDL_GetWindowSafeArea(e.window, &safe)) {
+      const Insets before = w->safeInsets();
+      w->setSafeInsets(safeInsetsFromRect(ww, wh, safe, e.factor));
+      const Insets after = w->safeInsets();
+      changed |= after.left != before.left || after.top != before.top || after.right != before.right ||
+                 after.bottom != before.bottom;
+    }
   }
   for (WindowId id : gone) detachWindow(id);
   return changed;
@@ -225,7 +241,11 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
       }
       return true;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: syncWindows(ctx); return true;
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
+    case SDL_EVENT_DISPLAY_ORIENTATION:
+    case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED: syncWindows(ctx); return true;
     case SDL_EVENT_WINDOW_EXPOSED: ctx.requestRedraw(); return true;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);

@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <cmath>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -449,4 +450,93 @@ TEST_CASE("logical and SDL coordinates convert with a non-1 factor") {
   const Size s = sdl3::detail::logicalFromPixels(600, 450, 1.5f);
   CHECK(s.w == doctest::Approx(400.0f));
   CHECK(s.h == doctest::Approx(300.0f));
+}
+
+TEST_CASE("safeInsetsFromRect") {
+  // Android-like: 1080x2400 window coordinates at density 1, display scale 2.625.
+  const Insets a = sdl3::safeInsetsFromRect(1080, 2400, SDL_Rect{0, 63, 1080, 2271}, 1.0f / 2.625f);
+  CHECK(a.left == doctest::Approx(0));
+  CHECK(a.top == doctest::Approx(24));
+  CHECK(a.right == doctest::Approx(0));
+  CHECK(a.bottom == doctest::Approx(25.14).epsilon(0.001));
+  // iOS-like: a 390x844 point window at pixel density 3 and display scale 3 (factor 1). The
+  // window size is in points, the same space as the safe rect; the 1170x2532 pixel size would
+  // turn the right and bottom insets into 780 and 1722.
+  const float iosFactor = sdl3::toLogicalFactor(3.0f, 3.0f);
+  const Insets i = sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 763}, iosFactor);
+  CHECK(i.left == doctest::Approx(0));
+  CHECK(i.top == doctest::Approx(47));
+  CHECK(i.right == doctest::Approx(0));
+  CHECK(i.bottom == doctest::Approx(34));
+  // A non-1 factor scales every side.
+  const Insets h = sdl3::safeInsetsFromRect(200, 100, SDL_Rect{10, 4, 170, 90}, 1.5f);
+  CHECK(h.left == doctest::Approx(15));
+  CHECK(h.top == doctest::Approx(6));
+  CHECK(h.right == doctest::Approx(30));
+  CHECK(h.bottom == doctest::Approx(9));
+
+  auto zero = [](Insets z) { return z.left == 0 && z.top == 0 && z.right == 0 && z.bottom == 0; };
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 0, 763}, 1.0f)));
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 0}, 1.0f)));
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 763}, std::nanf(""))));
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 763}, INFINITY)));
+  // A safe rect larger than the window gives zero, never negative, insets.
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{-10, -10, 410, 870}, 1.0f)));
+}
+
+TEST_CASE("syncWindows applies the window's safe area") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "S", .size{320, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  p.syncWindows(ctx);
+  // offscreen has no unsafe area: the safe rect is the whole window.
+  SDL_Rect safe{};
+  REQUIRE(SDL_GetWindowSafeArea(s, &safe));
+  w.setSafeInsets({1, 2, 3, 4});
+  CHECK(p.syncWindows(ctx));  // a change in insets counts as changed
+  CHECK(w.safeInsets().left == 0);
+  CHECK(w.safeInsets().top == 0);
+  CHECK(w.safeInsets().right == 0);
+  CHECK(w.safeInsets().bottom == 0);
+  CHECK_FALSE(p.syncWindows(ctx));
+}
+
+namespace {
+struct TextProbe : Widget {
+  bool focusable() const override { return true; }
+  bool acceptsTextInput() const override { return true; }
+};
+struct PlainProbe : Widget {
+  bool focusable() const override { return true; }
+};
+}  // namespace
+
+TEST_CASE("focusing a text-input widget starts SDL text input on its window") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& text = w.root().add<TextProbe>();
+  auto& plain = w.root().add<PlainProbe>();
+  ctx.update(0);
+  REQUIRE(!SDL_TextInputActive(s));
+  text.focus();
+  ctx.update(0);
+  CHECK(SDL_TextInputActive(s));
+  plain.focus();
+  ctx.update(0);
+  CHECK(!SDL_TextInputActive(s));
+  text.focus();
+  REQUIRE(SDL_TextInputActive(s));
+  text.remove();  // losing focus by removal stops it too
+  CHECK(!SDL_TextInputActive(s));
+  // An id the platform does not know is ignored.
+  CHECK_NOTHROW(p.setTextInput(WindowId{9999}, true));
+  ctx.setPlatform(nullptr);
 }

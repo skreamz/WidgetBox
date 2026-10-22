@@ -39,6 +39,7 @@ Key keyFromSdl(SDL_Keycode k) {
     case SDLK_V: return Key::V;
     case SDLK_X: return Key::X;
     case SDLK_Z: return Key::Z;
+    case SDLK_AC_BACK: return Key::Back;
     default: return Key::Unknown;
   }
 }

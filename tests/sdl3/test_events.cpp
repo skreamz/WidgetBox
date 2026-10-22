@@ -206,6 +206,16 @@ TEST_CASE("keys map by keycode with modifiers, unknown keys are kept") {
   CHECK(m.super);
 }
 
+TEST_CASE("AC_BACK maps to Key::Back") {
+  CHECK(sdl3::keyFromSdl(SDLK_AC_BACK) == Key::Back);
+  auto t = sdl3::translateEvent(keyEvent(SDLK_AC_BACK, SDL_KMOD_NONE), lookup);
+  REQUIRE(t.has_value());
+  const auto* k = std::get_if<KeyEvent>(&t->event);
+  REQUIRE(k != nullptr);
+  CHECK(k->key == Key::Back);
+  CHECK(k->down);
+}
+
 TEST_CASE("text input carries UTF-8") {
   SDL_Event e = ev(SDL_EVENT_TEXT_INPUT);
   e.text.windowID = 3;
@@ -389,6 +399,57 @@ TEST_CASE("pixel size and display scale changes resize the context window") {
   e.type = SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
   CHECK(p.processEvent(ctx, e));
   CHECK(w.size().w == 300.0f);
+}
+
+TEST_CASE("swapping the window's width and height re-lays out the root") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "W", .size{400, 800}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  p.syncWindows(ctx);
+  ctx.update(0);
+  REQUIRE(w.root().bounds().w == doctest::Approx(400));
+  SDL_SetWindowSize(s, 800, 400);
+  SDL_SyncWindow(s);
+  // Drop the window events the resize queued: only the orientation event may re-sync.
+  SDL_PumpEvents();
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  REQUIRE(w.size().w == doctest::Approx(400));
+  SDL_Event e = ev(SDL_EVENT_DISPLAY_ORIENTATION);
+  e.display.displayID = SDL_GetDisplayForWindow(s);
+  e.display.data1 = SDL_ORIENTATION_LANDSCAPE;
+  CHECK(p.processEvent(ctx, e));
+  CHECK(w.size().w == doctest::Approx(800));
+  CHECK(w.size().h == doctest::Approx(400));
+  ctx.update(0);
+  CHECK(w.root().bounds().w == doctest::Approx(800));
+  CHECK(w.root().bounds().h == doctest::Approx(400));
+}
+
+TEST_CASE("safe-area, resize and content-scale events re-sync the windows") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "W", .size{320, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  int size = 330;
+  for (SDL_EventType t : {SDL_EVENT_WINDOW_SAFE_AREA_CHANGED, SDL_EVENT_WINDOW_RESIZED,
+                          SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED}) {
+    CAPTURE(t);
+    SDL_SetWindowSize(s, size, 200);
+    SDL_SyncWindow(s);
+    SDL_Event e = ev(t);
+    if (t == SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED)
+      e.display.displayID = SDL_GetDisplayForWindow(s);
+    else
+      e.window.windowID = SDL_GetWindowID(s);
+    CHECK(p.processEvent(ctx, e));
+    CHECK(w.size().w == doctest::Approx(static_cast<float>(size)));
+    size += 10;
+  }
 }
 
 TEST_CASE("close requests and expose events") {

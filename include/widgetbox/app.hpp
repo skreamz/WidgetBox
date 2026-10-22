@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -79,6 +80,16 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // a hint set before the App (such as SDL_HINT_VIDEO_DRIVER) is gone after the App is destroyed
 // unless another subsystem kept SDL alive.
 //
+// Back button: on Android the App sets SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1 before SDL_Init, so
+// Back arrives as Key::Back. A Back that no widget handles emits Window::backRequested; the App
+// listens on the main window and on every detached window with its own OS window (floating
+// fallback windows get no SDL key events) and calls the onBack handler. With no handler, or one
+// that returns false, it runs the system action: on Android SDL_SendAndroidBackButton() (the
+// activity finishes, then SDL_EVENT_QUIT arrives), elsewhere nothing.
+//
+// The first rendered frame is logged once, at INFO in SDL_LOG_CATEGORY_APPLICATION:
+// "wb::App: first frame <w>x<h> px" (the main window's size in pixels).
+//
 // UI thread only, except context().post().
 class App {
 public:
@@ -100,6 +111,15 @@ public:
     // UI thread only; from other threads use context().post([&] { app.quit(); }). The first quit
     // wins.
     void quit(int exitCode = 0);
+
+    // The handler for an unhandled Back (see above); returns whether it handled it. Null
+    // removes it.
+    void onBack(std::function<bool()> handler);
+    // Whether SDL_GetPlatform() is "Android" or "iOS".
+    bool mobile() const;
+    // Whether detached windows get OS windows of their own (false on phones: they float inside
+    // the main window).
+    bool supportsMultipleWindows() const;
 
     sdl3::Platform& platform();
     // Null when headless.

@@ -609,6 +609,178 @@ TEST_CASE("~App logs a live-resize frame error no iterate rethrew") {
   CHECK(logged == "wb::App: a live-resize frame threw: job failed");
 }
 
+namespace {
+
+// Records the root's width each time it is painted.
+struct RootWidthProbe : Widget {
+  int paints = 0;
+  float rootWidth = 0;
+  void paintContent(Painter&) override {
+    ++paints;
+    rootWidth = window()->root().bounds().w;
+  }
+};
+
+// Handles Back itself while focused.
+struct BackEater : Widget {
+  int backs = 0;
+  bool focusable() const override { return true; }
+  bool handleEvent(const Event& e) override {
+    if (const auto* k = std::get_if<KeyEvent>(&e); k && k->key == Key::Back) {
+      ++backs;
+      return true;
+    }
+    return false;
+  }
+};
+
+void pushBack(SDL_Window* s) {
+  SDL_Event e{};
+  e.key.type = SDL_EVENT_KEY_DOWN;
+  e.key.windowID = SDL_GetWindowID(s);
+  e.key.key = SDLK_AC_BACK;
+  e.key.down = true;
+  REQUIRE(SDL_PushEvent(&e));
+}
+
+struct LogCapture {
+  SDL_LogOutputFunction oldFn = nullptr;
+  void* oldData = nullptr;
+  std::vector<std::string> lines;
+  LogCapture() {
+    SDL_GetLogOutputFunction(&oldFn, &oldData);
+    SDL_SetLogOutputFunction(
+        [](void* self, int, SDL_LogPriority, const char* msg) { static_cast<LogCapture*>(self)->lines.emplace_back(msg); },
+        this);
+  }
+  ~LogCapture() { SDL_SetLogOutputFunction(oldFn, oldData); }
+  LogCapture(const LogCapture&) = delete;
+  LogCapture& operator=(const LogCapture&) = delete;
+};
+
+}  // namespace
+
+TEST_CASE("a resize while suspended is laid out before the first frame after resume") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.size{400, 800}, .headless = true});
+  auto& probe = app.window().root().add<RootWidthProbe>();
+  app.iterate(false);
+  REQUIRE(probe.paints == 1);
+  REQUIRE(probe.rootWidth == doctest::Approx(400));
+  Context& ctx = app.context();
+  // Task 4 switches this to SDL_EVENT_DID_ENTER_BACKGROUND through the lifecycle path.
+  ctx.suspend();
+  SDL_Window* s = app.platform().sdlWindow(app.window().id());
+  REQUIRE(SDL_SetWindowSize(s, 800, 400));
+  SDL_SyncWindow(s);
+  SDL_Event e{};
+  e.window.type = SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
+  e.window.windowID = SDL_GetWindowID(s);
+  e.window.data1 = 800;
+  e.window.data2 = 400;
+  REQUIRE(SDL_PushEvent(&e));
+  app.iterate(false);
+  CHECK(probe.paints == 1);  // nothing is painted while suspended
+  CHECK(app.window().size().w == doctest::Approx(800));
+  ctx.resume();
+  app.iterate(false);
+  CHECK(probe.paints == 2);
+  CHECK(probe.rootWidth == doctest::Approx(800));
+}
+
+TEST_CASE("an unhandled Back reaches App::onBack, a handled one does not") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  int count = 0;
+  bool result = true;
+  app.onBack([&] {
+    ++count;
+    return result;
+  });
+  app.iterate(false);
+  SDL_Window* s = app.platform().sdlWindow(app.window().id());
+  pushBack(s);
+  app.iterate(false);
+  CHECK(count == 1);
+
+  auto& eater = app.window().root().add<BackEater>();
+  app.iterate(false);
+  eater.focus();
+  pushBack(s);
+  app.iterate(false);
+  CHECK(eater.backs == 1);
+  CHECK(count == 1);
+
+  // A handler that declines runs the system action: a no-op off Android.
+  eater.remove();
+  result = false;
+  pushBack(s);
+  app.iterate(false);
+  CHECK(count == 2);
+  CHECK(app.iterate(false));
+
+  // Without a handler the system action runs.
+  app.onBack(nullptr);
+  pushBack(s);
+  CHECK(app.iterate(false));
+  CHECK(count == 2);
+}
+
+TEST_CASE("Back from a detached OS window reaches App::onBack") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  REQUIRE(app.supportsMultipleWindows());
+  int count = 0;
+  app.onBack([&] {
+    ++count;
+    return true;
+  });
+  app.iterate(false);
+  Window* tool = nullptr;
+  app.context().post([&] { tool = &app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true}); });
+  app.iterate(false);
+  REQUIRE(tool != nullptr);
+  SDL_Window* s = app.platform().sdlWindow(tool->id());
+  REQUIRE(s != nullptr);
+  pushBack(s);
+  app.iterate(false);
+  CHECK(count == 1);
+
+  // Created outside iterate, then Back before any frame.
+  Window& tool2 = app.context().createWindow({.title = "Tool 2", .size{200, 100}, .detached = true});
+  pushBack(app.platform().sdlWindow(tool2.id()));
+  app.iterate(false);
+  CHECK(count == 2);
+}
+
+TEST_CASE("App is not mobile on the desktop") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  CHECK_FALSE(app.mobile());
+  CHECK(app.supportsMultipleWindows());
+}
+
+TEST_CASE("App logs its first frame once") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.size{400, 300}, .headless = true});
+  LogCapture log;
+  for (int i = 0; i < 3; ++i) {
+    app.window().root().invalidatePaint();
+    app.iterate(false);
+  }
+  REQUIRE(app.frameCount() == 3);
+  int pw = 0, ph = 0;
+  SDL_GetWindowSizeInPixels(app.platform().sdlWindow(app.window().id()), &pw, &ph);
+  const std::string expected = "wb::App: first frame " + std::to_string(pw) + "x" + std::to_string(ph) + " px";
+  int firstFrame = 0;
+  for (const std::string& l : log.lines)
+    if (l.starts_with("wb::App: first frame")) {
+      ++firstFrame;
+      CHECK(l == expected);
+    }
+  CHECK(firstFrame == 1);
+}
+
 TEST_CASE("isLiveResizeExpose") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});
