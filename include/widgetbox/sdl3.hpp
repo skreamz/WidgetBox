@@ -156,6 +156,25 @@ struct RendererOptions {
 //
 // Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
 // SDL_GetError(); render() never throws on them.
+//
+// Device loss: SDL_GPU has no device-lost event or query (a lost Vulkan surface is re-created
+// by SDL_GPU itself and is not a device loss), so a loss is detected by counting:
+//   - An owning renderer counts consecutive frames whose SDL_AcquireGPUCommandBuffer returned
+//     null or whose SDL_SubmitGPUCommandBuffer failed (consecutiveFrameFailures()). A
+//     successful submit resets the count. A null swapchain texture (a hidden or minimized
+//     window) and a paused render() are not failures. Borrowing mode counts nothing.
+//   - wb::App re-creates the device after 3 failed frames (up to 5 attempts, 1 s apart; see
+//     app.hpp): Context::deviceLost(), recreateDevice(), then Context::resume(), which
+//     re-creates every texture, the font atlas included.
+//   - Failed state: when recreateDevice() fails, the renderer has no device. device() returns
+//     null, the counts return 0, hasTexture() and hasExternalTexture() return false, the texture
+//     calls, render() and waitIdle() do nothing, and the destructor only frees memory. A later
+//     recreateDevice() may still succeed. claimWindow() records the window, to be claimed by
+//     the next successful recreateDevice().
+//   - Borrowing hosts own the device, so they detect and handle a loss themselves:
+//     ctx.deviceLost(), create a new device and Renderer::createBorrowing(newDevice),
+//     ctx.setRenderer(newRenderer), ctx.resume(), then destroy the old renderer and device.
+//     External textures are bound again by the host in either mode.
 class Renderer final : public RendererBackend {
 public:
     // Null (with SDL_SetError) if `device` is null or supports none of the embedded shader
@@ -177,7 +196,8 @@ public:
     bool owning() const { return owning_; }
 
     // Owning mode: claims `window` for presentation under `id` (SDR, VSYNC). False, with the SDL
-    // error kept, if claiming fails or in borrowing mode. Claiming an id again replaces its window:
+    // error kept, if claiming fails or in borrowing mode. In the failed state (see "Device
+    // loss") it records the window and returns true. Claiming an id again replaces its window:
     // the old window is released first, so if the new claim fails the id is left unclaimed.
     // The window must stay alive until releaseWindow() or the renderer's destruction.
     bool claimWindow(WindowId id, SDL_Window* window);
@@ -218,18 +238,49 @@ public:
     // UI thread (the thread that owns the device) only.
     void waitIdle();
 
+    // Device loss (see above). Owning mode only.
+    // Consecutive failed frames; 0 after a successful submit and after recreateDevice().
+    std::uint32_t consecutiveFrameFailures() const;
+    // Re-creates the device from the options given to createOwning(): waits for the GPU to go
+    // idle (a failure is ignored), releases every GPU object and claimed window, destroys the
+    // device, then creates a new device and re-claims every window. The renderer then holds no
+    // texture and no external binding, and the failure count is 0; Context::resume() (after
+    // Context::deviceLost()) re-creates the textures. False, with SDL_SetError, in borrowing
+    // mode (nothing changes) or when the new device, its pipelines or a window claim fail (the
+    // failed state). UI thread only; the Renderer object stays the same.
+    bool recreateDevice();
+    // For tests only: the next `n` owning render() calls that would acquire a command buffer
+    // (not paused, not in the failed state) behave as if SDL_AcquireGPUCommandBuffer returned
+    // null (each counts as a failed frame).
+    void injectFrameFailures(std::uint32_t n);
+    // For tests only: the next recreateDevice() tears the device down, then fails with
+    // SDL_SetError, leaving the renderer in the failed state.
+    void injectRecreateFailure();
+
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
     void destroyTexture(TextureId id) override;
     void render(std::span<const FrameOutput> frames) override;
 
 private:
+    // RendererOptions with an owned driver name: re-creation never reads the caller's pointer.
+    struct StoredOptions {
+        bool debug;
+        std::string driver;
+    };
+
     Renderer(std::unique_ptr<detail::GpuCore> core, bool owning);
 
     void renderOwning(std::span<const FrameOutput> frames);
+    void releaseDevice();
+    bool createDevice();
 
-    std::unique_ptr<detail::GpuCore> core_;
+    std::unique_ptr<detail::GpuCore> core_;  // null only in the failed state (owning mode)
     bool owning_ = false;
+    StoredOptions options_{};
+    std::uint32_t frameFailures_ = 0;
+    std::uint32_t injectedFrameFailures_ = 0;
+    bool injectedRecreateFailure_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     bool warnedLateTexture_ = false;  // the frame-order message is logged once
     std::map<WindowId, RenderTarget> targets_;

@@ -27,6 +27,15 @@ int noDeviceExitCode(bool backendAvailable, bool required);
 std::uintmax_t validationLogSize();
 std::string validationLogSince(std::uintmax_t offset);
 
+// Fails the test if the Vulkan validation layer logged anything while it was alive.
+struct ValidationScope {
+  std::uintmax_t start = validationLogSize();
+  ~ValidationScope() {
+    const std::string v = validationLogSince(start);
+    CHECK_MESSAGE(v.empty(), "Vulkan validation:\n" << v);
+  }
+};
+
 using Px = std::array<int, 4>;
 
 inline bool pxNear(const Px& a, const Px& b, int tolerance) {

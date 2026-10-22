@@ -1,5 +1,6 @@
 #include <widgetbox/app.hpp>
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -26,7 +27,72 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
   return static_cast<int>(ms);
 }
 
+namespace detail {
+
+DeviceLossPolicy::Action DeviceLossPolicy::onFrame(std::uint32_t consecutiveFailures, double now) const {
+  if (failedAttempts_ >= kMaxAttempts) return Action::GiveUp;
+  if ((consecutiveFailures >= kFailedFrames || pending_) && now >= nextAttempt_) return Action::Recreate;
+  return Action::None;
+}
+
+void DeviceLossPolicy::onRecreate(bool ok, double now) {
+  if (ok) {
+    *this = DeviceLossPolicy{};
+    return;
+  }
+  ++failedAttempts_;
+  pending_ = true;
+  nextAttempt_ = now + kRetrySeconds;
+}
+
+std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& host, std::uint32_t& lastFailures,
+                                     double now) {
+  // Backgrounded: no device, no resume, no frame and no wake until the foreground (iOS kills an
+  // app that submits GPU work in the background).
+  if (host.suspended()) return std::nullopt;
+  const std::uint32_t failures = host.failures();
+  if (failures > lastFailures) host.requestRedraw();
+  lastFailures = failures;
+  const auto giveUp = [&host] {
+    throw std::runtime_error("wb::App: the GPU device was lost and could not be re-created: " + host.error());
+  };
+  switch (policy.onFrame(failures, now)) {
+    case DeviceLossPolicy::Action::None: break;
+    case DeviceLossPolicy::Action::GiveUp: giveUp(); break;
+    case DeviceLossPolicy::Action::Recreate: {
+      host.deviceLost();
+      const bool ok = host.recreate();
+      policy.onRecreate(ok, now);
+      if (ok) {
+        lastFailures = 0;
+        host.resume();
+        host.notifyReset();
+      } else if (policy.onFrame(failures, now) == DeviceLossPolicy::Action::GiveUp) {
+        giveUp();  // now, while error() still describes the last attempt
+      }
+      break;
+    }
+  }
+  if (!policy.pending()) return std::nullopt;
+  return std::max(0.0, policy.nextAttempt() - now);
+}
+
+std::uint32_t AppDeviceLossHost::failures() { return renderer_.consecutiveFrameFailures(); }
+bool AppDeviceLossHost::suspended() const { return ctx_.suspended() || renderer_.paused(); }
+bool AppDeviceLossHost::recreate() { return renderer_.recreateDevice(); }
+void AppDeviceLossHost::deviceLost() { ctx_.deviceLost(); }
+void AppDeviceLossHost::resume() { ctx_.resume(); }
+void AppDeviceLossHost::notifyReset() {
+  if (onReset_) onReset_();
+}
+void AppDeviceLossHost::requestRedraw() { ctx_.requestRedraw(); }
+std::string AppDeviceLossHost::error() { return SDL_GetError(); }
+
+}  // namespace detail
+
 namespace {
+
+double nowSeconds() { return static_cast<double>(SDL_GetTicksNS()) / 1e9; }
 
 bool envIs(const char* name, const char* value) {
   const char* v = SDL_getenv(name);
@@ -84,6 +150,11 @@ struct App::Impl {
   // Window, so their backRequested is connected at the start of the next frame.
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
+  // Device loss (see sdl3.hpp): the policy, the failure count seen by the last step, and when
+  // the pending re-creation attempt is due (nowSeconds()), which caps the loop's wait.
+  detail::DeviceLossPolicy deviceLoss;
+  std::uint32_t lastFrameFailures = 0;
+  std::optional<double> deviceLossRetryAt;
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -339,7 +410,12 @@ struct App::Impl {
     applyPending();
     platform->syncWindows(*ctx);
     if (mayBlock && !quitRequested) {  // a requested quit never blocks
-      const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), ctx->timeUntilNextTimer());
+      std::optional<double> next = ctx->timeUntilNextTimer();
+      if (deviceLossRetryAt) {
+        const double retry = *deviceLossRetryAt - nowSeconds();
+        next = next ? std::min(*next, retry) : retry;
+      }
+      const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), next);
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
       if (timeout != 0) {
         ScopedFlag idle(busy, false);  // a modal resize loop may run in here
@@ -365,8 +441,19 @@ struct App::Impl {
     rethrowWatchError();
     frame(false);
     applyPending();  // raised during this iterate's processing
+    stepDeviceLoss();
     rethrowWatchError();
     return !quitRequested;
+  }
+
+  // Every iterate, not only after a render: a failed re-creation is retried while the UI idles.
+  // After applyPending, so a background raised during this iterate is seen first.
+  void stepDeviceLoss() {
+    if (!renderer) return;
+    const double now = nowSeconds();
+    detail::AppDeviceLossHost host(*ctx, *renderer, [this] { applyLifecycle(Lifecycle::DeviceReset); });
+    const std::optional<double> wait = detail::stepDeviceLoss(deviceLoss, host, lastFrameFailures, now);
+    deviceLossRetryAt = wait ? std::optional<double>(now + *wait) : std::nullopt;
   }
 
   // Loop steps 4-5 (see app.hpp), shared by iterate and the live-resize watch. forceRedraw

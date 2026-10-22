@@ -59,6 +59,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 //      (Platform::createHidden) are created hidden and shown after their first rendered frame.
 //      With a renderer that frame was not presented (a hidden window has no swapchain image),
 //      so showing requests one more frame.
+//   6. The device-loss step (see "GPU device loss" below).
 // Returns false once quit() has been called.
 //
 // Live resize: on Windows and macOS the OS runs a modal loop while the user drags a window edge,
@@ -119,6 +120,18 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // raised outside iterate()). One raised on another thread pauses the renderer the same way,
 // pushes the wake event and is applied at the start of the next iterate().
 // While suspended no frame is rendered or counted.
+//
+// GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed
+// frames (Renderer::consecutiveFrameFailures(), see "Device loss" in sdl3.hpp) on every
+// iterate(). While the count rises it requests a redraw, so an idle UI keeps detecting. After 3
+// failed frames it calls Context::deviceLost() and Renderer::recreateDevice(); on success
+// Context::resume() re-creates every texture (the font atlas included) and onLifecycle receives
+// DeviceReset. A failed attempt is retried 1 s later, also while the UI is idle (the loop's wait
+// is capped at the next attempt); after 5 failed attempts iterate() throws std::runtime_error
+// ("wb::App: the GPU device was lost and could not be re-created: " + SDL_GetError()). While
+// suspended (or the renderer is paused) no attempt is made and the loop is not woken for one;
+// recovery continues after the app returns to the foreground. External textures must be bound
+// again after DeviceReset.
 //
 // The first rendered frame is logged once, at INFO in SDL_LOG_CATEGORY_APPLICATION:
 // "wb::App: first frame <w>x<h> px" (the main window's size in pixels).

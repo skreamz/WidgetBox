@@ -9,17 +9,9 @@
 
 using wb::sdl3::Renderer;
 using wb::sdl3::RendererOptions;
+using wb::sdl3::test::ValidationScope;
 
 namespace {
-
-// Fails the test if the Vulkan validation layer logged anything while it was alive.
-struct ValidationScope {
-  std::uintmax_t start = wb::sdl3::test::validationLogSize();
-  ~ValidationScope() {
-    const std::string v = wb::sdl3::test::validationLogSince(start);
-    CHECK_MESSAGE(v.empty(), "Vulkan validation:\n" << v);
-  }
-};
 
 struct HiddenWindow {
   SDL_Window* window = SDL_CreateWindow("wb owning test", 64, 64, SDL_WINDOW_HIDDEN);

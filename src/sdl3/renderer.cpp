@@ -2,6 +2,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "gpu_core.hpp"
 #include "shaders.hpp"
@@ -13,26 +14,71 @@ Renderer::Renderer(std::unique_ptr<detail::GpuCore> core, bool owning)
     : core_(std::move(core)), owning_(owning) {}
 
 Renderer::~Renderer() {
-  if (!owning_) return;
+  if (owning_) releaseDevice();
+}
+
+// Owning mode: releases the core's GPU objects and the claimed windows (kept in windows_), then
+// destroys the device. Nothing to do in the failed state.
+void Renderer::releaseDevice() {
+  if (!core_) return;
   SDL_GPUDevice* device = core_->device();
-  SDL_WaitForGPUIdle(device);
-  core_.reset();  // releases its GPU objects while the device is alive
+  SDL_WaitForGPUIdle(device);  // fails on a lost device: nothing to wait for then
+  core_.reset();               // releases its GPU objects while the device is alive
   for (const auto& [id, window] : windows_) SDL_ReleaseWindowFromGPUDevice(device, window);
   SDL_DestroyGPUDevice(device);
 }
 
-std::unique_ptr<Renderer> Renderer::createOwning(const RendererOptions& options) {
-  SDL_GPUDevice* device = SDL_CreateGPUDevice(detail::kShaderFormats, options.debug, options.driver);
-  if (!device) return nullptr;
+// Owning mode, with no device: creates one from options_, its core, and claims every window in
+// windows_. On failure everything is undone (core_ stays null) and SDL_GetError() says why.
+bool Renderer::createDevice() {
+  SDL_GPUDevice* device = SDL_CreateGPUDevice(detail::kShaderFormats, options_.debug,
+                                              options_.driver.empty() ? nullptr : options_.driver.c_str());
+  if (!device) return false;
   auto core = detail::GpuCore::create(device);
-  if (!core) {
-    const std::string error = SDL_GetError();  // destroying the device may overwrite it
+  std::vector<SDL_Window*> claimed;
+  bool ok = core != nullptr;
+  for (auto it = windows_.begin(); ok && it != windows_.end(); ++it) {
+    SDL_Window* window = it->second;
+    ok = SDL_ClaimWindowForGPUDevice(device, window);
+    if (ok) {
+      claimed.push_back(window);
+      ok = SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                                         SDL_GPU_PRESENTMODE_VSYNC);
+    }
+  }
+  if (!ok) {
+    const std::string error = SDL_GetError();  // the releases below may overwrite it
+    core.reset();
+    for (SDL_Window* window : claimed) SDL_ReleaseWindowFromGPUDevice(device, window);
     SDL_DestroyGPUDevice(device);
     SDL_SetError("%s", error.c_str());
-    return nullptr;
+    return false;
   }
-  return std::unique_ptr<Renderer>(new Renderer(std::move(core), true));
+  core_ = std::move(core);
+  return true;
 }
+
+std::unique_ptr<Renderer> Renderer::createOwning(const RendererOptions& options) {
+  std::unique_ptr<Renderer> r(new Renderer(nullptr, true));
+  r->options_ = {options.debug, options.driver ? options.driver : ""};
+  if (!r->createDevice()) return nullptr;
+  return r;
+}
+
+bool Renderer::recreateDevice() {
+  if (!owning_) return SDL_SetError("wb::sdl3: recreateDevice needs an owning renderer");
+  releaseDevice();
+  frameFailures_ = 0;
+  if (std::exchange(injectedRecreateFailure_, false))
+    return SDL_SetError("wb::sdl3: re-creation failure injected by injectRecreateFailure()");
+  return createDevice();
+}
+
+std::uint32_t Renderer::consecutiveFrameFailures() const { return frameFailures_; }
+
+void Renderer::injectFrameFailures(std::uint32_t n) { injectedFrameFailures_ = n; }
+
+void Renderer::injectRecreateFailure() { injectedRecreateFailure_ = true; }
 
 bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   if (!owning_) return SDL_SetError("wb::sdl3: claimWindow needs an owning renderer");
@@ -41,6 +87,10 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   if (existing != windows_.end()) {
     if (existing->second == window) return true;
     releaseWindow(id);
+  }
+  if (!core_) {  // the failed state: claimed by the next successful recreateDevice()
+    windows_[id] = window;
+    return true;
   }
   SDL_GPUDevice* device = core_->device();
   if (!SDL_ClaimWindowForGPUDevice(device, window)) return false;
@@ -57,9 +107,11 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
 void Renderer::releaseWindow(WindowId id) {
   const auto it = windows_.find(id);
   if (it == windows_.end()) return;
-  // A frame in flight may still present this window's swapchain image.
-  SDL_WaitForGPUIdle(core_->device());
-  SDL_ReleaseWindowFromGPUDevice(core_->device(), it->second);
+  if (core_) {
+    // A frame in flight may still present this window's swapchain image.
+    SDL_WaitForGPUIdle(core_->device());
+    SDL_ReleaseWindowFromGPUDevice(core_->device(), it->second);
+  }
   windows_.erase(it);
 }
 
@@ -76,7 +128,7 @@ std::unique_ptr<Renderer> Renderer::createBorrowing(SDL_GPUDevice* device) {
   return std::unique_ptr<Renderer>(new Renderer(std::move(core), false));
 }
 
-SDL_GPUDevice* Renderer::device() const { return core_->device(); }
+SDL_GPUDevice* Renderer::device() const { return core_ ? core_->device() : nullptr; }
 
 void Renderer::beginFrame(SDL_GPUCommandBuffer* cmd) {
   if (!owning_) cmd_ = cmd;
@@ -86,13 +138,14 @@ void Renderer::setTarget(WindowId window, const RenderTarget& target) {
   if (!owning_) targets_[window] = target;
 }
 
-std::size_t Renderer::textureCount() const { return core_->textureCount(); }
+std::size_t Renderer::textureCount() const { return core_ ? core_->textureCount() : 0; }
 
-bool Renderer::hasTexture(TextureId id) const { return core_->hasTexture(id); }
+bool Renderer::hasTexture(TextureId id) const { return core_ && core_->hasTexture(id); }
 
-std::uint64_t Renderer::gpuTexturesCreated() const { return core_->texturesCreated(); }
+std::uint64_t Renderer::gpuTexturesCreated() const { return core_ ? core_->texturesCreated() : 0; }
 
 void Renderer::createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) {
+  if (!core_) return;
   // cmd_ is set only in borrowing mode, between beginFrame and the end of render(). The texture is
   // still created, so the frame draws, but SDL_CreateGPUTexture may submit while the host's `cmd`
   // is open (see "Frame order" in sdl3.hpp). Logged at ERROR, which SDL shows by default.
@@ -104,20 +157,22 @@ void Renderer::createTexture(TextureId id, const TextureDesc& desc, std::span<co
 }
 
 void Renderer::updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) {
-  core_->updateTexture(id, x, y, w, h, pixels);
+  if (core_) core_->updateTexture(id, x, y, w, h, pixels);
 }
 
-void Renderer::destroyTexture(TextureId id) { core_->destroyTexture(id); }
+void Renderer::destroyTexture(TextureId id) {
+  if (core_) core_->destroyTexture(id);
+}
 
 void Renderer::setExternalTexture(TextureId id, SDL_GPUTexture* texture) {
   if (id == TextureId::Invalid || id == TextureId{1}) {
     SDL_SetError("wb::sdl3: setExternalTexture needs a user texture id (not Invalid or 1)");
     return;
   }
-  core_->setExternal(id, texture);
+  if (core_) core_->setExternal(id, texture);
 }
 
-bool Renderer::hasExternalTexture(TextureId id) const { return core_->hasExternal(id); }
+bool Renderer::hasExternalTexture(TextureId id) const { return core_ && core_->hasExternal(id); }
 
 TextureId Renderer::registerExternal(Context& ctx, SDL_GPUTexture* texture, int width, int height) {
   if (!texture || width <= 0 || height <= 0) {
@@ -133,11 +188,14 @@ void Renderer::setPaused(bool paused) { paused_ = paused; }
 
 bool Renderer::paused() const { return paused_; }
 
-void Renderer::waitIdle() { SDL_WaitForGPUIdle(device()); }
+void Renderer::waitIdle() {
+  if (core_) SDL_WaitForGPUIdle(core_->device());
+}
 
 void Renderer::render(std::span<const FrameOutput> frames) {
   if (owning_) {
-    if (!paused_) renderOwning(frames);  // paused: nothing acquired, the uploads stay queued
+    // Paused: nothing acquired, the uploads stay queued. Failed state: no device.
+    if (!paused_ && core_) renderOwning(frames);
     return;
   }
   // Both are consumed by this call, whether or not anything is recorded.
@@ -158,8 +216,15 @@ namespace wb::sdl3 {
 // created by Context::createTexture before render(), and record() only creates buffers and
 // pipelines. (SDL_CreateGPUTexture submits an internal command buffer on Vulkan.)
 void Renderer::renderOwning(std::span<const FrameOutput> frames) {
-  SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(core_->device());
-  if (!cmd) return;  // the uploads stay queued for the next frame
+  SDL_GPUCommandBuffer* cmd = nullptr;
+  if (injectedFrameFailures_ > 0)
+    --injectedFrameFailures_;
+  else
+    cmd = SDL_AcquireGPUCommandBuffer(core_->device());
+  if (!cmd) {
+    ++frameFailures_;
+    return;  // the uploads stay queued for the next frame
+  }
   std::map<WindowId, RenderTarget> targets;
   for (const FrameOutput& frame : frames) {
     if (!windows_.contains(frame.window) || targets.contains(frame.window)) continue;
@@ -174,7 +239,8 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
     const auto it = targets.find(id);
     return it == targets.end() ? nullptr : &it->second;
   });
-  SDL_SubmitGPUCommandBuffer(cmd);  // on failure SDL_GetError() says why
+  // On failure SDL_GetError() says why.
+  frameFailures_ = SDL_SubmitGPUCommandBuffer(cmd) ? 0 : frameFailures_ + 1;
 }
 
 }  // namespace wb::sdl3

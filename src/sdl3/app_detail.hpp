@@ -1,6 +1,10 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <optional>
+#include <string>
+#include <utility>
 
 #include <SDL3/SDL.h>
 
@@ -8,6 +12,9 @@
 
 namespace wb {
 class Context;
+}
+namespace wb::sdl3 {
+class Renderer;
 }
 
 namespace wb::detail {
@@ -54,5 +61,78 @@ inline std::optional<Lifecycle> lifecycleOf(Uint32 type) {
 inline bool lifecycleWakes(Lifecycle l) {
   return l == Lifecycle::WillEnterForeground || l == Lifecycle::DidEnterForeground || l == Lifecycle::Terminating;
 }
+
+// GPU device-loss recovery (see "Device loss" in sdl3.hpp). Pure: the caller passes the time.
+class DeviceLossPolicy {
+public:
+  enum class Action { None, Recreate, GiveUp };
+  static constexpr std::uint32_t kFailedFrames = 3;
+  static constexpr int kMaxAttempts = 5;
+  static constexpr double kRetrySeconds = 1.0;
+
+  // GiveUp after kMaxAttempts failed attempts; Recreate when `consecutiveFailures` reached
+  // kFailedFrames or a failed attempt is pending, and `now` >= nextAttempt(); otherwise None.
+  Action onFrame(std::uint32_t consecutiveFailures, double now) const;
+  // The outcome of an attempt made at `now`: success resets the policy; a failure counts the
+  // attempt and schedules the next one kRetrySeconds later.
+  void onRecreate(bool ok, double now);
+  // Whether a failed attempt waits for a retry.
+  bool pending() const { return pending_; }
+  double nextAttempt() const { return nextAttempt_; }
+
+private:
+  int failedAttempts_ = 0;
+  bool pending_ = false;
+  double nextAttempt_ = 0;
+};
+
+// What stepDeviceLoss acts on. wb::App's is AppDeviceLossHost.
+class DeviceLossHost {
+public:
+  virtual ~DeviceLossHost() = default;
+  virtual std::uint32_t failures() = 0;  // the renderer's consecutive failed frames
+  virtual bool suspended() const = 0;    // backgrounded: no GPU work may start
+  virtual bool recreate() = 0;           // re-creates the device; false on failure
+  virtual void deviceLost() = 0;
+  virtual void resume() = 0;
+  virtual void notifyReset() = 0;  // onLifecycle(DeviceReset)
+  virtual void requestRedraw() = 0;
+  virtual std::string error() = 0;  // why the last re-creation failed
+};
+
+// One device-loss step, run on every iterate after the frame:
+//   - While suspended: nothing (a pending attempt stays pending); returns nullopt, so the loop
+//     does not wake in the background. Recovery continues after the foreground.
+//   - When failures() rose above `lastFailures`: requestRedraw(), so an idle UI keeps rendering
+//     the frames that detect the loss. `lastFailures` follows failures().
+//   - On Recreate: deviceLost(), recreate(), then on success resume() and notifyReset().
+//   - On GiveUp (also right after the last failed attempt) throws std::runtime_error("wb::App:
+//     the GPU device was lost and could not be re-created: " + error()).
+// Returns the seconds until the next attempt while one is pending, otherwise nullopt.
+std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& host, std::uint32_t& lastFailures,
+                                     double now);
+
+// wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the
+// renderer is paused (a DID_ENTER_BACKGROUND raised off the owner thread pauses it before the
+// Context is suspended). notifyReset() calls `onReset`; error() is SDL_GetError().
+class AppDeviceLossHost final : public DeviceLossHost {
+public:
+  AppDeviceLossHost(Context& ctx, sdl3::Renderer& renderer, std::function<void()> onReset)
+      : ctx_(ctx), renderer_(renderer), onReset_(std::move(onReset)) {}
+
+  std::uint32_t failures() override;
+  bool suspended() const override;
+  bool recreate() override;
+  void deviceLost() override;
+  void resume() override;
+  void notifyReset() override;
+  void requestRedraw() override;
+  std::string error() override;
+
+private:
+  Context& ctx_;
+  sdl3::Renderer& renderer_;
+  std::function<void()> onReset_;
+};
 
 }  // namespace wb::detail
