@@ -3,8 +3,12 @@ FetchContent_Declare(doctest
   GIT_REPOSITORY https://github.com/doctest/doctest.git
   GIT_TAG v2.4.12
   SYSTEM)
-set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-FetchContent_MakeAvailable(doctest)
+block()
+  # doctest 2.4.12 declares cmake_minimum_required(VERSION 3.0), which CMake 4 rejects. The
+  # override stays inside this block so it does not leak into later fetches.
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+  FetchContent_MakeAvailable(doctest)
+endblock()
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
 
 # doctest_discover_tests splits test names at ';' (a CMake list separator), so such a case
@@ -59,6 +63,7 @@ if(TARGET widgetbox_text)
     WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}")
   wb_set_warnings(widgetbox_text_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_text_tests PRIVATE "-Wno-#warnings")
   endif()
   doctest_discover_tests(widgetbox_text_tests TEST_PREFIX "text: ")
@@ -80,4 +85,33 @@ if(TARGET widgetbox_text)
       COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHARFBUZZ_SRC=${widgetbox_harfbuzz_src_SOURCE_DIR}
         -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-freetype -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
   endif()
+endif()
+
+if(TARGET widgetbox_sdl3)
+  file(GLOB WB_SDL3_TEST_SOURCES CONFIGURE_DEPENDS sdl3/*.cpp)
+  wb_reject_semicolon_test_names(${WB_SDL3_TEST_SOURCES})
+
+  add_executable(widgetbox_sdl3_tests ${WB_SDL3_TEST_SOURCES})
+  target_link_libraries(widgetbox_sdl3_tests PRIVATE widgetbox::sdl3 doctest::doctest)
+  target_include_directories(widgetbox_sdl3_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdl3")
+  wb_set_warnings(widgetbox_sdl3_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_sdl3_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: ")
+  add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
+
+  # Configure-only: a consumer that already has an SDL3 target gets it reused, or named
+  # through WIDGETBOX_SDL3_TARGET. Nothing is downloaded.
+  set(_wb_sdl3_consumer_args
+    -DWIDGETBOX_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DGENERATOR=${CMAKE_GENERATOR}
+    -DCXX_COMPILER=${CMAKE_CXX_COMPILER})
+  add_test(NAME widgetbox_consumer_reuses_sdl3
+    COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args}
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3 -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
+  add_test(NAME widgetbox_consumer_overrides_sdl3
+    COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args} -DOVERRIDE=ON
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3-override -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
 endif()

@@ -9,7 +9,7 @@ endif()
 
 option(WIDGETBOX_BUILD_TESTS "Build WidgetBox tests" ${_wb_top})
 option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
-option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend" OFF)
+option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -57,6 +57,11 @@ endforeach()
 if(WIDGETBOX_TEXT)
   include(WidgetBoxTextDeps)
   add_subdirectory(src/text)
+endif()
+
+if(WIDGETBOX_BACKEND_SDL3)
+  include(WidgetBoxSDL3)
+  add_subdirectory(src/sdl3)
 endif()
 
 if(WIDGETBOX_BUILD_TESTS)

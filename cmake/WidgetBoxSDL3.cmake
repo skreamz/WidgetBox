@@ -1,0 +1,52 @@
+# SDL3 for widgetbox::sdl3. Sets WB_SDL3_TARGET.
+#
+# First match wins:
+#   1. WIDGETBOX_SDL3_TARGET: that existing target, nothing fetched.
+#   2. A SDL3::SDL3 target the consumer already defined before add_subdirectory(WidgetBox).
+#   3. find_package(SDL3 3.2.0 CONFIG): REQUIRED with WIDGETBOX_USE_SYSTEM_DEPS, QUIET otherwise.
+#   4. The pinned 3.4.18 release tarball, via FetchContent (name widgetbox_sdl3, so
+#      FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3 points it at a local copy for offline builds),
+#      built static and position-independent.
+include(FetchContent)
+include(WidgetBoxDeps)
+
+set(WIDGETBOX_SDL3_TARGET "" CACHE STRING
+  "Existing SDL3 target to link instead of finding or fetching SDL3 (empty: auto)")
+
+wb_existing_target(WB_SDL3_TARGET "${WIDGETBOX_SDL3_TARGET}" SDL3::SDL3)
+set(_wb_sdl3_source "target ${WB_SDL3_TARGET}")
+
+if(NOT WB_SDL3_TARGET)
+  if(WIDGETBOX_USE_SYSTEM_DEPS)
+    find_package(SDL3 3.2.0 CONFIG REQUIRED)
+  else()
+    find_package(SDL3 3.2.0 CONFIG QUIET)
+  endif()
+  if(TARGET SDL3::SDL3)
+    set(WB_SDL3_TARGET SDL3::SDL3)
+    set(_wb_sdl3_source "package ${SDL3_VERSION}")
+  endif()
+endif()
+
+if(NOT WB_SDL3_TARGET)
+  block(PROPAGATE WB_SDL3_TARGET)
+    set(SDL_SHARED OFF)
+    set(SDL_STATIC ON)
+    set(SDL_TEST_LIBRARY OFF)
+    set(SDL_TESTS OFF)
+    set(SDL_EXAMPLES OFF)
+    set(SDL_INSTALL OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    FetchContent_Declare(widgetbox_sdl3
+      URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
+      URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+      SYSTEM
+      EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(widgetbox_sdl3)
+    set(WB_SDL3_TARGET SDL3::SDL3)
+  endblock()
+  set(_wb_sdl3_source "fetched 3.4.18")
+endif()
+
+message(STATUS "WidgetBox: SDL3 from ${_wb_sdl3_source}")
