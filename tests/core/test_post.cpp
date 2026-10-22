@@ -3,15 +3,16 @@
 #include <atomic>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/context.hpp"
 
 TEST_CASE("post from 8 threads runs every job exactly once") {
     wb::Context ctx; std::atomic<int> n = 0;
-    std::vector<std::jthread> ts;
+    std::vector<std::thread> ts;
     for (int t = 0; t < 8; ++t) ts.emplace_back([&]{ for (int i = 0; i < 1000; ++i) ctx.post([&]{ ++n; }); });
-    ts.clear();
+    for (auto& t : ts) t.join();
     ctx.update(0);
     CHECK(n == 8000);
 }
@@ -27,8 +28,9 @@ TEST_CASE("post from 8 threads wakes once per post") {
     wb::Context ctx; std::atomic<int> wakes{0}, ran{0};
     ctx.setWakeHook([&] { ++wakes; });
     {
-        std::vector<std::jthread> ts;
+        std::vector<std::thread> ts;
         for (int t = 0; t < 8; ++t) ts.emplace_back([&]{ for (int i = 0; i < 1000; ++i) ctx.post([&]{ ++ran; }); });
+        for (auto& t : ts) t.join();
     }
     CHECK(wakes == 8000);
     ctx.update(0);
@@ -67,4 +69,10 @@ TEST_CASE("a throwing wake hook propagates to the poster and the job stays queue
     ctx.setWakeHook(nullptr);
     ctx.update(0);
     CHECK(ran == 1);
+}
+TEST_CASE("the wake hook runs after the post lock is released") {
+    wb::Context ctx; int jobs = 0; bool again = true;
+    ctx.setWakeHook([&] { if (std::exchange(again, false)) ctx.post([&] { ++jobs; }); });
+    ctx.post([&] { ++jobs; });   // self-deadlocks if the hook ran under the lock
+    ctx.update(0); CHECK(jobs == 2);
 }

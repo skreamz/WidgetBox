@@ -39,7 +39,7 @@ add_library(widgetbox_sdl3 STATIC
   shaders.cpp
   ${_wb_shader_sources})
 add_library(widgetbox::sdl3 ALIAS widgetbox_sdl3)
-set_target_properties(widgetbox_sdl3 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(widgetbox_sdl3 PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME sdl3)
 # PUBLIC: widgetbox/sdl3.hpp includes <SDL3/SDL.h>.
 target_link_libraries(widgetbox_sdl3 PUBLIC widgetbox::core ${WB_SDL3_TARGET})
 target_include_directories(widgetbox_sdl3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -6,12 +6,15 @@
 #   3. find_package(SDL3 3.2.0 CONFIG): REQUIRED with WIDGETBOX_USE_SYSTEM_DEPS, QUIET otherwise.
 #   4. The pinned 3.4.18 release tarball, via FetchContent (name widgetbox_sdl3, so
 #      FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3 points it at a local copy for offline builds),
-#      built static and position-independent.
+#      built static and position-independent. With WIDGETBOX_INSTALL it is part of the default
+#      build and installed by SDL's own rules, and WB_SDL3_FETCHED is ON.
 include(FetchContent)
 include(WidgetBoxDeps)
 
 set(WIDGETBOX_SDL3_TARGET "" CACHE STRING
   "Existing SDL3 target to link instead of finding or fetching SDL3 (empty: auto)")
+
+set(WB_SDL3_FETCHED OFF)
 
 wb_existing_target(WB_SDL3_TARGET "${WIDGETBOX_SDL3_TARGET}" SDL3::SDL3)
 set(_wb_sdl3_source "target ${WB_SDL3_TARGET}")
@@ -29,22 +32,31 @@ if(NOT WB_SDL3_TARGET)
 endif()
 
 if(NOT WB_SDL3_TARGET)
-  block(PROPAGATE WB_SDL3_TARGET)
+  block(PROPAGATE WB_SDL3_TARGET WB_SDL3_FETCHED)
     set(SDL_SHARED OFF)
     set(SDL_STATIC ON)
     set(SDL_TEST_LIBRARY OFF)
     set(SDL_TESTS OFF)
     set(SDL_EXAMPLES OFF)
-    set(SDL_INSTALL OFF)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    # Installing needs SDL3 in the default build and installed next to WidgetBox, so it is
+    # excluded from the build only when nothing is installed.
+    if(WIDGETBOX_INSTALL)
+      set(SDL_INSTALL ON)
+      set(_wb_exclude "")
+    else()
+      set(SDL_INSTALL OFF)
+      set(_wb_exclude EXCLUDE_FROM_ALL)
+    endif()
     FetchContent_Declare(widgetbox_sdl3
       URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
       URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE
       SYSTEM
-      EXCLUDE_FROM_ALL)
+      ${_wb_exclude})
     FetchContent_MakeAvailable(widgetbox_sdl3)
     set(WB_SDL3_TARGET SDL3::SDL3)
+    set(WB_SDL3_FETCHED ON)
   endblock()
   set(_wb_sdl3_source "fetched 3.4.18")
 endif()

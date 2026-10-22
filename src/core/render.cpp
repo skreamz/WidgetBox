@@ -40,15 +40,19 @@ void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
 }
 
 const DrawList& Context::paintWindow(Window& w) {
-    DispatchGuard guard(*this);  // removals requested by paint overrides apply after painting
     DrawList& dl = w.drawList_;
-    dl.clear();
-    Size sz = w.layoutSize();
-    if (!(sz.w > 0.f) || !(sz.h > 0.f)) return dl;
-    Rect view{0, 0, sz.w, sz.h};
-    Painter p(dl, w.dpiScale() * userScale(), view);
-    if (w.clearBackground_) p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
-    Widget::paintTree(*w.rootPtr_, p, view);
+    {
+        DispatchGuard guard(*this);  // removals requested by paint overrides apply after painting
+        dl.clear();
+        Size sz = w.layoutSize();
+        if (sz.w > 0.f && sz.h > 0.f) {
+            Rect view{0, 0, sz.w, sz.h};
+            Painter p(dl, w.dpiScale() * userScale(), view);
+            if (w.clearBackground_) p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
+            Widget::paintTree(*w.rootPtr_, p, view);
+        }
+    }
+    rethrowDeferred();
     return dl;
 }
 

@@ -1,12 +1,16 @@
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -465,4 +469,228 @@ TEST_CASE("resize and setDpiScale are no-ops for unchanged values") {
     w.setDpiScale(3);
     ctx.update(0);
     CHECK(ctx.needsRedraw());
+}
+
+namespace {
+struct PaintCounter : wb::Widget {
+    int* n;
+    explicit PaintCounter(int* count) : n(count) {}
+    void paintContent(wb::Painter&) override { ++*n; }
+};
+// Creates a texture on its first paint, then always draws it.
+struct MakesTexture : wb::Widget {
+    wb::TextureId id = wb::TextureId::Invalid;
+    void paintContent(wb::Painter& p) override {
+        if (id == wb::TextureId::Invalid) {
+            const std::byte red[4]{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+            id = context()->createTexture({1, 1, wb::PixelFormat::RGBA8}, red);
+        }
+        p.image(id, bounds(), {0, 0, 1, 1});
+    }
+};
+}  // namespace
+
+TEST_CASE("prepareFrame paints every window once and render reuses it without painting") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    int n = 0;
+    ctx.createWindow({.size{100, 100}}).root().add<PaintCounter>(&n);
+    ctx.createWindow({.size{50, 50}, .dpiScale = 2}).root().add<PaintCounter>(&n);
+    ctx.update(0);
+    CHECK_FALSE(ctx.framePrepared());
+    ctx.prepareFrame();
+    CHECK(n == 2);
+    CHECK(r.renderCalls.empty());
+    CHECK(ctx.framePrepared());
+    CHECK(ctx.needsRedraw());  // prepareFrame leaves the redraw flag alone
+    ctx.render();
+    CHECK(n == 2);
+    REQUIRE(r.renderCalls.size() == 1);
+    REQUIRE(r.renderCalls[0].size() == 2);
+    CHECK(r.renderCalls[0][1].pixelSize.w == doctest::Approx(100.f));
+    CHECK(r.renderCalls[0][1].scale == doctest::Approx(2.f));
+    CHECK_FALSE(ctx.framePrepared());
+    CHECK_FALSE(ctx.needsRedraw());
+    ctx.render();  // consumed: the next render paints again
+    CHECK(n == 4);
+}
+TEST_CASE("textures created while painting are created in prepareFrame, never in render") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    auto& m = ctx.createWindow({.size{100, 100}}).root().add<MakesTexture>();
+    ctx.update(0);
+    const int base = r.createCalls;
+    ctx.prepareFrame();
+    CHECK(r.createCalls == base + 1);
+    ctx.render();
+    CHECK(r.createCalls == base + 1);
+    REQUIRE(r.renderCalls.size() == 1);
+    const auto& cmds = r.renderCalls[0][0].drawList.commands;
+    CHECK(std::any_of(cmds.begin(), cmds.end(), [&](const wb::DrawCmd& c) { return c.texture == m.id; }));
+}
+TEST_CASE("font beginFrame runs in prepareFrame and not again in render") {
+    struct Counting : wb::MonoTestFont { int frames = 0; void beginFrame() override { ++frames; } };
+    wb::Context ctx; auto c = std::make_unique<Counting>(); auto* raw = c.get();
+    ctx.setFontProvider(std::move(c)); ctx.createWindow({});
+    ctx.prepareFrame();
+    CHECK(raw->frames == 1);
+    ctx.render();
+    CHECK(raw->frames == 1);
+}
+TEST_CASE("update and window changes discard a prepared frame") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    int n = 0;
+    auto& w = ctx.createWindow({.size{100, 100}});
+    w.root().add<PaintCounter>(&n);
+    auto& second = ctx.createWindow({.size{100, 100}});
+    second.root().add<PaintCounter>(&n);
+    ctx.update(0);
+
+    ctx.prepareFrame(); ctx.update(0); ctx.render();
+    CHECK(n == 4);
+
+    ctx.prepareFrame(); ctx.destroyWindow(second);
+    CHECK_FALSE(ctx.framePrepared());
+    ctx.render();
+    CHECK(n == 7);  // prepareFrame painted 2, render repainted the remaining window
+    CHECK(r.renderCalls.back().size() == 1);
+
+    ctx.prepareFrame(); ctx.createWindow({}); ctx.render();
+    CHECK(r.renderCalls.back().size() == 2);
+    CHECK(n == 9);
+
+    ctx.prepareFrame(); w.resize({120, 100});
+    CHECK_FALSE(ctx.framePrepared());
+    ctx.render();
+    CHECK(n == 11);
+    CHECK(r.renderCalls.back()[0].pixelSize.w == doctest::Approx(120.f));
+
+    ctx.prepareFrame(); w.resize({120, 100});  // unchanged: the frame survives
+    CHECK(ctx.framePrepared());
+    w.setDpiScale(1.0f);
+    CHECK(ctx.framePrepared());
+    w.setDpiScale(2.0f);
+    CHECK_FALSE(ctx.framePrepared());
+
+    ctx.prepareFrame(); ctx.setUserScale(1.0f);
+    CHECK(ctx.framePrepared());
+    ctx.setUserScale(1.5f);
+    CHECK_FALSE(ctx.framePrepared());
+
+    ctx.prepareFrame(); ctx.setTheme(nullptr);
+    CHECK_FALSE(ctx.framePrepared());
+    ctx.prepareFrame(); ctx.setFontProvider(nullptr);
+    CHECK_FALSE(ctx.framePrepared());
+    ctx.prepareFrame(); ctx.suspend();
+    CHECK_FALSE(ctx.framePrepared());
+    ctx.resume();
+    ctx.prepareFrame(); ctx.deviceLost();
+    CHECK_FALSE(ctx.framePrepared());
+}
+TEST_CASE("a change between prepareFrame and render keeps its redraw request and shows next frame") {
+    // Paints a bar `width` wide; changing it invalidates paint, as a setText would.
+    struct Bar : wb::Widget {
+        float width = 10;
+        void set(float w) { width = w; invalidatePaint(); }
+        void paintContent(wb::Painter& p) override { p.fillRect({0, 0, width, 10}, {255, 0, 0, 255}); }
+    };
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    auto& bar = ctx.createWindow({.size{100, 100}}).root().add<Bar>();
+    ctx.update(0);
+    ctx.prepareFrame();
+    bar.set(50);
+    ctx.render();
+    CHECK(r.lastMaxVertexX() == doctest::Approx(10).epsilon(0.01));  // the prepared frame
+    CHECK(ctx.needsRedraw());
+    ctx.update(0); ctx.render();
+    CHECK(r.lastMaxVertexX() == doctest::Approx(50).epsilon(0.01));
+    CHECK_FALSE(ctx.needsRedraw());
+
+    ctx.prepareFrame(); ctx.render();  // no change in between: the flag clears
+    CHECK_FALSE(ctx.needsRedraw());
+}
+TEST_CASE("prepareFrame does nothing while suspended or device-lost") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    int n = 0;
+    ctx.createWindow({.size{100, 100}}).root().add<PaintCounter>(&n);
+    ctx.update(0);
+    ctx.suspend(); ctx.prepareFrame();
+    CHECK(n == 0);
+    CHECK_FALSE(ctx.framePrepared());
+    ctx.resume(); ctx.deviceLost(); ctx.prepareFrame();
+    CHECK(n == 0);
+    CHECK_FALSE(ctx.framePrepared());
+}
+TEST_CASE("a throwing destroyWindow during a deferred flush propagates from update instead of terminating") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& a = ctx.createWindow({.detached = true});
+    auto& b = ctx.createWindow({.detached = true});
+    a.root().destroyed.connect([&] { ctx.destroyWindow(b); });
+    p.throwOnDestroy = true;
+    ctx.post([&] { ctx.destroyWindow(a); });
+    CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+    CHECK(ctx.windows().empty());
+    CHECK(p.destroyed.size() == 2);  // the flush went on after the first throw
+    CHECK_NOTHROW(ctx.update(0));
+}
+TEST_CASE("a deferred-flush error stored during render is rethrown by render") {
+    struct Killer : wb::test::RecordingRenderer {
+        wb::Context* ctx = nullptr;
+        void render(std::span<const wb::FrameOutput> o) override {
+            if (!ctx->windows().empty()) ctx->destroyWindow(*ctx->windows()[0]);
+            wb::test::RecordingRenderer::render(o);
+        }
+    } k;
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    k.ctx = &ctx; ctx.setRenderer(&k);
+    ctx.createWindow({.detached = true});
+    p.throwOnDestroy = true;
+    CHECK_THROWS_AS(ctx.render(), std::runtime_error);
+    CHECK(ctx.windows().empty());
+    CHECK_NOTHROW(ctx.render());
+}
+TEST_CASE("update called from a destroyed handler during ~Context does nothing") {
+    bool ran = false;
+    {
+        wb::Context ctx;
+        ctx.post([&] { ran = true; });
+        auto& w = ctx.createWindow({});
+        w.root().destroyed.connect([&] { ctx.update(0); });
+    }
+    CHECK_FALSE(ran);
+}
+TEST_CASE("a deferred-flush error stored while painting is rethrown by paintWindow and prepareFrame") {
+    struct Destroyer : wb::Widget {
+        wb::Window* victim = nullptr;
+        void paintContent(wb::Painter&) override {
+            if (auto* v = std::exchange(victim, nullptr)) context()->destroyWindow(*v);
+        }
+    };
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& host = ctx.createWindow({.size{100, 100}});
+    auto& d = host.root().add<Destroyer>();
+    ctx.update(0);
+    p.throwOnDestroy = true;
+
+    d.victim = &ctx.createWindow({.detached = true});
+    CHECK_THROWS_AS(ctx.paintWindow(host), std::runtime_error);
+    CHECK(ctx.windows().size() == 1);
+
+    d.victim = &ctx.createWindow({.detached = true});
+    CHECK_THROWS_AS(ctx.prepareFrame(), std::runtime_error);
+    CHECK(ctx.windows().size() == 1);
+    CHECK_FALSE(ctx.framePrepared());  // the destroyed window discarded the frame
+    CHECK_NOTHROW(ctx.prepareFrame());
+}
+TEST_CASE("prepareFrame rethrows a stored deferred-flush error while suspended") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& det = ctx.createWindow({.detached = true});
+    p.throwOnDestroy = true;
+    {
+        wb::Context::DispatchGuard guard(ctx);
+        ctx.destroyWindow(det);  // deferred: the flush at the guard's end stores the error
+    }
+    CHECK(ctx.windows().empty());
+    ctx.suspend();
+    CHECK_THROWS_AS(ctx.prepareFrame(), std::runtime_error);
+    CHECK_FALSE(ctx.framePrepared());
+    CHECK_NOTHROW(ctx.prepareFrame());
 }

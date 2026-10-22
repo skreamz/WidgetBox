@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
@@ -89,7 +90,16 @@ std::size_t Renderer::textureCount() const { return core_->textureCount(); }
 
 bool Renderer::hasTexture(TextureId id) const { return core_->hasTexture(id); }
 
+std::uint64_t Renderer::gpuTexturesCreated() const { return core_->texturesCreated(); }
+
 void Renderer::createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) {
+  // cmd_ is set only in borrowing mode, between beginFrame and the end of render(). The texture is
+  // still created, so the frame draws, but SDL_CreateGPUTexture may submit while the host's `cmd`
+  // is open (see "Frame order" in sdl3.hpp). Logged at ERROR, which SDL shows by default.
+  if (cmd_ && !std::exchange(warnedLateTexture_, true))
+    SDL_LogError(SDL_LOG_CATEGORY_GPU,
+                "wb::sdl3: texture created while the host's command buffer is open; call "
+                "Context::prepareFrame() before acquiring it (see sdl3.hpp)");
   core_->createTexture(id, desc, pixels);
 }
 
@@ -98,6 +108,26 @@ void Renderer::updateTexture(TextureId id, int x, int y, int w, int h, std::span
 }
 
 void Renderer::destroyTexture(TextureId id) { core_->destroyTexture(id); }
+
+void Renderer::setExternalTexture(TextureId id, SDL_GPUTexture* texture) {
+  if (id == TextureId::Invalid || id == TextureId{1}) {
+    SDL_SetError("wb::sdl3: setExternalTexture needs a user texture id (not Invalid or 1)");
+    return;
+  }
+  core_->setExternal(id, texture);
+}
+
+bool Renderer::hasExternalTexture(TextureId id) const { return core_->hasExternal(id); }
+
+TextureId Renderer::registerExternal(Context& ctx, SDL_GPUTexture* texture, int width, int height) {
+  if (!texture || width <= 0 || height <= 0) {
+    SDL_SetError("wb::sdl3: registerExternal needs a texture and a positive size");
+    return TextureId::Invalid;
+  }
+  const TextureId id = ctx.createExternalTexture({width, height, PixelFormat::RGBA8});
+  setExternalTexture(id, texture);
+  return id;
+}
 
 void Renderer::render(std::span<const FrameOutput> frames) {
   if (owning_) {

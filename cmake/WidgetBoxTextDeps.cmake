@@ -8,6 +8,9 @@
 #   4. The pinned release tarball, via FetchContent (names widgetbox_freetype and
 #      widgetbox_harfbuzz_src, so FETCHCONTENT_SOURCE_DIR_WIDGETBOX_FREETYPE and
 #      FETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC point them at local copies for offline builds).
+#
+# Also sets WB_FREETYPE_FETCHED and WB_HARFBUZZ_FETCHED (ON when step 4 built that library), which
+# WidgetBoxInstall uses to export the fetched libraries as internals.
 include(FetchContent)
 include(WidgetBoxDeps)
 
@@ -15,6 +18,15 @@ set(WIDGETBOX_FREETYPE_TARGET "" CACHE STRING
   "Existing FreeType target to link instead of fetching FreeType (empty: auto)")
 set(WIDGETBOX_HARFBUZZ_TARGET "" CACHE STRING
   "Existing HarfBuzz target to link instead of fetching HarfBuzz (empty: auto)")
+
+set(WB_FREETYPE_FETCHED OFF)
+set(WB_HARFBUZZ_FETCHED OFF)
+# Installing needs the fetched libraries in the default build, so they are excluded from it only
+# when nothing is installed.
+set(_wb_fetch_exclude EXCLUDE_FROM_ALL)
+if(WIDGETBOX_INSTALL)
+  set(_wb_fetch_exclude "")
+endif()
 
 wb_existing_target(WB_FREETYPE_TARGET "${WIDGETBOX_FREETYPE_TARGET}" freetype Freetype::Freetype)
 wb_existing_target(WB_HARFBUZZ_TARGET "${WIDGETBOX_HARFBUZZ_TARGET}" harfbuzz::harfbuzz harfbuzz)
@@ -41,12 +53,13 @@ if(NOT WB_FREETYPE_TARGET)
     message(STATUS "WidgetBox: reusing HarfBuzz (${WB_HARFBUZZ_TARGET}) but fetching FreeType; if that HarfBuzz links "
                    "its own FreeType, set WIDGETBOX_FREETYPE_TARGET to it to avoid two copies")
   endif()
-  block(PROPAGATE WB_FREETYPE_TARGET)
+  block(PROPAGATE WB_FREETYPE_TARGET WB_FREETYPE_FETCHED)
     set(FT_DISABLE_ZLIB ON)
     set(FT_DISABLE_BZIP2 ON)
     set(FT_DISABLE_PNG ON)
     set(FT_DISABLE_HARFBUZZ ON)
     set(FT_DISABLE_BROTLI ON)
+    # FreeType installs nothing of its own: WidgetBoxInstall installs only its archive.
     set(SKIP_INSTALL_ALL ON)
     set(BUILD_SHARED_LIBS OFF)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
@@ -56,11 +69,12 @@ if(NOT WB_FREETYPE_TARGET)
       URL_HASH SHA256=36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE
       SYSTEM
-      EXCLUDE_FROM_ALL)
+      ${_wb_fetch_exclude})
     FetchContent_MakeAvailable(widgetbox_freetype)
     # Position-independent like every WidgetBox target, so all of them can go into a shared library.
     set_target_properties(freetype PROPERTIES POSITION_INDEPENDENT_CODE ON)
     set(WB_FREETYPE_TARGET freetype)
+    set(WB_FREETYPE_FETCHED ON)
   endblock()
 endif()
 
@@ -76,7 +90,9 @@ if(NOT WB_HARFBUZZ_TARGET)
   # HarfBuzz's amalgamated source, built without our warning flags and without FreeType glue.
   find_package(Threads REQUIRED)
   add_library(wb_harfbuzz STATIC "${widgetbox_harfbuzz_src_SOURCE_DIR}/src/harfbuzz.cc")
-  target_include_directories(wb_harfbuzz SYSTEM PUBLIC "${widgetbox_harfbuzz_src_SOURCE_DIR}/src")
+  # Build tree only: the installed wb_harfbuzz is a link-only internal with no headers.
+  target_include_directories(wb_harfbuzz SYSTEM PUBLIC
+    "$<BUILD_INTERFACE:${widgetbox_harfbuzz_src_SOURCE_DIR}/src>")
   target_link_libraries(wb_harfbuzz PUBLIC Threads::Threads)
   set_target_properties(wb_harfbuzz PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
     POSITION_INDEPENDENT_CODE ON)
@@ -85,4 +101,5 @@ if(NOT WB_HARFBUZZ_TARGET)
     $<$<CXX_COMPILER_ID:MSVC>:/bigobj /utf-8>
     $<$<AND:$<BOOL:${MINGW}>,$<CXX_COMPILER_ID:GNU>>:-Wa,-mbig-obj>)
   set(WB_HARFBUZZ_TARGET wb_harfbuzz)
+  set(WB_HARFBUZZ_FETCHED ON)
 endif()

@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.30)
 project(WidgetBox VERSION 0.1.0 LANGUAGES CXX)
 
+if(BUILD_SHARED_LIBS)
+  message(STATUS "WidgetBox: BUILD_SHARED_LIBS is ON, but WidgetBox libraries are always static (DLL exports are not supported yet)")
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
   set(_wb_top ON)
 else()
@@ -11,6 +15,7 @@ option(WIDGETBOX_BUILD_TESTS "Build WidgetBox tests" ${_wb_top})
 option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
 option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
+option(WIDGETBOX_INSTALL "Generate install rules and the WidgetBox CMake package" ${_wb_top})
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(WidgetBoxWarnings)
@@ -33,12 +38,14 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/backend.cpp
 )
 
-add_library(widgetbox_core ${WIDGETBOX_CORE_SOURCES})
+add_library(widgetbox_core STATIC ${WIDGETBOX_CORE_SOURCES})
 add_library(widgetbox::core ALIAS widgetbox_core)
+include(GNUInstallDirs)
 target_include_directories(widgetbox_core PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(widgetbox_core PUBLIC cxx_std_26)
-set_target_properties(widgetbox_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(widgetbox_core PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME core)
 # Consumers' MSVC must read our sources and headers as UTF-8, not the active code page.
 target_compile_options(widgetbox_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 wb_set_warnings(widgetbox_core)
@@ -71,4 +78,8 @@ endif()
 
 if(WIDGETBOX_BUILD_EXAMPLES AND TARGET widgetbox_sdl3)
   add_subdirectory(examples)
+endif()
+
+if(WIDGETBOX_INSTALL)
+  include(WidgetBoxInstall)
 endif()

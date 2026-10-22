@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <utility>
 
 namespace wb {
 
@@ -47,6 +50,7 @@ void Window::resize(Size logical) {
     const Size s = cleanSize(logical);
     if (s.w == size_.w && s.h == size_.h) return;
     size_ = s;
+    ctx_->discardPreparedFrame();
     Size l = layoutSize();
     rootPtr_->Widget::arrange({0, 0, l.w, l.h});  // bounds only; children follow in update()
     rootPtr_->invalidateLayout();
@@ -67,12 +71,14 @@ void Window::teardown() noexcept { Widget::teardown(std::move(root_)); }
 void Window::setDpiScale(float s) {
     if (!validScale(s) || s == dpi_) return;
     dpi_ = s;
+    ctx_->discardPreparedFrame();
     rootPtr_->invalidateLayout();
 }
 
 Context::Context() { registerBuiltinTextures(); }
 
 void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
+    discardPreparedFrame();  // its glyph atlases may die with the old provider
     fonts_ = f ? std::move(f) : std::make_unique<MonoTestFont>();
     for (Window* w : windowPtrs_) w->rootPtr_->invalidateLayout();  // text measures differently
     requestRedraw();
@@ -81,6 +87,8 @@ void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
 Context::~Context() {
     // Tear everything down while all members are alive; queued jobs are dropped unrun. The
     // backends are non-owning and may already be gone, so they are not called from here.
+    tearingDown_ = true;
+    discardPreparedFrame();
     renderer_ = nullptr;
     platform_ = nullptr;
     while (!windows_.empty()) {
@@ -90,6 +98,7 @@ Context::~Context() {
     pendingWidgets_.clear();
     pendingWindows_.clear();
     timers_.clear();
+    deferredError_ = nullptr;
     // The provider may destroy its textures here, so it must die while textures_ is alive.
     // renderer_ is already null, so destroyTexture never reaches the backend.
     fonts_.reset();
@@ -125,6 +134,7 @@ Window& Context::createWindow(WindowDesc desc) {
     w->clearBackground_ = desc.clearBackground.value_or(w->platformWindow_);
     windows_.push_back(std::move(owned));
     windowPtrs_.push_back(w);
+    discardPreparedFrame();
     requestRedraw();
     return *w;
 }
@@ -137,6 +147,7 @@ void Context::destroyWindow(Window& w) {
         return;
     }
     destroyWindowNow(w);
+    rethrowDeferred();
 }
 
 void Context::destroyWindowNow(Window& w) {
@@ -147,6 +158,7 @@ void Context::destroyWindowNow(Window& w) {
     windows_.erase(it);
     std::erase(windowPtrs_, &w);
     std::erase(pendingWindows_, &w);
+    discardPreparedFrame();  // its outputs point at this window's DrawList
     requestRedraw();
     DispatchGuard guard(*this);
     if (owned->platformWindow_ && platform_) {
@@ -164,14 +176,24 @@ void Context::destroyWindowNow(Window& w) {
 
 void Context::post(std::function<void()> job) {
     if (!job) return;
-    std::lock_guard lock(postMutex_);
-    postQueue_.push_back(std::move(job));
-    if (wakeHook_) wakeHook_();
+    std::shared_ptr<const std::function<void()>> hook;
+    {
+        std::lock_guard lock(postMutex_);
+        postQueue_.push_back(std::move(job));
+        hook = wakeHook_;
+    }
+    // Called with no lock held, so the hook may post() and never holds the post lock while it
+    // waits for a lock of its own (SDL's event-watch mutex, for one).
+    if (hook) (*hook)();
 }
 
 void Context::setWakeHook(std::function<void()> hook) {
-    std::lock_guard lock(postMutex_);
-    wakeHook_ = std::move(hook);
+    auto next = hook ? std::make_shared<const std::function<void()>>(std::move(hook)) : nullptr;
+    {
+        std::lock_guard lock(postMutex_);
+        wakeHook_.swap(next);
+    }
+    // The old hook (now in next) is released here, outside the lock.
 }
 
 TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
@@ -197,7 +219,8 @@ std::optional<double> Context::timeUntilNextTimer() const {
 }
 
 void Context::update(double dtSeconds) {
-    if (draining_) return;
+    if (tearingDown_ || draining_) return;
+    discardPreparedFrame();
     struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
     draining_ = true;
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
@@ -237,6 +260,7 @@ void Context::update(double dtSeconds) {
     }
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
+    rethrowDeferred();
 }
 
 void Context::updateStyles(float dt) {
@@ -246,6 +270,7 @@ void Context::updateStyles(float dt) {
 }
 
 void Context::setTheme(std::shared_ptr<const Theme> t) {
+    discardPreparedFrame();
     theme_ = t ? std::move(t) : themes::dark();
     for (Window* w : windowPtrs_) {
         Widget::snapStyleTree(*w->rootPtr_);
@@ -270,6 +295,7 @@ void Context::layoutWindows() {
 
 void Context::setUserScale(float s) {
     if (!validScale(s)) return;
+    if (s != userScale_) discardPreparedFrame();
     userScale_ = s;
     for (Window* w : windowPtrs_) w->rootPtr_->invalidateLayout();
     requestRedraw();
@@ -308,9 +334,26 @@ void Context::flushDeferred() {
         } else {
             Window* w = pendingWindows_.front();
             pendingWindows_.erase(pendingWindows_.begin());
-            destroyWindowNow(*w);
+            // The window is torn down even when this throws; keep flushing and keep the first
+            // error for rethrowDeferred().
+            try {
+                destroyWindowNow(*w);
+            } catch (...) {
+                if (!deferredError_) deferredError_ = std::current_exception();
+            }
         }
     }
+}
+
+void Context::rethrowDeferred() {
+    if (!deferredError_ || dispatching()) return;
+    std::rethrow_exception(std::exchange(deferredError_, nullptr));
+}
+
+void Context::discardPreparedFrame() {
+    framePrepared_ = false;
+    prepared_.clear();
+    preparedIds_.clear();
 }
 
 Context::DispatchGuard::~DispatchGuard() {

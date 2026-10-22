@@ -14,14 +14,14 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 
 ## 1c: SDL3 backend and run modes
 - A wake hook for `post()` from other threads, plus a timer/next-deadline seam (needed for a blocking standalone loop, caret blink and tooltips). → 1c-1 Tasks 2, 8, 10
-- External GPU texture registration (`registerExternalTexture`), for render-to-texture and editor viewports. → 1c-2
+- External GPU texture registration (`registerExternalTexture`), for render-to-texture and editor viewports. → 1c-2 Task 4
 - Document the alpha model (straight or premultiplied) and sRGB blending for every backend. → 1c-1 Tasks 3, 6
 - Document `~Context` teardown order: detached OS windows and renderer textures are not freed by `~Context`. → 1c-1 Task 3
 - A `setPlatform` swap after detached windows exist misroutes `destroyWindow`. → 1c-1 Task 3
 - `setWindowRect` and `setWindowTitle` are never called yet. → 1c-1 Tasks 3, 8
 - `paintWindow` clears using the context theme, not the root's scoped theme. `wb::App` should enable `clearBackground`. → 1c-1 Tasks 3, 10
-- Pin `llvm.sh` in CI. **CI has never run, and MSVC and Apple Clang have never compiled this code.** → 1c-2
-- Borrowing mode, Vulkan: `Context::render()` paints after the host has acquired its command buffer, and painting can call `SDL_CreateGPUTexture` (a new atlas page), which may defragment textures that buffer already references. The documented workaround (sdl3.hpp: paint once before acquiring) narrows it but does not close it. Fix: defer `SDL_CreateGPUTexture` to `record()`, before the copy pass, or make the pre-pass `ctx.update` + paint an API that guarantees no texture creation inside `render()`. → 1c-2
+- Pin `llvm.sh` in CI. **CI has never run, and MSVC and Apple Clang have never compiled this code.** → 1c-2 Tasks 1, 9
+- Borrowing mode, Vulkan: `Context::render()` paints after the host has acquired its command buffer, and painting can call `SDL_CreateGPUTexture` (a new atlas page), which may defragment textures that buffer already references. The documented workaround (sdl3.hpp: paint once before acquiring) narrows it but does not close it. Fix: defer `SDL_CreateGPUTexture` to `record()`, before the copy pass, or make the pre-pass `ctx.update` + paint an API that guarantees no texture creation inside `render()`. → 1c-2 Tasks 2, 3
 - Clean up `CMAKE_POLICY_VERSION_MINIMUM` in tests/CMakeLists.txt. The README lists `WIDGETBOX_BACKEND_SDL3`, which is not wired up yet. → 1c-1 Task 1
 - No test covers `deviceLost()` on its own. `destroyTexture` doesn't request a redraw. `layoutSize()` isn't cleaned for a denormal userScale. → 1c-1 Task 3
 
@@ -62,19 +62,19 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - One `updateTexture` call per rasterized glyph. A backend may want them batched (1c). → 1c-1 Tasks 5, 6
 
 ## Small, whenever convenient
-- `~DispatchGuard` runs `flushDeferred()` from a noexcept destructor: if a destroyed handler queues another window's destroy and that platform's `destroyWindow` throws, `std::terminate` runs (pre-existing; the 1c fix wave added the same exposure while the first exception unwinds). Collect and rethrow after the guard instead.
-- sdl3.hpp: the `onWindowDestroying` paragraph should mention the `SDL_EVENT_WINDOW_DESTROYED` exception documented at `attachWindow`.
-- test_platform createWindow-failure test: reset the OVERRIDE hint in a scope guard so a failed REQUIRE cannot poison later tests.
-- The Canvas `<=` change: a fill-anchored child in a zero-width Canvas now overflows.
-- A throw in an Up handler leaves the capture live until the next Down.
-- `buttonBit` maps negative buttons to bit 0.
-- `update()` called from a `destroyed` handler drains posts mid-teardown.
-- `~Context` loops forever if teardown handlers keep creating windows.
-- Weak tests:
+- `~DispatchGuard` runs `flushDeferred()` from a noexcept destructor: if a destroyed handler queues another window's destroy and that platform's `destroyWindow` throws, `std::terminate` runs (pre-existing; the 1c fix wave added the same exposure while the first exception unwinds). Collect and rethrow after the guard instead. → 1c-2 Task 2
+- sdl3.hpp: the `onWindowDestroying` paragraph should mention the `SDL_EVENT_WINDOW_DESTROYED` exception documented at `attachWindow`. → 1c-2 Task 5
+- test_platform createWindow-failure test: reset the OVERRIDE hint in a scope guard so a failed REQUIRE cannot poison later tests. → 1c-2 Task 1
+- The Canvas `<=` change: a fill-anchored child in a zero-width Canvas now overflows. → out of scope (1c-2 leaves layout.cpp untouched)
+- A throw in an Up handler leaves the capture live until the next Down. → out of scope (1c-2 leaves input.cpp untouched)
+- `buttonBit` maps negative buttons to bit 0. → out of scope (1c-2 leaves input.cpp untouched)
+- `update()` called from a `destroyed` handler drains posts mid-teardown. → 1c-2 Task 2
+- `~Context` loops forever if teardown handlers keep creating windows. → out of scope (it needs a policy for `createWindow` during teardown, throw or refuse, and 1c-2 changes no teardown path that reaches it)
+- Weak tests: → out of scope (1c-2 does not edit these tests)
   - Column shrink only asserts `>=`.
   - The small-radius stroke test only checks finiteness.
   - There is no test for skin lerp or `setTheme(nullptr)`.
-- Color tests live in test_geometry.cpp.
+- Color tests live in test_geometry.cpp. → out of scope (1c-2 does not edit these tests)
 
 ## From the 1b reviews (assigned to later plans)
 
@@ -82,12 +82,12 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `Effect::Textured` covers both RGBA8 and R8 (coverage) textures. Either the backend picks the shader from each texture's format, or a separate `Effect::Coverage` is added. SDL_GPU has no swizzle. → 1c-1 Task 5 (the backend picks by format; no new Effect)
 - `updateTexture` is called once per glyph during painting. The backend must stage these uploads and record the copy pass before the render pass. → 1c-1 Tasks 5, 6
 - The page-0 re-zero on eviction is a 1 MB upload that can happen while the previous frame is still in flight. Use `cycle=true`. → 1c-1 Tasks 5, 6
-- Embedded-mode docs: hosts that only call `paintWindow` must call `ctx.fonts().beginFrame()` once per frame. → 1c-2
+- Embedded-mode docs: hosts that only call `paintWindow` must call `ctx.fonts().beginFrame()` once per frame. → 1c-2 Tasks 3, 7
 - Packaging: → 1c-2
-  - install/export and `find_package` (spec §5), including the PRIVATE freetype/wb_harfbuzz targets.
-  - With `BUILD_SHARED_LIBS=ON`, Windows DLLs have no exports.
-  - MinGW `-mbig-obj` is untested.
-- Atlas edge tests: 1×1, w == page−2/page−1, short coverage span, and checking the border on all 4 sides. → 1c-2
+  - install/export and `find_package` (spec §5), including the PRIVATE freetype/wb_harfbuzz targets. → 1c-2 Task 8
+  - With `BUILD_SHARED_LIBS=ON`, Windows DLLs have no exports. → 1c-2 Task 1
+  - MinGW `-mbig-obj` is untested. → 1c-2 Tasks 1, 9
+- Atlas edge tests: 1×1, w == page−2/page−1, short coverage span, and checking the border on all 4 sides. → 1c-2 Task 6
 
 ### 1d (mobile)
 - Tests for eviction while suspended, and that every texture is still live after an eviction.
@@ -104,5 +104,10 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 
 ### Small, whenever convenient
 - `-Wno-#warnings` on the test targets has no explanatory comment. → 1c-1 Task 1
-- A shrink that only reduces a glyph to fit a page (px ≤ maxRasterPx) keeps 4 subpixel buckets, which only wastes atlas space.
-- A zero-width control character prevents trailing-space trimming.
+- A shrink that only reduces a glyph to fit a page (px ≤ maxRasterPx) keeps 4 subpixel buckets, which only wastes atlas space. → out of scope (the cache key is computed before rasterization, so the fix needs a size probe. It wastes atlas space only.)
+- A zero-width control character prevents trailing-space trimming. → out of scope (1c-2 leaves `src/text/layout.cpp` untouched)
+
+## From the 1c-2 final review
+
+### Small, whenever convenient
+- Install: the public headers of a component that is not installed (configure printed `WidgetBox: not installing <component>: <reason>`) are still installed under `include/widgetbox/`. They are harmless, because `find_package` refuses the missing component, but the install should skip them.

@@ -1,0 +1,8 @@
+# LeakSanitizer suppressions for widgetbox_embedded's smoke test (applied by examples/CMakeLists.txt
+# only in ASan builds). The same third-party leaks gpu_main.cpp suppresses in-source: libdbus keeps
+# allocations made during SDL video init, and Vulkan driver threads allocate per-thread state under
+# pthread_once in modules that are unloaded (so nameless) before LeakSanitizer runs. WidgetBox
+# does not use pthread_once or std::call_once. Keep this file in sync with the suppressions
+# embedded in tests/sdl3/gpu/gpu_main.cpp (__lsan_default_suppressions).
+leak:libdbus-1.so
+leak:pthread_once

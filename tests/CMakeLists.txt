@@ -7,6 +7,8 @@ block()
   # doctest 2.4.12 declares cmake_minimum_required(VERSION 3.0), which CMake 4 rejects. The
   # override stays inside this block so it does not leak into later fetches.
   set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+  # Installing WidgetBox must not install the test framework.
+  set(DOCTEST_NO_INSTALL ON)
   FetchContent_MakeAvailable(doctest)
 endblock()
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
@@ -84,18 +86,21 @@ if(TARGET widgetbox_text)
     add_test(NAME widgetbox_consumer_reuses_freetype_builds_harfbuzz
       COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHARFBUZZ_SRC=${widgetbox_harfbuzz_src_SOURCE_DIR}
         -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-freetype -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+    set_tests_properties(widgetbox_consumer_reuses_freetype_builds_harfbuzz PROPERTIES LABELS consumer)
   endif()
+  set_tests_properties(widgetbox_consumer_reuses_freetype_and_harfbuzz PROPERTIES LABELS consumer)
 endif()
 
 if(TARGET widgetbox_sdl3)
   # TSan builds: suppress the libdbus-internal report from SDL_Init/SDL_Quit (see the file).
-  # string_append keeps a developer's own TSAN_OPTIONS. Empty otherwise, so it can be expanded
-  # into any PROPERTIES list.
-  set(_wb_sdl3_test_props "")
+  # string_append keeps a developer's own TSAN_OPTIONS. Empty otherwise.
+  set(_wb_sdl3_tsan_env "")
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
-    set(_wb_sdl3_test_props PROPERTIES ENVIRONMENT_MODIFICATION
+    set(_wb_sdl3_tsan_env ENVIRONMENT_MODIFICATION
       "TSAN_OPTIONS=string_append::suppressions=${CMAKE_CURRENT_SOURCE_DIR}/sanitizers/tsan.supp")
   endif()
+  # TIMEOUT: a deadlock (the live-resize watch, say) fails the case instead of hanging the suite.
+  set(_wb_sdl3_test_props PROPERTIES TIMEOUT 120 ${_wb_sdl3_tsan_env})
 
   file(GLOB WB_SDL3_TEST_SOURCES CONFIGURE_DEPENDS sdl3/*.cpp)
   wb_reject_semicolon_test_names(${WB_SDL3_TEST_SOURCES})
@@ -111,9 +116,8 @@ if(TARGET widgetbox_sdl3)
   endif()
   doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: " ${_wb_sdl3_test_props})
   add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
-  if(_wb_sdl3_test_props)
-    set_tests_properties(widgetbox_sdl3_all ${_wb_sdl3_test_props})
-  endif()
+  # The whole suite under TSan can exceed the per-case 120 s.
+  set_tests_properties(widgetbox_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
 
   # GPU pixel tests: a separate executable that exits 77 (skipped) without an SDL_GPU device,
   # or fails when WB_REQUIRE_GPU is set. Listing its tests needs no GPU.
@@ -132,8 +136,9 @@ if(TARGET widgetbox_sdl3)
   # RESOURCE_LOCK: GPU cases never run concurrently under ctest -j. There is no whole-suite
   # backstop entry: it would double GPU contention, and the configure-time ';' check already
   # guarantees discovery sees every case.
+  # TIMEOUT: a hung driver fails the case instead of holding the gpu lock for ctest's 1500 s.
   doctest_discover_tests(widgetbox_sdl3_gpu_tests TEST_PREFIX "gpu: "
-    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu)
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
   # The no-device gate: no backend skips (77), unless WB_REQUIRE_GPU turns it into a failure (1).
   add_test(NAME widgetbox_sdl3_gpu_gate_skips_without_backend
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=77 -DREQUIRE=OFF
@@ -142,15 +147,17 @@ if(TARGET widgetbox_sdl3)
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=1 -DREQUIRE=ON
       -P ${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu/expect_gate_exit.cmake)
   set_tests_properties(widgetbox_sdl3_gpu_gate_skips_without_backend
-    widgetbox_sdl3_gpu_gate_fails_when_required PROPERTIES LABELS gpu)
+    widgetbox_sdl3_gpu_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
 
   # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
   # the pinned shader tools (network, several minutes on first run), so it is opt-in.
   option(WIDGETBOX_CHECK_SHADERS "Add a test that the committed shader bytecode is up to date" OFF)
   if(WIDGETBOX_CHECK_SHADERS)
     add_test(NAME widgetbox_shaders_up_to_date
-      COMMAND ${CMAKE_COMMAND} -DCHECK=ON -P ${PROJECT_SOURCE_DIR}/tools/compile_shaders.cmake)
-    set_tests_properties(widgetbox_shaders_up_to_date PROPERTIES TIMEOUT 3600)
+      COMMAND ${CMAKE_COMMAND} -DCHECK=ON -DTOOLS_DIR=${CMAKE_BINARY_DIR}/shadertools
+      -P ${PROJECT_SOURCE_DIR}/tools/compile_shaders.cmake)
+    # Below the linux-clang23 job's 60-minute limit, so ctest reports the timeout first.
+    set_tests_properties(widgetbox_shaders_up_to_date PROPERTIES TIMEOUT 2400)
   endif()
 
   # Configure-only: a consumer that already has an SDL3 target gets it reused, or named
@@ -165,4 +172,24 @@ if(TARGET widgetbox_sdl3)
   add_test(NAME widgetbox_consumer_overrides_sdl3
     COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args} -DOVERRIDE=ON
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3-override -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
+  add_test(NAME widgetbox_consumer_shared_libs_stay_static
+    COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args} -DSHARED=ON
+      -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3-shared -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
+  set_tests_properties(widgetbox_consumer_reuses_sdl3 widgetbox_consumer_overrides_sdl3
+    widgetbox_consumer_shared_libs_stay_static PROPERTIES LABELS consumer)
+endif()
+
+if(WIDGETBOX_INSTALL AND TARGET widgetbox_sdl3)
+  # Installs this build tree into a staged prefix, then builds and runs a find_package consumer
+  # against it. Nothing is downloaded. TIMEOUT: the consumer build is a full C++ compile and link.
+  # CXX_FLAGS, EXE_LINKER_FLAGS: the consumer is built like the libraries it links (sanitizer builds).
+  add_test(NAME widgetbox_consumer_find_package
+    COMMAND ${CMAKE_COMMAND} -DBIN=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+      -DSTAGE=${CMAKE_CURRENT_BINARY_DIR}/install-stage
+      -DGENERATOR=${CMAKE_GENERATOR} -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+      "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}" "-DEXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+      -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/consumer_install
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_install/check.cmake)
+  set_tests_properties(widgetbox_consumer_find_package PROPERTIES LABELS consumer TIMEOUT 1800
+    ${_wb_sdl3_tsan_env})
 endif()

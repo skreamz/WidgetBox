@@ -84,20 +84,31 @@ struct RendererOptions {
 // texture or submits. No pass may be open on `cmd` when render() runs. Afterwards the command
 // buffer and the targets are forgotten, so every frame needs a new beginFrame() and setTarget().
 // render() without beginFrame() records nothing and drops the targets, but keeps the texture
-// uploads queued for the next frame. The host submits `cmd`; textures and buffers stay alive
+// uploads queued for the next frame. beginFrame(cmd) must be followed by Context::render() in the
+// same frame: while the Context is suspended or device-lost its render() never reaches the
+// renderer, so the host skips beginFrame() then. A command buffer left over from such a frame
+// would make the next frame's texture creation log the frame-order message below. The host submits `cmd`; textures and buffers stay alive
 // for command buffers in flight.
 //
-// Known hazard (borrowing mode, Vulkan): Context::render() paints before it calls render(), and
-// painting can create textures (a new glyph atlas page, say) through createTexture(), which calls
-// SDL_CreateGPUTexture. In the order above that happens while the host's `cmd` is acquired and
-// not yet submitted, and SDL's Vulkan backend may then defragment memory used by textures that
-// `cmd` already references. Until this is fixed (tracked for 1c-2), create the textures before
-// acquiring `cmd`: call Context::update(), ctx.fonts().beginFrame() and Context::paintWindow()
-// for every window (this creates any new textures, and the paint inside render() reuses them),
-// then acquire `cmd`, beginFrame(cmd), setTarget() and Context::render(). This narrows the
-// hazard but does not close it: a frame whose glyphs overflow the atlas page limit makes
-// render() evict and create pages again. Owning mode is not affected: it acquires its command
-// buffer only inside render(), after painting.
+// Frame order (borrowing mode): Context::update() -> Context::prepareFrame() -> acquire `cmd` ->
+// the host's own passes -> beginFrame(cmd) -> setTarget() -> Context::render() -> submit `cmd`.
+// Painting can create textures (a new glyph atlas page, say) through createTexture(), which calls
+// SDL_CreateGPUTexture. On Vulkan that submits an internal command buffer and can defragment
+// memory that textures referenced by `cmd` use, so no texture may be created while `cmd` is open.
+// prepareFrame() paints every window, which runs the font provider's beginFrame() (atlas
+// eviction) and creates every texture the frame needs, before `cmd` exists; render() after it
+// paints nothing and creates no texture. A prepared frame is discarded, and render() then paints
+// with `cmd` open, by anything that changes the frame between the two calls: Context::update(),
+// creating or destroying a window, Window::resize() or setDpiScale(), setUserScale(), setTheme(),
+// setFontProvider(), suspend() or deviceLost() (see Context::prepareFrame). Hosts make those calls
+// before prepareFrame(). Hosts that call only Context::paintWindow() instead
+// must call ctx.fonts().beginFrame() once per frame first, and paint before acquiring `cmd`.
+// The old order (beginFrame(cmd) -> Context::render() with no prepareFrame()) still works: a
+// texture created while `cmd` is open is still created, so the frame draws, but the renderer
+// logs one SDL_LOG_CATEGORY_GPU message naming Context::prepareFrame(), once per renderer. It is
+// logged with SDL_LogError, so SDL shows it under its default log priorities. render() itself (the
+// recording) creates only buffers, transfer buffers and pipelines, which never submit.
+// Owning mode is not affected: it acquires its command buffer only inside render(), after painting.
 //
 // Owning mode (createOwning): the renderer creates the SDL_GPUDevice and owns the whole frame.
 // The host registers each SDL window with claimWindow(); render() then acquires one command
@@ -108,6 +119,28 @@ struct RendererOptions {
 // Textures are created when Context calls createTexture(), before render(); render() itself never
 // creates a texture between acquiring the command buffer and submitting it, because on Vulkan
 // SDL_CreateGPUTexture submits an internal command buffer that can trigger memory defragmentation.
+//
+// External textures: a host (an editor viewport, say) can render into its own SDL_GPUTexture
+// and have widgets draw it with Painter::image, under an id from registerExternal().
+//   - Requirements: the texture is created on device(), as a 2D texture with
+//     SDL_GPU_TEXTUREUSAGE_SAMPLER. It is sampled in TextureRGBA mode, the same as the renderer's
+//     own RGBA8 textures after upload, so its contents must be premultiplied and sRGB-encoded,
+//     in a non-sRGB format (R8G8B8A8_UNORM, say). If the host renders into it in the same
+//     command buffer, it must do so before Context::render(); SDL_GPU orders the passes within
+//     one command buffer.
+//   - Destruction rule: before SDL_ReleaseGPUTexture, the host calls ctx.destroyTexture(id) (or
+//     setExternalTexture(id, nullptr) to keep the id). Frames already submitted are safe,
+//     because SDL defers the release until they finish. Releasing a texture that is still bound
+//     and then rendering is undefined: the renderer holds a raw pointer it cannot validate. An
+//     unbound id is skipped like any unknown texture.
+//   - A binding lives on the renderer it was made on. Call registerExternal only on the renderer
+//     currently attached to `ctx`. A host that switches renderers (Context::setRenderer) calls
+//     setExternalTexture(id, nullptr) on the old renderer itself; Context only tells the
+//     renderer attached when the id is destroyed (or the next usable one).
+//   - The renderer never releases an external texture, not even in ~Renderer, and never creates
+//     one (gpuTexturesCreated() does not count it). Context::deviceLost() and resume() never
+//     re-create or release externals; resume() unbinds ids destroyed while the renderer was
+//     unusable. After a real device loss the host re-binds.
 //
 // Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
 // SDL_GetError(); render() never throws on them.
@@ -121,8 +154,9 @@ public:
     // Null (with SDL_SetError) if no device can be created or it supports no embedded shader format.
     static std::unique_ptr<Renderer> createOwning(const RendererOptions& options = {});
 
-    // Releases every GPU object the renderer created; never a borrowed device or targets. An owning
-    // renderer also waits for the GPU to go idle, releases the claimed windows and destroys its device.
+    // Releases every GPU object the renderer created; never a borrowed device, targets or external
+    // textures. An owning renderer also waits for the GPU to go idle, releases the claimed windows
+    // and destroys its device.
     ~Renderer() override;
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
@@ -146,6 +180,23 @@ public:
 
     std::size_t textureCount() const;
     bool hasTexture(TextureId id) const;
+    // How many GPU textures createTexture() has created (successful SDL_CreateGPUTexture calls),
+    // for tests and diagnostics.
+    std::uint64_t gpuTexturesCreated() const;
+
+    // External textures (see above). registerExternal registers `texture` with
+    // ctx.createExternalTexture({width, height, RGBA8}) and binds it under the new id; it returns
+    // TextureId::Invalid (with SDL_SetError) for a null texture or a non-positive size.
+    TextureId registerExternal(Context& ctx, SDL_GPUTexture* texture, int width, int height);
+    // Binds `texture` under `id`, replacing and releasing a texture the renderer created under
+    // `id` (and dropping its queued uploads); null unbinds. Ignores TextureId::Invalid and
+    // TextureId{1} (with SDL_SetError). destroyTexture(id) and createTexture(id, ...) unbind it.
+    void setExternalTexture(TextureId id, SDL_GPUTexture* texture);
+    // Whether a host texture is bound under `id`. textureCount() and hasTexture() count only
+    // the textures the renderer created. After ctx.destroyTexture(id) while the Context is
+    // suspended or device-lost, it stays true until the next resume(); releasing the SDL texture
+    // in that window is still safe, because a suspended Context renders nothing.
+    bool hasExternalTexture(TextureId id) const;
 
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
@@ -160,6 +211,7 @@ private:
     std::unique_ptr<detail::GpuCore> core_;
     bool owning_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
+    bool warnedLateTexture_ = false;  // the frame-order message is logged once
     std::map<WindowId, RenderTarget> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
 };
@@ -172,16 +224,18 @@ private:
 // (toLogicalFactor). Each mapped window caches that factor; syncWindows refreshes it.
 //
 // Wake event: never consume or flush it except through processEvent(), or the pending flag stays
-// set and no further wake is pushed. SDL event watches and filters must not call any Context
-// method: the wake hook runs inside SDL_PushEvent under Context's post lock.
+// set and no further wake is pushed. SDL event watches and filters may run on any thread that
+// pushes an event. Call Context from one only on the UI thread and never re-entrantly (see
+// wb::App's live-resize watch).
 // ~Platform must run before SDL_Quit (it destroys windows and cursors).
 //
 // Callbacks: onWindowDestroying fires BEFORE SDL_DestroyWindow whenever a mapped window (owned or
 // attached) is forgotten: detachWindow, destroyWindow, syncWindows, a replaced mapping, a
 // createWindow rollback and ~Platform. So an owning renderer can releaseWindow() while the SDL
-// window is still alive. The Platform calls its callbacks for
-// as long as it lives: clear onWindowCreated and onWindowDestroying (set them to nullptr) before
-// destroying anything they capture.
+// window is still alive. Exception: a host window destroyed without detachWindow is dropped on
+// SDL_EVENT_WINDOW_DESTROYED without onWindowDestroying (see attachWindow). The Platform calls
+// its callbacks for as long as it lives: clear onWindowCreated and onWindowDestroying (set them
+// to nullptr) before destroying anything they capture.
 //
 // Teardown with an owning Renderer wired to these callbacks (destroy the Context first; it
 // calls neither backend), either:
@@ -227,9 +281,9 @@ public:
     void setTextInput(WindowId id, bool active);
 
     // A thread-safe callable that pushes one wake event unless one is already pending. It runs
-    // under Context's post lock, so it calls no Context method. It shares state with this
-    // Platform and stays safe to call after the Platform is gone (it then pushes an event
-    // nobody reads, which SDL discards).
+    // on the posting thread with no Context lock held, so it calls no Context method other than
+    // post() (and it calls none). It shares state with this Platform and stays safe to call
+    // after the Platform is gone (it then pushes an event nobody reads, which SDL discards).
     std::function<void()> wakeHook();
     Uint32 wakeEventType() const;
 

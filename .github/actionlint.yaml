@@ -1,0 +1,5 @@
+# actionlint's built-in runner labels predate ubuntu-26.04, which GitHub-hosted runners provide
+# (see actions/runner-images). Declaring it here keeps actionlint clean with no -ignore.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

@@ -15,8 +15,10 @@ if(HAS_HARFBUZZ)
 else()
   list(APPEND _args "-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC=${HARFBUZZ_SRC}")
 endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} RESULT_VARIABLE _rc)
+# The configure output is printed only on failure.
+execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} RESULT_VARIABLE _rc
+  OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
 file(REMOVE_RECURSE "${BUILD_DIR}")
 if(NOT _rc EQUAL 0)
-  message(FATAL_ERROR "consumer configure failed: ${_rc}")
+  message(FATAL_ERROR "consumer configure failed: ${_rc}\n${_out}${_err}")
 endif()

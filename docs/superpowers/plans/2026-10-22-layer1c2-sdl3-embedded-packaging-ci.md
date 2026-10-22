@@ -658,6 +658,7 @@ TEST_CASE("adjacent glyphs each keep a zero border on all 4 sides") {
 
 | Item (source) | Where |
 |---|---|
+| Android and iOS CI build jobs (spec §8) | Out of scope: Layer 1d (mobile), which adds the Gradle and Xcode projects they build |
 | Embedded example: the host owns the window, device and loop, uses the borrowing renderer on its swapchain, tears off a window (1c-1 plan §1) | Task 7 |
 | Embedded guide: call order, `fonts().beginFrame()` for paintWindow-only hosts, host wake hook (1c-1 plan §1; notes "Embedded-mode docs") | Task 7 (guide); Task 3 (`sdl3.hpp` frame-order doc) |
 | External GPU textures: `createExternalTexture`, `setExternalTexture`, `registerExternal`, core and GPU tests (1c-1 plan §2; notes 1c) | Task 4 |

@@ -10,7 +10,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below).
+Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below), and `WIDGETBOX_INSTALL` (ON when top-level; see Installing and find_package, below).
 
 ## Quick start
 
@@ -41,7 +41,7 @@ int main() try {
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-Two runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window) and `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme). Both have headless smoke tests (`ctest -R example_`).
+Three runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first two are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
 ## SDL3 backend
 
@@ -49,7 +49,7 @@ Two runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples
 
 **Owning mode** (`sdl3::Renderer::createOwning`, used by `wb::App`): the renderer creates the SDL_GPUDevice and owns the whole frame. You claim each SDL window with `claimWindow`, and `Context::render` acquires the swapchain textures, clears them, records the frame and submits. Presentation is SDR with VSYNC through a non-sRGB swapchain.
 
-**Borrowing mode** (`sdl3::Renderer::createBorrowing(device)`): the host owns the device, the command buffer and the frame. Per frame the host calls `beginFrame(cmd)` and `setTarget` for each window, then `Context::render`, which records into `cmd` and never submits. The embedded example and guide arrive in Layer 1c-2.
+**Borrowing mode** (`sdl3::Renderer::createBorrowing(device)`): the host owns the device, the command buffer and the frame. Per frame the host calls `Context::update`, then `Context::prepareFrame` (which paints and creates every texture the frame needs before the command buffer exists), then acquires `cmd` and records its own passes, then calls `beginFrame(cmd)`, `setTarget` for each window and `Context::render`, which records into `cmd` and never submits; the host submits. See [Embedding WidgetBox in an SDL3 host](docs/guides/embedding-sdl3.md) and the `widgetbox_embedded` example, which also shows an external (host-rendered) texture and a detached window on the host's device.
 
 **Alpha and colour:** vertex colours and RGBA8 texture data are straight (non-premultiplied) alpha and sRGB-encoded, as in CSS. The backend premultiplies RGBA8 on upload and blends with `ONE, ONE_MINUS_SRC_ALPHA`, which is source-over in sRGB-encoded space. R8 textures are coverage or SDF distance. A borrowed target with an `_SRGB` format is supported, but it blends in linear space: opaque colours match, translucent ones do not (50 % white over black reads 188, not 128).
 
@@ -99,6 +99,28 @@ Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or, for core onl
 
 A binary that links `widgetbox::text` contains the Inter font, so it must ship the SIL Open Font License text (`third_party/inter/OFL.txt`) with it, for example in its notices or about box. FreeType's license requires the credit line below in your documentation.
 
+## Installing and find_package
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix /path/to/prefix
+```
+
+Then, in your project (with `/path/to/prefix` in `CMAKE_PREFIX_PATH`):
+
+```cmake
+find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
+target_link_libraries(app PRIVATE widgetbox::sdl3)
+```
+
+- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`) and `sdl3` (`widgetbox::sdl3`, which links `text` when it was built). No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
+- WidgetBox libraries are always static, also with `BUILD_SHARED_LIBS` ON.
+- A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
+- A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.
+- `WIDGETBOX_INSTALL=OFF` generates no install rules. That is the default when WidgetBox is not the top-level project.
+- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
+
 ## Compiler minimums (C++26 mode)
 
 - GCC 15
@@ -106,6 +128,8 @@ A binary that links `widgetbox::text` contains the Inter font, so it must ship t
 - MSVC 19.44
 - Apple Clang 17
 - Android NDK r28
+
+CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. The Android NDK and iOS have no CI yet (plan 1d).
 
 ## Third-party notices
 

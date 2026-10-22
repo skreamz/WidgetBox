@@ -17,13 +17,18 @@ void Context::registerBuiltinTextures() {
 
 void Context::uploadAllTextures() {
     if (!rendererUsable()) return;
-    for (const auto& [id, t] : textures_) renderer_->createTexture(id, t.desc, t.pixels);
+    for (const auto& [id, t] : textures_)
+        if (!t.external) renderer_->createTexture(id, t.desc, t.pixels);
 }
 
 void Context::setRenderer(RendererBackend* r) {
     renderer_ = r;
     // While suspended the new renderer gets nothing yet: resume() must give it everything.
     if (suspended_) deviceLost_ = true;
+    // Ids destroyed while no renderer was usable: `r` may be the renderer an external id was
+    // bound on. Ids are never reused, so destroying one `r` never had is harmless.
+    if (rendererUsable())
+        for (TextureId id : std::exchange(orphanedTextures_, {})) renderer_->destroyTexture(id);
     uploadAllTextures();
     requestRedraw();
 }
@@ -63,9 +68,16 @@ TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pi
     return id;
 }
 
+TextureId Context::createExternalTexture(TextureDesc desc) {
+    if (desc.width <= 0 || desc.height <= 0) return TextureId::Invalid;
+    auto id = static_cast<TextureId>(nextTexture_++);
+    textures_[id] = {desc, {}, true};
+    return id;
+}
+
 void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) {
     auto it = textures_.find(id);
-    if (it == textures_.end()) return;
+    if (it == textures_.end() || it->second.external) return;
     Texture& t = it->second;
     if (x < 0 || y < 0 || w <= 0 || h <= 0) return;
     // 64-bit sums: the ints are only known to be non-negative here.
@@ -84,58 +96,100 @@ void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<
 }
 
 void Context::destroyTexture(TextureId id) {
-    if (id == kBuiltinWhite || textures_.erase(id) == 0) return;
+    if (id == kBuiltinWhite) return;
+    const auto it = textures_.find(id);
+    if (it == textures_.end()) return;
+    const bool external = it->second.external;
+    textures_.erase(it);
     requestRedraw();
     if (rendererUsable()) {
         renderer_->destroyTexture(id);
+    } else if (external) {
+        // The host may have bound it on the renderer at any time, even within this suspension,
+        // and a full re-upload would not unbind it: resume() always sends the destroy.
+        orphanedTextures_.insert(id);
     } else if (suspended_) {
         staleTextures_.erase(id);
         if (static_cast<std::uint32_t>(id) < firstSuspendedTexture_) orphanedTextures_.insert(id);
     }
 }
 
-void Context::render() {
-    DispatchGuard guard(*this);  // removals and window destruction by backends or paint overrides wait
-    if (!suspended_ && !deviceLost_) {
-        std::vector<FrameOutput> outputs;
-        outputs.reserve(windowPtrs_.size());
-        fonts_->beginFrame();
-        auto wins = windowPtrs_;
-        const float scaleFactor = userScale_;
-        for (Window* w : wins) {
-            const DrawList& dl = paintWindow(*w);
-            const float dpi = w->dpiScale();
-            outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl});
-        }
-        // Cleared before the call so a renderer that invalidates something asks for another frame.
-        needsRedraw_ = false;
-        if (renderer_) renderer_->render(outputs);
-    } else {
-        needsRedraw_ = false;
+std::vector<FrameOutput> Context::paintFrame() {
+    std::vector<FrameOutput> outputs;
+    outputs.reserve(windowPtrs_.size());
+    fonts_->beginFrame();
+    auto wins = windowPtrs_;
+    const float scaleFactor = userScale_;
+    for (Window* w : wins) {
+        const DrawList& dl = paintWindow(*w);
+        const float dpi = w->dpiScale();
+        outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl});
     }
+    return outputs;
+}
+
+void Context::prepareFrame() {
+    {
+        DispatchGuard guard(*this);  // a window destroyed while painting goes after, and discards the frame
+        if (!suspended_ && !deviceLost_) {
+            discardPreparedFrame();
+            auto outputs = paintFrame();
+            preparedIds_.reserve(outputs.size());
+            for (const FrameOutput& o : outputs) preparedIds_.push_back(o.window);
+            prepared_ = std::move(outputs);
+            framePrepared_ = true;
+            preparedGeneration_ = redrawGeneration_;  // after painting, as render() clears after it
+        }
+    }
+    rethrowDeferred();
+}
+
+void Context::render() {
+    {
+        DispatchGuard guard(*this);  // removals and window destruction by backends or paint overrides wait
+        // The discard points keep a prepared frame in step with the windows; the id check is a
+        // second line of defence against a stale draw list.
+        const bool usePrepared = framePrepared_ &&
+                                 std::ranges::equal(preparedIds_, windowPtrs_, {}, {}, &Window::id);
+        std::vector<FrameOutput> outputs = usePrepared ? std::exchange(prepared_, {}) : std::vector<FrameOutput>{};
+        discardPreparedFrame();
+        if (!suspended_ && !deviceLost_) {
+            if (!usePrepared) outputs = paintFrame();
+            // Cleared before the call so a renderer that invalidates something asks for another frame.
+            // A prepared frame keeps the requests made since it was painted.
+            needsRedraw_ = usePrepared && redrawGeneration_ != preparedGeneration_;
+            if (renderer_) renderer_->render(outputs);
+        } else {
+            needsRedraw_ = false;
+        }
+    }
+    rethrowDeferred();
 }
 
 void Context::suspend() {
+    discardPreparedFrame();
     if (suspended_) return;
     suspended_ = true;
     firstSuspendedTexture_ = nextTexture_;
 }
 
-void Context::deviceLost() { deviceLost_ = true; }
+void Context::deviceLost() {
+    discardPreparedFrame();
+    deviceLost_ = true;
+}
 
 void Context::resume() {
     const bool fullUpload = deviceLost_;
     suspended_ = false;
     deviceLost_ = false;
     auto stale = std::exchange(staleTextures_, {});
-    auto orphaned = std::exchange(orphanedTextures_, {});
     requestRedraw();
+    if (!rendererUsable()) return;  // the orphans wait for setRenderer
+    for (TextureId id : std::exchange(orphanedTextures_, {})) renderer_->destroyTexture(id);
     if (fullUpload) {
         uploadAllTextures();
         return;
     }
-    if (!rendererUsable()) return;
-    for (TextureId id : orphaned) renderer_->destroyTexture(id);
     for (TextureId id : stale)
         if (auto it = textures_.find(id); it != textures_.end() && rendererUsable())
             renderer_->createTexture(id, it->second.desc, it->second.pixels);

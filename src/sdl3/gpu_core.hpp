@@ -35,6 +35,13 @@ public:
   void destroyTexture(TextureId);
   std::size_t textureCount() const { return textures_.size(); }
   bool hasTexture(TextureId id) const { return textures_.contains(id); }
+  // Binds a host texture under `id` (never released here), replacing and releasing a texture
+  // this core created under `id` and dropping its queued uploads. Null unbinds. destroyTexture
+  // and createTexture on the id unbind it too.
+  void setExternal(TextureId id, SDL_GPUTexture* texture);
+  bool hasExternal(TextureId id) const { return externals_.contains(id); }
+  // Successful SDL_CreateGPUTexture calls made by createTexture (not the fallback white texture).
+  std::uint64_t texturesCreated() const { return texturesCreated_; }
 
   // Records the staged uploads and every frame that has a target into `cmd`: one copy pass,
   // then one render pass per frame. Frames whose target is null or has no texture are skipped.
@@ -70,10 +77,12 @@ private:
   bool fallbackUploaded_ = false;
   std::map<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*> pipelines_;
   std::map<TextureId, Texture> textures_;
+  std::map<TextureId, SDL_GPUTexture*> externals_;  // host textures, sampled as RGBA8, never released
   UploadQueue uploads_;
   Buffer vertices_, indices_;
   SDL_GPUTransferBuffer* transfer_ = nullptr;
   std::uint32_t transferCapacity_ = 0;
+  std::uint64_t texturesCreated_ = 0;
 };
 
 }  // namespace wb::sdl3::detail
