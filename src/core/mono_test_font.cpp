@@ -41,8 +41,10 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
         std::vector<detail::Cluster> cs;
         for (std::size_t i = para.begin; i < para.end;) {
             std::size_t at = i;
-            char32_t cp = detail::decodeUtf8(utf8.substr(0, para.end), i);
-            cs.push_back({static_cast<std::uint32_t>(at), cell, cp == U' ' || cp == U'\t'});
+            const char32_t cp = detail::decodeUtf8(utf8.substr(0, para.end), i);
+            const bool tab = cp == U'\t';
+            const float advance = tab ? 4 * cell : detail::isControl(cp) ? 0.0f : cell;
+            cs.push_back({static_cast<std::uint32_t>(at), advance, cp == U' ' || tab});
         }
         for (auto ln : detail::breakLines(cs, opts.maxWidth, opts.wrap)) {
             std::span<const detail::Cluster> line(cs.data() + ln.first, ln.last - ln.first);
@@ -59,7 +61,7 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
             }
             float x = 0;
             for (std::size_t k = 0; k < keep; ++k) {
-                if (!line[k].space) emit(x, line[k].byte);
+                if (!line[k].space && line[k].advance > 0) emit(x, line[k].byte);  // controls: no quad
                 x += line[k].advance;
             }
             if (ellipsis) {

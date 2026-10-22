@@ -293,3 +293,27 @@ TEST_CASE("natural-width Labels never elide or wrap at fractional scales") {
     CHECK(total == 1000);
     CHECK(bad == 0);
 }
+
+TEST_CASE("a tab is four spaces wide and control characters draw nothing") {
+    wb::Context ctx; wb::text::FontSystem fs(ctx);
+    auto adv = [&](std::string_view s) {
+        float w = 0;
+        for (const auto& g : fs.shapeLine(s, "Inter", 16, 1)) w += g.advance;
+        return w;
+    };
+    const float a = adv("a"), b = adv("b"), space = adv(" ");
+    REQUIRE(space > 0);
+    auto tab = fs.shape("a\tb", "Inter", 16, 1, {});
+    CHECK(tab.dst.size() == 2);
+    CHECK(adv("a\tb") == doctest::Approx(a + 4 * space + b));
+    CHECK(tab.size.w == std::ceil(a + 4 * space + b));
+    auto cr = fs.shape("a\rb", "Inter", 16, 1, {});
+    CHECK(cr.dst.size() == 2);
+    CHECK(adv("a\rb") == doctest::Approx(a + b));
+    auto c1 = fs.shape("a\x01\x7F\xC2\x85" "b", "Inter", 16, 1, {});  // SOH, DEL, NEL (C1)
+    CHECK(c1.dst.size() == 2);
+    CHECK(adv("a\x01\x7F\xC2\x85" "b") == doctest::Approx(a + b));
+    for (const auto& g : fs.shapeLine("\t", "Inter", 16, 1)) CHECK(g.glyph != 0);  // never .notdef
+    // A tab is a break opportunity like a space, and hangs at the end of a wrapped line.
+    CHECK(fs.shape("aaaa\tbbbb", "Inter", 16, 1, {.maxWidth = 40, .wrap = true}).lineCount == 2);
+}

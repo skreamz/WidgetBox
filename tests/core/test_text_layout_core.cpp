@@ -168,3 +168,16 @@ TEST_CASE("breakLines and elideKeep tolerate float round-off at the width limit"
     CHECK_FALSE(wb::detail::fitsWidth(100.2f, 100.0f));
     CHECK_FALSE(wb::detail::fitsWidth(1.0f, std::nanf("")));
 }
+TEST_CASE("MonoTestFont: a tab is four blank cells, other control characters are invisible") {
+    wb::MonoTestFont f;  // size 10: cell 6
+    auto tab = f.shape("a\tb", "", 10, 1, {});
+    CHECK(tab.dst.size() == 2);
+    CHECK(tab.size.w == doctest::Approx(36));  // a + 4 cells + b
+    CHECK(tab.dst[1].x == doctest::Approx(30));
+    auto cr = f.shape("a\rb", "", 10, 1, {});
+    CHECK(cr.dst.size() == 2);
+    CHECK(cr.size.w == doctest::Approx(12));
+    auto c1 = f.shape("a\x01\x7F\xC2\x85" "b", "", 10, 1, {});  // SOH, DEL, NEL (C1)
+    CHECK(c1.dst.size() == 2);
+    CHECK(c1.size.w == doctest::Approx(12));
+}

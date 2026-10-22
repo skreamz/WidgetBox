@@ -13,6 +13,10 @@ namespace wb::detail {
 /// If `i >= s.size()` it returns U+FFFD and still advances `i` by 1 (never reads `s`).
 char32_t decodeUtf8(std::string_view s, std::size_t& i);
 
+/// True for a control character (general category Cc: U+0000-U+001F and U+007F-U+009F).
+/// Text renders a tab as a blank four spaces wide and every other control as nothing.
+constexpr bool isControl(char32_t cp) { return cp < 0x20 || (cp >= 0x7F && cp <= 0x9F); }
+
 struct ByteRange { std::size_t begin, end; };
 
 /// Splits at '\n' (a preceding '\r' is excluded). Always returns at least one range.

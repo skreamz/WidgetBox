@@ -39,7 +39,8 @@ struct ShapedGlyph {
 /// the primary (line metrics, .notdef); glyphs it lacks are reshaped with the next face, and so
 /// on, per cluster (a base plus its marks). A cluster no face covers whole goes to the first face
 /// that covers its base (a mark that face lacks shows as its .notdef); a base no face covers
-/// shows the primary's .notdef.
+/// shows the primary's .notdef. A tab is a blank four spaces wide (no tab stops yet); other
+/// control characters (Cc) have no advance and no quad.
 /// An unknown family uses the default family, which is the first family added.
 /// Must not outlive the Context it was created with: its destructor destroys the atlas pages
 /// through the Context, then its HarfBuzz and FreeType objects. Not thread-safe: use it from the

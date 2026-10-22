@@ -207,6 +207,44 @@ private:
     hb_segment_properties_t props_{};
 };
 
+// The first face, trying `preferred` and then the chain in order, that has a space glyph.
+// Returns false if no face has one.
+bool spaceGlyph(std::span<Face* const> chain, int preferred, float px, ShapedGlyphPx& g, bool tab) {
+    auto use = [&](std::size_t k) {
+        hb_codepoint_t gid = 0;
+        if (!hb_font_get_nominal_glyph(chain[k]->hb(), ' ', &gid)) return false;
+        chain[k]->setPx(px);
+        const float space = static_cast<float>(hb_font_get_glyph_h_advance(chain[k]->hb(), gid)) / 64.0f;
+        g = {static_cast<int>(k), gid, g.cluster, tab ? 4 * space : 0.0f, 0.0f, 0.0f, g.rtl};
+        return true;
+    };
+    if (use(static_cast<std::size_t>(preferred))) return true;
+    for (std::size_t k = 0; k < chain.size(); ++k)
+        if (use(k)) return true;
+    return false;
+}
+
+// Fonts map control characters (Cc) to .notdef, which would draw a box. A tab becomes the space
+// glyph four spaces wide (a fixed-width tab: real tab stops are deferred to 1e); every other
+// control becomes a zero-advance space glyph, which has no quad. Every glyph of such a cluster is
+// replaced and only the first one carries the tab's advance.
+void blankControls(std::span<Face* const> chain, std::string_view text, float px, std::vector<ShapedGlyphPx>& glyphs) {
+    std::vector<ShapedGlyphPx> out;
+    out.reserve(glyphs.size());
+    std::uint32_t lastTab = UINT32_MAX;
+    for (auto g : glyphs) {
+        std::size_t i = g.cluster;
+        const char32_t cp = wb::detail::decodeUtf8(text, i);
+        if (wb::detail::isControl(cp)) {
+            const bool tab = cp == U'\t' && g.cluster != lastTab;
+            if (tab) lastTab = g.cluster;
+            if (!spaceGlyph(chain, g.chainIndex, px, g, tab)) continue;  // no face has a space: drop it
+        }
+        out.push_back(g);
+    }
+    glyphs = std::move(out);
+}
+
 }  // namespace
 
 std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
@@ -220,6 +258,7 @@ std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::str
         for (auto& glyph : g) glyph.rtl = rtl;
         out.insert(out.end(), g.begin(), g.end());
     }
+    blankControls(chain, text, px, out);
     return out;
 }
 

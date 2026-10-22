@@ -58,7 +58,8 @@ public:
 
 // Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
 // (ascent 0.8, descent 0.2), atlas TextureId{1}, every glyph uv {0, 0, 1, 1}. Spaces have no
-// quad. The ellipsis is one cell.
+// quad. A tab is a blank four cells wide; other control characters (Cc) have no advance and no
+// quad, as with FontSystem. The ellipsis is one cell.
 class MonoTestFont : public FontProvider {
 public:
     FontMetrics metrics(std::string_view family, float sizeLogical, float scale) override;

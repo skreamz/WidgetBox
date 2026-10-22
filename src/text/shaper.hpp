@@ -36,6 +36,8 @@ struct ShapedGlyphPx {
 //   that face's .notdef); if no face covers the base, the primary's .notdef shows. Each cluster
 //   comes from exactly one face and no glyph is emitted twice.
 // - An invalid UTF-8 byte is one U+FFFD (the same as wb::detail::decodeUtf8).
+// - Control characters (Cc) never show .notdef: a tab is the space glyph four spaces wide, and
+//   any other control is a zero-advance space glyph (no quad).
 std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
                                           std::size_t end, float px);
 
