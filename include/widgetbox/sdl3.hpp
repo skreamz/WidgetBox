@@ -84,7 +84,10 @@ struct RendererOptions {
 // texture or submits. No pass may be open on `cmd` when render() runs. Afterwards the command
 // buffer and the targets are forgotten, so every frame needs a new beginFrame() and setTarget().
 // render() without beginFrame() records nothing and drops the targets, but keeps the texture
-// uploads queued for the next frame. The host submits `cmd`; textures and buffers stay alive
+// uploads queued for the next frame. beginFrame(cmd) must be followed by Context::render() in the
+// same frame: while the Context is suspended or device-lost its render() never reaches the
+// renderer, so the host skips beginFrame() then. A command buffer left over from such a frame
+// would make the next frame's texture creation log the frame-order message below. The host submits `cmd`; textures and buffers stay alive
 // for command buffers in flight.
 //
 // Frame order (borrowing mode): Context::update() -> Context::prepareFrame() -> acquire `cmd` ->
@@ -94,7 +97,11 @@ struct RendererOptions {
 // memory that textures referenced by `cmd` use, so no texture may be created while `cmd` is open.
 // prepareFrame() paints every window, which runs the font provider's beginFrame() (atlas
 // eviction) and creates every texture the frame needs, before `cmd` exists; render() after it
-// paints nothing and creates no texture. Hosts that call only Context::paintWindow() instead
+// paints nothing and creates no texture. A prepared frame is discarded, and render() then paints
+// with `cmd` open, by anything that changes the frame between the two calls: Context::update(),
+// creating or destroying a window, Window::resize() or setDpiScale(), setUserScale(), setTheme(),
+// setFontProvider(), suspend() or deviceLost() (see Context::prepareFrame). Hosts make those calls
+// before prepareFrame(). Hosts that call only Context::paintWindow() instead
 // must call ctx.fonts().beginFrame() once per frame first, and paint before acquiring `cmd`.
 // The old order (beginFrame(cmd) -> Context::render() with no prepareFrame()) still works: a
 // texture created while `cmd` is open is still created, so the frame draws, but the renderer
@@ -204,7 +211,7 @@ private:
     std::unique_ptr<detail::GpuCore> core_;
     bool owning_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
-    bool warnedLateTexture_ = false;  // the old-frame-order warning is logged once
+    bool warnedLateTexture_ = false;  // the frame-order message is logged once
     std::map<WindowId, RenderTarget> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
 };

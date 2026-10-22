@@ -305,9 +305,9 @@ int main() try {
                 g_gpuWarnings);
     if (windows != 2 || g_gpuWarnings != 0) return 1;
   }
-  return 0;
   // 6. Teardown, in reverse declaration order: ctx, renderer, platform (releasing every window
   // still claimed), then ~Host: the scene texture, the device, the main window, SDL_Quit.
+  return 0;
 } catch (const std::exception& e) {
   std::fprintf(stderr, "widgetbox_embedded: %s\n", e.what());
   return 1;

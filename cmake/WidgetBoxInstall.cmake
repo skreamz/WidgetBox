@@ -108,6 +108,8 @@ endif()
 
 # sdl3: SDL3 fetched (and installed by SDL) or an imported SDL3 package target, and text installed
 # whenever it is built, because widgetbox::sdl3 links it publicly.
+# The export resolves aliases: a system SDL3::SDL3 is written as the variant it aliases
+# (SDL3::SDL3-shared when the package has a shared library), which the consumer must also have.
 if(TARGET widgetbox_sdl3)
   wb_is_imported(_wb_sdl3_imported "${WB_SDL3_TARGET}")
   if(TARGET widgetbox_text AND NOT "text" IN_LIST WB_INSTALLED_COMPONENTS)

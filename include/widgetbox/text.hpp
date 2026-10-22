@@ -51,11 +51,11 @@ struct ShapedGlyph {
 ///   old ones stay until the next eviction.
 /// - Within a frame the atlas only appends pages, so `maxPages` is a soft limit there: a glyph
 ///   already queued in this frame's DrawList is never moved, evicted or overwritten.
-/// - Eviction happens only at frame start, in beginFrame() (called by Context::render()): if more
-///   than `maxPages` pages exist, the glyph cache is cleared and every page but the first is
-///   destroyed (the first is re-zeroed). A host that paints with Context::paintWindow alone (no
-///   Context::render) should call `ctx.fonts().beginFrame()` at the start of each frame, or it
-///   never evicts.
+/// - Eviction happens only at frame start, in beginFrame() (called by Context::prepareFrame(), or
+///   by Context::render() when no frame was prepared): if more than `maxPages` pages exist, the
+///   glyph cache is cleared and every page but the first is destroyed (the first is re-zeroed).
+///   A host that paints with Context::paintWindow alone (no Context::render or prepareFrame)
+///   should call `ctx.fonts().beginFrame()` at the start of each frame, or it never evicts.
 /// - Eviction is all-or-nothing: if one frame's glyphs need more than `maxPages` pages, every
 ///   frame evicts and re-rasterizes them all (thrashing). Raise `maxPages` or `pageSize` then.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from

@@ -106,3 +106,8 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `-Wno-#warnings` on the test targets has no explanatory comment. → 1c-1 Task 1
 - A shrink that only reduces a glyph to fit a page (px ≤ maxRasterPx) keeps 4 subpixel buckets, which only wastes atlas space. → out of scope (the cache key is computed before rasterization, so the fix needs a size probe. It wastes atlas space only.)
 - A zero-width control character prevents trailing-space trimming. → out of scope (1c-2 leaves `src/text/layout.cpp` untouched)
+
+## From the 1c-2 final review
+
+### Small, whenever convenient
+- Install: the public headers of a component that is not installed (configure printed `WidgetBox: not installing <component>: <reason>`) are still installed under `include/widgetbox/`. They are harmless, because `find_package` refuses the missing component, but the install should skip them.
