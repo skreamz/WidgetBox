@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -156,18 +157,20 @@ public:
     std::span<Window* const> windows() const { return windowPtrs_; }
 
     // Thread-safe. Jobs run on the next update(), never during the drain that queued them.
-    // After queuing a non-empty job, post() calls the wake hook (see setWakeHook).
+    // After queuing a non-empty job and releasing the post lock, post() calls the wake hook
+    // (see setWakeHook).
     void post(std::function<void()> job);
-    // UI thread only. The hook runs on the posting thread, while the non-recursive post lock is
-    // held, so it must be cheap and thread-safe and must not call ANY Context method (not just
-    // post()). A null hook means no calls. An exception thrown by the hook propagates to the
-    // poster, and the job stays queued.
+    // UI thread only. The hook runs on the posting thread with no Context lock held; it may call
+    // post(); it must be cheap and thread-safe and call no other Context method. A null hook
+    // means no calls. An exception thrown by the hook propagates to the poster, and the job
+    // stays queued.
     void setWakeHook(std::function<void()> hook);
     // Order inside update(): route events, posted jobs, timers, styles, layout. A re-entrant
-    // update() (called from a job or timer) does nothing. If a job throws, the exception
-    // propagates and the jobs not yet run go back to the front of the queue. Timers run inside
-    // a DispatchGuard; if one throws, the exception propagates and the other due timers stay
-    // queued for the next update().
+    // update() (called from a job or timer) does nothing, and so does an update() during
+    // ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
+    // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
+    // propagates and the other due timers stay queued for the next update().
+    // Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 
     // The sum of the finite, positive dt values passed to update().
@@ -206,6 +209,7 @@ public:
 
     // Paints the tree depth-first into the window's own DrawList (cleared first). The reference
     // stays valid until the next paintWindow of that window or its destruction. Does not lay out.
+    // Rethrows a stored deferred-flush error (see "Deferred-flush errors" below).
     const DrawList& paintWindow(Window& w);
 
     bool needsRedraw() const { return needsRedraw_; }
@@ -238,7 +242,21 @@ public:
     // renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
     // a DispatchGuard, so removals requested by the renderer are deferred. Always clears
     // needsRedraw. While suspended (or after deviceLost) it makes no renderer calls.
+    // With a prepared frame (see prepareFrame) it skips the font provider's beginFrame and all
+    // painting and renders the prepared outputs instead, consuming them.
     void render();
+
+    // Paints the next frame now, so that render() does not paint: calls fonts().beginFrame()
+    // once, then paintWindow for every window in windows() order, and stores one FrameOutput per
+    // window for the next render(). Borrowing hosts call it before acquiring their command
+    // buffer: every texture painting needs (new atlas pages included) is created here, and the
+    // next render() paints nothing. Runs inside a DispatchGuard and does not clear needsRedraw.
+    // While suspended or device-lost it does nothing.
+    // The prepared frame is discarded (render() then paints itself) by update(), createWindow,
+    // destroying a window, Window::resize and Window::setDpiScale, setUserScale (each when the
+    // value changes), setTheme, setFontProvider, suspend() and deviceLost().
+    void prepareFrame();
+    bool framePrepared() const { return framePrepared_; }
 
     // suspend(): no renderer calls; texture changes update the registry only.
     // deviceLost(): the renderer's textures are gone (no renderer calls until resume()).
@@ -252,6 +270,14 @@ public:
     void resume();
 
     bool dispatching() const { return dispatchDepth_ > 0; }
+
+    // Deferred-flush errors: when the outermost DispatchGuard closes, deferred window
+    // destructions run, and an exception from one (a throwing PlatformBackend::destroyWindow)
+    // does not stop the others. The first such exception is stored and rethrown by the next
+    // update(), render(), prepareFrame(), paintWindow() or destroyWindow() called outside any
+    // dispatch, once its own guard has closed. That may be a later, unrelated call when the
+    // flush ran elsewhere (for example from Widget::remove or focus changes). ~Context drops a
+    // stored error.
 
     // RAII dispatch scope. Deferred removals run when the outermost scope ends.
     class DispatchGuard {
@@ -281,6 +307,10 @@ private:
     void deferRemove(Widget& w);
     void forget(Widget& w);  // widget is being destroyed
     void flushDeferred();
+    void rethrowDeferred();
+    void discardPreparedFrame();
+    // fonts().beginFrame(), then paintWindow for every window (render() and prepareFrame()).
+    std::vector<FrameOutput> paintFrame();
     void destroyWindowNow(Window& w);
     void routeEvents();
     // True if w or an ancestor is waiting for a deferred removal.
@@ -293,7 +323,8 @@ private:
     std::vector<Window*> windowPtrs_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
-    std::function<void()> wakeHook_;  // guarded by postMutex_
+    // Guarded by postMutex_. post() copies the pointer under the lock and calls it after.
+    std::shared_ptr<const std::function<void()>> wakeHook_;
     struct Timer {
         TimerId id;
         double due;
@@ -306,6 +337,12 @@ private:
     std::vector<std::pair<WindowId, Event>> eventQueue_;
     int dispatchDepth_ = 0;
     bool flushing_ = false;
+    bool tearingDown_ = false;
+    std::exception_ptr deferredError_;  // the first error from a deferred flush, not yet rethrown
+    // The frame prepareFrame() painted: outputs for preparedIds_, in that order.
+    bool framePrepared_ = false;
+    std::vector<FrameOutput> prepared_;
+    std::vector<WindowId> preparedIds_;
     bool draining_ = false;
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();

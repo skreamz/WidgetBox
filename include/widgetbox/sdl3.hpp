@@ -172,8 +172,9 @@ private:
 // (toLogicalFactor). Each mapped window caches that factor; syncWindows refreshes it.
 //
 // Wake event: never consume or flush it except through processEvent(), or the pending flag stays
-// set and no further wake is pushed. SDL event watches and filters must not call any Context
-// method: the wake hook runs inside SDL_PushEvent under Context's post lock.
+// set and no further wake is pushed. SDL event watches and filters may run on any thread that
+// pushes an event. Call Context from one only on the UI thread and never re-entrantly (see
+// wb::App's live-resize watch).
 // ~Platform must run before SDL_Quit (it destroys windows and cursors).
 //
 // Callbacks: onWindowDestroying fires BEFORE SDL_DestroyWindow whenever a mapped window (owned or
@@ -227,9 +228,9 @@ public:
     void setTextInput(WindowId id, bool active);
 
     // A thread-safe callable that pushes one wake event unless one is already pending. It runs
-    // under Context's post lock, so it calls no Context method. It shares state with this
-    // Platform and stays safe to call after the Platform is gone (it then pushes an event
-    // nobody reads, which SDL discards).
+    // on the posting thread with no Context lock held, so it calls no Context method other than
+    // post() (and it calls none). It shares state with this Platform and stays safe to call
+    // after the Platform is gone (it then pushes an event nobody reads, which SDL discards).
     std::function<void()> wakeHook();
     Uint32 wakeEventType() const;
 

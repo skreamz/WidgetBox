@@ -47,8 +47,8 @@ Platform::Platform() : wake_(std::make_shared<WakeState>()) {
     SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::sdl3: SDL_AddEventWatch failed: %s", SDL_GetError());
 }
 
-// May run on any thread, inside SDL_PushEvent (under Context's post lock when the wake hook
-// pushes): it only records the state and never calls a Context method.
+// May run on any thread, inside SDL_PushEvent (the wake hook pushes from posting threads, with
+// no Context lock held): it only records the state and never calls a Context method.
 bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
   auto* self = static_cast<Platform*>(userdata);
   if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)

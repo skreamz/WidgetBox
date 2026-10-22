@@ -3,6 +3,7 @@
 #include <atomic>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/context.hpp"
@@ -68,4 +69,10 @@ TEST_CASE("a throwing wake hook propagates to the poster and the job stays queue
     ctx.setWakeHook(nullptr);
     ctx.update(0);
     CHECK(ran == 1);
+}
+TEST_CASE("the wake hook runs after the post lock is released") {
+    wb::Context ctx; int jobs = 0; bool again = true;
+    ctx.setWakeHook([&] { if (std::exchange(again, false)) ctx.post([&] { ++jobs; }); });
+    ctx.post([&] { ++jobs; });   // self-deadlocks if the hook ran under the lock
+    ctx.update(0); CHECK(jobs == 2);
 }

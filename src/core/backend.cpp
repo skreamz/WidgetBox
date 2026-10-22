@@ -94,34 +94,66 @@ void Context::destroyTexture(TextureId id) {
     }
 }
 
-void Context::render() {
-    DispatchGuard guard(*this);  // removals and window destruction by backends or paint overrides wait
-    if (!suspended_ && !deviceLost_) {
-        std::vector<FrameOutput> outputs;
-        outputs.reserve(windowPtrs_.size());
-        fonts_->beginFrame();
-        auto wins = windowPtrs_;
-        const float scaleFactor = userScale_;
-        for (Window* w : wins) {
-            const DrawList& dl = paintWindow(*w);
-            const float dpi = w->dpiScale();
-            outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl});
-        }
-        // Cleared before the call so a renderer that invalidates something asks for another frame.
-        needsRedraw_ = false;
-        if (renderer_) renderer_->render(outputs);
-    } else {
-        needsRedraw_ = false;
+std::vector<FrameOutput> Context::paintFrame() {
+    std::vector<FrameOutput> outputs;
+    outputs.reserve(windowPtrs_.size());
+    fonts_->beginFrame();
+    auto wins = windowPtrs_;
+    const float scaleFactor = userScale_;
+    for (Window* w : wins) {
+        const DrawList& dl = paintWindow(*w);
+        const float dpi = w->dpiScale();
+        outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl});
     }
+    return outputs;
+}
+
+void Context::prepareFrame() {
+    {
+        DispatchGuard guard(*this);  // a window destroyed while painting goes after, and discards the frame
+        if (suspended_ || deviceLost_) return;
+        discardPreparedFrame();
+        auto outputs = paintFrame();
+        preparedIds_.reserve(outputs.size());
+        for (const FrameOutput& o : outputs) preparedIds_.push_back(o.window);
+        prepared_ = std::move(outputs);
+        framePrepared_ = true;
+    }
+    rethrowDeferred();
+}
+
+void Context::render() {
+    {
+        DispatchGuard guard(*this);  // removals and window destruction by backends or paint overrides wait
+        // The discard points keep a prepared frame in step with the windows; the id check is a
+        // second line of defence against a stale draw list.
+        const bool usePrepared = framePrepared_ &&
+                                 std::ranges::equal(preparedIds_, windowPtrs_, {}, {}, &Window::id);
+        std::vector<FrameOutput> outputs = usePrepared ? std::exchange(prepared_, {}) : std::vector<FrameOutput>{};
+        discardPreparedFrame();
+        if (!suspended_ && !deviceLost_) {
+            if (!usePrepared) outputs = paintFrame();
+            // Cleared before the call so a renderer that invalidates something asks for another frame.
+            needsRedraw_ = false;
+            if (renderer_) renderer_->render(outputs);
+        } else {
+            needsRedraw_ = false;
+        }
+    }
+    rethrowDeferred();
 }
 
 void Context::suspend() {
+    discardPreparedFrame();
     if (suspended_) return;
     suspended_ = true;
     firstSuspendedTexture_ = nextTexture_;
 }
 
-void Context::deviceLost() { deviceLost_ = true; }
+void Context::deviceLost() {
+    discardPreparedFrame();
+    deviceLost_ = true;
+}
 
 void Context::resume() {
     const bool fullUpload = deviceLost_;
