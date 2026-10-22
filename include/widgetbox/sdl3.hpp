@@ -149,6 +149,11 @@ struct RendererOptions {
 //     re-create or release externals; resume() unbinds ids destroyed while the renderer was
 //     unusable. After a real device loss the host re-binds.
 //
+// Pause (lifecycle): while paused (setPaused(true)), render() acquires, records and submits
+// nothing in either mode: owning mode returns before acquiring a command buffer; borrowing mode
+// records nothing into the host's `cmd` and drops the targets. The queued texture uploads stay
+// queued for the first frame after setPaused(false), and nothing counts as a failure.
+//
 // Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
 // SDL_GetError(); render() never throws on them.
 class Renderer final : public RendererBackend {
@@ -205,6 +210,14 @@ public:
     // in that window is still safe, because a suspended Context renders nothing.
     bool hasExternalTexture(TextureId id) const;
 
+    // Pauses or unpauses render() (see "Pause" above). Safe from any thread (an atomic), so an
+    // SDL event watch may pause the renderer wherever DID_ENTER_BACKGROUND is raised.
+    void setPaused(bool paused);
+    bool paused() const;
+    // SDL_WaitForGPUIdle(device()): returns once the GPU has finished all submitted work.
+    // UI thread (the thread that owns the device) only.
+    void waitIdle();
+
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
     void destroyTexture(TextureId id) override;
@@ -221,7 +234,25 @@ private:
     bool warnedLateTexture_ = false;  // the frame-order message is logged once
     std::map<WindowId, RenderTarget> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
+    std::atomic<bool> paused_{false};
 };
+
+// Lifecycle on phones:
+//   - SDL delivers the lifecycle events (DID_ENTER_BACKGROUND, WILL_ENTER_FOREGROUND and the
+//     others) only to event watches: SDL_SendAppEvent runs the watches on the thread that raised
+//     the event and never queues it, so SDL_PollEvent never returns one on a device.
+//   - iOS rule: once DID_ENTER_BACKGROUND's watch returns, the app must submit no more GPU work
+//     (iOS kills an app that does).
+//   - wb::App handles this itself (see app.hpp): in its watch, on the UI thread, it suspends the
+//     Context, pauses its renderer and waits for the GPU to go idle before the watch returns.
+//   - An embedded host adds its own watch (SDL_AddEventWatch) and, for DID_ENTER_BACKGROUND on
+//     the thread that owns the Context and the device, calls ctx.suspend() and then
+//     SDL_WaitForGPUIdle(device) (or Renderer::waitIdle()) before returning; it also stops
+//     acquiring command buffers itself. On WILL_ENTER_FOREGROUND it calls ctx.resume(). From
+//     any other thread a watch must not call the Context: record the event and wake the UI
+//     thread instead (Platform's own watch does that; see Platform::manageLifecycle).
+//   - A watch runs holding SDL's watch lock: it must not wait for a thread that calls
+//     Context::post() or pushes SDL events (that thread waits for the watch lock: a deadlock).
 
 // SDL3 platform: windows, clipboard, cursors, text input, DPI sync and the coalesced wake event.
 // Requires SDL_INIT_VIDEO to be initialised and outlive the Platform. It has no Context member:
@@ -305,10 +336,19 @@ public:
     // request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
     // gamepad (a failed open is ignored); everything translateEvent maps is queued with
     // ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
-    // Lifecycle: DID_ENTER_BACKGROUND suspends and WILL_ENTER_FOREGROUND resumes
-    // the context. An SDL event watch also records those two events (it must not touch the
-    // Context), and the next processEvent call, for any event, applies the recorded state first.
+    // Lifecycle (while manageLifecycle is true): DID_ENTER_BACKGROUND suspends and
+    // WILL_ENTER_FOREGROUND resumes the context. An SDL event watch also records those two
+    // events (it must not touch the Context) and pushes the wake event, and the next
+    // processEvent call, for any event, applies the recorded state first. While
+    // manageLifecycle is false both ignore the lifecycle events (processEvent returns false).
     bool processEvent(Context& ctx, const SDL_Event& e);
+
+    // Whether the Platform applies DID_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND (see
+    // processEvent). Default true, for embedded hosts; wb::App sets it to false because it
+    // handles the lifecycle in its own watch. The watch reads it on any thread: set it right
+    // after construction, before another thread pushes events. On iOS the deferred apply comes
+    // too late for DID_ENTER_BACKGROUND (see "Lifecycle on phones" above).
+    bool manageLifecycle = true;
 
     // onWindowCreated may throw (a renderer that cannot claim the window, say): createWindow then
     // destroys the new SDL window and rethrows, so Context rolls the window back.
@@ -349,6 +389,8 @@ private:
     struct WakeState {
         std::atomic<bool> pending{false};
         std::atomic<Uint32> type{0};
+        // Pushes one wake event unless one is pending (wakeHook()'s callable).
+        void push();
     };
 
     static bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e);

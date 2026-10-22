@@ -18,6 +18,10 @@ struct TestAccess {
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
     static std::size_t ownedWindows(const Context& c) { return c.windows_.size(); }
     static std::size_t textureCount(const Context& c) { return c.textures_.size(); }
+    // The registry's pixels for `id` (throws std::out_of_range for an unregistered id).
+    static const std::vector<std::byte>& texturePixels(const Context& c, TextureId id) {
+        return c.textures_.at(id).pixels;
+    }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.

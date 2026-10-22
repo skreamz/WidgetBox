@@ -358,13 +358,17 @@ TEST_CASE("background then foreground pushed back to back leaves the context run
   SDL_Event bg = ev(SDL_EVENT_DID_ENTER_BACKGROUND), fg = ev(SDL_EVENT_WILL_ENTER_FOREGROUND);
   REQUIRE(SDL_PushEvent(&bg));
   REQUIRE(SDL_PushEvent(&fg));
-  // The watch keeps only the latest state, foreground: applying it leaves the context running.
-  CHECK(!p.processEvent(ctx, ev(SDL_EVENT_KEYMAP_CHANGED)));
+  // The watch pushed the wake event while SDL ran it, before SDL queued the background copy, so
+  // the wake event comes first (the foreground push found it pending). The watch keeps only the
+  // latest state, foreground: processing the wake event applies it and leaves the context running.
+  SDL_Event e;
+  REQUIRE(SDL_PollEvent(&e));
+  CHECK(e.type == p.wakeEventType());
+  CHECK(p.processEvent(ctx, e));
   ctx.requestRedraw();
   ctx.render();
   CHECK(r.renders == base + 1);
   // The queued events then suspend and resume in order.
-  SDL_Event e;
   REQUIRE(SDL_PollEvent(&e));
   CHECK(e.type == SDL_EVENT_DID_ENTER_BACKGROUND);
   CHECK(p.processEvent(ctx, e));

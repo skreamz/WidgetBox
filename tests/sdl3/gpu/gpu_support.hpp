@@ -35,6 +35,26 @@ inline bool pxNear(const Px& a, const Px& b, int tolerance) {
   return true;
 }
 
+// Twin of MakesTexture in tests/core/test_backend.cpp (a separate executable).
+// Creates a red 1x1 texture on its first paint, then always draws it over its bounds.
+struct MakesTexture : wb::Widget {
+  wb::TextureId id = wb::TextureId::Invalid;
+  void paintContent(wb::Painter& p) override {
+    if (id == wb::TextureId::Invalid) {
+      const std::byte red[4]{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+      id = context()->createTexture({1, 1, wb::PixelFormat::RGBA8}, red);
+    }
+    p.image(id, bounds(), {0, 0, 1, 1});
+  }
+};
+
+// A MakesTexture placed on a Canvas at `edges` (left, top, right, bottom), window-relative.
+inline MakesTexture& addAt(wb::Widget& canvas, wb::Insets edges) {
+  auto& m = canvas.add<MakesTexture>();
+  m.layout().offsets = edges;
+  return m;
+}
+
 struct GpuFixture {
   SDL_GPUDevice* device = gpuDevice();
   std::unique_ptr<wb::sdl3::Renderer> renderer;

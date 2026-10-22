@@ -1,6 +1,10 @@
 #pragma once
 
+#include <optional>
+
 #include <SDL3/SDL.h>
+
+#include <widgetbox/app.hpp>
 
 namespace wb {
 class Context;
@@ -30,6 +34,25 @@ inline void systemBack() {
 // inside their modal resize loop, where wb::App's own loop is stalled. Never the wake event.
 inline bool isLiveResizeExpose(const SDL_Event& e) {
   return e.type == SDL_EVENT_WINDOW_EXPOSED && e.window.data1 == 1;
+}
+
+// The Lifecycle value of SDL's six lifecycle event types; nullopt for any other type.
+inline std::optional<Lifecycle> lifecycleOf(Uint32 type) {
+  switch (type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND: return Lifecycle::WillEnterBackground;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: return Lifecycle::DidEnterBackground;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: return Lifecycle::WillEnterForeground;
+    case SDL_EVENT_DID_ENTER_FOREGROUND: return Lifecycle::DidEnterForeground;
+    case SDL_EVENT_LOW_MEMORY: return Lifecycle::LowMemory;
+    case SDL_EVENT_TERMINATING: return Lifecycle::Terminating;
+    default: return std::nullopt;
+  }
+}
+
+// Whether the watch pushes the wake event after applying `l` on the UI thread: the loop must
+// draw (foreground) or quit (terminating).
+inline bool lifecycleWakes(Lifecycle l) {
+  return l == Lifecycle::WillEnterForeground || l == Lifecycle::DidEnterForeground || l == Lifecycle::Terminating;
 }
 
 }  // namespace wb::detail

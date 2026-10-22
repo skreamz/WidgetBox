@@ -54,14 +54,21 @@ Platform::Platform() : wake_(std::make_shared<WakeState>()) {
     SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::sdl3: SDL_AddEventWatch failed: %s", SDL_GetError());
 }
 
-// May run on any thread, inside SDL_PushEvent (the wake hook pushes from posting threads, with
-// no Context lock held): it only records the state and never calls a Context method.
+// May run on any thread, inside SDL_PushEvent or SDL_SendAppEvent (the wake hook pushes from
+// posting threads, with no Context lock held): it only records the state and pushes the wake
+// event, so the host's loop calls processEvent, which applies it. It never calls a Context
+// method. The wake push re-enters the watch list (SDL's watch lock is recursive) before SDL
+// queues the event being watched, so the wake event is queued ahead of a pushed copy.
 bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
   auto* self = static_cast<Platform*>(userdata);
+  if (!self->manageLifecycle) return true;
   if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
     self->lifecycle_ = kBackground;
   else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
     self->lifecycle_ = kForeground;
+  else
+    return true;
+  self->wake_->push();
   return true;
 }
 
@@ -185,16 +192,18 @@ void Platform::setTextInput(WindowId id, bool active) {
     SDL_StopTextInput(s);
 }
 
+void Platform::WakeState::push() {
+  const Uint32 t = type.load();
+  if (t == 0) return;
+  if (pending.exchange(true)) return;
+  SDL_Event ev;
+  SDL_zero(ev);
+  ev.type = t;
+  if (!SDL_PushEvent(&ev)) pending = false;
+}
+
 std::function<void()> Platform::wakeHook() {
-  return [st = wake_] {
-    const Uint32 type = st->type.load();
-    if (type == 0) return;
-    if (st->pending.exchange(true)) return;
-    SDL_Event ev;
-    SDL_zero(ev);
-    ev.type = type;
-    if (!SDL_PushEvent(&ev)) st->pending = false;
-  };
+  return [st = wake_] { st->push(); };
 }
 
 Uint32 Platform::wakeEventType() const { return wake_->type; }
@@ -229,8 +238,14 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
     return true;
   }
   switch (e.type) {
-    case SDL_EVENT_DID_ENTER_BACKGROUND: applyLifecycle(ctx, kBackground); return true;
-    case SDL_EVENT_WILL_ENTER_FOREGROUND: applyLifecycle(ctx, kForeground); return true;
+    case SDL_EVENT_DID_ENTER_BACKGROUND:
+      if (!manageLifecycle) return false;
+      applyLifecycle(ctx, kBackground);
+      return true;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND:
+      if (!manageLifecycle) return false;
+      applyLifecycle(ctx, kForeground);
+      return true;
     case SDL_EVENT_WINDOW_DESTROYED:
       // Only a window destroyed behind the Platform's back is still mapped (a host window
       // destroyed without detachWindow). Its handle is gone, so drop the mapping without

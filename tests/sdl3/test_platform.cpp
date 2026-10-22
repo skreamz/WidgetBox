@@ -236,6 +236,46 @@ TEST_CASE("the wake hook pushes one event however many posts arrive") {
   ctx.setWakeHook(nullptr);
 }
 
+TEST_CASE("Platform records a lifecycle event from its watch and pushes a wake event") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  const Uint32 t = p.wakeEventType();
+  REQUIRE(t != 0);
+  SDL_PumpEvents();
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+  SUBCASE("manageLifecycle true") {
+    // SDL_PollEvent returns false once at the end of each pump (its poll sentinel), so a second
+    // poll may be needed to reach an event queued after that.
+    const auto poll = [](SDL_Event& e) { return SDL_PollEvent(&e) || SDL_PollEvent(&e); };
+    sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(!ctx.suspended());  // the watch never touches the Context
+    CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+    SDL_Event e;
+    REQUIRE(poll(e));
+    REQUIRE(e.type == t);
+    CHECK(p.processEvent(ctx, e));
+    CHECK(ctx.suspended());
+    sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+    CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+    REQUIRE(poll(e));
+    REQUIRE(e.type == t);
+    CHECK(p.processEvent(ctx, e));
+    CHECK(!ctx.suspended());
+  }
+  SUBCASE("manageLifecycle false") {
+    p.manageLifecycle = false;
+    sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 0);
+    SDL_Event e{};
+    e.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+    CHECK_FALSE(p.processEvent(ctx, e));
+    CHECK(!ctx.suspended());
+  }
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
 TEST_CASE("createWindow throws when SDL cannot create the window and the context rolls back") {
   std::optional<sdl3::test::SdlVideo> v;
   v.emplace();

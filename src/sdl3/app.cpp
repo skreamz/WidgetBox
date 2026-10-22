@@ -3,7 +3,9 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -61,12 +63,22 @@ struct App::Impl {
   int exitCode = 0;
   std::uint64_t frames = 0;
   Uint64 lastTicks = 0;
-  // Live-resize watch state. owner is written before the watch is added; busy, inWatch and
-  // watchError are only touched on the owner thread.
+  // Event watch state. owner and wake are written before the watch is added; busy, inWatch,
+  // watchError, pendingLifecycle and lifecycleHandler are only touched on the owner thread.
   SDL_ThreadID owner = 0;
   bool busy = false;     // inside iterate, except in its SDL wait and polls
-  bool inWatch = false;  // inside a watch frame
-  std::exception_ptr watchError;  // thrown by a watch frame, rethrown by the next iterate
+  bool inWatch = false;  // inside a watch frame or a lifecycle event applied by the watch
+  std::exception_ptr watchError;  // thrown in the watch (or by onLifecycle), rethrown by iterate
+  const char* watchErrorSource = "";  // what threw it, for ~Impl's log
+  std::function<void()> wake;         // the Platform's wake hook
+  // Lifecycle (see app.hpp). Events deferred on the owner thread wait in pendingLifecycle; those
+  // raised on other threads in offThreadLifecycle. lifecycleMutex is taken only inside the watch
+  // (holding SDL's watch lock) and at the start of iterate (holding nothing), so the lock order
+  // stays watch lock, then lifecycleMutex.
+  std::function<void(Lifecycle)> lifecycleHandler;
+  std::deque<Lifecycle> pendingLifecycle;
+  std::mutex lifecycleMutex;
+  std::vector<Lifecycle> offThreadLifecycle;
   std::function<bool()> backHandler;
   // OS windows created since the last frame: onWindowCreated fires before Context registers the
   // Window, so their backRequested is connected at the start of the next frame.
@@ -80,15 +92,15 @@ struct App::Impl {
   // Also runs after a constructor that threw part-way, so every step checks what exists.
   ~Impl() {
     // First: no watch frame may start while the rest is torn down.
-    SDL_RemoveEventWatch(&Impl::liveResizeWatch, this);
+    SDL_RemoveEventWatch(&Impl::eventWatch, this);
     if (watchError) {
       // No later iterate() saw it: report rather than drop it silently.
       try {
         std::rethrow_exception(watchError);
       } catch (const std::exception& ex) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: a live-resize frame threw: %s", ex.what());
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: %s threw: %s", watchErrorSource, ex.what());
       } catch (...) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: a live-resize frame threw");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: %s threw", watchErrorSource);
       }
     }
     // ~Platform fires onWindowDestroying for its windows after the renderer is gone: clear the
@@ -118,6 +130,8 @@ struct App::Impl {
     sdlUp = true;
     platform = std::make_unique<sdl3::Platform>();
     platform->createHidden = true;  // detached windows are shown after their first frame
+    // Before another thread can push: the App's watch applies the lifecycle events itself.
+    platform->manageLifecycle = false;
     ctx = std::make_unique<Context>();
     main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
     mainId = main->id();
@@ -152,13 +166,14 @@ struct App::Impl {
       }
     };
     ctx->setWakeHook(platform->wakeHook());
+    wake = platform->wakeHook();
     if (o.installText) detail::installDefaultText(*ctx);
     lastTicks = SDL_GetTicksNS();
     // Last: a watch frame may run as soon as the watch is added.
     // Safe only because the wake hook runs outside Context's post lock: no thread holds that
     // lock while it waits for SDL's watch-list lock, which a watch frame holds while it takes it.
     owner = SDL_GetCurrentThreadID();
-    if (!SDL_AddEventWatch(&Impl::liveResizeWatch, this))
+    if (!SDL_AddEventWatch(&Impl::eventWatch, this))
       SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::App: SDL_AddEventWatch failed: %s", SDL_GetError());
   }
 
@@ -196,22 +211,121 @@ struct App::Impl {
     return false;
   }
 
-  // Runs inside SDL_PushEvent on whatever thread pushed, holding SDL's watch-list lock. Acts
-  // only for a live-resize expose on the owner thread while the App is idle (not in its own
-  // processEvent, update, render or show step, and not already in a watch frame); otherwise it
-  // touches nothing. An exception is kept for the next iterate: it never unwinds through SDL.
-  static bool SDLCALL liveResizeWatch(void* userdata, SDL_Event* e) {
+  // Runs inside SDL_PushEvent (or SDL_SendAppEvent) on whatever thread raised the event, holding
+  // SDL's watch-list lock. It handles:
+  //   - a live-resize expose on the owner thread while the App is idle (not in its own
+  //     processEvent, update, render or show step, and not already in a watch frame): a frame;
+  //   - the six lifecycle events (see app.hpp): applied at once on the owner thread while idle,
+  //     otherwise deferred (pendingLifecycle on the owner thread, offThreadLifecycle elsewhere).
+  // Everything else is left to the loop. An exception is kept for the next iterate: it never
+  // unwinds through SDL.
+  static bool SDLCALL eventWatch(void* userdata, SDL_Event* e) {
     auto* self = static_cast<Impl*>(userdata);
-    if (SDL_GetCurrentThreadID() != self->owner) return true;  // first: never read App state
+    const std::optional<Lifecycle> lifecycle = detail::lifecycleOf(e->type);
+    if (SDL_GetCurrentThreadID() != self->owner) {
+      // First: off the owner thread it touches only `renderer` (set before the watch is added,
+      // reset after it is removed; recreateDevice keeps the object), lifecycleMutex/
+      // offThreadLifecycle and the wake hook.
+      if (lifecycle) self->deferOffThread(*lifecycle);
+      return true;
+    }
+    if (lifecycle) {
+      self->lifecycleOnOwner(*lifecycle);
+      return true;
+    }
     if (!detail::isLiveResizeExpose(*e) || self->busy || self->inWatch) return true;
     ScopedFlag watching(self->inWatch, true);
     try {
       self->platform->syncWindows(*self->ctx);
       self->frame(true);
     } catch (...) {
-      if (!self->watchError) self->watchError = std::current_exception();
+      self->keepWatchError("a live-resize frame");
     }
     return true;
+  }
+
+  void keepWatchError(const char* source) {
+    if (watchError) return;
+    watchError = std::current_exception();
+    watchErrorSource = source;
+  }
+
+  // Any thread but the owner: the renderer is paused at once (an atomic), the event waits for
+  // the start of the next iterate, which the wake event starts.
+  void deferOffThread(Lifecycle l) {
+    if (l == Lifecycle::DidEnterBackground && renderer) renderer->setPaused(true);
+    {
+      std::lock_guard lock(lifecycleMutex);
+      offThreadLifecycle.push_back(l);
+    }
+    wake();
+  }
+
+  // The owner thread. Idle: applied before the watch returns (iOS: no GPU work after
+  // DID_ENTER_BACKGROUND's watch). Busy or in a watch frame (SDL pumped inside the App's own
+  // processing): only the pause now, the rest at the end of this iterate (or at the start of
+  // the next one, outside iterate); the wake event makes a wait in progress return.
+  void lifecycleOnOwner(Lifecycle l) {
+    if (busy || inWatch) {
+      if (l == Lifecycle::DidEnterBackground && renderer) renderer->setPaused(true);
+      pendingLifecycle.push_back(l);
+      wake();
+      return;
+    }
+    {
+      ScopedFlag watching(inWatch, true);  // an event raised by onLifecycle is deferred
+      applyLifecycle(l);
+    }
+    if (detail::lifecycleWakes(l)) wake();
+  }
+
+  // Applies one event on the owner thread, then calls onLifecycle. Never throws: an exception
+  // is kept for iterate (this also runs inside the watch).
+  void applyLifecycle(Lifecycle l) {
+    try {
+      switch (l) {
+        case Lifecycle::DidEnterBackground:
+          ctx->suspend();
+          if (renderer) {
+            renderer->setPaused(true);
+            renderer->waitIdle();
+          }
+          break;
+        case Lifecycle::WillEnterForeground:
+          // Every path unpauses before resuming: the renderer is never left paused while the
+          // Context runs.
+          if (renderer) renderer->setPaused(false);
+          ctx->resume();
+          break;
+        case Lifecycle::DidEnterForeground: ctx->requestRedraw(); break;
+        case Lifecycle::Terminating: requestQuit(0); break;
+        case Lifecycle::WillEnterBackground:
+        case Lifecycle::LowMemory:
+        case Lifecycle::DeviceReset: break;  // notify only
+      }
+      // A copy: the handler may replace itself through onLifecycle.
+      if (const std::function<void(Lifecycle)> handler = lifecycleHandler) handler(l);
+    } catch (...) {
+      keepWatchError("onLifecycle");
+    }
+  }
+
+  // Applies the deferred events in order, also any a handler defers meanwhile.
+  void applyPending() {
+    while (!pendingLifecycle.empty()) {
+      const Lifecycle l = pendingLifecycle.front();
+      pendingLifecycle.pop_front();
+      applyLifecycle(l);
+    }
+  }
+
+  void takeOffThreadLifecycle() {
+    std::vector<Lifecycle> raised;
+    {
+      std::lock_guard lock(lifecycleMutex);
+      raised.swap(offThreadLifecycle);
+    }
+    pendingLifecycle.insert(pendingLifecycle.end(), raised.begin(), raised.end());
   }
 
   void rethrowWatchError() {
@@ -221,6 +335,8 @@ struct App::Impl {
   bool iterate(bool mayBlock) {
     ScopedFlag busyGuard(busy, true);
     rethrowWatchError();
+    takeOffThreadLifecycle();
+    applyPending();
     platform->syncWindows(*ctx);
     if (mayBlock && !quitRequested) {  // a requested quit never blocks
       const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), ctx->timeUntilNextTimer());
@@ -241,11 +357,15 @@ struct App::Impl {
         got = SDL_PollEvent(&e);
       }
       if (!got) break;
+      // The watch applied it: only a push (tests) queues a copy, which must not apply twice.
+      if (detail::lifecycleOf(e.type)) continue;
       if (e.type == SDL_EVENT_QUIT) requestQuit(0);
       platform->processEvent(*ctx, e);
     }
     rethrowWatchError();
     frame(false);
+    applyPending();  // raised during this iterate's processing
+    rethrowWatchError();
     return !quitRequested;
   }
 
@@ -262,6 +382,13 @@ struct App::Impl {
     // before their first frame. Layout only runs in update(), so a change here is laid out and
     // drawn again in the next frame.
     const bool resynced = platform->syncWindows(*ctx);
+    if (ctx->needsRedraw() && ctx->suspended()) {
+      // Frames count only while not suspended: no show step, no count, no first-frame log.
+      // render() then paints and draws nothing; it only clears the request, so a suspended loop
+      // does not spin (resume() requests a new frame).
+      ctx->render();
+      return;
+    }
     if (ctx->needsRedraw()) {
       ctx->render();
       if (resynced) ctx->requestRedraw();
@@ -277,7 +404,7 @@ struct App::Impl {
       // and X11), so the renderer skipped it in that frame: draw the first visible one now
       // rather than relying on the platform to send an expose after the show.
       if (showed && renderer) ctx->requestRedraw();
-      if (!loggedFirstFrame && !ctx->suspended()) {
+      if (!loggedFirstFrame) {
         loggedFirstFrame = true;
         int pw = 0, ph = 0;
         if (platform->sdlWindow(mainId) == mainSdl) SDL_GetWindowSizeInPixels(mainSdl, &pw, &ph);
@@ -313,6 +440,8 @@ bool App::iterate(bool mayBlock) { return impl_->iterate(mayBlock); }
 void App::quit(int exitCode) { impl_->requestQuit(exitCode); }
 
 void App::onBack(std::function<bool()> handler) { impl_->backHandler = std::move(handler); }
+
+void App::onLifecycle(std::function<void(Lifecycle)> handler) { impl_->lifecycleHandler = std::move(handler); }
 
 bool App::mobile() const {
   const char* p = SDL_GetPlatform();

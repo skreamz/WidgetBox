@@ -18,6 +18,7 @@
 #include <widgetbox/sdl3.hpp>
 
 #include "app_detail.hpp"
+#include "sdl_support.hpp"
 #if WB_SDL3_HAS_TEXT
 #include <widgetbox/text.hpp>
 #endif
@@ -668,8 +669,8 @@ TEST_CASE("a resize while suspended is laid out before the first frame after res
   REQUIRE(probe.paints == 1);
   REQUIRE(probe.rootWidth == doctest::Approx(400));
   Context& ctx = app.context();
-  // Task 4 switches this to SDL_EVENT_DID_ENTER_BACKGROUND through the lifecycle path.
-  ctx.suspend();
+  sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+  REQUIRE(ctx.suspended());
   SDL_Window* s = app.platform().sdlWindow(app.window().id());
   REQUIRE(SDL_SetWindowSize(s, 800, 400));
   SDL_SyncWindow(s);
@@ -682,7 +683,8 @@ TEST_CASE("a resize while suspended is laid out before the first frame after res
   app.iterate(false);
   CHECK(probe.paints == 1);  // nothing is painted while suspended
   CHECK(app.window().size().w == doctest::Approx(800));
-  ctx.resume();
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  REQUIRE(!ctx.suspended());
   app.iterate(false);
   CHECK(probe.paints == 2);
   CHECK(probe.rootWidth == doctest::Approx(800));
@@ -751,6 +753,192 @@ TEST_CASE("Back from a detached OS window reaches App::onBack") {
   pushBack(app.platform().sdlWindow(tool2.id()));
   app.iterate(false);
   CHECK(count == 2);
+}
+
+namespace {
+
+// An App whose onLifecycle records every event, with the show and focus events of its first
+// frames drained, so only what a test sends is queued.
+struct LifecycleApp {
+  OffscreenDriver offscreen;
+  App app{AppOptions{.headless = true}};
+  std::vector<Lifecycle> seen;
+  LifecycleApp() {
+    app.onLifecycle([this](Lifecycle l) { seen.push_back(l); });
+    app.iterate(false);
+    app.iterate(false);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);  // nothing is pending: no wake flag is left set
+  }
+  bool wakeQueued() {
+    const Uint32 t = app.platform().wakeEventType();
+    return SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("DID_ENTER_BACKGROUND on the UI thread suspends before the watch returns") {
+  LifecycleApp a;
+  sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+  CHECK(a.app.context().suspended());
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground});
+  CHECK_FALSE(a.wakeQueued());
+  const auto f = a.app.frameCount();
+  a.app.context().requestRedraw();
+  CHECK(a.app.iterate(false));
+  CHECK(a.app.frameCount() == f);  // frames count only while not suspended
+  CHECK(a.seen.size() == 1);
+}
+
+TEST_CASE("WILL_ENTER_FOREGROUND resumes synchronously and wakes a blocking iterate") {
+  LifecycleApp a;
+  sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+  REQUIRE(a.app.context().suspended());
+  a.app.iterate(false);
+  const auto f = a.app.frameCount();
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  CHECK(!a.app.context().suspended());
+  CHECK(a.seen.size() == 2);
+  CHECK(a.seen.back() == Lifecycle::WillEnterForeground);
+  CHECK(a.wakeQueued());
+  Watchdog watchdog("the foreground wake test", 30);
+  const auto t0 = Clock::now();
+  CHECK(a.app.iterate(true));
+  CHECK(msSince(t0) < 500);
+  CHECK(a.app.frameCount() == f + 1);
+}
+
+TEST_CASE("a lifecycle event sent from another thread is applied once by the next iterate") {
+  LifecycleApp a;
+  Watchdog watchdog("the off-thread lifecycle test", 30);
+  std::thread bg([] { sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); });
+  bg.join();
+  CHECK(!a.app.context().suspended());
+  CHECK(a.seen.empty());
+  CHECK(a.wakeQueued());
+  auto t0 = Clock::now();
+  CHECK(a.app.iterate(true));  // returns at once: the watch pushed the wake event
+  CHECK(msSince(t0) < 500);
+  CHECK(a.app.context().suspended());
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground});
+
+  std::thread fg([] { sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND); });
+  fg.join();
+  CHECK(a.app.context().suspended());
+  t0 = Clock::now();
+  CHECK(a.app.iterate(true));
+  CHECK(msSince(t0) < 500);
+  CHECK(!a.app.context().suspended());
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
+}
+
+TEST_CASE("a lifecycle event raised during the App's own update is applied at the end of that iterate") {
+  LifecycleApp a;
+  bool ran = false;
+  a.app.context().post([&] {
+    ran = true;
+    sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(!a.app.context().suspended());
+    CHECK(a.seen.empty());
+  });
+  CHECK(a.app.iterate(false));
+  REQUIRE(ran);
+  CHECK(a.app.context().suspended());
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground});
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+TEST_CASE("a queued copy of a lifecycle event is ignored by the drain") {
+  LifecycleApp a;
+  SDL_Event e{};
+  e.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+  REQUIRE(SDL_PushEvent(&e));  // the watch applies it, then SDL queues the copy
+  CHECK(a.seen.size() == 1);
+  REQUIRE(SDL_HasEvent(SDL_EVENT_DID_ENTER_BACKGROUND));
+  // Resumed behind the copy's back: applying the copy would suspend again.
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  REQUIRE(!a.app.context().suspended());
+  CHECK(a.app.iterate(false));
+  CHECK_FALSE(SDL_HasEvent(SDL_EVENT_DID_ENTER_BACKGROUND));
+  CHECK(!a.app.context().suspended());
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
+}
+
+TEST_CASE("TERMINATING quits and wakes, LOW_MEMORY only notifies") {
+  {
+    LifecycleApp a;
+    sdl3::test::sendAppEvent(SDL_EVENT_TERMINATING);
+    CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::Terminating});
+    CHECK(a.wakeQueued());
+    CHECK_FALSE(a.app.iterate(true));  // a requested quit never blocks
+  }
+  {
+    LifecycleApp a;
+    sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
+    CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::LowMemory});
+    CHECK(!a.app.context().suspended());
+    CHECK_FALSE(a.wakeQueued());
+    CHECK(a.app.iterate(false));
+  }
+}
+
+TEST_CASE("WILL_ENTER_BACKGROUND only notifies, DID_ENTER_FOREGROUND requests a redraw and wakes") {
+  LifecycleApp a;
+  REQUIRE_FALSE(a.app.context().needsRedraw());
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND);
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::WillEnterBackground});
+  CHECK(!a.app.context().suspended());
+  CHECK_FALSE(a.app.context().needsRedraw());
+  CHECK_FALSE(a.wakeQueued());
+  sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_FOREGROUND);
+  CHECK(a.seen.back() == Lifecycle::DidEnterForeground);
+  CHECK(a.app.context().needsRedraw());
+  CHECK(a.wakeQueued());
+  const auto f = a.app.frameCount();
+  CHECK(a.app.iterate(false));
+  CHECK(a.app.frameCount() == f + 1);
+}
+
+TEST_CASE("an exception from onLifecycle is rethrown by the next iterate") {
+  LifecycleApp a;
+  a.app.onLifecycle([](Lifecycle) { throw std::runtime_error("handler failed"); });
+  sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);  // never unwinds through SDL
+  CHECK(a.app.context().suspended());
+  CHECK_THROWS_WITH_AS(a.app.iterate(false), "handler failed", std::runtime_error);
+  CHECK(a.app.iterate(false));  // rethrown once
+}
+
+TEST_CASE("lifecycle events on the UI thread while workers post never deadlock") {
+  LifecycleApp a;
+  std::atomic<int> counter{0};
+  {
+    Watchdog watchdog("the lifecycle deadlock test", 90);
+    std::vector<std::thread> workers;
+    struct JoinAll {
+      std::vector<std::thread>& threads;
+      ~JoinAll() {
+        for (auto& t : threads)
+          if (t.joinable()) t.join();
+      }
+    } joinAll{workers};
+    for (int t = 0; t < 4; ++t)
+      workers.emplace_back([&] {
+        for (int i = 0; i < 2000; ++i) a.app.context().post([&] { ++counter; });
+      });
+    // Each pair suspends and resumes inside the watch (resume pushes the wake event) while the
+    // workers' wake pushes race for SDL's watch lock. An iterate after each pair consumes the
+    // wake event, so the workers keep pushing.
+    for (int pair = 0; pair < 200; ++pair) {
+      sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+      sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+      a.app.iterate(false);
+    }
+    for (auto& w : workers) w.join();
+    for (int i = 0; i < 5 && counter.load() != 8000; ++i) a.app.iterate(false);
+  }
+  CHECK(counter.load() == 8000);
+  CHECK(!a.app.context().suspended());
+  CHECK(a.seen.size() == 400);
 }
 
 TEST_CASE("App is not mobile on the desktop") {

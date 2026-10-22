@@ -10,6 +10,7 @@
 #include "widgetbox/text.hpp"
 #endif
 
+using wb::sdl3::test::addAt;
 using wb::sdl3::test::GpuFixture;
 using wb::sdl3::test::pxNear;
 using wb::sdl3::test::Px;
@@ -17,26 +18,6 @@ using wb::sdl3::test::Px;
 namespace {
 
 constexpr auto kFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-
-// Twin of MakesTexture in tests/core/test_backend.cpp (a separate executable).
-// Creates a red 1x1 texture on its first paint, then always draws it over its bounds.
-struct MakesTexture : wb::Widget {
-  wb::TextureId id = wb::TextureId::Invalid;
-  void paintContent(wb::Painter& p) override {
-    if (id == wb::TextureId::Invalid) {
-      const std::byte red[4]{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
-      id = context()->createTexture({1, 1, wb::PixelFormat::RGBA8}, red);
-    }
-    p.image(id, bounds(), {0, 0, 1, 1});
-  }
-};
-
-// A MakesTexture placed on a Canvas at `edges` (left, top, right, bottom), window-relative.
-MakesTexture& addAt(wb::Widget& canvas, wb::Insets edges) {
-  auto& m = canvas.add<MakesTexture>();
-  m.layout().offsets = edges;
-  return m;
-}
 
 // A Canvas filling the window, holding a MakesTexture at its left half {0, 0, 32, 64}.
 wb::Canvas& leftHalfCanvas(wb::Window& w) {

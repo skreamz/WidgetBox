@@ -129,15 +129,21 @@ TextureId Renderer::registerExternal(Context& ctx, SDL_GPUTexture* texture, int 
   return id;
 }
 
+void Renderer::setPaused(bool paused) { paused_ = paused; }
+
+bool Renderer::paused() const { return paused_; }
+
+void Renderer::waitIdle() { SDL_WaitForGPUIdle(device()); }
+
 void Renderer::render(std::span<const FrameOutput> frames) {
   if (owning_) {
-    renderOwning(frames);
+    if (!paused_) renderOwning(frames);  // paused: nothing acquired, the uploads stay queued
     return;
   }
   // Both are consumed by this call, whether or not anything is recorded.
   SDL_GPUCommandBuffer* cmd = std::exchange(cmd_, nullptr);
   const auto targets = std::exchange(targets_, {});
-  if (!cmd) return;  // no beginFrame: the uploads stay queued for the next frame
+  if (!cmd || paused_) return;  // no beginFrame, or paused: the uploads stay queued for the next frame
   core_->record(cmd, frames, [&targets](WindowId id) -> const RenderTarget* {
     const auto it = targets.find(id);
     return it == targets.end() ? nullptr : &it->second;
