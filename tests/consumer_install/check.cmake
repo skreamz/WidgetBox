@@ -8,9 +8,8 @@ file(REMOVE_RECURSE "${STAGE}" "${_build}" "${_core_build}")
 
 function(wb_run what)
   execute_process(COMMAND ${ARGN} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
-  message("${_out}${_err}")
-  if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "${what} failed: ${_rc}")
+  if(NOT _rc EQUAL 0)  # the output is printed only on failure
+    message(FATAL_ERROR "${what} failed: ${_rc}\n${_out}${_err}")
   endif()
 endfunction()
 
@@ -75,6 +74,10 @@ endif()
 
 # 5. Fetched FreeType is exported as an internal archive in lib*/widgetbox/, never lib*/.
 file(GLOB _targets_file "${STAGE}/lib*/cmake/WidgetBox/WidgetBoxTargets.cmake")
+list(LENGTH _targets_file _n)
+if(NOT _n EQUAL 1)
+  message(FATAL_ERROR "expected one ${STAGE}/lib*/cmake/WidgetBox/WidgetBoxTargets.cmake, found: '${_targets_file}'")
+endif()
 file(READ "${_targets_file}" _targets)
 if(_targets MATCHES "widgetbox::wb_freetype")
   file(GLOB _ft_archive "${STAGE}/lib*/widgetbox/*freetype*")
@@ -92,7 +95,9 @@ endif()
 # find_package(WidgetBox COMPONENTS core) must still succeed and the consumer must build and run.
 # A fetched SDL3 lives in STAGE and is always found (the package needs it, see WidgetBoxConfig).
 set(_core_args ${_args})
-list(TRANSFORM _core_args REPLACE "^${_build}$" "${_core_build}")
+# _build is a path, not a regex: escape the characters CMake's regex treats as special.
+string(REGEX REPLACE "([][+.*?()^$|\\\\])" "\\\\\\1" _build_re "${_build}")
+list(TRANSFORM _core_args REPLACE "^${_build_re}$" "${_core_build}")
 if(NOT _sdl3_config_dirs)
   list(APPEND _core_args -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON)
 endif()

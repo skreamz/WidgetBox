@@ -586,6 +586,12 @@ TEST_CASE("~App logs a live-resize frame error no iterate rethrew") {
   SDL_LogOutputFunction oldFn = nullptr;
   void* oldData = nullptr;
   SDL_GetLogOutputFunction(&oldFn, &oldData);
+  // Restores the log function on every exit, a failed REQUIRE or a throw included.
+  struct LogRestore {
+    SDL_LogOutputFunction fn;
+    void* data;
+    ~LogRestore() { SDL_SetLogOutputFunction(fn, data); }
+  } restore{oldFn, oldData};
   static std::string logged;
   logged.clear();
   SDL_SetLogOutputFunction(
@@ -600,7 +606,6 @@ TEST_CASE("~App logs a live-resize frame error no iterate rethrew") {
     SDL_Event e = live(mainSdlId(app));
     REQUIRE(SDL_PushEvent(&e));
   }
-  SDL_SetLogOutputFunction(oldFn, oldData);
   CHECK(logged == "wb::App: a live-resize frame threw: job failed");
 }
 

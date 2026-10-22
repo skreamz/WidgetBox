@@ -167,7 +167,12 @@ TEST_CASE("owning-mode texture creation never warns") {
   auto& m = addAt(w.root().add<wb::Canvas>(), {0, 0, 32, 64});
   ctx.update(0);
   const std::uint64_t n = owning->gpuTexturesCreated();
+  // A beginFrame(cmd) in owning mode is ignored, so texture creation does not see an open buffer.
+  SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(owning->device());
+  REQUIRE_MESSAGE(cmd != nullptr, SDL_GetError());
+  owning->beginFrame(cmd);
   ctx.render();  // no window is claimed: it paints, creates the texture and submits the upload
+  CHECK(SDL_SubmitGPUCommandBuffer(cmd));
   CHECK(m.id != wb::TextureId::Invalid);
   CHECK(owning->gpuTexturesCreated() == n + 1);
   CHECK(f.gpuWarnings == 0);

@@ -146,7 +146,9 @@ TEST_CASE("w and h of page minus 2 fit exactly, page minus 1 is rejected") {
     REQUIRE(fit);
     CHECK(fit->uv.x == doctest::Approx(1.f / 32));
     CHECK(fit->uv.w == doctest::Approx(30.f / 32));
-    checkBorder(r.textures.at(fit->page).pixels, 32, *fit, 30, 30);
+    const auto& fitPage = r.textures.at(fit->page).pixels;
+    CHECK(fitPage[15 * 32 + 15] == std::byte{255});  // an interior texel of the 30x30 glyph
+    checkBorder(fitPage, 32, *fit, 30, 30);
     CHECK_FALSE(a.add(31, 1, std::vector<std::byte>(31, std::byte{255})));
     CHECK_FALSE(a.add(1, 31, std::vector<std::byte>(31, std::byte{255})));
     CHECK(a.pages().size() == 1);
@@ -194,5 +196,11 @@ TEST_CASE("adjacent glyphs each keep a zero border on all 4 sides") {
         slots.push_back(*s);
     }
     CHECK(slots[4].uv.y > slots[0].uv.y);
-    for (const auto& s : slots) checkBorder(r.textures.at(s.page).pixels, 32, s, 5, 5);
+    for (const auto& s : slots) {
+        const auto& page = r.textures.at(s.page).pixels;
+        const int x0 = static_cast<int>(std::lround(s.uv.x * 32.f));
+        const int y0 = static_cast<int>(std::lround(s.uv.y * 32.f));
+        CHECK(page[static_cast<std::size_t>((y0 + 2) * 32 + x0 + 2)] == std::byte{255});  // interior
+        checkBorder(page, 32, s, 5, 5);
+    }
 }
