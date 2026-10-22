@@ -109,6 +109,29 @@ TEST_CASE("setFontProvider swaps the font") {
     ctx.update(0);
     CHECK(l.bounds().w == doctest::Approx(99));
 }
+TEST_CASE("setFontProvider after layout re-lays out every window") {
+    struct Wide : wb::FontProvider {
+        wb::FontMetrics metrics(std::string_view, float, float) override { return {8, 2, 10}; }
+        wb::Size measure(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {99, 10}; }
+        wb::GlyphRun shape(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {}; }
+    };
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size{400,100}});
+    auto& w2 = ctx.createWindow({.size{400,100}});
+    auto& a = w1.root().add<wb::Row>().add<wb::Label>("x");
+    auto& b = w2.root().add<wb::Row>().add<wb::Label>("x");
+    ctx.update(0);
+    REQUIRE(a.bounds().w != doctest::Approx(99));
+    wb::test::clearRedraw(ctx);
+    ctx.setFontProvider(std::make_unique<Wide>());
+    CHECK(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(99));
+    CHECK(b.bounds().w == doctest::Approx(99));
+    ctx.setFontProvider(nullptr);  // back to MonoTestFont: laid out again
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(0.6 * a.style().fontSize));
+}
 
 namespace {
 struct Marker : wb::Widget {

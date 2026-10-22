@@ -147,8 +147,9 @@ public:
     void setTheme(std::shared_ptr<const Theme> t);
     const Theme& theme() const { return *theme_; }
 
-    // Defaults to MonoTestFont. A null provider restores the default. The provider may call back
-    // into this Context (textures) from its destructor.
+    // Defaults to MonoTestFont. A null provider restores the default. Invalidates every window's
+    // layout and requests a redraw. The provider may call back into this Context (textures) from
+    // its destructor.
     void setFontProvider(std::unique_ptr<FontProvider> f);
     FontProvider& fonts() { return *fonts_; }
 

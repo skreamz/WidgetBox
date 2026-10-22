@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <vector>
 
+#include "glyph_atlas.hpp"
+#include "glyph_cache.hpp"
 #include "text_support.hpp"
 #include "widgetbox/widgetbox.hpp"
 
@@ -87,4 +90,97 @@ TEST_CASE("wrapped and elided runs report lines and the ellipsis") {
     CHECK(e.elided); CHECK(e.dst.size() == 6); CHECK(e.clusters.back() == 5);
     auto w = fs.shape("aaaa bbbb cccc", "Inter", 16, 1, {.maxWidth = 50, .wrap = true});
     CHECK(w.lineCount == 3); CHECK(w.dst.back().y > 40);
+}
+
+TEST_CASE("every printable ASCII glyph gets a quad at any size, page size and raster cap") {
+    struct Config { int pageSize; float maxRasterPx; };
+    std::string drops;
+    for (const Config cfg : {Config{32, 256}, Config{64, 1024}, Config{100, 1024}}) {
+        wb::Context ctx;
+        wb::text::FontSystem fs(ctx, {.pageSize = cfg.pageSize, .maxRasterPx = cfg.maxRasterPx});
+        for (float size : {20.0f, 132.0f, 500.0f, 2000.0f, 8192.0f})
+            for (char c = '!'; c <= '~'; ++c)
+                if (fs.shape(std::string(1, c), "Inter", size, 1, {}).dst.size() != 1)
+                    drops += std::string(1, c) + "@" + std::to_string(cfg.pageSize) + "/" +
+                             std::to_string(static_cast<int>(cfg.maxRasterPx)) + "/" +
+                             std::to_string(static_cast<int>(size)) + " ";
+    }
+    INFO("dropped glyph@pageSize/maxRasterPx/size: " << drops);
+    CHECK(drops.empty());
+}
+
+TEST_CASE("installing after the first layout re-measures Labels with Inter") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{400,100}});
+    auto& l = w.root().add<wb::Row>().add<wb::Label>("Hello");
+    ctx.update(0);
+    const float mono = l.bounds().w;
+    REQUIRE(mono == doctest::Approx(0.6f * 14 * 5));
+    auto& fs = wb::text::install(ctx);
+    ctx.update(0);
+    const float inter = fs.measure("Hello", ctx.theme().tokens().fontFamily, l.style().fontSize, 1, {}).w;
+    CHECK(inter != doctest::Approx(mono));
+    CHECK(l.bounds().w == doctest::Approx(inter));
+}
+
+TEST_CASE("installing twice replaces the font system and frees the old pages") {
+    wb::test::RecordingRenderer r; wb::Context ctx; ctx.setRenderer(&r);
+    const wb::TextureId oldPage = wb::text::install(ctx).pages()[0];
+    REQUIRE(r.textures.contains(oldPage));
+    auto& fs = wb::text::install(ctx);
+    CHECK(&ctx.fonts() == &fs);
+    CHECK_FALSE(r.textures.contains(oldPage));
+    REQUIRE(fs.pageCount() == 1);
+    CHECK(fs.pages()[0] != oldPage);
+    auto& w = ctx.createWindow({.size{400,100}});
+    w.root().add<wb::Label>("Hi");
+    ctx.update(0); ctx.render();
+    CHECK(wb::test::glyphQuadHeight(r, fs) > 0);
+}
+
+TEST_CASE("a run spanning several atlas pages names each glyph's own page") {
+    wb::test::RecordingRenderer r; wb::Context ctx; ctx.setRenderer(&r);
+    wb::text::FontSystem fs(ctx, {.pageSize = 64, .maxPages = 1});
+    auto run = fs.shape("ABCDEFGH", "Inter", 40, 1, {});
+    REQUIRE(run.dst.size() == 8);
+    REQUIRE(run.pages.size() == 8);
+    CHECK(fs.pageCount() > 1);
+    CHECK(run.atlas == run.pages.front());
+    CHECK(run.pages.front() != run.pages.back());
+    for (std::size_t i = 0; i < run.pages.size(); ++i) {
+        CHECK(std::ranges::find(fs.pages(), run.pages[i]) != fs.pages().end());
+        CHECK(wb::test::coverageAt(r, run.pages[i], run.uv[i], 64) > 0);
+    }
+}
+
+TEST_CASE("glyph cache keys separate size, face and subpixel bucket") {
+    wb::Context ctx;
+    FT_Library lib = nullptr;
+    REQUIRE(FT_Init_FreeType(&lib) == 0);
+    {
+        auto regular = wb::text::detail::Face::load(lib, wb::text::interRegular());
+        auto bold = wb::text::detail::Face::load(lib, wb::text::interSemiBold());
+        REQUIRE(regular);
+        REQUIRE(bold);
+        wb::text::detail::GlyphAtlas atlas(ctx, 1024);
+        wb::text::detail::GlyphCache cache(atlas);
+        const auto g = FT_Get_Char_Index(regular->ft(), 'H');
+        const auto& a = cache.get(*regular, 0, g, 16, 0, 256);
+        CHECK(cache.size() == 1);
+        CHECK(&cache.get(*regular, 0, g, 16, 0, 256) == &a);  // a hit
+        CHECK(cache.size() == 1);
+        cache.get(*regular, 0, g, 17, 0, 256);
+        CHECK(cache.size() == 2);
+        cache.get(*bold, 1, FT_Get_Char_Index(bold->ft(), 'H'), 16, 0, 256);
+        CHECK(cache.size() == 3);
+        cache.get(*regular, 0, g, 16, 2, 256);
+        CHECK(cache.size() == 4);
+        // Above maxRasterPx the bitmap is scaled up, so every bucket shares one entry.
+        const auto& big = cache.get(*regular, 0, g, 300, 0, 256);
+        CHECK(&cache.get(*regular, 0, g, 300, 3, 256) == &big);
+        CHECK(cache.size() == 5);
+        cache.clear();
+        CHECK(cache.size() == 0);
+    }
+    FT_Done_FreeType(lib);
 }

@@ -12,7 +12,8 @@
 namespace wb::text::detail {
 
 // `face` is the FontSystem face index (addFont's return value), not a chain index. `px26` is the
-// requested px in 26.6 fixed point. `bucket` is the quarter-pixel x offset, 0..3.
+// requested px in 26.6 fixed point. `bucket` is the quarter-pixel x offset, 0..3; it is always 0
+// when px > maxRasterPx (the bitmap is scaled up, so there is one copy, not four).
 struct GlyphKey {
     int face;
     std::uint32_t glyph;
@@ -33,8 +34,9 @@ struct GlyphKeyHash {
 
 // `left`, `top`, `w` and `h` are the FreeType bitmap's (top is y-up from the baseline) in whole
 // raster px. `rasterPx` is the size actually rasterized: the requested px, capped at
-// maxRasterPx and shrunk further when the bitmap would not fit a page; a quad scales the bitmap
-// by px / rasterPx. `slot` is empty for a blank glyph or one that cannot fit.
+// maxRasterPx and shrunk further (up to 8 times) while the padded bitmap is bigger than a page; a
+// quad scales the bitmap by px / rasterPx. `slot` is empty for a blank glyph, or for one that
+// still does not fit or would need a raster size under 1 px (unreachable at sane settings).
 struct CachedGlyph {
     std::optional<AtlasSlot> slot;
     int left = 0, top = 0, w = 0, h = 0;
@@ -47,7 +49,8 @@ public:
     GlyphCache(const GlyphCache&) = delete;
     GlyphCache& operator=(const GlyphCache&) = delete;
 
-    // The glyph at `px` pixels per em, shifted right by bucket / 4 px, rasterizing it on a miss.
+    // The glyph at `px` pixels per em, shifted right by bucket / 4 px (no shift above
+    // maxRasterPx), rasterizing it on a miss.
     // The reference stays valid until clear().
     const CachedGlyph& get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket, float maxRasterPx);
     void clear() { glyphs_.clear(); }

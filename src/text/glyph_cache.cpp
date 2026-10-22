@@ -47,7 +47,9 @@ Bitmap rasterize(FT_Face ft, std::uint32_t glyph, float rasterPx, FT_Pos shift26
 
 const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket,
                                    float maxRasterPx) {
-    bucket = std::clamp(bucket, 0, 3);
+    // A glyph scaled up from a smaller raster cannot place a subpixel shift exactly anyway, so
+    // all its buckets share one bitmap.
+    bucket = px > maxRasterPx ? 0 : std::clamp(bucket, 0, 3);
     const GlyphKey key{faceIndex, glyph, static_cast<std::uint32_t>(std::lround(px * 64.0f)),
                        static_cast<std::uint8_t>(bucket)};
     if (auto it = glyphs_.find(key); it != glyphs_.end()) return it->second;
@@ -59,19 +61,23 @@ const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyp
     const auto shiftFor = [&](float r) { return static_cast<FT_Pos>(std::lround(bucket * 16.0f * r / px)); };
     Bitmap bm = rasterize(face.ft(), glyph, rasterPx, shiftFor(rasterPx));
 
-    CachedGlyph g;
+    // Too big for a page even when empty: shrink until the padded bitmap fits. Each step aims
+    // 2 px under the page so hinting and anti-aliased edges cannot push it back over.
     const int page = atlas_.pageSize();
-    if (bm.w > 0 && bm.h > 0 && std::max(bm.w, bm.h) + 2 > page) {
-        // Too big for a page even when empty: shrink once so the padded bitmap fits.
-        rasterPx = snap(rasterPx * static_cast<float>(page - 2) / static_cast<float>(std::max(bm.w, bm.h) + 2));
+    const auto oversized = [&] { return bm.w > 0 && bm.h > 0 && std::max(bm.w, bm.h) + 2 > page; };
+    for (int i = 0; i < 8 && oversized(); ++i) {
+        rasterPx = snap(rasterPx * static_cast<float>(page - 4) / static_cast<float>(std::max(bm.w, bm.h) + 2));
+        if (rasterPx < 1) break;
         bm = rasterize(face.ft(), glyph, rasterPx, shiftFor(rasterPx));
     }
+
+    CachedGlyph g;
     g.left = bm.left;
     g.top = bm.top;
     g.w = bm.w;
     g.h = bm.h;
     g.rasterPx = rasterPx;
-    if (bm.w > 0 && bm.h > 0) g.slot = atlas_.add(bm.w, bm.h, bm.coverage);
+    if (bm.w > 0 && bm.h > 0 && !oversized() && rasterPx >= 1) g.slot = atlas_.add(bm.w, bm.h, bm.coverage);
     return glyphs_.emplace(key, std::move(g)).first->second;
 }
 

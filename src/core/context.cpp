@@ -60,6 +60,7 @@ Context::Context() { registerBuiltinTextures(); }
 
 void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
     fonts_ = f ? std::move(f) : std::make_unique<MonoTestFont>();
+    for (Window* w : windowPtrs_) w->rootPtr_->invalidateLayout();  // text measures differently
     requestRedraw();
 }
 

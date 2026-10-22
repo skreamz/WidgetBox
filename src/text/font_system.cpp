@@ -81,6 +81,17 @@ struct FontSystem::Impl {
         return it == families.end() ? nullptr : &it->second;
     }
 
+    // A request laid out at its physical px over its family's chain.
+    struct Laid {
+        float px;
+        const std::vector<int>* indices;
+        std::vector<detail::Face*> chain;
+        detail::TextLayoutPx layout;
+    };
+    // nullopt when size or scale is unusable or the family chain is empty.
+    std::optional<Laid> lay(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
+                            const TextOptions& o);
+
     std::vector<detail::Face*> chain(const std::vector<int>& indices) const {
         std::vector<detail::Face*> out;
         out.reserve(indices.size());
@@ -129,27 +140,43 @@ FontMetrics FontSystem::metrics(std::string_view family, float sizeLogical, floa
             static_cast<float>(m.lineHeight) / scale};
 }
 
+namespace {
+
+// measure() and shape() report the same size: whole px wide (ceil), lineCount lines tall.
+Size layoutSize(const detail::TextLayoutPx& l, float scale) {
+    return {std::ceil(l.width) / scale,
+            static_cast<float>(l.lineCount) * static_cast<float>(l.metrics.lineHeight) / scale};
+}
+
+}  // namespace
+
+std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf8, std::string_view family,
+                                                            float sizeLogical, float scale, const TextOptions& o) {
+    const float px = sanitizePx(sizeLogical, scale);
+    const std::vector<int>* indices = chainIndices(family);
+    if (px == 0 || !indices || indices->empty()) return std::nullopt;
+    Laid out{px, indices, chain(*indices), {}};
+    out.layout = detail::layoutText(out.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide);
+    return out;
+}
+
 Size FontSystem::measure(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
                          const TextOptions& opts) {
-    const float px = sanitizePx(sizeLogical, scale);
-    const std::vector<int>* indices = impl_->chainIndices(family);
-    if (px == 0 || !indices || indices->empty()) return {};
-    const auto chain = impl_->chain(*indices);
-    const auto l = detail::layoutText(chain, utf8, px, opts.maxWidth * scale, opts.wrap, opts.elide);
-    return {std::ceil(l.width) / scale, static_cast<float>(l.lineCount) * static_cast<float>(l.metrics.lineHeight) / scale};
+    const auto laid = impl_->lay(utf8, family, sizeLogical, scale, opts);
+    return laid ? layoutSize(laid->layout, scale) : Size{};
 }
 
 GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float sizeLogical, float scale,
                            const TextOptions& opts) {
-    const float px = sanitizePx(sizeLogical, scale);
-    const std::vector<int>* indices = impl_->chainIndices(family);
-    if (px == 0 || !indices || indices->empty()) return {};
-    const auto chain = impl_->chain(*indices);
-    const auto l = detail::layoutText(chain, utf8, px, opts.maxWidth * scale, opts.wrap, opts.elide);
+    const auto laid = impl_->lay(utf8, family, sizeLogical, scale, opts);
+    if (!laid) return {};
+    const float px = laid->px;
+    const auto& l = laid->layout;
+    const auto& chain = laid->chain;
+    const auto& indices = *laid->indices;
 
     GlyphRun run;
-    run.size = {std::ceil(l.width) / scale,
-                static_cast<float>(l.lineCount) * static_cast<float>(l.metrics.lineHeight) / scale};
+    run.size = layoutSize(l, scale);
     run.lineCount = l.lineCount;
     run.elided = l.elided;
     run.dst.reserve(l.glyphs.size());
@@ -160,7 +187,7 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
         const float fx = std::floor(g.x);
         const int bucket = std::clamp(static_cast<int>((g.x - fx) * 4.0f), 0, 3);
         const auto ci = static_cast<std::size_t>(g.chainIndex);
-        const auto& c = impl_->cache.get(*chain[ci], (*indices)[ci], g.glyph, px, bucket, impl_->opts.maxRasterPx);
+        const auto& c = impl_->cache.get(*chain[ci], indices[ci], g.glyph, px, bucket, impl_->opts.maxRasterPx);
         if (!c.slot) continue;
         // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
         // (k == 1 for all but oversized glyphs, so then nothing is rounded but dy).
