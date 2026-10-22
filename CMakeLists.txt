@@ -68,3 +68,7 @@ if(WIDGETBOX_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
 endif()
+
+if(WIDGETBOX_BUILD_EXAMPLES AND TARGET widgetbox_sdl3)
+  add_subdirectory(examples)
+endif()

@@ -12,9 +12,45 @@ ctest --test-dir build --output-on-failure
 
 Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below).
 
+## Quick start
+
+Standalone apps let WidgetBox own the window and the loop. The app redraws only when something changes (input, animation, invalidation), so an idle app uses about 0 % CPU.
+
+```cpp
+#include <widgetbox/app.hpp>
+#include <widgetbox/widgets.hpp>
+
+int main() {
+    wb::App app{"My App"};
+    auto& root = app.window().root();
+    root.add<wb::Button>("Click me").onClick([] { /* ... */ });
+    return app.run();
+}
+```
+
+```cmake
+target_link_libraries(app PRIVATE widgetbox::sdl3)
+```
+
+Two runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window) and `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme). Both have headless smoke tests (`ctest -R example_`).
+
+## SDL3 backend
+
+`widgetbox::sdl3` has an SDL_GPU renderer (Vulkan, Metal and Direct3D 12) and an SDL3 platform. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
+
+**Owning mode** (`sdl3::Renderer::createOwning`, used by `wb::App`): the renderer creates the SDL_GPUDevice and owns the whole frame. You claim each SDL window with `claimWindow`, and `Context::render` acquires the swapchain textures, clears them, records the frame and submits. Presentation is SDR with VSYNC through a non-sRGB swapchain.
+
+**Borrowing mode** (`sdl3::Renderer::createBorrowing(device)`): the host owns the device, the command buffer and the frame. Per frame the host calls `beginFrame(cmd)` and `setTarget` for each window, then `Context::render`, which records into `cmd` and never submits. The embedded example and guide arrive in Layer 1c-2.
+
+**Alpha and colour:** vertex colours and RGBA8 texture data are straight (non-premultiplied) alpha and sRGB-encoded, as in CSS. The backend premultiplies RGBA8 on upload and blends with `ONE, ONE_MINUS_SRC_ALPHA`, which is source-over in sRGB-encoded space. R8 textures are coverage or SDF distance. A borrowed target with an `_SRGB` format is supported, but it blends in linear space: opaque colours match, translucent ones do not (50 % white over black reads 188, not 128).
+
+**Threading:** the UI is single-threaded. Only `Context::post` may be called from other threads. It queues the job and calls the wake hook, which pushes one coalesced SDL event, so a blocked loop wakes within milliseconds. From a worker thread, stop the app with `app.context().post([&] { app.quit(); })`.
+
+**Shaders:** the compiled shader bytecode is committed in `src/sdl3/shaders/compiled/`, so builds never need shader tools. Maintainers regenerate it with `cmake -P tools/compile_shaders.cmake` (add `-DCHECK=ON` to verify the committed files). The tools are pinned: glslang 16.6.0 (tag `vulkan-sdk-1.4.363.0`), SPIRV-Cross (the same tag) and DXC v1.9.2609. It runs on Linux x86_64 and Windows x64.
+
 ## Text
 
-`widgetbox::core` has no dependencies and ships only a monospace test font. Real text lives in the separate `widgetbox::text` target: HarfBuzz shapes it, FreeType rasterizes it, and the Inter font is embedded. It is opt-in: link it and install it on your `Context`. (The upcoming `wb::App` will call `install` automatically.)
+`widgetbox::core` has no dependencies and ships only a monospace test font. Real text lives in the separate `widgetbox::text` target: HarfBuzz shapes it, FreeType rasterizes it, and the Inter font is embedded. It is opt-in: link it and install it on your `Context`. `wb::App` calls `install` automatically when `widgetbox::text` is built.
 
 ```cmake
 target_link_libraries(app PRIVATE widgetbox::text)
