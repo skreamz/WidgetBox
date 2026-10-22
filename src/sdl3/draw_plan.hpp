@@ -47,8 +47,8 @@ struct PlannedDraw {
 inline constexpr TextureId kWhiteTexture{1};
 
 // One PlannedDraw per drawable command, in order. Empty, clipped-away and out-of-range commands
-// are skipped. Textured draws whose texture is Invalid or unknown (formatOf returns nullopt) use
-// the white texture. formatOf is queried for Textured and SdfText only.
+// are skipped, as are Textured and SdfText commands whose texture is Invalid or unknown (formatOf
+// returns nullopt). Only an explicit kWhiteTexture id draws the white texture.
 std::vector<PlannedDraw> planDraws(const DrawList&, int targetW, int targetH, bool outputLinear,
                                    const std::function<std::optional<PixelFormat>(TextureId)>& formatOf);
 
@@ -66,9 +66,10 @@ struct PendingUpload {
 
 class UploadQueue {
 public:
-  // Copies the pixels (premultiplying RGBA8). A region covering the whole texture drops earlier
-  // entries for `id` and sets `cycle`.
-  void add(TextureId, const TextureDesc&, int x, int y, int w, int h, std::span<const std::byte> px);
+  // Copies the pixels (premultiplying RGBA8). A region exactly covering the whole texture drops
+  // earlier entries for `id` and sets `cycle`. Returns false and stores nothing when the region is
+  // empty, negative or outside the texture, or px.size() != w * h * bytesPerPixel(format).
+  bool add(TextureId, const TextureDesc&, int x, int y, int w, int h, std::span<const std::byte> px);
   void forget(TextureId);
   std::span<const PendingUpload> pending() const { return items_; }
   std::size_t totalBytes() const { return bytes_; }

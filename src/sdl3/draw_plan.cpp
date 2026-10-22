@@ -42,13 +42,16 @@ std::vector<PlannedDraw> planDraws(const DrawList& list, int targetW, int target
 
     std::optional<PixelFormat> fmt;
     if (c.effect == Effect::Textured || c.effect == Effect::SdfText) {
-      if (c.texture != TextureId::Invalid) fmt = formatOf(c.texture);
-      if (fmt) d.texture = c.texture;
+      // Unknown or Invalid textures skip the draw; only an explicit white texture id is the
+      // built-in RGBA texture.
+      if (c.texture == kWhiteTexture) fmt = formatOf(c.texture).value_or(PixelFormat::RGBA8);
+      else if (c.texture != TextureId::Invalid) fmt = formatOf(c.texture);
+      if (!fmt) continue;
+      d.texture = c.texture;
     }
     switch (c.effect) {
       case Effect::Solid: d.uniforms.mode = static_cast<std::int32_t>(FragMode::Solid); break;
       case Effect::Textured:
-        // Unknown textures read as the white RGBA texture.
         d.uniforms.mode = static_cast<std::int32_t>(
             fmt && *fmt == PixelFormat::R8 ? FragMode::TextureCoverage : FragMode::TextureRGBA);
         break;
@@ -107,15 +110,20 @@ void premultiplyRgba8(std::span<std::byte> rgba) {
   }
 }
 
-void UploadQueue::add(TextureId id, const TextureDesc& desc, int x, int y, int w, int h,
+bool UploadQueue::add(TextureId id, const TextureDesc& desc, int x, int y, int w, int h,
                       std::span<const std::byte> px) {
-  if (w <= 0 || h <= 0) return;
-  const bool full = x == 0 && y == 0 && w >= desc.width && h >= desc.height;
+  if (w <= 0 || h <= 0 || x < 0 || y < 0) return false;
+  if (static_cast<long long>(x) + w > desc.width || static_cast<long long>(y) + h > desc.height) return false;
+  if (px.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h) *
+                       static_cast<std::size_t>(bytesPerPixel(desc.format)))
+    return false;
+  const bool full = x == 0 && y == 0 && w == desc.width && h == desc.height;
   if (full) forget(id);
   PendingUpload u{id, x, y, w, h, std::vector<std::byte>(px.begin(), px.end()), full};
   if (desc.format == PixelFormat::RGBA8) premultiplyRgba8(u.pixels);
   bytes_ += u.pixels.size();
   items_.push_back(std::move(u));
+  return true;
 }
 
 void UploadQueue::forget(TextureId id) {

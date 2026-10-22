@@ -104,14 +104,16 @@ TEST_CASE("planDraws picks the mode from the effect and the texture format") {
   CHECK(d[1].scissor.w == 64);
 }
 
-TEST_CASE("planDraws falls back to the white texture for unknown or Invalid textures") {
+TEST_CASE("planDraws skips Textured and SdfText with unknown or Invalid textures") {
   DrawList l = listOf({cmd(Effect::Textured, TextureId{99}), cmd(Effect::Textured, TextureId::Invalid)});
+  CHECK(planDraws(l, 64, 64, false, formats).empty());
+  l = listOf({cmd(Effect::SdfText, TextureId{99}), cmd(Effect::SdfText, TextureId::Invalid)});
+  CHECK(planDraws(l, 64, 64, false, formats).empty());
+  l = listOf({cmd(Effect::Textured, TextureId{1}), cmd(Effect::Textured, TextureId{99})});
   auto d = planDraws(l, 64, 64, false, formats);
-  REQUIRE(d.size() == 2);
-  for (const auto& p : d) {
-    CHECK(p.texture == TextureId{1});
-    CHECK(p.uniforms.mode == 1);
-  }
+  REQUIRE(d.size() == 1);  // explicit white texture still draws, as RGBA
+  CHECK(d[0].texture == TextureId{1});
+  CHECK(d[0].uniforms.mode == 1);
 }
 
 TEST_CASE("planDraws skips empty, clipped-away and out-of-range commands") {
@@ -203,4 +205,35 @@ TEST_CASE("UploadQueue premultiplies RGBA8 copies and forget drops pending uploa
   CHECK(q.pending()[0].id == TextureId{8});
   CHECK(q.pending()[0].pixels == bytes({255}));  // R8 is not premultiplied
   CHECK(q.totalBytes() == 1);
+}
+
+TEST_CASE("UploadQueue rejects invalid regions and sizes") {
+  UploadQueue q;
+  const TextureDesc d{4, 4, PixelFormat::R8};
+  const std::vector<std::byte> b16(16), b4(4), b3(3);
+  CHECK(!q.add(TextureId{1}, d, 0, 0, 2, 2, b3));    // wrong size
+  CHECK(!q.add(TextureId{1}, d, 0, 0, 2, 2, b16));   // wrong size
+  CHECK(!q.add(TextureId{1}, d, 0, 0, 0, 2, {}));    // w == 0
+  CHECK(!q.add(TextureId{1}, d, 0, 0, 2, -2, b4));   // h < 0
+  CHECK(!q.add(TextureId{1}, d, -1, 0, 2, 2, b4));   // x < 0
+  CHECK(!q.add(TextureId{1}, d, 0, -1, 2, 2, b4));   // y < 0
+  CHECK(!q.add(TextureId{1}, d, 3, 0, 2, 2, b4));    // x + w > width
+  CHECK(!q.add(TextureId{1}, d, 0, 3, 2, 2, b4));    // y + h > height
+  CHECK(!q.add(TextureId{1}, {2, 2, PixelFormat::RGBA8}, 0, 0, 2, 2, b4));  // RGBA8 needs 16
+  CHECK(q.pending().empty());
+  CHECK(q.totalBytes() == 0);
+  CHECK(q.add(TextureId{1}, d, 2, 2, 2, 2, b4));
+  CHECK(q.pending().size() == 1);
+}
+
+TEST_CASE("UploadQueue add then forget leaves it empty, and forget with nothing is harmless") {
+  UploadQueue q;
+  q.forget(TextureId{3});
+  CHECK(q.pending().empty());
+  CHECK(q.totalBytes() == 0);
+  const std::vector<std::byte> px(4);
+  REQUIRE(q.add(TextureId{3}, {2, 2, PixelFormat::R8}, 0, 0, 2, 2, px));
+  q.forget(TextureId{3});
+  CHECK(q.pending().empty());
+  CHECK(q.totalBytes() == 0);
 }
