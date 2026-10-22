@@ -1,9 +1,28 @@
 #include <doctest/doctest.h>
 
+#include <cmath>
+#include <cstddef>
 #include <vector>
 
 #include "glyph_atlas.hpp"
 #include "test_support.hpp"
+
+namespace {
+
+// Every texel of the 1-texel ring around the w*h glyph at `slot` is zero, on all 4 sides and corners.
+void checkBorder(const std::vector<std::byte>& page, int pageSize, const wb::text::detail::AtlasSlot& slot, int w,
+                 int h) {
+    const auto ps = static_cast<float>(pageSize);
+    const int x0 = static_cast<int>(std::lround(slot.uv.x * ps));
+    const int y0 = static_cast<int>(std::lround(slot.uv.y * ps));
+    for (int y = y0 - 1; y <= y0 + h; ++y)
+        for (int x = x0 - 1; x <= x0 + w; ++x) {
+            const bool inside = x >= x0 && x < x0 + w && y >= y0 && y < y0 + h;
+            if (!inside) CHECK(page[static_cast<std::size_t>(y * pageSize + x)] == std::byte{0});
+        }
+}
+
+}  // namespace
 
 TEST_CASE("ShelfPacker fills shelves left to right then opens a new shelf") {
     wb::text::detail::ShelfPacker p(64);
@@ -100,4 +119,80 @@ TEST_CASE("GlyphAtlas ignores empty glyphs and destroys its pages") {
         CHECK(r.textures.contains(page));
     }
     CHECK_FALSE(r.textures.contains(page));
+}
+
+TEST_CASE("a 1x1 glyph keeps a zero border on all 4 sides") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::detail::GlyphAtlas a(ctx, 16);
+    auto slot = a.add(1, 1, std::vector<std::byte>{std::byte{200}});
+    REQUIRE(slot);
+    CHECK(slot->uv.x == doctest::Approx(1.f / 16));
+    CHECK(slot->uv.y == doctest::Approx(1.f / 16));
+    CHECK(slot->uv.w == doctest::Approx(1.f / 16));
+    CHECK(slot->uv.h == doctest::Approx(1.f / 16));
+    const auto& page = r.textures.at(slot->page).pixels;
+    CHECK(page[1 * 16 + 1] == std::byte{200});
+    checkBorder(page, 16, *slot, 1, 1);
+}
+
+TEST_CASE("w and h of page minus 2 fit exactly, page minus 1 is rejected") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::detail::GlyphAtlas a(ctx, 32);
+    auto fit = a.add(30, 30, std::vector<std::byte>(30 * 30, std::byte{255}));
+    REQUIRE(fit);
+    CHECK(fit->uv.x == doctest::Approx(1.f / 32));
+    CHECK(fit->uv.w == doctest::Approx(30.f / 32));
+    checkBorder(r.textures.at(fit->page).pixels, 32, *fit, 30, 30);
+    CHECK_FALSE(a.add(31, 1, std::vector<std::byte>(31, std::byte{255})));
+    CHECK_FALSE(a.add(1, 31, std::vector<std::byte>(31, std::byte{255})));
+    CHECK(a.pages().size() == 1);
+    CHECK(a.add(1, 1, std::vector<std::byte>(1, std::byte{255})));
+    CHECK(a.pages().size() == 2);
+}
+
+TEST_CASE("a coverage span shorter than w*h is rejected without an upload") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::detail::GlyphAtlas a(ctx, 32);
+    const int updatesBefore = r.updateCalls;
+    CHECK_FALSE(a.add(4, 4, std::vector<std::byte>(15, std::byte{255})));
+    CHECK(r.updateCalls == updatesBefore);
+    CHECK(a.pages().size() == 1);
+
+    // 17 bytes: only the first 16 (values 1..16) are used; the trailing 99 must never land.
+    std::vector<std::byte> cov(17, std::byte{99});
+    for (std::size_t i = 0; i < 16; ++i) cov[i] = static_cast<std::byte>(i + 1);
+    auto slot = a.add(4, 4, cov);
+    REQUIRE(slot);
+    CHECK(r.updateCalls == updatesBefore + 1);
+    const auto& page = r.textures.at(slot->page).pixels;
+    const int x0 = static_cast<int>(std::lround(slot->uv.x * 32.f));
+    const int y0 = static_cast<int>(std::lround(slot->uv.y * 32.f));
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            CHECK(page[static_cast<std::size_t>((y0 + y) * 32 + x0 + x)] == cov[static_cast<std::size_t>(y * 4 + x)]);
+    checkBorder(page, 32, *slot, 4, 4);
+}
+
+TEST_CASE("adjacent glyphs each keep a zero border on all 4 sides") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::detail::GlyphAtlas a(ctx, 32);
+    const std::vector<std::byte> px(5 * 5, std::byte{255});
+    // Padded 7x7 slots: four fit side by side on the first shelf (x = 0, 7, 14, 21); the fifth
+    // does not fit (35 > 32) and opens the next shelf.
+    std::vector<wb::text::detail::AtlasSlot> slots;
+    for (int i = 0; i < 5; ++i) {
+        auto s = a.add(5, 5, px);
+        REQUIRE(s);
+        slots.push_back(*s);
+    }
+    CHECK(slots[4].uv.y > slots[0].uv.y);
+    for (const auto& s : slots) checkBorder(r.textures.at(s.page).pixels, 32, s, 5, 5);
 }
