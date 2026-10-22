@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -54,6 +55,16 @@ struct RendererOptions {
 // uploads queued for the next frame. The host submits `cmd`; textures and buffers stay alive
 // for command buffers in flight.
 //
+// Owning mode (createOwning): the renderer creates the SDL_GPUDevice and owns the whole frame.
+// The host registers each SDL window with claimWindow(); render() then acquires one command
+// buffer, acquires the swapchain texture of every claimed window named by a FrameOutput (a null
+// texture, such as a minimized window, skips that window), clears it to opaque black, records the
+// frame and submits (also when no window was acquired, so queued uploads still land). Presentation
+// is SDR with VSYNC through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
+// Textures are created when Context calls createTexture(), before render(); render() itself never
+// creates a texture between acquiring the command buffer and submitting it, because on Vulkan
+// SDL_CreateGPUTexture submits an internal command buffer that can trigger memory defragmentation.
+//
 // Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
 // SDL_GetError(); render() never throws on them.
 class Renderer final : public RendererBackend {
@@ -62,13 +73,27 @@ public:
     // formats (SPIR-V, DXIL, MSL).
     static std::unique_ptr<Renderer> createBorrowing(SDL_GPUDevice* device);
 
-    // Releases every GPU object the renderer created; never the host's device or targets.
+    // Creates its own device (debug layers if options.debug, a specific backend if options.driver).
+    // Null (with SDL_SetError) if no device can be created or it supports no embedded shader format.
+    static std::unique_ptr<Renderer> createOwning(const RendererOptions& options = {});
+
+    // Releases every GPU object the renderer created; never a borrowed device or targets. An owning
+    // renderer also waits for the GPU to go idle, releases the claimed windows and destroys its device.
     ~Renderer() override;
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
     SDL_GPUDevice* device() const;
     bool owning() const { return owning_; }
+
+    // Owning mode: claims `window` for presentation under `id` (SDR, VSYNC). False, with the SDL
+    // error kept, if claiming fails or in borrowing mode. Claiming an id again replaces its window.
+    // The window must stay alive until releaseWindow() or the renderer's destruction.
+    bool claimWindow(WindowId id, SDL_Window* window);
+    // Releases the window claimed under `id` from the device; ignores unknown ids. Call before
+    // destroying the SDL window.
+    void releaseWindow(WindowId id);
+    std::vector<WindowId> claimedWindows() const;
 
     // Borrowing mode: the command buffer and the targets for the next render().
     void beginFrame(SDL_GPUCommandBuffer* cmd);
@@ -83,12 +108,15 @@ public:
     void render(std::span<const FrameOutput> frames) override;
 
 private:
-    explicit Renderer(std::unique_ptr<detail::GpuCore> core);
+    Renderer(std::unique_ptr<detail::GpuCore> core, bool owning);
+
+    void renderOwning(std::span<const FrameOutput> frames);
 
     std::unique_ptr<detail::GpuCore> core_;
     bool owning_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     std::map<WindowId, RenderTarget> targets_;
+    std::map<WindowId, SDL_Window*> windows_;  // owning mode
 };
 
 }  // namespace wb::sdl3
