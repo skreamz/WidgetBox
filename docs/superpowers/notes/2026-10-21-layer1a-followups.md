@@ -62,6 +62,9 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - One `updateTexture` call per rasterized glyph. A backend may want them batched (1c). → 1c-1 Tasks 5, 6
 
 ## Small, whenever convenient
+- `~DispatchGuard` runs `flushDeferred()` from a noexcept destructor: if a destroyed handler queues another window's destroy and that platform's `destroyWindow` throws, `std::terminate` runs (pre-existing; the 1c fix wave added the same exposure while the first exception unwinds). Collect and rethrow after the guard instead.
+- sdl3.hpp: the `onWindowDestroying` paragraph should mention the `SDL_EVENT_WINDOW_DESTROYED` exception documented at `attachWindow`.
+- test_platform createWindow-failure test: reset the OVERRIDE hint in a scope guard so a failed REQUIRE cannot poison later tests.
 - The Canvas `<=` change: a fill-anchored child in a zero-width Canvas now overflows.
 - A throw in an Up handler leaves the capture live until the next Down.
 - `buttonBit` maps negative buttons to bit 0.
