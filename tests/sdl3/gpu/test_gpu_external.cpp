@@ -207,3 +207,21 @@ TEST_CASE("an external texture stays bound across deviceLost and resume") {
   SDL_ReleaseGPUTexture(f.device, tex);
   CHECK(f.gpuWarnings == 0);
 }
+
+TEST_CASE("an external texture registered and destroyed while suspended is unbound on resume") {
+  GpuFixture f;
+  wb::Context ctx;
+  ctx.setRenderer(f.renderer.get());
+  SDL_GPUTexture* tex = makeHostTexture(f);
+  ctx.suspend();
+  const wb::TextureId id = f.renderer->registerExternal(ctx, tex, kHostSize, kHostSize);
+  REQUIRE(id != wb::TextureId::Invalid);
+  CHECK(f.renderer->hasExternalTexture(id));
+  ctx.destroyTexture(id);
+  CHECK(f.renderer->hasExternalTexture(id));  // until resume
+  SDL_ReleaseGPUTexture(f.device, tex);       // safe: a suspended Context renders nothing
+  ctx.resume();
+  CHECK_FALSE(f.renderer->hasExternalTexture(id));
+  CHECK(drawImage(f, id) == Px{0, 0, 0, 255});
+  CHECK(f.gpuWarnings == 0);
+}

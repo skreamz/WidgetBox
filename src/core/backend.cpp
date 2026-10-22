@@ -25,6 +25,10 @@ void Context::setRenderer(RendererBackend* r) {
     renderer_ = r;
     // While suspended the new renderer gets nothing yet: resume() must give it everything.
     if (suspended_) deviceLost_ = true;
+    // Ids destroyed while no renderer was usable: `r` may be the renderer an external id was
+    // bound on. Ids are never reused, so destroying one `r` never had is harmless.
+    if (rendererUsable())
+        for (TextureId id : std::exchange(orphanedTextures_, {})) renderer_->destroyTexture(id);
     uploadAllTextures();
     requestRedraw();
 }
@@ -177,10 +181,9 @@ void Context::resume() {
     suspended_ = false;
     deviceLost_ = false;
     auto stale = std::exchange(staleTextures_, {});
-    auto orphaned = std::exchange(orphanedTextures_, {});
     requestRedraw();
-    if (!rendererUsable()) return;
-    for (TextureId id : orphaned) renderer_->destroyTexture(id);
+    if (!rendererUsable()) return;  // the orphans wait for setRenderer
+    for (TextureId id : std::exchange(orphanedTextures_, {})) renderer_->destroyTexture(id);
     if (fullUpload) {
         uploadAllTextures();
         return;

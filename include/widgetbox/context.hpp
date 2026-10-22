@@ -245,9 +245,10 @@ public:
     // only `desc`, no pixels, and makes no renderer call for it, also while suspended:
     // updateTexture ignores it, and it is never uploaded by setRenderer or resume(), nor
     // replayed. destroyTexture works as for any texture: it erases the entry, requests a redraw
-    // and calls renderer->destroyTexture; while the renderer is unusable (suspended, device-lost
-    // or detached) the call is sent on the next resume(). Returns TextureId::Invalid
-    // (registering nothing) for a non-positive size.
+    // and calls renderer->destroyTexture. While no renderer is usable (suspended, device-lost or
+    // none attached) the call is kept and sent to the first usable renderer: by resume(), or by
+    // setRenderer when it attaches a renderer outside a suspension (also the same renderer
+    // re-attached). Returns TextureId::Invalid (registering nothing) for a non-positive size.
     TextureId createExternalTexture(TextureDesc desc);
 
     // Paints every window (in windows() order, empty ones included) and calls
@@ -277,7 +278,8 @@ public:
     // otherwise it replays only the changes made while suspended: destroyTexture for ids
     // destroyed, createTexture (replacing) for ids created or updated. Untouched textures get
     // no calls. External textures (createExternalTexture) destroyed meanwhile always get their
-    // destroyTexture, also before a full re-upload; they are never re-created.
+    // destroyTexture, also before a full re-upload; they are never re-created. Without a
+    // renderer, resume() keeps those destroys for the next setRenderer.
     void suspend();
     void deviceLost();
     void resume();

@@ -125,9 +125,14 @@ struct RendererOptions {
 //     because SDL defers the release until they finish. Releasing a texture that is still bound
 //     and then rendering is undefined: the renderer holds a raw pointer it cannot validate. An
 //     unbound id is skipped like any unknown texture.
+//   - A binding lives on the renderer it was made on. Call registerExternal only on the renderer
+//     currently attached to `ctx`. A host that switches renderers (Context::setRenderer) calls
+//     setExternalTexture(id, nullptr) on the old renderer itself; Context only tells the
+//     renderer attached when the id is destroyed (or the next usable one).
 //   - The renderer never releases an external texture, not even in ~Renderer, and never creates
 //     one (gpuTexturesCreated() does not count it). Context::deviceLost() and resume() never
-//     touch externals; after a real device loss the host re-binds.
+//     re-create or release externals; resume() unbinds ids destroyed while the renderer was
+//     unusable. After a real device loss the host re-binds.
 //
 // Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
 // SDL_GetError(); render() never throws on them.
@@ -180,7 +185,9 @@ public:
     // TextureId{1} (with SDL_SetError). destroyTexture(id) and createTexture(id, ...) unbind it.
     void setExternalTexture(TextureId id, SDL_GPUTexture* texture);
     // Whether a host texture is bound under `id`. textureCount() and hasTexture() count only
-    // the textures the renderer created.
+    // the textures the renderer created. After ctx.destroyTexture(id) while the Context is
+    // suspended or device-lost, it stays true until the next resume(); releasing the SDL texture
+    // in that window is still safe, because a suspended Context renders nothing.
     bool hasExternalTexture(TextureId id) const;
 
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;

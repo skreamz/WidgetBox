@@ -106,3 +106,29 @@ TEST_CASE("an external texture destroyed while suspended is forgotten by the ren
         CHECK(r.destroyCalls == 1);
     }
 }
+
+TEST_CASE("an external texture destroyed while detached is forgotten when a renderer is attached again") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    const auto id = ctx.createExternalTexture(kDesc);
+
+    SUBCASE("detach, destroy, re-attach") {
+        ctx.setRenderer(nullptr);
+        ctx.destroyTexture(id);
+        CHECK(r.destroyCalls == 0);
+        ctx.setRenderer(&r);
+        CHECK(r.destroyCalls == 1);
+        ctx.suspend(); ctx.resume();  // sent once only
+        CHECK(r.destroyCalls == 1);
+    }
+    SUBCASE("suspend, detach, destroy, resume, re-attach") {
+        ctx.suspend();
+        ctx.setRenderer(nullptr);
+        ctx.destroyTexture(id);
+        ctx.resume();  // no renderer: the destroy is kept
+        CHECK(r.destroyCalls == 0);
+        ctx.setRenderer(&r);
+        CHECK(r.destroyCalls == 1);
+        ctx.suspend(); ctx.resume();
+        CHECK(r.destroyCalls == 1);
+    }
+}
