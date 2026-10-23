@@ -748,3 +748,151 @@ TEST_CASE("the selection and placeholder colours come from the parts selection a
     REQUIRE(sel.size() == 1);
     CHECK(sel[0].w == doctest::Approx(2 * kCell));
 }
+
+TEST_CASE("without a platform, copy, cut and paste change nothing") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 200}});
+    auto& tf = win.root().add<wb::TextField>("hello");
+    std::vector<std::string> changes;
+    tf.onChange([&](const std::string& s) { changes.push_back(s); });
+    ctx.update(0);
+    tf.focus();
+    tf.selectAll();
+    for (Key k : {Key::C, Key::X, Key::V}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, ctrl()});
+        ctx.update(0);
+    }
+    CHECK(tf.text() == "hello");
+    CHECK(tf.selectedText() == "hello");
+    CHECK(changes.empty());
+}
+
+TEST_CASE("tabs become spaces and other control characters are dropped") {
+    Fixture f;
+    f.tf.setText("a\tb\x01" "c\x7F" "d\xC2\x85" "e");
+    CHECK(f.tf.text() == "a bcde");
+    f.focusByClick();
+    f.platform.clipboard = "\t\x1B[x";
+    f.key(Key::V, ctrl());
+    CHECK(f.tf.text() == "a bcde [x");
+    f.type("\x07y");
+    CHECK(f.tf.text() == "a bcde [xy");
+}
+
+TEST_CASE("typing in a click-focused field does not show the focus ring") {
+    Fixture f("ab");
+    f.focusByClick();
+    REQUIRE(f.tf.hasFocus());
+    for (Key k : {Key::Space, Key::Left, Key::Right, Key::Enter}) {
+        f.key(k);
+        CHECK_FALSE(f.win.focusVisible());
+    }
+    f.key(Key::Tab);  // navigation still shows it
+    CHECK(f.other.hasFocus());
+    CHECK(f.win.focusVisible());
+}
+
+TEST_CASE("pasting nothing or the selected text itself is no edit") {
+    Fixture f("abc");
+    f.focusByClick();
+    f.tf.setSelection(0, 2);
+    f.platform.clipboard = "";
+    f.key(Key::V, ctrl());
+    CHECK(f.tf.text() == "abc");
+    CHECK(f.tf.selectedText() == "ab");
+    f.platform.clipboard = "ab";
+    f.key(Key::V, ctrl());
+    CHECK(f.tf.text() == "abc");
+    CHECK(f.tf.caret() == 2);
+    CHECK(f.tf.anchor() == 2);
+    CHECK(f.changes.empty());
+    f.key(Key::Z, ctrl());  // nothing to undo
+    CHECK(f.tf.text() == "abc");
+}
+
+TEST_CASE("a repeated Enter does not submit again") {
+    Fixture f("go");
+    int submits = 0;
+    f.tf.onSubmit([&](const std::string&) { ++submits; });
+    f.focusByClick();
+    f.key(Key::Enter);
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Enter, true, true});
+    f.ctx.update(0);
+    CHECK(submits == 1);
+}
+
+TEST_CASE("shortcuts with Alt held (AltGr) do nothing") {
+    Fixture f("abc");
+    f.focusByClick();
+    f.platform.clipboard = "zz";
+    const wb::Modifiers altGr{.ctrl = true, .alt = true};
+    for (Key k : {Key::A, Key::V, Key::X, Key::Z}) f.key(k, altGr);
+    CHECK(f.tf.text() == "abc");
+    CHECK(f.tf.selectedText().empty());
+    CHECK(f.changes.empty());
+}
+
+namespace {
+// Caret stops at every code point except before U+1161 (a Hangul vowel jamo) that follows a
+// leading consonant U+1100: the two form one cluster.
+struct JamoFont : wb::MonoTestFont {
+    std::vector<wb::CaretStop> caretStops(std::string_view s, std::string_view family, float size,
+                                          float scale) override {
+        auto all = MonoTestFont::caretStops(s, family, size, scale);
+        std::vector<wb::CaretStop> out;
+        for (const auto& st : all)
+            if (!(st.byte >= 3 && s.substr(st.byte, 3) == "\xE1\x85\xA1" &&
+                  s.substr(st.byte - 3, 3) == "\xE1\x84\x80"))
+                out.push_back(st);
+        return out;
+    }
+};
+}  // namespace
+
+TEST_CASE("the caret is snapped to a stop after a deletion joins two clusters") {
+    Fixture f;
+    f.ctx.setFontProvider(std::make_unique<JamoFont>());
+    f.tf.setText("\xE1\x84\x80" "a" "\xE1\x85\xA1");  // L, a, V: four stops
+    f.focusByClick();
+    f.tf.setSelection(3, 3);  // after L
+    f.key(Key::Delete);       // L V: one cluster, stops 0 and 6
+    CHECK(f.tf.text() == "\xE1\x84\x80\xE1\x85\xA1");
+    CHECK(f.tf.caret() == 0);
+    CHECK(f.tf.anchor() == 0);
+}
+
+TEST_CASE("the text is clipped to the content box") {
+    Fixture f(std::string(40, 'w'));
+    f.ctx.update(0);
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    const float s = f.ctx.userScale() * f.win.dpiScale();
+    const wb::Rect content = f.tf.bounds().inset(f.tf.style().padding);
+    const std::uint32_t fg = f.tf.style().foreground.packABGR();
+    bool sawText = false;
+    for (const auto& cmd : dl.commands) {
+        if (cmd.effect == wb::Effect::Solid || cmd.effect == wb::Effect::Shadow) continue;
+        bool ours = false;
+        for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i)
+            ours |= dl.vertices[dl.indices[i]].color == fg && dl.vertices[dl.indices[i]].pos.y < (content.y + content.h) * s;
+        if (!ours) continue;
+        sawText = true;
+        CHECK(cmd.clip.x >= content.x * s - 0.01f);
+        CHECK(cmd.clip.x + cmd.clip.w <= (content.x + content.w) * s + 0.01f);
+    }
+    CHECK(sawText);
+}
+
+TEST_CASE("a tap on a second text field asks the platform for text input again") {
+    Fixture f;
+    auto& second = f.col.add<wb::TextField>();
+    second.layout().crossAlign = wb::Align::Start;
+    f.ctx.update(0);
+    f.focusByClick();
+    REQUIRE(f.platform.textInput.size() == 1);
+    const wb::Vec2 at = second.bounds().center();
+    f.ptr(PointerAction::Down, at);
+    f.ptr(PointerAction::Up, at);
+    REQUIRE(second.hasFocus());
+    CHECK(f.platform.textInput.size() == 2);
+    CHECK(f.platform.textInput.back().second);
+}

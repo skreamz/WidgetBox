@@ -3,6 +3,7 @@
 #include <cmath>
 #include <optional>
 #include <type_traits>
+#include <variant>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/popup.hpp"
@@ -200,7 +201,11 @@ bool isPopupDismissInput(const Event& e) {
 
 void Window::routeKeyboard(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();
-    if (isNavigationInput(e)) setFocusVisible(true);
+    // In a text-input widget, Space, Enter and the arrows edit or move the caret: they show the
+    // focus ring only when they navigate (nothing consumed them).
+    const bool navigation = isNavigationInput(e);
+    const bool typing = focused_ && focused_->acceptsTextInput() && std::holds_alternative<KeyEvent>(e);
+    if (navigation && !typing) setFocusVisible(true);
     if (isPopupDismissInput(e)) {
         if (Popup* top = topDismissiblePopup()) {
             top->close();
@@ -208,6 +213,7 @@ void Window::routeKeyboard(const Event& e) {
         }
     }
     if (focused_ && dispatch(focused_, e)) return;
+    if (navigation && typing) setFocusVisible(true);
     // Built-in navigation and activation: key-down and gamepad-down only.
     bool tab = false, backwards = false, activate = false, back = false;
     std::optional<Vec2> dir;

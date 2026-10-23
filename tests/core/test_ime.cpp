@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "test_support.hpp"
@@ -398,5 +399,42 @@ TEST_CASE("a deferred error wins over a throwing setTextInputArea") {
     ctx.post([&] { ctx.destroyWindow(extra); });  // deferred: its error is stored, then rethrown
     CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
     CHECK_THROWS_AS(ctx.update(0), std::logic_error);  // the area goes out on the next update
+    ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("setPlatform during a composition drops it, so keys work again") {
+    Fixture f("abc");
+    f.focusByClick();
+    f.compose("ka");
+    wb::test::FakePlatform second;
+    f.ctx.setPlatform(&second);
+    f.send(wb::KeyEvent{wb::Key::Home, true});
+    CHECK(f.tf.caret() == 0);
+    CHECK(f.tf.text() == "abc");
+    CHECK(f.glyphQuads() == 3 + kOther);  // no preedit drawn
+    f.ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("Escape, PageUp and PageDown bubble during a composition") {
+    struct Sink : wb::Column {
+        std::vector<wb::Key> keys;
+        bool handleEvent(const wb::Event& e) override {
+            if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down) keys.push_back(k->key);
+            return false;
+        }
+    };
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    auto& win = ctx.createWindow({.size{400, 200}});
+    auto& sink = win.root().add<Sink>();
+    auto& tf = sink.add<wb::TextField>("ab");
+    ctx.update(0);
+    tf.focus();
+    ctx.queueEvent(win.id(), wb::TextEditingEvent{"x", -1, -1});
+    for (wb::Key k : {wb::Key::Escape, wb::Key::PageUp, wb::Key::PageDown, wb::Key::Home})
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true});
+    ctx.update(0);
+    CHECK(sink.keys == std::vector<wb::Key>{wb::Key::Escape, wb::Key::PageUp, wb::Key::PageDown});
     ctx.setPlatform(nullptr);
 }

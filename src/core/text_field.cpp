@@ -19,14 +19,17 @@ namespace {
 constexpr float kCaretWidth = 1;  // layout units (at least 1 px when painted)
 constexpr std::array<std::string_view, 2> kParts{"selection", "placeholder"};
 
-// CR and LF become spaces; every byte that does not start a valid sequence becomes U+FFFD.
+// CR, LF and tab become spaces, the other control characters (Cc: U+0000..U+001F and
+// U+007F..U+009F) are dropped, and every byte that does not start a valid sequence becomes
+// U+FFFD.
 std::string clean(std::string_view in) {
     std::string out;
     out.reserve(in.size());
     for (std::size_t i = 0; i < in.size();) {
         const std::size_t start = i;
         const char32_t cp = detail::decodeUtf8(in, i);
-        if (cp == U'\r' || cp == U'\n') out += ' ';
+        if (cp == U'\r' || cp == U'\n' || cp == U'\t') out += ' ';
+        else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) continue;
         else if (cp == 0xFFFD && i - start == 1) out += "\xEF\xBF\xBD";
         else out.append(in.substr(start, i - start));
     }
@@ -450,6 +453,7 @@ bool TextField::handleEvent(const Event& e) {
     }
     if (auto* t = std::get_if<TextEditingEvent>(&e)) {
         if (!hasFocus()) return false;
+        if (preedit_.empty() && t->utf8.empty()) return true;  // no composition to end
         // A new composition ends the typing run, so its commit is an undo step of its own.
         if (preedit_.empty()) lastEdit_ = EditKind::Idle;
         preedit_ = clean(t->utf8);
@@ -482,7 +486,8 @@ bool TextField::handleKey(const KeyEvent& k) {
         default: return true;
         }
     }
-    const bool shortcut = k.mods.ctrl || k.mods.super;
+    // Ctrl+Alt is AltGr on Windows layouts: those keys type text, never a shortcut.
+    const bool shortcut = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
     const bool shift = k.mods.shift;
     const auto& s = stops();
     const std::size_t i = stopIndex(caret_);
@@ -514,7 +519,9 @@ bool TextField::handleKey(const KeyEvent& k) {
             pushUndo(EditKind::Other);
             text_.erase(std::min(from, to), std::max(from, to) - std::min(from, to));
             ++textRevision_;
-            caret_ = anchor_ = std::min(from, to);
+            // The erase may join the clusters on either side (a vowel jamo after a leading
+            // consonant), so the old offset need not be a stop any more.
+            caret_ = anchor_ = snapBack(std::min(from, to));
             lastEdit_ = EditKind::Other;
             ensureCaretVisible();
             restartBlink();
@@ -526,6 +533,7 @@ bool TextField::handleKey(const KeyEvent& k) {
         return true;
     }
     case Key::Enter: {
+        if (k.repeat) return true;  // a held Enter submits once
         const std::string now = text_;
         submitted.emit(now);
         return true;
@@ -537,7 +545,8 @@ bool TextField::handleKey(const KeyEvent& k) {
         if (shortcut) copy();
         return true;
     case Key::X:
-        if (shortcut && selection) {
+        // Without a platform there is no clipboard: cutting would only delete.
+        if (shortcut && selection && context() && context()->platform()) {
             copy();
             replaceSelection({}, EditKind::Other);
         }
@@ -545,7 +554,12 @@ bool TextField::handleKey(const KeyEvent& k) {
     case Key::V:
         if (shortcut) {
             Context* c = context();
-            if (c && c->platform()) replaceSelection(clean(c->platform()->clipboardText()), EditKind::Other);
+            if (!c || !c->platform()) return true;
+            const std::string in = clean(c->platform()->clipboardText());
+            // Nothing to paste, or the selection itself: no edit (the caret goes after it).
+            if (in.empty()) return true;
+            if (in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
+            else replaceSelection(in, EditKind::Other);
         }
         return true;
     case Key::Z:

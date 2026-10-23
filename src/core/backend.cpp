@@ -70,6 +70,13 @@ void Context::setPlatform(PlatformBackend* p) {
             try { p->setTextInput(w->id_, true); } catch (...) {}
         }
     }
+    // A composition in progress died with the old platform's text input: tell each focused
+    // text-input widget (an empty TextEditingEvent ends a composition), or it would keep
+    // waiting for the input method. Handlers run in a dispatch scope; their removals wait.
+    DispatchGuard guard(*this);
+    auto wins = windowPtrs_;
+    for (Window* w : wins)
+        if (w->textInputActive_ && w->focused_) Window::dispatch(w->focused_, TextEditingEvent{});
 }
 
 TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pixels) {

@@ -25,16 +25,20 @@ namespace wb {
 // between clusters); movement is in logical (byte) order. The text scrolls horizontally to keep
 // the caret inside the content box.
 //
-// Text: setText and pasted text have CR and LF turned into spaces and invalid UTF-8 replaced by
-// U+FFFD; typed text (TextInputEvent) is cleaned the same way.
+// Text: setText and pasted text have CR, LF and tab turned into spaces, the other control
+// characters (U+0000..U+001F, U+007F..U+009F) dropped and invalid UTF-8 replaced by U+FFFD;
+// typed text (TextInputEvent) is cleaned the same way.
 //
-// Keys (while focused; the shortcut modifier is ctrl or super/Cmd):
+// Keys (while focused; the shortcut modifier is ctrl or super/Cmd, without alt: ctrl+alt is
+// AltGr, which types text):
 // - Left/Right move one stop (the shortcut: one word), Home/End to the ends; Shift extends the
 //   selection. Without Shift, Left/Right on a selection collapse it to its start/end.
 // - Backspace/Delete remove the selection, else one stop (the shortcut: one word).
 // - Shortcut+A selects all; +C copies, +X cuts and +V pastes through the context's
-//   PlatformBackend clipboard (nothing without a platform); +Z undoes, +Shift+Z redoes.
-// - Enter emits `submitted` and inserts nothing.
+//   PlatformBackend clipboard (without a platform none of the three does anything); +Z undoes,
+//   +Shift+Z redoes. Pasting empty text, or exactly the selected text, is no edit (the latter
+//   moves the caret to the selection's end).
+// - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
 // - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
 //   navigates). Gamepad input is not consumed either.
 // Undo keeps kUndoLimit steps; a run of consecutive typed insertions is one step. Any other edit,
@@ -59,7 +63,10 @@ namespace wb {
 // of its own) clear it. Blur and a press in the field abandon it: the preedit is cleared and the
 // platform is told to drop the composition (PlatformBackend::clearComposition). While composing,
 // keys belong to the input method: every key-down is consumed without effect except Tab,
-// Escape, Back, PageUp and PageDown, which bubble as usual.
+// Escape, Back, PageUp and PageDown, which bubble as usual. Escape and Back reach the field only
+// when no dismissible popup is open: otherwise the window closes the topmost one first (so
+// Escape while composing in a field inside a dismissible popup closes the popup, and blur then
+// drops the composition). Context::setPlatform ends a composition (an empty TextEditingEvent).
 //
 // While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
 // glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it

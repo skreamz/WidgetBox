@@ -91,7 +91,8 @@ public:
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
     // Whether the focus ring should show (CSS :focus-visible). Initially false. Keyboard and
-    // gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it; any
+    // gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it, except a
+    // key that a focused text-input widget consumes (typing a space, moving the caret); any
     // pointer Down clears it; programmatic Widget::focus() leaves it unchanged.
     bool focusVisible() const { return focusVisible_; }
     // When true, paintWindow fills the window with the theme background (default false).
@@ -386,7 +387,9 @@ public:
     // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
     // accepts it) moves too: setTextInput(id, false) on the old platform, then (id, true) on the
     // new one, with exceptions swallowed; the next update() sends the new platform the caret
-    // rectangle. The same platform is a no-op.
+    // rectangle. Then each window's focused text-input widget is sent an empty
+    // TextEditingEvent (bubbling as usual, inside a dispatch scope): a composition in progress
+    // ended with the old platform's input method. The same platform is a no-op.
     // The old platform must still be alive when setPlatform is called: it is called for each
     // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     void setRenderer(RendererBackend* r);
