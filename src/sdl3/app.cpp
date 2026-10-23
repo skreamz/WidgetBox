@@ -590,6 +590,17 @@ ThemeFile& App::loadTheme(std::string path, ThemeFileOptions options) {
   return ref;
 }
 
+bool App::unloadTheme(ThemeFile& file) {
+  auto& files = impl_->themeFiles;
+  const auto it = std::find_if(files.begin(), files.end(), [&](const auto& f) { return f.get() == &file; });
+  if (it == files.end()) return false;
+  // Before the textures go: setTheme re-resolves every widget at once.
+  if (&impl_->ctx->theme() == file.theme().get()) impl_->ctx->setTheme(nullptr);
+  const std::unique_ptr<ThemeFile> owned = std::move(*it);
+  files.erase(it);
+  return true;
+}
+
 sdl3::Platform& App::platform() { return *impl_->platform; }
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
 std::uint64_t App::frameCount() const { return impl_->frames; }

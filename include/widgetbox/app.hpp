@@ -201,9 +201,17 @@ public:
     // Every diagnostic is logged (SDL_LogError for an Error, SDL_LogWarn for a Warning, in
     // SDL_LOG_CATEGORY_APPLICATION, as ThemeDiagnostic::format()), then options.onDiagnostics is
     // called if set. On phones (mobile()) watch is forced off: there is no hot reload.
-    // The App owns the ThemeFile for its whole life and destroys it right before the Context.
+    // The App owns the ThemeFile until unloadTheme, or destroys it right before the Context.
     // Each call loads another file; the last one loaded is the Context's theme.
     ThemeFile& loadTheme(std::string path, ThemeFileOptions options = {});
+    // Removes a ThemeFile that loadTheme returned and destroys it: its poll timer is cancelled
+    // and its textures are destroyed. If its theme is the Context's theme, the Context first
+    // gets the default theme (themes::dark(), as Context::setTheme(nullptr)); set another theme
+    // first to choose. A widget scoped with Widget::setTheme(file.theme()) keeps that theme,
+    // whose skins then name destroyed textures (they draw nothing): replace it first. Returns
+    // false, doing nothing, when `file` is not one this App owns. May be called from the file's
+    // own `reloaded` slots and onDiagnostics (`file` is destroyed on return).
+    bool unloadTheme(ThemeFile& file);
 
     sdl3::Platform& platform();
     // Null when headless.

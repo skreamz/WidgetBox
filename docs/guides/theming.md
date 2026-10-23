@@ -1,6 +1,6 @@
 # Theming WidgetBox
 
-This guide covers how a widget gets its look: tokens, rules, parts and states, the `.wbtheme` file format, skins and images, hot reload and the lifetime rules of a loaded theme file. The headers are the reference: `widgetbox/theme.hpp` (`Theme`, `Style`, `StylePatch`, `Selector`, `themes::`), `widgetbox/theme_file.hpp` (`parseTheme`, `ThemeFile`), `widgetbox/image.hpp` (`decodeImage`, `ImageAsset`) and `widgetbox/app.hpp` (`App::loadTheme`). The working example is `examples/theme_switcher/`, whose `themes/*.wbtheme` files spell out every built-in rule.
+This guide covers how a widget gets its look: tokens, rules, parts and states, the `.wbtheme` file format, skins and images, hot reload and the lifetime rules of a loaded theme file. The headers are the reference: `widgetbox/theme.hpp` (`Theme`, `Style`, `StylePatch`, `Selector`, `themes::`), `widgetbox/theme_file.hpp` (`parseTheme`, `ThemeFile`), `widgetbox/image.hpp` (`decodeImage`, `ImageAsset`) and `widgetbox/app.hpp` (`App::loadTheme`, `App::unloadTheme`). The working example is `examples/theme_switcher/`, whose `themes/*.wbtheme` files spell out every built-in rule.
 
 All lengths in a theme (radii, padding, borders, font sizes, shadows) are layout units, which the UI scale and the display scale multiply into pixels. Times are seconds.
 
@@ -238,7 +238,7 @@ if (std::optional<std::string> svg = wb::sdl3::readFile(dir + "/logo.svg"))
 
 An `ImageAsset` owns its texture: destroy it before its `Context`.
 
-**The host loader.** `ThemeFileOptions::loadImage` (`ImageLoader`: `std::optional<DecodedImage>(const std::string& path)`) replaces decoding for theme images. It gets the joined path, so a host can read images from its own packaging. Change detection still hashes each image path through `ThemeFileOptions::read`: if `read` cannot open a path your loader resolves, that image is not watched, and edits to it need `ThemeFile::reload()`.
+**The host loader.** `ThemeFileOptions::imageLoader` (`ImageLoader`: `std::optional<DecodedImage>(const std::string& path)`) replaces decoding for theme images. It gets the joined path, so a host can read images from its own packaging. Change detection still hashes each image path through `ThemeFileOptions::read`: if `read` cannot open a path your loader resolves, that image is not watched, and edits to it need `ThemeFile::reload()`.
 
 **Limits and trust.**
 
@@ -257,7 +257,7 @@ An `ImageAsset` owns its texture: destroy it before its `Context`.
 wb::ThemeFile& file = app.loadTheme("themes/dark.wbtheme");
 ```
 
-`App::loadTheme` creates a `ThemeFile`, makes its theme the Context's theme, and keeps the file alive for the App's life. With `watch` on (the default), saving the file, an import, an image or a font updates the running app, 0.25 to 0.5 s after the save. The ThemeFile does not use OS file notifications: a Context timer **polls the content** every `pollSeconds` (default 0.25), so it works the same on every desktop.
+`App::loadTheme` creates a `ThemeFile`, makes its theme the Context's theme, and keeps the file alive until `App::unloadTheme(file)` or the App's end. `unloadTheme` destroys the file (its poll timer and textures); if its theme was the Context's theme, the Context falls back to `themes::dark()`, so set another theme first to choose. With `watch` on (the default), saving the file, an import, an image or a font updates the running app, 0.25 to 0.5 s after the save. The ThemeFile does not use OS file notifications: a Context timer **polls the content** every `pollSeconds` (default 0.25), so it works the same on every desktop.
 
 **How a poll works.** `poll()` reads every file the last parse read (the root, its imports, its images and its fonts; after a failed parse, also the last good parse's files, so a fix to either the new import or the old one is seen) and hashes the bytes (FNV-1a 64; a missing file has its own value). A changed set is applied only once the **same** set has been seen on two consecutive polls (the stability rule), so a half-saved file is never applied, and the parse then uses exactly the bytes that poll read.
 
@@ -286,6 +286,6 @@ A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in pl
 ## 9. ThemeFile lifetime rules
 
 - `ThemeFile::theme()` returns one `std::shared_ptr<Theme>` for the ThemeFile's whole life.
-- **Destroy a ThemeFile before its Context**, and render no frame afterwards while widgets still use its theme: the theme then names destroyed textures, which draw nothing. A ThemeFile owns the textures its skins use. `wb::App` destroys its ThemeFiles right before its Context, so a `ThemeFile&` from `App::loadTheme` is valid until the App is destroyed.
-- A ThemeFile may be destroyed from its own `reloaded` slots and from `onDiagnostics`. The other callbacks (`read`, `loadImage`, `loadFont`) must not destroy it or call `reload()` or `poll()`.
+- **Destroy a ThemeFile before its Context**, and render no frame afterwards while widgets still use its theme: the theme then names destroyed textures, which draw nothing. A ThemeFile owns the textures its skins use. `wb::App` destroys its ThemeFiles right before its Context, so a `ThemeFile&` from `App::loadTheme` is valid until `App::unloadTheme` destroys it or the App is destroyed. A widget scoped with `Widget::setTheme(file.theme())` must get another theme before `unloadTheme`.
+- A ThemeFile may be destroyed from its own `reloaded` slots and from `onDiagnostics`. The other callbacks (`read`, `imageLoader`, `loadFont`) must not destroy it or call `reload()` or `poll()`.
 - UI thread only. `parseTheme` itself touches no Context and no files except through its `read` and `resolveImage` options.

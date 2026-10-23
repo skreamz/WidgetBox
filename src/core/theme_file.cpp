@@ -244,7 +244,7 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
             const std::optional<std::string>& bytes = read(p);
             try {
                 std::optional<DecodedImage> img;
-                if (options_.loadImage) img = options_.loadImage(p);
+                if (options_.imageLoader) img = options_.imageLoader(p);
                 else if (bytes) img = decodeImage(asBytes(*bytes));
                 if (!img) return std::nullopt;
                 ImageAsset asset(ctx_, *img);

@@ -128,7 +128,7 @@ struct ThemeFileOptions {
     // Replaces decoding for theme images: gets the joined path. Empty means decodeImage over
     // `read`. Change detection still hashes each image path through `read`, so an image the
     // host loader finds but `read` cannot open is not watched (edits to it need reload()).
-    ImageLoader loadImage{};
+    ImageLoader imageLoader{};
     // Registers an @font: the family, the joined path and the file's bytes. Called once per
     // (family, path) for the ThemeFile's life. Empty: each @font gives the Warning
     // "fonts need a loader: '<path>' is not loaded".
@@ -164,7 +164,7 @@ struct ThemeFileOptions {
 // A failed parse keeps the previous theme, sets ok() false and reports through onDiagnostics
 // (once per distinct content). Polling never re-parses content it already parsed.
 //
-// A read, loadImage or loadFont callback that throws is caught: the file counts as unreadable
+// A read, imageLoader or loadFont callback that throws is caught: the file counts as unreadable
 // (or the image or font as not loaded) and the parse gets the Error "... threw: <what()>", so
 // the theme is not applied. Its hashes are still recorded, so the poll timer does not retry
 // the same content. Inside poll() a throwing read counts as a missing file. No exception from

@@ -217,3 +217,50 @@ TEST_CASE("App::loadTheme passes maxFileBytes to its reader") {
   ThemeFile& big = app.loadTheme(path);
   CHECK(big.ok());
 }
+
+TEST_CASE("App::unloadTheme destroys a loaded theme file and resets the context theme it held") {
+  OffscreenDriver offscreen;
+  const std::string pathA = test::scratchPath("unload-a.wbtheme");
+  const std::string pathB = test::scratchPath("unload-b.wbtheme");
+  writeFile(pathA, "@base dark; Button { radius: 3; }");
+  writeFile(pathB, "@base light; Button { radius: 5; }");
+  App app(AppOptions{.headless = true});
+  auto& b = app.window().root().add<Button>("x");
+  ThemeFile& a = app.loadTheme(pathA);
+  ThemeFile& second = app.loadTheme(pathB);
+  app.context().update(0);
+  CHECK(b.style().radius == 5);
+
+  // Not the Context's theme: the Context keeps its theme.
+  CHECK(app.unloadTheme(a));
+  CHECK(&app.context().theme() == second.theme().get());
+  REQUIRE(app.context().timeUntilNextTimer());  // the other file still polls
+
+  // The Context's theme: it falls back to the default (themes::dark()).
+  const std::shared_ptr<Theme> kept = second.theme();
+  CHECK(app.unloadTheme(second));
+  CHECK(&app.context().theme() == themes::dark().get());
+  CHECK_FALSE(app.context().timeUntilNextTimer());  // both poll timers cancelled
+  app.context().update(0);
+  CHECK(b.style().radius == themes::dark()->resolve("Button", "", 0).radius);
+
+  // A file the App does not own (or no longer owns) is left alone.
+  Context other;
+  ThemeFile foreign(other, pathA, {.watch = false});
+  CHECK_FALSE(app.unloadTheme(foreign));
+  CHECK(kept.use_count() == 1);  // the ThemeFile's reference is gone
+}
+
+TEST_CASE("App::unloadTheme may run from the file's own reloaded slot") {
+  OffscreenDriver offscreen;
+  const std::string path = test::scratchPath("unload-self.wbtheme");
+  writeFile(path, "@base dark; Button { radius: 3; }");
+  App app(AppOptions{.headless = true});
+  ThemeFile& file = app.loadTheme(path);
+  bool unloaded = false;
+  file.reloaded.connect([&] { unloaded = app.unloadTheme(file); });
+  writeFile(path, "@base dark; Button { radius: 4; }");
+  for (int i = 0; i < 4 && !unloaded; ++i) app.context().update(0.25);
+  CHECK(unloaded);
+  CHECK_FALSE(app.context().timeUntilNextTimer());
+}

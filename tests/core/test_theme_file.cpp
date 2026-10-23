@@ -477,7 +477,7 @@ TEST_CASE("a host image loader is used, and its paths are still watched through 
     files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
     std::vector<std::string> loaded;
     auto opts = optionsFor(files);
-    opts.loadImage = [&](const std::string& path) -> std::optional<wb::DecodedImage> {
+    opts.imageLoader = [&](const std::string& path) -> std::optional<wb::DecodedImage> {
         loaded.push_back(path);
         wb::DecodedImage img;
         img.width = img.height = 2;
@@ -889,7 +889,7 @@ TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes ar
     files["skin.png"] = "PNG";
     files["img.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
     auto iopts = optionsFor(files);
-    iopts.loadImage = [](const std::string&) -> std::optional<wb::DecodedImage> {
+    iopts.imageLoader = [](const std::string&) -> std::optional<wb::DecodedImage> {
         throw std::runtime_error("bad image");
     };
     std::optional<wb::ThemeFile> g;
