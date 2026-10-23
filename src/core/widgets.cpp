@@ -3,18 +3,12 @@
 #include <algorithm>
 #include <cmath>
 
+#include "layout_detail.hpp"
+#include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
-
-namespace {
-// The style's family, else the theme's token family.
-std::string_view fontFamilyOf(const Widget& w) {
-    const std::string& f = w.style().fontFamily;
-    return f.empty() ? std::string_view{w.theme().tokens().fontFamily} : std::string_view{f};
-}
-}  // namespace
 
 Size Panel::measure(Size available) {
     padding_ = style().padding;
@@ -50,57 +44,35 @@ Label& Label::setElide(bool on) {
 }
 
 Size Label::measure(Size available) {
-    Context* ctx = context();
-    if (!ctx) return {0, 0};
+    if (!context()) return {0, 0};
     const Style& s = style();
-    float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
     TextOptions opts;
     if ((wrap_ || elide_) && std::isfinite(available.w)) {
         opts.maxWidth = std::max(0.f, available.w - s.padding.left - s.padding.right);
         opts.wrap = wrap_;
         opts.elide = elide_ && !wrap_;
     }
-    Size t = ctx->fonts().measure(text_, fontFamilyOf(*this), s.fontSize, scale, opts);
+    Size t = detail::measureText(*this, text_, opts);
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
 }
 
 void Label::paintContent(Painter& p) {
-    Context* ctx = context();
-    const Style& s = style();
-    Color color = textColor();
-    if (!ctx || text_.empty() || color.a == 0) return;
-    Rect content = bounds().inset(s.padding);
+    Rect content = bounds().inset(style().padding);
     TextOptions opts;
     if (wrap_ || elide_) {
         opts.maxWidth = std::max(0.f, content.w);
         opts.wrap = wrap_;
         opts.elide = elide_ && !wrap_;
     }
-    GlyphRun run = ctx->fonts().shape(text_, fontFamilyOf(*this), s.fontSize, p.scale(), opts);
-    Vec2 origin{content.x, content.y + (content.h - run.size.h) * 0.5f};
-    constexpr float kEps = 1e-3f;
-    bool overflow = run.size.w > content.w + kEps || run.size.h > content.h + kEps;
-    if (overflow) p.pushClip(bounds());
-    p.glyphRun(run, origin, color);
-    if (overflow) p.popClip();
+    // An overflowing run clips to the bounds, not the content box.
+    detail::paintText(p, *this, text_, content, textColor(), opts, Align::Start, bounds());
 }
 
 Color Label::textColor() const { return style().foreground; }
 
 namespace {
-// Paints in its parent's foreground, so the text follows the Button's state.
-class ButtonLabel final : public Label {
-public:
-    using Label::Label;
-
-protected:
-    Color textColor() const override { return parent() ? parent()->style().foreground : Label::textColor(); }
-};
+constexpr float kButtonGap = 6;  // between a Button's icons and its text
 }  // namespace
-
-Button::Button(std::string text) : label_(&add<ButtonLabel>(std::move(text))) {
-    label_->setHitTestVisible(false);
-}
 
 Button& Button::onClick(std::function<void()> fn) {
     clicked.connect(std::move(fn));
@@ -108,21 +80,128 @@ Button& Button::onClick(std::function<void()> fn) {
 }
 
 Button& Button::setText(std::string t) {
-    label_->setText(std::move(t));
+    text_ = std::move(t);
+    invalidateLayout();
+    invalidatePaint();
     return *this;
 }
 
 Size Button::measure(Size available) {
     const Insets pad = style().padding;
-    Size inner{std::max(0.f, available.w - pad.left - pad.right),
-               std::max(0.f, available.h - pad.top - pad.bottom)};
-    Size l = label_->measure(inner);
-    return {l.w + pad.left + pad.right, l.h + pad.top + pad.bottom};
+    const Size inner{std::max(0.f, available.w - pad.left - pad.right),
+                     std::max(0.f, available.h - pad.top - pad.bottom)};
+    float w = 0, h = 0;
+    int items = 0;
+    for (const auto& c : children()) {
+        if (!c->visible()) continue;
+        const Size s = detail::preferredSize(*c, inner);
+        w += s.w;
+        h = std::max(h, s.h);
+        ++items;
+    }
+    if (!context()) return {w + pad.left + pad.right, h + pad.top + pad.bottom};
+    // The text's height counts even when it is empty, so an empty Button keeps a line's height.
+    const Size t = detail::measureText(*this, text_, {});
+    if (!text_.empty()) ++items;
+    w += t.w + kButtonGap * static_cast<float>(std::max(0, items - 1));
+    h = std::max(h, t.h);
+    return {w + pad.left + pad.right, h + pad.top + pad.bottom};
 }
 
 void Button::arrange(Rect r) {
     Widget::arrange(r);
-    label_->arrange(r.inset(style().padding));
+    const Rect content = r.inset(style().padding);
+    float x = content.x;
+    for (const auto& c : children()) {
+        if (!c->visible()) continue;
+        const Size s = detail::preferredSize(*c, {content.w, content.h});
+        // A no-op once set, so a re-layout does not mark the hover dirty.
+        c->setHitTestVisible(false);
+        c->arrange({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
+        x += s.w + kButtonGap;
+    }
+    textBox_ = {x, content.y, std::max(0.f, content.x + content.w - x), content.h};
+}
+
+void Button::paintContent(Painter& p) {
+    detail::paintText(p, *this, text_, textBox_, style().foreground, {});
+}
+
+Spacer::Spacer(float size) : size_(std::isfinite(size) && size > 0 ? size : 0.f) {
+    setHitTestVisible(false);
+    if (size_ == 0) layout().stretch = 1;
+}
+
+Size Spacer::measure(Size) { return {size_, size_}; }
+
+Size Separator::measure(Size) {
+    const float bw = style().borderWidth;
+    const float t = std::isfinite(bw) && bw > 0 ? bw : 0.f;
+    return orientation_ == Orientation::Horizontal ? Size{0, t} : Size{t, 0};
+}
+
+void Separator::paint(Painter& p) {
+    const Style& s = style();
+    if (s.border.a > 0 && !bounds().empty()) p.fillRect(bounds(), s.border);
+}
+
+namespace {
+Size cleanSize(Size s) {
+    auto f = [](float v) { return std::isfinite(v) && v > 0 ? v : 0.f; };
+    return {f(s.w), f(s.h)};
+}
+}  // namespace
+
+Image::Image(TextureId tex, Size natural, Rect uv) : tex_(tex), natural_(cleanSize(natural)), uv_(uv) {}
+
+Image& Image::setTexture(TextureId tex, Size natural, Rect uv) {
+    tex_ = tex;
+    natural_ = cleanSize(natural);
+    uv_ = uv;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+Image& Image::setFit(ImageFit f) {
+    if (fit_ == f) return *this;
+    fit_ = f;
+    invalidatePaint();
+    return *this;
+}
+
+Image& Image::setTint(Color c) {
+    tint_ = c;
+    invalidatePaint();
+    return *this;
+}
+
+Size Image::measure(Size) {
+    const Insets pad = style().padding;
+    return {natural_.w + pad.left + pad.right, natural_.h + pad.top + pad.bottom};
+}
+
+void Image::paintContent(Painter& p) {
+    const Rect box = bounds().inset(style().padding);
+    if (tex_ == TextureId::Invalid || tint_.a == 0 || box.empty()) return;
+    if (fit_ == ImageFit::Fill) {
+        p.image(tex_, box, uv_, tint_);
+        return;
+    }
+    if (natural_.w <= 0 || natural_.h <= 0) return;
+    // The image's displayed size before cropping.
+    Size shown = natural_;
+    if (fit_ != ImageFit::Natural) {
+        const float kx = box.w / natural_.w, ky = box.h / natural_.h;
+        const float k = fit_ == ImageFit::Contain ? std::min(kx, ky) : std::max(kx, ky);
+        shown = {natural_.w * k, natural_.h * k};
+    }
+    // Whatever is larger than the box is cropped from the uv, centred, never clipped.
+    const Size vis{std::min(shown.w, box.w), std::min(shown.h, box.h)};
+    const float fx = vis.w / shown.w, fy = vis.h / shown.h;
+    const Rect uv{uv_.x + uv_.w * (1 - fx) * 0.5f, uv_.y + uv_.h * (1 - fy) * 0.5f, uv_.w * fx, uv_.h * fy};
+    const Rect dst{box.x + (box.w - vis.w) * 0.5f, box.y + (box.h - vis.h) * 0.5f, vis.w, vis.h};
+    p.image(tex_, dst, uv, tint_);
 }
 
 }  // namespace wb

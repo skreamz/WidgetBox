@@ -1,0 +1,41 @@
+#include "widget_text.hpp"
+
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+
+namespace wb::detail {
+
+std::string_view fontFamilyOf(const Widget& w) {
+    const std::string& f = w.style().fontFamily;
+    return f.empty() ? std::string_view{w.theme().tokens().fontFamily} : std::string_view{f};
+}
+
+Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {
+    Context* ctx = w.context();
+    if (!ctx) return {0, 0};
+    const float scale = ctx->userScale() * (w.window() ? w.window()->dpiScale() : 1.0f);
+    return ctx->fonts().measure(text, fontFamilyOf(w), w.style().fontSize, scale, o);
+}
+
+void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
+               Align h) {
+    paintText(p, w, text, box, c, o, h, box);
+}
+
+void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
+               Align h, Rect overflowClip) {
+    Context* ctx = w.context();
+    if (!ctx || text.empty() || c.a == 0) return;
+    GlyphRun run = ctx->fonts().shape(text, fontFamilyOf(w), w.style().fontSize, p.scale(), o);
+    float x = box.x;
+    if (h == Align::Center) x += (box.w - run.size.w) * 0.5f;
+    else if (h == Align::End) x += box.w - run.size.w;
+    const Vec2 origin{x, box.y + (box.h - run.size.h) * 0.5f};
+    constexpr float kEps = 1e-3f;
+    const bool overflow = run.size.w > box.w + kEps || run.size.h > box.h + kEps;
+    if (overflow) p.pushClip(overflowClip);
+    p.glyphRun(run, origin, c);
+    if (overflow) p.popClip();
+}
+
+}  // namespace wb::detail

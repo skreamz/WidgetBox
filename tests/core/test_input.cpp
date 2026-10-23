@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <vector>
@@ -132,7 +133,7 @@ TEST_CASE("Button: typeName, role, focusable, onClick chains, setText") {
     CHECK(n == 11);
     CHECK(b.clicked.size() == 2);
 }
-TEST_CASE("Button measures label plus padding and lays the label out in its content box") {
+TEST_CASE("Button measures its text plus padding and paints it in its content box") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{400,100}});
     auto& row = w.root().add<wb::Row>();
     auto& b = row.add<wb::Button>("Hello");
@@ -142,20 +143,19 @@ TEST_CASE("Button measures label plus padding and lays the label out in its cont
     REQUIRE(pad.left == 12); REQUIRE(pad.top == 6);
     CHECK(b.bounds().w == doctest::Approx(5 * 0.6f * 14 + 24));
     CHECK(b.bounds().h == doctest::Approx(1.2f * 14 + 12));
-    REQUIRE(b.children().size() == 1);
-    auto& label = *b.children()[0];
-    CHECK(label.typeName() == "Label");
-    CHECK_FALSE(label.hitTestVisible());
-    CHECK(label.bounds().x == doctest::Approx(b.bounds().x + 12));
-    CHECK(label.bounds().y == doctest::Approx(b.bounds().y + 6));
-    CHECK(label.bounds().w == doctest::Approx(5 * 0.6f * 14));
+    CHECK(b.children().empty());
+    // MonoTestFont glyphs have no bearing, so the first glyph quad starts at the content box.
+    auto& dl = ctx.paintWindow(w);
+    auto it = std::ranges::find_if(dl.commands, [](auto& c){ return c.texture == wb::TextureId{1}; });
+    REQUIRE(it != dl.commands.end());
+    CHECK(dl.vertices[dl.indices[it->indexOffset]].pos.x == doctest::Approx(b.bounds().x + 12));
 }
 TEST_CASE("clicking on the Button's label text lands on the Button") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{400,100}});
     int n = 0; auto& b = w.root().add<wb::Row>().add<wb::Button>("Hello");
     b.onClick([&]{ ++n; });
     ctx.update(0);
-    click(ctx, w, b.children()[0]->bounds().center());
+    click(ctx, w, b.bounds().center());
     CHECK(n == 1);
 }
 TEST_CASE("Button label paints in the Button's foreground, following its state") {

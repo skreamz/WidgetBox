@@ -23,6 +23,11 @@ void addRules(Theme& t) {
     t.rule({"Panel"}, {.background = p.surface,
                        .radius = k.radiusMd,
                        .padding = Insets::all(k.spacingUnit * 3)});
+    // A framed group: a border, no fill.
+    t.rule({"Panel", "frame"}, {.background = Color{0, 0, 0, 0},
+                                .border = p.border,
+                                .borderWidth = k.borderWidth});
+    t.rule({"Separator"}, {.border = p.border, .borderWidth = 1.f});
     t.rule({"Button"}, {.background = p.surfaceRaised,
                         .foreground = p.text,
                         .border = p.border,
