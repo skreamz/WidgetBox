@@ -97,8 +97,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // Back arrives as Key::Back. A Back that no widget handles emits Window::backRequested; the App
 // listens on the main window and on every detached window with its own OS window (floating
 // fallback windows get no SDL key events) and calls the onBack handler. With no handler, or one
-// that returns false, it runs the system action: on Android SDL_SendAndroidBackButton() (the
-// activity finishes, then SDL_EVENT_QUIT arrives), elsewhere nothing.
+// that returns false, it runs the system action: on Android SDL_SendAndroidBackButton(), which
+// either finishes the activity (then SDL_EVENT_QUIT arrives) or, on Android 12+ for a root
+// activity, moves the task to the background (then the lifecycle events arrive and the App stays
+// alive); elsewhere nothing.
 //
 // Lifecycle (phones): SDL delivers its lifecycle events only to event watches
 // (SDL_SendAppEvent runs the watches and never queues the event), so the App's event watch

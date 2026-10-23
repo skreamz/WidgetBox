@@ -196,7 +196,7 @@ struct App::Impl {
   void init(AppOptions o) {
     if (envIs("WIDGETBOX_APP_HEADLESS", "1")) o.headless = true;
 #ifdef SDL_PLATFORM_ANDROID
-    // Back arrives as SDLK_AC_BACK instead of finishing the activity; systemBack() finishes it.
+    // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) throwSdlError();

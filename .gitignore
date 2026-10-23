@@ -1,3 +1,6 @@
 build*/
 .cache/
 .superpowers/
+platform/android/.gradle/
+platform/android/local.properties
+platform/android/app/.cxx/

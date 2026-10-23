@@ -102,7 +102,7 @@ int runSmoke(const Flags& flags) {
 
     bool backHandled = false;
     app.onBack([&] {
-        if (backHandled) return false;  // the system action: Android finishes the activity
+        if (backHandled) return false;  // the system action: Android finishes or backgrounds it
         backHandled = true;
         WB_SMOKE_LOG("back handled");
         return true;

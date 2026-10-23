@@ -30,7 +30,8 @@ inline bool countsAsVisible(SDL_WindowFlags flags) {
 }
 
 // The system action for a Back nothing handled: on Android SDL_SendAndroidBackButton() (the
-// activity's default handling: it finishes); a no-op elsewhere.
+// activity's default handling: it finishes, or moves the task to the background on Android 12+);
+// a no-op elsewhere.
 inline void systemBack() {
 #ifdef SDL_PLATFORM_ANDROID
   SDL_SendAndroidBackButton();
