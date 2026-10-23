@@ -35,6 +35,8 @@ enum WidgetState : std::uint8_t {
 };
 
 // Combining flags yields a std::uint8_t mask (as Selector::states takes), never a narrowing int.
+// An integer operand is truncated to its low 8 bits first (Hovered | 256 == Hovered): combine
+// WidgetState values, not arbitrary integers.
 constexpr std::uint8_t operator|(WidgetState a, WidgetState b) {
     return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
 }
@@ -250,7 +252,8 @@ protected:
     bool holdsCapture(const PointerEvent& e) const;
     // Named style parts (for example {"indicator"}), each with its own Style resolved as
     // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
-    // widget's life.
+    // widget's life (a style first resolved in a base constructor, before the derived list
+    // exists, is resolved again on the next access).
     virtual std::span<const std::string_view> styleParts() const { return {}; }
     // The current, animated style of styleParts()[i]. Resolved lazily, like style(), and
     // snapped with it. A state change starts its transition together with the widget's, but
@@ -285,8 +288,10 @@ private:
     void snapStyle() const;
     void snapStyle(const Theme& th) const;
     // Starts a transition when the state changed, then advances it. Returns true while animating.
-    bool updateStyle(float dt);
-    static bool updateStyleTree(Widget& w, float dt);
+    // `th` must be theme().
+    bool updateStyle(float dt, const Theme& th);
+    // `inherited` is the parent's theme() (null: look it up).
+    static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr);
     static void snapStyleTree(const Widget& w);
     // The single destruction path: guard, mark dying, clear the window's focus/hover/capture for the
     // subtree (blurred fires), children first (each detached), emit destroyed, delete.

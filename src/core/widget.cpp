@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstddef>
 #include <optional>
+#include <utility>
 
 #include "widgetbox/context.hpp"
 
@@ -187,7 +188,8 @@ const Style& Widget::style() const {
 }
 
 const Style& Widget::partStyle(std::size_t i) const {
-    if (!style_.resolved) snapStyle();
+    // A style first resolved in a base constructor saw the base's (shorter) part list.
+    if (!style_.resolved || style_.parts.size() != styleParts().size()) snapStyle();
     assert(i < style_.parts.size() && "partStyle index out of range");
     if (i >= style_.parts.size()) return style_.self.current;
     return style_.parts[i].current;
@@ -232,10 +234,9 @@ bool sameLayout(const Style& a, const Style& b) {
 }
 }  // namespace
 
-bool Widget::updateStyle(float dt) {
+bool Widget::updateStyle(float dt, const Theme& th) {
     StyleState& s = style_;
-    const Theme& th = theme();
-    if (!s.resolved) {
+    if (!s.resolved || s.parts.size() != styleParts().size()) {
         snapStyle(th);
         return false;
     }
@@ -251,7 +252,7 @@ bool Widget::updateStyle(float dt) {
         s.self.to = th.resolve(typeName(), tag_, now);
         s.self.animating = true;
         const auto names = styleParts();
-        for (std::size_t i = 0; i < s.parts.size() && i < names.size(); ++i) {
+        for (std::size_t i = 0; i < s.parts.size(); ++i) {
             StyleTrack& p = s.parts[i];
             p.from = p.current;
             p.to = th.resolve(typeName(), tag_, now, names[i]);
@@ -264,15 +265,21 @@ bool Widget::updateStyle(float dt) {
     if (!s.animating) return false;
     s.elapsed += dt;
     bool relayout = false;
-    // Advances one track on its own duration. A non-positive or NaN duration snaps.
+    // Advances one track on its own duration. A non-positive or NaN duration snaps. The layout
+    // fields are compared before the new value replaces the old (no copy of the old style).
     auto advance = [&](StyleTrack& t) {
         if (!t.animating) return;
-        Style old = t.current;
-        float duration = t.to.transitionSeconds;
-        bool done = !(duration > 0.f) || s.elapsed >= duration;
-        t.current = done ? t.to : lerp(t.from, t.to, smoothstep(s.elapsed / duration));
+        const float duration = t.to.transitionSeconds;
+        const bool done = !(duration > 0.f) || s.elapsed >= duration;
+        if (done) {
+            if (!sameLayout(t.current, t.to)) relayout = true;
+            t.current = t.to;
+        } else {
+            Style next = lerp(t.from, t.to, smoothstep(s.elapsed / duration));
+            if (!sameLayout(t.current, next)) relayout = true;
+            t.current = std::move(next);
+        }
         t.animating = !done;
-        if (!sameLayout(old, t.current)) relayout = true;
     };
     advance(s.self);
     bool any = s.self.animating;
@@ -286,9 +293,11 @@ bool Widget::updateStyle(float dt) {
     return s.animating;
 }
 
-bool Widget::updateStyleTree(Widget& w, float dt) {
-    bool animating = w.updateStyle(dt);
-    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt);
+bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
+    // The theme passed down is what theme() would find, without walking the ancestors again.
+    const Theme& th = w.theme_ ? *w.theme_ : inherited && !w.themeSource() ? *inherited : w.theme();
+    bool animating = w.updateStyle(dt, th);
+    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th);
     return animating;
 }
 

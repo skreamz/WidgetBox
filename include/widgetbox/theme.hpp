@@ -100,7 +100,8 @@ struct StylePatch {
 };
 
 // Colors and floats (the focus ring's colour, width and offset included) interpolate (t clamped
-// to [0, 1], NaN-safe); the optionals and fontFamily snap at t >= 0.5.
+// to [0, 1], NaN means 0, as for Color's lerp and ColorMix amounts); the optionals and
+// fontFamily snap at t >= 0.5.
 Style lerp(const Style& a, const Style& b, float t);
 
 struct Selector {

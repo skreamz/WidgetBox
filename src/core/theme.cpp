@@ -8,6 +8,7 @@
 namespace wb {
 
 namespace {
+// The one clamp for mix amounts and lerp factors (as Color's lerp): NaN is 0, infinities clamp.
 float clamp01(float t) { return std::isnan(t) ? 0.f : std::clamp(t, 0.f, 1.f); }
 float mix(float a, float b, float t) { return a + (b - a) * t; }
 Color applyMix(Color c, const std::optional<ColorMix>& m) {
@@ -42,7 +43,7 @@ void StylePatch::applyTo(Style& s) const {
 }
 
 Style lerp(const Style& a, const Style& b, float t) {
-    t = std::isfinite(t) ? std::clamp(t, 0.f, 1.f) : 0.f;
+    t = clamp01(t);
     const Style& snap = t >= 0.5f ? b : a;
     Style r;
     r.background = lerp(a.background, b.background, t);

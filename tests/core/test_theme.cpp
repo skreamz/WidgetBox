@@ -9,12 +9,16 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/theme.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/widgets.hpp"
 
 TEST_CASE("specificity: tag beats type, state beats tag") {
@@ -593,12 +597,62 @@ TEST_CASE("WidgetState on either side of | yields a mask") {
     CHECK((h | dynamicMask) == 5);
 }
 
-TEST_CASE("Role covers the whole widget set") {
+TEST_CASE("each widget reports its own Role") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{100, 100}});
+    auto& root = win.root();
     using R = wb::Role;
-    for (R r : {R::Generic, R::Panel, R::Label, R::Button, R::Window, R::Image, R::Checkbox, R::Radio,
-                R::Slider, R::ProgressBar, R::TextField, R::Dropdown, R::ScrollArea, R::Separator,
-                R::Popup, R::Tooltip})
-        CHECK(static_cast<int>(r) >= 0);
+    const std::vector<std::pair<const wb::Widget*, R>> expected{
+        {&root, R::Window},
+        {&root.add<wb::Widget>(), R::Generic},
+        {&root.add<wb::Panel>(), R::Panel},
+        {&root.add<wb::Label>("l"), R::Label},
+        {&root.add<wb::Button>("b"), R::Button},
+        {&root.add<wb::Image>(wb::TextureId{1}, wb::Size{1, 1}), R::Image},
+        {&root.add<wb::Checkbox>("c"), R::Checkbox},
+        {&root.add<wb::Radio>("r"), R::Radio},
+        {&root.add<wb::Slider>(), R::Slider},
+        {&root.add<wb::ProgressBar>(), R::ProgressBar},
+        {&root.add<wb::TextField>(), R::TextField},
+        {&root.add<wb::Dropdown>(), R::Dropdown},
+        {&root.add<wb::ScrollArea>(), R::ScrollArea},
+        {&root.add<wb::Separator>(), R::Separator},
+        {&win.overlay().add<wb::Popup>(), R::Popup}};
+    std::vector<R> seen;
+    for (const auto& [w, role] : expected) {
+        CAPTURE(w->typeName());
+        CHECK(w->role() == role);
+        CHECK(std::find(seen.begin(), seen.end(), role) == seen.end());
+        seen.push_back(role);
+    }
+}
+
+namespace {
+// A base whose constructor resolves the style before the derived part list exists.
+struct EagerBase : wb::Widget {
+    EagerBase() { (void)style(); }
+    std::string_view typeName() const override { return "Eager"; }
+};
+struct EagerKnob : EagerBase {
+    static constexpr std::array<std::string_view, 1> kParts{"knob"};
+    std::span<const std::string_view> styleParts() const override { return kParts; }
+    const wb::Style& knob() const { return partStyle(0); }
+};
+}  // namespace
+
+TEST_CASE("parts resolve even when the style was first resolved in a base constructor") {
+    wb::Context ctx;
+    auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+    th->rule({"Eager", "", 0, "knob"}, {.background = kRed});
+    th->rule({"Eager", "", wb::Hovered, "knob"}, {.background = kWhite});
+    ctx.setTheme(th);
+    auto& win = ctx.createWindow({.size{100, 100}});
+    auto& k = win.root().add<EagerKnob>();
+    CHECK(k.knob().background == kRed);
+    ctx.update(0);
+    wb::test::setState(k, wb::Hovered);
+    ctx.update(1);
+    CHECK(k.knob().background == kWhite);
 }
 
 namespace {
@@ -684,5 +738,16 @@ TEST_CASE("built-in TextField and Dropdown placeholder and selection parts") {
         CHECK(th->resolve("TextField", "", 0, "selection").background == sel);
         CHECK(th->resolve("TextField", "", 0, "placeholder").foreground == p.textMuted);
         CHECK(th->resolve("Dropdown", "", 0, "placeholder").foreground == p.textMuted);
+    }
+}
+
+TEST_CASE("built-in Checkbox and Radio have a rounded focus ring") {
+    for (bool dark : {true, false}) {
+        auto th = dark ? wb::themes::dark() : wb::themes::light();
+        for (const char* type : {"Checkbox", "Radio"}) {
+            CAPTURE(type);
+            CHECK(th->resolve(type, "", wb::Focused).radius == th->tokens().radiusSm);
+            CHECK(th->resolve(type, "", 0).background.a == 0);  // the radius only shapes the ring
+        }
     }
 }
