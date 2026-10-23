@@ -30,35 +30,35 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - iOS lifecycle: the SDL3 Platform event watch only records background/foreground in an atomic, which processEvent applies later (it must not call Context, or it deadlocks under the post lock). iOS requires GPU work to stop before DID_ENTER_BACKGROUND returns, so 1d needs a synchronous path that stays deadlock-safe, e.g. the watch stops the renderer directly without taking Context locks. → 1d Task 4 (lifecycle is watch-only in SDL 3.4.18: on the owner thread `ctx.suspend`, pause and `waitIdle` before the watch returns; elsewhere the renderer is paused and the event is deferred and woken)
 
 ## 1e: widget set and theme files
-- Text input: SDL3 sends no `SDL_EVENT_TEXT_INPUT` until `SDL_StartTextInput`, and nothing calls `sdl3::Platform::setTextInput` yet. Focus changes (a text widget gaining or losing focus) must drive it through a `PlatformBackend` hook (e.g. `setTextInput(WindowId, bool)`), or text fields never receive text. (hook and SDL implementation → 1d Tasks 2-3; TextField's acceptsTextInput and caret rect stay in 1e)
-- `LayoutParams::preferred` is all-or-nothing (`optional<Size>`): a fixed width with content-sized height is impossible (`{420, 0}` means zero height). Make it per-axis optional, or document it loudly. Found by the 1c hello-world example.
-- **Must fix:** `Button::label_` is a raw pointer, and it dangles if user code removes `children()[0]`. Extra children added to a Button are never arranged.
-- **Must fix, together with ScrollArea:**
+- Text input: SDL3 sends no `SDL_EVENT_TEXT_INPUT` until `SDL_StartTextInput`, and nothing calls `sdl3::Platform::setTextInput` yet. Focus changes (a text widget gaining or losing focus) must drive it through a `PlatformBackend` hook (e.g. `setTextInput(WindowId, bool)`), or text fields never receive text. (hook and SDL implementation → 1d Tasks 2-3; TextField's acceptsTextInput and caret rect stay in 1e) → 1e-1 Task 11 (`acceptsTextInput`), Task 12 (caret rect, `SDL_SetTextInputArea`)
+- `LayoutParams::preferred` is all-or-nothing (`optional<Size>`): a fixed width with content-sized height is impossible (`{420, 0}` means zero height). Make it per-axis optional, or document it loudly. Found by the 1c hello-world example. → 1e-1 Task 2 (`PreferredSize`)
+- **Must fix:** `Button::label_` is a raw pointer, and it dangles if user code removes `children()[0]`. Extra children added to a Button are never arranged. → 1e-1 Task 5 (no internal child; children laid out before the text)
+- **Must fix, together with ScrollArea:** → 1e-1 Task 3 (`visibleBounds`, hover refresh), Task 8 (tests with ScrollArea)
   - Click and hover inside-tests ignore ancestor clips.
   - Hover is not recomputed after hide, disable or a layout move until the next pointer Move.
-- Decide on a relative state-modifier model (an overlay or tint on hover and press) before writing the theme-file grammar.
-- Move focus-ring styling into `Style`.
-- A Theme mutated after `setTheme` is never re-resolved, which hot reload needs.
-- Containers are hit-testable by default, so full-window overlays swallow clicks. Decide this together with popups and tooltips.
-- `nineSlice` uses the whole texture uv, so atlas sub-regions aren't supported.
-- Culling uses bounds only, so shadows and focus rings that reach into the clip get culled.
+- Decide on a relative state-modifier model (an overlay or tint on hover and press) before writing the theme-file grammar. → 1e-1 Task 1 (`ColorMix`); → 1e-2 spells it `mix(color, pct)`
+- Move focus-ring styling into `Style`. → 1e-1 Task 1 (`FocusRing`)
+- A Theme mutated after `setTheme` is never re-resolved, which hot reload needs. → 1e-1 Task 1 (generations; `assign` for hot reload)
+- Containers are hit-testable by default, so full-window overlays swallow clicks. Decide this together with popups and tooltips. → 1e-1 Task 3 (pass-through containers), Task 4 (overlay, Popup), Task 9 (Tooltip)
+- `nineSlice` uses the whole texture uv, so atlas sub-regions aren't supported. → 1e-1 Task 2
+- Culling uses bounds only, so shadows and focus rings that reach into the clip get culled. → 1e-1 Task 2 (`inkBounds`)
 
 ## Layer 2: editor kit
-- A reparent / insert-at-index API (`attach` is private). Docking tear-off and tab reordering need it.
-- Performance:
+- A reparent / insert-at-index API (`attach` is private). Docking tear-off and tab reordering need it. → out of scope for 1e-1: Layer 2
+- Performance: → out of scope for 1e-1: Layer 2
   - `updateStyleTree` is O(N·depth) on every update.
   - Any invalidation re-lays out the whole window.
   - `collectFocusable` calls `removalPending` per node.
   - Signal compaction and `connect` are O(n).
 
 ## Deferred from 1b
-- Full Unicode bidi (UAX #9). Neutrals and digits inside an RTL run reverse with it.
-- SDF/MSDF glyphs for scalable game UI (Layer 3).
-- UAX #14 line breaking. Lines break at spaces and newlines only.
-- Color emoji.
-- Font weights and styles via the theme (1e). Today only family names select a face.
-- A shaped-run cache (Layer 2 performance). Every paint reshapes its text.
-- `nineSlice` atlas sub-regions. Still listed under 1e.
+- Full Unicode bidi (UAX #9). Neutrals and digits inside an RTL run reverse with it. → out of scope for 1e-1 (Layers 2-3), unchanged
+- SDF/MSDF glyphs for scalable game UI (Layer 3). → out of scope for 1e-1 (Layers 2-3), unchanged
+- UAX #14 line breaking. Lines break at spaces and newlines only. → out of scope for 1e-1 (Layers 2-3), unchanged
+- Color emoji. → out of scope for 1e-1 (Layers 2-3), unchanged
+- Font weights and styles via the theme (1e). Today only family names select a face. → 1e-1 Task 1 (`Style::fontFamily`; weights by family name). Real weight axes: out of scope (Layer 3).
+- A shaped-run cache (Layer 2 performance). Every paint reshapes its text. → out of scope for 1e-1 (Layers 2-3), unchanged
+- `nineSlice` atlas sub-regions. Still listed under 1e. → 1e-1 Task 2
 - One `updateTexture` call per rasterized glyph. A backend may want them batched (1c). → 1c-1 Tasks 5, 6
 
 ## Small, whenever convenient
@@ -93,14 +93,14 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Tests for eviction while suspended, and that every texture is still live after an eviction. → 1d Task 4 (`test_suspend.cpp`)
 
 ### 1e (widget set and theme files)
-- TextField needs a caret and hit-test API on `FontProvider`: line ranges, and the caret x for every cluster, including spaces and trailing spaces, which layout drops. Never use `measure(prefix)` for this.
+- TextField needs a caret and hit-test API on `FontProvider`: line ranges, and the caret x for every cluster, including spaces and trailing spaces, which layout drops. Never use `measure(prefix)` for this. → 1e-1 Task 10 (`caretStops`)
   - The HarfBuzz path emits glyphs for interior spaces and MonoTestFont doesn't, so don't rely on either behaviour.
-  - Real tab stops are also needed. Today a tab is a fixed 4 × space advance.
-- Any widget-level GlyphRun cache must be invalidated on atlas eviction. Consider adding a generation counter.
-- Make `maxPages` adaptive. Eviction thrashes when one frame's working set exceeds it.
-- Nine-slice: tests for adjacent cells meeting, shrink, and fractional scales. Borders shift by ±1 px with no uv adjustment.
-- Painter test gaps: SdfText passthrough, the A,B,A page pattern, and a short pages array.
-- `WidgetState | int` yields `int` (asymmetric).
+  - Real tab stops are also needed. Today a tab is a fixed 4 × space advance. → 1e-1 Task 10
+- Any widget-level GlyphRun cache must be invalidated on atlas eviction. Consider adding a generation counter. → 1e-1 Task 10 (`atlasGeneration`; no 1e widget caches runs)
+- Make `maxPages` adaptive. Eviction thrashes when one frame's working set exceeds it. → 1e-1 Task 10
+- Nine-slice: tests for adjacent cells meeting, shrink, and fractional scales. Borders shift by ±1 px with no uv adjustment. → 1e-1 Task 2
+- Painter test gaps: SdfText passthrough, the A,B,A page pattern, and a short pages array. → 1e-1 Task 2
+- `WidgetState | int` yields `int` (asymmetric). → 1e-1 Task 1
 
 ### Small, whenever convenient
 - `-Wno-#warnings` on the test targets has no explanatory comment. → 1c-1 Task 1
@@ -115,4 +115,13 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 ## From Layer 1d (mobile)
 
 ### Later (Layer 4, or a 1d follow-up once a device shows the need)
-- Android activity re-creation ends the app. A configuration change that `configChanges` cannot cover (an overlay or theme-colour change, a display-size change, a SIM swap) re-creates the activity, and SDL 3.4.18 then ends `main` and calls `System.exit(0)` (documented in `docs/guides/mobile.md`, section 3). Evaluate `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` with a re-attach that does not quit (the App keeps running and re-binds the new activity's surface), and adding `density` to `configChanges`.
+- Android activity re-creation ends the app. A configuration change that `configChanges` cannot cover (an overlay or theme-colour change, a display-size change, a SIM swap) re-creates the activity, and SDL 3.4.18 then ends `main` and calls `System.exit(0)` (documented in `docs/guides/mobile.md`, section 3). Evaluate `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` with a re-attach that does not quit (the App keeps running and re-binds the new activity's surface), and adding `density` to `configChanges`. → out of scope for 1e-1: Layer 4
+
+## From the 1e-1 plan (spec items)
+- The Layer 1 widget list (spec §7): Label, Button, Checkbox, Radio, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel/Frame, Spacer/Separator, Tooltip. → 1e-1 Tasks 5-9 and 11 (a frame is a Panel tagged `frame`)
+- An editable ComboBox (spec §7 "Dropdown/ComboBox"). → accepted as Layer 2; the select-only Dropdown (1e-1 Task 9) meets Layer 1
+- Gamepad focus navigation (spec §7). → already met by 1a (D-pad and A); 1e-1 Task 4 adds B to close popups, Task 7 the D-pad on Slider. Sticks and focus maps: Layer 3
+- An IME/composition-aware text field (spec §6.6). → 1e-1 Task 12
+- Theme files with hot reload, the CSS-like grammar and token references (spec §6.7.4). → 1e-2
+- Image decoding (stb_image, nanosvg) and a host loader callback (spec §6.7.3). → 1e-2
+- The theme switcher example update (spec §7 examples). → 1e-2

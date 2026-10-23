@@ -50,6 +50,12 @@ namespace wb {
 //   Widget::focus() then) counts as given by the next Down.
 // - Focus by keyboard or gamepad (focus visible) selects all; a click does not.
 //
+// IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
+// selection (at the caret when there is none), underlined, with the caret at the composition's
+// cursor (its end when unset). It is never part of text(), and `changed` never fires for it.
+// textInputArea() reports the caret inside the preedit. An empty composition, a TextInputEvent
+// (the commit, which then replaces the selection as typing does) and blur clear it.
+//
 // While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
 // glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
 // again. The timer is cancelled on blur (including hide, disable and removal) and in the
@@ -101,7 +107,8 @@ public:
     bool focusable() const override { return true; }
     bool acceptsTextInput() const override { return enabled(); }
     PlatformBackend::Cursor cursor() const override { return PlatformBackend::Cursor::IBeam; }
-    // The content box and the caret's x in it (after the horizontal scroll).
+    // The content box and the caret's x in it (after the horizontal scroll; inside the preedit
+    // while composing).
     std::optional<TextInputArea> textInputArea() const override;
     std::string_view typeName() const override { return "TextField"; }
     Role role() const override { return Role::TextField; }
@@ -125,6 +132,14 @@ private:
 
     // Caret stops for the current text, cached per (provider, text, family, size, scale).
     const std::vector<CaretStop>& stops() const;
+    // The text as shown: text_, with the selection replaced by the preedit while composing.
+    std::string displayText() const;
+    // Caret stops for displayText() (stops() while not composing).
+    const std::vector<CaretStop>& displayStops() const;
+    // The caret's x in displayText() (inside the preedit while composing).
+    float caretDisplayX() const;
+    // Clears the preedit (a no-op without one).
+    void clearPreedit();
     // The index of the stop at byte b (b must be a stop), or of the last stop before it.
     std::size_t stopIndex(std::size_t byte) const;
     float stopX(std::size_t byte) const;
@@ -175,6 +190,19 @@ private:
     };
     mutable StopCache cache_;
     std::uint64_t textRevision_ = 1;
+
+    // The IME composition in progress (empty: none), and the caret in it as a byte offset.
+    std::string preedit_;
+    std::size_t preeditCursor_ = 0;
+    // displayStops()' cache while composing, keyed on the display string itself.
+    struct DisplayCache {
+        const FontProvider* provider = nullptr;
+        std::string text, family;
+        float size = 0, scale = 0;
+        bool valid = false;
+        std::vector<CaretStop> stops;
+    };
+    mutable DisplayCache displayCache_;
 
     TimerId blinkTimer_ = TimerId::Invalid;
     bool caretOn_ = true;

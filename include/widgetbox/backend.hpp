@@ -97,6 +97,14 @@ public:
     // destroyed or its window going away), where Window swallows it. The default does nothing, so
     // custom backends still compile.
     virtual void setTextInput(WindowId, bool /*active*/) {}
+    // Where text input happens in the window (the caret rectangle), so the input method can
+    // place its candidate list and the phone can keep the field above the on-screen keyboard.
+    // `areaLogical` is the focused field's content box, window-relative in platform logical
+    // units; `cursorOffset` is the caret's x relative to areaLogical.x, in the same units. Window
+    // calls it after layout while text input is active, when text input has just started and
+    // whenever the rect or the caret moved by more than 0.5 logical units. An unknown window id
+    // must be ignored. A throw propagates out of Context::update. The default does nothing.
+    virtual void setTextInputArea(WindowId, Rect /*areaLogical*/, float /*cursorOffset*/) {}
 };
 
 }  // namespace wb

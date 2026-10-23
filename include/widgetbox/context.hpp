@@ -217,6 +217,11 @@ private:
     // While text input is active, sends setTextInput(true) again (a pointer Down on the focused
     // text-input widget: the user may have hidden the on-screen keyboard meanwhile).
     void reassertTextInput();
+    // After layout (Context::update): while text input is active, asks the focused widget (only
+    // that one) for its textInputArea() and sends it, scaled to platform logical units, through
+    // PlatformBackend::setTextInputArea when nothing was sent since text input started or the
+    // rect or the caret moved by more than 0.5 logical units since the last send.
+    void sendTextInputArea();
 
     Context* ctx_;
     WindowId id_;
@@ -273,6 +278,9 @@ private:
     // Whether text input is on for this window: the focused widget accepted text input at the
     // last sync. Kept with or without a platform; setPlatform sends it to a new one.
     bool textInputActive_ = false;
+    // The last area sent by sendTextInputArea, in platform logical units. Reset when text input
+    // stops and by Context::setPlatform, so the next active frame sends again.
+    std::optional<TextInputArea> sentArea_;
     Insets safeInsets_{};
     bool respectSafeArea_ = true;
     void setFocusVisible(bool v);
@@ -309,7 +317,9 @@ public:
     // reference is. Whatever a hook uses must outlive any concurrent post(), so own it through
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
-    // Order inside update(): route events, posted jobs, timers, styles, layout. A re-entrant
+    // Order inside update(): route events, posted jobs, timers, styles, layout, then each
+    // window's caret rectangle (PlatformBackend::setTextInputArea, while text input is active;
+    // a throw from it propagates). A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
     // ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
@@ -374,7 +384,8 @@ public:
     // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
     // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
     // accepts it) moves too: setTextInput(id, false) on the old platform, then (id, true) on the
-    // new one, with exceptions swallowed. The same platform is a no-op.
+    // new one, with exceptions swallowed; the next update() sends the new platform the caret
+    // rectangle. The same platform is a no-op.
     // The old platform must still be alive when setPlatform is called: it is called for each
     // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     void setRenderer(RendererBackend* r);

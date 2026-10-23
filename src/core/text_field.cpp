@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <string>
 #include <utility>
 
 #include "widget_text.hpp"
@@ -52,6 +54,13 @@ std::vector<CaretStop> codePointStops(std::string_view s) {
     }
     out.push_back({static_cast<std::uint32_t>(s.size()), 0});
     return out;
+}
+
+// The x of the last stop at or before byte.
+float xAtOrBefore(const std::vector<CaretStop>& stops, std::size_t byte) {
+    auto it = std::upper_bound(stops.begin(), stops.end(), byte,
+                               [](std::size_t b, const CaretStop& st) { return b < st.byte; });
+    return it == stops.begin() ? stops.front().x : std::prev(it)->x;
 }
 
 }  // namespace
@@ -132,6 +141,51 @@ const std::vector<CaretStop>& TextField::stops() const {
     c.scale = sc;
     c.valid = true;
     return c.stops;
+}
+
+std::string TextField::displayText() const {
+    if (preedit_.empty()) return text_;
+    const std::size_t a = std::min(anchor_, caret_), b = std::max(anchor_, caret_);
+    std::string out = text_.substr(0, a);
+    out += preedit_;
+    out.append(text_, b);
+    return out;
+}
+
+const std::vector<CaretStop>& TextField::displayStops() const {
+    if (preedit_.empty()) return stops();
+    Context* ctx = context();
+    const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
+    const std::string_view family = detail::fontFamilyOf(*this);
+    const float size = style().fontSize, sc = scale();
+    std::string shown = displayText();
+    DisplayCache& c = displayCache_;
+    if (c.valid && c.provider == provider && c.text == shown && c.family == family && c.size == size &&
+        c.scale == sc)
+        return c.stops;
+    c.stops = ctx ? ctx->fonts().caretStops(shown, family, size, sc) : codePointStops(shown);
+    if (c.stops.empty() || c.stops.front().byte != 0 || c.stops.back().byte != shown.size())
+        c.stops = codePointStops(shown);
+    c.provider = provider;
+    c.text = std::move(shown);
+    c.family.assign(family);
+    c.size = size;
+    c.scale = sc;
+    c.valid = true;
+    return c.stops;
+}
+
+float TextField::caretDisplayX() const {
+    if (preedit_.empty()) return stopX(caret_);
+    return xAtOrBefore(displayStops(), std::min(anchor_, caret_) + preeditCursor_);
+}
+
+void TextField::clearPreedit() {
+    if (preedit_.empty()) return;
+    preedit_.clear();
+    preeditCursor_ = 0;
+    ensureCaretVisible();
+    invalidatePaint();
 }
 
 std::size_t TextField::stopIndex(std::size_t byte) const {
@@ -221,15 +275,15 @@ void TextField::ensureCaretVisible() {
         return;
     }
     float widest = 0;
-    for (const CaretStop& s : stops()) widest = std::max(widest, s.x);
-    const float x = stopX(caret_);
+    for (const CaretStop& s : displayStops()) widest = std::max(widest, s.x);
+    const float x = caretDisplayX();
     if (x - scrollX_ > c.w - kCaretWidth) scrollX_ = x - (c.w - kCaretWidth);
     if (x - scrollX_ < 0) scrollX_ = x;
     scrollX_ = std::clamp(scrollX_, 0.f, std::max(0.f, widest + kCaretWidth - c.w));
 }
 
 std::optional<TextInputArea> TextField::textInputArea() const {
-    return TextInputArea{contentBox(), stopX(caret_) - scrollX_};
+    return TextInputArea{contentBox(), caretDisplayX() - scrollX_};
 }
 
 Size TextField::measure(Size) {
@@ -350,6 +404,7 @@ void TextField::focusChanged(bool gained) {
     lastEdit_ = EditKind::Idle;
     if (!gained) {
         focusedByThisDown_ = false;
+        clearPreedit();
         stopBlink();
         invalidatePaint();
         return;
@@ -373,8 +428,24 @@ bool TextField::handleEvent(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
     if (auto* t = std::get_if<TextInputEvent>(&e)) {
         if (!hasFocus()) return false;
+        clearPreedit();
         const std::string in = clean(t->utf8);
         if (!in.empty()) replaceSelection(in, EditKind::Typing);
+        return true;
+    }
+    if (auto* t = std::get_if<TextEditingEvent>(&e)) {
+        if (!hasFocus()) return false;
+        preedit_ = clean(t->utf8);
+        // The cursor counts code points; unset or past the end puts the caret at the end.
+        preeditCursor_ = preedit_.size();
+        if (t->cursor >= 0) {
+            std::size_t at = 0;
+            for (int i = 0; i < t->cursor && at < preedit_.size(); ++i) detail::decodeUtf8(preedit_, at);
+            preeditCursor_ = at;
+        }
+        ensureCaretVisible();
+        restartBlink();
+        invalidatePaint();
         return true;
     }
     return false;
@@ -540,23 +611,37 @@ void TextField::paintContent(Painter& p) {
     const Vec2 origin{c.x - scrollX_, c.y + (c.h - lh) * 0.5f};
     const auto& palette = theme().tokens().palette;
     p.pushClip(c);
-    if (anchor_ != caret_) {
+    const bool composing = !preedit_.empty();
+    if (anchor_ != caret_ && !composing) {
         const float x0 = stopX(anchor_), x1 = stopX(caret_);
         Color sel = palette.primary;
         sel.a = 0x66;
         p.fillRect({origin.x + std::min(x0, x1), origin.y, std::abs(x1 - x0), lh}, sel);
     }
-    const bool empty = text_.empty();
-    const std::string& shown = empty ? placeholder_ : text_;
+    const std::string display = displayText();
+    const bool empty = display.empty();
+    const std::string& shown = empty ? placeholder_ : display;
     const Color col = empty ? palette.textMuted : style().foreground;
     if (!shown.empty() && col.a > 0) {
         const GlyphRun run = ctx->fonts().shape(shown, detail::fontFamilyOf(*this), style().fontSize, s, {});
         p.glyphRun(run, origin, col);
     }
-    if (hasFocus() && caretOn_ && anchor_ == caret_ && style().foreground.a > 0 && s > 0) {
+    if (composing && col.a > 0 && s > 0) {
+        // The preedit's underline: 1 unit (at least 1 px) along the bottom of the line, snapped
+        // like the caret.
+        const std::size_t a = std::min(anchor_, caret_);
+        const auto& ds = displayStops();
+        const float ox = std::round(origin.x * s);
+        const float x0 = ox + std::round(xAtOrBefore(ds, a) * s);
+        const float x1 = ox + std::round(xAtOrBefore(ds, a + preedit_.size()) * s);
+        const float h = std::max(1.f, std::round(kCaretWidth * s));
+        const float y = std::round((origin.y + lh) * s) - h;
+        if (x1 > x0) p.fillRect({x0 / s, y / s, (x1 - x0) / s, h / s}, col);
+    }
+    if (hasFocus() && caretOn_ && (anchor_ == caret_ || composing) && style().foreground.a > 0 && s > 0) {
         // Snapped as Painter::glyphRun places glyphs: the origin rounded to whole pixels, then the
         // stop's rounded offset.
-        const float px = std::round(origin.x * s) + std::round(stopX(caret_) * s);
+        const float px = std::round(origin.x * s) + std::round(caretDisplayX() * s);
         const float py = std::round(origin.y * s);
         const float w = std::max(1.f, std::round(kCaretWidth * s));
         const float h = std::max(1.f, std::round(lh * s));

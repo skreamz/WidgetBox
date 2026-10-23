@@ -192,6 +192,14 @@ void Platform::setTextInput(WindowId id, bool active) {
     SDL_StopTextInput(s);
 }
 
+void Platform::setTextInputArea(WindowId id, Rect areaLogical, float cursorOffset) {
+  auto it = windows_.find(id);
+  if (it == windows_.end()) return;
+  const detail::SdlTextInputArea a = detail::sdlTextInputArea(areaLogical, cursorOffset, it->second.factor);
+  const SDL_Rect r{a.rect.x, a.rect.y, a.rect.w, a.rect.h};
+  SDL_SetTextInputArea(it->second.window, &r, a.cursor);
+}
+
 void Platform::WakeState::push() {
   const Uint32 t = type.load();
   if (t == 0) return;

@@ -68,6 +68,7 @@ void Window::syncTextInput(bool silent) {
     const bool want = focused_ && focused_->acceptsTextInput();
     if (want == textInputActive_) return;
     textInputActive_ = want;
+    sentArea_.reset();  // a new start sends the area again
     if (!ctx_->platform_) return;
     if (!silent) {
         ctx_->platform_->setTextInput(id_, want);
@@ -82,6 +83,25 @@ void Window::syncTextInput(bool silent) {
 
 void Window::reassertTextInput() {
     if (textInputActive_ && ctx_->platform_) ctx_->platform_->setTextInput(id_, true);
+}
+
+void Window::sendTextInputArea() {
+    if (!textInputActive_ || !focused_ || !ctx_->platform_) return;
+    // Ruling [T12]: only the focused widget is asked (a field answers even when unfocused).
+    const std::optional<TextInputArea> a = focused_->textInputArea();
+    if (!a) return;
+    const float s = ctx_->userScale();
+    const TextInputArea scaled{{a->rect.x * s, a->rect.y * s, a->rect.w * s, a->rect.h * s}, a->cursorX * s};
+    if (sentArea_) {
+        constexpr float kSlop = 0.5f;  // platform logical units
+        const TextInputArea& o = *sentArea_;
+        const bool moved = std::abs(scaled.rect.x - o.rect.x) > kSlop || std::abs(scaled.rect.y - o.rect.y) > kSlop ||
+                           std::abs(scaled.rect.w - o.rect.w) > kSlop || std::abs(scaled.rect.h - o.rect.h) > kSlop ||
+                           std::abs(scaled.cursorX - o.cursorX) > kSlop;
+        if (!moved) return;
+    }
+    ctx_->platform_->setTextInputArea(id_, scaled.rect, scaled.cursorX);
+    sentArea_ = scaled;
 }
 
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {

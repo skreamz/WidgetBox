@@ -16,6 +16,7 @@
 #include <widgetbox/app.hpp>
 #include <widgetbox/main.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
 // A literal format, so SDL_LogInfo's printf checking still applies.
@@ -36,32 +37,25 @@ const char* lifecycleName(wb::Lifecycle e) {
     return "Unknown";
 }
 
-// A focusable text target: focusing it starts text input (the on-screen keyboard on phones), and
-// it shows everything typed so far. While it has focus it consumes Back ("probe back"): Back with
-// the keyboard up only closes the keyboard, so it never counts as the app's Back (onBack).
-class TextProbe : public wb::Label {
+// The text field the scripts type into: focusing it starts text input (the on-screen keyboard on
+// phones), and every edit logs the whole text ("text=<text>", from `changed`). While it has focus
+// it consumes Back ("probe back"): Back with the keyboard up only closes the keyboard, so it
+// never counts as the app's Back (onBack).
+class TextProbe : public wb::TextField {
 public:
-    TextProbe() : wb::Label("Tap here, then type") {}
-    bool focusable() const override { return true; }
-    bool acceptsTextInput() const override { return true; }
-    const std::string& received() const { return received_; }
+    TextProbe() {
+        setPlaceholder("Tap here, then type");
+        // One typed string may arrive in several events: the whole text is logged each time.
+        onChange([](const std::string& text) { WB_SMOKE_LOG("text=%s", text.c_str()); });
+    }
 
     bool handleEvent(const wb::Event& e) override {
         if (const auto* k = std::get_if<wb::KeyEvent>(&e); k && k->key == wb::Key::Back) {
             if (k->down) WB_SMOKE_LOG("probe back");
             return true;
         }
-        const auto* text = std::get_if<wb::TextInputEvent>(&e);
-        if (!text) return false;
-        // One typed string may arrive in several events: log the whole text each time.
-        received_ += text->utf8;
-        setText(received_);
-        WB_SMOKE_LOG("text=%s", received_.c_str());
-        return true;
+        return wb::TextField::handleEvent(e);
     }
-
-private:
-    std::string received_;
 };
 
 struct Flags {
@@ -158,7 +152,7 @@ int runSmoke(const Flags& flags) {
 
         // Once "hello" was typed, focus the button: that stops text input and closes the
         // keyboard before the script presses Back.
-        if (probe.hasFocus() && probe.received().ends_with("hello")) tap.focus();
+        if (probe.hasFocus() && probe.text().ends_with("hello")) tap.focus();
 
         if (probe.hasFocus() || awaitHidden) {
             const bool shown = SDL_ScreenKeyboardShown(app.platform().sdlWindow(app.window().id()));

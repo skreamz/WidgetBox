@@ -14,6 +14,23 @@ inline int sdlCoord(float logical, float factor) {
   return std::max(1, static_cast<int>(std::lround(logical / factor)));
 }
 
+// A text input area in SDL window coordinates (SDL_SetTextInputArea's rect and cursor).
+struct SdlTextInputArea {
+    struct {
+        int x, y, w, h;
+    } rect;
+    int cursor;
+};
+
+// Converts a platform-logical text input area with the window's cached factor (the inverse of
+// toLogical): x and y floored, w and h ceiled, the cursor offset rounded.
+inline SdlTextInputArea sdlTextInputArea(Rect logical, float cursorOffset, float factor) {
+    auto conv = [factor](float v) { return v / factor; };
+    return {{static_cast<int>(std::floor(conv(logical.x))), static_cast<int>(std::floor(conv(logical.y))),
+             static_cast<int>(std::ceil(conv(logical.w))), static_cast<int>(std::ceil(conv(logical.h)))},
+            static_cast<int>(std::lround(conv(cursorOffset)))};
+}
+
 // Platform-logical size of a window that is pw x ph physical pixels at `dpiScale`.
 inline Size logicalFromPixels(int pw, int ph, float dpiScale) {
   return Size{static_cast<float>(pw) / dpiScale, static_cast<float>(ph) / dpiScale};

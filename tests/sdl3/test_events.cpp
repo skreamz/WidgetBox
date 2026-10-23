@@ -238,6 +238,32 @@ TEST_CASE("text input carries UTF-8") {
   CHECK(x->utf8 == "\xC3\xA9");
 }
 
+TEST_CASE("text editing events carry the composition and its cursor") {
+  SDL_Event e = ev(SDL_EVENT_TEXT_EDITING);
+  e.edit.windowID = 3;
+  e.edit.text = "\xE3\x81\x8B";
+  e.edit.start = 1;
+  e.edit.length = 0;
+  auto t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  const auto* x = std::get_if<TextEditingEvent>(&t->event);
+  REQUIRE(x != nullptr);
+  CHECK(x->utf8 == "\xE3\x81\x8B");
+  CHECK(x->cursor == 1);
+  CHECK(x->length == 0);
+  // An ended composition: no text, cursor and length unset.
+  e.edit.text = nullptr;
+  e.edit.start = -1;
+  e.edit.length = -1;
+  t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  x = std::get_if<TextEditingEvent>(&t->event);
+  REQUIRE(x != nullptr);
+  CHECK(x->utf8.empty());
+  CHECK(x->cursor == -1);
+  CHECK(x->length == -1);
+}
+
 TEST_CASE("gamepad buttons go to lookup(0) and unmapped buttons are dropped") {
   SDL_Event e = ev(SDL_EVENT_GAMEPAD_BUTTON_DOWN);
   e.gbutton.which = 4;

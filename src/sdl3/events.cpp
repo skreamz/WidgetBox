@@ -159,6 +159,10 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
       return make(e.text.windowID, [&](const WindowInfo&) {
         return Event{TextInputEvent{e.text.text ? e.text.text : ""}};
       });
+    case SDL_EVENT_TEXT_EDITING:
+      return make(e.edit.windowID, [&](const WindowInfo&) {
+        return Event{TextEditingEvent{e.edit.text ? e.edit.text : "", e.edit.start, e.edit.length}};
+      });
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
       return make(e.key.windowID, [&](const WindowInfo&) {

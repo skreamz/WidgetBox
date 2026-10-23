@@ -45,6 +45,8 @@ void Context::setPlatform(PlatformBackend* p) {
         }
     }
     platform_ = p;
+    // The new platform has no caret rectangle yet: the next update() sends it.
+    for (Window* w : windowPtrs_) w->sentArea_.reset();
     // Re-home every detached window as createWindow would have under p. Backend exceptions are
     // swallowed: the window just floats.
     for (Window* w : windowPtrs_) {
