@@ -1,14 +1,24 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
-foreach(_wb_ex IN ITEMS hello_world theme_switcher)
-  add_executable(widgetbox_${_wb_ex} ${_wb_ex}/main.cpp)
-  target_link_libraries(widgetbox_${_wb_ex} PRIVATE widgetbox::sdl3)
-  wb_set_warnings(widgetbox_${_wb_ex})
-  if(WIDGETBOX_BUILD_TESTS)
+# The hello world is mobile-ready: wb_add_app builds it for the desktop, Android and iOS. The
+# others are desktop-only.
+wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
+  _WB_INTERNAL_WARNINGS)
+if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  return()
+endif()
+
+add_executable(widgetbox_theme_switcher theme_switcher/main.cpp)
+target_link_libraries(widgetbox_theme_switcher PRIVATE widgetbox::sdl3)
+wb_set_warnings(widgetbox_theme_switcher)
+
+if(WIDGETBOX_BUILD_TESTS)
+  foreach(_wb_ex IN ITEMS hello_world theme_switcher)
     add_test(NAME example_${_wb_ex}_smoke COMMAND widgetbox_${_wb_ex})
     set_tests_properties(example_${_wb_ex}_smoke PROPERTIES ENVIRONMENT
-      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3")
-  endif()
-endforeach()
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3"
+      ${_wb_sdl3_tsan_env})
+  endforeach()
+endif()
 
 # A host that owns its SDL window, its SDL_GPUDevice and its loop, and embeds WidgetBox with the
 # borrowing renderer. Its smoke test draws real frames on a real GPU device: under offscreen the
@@ -20,7 +30,7 @@ if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME example_embedded_smoke COMMAND widgetbox_embedded)
   set_tests_properties(example_embedded_smoke PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_EMBEDDED_SMOKE_ITERATIONS=3"
-    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
+    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
   # ASan builds: suppress the third-party leaks of SDL video init and the Vulkan driver (see the
   # file). string_append keeps a developer's own LSAN_OPTIONS.
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")

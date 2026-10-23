@@ -60,6 +60,8 @@ function(wb_find_exe out dir name)
 endfunction()
 wb_find_exe(_exe "${_build}" consumer)
 wb_run("consumer run" "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=offscreen "${_exe}")
+wb_find_exe(_app_exe "${_build}" consumer_app)  # built by the installed wb_add_app
+wb_run("consumer_app run" "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=offscreen "${_app_exe}")
 
 # 4. A fetched SDL3 is installed with WidgetBox and resolves from the prefix.
 file(GLOB _sdl3_config_dirs LIST_DIRECTORIES true "${STAGE}/lib*/cmake/SDL3")

@@ -43,6 +43,46 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 
 Three runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first two are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
+## Phones
+
+The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Android is verified on an API 33 emulator; iOS is built and run only by CI and is not yet verified. Requirements:
+
+- **Android:** an Android SDK with NDK r30 (`30.0.16248370`), platform `android-36`, JDK 17, Ninja, CMake 3.28+ on `PATH`, and CMake 3.30+ as `cmake.dir`. Add WidgetBox as source (`add_subdirectory` or FetchContent), not with `find_package`.
+- **iOS:** macOS with Xcode and CMake 3.30+.
+
+Include `<widgetbox/main.hpp>` in the file that defines `main` (it makes `main` SDL's entry point on phones), and build the app with `wb_add_app` instead of `add_executable`:
+
+```cpp
+#include <widgetbox/app.hpp>
+#include <widgetbox/main.hpp>
+
+int main(int, char**) {
+    wb::App app{"My App"};
+    // ...
+    return app.run();
+}
+```
+
+```cmake
+wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp)
+```
+
+Build the hello world for Android (with `sdk.dir` and `cmake.dir` in `platform/android/local.properties`; the APK lands in `platform/android/app/build/outputs/apk/debug/`):
+
+```sh
+platform/android/gradlew -p platform/android assembleDebug \
+  -Pwb.app=widgetbox_hello_world -Pwb.cmakeVersion=4.4.4   # the version of the CMake in cmake.dir
+```
+
+And for the iOS simulator:
+
+```sh
+cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DWIDGETBOX_BUILD_TESTS=OFF -DWIDGETBOX_INSTALL=OFF
+cmake --build build-ios --config Debug --target widgetbox_hello_world -- -sdk iphonesimulator
+```
+
+See [WidgetBox on phones](docs/guides/mobile.md) for the Gradle and Xcode projects, the app lifecycle (save state on `Lifecycle::DidEnterBackground`), GPU device loss, safe areas, Back, the on-screen keyboard and the device smoke tests.
+
 ## SDL3 backend
 
 `widgetbox::sdl3` has an SDL_GPU renderer and an SDL3 platform. The renderer targets Vulkan, Metal and Direct3D 12; so far only Vulkan has been run. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
@@ -127,9 +167,9 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - Clang 20
 - MSVC 19.44
 - Apple Clang 17
-- Android NDK r28
+- Android NDK r30 (Clang 21)
 
-CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. The Android NDK and iOS have no CI yet (plan 1d).
+CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, which has not run yet, so iOS is not yet verified.
 
 ## Third-party notices
 

@@ -1,12 +1,14 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <cmath>
 #include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/widgets.hpp>
 
 #include "platform_math.hpp"
 #include "sdl_support.hpp"
@@ -197,6 +199,41 @@ TEST_CASE("setTextInput starts and stops text input") {
   CHECK(!SDL_TextInputActive(s));
 }
 
+namespace {
+struct TapField : Widget {
+  bool focusable() const override { return true; }
+  bool acceptsTextInput() const override { return true; }
+  Size measure(Size) override { return {50, 50}; }
+};
+}  // namespace
+
+TEST_CASE("tapping another text field restarts text input the IME had stopped") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& row = w.root().add<Row>();
+  auto& a = row.add<TapField>();
+  auto& b = row.add<TapField>();
+  a.layout().stretch = 1;
+  b.layout().stretch = 1;
+  ctx.update(0);
+  a.focus();
+  CHECK(SDL_TextInputActive(s));
+  SDL_StopTextInput(s);  // Android Back hides the IME
+  CHECK(!SDL_TextInputActive(s));
+  decltype(PointerEvent{}.pos) pb{b.bounds().x + 5, b.bounds().y + 5};
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Down, PointerType::Touch, pb});
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Up, PointerType::Touch, pb});
+  ctx.update(0);
+  CHECK(b.hasFocus());
+  CHECK(SDL_TextInputActive(s));
+  ctx.setPlatform(nullptr);
+}
+
 TEST_CASE("the wake hook pushes one event however many posts arrive") {
   sdl3::test::SdlVideo v;
   Context ctx;
@@ -233,6 +270,69 @@ TEST_CASE("the wake hook pushes one event however many posts arrive") {
   ctx.update(0.0);
   CHECK(ran == 1002);
   ctx.setWakeHook(nullptr);
+}
+
+TEST_CASE("Platform records a lifecycle event from its watch and pushes a wake event") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  const Uint32 t = p.wakeEventType();
+  REQUIRE(t != 0);
+  SDL_PumpEvents();
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+  SUBCASE("manageLifecycle true") {
+    // SDL_PollEvent returns false once at the end of each pump (its poll sentinel), so a second
+    // poll may be needed to reach an event queued after that.
+    const auto poll = [](SDL_Event& e) { return SDL_PollEvent(&e) || SDL_PollEvent(&e); };
+    sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(!ctx.suspended());  // the watch never touches the Context
+    CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+    SDL_Event e;
+    REQUIRE(poll(e));
+    REQUIRE(e.type == t);
+    CHECK(p.processEvent(ctx, e));
+    CHECK(ctx.suspended());
+    sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+    CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 1);
+    REQUIRE(poll(e));
+    REQUIRE(e.type == t);
+    CHECK(p.processEvent(ctx, e));
+    CHECK(!ctx.suspended());
+  }
+  SUBCASE("manageLifecycle false") {
+    p.manageLifecycle = false;
+    sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 0);
+    SDL_Event e{};
+    e.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+    CHECK_FALSE(p.processEvent(ctx, e));
+    CHECK(!ctx.suspended());
+  }
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+TEST_CASE("manageLifecycle may change while another thread raises lifecycle events") {
+  // The watch reads manageLifecycle on the pushing thread (a data race under TSan unless atomic).
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  std::atomic<bool> stop{false};
+  std::atomic<int> pushes{0};
+  std::thread raiser([&] {
+    while (!stop.load()) {
+      SDL_Event e{};
+      e.type = SDL_EVENT_LOW_MEMORY;  // the watch reads the flag, then ignores the type
+      SDL_PushEvent(&e);
+      SDL_FlushEvent(SDL_EVENT_LOW_MEMORY);
+      ++pushes;
+    }
+  });
+  for (int i = 0; i < 2000 || pushes.load() < 200; ++i) p.manageLifecycle = (i % 2) == 0;
+  stop = true;
+  raiser.join();
+  p.manageLifecycle = false;
+  CHECK_FALSE(p.manageLifecycle);
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 }
 
 TEST_CASE("createWindow throws when SDL cannot create the window and the context rolls back") {
@@ -449,4 +549,117 @@ TEST_CASE("logical and SDL coordinates convert with a non-1 factor") {
   const Size s = sdl3::detail::logicalFromPixels(600, 450, 1.5f);
   CHECK(s.w == doctest::Approx(400.0f));
   CHECK(s.h == doctest::Approx(300.0f));
+}
+
+TEST_CASE("safeInsetsFromRect") {
+  // Android-like: 1080x2400 window coordinates at density 1, display scale 2.625.
+  const Insets a = sdl3::safeInsetsFromRect(1080, 2400, SDL_Rect{0, 63, 1080, 2271}, 1.0f / 2.625f);
+  CHECK(a.left == doctest::Approx(0));
+  CHECK(a.top == doctest::Approx(24));
+  CHECK(a.right == doctest::Approx(0));
+  CHECK(a.bottom == doctest::Approx(25.14).epsilon(0.001));
+  // iOS-like: a 390x844 point window at pixel density 3 and display scale 3 (factor 1). The
+  // window size is in points, the same space as the safe rect; the 1170x2532 pixel size would
+  // turn the right and bottom insets into 780 and 1722.
+  const float iosFactor = sdl3::toLogicalFactor(3.0f, 3.0f);
+  const Insets i = sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 763}, iosFactor);
+  CHECK(i.left == doctest::Approx(0));
+  CHECK(i.top == doctest::Approx(47));
+  CHECK(i.right == doctest::Approx(0));
+  CHECK(i.bottom == doctest::Approx(34));
+  // A non-1 factor scales every side.
+  const Insets h = sdl3::safeInsetsFromRect(200, 100, SDL_Rect{10, 4, 170, 90}, 1.5f);
+  CHECK(h.left == doctest::Approx(15));
+  CHECK(h.top == doctest::Approx(6));
+  CHECK(h.right == doctest::Approx(30));
+  CHECK(h.bottom == doctest::Approx(9));
+
+  auto zero = [](Insets z) { return z.left == 0 && z.top == 0 && z.right == 0 && z.bottom == 0; };
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 0, 763}, 1.0f)));
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 0}, 1.0f)));
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 763}, std::nanf(""))));
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{0, 47, 390, 763}, INFINITY)));
+  // A safe rect larger than the window gives zero, never negative, insets.
+  CHECK(zero(sdl3::safeInsetsFromRect(390, 844, SDL_Rect{-10, -10, 410, 870}, 1.0f)));
+}
+
+TEST_CASE("syncWindows applies the window's safe area") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "S", .size{320, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  p.syncWindows(ctx);
+  // offscreen has no unsafe area: the safe rect is the whole window.
+  SDL_Rect safe{};
+  REQUIRE(SDL_GetWindowSafeArea(s, &safe));
+  w.setSafeInsets({1, 2, 3, 4});
+  CHECK(p.syncWindows(ctx));  // a change in insets counts as changed
+  CHECK(w.safeInsets().left == 0);
+  CHECK(w.safeInsets().top == 0);
+  CHECK(w.safeInsets().right == 0);
+  CHECK(w.safeInsets().bottom == 0);
+  CHECK_FALSE(p.syncWindows(ctx));
+}
+
+namespace {
+struct TextProbe : Widget {
+  bool focusable() const override { return true; }
+  bool acceptsTextInput() const override { return true; }
+};
+struct PlainProbe : Widget {
+  bool focusable() const override { return true; }
+};
+}  // namespace
+
+TEST_CASE("focusing a text-input widget starts SDL text input on its window") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& text = w.root().add<TextProbe>();
+  auto& plain = w.root().add<PlainProbe>();
+  ctx.update(0);
+  REQUIRE(!SDL_TextInputActive(s));
+  text.focus();
+  ctx.update(0);
+  CHECK(SDL_TextInputActive(s));
+  plain.focus();
+  ctx.update(0);
+  CHECK(!SDL_TextInputActive(s));
+  text.focus();
+  REQUIRE(SDL_TextInputActive(s));
+  text.remove();  // losing focus by removal stops it too
+  CHECK(!SDL_TextInputActive(s));
+  // An id the platform does not know is ignored.
+  CHECK_NOTHROW(p.setTextInput(WindowId{9999}, true));
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a tap on the focused text-input widget restarts SDL text input stopped behind its back") {
+  // Android stops SDL text input when the user hides the keyboard with Back (the field keeps
+  // focus): SDL_StopTextInput stands in for that here.
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& text = w.root().add<TextProbe>();
+  ctx.update(0);
+  text.focus();
+  REQUIRE(SDL_TextInputActive(s));
+  SDL_StopTextInput(s);
+  REQUIRE(!SDL_TextInputActive(s));
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Down, PointerType::Touch, {5, 5}});
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Up, PointerType::Touch, {5, 5}});
+  ctx.update(0);
+  CHECK(text.hasFocus());
+  CHECK(SDL_TextInputActive(s));
+  ctx.setPlatform(nullptr);
 }

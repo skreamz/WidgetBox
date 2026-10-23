@@ -1,5 +1,6 @@
 #include <widgetbox/sdl3.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -40,6 +41,12 @@ Window* findWindow(Context& ctx, WindowId id) {
 
 }  // namespace
 
+Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical) {
+  if (safe.w <= 0 || safe.h <= 0 || !std::isfinite(toLogical)) return {};
+  const auto side = [toLogical](int coords) { return std::max(0.0f, static_cast<float>(coords) * toLogical); };
+  return {side(safe.x), side(safe.y), side(windowW - (safe.x + safe.w)), side(windowH - (safe.y + safe.h))};
+}
+
 Platform::Platform() : wake_(std::make_shared<WakeState>()) {
   wake_->type = SDL_RegisterEvents(1);
   // Without the watch, background/foreground still arrive through processEvent, only later.
@@ -47,14 +54,21 @@ Platform::Platform() : wake_(std::make_shared<WakeState>()) {
     SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::sdl3: SDL_AddEventWatch failed: %s", SDL_GetError());
 }
 
-// May run on any thread, inside SDL_PushEvent (the wake hook pushes from posting threads, with
-// no Context lock held): it only records the state and never calls a Context method.
+// May run on any thread, inside SDL_PushEvent or SDL_SendAppEvent (the wake hook pushes from
+// posting threads, with no Context lock held): it only records the state and pushes the wake
+// event, so the host's loop calls processEvent, which applies it. It never calls a Context
+// method. The wake push re-enters the watch list (SDL's watch lock is recursive) before SDL
+// queues the event being watched, so the wake event is queued ahead of a pushed copy.
 bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
   auto* self = static_cast<Platform*>(userdata);
+  if (!self->manageLifecycle) return true;
   if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
     self->lifecycle_ = kBackground;
   else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
     self->lifecycle_ = kForeground;
+  else
+    return true;
+  self->wake_->push();
   return true;
 }
 
@@ -155,6 +169,15 @@ bool Platform::syncWindows(Context& ctx) {
       changed |= w->dpiScale() != dpi || w->size().w != size.w || w->size().h != size.h;
     }
     e.factor = factorOf(e.window);
+    int ww = 0, wh = 0;
+    SDL_Rect safe{};
+    if (SDL_GetWindowSize(e.window, &ww, &wh) && SDL_GetWindowSafeArea(e.window, &safe)) {
+      const Insets before = w->safeInsets();
+      w->setSafeInsets(safeInsetsFromRect(ww, wh, safe, e.factor));
+      const Insets after = w->safeInsets();
+      changed |= after.left != before.left || after.top != before.top || after.right != before.right ||
+                 after.bottom != before.bottom;
+    }
   }
   for (WindowId id : gone) detachWindow(id);
   return changed;
@@ -169,16 +192,18 @@ void Platform::setTextInput(WindowId id, bool active) {
     SDL_StopTextInput(s);
 }
 
+void Platform::WakeState::push() {
+  const Uint32 t = type.load();
+  if (t == 0) return;
+  if (pending.exchange(true)) return;
+  SDL_Event ev;
+  SDL_zero(ev);
+  ev.type = t;
+  if (!SDL_PushEvent(&ev)) pending = false;
+}
+
 std::function<void()> Platform::wakeHook() {
-  return [st = wake_] {
-    const Uint32 type = st->type.load();
-    if (type == 0) return;
-    if (st->pending.exchange(true)) return;
-    SDL_Event ev;
-    SDL_zero(ev);
-    ev.type = type;
-    if (!SDL_PushEvent(&ev)) st->pending = false;
-  };
+  return [st = wake_] { st->push(); };
 }
 
 Uint32 Platform::wakeEventType() const { return wake_->type; }
@@ -213,8 +238,14 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
     return true;
   }
   switch (e.type) {
-    case SDL_EVENT_DID_ENTER_BACKGROUND: applyLifecycle(ctx, kBackground); return true;
-    case SDL_EVENT_WILL_ENTER_FOREGROUND: applyLifecycle(ctx, kForeground); return true;
+    case SDL_EVENT_DID_ENTER_BACKGROUND:
+      if (!manageLifecycle) return false;
+      applyLifecycle(ctx, kBackground);
+      return true;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND:
+      if (!manageLifecycle) return false;
+      applyLifecycle(ctx, kForeground);
+      return true;
     case SDL_EVENT_WINDOW_DESTROYED:
       // Only a window destroyed behind the Platform's back is still mapped (a host window
       // destroyed without detachWindow). Its handle is gone, so drop the mapping without
@@ -225,7 +256,11 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
       }
       return true;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: syncWindows(ctx); return true;
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
+    case SDL_EVENT_DISPLAY_ORIENTATION:
+    case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED: syncWindows(ctx); return true;
     case SDL_EVENT_WINDOW_EXPOSED: ctx.requestRedraw(); return true;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);

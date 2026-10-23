@@ -477,7 +477,8 @@ struct PaintCounter : wb::Widget {
     explicit PaintCounter(int* count) : n(count) {}
     void paintContent(wb::Painter&) override { ++*n; }
 };
-// Creates a texture on its first paint, then always draws it.
+// Creates a texture on its first paint, then always draws it. Twin of MakesTexture in
+// tests/sdl3/gpu/gpu_support.hpp (a separate executable).
 struct MakesTexture : wb::Widget {
     wb::TextureId id = wb::TextureId::Invalid;
     void paintContent(wb::Painter& p) override {

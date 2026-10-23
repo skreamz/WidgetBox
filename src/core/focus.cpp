@@ -37,12 +37,47 @@ void Window::setFocus(Widget* w) {
     if (old) old->setStateFlag(Focused, false);
     if (w) w->setStateFlag(Focused, true);
     ctx_->requestRedraw();
-    if (old && owed) old->blurred.emit();
-    // A blurred handler may have moved focus again; then w's focused signal would be stale.
-    if (w && focused_ == w) {
-        focusAnnounced_ = true;
-        w->focused.emit();
+    // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
+    // destruction path too, so a throwing platform is swallowed there.
+    bool oldDying = false;
+    for (const Widget* x = old; x && !oldDying; x = x->parent_) oldDying = x->dying_;
+    try {
+        if (old && owed) old->blurred.emit();
+        // A blurred handler may have moved focus again; then w's focused signal would be stale.
+        if (w && focused_ == w) {
+            focusAnnounced_ = true;
+            w->focused.emit();
+        }
+    } catch (...) {
+        // Text input still follows the focus the handler left; the handler's error wins over
+        // a platform error.
+        try {
+            syncTextInput(oldDying);
+        } catch (...) {
+        }
+        throw;
     }
+    syncTextInput(oldDying);
+}
+
+void Window::syncTextInput(bool silent) {
+    const bool want = focused_ && focused_->acceptsTextInput();
+    if (want == textInputActive_) return;
+    textInputActive_ = want;
+    if (!ctx_->platform_) return;
+    if (!silent) {
+        ctx_->platform_->setTextInput(id_, want);
+        return;
+    }
+    try {
+        ctx_->platform_->setTextInput(id_, want);
+    } catch (...) {
+        // The destruction path runs no user code and must not throw.
+    }
+}
+
+void Window::reassertTextInput() {
+    if (textInputActive_ && ctx_->platform_) ctx_->platform_->setTextInput(id_, true);
 }
 
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
@@ -124,7 +159,7 @@ void Window::routeKeyboard(const Event& e) {
     if (isNavigationInput(e)) setFocusVisible(true);
     if (focused_ && dispatch(focused_, e)) return;
     // Built-in navigation and activation: key-down and gamepad-down only.
-    bool tab = false, backwards = false, activate = false;
+    bool tab = false, backwards = false, activate = false, back = false;
     std::optional<Vec2> dir;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return;
@@ -136,6 +171,7 @@ void Window::routeKeyboard(const Event& e) {
         case Key::Down: dir = Vec2{0, 1}; break;
         case Key::Enter:
         case Key::Space: activate = !k->repeat; break;
+        case Key::Back: back = !k->repeat; break;
         default: break;
         }
     } else if (auto* g = std::get_if<GamepadEvent>(&e)) {
@@ -151,7 +187,8 @@ void Window::routeKeyboard(const Event& e) {
     } else {
         return;  // text input has no built-in behavior
     }
-    if (tab) navigateTab(backwards);
+    if (back) backRequested.emit();
+    else if (tab) navigateTab(backwards);
     else if (dir) navigateSpatial(*dir);
     else if (activate && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
         focused_->activate();

@@ -19,7 +19,7 @@ Size cleanSize(Size s) { return {cleanSize(s.w), cleanSize(s.h)}; }
 class RootWidget final : public Widget {
 public:
     RootWidget() { setHitTestVisible(false); }  // empty window space is not a pointer target
-    // Every visible child fills the whole window.
+    // Every visible child fills the root's rect: the window's contentRect().
     void arrange(Rect r) override {
         Widget::arrange(r);
         for (auto& c : children())
@@ -35,8 +35,7 @@ Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
       detached_(desc.detached), title_(desc.title), root_(std::make_unique<RootWidget>()) {
     rootPtr_ = root_.get();
     root_->setWindow(this);
-    Size l = layoutSize();
-    root_->arrange({0, 0, l.w, l.h});
+    root_->arrange(contentRect());
 }
 
 Window::~Window() = default;
@@ -46,13 +45,39 @@ Size Window::layoutSize() const {
     return {size_.w / us, size_.h / us};
 }
 
+Rect Window::contentRect() const {
+    const Size l = layoutSize();
+    const Rect all{0, 0, l.w, l.h};
+    if (!respectSafeArea_) return all;
+    const float us = ctx_->userScale();
+    return all.inset({safeInsets_.left / us, safeInsets_.top / us, safeInsets_.right / us,
+                      safeInsets_.bottom / us});
+}
+
+void Window::setSafeInsets(Insets platformLogical) {
+    const Insets s{cleanSize(platformLogical.left), cleanSize(platformLogical.top),
+                   cleanSize(platformLogical.right), cleanSize(platformLogical.bottom)};
+    if (s.left == safeInsets_.left && s.top == safeInsets_.top && s.right == safeInsets_.right &&
+        s.bottom == safeInsets_.bottom)
+        return;
+    safeInsets_ = s;
+    rootPtr_->invalidateLayout();
+    ctx_->requestRedraw();
+}
+
+void Window::setRespectSafeArea(bool b) {
+    if (b == respectSafeArea_) return;
+    respectSafeArea_ = b;
+    rootPtr_->invalidateLayout();
+    ctx_->requestRedraw();
+}
+
 void Window::resize(Size logical) {
     const Size s = cleanSize(logical);
     if (s.w == size_.w && s.h == size_.h) return;
     size_ = s;
     ctx_->discardPreparedFrame();
-    Size l = layoutSize();
-    rootPtr_->Widget::arrange({0, 0, l.w, l.h});  // bounds only; children follow in update()
+    rootPtr_->Widget::arrange(contentRect());  // bounds only; children follow in update()
     rootPtr_->invalidateLayout();
 }
 
@@ -287,8 +312,7 @@ void Context::layoutWindows() {
     for (Window* w : wins) {
         if (!w->layoutDirty_) continue;
         w->layoutDirty_ = false;
-        Size l = w->layoutSize();
-        w->rootPtr_->arrange({0, 0, l.w, l.h});
+        w->rootPtr_->arrange(w->contentRect());
         requestRedraw();
     }
 }

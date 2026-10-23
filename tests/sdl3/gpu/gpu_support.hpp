@@ -27,12 +27,41 @@ int noDeviceExitCode(bool backendAvailable, bool required);
 std::uintmax_t validationLogSize();
 std::string validationLogSince(std::uintmax_t offset);
 
+// Fails the test if the Vulkan validation layer logged anything while it was alive.
+struct ValidationScope {
+  std::uintmax_t start = validationLogSize();
+  ~ValidationScope() {
+    const std::string v = validationLogSince(start);
+    CHECK_MESSAGE(v.empty(), "Vulkan validation:\n" << v);
+  }
+};
+
 using Px = std::array<int, 4>;
 
 inline bool pxNear(const Px& a, const Px& b, int tolerance) {
   for (std::size_t i = 0; i < 4; ++i)
     if (a[i] < b[i] - tolerance || a[i] > b[i] + tolerance) return false;
   return true;
+}
+
+// Twin of MakesTexture in tests/core/test_backend.cpp (a separate executable).
+// Creates a red 1x1 texture on its first paint, then always draws it over its bounds.
+struct MakesTexture : wb::Widget {
+  wb::TextureId id = wb::TextureId::Invalid;
+  void paintContent(wb::Painter& p) override {
+    if (id == wb::TextureId::Invalid) {
+      const std::byte red[4]{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+      id = context()->createTexture({1, 1, wb::PixelFormat::RGBA8}, red);
+    }
+    p.image(id, bounds(), {0, 0, 1, 1});
+  }
+};
+
+// A MakesTexture placed on a Canvas at `edges` (left, top, right, bottom), window-relative.
+inline MakesTexture& addAt(wb::Widget& canvas, wb::Insets edges) {
+  auto& m = canvas.add<MakesTexture>();
+  m.layout().offsets = edges;
+  return m;
 }
 
 struct GpuFixture {

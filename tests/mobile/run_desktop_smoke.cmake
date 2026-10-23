@@ -1,0 +1,33 @@
+# Runs the mobile smoke app on the desktop, headless under the offscreen video driver, for a few
+# continuous frames. cmake -DAPP=<widgetbox_mobile_smoke> -P run_desktop_smoke.cmake
+# Passes only with exit code 0 and the final marker, so a crash after the marker still fails.
+if(NOT APP)
+  message(FATAL_ERROR "usage: cmake -DAPP=<widgetbox_mobile_smoke> -P run_desktop_smoke.cmake")
+endif()
+set(ENV{SDL_VIDEODRIVER} offscreen)
+set(ENV{WIDGETBOX_APP_HEADLESS} 1)
+# Both pipes into one variable: SDL logs to stderr.
+execute_process(
+  COMMAND "${APP}" --wb-smoke-continuous --wb-smoke-exit-after=5
+  RESULT_VARIABLE _wb_rc OUTPUT_VARIABLE _wb_out ERROR_VARIABLE _wb_out
+  TIMEOUT 50)
+
+set(_wb_errors "")
+if(NOT _wb_rc STREQUAL "0")
+  list(APPEND _wb_errors "exit code ${_wb_rc}, expected 0")
+endif()
+# Whole lines: the first frame, the geometry it logs, and the final marker.
+foreach(_wb_marker IN ITEMS
+    "WB_SMOKE frames=1"
+    "WB_SMOKE size=[0-9]+x[0-9]+ dpi=[0-9.]+ safe=[0-9]+,[0-9]+,[0-9]+,[0-9]+"
+    "WB_SMOKE quit code=0")
+  if(NOT _wb_out MATCHES "${_wb_marker}(\r?\n|$)")
+    list(APPEND _wb_errors "no line matching '${_wb_marker}'")
+  endif()
+endforeach()
+
+if(_wb_errors)
+  list(JOIN _wb_errors "\n  " _wb_text)
+  message(FATAL_ERROR "mobile smoke failed:\n  ${_wb_text}\n--- output ---\n${_wb_out}")
+endif()
+message(STATUS "mobile smoke passed:\n${_wb_out}")

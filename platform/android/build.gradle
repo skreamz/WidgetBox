@@ -1,0 +1,4 @@
+// WidgetBox Android build. Builds one app per run: -Pwb.app=<wb_add_app target> (see app/build.gradle).
+plugins {
+    id 'com.android.application' version '9.4.1' apply false
+}

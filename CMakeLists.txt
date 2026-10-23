@@ -16,6 +16,7 @@ option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
 option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
 option(WIDGETBOX_INSTALL "Generate install rules and the WidgetBox CMake package" ${_wb_top})
+option(WIDGETBOX_BUILD_MOBILE_SMOKE "Build the mobile smoke app" ${WIDGETBOX_BUILD_TESTS})
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(WidgetBoxWarnings)
@@ -69,11 +70,26 @@ endif()
 if(WIDGETBOX_BACKEND_SDL3)
   include(WidgetBoxSDL3)
   add_subdirectory(src/sdl3)
+  # wb_add_app, for the examples and the mobile smoke app.
+  include(WidgetBoxApp)
 endif()
 
 if(WIDGETBOX_BUILD_TESTS)
   enable_testing()
+  # TSan builds: every test that initialises SDL (tests/, tests/mobile, examples/) appends this to
+  # its properties, which suppresses the libdbus-internal report from SDL_Init/SDL_Quit (see the
+  # file). string_append keeps a developer's own TSAN_OPTIONS. Empty otherwise.
+  set(_wb_sdl3_tsan_env "")
+  if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    set(_wb_sdl3_tsan_env ENVIRONMENT_MODIFICATION
+      "TSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/tsan.supp")
+  endif()
   add_subdirectory(tests)
+endif()
+
+# After enable_testing(), so its ctests register.
+if(WIDGETBOX_BUILD_MOBILE_SMOKE AND TARGET widgetbox_sdl3)
+  add_subdirectory(tests/mobile)
 endif()
 
 if(WIDGETBOX_BUILD_EXAMPLES AND TARGET widgetbox_sdl3)

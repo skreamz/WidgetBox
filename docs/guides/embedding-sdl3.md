@@ -33,6 +33,8 @@ wb::text::install(ctx);  // real text, when widgetbox::text is built
 #endif
 ```
 
+Replacing a platform later with `ctx.setPlatform(&other)` calls the old one (`destroyWindow`, and `setTextInput(id, false)` for a window with active text input), so the old platform must still be alive at that call. Destroy it only afterwards.
+
 A window attached with `attachWindow` gets no theme background by default (`WindowDesc::clearBackground` resolves to false for a window not created through the platform), so the UI draws over whatever the host put in the target.
 
 ## 2. The per-frame call order
@@ -129,11 +131,15 @@ TextureId id = renderer->registerExternal(ctx, hostTexture, width, height);
 - It is sampled like WidgetBox's own RGBA8 textures after upload, so its contents must be **premultiplied alpha**, sRGB-encoded, in a non-sRGB format such as `R8G8B8A8_UNORM`. A colour with alpha `a` is stored as `{r*a, g*a, b*a, a}`.
 - If you render into it in the same command buffer, do it before `ctx.render()` (step 6 above). SDL_GPU orders the passes within one command buffer.
 
-**Destruction rule.** Before `SDL_ReleaseGPUTexture`, call `ctx.destroyTexture(id)` (or `renderer->setExternalTexture(id, nullptr)` to keep the id). Frames already submitted are safe, because SDL defers the release until they finish. Releasing a texture that is still bound and then rendering is undefined: the renderer holds a raw pointer it cannot validate. An unbound id is skipped like any unknown texture. The renderer never releases an external texture, not even in its destructor, so once the Context and the Renderer are gone (as in the example's teardown) releasing it needs no further call.
+**Destruction rule** (except after a device re-creation: see "Suspend and device loss" below). Before `SDL_ReleaseGPUTexture`, call `ctx.destroyTexture(id)` (or `renderer->setExternalTexture(id, nullptr)` to keep the id). Frames already submitted are safe, because SDL defers the release until they finish. Releasing a texture that is still bound and then rendering is undefined: the renderer holds a raw pointer it cannot validate. An unbound id is skipped like any unknown texture. The renderer never releases an external texture, not even in its destructor, so once the Context and the Renderer are gone (as in the example's teardown) releasing it needs no further call.
 
 **One binding per renderer.** A binding lives on the renderer it was made on. Call `registerExternal` only on the renderer currently attached to `ctx`. If you switch renderers with `Context::setRenderer`, call `setExternalTexture(id, nullptr)` on the old one yourself and bind again on the new one: Context tells only the attached renderer (or the next usable one) when an id is destroyed.
 
-**Suspend and device loss.** `Context::deviceLost()` and `resume()` never re-create or release external textures; `resume()` unbinds ids destroyed while the renderer was unusable. After a real device loss you re-create your texture and re-bind it with `setExternalTexture`.
+**Suspend and device loss.** `Context::deviceLost()` and `resume()` never re-create or release external textures; `resume()` unbinds ids destroyed while the renderer was unusable. After a device loss, every external texture was created on the old device:
+
+- Release them before you destroy the old device, or, if the device is already gone (an owning renderer's `recreateDevice()`, or `wb::App`'s `Lifecycle::DeviceReset`), drop the handles and never pass them to `SDL_ReleaseGPUTexture`. The Destruction rule above does not apply to textures of a destroyed device.
+- For each id still in use, create a new texture on the new device (`renderer->device()`) and call `renderer->setExternalTexture(id, newTexture)`.
+- Until then the id is skipped like an unbound id.
 
 ## 8. Live resize in a host loop
 

@@ -18,6 +18,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -28,11 +29,16 @@ class Context;
 // Units and scales.
 // - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
 //   units: physical pixels / dpiScale.
-// - Context::userScale() zooms the UI. Layout space is size / userScale: the root arranges its
-//   children in {0, 0, size.w / userScale, size.h / userScale}, and widget bounds are in these
-//   layout units.
+// - Context::userScale() zooms the UI. Layout space is size / userScale: the root, and with it
+//   its children, is arranged in contentRect() (below; {0, 0, size.w / userScale,
+//   size.h / userScale} when there are no safe insets), and widget bounds are in these layout
+//   units.
 // - Input routing divides pointer and scroll positions by userScale before hit-testing and
 //   dispatch, so widgets always see layout units.
+// - Window::safeInsets() are platform logical units, like size(). Layout divides them by
+//   userScale: with respectSafeArea() the root is arranged in contentRect(), which is
+//   {0, 0, layoutSize()} inset by safeInsets / userScale. The background clear still covers
+//   the whole window.
 // - Painting multiplies layout units by dpiScale * userScale (FrameOutput::scale), and
 //   FrameOutput::pixelSize = size * dpiScale (userScale does not change the window's pixels).
 // - Scales (user and dpi) must be finite and within [1/64, 64]; other values are ignored.
@@ -47,8 +53,20 @@ public:
     WindowId id() const { return id_; }
     Widget& root() { return *rootPtr_; }
     Size size() const { return size_; }  // platform logical units
-    // The space the root lays out in: size() / userScale.
+    // The window's space in layout units: size() / userScale.
     Size layoutSize() const;
+    // The area the window must keep content out of (notches, status and navigation bars), in
+    // platform logical units. NaN and negative components become 0. A no-op when unchanged;
+    // otherwise it invalidates layout and requests a redraw.
+    void setSafeInsets(Insets platformLogical);
+    Insets safeInsets() const { return safeInsets_; }
+    // Whether the root is laid out inside the safe insets (default true). A change invalidates
+    // layout and requests a redraw.
+    void setRespectSafeArea(bool b);
+    bool respectSafeArea() const { return respectSafeArea_; }
+    // The rect the root is arranged in, in layout units: {0, 0, layoutSize()}, inset by
+    // safeInsets / userScale when respectSafeArea().
+    Rect contentRect() const;
     // A no-op when the cleaned size is unchanged.
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
@@ -75,6 +93,11 @@ public:
     const std::string& title() const { return title_; }
     void setScreenRect(Rect screenLogical);
 
+    // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
+    // focused widget and its ancestors all returned false. Runs inside the event's dispatch
+    // scope, so removals requested by a handler are deferred.
+    Signal<> backRequested;
+
 private:
     friend class Context;
     friend class Widget;
@@ -83,8 +106,14 @@ private:
     void teardown() noexcept;
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
+    // Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
+    struct PointerKey {
+        PointerType type;
+        std::uint64_t id;
+        friend bool operator==(PointerKey, PointerKey) = default;
+    };
     struct PointerCapture {
-        std::uint64_t pointerId;
+        PointerKey pointer;
         Widget* widget;  // null: dropped; this pointer's events are ignored until its next Down
         std::uint32_t buttons;  // bit set of the buttons held down; the capture ends when it empties
         bool primary;           // button 0 was part of the press: the release may be a click
@@ -97,8 +126,11 @@ private:
     // Offers e to target, then to each ancestor until one returns true.
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
-    std::vector<PointerCapture>::iterator findCapture(std::uint64_t pointerId);
-    void setHover(Widget* w, std::uint64_t pointerId);
+    std::vector<PointerCapture>::iterator findCapture(PointerKey k);
+    // Sets hover_ to w; k becomes the owner, or there is no owner when w is null.
+    void setHover(Widget* w, PointerKey k);
+    // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
+    bool mayHover(PointerKey k) const;
     void refreshPressed(Widget& w);
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.
@@ -111,6 +143,12 @@ private:
     void navigateTab(bool backwards);
     void navigateSpatial(Vec2 direction);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
+    // Starts or stops the platform's text input when the focused widget's acceptsTextInput()
+    // differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
+    void syncTextInput(bool silent);
+    // While text input is active, sends setTextInput(true) again (a pointer Down on the focused
+    // text-input widget: the user may have hidden the on-screen keyboard meanwhile).
+    void reassertTextInput();
 
     Context* ctx_;
     WindowId id_;
@@ -125,13 +163,20 @@ private:
     DrawList drawList_;
     Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
     std::unique_ptr<Widget> root_;
-    // One hovered widget per window, set by mouse/pen moves and by touch while down.
+    // One hovered widget per window, set by mouse/pen moves and by touch while down. The
+    // pointer that set it owns it; while the owner holds a live capture, no other pointer
+    // may change it.
     Widget* hover_ = nullptr;
-    std::uint64_t hoverPointer_ = 0;
+    std::optional<PointerKey> hoverOwner_;
     std::vector<PointerCapture> captures_;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
     bool focusVisible_ = false;
+    // Whether text input is on for this window: the focused widget accepted text input at the
+    // last sync. Kept with or without a platform; setPlatform sends it to a new one.
+    bool textInputActive_ = false;
+    Insets safeInsets_{};
+    bool respectSafeArea_ = true;
     void setFocusVisible(bool v);
 };
 
@@ -231,7 +276,11 @@ public:
     // and otherwise the window floats (isFallbackFloating). Exceptions from either backend are
     // swallowed: a throwing destroyWindow on the old platform is ignored and the window is
     // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
-    // WindowDesc::clearBackground is not re-resolved. The same platform is a no-op.
+    // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
+    // accepts it) moves too: setTextInput(id, false) on the old platform, then (id, true) on the
+    // new one, with exceptions swallowed. The same platform is a no-op.
+    // The old platform must still be alive when setPlatform is called: it is called for each
+    // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
 
@@ -290,6 +339,8 @@ public:
     void suspend();
     void deviceLost();
     void resume();
+    // Between suspend() and resume().
+    bool suspended() const { return suspended_; }
 
     bool dispatching() const { return dispatchDepth_ > 0; }
 

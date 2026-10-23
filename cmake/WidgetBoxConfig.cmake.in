@@ -2,6 +2,8 @@
 #
 #   find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
 #   target_link_libraries(app PRIVATE widgetbox::sdl3)
+#   # or, for an app that also builds for Android and iOS:
+#   wb_add_app(app SOURCES main.cpp)
 #
 # Components: core, text and sdl3 (widgetbox::<component>), of which this install has
 # @WB_INSTALLED_COMPONENTS@. No COMPONENTS means all installed ones. WidgetBox libraries are static.
@@ -70,6 +72,12 @@ endif()
 # widgetbox::sdl3 with a system SDL3, for a core-only consumer) only names them in its link
 # interface, which is resolved only if something links it.
 include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxTargets.cmake")
+
+# wb_add_app (desktop executable, Android .so or iOS bundle), with widgetbox::sdl3: only for a
+# consumer that asked for sdl3 (or for every installed component), never for a core-only one.
+if("sdl3" IN_LIST _wb_installed AND "sdl3" IN_LIST _wb_needed)
+  include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxApp.cmake")
+endif()
 
 foreach(_wb_c IN LISTS _wb_requested)
   if(_wb_c IN_LIST _wb_installed AND TARGET widgetbox::${_wb_c})

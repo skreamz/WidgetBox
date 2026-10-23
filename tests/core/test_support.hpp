@@ -18,6 +18,10 @@ struct TestAccess {
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
     static std::size_t ownedWindows(const Context& c) { return c.windows_.size(); }
     static std::size_t textureCount(const Context& c) { return c.textures_.size(); }
+    // The registry's pixels for `id` (throws std::out_of_range for an unregistered id).
+    static const std::vector<std::byte>& texturePixels(const Context& c, TextureId id) {
+        return c.textures_.at(id).pixels;
+    }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
@@ -85,6 +89,7 @@ struct FakePlatform : PlatformBackend {
     std::vector<WindowDesc> createdDescs;
     std::string clipboard;
     Cursor cursor = Cursor::Arrow;
+    std::vector<std::pair<WindowId, bool>> textInput;  // every setTextInput call, in order
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
@@ -101,6 +106,7 @@ struct FakePlatform : PlatformBackend {
     void setClipboardText(std::string_view t) override { clipboard = t; }
     std::string clipboardText() override { return clipboard; }
     void setCursor(Cursor c) override { cursor = c; }
+    void setTextInput(WindowId id, bool active) override { textInput.emplace_back(id, active); }
 };
 }  // namespace test
 }  // namespace wb

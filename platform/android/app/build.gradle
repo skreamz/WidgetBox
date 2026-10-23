@@ -1,0 +1,85 @@
+// One APK per run, chosen by Gradle properties:
+//   -Pwb.app=<target>      the wb_add_app target: widgetbox_hello_world (default) or widgetbox_mobile_smoke
+//   -Pwb.abis=<a,b>        ABIs to build (default arm64-v8a,x86_64)
+//   -Pwb.cmakeVersion=<v>  the CMake that local.properties' cmake.dir points at (default 4.4.4)
+// SDL's C code and its Java glue come from one tarball, fetched by tools/mobile/fetch_sdl.cmake with
+// the pin in cmake/WidgetBoxSDL3Pin.cmake (the only place that names the SDL version).
+plugins {
+    id 'com.android.application'
+}
+
+def wbApp = providers.gradleProperty('wb.app').getOrElse('widgetbox_hello_world')
+def wbAbis = providers.gradleProperty('wb.abis').getOrElse('arm64-v8a,x86_64')
+        .split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+def wbCmakeVersion = providers.gradleProperty('wb.cmakeVersion').getOrElse('4.4.4')
+
+def wbApps = [
+    widgetbox_hello_world : [id: 'org.widgetbox.hello', name: 'WidgetBox Hello'],
+    widgetbox_mobile_smoke: [id: 'org.widgetbox.mobilesmoke', name: 'WidgetBox Smoke'],
+]
+if (!wbApps.containsKey(wbApp)) {
+    throw new GradleException("wb.app must be one of ${wbApps.keySet()}, got '${wbApp}'")
+}
+
+def repoRoot = rootProject.layout.projectDirectory.dir('../..').asFile.canonicalFile
+def sdlDest = layout.buildDirectory.dir('sdl').get().asFile
+def sdlDir = new File(sdlDest, 'SDL3')
+
+def fetchSdl = tasks.register('fetchSdl', Exec) {
+    description = 'Downloads, verifies and extracts the pinned SDL3 tarball (C code and Java glue).'
+    commandLine 'cmake', "-DDEST=${sdlDest}", '-P', new File(repoRoot, 'tools/mobile/fetch_sdl.cmake').path
+}
+tasks.named('preBuild') { dependsOn fetchSdl }
+
+android {
+    namespace = 'org.widgetbox.app'
+    compileSdk = 36
+    ndkVersion = '30.0.16248370'
+
+    defaultConfig {
+        applicationId = wbApps[wbApp].id
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = '1.0'
+
+        resValue 'string', 'wb_main_library', wbApp
+        resValue 'string', 'app_name', wbApps[wbApp].name
+
+        ndk {
+            abiFilters(*wbAbis)
+        }
+        externalNativeBuild {
+            cmake {
+                targets wbApp
+                arguments '-DANDROID_STL=c++_static',
+                          '-DWIDGETBOX_BUILD_TESTS=OFF',
+                          '-DWIDGETBOX_BUILD_MOBILE_SMOKE=ON',
+                          '-DWIDGETBOX_INSTALL=OFF',
+                          // Never an installed SDL3: the C code must be the pinned tree the Java comes from.
+                          '-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON',
+                          "-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=${sdlDir}"
+            }
+        }
+    }
+
+    buildFeatures {
+        resValues = true
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file('../../../CMakeLists.txt')
+            version = wbCmakeVersion
+            // One staging directory per app: a shared one keeps the other app's .so, which would
+            // then be packaged too.
+            buildStagingDirectory = file(".cxx/${wbApp}")
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += "${sdlDir}/android-project/app/src/main/java"
+        }
+    }
+}

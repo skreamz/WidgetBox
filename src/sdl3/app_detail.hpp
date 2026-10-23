@@ -1,9 +1,20 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+
 #include <SDL3/SDL.h>
+
+#include <widgetbox/app.hpp>
 
 namespace wb {
 class Context;
+}
+namespace wb::sdl3 {
+class Renderer;
 }
 
 namespace wb::detail {
@@ -18,10 +29,130 @@ inline bool countsAsVisible(SDL_WindowFlags flags) {
   return (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
 }
 
+// The system action for a Back nothing handled: on Android SDL_SendAndroidBackButton() (the
+// activity's default handling: it finishes the activity or, on Android 12+ for a root activity,
+// moves the task to the background); a no-op elsewhere.
+inline void systemBack() {
+#ifdef SDL_PLATFORM_ANDROID
+  SDL_SendAndroidBackButton();
+#endif
+}
+
 // A live-resize expose: Windows and macOS send SDL_EVENT_WINDOW_EXPOSED with data1 == 1 from
 // inside their modal resize loop, where wb::App's own loop is stalled. Never the wake event.
 inline bool isLiveResizeExpose(const SDL_Event& e) {
   return e.type == SDL_EVENT_WINDOW_EXPOSED && e.window.data1 == 1;
 }
+
+// The Lifecycle value of SDL's six lifecycle event types; nullopt for any other type.
+inline std::optional<Lifecycle> lifecycleOf(Uint32 type) {
+  switch (type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND: return Lifecycle::WillEnterBackground;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: return Lifecycle::DidEnterBackground;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: return Lifecycle::WillEnterForeground;
+    case SDL_EVENT_DID_ENTER_FOREGROUND: return Lifecycle::DidEnterForeground;
+    case SDL_EVENT_LOW_MEMORY: return Lifecycle::LowMemory;
+    case SDL_EVENT_TERMINATING: return Lifecycle::Terminating;
+    default: return std::nullopt;
+  }
+}
+
+// Whether the watch pushes the wake event after applying `l` on the UI thread: the loop must
+// draw (foreground) or quit (terminating).
+inline bool lifecycleWakes(Lifecycle l) {
+  return l == Lifecycle::WillEnterForeground || l == Lifecycle::DidEnterForeground || l == Lifecycle::Terminating;
+}
+
+// GPU device-loss recovery (see "Device loss" in sdl3.hpp). Pure: the caller passes the time.
+class DeviceLossPolicy {
+public:
+  enum class Action { None, Recreate, GiveUp };
+  static constexpr std::uint32_t kFailedFrames = 3;
+  static constexpr int kMaxAttempts = 5;
+  static constexpr double kRetrySeconds = 1.0;
+
+  // When `consecutiveFailures` reached kFailedFrames or a failed attempt is pending: GiveUp
+  // after kMaxAttempts unconfirmed attempts, otherwise Recreate once `now` >= nextAttempt().
+  // None otherwise.
+  Action onFrame(std::uint32_t consecutiveFailures, double now) const;
+  // The outcome of an attempt made at `now`. Every attempt counts, also a successful one: a
+  // device that is re-created but fails every submit must still reach GiveUp. A failure
+  // schedules the next attempt kRetrySeconds later; a success clears the pending retry.
+  void onRecreate(bool ok, double now);
+  // A frame was submitted on the current device: the attempts made so far are forgiven (unless
+  // a failed attempt is pending).
+  void onFrameSubmitted();
+  // Whether a failed attempt waits for a retry.
+  bool pending() const { return pending_; }
+  double nextAttempt() const { return nextAttempt_; }
+
+private:
+  int attempts_ = 0;  // since the last frame submitted on a working device
+  bool pending_ = false;
+  double nextAttempt_ = 0;
+};
+
+// What stepDeviceLoss acts on. wb::App's is AppDeviceLossHost.
+class DeviceLossHost {
+public:
+  virtual ~DeviceLossHost() = default;
+  virtual std::uint32_t failures() = 0;  // the renderer's consecutive failed frames
+  virtual bool suspended() const = 0;    // backgrounded: no GPU work may start
+  virtual bool frameSubmitted() = 0;     // a frame was submitted on the current device
+  virtual bool recreate() = 0;           // re-creates the device; false on failure
+  virtual void deviceLost() = 0;
+  virtual void resume() = 0;
+  virtual void notifyReset() = 0;  // onLifecycle(DeviceReset)
+  virtual void requestRedraw() = 0;
+  virtual std::string error() = 0;  // why the last re-creation failed
+};
+
+// One device-loss step, run on every iterate after the frame:
+//   - While suspended: nothing (a pending attempt stays pending); returns nullopt, so the loop
+//     does not wake in the background. Recovery continues after the foreground.
+//   - When frameSubmitted(): policy.onFrameSubmitted().
+//   - When failures() rose above `lastFailures`: requestRedraw(), so an idle UI keeps rendering
+//     the frames that detect the loss. `lastFailures` follows failures().
+//   - On Recreate: deviceLost(), recreate(), then on success resume() and notifyReset().
+//   - On GiveUp (also right after the last failed attempt; a re-created device that never
+//     submits a frame counts its attempts too) throws std::runtime_error("wb::App:
+//     the GPU device was lost and could not be re-created: " + error()).
+// Returns the seconds until the next attempt while one is pending, otherwise nullopt.
+std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& host, std::uint32_t& lastFailures,
+                                     double now);
+
+// The loop's wait in seconds: the earlier of `timerSeconds` (the next Context timer) and the
+// time left until `retryAt` (a pending re-creation attempt, on the clock of `now`). nullopt when
+// neither is set. Can be <= 0 (overdue), which waitTimeoutMs turns into no wait.
+inline std::optional<double> capWait(std::optional<double> timerSeconds, std::optional<double> retryAt,
+                                     double now) {
+  if (!retryAt) return timerSeconds;
+  const double retry = *retryAt - now;
+  return timerSeconds && *timerSeconds < retry ? *timerSeconds : retry;
+}
+
+// wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the
+// renderer is paused (a DID_ENTER_BACKGROUND raised off the owner thread pauses it before the
+// Context is suspended). notifyReset() calls `onReset`; error() is SDL_GetError().
+class AppDeviceLossHost final : public DeviceLossHost {
+public:
+  AppDeviceLossHost(Context& ctx, sdl3::Renderer& renderer, std::function<void()> onReset)
+      : ctx_(ctx), renderer_(renderer), onReset_(std::move(onReset)) {}
+
+  std::uint32_t failures() override;
+  bool suspended() const override;
+  bool frameSubmitted() override;
+  bool recreate() override;
+  void deviceLost() override;
+  void resume() override;
+  void notifyReset() override;
+  void requestRedraw() override;
+  std::string error() override;
+
+private:
+  Context& ctx_;
+  sdl3::Renderer& renderer_;
+  std::function<void()> onReset_;
+};
 
 }  // namespace wb::detail

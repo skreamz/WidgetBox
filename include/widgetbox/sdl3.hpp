@@ -25,6 +25,13 @@ namespace wb::sdl3 {
 // not finite and > 0.
 float toLogicalFactor(float pixelDensity, float displayScale);
 
+// Safe-area insets in platform logical units from SDL_GetWindowSafeArea's rect `safe`:
+// {safe.x, safe.y, windowW - (safe.x + safe.w), windowH - (safe.y + safe.h)}, each multiplied
+// by `toLogical` and clamped to >= 0. windowW and windowH are SDL_GetWindowSize's (window
+// coordinates, the space of the safe rect), never the size in pixels: on iOS points and pixels
+// differ. Zero insets for a safe rect with w <= 0 or h <= 0, or a non-finite factor.
+Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical);
+
 namespace detail {
 class GpuCore;
 }
@@ -128,7 +135,8 @@ struct RendererOptions {
 //     in a non-sRGB format (R8G8B8A8_UNORM, say). If the host renders into it in the same
 //     command buffer, it must do so before Context::render(); SDL_GPU orders the passes within
 //     one command buffer.
-//   - Destruction rule: before SDL_ReleaseGPUTexture, the host calls ctx.destroyTexture(id) (or
+//   - Destruction rule (except after a device re-creation: see the last item): before
+//     SDL_ReleaseGPUTexture, the host calls ctx.destroyTexture(id) (or
 //     setExternalTexture(id, nullptr) to keep the id). Frames already submitted are safe,
 //     because SDL defers the release until they finish. Releasing a texture that is still bound
 //     and then rendering is undefined: the renderer holds a raw pointer it cannot validate. An
@@ -140,10 +148,44 @@ struct RendererOptions {
 //   - The renderer never releases an external texture, not even in ~Renderer, and never creates
 //     one (gpuTexturesCreated() does not count it). Context::deviceLost() and resume() never
 //     re-create or release externals; resume() unbinds ids destroyed while the renderer was
-//     unusable. After a real device loss the host re-binds.
+//     unusable.
+//   - After a device re-creation (owning mode: recreateDevice(), or wb::App's
+//     Lifecycle::DeviceReset), every external texture was created on the destroyed device:
+//     drop those handles and never pass them to SDL_ReleaseGPUTexture (that device is gone; the
+//     Destruction rule above no longer applies to them). The renderer has already forgotten the
+//     bindings. For each id still in use, create a new texture on device() and call
+//     setExternalTexture(id, newTexture); until then the id is skipped like an unbound id.
+//     A borrowing host that replaces its device does the same with its new device.
+//
+// Pause (lifecycle): while paused (setPaused(true)), render() acquires, records and submits
+// nothing in either mode: owning mode returns before acquiring a command buffer; borrowing mode
+// records nothing into the host's `cmd` and drops the targets. The queued texture uploads stay
+// queued for the first frame after setPaused(false), and nothing counts as a failure.
 //
 // Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
 // SDL_GetError(); render() never throws on them.
+//
+// Device loss: SDL_GPU has no device-lost event or query (a lost Vulkan surface is re-created
+// by SDL_GPU itself and is not a device loss), so a loss is detected by counting:
+//   - An owning renderer counts consecutive frames whose SDL_AcquireGPUCommandBuffer returned
+//     null or whose SDL_SubmitGPUCommandBuffer failed (consecutiveFrameFailures()). A
+//     successful submit resets the count. A null swapchain texture (a hidden or minimized
+//     window) and a paused render() are not failures. Borrowing mode counts nothing.
+//   - wb::App re-creates the device after 3 failed frames (up to 5 attempts, 1 s apart; see
+//     app.hpp): Context::deviceLost(), recreateDevice(), then Context::resume(), which
+//     re-creates every texture, the font atlas included. An attempt counts until a frame is
+//     submitted on the new device (submittedFrames()), so a device that is re-created but
+//     never submits also ends in the give-up error.
+//   - Failed state: when recreateDevice() fails, the renderer has no device. device() returns
+//     null, the counts return 0, hasTexture() and hasExternalTexture() return false, the texture
+//     calls, render() and waitIdle() do nothing, and the destructor only frees memory. A later
+//     recreateDevice() may still succeed. claimWindow() records the window, to be claimed by
+//     the next successful recreateDevice().
+//   - Borrowing hosts own the device, so they detect and handle a loss themselves:
+//     ctx.deviceLost(), create a new device and Renderer::createBorrowing(newDevice),
+//     ctx.setRenderer(newRenderer), ctx.resume(), then destroy the old renderer and device.
+//     External textures are re-created and bound again by the host in either mode (see
+//     "External textures" above).
 class Renderer final : public RendererBackend {
 public:
     // Null (with SDL_SetError) if `device` is null or supports none of the embedded shader
@@ -165,7 +207,8 @@ public:
     bool owning() const { return owning_; }
 
     // Owning mode: claims `window` for presentation under `id` (SDR, VSYNC). False, with the SDL
-    // error kept, if claiming fails or in borrowing mode. Claiming an id again replaces its window:
+    // error kept, if claiming fails or in borrowing mode. In the failed state (see "Device
+    // loss") it records the window and returns true. Claiming an id again replaces its window:
     // the old window is released first, so if the new claim fails the id is left unclaimed.
     // The window must stay alive until releaseWindow() or the renderer's destruction.
     bool claimWindow(WindowId id, SDL_Window* window);
@@ -198,23 +241,84 @@ public:
     // in that window is still safe, because a suspended Context renders nothing.
     bool hasExternalTexture(TextureId id) const;
 
+    // Pauses or unpauses render() (see "Pause" above). Safe from any thread (an atomic), so an
+    // SDL event watch may pause the renderer wherever DID_ENTER_BACKGROUND is raised.
+    void setPaused(bool paused);
+    bool paused() const;
+    // SDL_WaitForGPUIdle(device()): returns once the GPU has finished all submitted work.
+    // UI thread (the thread that owns the device) only.
+    void waitIdle();
+
+    // Device loss (see above). Owning mode only.
+    // Consecutive failed frames; 0 after a successful submit and after recreateDevice().
+    std::uint32_t consecutiveFrameFailures() const;
+    // Frames submitted successfully on the current device; 0 after recreateDevice().
+    std::uint64_t submittedFrames() const;
+    // Re-creates the device from the options given to createOwning(): waits for the GPU to go
+    // idle (a failure is ignored), releases every GPU object and claimed window, destroys the
+    // device, then creates a new device and re-claims every window. The renderer then holds no
+    // texture and no external binding, and the failure count is 0; Context::resume() (after
+    // Context::deviceLost()) re-creates the textures. False, with SDL_SetError, in borrowing
+    // mode (nothing changes) or when the new device, its pipelines or a window claim fail (the
+    // failed state): one window that cannot be claimed fails the whole re-creation, even if every
+    // other window could be. UI thread only; the Renderer object stays the same.
+    bool recreateDevice();
+    // For tests only: the next `n` owning render() calls that would acquire a command buffer
+    // (not paused, not in the failed state) behave as if SDL_AcquireGPUCommandBuffer returned
+    // null (each counts as a failed frame).
+    void injectFrameFailures(std::uint32_t n);
+    // For tests only: the next recreateDevice() tears the device down, then fails with
+    // SDL_SetError, leaving the renderer in the failed state.
+    void injectRecreateFailure();
+
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
     void destroyTexture(TextureId id) override;
     void render(std::span<const FrameOutput> frames) override;
 
 private:
+    // RendererOptions with an owned driver name: re-creation never reads the caller's pointer.
+    struct StoredOptions {
+        bool debug;
+        std::string driver;
+    };
+
     Renderer(std::unique_ptr<detail::GpuCore> core, bool owning);
 
     void renderOwning(std::span<const FrameOutput> frames);
+    void releaseDevice();
+    bool createDevice();
 
-    std::unique_ptr<detail::GpuCore> core_;
+    std::unique_ptr<detail::GpuCore> core_;  // null only in the failed state (owning mode)
     bool owning_ = false;
+    StoredOptions options_{};
+    std::uint32_t frameFailures_ = 0;
+    std::uint64_t submittedFrames_ = 0;
+    std::uint32_t injectedFrameFailures_ = 0;
+    bool injectedRecreateFailure_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     bool warnedLateTexture_ = false;  // the frame-order message is logged once
     std::map<WindowId, RenderTarget> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
+    std::atomic<bool> paused_{false};
 };
+
+// Lifecycle on phones:
+//   - SDL delivers the lifecycle events (DID_ENTER_BACKGROUND, WILL_ENTER_FOREGROUND and the
+//     others) only to event watches: SDL_SendAppEvent runs the watches on the thread that raised
+//     the event and never queues it, so SDL_PollEvent never returns one on a device.
+//   - iOS rule: once DID_ENTER_BACKGROUND's watch returns, the app must submit no more GPU work
+//     (iOS kills an app that does).
+//   - wb::App handles this itself (see app.hpp): in its watch, on the UI thread, it suspends the
+//     Context, pauses its renderer and waits for the GPU to go idle before the watch returns.
+//   - An embedded host adds its own watch (SDL_AddEventWatch) and, for DID_ENTER_BACKGROUND on
+//     the thread that owns the Context and the device, calls ctx.suspend() and then
+//     SDL_WaitForGPUIdle(device) (or Renderer::waitIdle()) before returning; it also stops
+//     acquiring command buffers itself. On WILL_ENTER_FOREGROUND it calls ctx.resume(). From
+//     any other thread a watch must not call the Context: record the event and wake the UI
+//     thread instead (Platform's own watch does that; see Platform::manageLifecycle).
+//   - A watch runs holding SDL's watch lock: it must not wait for a thread that calls
+//     Context::post() or pushes SDL events (that thread waits for the watch lock: a deadlock).
 
 // SDL3 platform: windows, clipboard, cursors, text input, DPI sync and the coalesced wake event.
 // Requires SDL_INIT_VIDEO to be initialised and outlive the Platform. It has no Context member:
@@ -275,10 +379,20 @@ public:
     // For every mapping whose context window exists: setDpiScale(display scale) and
     // resize(pixel size / the dpi the window then has) when the values changed, and refresh the
     // cached factor. Mappings whose context window is gone are dropped as detachWindow does.
-    // Returns whether any window's dpi scale or size changed.
+    // Then applies the safe area (SDL_GetWindowSafeArea, through safeInsetsFromRect with the
+    // refreshed factor) with Window::setSafeInsets. When an SDL query fails (the display scale,
+    // the pixel size, the window size or the safe area), that value is left as it was: the
+    // window keeps its previous dpi scale, size or safe insets (possibly stale) until a later
+    // sync succeeds.
+    // Returns whether any window's dpi scale, size or safe insets changed.
     bool syncWindows(Context& ctx);
 
-    void setTextInput(WindowId id, bool active);
+    // Starts or stops SDL text input (the on-screen keyboard on phones) on the window mapped
+    // to `id`; ignores unknown ids. Context calls it when focus moves to or from a widget whose
+    // acceptsTextInput() is true, and with true on a tap on the focused one: SDL_StartTextInput
+    // shows a hidden keyboard again, also when SDL stopped text input itself (Android stops it
+    // when the user closes the keyboard with Back).
+    void setTextInput(WindowId id, bool active) override;
 
     // A thread-safe callable that pushes one wake event unless one is already pending. It runs
     // on the posting thread with no Context lock held, so it calls no Context method other than
@@ -288,14 +402,25 @@ public:
     Uint32 wakeEventType() const;
 
     // Handles one SDL event. Returns true if it was consumed. The wake event clears the pending
-    // flag so the next post pushes a new one. Window events re-sync (pixel size, display scale),
+    // flag so the next post pushes a new one. Window and display events re-sync (syncWindows: pixel
+    // size, display scale, resized, safe area, display orientation, display content scale),
     // request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
     // gamepad (a failed open is ignored); everything translateEvent maps is queued with
     // ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
-    // Lifecycle: DID_ENTER_BACKGROUND suspends and WILL_ENTER_FOREGROUND resumes
-    // the context. An SDL event watch also records those two events (it must not touch the
-    // Context), and the next processEvent call, for any event, applies the recorded state first.
+    // Lifecycle (while manageLifecycle is true): DID_ENTER_BACKGROUND suspends and
+    // WILL_ENTER_FOREGROUND resumes the context. An SDL event watch also records those two
+    // events (it must not touch the Context) and pushes the wake event, and the next
+    // processEvent call, for any event, applies the recorded state first. While
+    // manageLifecycle is false both ignore the lifecycle events (processEvent returns false).
     bool processEvent(Context& ctx, const SDL_Event& e);
+
+    // Whether the Platform applies DID_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND (see
+    // processEvent). Default true, for embedded hosts; wb::App sets it to false because it
+    // handles the lifecycle in its own watch. Atomic: the watch reads it on whatever thread
+    // pushes an event, so it may be set at any time; an event already in the watch may still
+    // see the old value, so set it right after construction for a guarantee. On iOS the
+    // deferred apply comes too late for DID_ENTER_BACKGROUND (see "Lifecycle on phones" above).
+    std::atomic<bool> manageLifecycle{true};
 
     // onWindowCreated may throw (a renderer that cannot claim the window, say): createWindow then
     // destroys the new SDL window and rethrows, so Context rolls the window back.
@@ -336,6 +461,8 @@ private:
     struct WakeState {
         std::atomic<bool> pending{false};
         std::atomic<Uint32> type{0};
+        // Pushes one wake event unless one is pending (wakeHook()'s callable).
+        void push();
     };
 
     static bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e);

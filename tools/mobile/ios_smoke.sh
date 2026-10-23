@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# iOS simulator smoke run (macOS with Xcode only).
+#
+#   tools/mobile/ios_smoke.sh <app> <bundle-id> <mode>      mode: hello | smoke
+#
+# Creates its own simulator device "widgetbox-test" (newest available iOS runtime, newest iPhone
+# device type), boots it, installs <app> (a .app directory built for iphonesimulator), launches it
+# with its console attached and waits for its log markers, in the console output or, as a
+# fallback, in the device's unified log (simctl spawn <udid> log stream, filtered to the app's
+# process). On exit it shuts down and deletes ONLY the device it created, identified by UDID, and
+# reports whether that worked. Other simulators are never listed for action, shut down, erased or
+# deleted.
+#
+#   hello   waits for "wb::App: first frame".
+#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): "WB_SMOKE frames=10", then
+#           launches Settings (the app is suspended: "lifecycle=DidEnterBackground suspended=1"),
+#           then relaunches the app ("frame-after-resume"), then terminates it.
+#
+# Tap, keyboard, rotation and Back have no simctl driver: they are manual on iOS (see the mobile
+# guide). Environment: WB_SMOKE_WORKDIR (default: a new temporary directory; holds app.log,
+# stream.log and bootstatus.log).
+set -euo pipefail
+
+usage() { echo "usage: $0 <app> <bundle-id> hello|smoke" >&2; exit 2; }
+[[ $# -eq 3 ]] || usage
+APP=$1
+BUNDLE=$2
+MODE=$3
+[[ $MODE == hello || $MODE == smoke ]] || usage
+[[ -d $APP ]] || { echo "ios smoke: no such app bundle: $APP" >&2; exit 2; }
+
+NAME=widgetbox-test
+MARKER_TIMEOUT=60
+BOOT_TIMEOUT=300
+WORKDIR=${WB_SMOKE_WORKDIR:-$(mktemp -d "${TMPDIR:-/tmp}/wb-ios-smoke.XXXXXX")}
+mkdir -p "$WORKDIR"
+LOG=$WORKDIR/app.log
+STREAM_LOG=$WORKDIR/stream.log
+
+say() { echo "ios smoke: $*"; }
+die() { echo "ios smoke: FAIL: $*" >&2; exit 1; }
+
+# bounded <seconds> <command...>: runs the command, killed by SIGALRM after <seconds> (macOS has
+# no timeout(1); perl is part of the system).
+bounded() {
+    local secs=$1
+    shift
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"
+}
+# simctl <command...>: one bounded xcrun simctl call (120 s). A failure prints a FAIL line naming
+# the command before set -e ends the run.
+simctl() {
+    local rc=0
+    bounded 120 xcrun simctl "$@" || rc=$?
+    ((rc == 0)) || echo "ios smoke: FAIL: xcrun simctl $* exited with $rc" >&2
+    return "$rc"
+}
+
+command -v xcrun >/dev/null 2>&1 || die "xcrun not found (this script needs macOS with Xcode)"
+
+# --- Teardown: shuts down and deletes only the device this run created -----------------------------
+UDID=
+LAUNCH_PID=
+STREAM_PID=
+teardown() {
+    local status=$? out rc
+    set +e
+    if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null; fi
+    if [[ -n $STREAM_PID ]]; then kill "$STREAM_PID" 2>/dev/null; fi
+    if [[ -n $UDID ]]; then
+        # A device that is not booted refuses the shutdown: that is not a failure.
+        bounded 60 xcrun simctl shutdown "$UDID" >/dev/null 2>&1
+        out=$(bounded 60 xcrun simctl delete "$UDID" 2>&1)
+        rc=$?
+        if ((rc == 0)); then
+            say "device $UDID shut down and deleted"
+        else
+            echo "ios smoke: warning: could not delete device $UDID (exit $rc): $out" >&2
+            echo "ios smoke: delete it with: xcrun simctl delete $UDID" >&2
+            ((status != 0)) || status=1
+        fi
+    fi
+    exit "$status"
+}
+trap teardown EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- Runtime and device type -----------------------------------------------------------------------
+# The newest available iOS runtime (highest version), and in it the newest iPhone device type: the
+# highest minRuntimeVersion (from 'simctl list devicetypes -j'), then the highest model number in
+# its name ("iPhone 17 Pro" -> 17), then the shortest name (the base model). The listing order is
+# not relied on. Prints "<runtime identifier> <device type identifier>".
+simctl list devicetypes -j >"$WORKDIR/devicetypes.json" || die "cannot read 'simctl list devicetypes -j'"
+pick=$(simctl list runtimes -j | python3 -I -c '
+import json, re, sys
+def version(v):
+    return tuple(int(p) if p.isdigit() else 0 for p in str(v or "0").split("."))
+with open(sys.argv[1]) as f:
+    min_runtime = {t.get("identifier"): int(t.get("minRuntimeVersion") or 0)
+                   for t in json.load(f).get("devicetypes", [])}
+def phone_key(t):
+    name = t.get("name", "")
+    m = re.search(r"iPhone (\d+)", name)
+    return (min_runtime.get(t.get("identifier"), 0), int(m.group(1)) if m else 0, -len(name))
+runtimes = [r for r in json.load(sys.stdin).get("runtimes", [])
+            if r.get("isAvailable") and r.get("platform", "iOS") == "iOS"
+            and ".iOS-" in r.get("identifier", "")]
+for r in sorted(runtimes, key=lambda r: version(r.get("version")), reverse=True):
+    phones = [t for t in r.get("supportedDeviceTypes", [])
+              if t.get("productFamily") == "iPhone" or "iPhone" in t.get("identifier", "")]
+    if phones:
+        print(r["identifier"], max(phones, key=phone_key)["identifier"])
+        break
+' "$WORKDIR/devicetypes.json") || die "cannot read 'simctl list runtimes -j'"
+[[ -n $pick ]] || die "no available iOS runtime with an iPhone device type"
+RUNTIME=${pick% *}
+DEVTYPE=${pick#* }
+say "runtime $RUNTIME, device type $DEVTYPE"
+
+# simctl create prints the new UDID; any other output (a warning, say) must not hide it, or the
+# device would leak. Exactly one UUID-shaped token is required; it is never a keyword such as
+# "all" or "booted", so the teardown cannot act on another device.
+create_err="$WORKDIR/simctl-create.err"
+created=$(simctl create "$NAME" "$DEVTYPE" "$RUNTIME" 2>"$create_err") ||
+    die "simctl create failed: $created $(cat "$create_err" 2>/dev/null)"
+uuids=$(grep -Eo '[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}' <<<"$created" | sort -u || true)
+if [[ $(grep -c . <<<"$uuids") -ne 1 ]]; then
+    die "simctl create printed no single UDID on stdout; a device named $NAME may have been left behind (delete it by its UDID): $created $(cat "$create_err" 2>/dev/null)"
+fi
+UDID=$uuids
+[[ $created == "$UDID" ]] || say "simctl create also printed: $created"
+[[ ! -s $create_err ]] || say "simctl create wrote to stderr: $(cat "$create_err")"
+say "created $NAME as $UDID"
+
+# --- Helpers -----------------------------------------------------------------------------------
+dump_log() {
+    echo "ios smoke: the last 200 lines of $LOG:" >&2
+    tail -n 200 "$LOG" >&2 || true
+    echo "ios smoke: the last 200 lines of $STREAM_LOG:" >&2
+    tail -n 200 "$STREAM_LOG" >&2 || true
+}
+launcher_alive() { [[ -n $LAUNCH_PID ]] && kill -0 "$LAUNCH_PID" 2>/dev/null; }
+# Both marker sources: the launcher's console and the unified-log stream.
+markers() { cat "$LOG" "$STREAM_LOG" 2>/dev/null | tr -d '\r'; }
+
+# wait_for <regex> <seconds>: polls both logs once a second. While REQUIRE_LAUNCHER is 1, fails at
+# once if the launcher (and so the app) is gone and the marker is not there. After another app was
+# brought to the front, the launcher's console may detach while the app lives on, so only the
+# timeout applies (and the stream still sees the app).
+REQUIRE_LAUNCHER=1
+wait_for() {
+    local re=$1 end=$((SECONDS + $2))
+    while ((SECONDS < end)); do
+        if markers | grep -E -- "$re" >/dev/null; then
+            say "saw /$re/: $(markers | grep -E -- "$re" | tail -n 1)"
+            return 0
+        fi
+        if ((REQUIRE_LAUNCHER)) && ! launcher_alive; then
+            dump_log
+            die "the app exited before /$re/ was seen"
+        fi
+        sleep 1
+    done
+    dump_log
+    die "timed out after $2 s waiting for /$re/"
+}
+
+# --- Boot and install --------------------------------------------------------------------------
+start=$SECONDS
+simctl boot "$UDID"
+# Progress goes to bootstatus.log; errors stay on stderr, and the log is shown on a failure.
+if ! bounded "$BOOT_TIMEOUT" xcrun simctl bootstatus "$UDID" -b >"$WORKDIR/bootstatus.log"; then
+    tail -n 50 "$WORKDIR/bootstatus.log" >&2 || true
+    die "$UDID did not finish booting within $BOOT_TIMEOUT s"
+fi
+say "booted after $((SECONDS - start)) s"
+simctl install "$UDID" "$APP"
+
+# The marker fallback: the app's process in the device's unified log (SDL logs through it too).
+EXE=$(plutil -extract CFBundleExecutable raw -o - "$APP/Info.plist") || die "no CFBundleExecutable in $APP/Info.plist"
+: >"$STREAM_LOG"
+xcrun simctl spawn "$UDID" log stream --level debug --style compact \
+    --predicate "process == \"$EXE\"" >"$STREAM_LOG" 2>&1 &
+STREAM_PID=$!
+
+# --- Launch ------------------------------------------------------------------------------------
+: >"$LOG"
+args=()
+[[ $MODE == smoke ]] && args+=(--wb-smoke-continuous)
+xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" ${args[@]+"${args[@]}"} >"$LOG" 2>&1 &
+LAUNCH_PID=$!
+
+if [[ $MODE == hello ]]; then
+    wait_for 'wb::App: first frame' "$MARKER_TIMEOUT"
+    say PASS
+    exit 0
+fi
+
+# --- smoke (the marker texts are those of tests/mobile/smoke_app.cpp) ----------------------------
+wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+
+# Another app to the front: the app is backgrounded and suspended. From here on the launcher's
+# console is not required to stay attached.
+simctl launch "$UDID" com.apple.Preferences >/dev/null
+REQUIRE_LAUNCHER=0
+wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
+
+# The app to the front again: it keeps its process (and its console), and draws a frame.
+simctl launch "$UDID" "$BUNDLE" >/dev/null
+wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
+
+simctl terminate "$UDID" "$BUNDLE"
+say PASS
+exit 0

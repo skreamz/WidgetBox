@@ -4,12 +4,14 @@
 #   1. WIDGETBOX_SDL3_TARGET: that existing target, nothing fetched.
 #   2. A SDL3::SDL3 target the consumer already defined before add_subdirectory(WidgetBox).
 #   3. find_package(SDL3 3.2.0 CONFIG): REQUIRED with WIDGETBOX_USE_SYSTEM_DEPS, QUIET otherwise.
-#   4. The pinned 3.4.18 release tarball, via FetchContent (name widgetbox_sdl3, so
-#      FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3 points it at a local copy for offline builds),
-#      built static and position-independent. With WIDGETBOX_INSTALL it is part of the default
-#      build and installed by SDL's own rules, and WB_SDL3_FETCHED is ON.
+#   4. The pinned release tarball (version, URL and hash in WidgetBoxSDL3Pin.cmake), via
+#      FetchContent (name widgetbox_sdl3, so FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3 points it at
+#      a local copy for offline builds), built static and position-independent. With
+#      WIDGETBOX_INSTALL it is part of the default build and installed by SDL's own rules, and
+#      WB_SDL3_FETCHED is ON.
 include(FetchContent)
 include(WidgetBoxDeps)
+include(WidgetBoxSDL3Pin)
 
 set(WIDGETBOX_SDL3_TARGET "" CACHE STRING
   "Existing SDL3 target to link instead of finding or fetching SDL3 (empty: auto)")
@@ -49,8 +51,8 @@ if(NOT WB_SDL3_TARGET)
       set(_wb_exclude EXCLUDE_FROM_ALL)
     endif()
     FetchContent_Declare(widgetbox_sdl3
-      URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
-      URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+      URL "${WB_SDL3_URL}"
+      URL_HASH SHA256=${WB_SDL3_SHA256}
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE
       SYSTEM
       ${_wb_exclude})
@@ -58,7 +60,7 @@ if(NOT WB_SDL3_TARGET)
     set(WB_SDL3_TARGET SDL3::SDL3)
     set(WB_SDL3_FETCHED ON)
   endblock()
-  set(_wb_sdl3_source "fetched 3.4.18")
+  set(_wb_sdl3_source "fetched ${WB_SDL3_VERSION}")
 endif()
 
 message(STATUS "WidgetBox: SDL3 from ${_wb_sdl3_source}")

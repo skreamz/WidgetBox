@@ -1,0 +1,90 @@
+# Checks wb_add_app's BUNDLE_ID derivation and validation and its VERSION handling, without
+# configuring a project: cmake -DMODULE=<WidgetBoxApp.cmake> -P check_bundle_id.cmake
+# A case that must be a FATAL_ERROR runs in a child cmake -P (this file with -DCHILD_ID=<id>).
+if(NOT MODULE)
+  message(FATAL_ERROR "usage: cmake -DMODULE=<WidgetBoxApp.cmake> -P check_bundle_id.cmake")
+endif()
+include("${MODULE}")
+
+if(DEFINED CHILD_ID)
+  _wb_app_check_bundle_id(child "${CHILD_ID}")
+  return()
+endif()
+
+set(_wb_errors "")
+
+# Default ids: target -> expected.
+foreach(_wb_case IN ITEMS
+    "widgetbox_mobile_smoke|org.widgetbox.mobilesmoke"
+    "widgetbox_hello_world|org.widgetbox.helloworld"
+    "my-app|org.widgetbox.myapp"
+    "My_App2|org.widgetbox.myapp2"
+    "2048game|org.widgetbox.app2048game"
+    "new|org.widgetbox.appnew"
+    "class|org.widgetbox.appclass"
+    "widgetbox_|org.widgetbox.app"
+    "widgetbox_int|org.widgetbox.appint"
+    "---|org.widgetbox.app")
+  string(REPLACE "|" ";" _wb_case "${_wb_case}")
+  list(GET _wb_case 0 _wb_target)
+  list(GET _wb_case 1 _wb_expected)
+  _wb_app_default_bundle_id(_wb_id "${_wb_target}")
+  if(NOT _wb_id STREQUAL _wb_expected)
+    list(APPEND _wb_errors "default for '${_wb_target}' is '${_wb_id}', expected '${_wb_expected}'")
+  endif()
+  # Every default must also pass validation.
+  _wb_app_check_bundle_id("${_wb_target}" "${_wb_id}")
+endforeach()
+
+# Explicit ids: valid ones pass in this process; invalid ones must fail in a child.
+foreach(_wb_id IN ITEMS org.widgetbox.hello com.Example.App2 a.b)
+  _wb_app_check_bundle_id(valid "${_wb_id}")
+endforeach()
+foreach(_wb_id IN ITEMS org.widgetbox.my-app org.widgetbox.my_app org.widgetbox.2048 widgetbox
+    org.widgetbox. .org.widgetbox org..widgetbox org.widgetbox.new class.example.app "")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -DMODULE=${MODULE} "-DCHILD_ID=${_wb_id}"
+    -P "${CMAKE_CURRENT_LIST_FILE}"
+    RESULT_VARIABLE _wb_rc OUTPUT_VARIABLE _wb_out ERROR_VARIABLE _wb_out)
+  # message() wraps long text, so compare with whitespace collapsed.
+  string(REGEX REPLACE "[ \t\r\n]+" " " _wb_out "${_wb_out}")
+  if(_wb_rc EQUAL 0)
+    list(APPEND _wb_errors "invalid BUNDLE_ID '${_wb_id}' was accepted")
+  elseif(NOT _wb_out MATCHES "BUNDLE_ID '[^']*' is not valid as both an iOS bundle id and an Android package")
+    list(APPEND _wb_errors "invalid BUNDLE_ID '${_wb_id}' failed without the message:\n${_wb_out}")
+  endif()
+endforeach()
+
+# CFBundleShortVersionString: at most three numeric parts.
+foreach(_wb_case IN ITEMS "0|0" "1.0|1.0" "0.1.0|0.1.0" "1.2.3.4|1.2.3" "1.2.3.4.5|1.2.3")
+  string(REPLACE "|" ";" _wb_case "${_wb_case}")
+  list(GET _wb_case 0 _wb_version)
+  list(GET _wb_case 1 _wb_expected)
+  _wb_app_short_version(_wb_short app "${_wb_version}")
+  if(NOT _wb_short STREQUAL _wb_expected)
+    list(APPEND _wb_errors "short version of '${_wb_version}' is '${_wb_short}', expected '${_wb_expected}'")
+  endif()
+endforeach()
+
+# Default VERSION: PROJECT_VERSION when set, else 1.0 (undefined or empty).
+unset(PROJECT_VERSION)
+_wb_app_default_version(_wb_version)
+if(NOT _wb_version STREQUAL "1.0")
+  list(APPEND _wb_errors "default version with PROJECT_VERSION undefined is '${_wb_version}', expected '1.0'")
+endif()
+set(PROJECT_VERSION "")
+_wb_app_default_version(_wb_version)
+if(NOT _wb_version STREQUAL "1.0")
+  list(APPEND _wb_errors "default version with PROJECT_VERSION empty is '${_wb_version}', expected '1.0'")
+endif()
+set(PROJECT_VERSION 0.1.0)
+_wb_app_default_version(_wb_version)
+if(NOT _wb_version STREQUAL "0.1.0")
+  list(APPEND _wb_errors "default version with PROJECT_VERSION 0.1.0 is '${_wb_version}', expected '0.1.0'")
+endif()
+unset(PROJECT_VERSION)
+
+if(_wb_errors)
+  list(JOIN _wb_errors "\n  " _wb_text)
+  message(FATAL_ERROR "wb_add_app bundle id / version checks failed:\n  ${_wb_text}")
+endif()
+message(STATUS "wb_add_app bundle id and version checks passed")

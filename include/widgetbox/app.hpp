@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,6 +27,18 @@ struct AppOptions {
     bool gpuDebug = false;
 };
 
+// An app lifecycle event: SDL's six lifecycle events, plus DeviceReset, reported after the App
+// re-created a lost GPU device. See App::onLifecycle.
+enum class Lifecycle {
+    WillEnterBackground,
+    DidEnterBackground,
+    WillEnterForeground,
+    DidEnterForeground,
+    LowMemory,
+    Terminating,
+    DeviceReset,
+};
+
 // The timeout for one blocking wait of the loop, in ms: 0 if a redraw is pending and a window is
 // visible, otherwise ceil(max(0, nextTimerSeconds) * 1000) clamped to INT_MAX when a timer is
 // pending, otherwise -1 (wait forever). A NaN timer counts as 0.
@@ -46,6 +59,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 //      (Platform::createHidden) are created hidden and shown after their first rendered frame.
 //      With a renderer that frame was not presented (a hidden window has no swapchain image),
 //      so showing requests one more frame.
+//   6. The device-loss step (see "GPU device loss" below).
 // Returns false once quit() has been called.
 //
 // Live resize: on Windows and macOS the OS runs a modal loop while the user drags a window edge,
@@ -54,7 +68,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // requests a redraw and runs steps 4-5 (update with the real elapsed time, render, show). It
 // acts only on the thread that constructed the App, only while the App is idle (outside
 // iterate, or inside its SDL wait or poll, never during processEvent, update, render or the show
-// step) and never re-entrantly; any other event, thread or moment is left to the loop. Such an
+// step) and never re-entrantly; any other expose, thread or moment is left to the loop. Such an
 // event pushed by the host on the UI thread outside iterate is drawn the same way. An exception
 // from a watch frame never unwinds through SDL: the next iterate() rethrows it (the first one,
 // after draining the pending events, before its own update), or ~App logs it with SDL_LogError
@@ -79,6 +93,60 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // a hint set before the App (such as SDL_HINT_VIDEO_DRIVER) is gone after the App is destroyed
 // unless another subsystem kept SDL alive.
 //
+// Back button: on Android the App sets SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1 before SDL_Init, so
+// Back arrives as Key::Back. A Back that no widget handles emits Window::backRequested; the App
+// listens on the main window and on every detached window with its own OS window (floating
+// fallback windows get no SDL key events) and calls the onBack handler. With no handler, or one
+// that returns false, it runs the system action: on Android SDL_SendAndroidBackButton(), which
+// either finishes the activity (then SDL_EVENT_QUIT arrives) or, on Android 12+ for a root
+// activity, moves the task to the background (then the lifecycle events arrive and the App stays
+// alive); elsewhere nothing.
+//
+// Lifecycle (phones): SDL delivers its lifecycle events only to event watches
+// (SDL_SendAppEvent runs the watches and never queues the event), so the App's event watch
+// handles them; the loop's drain ignores any queued copy, and the App sets
+// Platform::manageLifecycle to false, so each event is applied exactly once:
+//   - DID_ENTER_BACKGROUND: Context::suspend(), the renderer is paused (it acquires, records
+//     and submits nothing) and the App waits for the GPU to go idle. On the UI thread, while
+//     the App is idle, all of this is done before the watch returns, which iOS requires: no GPU
+//     work once DID_ENTER_BACKGROUND has been handled.
+//   - WILL_ENTER_FOREGROUND: the renderer is unpaused, then Context::resume().
+//   - DID_ENTER_FOREGROUND: a redraw is requested. TERMINATING: quit(0).
+//   - WILL_ENTER_BACKGROUND (iOS: Control Centre, an incoming call) and LOW_MEMORY: only
+//     onLifecycle is called; rendering stays allowed.
+// Then onLifecycle runs, and for WILL_ENTER_FOREGROUND, DID_ENTER_FOREGROUND and TERMINATING the
+// wake event is pushed, so a blocking iterate() returns to draw or quit.
+// Such an event raised while the App is busy (inside its own processEvent, update, render or
+// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND),
+// pushes the wake event and is applied at the end of that iterate() (or by the next one, when
+// raised outside iterate()). One raised on another thread pauses the renderer the same way,
+// pushes the wake event and is applied at the start of the next iterate(). Events apply in the
+// order they were raised: one on the UI thread while the App is idle first applies every
+// deferred one.
+// While suspended no frame is rendered or counted.
+//
+// GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed
+// frames (Renderer::consecutiveFrameFailures(), see "Device loss" in sdl3.hpp) on every
+// iterate(). While the count rises it requests a redraw, so an idle UI keeps detecting. After 3
+// failed frames it calls Context::deviceLost() and Renderer::recreateDevice(); on success
+// Context::resume() re-creates every texture (the font atlas included) and onLifecycle receives
+// DeviceReset. A failed attempt is retried 1 s later, also while the UI is idle (the loop's wait
+// is capped at the next attempt). After 5 attempts with no frame submitted on a new device
+// (failed re-creations, or devices that fail every frame) iterate() throws std::runtime_error
+// ("wb::App: the GPU device was lost and could not be re-created: " + SDL_GetError()). While
+// suspended (or the renderer is paused) no attempt is made and the loop is not woken for one;
+// recovery continues after the app returns to the foreground.
+// External textures after DeviceReset: each one was created on the destroyed device. Drop the
+// old handles and never call SDL_ReleaseGPUTexture on them (their device is gone). For each id
+// still in use, create a new texture on renderer()->device() and call
+// renderer()->setExternalTexture(id, newTexture); until then the id is skipped like an unbound
+// id (see "External textures" in sdl3.hpp).
+//
+// The first frame submitted (the first one frameCount() counts) is logged once, at INFO in
+// SDL_LOG_CATEGORY_APPLICATION: "wb::App: first frame <w>x<h> px" (the main window's size in
+// pixels). Submitted is not shown: on the desktop that frame renders while the main window is
+// still hidden (the App shows it right after), and a headless App has no renderer at all.
+//
 // UI thread only, except context().post().
 class App {
 public:
@@ -101,10 +169,29 @@ public:
     // wins.
     void quit(int exitCode = 0);
 
+    // The handler for an unhandled Back (see above); returns whether it handled it. Null
+    // removes it.
+    void onBack(std::function<bool()> handler);
+    // Called on the UI thread exactly once per lifecycle event, after the App applied it (see
+    // above); null removes it. On the synchronous path it runs inside SDL's event watch, holding
+    // SDL's watch lock: it must not block on (wait for) a thread that calls context().post() or
+    // pushes SDL events, because that thread waits for the watch lock, which is a deadlock. Save
+    // state synchronously, or hand the work off without waiting for it. An exception from it
+    // never unwinds through SDL: the next iterate() rethrows it (or ~App logs it).
+    void onLifecycle(std::function<void(Lifecycle)> handler);
+    // Whether SDL_GetPlatform() is "Android" or "iOS".
+    bool mobile() const;
+    // Whether detached windows get OS windows of their own (false on phones: they float inside
+    // the main window).
+    bool supportsMultipleWindows() const;
+
     sdl3::Platform& platform();
     // Null when headless.
     sdl3::Renderer* renderer();
-    // Number of frames rendered (Context::render calls), including live-resize watch frames.
+    // Number of frames the App rendered: frames with a redraw requested while the Context was
+    // not suspended, each painted and handed to the renderer (Context::render), including
+    // live-resize watch frames. A counted frame may still not reach the screen (a headless App,
+    // a hidden or minimized window, a paused or failing renderer).
     std::uint64_t frameCount() const;
 
 private:

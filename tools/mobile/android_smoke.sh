@@ -1,0 +1,430 @@
+#!/usr/bin/env bash
+# Android smoke run on an isolated emulator.
+#
+#   tools/mobile/android_smoke.sh <apk> <package> <mode>      mode: hello | smoke
+#
+# Starts its own headless emulator (AVD widgetbox-test, port 5580), installs <apk>, runs it and
+# waits for its log markers, then kills that emulator again. It addresses the device only as
+# emulator-5580 (the adbx function) and never lists, queries, installs to or kills any other
+# device or emulator. If emulator-5580 is already up, or another run holds the lock
+# ($HOME/.android/avd/widgetbox-test.smoke.lock), it refuses to start. Before it changes anything
+# on the device, and again before it kills it, it proves that emulator-5580 is the emulator it
+# started: AVD widgetbox-test, and a discovery file named after the PID it recorded.
+#
+#   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
+#           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
+#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, keyboard,
+#           Back to close the keyboard and a tap to bring it back, text, HOME and resume,
+#           rotation and Back, waiting for its "WB_SMOKE ..." markers.
+#
+# The system Back (the second Back, which the app does not handle) either finishes the activity
+# (the app logs "quit code=0" and its process exits) or moves the task to the background (Android
+# 12+ for a root activity); both outcomes pass.
+#
+# Environment: ANDROID_SDK_ROOT (default $HOME/Android/Sdk), WB_SMOKE_WORKDIR (default: a new
+# temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only).
+set -euo pipefail
+
+usage() { echo "usage: $0 <apk> <package> hello|smoke" >&2; exit 2; }
+[[ $# -eq 3 ]] || usage
+APK=$1
+PACKAGE=$2
+MODE=$3
+[[ $MODE == hello || $MODE == smoke ]] || usage
+[[ -f $APK ]] || { echo "android smoke: no such APK: $APK" >&2; exit 2; }
+
+export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
+ADB=$ANDROID_SDK_ROOT/platform-tools/adb
+EMULATOR=$ANDROID_SDK_ROOT/emulator/emulator
+AVDMANAGER=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager
+for tool in "$ADB" "$EMULATOR" "$AVDMANAGER"; do
+    [[ -x $tool ]] || { echo "android smoke: missing tool: $tool" >&2; exit 2; }
+done
+for tool in flock timeout; do
+    command -v "$tool" >/dev/null || { echo "android smoke: missing tool: $tool (util-linux, coreutils)" >&2; exit 2; }
+done
+
+AVD=widgetbox-test
+PORT=5580
+SERIAL=emulator-$PORT
+SYSTEM_IMAGE="system-images;android-33;google_apis;x86_64"
+ACTIVITY=$PACKAGE/org.widgetbox.app.WidgetBoxActivity
+MARKER_TIMEOUT=60
+WORKDIR=${WB_SMOKE_WORKDIR:-$(mktemp -d "${TMPDIR:-/tmp}/wb-android-smoke.XXXXXX")}
+mkdir -p "$WORKDIR"
+
+# The only way this script talks to a device. Each call is bounded, so a hung device cannot hang
+# the run. Children never inherit the lock (fd 9): a server that "$ADB" starts outlives the run.
+adbx() { timeout 120 "$ADB" -s "$SERIAL" "$@" 9>&-; }
+say() { echo "android smoke: $*"; }
+die() { echo "android smoke: FAIL: $*" >&2; exit 1; }
+
+# --- Lock: one run at a time -----------------------------------------------------------------------
+mkdir -p "$HOME/.android/avd"
+exec 9>"$HOME/.android/avd/$AVD.smoke.lock"
+flock -n 9 || die "another android_smoke run holds the lock $HOME/.android/avd/$AVD.smoke.lock"
+
+# --- Refusal: some other emulator owns the port --------------------------------------------------
+# Free means: "not found", and nothing listens on the console port or the one after it. A listener
+# is an emulator that owns the port (booting or not). "offline" with no listener is the entry of an
+# emulator that just stopped, which is dropped within seconds: wait for that, up to 30 s.
+port_busy() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null || (exec 3<>"/dev/tcp/127.0.0.1/$((PORT + 1))") 2>/dev/null
+}
+end=$((SECONDS + 30))
+while :; do
+    if state=$(adbx get-state 2>&1); then
+        die "$SERIAL is already present ($state), not started by this script; refusing to use it"
+    fi
+    if port_busy; then
+        die "port $PORT or $((PORT + 1)) is in use ($state); refusing to start"
+    fi
+    [[ $state == *"not found"* ]] && break
+    ((SECONDS < end)) || die "$SERIAL is still listed ($state) 30 s after its ports closed"
+    sleep 1
+done
+
+# --- AVD: created only when missing, never with --force ------------------------------------------
+if [[ ! -f $HOME/.android/avd/$AVD.ini ]]; then
+    say "creating AVD $AVD"
+    echo no | "$AVDMANAGER" create avd -n "$AVD" -k "$SYSTEM_IMAGE" -d pixel_6 9>&-
+fi
+
+# --- Identity ----------------------------------------------------------------------------------------
+EMU_PID=
+emulator_gone() {
+    local state
+    state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
+    [[ -z $state || $state == Z* ]]  # a zombie has exited (it is reaped in teardown)
+}
+# True when emulator-5580 is the emulator this script started: ours is alive, the console names
+# our AVD, and its discovery file (.../running/pid_<pid>.ini) carries the PID we recorded.
+is_ours() {
+    local name path
+    emulator_gone && return 1
+    name=$(adbx emu avd name 2>/dev/null | tr -d '\r' | head -n 1) || return 1
+    [[ $name == "$AVD" ]] || return 1
+    path=$(adbx emu avd discoverypath 2>/dev/null | tr -d '\r' | head -n 1) || return 1
+    [[ ${path##*/} == "pid_$EMU_PID.ini" ]]
+}
+require_ours() { is_ours || die "$SERIAL is not the $AVD emulator started by this run (PID $EMU_PID)"; }
+
+# --- Teardown --------------------------------------------------------------------------------------
+# wait_gone <seconds>: waits until our emulator process has exited.
+wait_gone() {
+    local end=$((SECONDS + $1))
+    while ((SECONDS < end)); do emulator_gone && return 0; sleep 1; done
+    emulator_gone
+}
+teardown() {
+    local status=$?
+    set +e
+    if [[ -n $EMU_PID ]]; then
+        # Only ever touch emulator-5580 when it is provably ours; otherwise kill only our PID.
+        if is_ours; then
+            if [[ $MODE == smoke && $(adbx get-state 2>/dev/null) == device ]]; then
+                # The next run starts in portrait.
+                adbx shell settings put system user_rotation 0
+                adbx shell settings put system accelerometer_rotation 1
+            fi
+            adbx emu kill >/dev/null 2>&1
+        elif ! emulator_gone; then
+            say "$SERIAL is not provably ours: no emu kill, only PID $EMU_PID is killed"
+        fi
+        if ! wait_gone 20; then
+            say "emulator PID $EMU_PID still running after 20 s: kill"
+            kill "$EMU_PID" 2>/dev/null
+            if ! wait_gone 5; then
+                say "kill -9 $EMU_PID"
+                kill -9 "$EMU_PID" 2>/dev/null
+                wait_gone 10
+            fi
+        fi
+        if emulator_gone; then
+            wait "$EMU_PID" 2>/dev/null  # reaps the zombie at once
+            say "emulator PID $EMU_PID stopped"
+        else
+            say "warning: emulator PID $EMU_PID did not exit"
+        fi
+    fi
+    exit "$status"
+}
+trap teardown EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- Emulator --------------------------------------------------------------------------------------
+"$EMULATOR" -avd "$AVD" -no-window -no-audio -no-snapshot-save -no-boot-anim \
+    -gpu swiftshader_indirect -port "$PORT" >"$WORKDIR/emulator.log" 2>&1 9>&- &
+EMU_PID=$!
+say "emulator PID $EMU_PID on $SERIAL (log: $WORKDIR/emulator.log)"
+
+# --- Helpers -------------------------------------------------------------------------------------
+logs() { adbx logcat -d 2>/dev/null || true; }
+
+# Every wait loop calls this first: if our emulator died mid-run, stop at once, before another
+# emulator could take port 5580 and answer as emulator-5580.
+require_alive() {
+    if emulator_gone; then
+        tail -n 50 "$WORKDIR/emulator.log" >&2
+        die "the emulator (PID $EMU_PID) exited during the run"
+    fi
+}
+
+# wait_for <regex> <seconds>: polls the log once a second; prints the newest matching line.
+wait_for() {
+    local re=$1 end=$((SECONDS + $2)) out
+    while ((SECONDS < end)); do
+        require_alive
+        out=$(logs)
+        if grep -E -- "$re" <<<"$out" >/dev/null; then
+            say "saw /$re/: $(grep -E -- "$re" <<<"$out" | tail -n 1)"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "android smoke: timed out after $2 s waiting for /$re/; the last 200 log lines:" >&2
+    logs | tail -n 200 >&2
+    dump_app_log
+    die "marker /$re/ not seen"
+}
+
+# The app's own lines (SDL logs with tags SDL and SDL/*), and crashes.
+dump_app_log() {
+    echo "android smoke: the app's log lines (SDL, crashes):" >&2
+    logs | grep -E ' (SDL[^ ]*|AndroidRuntime|DEBUG|libc) *:' | tail -n 200 >&2 || true
+}
+
+count() { logs | grep -cE -- "$1" || true; }
+
+# wait_count <regex> <n> <seconds>: waits until the log holds at least n matching lines (for a
+# marker that an earlier step already logged).
+wait_count() {
+    local re=$1 n=$2 end=$((SECONDS + $3))
+    while ((SECONDS < end)); do
+        require_alive
+        if (($(count "$re") >= n)); then
+            say "saw /$re/ x$n: $(logs | grep -E -- "$re" | tail -n 1)"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "android smoke: timed out after $3 s waiting for /$re/ x$n; the last 200 log lines:" >&2
+    logs | tail -n 200 >&2
+    dump_app_log
+    die "marker /$re/ not seen $n times"
+}
+app_running() { adbx shell pidof "$PACKAGE" >/dev/null 2>&1; }
+
+# The window that has input focus, e.g. "org.example/org.example.Activity".
+focus() {
+    adbx shell dumpsys window 2>/dev/null | tr -d '\r' |
+        sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \(.*\)}.*/\1/p' | tail -n 1
+}
+# wait_focus <pattern> <seconds>: waits until the focused window matches the glob pattern.
+wait_focus() {
+    local pattern=$1 end=$((SECONDS + $2)) f=
+    while ((SECONDS < end)); do
+        require_alive
+        f=$(focus)
+        [[ $f == $pattern ]] && return 0
+        sleep 1
+    done
+    say "focus is '$f' after $2 s, expected $pattern"
+    return 1
+}
+
+# --- Boot ------------------------------------------------------------------------------------------
+start=$SECONDS
+end=$((SECONDS + 300))
+booted=
+while ((SECONDS < end)); do
+    if emulator_gone; then
+        tail -n 50 "$WORKDIR/emulator.log" >&2
+        die "the emulator exited during boot"
+    fi
+    if [[ $(adbx shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then
+        booted=1
+        break
+    fi
+    sleep 1
+done
+[[ -n $booted ]] || die "$SERIAL did not finish booting within 300 s"
+say "booted after $((SECONDS - start)) s"
+
+# Nothing on the device is changed before this check.
+require_ours
+say "$SERIAL is $AVD, PID $EMU_PID"
+
+# A freshly booted image logs a lot: a larger ring buffer keeps the app's markers until they are read.
+adbx logcat -G 16M
+# Under load System UI can stop responding for minutes, and its "not responding" dialog would sit
+# over the app and take its taps. With error dialogs hidden the system restarts a hung System UI
+# instead. (A hung app is killed too, which then fails its marker or pidof check.)
+adbx shell settings put global hide_error_dialogs 1
+
+# Settle. For a while after sys.boot_completed the system is still busy: it applies resource
+# overlays (a "Config changes=80000000" assets-path change, which no configChanges entry covers, so
+# Android re-creates the activity and the SDL app exits) and System UI may still be catching up.
+# Wait until no new configuration change has been
+# logged for 15 s and the launcher has focus. Only a rising count resets the wait, so a log
+# rotation (a falling count) cannot.
+start=$SECONDS
+end=$((SECONDS + 240))
+quiet=0
+changes=-1
+while ((SECONDS < end)); do
+    n=$(count 'ActivityTaskManager: Config changes=')
+    if ((n > changes)) || [[ $(focus) != *[Ll]auncher* ]]; then
+        quiet=0
+    else
+        quiet=$((quiet + 1))
+    fi
+    changes=$n
+    ((quiet >= 15)) && break
+    sleep 1
+done
+if ((quiet >= 15)); then
+    say "settled after $((SECONDS - start)) s"
+else
+    say "warning: not settled after $((SECONDS - start)) s (focus '$(focus)'); continuing"
+fi
+adbx install -r "$APK"
+adbx logcat -c
+
+# --- hello -----------------------------------------------------------------------------------------
+if [[ $MODE == hello ]]; then
+    adbx shell am start -n "$ACTIVITY"
+    wait_for 'wb::App: first frame' "$MARKER_TIMEOUT"
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+    sleep 5
+    app_running || die "$PACKAGE is not running 5 s after its first frame"
+    say "$PACKAGE still running 5 s after its first frame"
+    if [[ -n ${WB_SMOKE_SCREENSHOT:-} ]]; then
+        adbx exec-out screencap -p >"$WB_SMOKE_SCREENSHOT"
+        say "screenshot saved to $WB_SMOKE_SCREENSHOT"
+    fi
+    say PASS
+    exit 0
+fi
+
+# --- smoke -----------------------------------------------------------------------------------------
+# The marker texts are those of tests/mobile/smoke_app.cpp.
+adbx shell am start -n "$ACTIVITY" --es wb_args "--wb-smoke-continuous"
+
+# 1. Frames.
+wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+# Taps and keys go to the focused window: make sure that is the app.
+wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+
+# The display size in pixels (an override, when one is set, comes last).
+size=$(adbx shell wm size | tr -d '\r' | sed -n 's/.*size: *\([0-9]*x[0-9]*\).*/\1/p' | tail -n 1)
+W=${size%x*}
+H=${size#*x}
+[[ $W =~ ^[0-9]+$ && $H =~ ^[0-9]+$ ]] || die "cannot parse 'wm size': $size"
+say "display ${W}x${H} px"
+
+# 2. Tap the button.
+adbx shell input tap $((W / 2)) $((H * 35 / 100))
+wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
+
+# 3. Tap the text probe: the keyboard shows.
+adbx shell input tap $((W / 2)) $((H * 80 / 100))
+wait_for 'WB_SMOKE keyboard=1' "$MARKER_TIMEOUT"
+
+# 3a. Back with the keyboard up closes only the keyboard: the IME takes the Back, so neither the
+#     focused probe (which logs "probe back" for any Back it sees) nor the app's own Back handler
+#     (step 8) gets it.
+probe_backs=$(count 'WB_SMOKE probe back')
+adbx shell input keyevent KEYCODE_BACK
+wait_count 'WB_SMOKE keyboard=0' 1 "$MARKER_TIMEOUT"
+sleep 1  # let a Back that leaked past the IME reach the app
+(($(count 'WB_SMOKE probe back') == probe_backs)) || die "Back that closed the keyboard reached the probe, so the IME did not take it"
+(($(count 'WB_SMOKE back handled') == 0)) || die "Back that closed the keyboard reached App::onBack"
+app_running || die "$PACKAGE is gone after Back closed the keyboard"
+
+# 3b. A tap on the still-focused probe brings the keyboard back.
+adbx shell input tap $((W / 2)) $((H * 80 / 100))
+wait_count 'WB_SMOKE keyboard=1' 2 "$MARKER_TIMEOUT"
+
+# 4. Type: the probe logs its whole text, then moves focus to the button, which closes the keyboard.
+adbx shell input text hello
+wait_for 'WB_SMOKE text=.*hello[[:space:]]*$' "$MARKER_TIMEOUT"
+wait_count 'WB_SMOKE keyboard=0' 2 "$MARKER_TIMEOUT"
+
+# 5. HOME: suspended.
+adbx shell input keyevent KEYCODE_HOME
+wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
+
+# 6. Back to the front: a frame is drawn.
+adbx shell am start -n "$ACTIVITY"
+wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
+
+# 7. Rotate to landscape: a size line with w > h.
+adbx shell settings put system accelerometer_rotation 0
+adbx shell settings put system user_rotation 1
+landscape=
+end=$((SECONDS + MARKER_TIMEOUT))
+while ((SECONDS < end)); do
+    require_alive
+    landscape=$(logs | sed -n 's/.*WB_SMOKE \(size=\([0-9]*\)x\([0-9]*\) .*\)$/\2 \3 \1/p' |
+        awk '$1 > $2 { line = $0 } END { if (line != "") { sub(/^[0-9]+ [0-9]+ /, "", line); print line } }')
+    [[ -n $landscape ]] && break
+    sleep 1
+done
+if [[ -z $landscape ]]; then
+    logs | tail -n 200 >&2
+    dump_app_log
+    die "no landscape size line after rotation"
+fi
+say "saw landscape: WB_SMOKE $landscape"
+
+# 8. Back, handled by the app.
+adbx shell input keyevent KEYCODE_BACK
+wait_for 'WB_SMOKE back handled' "$MARKER_TIMEOUT"
+
+# 9. Back again, now the system action: the activity finishes (quit code=0, the process exits) or
+#    the task moves to the background (the app is suspended and stays alive).
+backgrounds=$(count 'WB_SMOKE lifecycle=DidEnterBackground')
+adbx shell input keyevent KEYCODE_BACK
+outcome=
+grace=
+end=$((SECONDS + MARKER_TIMEOUT))
+while ((SECONDS < end)); do
+    require_alive
+    if logs | grep -E 'WB_SMOKE quit code=0' >/dev/null; then
+        outcome=finished
+        break
+    fi
+    if (($(count 'WB_SMOKE lifecycle=DidEnterBackground') > backgrounds)); then
+        # A finishing activity is paused first: give its quit 10 s before calling it backgrounded.
+        grace=${grace:-$SECONDS}
+        if ((SECONDS - grace >= 10)); then
+            outcome=background
+            break
+        fi
+    fi
+    sleep 1
+done
+case $outcome in
+finished)
+    say "saw: $(logs | grep -E 'WB_SMOKE quit code=0' | tail -n 1)"
+    end=$((SECONDS + 10))
+    while ((SECONDS < end)) && app_running; do sleep 1; done
+    app_running && die "$PACKAGE still running 10 s after quit code=0"
+    say "system Back finished the activity; $PACKAGE exited"
+    ;;
+background)
+    say "saw: $(logs | grep -E 'WB_SMOKE lifecycle=DidEnterBackground' | tail -n 1)"
+    app_running || die "$PACKAGE moved to the background but its process is gone without quit code=0"
+    say "system Back moved the task to the background; $PACKAGE stays alive"
+    ;;
+*)
+    logs | tail -n 200 >&2
+    dump_app_log
+    die "the system Back neither finished the activity nor moved it to the background"
+    ;;
+esac
+
+say PASS
+exit 0
