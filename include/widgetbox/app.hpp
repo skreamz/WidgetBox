@@ -142,8 +142,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // renderer()->setExternalTexture(id, newTexture); until then the id is skipped like an unbound
 // id (see "External textures" in sdl3.hpp).
 //
-// The first rendered frame is logged once, at INFO in SDL_LOG_CATEGORY_APPLICATION:
-// "wb::App: first frame <w>x<h> px" (the main window's size in pixels).
+// The first frame submitted (the first one frameCount() counts) is logged once, at INFO in
+// SDL_LOG_CATEGORY_APPLICATION: "wb::App: first frame <w>x<h> px" (the main window's size in
+// pixels). Submitted is not shown: on the desktop that frame renders while the main window is
+// still hidden (the App shows it right after), and a headless App has no renderer at all.
 //
 // UI thread only, except context().post().
 class App {
@@ -186,8 +188,10 @@ public:
     sdl3::Platform& platform();
     // Null when headless.
     sdl3::Renderer* renderer();
-    // Number of frames rendered while not suspended (Context::render calls that drew), including
-    // live-resize watch frames.
+    // Number of frames the App rendered: frames with a redraw requested while the Context was
+    // not suspended, each painted and handed to the renderer (Context::render), including
+    // live-resize watch frames. A counted frame may still not reach the screen (a headless App,
+    // a hidden or minimized window, a paused or failing renderer).
     std::uint64_t frameCount() const;
 
 private:

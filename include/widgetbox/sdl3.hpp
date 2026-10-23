@@ -135,7 +135,8 @@ struct RendererOptions {
 //     in a non-sRGB format (R8G8B8A8_UNORM, say). If the host renders into it in the same
 //     command buffer, it must do so before Context::render(); SDL_GPU orders the passes within
 //     one command buffer.
-//   - Destruction rule: before SDL_ReleaseGPUTexture, the host calls ctx.destroyTexture(id) (or
+//   - Destruction rule (except after a device re-creation: see the last item): before
+//     SDL_ReleaseGPUTexture, the host calls ctx.destroyTexture(id) (or
 //     setExternalTexture(id, nullptr) to keep the id). Frames already submitted are safe,
 //     because SDL defers the release until they finish. Releasing a texture that is still bound
 //     and then rendering is undefined: the renderer holds a raw pointer it cannot validate. An
@@ -259,7 +260,8 @@ public:
     // texture and no external binding, and the failure count is 0; Context::resume() (after
     // Context::deviceLost()) re-creates the textures. False, with SDL_SetError, in borrowing
     // mode (nothing changes) or when the new device, its pipelines or a window claim fail (the
-    // failed state). UI thread only; the Renderer object stays the same.
+    // failed state): one window that cannot be claimed fails the whole re-creation, even if every
+    // other window could be. UI thread only; the Renderer object stays the same.
     bool recreateDevice();
     // For tests only: the next `n` owning render() calls that would acquire a command buffer
     // (not paused, not in the failed state) behave as if SDL_AcquireGPUCommandBuffer returned
@@ -378,7 +380,10 @@ public:
     // resize(pixel size / the dpi the window then has) when the values changed, and refresh the
     // cached factor. Mappings whose context window is gone are dropped as detachWindow does.
     // Then applies the safe area (SDL_GetWindowSafeArea, through safeInsetsFromRect with the
-    // refreshed factor) with Window::setSafeInsets.
+    // refreshed factor) with Window::setSafeInsets. When an SDL query fails (the display scale,
+    // the pixel size, the window size or the safe area), that value is left as it was: the
+    // window keeps its previous dpi scale, size or safe insets (possibly stale) until a later
+    // sync succeeds.
     // Returns whether any window's dpi scale, size or safe insets changed.
     bool syncWindows(Context& ctx);
 
