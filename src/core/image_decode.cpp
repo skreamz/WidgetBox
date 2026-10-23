@@ -141,12 +141,34 @@ bool isSvg(std::span<const std::byte> data) {
     return startsWith(data.subspan(i), "<");
 }
 
-// nanosvg's rasteriser does work that its input does not bound. Every dash and round join
-// becomes edges; every subsample scanline walks the edges that cross it, and inserting an edge
-// walks the edges already active on its row. Measured in an optimised build, these limits add at
-// most about 0.3 s to the time the pixel area itself takes (about 1 s at 64 M px). A real icon is
-// far inside each of them.
-constexpr double kMaxCoord = 1e7;               // |coordinate| in SVG units
+// nanosvg's rasteriser does work that its input does not bound. Every shape's fill and its
+// stroke are each a pass over every row of the whole image (a scanline clear per row, then
+// painting the covered span); every dash and round join becomes edges; every subsample scanline
+// walks the edges that cross it; and inserting an edge walks the edges already active on its
+// row. workBounded estimates that work in units of about 10 ns at -O2 and refuses an SVG above
+// kMaxCost, so the worst accepted SVG decodes in about 0.5 s. The coefficients were measured
+// with the limits off:
+//   output pixel (allocation, clear, unpremultiply)   4-8 ns
+//   painted pixel, solid colour                         8-10 ns
+//   painted pixel, gradient                            ~16 ns
+//   image row, per pass                                ~12 ns
+//   image pixel, per pass (the scanline clear)         ~0.008 ns
+//   edge x pixel row it spans                          ~13 ns
+//   flattening call (nsvg__flattenCubicBez), per pass  ~10 ns
+//   active edges on one row, n of them                 ~0.07 ns x n^2
+// An empty 8000 x 8000 SVG alone is about 0.5 s, so the largest accepted SVG is smaller than
+// the 64 M px a PNG may have: about 5000 x 5000 with a full-size fill.
+constexpr double kMaxCost = 5e7;
+constexpr double kCostOutputPixel = 1;  // memory-bound at large sizes
+constexpr double kCostPaintPixel = 1;
+constexpr double kCostGradientPixel = 2;
+constexpr double kCostPassRow = 1.2;
+constexpr double kCostPassPixel = 0.001;
+constexpr double kCostEdgeRow = 1.3;
+constexpr double kCostFlattenCall = 1;  // per pass
+constexpr double kCostEdgePair = 0.009;  // per edge^2 over all shapes, an upper bound
+// Hard limits that also keep nanosvg's arithmetic defined:
+constexpr double kMaxCoord = 1e7;  // |coordinate| in SVG units
 // |coordinate| in pixels. The rasteriser keeps an edge's x as int pixels * 1024, and adds its
 // slope per subsample row only to edges taller than a row (so |dx| < 1024 * |x1 - x0|): with
 // every |x| <= 1e6 px, x, dx and their sum stay inside int (2^31 > 2.05e9).
@@ -154,8 +176,6 @@ constexpr double kMaxCoordPx = 1e6;
 constexpr std::int64_t kMaxPoints = 1'000'000;  // bezier points over all paths
 constexpr double kMaxDashes = 10'000;           // dashes over all strokes
 constexpr double kMaxStrokePx = 4096;           // stroke width in pixels
-constexpr double kMaxEdges = 50'000;            // estimated edges over all shapes (active edges cost n^2)
-constexpr double kMaxEdgeRows = 2e7;            // estimated edges x pixel rows they span
 // A dash shorter than this fraction of its shape's largest coordinate is below the float
 // precision the rasteriser walks the path in (2^-16 is 128 ulps), and never advances.
 constexpr double kMinDashToCoord = 1.0 / 65536;
@@ -180,14 +200,33 @@ double flattenedPoints(const float* p, float scale) {
     return std::min(1024.0, 1 + std::sqrt(2 * dev * scale));
 }
 
-bool workBounded(const svg::NSVGimage& image, float scale) {
-    const double imageRows = std::ceil(double(image.height) * scale);
+// Calls nsvg__flattenCubicBez makes for one cubic. Its flatness test, (d2 + d3)^2 <
+// tol * chord^2, is never true for a zero chord, so a cubic whose scaled points all coincide
+// (a degenerate "L5 5" after "M5 5") recurses all 10 levels: 2047 calls for one point.
+double flattenCalls(const float* p, float scale, double points) {
+    const auto same = [&](int a, int b) {
+        return p[a * 2] * scale == p[b * 2] * scale && p[a * 2 + 1] * scale == p[b * 2 + 1] * scale;
+    };
+    if (same(0, 3) && same(0, 1) && same(0, 2)) return 2047;
+    return 2 * points - 1;
+}
+
+bool isGradient(const svg::NSVGpaint& paint) {
+    return paint.type == svg::NSVG_PAINT_LINEAR_GRADIENT || paint.type == svg::NSVG_PAINT_RADIAL_GRADIENT;
+}
+
+// True when rasterising `image` at `scale` into width x height pixels (both >= 1) stays within
+// the limits above.
+bool workBounded(const svg::NSVGimage& image, float scale, int width, int height) {
+    const double imageW = width, imageH = height;
+    double cost = imageW * imageH * kCostOutputPixel;
     std::int64_t points = 0;
-    double dashes = 0, edges = 0, edgeRows = 0;
+    double dashes = 0, edges = 0;
+    constexpr double kInf = std::numeric_limits<double>::infinity();
     for (const svg::NSVGshape* shape = image.shapes; shape; shape = shape->next) {
-        // length and flattened in pixels; maxAbs in SVG units; top and bottom in pixels
-        double length = 0, flattened = 0, maxAbs = 0;
-        double top = std::numeric_limits<double>::infinity(), bottom = -top;
+        // length, flattened and the bounds in pixels; maxAbs in SVG units
+        double length = 0, flattened = 0, calls = 0, maxAbs = 0;
+        double left = kInf, right = -kInf, top = kInf, bottom = -kInf;
         for (const svg::NSVGpath* path = shape->paths; path; path = path->next) {
             if (path->npts < 0) return false;
             points += path->npts;
@@ -197,27 +236,44 @@ bool workBounded(const svg::NSVGimage& image, float scale) {
                 const double x = p[i * 2], y = p[i * 2 + 1];
                 if (!std::isfinite(x) || !std::isfinite(y)) return false;
                 maxAbs = std::max({maxAbs, std::abs(x), std::abs(y)});
+                left = std::min(left, x * scale);
+                right = std::max(right, x * scale);
                 top = std::min(top, y * scale);
                 bottom = std::max(bottom, y * scale);
             }
             if (maxAbs > kMaxCoord || maxAbs * scale > kMaxCoordPx) return false;
             for (int i = 0; i + 3 < path->npts; i += 3) {
                 for (int k = 0; k < 3; ++k)
-                    length += std::hypot(p[(i + k + 1) * 2] - p[(i + k) * 2], p[(i + k + 1) * 2 + 1] - p[(i + k) * 2 + 1]);
-                flattened += flattenedPoints(p + i * 2, scale);
+                    length += std::hypot(p[(i + k + 1) * 2] - p[(i + k) * 2],
+                                         p[(i + k + 1) * 2 + 1] - p[(i + k) * 2 + 1]);
+                const double pts = flattenedPoints(p + i * 2, scale);
+                flattened += pts;
+                calls += flattenCalls(p + i * 2, scale, pts);
             }
             flattened += 1;
         }
         length *= scale;
-        if (!(shape->flags & svg::NSVG_FLAGS_VISIBLE)) continue;
+        if (!(shape->flags & svg::NSVG_FLAGS_VISIBLE) || !(right >= left && bottom >= top)) continue;
+
+        // The pixels a pass paints: the bounds (widened by a stroke), clipped to the image.
+        const auto paintCost = [&](double pad, const svg::NSVGpaint& paint) {
+            const double w = std::max(0.0, std::min(right + pad, imageW) - std::max(left - pad, 0.0) + 1);
+            const double h = std::max(0.0, std::min(bottom + pad, imageH) - std::max(top - pad, 0.0) + 1);
+            const double rows = std::min(h, imageH);
+            return std::min(w, imageW) * rows * (isGradient(paint) ? kCostGradientPixel : kCostPaintPixel);
+        };
+        const double passCost = imageH * kCostPassRow + imageW * imageH * kCostPassPixel + calls * kCostFlattenCall;
         double shapeEdges = 0, pad = 0;
-        if (shape->fill.type != svg::NSVG_PAINT_NONE) shapeEdges += flattened;
+        if (shape->fill.type != svg::NSVG_PAINT_NONE) {
+            shapeEdges += flattened;
+            cost += passCost + paintCost(0, shape->fill);
+        }
         const double widthPx = double(shape->strokeWidth) * scale;
         if (shape->stroke.type != svg::NSVG_PAINT_NONE && widthPx > 0.01) {
             if (!(widthPx <= kMaxStrokePx)) return false;
             double runs = 1;  // stroked pieces: 1, or one per dash
             if (shape->strokeDashCount > 0) {
-                double period = 0, shortest = std::numeric_limits<double>::infinity();
+                double period = 0, shortest = kInf;
                 for (int i = 0; i < shape->strokeDashCount; ++i) {
                     const double d = shape->strokeDashArray[i];
                     if (!std::isfinite(d) || d < 0) return false;
@@ -235,15 +291,15 @@ bool workBounded(const svg::NSVGimage& image, float scale) {
             // divisions at each.
             shapeEdges += round ? (flattened + runs * 2) * (2 + roundDivs(widthPx / 2)) : (flattened + runs) * 4;
             pad = widthPx;
+            cost += passCost + paintCost(pad, shape->stroke);
         }
-        if (shapeEdges == 0 || !(bottom >= top)) continue;
+        // Each edge walks the pixel rows the shape spans.
+        const double rows = std::clamp(std::min(bottom + pad, imageH) - std::max(top - pad, 0.0) + 1, 1.0, imageH);
         edges += shapeEdges;
-        // The pixel rows the shape's edges can cross, clipped to the image; 5 subsamples each.
-        const double rows = std::clamp(std::min(bottom + pad, imageRows) - std::max(top - pad, 0.0) + 1, 1.0, imageRows + 1);
-        edgeRows += shapeEdges * rows;
-        if (edges > kMaxEdges || edgeRows > kMaxEdgeRows) return false;
+        cost += shapeEdges * rows * kCostEdgeRow;
+        if (!(cost + edges * edges * kCostEdgePair <= kMaxCost)) return false;
     }
-    return true;
+    return cost + edges * edges * kCostEdgePair <= kMaxCost;
 }
 
 std::optional<DecodedImage> decodeSvg(std::span<const std::byte> data, float scale) {
@@ -252,12 +308,12 @@ std::optional<DecodedImage> decodeSvg(std::span<const std::byte> data, float sca
     std::string text(reinterpret_cast<const char*>(data.data()), data.size());
     const std::unique_ptr<svg::NSVGimage, void (*)(svg::NSVGimage*)> image(
         svg::nsvgParse(text.data(), "px", 96.f), svg::nsvgDelete);
-    if (!image || !workBounded(*image, scale)) return std::nullopt;
+    if (!image) return std::nullopt;
     const float fw = std::ceil(image->width * scale), fh = std::ceil(image->height * scale);
-    // Also false for NaN and infinity.
+    // Also false for a negative, NaN or infinite size.
     if (!(fw >= 1 && fh >= 1 && fw <= kMaxSide && fh <= kMaxSide)) return std::nullopt;
     const int w = static_cast<int>(fw), h = static_cast<int>(fh);
-    if (!sizeOk(w, h)) return std::nullopt;
+    if (!sizeOk(w, h) || !workBounded(*image, scale, w, h)) return std::nullopt;
 
     const std::unique_ptr<svg::NSVGrasterizer, void (*)(svg::NSVGrasterizer*)> rast(
         svg::nsvgCreateRasterizer(), svg::nsvgDeleteRasterizer);
@@ -267,8 +323,8 @@ std::optional<DecodedImage> decodeSvg(std::span<const std::byte> data, float sca
     out.height = h;
     out.rgba.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
     // Clears the buffer first, and un-premultiplies at the end: straight alpha.
-    svg::nsvgRasterize(rast.get(), image.get(), 0, 0, scale, reinterpret_cast<unsigned char*>(out.rgba.data()),
-                       w, h, w * 4);
+    svg::nsvgRasterize(rast.get(), image.get(), 0, 0, scale, reinterpret_cast<unsigned char*>(out.rgba.data()), w,
+                       h, w * 4);
     return out;
 }
 
@@ -307,14 +363,19 @@ std::optional<DecodedImage> decodeRaster(std::span<const std::byte> data) {
     const auto* bytes = reinterpret_cast<const stbi_uc*>(data.data());
     const int len = static_cast<int>(data.size());
     int w = 0, h = 0, channels = 0;
-    // The header alone, so an oversized image is refused before anything is allocated.
-    if (!stbi_info_from_memory(bytes, len, &w, &h, &channels) || !sizeOk(w, h)) return std::nullopt;
-    // Everything a valid image needs at once: a copy of the compressed data, the inflated rows (up
-    // to 16 bits x 4 channels per pixel, plus a filter byte per row), the converted output, and
-    // for JPEG the component planes. 24 bytes per pixel covers each of them; 1 MiB of slack for
-    // the decoders' fixed tables and small images. More than that is a zlib bomb.
+    {
+        // The header alone, so an oversized image is refused before its pixels are allocated.
+        // JPEG's header parse allocates its decoder state (tens of KB).
+        const detail::stbmem::Budget headerBudget(std::size_t{1} << 20);
+        if (!stbi_info_from_memory(bytes, len, &w, &h, &channels) || !sizeOk(w, h)) return std::nullopt;
+    }
+    // Everything a valid image needs at once, measured at a peak of 28 bytes per pixel (16-bit
+    // RGBA Adam7: the zlib output doubling past its guess, the de-interlaced rows and the 8-bit
+    // conversion): 32 bytes per pixel, plus a copy of the compressed data, 8 bytes per row and
+    // 1 MiB for the decoders' tables and small images. Far more than that is a zlib bomb.
     const auto px = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    const detail::stbmem::Budget budget(data.size() + px * 24 + static_cast<std::size_t>(h) * 8 + (std::size_t{1} << 20));
+    const detail::stbmem::Budget budget(data.size() + px * 32 + static_cast<std::size_t>(h) * 8 +
+                                        (std::size_t{1} << 20));
     const std::unique_ptr<stbi_uc, void (*)(void*)> pixels(
         stbi_load_from_memory(bytes, len, &w, &h, &channels, 4), stbi_image_free);
     if (!pixels || !sizeOk(w, h)) return std::nullopt;

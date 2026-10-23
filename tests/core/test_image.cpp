@@ -134,6 +134,8 @@ TEST_CASE("corrupt, truncated, empty and oversized inputs give nullopt") {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16384\" height=\"16384\"></svg>")));
     CHECK_FALSE(wb::decodeImage(bytesOf("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")));  // no size
     CHECK_FALSE(wb::decodeImage(bytesOf("<svg")));
+    // A negative size (once aborted on a std::clamp precondition before the size check).
+    CHECK_FALSE(wb::decodeImage(bytesOf("<svg width=\"10\" height=\"-5\"><rect width=\"5\" height=\"5\" fill=\"#f00\"/></svg>")));
 
     // A PNG header claiming 20000 px wide is refused before anything is allocated.
     auto wide = png;
@@ -197,7 +199,32 @@ TEST_CASE("an SVG whose rasterising work is unbounded gives nullopt") {
     many += "\"/></svg>";
     CHECK_FALSE(wb::decodeImage(bytesOf(many)));
 
-    // Ordinary dashes and strokes still draw.
+    // Every fill and stroke is a pass over the whole image, whatever its size (each found slow
+    // at -O2 with only the edge limits: 176 s, over 60 s, 5.2 s and 19 s).
+    const auto repeat = [](std::string_view head, std::string_view shape, int n) {
+        std::string svg(head);
+        for (int i = 0; i < n; ++i) svg += shape;
+        return svg + "</svg>";
+    };
+    CHECK_FALSE(wb::decodeImage(bytesOf(repeat("<svg width=\"8000\" height=\"8000\">",
+                                               "<rect width=\"8000\" height=\"8000\" fill=\"#f00\"/>", 490))));
+    CHECK_FALSE(wb::decodeImage(
+        bytesOf(repeat("<svg width=\"30\" height=\"30\">", "<rect width=\"30\" height=\"30\" fill=\"#f00\"/>", 400)),
+        266));
+    CHECK_FALSE(wb::decodeImage(
+        bytesOf(repeat("<svg width=\"8000\" height=\"8000\">", "<rect width=\"1\" height=\"1\"/>", 9900))));
+    CHECK_FALSE(wb::decodeImage(bytesOf(repeat(
+        "<svg width=\"4000\" height=\"4000\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#000\"/>"
+        "<stop offset=\"1\" stop-color=\"#0f0\"/></linearGradient></defs>",
+        "<rect width=\"4000\" height=\"4000\" fill=\"url(#g)\"/>", 50))));
+    // An empty SVG at the 64 M px area limit is already about 0.5 s.
+    CHECK_FALSE(wb::decodeImage(bytesOf("<svg width=\"8000\" height=\"8000\"></svg>")));
+
+    // Ordinary dashes and strokes still draw, and so does a large full-size fill.
+    const auto large = wb::decodeImage(bytesOf(
+        "<svg width=\"2000\" height=\"2000\"><rect width=\"2000\" height=\"2000\" fill=\"#0f0\"/></svg>"));
+    REQUIRE(large);
+    CHECK(pixel(*large, 1999, 1999) == Rgba{0, 255, 0, 255});
     const auto dashed = wb::decodeImage(bytesOf(
         "<svg width=\"8\" height=\"8\"><path d=\"M0 4 L8 4\" stroke=\"#0000FF\" stroke-width=\"8\" "
         "stroke-dasharray=\"2,2\"/></svg>"));
@@ -217,6 +244,17 @@ TEST_CASE("a PNG with an empty IDAT chunk decodes") {
     auto cut = readAsset("empty-idat.png");
     cut.resize(8 + 25 + 8);  // signature, IHDR, then the empty IDAT's header alone
     CHECK_FALSE(wb::decodeImage(cut));
+}
+
+TEST_CASE("a 16-bit interlaced RGBA PNG decodes within the memory budget") {
+    // stb peaks at about 28 bytes per pixel for this format (zlib output doubling past its guess).
+    const auto img = wb::decodeImage(readAsset("rgba16-interlaced.png"));
+    REQUIRE(img);
+    CHECK(img->width == 1024);
+    CHECK(img->height == 1024);
+    CHECK(pixel(*img, 0, 0) == Rgba{255, 255, 128, 255});
+    CHECK(pixel(*img, 1023, 0) == Rgba{0, 255, 128, 255});
+    CHECK(pixel(*img, 1023, 1023) == Rgba{0, 0x12, 128, 255});
 }
 
 TEST_CASE("a PNG that inflates past its own pixel size gives nullopt") {
