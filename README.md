@@ -45,7 +45,7 @@ Three runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/exampl
 
 ## Widgets
 
-Layer 1 has Label, Button, Checkbox, Radio, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel (`panel.setTag("frame")` makes it a frame: a border and no fill), Spacer, Separator and Tooltip. `<widgetbox/widgetbox.hpp>` includes them all. Every widget is themeable per type, tag, part and state (see `wb::Theme`). The interactive ones take the mouse, touch, pen and keyboard, and gamepad focus navigation reaches them.
+Layer 1 has Label, Button, Checkbox, Radio, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel (`panel.setTag("frame")` makes it a frame: a border and no fill), Spacer and Separator, and tooltips on any widget through `Widget::setTooltip` (not a widget of their own: the window shows them in its overlay). `<widgetbox/widgetbox.hpp>` includes them all. Every widget is themeable per type, tag, part and state (see `wb::Theme`). The interactive ones take the mouse, touch, pen and keyboard, and gamepad focus navigation reaches them.
 
 **Checkbox** (and **Radio**, whose siblings under one parent form a group):
 
@@ -157,7 +157,7 @@ target_link_libraries(app PRIVATE widgetbox::text)
 #include <widgetbox/text.hpp>
 
 wb::Context ctx;
-wb::text::install(ctx);  // every Label and Button now renders Inter
+wb::text::install(ctx);  // every widget's text now renders in Inter
 ```
 
 Options:

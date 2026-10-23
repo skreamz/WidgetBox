@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -89,6 +90,8 @@ public:
     Size measure(Size available) override;
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    ScrollArea& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "ScrollArea"; }
     Role role() const override { return Role::ScrollArea; }
 

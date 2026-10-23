@@ -46,8 +46,8 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 ## Layer 2: editor kit
 - A reparent / insert-at-index API (`attach` is private). Docking tear-off and tab reordering need it. → out of scope for 1e-1: Layer 2
 - Performance: → out of scope for 1e-1: Layer 2
-  - `updateStyleTree` is O(N·depth) on every update.
-  - Any invalidation re-lays out the whole window.
+  - `updateStyleTree` is O(N·depth) on every update. → 1e-1 final wave (the inherited theme is passed down)
+  - Any invalidation re-lays out the whole window. (A ScrollArea scroll no longer does: 1e-1 final wave translates the children. Every other invalidation still does.)
   - `collectFocusable` calls `removalPending` per node.
   - Signal compaction and `connect` are O(n).
 
@@ -125,3 +125,9 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Theme files with hot reload, the CSS-like grammar and token references (spec §6.7.4). → 1e-2
 - Image decoding (stb_image, nanosvg) and a host loader callback (spec §6.7.3). → 1e-2
 - The theme switcher example update (spec §7 examples). → 1e-2
+
+## From the 1e-1 final review
+
+### Layer 2 (accessibility and keyboard)
+- A ScrollArea with no focusable descendant cannot be scrolled from the keyboard: PageUp/PageDown/Home/End reach it only by bubbling from a focused descendant, and the ScrollArea itself is not focusable. Decide with the Layer 2 accessibility work (a focusable viewport, or a scroll-target notion). → Layer 2
+- Arrow-key selection inside a Radio group (arrows move and check within the group, Tab leaves it, as in native toolkits). Today arrows move focus spatially, as for every widget. → Layer 2

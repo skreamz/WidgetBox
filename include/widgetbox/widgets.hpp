@@ -29,6 +29,8 @@ public:
     Panel& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Size measure(Size available) override;
     void arrange(Rect r) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Panel& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Panel"; }
     Role role() const override { return Role::Panel; }
 
@@ -49,6 +51,8 @@ public:
     bool elide() const { return elide_; }
     // Returns the border-box size: text size plus padding.
     Size measure(Size available) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Label& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Label"; }
     Role role() const override { return Role::Label; }
 
@@ -66,7 +70,8 @@ private:
 // A clickable text button. It draws its own text in style().foreground. Children the user adds
 // (icons) are laid out left to right before the text, 6 apart and vertically centred, each at its
 // preferred size. Laying a child out makes it not hit-test visible, so a click on an icon lands
-// on the Button.
+// on the Button. Only the direct children: an icon's own hit-test visible descendants still take
+// the click (make them not hit-test visible, or use a leaf widget as the icon).
 class Button : public Widget {
 public:
     explicit Button(std::string text) : text_(std::move(text)) {}
@@ -79,6 +84,8 @@ public:
     Size measure(Size available) override;
     // Lays the children out from the content box's left edge; the text follows them.
     void arrange(Rect r) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Button& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Button"; }
     Role role() const override { return Role::Button; }
     bool focusable() const override { return true; }
@@ -130,6 +137,8 @@ public:
     Checkbox& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
     // Connects fn to toggled.
     Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    // Widget::setTooltip, returning this type for fluent chains.
+    Checkbox& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Checkbox"; }
     Role role() const override { return Role::Checkbox; }
 
@@ -151,6 +160,8 @@ public:
     Radio& setChecked(bool on);
     Radio& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    // Widget::setTooltip, returning this type for fluent chains.
+    Radio& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Radio"; }
     Role role() const override { return Role::Radio; }
 
@@ -182,7 +193,7 @@ enum class Orientation { Horizontal, Vertical };
 
 // A line style().borderWidth thick, filled with style().border. Horizontal measures
 // {0, thickness} (a Column stretches it across), vertical {thickness, 0}. It is not hit-test
-// visible.
+// visible. It draws only that line: the style's background, shadow, skin and radius are ignored.
 class Separator : public Widget {
 public:
     explicit Separator(Orientation o = Orientation::Horizontal) : orientation_(o) { setHitTestVisible(false); }
@@ -214,6 +225,8 @@ public:
     ImageFit fit() const { return fit_; }
     Color tint() const { return tint_; }
     Size measure(Size available) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Image& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Image"; }
     Role role() const override { return Role::Image; }
 
@@ -256,6 +269,8 @@ public:
     bool handleEvent(const Event& e) override;
     bool focusable() const override { return true; }
     Rect inkBounds() const override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Slider& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Slider"; }
     Role role() const override { return Role::Slider; }
 
@@ -287,6 +302,8 @@ public:
     ProgressBar& setValue(float fraction);
     float value() const { return value_; }
     Size measure(Size available) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    ProgressBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "ProgressBar"; }
     Role role() const override { return Role::ProgressBar; }
 
@@ -348,6 +365,8 @@ public:
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
     bool focusable() const override { return true; }
+    // Widget::setTooltip, returning this type for fluent chains.
+    Dropdown& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Dropdown"; }
     Role role() const override { return Role::Dropdown; }
 

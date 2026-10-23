@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/backend.hpp"
@@ -123,6 +124,8 @@ public:
     // The content box and the caret's x in it (after the horizontal scroll; inside the preedit
     // while composing).
     std::optional<TextInputArea> textInputArea() const override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "TextField"; }
     Role role() const override { return Role::TextField; }
 

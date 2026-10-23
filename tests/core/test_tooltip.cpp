@@ -2,12 +2,15 @@
 
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -418,4 +421,28 @@ TEST_CASE("changing or clearing the tooltip text of the hovered widget hides its
         CHECK(shown(f.win));
     }
     f.ctx.update(1);
+}
+
+TEST_CASE("setTooltip keeps the widget's own type in a fluent chain") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 200}});
+    auto& col = win.root().add<wb::Column>();
+    int clicks = 0;
+    wb::Button& b = col.add<wb::Button>("b").setTooltip("tip").onClick([&] { ++clicks; });
+    CHECK(b.tooltip() == "tip");
+    static_assert(std::is_same_v<decltype(col.add<wb::Label>("l").setTooltip("t")), wb::Label&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Checkbox>("c").setTooltip("t")), wb::Checkbox&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Radio>("r").setTooltip("t")), wb::Radio&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Slider>().setTooltip("t")), wb::Slider&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::ProgressBar>().setTooltip("t")), wb::ProgressBar&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Dropdown>().setTooltip("t")), wb::Dropdown&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::TextField>().setTooltip("t")), wb::TextField&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Image>(wb::TextureId{1}, wb::Size{1, 1}).setTooltip("t")),
+                                 wb::Image&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Panel>().setTooltip("t")), wb::Panel&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::ScrollArea>().setTooltip("t")), wb::ScrollArea&>);
+    // Through a base reference it is still Widget::setTooltip.
+    wb::Widget& asWidget = b;
+    CHECK(&asWidget.setTooltip("other") == &asWidget);
+    CHECK(b.tooltip() == "other");
 }

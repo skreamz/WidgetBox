@@ -62,6 +62,7 @@ void Widget::paint(Painter& p) {
     }
 }
 
+// A culled widget takes its subtree with it: children are expected inside their parent's ink.
 void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     if (!w.visible() || w.inkBounds().intersect(clip).empty()) return;
     w.paint(p);

@@ -55,7 +55,9 @@ enum class Align { Start, Center, End, Fill };
 struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
 
 // A per-axis size preference. An unset axis is measured. Built implicitly from a Size, so
-// `layout().preferred = Size{w, h}` sets both axes.
+// `layout().preferred = Size{w, h}` sets both axes. Before Layer 1e, LayoutParams::preferred was
+// an std::optional<Size>: code that tested it (`if (lp.preferred)`), dereferenced it or called
+// reset() no longer compiles; test or reset `.w` and `.h` instead.
 struct PreferredSize {
     std::optional<float> w, h;
     PreferredSize() = default;
@@ -147,7 +149,9 @@ public:
     // without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
     // text hides the tooltip (and cancels a pending one) when the hovered widget it is for is
     // this widget or a descendant; it shows again from the next hover change. The same text is
-    // a no-op.
+    // a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
+    // `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
+    // with a one-line forwarding overload.
     Widget& setTooltip(std::string text);
     const std::string& tooltip() const { return tooltip_; }
 
@@ -190,7 +194,11 @@ public:
 
     // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
     // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring. Painting skips a
-    // widget whose ink bounds miss the clip. Override when paint() draws further out.
+    // widget whose ink bounds miss the clip, and its whole subtree with it (children are
+    // expected inside their parent's ink; one that overflows a culled, non-clipping parent is not
+    // painted). The anti-aliasing fringe (half a physical pixel outside the shapes) is not
+    // included, so at a clip edge it may be culled with its widget. Override when paint() draws
+    // further out.
     virtual Rect inkBounds() const;
 
     virtual Size measure(Size /*available*/) { return {0, 0}; }

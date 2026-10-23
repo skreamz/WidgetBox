@@ -38,7 +38,10 @@ public:
     // (shrunk proportionally if dst is smaller than the borders). Grid lines snap to whole pixels,
     // so each border may differ from its exact size by up to 1 px; neighbouring cells always
     // share their edge exactly. regionPx is the sliced part of the texture, in texture pixels;
-    // the slices are measured inside it. An empty region is the whole texture.
+    // the slices are measured inside it. An empty region is the whole texture. The uvs reach the
+    // region's edges exactly (no half-texel inset), so with linear filtering an atlas entry can
+    // pick up its neighbours' edge texels: leave at least 1 px of padding (or a duplicated edge)
+    // around each entry in an atlas.
     void nineSlice(TextureId tex, Rect dst, Insets slicePx, Size textureSize, Rect regionPx,
                    Color tint = {255, 255, 255, 255});
     // The whole texture: regionPx = {0, 0, textureSize.w, textureSize.h}.
