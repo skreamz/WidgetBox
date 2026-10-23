@@ -59,6 +59,15 @@ struct ThemeParseOptions {
     FileReader read{};
     // Loads skin images. Empty: an image() is an error.
     ImageResolver resolveImage{};
+    // Confines the files a theme names. When set, an @import, image() or @font path that,
+    // joined and normalised (joinThemePath), is not inside this directory is the Error
+    // "'<path>' is outside the theme root '<root>'" and is neither read nor resolved. The test
+    // is lexical, on normalised paths: give the root in the same form as the theme's path
+    // (both relative to one directory, or both absolute); "" is the current directory, so it
+    // refuses absolute paths and paths that start with "..". Symbolic links are not resolved.
+    // Unset (the default): a theme can read every file the process can, and diagnostics may
+    // quote a little of a file that is not a theme.
+    std::optional<std::string> root{};
 };
 
 struct ThemeParseResult {
@@ -108,6 +117,10 @@ struct ThemeFileOptions {
     // read"). The default reader stops reading past it; with a custom `read`, a larger result
     // is discarded (cap the read itself to bound its memory, as App::loadTheme's does).
     std::size_t maxFileBytes = kDefaultMaxFileBytes;
+    // Confines the files the theme names (imports, images, fonts) to this directory; see
+    // ThemeParseOptions::root. The theme file's own path is the caller's and is not checked.
+    // Unset (the default): a theme file can read any file the process can.
+    std::optional<std::string> root{};
     // Replaces decoding for theme images: gets the joined path. Empty means decodeImage over
     // `read`. Change detection still hashes each image path through `read`, so an image the
     // host loader finds but `read` cannot open is not watched (edits to it need reload()).
@@ -152,6 +165,11 @@ struct ThemeFileOptions {
 // textures until the next Context::update() (a zero-delay timer), which re-resolves every
 // widget before anything paints, so a frame painted or prepared before that update never draws
 // a destroyed texture. The destructor destroys every texture it owns.
+//
+// Trust: a theme file can read any file the process can. Its @import, image() and @font paths
+// may be absolute or climb with "..", and its diagnostics quote up to 64 bytes of what they
+// parsed. Load theme files you trust, or set options.root to confine them. Only regular files
+// are read (never a FIFO or a device), each up to options.maxFileBytes.
 //
 // Fonts are registered once per (family, path). A changed font file gives the Warning "font files
 // are not reloaded; restart to apply", because a FontProvider only appends faces.

@@ -242,6 +242,8 @@ An `ImageAsset` owns its texture: destroy it before its `Context`.
 
 **Limits and trust.**
 
+- **A theme file can read any file the process can.** `@import`, `image()` and `@font` take absolute paths and `..` segments, so developer themes can share files across directories, and a diagnostic may quote up to 64 bytes of a file that is not a theme. Load only theme files you trust, or confine them: with `ThemeFileOptions::root` (or `ThemeParseOptions::root`) set to a directory, any joined path outside it, compared lexically after normalisation, is the Error "'<path>' is outside the theme root '<root>'" and is not read. Give the root in the same form as the theme path (both relative to one directory, or both absolute). Symbolic links are not resolved.
+- Only regular files are read: a directory, a FIFO or a device such as `/dev/zero` is "cannot read" (checked before opening, so nothing blocks). Each file is at most `ThemeFileOptions::maxFileBytes` (default 64 MiB, `wb::kDefaultMaxFileBytes`); a larger one is "cannot read" too. `readFileBytes` and `sdl3::readFile` stop reading at the cap.
 - Each image side is at most 16384 px and the area at most 64 M px. A larger, empty or corrupt image gives no image; the theme then has the Error "cannot load image".
 - Decoding is bounded against the known pathological inputs (zlib bombs, SVG dash, flatten, crossing-edge and per-shape pass blow-ups, gradient-stop copies and oversized sources). The limits are listed at `decodeImage` in `image.hpp`.
 - **Theme images are expected to be trusted developer assets.** `ThemeFile` decodes them on the UI thread, so a slow or hostile image stalls the frame.

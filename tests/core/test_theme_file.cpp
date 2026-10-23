@@ -777,3 +777,22 @@ TEST_CASE("ThemeFileOptions::maxFileBytes makes a larger file unreadable, whatev
     wb::ThemeFile h(ctx, root);
     CHECK(h.ok());
 }
+
+TEST_CASE("ThemeFileOptions::root confines imports, images and fonts") {
+    wb::Context ctx;
+    Files files;
+    files["t/theme.wbtheme"] = "@base dark;\n@import \"../secret.txt\";\nButton { radius: 4; }";
+    files["secret.txt"] = "Button { radius: 9; }";
+    auto opts = optionsFor(files);
+    opts.root = "t";
+    wb::ThemeFile f(ctx, "t/theme.wbtheme", opts);
+    CHECK_FALSE(f.ok());
+    REQUIRE(f.diagnostics().size() == 1);
+    CHECK(f.diagnostics()[0].format() == "t/theme.wbtheme:2:9: error: 'secret.txt' is outside the theme root 't'");
+    CHECK(*files.reads == 1);  // only the theme file itself
+
+    opts.root.reset();
+    wb::ThemeFile g(ctx, "t/theme.wbtheme", opts);
+    CHECK(g.ok());
+    CHECK(*files.reads == 3);  // the theme file and secret.txt
+}

@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -54,6 +55,20 @@ std::string hexByte(unsigned char b) {
     const char* digits = "0123456789ABCDEF";
     return std::string("0x") + digits[b >> 4] + digits[b & 15];
 }
+
+// Text quoted from the source in a diagnostic, cut to kMaxQuoted bytes (plus "..."): a theme
+// can name a file that is not a theme, and its diagnostics should not reproduce much of it.
+constexpr std::size_t kMaxQuoted = 64;
+std::string clip(std::string_view s) {
+    if (s.size() <= kMaxQuoted) return std::string(s);
+    std::size_t n = kMaxQuoted;
+    // Never split a UTF-8 sequence.
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0u) == 0x80u) --n;
+    return std::string(s.substr(0, n)) + "...";
+}
+
+std::string normalisePath(std::string_view p);
+bool insideRoot(std::string_view root, std::string_view path);
 
 bool validUtf8(std::string_view s) {
     std::size_t i = 0;
@@ -497,9 +512,15 @@ struct State {
     }
 
     void addFile(const std::string& path) {
-        for (const auto& f : result.files)
-            if (f == path) return;
+        if (!fileSet.insert(path).second) return;
         result.files.push_back(path);
+    }
+    std::set<std::string, std::less<>> fileSet;  // result.files, for a linear addFile
+
+    // The Error for a joined path outside options.root; nullopt when it may be read.
+    std::optional<std::string> outsideRoot(const std::string& full) const {
+        if (!options.root || insideRoot(*options.root, full)) return std::nullopt;
+        return "'" + full + "' is outside the theme root '" + *options.root + "'";
     }
 };
 
@@ -614,7 +635,7 @@ private:
             } else if (t.text == "font") {
                 if (!fontStatement()) skipStatement();
             } else {
-                error(t, "unknown at-rule '@" + t.text + "'");
+                error(t, "unknown at-rule '@" + clip(t.text) + "'");
                 skipStatement();
             }
             return;
@@ -650,9 +671,14 @@ private:
         next();
         auto family = expectValue(Kind::String, 0);
         if (!family) return false;
+        const Token* fileTok = &peek();
         auto file = expectValue(Kind::String, 0);
         if (!file || !endOfStatement()) return false;
         ThemeFontRef ref{family->text, joinThemePath(path_, file->text)};
+        if (auto outside = st_.outsideRoot(ref.path)) {
+            error(*fileTok, std::move(*outside));
+            return true;
+        }
         for (const auto& f : st_.result.fonts)
             if (f.family == ref.family && f.path == ref.path) return true;
         st_.result.fonts.push_back(std::move(ref));
@@ -688,6 +714,10 @@ private:
         }
         if (++st_.imports > kMaxImports) {
             if (st_.imports == kMaxImports + 1) error(p, "too many imports (more than 256 files inlined)");
+            return;
+        }
+        if (auto outside = st_.outsideRoot(full)) {
+            error(p, std::move(*outside));
             return;
         }
         if (!st_.options.read) {
@@ -769,7 +799,7 @@ private:
 
     bool defineToken(const std::string& name, Value v, const Token& where) {
         auto mismatch = [&](Kind want) {
-            error(where, "token '" + name + "' must be " + kindName(want));
+            error(where, "token '" + clip(name) + "' must be " + kindName(want));
             return false;
         };
         ThemeTokens& k = st_.tokens;
@@ -907,7 +937,7 @@ private:
             if (!state) return false;
             auto bit = stateBit(*state);
             if (!bit) {
-                error(name, "unknown state ':" + *state + "' (hover, pressed, focus, disabled, checked)");
+                error(name, "unknown state ':" + clip(*state) + "' (hover, pressed, focus, disabled, checked)");
                 return false;
             }
             sel.states = static_cast<std::uint8_t>(sel.states | *bit);
@@ -994,7 +1024,7 @@ private:
             if (!v) return false;
             patch.fontFamily = v->text;
         } else {
-            diag(Severity::Warning, name, "unknown property '" + n + "'");
+            diag(Severity::Warning, name, "unknown property '" + clip(n) + "'");
             skipDeclaration();
             return true;
         }
@@ -1109,6 +1139,10 @@ private:
             return std::nullopt;
         }
         const std::string full = joinThemePath(path_, relative);
+        if (auto outside = st_.outsideRoot(full)) {
+            error(where, std::move(*outside));
+            return std::nullopt;
+        }
         auto it = st_.imageCache.find(full);
         if (it == st_.imageCache.end()) {
             st_.addFile(full);
@@ -1177,7 +1211,7 @@ private:
             case Tok::Hash: {
                 auto c = parseHex(t.text);
                 if (!c) {
-                    error(t, "invalid colour '#" + t.text + "' (use #RGB, #RGBA, #RRGGBB or #RRGGBBAA)");
+                    error(t, "invalid colour '#" + clip(t.text) + "' (use #RGB, #RGBA, #RRGGBB or #RRGGBBAA)");
                     return std::nullopt;
                 }
                 next();
@@ -1186,7 +1220,7 @@ private:
             case Tok::Ref: {
                 auto it = st_.scope.find(t.text);
                 if (it == st_.scope.end()) {
-                    error(t, "unknown token '$" + t.text + "'");
+                    error(t, "unknown token '$" + clip(t.text) + "'");
                     return std::nullopt;
                 }
                 next();
@@ -1200,7 +1234,7 @@ private:
             if (t.text == "nine-slice" || t.text == "image")
                 error(t, t.text + "() is only allowed in a skin value");
             else
-                error(t, "unknown function '" + t.text + "()' (mix and alpha are colour functions)");
+                error(t, "unknown function '" + clip(t.text) + "()' (mix and alpha are colour functions)");
             return std::nullopt;
         }
         next();
@@ -1310,6 +1344,48 @@ std::string normalisePath(std::string_view p) {
         out += kept[k].name;
     }
     return out.empty() ? std::string(".") : out;
+}
+
+// Whether the normalised `path` lies inside the directory `root` (also normalised): the same
+// root prefix (drive letters in any case, any separator) and root's segments as a prefix of
+// path's, with no ".." after them.
+bool insideRoot(std::string_view root, std::string_view path) {
+    struct Split {
+        std::string drive;
+        bool anchored = false;
+        std::vector<std::string> segments;
+    };
+    const auto split = [](std::string_view raw) {
+        const std::string p = normalisePath(raw);
+        Split out;
+        std::size_t i = 0;
+        if (p.size() >= 2 && isAlpha(p[0]) && p[1] == ':') {
+            out.drive = {static_cast<char>(p[0] | 0x20), ':'};
+            i = 2;
+        }
+        while (i < p.size() && isSeparator(p[i])) {
+            out.anchored = true;
+            ++i;
+        }
+        while (i < p.size()) {
+            std::size_t end = i;
+            while (end < p.size() && !isSeparator(p[end])) ++end;
+            const std::string_view name = std::string_view(p).substr(i, end - i);
+            if (!name.empty() && name != ".") out.segments.emplace_back(name);
+            i = end + 1;
+        }
+        return out;
+    };
+    const Split r = split(root), q = split(path);
+    if (r.drive != q.drive || r.anchored != q.anchored || q.segments.size() < r.segments.size()) return false;
+    for (std::size_t k = 0; k < q.segments.size(); ++k) {
+        if (k < r.segments.size()) {
+            if (q.segments[k] != r.segments[k]) return false;
+        } else if (q.segments[k] == "..") {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace

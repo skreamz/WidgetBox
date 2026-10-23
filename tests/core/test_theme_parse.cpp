@@ -690,3 +690,97 @@ TEST_CASE("ThemeDiagnostic::format names the severity") {
     d.line = d.column = 0;  // a whole file
     CHECK(d.format() == "x.wbtheme: error: careful");
 }
+
+namespace {
+
+std::vector<std::string> messages(const wb::ThemeParseResult& r) {
+    std::vector<std::string> out;
+    for (const auto& d : r.diagnostics) out.push_back(d.message);
+    return out;
+}
+
+bool contains(const std::vector<std::string>& v, const std::string& s) {
+    for (const auto& x : v)
+        if (x == s) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("without a root, absolute and dot-dot paths are read") {
+    MapReader m;
+    m.files["/etc/shared.wbtheme"] = "Button { radius: 2; }";
+    m.files["shared.wbtheme"] = "Label { radius: 3; }";
+    auto r = parseOk("@import \"/etc/shared.wbtheme\";\n@import \"../shared.wbtheme\";",
+                     {.path = "t/a.wbtheme", .read = m.reader()});
+    CHECK(*m.asked == std::vector<std::string>{"/etc/shared.wbtheme", "shared.wbtheme"});
+}
+
+TEST_CASE("a root refuses imports, images and fonts that escape it lexically") {
+    MapReader m;
+    m.files["t/in.wbtheme"] = "Button { radius: 2; }";
+    m.files["t/sub/deep.wbtheme"] = "@import \"../in.wbtheme\";\n@import \"../../out.wbtheme\";";
+    m.files["out.wbtheme"] = "Label { radius: 3; }";
+    m.files["/etc/passwd"] = "root:x:0:0";
+    std::vector<std::string> images;
+    wb::ThemeParseOptions opts{.path = "t/a.wbtheme", .read = m.reader(),
+                               .resolveImage = [&](const std::string& p) -> std::optional<wb::ResolvedImage> {
+                                   images.push_back(p);
+                                   return wb::ResolvedImage{wb::TextureId{7}, {4, 4}};
+                               }};
+    opts.root = "t";
+    auto r = wb::parseTheme("@import \"sub/deep.wbtheme\";\n"
+                            "@import \"/etc/passwd\";\n"
+                            "@import \"./sub/../in.wbtheme\";\n"
+                            "@font \"F\" \"../fonts/f.ttf\";\n"
+                            "@font \"G\" \"fonts/g.ttf\";\n"
+                            "Button { skin: nine-slice(image(\"../x.png\"), 1) }\n"
+                            "Label { skin: nine-slice(image(\"img/y.png\"), 1) }\n",
+                            opts);
+    const auto msgs = messages(r);
+    for (const auto& d : r.diagnostics) MESSAGE(d.format());
+    CHECK(contains(msgs, "'out.wbtheme' is outside the theme root 't'"));
+    CHECK(contains(msgs, "'/etc/passwd' is outside the theme root 't'"));
+    CHECK(contains(msgs, "'fonts/f.ttf' is outside the theme root 't'"));
+    CHECK(contains(msgs, "'x.png' is outside the theme root 't'"));
+    CHECK(r.diagnostics.size() == 4);
+    // Nothing outside the root was read or resolved.
+    CHECK(*m.asked == std::vector<std::string>{"t/sub/deep.wbtheme", "t/in.wbtheme"});
+    CHECK(images == std::vector<std::string>{"t/img/y.png"});
+    REQUIRE(r.fonts.size() == 1);
+    CHECK(r.fonts[0].path == "t/fonts/g.ttf");
+}
+
+TEST_CASE("a root compares normalised paths: absolute roots, drives and dot segments") {
+    MapReader m;
+    m.files["/srv/themes/x.wbtheme"] = "";
+    m.files["C:\\themes\\x.wbtheme"] = "";
+    m.files["../shared/x.wbtheme"] = "";
+    const auto run = [&](const char* path, const char* root, const char* import) {
+        wb::ThemeParseOptions o{.path = path, .read = m.reader()};
+        o.root = root;
+        return wb::parseTheme(std::string("@import \"") + import + "\";", o).ok();
+    };
+    CHECK(run("/srv/themes/a.wbtheme", "/srv/themes/", "x.wbtheme"));
+    CHECK(run("/srv/themes/a.wbtheme", "/srv/./themes", "x.wbtheme"));
+    CHECK_FALSE(run("/srv/themes/a.wbtheme", "/srv/themes", "../themes2/x.wbtheme"));
+    CHECK_FALSE(run("/srv/themes/a.wbtheme", "/srv/them", "x.wbtheme"));  // a name prefix is not a directory
+    CHECK(run("C:\\themes\\a.wbtheme", "C:/themes", "x.wbtheme"));
+    CHECK_FALSE(run("C:\\themes\\a.wbtheme", "D:/themes", "x.wbtheme"));
+    CHECK(run("a.wbtheme", "", "../shared/x.wbtheme") == false);  // "" is the current directory
+    CHECK(run("../shared/a.wbtheme", "../shared", "x.wbtheme"));
+    CHECK_FALSE(run("/srv/themes/a.wbtheme", "themes", "x.wbtheme"));  // relative root, absolute path
+}
+
+TEST_CASE("echoed names in diagnostics are cut to 64 bytes") {
+    const std::string longName(300, 'k');
+    auto r = wb::parseTheme("@" + longName + " x;\nButton:" + longName + " { radius: 1 }\nLabel { " + longName +
+                            ": 1; color: $" + longName + "; background: #" + longName + " }");
+    REQUIRE(r.diagnostics.size() >= 4);
+    for (const auto& d : r.diagnostics) {
+        MESSAGE(d.message);
+        CHECK(d.message.size() < 140);
+        CHECK(d.message.find(std::string(64, 'k')) != std::string::npos);
+        CHECK(d.message.find(std::string(65, 'k')) == std::string::npos);
+    }
+}
