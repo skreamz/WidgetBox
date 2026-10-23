@@ -103,6 +103,9 @@ if(TARGET widgetbox_sdl3)
 
   add_executable(widgetbox_sdl3_tests ${WB_SDL3_TEST_SOURCES})
   target_link_libraries(widgetbox_sdl3_tests PRIVATE widgetbox::sdl3 doctest::doctest)
+  # Scratch files the tests write (App::loadTheme reads real files), created at configure time.
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+  target_compile_definitions(widgetbox_sdl3_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")
   target_include_directories(widgetbox_sdl3_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${PROJECT_SOURCE_DIR}/src/sdl3")
   wb_set_warnings(widgetbox_sdl3_tests)

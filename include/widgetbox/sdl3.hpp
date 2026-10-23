@@ -32,6 +32,11 @@ float toLogicalFactor(float pixelDensity, float displayScale);
 // differ. Zero insets for a safe rect with w <= 0 or h <= 0, or a non-finite factor.
 Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical);
 
+// Reads a whole file with SDL_LoadFile: a plain path on the desktop, and on Android and iOS also
+// an APK asset or bundle resource by relative path. nullopt when it cannot be read. A
+// wb::FileReader for ThemeFileOptions::read (App::loadTheme's default).
+std::optional<std::string> readFile(const std::string& path);
+
 namespace detail {
 class GpuCore;
 }

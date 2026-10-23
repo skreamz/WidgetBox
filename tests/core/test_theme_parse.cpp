@@ -338,13 +338,13 @@ TEST_CASE("@import inlines at its position, relative to the importing file") {
     MapReader d;
     d.files["t/root.wbtheme"] = "";
     d.files["t/a/one.wbtheme"] = "@import \"../common.wbtheme\"; A { radius: 1 }";
-    d.files["t/a/../common.wbtheme"] = "B { radius: 2 }";
+    d.files["t/common.wbtheme"] = "B { radius: 2 }";
     d.files["t/two.wbtheme"] = "@import \"a/../common.wbtheme\";";
     auto dr = parseOk("@import \"a/one.wbtheme\"; @import \"two.wbtheme\";",
                       {.path = "t/root.wbtheme", .read = d.reader()});
     CHECK(dr.theme->resolve("B", "", 0).radius == 2.f);
     CHECK(dr.files == std::vector<std::string>{"t/root.wbtheme", "t/a/one.wbtheme",
-                                               "t/a/../common.wbtheme", "t/two.wbtheme"});
+                                               "t/common.wbtheme", "t/two.wbtheme"});
     CHECK(d.asked->size() == 3);
 }
 
@@ -377,9 +377,17 @@ TEST_CASE("an import cycle is an error, not a hang") {
 }
 
 TEST_CASE("adversarial imports: depth, spelling cycles and fan-out stay bounded") {
-    // A cycle that never repeats a spelling ("x/../x/../...") is cut by the depth limit.
-    auto grow = [](const std::string&) -> std::optional<std::string> {
+    // A respelled cycle ("y/../x") normalises to the same path: an import cycle.
+    auto respell = [](const std::string&) -> std::optional<std::string> {
         return std::string("@import \"y/../x.wbtheme\";");
+    };
+    auto c = wb::parseTheme("@import \"x.wbtheme\";", {.path = "root.wbtheme", .read = respell});
+    CHECK_FALSE(c.ok());
+    CHECK(hasErrorContaining(c, "import cycle"));
+
+    // A path that grows forever ("a/x", "a/a/x", ...) never repeats: the depth limit cuts it.
+    auto grow = [](const std::string&) -> std::optional<std::string> {
+        return std::string("@import \"a/x.wbtheme\";");
     };
     auto r = wb::parseTheme("@import \"x.wbtheme\";", {.path = "root.wbtheme", .read = grow});
     CHECK_FALSE(r.ok());
@@ -654,9 +662,31 @@ TEST_CASE("joinThemePath handles relative, absolute and drive paths") {
     CHECK(wb::joinThemePath("/abs/dir/t.wbtheme", "p/q.png") == "/abs/dir/p/q.png");
 }
 
+TEST_CASE("joinThemePath normalises dot segments without leaving a relative root") {
+    CHECK(wb::joinThemePath("a/b.wbtheme", "../c") == "c");
+    CHECK(wb::joinThemePath("a/b/c.wbtheme", "../d.png") == "a/d.png");
+    CHECK(wb::joinThemePath("a/b.wbtheme", "./c") == "a/c");
+    CHECK(wb::joinThemePath("a/b.wbtheme", "x/./y/../z") == "a/x/z");
+    CHECK(wb::joinThemePath("a/b", "../../y") == "../y");
+    CHECK(wb::joinThemePath("b.wbtheme", "../c") == "../c");
+    CHECK(wb::joinThemePath("../x/t.wbtheme", "../y") == "../y");
+    CHECK(wb::joinThemePath("../t.wbtheme", "../y") == "../../y");
+    CHECK(wb::joinThemePath("/abs/t.wbtheme", "../../x") == "/x");
+    CHECK(wb::joinThemePath("a/b", "/x/./y/../z") == "/x/z");
+    CHECK(wb::joinThemePath("a\\b\\c.wbtheme", "..\\d") == "a\\d");
+    CHECK(wb::joinThemePath("C:/a/t.wbtheme", "../b") == "C:/b");
+    CHECK(wb::joinThemePath("C:\\a\\t.wbtheme", "..\\..\\b") == "C:\\b");
+    CHECK(wb::joinThemePath("a/b", "x/..") == "a");
+    CHECK(wb::joinThemePath("b", "x/..") == ".");
+    CHECK(wb::joinThemePath("a/b", ".") == "a");
+    CHECK(wb::joinThemePath("a/b", "x..y/..z") == "a/x..y/..z");
+}
+
 TEST_CASE("ThemeDiagnostic::format names the severity") {
     wb::ThemeDiagnostic d{wb::ThemeDiagnostic::Severity::Warning, "x.wbtheme", 3, 7, "careful"};
     CHECK(d.format() == "x.wbtheme:3:7: warning: careful");
     d.severity = wb::ThemeDiagnostic::Severity::Error;
     CHECK(d.format() == "x.wbtheme:3:7: error: careful");
+    d.line = d.column = 0;  // a whole file
+    CHECK(d.format() == "x.wbtheme: error: careful");
 }

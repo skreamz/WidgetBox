@@ -1,0 +1,611 @@
+#include <doctest/doctest.h>
+
+#include <cstddef>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/theme.hpp"
+#include "widgetbox/theme_file.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+// In-memory files, shared with the reader so a test can edit them after the ThemeFile read
+// them. afterRead (when set) runs once, right after the next read returns its bytes.
+struct Files {
+    std::shared_ptr<std::map<std::string, std::string>> map = std::make_shared<std::map<std::string, std::string>>();
+    std::shared_ptr<std::function<void()>> afterRead = std::make_shared<std::function<void()>>();
+    std::shared_ptr<int> reads = std::make_shared<int>(0);
+
+    std::string& operator[](const std::string& path) { return (*map)[path]; }
+    void erase(const std::string& path) { map->erase(path); }
+    wb::FileReader reader() const {
+        return [map = map, afterRead = afterRead,
+                reads = reads](const std::string& path) -> std::optional<std::string> {
+            ++*reads;
+            std::optional<std::string> out;
+            if (auto it = map->find(path); it != map->end()) out = it->second;
+            if (*afterRead) std::exchange(*afterRead, {})();
+            return out;
+        };
+    }
+};
+
+wb::ThemeFileOptions optionsFor(const Files& f) { return {.read = f.reader()}; }
+
+std::string svg(const char* fill, int size = 4) {
+    const std::string s = std::to_string(size);
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + s + "\" height=\"" + s + "\"><rect width=\"" + s +
+           "\" height=\"" + s + "\" fill=\"" + fill + "\"/></svg>";
+}
+
+const std::string kRadius4 = "@base dark;\nButton { radius: 4; }";
+const std::string kRadius9 = "@base dark;\nButton { radius: 9; }";
+
+float buttonRadius(const wb::ThemeFile& f) { return f.theme()->resolve("Button", "", 0).radius; }
+
+// Every texture the last rendered frame draws (other than Invalid) still exists in the renderer.
+bool drawnTexturesLive(const wb::test::RecordingRenderer& rr) {
+    if (rr.renderCalls.empty()) return false;
+    for (const auto& frame : rr.renderCalls.back())
+        for (const auto& cmd : frame.drawList.commands)
+            if (cmd.texture != wb::TextureId::Invalid && !rr.textures.contains(cmd.texture)) return false;
+    return true;
+}
+
+bool drawsTexture(const wb::test::RecordingRenderer& rr, wb::TextureId id) {
+    if (rr.renderCalls.empty()) return false;
+    for (const auto& frame : rr.renderCalls.back())
+        for (const auto& cmd : frame.drawList.commands)
+            if (cmd.texture == id) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("a ThemeFile parses at once and its theme drives widgets through setTheme") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({});
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    CHECK(f.ok());
+    CHECK(f.diagnostics().empty());
+    CHECK(f.path() == "theme.wbtheme");
+    ctx.setTheme(f.theme());
+    auto& b = w.root().add<wb::Button>("x");
+    ctx.update(0);
+    CHECK(b.style().radius == 4);
+    CHECK(&ctx.theme() == f.theme().get());
+}
+
+TEST_CASE("a change is applied only after it is stable for one poll") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({});
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    int reloads = 0;
+    f.reloaded.connect([&] { ++reloads; });
+    ctx.setTheme(f.theme());
+    auto& b = w.root().add<wb::Button>("x");
+    ctx.update(0);
+    CHECK_FALSE(f.poll());  // unchanged
+
+    files["theme.wbtheme"] = kRadius9;
+    CHECK_FALSE(f.poll());
+    ctx.update(0);
+    CHECK(b.style().radius == 4);
+    CHECK(f.poll());
+    ctx.update(0);
+    CHECK(b.style().radius == 9);
+    CHECK(reloads == 1);
+    CHECK_FALSE(f.poll());
+
+    // Truncated (a non-atomic save in progress), then complete before the next poll.
+    files["theme.wbtheme"] = "@base dark;\nButton { rad";
+    CHECK_FALSE(f.poll());
+    files["theme.wbtheme"] = "@base dark;\nButton { radius: 7; }";
+    CHECK_FALSE(f.poll());
+    ctx.update(0);
+    CHECK(b.style().radius == 9);
+    CHECK(f.ok());
+    CHECK(f.poll());
+    ctx.update(0);
+    CHECK(b.style().radius == 7);
+    CHECK(f.ok());
+    CHECK(reloads == 2);
+}
+
+TEST_CASE("a poll parses exactly the bytes it hashed") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    files["theme.wbtheme"] = kRadius9;
+    CHECK_FALSE(f.poll());
+    // The editor truncates the file right after the second poll hashed it: a parse that read
+    // the file again would see the half-saved text.
+    *files.afterRead = [&] { files["theme.wbtheme"] = "@base dark;\nButton { rad"; };
+    CHECK(f.poll());
+    CHECK(f.ok());
+    CHECK(buttonRadius(f) == 9);
+    // The truncated text is a new change, applied (and failing) only once stable.
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.ok());
+    CHECK(buttonRadius(f) == 9);
+}
+
+TEST_CASE("the first parse records the bytes it parsed, not a later read") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    // Saved again right after the constructor read it.
+    *files.afterRead = [&] { files["theme.wbtheme"] = kRadius9; };
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    CHECK(buttonRadius(f) == 4);
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(buttonRadius(f) == 9);
+}
+
+TEST_CASE("the poll timer drives reload") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({});
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    ctx.setTheme(f.theme());
+    auto& b = w.root().add<wb::Button>("x");
+    ctx.update(0);
+    REQUIRE(ctx.timeUntilNextTimer());
+    CHECK(*ctx.timeUntilNextTimer() == doctest::Approx(0.25));
+    files["theme.wbtheme"] = kRadius9;
+    ctx.update(0.25);
+    CHECK(b.style().radius == 4);
+    ctx.update(0.25);
+    CHECK(b.style().radius == 9);
+    REQUIRE(ctx.timeUntilNextTimer());  // re-armed
+    CHECK(*ctx.timeUntilNextTimer() == doctest::Approx(0.25));
+}
+
+TEST_CASE("a broken edit keeps the previous theme and reports once") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({});
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    int reports = 0;
+    std::string first;
+    auto opts = optionsFor(files);
+    opts.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic> d) {
+        ++reports;
+        if (!d.empty()) first = d[0].format();
+    };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    CHECK(reports == 0);
+    ctx.setTheme(f.theme());
+    auto& b = w.root().add<wb::Button>("x");
+    ctx.update(0);
+
+    files["theme.wbtheme"] = "@base dark;\nButton { radius: ; }";
+    for (int i = 0; i < 5; ++i) CHECK_FALSE(f.poll());
+    CHECK(reports == 1);
+    CHECK_FALSE(f.ok());
+    REQUIRE_FALSE(f.diagnostics().empty());
+    CHECK(f.diagnostics()[0].format().starts_with("theme.wbtheme:2:"));
+    CHECK(first.starts_with("theme.wbtheme:2:"));
+    ctx.update(0);
+    CHECK(b.style().radius == 4);
+
+    files["theme.wbtheme"] = kRadius9;
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(f.ok());
+    CHECK(f.diagnostics().empty());
+    ctx.update(0);
+    CHECK(b.style().radius == 9);
+    CHECK(reports == 1);
+}
+
+TEST_CASE("an edited import reloads the theme") {
+    wb::Context ctx;
+    Files files;
+    files["t/theme.wbtheme"] = "@base dark;\n@import \"parts/button.wbtheme\";";
+    files["t/parts/button.wbtheme"] = "Button { radius: 5; }";
+    wb::ThemeFile f(ctx, "t/theme.wbtheme", optionsFor(files));
+    REQUIRE(f.ok());
+    CHECK(buttonRadius(f) == 5);
+    files["t/parts/button.wbtheme"] = "Button { radius: 6; }";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(buttonRadius(f) == 6);
+}
+
+TEST_CASE("after a failed parse both its files and the last good files are watched") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = "@base dark;\n@import \"a.wbtheme\";";
+    files["a.wbtheme"] = "Button { radius: 5; }";
+    int reports = 0;
+    auto opts = optionsFor(files);
+    opts.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic>) { ++reports; };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    REQUIRE(f.ok());
+
+    // The new import does not exist yet: the parse fails, and creating it is seen.
+    files["theme.wbtheme"] = "@base dark;\n@import \"b.wbtheme\";";
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.ok());
+    CHECK(reports == 1);
+    files["b.wbtheme"] = "Button { radius: 6; }";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(f.ok());
+    CHECK(buttonRadius(f) == 6);
+
+    // Failing again (c is missing): the last good file b is still watched.
+    files["theme.wbtheme"] = "@base dark;\n@import \"c.wbtheme\";";
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.poll());
+    CHECK(reports == 2);
+    files["b.wbtheme"] = "Button { radius: 7; }";
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.poll());  // re-parsed (still failing): reported for the new content
+    CHECK(reports == 3);
+    // Going back to b applies its edited content.
+    files["theme.wbtheme"] = "@base dark;\n@import \"b.wbtheme\";";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(buttonRadius(f) == 7);
+}
+
+TEST_CASE("the theme object identity never changes across reloads") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    const wb::Theme* id = f.theme().get();
+    files["theme.wbtheme"] = kRadius9;
+    CHECK(f.reload());
+    CHECK(f.theme().get() == id);
+    files["theme.wbtheme"] = "Button {";
+    CHECK_FALSE(f.reload());
+    CHECK(f.theme().get() == id);
+    CHECK(buttonRadius(f) == 9);
+}
+
+TEST_CASE("a first parse failure leaves the dark theme in place") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = "@base light;\nButton { radius: ; }";
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    CHECK_FALSE(f.ok());
+    CHECK(f.theme()->resolve("Button", "", 0) == wb::themes::dark()->resolve("Button", "", 0));
+    CHECK_FALSE(f.theme()->tokens().isLight);
+
+    // A missing file too; it is applied once it appears.
+    wb::ThemeFile g(ctx, "gone.wbtheme", optionsFor(files));
+    CHECK_FALSE(g.ok());
+    REQUIRE(g.diagnostics().size() == 1);
+    CHECK(g.diagnostics()[0].format() == "gone.wbtheme: error: cannot read 'gone.wbtheme'");
+    CHECK(g.theme()->resolve("Button", "", 0) == wb::themes::dark()->resolve("Button", "", 0));
+    files["gone.wbtheme"] = kRadius9;
+    CHECK_FALSE(g.poll());
+    CHECK(g.poll());
+    CHECK(g.ok());
+    CHECK(buttonRadius(g) == 9);
+}
+
+TEST_CASE("a skin image is uploaded, replaced on reload and destroyed with the ThemeFile") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    const std::size_t baseTextures = wb::test::registeredTextures(ctx);
+    const int baseCreates = rr.createCalls, baseDestroys = rr.destroyCalls;
+    Files files;
+    files["t/skin.svg"] = svg("#ff0000");
+    files["t/theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    wb::TextureId second{};
+    {
+        wb::ThemeFile f(ctx, "t/theme.wbtheme", optionsFor(files));
+        REQUIRE(f.ok());
+        CHECK(rr.createCalls == baseCreates + 1);
+        const auto skin = f.theme()->resolve("Button", "", 0).skin;
+        REQUIRE(skin);
+        const wb::TextureId first = skin->texture;
+        CHECK(rr.textures.contains(first));
+        CHECK(skin->textureSize == wb::Size{4, 4});
+
+        files["t/skin.svg"] = svg("#0000ff", 6);
+        CHECK_FALSE(f.poll());
+        CHECK(f.poll());
+        CHECK(rr.createCalls == baseCreates + 2);
+        const auto skin2 = f.theme()->resolve("Button", "", 0).skin;
+        REQUIRE(skin2);
+        second = skin2->texture;
+        CHECK(second != first);
+        CHECK(skin2->textureSize == wb::Size{6, 6});
+        // The old texture outlives the assign until the next update re-resolves every widget.
+        CHECK(rr.destroyCalls == baseDestroys);
+        ctx.update(0);
+        CHECK(rr.destroyCalls == baseDestroys + 1);
+        CHECK_FALSE(rr.textures.contains(first));
+        CHECK(rr.textures.contains(second));
+        CHECK(wb::test::registeredTextures(ctx) == baseTextures + 1);
+    }
+    CHECK(rr.destroyCalls == baseDestroys + 2);
+    CHECK_FALSE(rr.textures.contains(second));
+    CHECK(wb::test::registeredTextures(ctx) == baseTextures);
+    CHECK_FALSE(ctx.timeUntilNextTimer());
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a reload between frames never leaves a frame drawing a destroyed texture") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        ctx.setTheme(f.theme());
+        w.root().add<wb::Button>("x");
+        ctx.update(0);
+        ctx.render();
+        const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+        CHECK(drawsTexture(rr, first));
+
+        // Reloaded outside update(), then a frame before any update: the widget still holds the
+        // old skin, which must still exist.
+        files["skin.svg"] = svg("#00ff00");
+        CHECK_FALSE(f.poll());
+        CHECK(f.poll());
+        ctx.requestRedraw();
+        ctx.render();
+        CHECK(drawsTexture(rr, first));
+        CHECK(drawnTexturesLive(rr));
+
+        // The next update re-resolves and only then drops the old texture.
+        ctx.update(0);
+        ctx.render();
+        const wb::TextureId second = f.theme()->resolve("Button", "", 0).skin->texture;
+        CHECK(drawsTexture(rr, second));
+        CHECK_FALSE(rr.textures.contains(first));
+        CHECK(drawnTexturesLive(rr));
+
+        // A prepared frame (borrowing hosts) survives a reload made before it is rendered.
+        ctx.requestRedraw();
+        ctx.prepareFrame();
+        files["skin.svg"] = svg("#0000ff");
+        CHECK_FALSE(f.poll());
+        CHECK(f.poll());
+        ctx.render();
+        CHECK(drawsTexture(rr, second));
+        CHECK(drawnTexturesLive(rr));
+        ctx.update(0);
+    }
+    ctx.setTheme(nullptr);
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a missing image keeps the previous theme") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+    const std::size_t textures = wb::test::registeredTextures(ctx);
+
+    // One image loads, the other is missing: the parse fails and the loaded one is destroyed.
+    files["other.svg"] = svg("#00ff00");
+    files["theme.wbtheme"] =
+        "@base dark;\nButton { skin: nine-slice(image(\"other.svg\"), 1); }\n"
+        "Label { skin: nine-slice(image(\"gone.svg\"), 1); }";
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.ok());
+    REQUIRE_FALSE(f.diagnostics().empty());
+    CHECK(f.diagnostics()[0].message.find("gone.svg") != std::string::npos);
+    CHECK(f.theme()->resolve("Button", "", 0).skin->texture == first);
+    CHECK(wb::test::registeredTextures(ctx) == textures);
+    CHECK(rr.textures.contains(first));
+
+    // The missing image is watched: creating it applies the theme.
+    files["gone.svg"] = svg("#0000ff");
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(f.ok());
+    ctx.update(0);
+    CHECK(wb::test::registeredTextures(ctx) == textures + 1);
+    CHECK_FALSE(rr.textures.contains(first));
+}
+
+TEST_CASE("a host image loader is used, and its paths are still watched through read") {
+    wb::Context ctx;
+    Files files;
+    files["skin.png"] = "v1";
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
+    std::vector<std::string> loaded;
+    auto opts = optionsFor(files);
+    opts.loadImage = [&](const std::string& path) -> std::optional<wb::DecodedImage> {
+        loaded.push_back(path);
+        wb::DecodedImage img;
+        img.width = img.height = 2;
+        img.rgba.assign(16, std::byte{255});
+        return img;
+    };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    REQUIRE(f.ok());
+    CHECK(loaded == std::vector<std::string>{"skin.png"});
+    CHECK(f.theme()->resolve("Button", "", 0).skin->textureSize == wb::Size{2, 2});
+    files["skin.png"] = "v2";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(loaded.size() == 2);
+}
+
+TEST_CASE("a font is loaded once and a changed font file only warns") {
+    wb::Context ctx;
+    Files files;
+    files["t/fonts/a.ttf"] = "FONT-1";
+    files["t/theme.wbtheme"] = "@base dark;\n@font \"Brand\" \"fonts/a.ttf\";\nButton { radius: 4; }";
+    struct Call {
+        std::string family, path, bytes;
+    };
+    std::vector<Call> calls;
+    auto opts = optionsFor(files);
+    opts.loadFont = [&](const wb::ThemeFontRef& ref, std::span<const std::byte> bytes) {
+        calls.push_back({ref.family, ref.path, std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size())});
+    };
+    wb::ThemeFile f(ctx, "t/theme.wbtheme", opts);
+    REQUIRE(f.ok());
+    REQUIRE(calls.size() == 1);
+    CHECK(calls[0].family == "Brand");
+    CHECK(calls[0].path == "t/fonts/a.ttf");
+    CHECK(calls[0].bytes == "FONT-1");
+    CHECK(f.diagnostics().empty());
+
+    files["t/theme.wbtheme"] = "@base dark;\n@font \"Brand\" \"fonts/a.ttf\";\nButton { radius: 9; }";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(calls.size() == 1);
+
+    files["t/fonts/a.ttf"] = "FONT-2";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(calls.size() == 1);
+    CHECK(f.ok());
+    REQUIRE(f.diagnostics().size() == 1);
+    CHECK(f.diagnostics()[0].severity == wb::ThemeDiagnostic::Severity::Warning);
+    CHECK(f.diagnostics()[0].format() ==
+          "t/fonts/a.ttf: warning: font files are not reloaded; restart to apply");
+
+    // Without a loader every @font warns.
+    files["u.wbtheme"] = "@font \"Brand\" \"x.ttf\";";
+    wb::ThemeFile g(ctx, "u.wbtheme", optionsFor(files));
+    CHECK(g.ok());
+    REQUIRE(g.diagnostics().size() == 1);
+    CHECK(g.diagnostics()[0].message == "fonts need a loader");
+}
+
+TEST_CASE("watch false starts no timer and destroying the ThemeFile cancels its timer") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    {
+        auto opts = optionsFor(files);
+        opts.watch = false;
+        wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+        CHECK_FALSE(ctx.timeUntilNextTimer());
+    }
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        CHECK(ctx.timeUntilNextTimer());
+    }
+    CHECK_FALSE(ctx.timeUntilNextTimer());
+    ctx.update(1.0);  // a dangling timer would run on the destroyed ThemeFile
+}
+
+TEST_CASE("an invalid poll interval counts as 0.25 s") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    for (double s : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        auto opts = optionsFor(files);
+        opts.pollSeconds = s;
+        wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+        REQUIRE(ctx.timeUntilNextTimer());
+        CHECK(*ctx.timeUntilNextTimer() == doctest::Approx(0.25));
+    }
+}
+
+TEST_CASE("a ThemeFile destroyed by its own reloaded slot inside the poll timer is safe") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    const std::size_t baseTextures = wb::test::registeredTextures(ctx);
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    auto f = std::make_unique<wb::ThemeFile>(ctx, "theme.wbtheme", optionsFor(files));
+    bool after = false;
+    f->reloaded.connect([&] { f.reset(); });
+    f->reloaded.connect([&] { after = true; });  // never runs: the signal died mid-emit
+    files["skin.svg"] = svg("#00ff00");
+    ctx.update(0.25);
+    ctx.update(0.25);
+    CHECK_FALSE(f);
+    CHECK_FALSE(after);
+    CHECK_FALSE(ctx.timeUntilNextTimer());
+    CHECK(wb::test::registeredTextures(ctx) == baseTextures);
+    ctx.update(1.0);
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a ThemeFile destroyed by its onDiagnostics callback inside the poll timer is safe") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = kRadius4;
+    std::unique_ptr<wb::ThemeFile> f;
+    int reloads = 0;
+    auto opts = optionsFor(files);
+    opts.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic>) { f.reset(); };
+    f = std::make_unique<wb::ThemeFile>(ctx, "theme.wbtheme", opts);
+    f->reloaded.connect([&] { ++reloads; });
+    // A successful parse with a Warning reports, then would emit reloaded.
+    files["theme.wbtheme"] = "@base dark;\nButton { radius: 9; bogus: 1; }";
+    ctx.update(0.25);
+    ctx.update(0.25);
+    CHECK_FALSE(f);
+    CHECK(reloads == 0);
+    CHECK_FALSE(ctx.timeUntilNextTimer());
+    ctx.update(1.0);
+}
+
+TEST_CASE("destroying a ThemeFile with replaced textures still pending destroys them all") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    const std::size_t baseTextures = wb::test::registeredTextures(ctx);
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        files["skin.svg"] = svg("#00ff00");
+        CHECK(f.reload());
+        files["skin.svg"] = svg("#0000ff");
+        CHECK(f.reload());
+        CHECK(wb::test::registeredTextures(ctx) == baseTextures + 3);
+    }
+    CHECK(wb::test::registeredTextures(ctx) == baseTextures);
+    CHECK(rr.textures.size() == baseTextures);
+    CHECK_FALSE(ctx.timeUntilNextTimer());
+    ctx.update(0);
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("readFileBytes reads binary files and reports a missing one") {
+    const auto png = wb::readFileBytes(WB_TEST_ASSETS_DIR "/quadrants.png");
+    REQUIRE(png);
+    REQUIRE(png->size() > 8);
+    CHECK(png->substr(1, 3) == "PNG");
+    CHECK(png->find('\r') != std::string::npos);  // the PNG signature: no newline translation
+    CHECK_FALSE(wb::readFileBytes(WB_TEST_ASSETS_DIR "/no-such-file.png"));
+}

@@ -10,4 +10,11 @@ bool installDefaultText(Context& ctx) {
   return true;
 }
 
+std::optional<std::string> addThemeFont(Context& ctx, const ThemeFontRef& font, std::span<const std::byte> data) {
+  auto* fonts = dynamic_cast<text::FontSystem*>(&ctx.fonts());
+  if (!fonts) return "fonts need a loader";
+  if (fonts->addFont(font.family, data) < 0) return "the font file was rejected";
+  return std::nullopt;
+}
+
 }  // namespace wb::detail

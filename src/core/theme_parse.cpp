@@ -1260,8 +1260,8 @@ bool namesFile(std::string_view path) {
 }  // namespace
 
 std::string ThemeDiagnostic::format() const {
-    return file + ":" + std::to_string(line) + ":" + std::to_string(column) +
-           (severity == Severity::Error ? ": error: " : ": warning: ") + message;
+    const std::string where = line > 0 ? file + ":" + std::to_string(line) + ":" + std::to_string(column) : file;
+    return where + (severity == Severity::Error ? ": error: " : ": warning: ") + message;
 }
 
 bool ThemeParseResult::ok() const {
@@ -1270,14 +1270,58 @@ bool ThemeParseResult::ok() const {
     return true;
 }
 
+namespace {
+
+// Drops "." segments and lets ".." remove the segment before it. The root (a drive "X:" and/or
+// leading separators) is kept; a ".." with nothing before it is dropped after a separator root
+// and kept otherwise (a relative path, or a drive-relative "X:.."). Kept segments keep the
+// separator that preceded them; an empty result is ".".
+std::string normalisePath(std::string_view p) {
+    std::size_t i = 0;
+    if (p.size() >= 2 && isAlpha(p[0]) && p[1] == ':') i = 2;
+    const std::size_t drive = i;
+    while (i < p.size() && isSeparator(p[i])) ++i;
+    const std::string_view root = p.substr(0, i);
+    const bool anchored = i > drive;  // a separator root: nothing is above it
+    struct Segment {
+        char separator;  // the one before it (unused for the first)
+        std::string_view name;
+    };
+    std::vector<Segment> kept;
+    char separator = '/';
+    while (i <= p.size()) {
+        std::size_t end = i;
+        while (end < p.size() && !isSeparator(p[end])) ++end;
+        const std::string_view name = p.substr(i, end - i);
+        const bool last = end >= p.size();
+        if (name == "..") {
+            if (!kept.empty() && kept.back().name != "..") kept.pop_back();
+            else if (!anchored) kept.push_back({separator, name});
+        } else if (name != "." && !(name.empty() && last)) {
+            kept.push_back({separator, name});
+        }
+        if (last) break;
+        separator = p[end];
+        i = end + 1;
+    }
+    std::string out(root);
+    for (std::size_t k = 0; k < kept.size(); ++k) {
+        if (k > 0) out += kept[k].separator;
+        out += kept[k].name;
+    }
+    return out.empty() ? std::string(".") : out;
+}
+
+}  // namespace
+
 std::string joinThemePath(std::string_view baseFile, std::string_view relative) {
     const bool absolute =
         !relative.empty() && (isSeparator(relative[0]) || (relative.size() >= 2 && isAlpha(relative[0]) &&
                                                             relative[1] == ':'));
-    if (absolute) return std::string(relative);
+    if (absolute) return normalisePath(relative);
     const std::size_t slash = baseFile.find_last_of("/\\");
-    if (slash == std::string_view::npos) return std::string(relative);
-    return std::string(baseFile.substr(0, slash + 1)) + std::string(relative);
+    if (slash == std::string_view::npos) return normalisePath(relative);
+    return normalisePath(std::string(baseFile.substr(0, slash + 1)) + std::string(relative));
 }
 
 ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& options) {

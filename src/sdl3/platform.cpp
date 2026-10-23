@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "platform_math.hpp"
@@ -45,6 +48,15 @@ Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float 
   if (safe.w <= 0 || safe.h <= 0 || !std::isfinite(toLogical)) return {};
   const auto side = [toLogical](int coords) { return std::max(0.0f, static_cast<float>(coords) * toLogical); };
   return {side(safe.x), side(safe.y), side(windowW - (safe.x + safe.w)), side(windowH - (safe.y + safe.h))};
+}
+
+std::optional<std::string> readFile(const std::string& path) {
+  std::size_t size = 0;
+  void* data = SDL_LoadFile(path.c_str(), &size);
+  if (!data) return std::nullopt;
+  std::string bytes(static_cast<const char*>(data), size);
+  SDL_free(data);
+  return bytes;
 }
 
 Platform::Platform() : wake_(std::make_shared<WakeState>()) {

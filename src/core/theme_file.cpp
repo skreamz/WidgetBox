@@ -1,0 +1,221 @@
+#include "widgetbox/theme_file.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <iterator>
+#include <span>
+#include <string_view>
+#include <utility>
+
+namespace wb {
+
+namespace {
+
+constexpr double kDefaultPollSeconds = 0.25;
+
+constexpr std::uint64_t kFnvOffset = 14695981039346656037ull;
+constexpr std::uint64_t kFnvPrime = 1099511628211ull;
+
+std::uint64_t fnv1a(std::string_view bytes, std::uint64_t h = kFnvOffset) {
+    for (const char c : bytes) {
+        h ^= static_cast<unsigned char>(c);
+        h *= kFnvPrime;
+    }
+    return h;
+}
+
+std::optional<std::uint64_t> hashOf(const std::optional<std::string>& bytes) {
+    if (!bytes) return std::nullopt;
+    return fnv1a(*bytes);
+}
+
+std::span<const std::byte> asBytes(const std::string& s) { return std::as_bytes(std::span(s.data(), s.size())); }
+
+// A problem with a whole file: no line or column.
+ThemeDiagnostic fileDiagnostic(ThemeDiagnostic::Severity severity, const std::string& file, std::string message) {
+    return {severity, file, 0, 0, std::move(message)};
+}
+
+}  // namespace
+
+std::optional<std::string> readFileBytes(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::nullopt;
+    std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (in.bad()) return std::nullopt;
+    return bytes;
+}
+
+ThemeFile::ThemeFile(Context& ctx, std::string path, ThemeFileOptions options)
+    : ctx_(ctx),
+      path_(std::move(path)),
+      options_(std::move(options)),
+      // The fallback while the first parse fails; a successful parse assigns over it.
+      theme_(std::make_shared<Theme>(*themes::dark())) {
+    if (!options_.read) options_.read = readFileBytes;
+    if (!(options_.pollSeconds > 0) || !std::isfinite(options_.pollSeconds)) options_.pollSeconds = kDefaultPollSeconds;
+    parse({}, true);
+    // After the parse: if it throws, no timer captures this half-built object.
+    if (options_.watch) armPoll();
+}
+
+ThemeFile::~ThemeFile() {
+    *alive_ = false;
+    ctx_.cancelTimer(pollTimer_);
+    ctx_.cancelTimer(retireTimer_);
+    // textures_ and retired_ destroy their textures as members.
+}
+
+void ThemeFile::armPoll() {
+    pollTimer_ = ctx_.addTimer(options_.pollSeconds, [this] {
+        // Re-armed first: a throwing poll keeps watching, and a poll whose callbacks destroy this
+        // ThemeFile cancels the new timer in the destructor.
+        armPoll();
+        poll();
+    });
+}
+
+bool ThemeFile::reload() {
+    pending_.reset();
+    return parse({}, false);
+}
+
+bool ThemeFile::poll() {
+    Snapshot snapshot;
+    Hashes now;
+    for (const auto& entry : watched_) {
+        std::optional<std::string> bytes = options_.read(entry.first);
+        now.emplace(entry.first, hashOf(bytes));
+        snapshot.emplace(entry.first, std::move(bytes));
+    }
+    if (now == watched_) {
+        pending_.reset();
+        return false;
+    }
+    if (pending_ && *pending_ == now) {
+        pending_.reset();
+        // Exactly the bytes this poll hashed: a file rewritten since is a new change.
+        return parse(snapshot, false);
+    }
+    pending_ = std::move(now);
+    return false;
+}
+
+bool ThemeFile::parse(const Snapshot& snapshot, bool initial) {
+    // Every file this parse reads, each once: from the snapshot when it has it, else fresh.
+    // std::map keeps references to its values valid across inserts.
+    Snapshot reads;
+    const auto read = [&](const std::string& p) -> const std::optional<std::string>& {
+        if (auto it = reads.find(p); it != reads.end()) return it->second;
+        if (auto it = snapshot.find(p); it != snapshot.end()) return reads.emplace(p, it->second).first->second;
+        return reads.emplace(p, options_.read(p)).first->second;
+    };
+
+    std::vector<ImageAsset> created;
+    ThemeParseResult result;
+    if (const std::optional<std::string>& root = read(path_)) {
+        ThemeParseOptions po;
+        po.path = path_;
+        po.read = [&](const std::string& p) { return read(p); };
+        po.resolveImage = [&](const std::string& p) -> std::optional<ResolvedImage> {
+            // Read (and so hashed and watched) even when a host loader decodes it.
+            const std::optional<std::string>& bytes = read(p);
+            std::optional<DecodedImage> img;
+            if (options_.loadImage) img = options_.loadImage(p);
+            else if (bytes) img = decodeImage(asBytes(*bytes));
+            if (!img) return std::nullopt;
+            ImageAsset asset(ctx_, *img);
+            if (!asset) return std::nullopt;
+            const ResolvedImage resolved{asset.texture(), asset.pixelSize()};
+            created.push_back(std::move(asset));
+            return resolved;
+        };
+        result = parseTheme(*root, po);
+    } else {
+        result.files.push_back(path_);
+        result.diagnostics.push_back(
+            fileDiagnostic(ThemeDiagnostic::Severity::Error, path_, "cannot read '" + path_ + "'"));
+    }
+
+    const bool applied = result.ok();
+    if (applied) {
+        constexpr auto Warning = ThemeDiagnostic::Severity::Warning;
+        for (const ThemeFontRef& font : result.fonts) {
+            if (!options_.loadFont) {
+                result.diagnostics.push_back(fileDiagnostic(Warning, font.path, "fonts need a loader"));
+                continue;
+            }
+            const std::optional<std::string>& bytes = read(font.path);
+            const auto key = std::pair(font.family, font.path);
+            if (auto it = fonts_.find(key); it != fonts_.end()) {
+                if (it->second != hashOf(bytes))
+                    result.diagnostics.push_back(
+                        fileDiagnostic(Warning, font.path, "font files are not reloaded; restart to apply"));
+                continue;
+            }
+            if (!bytes) {
+                // Not registered: a later parse tries again.
+                result.diagnostics.push_back(
+                    fileDiagnostic(Warning, font.path, "cannot read font file '" + font.path + "'"));
+                continue;
+            }
+            options_.loadFont(font, asBytes(*bytes));
+            fonts_.emplace(key, hashOf(bytes));
+        }
+    } else {
+        // Keep watching the last good files too, so a fix to either set is seen.
+        for (const std::string& p : lastGood_) read(p);
+    }
+
+    Hashes hashes;
+    std::uint64_t contentKey = kFnvOffset;
+    for (const auto& [p, bytes] : reads) {
+        const std::optional<std::uint64_t> h = hashOf(bytes);
+        hashes.emplace(p, h);
+        contentKey = fnv1a(p, contentKey);
+        contentKey = fnv1a(h ? std::string_view("+") : std::string_view("-"), contentKey);
+        if (h) {
+            for (int i = 0; i < 8; ++i) contentKey = (contentKey ^ ((*h >> (8 * i)) & 0xFF)) * kFnvPrime;
+        }
+    }
+
+    // Every member is updated before any user callback runs.
+    if (applied) {
+        theme_->assign(*result.theme);
+        retire(std::exchange(textures_, std::move(created)));
+        lastGood_.clear();
+        for (const auto& entry : hashes) lastGood_.push_back(entry.first);
+    }
+    watched_ = std::move(hashes);
+    ok_ = applied;
+    diagnostics_ = std::move(result.diagnostics);
+    const bool report = !diagnostics_.empty() && lastKey_ != contentKey;
+    lastKey_ = contentKey;
+
+    const std::shared_ptr<bool> alive = alive_;
+    if (report && options_.onDiagnostics) {
+        // A copy: the callback may destroy this ThemeFile.
+        const std::vector<ThemeDiagnostic> diagnostics = diagnostics_;
+        options_.onDiagnostics(diagnostics);
+        if (!*alive) return applied;
+    }
+    // Last: a slot may destroy this ThemeFile.
+    if (applied && !initial) reloaded.emit();
+    return applied;
+}
+
+void ThemeFile::retire(std::vector<ImageAsset> old) {
+    if (old.empty()) return;
+    for (ImageAsset& a : old) retired_.push_back(std::move(a));
+    // Widgets still hold the replaced skins until the next update() re-resolves them. A timer
+    // added now fires in the next update(), before its style step but after anything painted
+    // in between; a timer added by the poll timer fires in the update after this one.
+    if (retireTimer_ == TimerId::Invalid) {
+        retireTimer_ = ctx_.addTimer(0, [this] {
+            retireTimer_ = TimerId::Invalid;
+            retired_.clear();
+        });
+    }
+}
+
+}  // namespace wb

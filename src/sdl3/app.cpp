@@ -6,8 +6,11 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <memory>
 #include <mutex>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -157,6 +160,9 @@ struct App::Impl {
   detail::DeviceLossPolicy deviceLoss;
   std::uint32_t lastFrameFailures = 0;
   std::optional<double> deviceLossRetryAt;
+  // App::loadTheme's files. Cleared right before the Context: each cancels its poll timer and
+  // destroys its textures through the Context (and the still-attached renderer).
+  std::vector<std::unique_ptr<ThemeFile>> themeFiles;
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -175,6 +181,7 @@ struct App::Impl {
       platform->onWindowDestroying = nullptr;
       platform->onCloseRequested = nullptr;
     }
+    themeFiles.clear();
     ctx.reset();
     renderer.reset();
     platform.reset();
@@ -548,6 +555,39 @@ bool App::mobile() const {
 }
 
 bool App::supportsMultipleWindows() const { return impl_->platform->supportsMultipleWindows(); }
+
+namespace {
+
+void logThemeDiagnostic(const ThemeDiagnostic& d) {
+  const std::string text = d.format();
+  if (d.severity == ThemeDiagnostic::Severity::Error)
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", text.c_str());
+  else
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", text.c_str());
+}
+
+}  // namespace
+
+ThemeFile& App::loadTheme(std::string path, ThemeFileOptions options) {
+  if (!options.read) options.read = sdl3::readFile;
+  if (!options.loadFont) {
+    options.loadFont = [ctx = impl_->ctx.get()](const ThemeFontRef& font, std::span<const std::byte> data) {
+      if (std::optional<std::string> problem = detail::addThemeFont(*ctx, font, data))
+        logThemeDiagnostic({ThemeDiagnostic::Severity::Warning, font.path, 0, 0, std::move(*problem)});
+    };
+  }
+  // Always logged first, so the log shows every problem even when the app handles them too.
+  options.onDiagnostics = [user = std::move(options.onDiagnostics)](std::span<const ThemeDiagnostic> diagnostics) {
+    for (const ThemeDiagnostic& d : diagnostics) logThemeDiagnostic(d);
+    if (user) user(diagnostics);
+  };
+  if (mobile()) options.watch = false;  // phones: no hot reload
+  auto file = std::make_unique<ThemeFile>(*impl_->ctx, std::move(path), std::move(options));
+  ThemeFile& ref = *file;
+  impl_->themeFiles.push_back(std::move(file));
+  impl_->ctx->setTheme(ref.theme());
+  return ref;
+}
 
 sdl3::Platform& App::platform() { return *impl_->platform; }
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }

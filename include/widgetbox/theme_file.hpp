@@ -1,14 +1,22 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "widgetbox/context.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/image.hpp"
+#include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 
 namespace wb {
@@ -20,7 +28,8 @@ struct ThemeDiagnostic {
     std::string file;
     int line = 0, column = 0;
     std::string message;
-    // "<file>:<line>:<column>: error: <message>" (or "warning:").
+    // "<file>:<line>:<column>: error: <message>" (or "warning:"); "<file>: error: <message>"
+    // when line is 0 (a problem with a whole file, such as a font file).
     std::string format() const;
 };
 
@@ -69,8 +78,122 @@ struct ThemeParseResult {
 ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& options = {});
 
 // Resolves `relative` against the file `baseFile`: an absolute `relative` (a leading '/' or
-// '\\', or a drive "X:") is returned as is; otherwise it is appended to baseFile's directory
-// (up to its last '/' or '\\'), or returned as is when baseFile has no directory part.
+// '\\', or a drive "X:") is kept as is; otherwise it is appended to baseFile's directory (up to
+// its last '/' or '\\'), or kept as is when baseFile has no directory part. The result is then
+// normalised lexically: "." segments are dropped and ".." removes the segment before it, so
+// ("a/b.wbtheme", "../c") gives "c" (Android asset paths accept neither). A ".." with nothing
+// before it is kept on a relative path ("../c" stays "../c") and dropped after an absolute root
+// ("/../c" gives "/c"). Each kept segment keeps the separator that preceded it.
 std::string joinThemePath(std::string_view baseFile, std::string_view relative);
+
+// Reads a whole file in binary with std::ifstream; nullopt when it cannot be opened or read.
+std::optional<std::string> readFileBytes(const std::string& path);
+
+struct ThemeFileOptions {
+    // Poll the files for changes on a Context timer (see ThemeFile). pollSeconds that is not a
+    // positive finite number counts as 0.25.
+    bool watch = true;
+    double pollSeconds = 0.25;
+    // Reads the theme file, its imports, its images (decoded with decodeImage) and its fonts.
+    // Empty means readFileBytes.
+    FileReader read{};
+    // Replaces decoding for theme images: gets the joined path. Empty means decodeImage over
+    // `read`. Change detection still hashes each image path through `read`, so an image the
+    // host loader finds but `read` cannot open is not watched (edits to it need reload()).
+    ImageLoader loadImage{};
+    // Registers an @font: the family, the joined path and the file's bytes. Called once per
+    // (family, path) for the ThemeFile's life. Empty: each @font gives the Warning
+    // "fonts need a loader".
+    std::function<void(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
+    // Called after a parse that produced diagnostics (Errors or Warnings), once per distinct
+    // content: polling the same broken content again does not call it again.
+    std::function<void(std::span<const ThemeDiagnostic>)> onDiagnostics{};
+};
+
+// A theme file loaded into one live Theme, with hot reload by content polling.
+//
+// The constructor parses the file at once. theme() is one object for the ThemeFile's whole
+// life: a successful reload copies the new content into it with Theme::assign, so every widget
+// using it (Context::setTheme(file.theme()) or a scoped Widget::setTheme) re-resolves on the
+// next Context::update(). If the first parse fails, the theme holds themes::dark()'s content,
+// so the app still runs while the file is fixed.
+//
+// Watching: with options.watch, a Context timer calls poll() every pollSeconds. poll() reads
+// every file the last parse read (the file, its imports, images and fonts; after a failed parse
+// also the last good parse's files) and hashes the bytes (FNV-1a 64; a missing file has its own
+// value). A changed set of hashes is applied only once the same set has been seen on two
+// consecutive polls, so a half-saved file is never applied; the parse then uses exactly the
+// bytes that poll read (a file it reads for the first time, such as a new import, is read
+// then). A change shows 0.25 to 0.5 s after the save.
+//
+// A failed parse keeps the previous theme, sets ok() false and reports through onDiagnostics
+// (once per distinct content). Polling never re-parses content it already parsed.
+//
+// Textures: ThemeFile owns the textures its skins use (images rasterised at 1 px per layout
+// unit). A failed parse destroys the ones it created. A successful reload keeps the replaced
+// textures until the next Context::update() (a zero-delay timer), which re-resolves every
+// widget before anything paints, so a frame painted or prepared before that update never draws
+// a destroyed texture. The destructor destroys every texture it owns.
+//
+// Fonts are registered once per (family, path). A changed font file gives the Warning "font files
+// are not reloaded; restart to apply", because a FontProvider only appends faces.
+//
+// Lifetime: destroy a ThemeFile before its Context, and render no frame afterwards while widgets
+// still use its theme (the theme then names destroyed textures, which draw nothing). wb::App
+// destroys its ThemeFiles right before its Context. A ThemeFile may be destroyed from its own
+// `reloaded` slots and onDiagnostics; the other callbacks must not destroy it or call reload()
+// or poll(). UI thread only.
+class ThemeFile {
+public:
+    ThemeFile(Context& ctx, std::string path, ThemeFileOptions options = {});
+    ~ThemeFile();
+    ThemeFile(const ThemeFile&) = delete;
+    ThemeFile& operator=(const ThemeFile&) = delete;
+    ThemeFile(ThemeFile&&) = delete;
+    ThemeFile& operator=(ThemeFile&&) = delete;
+
+    // The same object for the ThemeFile's whole life.
+    std::shared_ptr<Theme> theme() const { return theme_; }
+    // Whether the last parse had no Error.
+    bool ok() const { return ok_; }
+    // The last parse's diagnostics.
+    std::span<const ThemeDiagnostic> diagnostics() const { return diagnostics_; }
+    const std::string& path() const { return path_; }
+
+    // Re-reads every file and parses now (no stability check). Returns whether it applied.
+    bool reload();
+    // One timer step (see above). Returns whether it reloaded.
+    bool poll();
+
+    // Emitted after each successful reload (not for the constructor's parse).
+    Signal<> reloaded;
+
+private:
+    // Each file's hash; nullopt for a file that could not be read.
+    using Hashes = std::map<std::string, std::optional<std::uint64_t>>;
+    using Snapshot = std::map<std::string, std::optional<std::string>>;
+    bool parse(const Snapshot& snapshot, bool initial);
+    void armPoll();
+    void retire(std::vector<ImageAsset> old);
+
+    Context& ctx_;
+    std::string path_;
+    ThemeFileOptions options_;
+    std::shared_ptr<Theme> theme_;
+    bool ok_ = false;
+    std::vector<ThemeDiagnostic> diagnostics_;
+    Hashes watched_;                     // what poll() compares against
+    std::vector<std::string> lastGood_;  // the last successful parse's files
+    std::optional<Hashes> pending_;      // a changed set seen once, waiting for a second poll
+    std::optional<std::uint64_t> lastKey_;  // the last parse's content (see onDiagnostics)
+    // The registered fonts, (family, path), with the hash of the file registered.
+    std::map<std::pair<std::string, std::string>, std::optional<std::uint64_t>> fonts_;
+    std::vector<ImageAsset> textures_;
+    std::vector<ImageAsset> retired_;
+    TimerId pollTimer_ = TimerId::Invalid;
+    TimerId retireTimer_ = TimerId::Invalid;
+    // Set false by the destructor: a callback that destroyed this ThemeFile is detected.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
 
 }  // namespace wb
