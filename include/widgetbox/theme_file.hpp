@@ -86,9 +86,15 @@ ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& op
 // ("/../c" gives "/c"). Each kept segment keeps the separator that preceded it.
 std::string joinThemePath(std::string_view baseFile, std::string_view relative);
 
-// Reads a whole file in binary with std::ifstream, in 64 KiB chunks (pipes and /proc files work);
-// nullopt when it cannot be opened or read to the end (a directory, a read error).
-std::optional<std::string> readFileBytes(const std::string& path);
+// The default ThemeFileOptions::maxFileBytes and readFileBytes cap: 64 MiB.
+inline constexpr std::size_t kDefaultMaxFileBytes = std::size_t{64} << 20;
+
+// Reads a whole regular file in binary with std::ifstream, in 64 KiB chunks. `path` is UTF-8
+// (on Windows it is converted to UTF-16 to open it). nullopt when it is not a regular file (a
+// directory, a FIFO or a device such as /dev/zero, checked before opening, so a FIFO never
+// blocks), cannot be opened, cannot be read to the end, or holds more than maxBytes bytes.
+// Files whose size the OS does not know in advance (such as /proc files) read to their real end.
+std::optional<std::string> readFileBytes(const std::string& path, std::size_t maxBytes = kDefaultMaxFileBytes);
 
 struct ThemeFileOptions {
     // Poll the files for changes on a Context timer (see ThemeFile). pollSeconds that is not a
@@ -96,8 +102,12 @@ struct ThemeFileOptions {
     bool watch = true;
     double pollSeconds = 0.25;
     // Reads the theme file, its imports, its images (decoded with decodeImage) and its fonts.
-    // Empty means readFileBytes.
+    // Empty means readFileBytes with maxFileBytes.
     FileReader read{};
+    // The largest file ThemeFile accepts, in bytes: a larger one counts as unreadable ("cannot
+    // read"). The default reader stops reading past it; with a custom `read`, a larger result
+    // is discarded (cap the read itself to bound its memory, as App::loadTheme's does).
+    std::size_t maxFileBytes = kDefaultMaxFileBytes;
     // Replaces decoding for theme images: gets the joined path. Empty means decodeImage over
     // `read`. Change detection still hashes each image path through `read`, so an image the
     // host loader finds but `read` cannot open is not watched (edits to it need reload()).

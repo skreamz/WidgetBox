@@ -12,6 +12,11 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
+
 #include "scratch.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
@@ -669,4 +674,106 @@ TEST_CASE("readFileBytes reads binary files and reports a missing one") {
     REQUIRE(status);
     CHECK(status->find("Name:") == 0);
 #endif
+}
+
+namespace {
+
+void writeBytes(const std::string& path, const std::string& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out);
+    out << bytes;
+}
+
+bool hasMessage(const wb::ThemeFile& f, const std::string& message) {
+    for (const auto& d : f.diagnostics())
+        if (d.message == message) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("readFileBytes refuses a file larger than its cap") {
+    const std::string path = wb::test::scratchPath("cap.bin");
+    writeBytes(path, std::string(150 * 1024, 'x'));
+    CHECK(wb::readFileBytes(path, 150 * 1024));
+    CHECK_FALSE(wb::readFileBytes(path, 150 * 1024 - 1));
+    CHECK_FALSE(wb::readFileBytes(path, 10));
+    CHECK(wb::kDefaultMaxFileBytes == std::size_t{64} << 20);
+}
+
+#ifndef _WIN32
+TEST_CASE("readFileBytes refuses a FIFO without blocking") {
+    const std::string fifo = wb::test::scratchPath("theme.fifo");
+    REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
+    // Opening a FIFO with no writer would block forever.
+    CHECK_FALSE(wb::readFileBytes(fifo));
+}
+#endif
+
+#ifdef __linux__
+TEST_CASE("readFileBytes refuses a device such as dev/zero") {
+    // Endless: read to its end it grows until bad_alloc.
+    CHECK_FALSE(wb::readFileBytes("/dev/zero"));
+    CHECK_FALSE(wb::readFileBytes("/dev/null"));
+}
+#endif
+
+#ifndef _WIN32
+TEST_CASE("a theme whose imports, images and fonts name a FIFO or a device cannot read them") {
+    wb::Context ctx;
+    const std::string fifo = wb::test::scratchPath("import.fifo");
+    REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
+#ifdef __linux__
+    const std::string device = "/dev/zero";
+#else
+    const std::string device = fifo;
+#endif
+    const std::string theme = wb::test::scratchPath("special.wbtheme");
+    writeBytes(theme, "@base dark;\n@import \"" + fifo + "\";\n@import \"" + device +
+                          "\";\nButton { skin: nine-slice(image(\"" + device + "\"), 1); }\n");
+    wb::ThemeFile f(ctx, theme);  // the default reader
+    CHECK_FALSE(f.ok());
+    CHECK(hasMessage(f, "cannot read '" + fifo + "'"));
+    CHECK(hasMessage(f, "cannot read '" + device + "'"));
+    CHECK(hasMessage(f, "cannot load image '" + device + "'"));
+    // A poll re-reads them all: still no block and no throw.
+    CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.reload());
+
+    const std::string fontTheme = wb::test::scratchPath("special-font.wbtheme");
+    writeBytes(fontTheme, "@font \"Brand\" \"" + device + "\";\n");
+    int fontCalls = 0;
+    wb::ThemeFile g(ctx, fontTheme, {.loadFont = [&](const wb::ThemeFontRef&, std::span<const std::byte>) { ++fontCalls; }});
+    CHECK(g.ok());
+    CHECK(fontCalls == 0);
+    REQUIRE(g.diagnostics().size() == 1);
+    CHECK(g.diagnostics()[0].message.starts_with("cannot read font file '" + device + "'"));
+}
+#endif
+
+TEST_CASE("ThemeFileOptions::maxFileBytes makes a larger file unreadable, whatever the reader") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = "@base dark;\n@import \"big.wbtheme\";";
+    files["big.wbtheme"] = "Button { radius: 4; }" + std::string(100, ' ');
+    auto opts = optionsFor(files);
+    opts.maxFileBytes = 100;
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    CHECK_FALSE(f.ok());
+    CHECK(hasMessage(f, "cannot read 'big.wbtheme'"));
+    // Fits again: applied by the next stable polls.
+    files["big.wbtheme"] = "Button { radius: 4; }";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(f.ok());
+    CHECK(buttonRadius(f) == 4);
+
+    // The default reader gets the cap too.
+    const std::string root = wb::test::scratchPath("capped.wbtheme");
+    writeBytes(root, "@base dark;\nButton { radius: 5; }\n" + std::string(200, ' '));
+    wb::ThemeFile g(ctx, root, {.maxFileBytes = 100});
+    CHECK_FALSE(g.ok());
+    CHECK(hasMessage(g, "cannot read '" + root + "'"));
+    wb::ThemeFile h(ctx, root);
+    CHECK(h.ok());
 }

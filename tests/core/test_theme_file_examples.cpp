@@ -166,7 +166,7 @@ std::string themesDir() { return std::string(WB_EXAMPLES_DIR) + "/theme_switcher
 // if none. Also counts the differing (triple, state) pairs.
 std::string compareTheme(const std::string& text, const std::string& path, const wb::Theme& expected,
                          int& mismatches) {
-    const wb::ThemeParseResult r = wb::parseTheme(text, {.path = path, .read = wb::readFileBytes});
+    const wb::ThemeParseResult r = wb::parseTheme(text, {.path = path, .read = [](const std::string& p) { return wb::readFileBytes(p); }});
     for (const wb::ThemeDiagnostic& d : r.diagnostics) MESSAGE(d.format());
     CHECK(r.diagnostics.empty());
     REQUIRE(r.ok());

@@ -569,7 +569,8 @@ void logThemeDiagnostic(const ThemeDiagnostic& d) {
 }  // namespace
 
 ThemeFile& App::loadTheme(std::string path, ThemeFileOptions options) {
-  if (!options.read) options.read = sdl3::readFile;
+  if (!options.read)
+    options.read = [cap = options.maxFileBytes](const std::string& p) { return sdl3::readFile(p, cap); };
   if (!options.loadFont) {
     options.loadFont = [ctx = impl_->ctx.get()](const ThemeFontRef& font, std::span<const std::byte> data) {
       if (std::optional<std::string> problem = detail::addThemeFont(*ctx, font, data))

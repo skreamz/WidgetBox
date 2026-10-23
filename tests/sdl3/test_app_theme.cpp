@@ -1,6 +1,11 @@
 #include <doctest/doctest.h>
 
 #include <fstream>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 #include <optional>
 #include <span>
 #include <string>
@@ -183,4 +188,32 @@ TEST_CASE("sdl3::readFile reads a file and reports a missing one") {
   REQUIRE(bytes);
   CHECK(*bytes == std::string("a\0b\r\n", 5));
   CHECK_FALSE(sdl3::readFile(test::scratchDir() + "/no-such-file.bin"));
+}
+
+TEST_CASE("sdl3::readFile refuses a file over its cap, a FIFO and a device") {
+  const std::string path = test::scratchPath("cap.bin");
+  writeFile(path, std::string(1000, 'x'));
+  CHECK(sdl3::readFile(path, 1000));
+  CHECK_FALSE(sdl3::readFile(path, 999));
+  CHECK(sdl3::readFile(path));
+  CHECK_FALSE(sdl3::readFile(test::scratchDir()));  // a directory
+#ifndef _WIN32
+  const std::string fifo = test::scratchPath("read.fifo");
+  REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
+  CHECK_FALSE(sdl3::readFile(fifo));  // would block forever when opened
+#endif
+#ifdef __linux__
+  CHECK_FALSE(sdl3::readFile("/dev/zero"));
+#endif
+}
+
+TEST_CASE("App::loadTheme passes maxFileBytes to its reader") {
+  OffscreenDriver offscreen;
+  const std::string path = test::scratchPath("app-cap.wbtheme");
+  writeFile(path, "@base dark; Button { radius: 3; }" + std::string(100, ' '));
+  App app(AppOptions{.headless = true});
+  ThemeFile& small = app.loadTheme(path, {.maxFileBytes = 50});
+  CHECK_FALSE(small.ok());
+  ThemeFile& big = app.loadTheme(path);
+  CHECK(big.ok());
 }

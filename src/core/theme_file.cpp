@@ -1,11 +1,17 @@
 #include "widgetbox/theme_file.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <ios>
 #include <span>
 #include <string_view>
 #include <utility>
+
+// The one piece of OS code in core: the regular-file check (std::filesystem is not available on
+// every target, see the global constraints).
+#include <sys/stat.h>
+#include <sys/types.h>
 
 namespace wb {
 
@@ -38,27 +44,82 @@ ThemeDiagnostic fileDiagnostic(ThemeDiagnostic::Severity severity, const std::st
 
 }  // namespace
 
-std::optional<std::string> readFileBytes(const std::string& path) {
+namespace {
+
+#ifdef _WIN32
+// UTF-8 to UTF-16 for the Windows wide-character file APIs. A malformed sequence becomes U+FFFD,
+// which names no file the caller meant.
+std::wstring widen(std::string_view utf8) {
+    std::wstring out;
+    out.reserve(utf8.size());
+    std::size_t i = 0;
+    while (i < utf8.size()) {
+        const auto c = static_cast<unsigned char>(utf8[i]);
+        std::uint32_t cp = 0xFFFD;
+        std::size_t len = 1;
+        if (c < 0x80) {
+            cp = c;
+        } else if (c >= 0xC2 && c <= 0xF4) {
+            len = c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+            std::uint32_t v = c & (c < 0xE0 ? 0x1Fu : c < 0xF0 ? 0x0Fu : 0x07u);
+            bool good = i + len <= utf8.size();
+            for (std::size_t k = 1; good && k < len; ++k) {
+                const auto cc = static_cast<unsigned char>(utf8[i + k]);
+                good = (cc & 0xC0u) == 0x80u;
+                v = (v << 6) | (cc & 0x3Fu);
+            }
+            const std::uint32_t min = len == 2 ? 0x80 : len == 3 ? 0x800 : 0x10000;
+            if (good && v >= min && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF)) cp = v;
+            else len = 1;
+        }
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            out += static_cast<wchar_t>(0xD800 + (cp >> 10));
+            out += static_cast<wchar_t>(0xDC00 + (cp & 0x3FF));
+        } else {
+            out += static_cast<wchar_t>(cp);
+        }
+        i += len;
+    }
+    return out;
+}
+#endif
+
+// Whether `path` (UTF-8) names a regular file, following symbolic links. Checked before opening,
+// so a FIFO (whose open blocks until a writer comes), a device such as /dev/zero (endless) or a
+// directory is never opened.
+bool isRegularFile(const std::string& path) {
+#ifdef _WIN32
+    struct _stat64 st{};
+    return _wstat64(widen(path).c_str(), &st) == 0 && (st.st_mode & _S_IFMT) == _S_IFREG;
+#else
+    struct stat st{};
+    return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
+
+}  // namespace
+
+std::optional<std::string> readFileBytes(const std::string& path, std::size_t maxBytes) {
+    if (!isRegularFile(path)) return std::nullopt;
+#ifdef _WIN32
+    std::ifstream in(widen(path).c_str(), std::ios::binary);
+#else
     std::ifstream in(path, std::ios::binary);
+#endif
     if (!in) return std::nullopt;
-    // Read in chunks: never size a buffer from a seek offset (an ext4 htree directory reports
-    // LLONG_MAX as its end, and a sparse file claims its whole size). Pipes and /proc files work.
+    // Read in chunks: never size a buffer from a seek offset (a sparse file claims its whole
+    // size, and /proc files report 0). Past maxBytes the file counts as unreadable.
     std::string bytes;
     char buffer[64 * 1024];
     for (;;) {
         in.read(buffer, sizeof buffer);
-        bytes.append(buffer, static_cast<std::size_t>(in.gcount()));
+        const auto n = static_cast<std::size_t>(in.gcount());
+        if (n > maxBytes - bytes.size()) return std::nullopt;
+        bytes.append(buffer, n);
         if (!in) break;
     }
-    // A read error: libstdc++'s istream::read turns EISDIR (a directory) into badbit.
     if (in.bad() || !in.eof()) return std::nullopt;
-    if (bytes.empty()) {
-        // libc++ reports a directory's EISDIR as a plain end of file. A truly empty file ends at
-        // offset 0; a directory's end offset fails or is not 0. Only compared, never allocated.
-        in.clear();
-        in.seekg(0, std::ios::end);
-        if (!in || in.tellg() != std::streampos(0)) return std::nullopt;
-    }
     return bytes;
 }
 
@@ -68,7 +129,17 @@ ThemeFile::ThemeFile(Context& ctx, std::string path, ThemeFileOptions options)
       options_(std::move(options)),
       // The fallback while the first parse fails; a successful parse assigns over it.
       theme_(std::make_shared<Theme>(*themes::dark())) {
-    if (!options_.read) options_.read = readFileBytes;
+    if (!options_.read) {
+        options_.read = [cap = options_.maxFileBytes](const std::string& p) { return readFileBytes(p, cap); };
+    } else {
+        // A custom reader's result past the cap is unreadable too.
+        options_.read = [inner = std::move(options_.read),
+                         cap = options_.maxFileBytes](const std::string& p) -> std::optional<std::string> {
+            std::optional<std::string> bytes = inner(p);
+            if (bytes && bytes->size() > cap) return std::nullopt;
+            return bytes;
+        };
+    }
     if (!(options_.pollSeconds > 0) || !std::isfinite(options_.pollSeconds)) options_.pollSeconds = kDefaultPollSeconds;
     parse({}, true);
     // After the parse: if it throws, no timer captures this half-built object.
