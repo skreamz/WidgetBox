@@ -30,8 +30,8 @@ struct PointerEvent {
 };
 
 enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End,
-                 Backspace, Delete, A, C, V, X, Z,
-                 Back /* Android back button; extend in 1e */ };
+                 Backspace, Delete, A, C, V, X, Z, PageUp, PageDown,
+                 Back /* Android back button */ };
 
 struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
 

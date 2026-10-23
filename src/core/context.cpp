@@ -285,6 +285,7 @@ void Context::update(double dtSeconds) {
     }
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
+    for (Window* w : windowPtrs_) w->refreshHover();
     rethrowDeferred();
 }
 

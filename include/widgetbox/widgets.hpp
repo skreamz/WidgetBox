@@ -9,10 +9,11 @@
 namespace wb {
 
 // A styled container: lays its children out as a Column inside its style's padding and
-// clips them to its bounds.
+// clips them to its bounds. Unlike the layout containers it is hit-test visible, so a card
+// blocks what is underneath it.
 class Panel : public BoxLayout {
 public:
-    Panel() : BoxLayout(true) {}
+    Panel() : BoxLayout(true) { setHitTestVisible(true); }
     Panel& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Size measure(Size available) override;
     void arrange(Rect r) override;

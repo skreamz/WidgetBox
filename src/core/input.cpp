@@ -4,6 +4,7 @@
 #include <iterator>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "widgetbox/context.hpp"
 
@@ -108,6 +109,37 @@ bool Window::mayHover(PointerKey k) const {
     });
 }
 
+void Window::refreshHover() {
+    if (!hoverDirty_ || layoutDirty_) return;  // with layout pending, refresh after it runs
+    hoverDirty_ = false;
+    if (!hoverPos_) return;
+    const PointerKey key = hoverPos_->key;
+    if (hoverOwner_ && hoverOwner_->type == PointerType::Touch) return;
+    // Any entry, live or dropped: a dropped capture ignores the pointer until its next Down,
+    // and so does the refresh.
+    if (findCapture(key) != captures_.end()) return;
+    if (!mayHover(key)) return;
+    setHover(enabledOrNull(hitTest(hoverPos_->pos)), key);
+}
+
+bool Window::transferCapture(Widget& to, const PointerEvent& e) {
+    const PointerKey key{e.type, e.pointerId};
+    auto cap = findCapture(key);
+    if (cap == captures_.end() || !cap->widget || !within(cap->widget, to)) return false;
+    Context::DispatchGuard guard(*ctx_);  // the Cancel handler is user code
+    Widget* old = std::exchange(cap->widget, &to);
+    cap->primary = false;  // the gesture is no longer a click
+    if (old != &to) refreshPressed(*old);
+    refreshPressed(to);
+    if (mayHover(key)) setHover(to.visibleBounds().contains(e.pos) ? &to : nullptr, key);
+    if (old != &to) {
+        PointerEvent cancel = e;
+        cancel.action = PointerAction::Cancel;
+        old->handleEvent(cancel);  // the old capturer only: no bubbling
+    }
+    return true;
+}
+
 void Window::refreshPressed(Widget& w) {
     bool pressed = std::any_of(captures_.begin(), captures_.end(),
                                [&](const PointerCapture& c) { return c.widget == &w; });
@@ -138,6 +170,10 @@ void Window::routePointer(const PointerEvent& e) {
     const bool touch = e.type == PointerType::Touch;
     const PointerKey key{e.type, e.pointerId};
     auto cap = findCapture(key);
+    // The mouse or pen position that hover refresh re-hit-tests after a layout change.
+    if (!touch && (e.action == PointerAction::Down || e.action == PointerAction::Move ||
+                   e.action == PointerAction::Up))
+        hoverPos_ = HoverPos{key, e.pos};
 
     switch (e.action) {
     case PointerAction::Down: {
@@ -180,7 +216,7 @@ void Window::routePointer(const PointerEvent& e) {
             Widget* c = cap->widget;
             if (!c) return;
             // While captured, hover only applies to the capturer.
-            if (mayHover(key)) setHover(c->bounds().contains(e.pos) ? c : nullptr, key);
+            if (mayHover(key)) setHover(c->visibleBounds().contains(e.pos) ? c : nullptr, key);
             dispatch(c, e);
             return;
         }
@@ -209,20 +245,20 @@ void Window::routePointer(const PointerEvent& e) {
             return;
         }
         dispatch(c, e);
-        // Handlers cannot add or erase captures, but hiding or disabling may have dropped this one.
+        // Handlers cannot add or erase captures, but hiding or disabling may have dropped this
+        // one, and capturePointer may have moved it to an ancestor.
         cap = findCapture(key);
-        bool stillCaptured = cap->widget == c;
+        Widget* now = cap->widget;
+        bool stillCaptured = now == c;
         if (stillCaptured && e.action == PointerAction::Up && e.button == 0)
-            cap->primaryInside = c->bounds().contains(e.pos);
+            cap->primaryInside = c->visibleBounds().contains(e.pos);
         cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
         if (cap->buttons) return;  // other buttons are still held: the capture continues
         const bool click = cap->primary && cap->primaryInside;
         captures_.erase(cap);
-        if (stillCaptured) {
-            refreshPressed(*c);
-            if (e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
-                c->activate();
-        }
+        if (now) refreshPressed(*now);
+        if (stillCaptured && e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
+            c->activate();
         if (touch) {
             if (hoverOwner_ == key) setHover(nullptr, key);
         } else if (mayHover(key)) {
@@ -231,6 +267,7 @@ void Window::routePointer(const PointerEvent& e) {
         return;
     }
     case PointerAction::Leave:
+        if (hoverPos_ && hoverPos_->key == key) hoverPos_.reset();
         if (hoverOwner_ == key) setHover(nullptr, key);
         return;
     }

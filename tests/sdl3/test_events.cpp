@@ -216,6 +216,17 @@ TEST_CASE("AC_BACK maps to Key::Back") {
   CHECK(k->down);
 }
 
+TEST_CASE("page keys map to PageUp and PageDown") {
+  CHECK(sdl3::keyFromSdl(SDLK_PAGEUP) == Key::PageUp);
+  CHECK(sdl3::keyFromSdl(SDLK_PAGEDOWN) == Key::PageDown);
+  auto t = sdl3::translateEvent(keyEvent(SDLK_PAGEDOWN, SDL_KMOD_SHIFT), lookup);
+  REQUIRE(t.has_value());
+  const auto* k = std::get_if<KeyEvent>(&t->event);
+  REQUIRE(k != nullptr);
+  CHECK(k->key == Key::PageDown);
+  CHECK(k->mods.shift);
+}
+
 TEST_CASE("text input carries UTF-8") {
   SDL_Event e = ev(SDL_EVENT_TEXT_INPUT);
   e.text.windowID = 3;

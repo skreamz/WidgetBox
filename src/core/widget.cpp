@@ -76,7 +76,27 @@ void Widget::setEnabled(bool e) {
     if (enabled_ == e) return;
     enabled_ = e;
     if (!e) notifyUnavailable();
+    if (window_) window_->hoverDirty_ = true;
     invalidatePaint();
+}
+
+void Widget::setHitTestVisible(bool v) {
+    if (hitTestVisible_ == v) return;
+    hitTestVisible_ = v;
+    if (window_) window_->hoverDirty_ = true;
+}
+
+Rect Widget::visibleBounds() const {
+    Rect r = bounds_;
+    for (const Widget* w = this; w; w = w->parent_) {
+        if (!w->visible_) return {r.x, r.y, 0, 0};
+        if (w != this && w->clipsChildren()) r = r.intersect(w->bounds_);
+    }
+    return r;
+}
+
+bool Widget::capturePointer(const PointerEvent& e) {
+    return window_ && window_->transferCapture(*this, e);
 }
 
 void Widget::notifyUnavailable() {
@@ -234,7 +254,10 @@ bool Widget::updateStyleTree(Widget& w, float dt) {
 }
 
 void Widget::invalidateLayout() {
-    if (window_) window_->layoutDirty_ = true;
+    if (window_) {
+        window_->layoutDirty_ = true;
+        window_->hoverDirty_ = true;
+    }
     if (auto* c = context()) c->requestRedraw();
 }
 

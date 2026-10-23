@@ -102,6 +102,10 @@ public:
     Context* context() const;
 
     Rect bounds() const { return bounds_; }  // layout units, window-relative
+    // The part of bounds() that can show: the bounds intersected with every ancestor whose
+    // clipsChildren() is true. Empty when nothing shows (clipped away, or the widget or an
+    // ancestor is hidden). Pointer inside tests (hover while captured, a click's release) use it.
+    Rect visibleBounds() const;
 
     // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
     // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
@@ -113,7 +117,9 @@ public:
     bool enabled() const;
 
     // Hit-testing skips a widget that is not hit-test visible, but still tests its children.
-    void setHitTestVisible(bool v) { hitTestVisible_ = v; }
+    // Row, Column, Grid and Canvas start not hit-test visible; other widgets start visible.
+    // A change re-hit-tests the hover after the next layout; the same value is a no-op.
+    void setHitTestVisible(bool v);
     bool hitTestVisible() const { return hitTestVisible_; }
 
     // A different tag re-resolves the style without animating.
@@ -185,6 +191,11 @@ protected:
     virtual void activate() {}
     // Children are clipped to bounds() while painting.
     virtual bool clipsChildren() const { return false; }
+    // Call from handleEvent. If e's pointer is captured by this widget or a descendant, the
+    // capture moves to this widget, keeping its buttons, and its release can no longer be a
+    // click. The old capturer receives a PointerAction::Cancel through its own handleEvent only
+    // (no bubbling), and Pressed is refreshed on both. Returns false (changing nothing) otherwise.
+    bool capturePointer(const PointerEvent& e);
     // Named style parts (for example {"indicator"}), each with its own Style resolved as
     // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
     // widget's life.

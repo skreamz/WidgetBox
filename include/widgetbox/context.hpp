@@ -131,6 +131,13 @@ private:
     void setHover(Widget* w, PointerKey k);
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
+    // Re-hit-tests hover at hoverPos_ after layout (Context::update), when hoverDirty_. Skipped
+    // while layout is still pending, with no stored position, while a touch owns hover, while
+    // the stored pointer has any capture entry (live or dropped), or when it may not hover.
+    // Runs no user code.
+    void refreshHover();
+    // Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
+    bool transferCapture(Widget& to, const PointerEvent& e);
     void refreshPressed(Widget& w);
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.
@@ -168,6 +175,15 @@ private:
     // may change it.
     Widget* hover_ = nullptr;
     std::optional<PointerKey> hoverOwner_;
+    // The last position (layout units) of the mouse or pen, with its key. Touch is never stored.
+    // Only that pointer's Leave clears it; hiding or removing widgets does not.
+    struct HoverPos {
+        PointerKey key;
+        Vec2 pos;
+    };
+    std::optional<HoverPos> hoverPos_;
+    // Set by layout invalidation, visibility, enabled and hit-test visibility changes, and removal.
+    bool hoverDirty_ = false;
     std::vector<PointerCapture> captures_;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
