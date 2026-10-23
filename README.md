@@ -91,6 +91,27 @@ for (int i = 0; i < 100; ++i) list.add<wb::Label>("Row " + std::to_string(i));
 
 Popups, the Dropdown's list and tooltips live in each window's overlay (`Window::overlay()`), above the root. A `wb::Popup` opens next to an anchor (`popup.open(anchor, wb::Placement::Below)`), flips to the other side when it does not fit, and closes on `close()`, a press outside, Escape, Back or gamepad B. A tooltip is one call: `button.setTooltip("Saves the file")` shows it after the pointer rests on the widget. Popups and tooltips stay inside their window: they are clamped into it and never become OS windows of their own, so a popup near the edge of a small window is shortened or moved rather than drawn outside it.
 
+## Theming
+
+Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:
+
+```wbtheme
+// themes/brand.wbtheme
+@base dark;
+@tokens { primary: #E0457B; radius-sm: 8; }
+Button.primary { color: $on-primary }
+Button:hover { background: mix(white, 8%) }
+Panel.frame { border-color: alpha($primary, 50%) }
+Label.muted { color: $text-muted }
+TextField:focus { border-color: $primary }
+```
+
+```cpp
+app.loadTheme("themes/brand.wbtheme");  // logs problems, keeps the last good theme, reloads on save
+```
+
+`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. Skins (nine-slice PNG, JPEG or SVG images), fonts, imports and scoped themes are covered in the [theming guide](docs/guides/theming.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
+
 ## Phones
 
 The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Android is verified on an API 33 emulator; iOS is built and run only by CI and is not yet verified. Requirements:
