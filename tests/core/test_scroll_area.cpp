@@ -387,9 +387,10 @@ TEST_CASE("Tab to a clipped child scrolls it into view") {
     f.ctx.update(0);
     for (int i = 0; i < 5; ++i) key(f.ctx, f.win, wb::Key::Tab);
     REQUIRE(f.b(4).hasFocus());
-    CHECK(bottom(f.b(4).bounds()) == doctest::Approx(bottom(f.sa.bounds())));
-    CHECK(f.sa.scrollOffset().y == doctest::Approx(100));
-    // Back up to the first: its top aligns with the viewport top.
+    // The focus ring (2 outside the bounds) is revealed too.
+    CHECK(bottom(f.b(4).bounds()) + 2 == doctest::Approx(bottom(f.sa.bounds())));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(102));
+    // Back up to the first: its top aligns with the viewport top (the ring above it is clamped).
     for (int i = 0; i < 4; ++i) key(f.ctx, f.win, wb::Key::Tab, true);
     REQUIRE(f.b(0).hasFocus());
     CHECK(f.b(0).bounds().y == doctest::Approx(f.sa.bounds().y));
@@ -398,7 +399,7 @@ TEST_CASE("Tab to a clipped child scrolls it into view") {
     key(f.ctx, f.win, wb::Key::Down);
     key(f.ctx, f.win, wb::Key::Down);
     REQUIRE(f.b(3).hasFocus());
-    CHECK(bottom(f.b(3).bounds()) == doctest::Approx(bottom(f.sa.bounds())));
+    CHECK(bottom(f.b(3).bounds()) + 2 == doctest::Approx(bottom(f.sa.bounds())));
 }
 
 TEST_CASE("scrollIntoView reveals through nested ScrollAreas") {
@@ -756,4 +757,48 @@ TEST_CASE("a small viewport still pages by half its size") {
     ptr(f.ctx, f.win, PointerAction::Down, {195, 35});
     ptr(f.ctx, f.win, PointerAction::Up, {195, 35});
     CHECK(f.sa.scrollOffset().y == doctest::Approx(24));
+}
+
+TEST_CASE("a scroll moves a Button's text with the Button") {
+    Fixture f;
+    f.ctx.update(0);
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    REQUIRE(f.sa.scrollOffset().y == doctest::Approx(wb::ScrollArea::kWheelStep));
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    // Glyph quads of "b1" (MonoTestFont, foreground colour) lie inside b1's content box.
+    const wb::Rect b1 = f.b(1).bounds();
+    const std::uint32_t fg = f.b(1).style().foreground.packABGR();
+    int inside = 0;
+    for (const auto& cmd : dl.commands) {
+        if (cmd.effect == wb::Effect::Solid || cmd.effect == wb::Effect::Shadow) continue;
+        for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i) {
+            const auto& v = dl.vertices[dl.indices[i]];
+            if (v.color == fg && v.pos.y >= b1.y && v.pos.y <= b1.y + b1.h) ++inside;
+        }
+    }
+    CHECK(inside == 2 * 6);  // two glyph quads
+}
+
+TEST_CASE("keyboard focus reveals a child with its focus ring inside the viewport") {
+    Fixture f;
+    f.ctx.update(0);
+    for (int i = 0; i < 5; ++i) key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.b(4).hasFocus());
+    const wb::FocusRing ring = f.b(4).style().focusRing;
+    const float out = ring.offset + ring.width;
+    CHECK(out > 0);
+    CHECK(bottom(f.b(4).bounds()) + out == doctest::Approx(bottom(f.sa.bounds())));
+    for (int i = 0; i < 3; ++i) key(f.ctx, f.win, wb::Key::Tab, true);
+    REQUIRE(f.b(1).hasFocus());
+    CHECK(f.b(1).bounds().y - out == doctest::Approx(f.sa.bounds().y));
+}
+
+TEST_CASE("onScrolled connects a handler and chains") {
+    Fixture f;
+    std::vector<float> seen;
+    wb::ScrollArea& same = f.sa.onScrolled([&](wb::Vec2 o) { seen.push_back(o.y); });
+    CHECK(&same == &f.sa);
+    f.ctx.update(0);
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    CHECK(seen == std::vector<float>{wb::ScrollArea::kWheelStep});
 }

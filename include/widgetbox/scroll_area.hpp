@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/event.hpp"
@@ -43,7 +45,12 @@ namespace wb {
 //   widget here: the least scroll that brings its rect inside the viewport, aligning its top
 //   (left) edge when it is larger than the viewport.
 //
-// Hover follows content moved by any scroll after the next layout (as for any layout change).
+// Hover follows content moved by any scroll at the next update (as for any layout change).
+//
+// Cost: once laid out, a scroll by input, a reveal or scrollToChild moves the children by the
+// offset change (Widget::translateChildren) without measuring or arranging them, and the window
+// is not laid out again. An open popup anchored inside makes it lay out instead, so the popup
+// follows its anchor.
 class ScrollArea : public BoxLayout {
 public:
     static constexpr float kWheelStep = 48;
@@ -85,6 +92,12 @@ public:
     std::string_view typeName() const override { return "ScrollArea"; }
     Role role() const override { return Role::ScrollArea; }
 
+    // Connects fn to scrolled.
+    ScrollArea& onScrolled(std::function<void(Vec2)> fn) {
+        scrolled.connect(std::move(fn));
+        return *this;
+    }
+
     // Emitted with the new offset after the layout pass that applies a change, whatever made it
     // (input, setScrollOffset, a reveal, or a re-clamp when the content shrinks). Never emitted
     // in the middle of an arrange.
@@ -112,8 +125,9 @@ private:
     // The bar of one axis (0 horizontal, 1 vertical); false when that axis does not overflow.
     bool bar(int axis, Bar& out) const;
     Vec2 clampOffset(Vec2 v) const;
-    // Sets the offset (clamped), re-places the children when laid out, and asks for layout and
-    // the scrolled signal. Returns whether it changed.
+    // Sets the offset (clamped), moves the children when laid out (translating them, or placing
+    // them again and asking for layout), and asks for the scrolled signal. Returns whether it
+    // changed.
     bool applyOffset(Vec2 v);
     // A scroll by input or a reveal: drops pending setScrollOffset and scrollToChild requests.
     bool userScroll(Vec2 v);

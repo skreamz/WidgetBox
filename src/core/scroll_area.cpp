@@ -62,10 +62,15 @@ Vec2 ScrollArea::clampOffset(Vec2 v) const {
 bool ScrollArea::applyOffset(Vec2 v) {
     const Vec2 next = clampOffset(v);
     if (next == offset_) return false;
+    const Vec2 delta = offset_ - next;
     offset_ = next;
+    requestAfterLayout();  // the scrolled signal
+    // Laid out: the children move at once (an outer reveal() sees them where they now are),
+    // shifted by the delta without measuring anything, and hover follows after the update.
+    // An open popup anchored inside needs the layout pass to follow its anchor.
+    if (arranged_ && translateChildren(delta)) return true;
     if (arranged_) placeChildren();
     invalidateLayout();  // the next layout settles it, and hover follows the content
-    requestAfterLayout();
     return true;
 }
 

@@ -645,3 +645,81 @@ TEST_CASE("the Dropdown placeholder colour comes from the part placeholder") {
     }
     CHECK(n == 4 * 6);  // four glyph quads
 }
+
+namespace {
+// Counts measure calls for item text ("item N").
+struct CountingFont : wb::MonoTestFont {
+    int* itemMeasures;
+    explicit CountingFont(int* n) : itemMeasures(n) {}
+    wb::Size measure(std::string_view utf8, std::string_view family, float size, float scale,
+                     const wb::TextOptions& opts) override {
+        if (utf8.starts_with("item ")) ++*itemMeasures;
+        return MonoTestFont::measure(utf8, family, size, scale, opts);
+    }
+};
+}  // namespace
+
+TEST_CASE("a relayout does not measure a Dropdown's items again until they change") {
+    int n = 0;
+    Fixture f(names(200));
+    f.ctx.setFontProvider(std::make_unique<CountingFont>(&n));
+    f.ctx.update(0);
+    CHECK(n == 200);
+    n = 0;
+    f.col.add<wb::Label>("another");  // a window relayout
+    f.ctx.update(0);
+    CHECK(n == 0);
+    f.dd.setPlaceholder("Pick one");
+    f.ctx.update(0);
+    CHECK(n == 200);
+    n = 0;
+    f.dd.setItems(names(3));
+    f.ctx.update(0);
+    CHECK(n == 3);
+    n = 0;
+    auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+    f.ctx.setTheme(th);
+    f.ctx.update(0);
+    CHECK(n == 3);  // a different theme
+    n = 0;
+    th->rule({"Label"}, {.fontSize = 20});  // the same theme, mutated
+    f.ctx.update(0);
+    CHECK(n == 3);
+    n = 0;
+    f.ctx.setUserScale(2);
+    f.ctx.update(0);
+    CHECK(n == 3);
+    const float before = f.dd.bounds().w;
+    f.dd.setItems({"a much longer entry than before"});
+    f.ctx.update(0);
+    CHECK(f.dd.bounds().w > before);
+}
+
+TEST_CASE("a wheel step over a long open list measures no item and moves the items") {
+    int n = 0;
+    Fixture f(names(200));
+    f.ctx.setFontProvider(std::make_unique<CountingFont>(&n));
+    f.ctx.update(0);
+    click(f.ctx, f.win, f.dd.bounds().center());
+    REQUIRE(f.dd.isOpen());
+    wb::ScrollArea* sa = listOf(f.win);
+    REQUIRE(sa);
+    std::vector<int> scrolled;
+    sa->scrolled.connect([&](wb::Vec2 o) { scrolled.push_back(static_cast<int>(o.y)); });
+    const wb::Rect first = f.item(0).bounds();
+    const wb::Vec2 at = sa->bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, at});
+    f.ctx.update(0);
+    n = 0;
+    wheel(f.ctx, f.win, at, {0, -1});
+    CHECK(n == 0);
+    CHECK(sa->scrollOffset().y == doctest::Approx(wb::ScrollArea::kWheelStep));
+    CHECK(f.item(0).bounds().y == doctest::Approx(first.y - wb::ScrollArea::kWheelStep));
+    CHECK(scrolled == std::vector<int>{static_cast<int>(wb::ScrollArea::kWheelStep)});
+    // The hover follows the content under the resting mouse.
+    int hovered = -1;
+    for (int i = 0; i < 200; ++i)
+        if ((f.item(i).state() & wb::Hovered) != 0) hovered = i;
+    REQUIRE(hovered >= 0);
+    CHECK(f.item(hovered).bounds().contains(at));
+}

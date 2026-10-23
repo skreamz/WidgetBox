@@ -158,8 +158,9 @@ public:
     void focus();
     bool hasFocus() const { return (state_ & Focused) != 0; }
     // Asks each ancestor, innermost first, to reveal this widget: reveal() gets the widget's
-    // bounds clipped by the clipping ancestors below that ancestor, read again after every
-    // inner one has scrolled. Keyboard and gamepad focus navigation call it.
+    // bounds (grown by the focus ring's offset + width while the ring shows) clipped by the
+    // clipping ancestors below that ancestor, read again after every inner one has scrolled.
+    // Keyboard and gamepad focus navigation call it.
     void scrollIntoView();
 
     // Includes Disabled when the widget is effectively disabled.
@@ -189,6 +190,9 @@ public:
     virtual Rect inkBounds() const;
 
     virtual Size measure(Size /*available*/) { return {0, 0}; }
+    // Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
+    // arranged subtree by shifting every bounds() without calling arrange again, so an override
+    // must keep positions it derives relative to bounds(), not as window coordinates.
     virtual void arrange(Rect r) { bounds_ = r; }
     // Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
     // emit nothing. Children are painted afterwards by Context::paintWindow.
@@ -224,6 +228,12 @@ protected:
     // mouse scrollbar drawn over the content). Hit-testing then stops at this widget. `type` is
     // the pointer's; wheel events and hover refresh test as Mouse (or the hovering pen).
     virtual bool claimsPointerAt(Vec2 /*p*/, PointerType /*type*/) const { return false; }
+    // For a widget that scrolls its children: moves every descendant's bounds() by `delta`
+    // without measuring or arranging anything, then marks the hover for a refresh after the
+    // next update's layout step and requests a redraw. Moves nothing and returns false when an
+    // open popup's anchor is in this subtree (popups follow their anchor only at layout), and
+    // outside a window: the caller must then arrange the children again.
+    bool translateChildren(Vec2 delta);
     // Scrolls so that windowRect (layout units) shows, when this widget scrolls its children.
     // Returns whether anything moved. The children must be placed at once, so that an outer
     // ancestor's reveal() sees them where they now are.

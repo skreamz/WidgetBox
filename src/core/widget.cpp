@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/popup.hpp"
 
 namespace wb {
 
@@ -121,9 +122,35 @@ bool Widget::holdsCapture(const PointerEvent& e) const {
     return window_ && window_->capturedBy(*this, e);
 }
 
+namespace {
+void shiftTree(Widget& w, Vec2 d, void (*set)(Widget&, Rect)) {
+    for (const auto& c : w.children()) {
+        const Rect b = c->bounds();
+        set(*c, {b.x + d.x, b.y + d.y, b.w, b.h});
+        shiftTree(*c, d, set);
+    }
+}
+}  // namespace
+
+bool Widget::translateChildren(Vec2 delta) {
+    if (!window_) return false;
+    for (const auto& c : window_->overlayPtr_->children_) {
+        const auto* p = dynamic_cast<const Popup*>(c.get());
+        if (!p || !p->visible_) continue;
+        for (const Widget* x = p->anchor(); x; x = x->parent_)
+            if (x == this) return false;
+    }
+    shiftTree(*this, delta, [](Widget& w, Rect r) { w.bounds_ = r; });
+    window_->hoverDirty_ = true;
+    if (Context* c = context()) c->requestRedraw();
+    return true;
+}
+
 void Widget::scrollIntoView() {
+    // The focus ring, when it shows, is revealed with the widget (it is drawn outside bounds()).
+    const float ring = focusRingShows() ? std::max(0.f, style().focusRing.offset + style().focusRing.width) : 0.f;
     for (Widget* p = parent_; p; p = p->parent_) {
-        Rect r = bounds_;
+        Rect r{bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring};
         for (const Widget* q = parent_; q != p; q = q->parent_)
             if (q->clipsChildren()) r = r.intersect(q->bounds_);
         p->reveal(r);

@@ -147,6 +147,7 @@ Dropdown& Dropdown::setItems(std::vector<std::string> items) {
     discardList();
     items_ = std::move(items);
     selected_ = -1;
+    measured_.valid = false;
     invalidateLayout();
     return *this;
 }
@@ -164,6 +165,7 @@ std::string_view Dropdown::selectedText() const {
 
 Dropdown& Dropdown::setPlaceholder(std::string text) {
     placeholder_ = std::move(text);
+    measured_.valid = false;
     invalidateLayout();
     return *this;
 }
@@ -261,13 +263,30 @@ void Dropdown::choose(int index) {
 
 Size Dropdown::measure(Size) {
     const Insets pad = style().padding;
-    // The placeholder counts even when empty, so an empty Dropdown keeps a line's height.
-    Size m = detail::measureText(*this, placeholder_, {});
-    for (const std::string& s : items_) {
-        const Size t = detail::measureText(*this, s, {});
-        m = {std::max(m.w, t.w), std::max(m.h, t.h)};
+    // The text size is kept across layouts (measuring every item is O(items)): it depends only
+    // on the texts, the provider, the font and the scale, and the theme that chose the font.
+    Context* ctx = context();
+    const Theme& th = theme();
+    MeasureCache key{.provider = ctx ? &ctx->fonts() : nullptr,
+                     .theme = &th,
+                     .generation = th.generation(),
+                     .family = std::string(detail::fontFamilyOf(*this)),
+                     .fontSize = style().fontSize,
+                     .scale = ctx ? ctx->userScale() * window()->dpiScale() : 1.f};
+    MeasureCache& c = measured_;
+    if (!(c.valid && c.provider == key.provider && c.theme == key.theme && c.generation == key.generation &&
+          c.family == key.family && c.fontSize == key.fontSize && c.scale == key.scale)) {
+        // The placeholder counts even when empty, so an empty Dropdown keeps a line's height.
+        Size m = detail::measureText(*this, placeholder_, {});
+        for (const std::string& s : items_) {
+            const Size t = detail::measureText(*this, s, {});
+            m = {std::max(m.w, t.w), std::max(m.h, t.h)};
+        }
+        key.text = m;
+        key.valid = true;
+        c = std::move(key);
     }
-    return {m.w + pad.left + pad.right, m.h + pad.top + pad.bottom};
+    return {c.text.w + pad.left + pad.right, c.text.h + pad.top + pad.bottom};
 }
 
 std::span<const std::string_view> Dropdown::styleParts() const { return kParts; }

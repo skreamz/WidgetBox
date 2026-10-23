@@ -120,11 +120,14 @@ void Button::arrange(Rect r) {
         c->arrange({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
         x += s.w + kButtonGap;
     }
-    textBox_ = {x, content.y, std::max(0.f, content.x + content.w - x), content.h};
+    // Relative to the bounds' origin: a scroll may move the Button without arranging it.
+    textBox_ = {x - r.x, content.y - r.y, std::max(0.f, content.x + content.w - x), content.h};
 }
 
 void Button::paintContent(Painter& p) {
-    detail::paintText(p, *this, text_, textBox_, style().foreground, {});
+    const Rect b = bounds();
+    detail::paintText(p, *this, text_, {b.x + textBox_.x, b.y + textBox_.y, textBox_.w, textBox_.h},
+                      style().foreground, {});
 }
 
 Spacer::Spacer(float size) : size_(std::isfinite(size) && size > 0 ? size : 0.f) {

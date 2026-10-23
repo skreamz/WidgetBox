@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <span>
 #include <string_view>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "widgetbox/draw.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -89,7 +91,7 @@ protected:
 
 private:
     std::string text_;
-    Rect textBox_{};  // where the text is drawn, set by arrange
+    Rect textBox_{};  // where the text is drawn, relative to bounds()' origin; set by arrange
 };
 
 namespace detail {
@@ -369,6 +371,18 @@ private:
     std::vector<std::string> items_;
     int selected_ = -1;
     std::string placeholder_;
+    // measure()'s text size (the widest item or placeholder) and what it was measured with.
+    // setItems and setPlaceholder invalidate it.
+    struct MeasureCache {
+        const FontProvider* provider = nullptr;
+        const Theme* theme = nullptr;
+        std::uint64_t generation = 0;
+        std::string family;
+        float fontSize = 0, scale = 0;
+        Size text{};
+        bool valid = false;
+    };
+    MeasureCache measured_;
     // The list, in the overlay; nulled by popupGone_ when it is destroyed.
     Popup* popup_ = nullptr;
     ScopedConnection popupGone_;
