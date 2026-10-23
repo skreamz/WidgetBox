@@ -791,3 +791,48 @@ TEST_CASE("echoed names in diagnostics are cut to 64 bytes") {
         CHECK(d.message.find(std::string(65, 'k')) == std::string::npos);
     }
 }
+
+TEST_CASE("a bad byte inside a string is reported at that byte") {
+    //                         col: 1   5    10   15   20
+    auto esc = wb::parseTheme("A { font-family: \"ab\\q\" }");
+    REQUIRE(esc.diagnostics.size() == 1);
+    CHECK(esc.diagnostics[0].column == 21);  // the backslash
+    CHECK(esc.diagnostics[0].message.find("escape") != std::string::npos);
+    auto ctl = wb::parseTheme("A { font-family: \"abc\x01\" }");
+    REQUIRE(ctl.diagnostics.size() == 1);
+    CHECK(ctl.diagnostics[0].column == 22);
+    auto utf = wb::parseTheme("\nA { font-family: \"\\\\x\xFF\" }");
+    REQUIRE(utf.diagnostics.size() == 1);
+    CHECK(utf.diagnostics[0].line == 2);
+    CHECK(utf.diagnostics[0].column == 22);  // after the escape \\ and the x
+    CHECK(utf.diagnostics[0].message == "invalid UTF-8 in a string");
+    // An unterminated string is reported where it starts.
+    auto open = wb::parseTheme("A { font-family: \"abc\n}");
+    REQUIRE(open.diagnostics.size() >= 1);
+    CHECK(open.diagnostics[0].column == 18);
+}
+
+TEST_CASE("an unknown property's value is skipped with its braces") {
+    auto r = wb::parseTheme("A { bogus: { x; y }; radius: 3 }\nB { other: f(a; b) { c } ; radius: 4 }");
+    for (const auto& d : r.diagnostics) MESSAGE(d.format());
+    CHECK(r.ok());
+    CHECK(r.diagnostics.size() == 2);
+    REQUIRE(r.theme);
+    CHECK(r.theme->resolve("A", "", 0).radius == 3);
+    CHECK(r.theme->resolve("B", "", 0).radius == 4);
+}
+
+TEST_CASE("an error inside @tokens skips only that definition") {
+    auto r = wb::parseTheme("@tokens { a: #12345; b: #FFF; c: 3 4; d: 3; e: {x; y}; f: 5 }\n"
+                            "A { color: $b; radius: $d; border-width: $f }");
+    for (const auto& d : r.diagnostics) MESSAGE(d.format());
+    CHECK(r.diagnostics.size() == 3);  // a, c and e only: b, d and f are defined
+    CHECK(errorCount(r) == 3);
+    // The backstop: a token whose definition failed is not reported again where it is used.
+    auto s = wb::parseTheme("@tokens { a: #12345; }\nA { color: $a }\nB { color: $nope }");
+    for (const auto& d : s.diagnostics) MESSAGE(d.format());
+    CHECK(s.diagnostics.size() == 1);
+    CHECK_FALSE(s.ok());
+    // Without an @tokens error, an unknown token is still an error.
+    CHECK(errorCount(wb::parseTheme("A { color: $nope }")) == 1);
+}

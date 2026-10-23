@@ -70,7 +70,8 @@ std::string clip(std::string_view s) {
 std::string normalisePath(std::string_view p);
 bool insideRoot(std::string_view root, std::string_view path);
 
-bool validUtf8(std::string_view s) {
+// The offset of the first byte that does not start a valid UTF-8 sequence; npos when s is valid.
+std::size_t invalidUtf8At(std::string_view s) {
     std::size_t i = 0;
     while (i < s.size()) {
         auto c = static_cast<unsigned char>(s[i]);
@@ -90,19 +91,19 @@ bool validUtf8(std::string_view s) {
             len = 4;
             cp = c & 0x07u;
         } else {
-            return false;
+            return i;
         }
-        if (s.size() - i < len) return false;
+        if (s.size() - i < len) return i;
         for (std::size_t k = 1; k < len; ++k) {
             auto cc = static_cast<unsigned char>(s[i + k]);
-            if ((cc & 0xC0u) != 0x80u) return false;
+            if ((cc & 0xC0u) != 0x80u) return i;
             cp = (cp << 6) | (cc & 0x3Fu);
         }
-        if (len == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) return false;
-        if (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) return false;
+        if (len == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) return i;
+        if (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) return i;
         i += len;
     }
-    return true;
+    return std::string_view::npos;
 }
 
 // ---- Numbers.
@@ -340,11 +341,14 @@ private:
         t.number = *v;
     }
 
-    // "..." with the escapes \" and \\. Stops at a line break (unterminated).
+    // "..." with the escapes \" and \\. Stops at a line break (unterminated, reported where
+    // the string starts). Any other problem is reported at its first bad byte.
     void lexString(Token& t) {
+        const std::size_t open = i_;
         ++i_;
         std::string value;
         std::string problem;
+        std::size_t problemAt = 0;
         while (true) {
             if (!more(i_) || s_[i_] == '\n') {
                 invalid(t, "unterminated string");
@@ -362,18 +366,31 @@ private:
                     i_ += 2;
                     continue;
                 }
-                if (problem.empty())
+                if (problem.empty()) {
                     problem = "unknown escape in a string (only \\\" and \\\\ are allowed)";
+                    problemAt = i_;
+                }
                 ++i_;
                 continue;
             }
-            if (static_cast<unsigned char>(c) < 0x20 && c != '\t' && problem.empty())
+            if (static_cast<unsigned char>(c) < 0x20 && c != '\t' && problem.empty()) {
                 problem = "control character " + hexByte(static_cast<unsigned char>(c)) + " in a string";
+                problemAt = i_;
+            }
             value += c;
             ++i_;
         }
-        if (problem.empty() && !validUtf8(value)) problem = "invalid UTF-8 in a string";
+        if (problem.empty()) {
+            // The escapes are ASCII, so the raw text is invalid UTF-8 exactly where the value is.
+            const std::size_t raw = open + 1;
+            if (const std::size_t bad = invalidUtf8At(s_.substr(raw, i_ - 1 - raw)); bad != std::string_view::npos) {
+                problem = "invalid UTF-8 in a string";
+                problemAt = raw + bad;
+            }
+        }
         if (!problem.empty()) {
+            // A string never spans lines, so only the column moves.
+            t.column = static_cast<int>(problemAt - lineStart_) + 1;
             invalid(t, std::move(problem));
             return;
         }
@@ -488,6 +505,7 @@ struct State {
     int imports = 0;
     bool hasError = false;
     bool stop = false;
+    bool tokensError = false;  // an @tokens definition failed (see the unknown-token backstop)
 
     explicit State(const ThemeParseOptions& o) : options(o) { seedScope(); }
 
@@ -607,10 +625,17 @@ private:
             if (t.kind == Tok::RBrace && --depth == 0) return;
         }
     }
-    // Skips a declaration's value: through ';', or up to (not through) '}'.
+    // Skips a declaration's value: through its ';', or up to (not through) the '}' that closes
+    // the block. Braces and parentheses inside the value are skipped whole.
     void skipDeclaration() {
-        while (!at(Tok::End) && !at(Tok::RBrace)) {
-            if (next().kind == Tok::Semicolon) return;
+        int depth = 0;
+        while (!at(Tok::End)) {
+            const Tok k = peek().kind;
+            if (depth == 0 && k == Tok::RBrace) return;
+            next();
+            if (k == Tok::LBrace || k == Tok::LParen) ++depth;
+            else if ((k == Tok::RBrace || k == Tok::RParen) && depth > 0) --depth;
+            else if (k == Tok::Semicolon && depth == 0) return;
         }
     }
 
@@ -753,19 +778,22 @@ private:
                 next();
                 continue;
             }
-            if (!tokenDefinition()) {
-                skipBlock();
+            if (at(Tok::End)) {
+                error(peek(), "expected '}'");
                 return;
+            }
+            const std::size_t start = pos_;
+            if (!tokenDefinition()) {
+                // Recover per definition, so one typo does not leave every later token
+                // undefined: skip the rest of this one (unless it already ended at its ';').
+                st_.tokensError = true;
+                if (pos_ == start || toks_[pos_ - 1].kind != Tok::Semicolon) skipDeclaration();
             }
         }
     }
 
     bool tokenDefinition() {
         const Token& name = peek();
-        if (name.kind == Tok::End) {
-            error(name, "expected '}'");
-            return false;
-        }
         if (name.kind != Tok::Ident || isReservedColorName(name.text)) {
             error(name, "expected a token name");
             return false;
@@ -1220,7 +1248,9 @@ private:
             case Tok::Ref: {
                 auto it = st_.scope.find(t.text);
                 if (it == st_.scope.end()) {
-                    error(t, "unknown token '$" + clip(t.text) + "'");
+                    // After an @tokens error the token may be one whose definition failed:
+                    // that Error already fails the parse, so this one would only be noise.
+                    if (!st_.tokensError) error(t, "unknown token '$" + clip(t.text) + "'");
                     return std::nullopt;
                 }
                 next();
