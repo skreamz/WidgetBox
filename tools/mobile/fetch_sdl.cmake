@@ -5,8 +5,9 @@
 #   cmake -DDEST=<dir> -P tools/mobile/fetch_sdl.cmake
 #
 # Produces DEST/SDL3-<sha256>.tar.gz (named by the pinned hash, so a pin bump downloads the new
-# tarball) and the version-free DEST/SDL3/ (the tarball's top directory, renamed). DEST/.stamp holds
-# the pinned SHA256: a second run with the same pin does nothing. A hash mismatch is a fatal error.
+# tarball; the tarballs of earlier pins are removed) and the version-free DEST/SDL3/ (the tarball's
+# top directory, renamed). DEST/.stamp holds the pinned SHA256: a second run with the same pin
+# does nothing. A hash mismatch is a fatal error.
 cmake_minimum_required(VERSION 3.28)
 
 if(NOT DEFINED DEST OR DEST STREQUAL "")
@@ -69,6 +70,14 @@ file(RENAME "${_top}" "${_tree}")
 file(REMOVE_RECURSE "${_scratch}")
 if(NOT EXISTS "${_tree}/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java")
   message(FATAL_ERROR "SDL tarball ${_tarball} has no android-project Java glue")
+endif()
+
+# Tarballs of earlier pins (and partial downloads of them) are no longer needed.
+file(GLOB _stale "${DEST}/SDL3-*.tar.gz" "${DEST}/SDL3-*.tar.gz.part")
+list(REMOVE_ITEM _stale "${_tarball}")
+if(_stale)
+  message(STATUS "Removing earlier SDL tarballs: ${_stale}")
+  file(REMOVE ${_stale})
 endif()
 
 file(WRITE "${_stamp}" "${WB_SDL3_SHA256}\n")
