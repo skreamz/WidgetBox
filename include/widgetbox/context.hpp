@@ -148,8 +148,9 @@ private:
     };
     void routeEvent(const Event& e);
     void routePointer(const PointerEvent& e);
-    Widget* hitTest(Vec2 p) const;
-    static Widget* hitTest(Widget& w, Vec2 p);
+    // `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
+    Widget* hitTest(Vec2 p, PointerType type) const;
+    static Widget* hitTest(Widget& w, Vec2 p, PointerType type);
     // Offers e to target, then to each ancestor until one returns true.
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);

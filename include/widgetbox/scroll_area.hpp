@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -26,13 +27,16 @@ namespace wb {
 //   consumed it) and lies more than kTouchSlop from that Down along a scrollable axis takes the
 //   pointer's capture: the child that had it gets Cancel and never clicks. From then on the
 //   content follows the finger 1:1 from the Down position. A child that consumes the Down or the
-//   Moves (a Slider dragging) keeps its gesture: nothing pans.
+//   Moves (a Slider dragging) keeps its gesture: nothing pans. When a pan ends, the enclosing
+//   ScrollAreas forget that finger too.
 // - Mouse and pen never drag the content. The scrollbars are drawn over the content on each
 //   overflowing axis (6 thick, inset 2, the thumb at least 24 long and
-//   max(24, viewport * viewport / content)); a press there belongs to the ScrollArea, even over
-//   a child. Pressing the thumb drags it, moving the content proportionally; pressing the track
-//   beside it pages by the viewport minus 16 toward the press.
-// - Keys that bubble here unhandled: PageUp/PageDown move by the viewport minus 16, Home/End
+//   max(24, viewport * viewport / content)). For the mouse and pen they are controls: a press
+//   there belongs to the ScrollArea, even over a child. Pressing the thumb drags it, moving the
+//   content proportionally; pressing the track beside it pages toward the press. For touch they
+//   are indicators only: a finger there reaches the child underneath, and pans as anywhere else.
+// - A page is the viewport minus 16, or half the viewport when that is more.
+// - Keys that bubble here unhandled: PageUp/PageDown move by a page, Home/End
 //   jump to the ends (the vertical axis when it scrolls, else the horizontal one). Consumed
 //   only when the offset changed.
 // - Focus moved by keyboard or gamepad calls Widget::scrollIntoView, which reveals the focused
@@ -57,10 +61,12 @@ public:
     bool scrollsHorizontally() const { return horizontal_; }
     bool scrollsVertically() const { return vertical_; }
 
-    // Layout units. Kept inside [0, content - viewport] per axis (0 on an axis that does not
-    // scroll; NaN counts as 0), clamped now against the last layout and again at the next one,
-    // which applies it.
+    // Layout units, inside [0, content - viewport] per axis (0 on an axis that does not scroll).
     Vec2 scrollOffset() const { return offset_; }
+    // Applied at the next layout, clamped against the content as it is then (so content added
+    // in the same frame counts). Until then scrollOffset() shows it clamped against the last
+    // layout. NaN and negative values count as 0. A later scroll by input, a reveal or
+    // scrollToChild replaces the request.
     ScrollArea& setScrollOffset(Vec2 offset);
     // As of the last layout.
     Size contentSize() const { return content_; }
@@ -88,7 +94,7 @@ protected:
     bool clipsChildren() const override { return true; }
     std::span<const std::string_view> styleParts() const override;
     void paintOverChildren(Painter& p) override;
-    bool claimsPointerAt(Vec2 p) const override;
+    bool claimsPointerAt(Vec2 p, PointerType type) const override;
     bool reveal(Rect windowRect) override;
     void afterLayout() override;
 
@@ -109,7 +115,7 @@ private:
     // Sets the offset (clamped), re-places the children when laid out, and asks for layout and
     // the scrolled signal. Returns whether it changed.
     bool applyOffset(Vec2 v);
-    // A scroll by the user or setScrollOffset: drops a pending scrollToChild request first.
+    // A scroll by input or a reveal: drops pending setScrollOffset and scrollToChild requests.
     bool userScroll(Vec2 v);
     // Lays the children out in the content box at the current offset; bounds stay the viewport.
     void placeChildren();
@@ -118,6 +124,10 @@ private:
     bool contains(const Widget& w) const;
     bool handlePointer(const PointerEvent& p);
     bool handleKey(const KeyEvent& k);
+    // The PageUp/PageDown and track-click step along an axis.
+    float pageAmount(int axis) const;
+    // Drops a touch track (a pan by a nested ScrollArea ended).
+    void forgetTouch(PointerType type, std::uint64_t id);
     void clearRequest();
 
     bool horizontal_ = false, vertical_ = true;
@@ -125,6 +135,7 @@ private:
     Vec2 emitted_{};      // the offset scrolled last reported
     Size content_{};
     bool arranged_ = false;
+    std::optional<Vec2> pendingOffset_;  // setScrollOffset's request, unclamped
     Widget* request_ = nullptr;  // scrollToChild's pending descendant
     ScopedConnection requestGone_;
     std::vector<Touch> touches_;

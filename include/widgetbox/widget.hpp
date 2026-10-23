@@ -135,7 +135,8 @@ public:
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
-    // this widget's `focused`; both widgets' Focused state is already updated.
+    // this widget's `focused`; both widgets' Focused state is already updated. It does not
+    // scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
     bool hasFocus() const { return (state_ & Focused) != 0; }
     // Asks each ancestor, innermost first, to reveal this widget: reveal() gets the widget's
@@ -197,8 +198,9 @@ protected:
     // Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
     virtual void paintOverChildren(Painter&) {}
     // Whether a point inside bounds() belongs to this widget even where a child lies there (a
-    // scrollbar drawn over the content). Hit-testing then stops at this widget.
-    virtual bool claimsPointerAt(Vec2 /*p*/) const { return false; }
+    // mouse scrollbar drawn over the content). Hit-testing then stops at this widget. `type` is
+    // the pointer's; wheel events and hover refresh test as Mouse (or the hovering pen).
+    virtual bool claimsPointerAt(Vec2 /*p*/, PointerType /*type*/) const { return false; }
     // Scrolls so that windowRect (layout units) shows, when this widget scrolls its children.
     // Returns whether anything moved. The children must be placed at once, so that an outer
     // ancestor's reveal() sees them where they now are.

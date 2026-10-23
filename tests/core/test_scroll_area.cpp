@@ -658,3 +658,102 @@ TEST_CASE("a ScrollArea measures its content clamped to the available size, so i
     ctx.update(0);
     CHECK(small.measure({300, 300}).h == doctest::Approx(30));
 }
+
+TEST_CASE("a touch tap on the scrollbar strip clicks the row under it") {
+    Fixture f;
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 20}, PointerType::Touch, 1);  // on the thumb
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 20}, PointerType::Touch, 1);
+    CHECK(f.clicks[0] == 1);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 90}, PointerType::Touch, 1);  // on the track
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 90}, PointerType::Touch, 1);
+    CHECK(f.clicks[2] == 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    // A touch drag starting on the strip pans like anywhere else.
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 60}, PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Move, {195, 40}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(20));
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 40}, PointerType::Touch, 1);
+    // The pen, like the mouse, drags the thumb.
+    f.sa.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 10}, PointerType::Pen, 2);
+    ptr(f.ctx, f.win, PointerAction::Move, {195, 20}, PointerType::Pen, 2);
+    CHECK(f.sa.scrollOffset().y > 0);
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 20}, PointerType::Pen, 2);
+    CHECK(f.clicks[0] == 1);
+}
+
+TEST_CASE("setScrollOffset is applied at the next layout, after content added in the same frame") {
+    Fixture f;
+    f.ctx.update(0);
+    for (int i = 0; i < 10; ++i) f.sa.add<wb::Widget>().layout().preferred.h = 40;
+    f.sa.setScrollOffset({0, 500});  // the last layout's content only reaches 300
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(500));
+    CHECK(f.b(0).bounds().y == doctest::Approx(-500));
+    // Still clamped to the new content.
+    f.sa.setScrollOffset({0, 5000});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(700));
+    // Input after the request wins over it.
+    f.sa.setScrollOffset({0, 100});
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{50, 50}, {0, 1}});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(52));
+}
+
+namespace {
+// Consumes pointer Downs only, so the ScrollArea above it never sees where the gesture began.
+struct DownEater : wb::Widget {
+    bool handleEvent(const wb::Event& e) override {
+        auto* p = std::get_if<wb::PointerEvent>(&e);
+        return p && p->action == wb::PointerAction::Down;
+    }
+};
+}  // namespace
+
+TEST_CASE("a pan ended by a nested ScrollArea leaves no stale touch in the outer one") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& outer = col.add<wb::ScrollArea>().setDirections(true, false);
+    outer.layout().preferred = wb::Size{200, 200};
+    outer.layout().crossAlign = wb::Align::Start;
+    auto& row = outer.add<wb::Row>();
+    auto& inner = row.add<wb::ScrollArea>();
+    inner.layout().preferred = wb::Size{150, 100};
+    inner.layout().crossAlign = wb::Align::Start;
+    inner.add<wb::Button>("b").layout().preferred.h = 300;
+    auto& eater = row.add<DownEater>();
+    eater.layout().preferred = wb::Size{100, 100};
+    eater.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    // Finger 7 pans the inner list; the inner one consumes the Up.
+    ptr(ctx, win, PointerAction::Down, {100, 50}, PointerType::Touch, 7);
+    ptr(ctx, win, PointerAction::Move, {100, 20}, PointerType::Touch, 7);
+    CHECK(inner.scrollOffset().y == doctest::Approx(30));
+    ptr(ctx, win, PointerAction::Up, {100, 20}, PointerType::Touch, 7);
+    // The same id lands on a widget that eats the Down: no ScrollArea saw it, so none pans.
+    ptr(ctx, win, PointerAction::Down, {170, 50}, PointerType::Touch, 7);
+    ptr(ctx, win, PointerAction::Move, {60, 50}, PointerType::Touch, 7);  // 40 left of the old Down
+    CHECK(outer.scrollOffset().x == doctest::Approx(0));
+    ptr(ctx, win, PointerAction::Up, {60, 50}, PointerType::Touch, 7);
+}
+
+TEST_CASE("a small viewport still pages by half its size") {
+    Fixture f;
+    f.sa.layout().preferred = wb::Size{200, 12};
+    f.ctx.update(0);
+    f.b(0).focus();
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(6));
+    // The track click uses the same amount (track 2..10 at x 192..198, the thumb fills it).
+    f.sa.layout().preferred = wb::Size{200, 40};
+    f.ctx.update(0);
+    f.sa.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 35});
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 35});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(24));
+}

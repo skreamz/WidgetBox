@@ -64,7 +64,7 @@ void Window::routeEvent(const Event& e) {
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             ScrollEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
-            if (Widget* t = enabledOrNull(hitTest(scaled.pos))) dispatch(t, scaled);
+            if (Widget* t = enabledOrNull(hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */)) dispatch(t, scaled);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }
@@ -72,18 +72,18 @@ void Window::routeEvent(const Event& e) {
 }
 
 // The overlay first: it is not hit-test visible, so where no popup is, the root is tested.
-Widget* Window::hitTest(Vec2 p) const {
-    if (Widget* hit = hitTest(*overlayPtr_, p)) return hit;
-    return hitTest(*rootPtr_, p);
+Widget* Window::hitTest(Vec2 p, PointerType type) const {
+    if (Widget* hit = hitTest(*overlayPtr_, p, type)) return hit;
+    return hitTest(*rootPtr_, p, type);
 }
 
 // The topmost widget containing p: children last-to-first, then the widget itself.
-Widget* Window::hitTest(Widget& w, Vec2 p) {
+Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
     if (!w.visible_) return nullptr;  // nothing under a hidden widget is hit
     if (w.clipsChildren() && !w.bounds_.contains(p)) return nullptr;
-    if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p)) return &w;
+    if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
     for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
-        if (Widget* hit = hitTest(**it, p)) return hit;
+        if (Widget* hit = hitTest(**it, p, type)) return hit;
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 
@@ -125,7 +125,7 @@ void Window::refreshHover() {
     // and so does the refresh.
     if (findCapture(key) != captures_.end()) return;
     if (!mayHover(key)) return;
-    setHover(enabledOrNull(hitTest(hoverPos_->pos)), key);
+    setHover(enabledOrNull(hitTest(hoverPos_->pos, key.type)), key);
 }
 
 bool Window::transferCapture(Widget& to, const PointerEvent& e) {
@@ -237,7 +237,7 @@ void Window::routePointer(const PointerEvent& e) {
             dismissed->close();
             return;
         }
-        Widget* target = enabledOrNull(hitTest(e.pos));
+        Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if ((target || !touch) && mayHover(key)) setHover(target, key);
         if (!target) return;
         captures_.push_back({key, target, bit, e.button == 0});
@@ -265,7 +265,7 @@ void Window::routePointer(const PointerEvent& e) {
             dispatch(c, e);
             return;
         }
-        Widget* target = enabledOrNull(hitTest(e.pos));
+        Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if (!touch && mayHover(key)) setHover(target, key);
         if (target) dispatch(target, e);
         return;
@@ -274,7 +274,7 @@ void Window::routePointer(const PointerEvent& e) {
     case PointerAction::Cancel: {
         if (cap == captures_.end()) {
             if (e.action == PointerAction::Cancel) return;
-            Widget* target = enabledOrNull(hitTest(e.pos));
+            Widget* target = enabledOrNull(hitTest(e.pos, e.type));
             if (!touch && mayHover(key)) setHover(target, key);
             if (target) dispatch(target, e);
             return;
@@ -307,7 +307,7 @@ void Window::routePointer(const PointerEvent& e) {
         if (touch) {
             if (hoverOwner_ == key) setHover(nullptr, key);
         } else if (mayHover(key)) {
-            setHover(enabledOrNull(hitTest(e.pos)), key);
+            setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
         }
         return;
     }

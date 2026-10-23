@@ -14,6 +14,7 @@ namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr std::array<std::string_view, 1> kParts{"thumb"};
+constexpr std::size_t kMaxTouches = 16;
 
 float finiteOr0(float v) { return std::isfinite(v) ? v : 0.f; }
 float axisOf(Vec2 v, int axis) { return axis ? v.y : v.x; }
@@ -38,7 +39,11 @@ ScrollArea& ScrollArea::setDirections(bool horizontal, bool vertical) {
 }
 
 ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
-    userScroll(offset);
+    clearRequest();
+    auto clean = [](float v) { return std::isfinite(v) && v > 0 ? v : 0.f; };
+    pendingOffset_ = Vec2{clean(offset.x), clean(offset.y)};
+    applyOffset(*pendingOffset_);  // clamped against the last layout until the next one
+    invalidateLayout();            // which applies the request against the content it finds
     return *this;
 }
 
@@ -66,6 +71,7 @@ bool ScrollArea::applyOffset(Vec2 v) {
 
 bool ScrollArea::userScroll(Vec2 v) {
     clearRequest();
+    pendingOffset_.reset();
     return applyOffset(v);
 }
 
@@ -98,7 +104,8 @@ void ScrollArea::arrange(Rect r) {
     content_ = {horizontal_ ? std::max(m.w, r.w) : r.w, vertical_ ? std::max(m.h, r.h) : r.h};
     Widget::arrange(r);
     arranged_ = true;
-    offset_ = clampOffset(offset_);
+    offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
+    pendingOffset_.reset();
     placeChildren();
     // A scrollToChild request: revealed with the children already placed, then placed again,
     // all inside this arrange.
@@ -140,6 +147,7 @@ bool ScrollArea::reveal(Rect windowRect) {
 
 ScrollArea& ScrollArea::scrollToChild(Widget& descendant) {
     if (&descendant == this || !contains(descendant)) return *this;
+    pendingOffset_.reset();
     request_ = &descendant;
     requestGone_ = descendant.destroyed.connect([this] { request_ = nullptr; });
     const Rect b = descendant.bounds();
@@ -171,7 +179,9 @@ bool ScrollArea::bar(int axis, Bar& out) const {
     return true;
 }
 
-bool ScrollArea::claimsPointerAt(Vec2 p) const {
+// The bars are mouse and pen controls; for touch they only indicate.
+bool ScrollArea::claimsPointerAt(Vec2 p, PointerType type) const {
+    if (type == PointerType::Touch) return false;
     Bar b;
     return (bar(1, b) && b.track.contains(p)) || (bar(0, b) && b.track.contains(p));
 }
@@ -203,8 +213,7 @@ bool ScrollArea::handleKey(const KeyEvent& k) {
     if (!k.down) return false;
     const int axis = vertical_ ? 1 : horizontal_ ? 0 : -1;
     if (axis < 0) return false;
-    const Rect v = bounds();
-    const float page = std::max(0.f, (axis ? v.h : v.w) - kPageMargin);
+    const float page = pageAmount(axis);
     Vec2 next = offset_;
     const float now = axisOf(offset_, axis);
     switch (k.key) {
@@ -215,6 +224,15 @@ bool ScrollArea::handleKey(const KeyEvent& k) {
     default: return false;
     }
     return userScroll(next);
+}
+
+float ScrollArea::pageAmount(int axis) const {
+    const float view = axis ? bounds().h : bounds().w;
+    return std::max(view - kPageMargin, view * 0.5f);
+}
+
+void ScrollArea::forgetTouch(PointerType type, std::uint64_t id) {
+    std::erase_if(touches_, [&](const Touch& t) { return t.type == type && t.id == id; });
 }
 
 bool ScrollArea::handlePointer(const PointerEvent& p) {
@@ -230,7 +248,10 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         if (touch) {
             if (track != touches_.end()) touches_.erase(track);
             if (samePan()) panning_ = false;  // a stale pan whose capture was dropped
+            // Bounded: a track whose Up never bubbled here goes when 16 newer ones exist.
+            if (touches_.size() >= kMaxTouches) touches_.erase(touches_.begin());
             touches_.push_back({p.type, p.pointerId, p.pos, offset_});
+            return false;  // the bars do not take touch
         }
         if (p.button != 0) return false;
         for (int axis : {1, 0}) {
@@ -252,8 +273,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 dragStart_ = at;
                 dragStartOffset_ = axisOf(offset_, axis);
             } else {
-                const Rect v = bounds();
-                const float page = std::max(0.f, (axis ? v.h : v.w) - kPageMargin);
+                const float page = pageAmount(axis);
                 const float thumbStart = axis ? b.thumb.y : b.thumb.x;
                 Vec2 next = offset_;
                 setAxis(next, axis, axisOf(offset_, axis) + (at < thumbStart ? -page : page));
@@ -309,6 +329,9 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         }
         if (samePan()) {
             panning_ = false;
+            // The Up stops here, so the enclosing ScrollAreas would keep this finger's track.
+            for (Widget* a = parent(); a; a = a->parent())
+                if (auto* outer = dynamic_cast<ScrollArea*>(a)) outer->forgetTouch(p.type, p.pointerId);
             return true;
         }
         return false;
