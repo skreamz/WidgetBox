@@ -409,10 +409,11 @@ public:
 
     // Whether the Platform applies DID_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND (see
     // processEvent). Default true, for embedded hosts; wb::App sets it to false because it
-    // handles the lifecycle in its own watch. The watch reads it on any thread: set it right
-    // after construction, before another thread pushes events. On iOS the deferred apply comes
-    // too late for DID_ENTER_BACKGROUND (see "Lifecycle on phones" above).
-    bool manageLifecycle = true;
+    // handles the lifecycle in its own watch. Atomic: the watch reads it on whatever thread
+    // pushes an event, so it may be set at any time; an event already in the watch may still
+    // see the old value, so set it right after construction for a guarantee. On iOS the
+    // deferred apply comes too late for DID_ENTER_BACKGROUND (see "Lifecycle on phones" above).
+    std::atomic<bool> manageLifecycle{true};
 
     // onWindowCreated may throw (a renderer that cannot claim the window, say): createWindow then
     // destroys the new SDL window and rethrows, so Context rolls the window back.

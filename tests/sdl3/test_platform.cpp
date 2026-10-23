@@ -276,6 +276,29 @@ TEST_CASE("Platform records a lifecycle event from its watch and pushes a wake e
   SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 }
 
+TEST_CASE("manageLifecycle may change while another thread raises lifecycle events") {
+  // The watch reads manageLifecycle on the pushing thread (a data race under TSan unless atomic).
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  std::atomic<bool> stop{false};
+  std::atomic<int> pushes{0};
+  std::thread raiser([&] {
+    while (!stop.load()) {
+      SDL_Event e{};
+      e.type = SDL_EVENT_LOW_MEMORY;  // the watch reads the flag, then ignores the type
+      SDL_PushEvent(&e);
+      SDL_FlushEvent(SDL_EVENT_LOW_MEMORY);
+      ++pushes;
+    }
+  });
+  for (int i = 0; i < 2000 || pushes.load() < 200; ++i) p.manageLifecycle = (i % 2) == 0;
+  stop = true;
+  raiser.join();
+  p.manageLifecycle = false;
+  CHECK_FALSE(p.manageLifecycle);
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
 TEST_CASE("createWindow throws when SDL cannot create the window and the context rolls back") {
   std::optional<sdl3::test::SdlVideo> v;
   v.emplace();
