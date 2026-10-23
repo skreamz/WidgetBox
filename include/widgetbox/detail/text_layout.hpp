@@ -14,7 +14,8 @@ namespace wb::detail {
 char32_t decodeUtf8(std::string_view s, std::size_t& i);
 
 /// True for a control character (general category Cc: U+0000-U+001F and U+007F-U+009F).
-/// Text renders a tab as a blank four spaces wide and every other control as nothing.
+/// Text renders a tab as a blank that advances to the next tab stop (see tabAdvance) and every
+/// other control as nothing.
 constexpr bool isControl(char32_t cp) { return cp < 0x20 || (cp >= 0x7F && cp <= 0x9F); }
 
 struct ByteRange { std::size_t begin, end; };
@@ -22,8 +23,16 @@ struct ByteRange { std::size_t begin, end; };
 /// Splits at '\n' (a preceding '\r' is excluded). Always returns at least one range.
 std::vector<ByteRange> splitParagraphs(std::string_view s);
 
-/// One shaped cluster in logical order. `space` is set for U+0020 and U+0009.
-struct Cluster { std::uint32_t byte; float advance; bool space; };
+/// The advance that takes a tab at pen x `pen` to the next multiple of `step` strictly greater
+/// than `pen` (both measured from the line start). 0 when `step` is not a positive finite number.
+float tabAdvance(float pen, float step);
+
+/// One shaped cluster in logical order. `space` is set for U+0020 and U+0009, `tab` for U+0009.
+struct Cluster { std::uint32_t byte; float advance; bool space; bool tab = false; };
+
+/// Sets the advance of every tab cluster in `line` from its pen x, measured from line[0].
+/// Does nothing when `tabStep` is not a positive finite number.
+void setTabAdvances(std::span<Cluster> line, float tabStep);
 
 /// Cluster index range [first, last); `width` excludes trailing spaces.
 struct Line { std::size_t first, last; float width; };
@@ -35,7 +44,10 @@ bool fitsWidth(float w, float maxWidth);
 
 /// Greedy line breaking (fits are tested with fitsWidth). Always returns at least one line ({0,0,0} for empty input).
 /// NaN/+inf maxWidth or !wrap gives one line; maxWidth <= 0 gives one cluster per line.
-std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap);
+/// With a positive `tabStep`, a tab cluster's advance is not read: it is tabAdvance(pen, tabStep)
+/// with the pen measured from the start of the line being built. Call setTabAdvances on each
+/// returned line before using its clusters' advances.
+std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap, float tabStep = 0);
 
 /// Number of leading clusters to keep so that the kept text plus an ellipsis fits
 /// maxWidth (tested with fitsWidth); trailing spaces are removed. Returns 0 if nothing fits. NaN or +inf maxWidth is

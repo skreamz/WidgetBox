@@ -41,23 +41,42 @@ std::vector<ByteRange> splitParagraphs(std::string_view s) {
     return out;
 }
 
+float tabAdvance(float pen, float step) {
+    if (!std::isfinite(step) || !(step > 0) || !std::isfinite(pen)) return 0;
+    return (std::floor(pen / step) + 1) * step - pen;
+}
+
+void setTabAdvances(std::span<Cluster> line, float tabStep) {
+    if (!std::isfinite(tabStep) || !(tabStep > 0)) return;
+    float pen = 0;
+    for (auto& c : line) {
+        if (c.tab) c.advance = tabAdvance(pen, tabStep);
+        pen += c.advance;
+    }
+}
+
 bool fitsWidth(float w, float maxWidth) { return w <= maxWidth + std::fmin(1e-3f * std::fmax(1.0f, maxWidth), 1.0f / 64); }
 
 namespace {
-float contentWidth(std::span<const Cluster> c, std::size_t first, std::size_t last) {
+// The advance of `c` at pen x `pen` from the line start.
+float advanceAt(const Cluster& c, float pen, float tabStep) {
+    return c.tab && std::isfinite(tabStep) && tabStep > 0 ? tabAdvance(pen, tabStep) : c.advance;
+}
+
+float contentWidth(std::span<const Cluster> c, std::size_t first, std::size_t last, float tabStep) {
     float w = 0, content = 0;
     for (std::size_t i = first; i < last; ++i) {
-        w += c[i].advance;
+        w += advanceAt(c[i], w, tabStep);
         if (!c[i].space) content = w;
     }
     return content;
 }
 } // namespace
 
-std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap) {
+std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap, float tabStep) {
     if (c.empty()) return {{0, 0, 0}};
     if (!wrap || std::isnan(maxWidth) || maxWidth == HUGE_VALF)
-        return {{0, c.size(), contentWidth(c, 0, c.size())}};
+        return {{0, c.size(), contentWidth(c, 0, c.size(), tabStep)}};
     std::vector<Line> out;
     std::size_t s = 0;
     while (s < c.size()) {
@@ -67,19 +86,20 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
             std::size_t lastBreak = 0;  // index just after the latest space; 0 = none
             end = c.size();
             for (std::size_t i = s; i < c.size(); ++i) {
+                const float a = advanceAt(c[i], w, tabStep);
                 if (c[i].space) {
-                    w += c[i].advance;
+                    w += a;
                     lastBreak = i + 1;
-                } else if (!fitsWidth(w + c[i].advance, maxWidth)) {
+                } else if (!fitsWidth(w + a, maxWidth)) {
                     if (lastBreak > s) end = lastBreak;
                     else end = i > s ? i : s + 1;
                     break;
                 } else {
-                    w += c[i].advance;
+                    w += a;
                 }
             }
         }
-        out.push_back({s, end, contentWidth(c, s, end)});
+        out.push_back({s, end, contentWidth(c, s, end, tabStep)});
         s = end;
     }
     return out;

@@ -39,8 +39,10 @@ struct ShapedGlyph {
 /// the primary (line metrics, .notdef); glyphs it lacks are reshaped with the next face, and so
 /// on, per cluster (a base plus its marks). A cluster no face covers whole goes to the first face
 /// that covers its base (a mark that face lacks shows as its .notdef); a base no face covers
-/// shows the primary's .notdef. A tab is a blank four spaces wide (no tab stops yet); other
-/// control characters (Cc) have no advance and no quad.
+/// shows the primary's .notdef. A tab is blank and advances to the next multiple of four space
+/// advances (the first face in the chain that has a space) strictly greater than the pen x,
+/// measured from the line start in logical order; other control characters (Cc) have no advance
+/// and no quad.
 /// An unknown family uses the default family, which is the first family added.
 /// Must not outlive the Context it was created with: its destructor destroys the atlas pages
 /// through the Context, then its HarfBuzz and FreeType objects. Not thread-safe: use it from the
@@ -52,18 +54,25 @@ struct ShapedGlyph {
 /// - Within a frame the atlas only appends pages, so `maxPages` is a soft limit there: a glyph
 ///   already queued in this frame's DrawList is never moved, evicted or overwritten.
 /// - Eviction happens only at frame start, in beginFrame() (called by Context::prepareFrame(), or
-///   by Context::render() when no frame was prepared): if more than `maxPages` pages exist, the
-///   glyph cache is cleared and every page but the first is destroyed (the first is re-zeroed).
+///   by Context::render() when no frame was prepared): if more than effectiveMaxPages() pages
+///   exist, the glyph cache is cleared and every page but the first is destroyed (the first is
+///   re-zeroed), and atlasGeneration() increases by one.
 ///   A host that paints with Context::paintWindow alone (no Context::render or prepareFrame)
 ///   should call `ctx.fonts().beginFrame()` at the start of each frame, or it never evicts.
-/// - Eviction is all-or-nothing: if one frame's glyphs need more than `maxPages` pages, every
-///   frame evicts and re-rasterizes them all (thrashing). Raise `maxPages` or `pageSize` then.
+/// - Eviction is all-or-nothing, so the limit adapts instead of thrashing: when the frame that
+///   followed an eviction (and so began on one empty page) alone touched more pages than the
+///   limit, the next beginFrame raises the limit to that page count, at most 4 * `maxPages`,
+///   instead of evicting again. The limit never falls back. A frame that needs more than
+///   4 * `maxPages` pages still evicts every frame: raise `maxPages` or `pageSize` then.
+///   Memory: a page is pageSize^2 bytes (R8) in the Context's registry plus the same on the GPU,
+///   so with the defaults (1024, 4) the cap of 16 pages can hold about 32 MiB (16 MiB CPU +
+///   16 MiB GPU) until the Context or the FontSystem goes.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
 ///   the registry.
 ///
-/// Deferred (not in 1b): full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14
-/// line breaking, color emoji, font weight/style selection beyond family names, a shaped-run
-/// cache, and IME/text editing (1e).
+/// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line
+/// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, font
+/// weight/style selection beyond family names, and a shaped-run cache.
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -94,9 +103,26 @@ public:
     /// up. `size`, `lineCount` and `elided` match measure() and the layout.
     GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                    const TextOptions& opts) override;
-    /// Evicts at frame start when the atlas holds more than `maxPages` pages (see above);
-    /// otherwise does nothing.
+    /// Caret stops from the same shaping as shapeLine: a stop at each cluster start, and inside
+    /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D,
+    /// U+FE00..U+FE0F or U+E0100..U+E01EF), k stops split evenly across the cluster's advance
+    /// (so a ligature's code points each get one). A cluster in a right-to-left run starts at its
+    /// right edge. The stop at utf8.size() is the trailing edge of the last cluster (its left
+    /// edge if right-to-left).
+    /// A subset of the UAX #29 grapheme rules also removes the stop of a code point that
+    /// continues the character before it, even in a cluster of its own: an emoji modifier
+    /// (U+1F3FB..U+1F3FF), a tag (U+E0020..U+E007F), a pictographic after a ZWJ that follows a
+    /// pictographic, the second regional indicator of a pair, and Hangul jamo that join (L then
+    /// L, V or a syllable; V or an LV syllable then V or T; T or an LVT syllable then T).
+    std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
+                                      float scale) override;
+    /// Raises the page limit or evicts at frame start (see above); otherwise does nothing.
     void beginFrame() override;
+    /// The number of evictions so far.
+    std::uint64_t atlasGeneration() const override;
+    /// The page limit eviction uses now: `maxPages`, or more once a frame alone needed more
+    /// (at most 4 * `maxPages`).
+    std::size_t effectiveMaxPages() const;
 
     /// The atlas pages (R8 textures registered with the Context), in creation order.
     std::size_t pageCount() const;

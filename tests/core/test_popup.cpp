@@ -1,0 +1,797 @@
+#include <doctest/doctest.h>
+
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+// Places a Canvas child at the window-relative rect (x0, y0)-(x1, y1).
+template <class T>
+T& place(T& w, float x0, float y0, float x1, float y1) {
+    w.layout().offsets = {x0, y0, x1, y1};
+    return w;
+}
+
+void pointer(wb::Context& c, wb::Window& w, wb::PointerAction a, wb::Vec2 p) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, {}, p});
+    c.update(0);
+}
+
+void click(wb::Context& c, wb::Window& w, wb::Vec2 p) {
+    c.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, p});
+    c.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, p});
+    c.update(0);
+}
+
+void key(wb::Context& c, wb::Window& w, wb::Key k) {
+    c.queueEvent(w.id(), wb::KeyEvent{k, true});
+    c.queueEvent(w.id(), wb::KeyEvent{k, false});
+    c.update(0);
+}
+
+// A fixed-size block of content.
+wb::Widget& block(wb::Widget& parent, float w, float h) {
+    auto& b = parent.add<wb::Widget>();
+    b.layout().preferred = wb::Size{w, h};
+    return b;
+}
+
+// Dark, with popups unpadded so the content size is the popup size.
+std::shared_ptr<wb::Theme> unpadded() {
+    auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+    t->rule({"Popup"}, {.padding = wb::Insets{}});
+    return t;
+}
+
+struct Setup {
+    wb::Context ctx;
+    wb::Window& w;
+    wb::Canvas& canvas;
+    explicit Setup(wb::Size size = {200, 200})
+        : w(ctx.createWindow({.size = size})), canvas(w.root().add<wb::Canvas>()) {
+        ctx.setTheme(unpadded());
+    }
+    wb::Popup& popup(float cw = 60, float ch = 60) {
+        auto& p = w.overlay().add<wb::Popup>();
+        block(p, cw, ch);
+        return p;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a window has an overlay layer that starts empty and passes clicks through") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {200, 200}});
+    CHECK(w.overlay().typeName() == "Overlay");
+    CHECK_FALSE(w.overlay().hitTestVisible());
+    CHECK(w.overlay().children().empty());
+    auto& p = w.overlay().add<wb::Popup>();
+    CHECK(p.typeName() == "Popup");
+    CHECK(p.role() == wb::Role::Popup);
+    CHECK_FALSE(p.visible());
+    CHECK_FALSE(p.isOpen());
+    CHECK(p.anchor() == nullptr);
+}
+
+TEST_CASE("an empty overlay does not swallow clicks") {
+    Setup s;
+    auto& b = place(s.canvas.add<wb::Button>("b"), 0, 0, 200, 200);
+    int clicks = 0;
+    b.onClick([&] { ++clicks; });
+    s.ctx.update(0);
+    click(s.ctx, s.w, {100, 100});
+    CHECK(clicks == 1);
+    // A closed popup in the overlay does not either.
+    s.popup();
+    s.ctx.update(0);
+    click(s.ctx, s.w, {100, 100});
+    CHECK(clicks == 2);
+}
+
+TEST_CASE("an open popup is painted after the root and hit-tested first") {
+    Setup s;
+    auto t = unpadded();
+    const wb::Color magenta{255, 0, 255, 255};
+    t->rule({"Popup"}, {.background = magenta});
+    s.ctx.setTheme(t);
+    auto& under = place(s.canvas.add<wb::Button>("under"), 0, 0, 200, 200);
+    under.setTag("primary");
+    int underClicks = 0;
+    under.onClick([&] { ++underClicks; });
+    auto& anchor = place(s.canvas.add<wb::Widget>(), 10, 10, 30, 20);
+    auto& p = s.w.overlay().add<wb::Popup>();
+    auto& inner = p.add<wb::Button>("inner");
+    inner.layout().preferred = wb::Size{80, 40};
+    int innerClicks = 0;
+    inner.onClick([&] { ++innerClicks; });
+    p.open(anchor);
+    CHECK(p.isOpen());
+    CHECK(p.visible());
+    CHECK(p.anchor() == &anchor);
+    s.ctx.update(0);
+    REQUIRE(p.bounds().w == 80);
+    REQUIRE(p.bounds().h == 40);
+    CHECK(p.bounds().x == 10);
+    CHECK(p.bounds().y == 24);
+
+    const wb::DrawList& dl = s.ctx.paintWindow(s.w);
+    const auto primary = s.ctx.theme().tokens().palette.primary.packABGR();
+    std::size_t lastPrimary = 0, firstMagenta = dl.vertices.size();
+    for (std::size_t i = 0; i < dl.vertices.size(); ++i) {
+        if (dl.vertices[i].color == primary) lastPrimary = i;
+        if (dl.vertices[i].color == magenta.packABGR() && firstMagenta == dl.vertices.size())
+            firstMagenta = i;
+    }
+    REQUIRE(firstMagenta < dl.vertices.size());
+    CHECK(lastPrimary < firstMagenta);
+
+    click(s.ctx, s.w, inner.bounds().center());
+    CHECK(innerClicks == 1);
+    CHECK(underClicks == 0);
+    CHECK(p.isOpen());
+}
+
+TEST_CASE("a popup is placed below its anchor and flips above when there is no room") {
+    Setup s;
+    auto& low = place(s.canvas.add<wb::Widget>(), 10, 20, 50, 40);
+    auto& high = place(s.canvas.add<wb::Widget>(), 10, 150, 50, 170);
+    auto& p = s.popup(60, 60);
+    p.open(low);
+    s.ctx.update(0);
+    CHECK(p.bounds().x == 10);
+    CHECK(p.bounds().y == 40 + 4);
+    CHECK(p.bounds().h == 60);
+    p.open(high);
+    s.ctx.update(0);
+    CHECK(p.bounds().y == 150 - 4 - 60);
+    CHECK(p.bounds().h == 60);
+    // Above flips below the same way, and the height is clamped to the larger room.
+    p.open(low, wb::Placement::Above);
+    s.ctx.update(0);
+    CHECK(p.bounds().y == 44);
+    p.close();
+    auto& tall = s.popup(60, 300);
+    tall.open(high);
+    s.ctx.update(0);
+    CHECK(tall.bounds().y == 0);
+    CHECK(tall.bounds().h == 150 - 4);
+}
+
+TEST_CASE("a popup placed right of its anchor flips left, and aligns along the anchor edge") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 150, 50, 190, 90);
+    auto& p = s.popup(60, 20);
+    p.open(a, wb::Placement::Right);
+    s.ctx.update(0);
+    CHECK(p.bounds().x == 150 - 4 - 60);
+    CHECK(p.bounds().y == 50);
+    p.setAlign(wb::Align::End);
+    s.ctx.update(0);
+    CHECK(p.bounds().y == 90 - 20);
+    p.setAlign(wb::Align::Center).setGap(10);
+    s.ctx.update(0);
+    CHECK(p.bounds().y == 60);
+    CHECK(p.bounds().x == 150 - 10 - 60);
+    auto& left = place(s.canvas.add<wb::Widget>(), 20, 50, 40, 90);
+    p.setAlign(wb::Align::Start).setGap(4);
+    p.open(left, wb::Placement::Left);
+    s.ctx.update(0);
+    CHECK(p.bounds().x == 40 + 4);
+}
+
+TEST_CASE("a popup can match its anchor's width") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 20, 20, 140, 40);
+    auto& p = s.popup(60, 30);
+    p.setMatchAnchorWidth(true).open(a);
+    s.ctx.update(0);
+    CHECK(p.bounds().x == 20);
+    CHECK(p.bounds().w == 120);
+    CHECK(p.bounds().h == 30);
+}
+
+TEST_CASE("a popup is clamped into the window") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 180, 20, 195, 40);
+    auto& p = s.popup(60, 60);
+    p.open(a);
+    s.ctx.update(0);
+    CHECK(p.bounds().x == 140);
+    CHECK(p.bounds().y == 44);
+    // Wider than the window: the width is clamped too.
+    auto& wide = s.popup(300, 20);
+    wide.open(a);
+    s.ctx.update(0);
+    CHECK(wide.bounds().x == 0);
+    CHECK(wide.bounds().w == 200);
+}
+
+TEST_CASE("resizing the window re-places an open popup inside it") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 70, 20, 100, 40);
+    auto& p = s.popup(60, 60);
+    p.open(a);
+    s.ctx.update(0);
+    CHECK(p.bounds().x == 70);
+    s.w.resize({120, 200});
+    s.ctx.update(0);
+    CHECK(p.bounds().x + p.bounds().w <= 120);
+    CHECK(p.bounds().x == 60);
+    // The anchor moving re-places it as well.
+    a.layout().offsets = {10, 20, 40, 40};
+    s.ctx.update(0);
+    CHECK(p.bounds().x == 10);
+}
+
+TEST_CASE("a click outside a dismissible popup closes it and is not delivered") {
+    Setup s;
+    auto& b = place(s.canvas.add<wb::Button>("b"), 100, 150, 190, 190);
+    int clicks = 0;
+    b.onClick([&] { ++clicks; });
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 60);
+    int closed = 0;
+    p.closed.connect([&] { ++closed; });
+    p.open(a);
+    s.ctx.update(0);
+    // A click inside does not close it.
+    click(s.ctx, s.w, p.bounds().center());
+    CHECK(p.isOpen());
+    click(s.ctx, s.w, b.bounds().center());
+    CHECK(clicks == 0);
+    CHECK_FALSE(p.isOpen());
+    CHECK_FALSE(p.visible());
+    CHECK(closed == 1);
+    CHECK_FALSE(b.hasFocus());
+
+    p.setDismissible(false);
+    CHECK_FALSE(p.dismissible());
+    p.open(a);
+    s.ctx.update(0);
+    click(s.ctx, s.w, b.bounds().center());
+    CHECK(clicks == 1);
+    CHECK(p.isOpen());
+    CHECK(closed == 1);
+}
+
+TEST_CASE("a click outside closes only the topmost dismissible popup") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& below = s.popup(60, 60);
+    below.open(a);
+    auto& sticky = s.w.overlay().add<wb::Popup>();
+    auto& hit = sticky.add<wb::Button>("s");
+    int hits = 0;
+    hit.onClick([&] { ++hits; });
+    sticky.setDismissible(false).open(a, wb::Placement::Right);
+    s.ctx.update(0);
+    // A press on the non-dismissible popup above it is delivered and closes nothing.
+    REQUIRE_FALSE(below.bounds().contains(hit.bounds().center()));
+    click(s.ctx, s.w, hit.bounds().center());
+    CHECK(hits == 1);
+    CHECK(below.isOpen());
+    click(s.ctx, s.w, {190, 190});
+    CHECK_FALSE(below.isOpen());
+    CHECK(sticky.isOpen());
+}
+
+TEST_CASE("Escape, gamepad B and Back close the topmost popup and return focus to the anchor") {
+    const wb::Event downs[] = {wb::KeyEvent{wb::Key::Escape, true}, wb::GamepadEvent{wb::GamepadButton::B, true},
+                               wb::KeyEvent{wb::Key::Back, true}};
+    for (const wb::Event& down : downs) {
+        CAPTURE(down.index());
+        Setup s;
+        int backs = 0;
+        s.w.backRequested.connect([&] { ++backs; });
+        auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+        auto& p1 = s.w.overlay().add<wb::Popup>();
+        auto& b = p1.add<wb::Button>("b");
+        auto& p2 = s.w.overlay().add<wb::Popup>();
+        auto& c = p2.add<wb::Button>("c");
+        p1.open(a);
+        p2.open(b, wb::Placement::Right);
+        s.ctx.update(0);
+        c.focus();
+        REQUIRE(c.hasFocus());
+
+        s.ctx.queueEvent(s.w.id(), down);
+        s.ctx.update(0);
+        CHECK_FALSE(p2.isOpen());
+        CHECK(p1.isOpen());
+        CHECK(b.hasFocus());
+
+        s.ctx.queueEvent(s.w.id(), down);
+        s.ctx.update(0);
+        CHECK_FALSE(p1.isOpen());
+        CHECK(a.hasFocus());
+        CHECK(backs == 0);
+
+        // With nothing open the key goes on as before.
+        s.ctx.queueEvent(s.w.id(), down);
+        s.ctx.update(0);
+        CHECK(a.hasFocus());
+    }
+}
+
+TEST_CASE("closing a popup that does not hold focus leaves focus where it is") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& other = place(s.canvas.add<wb::Button>("o"), 100, 150, 190, 190);
+    auto& p = s.popup();
+    p.open(a);
+    s.ctx.update(0);
+    other.focus();
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK_FALSE(p.isOpen());
+    CHECK(other.hasFocus());
+}
+
+TEST_CASE("a non-dismissible popup ignores Escape") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    p.setDismissible(false).open(a);
+    s.ctx.update(0);
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK(p.isOpen());
+}
+
+TEST_CASE("destroying or hiding the anchor closes the popup") {
+    SUBCASE("destroying") {
+        Setup s;
+        auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+        auto& p = s.popup();
+        int closed = 0;
+        p.closed.connect([&] { ++closed; });
+        p.open(a);
+        s.ctx.update(0);
+        a.remove();
+        CHECK_FALSE(p.isOpen());
+        CHECK(closed == 1);
+        CHECK(p.anchor() == nullptr);
+        s.ctx.update(0);
+        CHECK(closed == 1);
+    }
+    SUBCASE("hiding") {
+        Setup s;
+        auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+        auto& p = s.popup();
+        int closed = 0;
+        p.closed.connect([&] { ++closed; });
+        p.open(a);
+        s.ctx.update(0);
+        a.setVisible(false);
+        s.ctx.update(0);
+        CHECK_FALSE(p.isOpen());
+        CHECK(closed == 1);
+        CHECK(p.anchor() == &a);
+    }
+}
+
+TEST_CASE("an anchor clipped out of view closes the popup") {
+    Setup s;
+    auto& clip = place(s.canvas.add<wb::Panel>(), 0, 0, 100, 60);
+    auto& a = clip.add<wb::Widget>();
+    a.layout().preferred = wb::Size{40, 20};
+    auto& p = s.popup();
+    p.open(a);
+    s.ctx.update(0);
+    REQUIRE_FALSE(a.visibleBounds().empty());
+    CHECK(p.isOpen());
+    a.layout().margin.top = 100;  // below the Panel's bottom edge
+    s.ctx.update(0);
+    CHECK(a.visibleBounds().empty());
+    CHECK_FALSE(p.isOpen());
+}
+
+TEST_CASE("visibleBounds is clipped to the window, and an anchor past the edge closes the popup") {
+    Setup s;
+    auto& past = place(s.canvas.add<wb::Widget>(), 210, 10, 230, 30);
+    auto& straddling = place(s.canvas.add<wb::Widget>(), 190, 10, 230, 30);
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    s.ctx.update(0);
+    CHECK(past.visibleBounds().empty());
+    CHECK(straddling.visibleBounds().x == 190);
+    CHECK(straddling.visibleBounds().w == 10);
+    CHECK(a.visibleBounds().w == 40);
+
+    auto& p = s.popup();
+    p.open(a);
+    s.ctx.update(0);
+    CHECK(p.isOpen());
+    CHECK(p.visibleBounds().w == 60);
+    a.layout().offsets = {250, 10, 290, 30};
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+}
+
+TEST_CASE("open() with an anchor in another window throws") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& a = w2.root().add<wb::Widget>();
+    auto& p = w1.overlay().add<wb::Popup>();
+    CHECK_THROWS_WITH_AS(p.open(a), "wb::Popup: the anchor must be in the popup's window", std::logic_error);
+    CHECK_FALSE(p.isOpen());
+}
+
+TEST_CASE("open() requires the popup to be a child of its window's overlay") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {200, 200}});
+    auto& a = w.root().add<wb::Widget>();
+    auto& inRoot = w.root().add<wb::Popup>();
+    CHECK_THROWS_AS(inRoot.open(a), std::logic_error);
+    CHECK_FALSE(inRoot.isOpen());
+    auto& holder = w.overlay().add<wb::Canvas>();
+    auto& nested = holder.add<wb::Popup>();
+    CHECK_THROWS_AS(nested.open(a), std::logic_error);
+    CHECK_FALSE(nested.isOpen());
+}
+
+TEST_CASE("open() rejects an anchor inside the popup") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {200, 200}});
+    auto& a = w.root().add<wb::Widget>();
+    auto& p = w.overlay().add<wb::Popup>();
+    auto& inside = p.add<wb::Button>("x");
+    CHECK_THROWS_AS(p.open(p), std::logic_error);
+    CHECK_THROWS_AS(p.open(inside), std::logic_error);
+    CHECK_FALSE(p.isOpen());
+    // Two popups anchored inside each other would also make theme() loop.
+    auto& q = w.overlay().add<wb::Popup>();
+    auto& inQ = q.add<wb::Button>("y");
+    p.open(a);
+    q.open(inside);
+    CHECK_THROWS_AS(p.open(inQ), std::logic_error);
+    CHECK(p.anchor() == &a);
+    CHECK(&p.theme() == &ctx.theme());
+    CHECK(&inQ.theme() == &ctx.theme());
+}
+
+TEST_CASE("Tab visits the root, then open popups") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& b = place(s.canvas.add<wb::Button>("b"), 60, 10, 100, 30);
+    auto& closedPopup = s.w.overlay().add<wb::Popup>();
+    closedPopup.add<wb::Button>("hidden");
+    auto& p = s.w.overlay().add<wb::Popup>();
+    auto& c = p.add<wb::Button>("c");
+    p.open(a);
+    s.ctx.update(0);
+    key(s.ctx, s.w, wb::Key::Tab);
+    CHECK(a.hasFocus());
+    key(s.ctx, s.w, wb::Key::Tab);
+    CHECK(b.hasFocus());
+    key(s.ctx, s.w, wb::Key::Tab);
+    CHECK(c.hasFocus());
+    key(s.ctx, s.w, wb::Key::Tab);
+    CHECK(a.hasFocus());
+}
+
+TEST_CASE("a popup uses its anchor's scoped theme, animates and snaps on theme change") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {300, 300}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& scoped = place(canvas.add<wb::Panel>(), 0, 0, 100, 100);
+    auto light = std::make_shared<wb::Theme>(*wb::themes::light());
+    scoped.setTheme(light);
+    auto& anchor = scoped.add<wb::Button>("a");
+    auto& p = w.overlay().add<wb::Popup>();
+    auto& inner = p.add<wb::Button>("inner");
+    p.open(anchor);
+    ctx.update(0);
+    const auto& lp = light->tokens().palette;
+    CHECK(&p.theme() == light.get());
+    CHECK(&inner.theme() == light.get());
+    CHECK(p.style().background == lp.surfaceRaised);
+
+    // A hovered Button inside the popup animates: updateStyles reaches the overlay.
+    const wb::Color rest = inner.style().background;
+    pointer(ctx, w, wb::PointerAction::Move, inner.bounds().center());
+    REQUIRE((inner.state() & wb::Hovered) != 0);
+    const wb::Color hovered = light->resolve("Button", "", wb::Hovered).background;
+    REQUIRE(hovered != rest);
+    ctx.update(0.05);
+    CHECK(inner.style().background != rest);
+    CHECK(inner.style().background != hovered);
+
+    // Context::setTheme snaps the overlay too: no transition is left half-way.
+    ctx.setTheme(wb::themes::dark());
+    CHECK(inner.style().background == hovered);
+
+    // Mutating the scoped theme re-resolves the popup on the next update.
+    const wb::Color red{200, 0, 0, 255};
+    light->rule({"Popup"}, {.background = red});
+    ctx.update(0);
+    CHECK(p.style().background == red);
+
+    // Without a scoped theme in its anchor's chain, the popup follows the context.
+    auto& plain = place(canvas.add<wb::Widget>(), 150, 150, 200, 170);
+    p.open(plain);
+    ctx.update(0);
+    CHECK(&p.theme() == &ctx.theme());
+    CHECK(p.style().background == ctx.theme().tokens().palette.surfaceRaised);
+}
+
+TEST_CASE("removing an open popup, then pressing Escape, is safe") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    p.open(a);
+    s.ctx.update(0);
+    p.remove();
+    CHECK(s.w.overlay().children().empty());
+    key(s.ctx, s.w, wb::Key::Escape);
+    click(s.ctx, s.w, {190, 190});
+    s.ctx.update(0);
+}
+
+TEST_CASE("removing an open popup from its own closed handler is safe") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    auto& inside = p.add<wb::Button>("in");
+    p.closed.connect([&] { p.remove(); });
+    p.open(a);
+    s.ctx.update(0);
+    inside.focus();
+    REQUIRE(inside.hasFocus());
+    // Outside any dispatch: the removal still waits for close() to finish refocusing.
+    p.close();
+    CHECK(s.w.overlay().children().empty());
+    CHECK(a.hasFocus());
+    key(s.ctx, s.w, wb::Key::Escape);
+}
+
+TEST_CASE("disabling an open popup keeps it on the stack") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    p.open(a);
+    s.ctx.update(0);
+    p.setEnabled(false);
+    CHECK(p.isOpen());
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK_FALSE(p.isOpen());
+    // And a click outside closes a disabled popup too.
+    p.open(a);
+    s.ctx.update(0);
+    click(s.ctx, s.w, {190, 190});
+    CHECK_FALSE(p.isOpen());
+}
+
+TEST_CASE("a root destroyed handler may use the overlay during window teardown") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {200, 200}});
+    auto& anchor = w.root().add<wb::Widget>();
+    auto& open = w.overlay().add<wb::Popup>();
+    open.open(anchor);
+    int openClosed = 0;
+    open.closed.connect([&] { ++openClosed; });
+    std::size_t overlayChildren = 99;
+    bool reopened = true;
+    w.root().destroyed.connect([&] {
+        overlayChildren = w.overlay().children().size();
+        // Both live in the overlay, which is not dying yet: only the window's teardown state
+        // refuses this open().
+        auto& liveAnchor = w.overlay().add<wb::Widget>();
+        auto& mine = w.overlay().add<wb::Popup>();
+        mine.open(liveAnchor);
+        reopened = mine.isOpen();
+    });
+    ctx.destroyWindow(w);
+    CHECK(overlayChildren == 0);  // the popups went first
+    CHECK_FALSE(reopened);
+    CHECK(openClosed == 0);
+}
+
+TEST_CASE("a closed handler may re-anchor a popup whose anchor is being destroyed") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& other = place(s.canvas.add<wb::Widget>(), 100, 100, 150, 120);
+    auto& p = s.popup(30, 30);
+    int closed = 0;
+    p.closed.connect([&] {
+        if (++closed == 1) p.open(other);
+    });
+    p.open(a);
+    s.ctx.update(0);
+    a.remove();
+    CHECK(p.anchor() == &other);
+    CHECK(p.isOpen());
+    s.ctx.update(0);
+    CHECK(p.isOpen());
+    CHECK(closed == 1);
+    CHECK(p.bounds().y == 124);
+    // And the new anchor's destruction still closes it.
+    other.remove();
+    CHECK_FALSE(p.isOpen());
+    CHECK(p.anchor() == nullptr);
+    CHECK(closed == 2);
+}
+
+TEST_CASE("hiding the overlay or the popup closes it without emitting closed") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    int closed = 0;
+    p.closed.connect([&] { ++closed; });
+    p.open(a);
+    s.ctx.update(0);
+    s.w.overlay().setVisible(false);
+    CHECK_FALSE(p.isOpen());
+    s.w.overlay().setVisible(true);
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    CHECK_FALSE(p.visible());
+    // Escape is no longer taken by it: it reaches the window as usual.
+    a.focus();
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK(a.hasFocus());
+    CHECK(closed == 0);
+
+    p.open(a);
+    s.ctx.update(0);
+    REQUIRE(p.isOpen());
+    p.setVisible(false);
+    CHECK_FALSE(p.isOpen());
+    p.setVisible(true);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 0);
+}
+
+namespace {
+// Counts the pointer events it receives.
+struct Spy : wb::Widget {
+    int downs = 0, ups = 0, moves = 0;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* p = std::get_if<wb::PointerEvent>(&e)) {
+            if (p->action == wb::PointerAction::Down) ++downs;
+            if (p->action == wb::PointerAction::Up) ++ups;
+            if (p->action == wb::PointerAction::Move) ++moves;
+        }
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("the press that dismisses a popup is ignored until its release") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& spy = place(s.canvas.add<Spy>(), 100, 150, 190, 190);
+    auto& p = s.popup();
+    p.open(a);
+    s.ctx.update(0);
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {150, 170}});
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {155, 172}});
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {155, 172}});
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    CHECK(spy.downs == 0);
+    CHECK(spy.moves == 0);
+    CHECK(spy.ups == 0);
+    // The next gesture is delivered normally.
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {150, 170}});
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {150, 170}});
+    s.ctx.update(0);
+    CHECK(spy.downs == 1);
+    CHECK(spy.ups == 1);
+}
+
+TEST_CASE("a popup re-opened by a blurred handler while closing does not emit closed") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    auto& inside = p.add<wb::Button>("in");
+    int closed = 0;
+    p.closed.connect([&] { ++closed; });
+    bool reopen = true;
+    inside.blurred.connect([&] {
+        if (reopen) p.open(a);
+    });
+    p.open(a);
+    s.ctx.update(0);
+    inside.focus();
+    REQUIRE(inside.hasFocus());
+    p.close();
+    CHECK(p.isOpen());
+    CHECK(closed == 0);
+    CHECK_FALSE(a.hasFocus());
+    // Escape still finds it on the stack.
+    reopen = false;
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 1);
+}
+
+TEST_CASE("an anchor removed from the closed handler during auto-close is safe") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& other = place(s.canvas.add<wb::Widget>(), 100, 100, 150, 120);
+    auto& p = s.popup();
+    wb::Popup* second = nullptr;
+    p.closed.connect([&] {
+        a.remove();
+        second = &s.w.overlay().add<wb::Popup>();
+        block(*second, 30, 30);
+        second->open(other);
+    });
+    p.open(a);
+    // A non-popup overlay child after the popup is placed like a Canvas child, and keeps the
+    // overlay's arrange loop going after the popup (adding a child mid-loop reallocates).
+    auto& badge = place(s.w.overlay().add<wb::Widget>(), 150, 10, 190, 30);
+    s.ctx.update(0);
+    CHECK(badge.bounds().x == 150);
+    CHECK(badge.bounds().w == 40);
+    a.setVisible(false);
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    REQUIRE(second);
+    CHECK(second->isOpen());
+    CHECK(s.canvas.children().size() == 1);
+    s.ctx.update(0);
+    CHECK(second->bounds().y == 124);
+    CHECK(second->bounds().w == 30);
+}
+
+TEST_CASE("a blurred handler that re-opens and closes the popup leaves one closed signal") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 10, 10, 60, 30);
+    auto& p = s.w.overlay().add<wb::Popup>();
+    auto& inner = p.add<wb::Button>("in");
+    int closed = 0;
+    p.onClosed([&] { ++closed; });
+    s.ctx.update(0);
+    p.open(anchor);
+    s.ctx.update(0);
+    inner.focus();
+    REQUIRE(inner.hasFocus());
+    bool once = true;
+    inner.blurred.connect([&] {
+        if (!std::exchange(once, false)) return;
+        p.open(anchor);
+        p.close();
+    });
+    p.close();
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 1);
+}
+
+TEST_CASE("open() under a hidden overlay does nothing") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 10, 10, 60, 30);
+    auto& p = s.popup();
+    s.ctx.update(0);
+    s.w.overlay().setVisible(false);
+    p.open(anchor);
+    CHECK_FALSE(p.isOpen());
+    CHECK_FALSE(p.visible());
+    s.w.overlay().setVisible(true);
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    p.open(anchor);
+    CHECK(p.isOpen());
+}
+
+TEST_CASE("onClosed connects a handler and chains") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 10, 10, 60, 30);
+    auto& p = s.popup();
+    int closed = 0;
+    wb::Popup& same = p.onClosed([&] { ++closed; });
+    CHECK(&same == &p);
+    s.ctx.update(0);
+    p.open(anchor);
+    p.close();
+    CHECK(closed == 1);
+}

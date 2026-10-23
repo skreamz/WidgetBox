@@ -1,21 +1,36 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <span>
+#include <string_view>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "widgetbox/draw.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
 
+class Popup;
+namespace detail {
+class DropdownItem;
+}
+
 // A styled container: lays its children out as a Column inside its style's padding and
-// clips them to its bounds.
+// clips them to its bounds. Unlike the layout containers it is hit-test visible, so a card
+// blocks what is underneath it.
 class Panel : public BoxLayout {
 public:
-    Panel() : BoxLayout(true) {}
+    Panel() : BoxLayout(true) { setHitTestVisible(true); }
     Panel& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Size measure(Size available) override;
     void arrange(Rect r) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Panel& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Panel"; }
     Role role() const override { return Role::Panel; }
 
@@ -36,6 +51,8 @@ public:
     bool elide() const { return elide_; }
     // Returns the border-box size: text size plus padding.
     Size measure(Size available) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Label& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Label"; }
     Role role() const override { return Role::Label; }
 
@@ -50,19 +67,25 @@ private:
     bool elide_ = false;
 };
 
-// A clickable text button. Its internal Label is not hit-test visible, so clicks on the text land
-// on the Button, and it paints in the Button's foreground color.
+// A clickable text button. It draws its own text in style().foreground. Children the user adds
+// (icons) are laid out left to right before the text, 6 apart and vertically centred, each at its
+// preferred size. Laying a child out makes it not hit-test visible, so a click on an icon lands
+// on the Button. Only the direct children: an icon's own hit-test visible descendants still take
+// the click (make them not hit-test visible, or use a leaf widget as the icon).
 class Button : public Widget {
 public:
-    explicit Button(std::string text);
+    explicit Button(std::string text) : text_(std::move(text)) {}
     // Connects fn to clicked.
     Button& onClick(std::function<void()> fn);
     Button& setText(std::string t);
-    const std::string& text() const { return label_->text(); }
-    // The label's size plus the style padding.
+    const std::string& text() const { return text_; }
+    // The children's widths, 6 between items, the text width and the padding; the height is the
+    // tallest of the children and the text, plus the padding.
     Size measure(Size available) override;
-    // Lays the label out in the content box (bounds inset by the style padding).
+    // Lays the children out from the content box's left edge; the text follows them.
     void arrange(Rect r) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Button& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Button"; }
     Role role() const override { return Role::Button; }
     bool focusable() const override { return true; }
@@ -71,9 +94,323 @@ public:
 
 protected:
     void activate() override { clicked.emit(); }
+    void paintContent(Painter& p) override;
 
 private:
-    Label* label_;
+    std::string text_;
+    Rect textBox_{};  // where the text is drawn, relative to bounds()' origin; set by arrange
+};
+
+namespace detail {
+// Shared by Checkbox and Radio: a 16x16 indicator (the part "indicator"), an 8 gap, then the text
+// drawn by the widget in style().foreground.
+class Toggle : public Widget {
+public:
+    bool checked() const { return (state() & Checked) != 0; }
+    const std::string& text() const { return text_; }
+    // {16 + 8 + text width, max(16, text height)} plus the padding.
+    Size measure(Size available) override;
+    bool focusable() const override { return true; }
+
+    // Fires with the new value when the user toggles it (not from setChecked).
+    Signal<bool> toggled;
+
+protected:
+    explicit Toggle(std::string text) : text_(std::move(text)) {}
+    void setTextImpl(std::string t);
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+    // Draws the indicator's shape in `box` from the part style; checked marks are drawn after it.
+    virtual void paintIndicator(Painter& p, Rect box, const Style& part) = 0;
+
+private:
+    std::string text_;
+};
+}  // namespace detail
+
+// A labelled two-state box. Clicking, Space, Enter or gamepad A flips it and emits toggled.
+class Checkbox : public detail::Toggle {
+public:
+    explicit Checkbox(std::string text, bool checked = false);
+    // Sets the Checked state; emits nothing.
+    Checkbox& setChecked(bool on) { setCheckedState(on); return *this; }
+    Checkbox& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    // Connects fn to toggled.
+    Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    // Widget::setTooltip, returning this type for fluent chains.
+    Checkbox& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "Checkbox"; }
+    Role role() const override { return Role::Checkbox; }
+
+protected:
+    void activate() override;
+    void paintIndicator(Painter& p, Rect box, const Style& part) override;
+};
+
+// As Checkbox, in a group of the Radio siblings under the same parent: at most one is checked.
+// Checking one unchecks the others. Activating a checked Radio does nothing. Arrow keys move
+// focus spatially, as for any widget (arrow-key selection within a group is Layer 2).
+class Radio : public detail::Toggle {
+public:
+    // `checked` is applied before the radio has siblings, so it unchecks nothing: adding a
+    // second constructor-checked radio leaves two checked until one is activated or
+    // setChecked(true), which uncheck every other checked sibling.
+    explicit Radio(std::string text, bool checked = false);
+    // Sets the Checked state, unchecking every checked sibling when turning on; emits nothing.
+    Radio& setChecked(bool on);
+    Radio& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    // Widget::setTooltip, returning this type for fluent chains.
+    Radio& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "Radio"; }
+    Role role() const override { return Role::Radio; }
+
+protected:
+    // Checks this radio and unchecks every checked sibling, then emits toggled(false) on each
+    // sibling still unchecked and toggled(true) if this one is still checked (a handler may
+    // have changed them).
+    void activate() override;
+    void paintIndicator(Painter& p, Rect box, const Style& part) override;
+
+private:
+    // The checked Radio siblings other than this one.
+    std::vector<Radio*> checkedSiblings() const;
+};
+
+// Empty space. Spacer() takes the free space in a Row or Column (layout().stretch = 1) and
+// measures {0, 0}; Spacer(size) measures {size, size}. It is not hit-test visible.
+class Spacer : public Widget {
+public:
+    explicit Spacer(float size = 0);
+    Size measure(Size available) override;
+    std::string_view typeName() const override { return "Spacer"; }
+
+private:
+    float size_;
+};
+
+enum class Orientation { Horizontal, Vertical };
+
+// A line style().borderWidth thick, filled with style().border. Horizontal measures
+// {0, thickness} (a Column stretches it across), vertical {thickness, 0}. It is not hit-test
+// visible. It draws only that line: the style's background, shadow, skin and radius are ignored.
+class Separator : public Widget {
+public:
+    explicit Separator(Orientation o = Orientation::Horizontal) : orientation_(o) { setHitTestVisible(false); }
+    Orientation orientation() const { return orientation_; }
+    Size measure(Size available) override;
+    void paint(Painter& p) override;
+    std::string_view typeName() const override { return "Separator"; }
+    Role role() const override { return Role::Separator; }
+
+private:
+    Orientation orientation_;
+};
+
+// How an Image fits its content box. Contain scales it to fit, letterboxed and centred. Cover
+// scales it to fill, cropping the uv (never clipping) and centred. Fill stretches it. Natural
+// keeps the natural size, centred, cropping the uv where it is larger than the box (CSS
+// object-fit: none; not named `None` because X11 defines a `None` macro).
+enum class ImageFit { Contain, Cover, Fill, Natural };
+
+// A textured quad. `natural` is the size in layout units the image measures at (plus the
+// padding); `uv` is the sub-rect of the texture to show (normalised, {x, y, w, h}).
+class Image : public Widget {
+public:
+    Image(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
+    Image& setTexture(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
+    Image& setFit(ImageFit f);
+    Image& setTint(Color c);
+    TextureId texture() const { return tex_; }
+    ImageFit fit() const { return fit_; }
+    Color tint() const { return tint_; }
+    Size measure(Size available) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Image& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "Image"; }
+    Role role() const override { return Role::Image; }
+
+protected:
+    void paintContent(Painter& p) override;
+
+private:
+    TextureId tex_;
+    Size natural_;
+    Rect uv_;
+    ImageFit fit_ = ImageFit::Contain;
+    Color tint_{255, 255, 255, 255};
+};
+
+// A horizontal value slider (parts "track", "fill", "thumb"). It measures {160, 20} plus the
+// padding. The thumb is a 16 circle whose centre spans the content box inset by 8 on each side.
+// A primary-button press sets the value from x and captures the pointer, so a drag keeps
+// tracking outside the widget and an ancestor ScrollArea never takes it. Left/Right and D-pad
+// left/right step by step (or 1/100 of the range when the step is 0), PageUp/PageDown by 10
+// steps, Home/End go to the ends; Up/Down are not consumed. Values are always finite and inside
+// [minimum(), maximum()].
+class Slider : public Widget {
+public:
+    // Non-finite bounds fall back to 0 and 1, and reversed bounds are swapped.
+    explicit Slider(float min = 0, float max = 1, float value = 0);
+    // Ignored when either bound is not finite (or the span overflows); reversed bounds are
+    // swapped. Re-clamps the value without emitting.
+    Slider& setRange(float min, float max);
+    // NaN is ignored. Clamps and snaps to the step; emits nothing.
+    Slider& setValue(float v);
+    // 0, a negative or a non-finite step means continuous. Re-snaps the value without emitting.
+    Slider& setStep(float step);
+    float value() const { return value_; }
+    float minimum() const { return min_; }
+    float maximum() const { return max_; }
+    float step() const { return step_; }
+    // Connects fn to changed.
+    Slider& onChange(std::function<void(float)> fn) { changed.connect(std::move(fn)); return *this; }
+    Size measure(Size available) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    Rect inkBounds() const override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    Slider& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "Slider"; }
+    Role role() const override { return Role::Slider; }
+
+    // Fires with the new value when user input changes it (not from setValue).
+    Signal<float> changed;
+
+protected:
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    float clampSnap(float v) const;
+    void userSet(float v);
+    void setFromX(float x);
+    float keyStep() const;
+
+    float min_ = 0, max_ = 1, value_ = 0, step_ = 0;
+    // The pointer of the drag in progress; its capture is checked on every event.
+    bool dragging_ = false;
+    PointerType dragType_ = PointerType::Mouse;
+    std::uint64_t dragId_ = 0;
+};
+
+// A read-only fraction bar (part "fill"): the widget's own background is the track. It measures
+// {160, 6} plus the padding.
+class ProgressBar : public Widget {
+public:
+    // Clamped to [0, 1]; NaN is ignored.
+    ProgressBar& setValue(float fraction);
+    float value() const { return value_; }
+    Size measure(Size available) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    ProgressBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "ProgressBar"; }
+    Role role() const override { return Role::ProgressBar; }
+
+protected:
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    float value_ = 0;
+};
+
+// A select-only drop-down list (an editable ComboBox is Layer 2). It draws the selected item's
+// text (or the placeholder, in the foreground of the part "placeholder", built-in textMuted,
+// while nothing is selected) and a 10 x 6 chevron (the part "arrow", stroked 1.5 wide in its
+// foreground) in the right padding, its right edge 12 from the widget's. It measures the widest
+// of its items and the placeholder, plus the padding.
+//
+// Clicking it, or Enter, Space or gamepad A while it is focused, opens the list: a Popup in the
+// window's overlay (created on the first open), as wide as the Dropdown and at most 320 high,
+// holding a ScrollArea with one focusable item (typeName "DropdownItem", Checked while selected)
+// per entry. The list scrolls to show the selected item. When it was opened from the keyboard
+// or a gamepad (Window::focusVisible()), focus moves to the selected item (or the first);
+// otherwise Up/Down (or the D-pad) on the Dropdown move it there. In the list, Up/Down and the
+// D-pad move focus between the items (skipping hidden and disabled ones), scrolling the new one
+// into view, and are always consumed. Enter, Space, gamepad A or a click choose an item: it is selected, the list closes,
+// the Dropdown takes focus, and `changed` is emitted when the index differs. Escape, gamepad B,
+// Back or a press outside close the list without changing anything.
+//
+// Lifetime: the list belongs to the overlay. Destroying the Dropdown removes it (deferred when
+// dispatching); removing the list (or destroying the window) leaves the Dropdown usable, and the
+// next open() creates a new one. isOpen() follows the list's Popup::isOpen(), so a list closed
+// by hiding the overlay reports closed.
+class Dropdown : public Widget {
+public:
+    explicit Dropdown(std::vector<std::string> items = {});
+    ~Dropdown() override;
+
+    // Replaces the entries and clears the selection, emitting nothing. An open list closes.
+    Dropdown& setItems(std::vector<std::string> items);
+    const std::vector<std::string>& items() const { return items_; }
+    // An index outside items() means -1 (nothing selected). Emits nothing.
+    Dropdown& setSelected(int index);
+    int selected() const { return selected_; }
+    // The selected entry, or empty when nothing is selected.
+    std::string_view selectedText() const;
+    // Shown while nothing is selected (default empty).
+    Dropdown& setPlaceholder(std::string text);
+    const std::string& placeholder() const { return placeholder_; }
+
+    // Opens the list. A no-op without a window, without items, or while disabled.
+    void open();
+    // Closes the list (focus inside it returns to the Dropdown). A no-op unless open.
+    void close();
+    bool isOpen() const;
+
+    // Connects fn to changed.
+    Dropdown& onChange(std::function<void(int)> fn) { changed.connect(std::move(fn)); return *this; }
+
+    Size measure(Size available) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    // Widget::setTooltip, returning this type for fluent chains.
+    Dropdown& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "Dropdown"; }
+    Role role() const override { return Role::Dropdown; }
+
+    // Fires with the new index when the user chooses a different item (not from setSelected).
+    Signal<int> changed;
+
+protected:
+    // Opens the list, or closes it when open.
+    void activate() override;
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    friend class detail::DropdownItem;
+    // An item was chosen (by its activation).
+    void choose(int index);
+    void buildList(Window& win);
+    // Removes the list (closing it first), so the next open() builds a new one.
+    void discardList();
+    void syncChecked();
+    // The list's ScrollArea and its i-th item, or null.
+    Widget* listArea() const;
+    Widget* listItem(int i) const;
+    // Moves focus to the selected item (or the first) and scrolls it into view.
+    void focusList();
+
+    std::vector<std::string> items_;
+    int selected_ = -1;
+    std::string placeholder_;
+    // measure()'s text size (the widest item or placeholder) and what it was measured with.
+    // setItems and setPlaceholder invalidate it.
+    struct MeasureCache {
+        const FontProvider* provider = nullptr;
+        const Theme* theme = nullptr;
+        std::uint64_t generation = 0;
+        std::string family;
+        float fontSize = 0, scale = 0;
+        Size text{};
+        bool valid = false;
+    };
+    MeasureCache measured_;
+    // The list, in the overlay; nulled by popupGone_ when it is destroyed.
+    Popup* popup_ = nullptr;
+    ScopedConnection popupGone_;
 };
 
 }  // namespace wb

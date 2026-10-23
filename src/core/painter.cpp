@@ -180,6 +180,75 @@ void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
     }
 }
 
+void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c) {
+    if (pts.size() < 2 || !(width > 0.f) || !std::isfinite(width)) return;
+    auto len2 = [](Vec2 v) { return v.x * v.x + v.y * v.y; };
+    std::vector<Vec2> p;  // physical pixels, repeated points dropped
+    p.reserve(pts.size());
+    for (Vec2 v : pts) {
+        if (!std::isfinite(v.x) || !std::isfinite(v.y)) return;
+        const Vec2 q = v * scale_;
+        if (!std::isfinite(q.x) || !std::isfinite(q.y)) return;
+        if (p.empty() || len2(q - p.back()) > 1e-6f) p.push_back(q);
+    }
+    if (p.size() < 2) return;
+    const float wpx = width * scale_;
+    if (!std::isfinite(wpx)) return;
+    // Strokes thinner than one pixel render as a one-pixel line with proportional alpha.
+    if (wpx < 1.f) c.a = static_cast<std::uint8_t>(std::lround(float(c.a) * wpx));
+    const float hw = std::max(wpx, 1.f) * 0.5f;
+    const float offs[4] = {-(hw + kFringe), -(hw - kFringe), hw - kFringe, hw + kFringe};
+    const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
+    const std::uint32_t cols[4] = {clear, solid, solid, clear};
+    // Unit normal of segment i (p[i] -> p[i + 1]).
+    std::vector<Vec2> n(p.size() - 1);
+    for (std::size_t i = 0; i + 1 < p.size(); ++i) {
+        const Vec2 d = p[i + 1] - p[i];
+        const float len = std::sqrt(len2(d));
+        n[i] = {-d.y / len, d.x / len};
+    }
+    ensureCmd(TextureId::Invalid, Effect::Solid);
+    // A row is 4 vertices across the stroke at `at`, along `dir` (scaled by each offset).
+    auto row = [&](Vec2 at, Vec2 dir) {
+        const auto base = static_cast<std::uint32_t>(list_->vertices.size());
+        for (int k = 0; k < 4; ++k) addVertex(at + dir * offs[k], {}, cols[k]);
+        return base;
+    };
+    auto strip = [&](std::uint32_t a, std::uint32_t b) {
+        for (std::uint32_t k = 0; k < 3; ++k) {
+            addTri(a + k, a + k + 1, b + k + 1);
+            addTri(a + k, b + k + 1, b + k);
+        }
+    };
+    std::uint32_t prev = row(p[0], n[0]);
+    for (std::size_t i = 1; i + 1 < p.size(); ++i) {
+        const Vec2 a = n[i - 1], b = n[i];
+        // The miter vector m satisfies m . a = m . b = 1; |m| is the miter length over the width.
+        const float cosTurn = a.x * b.x + a.y * b.y;
+        const Vec2 m = (a + b) * (1.f / std::max(1.f + cosTurn, 1e-6f));
+        if (1.f + cosTurn > 1e-6f && len2(m) <= 4.f) {
+            const std::uint32_t cur = row(p[i], m);
+            strip(prev, cur);
+            prev = cur;
+            continue;
+        }
+        // Bevel: end this segment and start the next along their own normals, then fill the
+        // wedge on the outer side of the turn (the side the next segment turns away from).
+        const std::uint32_t end = row(p[i], a);
+        strip(prev, end);
+        const std::uint32_t start = row(p[i], b);
+        const Vec2 d2 = p[i + 1] - p[i];
+        const bool outerPositive = d2.x * a.x + d2.y * a.y <= 0.f;
+        const std::uint32_t in = outerPositive ? 2 : 1, out = outerPositive ? 3 : 0;
+        const std::uint32_t centre = addVertex(p[i], {}, solid);
+        addTri(centre, end + in, start + in);
+        addTri(end + in, start + in, start + out);
+        addTri(end + in, start + out, end + out);
+        prev = start;
+    }
+    strip(prev, row(p.back(), n.back()));
+}
+
 void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {
     Rect px = scaled({r.x + offset.x, r.y + offset.y, r.w, r.h}, scale_);
     if (!validRect(px) || !std::isfinite(radius) || !std::isfinite(blur)) return;
@@ -201,8 +270,13 @@ void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint) {
 }
 
 void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) {
+    nineSlice(tex, dst, s, ts, {0.f, 0.f, ts.w, ts.h}, tint);
+}
+
+void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Rect region, Color tint) {
     Rect px = scaled(dst, scale_);
-    if (!validRect(px) || !(ts.w > 0.f) || !(ts.h > 0.f)) return;
+    if (!validRect(px) || !(ts.w > 0.f) || !(ts.h > 0.f) || !std::isfinite(ts.w) || !std::isfinite(ts.h)) return;
+    if (!validRect(region)) region = {0.f, 0.f, ts.w, ts.h};
     s = {std::max(s.left, 0.f), std::max(s.top, 0.f), std::max(s.right, 0.f), std::max(s.bottom, 0.f)};
     // Destination borders in pixels, shrunk proportionally if they don't fit.
     float fx = (s.left + s.right) * scale_, fy = (s.top + s.bottom) * scale_;
@@ -211,8 +285,10 @@ void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) 
                          std::round(px.x + px.w - s.right * scale_ * kx), std::round(px.x + px.w)};
     const float ys[4] = {std::round(px.y), std::round(px.y + s.top * scale_ * ky),
                          std::round(px.y + px.h - s.bottom * scale_ * ky), std::round(px.y + px.h)};
-    const float us[4] = {0.f, s.left / ts.w, 1.f - s.right / ts.w, 1.f};
-    const float vs[4] = {0.f, s.top / ts.h, 1.f - s.bottom / ts.h, 1.f};
+    const float us[4] = {region.x / ts.w, (region.x + s.left) / ts.w, (region.x + region.w - s.right) / ts.w,
+                         (region.x + region.w) / ts.w};
+    const float vs[4] = {region.y / ts.h, (region.y + s.top) / ts.h, (region.y + region.h - s.bottom) / ts.h,
+                         (region.y + region.h) / ts.h};
     ensureCmd(tex, Effect::Textured);
     const std::uint32_t col = tint.packABGR();
     for (int j = 0; j < 3; ++j)

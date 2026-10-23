@@ -1,0 +1,804 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using wb::PointerAction;
+using wb::PointerType;
+
+void ptr(wb::Context& c, wb::Window& w, PointerAction a, wb::Vec2 p,
+         PointerType t = PointerType::Mouse, std::uint64_t id = 0) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, t, p, 0, id});
+    c.update(0);
+}
+
+void wheel(wb::Context& c, wb::Window& w, wb::Vec2 p, wb::Vec2 delta) {
+    c.queueEvent(w.id(), wb::ScrollEvent{p, delta});
+    c.update(0);
+}
+
+void key(wb::Context& c, wb::Window& w, wb::Key k, bool shift = false) {
+    c.queueEvent(w.id(), wb::KeyEvent{k, true, false, {.shift = shift}});
+    c.update(0);
+}
+
+// A 200 x 100 ScrollArea at the window's top-left, holding `n` Buttons each 40 high (or one
+// plain block of `blockHeight` when n is 0).
+struct Fixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 300}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::ScrollArea& sa = col.add<wb::ScrollArea>();
+    std::vector<wb::Button*> buttons;
+    std::vector<int> clicks;
+
+    explicit Fixture(int n = 10) {
+        sa.layout().preferred = wb::Size{200, 100};
+        sa.layout().crossAlign = wb::Align::Start;
+        clicks.assign(static_cast<std::size_t>(n), 0);
+        for (int i = 0; i < n; ++i) {
+            auto& b = sa.add<wb::Button>("b" + std::to_string(i));
+            b.layout().preferred.h = 40;
+            b.onClick([this, i] { ++clicks[static_cast<std::size_t>(i)]; });
+            buttons.push_back(&b);
+        }
+    }
+    wb::Button& b(int i) { return *buttons[static_cast<std::size_t>(i)]; }
+};
+
+float bottom(wb::Rect r) { return r.y + r.h; }
+
+// A Column that records whether an arrange is in progress below it.
+struct ArrangeProbe : wb::Column {
+    bool arranging = false;
+    void arrange(wb::Rect r) override {
+        arranging = true;
+        wb::Column::arrange(r);
+        arranging = false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("wheel scrolls content taller than the viewport and clamps at the ends") {
+    Fixture f(0);
+    auto& block = f.sa.add<wb::Widget>();
+    block.layout().preferred.h = 300;
+    f.ctx.update(0);
+    CHECK(f.sa.viewportSize().h == doctest::Approx(100));
+    CHECK(f.sa.contentSize().h == doctest::Approx(300));
+    CHECK(f.sa.contentSize().w == doctest::Approx(200));
+
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(48));
+    for (int i = 0; i < 9; ++i) wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(200));
+    CHECK(block.bounds().y == doctest::Approx(-200));
+    wheel(f.ctx, f.win, {50, 50}, {0, 1});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(152));
+    for (int i = 0; i < 5; ++i) wheel(f.ctx, f.win, {50, 50}, {0, 1});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    CHECK(f.sa.scrollOffset().x == doctest::Approx(0));
+
+    // setScrollOffset clamps too, and NaN counts as 0.
+    f.sa.setScrollOffset({50, 1000});
+    CHECK(f.sa.scrollOffset().x == doctest::Approx(0));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(200));
+    f.sa.setScrollOffset({0, std::numeric_limits<float>::quiet_NaN()});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+}
+
+TEST_CASE("a horizontal ScrollArea scrolls with the horizontal wheel") {
+    Fixture f(0);
+    f.sa.setDirections(true, false);
+    auto& block = f.sa.add<wb::Widget>();
+    block.layout().preferred = wb::Size{500, 20};
+    f.ctx.update(0);
+    CHECK(f.sa.contentSize().w == doctest::Approx(500));
+    CHECK(f.sa.contentSize().h == doctest::Approx(100));
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});  // vertical wheel: not a scrollable axis
+    CHECK(f.sa.scrollOffset().x == doctest::Approx(0));
+    wheel(f.ctx, f.win, {50, 50}, {1, 0});
+    CHECK(f.sa.scrollOffset().x == doctest::Approx(48));
+    CHECK(block.bounds().x == doctest::Approx(-48));
+}
+
+TEST_CASE("a wheel at the limit bubbles to an outer ScrollArea") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& outer = col.add<wb::ScrollArea>();
+    outer.layout().preferred = wb::Size{200, 150};
+    outer.layout().crossAlign = wb::Align::Start;
+    auto& inner = outer.add<wb::ScrollArea>();
+    inner.layout().preferred.h = 100;
+    inner.add<wb::Widget>().layout().preferred.h = 148;  // inner can scroll 48
+    outer.add<wb::Widget>().layout().preferred.h = 200;  // outer content 300, max 150
+    ctx.update(0);
+
+    wheel(ctx, win, {50, 50}, {0, -1});
+    CHECK(inner.scrollOffset().y == doctest::Approx(48));
+    CHECK(outer.scrollOffset().y == doctest::Approx(0));
+    wheel(ctx, win, {50, 50}, {0, -1});  // inner is at its limit: the outer scrolls
+    CHECK(inner.scrollOffset().y == doctest::Approx(48));
+    CHECK(outer.scrollOffset().y == doctest::Approx(48));
+    // Back up: the inner scrolls first again.
+    wheel(ctx, win, {50, 20}, {0, 1});
+    CHECK(inner.scrollOffset().y == doctest::Approx(0));
+    CHECK(outer.scrollOffset().y == doctest::Approx(48));
+}
+
+TEST_CASE("children are offset by the scroll and painting pushes the viewport clip") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    col.add<wb::Widget>().layout().preferred.h = 30;  // the ScrollArea starts at y 30
+    auto& sa = col.add<wb::ScrollArea>().setSpacing(10);
+    sa.layout().preferred = wb::Size{200, 100};
+    sa.layout().crossAlign = wb::Align::Start;
+    std::vector<wb::Panel*> kids;
+    for (int i = 0; i < 4; ++i) {
+        auto& p = sa.add<wb::Panel>();
+        p.layout().preferred.h = 60;
+        kids.push_back(&p);
+    }
+    ctx.update(0);
+    CHECK(sa.contentSize().h == doctest::Approx(4 * 60 + 3 * 10));
+    sa.setScrollOffset({0, 50});
+    ctx.update(0);
+    CHECK(sa.bounds().y == doctest::Approx(30));
+    CHECK(sa.bounds().h == doctest::Approx(100));
+    CHECK(kids[0]->bounds().y == doctest::Approx(30 - 50));
+    CHECK(kids[1]->bounds().y == doctest::Approx(30 - 50 + 70));
+    CHECK(kids[1]->bounds().w == doctest::Approx(200));
+
+    const wb::DrawList& dl = ctx.paintWindow(win);
+    const std::uint32_t panelColor = kids[1]->style().background.packABGR();
+    bool sawClippedChild = false;
+    for (const auto& c : dl.commands) {
+        if (dl.vertices[dl.indices[c.indexOffset]].color != panelColor) continue;
+        CHECK(c.clip.y == doctest::Approx(30));
+        CHECK(c.clip.h == doctest::Approx(100));
+        CHECK(c.clip.w == doctest::Approx(200));
+        sawClippedChild = true;
+    }
+    CHECK(sawClippedChild);
+    // The fourth child (y 30 - 50 + 210 = 190) is entirely below the viewport: culled.
+    CHECK(kids[3]->visibleBounds().empty());
+}
+
+TEST_CASE("the scrollbar thumb is painted over the content only on an overflowing axis") {
+    Fixture f(0);
+    auto& block = f.sa.add<wb::Panel>();
+    block.layout().preferred.h = 50;
+    f.ctx.update(0);
+    const wb::Color thumb = f.ctx.theme().resolve("ScrollArea", "", 0, "thumb").background;
+    CHECK(thumb.a == 0x80);
+    auto countThumb = [&] {
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        int n = 0;
+        for (const auto& v : dl.vertices) n += v.color == thumb.packABGR();
+        return n;
+    };
+    CHECK(countThumb() == 0);  // content fits: no scrollbar
+    block.layout().preferred.h = 300;
+    f.ctx.update(0);
+    CHECK(countThumb() > 0);
+    // The thumb comes after the content.
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    std::size_t lastPanel = 0, firstThumb = dl.vertices.size();
+    for (std::size_t i = 0; i < dl.vertices.size(); ++i) {
+        if (dl.vertices[i].color == block.style().background.packABGR()) lastPanel = i;
+        if (dl.vertices[i].color == thumb.packABGR()) firstThumb = std::min(firstThumb, i);
+    }
+    CHECK(firstThumb > lastPanel);
+}
+
+TEST_CASE("clicks on a child's scrolled-out part do not reach it") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    col.add<wb::Widget>().layout().preferred.h = 100;  // a blocker above the viewport
+    auto& sa = col.add<wb::ScrollArea>();
+    sa.layout().preferred = wb::Size{200, 100};
+    sa.layout().crossAlign = wb::Align::Start;
+    int clicks = 0;
+    auto& b = sa.add<wb::Button>("b");
+    b.layout().preferred.h = 40;
+    b.onClick([&] { ++clicks; });
+    sa.add<wb::Widget>().layout().preferred.h = 300;
+    ctx.update(0);
+    sa.setScrollOffset({0, 20});
+    ctx.update(0);
+    CHECK(b.bounds().y == doctest::Approx(80));  // 80..120, the viewport starts at 100
+    ptr(ctx, win, PointerAction::Down, {50, 90});
+    ptr(ctx, win, PointerAction::Up, {50, 90});
+    CHECK(clicks == 0);
+    ptr(ctx, win, PointerAction::Down, {50, 110});
+    ptr(ctx, win, PointerAction::Up, {50, 110});
+    CHECK(clicks == 1);
+}
+
+TEST_CASE("a touch drag beyond the slop pans and cancels the child's press") {
+    Fixture f;
+    f.ctx.update(0);
+    CHECK(f.b(1).bounds().y == doctest::Approx(40));
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 50}, PointerType::Touch, 1);
+    CHECK((f.b(1).state() & wb::Pressed) != 0);
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 30}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(20));
+    CHECK((f.b(1).state() & wb::Pressed) == 0);
+    CHECK(f.b(1).bounds().y == doctest::Approx(20));
+    // 1:1 from here on, also back past the start.
+    ptr(f.ctx, f.win, PointerAction::Move, {52, 10}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(40));
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 45}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(5));
+    ptr(f.ctx, f.win, PointerAction::Up, {50, 45}, PointerType::Touch, 1);
+    CHECK(f.clicks[1] == 0);
+    CHECK(f.clicks[0] == 0);
+    CHECK((f.b(1).state() & wb::Pressed) == 0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(5));
+}
+
+TEST_CASE("a touch movement within the slop still clicks") {
+    Fixture f;
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 50}, PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 45}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 58}, PointerType::Touch, 1);  // 8: not more than 8
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    CHECK((f.b(1).state() & wb::Pressed) != 0);
+    ptr(f.ctx, f.win, PointerAction::Up, {50, 58}, PointerType::Touch, 1);
+    CHECK(f.clicks[1] == 1);
+}
+
+TEST_CASE("a touch drag across the scroll axis does not pan a vertical ScrollArea") {
+    Fixture f;
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 50}, PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Move, {150, 52}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    CHECK((f.b(1).state() & wb::Pressed) != 0);
+    ptr(f.ctx, f.win, PointerAction::Up, {150, 52}, PointerType::Touch, 1);
+}
+
+TEST_CASE("a touch pan across a nested ScrollArea's axis pans the outer one") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& outer = col.add<wb::ScrollArea>().setDirections(true, false);
+    outer.layout().preferred = wb::Size{200, 200};
+    outer.layout().crossAlign = wb::Align::Start;
+    auto& row = outer.add<wb::Row>();
+    auto& inner = row.add<wb::ScrollArea>();
+    inner.layout().preferred = wb::Size{150, 100};
+    inner.layout().crossAlign = wb::Align::Start;
+    auto& b = inner.add<wb::Button>("b");
+    b.layout().preferred.h = 300;
+    row.add<wb::Widget>().layout().preferred = wb::Size{300, 10};
+    int clicks = 0;
+    b.onClick([&] { ++clicks; });
+    ctx.update(0);
+    ptr(ctx, win, PointerAction::Down, {100, 50}, PointerType::Touch, 3);
+    ptr(ctx, win, PointerAction::Move, {70, 52}, PointerType::Touch, 3);
+    CHECK(outer.scrollOffset().x == doctest::Approx(30));
+    CHECK(inner.scrollOffset().y == doctest::Approx(0));
+    ptr(ctx, win, PointerAction::Move, {60, 20}, PointerType::Touch, 3);  // the outer keeps it
+    CHECK(outer.scrollOffset().x == doctest::Approx(40));
+    CHECK(inner.scrollOffset().y == doctest::Approx(0));
+    ptr(ctx, win, PointerAction::Up, {60, 20}, PointerType::Touch, 3);
+    CHECK(clicks == 0);
+}
+
+TEST_CASE("a Slider keeps its horizontal touch drag inside a ScrollArea") {
+    Fixture f(0);
+    auto& s = f.sa.add<wb::Slider>(0, 100, 0);
+    s.layout().preferred.w = 200;  // thumb centres span 8..192
+    f.sa.add<wb::Widget>().layout().preferred.h = 300;
+    f.ctx.update(0);
+    const float y = s.bounds().center().y;
+    ptr(f.ctx, f.win, PointerAction::Down, {8, y}, PointerType::Touch, 1);
+    CHECK(s.value() == doctest::Approx(0));
+    ptr(f.ctx, f.win, PointerAction::Move, {100, y + 3}, PointerType::Touch, 1);
+    CHECK(s.value() == doctest::Approx(50));
+    ptr(f.ctx, f.win, PointerAction::Move, {192, y}, PointerType::Touch, 1);
+    CHECK(s.value() == doctest::Approx(100));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    ptr(f.ctx, f.win, PointerAction::Up, {192, y}, PointerType::Touch, 1);
+}
+
+TEST_CASE("a touch drag on a Slider beyond the vertical slop moves the Slider and does not pan") {
+    Fixture f(0);
+    f.sa.add<wb::Widget>().layout().preferred.h = 50;
+    auto& s = f.sa.add<wb::Slider>(0, 100, 0);
+    s.layout().preferred.w = 200;
+    f.sa.add<wb::Widget>().layout().preferred.h = 300;
+    f.ctx.update(0);
+    const float y = s.bounds().center().y;
+    ptr(f.ctx, f.win, PointerAction::Down, {8, y}, PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Move, {100, y - 30}, PointerType::Touch, 1);
+    CHECK(s.value() == doctest::Approx(50));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    ptr(f.ctx, f.win, PointerAction::Move, {150, y - 60}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    CHECK(s.value() > 70);
+    ptr(f.ctx, f.win, PointerAction::Up, {150, y - 60}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+}
+
+TEST_CASE("the mouse drags the scrollbar thumb proportionally and never drags content") {
+    Fixture f(0);
+    auto& b = f.sa.add<wb::Button>("b");
+    b.layout().preferred.h = 40;
+    int clicks = 0;
+    b.onClick([&] { ++clicks; });
+    f.sa.add<wb::Widget>().layout().preferred.h = 260;  // content 300
+    f.ctx.update(0);
+
+    // Dragging the content with the mouse: no scroll, and the button still clicks.
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 20});
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 0});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 20});
+    ptr(f.ctx, f.win, PointerAction::Up, {50, 20});
+    CHECK(clicks == 1);
+
+    // Track: x 192..198, y 2..98 (96 long). Thumb: max(24, 100 * 100 / 300) = 33.33 long,
+    // so it travels 62.67 for an offset range of 200.
+    const float travel = 96.f - 100.f * 100.f / 300.f;
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 10});  // on the button's x range but the bar
+    CHECK(clicks == 1);
+    CHECK((b.state() & wb::Pressed) == 0);
+    ptr(f.ctx, f.win, PointerAction::Move, {195, 10 + travel / 2});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(100));
+    ptr(f.ctx, f.win, PointerAction::Move, {150, 10 + travel * 2});  // clamped at the end
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(200));
+    ptr(f.ctx, f.win, PointerAction::Move, {195, 10 + travel / 4});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(50));
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 10 + travel / 4});
+    CHECK(clicks == 1);
+    ptr(f.ctx, f.win, PointerAction::Move, {195, 90});  // released: no longer dragging
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(50));
+
+    // Clicking the track below the thumb pages by the viewport minus 16.
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 95});
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 95});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(50 + 84));
+    // Hovering the bar hovers the ScrollArea (thumb:hover).
+    CHECK((f.sa.state() & wb::Hovered) != 0);
+    CHECK(f.ctx.theme().resolve("ScrollArea", "", wb::Hovered, "thumb").background.a == 0xB3);
+}
+
+TEST_CASE("Tab to a clipped child scrolls it into view") {
+    Fixture f;
+    f.ctx.update(0);
+    for (int i = 0; i < 5; ++i) key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.b(4).hasFocus());
+    // The focus ring (2 outside the bounds) is revealed too.
+    CHECK(bottom(f.b(4).bounds()) + 2 == doctest::Approx(bottom(f.sa.bounds())));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(102));
+    // Back up to the first: its top aligns with the viewport top (the ring above it is clamped).
+    for (int i = 0; i < 4; ++i) key(f.ctx, f.win, wb::Key::Tab, true);
+    REQUIRE(f.b(0).hasFocus());
+    CHECK(f.b(0).bounds().y == doctest::Approx(f.sa.bounds().y));
+    // Spatial (arrow) navigation reveals too.
+    key(f.ctx, f.win, wb::Key::Down);
+    key(f.ctx, f.win, wb::Key::Down);
+    key(f.ctx, f.win, wb::Key::Down);
+    REQUIRE(f.b(3).hasFocus());
+    CHECK(bottom(f.b(3).bounds()) + 2 == doctest::Approx(bottom(f.sa.bounds())));
+}
+
+TEST_CASE("scrollIntoView reveals through nested ScrollAreas") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& outer = col.add<wb::ScrollArea>();
+    outer.layout().preferred = wb::Size{200, 100};
+    outer.layout().crossAlign = wb::Align::Start;
+    outer.add<wb::Widget>().layout().preferred.h = 150;
+    auto& inner = outer.add<wb::ScrollArea>();
+    inner.layout().preferred.h = 80;
+    inner.add<wb::Widget>().layout().preferred.h = 200;
+    auto& b = inner.add<wb::Button>("deep");
+    b.layout().preferred.h = 40;
+    outer.add<wb::Widget>().layout().preferred.h = 150;
+    ctx.update(0);
+    b.scrollIntoView();
+    ctx.update(0);
+    CHECK(inner.scrollOffset().y == doctest::Approx(160));
+    const wb::Rect v = b.visibleBounds();
+    CHECK(v.h == doctest::Approx(40));
+    CHECK(bottom(b.bounds()) <= bottom(outer.bounds()) + 0.01f);
+    CHECK(b.bounds().y >= outer.bounds().y - 0.01f);
+}
+
+TEST_CASE("hover follows content moved by scrolling") {
+    Fixture f;
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 20});
+    CHECK((f.b(0).state() & wb::Hovered) != 0);
+    wheel(f.ctx, f.win, {50, 20}, {0, -1});  // offset 48: y 20 is content 68, in b1
+    CHECK((f.b(0).state() & wb::Hovered) == 0);
+    CHECK((f.b(1).state() & wb::Hovered) != 0);
+    f.sa.setScrollOffset({0, 90});  // content 110: b2
+    f.ctx.update(0);
+    CHECK((f.b(1).state() & wb::Hovered) == 0);
+    CHECK((f.b(2).state() & wb::Hovered) != 0);
+    key(f.ctx, f.win, wb::Key::Tab);  // focus b0, scrolling to the top: b0 is under the mouse
+    REQUIRE(f.b(0).hasFocus());
+    CHECK((f.b(0).state() & wb::Hovered) != 0);
+    CHECK((f.b(2).state() & wb::Hovered) == 0);
+}
+
+TEST_CASE("a popup anchored inside a ScrollArea closes when its anchor scrolls out") {
+    Fixture f;
+    auto& pop = f.win.overlay().add<wb::Popup>();
+    pop.add<wb::Label>("tip");
+    int closed = 0;
+    pop.closed.connect([&] { ++closed; });
+    f.ctx.update(0);
+    pop.open(f.b(1));
+    f.ctx.update(0);
+    REQUIRE(pop.isOpen());
+    wheel(f.ctx, f.win, {195, 90}, {0, -1});  // b1 at -8..32: partly visible
+    CHECK(pop.isOpen());
+    CHECK(pop.bounds().y == doctest::Approx(32 + 4));  // it followed its anchor
+    wheel(f.ctx, f.win, {195, 90}, {0, -1});  // b1 at -56..-16: gone
+    CHECK_FALSE(pop.isOpen());
+    CHECK(closed == 1);
+}
+
+TEST_CASE("PageDown and End scroll when they bubble unhandled") {
+    Fixture f;
+    f.ctx.update(0);
+    f.b(0).focus();
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(84));
+    key(f.ctx, f.win, wb::Key::End);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(300));
+    key(f.ctx, f.win, wb::Key::PageUp);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(216));
+    key(f.ctx, f.win, wb::Key::Home);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    CHECK(f.b(0).hasFocus());  // the keys only scroll
+
+    // A focused Slider handles PageDown itself: nothing scrolls.
+    auto& s = f.sa.add<wb::Slider>(0, 100, 50);
+    f.ctx.update(0);
+    s.focus();
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(s.value() == doctest::Approx(40));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+}
+
+TEST_CASE("scrollToChild before the first arrange reveals the child after it") {
+    Fixture f;
+    f.sa.scrollToChild(f.b(7));  // never laid out yet
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    f.ctx.update(0);  // one layout pass: revealed and re-placed in the same arrange
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(220));
+    CHECK(bottom(f.b(7).bounds()) == doctest::Approx(bottom(f.sa.bounds())));
+    CHECK(f.b(6).bounds().y == doctest::Approx(240 - 220));
+    // Applied once: a later layout keeps the user's scroll.
+    wheel(f.ctx, f.win, {50, 50}, {0, 1});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(172));
+    f.sa.invalidateLayout();
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(172));
+}
+
+TEST_CASE("scrollToChild reveals a laid-out child at once") {
+    Fixture f;
+    f.ctx.update(0);
+    f.sa.scrollToChild(f.b(5));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(140));
+    CHECK(bottom(f.b(5).bounds()) == doctest::Approx(100));
+    f.sa.scrollToChild(f.b(1));  // above: aligns its top
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(40));
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(40));
+    CHECK(f.b(1).bounds().y == doctest::Approx(0));
+    // A child taller than the viewport aligns its top.
+    auto& tall = f.sa.add<wb::Widget>();
+    tall.layout().preferred.h = 150;
+    f.ctx.update(0);
+    f.sa.scrollToChild(tall);
+    CHECK(tall.bounds().y == doctest::Approx(0));
+}
+
+TEST_CASE("a scrollToChild request whose child is removed is dropped") {
+    Fixture f;
+    f.sa.scrollToChild(f.b(9));
+    f.b(9).remove();
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    // Not a descendant: ignored.
+    auto& other = f.col.add<wb::Button>("outside");
+    f.sa.scrollToChild(other);
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+}
+
+TEST_CASE("a ScrollArea inside a popup scrolls and reveals on the popup's first open") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 400}});
+    auto& col = win.root().add<wb::Column>();
+    auto& anchor = col.add<wb::Button>("open");
+    anchor.layout().crossAlign = wb::Align::Start;
+    auto& pop = win.overlay().add<wb::Popup>();
+    pop.layout().maxSize.h = 120;
+    auto& sa = pop.add<wb::ScrollArea>();
+    std::vector<wb::Button*> items;
+    for (int i = 0; i < 10; ++i) {
+        auto& b = sa.add<wb::Button>("item");
+        b.layout().preferred.h = 30;
+        items.push_back(&b);
+    }
+    ctx.update(0);
+    sa.scrollToChild(*items[8]);  // the list has never been arranged
+    pop.open(anchor);
+    ctx.update(0);
+    REQUIRE(pop.isOpen());
+    CHECK(pop.bounds().h == doctest::Approx(120));
+    const wb::Rect v = sa.bounds();
+    CHECK(v.h < 120);
+    CHECK(items[8]->bounds().y >= v.y - 0.01f);
+    CHECK(bottom(items[8]->bounds()) == doctest::Approx(bottom(v)));
+    const float before = sa.scrollOffset().y;
+    wheel(ctx, win, v.center(), {0, 1});
+    CHECK(sa.scrollOffset().y == doctest::Approx(before - 48));
+    CHECK(pop.isOpen());
+}
+
+TEST_CASE("scrolled is emitted after layout, never in the middle of an arrange") {
+    Fixture f;
+    f.ctx.update(0);
+    std::vector<float> seen;
+    f.sa.scrolled.connect([&](wb::Vec2 v) {
+        seen.push_back(v.y);
+        // Changing the tree here would invalidate an arrange in progress.
+        f.sa.add<wb::Widget>().layout().preferred.h = 1;
+    });
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0] == doctest::Approx(48));
+    // Removing content re-clamps the offset during the arrange; scrolled follows after it.
+    f.sa.setScrollOffset({0, 300});
+    f.ctx.update(0);
+    REQUIRE(seen.size() == 2);
+    for (int i = 9; i >= 2; --i) f.b(i).remove();
+    f.ctx.update(0);
+    REQUIRE(seen.size() == 3);
+    CHECK(seen[2] == doctest::Approx(f.sa.scrollOffset().y));
+    CHECK(f.sa.scrollOffset().y < 300);
+    // A scrollToChild request applied inside the arrange.
+    f.sa.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    const auto n = seen.size();
+    auto& last = f.sa.add<wb::Button>("late");
+    last.layout().preferred.h = 40;
+    f.sa.scrollToChild(last);
+    f.ctx.update(0);
+    REQUIRE(seen.size() == n + 1);
+    CHECK(seen.back() == doctest::Approx(f.sa.scrollOffset().y));
+    CHECK(f.sa.scrollOffset().y > 0);
+}
+
+TEST_CASE("no scrolled handler runs inside an arrange, whatever changed the offset") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& probe = win.root().add<ArrangeProbe>();
+    auto& sa = probe.add<wb::ScrollArea>();
+    sa.layout().preferred = wb::Size{200, 100};
+    std::vector<wb::Widget*> kids;
+    for (int i = 0; i < 10; ++i) {
+        auto& k = sa.add<wb::Widget>();
+        k.layout().preferred.h = 40;
+        kids.push_back(&k);
+    }
+    int calls = 0;
+    sa.scrolled.connect([&](wb::Vec2) {
+        ++calls;
+        CHECK_FALSE(probe.arranging);
+    });
+    ctx.update(0);
+    sa.scrollToChild(*kids[9]);  // revealed at once (laid out), then again in the arrange
+    ctx.update(0);
+    CHECK(calls == 1);
+    auto& late = sa.add<wb::Widget>();
+    late.layout().preferred.h = 40;
+    sa.scrollToChild(late);  // not laid out: revealed inside the arrange only
+    ctx.update(0);
+    CHECK(calls == 2);
+    for (int i = 9; i >= 1; --i) kids[static_cast<std::size_t>(i)]->remove();  // re-clamp
+    ctx.update(0);
+    CHECK(calls == 3);
+    CHECK(sa.scrollOffset().y == doctest::Approx(0));
+}
+
+TEST_CASE("removing a ScrollArea from its scrolled handler is safe") {
+    Fixture f;
+    f.ctx.update(0);
+    f.sa.scrolled.connect([&](wb::Vec2) { f.sa.remove(); });
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    CHECK(f.col.children().empty());
+    f.ctx.update(0);
+}
+
+TEST_CASE("a ScrollArea measures its content clamped to the available size, so it stretches") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& sa = col.add<wb::ScrollArea>();
+    sa.add<wb::Widget>().layout().preferred = wb::Size{50, 1000};
+    col.add<wb::Widget>().layout().preferred.h = 20;
+    ctx.update(0);
+    CHECK(sa.bounds().h <= 300);
+    CHECK(sa.measure({300, 120}).h == doctest::Approx(120));
+    CHECK(sa.measure({300, 2000}).h == doctest::Approx(1000));
+    CHECK(sa.typeName() == "ScrollArea");
+    CHECK(sa.role() == wb::Role::ScrollArea);
+    CHECK(sa.hitTestVisible());
+    auto& small = col.add<wb::ScrollArea>();
+    small.add<wb::Widget>().layout().preferred = wb::Size{50, 30};
+    small.layout().stretch = 1;
+    ctx.update(0);
+    CHECK(small.measure({300, 300}).h == doctest::Approx(30));
+}
+
+TEST_CASE("a touch tap on the scrollbar strip clicks the row under it") {
+    Fixture f;
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 20}, PointerType::Touch, 1);  // on the thumb
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 20}, PointerType::Touch, 1);
+    CHECK(f.clicks[0] == 1);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 90}, PointerType::Touch, 1);  // on the track
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 90}, PointerType::Touch, 1);
+    CHECK(f.clicks[2] == 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    // A touch drag starting on the strip pans like anywhere else.
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 60}, PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Move, {195, 40}, PointerType::Touch, 1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(20));
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 40}, PointerType::Touch, 1);
+    // The pen, like the mouse, drags the thumb.
+    f.sa.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 10}, PointerType::Pen, 2);
+    ptr(f.ctx, f.win, PointerAction::Move, {195, 20}, PointerType::Pen, 2);
+    CHECK(f.sa.scrollOffset().y > 0);
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 20}, PointerType::Pen, 2);
+    CHECK(f.clicks[0] == 1);
+}
+
+TEST_CASE("setScrollOffset is applied at the next layout, after content added in the same frame") {
+    Fixture f;
+    f.ctx.update(0);
+    for (int i = 0; i < 10; ++i) f.sa.add<wb::Widget>().layout().preferred.h = 40;
+    f.sa.setScrollOffset({0, 500});  // the last layout's content only reaches 300
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(500));
+    CHECK(f.b(0).bounds().y == doctest::Approx(-500));
+    // Still clamped to the new content.
+    f.sa.setScrollOffset({0, 5000});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(700));
+    // Input after the request wins over it.
+    f.sa.setScrollOffset({0, 100});
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{50, 50}, {0, 1}});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(52));
+}
+
+namespace {
+// Consumes pointer Downs only, so the ScrollArea above it never sees where the gesture began.
+struct DownEater : wb::Widget {
+    bool handleEvent(const wb::Event& e) override {
+        auto* p = std::get_if<wb::PointerEvent>(&e);
+        return p && p->action == wb::PointerAction::Down;
+    }
+};
+}  // namespace
+
+TEST_CASE("a pan ended by a nested ScrollArea leaves no stale touch in the outer one") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& outer = col.add<wb::ScrollArea>().setDirections(true, false);
+    outer.layout().preferred = wb::Size{200, 200};
+    outer.layout().crossAlign = wb::Align::Start;
+    auto& row = outer.add<wb::Row>();
+    auto& inner = row.add<wb::ScrollArea>();
+    inner.layout().preferred = wb::Size{150, 100};
+    inner.layout().crossAlign = wb::Align::Start;
+    inner.add<wb::Button>("b").layout().preferred.h = 300;
+    auto& eater = row.add<DownEater>();
+    eater.layout().preferred = wb::Size{100, 100};
+    eater.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    // Finger 7 pans the inner list; the inner one consumes the Up.
+    ptr(ctx, win, PointerAction::Down, {100, 50}, PointerType::Touch, 7);
+    ptr(ctx, win, PointerAction::Move, {100, 20}, PointerType::Touch, 7);
+    CHECK(inner.scrollOffset().y == doctest::Approx(30));
+    ptr(ctx, win, PointerAction::Up, {100, 20}, PointerType::Touch, 7);
+    // The same id lands on a widget that eats the Down: no ScrollArea saw it, so none pans.
+    ptr(ctx, win, PointerAction::Down, {170, 50}, PointerType::Touch, 7);
+    ptr(ctx, win, PointerAction::Move, {60, 50}, PointerType::Touch, 7);  // 40 left of the old Down
+    CHECK(outer.scrollOffset().x == doctest::Approx(0));
+    ptr(ctx, win, PointerAction::Up, {60, 50}, PointerType::Touch, 7);
+}
+
+TEST_CASE("a small viewport still pages by half its size") {
+    Fixture f;
+    f.sa.layout().preferred = wb::Size{200, 12};
+    f.ctx.update(0);
+    f.b(0).focus();
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(6));
+    // The track click uses the same amount (track 2..10 at x 192..198, the thumb fills it).
+    f.sa.layout().preferred = wb::Size{200, 40};
+    f.ctx.update(0);
+    f.sa.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Down, {195, 35});
+    ptr(f.ctx, f.win, PointerAction::Up, {195, 35});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(24));
+}
+
+TEST_CASE("a scroll moves a Button's text with the Button") {
+    Fixture f;
+    f.ctx.update(0);
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    REQUIRE(f.sa.scrollOffset().y == doctest::Approx(wb::ScrollArea::kWheelStep));
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    // Glyph quads of "b1" (MonoTestFont, foreground colour) lie inside b1's content box.
+    const wb::Rect b1 = f.b(1).bounds();
+    const std::uint32_t fg = f.b(1).style().foreground.packABGR();
+    int inside = 0;
+    for (const auto& cmd : dl.commands) {
+        if (cmd.effect == wb::Effect::Solid || cmd.effect == wb::Effect::Shadow) continue;
+        for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i) {
+            const auto& v = dl.vertices[dl.indices[i]];
+            if (v.color == fg && v.pos.y >= b1.y && v.pos.y <= b1.y + b1.h) ++inside;
+        }
+    }
+    CHECK(inside == 2 * 6);  // two glyph quads
+}
+
+TEST_CASE("keyboard focus reveals a child with its focus ring inside the viewport") {
+    Fixture f;
+    f.ctx.update(0);
+    for (int i = 0; i < 5; ++i) key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.b(4).hasFocus());
+    const wb::FocusRing ring = f.b(4).style().focusRing;
+    const float out = ring.offset + ring.width;
+    CHECK(out > 0);
+    CHECK(bottom(f.b(4).bounds()) + out == doctest::Approx(bottom(f.sa.bounds())));
+    for (int i = 0; i < 3; ++i) key(f.ctx, f.win, wb::Key::Tab, true);
+    REQUIRE(f.b(1).hasFocus());
+    CHECK(f.b(1).bounds().y - out == doctest::Approx(f.sa.bounds().y));
+}
+
+TEST_CASE("onScrolled connects a handler and chains") {
+    Fixture f;
+    std::vector<float> seen;
+    wb::ScrollArea& same = f.sa.onScrolled([&](wb::Vec2 o) { seen.push_back(o.y); });
+    CHECK(&same == &f.sa);
+    f.ctx.update(0);
+    wheel(f.ctx, f.win, {50, 50}, {0, -1});
+    CHECK(seen == std::vector<float>{wb::ScrollArea::kWheelStep});
+}

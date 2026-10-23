@@ -30,8 +30,8 @@ struct PointerEvent {
 };
 
 enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End,
-                 Backspace, Delete, A, C, V, X, Z,
-                 Back /* Android back button; extend in 1e */ };
+                 Backspace, Delete, A, C, V, X, Z, PageUp, PageDown,
+                 Back /* Android back button */ };
 
 struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
 
@@ -44,6 +44,17 @@ struct KeyEvent {
 
 struct TextInputEvent { std::string utf8; };
 
+// An input method's composition in progress (the preedit), routed like TextInputEvent to the
+// focused widget. It replaces any earlier composition; an empty utf8 ends it. The composed text
+// arrives as a TextInputEvent when the user commits it. cursor and length are in code points
+// within utf8, as the platform reports them (cursor: the caret, length: the selected run from
+// it); -1 means unset.
+struct TextEditingEvent {
+    std::string utf8;
+    int cursor = -1;
+    int length = -1;
+};
+
 enum class GamepadButton { A, B, X, Y, DPadUp, DPadDown, DPadLeft, DPadRight, Start, Back,
                            LeftShoulder, RightShoulder };
 
@@ -55,6 +66,6 @@ struct GamepadEvent {
 
 struct ScrollEvent { Vec2 pos; Vec2 delta; };
 
-using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent>;
+using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent, TextEditingEvent>;
 
 }  // namespace wb

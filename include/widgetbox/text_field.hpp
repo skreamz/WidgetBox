@@ -1,0 +1,247 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/backend.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/event.hpp"
+#include "widgetbox/font.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
+// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
+// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
+// between clusters); movement is in logical (byte) order. The text scrolls horizontally to keep
+// the caret inside the content box.
+//
+// Text: setText and pasted text have CR, LF and tab turned into spaces, the other control
+// characters (U+0000..U+001F, U+007F..U+009F) dropped and invalid UTF-8 replaced by U+FFFD;
+// typed text (TextInputEvent) is cleaned the same way.
+//
+// Keys (while focused; the shortcut modifier is ctrl or super/Cmd, without alt: ctrl+alt is
+// AltGr, which types text):
+// - Left/Right move one stop (the shortcut: one word), Home/End to the ends; Shift extends the
+//   selection. Without Shift, Left/Right on a selection collapse it to its start/end.
+// - Backspace/Delete remove the selection, else one stop (the shortcut: one word).
+// - Shortcut+A selects all; +C copies, +X cuts and +V pastes through the context's
+//   PlatformBackend clipboard (without a platform none of the three does anything); +Z undoes,
+//   +Shift+Z redoes. Pasting empty text, or exactly the selected text, is no edit (the latter
+//   moves the caret to the selection's end).
+// - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
+// - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
+//   navigates). Gamepad input is not consumed either.
+// Undo keeps kUndoLimit steps; a run of consecutive typed insertions is one step. Any other edit,
+// a caret move or a click ends the run.
+//
+// Pointer:
+// - Mouse and pen: a press puts the caret at the nearest stop and a drag selects. A second press
+//   within kDoubleClickSeconds and kDoubleClickDistance of the first selects the word under it.
+// - Touch never selects (long-press selection is Layer 4). A touch Down is never consumed, so an
+//   enclosing ScrollArea always sees it. When this Down gave the field its focus, the Moves are
+//   not consumed either (an enclosing ScrollArea pans) and the caret goes where the finger lifts,
+//   unless the gesture became a pan. When the field already had focus, the drag moves the caret
+//   and the Moves are consumed. Focus given while focus is not visible (a pointer Down, or
+//   Widget::focus() then) counts as given by the next Down.
+// - Focus by keyboard or gamepad (focus visible) selects all; a click does not.
+//
+// IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
+// selection (at the caret when there is none), underlined, with the caret at the composition's
+// cursor (its end when unset). It is never part of text(), and `changed` never fires for it.
+// textInputArea() reports the caret inside the preedit. An empty composition and a
+// TextInputEvent (the commit, which then replaces the selection as typing does, as an undo step
+// of its own) clear it. Blur and a press in the field abandon it: the preedit is cleared and the
+// platform is told to drop the composition (PlatformBackend::clearComposition). While composing,
+// keys belong to the input method: every key-down is consumed without effect except Tab,
+// Escape, Back, PageUp and PageDown, which bubble as usual. Escape and Back reach the field only
+// when no dismissible popup is open: otherwise the window closes the topmost one first (so
+// Escape while composing in a field inside a dismissible popup closes the popup, and blur then
+// drops the composition). Context::setPlatform ends a composition (an empty TextEditingEvent).
+//
+// While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
+// glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
+// again. The timer is cancelled on blur (including hide, disable and removal) and in the
+// destructor. The selection is filled with the background of the part "selection" (built-in:
+// the theme's primary at alpha 0x66), and the placeholder, while the text is empty, is drawn in
+// the foreground of the part "placeholder" (built-in: textMuted). It accepts text input while
+// enabled and shows the IBeam cursor.
+class TextField : public Widget {
+public:
+    static constexpr float kMinContentWidth = 160;
+    static constexpr double kCaretBlinkSeconds = 0.53;
+    static constexpr double kDoubleClickSeconds = 0.4;
+    static constexpr float kDoubleClickDistance = 4;
+    static constexpr std::size_t kUndoLimit = 64;
+
+    explicit TextField(std::string text = {});
+    ~TextField() override;
+
+    // Cleans the text, puts the caret at the end with no selection, and clears the undo history.
+    // Emits nothing.
+    TextField& setText(std::string text);
+    const std::string& text() const { return text_; }
+    // Shown while the text is empty (default empty).
+    TextField& setPlaceholder(std::string text);
+    const std::string& placeholder() const { return placeholder_; }
+
+    std::size_t caret() const { return caret_; }
+    std::size_t anchor() const { return anchor_; }
+    // Each end is clamped to the text and snapped to the nearest stop at or before it. Emits
+    // nothing.
+    TextField& setSelection(std::size_t anchor, std::size_t caret);
+    TextField& selectAll();
+    // The text between the anchor and the caret.
+    std::string_view selectedText() const;
+
+    // Connects fn to changed.
+    TextField& onChange(std::function<void(const std::string&)> fn) {
+        changed.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to submitted.
+    TextField& onSubmit(std::function<void(const std::string&)> fn) {
+        submitted.connect(std::move(fn));
+        return *this;
+    }
+
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    bool acceptsTextInput() const override { return enabled(); }
+    PlatformBackend::Cursor cursor() const override { return PlatformBackend::Cursor::IBeam; }
+    // The content box and the caret's x in it (after the horizontal scroll; inside the preedit
+    // while composing).
+    std::optional<TextInputArea> textInputArea() const override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "TextField"; }
+    Role role() const override { return Role::TextField; }
+
+    // Fires with the new text after each user edit (typing, deletion, cut, paste, undo, redo),
+    // never from setText.
+    Signal<const std::string&> changed;
+    // Fires with the text when Enter is pressed.
+    Signal<const std::string&> submitted;
+
+protected:
+    void paintContent(Painter& p) override;
+    void focusChanged(bool gained) override;
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    struct Snapshot {
+        std::string text;
+        std::size_t anchor, caret;
+    };
+    enum class EditKind { Idle, Typing, Other };
+
+    // Caret stops for the current text, cached per (provider, text, family, size, scale).
+    const std::vector<CaretStop>& stops() const;
+    // The text as shown: text_, with the selection replaced by the preedit while composing.
+    std::string displayText() const;
+    // Caret stops for displayText() (stops() while not composing).
+    const std::vector<CaretStop>& displayStops() const;
+    // The caret's x in displayText() (inside the preedit while composing).
+    float caretDisplayX() const;
+    // Clears the preedit (a no-op without one).
+    void clearPreedit();
+    // With a preedit: tells the platform to drop the composition (PlatformBackend::
+    // clearComposition, a throw swallowed), then clears the preedit.
+    void abandonComposition();
+    // The index of the stop at byte b (b must be a stop), or of the last stop before it.
+    std::size_t stopIndex(std::size_t byte) const;
+    float stopX(std::size_t byte) const;
+    std::size_t snapBack(std::size_t byte) const;
+    std::size_t snapForward(std::size_t byte) const;
+    // The stop nearest to window x.
+    std::size_t stopAtX(float x) const;
+    std::size_t wordLeft(std::size_t byte) const;
+    std::size_t wordRight(std::size_t byte) const;
+    void selectWordAt(std::size_t byte);
+    float scale() const;
+    float lineHeight() const;
+    Rect contentBox() const { return bounds().inset(style().padding); }
+
+    // Moves the caret (keeping the anchor when extending), ends the typing run and restarts the
+    // blink.
+    void moveCaret(std::size_t to, bool extend);
+    // Replaces the selection with `insert` (already clean), recording undo as `kind`, then emits
+    // changed. Returns false when nothing changed.
+    bool replaceSelection(std::string_view insert, EditKind kind);
+    void pushUndo(EditKind kind);
+    void restore(const Snapshot& s);
+    void undo();
+    void redo();
+    void copy();
+    void emitChanged();
+    void ensureCaretVisible();
+    void restartBlink();
+    void stopBlink();
+    bool handleKey(const KeyEvent& k);
+    bool handlePointer(const PointerEvent& p);
+
+    std::string text_;
+    std::string placeholder_;
+    std::size_t caret_ = 0, anchor_ = 0;
+    float scrollX_ = 0;
+
+    std::vector<Snapshot> undo_, redo_;
+    EditKind lastEdit_ = EditKind::Idle;
+
+    struct StopCache {
+        const FontProvider* provider = nullptr;
+        std::uint64_t textRevision = 0;
+        std::string family;
+        float size = 0, scale = 0;
+        bool valid = false;
+        std::vector<CaretStop> stops;
+    };
+    mutable StopCache cache_;
+    std::uint64_t textRevision_ = 1;
+
+    // The IME composition in progress (empty: none), and the caret in it as a byte offset.
+    std::string preedit_;
+    std::size_t preeditCursor_ = 0;
+    // displayStops()' cache while composing, keyed on the display string itself.
+    struct DisplayCache {
+        const FontProvider* provider = nullptr;
+        std::string text, family;
+        float size = 0, scale = 0;
+        bool valid = false;
+        std::vector<CaretStop> stops;
+    };
+    mutable DisplayCache displayCache_;
+
+    TimerId blinkTimer_ = TimerId::Invalid;
+    bool caretOn_ = true;
+
+    // The drag in progress (mouse or pen: selects; touch: moves the caret).
+    bool dragging_ = false;
+    PointerType dragType_ = PointerType::Mouse;
+    std::uint64_t dragId_ = 0;
+    // The last mouse or pen press, for double-click detection (time from Context::time()).
+    std::optional<double> lastPressTime_;
+    Vec2 lastPressPos_{};
+    // Ruling N4: set by focusChanged(true) only while focus is not visible (focus given by a
+    // pointer Down, or programmatically then), read and cleared by the next pointer Down, and
+    // cleared by any other event and by blur.
+    bool focusedByThisDown_ = false;
+    // A touch whose Down focused the field: the caret goes where it lifts (cleared by Cancel).
+    bool tapPending_ = false;
+    PointerType tapType_ = PointerType::Touch;
+    std::uint64_t tapId_ = 0;
+};
+
+}  // namespace wb

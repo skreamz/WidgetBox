@@ -1,0 +1,106 @@
+#include "widgetbox/widgets.hpp"
+
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <vector>
+
+#include "widget_text.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+
+namespace wb {
+
+namespace {
+constexpr float kIndicator = 16;  // the indicator's width and height
+constexpr float kGap = 8;         // between the indicator and the text
+constexpr float kDot = 6;         // a checked Radio's dot diameter
+
+constexpr std::array<std::string_view, 1> kParts{"indicator"};
+
+Rect indicatorBox(Rect content) {
+    return {content.x, content.y + (content.h - kIndicator) * 0.5f, kIndicator, kIndicator};
+}
+}  // namespace
+
+namespace detail {
+
+std::span<const std::string_view> Toggle::styleParts() const { return kParts; }
+
+void Toggle::setTextImpl(std::string t) {
+    text_ = std::move(t);
+    invalidateLayout();
+    invalidatePaint();
+}
+
+Size Toggle::measure(Size) {
+    const Insets pad = style().padding;
+    const Size t = measureText(*this, text_, {});
+    return {kIndicator + kGap + t.w + pad.left + pad.right, std::max(kIndicator, t.h) + pad.top + pad.bottom};
+}
+
+void Toggle::paintContent(Painter& p) {
+    const Rect content = bounds().inset(style().padding);
+    const Style& part = partStyle(0);
+    const Rect box = indicatorBox(content);
+    if (part.background.a > 0) p.fillRoundedRect(box, part.radius, part.background);
+    if (part.border.a > 0 && part.borderWidth > 0) p.strokeRoundedRect(box, part.radius, part.borderWidth, part.border);
+    if (checked()) paintIndicator(p, box, part);
+    const float x = content.x + kIndicator + kGap;
+    paintText(p, *this, text_, {x, content.y, std::max(0.f, content.x + content.w - x), content.h},
+              style().foreground, {});
+}
+
+}  // namespace detail
+
+Checkbox::Checkbox(std::string text, bool checked) : Toggle(std::move(text)) { setCheckedState(checked); }
+
+void Checkbox::activate() {
+    const bool next = !checked();
+    setCheckedState(next);
+    toggled.emit(next);
+}
+
+void Checkbox::paintIndicator(Painter& p, Rect box, const Style& part) {
+    const Vec2 pts[] = {{box.x + 4, box.y + 8.5f}, {box.x + 7, box.y + 11.5f}, {box.x + 12, box.y + 5}};
+    p.strokePolyline(pts, 2, part.foreground);
+}
+
+Radio::Radio(std::string text, bool checked) : Toggle(std::move(text)) { setCheckedState(checked); }
+
+std::vector<Radio*> Radio::checkedSiblings() const {
+    std::vector<Radio*> out;
+    if (!parent()) return out;
+    for (const auto& c : parent()->children())
+        if (auto* r = dynamic_cast<Radio*>(c.get()); r && r != this && r->checked()) out.push_back(r);
+    return out;
+}
+
+Radio& Radio::setChecked(bool on) {
+    if (on)
+        for (Radio* other : checkedSiblings()) other->setCheckedState(false);
+    setCheckedState(on);
+    return *this;
+}
+
+void Radio::activate() {
+    if (checked()) return;
+    // Handlers may remove radios: the removals wait for this scope, so the pointers stay valid.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    const std::vector<Radio*> others = checkedSiblings();
+    for (Radio* other : others) other->setCheckedState(false);
+    setCheckedState(true);
+    // A handler may check a radio again (unchecking this one): each signal reports the state
+    // as it still is when its turn comes.
+    for (Radio* other : others)
+        if (!other->checked()) other->toggled.emit(false);
+    if (checked()) toggled.emit(true);
+}
+
+void Radio::paintIndicator(Painter& p, Rect box, const Style& part) {
+    const float o = (kIndicator - kDot) * 0.5f;
+    p.fillRoundedRect({box.x + o, box.y + o, kDot, kDot}, kDot * 0.5f, part.foreground);
+}
+
+}  // namespace wb

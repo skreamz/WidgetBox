@@ -12,6 +12,7 @@ namespace {
 bool badSize(float size, float scale) {
     return !std::isfinite(size) || size <= 0 || !std::isfinite(scale) || scale <= 0;
 }
+constexpr float kTabCells = 4;  // tab stops every four cells
 }  // namespace
 
 FontMetrics MonoTestFont::metrics(std::string_view, float size, float scale) {
@@ -43,11 +44,12 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
             std::size_t at = i;
             const char32_t cp = detail::decodeUtf8(utf8.substr(0, para.end), i);
             const bool tab = cp == U'\t';
-            const float advance = tab ? 4 * cell : detail::isControl(cp) ? 0.0f : cell;
-            cs.push_back({static_cast<std::uint32_t>(at), advance, cp == U' ' || tab});
+            const float advance = detail::isControl(cp) ? 0.0f : cell;  // a tab's is set per line
+            cs.push_back({static_cast<std::uint32_t>(at), advance, cp == U' ' || tab, tab});
         }
-        for (auto ln : detail::breakLines(cs, opts.maxWidth, opts.wrap)) {
-            std::span<const detail::Cluster> line(cs.data() + ln.first, ln.last - ln.first);
+        for (auto ln : detail::breakLines(cs, opts.maxWidth, opts.wrap, kTabCells * cell)) {
+            std::span<detail::Cluster> line(cs.data() + ln.first, ln.last - ln.first);
+            detail::setTabAdvances(line, kTabCells * cell);
             std::size_t keep = line.size();
             float width = ln.width;
             bool ellipsis = false;
@@ -75,6 +77,20 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
     }
     run.size = {maxW, y};
     return run;
+}
+
+std::vector<CaretStop> MonoTestFont::caretStops(std::string_view utf8, std::string_view, float size, float scale) {
+    const bool bad = badSize(size, scale);
+    const float cell = bad ? 0.0f : 0.6f * size;
+    std::vector<CaretStop> out;
+    float x = 0;
+    for (std::size_t i = 0; i < utf8.size();) {
+        out.push_back({static_cast<std::uint32_t>(i), x});
+        const char32_t cp = detail::decodeUtf8(utf8, i);
+        x += cp == U'\t' ? detail::tabAdvance(x, kTabCells * cell) : detail::isControl(cp) ? 0.0f : cell;
+    }
+    out.push_back({static_cast<std::uint32_t>(utf8.size()), x});
+    return out;
 }
 
 }  // namespace wb

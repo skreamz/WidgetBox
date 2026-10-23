@@ -275,3 +275,83 @@ TEST_CASE("userScale and dpiScale ignore denormal and out-of-range values") {
     w.setDpiScale(64); CHECK(w.dpiScale() == 64);
     CHECK(std::isfinite(w.layoutSize().w));
 }
+
+TEST_CASE("preferred width alone measures height for that width") {
+    const float inf = std::numeric_limits<float>::infinity();
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,400}});
+    auto& col = w.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("The quick brown fox jumps over");  // 30 characters, 252 wide
+    l.setWrap(true);
+    l.layout().preferred.w = 100;
+    l.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(l.bounds().w == 100);
+    CHECK(l.bounds().h == doctest::Approx(l.measure({100, inf}).h));
+    CHECK(l.bounds().h > 16.8f * 2);  // wrapped at 100, not 300
+    // Preferred is a preference, not a cap: under the default Align::Fill the width is the column's.
+    l.layout().crossAlign = wb::Align::Fill;
+    ctx.update(0);
+    CHECK(l.bounds().w == 300);
+}
+
+TEST_CASE("preferred height alone keeps the measured width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,400}});
+    auto& col = w.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("Hello");
+    l.layout().preferred.h = 50;
+    l.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(l.bounds().w == doctest::Approx(l.measure({300, 50}).w));
+    CHECK(l.bounds().w == doctest::Approx(5 * 8.4f));
+    CHECK(l.bounds().h == 50);
+}
+
+TEST_CASE("preferred from a Size still sets both axes") {
+    struct Counter : wb::Widget {
+        int measures = 0;
+        wb::Size measure(wb::Size) override { ++measures; return {7, 7}; }
+    };
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,400}});
+    auto& col = w.root().add<wb::Column>();
+    auto& c = col.add<Counter>();
+    c.layout().preferred = wb::Size{30, 40};
+    c.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(c.bounds().w == 30);
+    CHECK(c.bounds().h == 40);
+    CHECK(c.measures == 0);  // both axes set: never measured
+    c.layout().preferred = {};
+    ctx.update(0);
+    CHECK(c.bounds().w == 7);
+}
+
+TEST_CASE("a Row measures a preferred-width child's height at its arranged width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,400}});
+    auto& row = w.root().add<wb::Row>();
+    auto& l = row.add<wb::Label>("The quick brown fox jumps over");
+    l.setWrap(true);
+    l.layout().preferred.w = 100;
+    l.layout().stretch = 1;
+    l.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(l.bounds().w == 300);
+    CHECK(l.bounds().h == doctest::Approx(16.8));  // one line at 300, not three at 100
+}
+
+TEST_CASE("a Grid row honours a preferred height alone and measures the other axis") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,300}});
+    auto& g = w.root().add<wb::Grid>();
+    g.setColumns({1});
+    auto& a = g.add<Fixed>(wb::Size{10, 20});
+    a.layout().preferred.h = 40;  // the row is 40 high
+    auto& b = g.add<Fixed>(wb::Size{10, 25});
+    b.layout().gridRow = 1;
+    b.layout().preferred.w = 77;  // the height is still measured: 25
+    auto& c = g.add<Fixed>(wb::Size{10, 10});
+    c.layout().gridRow = 2;
+    ctx.update(0);
+    CHECK(a.bounds().h == 40);
+    CHECK(b.bounds().y == 40);
+    CHECK(b.bounds().h == 25);
+    CHECK(c.bounds().y == 65);
+}

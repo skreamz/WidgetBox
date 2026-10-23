@@ -97,6 +97,19 @@ public:
     // destroyed or its window going away), where Window swallows it. The default does nothing, so
     // custom backends still compile.
     virtual void setTextInput(WindowId, bool /*active*/) {}
+    // Where text input happens in the window (the caret rectangle), so the input method can
+    // place its candidate list and the phone can keep the field above the on-screen keyboard.
+    // `areaLogical` is the focused field's content box, window-relative in platform logical
+    // units; `cursorOffset` is the caret's x relative to areaLogical.x, in the same units. Window
+    // calls it after layout while text input is active, when text input has just started and
+    // whenever the rect or the caret moved by more than 0.5 logical units. An unknown window id
+    // must be ignored. A throw propagates out of Context::update. The default does nothing.
+    virtual void setTextInputArea(WindowId, Rect /*areaLogical*/, float /*cursorOffset*/) {}
+    // Drops the input method's composition in progress on a window (the user moved focus away
+    // or pressed elsewhere in the field), so the platform sends no more of it. TextField calls it
+    // when it abandons a non-empty preedit; a throw is swallowed. An unknown window id must be
+    // ignored. The default does nothing.
+    virtual void clearComposition(WindowId) {}
 };
 
 }  // namespace wb

@@ -393,6 +393,23 @@ public:
     // shows a hidden keyboard again, also when SDL stopped text input itself (Android stops it
     // when the user closes the keyboard with Back).
     void setTextInput(WindowId id, bool active) override;
+    // Calls SDL_SetTextInputArea on the window mapped to `id` (ignores unknown ids), with the
+    // logical rect and cursor offset converted by the window's cached factor (the inverse of
+    // toLogical): x and y floored, w and h ceiled, the cursor rounded.
+    //
+    // IME composition: SDL_EVENT_TEXT_EDITING becomes TextEditingEvent, which TextField draws
+    // inline. wb::App sets SDL_HINT_IME_IMPLEMENTED_UI to "composition" before SDL_Init, so the
+    // OS draws only the candidate list. That SDL_SetHint replaces a value the host set earlier
+    // with SDL_SetHint; the SDL_IME_IMPLEMENTED_UI environment variable still wins. An embedded
+    // host that wants inline composition sets SDL_HINT_IME_IMPLEMENTED_UI=composition itself
+    // before SDL_Init; without it the OS draws the composition and the committed text still
+    // arrives as TextInputEvent. How far the hint applies depends on the platform: Windows
+    // honours it fully; on X11 and Wayland it depends on the IME framework (IBus, Fcitx, the
+    // compositor's text-input protocol); on Android and iOS the soft keyboard decides whether
+    // and how composition is reported.
+    void setTextInputArea(WindowId id, Rect areaLogical, float cursorOffset) override;
+    // SDL_ClearComposition on the window mapped to `id`; ignores unknown ids.
+    void clearComposition(WindowId id) override;
 
     // A thread-safe callable that pushes one wake event unless one is already pending. It runs
     // on the posting thread with no Context lock held, so it calls no Context method other than

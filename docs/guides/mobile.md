@@ -192,9 +192,11 @@ Handle both. iOS has no Back, and on the desktop the system action does nothing.
 A widget that takes text returns true from `Widget::acceptsTextInput()`. When focus moves to such a widget, the Context starts the platform's text input (`SDL_StartTextInput`), which shows the on-screen keyboard on a phone. When focus moves to a widget that does not take text, or the widget goes away, the Context stops it again.
 
 - Text arrives as `TextInputEvent`s, possibly a few characters at a time.
-- The user can close the keyboard while the field keeps focus (on Android, Back with the keyboard up). A tap on the focused field asks for text input again, which brings the keyboard back. A Back that closes the keyboard is normally taken by the keyboard itself. If one does reach the app, the focused field sees it first.
+- The user can close the keyboard while the field keeps focus (on Android, Back with the keyboard up). A tap on the focused field asks for text input again, which brings the keyboard back. A Back that closes the keyboard is normally taken by the keyboard itself. If one does reach the app, it first closes the topmost open dismissible popup (a Dropdown list, for example), if any, before the focused field sees it; otherwise the focused field sees it first.
 - Return false for keys you do not use, so Back still reaches `backRequested`.
-- The caret rectangle (`SDL_SetTextInputArea`, which lets the IME place itself) comes with TextField in 1e.
+- `wb::TextField` is such a widget. It does not consume Back, so Back still reaches `backRequested` when the keyboard is closed.
+- **Caret rectangle.** After each layout while text input is active, the Context asks the focused widget (only that one) for `Widget::textInputArea()`: the content box and the caret's x, in layout units. It sends them, scaled to platform logical units, through `PlatformBackend::setTextInputArea`, which the SDL platform passes on as `SDL_SetTextInputArea` in window coordinates. The IME uses it to place its candidate list next to the caret, and the system to know where the text is. It is sent when text input starts and again whenever the rect or the caret moves by more than half a logical unit (typing, caret moves, scrolling, layout changes). A custom text widget returns its own area from `textInputArea()`; with none, nothing is sent.
+- **Composition.** An input method's text in progress (the preedit, for example Japanese kana before conversion) arrives as `TextEditingEvent`s; the committed text still arrives as a `TextInputEvent`. TextField draws the preedit inline, underlined, and never puts it in `text()`. `wb::App` asks SDL for this (`SDL_HINT_IME_IMPLEMENTED_UI=composition`, so the OS draws only the candidate list); an embedded host sets that hint itself before `SDL_Init`, or the OS draws the composition. The App's `SDL_SetHint` replaces a value the host set earlier with `SDL_SetHint`; the `SDL_IME_IMPLEMENTED_UI` environment variable still wins. How much the hint does depends on the platform: Windows honours it fully, on X11 and Wayland it depends on the IME framework, and on Android and iOS the soft keyboard decides whether it reports a composition at all (many keyboards commit word by word instead). While composing, TextField leaves the keys to the input method, and moving focus away or pressing in the field drops the composition.
 - Scrolling the focused field above the keyboard is Layer 4.
 
 ## 8. Running the smoke tests locally
@@ -241,7 +243,7 @@ tools/mobile/ios_smoke.sh <path>/widgetbox_mobile_smoke.app org.widgetbox.mobile
 simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator or a device before a release. Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
 
 1. **Tap:** tap "Tap" and look for `WB_SMOKE tap`.
-2. **Keyboard:** tap the text probe below it. The keyboard appears (`keyboard=1`). Close it with the keyboard's own dismiss key, if it has one (`keyboard=0`), then tap the probe again (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
+2. **Keyboard:** tap the text field below it. The keyboard appears (`keyboard=1`). Close it with the keyboard's own dismiss key, if it has one (`keyboard=0`), then tap the text field again (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
 3. **Rotation:** rotate to landscape. The layout follows, and a `size=` line with width greater than height appears with new `safe=` insets. Rotate back.
 4. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
 
@@ -251,7 +253,7 @@ Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 
 - gestures and momentum scrolling
 - per-widget safe-area insets and backgrounds that bleed under the notch
-- keyboard avoidance (scrolling the focused field above the keyboard) and IME polish (the caret rectangle itself comes with TextField in 1e)
+- keyboard avoidance (scrolling the focused field above the keyboard) and IME polish (the caret rectangle and inline composition are already in Layer 1)
 - a launcher icon, store signing and store-ready packaging
 - pausing the display while idle, and trimming caches on `LowMemory`
 - possibly an SDL main-callbacks entry point (`App::iterate(false)` is ready for it)

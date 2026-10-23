@@ -4,8 +4,10 @@
 #include <iterator>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/popup.hpp"
 
 namespace wb {
 
@@ -62,21 +64,27 @@ void Window::routeEvent(const Event& e) {
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             ScrollEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
-            if (Widget* t = enabledOrNull(hitTest(scaled.pos))) dispatch(t, scaled);
+            hideTooltip();
+            if (Widget* t = enabledOrNull(hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */)) dispatch(t, scaled);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }
     }, e);
 }
 
-Widget* Window::hitTest(Vec2 p) const { return hitTest(*rootPtr_, p); }
+// The overlay first: it is not hit-test visible, so where no popup is, the root is tested.
+Widget* Window::hitTest(Vec2 p, PointerType type) const {
+    if (Widget* hit = hitTest(*overlayPtr_, p, type)) return hit;
+    return hitTest(*rootPtr_, p, type);
+}
 
 // The topmost widget containing p: children last-to-first, then the widget itself.
-Widget* Window::hitTest(Widget& w, Vec2 p) {
+Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
     if (!w.visible_) return nullptr;  // nothing under a hidden widget is hit
     if (w.clipsChildren() && !w.bounds_.contains(p)) return nullptr;
+    if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
     for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
-        if (Widget* hit = hitTest(**it, p)) return hit;
+        if (Widget* hit = hitTest(**it, p, type)) return hit;
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 
@@ -99,6 +107,14 @@ void Window::setHover(Widget* w, PointerKey k) {
     if (hover_) hover_->setStateFlag(Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(Hovered, true);
+    if (k.type != PointerType::Touch && ctx_->platform_) {
+        try {
+            ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
+        } catch (...) {
+            // Cosmetic, and reached from the destruction path: never propagates.
+        }
+    }
+    hoverChangedForTooltip(w, k);
 }
 
 bool Window::mayHover(PointerKey k) const {
@@ -108,6 +124,43 @@ bool Window::mayHover(PointerKey k) const {
     });
 }
 
+void Window::refreshHover() {
+    if (!hoverDirty_ || layoutDirty_) return;  // with layout pending, refresh after it runs
+    hoverDirty_ = false;
+    if (!hoverPos_) return;
+    const PointerKey key = hoverPos_->key;
+    if (hoverOwner_ && hoverOwner_->type == PointerType::Touch) return;
+    // Any entry, live or dropped: a dropped capture ignores the pointer until its next Down,
+    // and so does the refresh.
+    if (findCapture(key) != captures_.end()) return;
+    if (!mayHover(key)) return;
+    setHover(enabledOrNull(hitTest(hoverPos_->pos, key.type)), key);
+}
+
+bool Window::transferCapture(Widget& to, const PointerEvent& e) {
+    const PointerKey key{e.type, e.pointerId};
+    auto cap = findCapture(key);
+    if (cap == captures_.end() || !cap->widget || !within(cap->widget, to)) return false;
+    Context::DispatchGuard guard(*ctx_);  // the Cancel handler is user code
+    Widget* old = std::exchange(cap->widget, &to);
+    cap->primary = false;  // the gesture is no longer a click
+    if (old != &to) refreshPressed(*old);
+    refreshPressed(to);
+    if (mayHover(key)) setHover(to.visibleBounds().contains(e.pos) ? &to : nullptr, key);
+    if (old != &to) {
+        PointerEvent cancel = e;
+        cancel.action = PointerAction::Cancel;
+        old->handleEvent(cancel);  // the old capturer only: no bubbling
+    }
+    return true;
+}
+
+bool Window::capturedBy(const Widget& w, const PointerEvent& e) const {
+    const PointerKey key{e.type, e.pointerId};
+    return std::any_of(captures_.begin(), captures_.end(),
+                       [&](const PointerCapture& c) { return c.pointer == key && c.widget == &w; });
+}
+
 void Window::refreshPressed(Widget& w) {
     bool pressed = std::any_of(captures_.begin(), captures_.end(),
                                [&](const PointerCapture& c) { return c.widget == &w; });
@@ -115,12 +168,42 @@ void Window::refreshPressed(Widget& w) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
+    // A tooltip source going away hides the tooltip and cancels its timer.
+    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
+    if (within(tooltipSource_, w)) hideTooltip();
     if (within(hover_, w)) setHover(nullptr, {});  // clears the owner too
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
     }
+    // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
+    // disabled open popup can still be dismissed.
+    auto gone = [&](const Widget* p) {
+        if (!within(p, w)) return false;
+        if (silent) return true;
+        for (const Widget* x = p; x; x = x->parent_)
+            if (!x->visible_ || x->dying_) return true;
+        return false;
+    };
+    // A purged popup is closed (isOpen() means "on the stack") and hidden, so showing an
+    // ancestor again does not bring it back. No user code runs: `closed` is not emitted. The
+    // silent (destructor) path writes nothing, since the popup may be partly destroyed.
+    std::erase_if(popups_, [&](Popup* p) {
+        if (!gone(p)) return false;
+        if (!silent) {
+            p->open_ = false;
+            if (p->visible_) {
+                p->visible_ = false;
+                p->invalidateLayout();
+            }
+        }
+        return true;
+    });
+    std::erase_if(autoClose_, gone);
+    // A destroyed widget's afterLayout() request goes with it. A hidden or disabled one keeps it.
+    if (silent) std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
     if (within(focused_, w)) {
         if (!silent) {
             setFocus(nullptr);
@@ -135,12 +218,22 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
 }
 
 void Window::routePointer(const PointerEvent& e) {
+    struct Routing {
+        int& depth;
+        explicit Routing(int& d) : depth(d) { ++depth; }
+        ~Routing() { --depth; }
+    } routing{pointerRouting_};
     const bool touch = e.type == PointerType::Touch;
     const PointerKey key{e.type, e.pointerId};
     auto cap = findCapture(key);
+    // The mouse or pen position that hover refresh re-hit-tests after a layout change.
+    if (!touch && (e.action == PointerAction::Down || e.action == PointerAction::Move ||
+                   e.action == PointerAction::Up))
+        hoverPos_ = HoverPos{key, e.pos};
 
     switch (e.action) {
     case PointerAction::Down: {
+        hideTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
         const std::uint32_t bit = buttonBit(e.button);
         if (cap != captures_.end()) {
@@ -156,7 +249,14 @@ void Window::routePointer(const PointerEvent& e) {
             captures_.erase(cap);
             if (old) refreshPressed(*old);
         }
-        Widget* target = enabledOrNull(hitTest(e.pos));
+        // Light dismiss: a press outside the topmost dismissible popup only closes it.
+        if (Popup* dismissed = popupDismissedAt(e.pos)) {
+            // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
+            captures_.push_back({key, nullptr, bit, false});
+            dismissed->close();
+            return;
+        }
+        Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if ((target || !touch) && mayHover(key)) setHover(target, key);
         if (!target) return;
         captures_.push_back({key, target, bit, e.button == 0});
@@ -180,11 +280,11 @@ void Window::routePointer(const PointerEvent& e) {
             Widget* c = cap->widget;
             if (!c) return;
             // While captured, hover only applies to the capturer.
-            if (mayHover(key)) setHover(c->bounds().contains(e.pos) ? c : nullptr, key);
+            if (mayHover(key)) setHover(c->visibleBounds().contains(e.pos) ? c : nullptr, key);
             dispatch(c, e);
             return;
         }
-        Widget* target = enabledOrNull(hitTest(e.pos));
+        Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if (!touch && mayHover(key)) setHover(target, key);
         if (target) dispatch(target, e);
         return;
@@ -193,7 +293,7 @@ void Window::routePointer(const PointerEvent& e) {
     case PointerAction::Cancel: {
         if (cap == captures_.end()) {
             if (e.action == PointerAction::Cancel) return;
-            Widget* target = enabledOrNull(hitTest(e.pos));
+            Widget* target = enabledOrNull(hitTest(e.pos, e.type));
             if (!touch && mayHover(key)) setHover(target, key);
             if (target) dispatch(target, e);
             return;
@@ -209,28 +309,29 @@ void Window::routePointer(const PointerEvent& e) {
             return;
         }
         dispatch(c, e);
-        // Handlers cannot add or erase captures, but hiding or disabling may have dropped this one.
+        // Handlers cannot add or erase captures, but hiding or disabling may have dropped this
+        // one, and capturePointer may have moved it to an ancestor.
         cap = findCapture(key);
-        bool stillCaptured = cap->widget == c;
+        Widget* now = cap->widget;
+        bool stillCaptured = now == c;
         if (stillCaptured && e.action == PointerAction::Up && e.button == 0)
-            cap->primaryInside = c->bounds().contains(e.pos);
+            cap->primaryInside = c->visibleBounds().contains(e.pos);
         cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
         if (cap->buttons) return;  // other buttons are still held: the capture continues
         const bool click = cap->primary && cap->primaryInside;
         captures_.erase(cap);
-        if (stillCaptured) {
-            refreshPressed(*c);
-            if (e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
-                c->activate();
-        }
+        if (now) refreshPressed(*now);
+        if (stillCaptured && e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
+            c->activate();
         if (touch) {
             if (hoverOwner_ == key) setHover(nullptr, key);
         } else if (mayHover(key)) {
-            setHover(enabledOrNull(hitTest(e.pos)), key);
+            setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
         }
         return;
     }
     case PointerAction::Leave:
+        if (hoverPos_ && hoverPos_->key == key) hoverPos_.reset();
         if (hoverOwner_ == key) setHover(nullptr, key);
         return;
     }

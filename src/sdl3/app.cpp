@@ -191,6 +191,8 @@ struct App::Impl {
     // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
+    // TextField draws the composition inline; the OS draws only the candidate list.
+    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) throwSdlError();
     sdlUp = true;
     platform = std::make_unique<sdl3::Platform>();

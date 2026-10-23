@@ -55,6 +55,10 @@ This is **Layer 1e-2**. It requires **1e-1** (`2026-10-23-layer1e-widgets.md`) t
     - Whitespace is space, tab, CR and LF. Comments are `/* ... */` and `// ...` to the end of the line.
     - An identifier is `[A-Za-z_][A-Za-z0-9_-]*`. A number is `-?[0-9]+(\.[0-9]+)?`, with no exponent and no units: every length is layout units. A percent is a number followed by `%`.
     - A colour is `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `white`, `black` or `transparent`.
+    - **Colour functions**, usable anywhere a colour is, `@tokens` included:
+      - `mix(a, b, p%)` is `lerp(a, b, p / 100)`.
+      - `alpha(c, p%)` is `c` with its alpha **replaced** by `round(p / 100 * 255)` (half away from zero). So `alpha($text-muted, 50%)` has alpha 0x80, `70%` gives 0xB3 and `20%` gives 0x33, which are exactly the 1e-1 built-in alphas.
+    - A percent converts to a float as `float(n) / 100.0f`, where n is the parsed number. Division is correctly rounded, so `6%` equals the C++ literal `0.06f`, and `12%` equals `0.12f`.
     - A string is `"..."` with the escapes `\"` and `\\`.
   - **Statements**, in file order:
     ```
@@ -78,7 +82,7 @@ This is **Layer 1e-2**. It requires **1e-1** (`2026-10-23-layer1e-widgets.md`) t
 
     | Property | Value | Style field |
     |---|---|---|
-    | `background`, `color`, `border-color` | colour, `mix(c1, c2, p%)` (absolute), or `mix(c, p%)` (relative: `backgroundMix`/`foregroundMix`/`borderMix`) | background / foreground / border |
+    | `background`, `color`, `border-color` | colour, `mix(c1, c2, p%)` (absolute), `alpha(c, p%)` (absolute), or `mix(c, p%)` (relative: `backgroundMix`/`foregroundMix`/`borderMix`) | background / foreground / border |
     | `border-width`, `radius`, `font-size` | number | borderWidth / radius / fontSize |
     | `transition` | number (seconds) | transitionSeconds |
     | `padding` | 1, 2 or 4 numbers in CSS order (top right bottom left) | padding (converted to `Insets{left, top, right, bottom}`) |
@@ -118,9 +122,14 @@ This is **Layer 1e-2**. It requires **1e-1** (`2026-10-23-layer1e-widgets.md`) t
   - Limits: each side is at most 16384 px and the area at most 64 M px. A larger, empty or corrupt image gives nullopt.
   - The host loader callback is `ThemeFileOptions::loadImage`, which replaces decoding for theme images.
 - **The example themes are also golden tests.**
-  - `examples/theme_switcher/themes/widgets.wbtheme` spells out every built-in rule in the file syntax, using the custom tokens `hover-tint` and `hover-amount`.
+  - `examples/theme_switcher/themes/widgets.wbtheme` spells out every built-in rule in the file syntax, using the custom tokens `hover-tint`, `hover-amount`, `press-tint` and `press-amount`.
   - `dark.wbtheme` and `light.wbtheme` set the tokens and import it.
   - A core test proves that they resolve exactly like `themes::dark()`/`light()` plus the example's two Label rules. The built-ins themselves stay C++, so startup parses nothing.
+  - **What makes the golden test passable:**
+    - The rules are written in the same order as `addRules` in `themes_builtin.cpp`, because equal specificities tie by order.
+    - Token colours with a replaced alpha use `alpha(...)`: `ScrollArea::thumb` at 50 % and 70 %, the `DropdownItem` hover and focus at 20 %, and `TextField::selection` (`alpha($primary, 40%)`, exactly 0x66).
+    - The grammar has no arithmetic. Panel's built-in padding `spacingUnit * 3` is written as the literal `12`, and the file and the guide note that it does not follow `spacing-unit`.
+    - Numbers and percents convert exactly as the C++ literals do (`0.12`, `6%`).
 
 ---
 
@@ -128,7 +137,8 @@ This is **Layer 1e-2**. It requires **1e-1** (`2026-10-23-layer1e-widgets.md`) t
 
 ```
 include/widgetbox/geometry.hpp     defaulted operator== for Size, Insets, Rect
-include/widgetbox/theme.hpp        defaulted operator== for Shadow, NineSlice, FocusRing, Style
+include/widgetbox/theme.hpp        defaulted operator== for Shadow, NineSlice, Style (ColorMix and FocusRing
+                                   already have one from 1e-1)
 include/widgetbox/theme_file.hpp   (new) ThemeDiagnostic, FileReader, ResolvedImage, ImageResolver,
                                    ThemeFontRef, ThemeParseOptions, ThemeParseResult, parseTheme,
                                    joinThemePath, readFileBytes, ThemeFileOptions, ThemeFile
@@ -163,9 +173,9 @@ README.md, docs/guides/theming.md (new), docs/superpowers/notes/2026-10-21-layer
 - Test: `tests/core/test_theme_parse.cpp`
 
 **Interfaces:**
-- Consumes (1e-1): `ColorMix`, `FocusRing`, `Style::fontFamily`, `Selector::part`, `NineSlice::region`, `themes::fromTokens`.
+- Consumes (1e-1): `ColorMix` and `FocusRing` (each with `operator==`), `Style::fontFamily`, `Selector::part`, `NineSlice::region`, `themes::fromTokens`.
 - Produces:
-  - Defaulted `operator==` on `Size`, `Insets`, `Rect`, `Shadow`, `NineSlice`, `FocusRing` and `Style`.
+  - Defaulted `operator==` on `Size`, `Insets`, `Rect`, `Shadow`, `NineSlice` and `Style`.
   - `struct ThemeDiagnostic { enum class Severity { Error, Warning } severity; std::string file; int line = 0, column = 0; std::string message; std::string format() const; };` `format()` gives `"<file>:<line>:<column>: error: <message>"` (or `warning:`).
   - `using FileReader = std::function<std::optional<std::string>(const std::string& path)>;`
   - `struct ResolvedImage { TextureId texture; Size textureSize; };`
@@ -180,6 +190,7 @@ README.md, docs/guides/theming.md (new), docs/superpowers/notes/2026-10-21-layer
   - "selectors, tags, parts and states map onto Selector": `Button.danger:hover:focus { radius: 7 }` resolves `("Button", "danger", Hovered | Focused)` to radius 7. `Checkbox::indicator:checked { radius: 2 }` affects only the part. `* { font-size: 13 }` and `.muted { color: #888 }` apply to any type.
   - "colours in every form": `#abc`, `#abcd`, `#aabbcc` and `#aabbccdd` give `Color{0xAA, 0xBB, 0xCC, 0xFF}`, `{.., 0xDD}`, and so on. `transparent` has alpha 0.
   - "relative and absolute mix": `Button:hover { background: mix(white, 6%) }` sets `backgroundMix == ColorMix{white, 0.06f}`. `mix(#000000, #FFFFFF, 50%)` gives `Color{128, 128, 128, 255}` (rounded as `lerp`).
+  - "alpha replaces a token colour's alpha": `@tokens { text-muted: #9AA0ABFF; }`, then `alpha($text-muted, 50%)` gives `Color{0x9A, 0xA0, 0xAB, 0x80}`, `70%` gives alpha 0xB3, and `20%` gives 0x33. It also works inside `@tokens`.
   - "padding takes one, two or four values in CSS order": `padding: 1 2 3 4` gives `Insets{4, 1, 2, 3}`, and `padding: 6 12` gives `Insets{12, 6, 12, 6}`.
   - "tokens: known names set ThemeTokens, custom names are variables, references resolve": `@tokens { primary: #FF0000; accent: $primary; pad: 5; } Button { background: $accent; padding: $pad; }`.
   - "@base dark regenerates built-in rules from the final tokens": `@base dark; @tokens { primary: #E0457B; }` gives `resolve("Button", "primary", 0).background == Color::fromHex(0xE0457BFF)`.
@@ -305,9 +316,10 @@ README.md, docs/guides/theming.md (new), docs/superpowers/notes/2026-10-21-layer
 - Consumes: Tasks 1-3 and every 1e-1 widget.
 - Produces:
   - **Theme files:**
-    - `widgets.wbtheme` holds every built-in rule from 1e-1, written in the file syntax. It uses `mix($hover-tint, $hover-amount)` for hover and `mix(black, 12%)` for press, plus `Label.muted { color: $text-muted }` and `Label.heading { font-size: 18 }`.
-    - `dark.wbtheme` is `@tokens { <every darkTokens() value>; hover-tint: white; hover-amount: 6%; } @import "widgets.wbtheme";`.
-    - `light.wbtheme` is the same with the `lightTokens()` values, `black` and `4%`.
+    - `widgets.wbtheme` holds every built-in rule from 1e-1, written in the file syntax in `addRules` order (see Decisions, "What makes the golden test passable"). It uses `mix($hover-tint, $hover-amount)` for hover, `mix($press-tint, $press-amount)` for press (Button, Dropdown and the Checkbox/Radio `::indicator`), `alpha(...)` for the alpha-replaced token colours and `padding: 12` for Panel. It ends with `Label.muted { color: $text-muted }` and `Label.heading { font-size: 18 }`.
+      - As of the 1e-1 final wave the built-ins it mirrors include: `Checkbox` and `Radio` with `radius: $radius-sm` (it only rounds the focus ring); `Slider::track` and `ProgressBar` filled with `$border`; `Checkbox/Radio::indicator:disabled { border-color: $border }` and `::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }`; `Slider::thumb:disabled { background: $text-muted; border-color: $text-muted; shadow: none }`; `TextField::selection { background: alpha($primary, 40%) }`, `TextField::placeholder { color: $text-muted }` and `Dropdown::placeholder { color: $text-muted }`.
+    - `dark.wbtheme` is `@tokens { <every darkTokens() value>; hover-tint: white; hover-amount: 6%; press-tint: white; press-amount: 12%; } @import "widgets.wbtheme";`.
+    - `light.wbtheme` is the same with the `lightTokens()` values, `black` and `4%` for hover, and `black` and `12%` for press.
   - **`main.cpp`:**
     - The theme directory is the `WIDGETBOX_THEME_DIR` environment variable when set, else `WB_THEME_DIR`.
     - It loads both files with `app.loadTheme`, then sets the context theme back to dark. The Dark/Light buttons switch between the two `theme()`s, and the right panel is scoped to the opposite one, as today.
@@ -327,8 +339,9 @@ README.md, docs/guides/theming.md (new), docs/superpowers/notes/2026-10-21-layer
     - `Slider::track`, `::fill`, `::thumb`
     - `ProgressBar` and `::fill`
     - `ScrollArea::thumb`
-    - `Dropdown` and `::arrow`
-    - `Popup`, `DropdownItem`, `Tooltip`, `TextField`, `Separator`
+    - `Dropdown` and `::arrow`, `::placeholder`
+    - `TextField` and `::selection`, `::placeholder`
+    - `Popup`, `DropdownItem`, `Tooltip`, `Separator`
 - [ ] **Step 2: Run it to verify it fails** (the files are missing).
 - [ ] **Step 3: Write the theme files and `main.cpp`** as specified.
 - [ ] **Step 4: Run it to verify it passes,** then `ctest --test-dir build -R "example_" --output-on-failure` (the headless smoke prints no diagnostic). Then run `build/examples/widgetbox_theme_switcher` by hand on the desktop: change `primary` in `themes/dark.wbtheme`, save, and see it within half a second. Introduce a typo: the status label shows `dark.wbtheme:<line>:<col>: error: ...` and the look is kept. Record both in the task report.
@@ -381,3 +394,22 @@ README.md, docs/guides/theming.md (new), docs/superpowers/notes/2026-10-21-layer
 | DPI-aware SVG re-rasterising, font hot reload | Out of scope: Layer 3 (with SDF) / restart (Decisions) |
 | Theme assets packaged into the APK or app bundle (`wb_add_app ASSETS`) | Out of scope: Layer 4 store packaging |
 | Notes "Layer 2: editor kit" and "Later (Layer 4 ...)" sections | Out of scope: Layers 2 and 4 |
+
+## Revision log (pre-flight)
+
+Findings from the 1e-1 pre-flight (`.superpowers/sdd/2026-10-23-layer1e-widgets/preflight.md`) that touch this plan:
+
+| # | Change |
+|---|---|
+| 14 (H6) | The grammar gains `alpha(<color>, <percent>)`, which replaces the alpha and rounds half away from zero, so 50/70/20 % give exactly 0x80/0xB3/0x33. Percents convert as `float(n) / 100.0f`, equal to the C++ literals. Panel padding is the literal `12`, documented as not following `spacing-unit`. `widgets.wbtheme` follows `addRules` order. Decisions gain "What makes the golden test passable", and there is a new Task 1 test. |
+| 15 (H3) | `ColorMix` and `FocusRing` get `operator==` in 1e-1 Task 1. This plan's Task 1 and File Structure drop `FocusRing` from their `operator==` list. |
+
+## Revision (1e-1 final)
+
+The 1e-1 final fix wave changed built-in rules and parts that this plan's golden test (Task 4) mirrors. The text above is updated in place:
+
+- **Press** now tints in the theme's own direction: `mix(white, 12%)` in dark, `mix(black, 12%)` in light (it was `mix(black, 12%)` in both, which made a pressed dark control read as resting). `widgets.wbtheme` spells it `mix($press-tint, $press-amount)`, and `dark.wbtheme`/`light.wbtheme` set the two new custom tokens.
+- **Tracks**: `Slider::track` and the `ProgressBar` background use `$border` (was `$surface-raised`, invisible on light Panels).
+- **Toggle focus ring**: the `Checkbox` and `Radio` rules gain `radius: $radius-sm`, so their focus ring is rounded (they have no fill or border).
+- **Disabled parts**: new `::indicator:disabled` and `::indicator:checked:disabled` rules for Checkbox and Radio, and `Slider::thumb:disabled`.
+- **New parts**: `TextField::selection` (background, built-in `alpha($primary, 40%)`), `TextField::placeholder` and `Dropdown::placeholder` (foreground, built-in `$text-muted`). Task 5's parts table lists them; the golden triples include them.

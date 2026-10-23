@@ -1,0 +1,297 @@
+// The per-window overlay layer and Popup: placement, the popup stack and closing.
+#include "widgetbox/popup.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "layout_detail.hpp"
+#include "overlay.hpp"
+#include "widget_text.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+
+namespace wb {
+
+namespace detail {
+
+class Overlay final : public Widget {
+public:
+    Overlay() { setHitTestVisible(false); }
+    std::string_view typeName() const override { return "Overlay"; }
+    // Runs no user code (beyond measure/arrange overrides): popups that must close are marked.
+    void arrange(Rect r) override {
+        Widget::arrange(r);
+        for (auto& c : children()) {
+            if (!c->visible()) continue;
+            auto* p = dynamic_cast<Popup*>(c.get());
+            if (p && (p->open_ || p->anchor_)) p->place(bounds());
+            else arrangeCanvasChild(*c, bounds());
+        }
+    }
+};
+
+std::unique_ptr<Widget> makeOverlay() { return std::make_unique<Overlay>(); }
+
+// The window's tooltip: a non-dismissible popup, never hit-test visible, with no children. It
+// draws its text itself, wrapped at Window::kTooltipMaxWidth (or the room the overlay gives).
+// Its label is the text.
+class TooltipPopup final : public Popup {
+public:
+    TooltipPopup() {
+        setDismissible(false);
+        setHitTestVisible(false);
+        setAlign(Align::Center);
+    }
+    void setText(const std::string& t) {
+        if (t == text_) return;
+        text_ = t;
+        setLabel(t);
+        invalidateLayout();
+    }
+    std::string_view typeName() const override { return "Tooltip"; }
+    Role role() const override { return Role::Tooltip; }
+    Size measure(Size available) override {
+        const Insets pad = style().padding;
+        const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
+        wrapWidth_ = Window::kTooltipMaxWidth;
+        if (std::isfinite(available.w)) wrapWidth_ = std::clamp(available.w - padW, 0.f, wrapWidth_);
+        const Size t = measureText(*this, text_, options());
+        return {t.w + padW, t.h + padH};
+    }
+    void arrange(Rect r) override { Widget::arrange(r); }
+
+protected:
+    void paintContent(Painter& p) override {
+        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, options(), Align::Start,
+                  bounds());
+    }
+
+private:
+    // The width measure() wrapped at, so painting breaks the lines the same way.
+    TextOptions options() const {
+        TextOptions o;
+        o.maxWidth = wrapWidth_;
+        o.wrap = true;
+        return o;
+    }
+    std::string text_;
+    float wrapWidth_ = Window::kTooltipMaxWidth;
+};
+
+}  // namespace detail
+
+namespace {
+float cleanGap(float g) { return std::isfinite(g) && g > 0.f ? g : 0.f; }
+}  // namespace
+
+Popup::Popup() { setVisible(false); }
+
+Popup& Popup::setGap(float g) {
+    gap_ = cleanGap(g);
+    invalidateLayout();
+    return *this;
+}
+
+Popup& Popup::setAlign(Align a) {
+    align_ = a;
+    invalidateLayout();
+    return *this;
+}
+
+Popup& Popup::setMatchAnchorWidth(bool m) {
+    matchAnchorWidth_ = m;
+    invalidateLayout();
+    return *this;
+}
+
+Popup& Popup::open(Widget& anchor, Placement p) {
+    Window* win = window();
+    // During teardown (destroyed handlers) the popup stays closed, and nothing here may throw.
+    if (win && (win->refusesPopup(anchor) || win->refusesPopup(*this))) return *this;
+    if (anchor.window() != win) throw std::logic_error("wb::Popup: the anchor must be in the popup's window");
+    if (!win || parent() != &win->overlay())
+        throw std::logic_error("wb::Popup: the popup must be a child of its window's overlay");
+    if (Window::themeChainReaches(anchor, *this))
+        throw std::logic_error("wb::Popup: the anchor must not be inside the popup");
+    // Under a hidden overlay it could not show, yet it would sit on the stack as open.
+    for (const Widget* x = parent(); x; x = x->parent())
+        if (!x->visible()) return *this;
+
+    Context::DispatchGuard guard(*context());
+    if (anchor_ != &anchor) {
+        anchor_ = &anchor;
+        anchorGone_ = anchor.destroyed.connect([this, gone = &anchor] {
+            close();
+            // A `closed` handler may have re-opened against another anchor: keep that one.
+            if (anchor_ == gone) {
+                anchor_ = nullptr;
+                anchorGone_.disconnect();
+            }
+        });
+    }
+    placement_ = p;
+    open_ = true;
+    ++openGeneration_;
+    win->raisePopup(*this);
+    setVisible(true);
+    invalidateLayout();  // also when it was already visible: the anchor or placement changed
+    return *this;
+}
+
+void Popup::close() {
+    if (!isOpen()) return;
+    Window* win = window();
+    // The handlers below may remove this popup or its anchor: keep both alive until we return.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    bool focusInside = false;
+    for (const Widget* f = win ? win->focusedWidget() : nullptr; f && !focusInside; f = f->parent())
+        focusInside = f == this;
+    open_ = false;
+    const std::uint64_t generation = openGeneration_;
+    setVisible(false);  // purges the popup stack and clears focus inside (blurred fires)
+    // A blurred handler re-opened it: it never closed, or the handler's own close() (of that
+    // re-opening) already emitted closed.
+    if (open_ || openGeneration_ != generation) return;
+    closed.emit();
+    if (focusInside && anchor_ && !open_) anchor_->focus();
+}
+
+void Popup::place(Rect area) {
+    if (open_ && (!anchor_ || anchor_->visibleBounds().empty())) {
+        if (Window* win = window()) win->markAutoClose(*this);
+        return;
+    }
+    if (!anchor_) return;
+    const Rect a = anchor_->bounds();
+    std::optional<float> fixedWidth;
+    if (matchAnchorWidth_) fixedWidth = a.w;
+    Size size = detail::preferredSize(*this, {area.w, area.h}, fixedWidth);
+
+    // Main axis: the direction the popup opens in. Cross axis: along the anchor's edge.
+    const bool vertical = placement_ == Placement::Below || placement_ == Placement::Above;
+    bool forward = placement_ == Placement::Below || placement_ == Placement::Right;
+    const float aMain = vertical ? a.y : a.x, aMainLen = vertical ? a.h : a.w;
+    const float aCross = vertical ? a.x : a.y, aCrossLen = vertical ? a.w : a.h;
+    const float areaMain = vertical ? area.y : area.x, areaMainLen = vertical ? area.h : area.w;
+    const float areaCross = vertical ? area.x : area.y, areaCrossLen = vertical ? area.w : area.h;
+    float mainLen = vertical ? size.h : size.w, crossLen = vertical ? size.w : size.h;
+
+    const float after = areaMain + areaMainLen - (aMain + aMainLen + gap_);
+    const float before = aMain - gap_ - areaMain;
+    float room = forward ? after : before;
+    const float other = forward ? before : after;
+    if (mainLen > room && other > room) {
+        forward = !forward;
+        room = other;
+    }
+    mainLen = std::min(mainLen, std::max(room, 0.f));
+    float mainPos = forward ? aMain + aMainLen + gap_ : aMain - gap_ - mainLen;
+    mainPos = std::clamp(mainPos, areaMain, std::max(areaMain, areaMain + areaMainLen - mainLen));
+
+    crossLen = std::min(crossLen, areaCrossLen);
+    float crossPos = aCross;
+    if (align_ == Align::Center) crossPos = aCross + (aCrossLen - crossLen) * 0.5f;
+    else if (align_ == Align::End) crossPos = aCross + aCrossLen - crossLen;
+    crossPos = std::clamp(crossPos, areaCross, std::max(areaCross, areaCross + areaCrossLen - crossLen));
+
+    arrange(vertical ? Rect{crossPos, mainPos, crossLen, mainLen} : Rect{mainPos, crossPos, mainLen, crossLen});
+}
+
+// Window's tooltip.
+
+namespace {
+// The text of w's tooltip, or of its nearest ancestor that has one; null when there is none.
+const std::string* tooltipTextFor(const Widget* w) {
+    for (; w; w = w->parent())
+        if (!w->tooltip().empty()) return &w->tooltip();
+    return nullptr;
+}
+}  // namespace
+
+void Window::hideTooltip() {
+    ctx_->cancelTimer(std::exchange(tooltipTimer_, TimerId::Invalid));
+    tooltipSource_ = nullptr;
+    // Hiding takes it off the popup stack without emitting closed: no user code runs.
+    if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false);
+}
+
+void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
+    hideTooltip();
+    if (!hovered || k.type == PointerType::Touch || tearingDown_ || !tooltipTextFor(hovered)) return;
+    tooltipSource_ = hovered;
+    // Cancelled by every hide and by teardown, so `this` is alive whenever it fires.
+    tooltipTimer_ = ctx_->addTimer(kTooltipDelay, [this] {
+        tooltipTimer_ = TimerId::Invalid;
+        showTooltip();
+    });
+}
+
+void Window::showTooltip() {
+    Widget* src = tooltipSource_;
+    if (!src || hover_ != src || tearingDown_) return;
+    // Not while the hovering pointer is pressed.
+    if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
+    const std::string* text = tooltipTextFor(src);
+    if (!text) return;
+    if (!tooltip_) tooltip_ = &overlayPtr_->add<detail::TooltipPopup>();
+    auto& tip = static_cast<detail::TooltipPopup&>(*tooltip_);  // tooltip_ only ever holds one
+    tip.setText(*text);
+    tip.open(*src, Placement::Below);
+}
+
+// Window's popup bookkeeping.
+
+void Window::raisePopup(Popup& p) {
+    auto& kids = overlayPtr_->children_;
+    auto it = std::find_if(kids.begin(), kids.end(), [&](const auto& u) { return u.get() == &p; });
+    if (it != kids.end()) std::rotate(it, it + 1, kids.end());
+    std::erase(popups_, &p);
+    popups_.push_back(&p);
+    ctx_->requestRedraw();
+}
+
+void Window::markAutoClose(Popup& p) {
+    if (std::find(autoClose_.begin(), autoClose_.end(), &p) == autoClose_.end()) autoClose_.push_back(&p);
+}
+
+Popup* Window::topDismissiblePopup() const {
+    for (auto it = popups_.rbegin(); it != popups_.rend(); ++it)
+        if ((*it)->dismissible() && (*it)->isOpen()) return *it;
+    return nullptr;
+}
+
+Popup* Window::popupDismissedAt(Vec2 pos) const {
+    for (auto it = popups_.rbegin(); it != popups_.rend(); ++it) {
+        Popup* p = *it;
+        if (!p->isOpen()) continue;
+        const bool inside = p->visibleBounds().contains(pos);
+        if (p->dismissible()) return inside ? nullptr : p;
+        if (inside && p->hitTestVisible()) return nullptr;  // a press on a popup above it
+    }
+    return nullptr;
+}
+
+bool Window::refusesPopup(const Widget& w) const {
+    if (tearingDown_) return true;
+    for (const Widget* x = &w; x; x = x->parent_)
+        if (x->dying_) return true;
+    return false;
+}
+
+// Ignores scoped themes (theme() would stop at one), so a loop is refused even while a scoped
+// theme would hide it.
+bool Window::themeChainReaches(const Widget& from, const Widget& target) {
+    for (const Widget* w = &from; w;) {
+        if (w == &target) return true;
+        const Widget* source = w->themeSource();
+        w = source ? source : w->parent_;
+    }
+    return false;
+}
+
+}  // namespace wb

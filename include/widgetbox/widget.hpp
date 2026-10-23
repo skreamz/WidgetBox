@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
@@ -23,18 +25,27 @@ class Context;
 class Window;
 class Painter;
 
-enum class Role { Generic, Panel, Label, Button, Window };
+enum class Role {
+    Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
+    Dropdown, ScrollArea, Separator, Popup, Tooltip
+};
 
 enum WidgetState : std::uint8_t {
     Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16
 };
 
 // Combining flags yields a std::uint8_t mask (as Selector::states takes), never a narrowing int.
+// An integer operand is truncated to its low 8 bits first (Hovered | 256 == Hovered): combine
+// WidgetState values, not arbitrary integers.
 constexpr std::uint8_t operator|(WidgetState a, WidgetState b) {
     return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
 }
 template<std::integral I>
 constexpr std::uint8_t operator|(I a, WidgetState b) {
+    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+}
+template<std::integral I>
+constexpr std::uint8_t operator|(WidgetState a, I b) {
     return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
 }
 
@@ -43,18 +54,38 @@ enum class Align { Start, Center, End, Fill };
 // Fractions of the parent rect (as in Godot).
 struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
 
+// A per-axis size preference. An unset axis is measured. Built implicitly from a Size, so
+// `layout().preferred = Size{w, h}` sets both axes. Before Layer 1e, LayoutParams::preferred was
+// an std::optional<Size>: code that tested it (`if (lp.preferred)`), dereferenced it or called
+// reset() no longer compiles; test or reset `.w` and `.h` instead.
+struct PreferredSize {
+    std::optional<float> w, h;
+    PreferredSize() = default;
+    PreferredSize(Size s) : w(s.w), h(s.h) {}
+};
+
 // Non-finite or negative sizes, margins and stretch are treated as 0 by the layouts
 // (maxSize: NaN means unbounded).
 struct LayoutParams {
     Size minSize{};
     Size maxSize{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
-    std::optional<Size> preferred;
+    // Both axes set: the widget is not measured. One axis set: it is measured with that axis's
+    // available size equal to the preference, then that axis is overridden. A preference, not a
+    // cap: Align::Fill and stretch still size the widget.
+    PreferredSize preferred;
     float stretch = 0;
     Align crossAlign = Align::Fill;
     Insets margin{};
     Anchors anchors{};
     Insets offsets{};
     int gridColumn = 0, gridRow = 0, gridColumnSpan = 1, gridRowSpan = 1;
+};
+
+// Where text input happens, for the platform's input method (the caret rectangle). Layout units:
+// `rect` is window-relative, `cursorX` is relative to rect.x.
+struct TextInputArea {
+    Rect rect;
+    float cursorX;
 };
 
 class Widget {
@@ -83,6 +114,12 @@ public:
     Context* context() const;
 
     Rect bounds() const { return bounds_; }  // layout units, window-relative
+    // The part of bounds() that can show: the bounds intersected with every ancestor whose
+    // clipsChildren() is true and, in a window, with the window's rect ({0, 0, layoutSize()}).
+    // Empty when nothing shows (clipped away, past the window edge, or the widget or an
+    // ancestor is hidden). Pointer inside tests (hover while captured, a click's release) and
+    // popup auto-close use it.
+    Rect visibleBounds() const;
 
     // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
     // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
@@ -94,7 +131,9 @@ public:
     bool enabled() const;
 
     // Hit-testing skips a widget that is not hit-test visible, but still tests its children.
-    void setHitTestVisible(bool v) { hitTestVisible_ = v; }
+    // Row, Column, Grid and Canvas start not hit-test visible; other widgets start visible.
+    // A change re-hit-tests the hover after the next layout; the same value is a no-op.
+    void setHitTestVisible(bool v);
     bool hitTestVisible() const { return hitTestVisible_; }
 
     // A different tag re-resolves the style without animating.
@@ -106,11 +145,27 @@ public:
     std::string_view label() const { return label_; }
     void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
 
+    // Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
+    // without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
+    // text hides the tooltip (and cancels a pending one) when the hovered widget it is for is
+    // this widget or a descendant; it shows again from the next hover change. The same text is
+    // a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
+    // `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
+    // with a one-line forwarding overload.
+    Widget& setTooltip(std::string text);
+    const std::string& tooltip() const { return tooltip_; }
+
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
-    // this widget's `focused`; both widgets' Focused state is already updated.
+    // this widget's `focused`; both widgets' Focused state is already updated. It does not
+    // scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
     bool hasFocus() const { return (state_ & Focused) != 0; }
+    // Asks each ancestor, innermost first, to reveal this widget: reveal() gets the widget's
+    // bounds (grown by the focus ring's offset + width while the ring shows) clipped by the
+    // clipping ancestors below that ancestor, read again after every inner one has scrolled.
+    // Keyboard and gamepad focus navigation call it.
+    void scrollIntoView();
 
     // Includes Disabled when the widget is effectively disabled.
     std::uint8_t state() const;
@@ -125,12 +180,31 @@ public:
     // Scopes a theme to this widget's subtree (null: inherit again). Re-resolves the subtree
     // without animating and invalidates layout and paint.
     void setTheme(std::shared_ptr<const Theme> t);
-    // The nearest scoped theme, else the context's (themes::dark() for a detached widget).
+    // The nearest scoped theme, else the context's (themes::dark() for a detached widget). The
+    // search walks up the parents, except that at a widget whose themeSource() is non-null it
+    // continues from that widget instead (a Popup continues from its anchor).
     const Theme& theme() const;
-    // The current, animated style. The first call resolves it.
+    // The current, animated style. The first call resolves it. A theme mutated in place (or
+    // a different theme object) is picked up, without animating, on the next Context::update().
+    // A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
+    // and a widget that then moves or shrinks out from under a resting pointer loses the hover,
+    // which undoes the rule, and so on: hover may flip every frame. Keep hover rules to colours,
+    // borders, radius and shadow.
     const Style& style() const;
 
+    // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
+    // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring. Painting skips a
+    // widget whose ink bounds miss the clip, and its whole subtree with it (children are
+    // expected inside their parent's ink; one that overflows a culled, non-clipping parent is not
+    // painted). The anti-aliasing fringe (half a physical pixel outside the shapes) is not
+    // included, so at a clip edge it may be culled with its widget. Override when paint() draws
+    // further out.
+    virtual Rect inkBounds() const;
+
     virtual Size measure(Size /*available*/) { return {0, 0}; }
+    // Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
+    // arranged subtree by shifting every bounds() without calling arrange again, so an override
+    // must keep positions it derives relative to bounds(), not as window coordinates.
     virtual void arrange(Rect r) { bounds_ = r; }
     // Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
     // emit nothing. Children are painted afterwards by Context::paintWindow.
@@ -140,6 +214,11 @@ public:
     // Whether the widget takes text input while focused. Focusing such a widget starts the
     // platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
     virtual bool acceptsTextInput() const { return false; }
+    // The pointer cursor shown while a mouse or pen hovers this widget (the window sets it through
+    // PlatformBackend::setCursor on every mouse or pen hover change).
+    virtual PlatformBackend::Cursor cursor() const { return PlatformBackend::Cursor::Arrow; }
+    // Where text input goes (the content box and the caret), for a widget that accepts it.
+    virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
 
     // Fires children-first, while the widget is still fully alive (derived parts intact) and
     // already detached from its parent. remove()/destroyWindow() calls made from a handler are
@@ -155,11 +234,63 @@ public:
 
 protected:
     virtual void paintContent(Painter&) {}
+    // Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
+    virtual void paintOverChildren(Painter&) {}
+    // Whether a point inside bounds() belongs to this widget even where a child lies there (a
+    // mouse scrollbar drawn over the content). Hit-testing then stops at this widget. `type` is
+    // the pointer's; wheel events and hover refresh test as Mouse (or the hovering pen).
+    virtual bool claimsPointerAt(Vec2 /*p*/, PointerType /*type*/) const { return false; }
+    // For a widget that scrolls its children: moves every descendant's bounds() by `delta`
+    // without measuring or arranging anything, then marks the hover for a refresh after the
+    // next update's layout step and requests a redraw. Moves nothing and returns false when an
+    // open popup's anchor is in this subtree (popups follow their anchor only at layout), and
+    // outside a window: the caller must then arrange the children again.
+    bool translateChildren(Vec2 delta);
+    // Scrolls so that windowRect (layout units) shows, when this widget scrolls its children.
+    // Returns whether anything moved. The children must be placed at once, so that an outer
+    // ancestor's reveal() sees them where they now are.
+    virtual bool reveal(Rect /*windowRect*/) { return false; }
+    // Asks for afterLayout() once, right after the next layout pass of this widget's window
+    // (Context::update), outside every arrange and inside a dispatch scope, so it may run user
+    // code. A no-op outside a window. Requests made while afterLayout() calls run wait for the
+    // next update.
+    void requestAfterLayout();
+    virtual void afterLayout() {}
     // Called by the input router when a click completes (pointer Down, then Up inside this
     // widget, with the same pointer captured throughout).
     virtual void activate() {}
     // Children are clipped to bounds() while painting.
     virtual bool clipsChildren() const { return false; }
+    // Where theme() continues after this widget (instead of its parent); null means the parent.
+    // The chain must never lead back to this widget.
+    virtual const Widget* themeSource() const { return nullptr; }
+    // Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
+    // and returns false). If e's pointer is captured by this widget or a descendant, the
+    // capture moves to this widget, keeping its buttons, and its release can no longer be a
+    // click. The old capturer receives a PointerAction::Cancel through its own handleEvent only
+    // (no bubbling), and Pressed is refreshed on both. Returns false (changing nothing) otherwise.
+    bool capturePointer(const PointerEvent& e);
+    // Whether e's pointer is captured by this widget right now. False after the capture was
+    // dropped (the widget was hidden or disabled) or moved to another widget.
+    bool holdsCapture(const PointerEvent& e) const;
+    // Named style parts (for example {"indicator"}), each with its own Style resolved as
+    // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
+    // widget's life (a style first resolved in a base constructor, before the derived list
+    // exists, is resolved again on the next access).
+    virtual std::span<const std::string_view> styleParts() const { return {}; }
+    // The current, animated style of styleParts()[i]. Resolved lazily, like style(), and
+    // snapped with it. A state change starts its transition together with the widget's, but
+    // it runs for the part's own transitionSeconds. An out-of-range i asserts and returns
+    // style().
+    const Style& partStyle(std::size_t i) const;
+    // Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
+    // already changed, and the focused or blurred signal follows. Unlike those signals it cannot
+    // be disconnected, so a widget keeps its own focus bookkeeping here (TextField's caret timer).
+    // It is not called on the destructor path (a focused widget destroyed without teardown), so
+    // the destructor must clean up too. It must run no user code and must not throw.
+    virtual void focusChanged(bool /*gained*/) {}
+    // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
+    void setCheckedState(bool on) { setStateFlag(Checked, on); }
 
 private:
     friend class Window;
@@ -175,10 +306,15 @@ private:
     void setStateFlag(std::uint8_t flag, bool on);
     // Tells the window that this subtree can no longer be hovered, pressed or captured.
     void notifyUnavailable();
+    // Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
+    bool focusRingShows() const;
     void snapStyle() const;
+    void snapStyle(const Theme& th) const;
     // Starts a transition when the state changed, then advances it. Returns true while animating.
-    bool updateStyle(float dt);
-    static bool updateStyleTree(Widget& w, float dt);
+    // `th` must be theme().
+    bool updateStyle(float dt, const Theme& th);
+    // `inherited` is the parent's theme() (null: look it up).
+    static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr);
     static void snapStyleTree(const Widget& w);
     // The single destruction path: guard, mark dying, clear the window's focus/hover/capture for the
     // subtree (blurred fires), children first (each detached), emit destroyed, delete.
@@ -195,16 +331,24 @@ private:
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
     std::string label_;
+    std::string tooltip_;
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
 
     // Lazily resolved (hence mutable) so style() is valid before the first update().
-    struct StyleState {
+    struct StyleTrack {
         Style current, from, to;
-        float elapsed = 0;
+        bool animating = false;
+    };
+    struct StyleState {
+        StyleTrack self;
+        std::vector<StyleTrack> parts;  // one per styleParts() entry
+        float elapsed = 0;              // shared: parts start with the widget's transition
+        const Theme* theme = nullptr;   // what it was resolved against
+        std::uint64_t generation = 0;
         std::uint8_t resolvedState = 0;
         bool resolved = false;
-        bool animating = false;
+        bool animating = false;         // any track
     };
     mutable StyleState style_;
 };

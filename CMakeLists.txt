@@ -32,10 +32,17 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/themes_builtin.cpp
   src/core/mono_test_font.cpp
   src/core/text_layout.cpp
+  src/core/toggles.cpp
+  src/core/range_widgets.cpp
+  src/core/scroll_area.cpp
+  src/core/text_field.cpp
   src/core/widgets.cpp
+  src/core/widget_text.cpp
   src/core/render.cpp
   src/core/input.cpp
   src/core/focus.cpp
+  src/core/popup.cpp
+  src/core/dropdown.cpp
   src/core/backend.cpp
 )
 

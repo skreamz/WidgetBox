@@ -52,7 +52,10 @@ const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyp
     bucket = px > maxRasterPx ? 0 : std::clamp(bucket, 0, 3);
     const GlyphKey key{faceIndex, glyph, static_cast<std::uint32_t>(std::lround(px * 64.0f)),
                        static_cast<std::uint8_t>(bucket)};
-    if (auto it = glyphs_.find(key); it != glyphs_.end()) return it->second;
+    if (auto it = glyphs_.find(key); it != glyphs_.end()) {
+        if (it->second.slot) atlas_.touch(it->second.slot->pageIndex);
+        return it->second;
+    }
 
     // Rasterize at the 26.6 size FreeType will actually use, so px / rasterPx is exact.
     const auto snap = [](float v) { return static_cast<float>(std::lround(v * 64.0f)) / 64.0f; };
@@ -80,6 +83,7 @@ const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyp
     g.h = bm.h;
     g.rasterPx = rasterPx;
     if (bm.w > 0 && bm.h > 0 && !oversized() && rasterPx >= 1) g.slot = atlas_.add(bm.w, bm.h, bm.coverage);
+    if (g.slot) atlas_.touch(g.slot->pageIndex);
     return glyphs_.emplace(key, std::move(g)).first->second;
 }
 

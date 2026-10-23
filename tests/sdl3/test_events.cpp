@@ -216,6 +216,17 @@ TEST_CASE("AC_BACK maps to Key::Back") {
   CHECK(k->down);
 }
 
+TEST_CASE("page keys map to PageUp and PageDown") {
+  CHECK(sdl3::keyFromSdl(SDLK_PAGEUP) == Key::PageUp);
+  CHECK(sdl3::keyFromSdl(SDLK_PAGEDOWN) == Key::PageDown);
+  auto t = sdl3::translateEvent(keyEvent(SDLK_PAGEDOWN, SDL_KMOD_SHIFT), lookup);
+  REQUIRE(t.has_value());
+  const auto* k = std::get_if<KeyEvent>(&t->event);
+  REQUIRE(k != nullptr);
+  CHECK(k->key == Key::PageDown);
+  CHECK(k->mods.shift);
+}
+
 TEST_CASE("text input carries UTF-8") {
   SDL_Event e = ev(SDL_EVENT_TEXT_INPUT);
   e.text.windowID = 3;
@@ -225,6 +236,32 @@ TEST_CASE("text input carries UTF-8") {
   const auto* x = std::get_if<TextInputEvent>(&t->event);
   REQUIRE(x != nullptr);
   CHECK(x->utf8 == "\xC3\xA9");
+}
+
+TEST_CASE("text editing events carry the composition and its cursor") {
+  SDL_Event e = ev(SDL_EVENT_TEXT_EDITING);
+  e.edit.windowID = 3;
+  e.edit.text = "\xE3\x81\x8B";
+  e.edit.start = 1;
+  e.edit.length = 0;
+  auto t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  const auto* x = std::get_if<TextEditingEvent>(&t->event);
+  REQUIRE(x != nullptr);
+  CHECK(x->utf8 == "\xE3\x81\x8B");
+  CHECK(x->cursor == 1);
+  CHECK(x->length == 0);
+  // An ended composition: no text, cursor and length unset.
+  e.edit.text = nullptr;
+  e.edit.start = -1;
+  e.edit.length = -1;
+  t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  x = std::get_if<TextEditingEvent>(&t->event);
+  REQUIRE(x != nullptr);
+  CHECK(x->utf8.empty());
+  CHECK(x->cursor == -1);
+  CHECK(x->length == -1);
 }
 
 TEST_CASE("gamepad buttons go to lookup(0) and unmapped buttons are dropped") {

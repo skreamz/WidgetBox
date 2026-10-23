@@ -25,6 +25,9 @@
 namespace wb {
 
 class Context;
+class Popup;
+
+enum class TimerId : std::uint64_t { Invalid = 0 };
 
 // Units and scales.
 // - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
@@ -52,6 +55,15 @@ public:
 
     WindowId id() const { return id_; }
     Widget& root() { return *rootPtr_; }
+    // The overlay layer (typeName "Overlay", not hit-test visible) floats above the root. It is
+    // arranged in contentRect() after the root, painted after the root with the window rect as
+    // its only clip (ScrollArea and Panel clips do not apply), hit-tested before the root, and
+    // visited after the root by focus navigation. Each open Popup child is placed by its anchor;
+    // other children are placed like Canvas children (anchors and offsets). An empty overlay
+    // lets every pointer event through to the root. It lives as long as the window: during
+    // teardown the popups go first, then the root (whose destroyed handlers may still use the
+    // overlay), then the overlay with anything those handlers added.
+    Widget& overlay() { return *overlayPtr_; }
     Size size() const { return size_; }  // platform logical units
     // The window's space in layout units: size() / userScale.
     Size layoutSize() const;
@@ -79,7 +91,8 @@ public:
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
     // Whether the focus ring should show (CSS :focus-visible). Initially false. Keyboard and
-    // gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it; any
+    // gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it, except a
+    // key that a focused text-input widget consumes (typing a space, moving the caret); any
     // pointer Down clears it; programmatic Widget::focus() leaves it unchanged.
     bool focusVisible() const { return focusVisible_; }
     // When true, paintWindow fills the window with the theme background (default false).
@@ -93,6 +106,16 @@ public:
     const std::string& title() const { return title_; }
     void setScreenRect(Rect screenLogical);
 
+    // Tooltips. When a mouse or pen hover moves to a widget whose tooltip() (or the nearest
+    // ancestor's) is not empty, a Context timer starts; if the hover has not changed when it
+    // fires kTooltipDelay seconds later (and that pointer is not pressed), the text shows in a
+    // tooltip popup (typeName "Tooltip", in the overlay) below the hovered widget, centred, and
+    // wrapped at kTooltipMaxWidth. The tooltip is never hit-test visible and never dismisses
+    // anything. Any hover change, pointer Down (of any pointer), scroll or key-down hides it and
+    // cancels a pending timer, and so does destroying the window. Touch never shows tooltips.
+    static constexpr double kTooltipDelay = 0.5;
+    static constexpr float kTooltipMaxWidth = 320;
+
     // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
     // focused widget and its ancestors all returned false. Runs inside the event's dispatch
     // scope, so removals requested by a handler are deferred.
@@ -101,9 +124,26 @@ public:
 private:
     friend class Context;
     friend class Widget;
+    friend class Popup;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
+    // Three steps: the overlay's children (every popup), the root, then the overlay itself.
     void teardown() noexcept;
+
+    // Popups (popup.cpp).
+    // Puts p last among the overlay's children and on top of the popup stack.
+    void raisePopup(Popup& p);
+    // Queues p to close after the current layout pass (Context::layoutWindows).
+    void markAutoClose(Popup& p);
+    // The topmost open dismissible popup on the stack, or null.
+    Popup* topDismissiblePopup() const;
+    // The popup a pointer Down at pos light-dismisses: the topmost open dismissible popup, unless
+    // pos is inside it or inside a hit-test visible open popup stacked above it. Null otherwise.
+    Popup* popupDismissedAt(Vec2 pos) const;
+    // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
+    bool refusesPopup(const Widget& w) const;
+    // Whether theme() starting at `from` would pass through `target`.
+    static bool themeChainReaches(const Widget& from, const Widget& target);
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
     // Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
@@ -121,34 +161,69 @@ private:
     };
     void routeEvent(const Event& e);
     void routePointer(const PointerEvent& e);
-    Widget* hitTest(Vec2 p) const;
-    static Widget* hitTest(Widget& w, Vec2 p);
+
+    // Tooltips (popup.cpp).
+    // Hides the tooltip (without emitting closed) and cancels the pending timer. Runs no user
+    // code, so the destruction path may call it.
+    void hideTooltip();
+    // Called on every hover change: hides, then starts the timer when `hovered` is set, the
+    // pointer k is a mouse or pen, and `hovered` or an ancestor has a tooltip.
+    void hoverChangedForTooltip(Widget* hovered, PointerKey k);
+    // The timer's callback: shows the tooltip when the hover is still tooltipSource_.
+    void showTooltip();
+    // `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
+    Widget* hitTest(Vec2 p, PointerType type) const;
+    static Widget* hitTest(Widget& w, Vec2 p, PointerType type);
     // Offers e to target, then to each ancestor until one returns true.
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
     std::vector<PointerCapture>::iterator findCapture(PointerKey k);
-    // Sets hover_ to w; k becomes the owner, or there is no owner when w is null.
+    // Sets hover_ to w; k becomes the owner, or there is no owner when w is null. A change made
+    // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none;
+    // a throwing setCursor is swallowed (the destruction path and hover refresh call this).
     void setHover(Widget* w, PointerKey k);
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
+    // Re-hit-tests hover at hoverPos_ after layout (Context::update), when hoverDirty_. Skipped
+    // while layout is still pending, with no stored position, while a touch owns hover (a
+    // finger's hover lasts only while it is down, and touch positions are never stored, so the
+    // refresh must not move it to the mouse's last point), while the stored pointer has any
+    // capture entry (live or dropped), or when it may not hover. Runs no user code.
+    void refreshHover();
+    // Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
+    bool transferCapture(Widget& to, const PointerEvent& e);
+    // Whether e's pointer is currently captured by w itself (not dropped, not moved elsewhere).
+    bool capturedBy(const Widget& w, const PointerEvent& e) const;
     void refreshPressed(Widget& w);
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.
     // `silent` (destruction safety net) clears focus without emitting blurred.
+    // Also erases popup-stack and auto-close entries inside the subtree that are hidden or being
+    // destroyed (a disabled popup stays on the stack, so it can still be dismissed), and, when
+    // silent, the subtree's afterLayout entries.
     void onSubtreeUnavailable(Widget& w, bool silent = false);
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
     void setFocus(Widget* w);  // w is null or focusable, visible and enabled
     void navigateTab(bool backwards);
+    // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
+    void focusAndReveal(Widget* w);
     void navigateSpatial(Vec2 direction);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
+    // The root's focusable widgets, then the overlay's.
+    std::vector<Widget*> focusOrder() const;
     // Starts or stops the platform's text input when the focused widget's acceptsTextInput()
     // differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
     void syncTextInput(bool silent);
     // While text input is active, sends setTextInput(true) again (a pointer Down on the focused
     // text-input widget: the user may have hidden the on-screen keyboard meanwhile).
     void reassertTextInput();
+    // After layout (Context::update): while text input is active, asks the focused widget (only
+    // that one) for its textInputArea() and sends it, scaled to platform logical units, through
+    // PlatformBackend::setTextInputArea when nothing was sent since text input started or the
+    // rect or the caret moved by more than 0.5 logical units since the last send.
+    void sendTextInputArea();
 
     Context* ctx_;
     WindowId id_;
@@ -160,27 +235,61 @@ private:
     bool detached_ = false;
     std::string title_;
     bool platformWindow_ = false;  // created through PlatformBackend::createWindow
+    bool tearingDown_ = false;
     DrawList drawList_;
-    Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
+    // Created before the root. Both raw pointers stay valid while destroyed handlers run during
+    // teardown (the overlay's until its own step ends).
+    Widget* overlayPtr_;
+    std::unique_ptr<Widget> overlay_;
+    Widget* rootPtr_;
     std::unique_ptr<Widget> root_;
+    // Open popups, bottom to top (raw: onSubtreeUnavailable erases an entry when its popup is
+    // hidden or destroyed, so a popup removed without close() never dangles).
+    std::vector<Popup*> popups_;
+    // Popups the overlay's arrange found anchorless or with an empty anchor; closed by
+    // Context::layoutWindows after its arrange loop. Purged like popups_.
+    std::vector<Popup*> autoClose_;
+    // Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).
+    // A destroyed widget's entry is erased by onSubtreeUnavailable's silent (destructor) path.
+    std::vector<Widget*> afterLayout_;
     // One hovered widget per window, set by mouse/pen moves and by touch while down. The
     // pointer that set it owns it; while the owner holds a live capture, no other pointer
     // may change it.
     Widget* hover_ = nullptr;
     std::optional<PointerKey> hoverOwner_;
+    // The last position (layout units) of the mouse or pen, with its key. Touch is never stored.
+    // Only that pointer's Leave clears it; hiding or removing widgets does not. setUserScale
+    // rescales it, so it stays on the same platform point.
+    struct HoverPos {
+        PointerKey key;
+        Vec2 pos;
+    };
+    std::optional<HoverPos> hoverPos_;
+    // Set by layout invalidation, visibility, enabled and hit-test visibility changes, and removal.
+    bool hoverDirty_ = false;
+    // The tooltip popup (an internal Popup subclass, typeName "Tooltip"), created in the overlay
+    // on first use (raw: onSubtreeUnavailable clears it when it is destroyed); the hovered widget
+    // the pending timer or the shown tooltip is for (cleared by every hide, and when it becomes
+    // unavailable); and the pending timer (cancelled by every hide and by teardown).
+    Popup* tooltip_ = nullptr;
+    Widget* tooltipSource_ = nullptr;
+    TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
+    // Nesting depth of routePointer (Widget::capturePointer works only inside it).
+    int pointerRouting_ = 0;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
     bool focusVisible_ = false;
     // Whether text input is on for this window: the focused widget accepted text input at the
     // last sync. Kept with or without a platform; setPlatform sends it to a new one.
     bool textInputActive_ = false;
+    // The last area sent by sendTextInputArea, in platform logical units. Reset when text input
+    // stops and by Context::setPlatform, so the next active frame sends again.
+    std::optional<TextInputArea> sentArea_;
     Insets safeInsets_{};
     bool respectSafeArea_ = true;
     void setFocusVisible(bool v);
 };
-
-enum class TimerId : std::uint64_t { Invalid = 0 };
 
 class Context {
 public:
@@ -213,7 +322,10 @@ public:
     // reference is. Whatever a hook uses must outlive any concurrent post(), so own it through
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
-    // Order inside update(): route events, posted jobs, timers, styles, layout. A re-entrant
+    // Order inside update(): route events, posted jobs, timers, styles, layout, a stored
+    // deferred-flush error is rethrown, then each window's caret rectangle
+    // (PlatformBackend::setTextInputArea, while text input is active; a throw from it
+    // propagates). A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
     // ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
@@ -278,11 +390,16 @@ public:
     // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
     // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
     // accepts it) moves too: setTextInput(id, false) on the old platform, then (id, true) on the
-    // new one, with exceptions swallowed. The same platform is a no-op.
+    // new one, with exceptions swallowed; the next update() sends the new platform the caret
+    // rectangle. Then each window's focused text-input widget is sent an empty
+    // TextEditingEvent (bubbling as usual, inside a dispatch scope): a composition in progress
+    // ended with the old platform's input method. The same platform is a no-op.
     // The old platform must still be alive when setPlatform is called: it is called for each
     // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
+    // The attached platform, or null (headless). Widgets reach the clipboard through it.
+    PlatformBackend* platform() const { return platform_; }
 
     // Textures live in a CPU-side registry and are forwarded to the renderer. TextureId{1} is a
     // built-in 1x1 white RGBA8 texture (the default font atlas); user ids start at 2.

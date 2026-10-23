@@ -32,6 +32,8 @@ Key keyFromSdl(SDL_Keycode k) {
     case SDLK_DOWN: return Key::Down;
     case SDLK_HOME: return Key::Home;
     case SDLK_END: return Key::End;
+    case SDLK_PAGEUP: return Key::PageUp;
+    case SDLK_PAGEDOWN: return Key::PageDown;
     case SDLK_BACKSPACE: return Key::Backspace;
     case SDLK_DELETE: return Key::Delete;
     case SDLK_A: return Key::A;
@@ -156,6 +158,10 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
     case SDL_EVENT_TEXT_INPUT:
       return make(e.text.windowID, [&](const WindowInfo&) {
         return Event{TextInputEvent{e.text.text ? e.text.text : ""}};
+      });
+    case SDL_EVENT_TEXT_EDITING:
+      return make(e.edit.windowID, [&](const WindowInfo&) {
+        return Event{TextEditingEvent{e.edit.text ? e.edit.text : "", e.edit.start, e.edit.length}};
       });
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:

@@ -1,9 +1,13 @@
 #include "widgetbox/widget.hpp"
 
 #include <algorithm>
+#include <cassert>
+#include <cstddef>
 #include <optional>
+#include <utility>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/popup.hpp"
 
 namespace wb {
 
@@ -74,7 +78,91 @@ void Widget::setEnabled(bool e) {
     if (enabled_ == e) return;
     enabled_ = e;
     if (!e) notifyUnavailable();
+    if (window_) window_->hoverDirty_ = true;
     invalidatePaint();
+}
+
+void Widget::setHitTestVisible(bool v) {
+    if (hitTestVisible_ == v) return;
+    hitTestVisible_ = v;
+    if (window_) window_->hoverDirty_ = true;
+}
+
+Widget& Widget::setTooltip(std::string text) {
+    if (text == tooltip_) return *this;
+    tooltip_ = std::move(text);
+    if (window_) {
+        for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
+            if (x == this) {
+                window_->hideTooltip();
+                break;
+            }
+    }
+    return *this;
+}
+
+Rect Widget::visibleBounds() const {
+    Rect r = bounds_;
+    for (const Widget* w = this; w; w = w->parent_) {
+        if (!w->visible_) return {r.x, r.y, 0, 0};
+        if (w != this && w->clipsChildren()) r = r.intersect(w->bounds_);
+    }
+    if (window_) {
+        const Size s = window_->layoutSize();
+        r = r.intersect({0, 0, s.w, s.h});
+    }
+    return r;
+}
+
+bool Widget::capturePointer(const PointerEvent& e) {
+    // Only meaningful from handleEvent while the window routes a pointer event.
+    assert((!window_ || window_->pointerRouting_ > 0) && "capturePointer is for handleEvent during pointer routing");
+    return window_ && window_->pointerRouting_ > 0 && window_->transferCapture(*this, e);
+}
+
+bool Widget::holdsCapture(const PointerEvent& e) const {
+    return window_ && window_->capturedBy(*this, e);
+}
+
+namespace {
+void shiftTree(Widget& w, Vec2 d, void (*set)(Widget&, Rect)) {
+    for (const auto& c : w.children()) {
+        const Rect b = c->bounds();
+        set(*c, {b.x + d.x, b.y + d.y, b.w, b.h});
+        shiftTree(*c, d, set);
+    }
+}
+}  // namespace
+
+bool Widget::translateChildren(Vec2 delta) {
+    if (!window_) return false;
+    for (const auto& c : window_->overlayPtr_->children_) {
+        const auto* p = dynamic_cast<const Popup*>(c.get());
+        if (!p || !p->visible_) continue;
+        for (const Widget* x = p->anchor(); x; x = x->parent_)
+            if (x == this) return false;
+    }
+    shiftTree(*this, delta, [](Widget& w, Rect r) { w.bounds_ = r; });
+    window_->hoverDirty_ = true;
+    if (Context* c = context()) c->requestRedraw();
+    return true;
+}
+
+void Widget::scrollIntoView() {
+    // The focus ring, when it shows, is revealed with the widget (it is drawn outside bounds()).
+    const float ring = focusRingShows() ? std::max(0.f, style().focusRing.offset + style().focusRing.width) : 0.f;
+    for (Widget* p = parent_; p; p = p->parent_) {
+        Rect r{bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring};
+        for (const Widget* q = parent_; q != p; q = q->parent_)
+            if (q->clipsChildren()) r = r.intersect(q->bounds_);
+        p->reveal(r);
+    }
+}
+
+void Widget::requestAfterLayout() {
+    if (!window_ || dying_) return;
+    auto& list = window_->afterLayout_;
+    if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
 }
 
 void Widget::notifyUnavailable() {
@@ -113,8 +201,11 @@ void Widget::setTag(std::string t) {
 }
 
 const Theme& Widget::theme() const {
-    for (const Widget* w = this; w; w = w->parent_)
+    for (const Widget* w = this; w;) {
         if (w->theme_) return *w->theme_;
+        const Widget* source = w->themeSource();
+        w = source ? source : w->parent_;
+    }
     if (auto* c = context()) return c->theme();
     static const std::shared_ptr<const Theme> fallback = themes::dark();
     return *fallback;
@@ -122,15 +213,36 @@ const Theme& Widget::theme() const {
 
 const Style& Widget::style() const {
     if (!style_.resolved) snapStyle();
-    return style_.current;
+    return style_.self.current;
 }
 
-void Widget::snapStyle() const {
-    style_.resolvedState = state();
-    style_.current = style_.from = style_.to = theme().resolve(typeName(), tag_, style_.resolvedState);
-    style_.elapsed = 0;
-    style_.animating = false;
-    style_.resolved = true;
+const Style& Widget::partStyle(std::size_t i) const {
+    // A style first resolved in a base constructor saw the base's (shorter) part list.
+    if (!style_.resolved || style_.parts.size() != styleParts().size()) snapStyle();
+    assert(i < style_.parts.size() && "partStyle index out of range");
+    if (i >= style_.parts.size()) return style_.self.current;
+    return style_.parts[i].current;
+}
+
+void Widget::snapStyle() const { snapStyle(theme()); }
+
+void Widget::snapStyle(const Theme& th) const {
+    StyleState& s = style_;
+    s.resolvedState = state();
+    s.self.current = s.self.from = s.self.to = th.resolve(typeName(), tag_, s.resolvedState);
+    s.self.animating = false;
+    const auto names = styleParts();
+    s.parts.resize(names.size());
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        StyleTrack& p = s.parts[i];
+        p.current = p.from = p.to = th.resolve(typeName(), tag_, s.resolvedState, names[i]);
+        p.animating = false;
+    }
+    s.theme = &th;
+    s.generation = th.generation();
+    s.elapsed = 0;
+    s.animating = false;
+    s.resolved = true;
 }
 
 void Widget::snapStyleTree(const Widget& w) {
@@ -143,46 +255,86 @@ float smoothstep(float t) {
     t = std::clamp(t, 0.f, 1.f);
     return t * t * (3.f - 2.f * t);
 }
+
+bool sameLayout(const Style& a, const Style& b) {
+    return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
+           a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
+           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily;
+}
 }  // namespace
 
-bool Widget::updateStyle(float dt) {
+bool Widget::updateStyle(float dt, const Theme& th) {
     StyleState& s = style_;
-    if (!s.resolved) {
-        snapStyle();
+    if (!s.resolved || s.parts.size() != styleParts().size()) {
+        snapStyle(th);
+        return false;
+    }
+    // A different theme object, or this one mutated in place: snap, as setTheme does.
+    if (&th != s.theme || th.generation() != s.generation) {
+        snapStyle(th);
+        invalidateLayout();  // also requests a redraw
         return false;
     }
     if (std::uint8_t now = state(); now != s.resolvedState) {
         s.resolvedState = now;
-        s.from = s.current;
-        s.to = theme().resolve(typeName(), tag_, now);
+        s.self.from = s.self.current;
+        s.self.to = th.resolve(typeName(), tag_, now);
+        s.self.animating = true;
+        const auto names = styleParts();
+        for (std::size_t i = 0; i < s.parts.size(); ++i) {
+            StyleTrack& p = s.parts[i];
+            p.from = p.current;
+            p.to = th.resolve(typeName(), tag_, now, names[i]);
+            p.animating = true;
+        }
         s.elapsed = 0;
         s.animating = true;
         if (Context* c = context()) c->requestRedraw();
     }
     if (!s.animating) return false;
-    Insets oldPad = s.current.padding;
-    float oldFont = s.current.fontSize;
-    float duration = s.to.transitionSeconds;
     s.elapsed += dt;
-    // A non-positive or NaN duration snaps.
-    bool done = !(duration > 0.f) || s.elapsed >= duration;
-    s.current = done ? s.to : lerp(s.from, s.to, smoothstep(s.elapsed / duration));
-    s.animating = !done;
-    const Insets& np = s.current.padding;
-    if (np.left != oldPad.left || np.top != oldPad.top || np.right != oldPad.right ||
-        np.bottom != oldPad.bottom || s.current.fontSize != oldFont) invalidateLayout();
+    bool relayout = false;
+    // Advances one track on its own duration. A non-positive or NaN duration snaps. The layout
+    // fields are compared before the new value replaces the old (no copy of the old style).
+    auto advance = [&](StyleTrack& t) {
+        if (!t.animating) return;
+        const float duration = t.to.transitionSeconds;
+        const bool done = !(duration > 0.f) || s.elapsed >= duration;
+        if (done) {
+            if (!sameLayout(t.current, t.to)) relayout = true;
+            t.current = t.to;
+        } else {
+            Style next = lerp(t.from, t.to, smoothstep(s.elapsed / duration));
+            if (!sameLayout(t.current, next)) relayout = true;
+            t.current = std::move(next);
+        }
+        t.animating = !done;
+    };
+    advance(s.self);
+    bool any = s.self.animating;
+    for (StyleTrack& p : s.parts) {
+        advance(p);
+        any |= p.animating;
+    }
+    s.animating = any;
+    if (relayout) invalidateLayout();
     if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
     return s.animating;
 }
 
-bool Widget::updateStyleTree(Widget& w, float dt) {
-    bool animating = w.updateStyle(dt);
-    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt);
+bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
+    // The theme passed down is what theme() would find, without walking the ancestors again.
+    const Theme& th = w.theme_ ? *w.theme_ : inherited && !w.themeSource() ? *inherited : w.theme();
+    bool animating = w.updateStyle(dt, th);
+    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th);
     return animating;
 }
 
 void Widget::invalidateLayout() {
-    if (window_) window_->layoutDirty_ = true;
+    if (window_) {
+        window_->layoutDirty_ = true;
+        window_->hoverDirty_ = true;
+    }
     if (auto* c = context()) c->requestRedraw();
 }
 

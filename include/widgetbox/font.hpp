@@ -40,6 +40,13 @@ struct GlyphRun {
     bool elided = false;  // text was truncated, even if the ellipsis did not fit and was omitted
 };
 
+/// A caret position between clusters: `byte` is a code-point boundary in the input, `x` is in
+/// layout units on the same origin as GlyphRun::dst (line start at 0).
+struct CaretStop {
+    std::uint32_t byte;
+    float x;
+};
+
 // Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
 // painter scale (dpiScale * userScale), so the physical size is size * scale and an
 // implementation can rasterize at it. All returned geometry stays in layout units.
@@ -51,6 +58,22 @@ public:
                          const TextOptions& opts) = 0;
     virtual GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                            const TextOptions& opts) = 0;
+    /// Caret positions in one line of `utf8` (no wrapping; a newline is treated as any other
+    /// control character). Stops are strictly ascending by byte: the first is byte 0, the last is
+    /// byte utf8.size(), and every stop is on a code-point boundary. `x` includes trailing spaces
+    /// and tabs. In a right-to-left run a cluster's stop is its right edge, and the stop after it
+    /// is its left edge. Empty text gives {{0, 0}}; a size or scale that is not a positive finite
+    /// number gives the same bytes with every x 0.
+    /// Pure virtual since Layer 1e: a provider written for an earlier layer no longer compiles
+    /// until it implements this (MonoTestFont's, one stop per code point, is the minimal form).
+    virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
+                                              float scale) = 0;
+    /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas
+    /// eviction). A widget that caches a GlyphRun must re-shape when this changes. 0 for a
+    /// provider whose glyph data never moves. Key such a cache on the provider and this value
+    /// together, never on the value alone: another provider (after Context::setFontProvider) may
+    /// report the same number.
+    virtual std::uint64_t atlasGeneration() const { return 0; }
     /// Called by Context::render() before painting any window. Not called while the context is
     /// suspended or device-lost, because no frame is painted then. Glyph data referenced by an
     /// earlier frame may be recycled here and only here.
@@ -59,8 +82,9 @@ public:
 
 // Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
 // (ascent 0.8, descent 0.2), atlas TextureId{1}, every glyph uv {0, 0, 1, 1}. Spaces have no
-// quad. A tab is a blank four cells wide; other control characters (Cc) have no advance and no
-// quad, as with FontSystem. The ellipsis is one cell.
+// quad. A tab is blank and advances to the next multiple of four cells strictly greater than the
+// pen x, measured from the line start; other control characters (Cc) have no advance and no
+// quad, as with FontSystem. The ellipsis is one cell. There is a caret stop at every code point.
 class MonoTestFont : public FontProvider {
 public:
     FontMetrics metrics(std::string_view family, float size, float scale) override;
@@ -68,6 +92,8 @@ public:
                  const TextOptions& opts) override;
     GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                    const TextOptions& opts) override;
+    std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
+                                      float scale) override;
 };
 
 }  // namespace wb

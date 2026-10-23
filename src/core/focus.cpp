@@ -3,8 +3,10 @@
 #include <cmath>
 #include <optional>
 #include <type_traits>
+#include <variant>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/popup.hpp"
 
 namespace wb {
 
@@ -36,6 +38,9 @@ void Window::setFocus(Widget* w) {
     const bool owed = std::exchange(focusAnnounced_, false);
     if (old) old->setStateFlag(Focused, false);
     if (w) w->setStateFlag(Focused, true);
+    // The internal hooks: no user code, so both run before either signal.
+    if (old) old->focusChanged(false);
+    if (w) w->focusChanged(true);
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.
@@ -64,6 +69,7 @@ void Window::syncTextInput(bool silent) {
     const bool want = focused_ && focused_->acceptsTextInput();
     if (want == textInputActive_) return;
     textInputActive_ = want;
+    sentArea_.reset();  // a new start sends the area again
     if (!ctx_->platform_) return;
     if (!silent) {
         ctx_->platform_->setTextInput(id_, want);
@@ -80,6 +86,25 @@ void Window::reassertTextInput() {
     if (textInputActive_ && ctx_->platform_) ctx_->platform_->setTextInput(id_, true);
 }
 
+void Window::sendTextInputArea() {
+    if (!textInputActive_ || !focused_ || !ctx_->platform_) return;
+    // Ruling [T12]: only the focused widget is asked (a field answers even when unfocused).
+    const std::optional<TextInputArea> a = focused_->textInputArea();
+    if (!a) return;
+    const float s = ctx_->userScale();
+    const TextInputArea scaled{{a->rect.x * s, a->rect.y * s, a->rect.w * s, a->rect.h * s}, a->cursorX * s};
+    if (sentArea_) {
+        constexpr float kSlop = 0.5f;  // platform logical units
+        const TextInputArea& o = *sentArea_;
+        const bool moved = std::abs(scaled.rect.x - o.rect.x) > kSlop || std::abs(scaled.rect.y - o.rect.y) > kSlop ||
+                           std::abs(scaled.rect.w - o.rect.w) > kSlop || std::abs(scaled.rect.h - o.rect.h) > kSlop ||
+                           std::abs(scaled.cursorX - o.cursorX) > kSlop;
+        if (!moved) return;
+    }
+    ctx_->platform_->setTextInputArea(id_, scaled.rect, scaled.cursorX);
+    sentArea_ = scaled;
+}
+
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
     if (!w.visible() || !w.enabled() || w.dying_ || ctx_->removalPending(w)) return;
     // (a hidden, disabled or doomed widget hides its whole subtree)
@@ -87,9 +112,15 @@ void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
     for (auto& c : w.children_) collectFocusable(*c, out);
 }
 
-void Window::navigateTab(bool backwards) {
+std::vector<Widget*> Window::focusOrder() const {
     std::vector<Widget*> list;
     collectFocusable(*rootPtr_, list);
+    collectFocusable(*overlayPtr_, list);
+    return list;
+}
+
+void Window::navigateTab(bool backwards) {
+    std::vector<Widget*> list = focusOrder();
     if (list.empty()) return;
     auto it = std::find(list.begin(), list.end(), focused_);
     std::size_t n = list.size(), i;
@@ -98,16 +129,21 @@ void Window::navigateTab(bool backwards) {
         auto cur = static_cast<std::size_t>(it - list.begin());
         i = backwards ? (cur + n - 1) % n : (cur + 1) % n;
     }
-    setFocus(list[i]);
+    focusAndReveal(list[i]);
+}
+
+// Focus handlers may move focus elsewhere: only a widget that kept it is revealed.
+void Window::focusAndReveal(Widget* w) {
+    setFocus(w);
+    if (w && focused_ == w) w->scrollIntoView();
 }
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
 void Window::navigateSpatial(Vec2 dir) {
-    std::vector<Widget*> list;
-    collectFocusable(*rootPtr_, list);
+    std::vector<Widget*> list = focusOrder();
     if (list.empty()) return;
     if (!focused_) {
-        setFocus(list.front());
+        focusAndReveal(list.front());
         return;
     }
     const Vec2 from = focused_->bounds().center();
@@ -123,7 +159,7 @@ void Window::navigateSpatial(Vec2 dir) {
         float score = primary + 2 * perp;
         if (!best || score < bestScore) { best = c; bestScore = score; }
     }
-    if (best) setFocus(best);
+    if (best) focusAndReveal(best);
 }
 
 void Window::setFocusVisible(bool v) {
@@ -153,11 +189,31 @@ bool isNavigationInput(const Event& e) {
     }
     return false;
 }
+
+// Escape or Back (key-down, not a repeat) and gamepad B (down) close the topmost popup.
+bool isPopupDismissInput(const Event& e) {
+    if (auto* k = std::get_if<KeyEvent>(&e))
+        return k->down && !k->repeat && (k->key == Key::Escape || k->key == Key::Back);
+    if (auto* g = std::get_if<GamepadEvent>(&e)) return g->down && g->button == GamepadButton::B;
+    return false;
+}
 }  // namespace
 
 void Window::routeKeyboard(const Event& e) {
-    if (isNavigationInput(e)) setFocusVisible(true);
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();
+    // In a text-input widget, Space, Enter and the arrows edit or move the caret: they show the
+    // focus ring only when they navigate (nothing consumed them).
+    const bool navigation = isNavigationInput(e);
+    const bool typing = focused_ && focused_->acceptsTextInput() && std::holds_alternative<KeyEvent>(e);
+    if (navigation && !typing) setFocusVisible(true);
+    if (isPopupDismissInput(e)) {
+        if (Popup* top = topDismissiblePopup()) {
+            top->close();
+            return;
+        }
+    }
     if (focused_ && dispatch(focused_, e)) return;
+    if (navigation && typing) setFocusVisible(true);
     // Built-in navigation and activation: key-down and gamepad-down only.
     bool tab = false, backwards = false, activate = false, back = false;
     std::optional<Vec2> dir;

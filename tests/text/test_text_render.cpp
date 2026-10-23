@@ -294,7 +294,7 @@ TEST_CASE("natural-width Labels never elide or wrap at fractional scales") {
     CHECK(bad == 0);
 }
 
-TEST_CASE("a tab is four spaces wide and control characters draw nothing") {
+TEST_CASE("a tab advances to the next four-space stop and control characters draw nothing") {
     wb::Context ctx; wb::text::FontSystem fs(ctx);
     auto adv = [&](std::string_view s) {
         float w = 0;
@@ -303,10 +303,11 @@ TEST_CASE("a tab is four spaces wide and control characters draw nothing") {
     };
     const float a = adv("a"), b = adv("b"), space = adv(" ");
     REQUIRE(space > 0);
+    REQUIRE(a < 4 * space);
     auto tab = fs.shape("a\tb", "Inter", 16, 1, {});
     CHECK(tab.dst.size() == 2);
-    CHECK(adv("a\tb") == doctest::Approx(a + 4 * space + b));
-    CHECK(tab.size.w == std::ceil(a + 4 * space + b));
+    CHECK(adv("a\tb") == doctest::Approx(4 * space + b));
+    CHECK(tab.size.w == std::ceil(4 * space + b));
     auto cr = fs.shape("a\rb", "Inter", 16, 1, {});
     CHECK(cr.dst.size() == 2);
     CHECK(adv("a\rb") == doctest::Approx(a + b));

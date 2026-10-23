@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "platform_math.hpp"
@@ -549,6 +550,78 @@ TEST_CASE("logical and SDL coordinates convert with a non-1 factor") {
   const Size s = sdl3::detail::logicalFromPixels(600, 450, 1.5f);
   CHECK(s.w == doctest::Approx(400.0f));
   CHECK(s.h == doctest::Approx(300.0f));
+}
+
+TEST_CASE("setTextInputArea converts to SDL window coordinates") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  // offscreen: the cached factor is 1, so only the rounding shows.
+  p.setTextInputArea(w.id(), Rect{10.6f, 20.4f, 30.2f, 16.1f}, 5.5f);
+  SDL_Rect r{};
+  int cursor = -1;
+  REQUIRE(SDL_GetTextInputArea(s, &r, &cursor));
+  CHECK(r.x == 10);
+  CHECK(r.y == 20);
+  CHECK(r.w == 31);
+  CHECK(r.h == 17);
+  CHECK(cursor == 6);
+  CHECK_NOTHROW(p.setTextInputArea(WindowId{9999}, Rect{0, 0, 10, 10}, 0));
+}
+
+TEST_CASE("clearComposition is safe on a mapped window and ignores unknown ids") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  p.setTextInput(w.id(), true);
+  CHECK_NOTHROW(p.clearComposition(w.id()));
+  CHECK(SDL_TextInputActive(s));  // only the composition goes, text input stays on
+  CHECK_NOTHROW(p.clearComposition(WindowId{9999}));
+}
+
+TEST_CASE("the text input area converts with a non-1 factor") {
+  // factor 1.5: logical / 1.5 = SDL window coordinates.
+  const auto a = sdl3::detail::sdlTextInputArea(Rect{15, 31, 30, 16}, 9, 1.5f);
+  CHECK(a.rect.x == 10);  // 10
+  CHECK(a.rect.y == 20);  // 20.67 floored
+  CHECK(a.rect.w == 20);  // 20
+  CHECK(a.rect.h == 11);  // 10.67 ceiled
+  CHECK(a.cursor == 6);   // 6
+  const auto b = sdl3::detail::sdlTextInputArea(Rect{0, 0, 10, 10}, 1.0f, 1.5f);
+  CHECK(b.cursor == 1);  // 0.67 rounded
+}
+
+TEST_CASE("a focused TextField sends its caret rect to SDL") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{300, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& col = w.root().add<Column>();
+  auto& tf = col.add<TextField>("ab");
+  tf.layout().crossAlign = Align::Start;
+  ctx.update(0);
+  tf.focus();
+  ctx.update(0);
+  CHECK(SDL_TextInputActive(s));
+  const TextInputArea a = *tf.textInputArea();
+  SDL_Rect r{};
+  int cursor = -1;
+  REQUIRE(SDL_GetTextInputArea(s, &r, &cursor));
+  CHECK(r.x == static_cast<int>(std::floor(a.rect.x)));
+  CHECK(r.y == static_cast<int>(std::floor(a.rect.y)));
+  CHECK(r.w == static_cast<int>(std::ceil(a.rect.w)));
+  CHECK(r.h == static_cast<int>(std::ceil(a.rect.h)));
+  CHECK(cursor == static_cast<int>(std::lround(a.cursorX)));
+  ctx.setPlatform(nullptr);
 }
 
 TEST_CASE("safeInsetsFromRect") {

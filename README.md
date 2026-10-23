@@ -43,6 +43,54 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 
 Three runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first two are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
+## Widgets
+
+Layer 1 has Label, Button, Checkbox, Radio, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel (`panel.setTag("frame")` makes it a frame: a border and no fill), Spacer and Separator, and tooltips on any widget through `Widget::setTooltip` (not a widget of their own: the window shows them in its overlay). `<widgetbox/widgetbox.hpp>` includes them all. Every widget is themeable per type, tag, part and state (see `wb::Theme`). The interactive ones take the mouse, touch, pen and keyboard, and gamepad focus navigation reaches them.
+
+**Checkbox** (and **Radio**, whose siblings under one parent form a group):
+
+```cpp
+auto& box = root.add<wb::Checkbox>("Show grid", true);
+box.onToggle([](bool on) { std::printf("grid %s\n", on ? "on" : "off"); });
+box.setChecked(false);  // emits nothing
+```
+
+**Slider** (min, max, value; arrow keys and the D-pad step it):
+
+```cpp
+auto& volume = root.add<wb::Slider>(0.0f, 100.0f, 50.0f);
+volume.setStep(5);
+volume.onChange([](float v) { std::printf("volume %.0f\n", static_cast<double>(v)); });
+```
+
+**TextField** (single line, with selection, clipboard, undo and inline IME composition; on a phone, focusing it shows the on-screen keyboard):
+
+```cpp
+auto& name = root.add<wb::TextField>();
+name.setPlaceholder("Your name");
+name.onChange([](const std::string& s) { /* every edit */ }).onSubmit([](const std::string& s) { /* Enter */ });
+```
+
+**Dropdown** (select-only; the list opens in a popup):
+
+```cpp
+auto& size = root.add<wb::Dropdown>(std::vector<std::string>{"Small", "Medium", "Large"});
+size.setSelected(1);
+size.onChange([&](int i) { std::printf("%s\n", size.items()[i].c_str()); });
+```
+
+**ScrollArea** (a vertical column by default; the wheel, touch drags, the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view):
+
+```cpp
+auto& list = root.add<wb::ScrollArea>();
+list.layout().stretch = 1;
+for (int i = 0; i < 100; ++i) list.add<wb::Label>("Row " + std::to_string(i));
+```
+
+### Popups and tooltips
+
+Popups, the Dropdown's list and tooltips live in each window's overlay (`Window::overlay()`), above the root. A `wb::Popup` opens next to an anchor (`popup.open(anchor, wb::Placement::Below)`), flips to the other side when it does not fit, and closes on `close()`, a press outside, Escape, Back or gamepad B. A tooltip is one call: `button.setTooltip("Saves the file")` shows it after the pointer rests on the widget. Popups and tooltips stay inside their window: they are clamped into it and never become OS windows of their own, so a popup near the edge of a small window is shortened or moved rather than drawn outside it.
+
 ## Phones
 
 The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Android is verified on an API 33 emulator; iOS is built and run only by CI and is not yet verified. Requirements:
@@ -109,7 +157,7 @@ target_link_libraries(app PRIVATE widgetbox::text)
 #include <widgetbox/text.hpp>
 
 wb::Context ctx;
-wb::text::install(ctx);  // every Label and Button now renders Inter
+wb::text::install(ctx);  // every widget's text now renders in Inter
 ```
 
 Options:

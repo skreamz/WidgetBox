@@ -12,17 +12,26 @@ namespace {
 constexpr Color kWhite{255, 255, 255, 255};
 constexpr Color kBlack{0, 0, 0, 255};
 
-// Hover: lightened 6% toward white (dark themes) or darkened 4% toward black (light themes).
-Color hovered(Color c, bool isLight) { return isLight ? lerp(c, kBlack, 0.04f) : lerp(c, kWhite, 0.06f); }
-// Pressed: darkened 12% toward black.
-Color pressed(Color c) { return lerp(c, kBlack, 0.12f); }
-
 void addRules(Theme& t) {
     const ThemeTokens& k = t.tokens();
     const auto& p = k.palette;
+    // Relative state tints, applied over whatever the type and tag rules produced: hover
+    // lightens 6% toward white (dark themes) or darkens 4% toward black (light themes). Hovered
+    // and pressed together apply both, hover first.
+    // Press moves 12% further in the theme's own direction: toward white in dark themes, toward
+    // black in light ones (option (a) of the 1e-1 final review). A fixed press toward black
+    // (the earlier rule) cancelled the dark hover, so a pressed control read as resting; now
+    // pressed differs from hover and from rest by a clear step in both themes.
+    const ColorMix hoverMix = k.isLight ? ColorMix{kBlack, 0.04f} : ColorMix{kWhite, 0.06f};
+    const ColorMix pressMix = k.isLight ? ColorMix{kBlack, 0.12f} : ColorMix{kWhite, 0.12f};
     t.rule({"Panel"}, {.background = p.surface,
                        .radius = k.radiusMd,
                        .padding = Insets::all(k.spacingUnit * 3)});
+    // A framed group: a border, no fill.
+    t.rule({"Panel", "frame"}, {.background = Color{0, 0, 0, 0},
+                                .border = p.border,
+                                .borderWidth = k.borderWidth});
+    t.rule({"Separator"}, {.border = p.border, .borderWidth = 1.f});
     t.rule({"Button"}, {.background = p.surfaceRaised,
                         .foreground = p.text,
                         .border = p.border,
@@ -31,16 +40,106 @@ void addRules(Theme& t) {
                         .padding = Insets{12, 6, 12, 6},
                         .shadow = k.elevation1,
                         .transitionSeconds = k.transitionSeconds});
-    t.rule({"Button", "", Hovered}, {.background = hovered(p.surfaceRaised, k.isLight)});
-    t.rule({"Button", "", Pressed}, {.background = p.primary, .foreground = p.onPrimary});
+    t.rule({"Button", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"Button", "", Pressed}, {.backgroundMix = pressMix});
     t.rule({"Button", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
-    // Tagged buttons keep their colour in every state (these outrank the untagged state rules).
-    for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}}) {
+    // Tagged buttons keep their colour in every state: the state mixes tint it.
+    for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
-        t.rule({"Button", tag, Hovered}, {.background = hovered(c, k.isLight), .foreground = p.onPrimary});
-        t.rule({"Button", tag, Pressed}, {.background = pressed(c), .foreground = p.onPrimary});
+    for (const char* type : {"Checkbox", "Radio"}) {
+        // The radius only rounds the focus ring (no fill, no border).
+        t.rule({type}, {.background = Color{0, 0, 0, 0},
+                        .foreground = p.text,
+                        .radius = k.radiusSm,
+                        .padding = Insets{0, 2, 0, 2}});
+        t.rule({type, "", Disabled}, {.foreground = p.textMuted});
+        t.rule({type, "", 0, "indicator"}, {.background = p.background,
+                                           .foreground = p.onPrimary,
+                                           .border = p.border,
+                                           .borderWidth = 1.f,
+                                           .radius = type[0] == 'R' ? 8.f : k.radiusSm,
+                                           .transitionSeconds = k.transitionSeconds});
+        t.rule({type, "", Hovered, "indicator"}, {.border = p.textMuted});
+        t.rule({type, "", Checked, "indicator"}, {.background = p.primary, .border = p.primary});
+        t.rule({type, "", Pressed, "indicator"}, {.backgroundMix = pressMix});
+        // Disabled: no hover border, and a checked box drops the primary fill.
+        t.rule({type, "", Disabled, "indicator"}, {.border = p.border});
+        t.rule({type, "", Checked | Disabled, "indicator"}, {.background = p.border,
+                                                            .foreground = p.textMuted,
+                                                            .border = p.border});
     }
+    // Tracks use the border colour: surfaceRaised is white in the light theme, so a track on a
+    // Panel (surface, also white) would not show.
+    t.rule({"Slider", "", 0, "track"}, {.background = p.border, .radius = 2.f});
+    t.rule({"Slider", "", 0, "fill"}, {.background = p.primary, .radius = 2.f});
+    t.rule({"Slider", "", Disabled, "fill"}, {.background = p.textMuted});
+    t.rule({"Slider", "", 0, "thumb"}, {.background = Color{255, 255, 255, 255},
+                                       .border = p.border,
+                                       .borderWidth = 1.f,
+                                       .radius = 8.f,
+                                       .shadow = k.elevation1});
+    t.rule({"Slider", "", Disabled, "thumb"}, {.background = p.textMuted, .border = p.textMuted, .clearShadow = true});
+    t.rule({"ProgressBar"}, {.background = p.border, .radius = 3.f});
+    t.rule({"ProgressBar", "", 0, "fill"}, {.background = p.primary, .radius = 3.f});
+    Color thumb = p.textMuted;
+    thumb.a = 0x80;
+    t.rule({"ScrollArea", "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
+    thumb.a = 0xB3;
+    t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
+    // Hover is inserted before focus, so a hovered focused field shows the focus border.
+    t.rule({"TextField"}, {.background = p.background,
+                           .foreground = p.text,
+                           .border = p.border,
+                           .borderWidth = 1.f,
+                           .radius = k.radiusSm,
+                           .padding = Insets{8, 6, 8, 6},
+                           .transitionSeconds = k.transitionSeconds});
+    t.rule({"TextField", "", Hovered}, {.border = p.textMuted});
+    t.rule({"TextField", "", Focused}, {.border = p.primary});
+    t.rule({"TextField", "", Disabled}, {.foreground = p.textMuted});
+    Color selection = p.primary;
+    selection.a = 0x66;
+    t.rule({"TextField", "", 0, "selection"}, {.background = selection});
+    t.rule({"TextField", "", 0, "placeholder"}, {.foreground = p.textMuted});
+    // Button's base look, with room on the right for the arrow.
+    t.rule({"Dropdown"}, {.background = p.surfaceRaised,
+                          .foreground = p.text,
+                          .border = p.border,
+                          .borderWidth = 1.f,
+                          .radius = k.radiusSm,
+                          .padding = Insets{12, 6, 32, 6},
+                          .shadow = k.elevation1,
+                          .transitionSeconds = k.transitionSeconds});
+    t.rule({"Dropdown", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"Dropdown", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"Dropdown", "", Disabled}, {.foreground = p.textMuted});
+    t.rule({"Dropdown", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"Dropdown", "", 0, "placeholder"}, {.foreground = p.textMuted});
+    Color highlight = p.primary;
+    highlight.a = 0x33;
+    t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
+                              .radius = k.radiusSm,
+                              .padding = Insets{8, 5, 8, 5},
+                              .transitionSeconds = k.transitionSeconds});
+    t.rule({"DropdownItem", "", Hovered}, {.background = highlight});
+    t.rule({"DropdownItem", "", Focused}, {.background = highlight});
+    t.rule({"DropdownItem", "", Checked}, {.foreground = p.primary});
+    t.rule({"Tooltip"}, {.background = p.surfaceRaised,
+                         .foreground = p.text,
+                         .border = p.border,
+                         .borderWidth = 1.f,
+                         .radius = k.radiusSm,
+                         .padding = Insets{8, 4, 8, 4},
+                         .shadow = k.elevation2,
+                         .fontSize = 12.f});
+    // The Dropdown list and other popups (Task 4).
+    t.rule({"Popup"}, {.background = p.surfaceRaised,
+                       .border = p.border,
+                       .borderWidth = 1.f,
+                       .radius = k.radiusMd,
+                       .padding = Insets::all(4),
+                       .shadow = k.elevation2});
 }
 
 }  // namespace
