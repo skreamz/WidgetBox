@@ -86,7 +86,8 @@ ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& op
 // ("/../c" gives "/c"). Each kept segment keeps the separator that preceded it.
 std::string joinThemePath(std::string_view baseFile, std::string_view relative);
 
-// Reads a whole file in binary with std::ifstream; nullopt when it cannot be opened or read.
+// Reads a whole file in binary with std::ifstream; nullopt when it cannot be opened, sized or
+// read in full (a directory, an unseekable stream, a read error).
 std::optional<std::string> readFileBytes(const std::string& path);
 
 struct ThemeFileOptions {
@@ -123,8 +124,15 @@ struct ThemeFileOptions {
 // also the last good parse's files) and hashes the bytes (FNV-1a 64; a missing file has its own
 // value). A changed set of hashes is applied only once the same set has been seen on two
 // consecutive polls, so a half-saved file is never applied; the parse then uses exactly the
-// bytes that poll read (a file it reads for the first time, such as a new import, is read
-// then). A change shows 0.25 to 0.5 s after the save.
+// bytes that poll read. A file the parse reads for the first time (such as a newly added
+// @import) is read then and is not stability-checked: if it is mid-save the parse may fail or
+// apply it, and the next stable content of it is applied by later polls. A change shows 0.25 to
+// 0.5 s after the save.
+//
+// Cost: each poll reads and hashes every watched file, about 1 to 2 ms per MB on a desktop
+// with the files cached (more on a slow disk or device), and keeps the bytes only on a poll that
+// may parse. With large images
+// or fonts, use watch = false (and reload() on demand) or a larger pollSeconds.
 //
 // A failed parse keeps the previous theme, sets ok() false and reports through onDiagnostics
 // (once per distinct content). Polling never re-parses content it already parsed.
@@ -172,7 +180,7 @@ private:
     // Each file's hash; nullopt for a file that could not be read.
     using Hashes = std::map<std::string, std::optional<std::uint64_t>>;
     using Snapshot = std::map<std::string, std::optional<std::string>>;
-    bool parse(const Snapshot& snapshot, bool initial);
+    bool parse(Snapshot snapshot, bool initial);
     void armPoll();
     void retire(std::vector<ImageAsset> old);
 

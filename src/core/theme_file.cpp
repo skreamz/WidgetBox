@@ -2,7 +2,7 @@
 
 #include <cmath>
 #include <fstream>
-#include <iterator>
+#include <ios>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -41,8 +41,15 @@ ThemeDiagnostic fileDiagnostic(ThemeDiagnostic::Severity severity, const std::st
 std::optional<std::string> readFileBytes(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::nullopt;
-    std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    if (in.bad()) return std::nullopt;
+    // A directory (which ifstream opens on POSIX) or an unseekable stream has no end position.
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size < 0) return std::nullopt;
+    in.seekg(0, std::ios::beg);
+    if (!in) return std::nullopt;
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    if (size > 0) in.read(bytes.data(), static_cast<std::streamsize>(size));
+    if (in.fail() || in.gcount() != static_cast<std::streamsize>(size)) return std::nullopt;
     return bytes;
 }
 
@@ -81,12 +88,14 @@ bool ThemeFile::reload() {
 }
 
 bool ThemeFile::poll() {
+    // Only a poll that may parse (a change is pending) keeps the bytes it read.
+    const bool mayParse = pending_.has_value();
     Snapshot snapshot;
     Hashes now;
     for (const auto& entry : watched_) {
         std::optional<std::string> bytes = options_.read(entry.first);
         now.emplace(entry.first, hashOf(bytes));
-        snapshot.emplace(entry.first, std::move(bytes));
+        if (mayParse) snapshot.emplace(entry.first, std::move(bytes));
     }
     if (now == watched_) {
         pending_.reset();
@@ -95,19 +104,19 @@ bool ThemeFile::poll() {
     if (pending_ && *pending_ == now) {
         pending_.reset();
         // Exactly the bytes this poll hashed: a file rewritten since is a new change.
-        return parse(snapshot, false);
+        return parse(std::move(snapshot), false);
     }
     pending_ = std::move(now);
     return false;
 }
 
-bool ThemeFile::parse(const Snapshot& snapshot, bool initial) {
+bool ThemeFile::parse(Snapshot snapshot, bool initial) {
     // Every file this parse reads, each once: from the snapshot when it has it, else fresh.
     // std::map keeps references to its values valid across inserts.
     Snapshot reads;
     const auto read = [&](const std::string& p) -> const std::optional<std::string>& {
         if (auto it = reads.find(p); it != reads.end()) return it->second;
-        if (auto it = snapshot.find(p); it != snapshot.end()) return reads.emplace(p, it->second).first->second;
+        if (auto it = snapshot.find(p); it != snapshot.end()) return reads.insert(snapshot.extract(it)).position->second;
         return reads.emplace(p, options_.read(p)).first->second;
     };
 
@@ -148,7 +157,10 @@ bool ThemeFile::parse(const Snapshot& snapshot, bool initial) {
             const std::optional<std::string>& bytes = read(font.path);
             const auto key = std::pair(font.family, font.path);
             if (auto it = fonts_.find(key); it != fonts_.end()) {
-                if (it->second != hashOf(bytes))
+                if (!bytes)
+                    result.diagnostics.push_back(
+                        fileDiagnostic(Warning, font.path, "cannot read font file '" + font.path + "'"));
+                else if (it->second != hashOf(bytes))
                     result.diagnostics.push_back(
                         fileDiagnostic(Warning, font.path, "font files are not reloaded; restart to apply"));
                 continue;

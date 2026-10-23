@@ -217,6 +217,32 @@ TEST_CASE("a broken edit keeps the previous theme and reports once") {
     CHECK(reports == 1);
 }
 
+TEST_CASE("a root file deleted mid-run keeps the theme and recovers when it returns") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = kRadius9;
+    int reports = 0;
+    auto opts = optionsFor(files);
+    opts.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic>) { ++reports; };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    REQUIRE(f.ok());
+
+    files.erase("theme.wbtheme");
+    for (int i = 0; i < 5; ++i) CHECK_FALSE(f.poll());
+    CHECK_FALSE(f.ok());
+    CHECK(reports == 1);
+    REQUIRE(f.diagnostics().size() == 1);
+    CHECK(f.diagnostics()[0].format() == "theme.wbtheme: error: cannot read 'theme.wbtheme'");
+    CHECK(buttonRadius(f) == 9);
+
+    files["theme.wbtheme"] = kRadius4;
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(f.ok());
+    CHECK(buttonRadius(f) == 4);
+    CHECK(reports == 1);
+}
+
 TEST_CASE("an edited import reloads the theme") {
     wb::Context ctx;
     Files files;
@@ -496,6 +522,15 @@ TEST_CASE("a font is loaded once and a changed font file only warns") {
     CHECK(f.diagnostics()[0].format() ==
           "t/fonts/a.ttf: warning: font files are not reloaded; restart to apply");
 
+    // A registered font file that can no longer be read says so.
+    files.erase("t/fonts/a.ttf");
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(f.ok());
+    REQUIRE(f.diagnostics().size() == 1);
+    CHECK(f.diagnostics()[0].format() == "t/fonts/a.ttf: warning: cannot read font file 't/fonts/a.ttf'");
+    CHECK(calls.size() == 1);
+
     // Without a loader every @font warns.
     files["u.wbtheme"] = "@font \"Brand\" \"x.ttf\";";
     wb::ThemeFile g(ctx, "u.wbtheme", optionsFor(files));
@@ -608,4 +643,5 @@ TEST_CASE("readFileBytes reads binary files and reports a missing one") {
     CHECK(png->substr(1, 3) == "PNG");
     CHECK(png->find('\r') != std::string::npos);  // the PNG signature: no newline translation
     CHECK_FALSE(wb::readFileBytes(WB_TEST_ASSETS_DIR "/no-such-file.png"));
+    CHECK_FALSE(wb::readFileBytes(WB_TEST_ASSETS_DIR));  // a directory, not an empty file
 }

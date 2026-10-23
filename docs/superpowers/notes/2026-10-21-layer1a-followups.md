@@ -143,3 +143,5 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - The SVG limits put large SVGs below the PNG area limit (a full-size fill fits up to about 5000 x 5000 px). If a real asset needs more, raise `kMaxCost` in `image_decode.cpp` rather than adding exceptions.
 - Remaining vendored issues seen only with `-fsanitize=float-cast-overflow`: nanosvgrast.h:878 casts an out-of-range slope for near-horizontal edges (the value is never used), and nanosvg.h:2311 casts NaN for a NaN arc inside `nsvgParse`. Fixing either means patching the pinned files.
 
+## From 1e-2 Task 3 (ThemeFile)
+- `ThemeFileOptions::loadFont` returns void, so a host loader (App's `detail::addThemeFont`) cannot put "fonts need a loader" or "the font file was rejected" into `ThemeFile::diagnostics()`; App only logs them. Consider a return value (an optional Warning message) that ThemeFile adds to the parse's diagnostics.

@@ -10,6 +10,9 @@
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/widgets.hpp>
+#if WB_SDL3_HAS_TEXT
+#include <widgetbox/text.hpp>
+#endif
 
 using namespace wb;
 
@@ -101,21 +104,75 @@ TEST_CASE("App::loadTheme logs diagnostics and then calls the callback") {
   CHECK(warnings == 1);
 }
 
-TEST_CASE("App::loadTheme registers theme fonts with wb::text when it is installed") {
+namespace {
+
+// Every warning logged about `file`.
+std::vector<std::string> warningsAbout(const LogCapture& log, const std::string& file) {
+  std::vector<std::string> out;
+  for (const auto& [priority, text] : log.lines)
+    if (priority == SDL_LOG_PRIORITY_WARN && text.find(file) != std::string::npos) out.push_back(text);
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("App::loadTheme reports a font file that is not a font") {
   OffscreenDriver offscreen;
   const std::string path = WB_TEST_TMP_DIR "/app-font.wbtheme";
-  writeFile(WB_TEST_TMP_DIR "/not-a-font.ttf", "not a font");
+  const std::string font = WB_TEST_TMP_DIR "/not-a-font.ttf";
+  writeFile(font, "not a font");
   writeFile(path, "@base dark;\n@font \"Brand\" \"not-a-font.ttf\";");
   LogCapture log;
   App app(AppOptions{.headless = true});
   ThemeFile& file = app.loadTheme(path);
   CHECK(file.ok());
-  // The bytes are no font: FontSystem rejects them (or, without wb::text, there is no loader).
-  bool warned = false;
-  for (const auto& [priority, text] : log.lines)
-    warned = warned || (priority == SDL_LOG_PRIORITY_WARN && text.find("not-a-font.ttf") != std::string::npos);
-  CHECK(warned);
+  const auto warnings = warningsAbout(log, "not-a-font.ttf");
+  REQUIRE(warnings.size() == 1);
+#if WB_SDL3_HAS_TEXT
+  // wb::text is installed: FontSystem::addFont was reached and rejected the bytes.
+  CHECK(warnings[0] == font + ": warning: the font file was rejected");
+#else
+  CHECK(warnings[0] == font + ": warning: fonts need a loader");
+#endif
 }
+
+TEST_CASE("App::loadTheme without wb::text installed says fonts need a loader") {
+  OffscreenDriver offscreen;
+  const std::string path = WB_TEST_TMP_DIR "/app-font-notext.wbtheme";
+  writeFile(path, "@base dark;\n@font \"Brand\" \"" WB_TEST_INTER_FONT "\";");
+  LogCapture log;
+  App app(AppOptions{.installText = false, .headless = true});
+  ThemeFile& file = app.loadTheme(path);
+  CHECK(file.ok());
+  const auto warnings = warningsAbout(log, "Inter-Regular.ttf");
+  REQUIRE(warnings.size() == 1);
+  CHECK(warnings[0] == std::string(WB_TEST_INTER_FONT) + ": warning: fonts need a loader");
+}
+
+#if WB_SDL3_HAS_TEXT
+TEST_CASE("App::loadTheme registers a theme font with wb::text") {
+  OffscreenDriver offscreen;
+  const std::string path = WB_TEST_TMP_DIR "/app-font-ok.wbtheme";
+  writeFile(path, "@base dark;\n@font \"Brand\" \"" WB_TEST_INTER_FONT "\";");
+  LogCapture log;
+  App app(AppOptions{.headless = true});
+  auto* fonts = dynamic_cast<text::FontSystem*>(&app.context().fonts());
+  REQUIRE(fonts != nullptr);
+  // An unknown family falls back to the embedded Inter faces (0 and 1).
+  const auto before = fonts->shapeLine("Hi", "Brand", 14, 1);
+  REQUIRE(before.size() == 2);
+  CHECK(before[0].face <= 1);
+  ThemeFile& file = app.loadTheme(path);
+  CHECK(file.ok());
+  CHECK(warningsAbout(log, "Inter-Regular.ttf").empty());
+  // Now "Brand" shapes with the face addFont registered.
+  const auto glyphs = fonts->shapeLine("Hi", "Brand", 14, 1);
+  REQUIRE(glyphs.size() == 2);
+  CHECK(glyphs[0].face >= 2);
+  CHECK(glyphs[1].face == glyphs[0].face);
+  CHECK(glyphs[0].advance > 0);
+}
+#endif
 
 TEST_CASE("sdl3::readFile reads a file and reports a missing one") {
   const std::string path = WB_TEST_TMP_DIR "/read.bin";
