@@ -10,6 +10,7 @@
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"

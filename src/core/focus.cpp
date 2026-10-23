@@ -5,6 +5,7 @@
 #include <type_traits>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/popup.hpp"
 
 namespace wb {
 
@@ -87,9 +88,15 @@ void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
     for (auto& c : w.children_) collectFocusable(*c, out);
 }
 
-void Window::navigateTab(bool backwards) {
+std::vector<Widget*> Window::focusOrder() const {
     std::vector<Widget*> list;
     collectFocusable(*rootPtr_, list);
+    collectFocusable(*overlayPtr_, list);
+    return list;
+}
+
+void Window::navigateTab(bool backwards) {
+    std::vector<Widget*> list = focusOrder();
     if (list.empty()) return;
     auto it = std::find(list.begin(), list.end(), focused_);
     std::size_t n = list.size(), i;
@@ -103,8 +110,7 @@ void Window::navigateTab(bool backwards) {
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
 void Window::navigateSpatial(Vec2 dir) {
-    std::vector<Widget*> list;
-    collectFocusable(*rootPtr_, list);
+    std::vector<Widget*> list = focusOrder();
     if (list.empty()) return;
     if (!focused_) {
         setFocus(list.front());
@@ -153,10 +159,24 @@ bool isNavigationInput(const Event& e) {
     }
     return false;
 }
+
+// Escape or Back (key-down, not a repeat) and gamepad B (down) close the topmost popup.
+bool isPopupDismissInput(const Event& e) {
+    if (auto* k = std::get_if<KeyEvent>(&e))
+        return k->down && !k->repeat && (k->key == Key::Escape || k->key == Key::Back);
+    if (auto* g = std::get_if<GamepadEvent>(&e)) return g->down && g->button == GamepadButton::B;
+    return false;
+}
 }  // namespace
 
 void Window::routeKeyboard(const Event& e) {
     if (isNavigationInput(e)) setFocusVisible(true);
+    if (isPopupDismissInput(e)) {
+        if (Popup* top = topDismissiblePopup()) {
+            top->close();
+            return;
+        }
+    }
     if (focused_ && dispatch(focused_, e)) return;
     // Built-in navigation and activation: key-down and gamepad-down only.
     bool tab = false, backwards = false, activate = false, back = false;

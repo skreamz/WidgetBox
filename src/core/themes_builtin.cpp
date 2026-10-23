@@ -38,6 +38,12 @@ void addRules(Theme& t) {
     for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
+    t.rule({"Popup"}, {.background = p.surfaceRaised,
+                       .border = p.border,
+                       .borderWidth = 1.f,
+                       .radius = k.radiusMd,
+                       .padding = Insets::all(4),
+                       .shadow = k.elevation2});
 }
 
 }  // namespace

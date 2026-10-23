@@ -92,6 +92,10 @@ Rect Widget::visibleBounds() const {
         if (!w->visible_) return {r.x, r.y, 0, 0};
         if (w != this && w->clipsChildren()) r = r.intersect(w->bounds_);
     }
+    if (window_) {
+        const Size s = window_->layoutSize();
+        r = r.intersect({0, 0, s.w, s.h});
+    }
     return r;
 }
 
@@ -135,8 +139,11 @@ void Widget::setTag(std::string t) {
 }
 
 const Theme& Widget::theme() const {
-    for (const Widget* w = this; w; w = w->parent_)
+    for (const Widget* w = this; w;) {
         if (w->theme_) return *w->theme_;
+        const Widget* source = w->themeSource();
+        w = source ? source : w->parent_;
+    }
     if (auto* c = context()) return c->theme();
     static const std::shared_ptr<const Theme> fallback = themes::dark();
     return *fallback;

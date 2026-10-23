@@ -103,8 +103,10 @@ public:
 
     Rect bounds() const { return bounds_; }  // layout units, window-relative
     // The part of bounds() that can show: the bounds intersected with every ancestor whose
-    // clipsChildren() is true. Empty when nothing shows (clipped away, or the widget or an
-    // ancestor is hidden). Pointer inside tests (hover while captured, a click's release) use it.
+    // clipsChildren() is true and, in a window, with the window's rect ({0, 0, layoutSize()}).
+    // Empty when nothing shows (clipped away, past the window edge, or the widget or an
+    // ancestor is hidden). Pointer inside tests (hover while captured, a click's release) and
+    // popup auto-close use it.
     Rect visibleBounds() const;
 
     // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
@@ -150,7 +152,9 @@ public:
     // Scopes a theme to this widget's subtree (null: inherit again). Re-resolves the subtree
     // without animating and invalidates layout and paint.
     void setTheme(std::shared_ptr<const Theme> t);
-    // The nearest scoped theme, else the context's (themes::dark() for a detached widget).
+    // The nearest scoped theme, else the context's (themes::dark() for a detached widget). The
+    // search walks up the parents, except that at a widget whose themeSource() is non-null it
+    // continues from that widget instead (a Popup continues from its anchor).
     const Theme& theme() const;
     // The current, animated style. The first call resolves it. A theme mutated in place (or
     // a different theme object) is picked up, without animating, on the next Context::update().
@@ -191,6 +195,9 @@ protected:
     virtual void activate() {}
     // Children are clipped to bounds() while painting.
     virtual bool clipsChildren() const { return false; }
+    // Where theme() continues after this widget (instead of its parent); null means the parent.
+    // The chain must never lead back to this widget.
+    virtual const Widget* themeSource() const { return nullptr; }
     // Call from handleEvent. If e's pointer is captured by this widget or a descendant, the
     // capture moves to this widget, keeping its buttons, and its release can no longer be a
     // click. The old capturer receives a PointerAction::Cancel through its own handleEvent only

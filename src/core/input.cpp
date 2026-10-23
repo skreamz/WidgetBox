@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/popup.hpp"
 
 namespace wb {
 
@@ -70,7 +71,11 @@ void Window::routeEvent(const Event& e) {
     }, e);
 }
 
-Widget* Window::hitTest(Vec2 p) const { return hitTest(*rootPtr_, p); }
+// The overlay first: it is not hit-test visible, so where no popup is, the root is tested.
+Widget* Window::hitTest(Vec2 p) const {
+    if (Widget* hit = hitTest(*overlayPtr_, p)) return hit;
+    return hitTest(*rootPtr_, p);
+}
 
 // The topmost widget containing p: children last-to-first, then the widget itself.
 Widget* Window::hitTest(Widget& w, Vec2 p) {
@@ -153,6 +158,17 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
     }
+    // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
+    // disabled open popup can still be dismissed.
+    auto gone = [&](const Widget* p) {
+        if (!within(p, w)) return false;
+        if (silent) return true;
+        for (const Widget* x = p; x; x = x->parent_)
+            if (!x->visible_ || x->dying_) return true;
+        return false;
+    };
+    std::erase_if(popups_, gone);
+    std::erase_if(autoClose_, gone);
     if (within(focused_, w)) {
         if (!silent) {
             setFocus(nullptr);
@@ -191,6 +207,11 @@ void Window::routePointer(const PointerEvent& e) {
             Widget* old = cap->widget;
             captures_.erase(cap);
             if (old) refreshPressed(*old);
+        }
+        // Light dismiss: a press outside the topmost dismissible popup only closes it.
+        if (Popup* dismissed = popupDismissedAt(e.pos)) {
+            dismissed->close();
+            return;
         }
         Widget* target = enabledOrNull(hitTest(e.pos));
         if ((target || !touch) && mayHover(key)) setHover(target, key);

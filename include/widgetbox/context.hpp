@@ -25,6 +25,7 @@
 namespace wb {
 
 class Context;
+class Popup;
 
 // Units and scales.
 // - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
@@ -52,6 +53,15 @@ public:
 
     WindowId id() const { return id_; }
     Widget& root() { return *rootPtr_; }
+    // The overlay layer (typeName "Overlay", not hit-test visible) floats above the root. It is
+    // arranged in contentRect() after the root, painted after the root with the window rect as
+    // its only clip (ScrollArea and Panel clips do not apply), hit-tested before the root, and
+    // visited after the root by focus navigation. Each open Popup child is placed by its anchor;
+    // other children are placed like Canvas children (anchors and offsets). An empty overlay
+    // lets every pointer event through to the root. It lives as long as the window: during
+    // teardown the popups go first, then the root (whose destroyed handlers may still use the
+    // overlay), then the overlay with anything those handlers added.
+    Widget& overlay() { return *overlayPtr_; }
     Size size() const { return size_; }  // platform logical units
     // The window's space in layout units: size() / userScale.
     Size layoutSize() const;
@@ -101,9 +111,26 @@ public:
 private:
     friend class Context;
     friend class Widget;
+    friend class Popup;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
+    // Three steps: the overlay's children (every popup), the root, then the overlay itself.
     void teardown() noexcept;
+
+    // Popups (popup.cpp).
+    // Puts p last among the overlay's children and on top of the popup stack.
+    void raisePopup(Popup& p);
+    // Queues p to close after the current layout pass (Context::layoutWindows).
+    void markAutoClose(Popup& p);
+    // The topmost open dismissible popup on the stack, or null.
+    Popup* topDismissiblePopup() const;
+    // The popup a pointer Down at pos light-dismisses: the topmost open dismissible popup, unless
+    // pos is inside it or inside a hit-test visible open popup stacked above it. Null otherwise.
+    Popup* popupDismissedAt(Vec2 pos) const;
+    // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
+    bool refusesPopup(const Widget& w) const;
+    // Whether theme() starting at `from` would pass through `target`.
+    static bool themeChainReaches(const Widget& from, const Widget& target);
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
     // Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
@@ -142,6 +169,8 @@ private:
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.
     // `silent` (destruction safety net) clears focus without emitting blurred.
+    // Also erases popup-stack and auto-close entries inside the subtree that are hidden or being
+    // destroyed (a disabled popup stays on the stack, so it can still be dismissed).
     void onSubtreeUnavailable(Widget& w, bool silent = false);
 
     // Focus and navigation (focus.cpp).
@@ -150,6 +179,8 @@ private:
     void navigateTab(bool backwards);
     void navigateSpatial(Vec2 direction);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
+    // The root's focusable widgets, then the overlay's.
+    std::vector<Widget*> focusOrder() const;
     // Starts or stops the platform's text input when the focused widget's acceptsTextInput()
     // differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
     void syncTextInput(bool silent);
@@ -167,9 +198,20 @@ private:
     bool detached_ = false;
     std::string title_;
     bool platformWindow_ = false;  // created through PlatformBackend::createWindow
+    bool tearingDown_ = false;
     DrawList drawList_;
-    Widget* rootPtr_;  // stays valid while destroyed handlers run during teardown
+    // Created before the root. Both raw pointers stay valid while destroyed handlers run during
+    // teardown (the overlay's until its own step ends).
+    Widget* overlayPtr_;
+    std::unique_ptr<Widget> overlay_;
+    Widget* rootPtr_;
     std::unique_ptr<Widget> root_;
+    // Open popups, bottom to top (raw: onSubtreeUnavailable erases an entry when its popup is
+    // hidden or destroyed, so a popup removed without close() never dangles).
+    std::vector<Popup*> popups_;
+    // Popups the overlay's arrange found anchorless or with an empty anchor; closed by
+    // Context::layoutWindows after its arrange loop. Purged like popups_.
+    std::vector<Popup*> autoClose_;
     // One hovered widget per window, set by mouse/pen moves and by touch while down. The
     // pointer that set it owns it; while the owner holds a live capture, no other pointer
     // may change it.

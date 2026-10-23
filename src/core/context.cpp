@@ -8,6 +8,9 @@
 #include <memory>
 #include <utility>
 
+#include "overlay.hpp"
+#include "widgetbox/popup.hpp"
+
 namespace wb {
 
 namespace {
@@ -32,10 +35,14 @@ public:
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
     : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
-      detached_(desc.detached), title_(desc.title), root_(std::make_unique<RootWidget>()) {
+      detached_(desc.detached), title_(desc.title), overlay_(detail::makeOverlay()),
+      root_(std::make_unique<RootWidget>()) {
+    overlayPtr_ = overlay_.get();
+    overlay_->setWindow(this);
     rootPtr_ = root_.get();
     root_->setWindow(this);
     root_->arrange(contentRect());
+    overlay_->arrange(contentRect());
 }
 
 Window::~Window() = default;
@@ -78,6 +85,7 @@ void Window::resize(Size logical) {
     size_ = s;
     ctx_->discardPreparedFrame();
     rootPtr_->Widget::arrange(contentRect());  // bounds only; children follow in update()
+    overlayPtr_->Widget::arrange(contentRect());
     rootPtr_->invalidateLayout();
 }
 
@@ -91,7 +99,23 @@ void Window::setScreenRect(Rect screenLogical) {
     resize({screenLogical.w, screenLogical.h});
 }
 
-void Window::teardown() noexcept { Widget::teardown(std::move(root_)); }
+// Popups go first, so no anchor's destroyed signal reaches one. The overlay outlives the root,
+// so the root's destroyed handlers may still use overlay(). Popup::open refuses to open from
+// here on (tearingDown_).
+void Window::teardown() noexcept {
+    Context::DispatchGuard guard(*ctx_);
+    tearingDown_ = true;
+    while (!overlayPtr_->children_.empty()) {
+        auto child = std::move(overlayPtr_->children_.back());
+        overlayPtr_->children_.pop_back();
+        child->parent_ = nullptr;
+        Widget::teardown(std::move(child));
+    }
+    Widget::teardown(std::move(root_));
+    Widget::teardown(std::move(overlay_));  // with anything the root's handlers added
+    popups_.clear();
+    autoClose_.clear();
+}
 
 void Window::setDpiScale(float s) {
     if (!validScale(s) || s == dpi_) return;
@@ -291,7 +315,10 @@ void Context::update(double dtSeconds) {
 
 void Context::updateStyles(float dt) {
     bool animating = false;
-    for (Window* w : windowPtrs_) animating |= Widget::updateStyleTree(*w->rootPtr_, dt);
+    for (Window* w : windowPtrs_) {
+        animating |= Widget::updateStyleTree(*w->rootPtr_, dt);
+        animating |= Widget::updateStyleTree(*w->overlayPtr_, dt);
+    }
     if (animating) requestRedraw();
 }
 
@@ -300,13 +327,17 @@ void Context::setTheme(std::shared_ptr<const Theme> t) {
     theme_ = t ? std::move(t) : themes::dark();
     for (Window* w : windowPtrs_) {
         Widget::snapStyleTree(*w->rootPtr_);
+        Widget::snapStyleTree(*w->overlayPtr_);
         w->rootPtr_->invalidateLayout();
     }
     requestRedraw();
 }
 
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again
-// is simply laid out on the next update.
+// is simply laid out on the next update. The overlay is arranged after the root, so popups read
+// their anchors' new rects. Arrange runs no user code: popups that must auto-close are only
+// marked there, and closed here, after every window is arranged (their `closed` handlers run in
+// this dispatch scope, and whatever they invalidate is laid out on the next update).
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     auto wins = windowPtrs_;
@@ -314,7 +345,17 @@ void Context::layoutWindows() {
         if (!w->layoutDirty_) continue;
         w->layoutDirty_ = false;
         w->rootPtr_->arrange(w->contentRect());
+        w->overlayPtr_->arrange(w->contentRect());
         requestRedraw();
+    }
+    // Window destruction is deferred by the guard, so every w is alive. Entries are taken one at
+    // a time because a handler may hide or remove another marked popup (which purges it).
+    for (Window* w : wins) {
+        while (!w->autoClose_.empty()) {
+            Popup* p = w->autoClose_.front();
+            w->autoClose_.erase(w->autoClose_.begin());
+            p->close();
+        }
     }
 }
 
