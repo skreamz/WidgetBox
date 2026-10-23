@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "scratch.hpp"
+
 #include <widgetbox/app.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/theme_file.hpp>
@@ -55,7 +57,7 @@ struct LogCapture {
 
 TEST_CASE("App::loadTheme sets the context theme and follows file edits") {
   OffscreenDriver offscreen;
-  const std::string path = WB_TEST_TMP_DIR "/app.wbtheme";
+  const std::string path = test::scratchPath("app.wbtheme");
   writeFile(path, "@base dark; Button { radius: 3; }");
   App app(AppOptions{.headless = true});
   auto& b = app.window().root().add<Button>("x");
@@ -78,7 +80,7 @@ TEST_CASE("App::loadTheme sets the context theme and follows file edits") {
 
 TEST_CASE("App::loadTheme logs diagnostics and then calls the callback") {
   OffscreenDriver offscreen;
-  const std::string path = WB_TEST_TMP_DIR "/app-bad.wbtheme";
+  const std::string path = test::scratchPath("app-bad.wbtheme");
   writeFile(path, "@base dark;\nLabel { bogus: 1; }\nButton { radius: ; }");
   LogCapture log;
   App app(AppOptions{.headless = true});
@@ -118,8 +120,8 @@ std::vector<std::string> warningsAbout(const LogCapture& log, const std::string&
 
 TEST_CASE("App::loadTheme reports a font file that is not a font") {
   OffscreenDriver offscreen;
-  const std::string path = WB_TEST_TMP_DIR "/app-font.wbtheme";
-  const std::string font = WB_TEST_TMP_DIR "/not-a-font.ttf";
+  const std::string path = test::scratchPath("app-font.wbtheme");
+  const std::string font = test::scratchPath("not-a-font.ttf");
   writeFile(font, "not a font");
   writeFile(path, "@base dark;\n@font \"Brand\" \"not-a-font.ttf\";");
   LogCapture log;
@@ -138,7 +140,7 @@ TEST_CASE("App::loadTheme reports a font file that is not a font") {
 
 TEST_CASE("App::loadTheme without wb::text installed says fonts need a loader") {
   OffscreenDriver offscreen;
-  const std::string path = WB_TEST_TMP_DIR "/app-font-notext.wbtheme";
+  const std::string path = test::scratchPath("app-font-notext.wbtheme");
   writeFile(path, "@base dark;\n@font \"Brand\" \"" WB_TEST_INTER_FONT "\";");
   LogCapture log;
   App app(AppOptions{.installText = false, .headless = true});
@@ -152,7 +154,7 @@ TEST_CASE("App::loadTheme without wb::text installed says fonts need a loader") 
 #if WB_SDL3_HAS_TEXT
 TEST_CASE("App::loadTheme registers a theme font with wb::text") {
   OffscreenDriver offscreen;
-  const std::string path = WB_TEST_TMP_DIR "/app-font-ok.wbtheme";
+  const std::string path = test::scratchPath("app-font-ok.wbtheme");
   writeFile(path, "@base dark;\n@font \"Brand\" \"" WB_TEST_INTER_FONT "\";");
   LogCapture log;
   App app(AppOptions{.headless = true});
@@ -175,10 +177,10 @@ TEST_CASE("App::loadTheme registers a theme font with wb::text") {
 #endif
 
 TEST_CASE("sdl3::readFile reads a file and reports a missing one") {
-  const std::string path = WB_TEST_TMP_DIR "/read.bin";
+  const std::string path = test::scratchPath("read.bin");
   writeFile(path, std::string("a\0b\r\n", 5));
   const auto bytes = sdl3::readFile(path);
   REQUIRE(bytes);
   CHECK(*bytes == std::string("a\0b\r\n", 5));
-  CHECK_FALSE(sdl3::readFile(WB_TEST_TMP_DIR "/no-such-file.bin"));
+  CHECK_FALSE(sdl3::readFile(test::scratchDir() + "/no-such-file.bin"));
 }

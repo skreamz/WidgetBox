@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "scratch.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/theme.hpp"
@@ -648,7 +649,7 @@ TEST_CASE("readFileBytes reads binary files and reports a missing one") {
     CHECK_FALSE(wb::readFileBytes(WB_TEST_TMP_DIR));
 
     // Larger than one 64 KiB chunk.
-    const std::string big = std::string(WB_TEST_TMP_DIR) + "/big.bin";
+    const std::string big = wb::test::scratchPath("big.bin");
     std::string content(200 * 1024 + 7, '\0');
     for (std::size_t i = 0; i < content.size(); ++i) content[i] = static_cast<char>(i * 31);
     { std::ofstream(big, std::ios::binary | std::ios::trunc) << content; }
@@ -657,7 +658,7 @@ TEST_CASE("readFileBytes reads binary files and reports a missing one") {
     CHECK(*bigRead == content);
 
     // An empty file is empty, not missing.
-    const std::string empty = std::string(WB_TEST_TMP_DIR) + "/empty.bin";
+    const std::string empty = wb::test::scratchPath("empty.bin");
     { std::ofstream(empty, std::ios::binary | std::ios::trunc); }
     const auto emptyRead = wb::readFileBytes(empty);
     REQUIRE(emptyRead);

@@ -34,6 +34,7 @@ target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::core doctest::doct
 target_compile_definitions(widgetbox_core_tests PRIVATE WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp" WB_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+target_include_directories(widgetbox_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common")
 wb_set_warnings(widgetbox_core_tests)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
@@ -111,7 +112,7 @@ if(TARGET widgetbox_sdl3)
   target_compile_definitions(widgetbox_sdl3_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp"
     WB_TEST_INTER_FONT="${PROJECT_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf")
   target_include_directories(widgetbox_sdl3_tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${PROJECT_SOURCE_DIR}/src/sdl3")
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${CMAKE_CURRENT_SOURCE_DIR}/common" "${PROJECT_SOURCE_DIR}/src/sdl3")
   wb_set_warnings(widgetbox_sdl3_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
