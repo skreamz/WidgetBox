@@ -832,6 +832,42 @@ TEST_CASE("a lifecycle event sent from another thread is applied once by the nex
   CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
 }
 
+TEST_CASE("an off-thread background then a UI-thread foreground while idle apply in order") {
+  LifecycleApp a;
+  Watchdog watchdog("the lifecycle ordering test", 30);
+  std::thread bg([] { sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); });
+  bg.join();
+  REQUIRE(a.seen.empty());  // deferred to the next iterate
+  // The App is idle: the foreground is applied at once, after the earlier background.
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
+  CHECK(!a.app.context().suspended());
+  CHECK(a.app.iterate(false));
+  CHECK(!a.app.context().suspended());
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+TEST_CASE("an event a live-resize frame deferred is applied before a later idle one") {
+  LifecycleApp a;
+  bool ran = false;
+  a.app.context().post([&] {
+    ran = true;
+    sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);  // inside the watch frame: deferred
+  });
+  SDL_Event e = live(mainSdlId(a.app));
+  REQUIRE(SDL_PushEvent(&e));  // the watch frame runs update, which runs the post
+  REQUIRE(ran);
+  REQUIRE(a.seen.empty());
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
+  CHECK(!a.app.context().suspended());
+  CHECK(a.app.iterate(false));
+  CHECK(!a.app.context().suspended());
+  CHECK(a.seen == std::vector<Lifecycle>{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
 TEST_CASE("a lifecycle event raised during the App's own update is applied at the end of that iterate") {
   LifecycleApp a;
   bool ran = false;

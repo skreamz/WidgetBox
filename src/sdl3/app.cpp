@@ -335,9 +335,11 @@ struct App::Impl {
   }
 
   // The owner thread. Idle: applied before the watch returns (iOS: no GPU work after
-  // DID_ENTER_BACKGROUND's watch). Busy or in a watch frame (SDL pumped inside the App's own
-  // processing): only the pause now, the rest at the end of this iterate (or at the start of
-  // the next one, outside iterate); the wake event makes a wait in progress return.
+  // DID_ENTER_BACKGROUND's watch), after every earlier deferred event (raised off the owner
+  // thread, or deferred by a watch frame), so the events apply in the order they were raised.
+  // Busy or in a watch frame (SDL pumped inside the App's own processing): only the pause now,
+  // the rest at the end of this iterate (or at the start of the next one, outside iterate); the
+  // wake event makes a wait in progress return.
   void lifecycleOnOwner(Lifecycle l) {
     if (busy || inWatch) {
       if (l == Lifecycle::DidEnterBackground && renderer) renderer->setPaused(true);
@@ -345,11 +347,15 @@ struct App::Impl {
       wake();
       return;
     }
+    bool wakes = detail::lifecycleWakes(l);
     {
       ScopedFlag watching(inWatch, true);  // an event raised by onLifecycle is deferred
+      takeOffThreadLifecycle();
+      for (const Lifecycle earlier : pendingLifecycle) wakes = wakes || detail::lifecycleWakes(earlier);
+      applyPending();
       applyLifecycle(l);
     }
-    if (detail::lifecycleWakes(l)) wake();
+    if (wakes) wake();
   }
 
   // Applies one event on the owner thread, then calls onLifecycle. Never throws: an exception
