@@ -182,6 +182,10 @@ public:
     const Theme& theme() const;
     // The current, animated style. The first call resolves it. A theme mutated in place (or
     // a different theme object) is picked up, without animating, on the next Context::update().
+    // A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
+    // and a widget that then moves or shrinks out from under a resting pointer loses the hover,
+    // which undoes the rule, and so on: hover may flip every frame. Keep hover rules to colours,
+    // borders, radius and shadow.
     const Style& style() const;
 
     // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
@@ -252,7 +256,8 @@ protected:
     // Where theme() continues after this widget (instead of its parent); null means the parent.
     // The chain must never lead back to this widget.
     virtual const Widget* themeSource() const { return nullptr; }
-    // Call from handleEvent. If e's pointer is captured by this widget or a descendant, the
+    // Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
+    // and returns false). If e's pointer is captured by this widget or a descendant, the
     // capture moves to this widget, keeping its buttons, and its release can no longer be a
     // click. The old capturer receives a PointerAction::Cancel through its own handleEvent only
     // (no bubbling), and Pressed is refreshed on both. Returns false (changing nothing) otherwise.

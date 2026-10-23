@@ -185,9 +185,10 @@ private:
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
     // Re-hit-tests hover at hoverPos_ after layout (Context::update), when hoverDirty_. Skipped
-    // while layout is still pending, with no stored position, while a touch owns hover, while
-    // the stored pointer has any capture entry (live or dropped), or when it may not hover.
-    // Runs no user code.
+    // while layout is still pending, with no stored position, while a touch owns hover (a
+    // finger's hover lasts only while it is down, and touch positions are never stored, so the
+    // refresh must not move it to the mouse's last point), while the stored pointer has any
+    // capture entry (live or dropped), or when it may not hover. Runs no user code.
     void refreshHover();
     // Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
     bool transferCapture(Widget& to, const PointerEvent& e);
@@ -257,7 +258,8 @@ private:
     Widget* hover_ = nullptr;
     std::optional<PointerKey> hoverOwner_;
     // The last position (layout units) of the mouse or pen, with its key. Touch is never stored.
-    // Only that pointer's Leave clears it; hiding or removing widgets does not.
+    // Only that pointer's Leave clears it; hiding or removing widgets does not. setUserScale
+    // rescales it, so it stays on the same platform point.
     struct HoverPos {
         PointerKey key;
         Vec2 pos;
@@ -273,6 +275,8 @@ private:
     Widget* tooltipSource_ = nullptr;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
+    // Nesting depth of routePointer (Widget::capturePointer works only inside it).
+    int pointerRouting_ = 0;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
     bool focusVisible_ = false;

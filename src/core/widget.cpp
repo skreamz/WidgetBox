@@ -115,7 +115,9 @@ Rect Widget::visibleBounds() const {
 }
 
 bool Widget::capturePointer(const PointerEvent& e) {
-    return window_ && window_->transferCapture(*this, e);
+    // Only meaningful from handleEvent while the window routes a pointer event.
+    assert((!window_ || window_->pointerRouting_ > 0) && "capturePointer is for handleEvent during pointer routing");
+    return window_ && window_->pointerRouting_ > 0 && window_->transferCapture(*this, e);
 }
 
 bool Widget::holdsCapture(const PointerEvent& e) const {

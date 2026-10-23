@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -912,10 +913,89 @@ TEST_CASE("capturePointer returns false when the pointer is not captured inside 
     CHECK_FALSE(grabber.took);
     pointer(ctx, w, A::Down, {150,5});
     REQUIRE(has(other, wb::Pressed));
-    // Captured by a widget outside the grabber.
-    CHECK_FALSE(grabber.grab(wb::PointerEvent{A::Move, wb::PointerType::Mouse, {150,5}}));
+    // Captured by a widget outside the grabber: asked while a touch Move is routed to it.
+    std::optional<bool> result;
+    grabber.onPointer = [&](const wb::PointerEvent& p) {
+        if (p.type == wb::PointerType::Touch && !result)
+            result = grabber.grab(wb::PointerEvent{A::Move, wb::PointerType::Mouse, {150,5}});
+    };
+    pointer(ctx, w, A::Move, {5,5}, wb::PointerType::Touch, 3);
+    REQUIRE(result);
+    CHECK_FALSE(*result);
     CHECK(has(other, wb::Pressed));
     CHECK(other.got == std::vector{A::Down});
     pointer(ctx, w, A::Up, {150,5});
     CHECK(other.activations == 1);
+}
+
+TEST_CASE("capturePointer moves a mouse capture, and the release is no click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& parent = place(canvas.add<Grabber>(), 0, 0, 100, 100);
+    auto& child = place(parent.add<Probe>(), 0, 0, 50, 50);
+    ctx.update(0);
+    child.arrange({0, 0, 50, 50});
+    pointer(ctx, w, A::Down, {5,5});
+    pointer(ctx, w, A::Move, {6,5});
+    CHECK(parent.took);
+    CHECK(child.got == std::vector{A::Down, A::Move, A::Cancel});
+    CHECK(has(parent, wb::Pressed));
+    pointer(ctx, w, A::Up, {6,5});
+    CHECK(parent.got.back() == A::Up);
+    CHECK(parent.activations == 0);
+    CHECK(child.activations == 0);
+    CHECK_FALSE(has(parent, wb::Pressed));
+}
+
+TEST_CASE("capturePointer during the Up moves the capture and nothing clicks") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& parent = place(canvas.add<Grabber>(), 0, 0, 100, 100);
+    auto& child = place(parent.add<Probe>(), 0, 0, 50, 50);
+    ctx.update(0);
+    child.arrange({0, 0, 50, 50});
+    bool took = false;
+    parent.onPointer = [&](const wb::PointerEvent& p) {
+        if (p.action == A::Up) took = parent.grab(p);
+    };
+    pointer(ctx, w, A::Down, {5,5});
+    pointer(ctx, w, A::Up, {5,5});
+    CHECK(took);
+    CHECK(child.got == std::vector{A::Down, A::Up, A::Cancel});
+    CHECK(child.activations == 0);
+    CHECK(parent.activations == 0);
+    CHECK_FALSE(has(parent, wb::Pressed));
+    CHECK_FALSE(has(child, wb::Pressed));
+    pointer(ctx, w, A::Down, {5,5});  // the next press starts afresh
+    CHECK(has(child, wb::Pressed));
+    pointer(ctx, w, A::Up, {5,5});
+}
+
+TEST_CASE("capturePointer by the capturer itself keeps the capture but ends the click") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& g = place(canvas.add<Grabber>(), 0, 0, 100, 100);
+    ctx.update(0);
+    pointer(ctx, w, A::Down, {5,5});
+    pointer(ctx, w, A::Move, {6,5});
+    CHECK(g.took);
+    CHECK(g.got == std::vector{A::Down, A::Move});  // no Cancel to itself
+    CHECK(has(g, wb::Pressed));
+    pointer(ctx, w, A::Up, {6,5});
+    CHECK(g.activations == 0);
+    CHECK_FALSE(has(g, wb::Pressed));
+}
+
+TEST_CASE("a user scale change keeps the hover under the resting mouse") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,200}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& top = place(canvas.add<Probe>(), 0, 0, 200, 30);
+    auto& below = place(canvas.add<Probe>(), 0, 30, 200, 60);
+    ctx.update(0);
+    pointer(ctx, w, A::Move, {10, 40});  // platform units: layout (10, 40) at scale 1
+    REQUIRE(has(below, wb::Hovered));
+    ctx.setUserScale(2);  // the same platform point is layout (5, 20)
+    ctx.update(0);
+    CHECK(has(top, wb::Hovered));
+    CHECK_FALSE(has(below, wb::Hovered));
 }

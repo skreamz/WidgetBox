@@ -379,6 +379,9 @@ void Context::layoutWindows() {
 void Context::setUserScale(float s) {
     if (!validScale(s)) return;
     if (s != userScale_) discardPreparedFrame();
+    // The resting mouse stays at the same platform point, which is a different layout point.
+    for (Window* w : windowPtrs_)
+        if (w->hoverPos_) w->hoverPos_->pos = w->hoverPos_->pos * (userScale_ / s);
     userScale_ = s;
     for (Window* w : windowPtrs_) w->rootPtr_->invalidateLayout();
     requestRedraw();

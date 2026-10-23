@@ -218,6 +218,11 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
 }
 
 void Window::routePointer(const PointerEvent& e) {
+    struct Routing {
+        int& depth;
+        explicit Routing(int& d) : depth(d) { ++depth; }
+        ~Routing() { --depth; }
+    } routing{pointerRouting_};
     const bool touch = e.type == PointerType::Touch;
     const PointerKey key{e.type, e.pointerId};
     auto cap = findCapture(key);
