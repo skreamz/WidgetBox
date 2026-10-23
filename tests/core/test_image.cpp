@@ -3,12 +3,15 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -233,6 +236,91 @@ TEST_CASE("an SVG whose rasterising work is unbounded gives nullopt") {
     CHECK(pixel(*dashed, 3, 4)[3] == 0);
 }
 
+namespace {
+
+// Integer text, so the generated SVGs do not depend on the C locale's decimal point.
+std::string num(double v) { return std::to_string(std::lround(v)); }
+
+// A deterministic icon-like SVG: `shapes` blobs (8 cubics each), circles and rounded rects at
+// `size` px over a 512 x 512 view box, every fourth filled with a gradient, every fifth stroked.
+std::string iconSvg(int shapes, int size, double radius) {
+    std::uint32_t seed = 12345;
+    const auto next = [&seed](double lo, double hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * double(seed >> 8) / double(1u << 24);
+    };
+    std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(size) + "\" height=\"" +
+                      std::to_string(size) +
+                      "\" viewBox=\"0 0 512 512\"><defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">"
+                      "<stop offset=\"0\" stop-color=\"#3af\"/><stop offset=\"1\" stop-color=\"#03a\"/></linearGradient>"
+                      "<radialGradient id=\"r\"><stop offset=\"0\" stop-color=\"#fff\"/>"
+                      "<stop offset=\"1\" stop-color=\"#000\" stop-opacity=\"0\"/></radialGradient></defs>";
+    for (int i = 0; i < shapes; ++i) {
+        const double cx = next(0, 512), cy = next(0, 512), r = next(radius * 0.3, radius);
+        const std::string fill = i % 4 == 0 ? "url(#g)" : i % 4 == 1 ? "url(#r)" : "#4a7";
+        const std::string extra = i % 5 == 0 ? " stroke=\"#222\" stroke-width=\"3\" stroke-linejoin=\"round\"" : "";
+        if (i % 3 == 0) {
+            std::string d = "M" + num(cx + r) + " " + num(cy);
+            for (int j = 0; j < 8; ++j) {
+                const double a0 = j * 0.785398, a1 = (j + 1) * 0.785398;
+                d += " C" + num(cx + r * std::cos(a0 + 0.3)) + " " + num(cy + r * std::sin(a0 + 0.3)) + " " +
+                     num(cx + r * std::cos(a1 - 0.3)) + " " + num(cy + r * std::sin(a1 - 0.3)) + " " +
+                     num(cx + r * std::cos(a1)) + " " + num(cy + r * std::sin(a1));
+            }
+            svg += "<path d=\"" + d + " Z\" fill=\"" + fill + "\"" + extra + "/>";
+        } else if (i % 3 == 1) {
+            svg += "<circle cx=\"" + num(cx) + "\" cy=\"" + num(cy) + "\" r=\"" + num(r) + "\" fill=\"" + fill + "\"" +
+                   extra + "/>";
+        } else {
+            svg += "<rect x=\"" + num(cx - r) + "\" y=\"" + num(cy - r / 2) + "\" width=\"" + num(2 * r) +
+                   "\" height=\"" + num(r) + "\" rx=\"" + num(r / 5) + "\" fill=\"" + fill + "\"" + extra + "/>";
+        }
+    }
+    return svg + "</svg>";
+}
+
+}  // namespace
+
+TEST_CASE("icon-sized SVGs with hundreds of shapes decode") {
+    for (const auto& [shapes, size, radius] : {std::tuple{300, 512, 80.0}, std::tuple{500, 512, 80.0},
+                                               std::tuple{300, 512, 220.0}, std::tuple{300, 1024, 80.0},
+                                               std::tuple{200, 256, 220.0}}) {
+        CAPTURE(shapes);
+        CAPTURE(size);
+        CAPTURE(radius);
+        const auto img = wb::decodeImage(bytesOf(iconSvg(shapes, size, radius)));
+        REQUIRE(img);
+        CHECK(img->width == size);
+        CHECK(img->height == size);
+    }
+}
+
+TEST_CASE("crossing edges, near-zero chords and parser blow-ups give nullopt") {
+    // A 200 px even-odd star of 8000 crossing edges: nanosvg sorts every subsample row's active
+    // edges by bubble sort (1.4 s unchecked).
+    std::string star = "<svg width=\"200\" height=\"200\"><path fill-rule=\"evenodd\" fill=\"#f00\" d=\"M100 0";
+    for (int i = 0; i < 8000; ++i)
+        star += " L" + num(100 + 100 * std::sin(i * 2.39996)) + " " + num(100 - 100 * std::cos(i * 2.39996));
+    CHECK_FALSE(wb::decodeImage(bytesOf(star + " Z\"/></svg>")));
+
+    // Cubics whose ends are an ulp apart recurse to the full depth like zero-length ones.
+    std::string ulp = "<svg width=\"30\" height=\"30\"><path fill=\"#f00\" d=\"M5 5";
+    for (int i = 0; i < 20000; ++i) ulp += " C5.0000005 5 5.0000005 5.0000005 5 5";
+    CHECK_FALSE(wb::decodeImage(bytesOf(ulp + "\"/></svg>")));
+
+    // Over 1 MiB of source.
+    CHECK_FALSE(wb::decodeImage(bytesOf("<svg width=\"8\" height=\"8\"><!--" + std::string(std::size_t{1} << 20, ' ') +
+                                        "--><rect width=\"8\" height=\"8\"/></svg>")));
+
+    // Gradient stops times the shapes that reference them: nanosvg copies the stops per shape
+    // inside the parser (a 1.7 MB file reached 3 GB).
+    std::string stops = "<svg width=\"30\" height=\"30\"><defs><linearGradient id=\"g\">";
+    for (int i = 0; i < 5000; ++i) stops += "<stop offset=\"0\" stop-color=\"#000\"/>";
+    stops += "</linearGradient></defs>";
+    for (int i = 0; i < 50; ++i) stops += "<rect width=\"30\" height=\"30\" fill=\"url(#g)\"/>";
+    CHECK_FALSE(wb::decodeImage(bytesOf(stops + "</svg>")));
+}
+
 TEST_CASE("a PNG with an empty IDAT chunk decodes") {
     // Valid PNG, but stb would memcpy zero bytes into a null buffer (UBSan: nonnull-attribute).
     const auto img = wb::decodeImage(readAsset("empty-idat.png"));
@@ -324,6 +412,21 @@ TEST_CASE("an Image built from an asset measures the asset's layout size") {
     REQUIRE(png);
     CHECK(png->size() == wb::Size{4, 4});
     CHECK_FALSE(wb::loadImage(ctx, bytesOf("junk")));
+}
+
+TEST_CASE("decodeImage runs on several threads at once") {
+    const auto png = readAsset("quadrants.png"), svg = readAsset("dot.svg"), bomb = readAsset("zbomb.png");
+    std::vector<std::thread> threads;
+    std::array<int, 4> good{};
+    for (std::size_t t = 0; t < good.size(); ++t)
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < 50; ++i) {
+                const auto a = wb::decodeImage(png), b = wb::decodeImage(svg, 2), c = wb::decodeImage(bomb);
+                if (a && a->width == 4 && b && b->width == 16 && !c) ++good[t];
+            }
+        });
+    for (auto& t : threads) t.join();
+    for (int g : good) CHECK(g == 50);
 }
 
 TEST_CASE("a host's own nanosvg and stb_image link beside widgetbox core") {
