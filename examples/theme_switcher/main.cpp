@@ -5,8 +5,10 @@
 // environment variable). Edit themes/dark.wbtheme, light.wbtheme or widgets.wbtheme while the
 // example runs: the change shows within half a second, and a mistake shows in the status line
 // while the last good look is kept.
+#include <cstddef>
 #include <cstdio>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -46,10 +48,14 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     buttons.setSpacing(8);
     buttons.add<wb::Button>("Normal").setTooltip("Button");
     buttons.add<wb::Button>("Primary").setTooltip("Button.primary").setTag("primary");
+    buttons.add<wb::Button>("Danger").setTooltip("Button.danger").setTag("danger");
     auto& disabled = buttons.add<wb::Button>("Disabled").setTooltip("Button:disabled");
     disabled.setEnabled(false);
 
-    auto& toggles = panel.add<wb::Row>();
+    // A framed group (Panel.frame: a border, no fill).
+    auto& group = panel.add<wb::Panel>();
+    group.setTag("frame");
+    auto& toggles = group.add<wb::Row>();
     toggles.setSpacing(12);
     toggles.add<wb::Checkbox>("Checkbox", true);
     toggles.add<wb::Radio>("Radio A", true);
@@ -132,13 +138,13 @@ int main() try {
     };
     darkButton.onClick([&] { choose(true); });
     lightButton.onClick([&] { choose(false); });
-    header.add<wb::Widget>().layout().stretch = 1;
+    header.add<wb::Spacer>();
     static constexpr float kZoom[] = {0.9f, 1.f, 1.25f, 1.5f};
     header.add<wb::Dropdown>(std::vector<std::string>{"90 %", "100 %", "125 %", "150 %"})
         .setSelected(1)
         .setTooltip("UI zoom")
         .onChange([&ctx](int i) {
-            if (i >= 0 && i < 4) ctx.setUserScale(kZoom[i]);
+            if (i >= 0 && static_cast<std::size_t>(i) < std::size(kZoom)) ctx.setUserScale(kZoom[i]);
         });
 
     status = &page.add<wb::Label>("");

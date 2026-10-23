@@ -4,7 +4,9 @@
 #include <cstdio>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <tuple>
 
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
@@ -101,18 +103,21 @@ std::string tokenDifference(const wb::ThemeTokens& got, const wb::ThemeTokens& w
     return {};
 }
 
-struct Triple {
-    const char* type;
-    const char* tag;
-    const char* part;
-};
+using Triple = std::tuple<std::string, std::string, std::string>;  // type, tag, part
+using Triples = std::set<Triple>;
 
-// Every (type, tag, part) the built-in rules and the example's Label rules style, plus an
-// untagged unknown type and an unknown tag, which catch a stray '*' or tag rule.
-constexpr Triple kTriples[] = {
-    {"Button", "", ""}, {"Button", "primary", ""}, {"Button", "danger", ""}, {"Button", "other", ""},
+std::string describe(const Triple& t) {
+    const auto& [type, tag, part] = t;
+    return type + (tag.empty() ? "" : "." + tag) + (part.empty() ? "" : "::" + part);
+}
+
+// Every (type, tag, part) a built-in rule styles, written out by hand. The test checks it
+// against the rules themselves (builtinTriples), so a new built-in rule fails the test until it
+// is added here, and to widgets.wbtheme, on purpose.
+const Triples kBuiltinTriples = {
+    {"Button", "", ""}, {"Button", "primary", ""}, {"Button", "danger", ""},
     {"Panel", "", ""}, {"Panel", "frame", ""},
-    {"Label", "", ""}, {"Label", "muted", ""}, {"Label", "heading", ""},
+    {"Label", "", ""},
     {"Checkbox", "", ""}, {"Checkbox", "", "indicator"},
     {"Radio", "", ""}, {"Radio", "", "indicator"},
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
@@ -121,8 +126,29 @@ constexpr Triple kTriples[] = {
     {"Dropdown", "", ""}, {"Dropdown", "", "arrow"}, {"Dropdown", "", "placeholder"},
     {"TextField", "", ""}, {"TextField", "", "selection"}, {"TextField", "", "placeholder"},
     {"Popup", "", ""}, {"DropdownItem", "", ""}, {"Tooltip", "", ""}, {"Separator", "", ""},
-    {"Other", "", ""},
 };
+
+// Checked besides the built-in triples: the example's two Label rules, an unknown tag and an
+// unknown type (which catch a stray tag or '*' rule in the file).
+const Triples kExtraTriples = {
+    {"Label", "muted", ""}, {"Label", "heading", ""}, {"Button", "other", ""}, {"Other", "", ""},
+};
+
+// The (type, tag, part) of every rule in the built-in dark and light themes.
+Triples builtinTriples() {
+    Triples out;
+    for (const wb::ThemeTokens& k : {wb::themes::darkTokens(), wb::themes::lightTokens()})
+        for (const wb::Selector& sel : wb::themes::fromTokens(k)->selectors())
+            out.insert({sel.type, sel.tag, sel.part});
+    return out;
+}
+
+// What the golden comparison walks: the triples derived from the built-in rules plus the extras.
+Triples comparedTriples() {
+    Triples out = builtinTriples();
+    out.insert(kExtraTriples.begin(), kExtraTriples.end());
+    return out;
+}
 
 // The built-in theme from `tokens` plus the example's two Label rules (as main.cpp used to add
 // them in C++).
@@ -133,30 +159,29 @@ std::shared_ptr<wb::Theme> expectedTheme(const wb::ThemeTokens& tokens) {
     return t;
 }
 
-// Parses the example file `name` and returns the first difference from `expected` as
-// "<triple> state <mask>: <field>: got .., want ..", or a token difference; empty if none.
-// Also counts the differing (triple, state) pairs.
-std::string compareExample(const char* name, const wb::Theme& expected, int& mismatches) {
-    const std::string path = std::string(WB_EXAMPLES_DIR) + "/theme_switcher/themes/" + name;
-    const std::optional<std::string> text = wb::readFileBytes(path);
-    REQUIRE_MESSAGE(text.has_value(), "cannot read " << path);
-    const wb::ThemeParseResult r = wb::parseTheme(*text, {.path = path, .read = wb::readFileBytes});
+std::string themesDir() { return std::string(WB_EXAMPLES_DIR) + "/theme_switcher/themes/"; }
+
+// Parses `text` (named `path`, imports read from disk) and returns the first difference from
+// `expected` as "<triple> state <mask>: <field>: got .., want ..", or a token difference; empty
+// if none. Also counts the differing (triple, state) pairs.
+std::string compareTheme(const std::string& text, const std::string& path, const wb::Theme& expected,
+                         int& mismatches) {
+    const wb::ThemeParseResult r = wb::parseTheme(text, {.path = path, .read = wb::readFileBytes});
     for (const wb::ThemeDiagnostic& d : r.diagnostics) MESSAGE(d.format());
     CHECK(r.diagnostics.empty());
     REQUIRE(r.ok());
     std::string first = tokenDifference(r.theme->tokens(), expected.tokens());
     if (!first.empty()) ++mismatches;
-    for (const Triple& t : kTriples) {
+    for (const Triple& t : comparedTriples()) {
+        const auto& [type, tag, part] = t;
         for (int mask = 0; mask < 32; ++mask) {
             const auto state = static_cast<std::uint8_t>(mask);
-            const wb::Style got = r.theme->resolve(t.type, t.tag, state, t.part);
-            const wb::Style want = expected.resolve(t.type, t.tag, state, t.part);
+            const wb::Style got = r.theme->resolve(type, tag, state, part);
+            const wb::Style want = expected.resolve(type, tag, state, part);
             if (got == want) continue;
             ++mismatches;
             if (first.empty())
-                first = std::string(t.type) + (*t.tag ? std::string(".") + t.tag : "") +
-                        (*t.part ? std::string("::") + t.part : "") + " state " + std::to_string(mask) +
-                        ": " + firstDifference(got, want);
+                first = describe(t) + " state " + std::to_string(mask) + ": " + firstDifference(got, want);
         }
     }
     return first;
@@ -170,11 +195,65 @@ TEST_CASE("the example theme files reproduce the built-in themes") {
                           Case{"light.wbtheme", wb::themes::lightTokens()}}) {
         const std::string file = c.file;
         CAPTURE(file);
+        const std::string path = themesDir() + file;
+        const std::optional<std::string> text = wb::readFileBytes(path);
+        REQUIRE_MESSAGE(text.has_value(), "cannot read " << path);
         int mismatches = 0;
-        const std::string first = compareExample(c.file, *expectedTheme(c.tokens), mismatches);
+        const std::string first = compareTheme(*text, path, *expectedTheme(c.tokens), mismatches);
         INFO("first mismatch in ", file, ": ", first);
         CHECK(mismatches == 0);
     }
+}
+
+TEST_CASE("the golden triples are every triple the built-in rules style") {
+    const Triples derived = builtinTriples();
+    std::string missing, unexpected;
+    for (const Triple& t : derived)
+        if (!kBuiltinTriples.contains(t)) missing += " " + describe(t);
+    for (const Triple& t : kBuiltinTriples)
+        if (!derived.contains(t)) unexpected += " " + describe(t);
+    INFO("built-in rules not in kBuiltinTriples (add them here and to widgets.wbtheme):", missing);
+    INFO("kBuiltinTriples entries no built-in rule styles:", unexpected);
+    CHECK(derived == kBuiltinTriples);
+}
+
+// dark and light share many token values (radius-sm 4, border-width 1, font-size 14, ...), so a
+// rule that wrote a literal where the built-in uses a token, or the reverse, could still pass
+// them. Here every token differs from both; spacing-unit stays 4 because Panel's padding 12 is a
+// deliberate literal (spacingUnit * 3).
+TEST_CASE("widgets.wbtheme follows every token like the built-in rules") {
+    wb::ThemeTokens k;
+    k.palette = {.background = wb::Color::fromHex(0x101112FF),
+                 .surface = wb::Color::fromHex(0x202122FF),
+                 .surfaceRaised = wb::Color::fromHex(0x303132FF),
+                 .primary = wb::Color::fromHex(0xA01020FF),
+                 .onPrimary = wb::Color::fromHex(0xF0F0E0FF),
+                 .text = wb::Color::fromHex(0xD0D1D2FF),
+                 .textMuted = wb::Color::fromHex(0x808182FF),
+                 .border = wb::Color::fromHex(0x404142FF),
+                 .focusRing = wb::Color::fromHex(0x50A060FF),
+                 .danger = wb::Color::fromHex(0xC03030FF)};
+    k.radiusSm = 3; k.radiusMd = 7; k.radiusLg = 11;
+    k.spacingUnit = 4; k.borderWidth = 2; k.fontSize = 15; k.fontFamily = "Test Sans";
+    k.elevation1 = {{1, 2}, 5, wb::Color::fromHex(0x01020340)};
+    k.elevation2 = {{2, 6}, 14, wb::Color::fromHex(0x04050650)};
+    k.transitionSeconds = 0.2f;
+    k.isLight = false;
+    const std::string text = R"(@tokens {
+  background: #101112; surface: #202122; surface-raised: #303132; primary: #A01020;
+  on-primary: #F0F0E0; text: #D0D1D2; text-muted: #808182; border: #404142;
+  focus-ring: #50A060; danger: #C03030;
+  radius-sm: 3; radius-md: 7; radius-lg: 11; spacing-unit: 4; border-width: 2; font-size: 15;
+  font-family: "Test Sans"; elevation-1: 1 2 5 #01020340; elevation-2: 2 6 14 #04050650;
+  transition: 0.2; light: false;
+  hover-tint: white; hover-amount: 6%; press-tint: white; press-amount: 12%;
+}
+@import "widgets.wbtheme";
+)";
+    int mismatches = 0;
+    const std::string first = compareTheme(text, themesDir() + "distinct.wbtheme", *expectedTheme(k), mismatches);
+    INFO("first mismatch: ", first);
+    CHECK(mismatches == 0);
 }
 
 TEST_CASE("the golden comparison names the triple, state and field of a mismatch") {

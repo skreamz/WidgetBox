@@ -2,8 +2,10 @@
 //
 // dark.wbtheme and light.wbtheme set the tokens and import this file, which then reproduces
 // themes::dark() and themes::light() exactly (plus the two Label rules at the end): a core
-// test (tests/core/test_theme_file_examples.cpp) compares every style. Edit freely while the
-// example runs; the golden test only guards the copy in the repository.
+// test (tests/core/test_theme_file_examples.cpp) compares every style. The example reads these
+// files in place, so an edit made while it runs is an edit to the golden files: revert it before
+// running the tests, or experiment on a copy of this directory by pointing WIDGETBOX_THEME_DIR
+// at it.
 //
 // Rules follow the order of addRules in src/core/themes_builtin.cpp, because rules of equal
 // specificity apply in file order. The custom tokens hover-tint, hover-amount, press-tint and

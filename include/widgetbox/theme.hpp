@@ -147,6 +147,8 @@ public:
     // keep the values they were built with.
     void setTokens(ThemeTokens tokens);
     void clearRules();
+    // Every rule's selector, in insertion order (read-only; for tools and tests).
+    std::vector<Selector> selectors() const;
     // Replaces the tokens and rules with `other`'s, keeping this object's identity, so every
     // widget that uses this theme re-resolves (hot reload).
     void assign(const Theme& other);

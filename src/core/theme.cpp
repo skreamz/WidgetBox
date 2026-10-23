@@ -92,6 +92,13 @@ void Theme::setTokens(ThemeTokens tokens) {
     generation_ = nextGeneration();
 }
 
+std::vector<Selector> Theme::selectors() const {
+    std::vector<Selector> out;
+    out.reserve(rules_.size());
+    for (const Rule& r : rules_) out.push_back(r.selector);
+    return out;
+}
+
 void Theme::clearRules() {
     rules_.clear();
     generation_ = nextGeneration();
