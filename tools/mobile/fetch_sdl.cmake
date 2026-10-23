@@ -4,9 +4,9 @@
 #
 #   cmake -DDEST=<dir> -P tools/mobile/fetch_sdl.cmake
 #
-# Produces DEST/SDL3.tar.gz and the version-free DEST/SDL3/ (the tarball's top directory, renamed).
-# DEST/.stamp holds the pinned SHA256: a second run with the same pin does nothing. A hash mismatch
-# is a fatal error.
+# Produces DEST/SDL3-<sha256>.tar.gz (named by the pinned hash, so a pin bump downloads the new
+# tarball) and the version-free DEST/SDL3/ (the tarball's top directory, renamed). DEST/.stamp holds
+# the pinned SHA256: a second run with the same pin does nothing. A hash mismatch is a fatal error.
 cmake_minimum_required(VERSION 3.28)
 
 if(NOT DEFINED DEST OR DEST STREQUAL "")
@@ -16,7 +16,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/WidgetBoxSDL3Pin.cmake")
 get_filename_component(DEST "${DEST}" ABSOLUTE)
 
 set(_stamp "${DEST}/.stamp")
-set(_tarball "${DEST}/SDL3.tar.gz")
+set(_tarball "${DEST}/SDL3-${WB_SDL3_SHA256}.tar.gz")
 set(_tree "${DEST}/SDL3")
 
 if(EXISTS "${_stamp}" AND IS_DIRECTORY "${_tree}")

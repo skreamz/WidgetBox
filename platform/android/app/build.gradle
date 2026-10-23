@@ -56,6 +56,8 @@ android {
                           '-DWIDGETBOX_BUILD_TESTS=OFF',
                           '-DWIDGETBOX_BUILD_MOBILE_SMOKE=ON',
                           '-DWIDGETBOX_INSTALL=OFF',
+                          // Never an installed SDL3: the C code must be the pinned tree the Java comes from.
+                          '-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON',
                           "-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=${sdlDir}"
             }
         }
