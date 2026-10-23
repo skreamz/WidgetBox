@@ -31,7 +31,7 @@ endif()
 
 foreach(_wb_key IN ITEMS
     CFBundleIdentifier CFBundleExecutable CFBundleName CFBundleDisplayName
-    CFBundleShortVersionString CFBundleVersion CFBundlePackageType CFBundleDevelopmentRegion
+    CFBundleShortVersionString CFBundleVersion CFBundleInfoDictionaryVersion CFBundlePackageType CFBundleDevelopmentRegion
     LSRequiresIPhoneOS MinimumOSVersion UILaunchScreen UIRequiredDeviceCapabilities
     UISupportedInterfaceOrientations UISupportedInterfaceOrientations~ipad
     UIApplicationSupportsIndirectInputEvents)
@@ -48,6 +48,7 @@ foreach(_wb_pair IN ITEMS
     "CFBundleDisplayName|widgetbox_mobile_smoke"
     "CFBundleShortVersionString|0.1.0"
     "CFBundleVersion|0.1.0"
+    "CFBundleInfoDictionaryVersion|6.0"
     "MinimumOSVersion|15.0")
   string(REPLACE "|" ";" _wb_pair "${_wb_pair}")
   list(GET _wb_pair 0 _wb_key)
@@ -57,6 +58,11 @@ foreach(_wb_pair IN ITEMS
     list(APPEND _wb_errors "${_wb_key} is not <string>${_wb_value}</string>")
   endif()
 endforeach()
+
+# Exactly [metal]: arm64 is not listed.
+if(NOT _wb_plist MATCHES "<key>UIRequiredDeviceCapabilities</key>[ \t\r\n]*<array>[ \t\r\n]*<string>metal</string>[ \t\r\n]*</array>")
+  list(APPEND _wb_errors "UIRequiredDeviceCapabilities is not exactly [metal]")
+endif()
 
 string(REGEX MATCHALL "<dict>" _wb_open "${_wb_plist}")
 string(REGEX MATCHALL "</dict>" _wb_close "${_wb_plist}")

@@ -1,7 +1,8 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
 # The hello world is mobile-ready: wb_add_app builds it for the desktop, Android and iOS. The
 # others are desktop-only.
-wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello)
+wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
+  _WB_INTERNAL_WARNINGS)
 if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   return()
 endif()
