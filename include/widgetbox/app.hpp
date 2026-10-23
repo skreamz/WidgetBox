@@ -120,7 +120,9 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND),
 // pushes the wake event and is applied at the end of that iterate() (or by the next one, when
 // raised outside iterate()). One raised on another thread pauses the renderer the same way,
-// pushes the wake event and is applied at the start of the next iterate().
+// pushes the wake event and is applied at the start of the next iterate(). Events apply in the
+// order they were raised: one on the UI thread while the App is idle first applies every
+// deferred one.
 // While suspended no frame is rendered or counted.
 //
 // GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed

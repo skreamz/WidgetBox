@@ -56,7 +56,8 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 - One APK is built per run, chosen with `-Pwb.app=widgetbox_hello_world` (the default) or `-Pwb.app=widgetbox_mobile_smoke`.
 - `-Pwb.abis=` sets the ABIs (default `arm64-v8a,x86_64`).
 - `-Pwb.cmakeVersion=` must equal the version of the CMake that `cmake.dir` points at (default `4.4.4`).
-- The activity is `org.widgetbox.app.WidgetBoxActivity`, a 4-line subclass of SDL's `SDLActivity` that loads the library named by the `wb_main_library` string resource.
+- The activity is `org.widgetbox.app.WidgetBoxActivity`, a small subclass of SDL's `SDLActivity` that loads the library named by the `wb_main_library` string resource.
+- In a debug build only, the intent extra `wb_args` (whitespace-separated) becomes `main`'s `argv` after the program name. The smoke script passes its flags this way. The activity is exported, because it is the launcher activity, so any app on the device could start it with extras. A release build therefore ignores `wb_args` (`BuildConfig.DEBUG`), and `main` gets no arguments.
 - SDL's Java glue is not vendored. The Gradle task `fetchSdl` runs `cmake -P tools/mobile/fetch_sdl.cmake` before every build. It downloads the pinned SDL 3.4.18 tarball, checks its SHA256, and extracts it into `app/build/sdl/SDL3`. The CMake build takes SDL's C code from that same tree (`FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3`), so the C and Java halves always match. `SDLActivity` refuses a mismatch at run time. **`fetchSdl` runs the `cmake` on your `PATH`, which must be CMake 3.28 or later.** This is separate from `cmake.dir`, which runs the native build and must be CMake 3.30 or later.
 
 **Your own Android app.** On Android, WidgetBox must be added to your build as source (`add_subdirectory`, or FetchContent of the WidgetBox repository), not through `find_package`: the app's SDL C code must be built from the same fetched tree as SDL's Java glue, which only the source build can be pointed at. Then copy `platform/android` (including `app/src/main/java/org/widgetbox/app/WidgetBoxActivity.java`, the manifest and the resources) and edit `app/build.gradle`:
@@ -114,7 +115,8 @@ The rules:
 - `onLifecycle` runs on the UI thread. On the synchronous path (the event arrives while the App is idle on its UI thread, as on devices) it runs inside SDL's event watch, holding SDL's watch lock; an event deferred to `iterate()` runs it from the loop instead. **It must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
 - While suspended, no frame is rendered or counted (`frameCount()`), and device-loss recovery waits for the foreground.
 - `LowMemory` is only forwarded. Trimming caches is up to you (Layer 4 adds it).
-- An event raised while the App is busy, or on another thread, pauses the renderer at once and is applied at the end of that `iterate()` or at the start of the next one. App never calls the Context from another thread.
+- An event raised while the App is busy, or on another thread, is applied at the end of that `iterate()` or at the start of the next one. Only `DidEnterBackground` acts at once: it pauses the renderer before it is deferred. App never calls the Context from another thread.
+- Events are applied in the order they were raised. An event that arrives on the UI thread while the App is idle first applies any deferred ones.
 
 **Android: activity re-creation ends the app.** The manifest lists SDL's `configChanges` (orientation, screen size, keyboard, locale, UI mode and others), so these changes re-lay out the running activity instead of re-creating it. Some changes cannot be listed, and Android re-creates the activity for them. Examples: an overlay or theme-colour change, a display-size (density) change from the settings, a SIM swap (`mcc`/`mnc`). SDL 3.4.18 handles a re-creation as follows:
 
@@ -190,6 +192,7 @@ Handle both. iOS has no Back, and on the desktop the system action does nothing.
 A widget that takes text returns true from `Widget::acceptsTextInput()`. When focus moves to such a widget, the Context starts the platform's text input (`SDL_StartTextInput`), which shows the on-screen keyboard on a phone. When focus moves to a widget that does not take text, or the widget goes away, the Context stops it again.
 
 - Text arrives as `TextInputEvent`s, possibly a few characters at a time.
+- The user can close the keyboard while the field keeps focus (on Android, Back with the keyboard up). A tap on the focused field asks for text input again, which brings the keyboard back. A Back that closes the keyboard is normally taken by the keyboard itself. If one does reach the app, the focused field sees it first.
 - Return false for keys you do not use, so Back still reaches `backRequested`.
 - The caret rectangle (`SDL_SetTextInputArea`, which lets the IME place itself) comes with TextField in 1e.
 - Scrolling the focused field above the keyboard is Layer 4.
@@ -208,7 +211,7 @@ tools/mobile/android_smoke.sh build-ci-android/widgetbox_mobile_smoke.apk org.wi
 ```
 
 - `hello` checks the first frame and that the process is still alive 5 s later. `WB_SMOKE_SCREENSHOT=<path>` also saves a screenshot.
-- `smoke` drives the smoke app through tap, keyboard and text, HOME and resume, rotation, and both Backs.
+- `smoke` drives the smoke app through tap, keyboard (including Back to close it and a tap to bring it back), text, HOME and resume, rotation, and both Backs.
 - `ANDROID_SDK_ROOT` defaults to `$HOME/Android/Sdk` and must contain `platform-tools`, `emulator`, `cmdline-tools/latest` and the image `system-images;android-33;google_apis;x86_64`.
 
 **Emulator isolation (a hard rule for anything you add here).** Developers usually have their own emulators and phones attached. The smoke runs must never touch them:
@@ -238,7 +241,7 @@ tools/mobile/ios_smoke.sh <path>/widgetbox_mobile_smoke.app org.widgetbox.mobile
 simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator or a device before a release. Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
 
 1. **Tap:** tap "Tap" and look for `WB_SMOKE tap`.
-2. **Keyboard:** tap the text probe below it. The keyboard appears (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
+2. **Keyboard:** tap the text probe below it. The keyboard appears (`keyboard=1`). Close it with the keyboard's own dismiss key, if it has one (`keyboard=0`), then tap the probe again (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
 3. **Rotation:** rotate to landscape. The layout follows, and a `size=` line with width greater than height appears with new `safe=` insets. Rotate back.
 4. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
 

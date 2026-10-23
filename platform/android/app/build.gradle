@@ -65,6 +65,7 @@ android {
 
     buildFeatures {
         resValues = true
+        buildConfig = true  // WidgetBoxActivity reads BuildConfig.DEBUG
     }
 
     externalNativeBuild {
