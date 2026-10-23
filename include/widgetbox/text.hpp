@@ -64,12 +64,15 @@ struct ShapedGlyph {
 ///   limit, the next beginFrame raises the limit to that page count, at most 4 * `maxPages`,
 ///   instead of evicting again. The limit never falls back. A frame that needs more than
 ///   4 * `maxPages` pages still evicts every frame: raise `maxPages` or `pageSize` then.
+///   Memory: a page is pageSize^2 bytes (R8) in the Context's registry plus the same on the GPU,
+///   so with the defaults (1024, 4) the cap of 16 pages can hold about 32 MiB (16 MiB CPU +
+///   16 MiB GPU) until the Context or the FontSystem goes.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
 ///   the registry.
 ///
-/// Deferred (not in 1b): full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14
-/// line breaking, color emoji, font weight/style selection beyond family names, a shaped-run
-/// cache, and IME/text editing (1e).
+/// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line
+/// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, font
+/// weight/style selection beyond family names, and a shaped-run cache.
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -101,10 +104,16 @@ public:
     GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                    const TextOptions& opts) override;
     /// Caret stops from the same shaping as shapeLine: a stop at each cluster start, and inside
-    /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D or
-    /// U+FE00..U+FE0F), k stops split evenly across the cluster's advance (so a ligature's code
-    /// points each get one). A cluster in a right-to-left run starts at its right edge. The stop
-    /// at utf8.size() is the trailing edge of the last cluster (its left edge if right-to-left).
+    /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D,
+    /// U+FE00..U+FE0F or U+E0100..U+E01EF), k stops split evenly across the cluster's advance
+    /// (so a ligature's code points each get one). A cluster in a right-to-left run starts at its
+    /// right edge. The stop at utf8.size() is the trailing edge of the last cluster (its left
+    /// edge if right-to-left).
+    /// A subset of the UAX #29 grapheme rules also removes the stop of a code point that
+    /// continues the character before it, even in a cluster of its own: an emoji modifier
+    /// (U+1F3FB..U+1F3FF), a tag (U+E0020..U+E007F), a pictographic after a ZWJ that follows a
+    /// pictographic, the second regional indicator of a pair, and Hangul jamo that join (L then
+    /// L, V or a syllable; V or an LV syllable then V or T; T or an LVT syllable then T).
     std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                       float scale) override;
     /// Raises the page limit or evicts at frame start (see above); otherwise does nothing.

@@ -64,11 +64,15 @@ public:
     /// and tabs. In a right-to-left run a cluster's stop is its right edge, and the stop after it
     /// is its left edge. Empty text gives {{0, 0}}; a size or scale that is not a positive finite
     /// number gives the same bytes with every x 0.
+    /// Pure virtual since Layer 1e: a provider written for an earlier layer no longer compiles
+    /// until it implements this (MonoTestFont's, one stop per code point, is the minimal form).
     virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) = 0;
     /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas
     /// eviction). A widget that caches a GlyphRun must re-shape when this changes. 0 for a
-    /// provider whose glyph data never moves.
+    /// provider whose glyph data never moves. Key such a cache on the provider and this value
+    /// together, never on the value alone: another provider (after Context::setFontProvider) may
+    /// report the same number.
     virtual std::uint64_t atlasGeneration() const { return 0; }
     /// Called by Context::render() before painting any window. Not called while the context is
     /// suspended or device-lost, because no frame is painted then. Glyph data referenced by an

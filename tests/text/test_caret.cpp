@@ -100,3 +100,40 @@ TEST_CASE("caret stops: empty text, invalid UTF-8, bad scale and layout units") 
     const auto x2 = fs.caretStops("Hello", "Inter", 16, 2).back().x;
     CHECK(std::fabs(x2 - x1) <= 5.0f / 64);  // HarfBuzz rounds each advance to 1/64 px per size
 }
+
+TEST_CASE("variation selectors never get a stop of their own") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    // U+2764 U+FE0F (3 + 3 bytes), then x.
+    CHECK(bytesOf(fs.caretStops("\xE2\x9D\xA4\xEF\xB8\x8F" "x", "Inter", 16, 1)) ==
+          std::vector<std::uint32_t>{0, 6, 7});
+    // U+E0100 (VARIATION SELECTOR-17, 4 bytes) after a.
+    CHECK(bytesOf(fs.caretStops("a\xF3\xA0\x84\x80" "b", "Inter", 16, 1)) == std::vector<std::uint32_t>{0, 5, 6});
+}
+
+TEST_CASE("emoji modifiers, tags, ZWJ sequences, flag pairs and Hangul jamo get no stop of their own") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    using V = std::vector<std::uint32_t>;
+    // U+1F44D U+1F3FD (a skin tone modifier), x.
+    CHECK(bytesOf(fs.caretStops("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD" "x", "Inter", 16, 1)) == V{0, 8, 9});
+    // U+1F468 ZWJ U+1F469, x.
+    CHECK(bytesOf(fs.caretStops("\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9" "x", "Inter", 16, 1)) ==
+          V{0, 11, 12});
+    // A letter after a ZWJ still starts its own character (not an emoji sequence).
+    CHECK(bytesOf(fs.caretStops("a\xE2\x80\x8D" "b", "Inter", 16, 1)) == V{0, 4, 5});
+    // U+1F3F4 and the tags U+E0067 U+E0062 U+E007F (a subdivision flag).
+    CHECK(bytesOf(fs.caretStops("\xF0\x9F\x8F\xB4\xF3\xA0\x81\xA7\xF3\xA0\x81\xA2\xF3\xA0\x81\xBF", "Inter", 16,
+                                1)) == V{0, 16});
+    // Regional indicators pair up: JP US, then a lone third.
+    CHECK(bytesOf(fs.caretStops("\xF0\x9F\x87\xAF\xF0\x9F\x87\xB5\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8", "Inter", 16,
+                                1)) == V{0, 8, 16});
+    CHECK(bytesOf(fs.caretStops("\xF0\x9F\x87\xAF\xF0\x9F\x87\xB5\xF0\x9F\x87\xBA", "Inter", 16, 1)) ==
+          V{0, 8, 12});
+    // Hangul L V T (U+1100 U+1161 U+11A8) is one character; a vowel jamo after a Latin letter
+    // is not joined to it.
+    CHECK(bytesOf(fs.caretStops("\xE1\x84\x80\xE1\x85\xA1\xE1\x86\xA8" "x", "Inter", 16, 1)) == V{0, 9, 10});
+    CHECK(bytesOf(fs.caretStops("a\xE1\x85\xA1", "Inter", 16, 1)) == V{0, 1, 4});
+    // A syllable U+AC00 (LV) followed by a trailing jamo U+11A8.
+    CHECK(bytesOf(fs.caretStops("\xEA\xB0\x80\xE1\x86\xA8", "Inter", 16, 1)) == V{0, 6});
+}
