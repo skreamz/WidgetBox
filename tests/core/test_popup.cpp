@@ -3,6 +3,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -741,4 +742,56 @@ TEST_CASE("an anchor removed from the closed handler during auto-close is safe")
     s.ctx.update(0);
     CHECK(second->bounds().y == 124);
     CHECK(second->bounds().w == 30);
+}
+
+TEST_CASE("a blurred handler that re-opens and closes the popup leaves one closed signal") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 10, 10, 60, 30);
+    auto& p = s.w.overlay().add<wb::Popup>();
+    auto& inner = p.add<wb::Button>("in");
+    int closed = 0;
+    p.onClosed([&] { ++closed; });
+    s.ctx.update(0);
+    p.open(anchor);
+    s.ctx.update(0);
+    inner.focus();
+    REQUIRE(inner.hasFocus());
+    bool once = true;
+    inner.blurred.connect([&] {
+        if (!std::exchange(once, false)) return;
+        p.open(anchor);
+        p.close();
+    });
+    p.close();
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 1);
+}
+
+TEST_CASE("open() under a hidden overlay does nothing") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 10, 10, 60, 30);
+    auto& p = s.popup();
+    s.ctx.update(0);
+    s.w.overlay().setVisible(false);
+    p.open(anchor);
+    CHECK_FALSE(p.isOpen());
+    CHECK_FALSE(p.visible());
+    s.w.overlay().setVisible(true);
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    p.open(anchor);
+    CHECK(p.isOpen());
+}
+
+TEST_CASE("onClosed connects a handler and chains") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 10, 10, 60, 30);
+    auto& p = s.popup();
+    int closed = 0;
+    wb::Popup& same = p.onClosed([&] { ++closed; });
+    CHECK(&same == &p);
+    s.ctx.update(0);
+    p.open(anchor);
+    p.close();
+    CHECK(closed == 1);
 }

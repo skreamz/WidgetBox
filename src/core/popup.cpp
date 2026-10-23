@@ -117,6 +117,9 @@ Popup& Popup::open(Widget& anchor, Placement p) {
         throw std::logic_error("wb::Popup: the popup must be a child of its window's overlay");
     if (Window::themeChainReaches(anchor, *this))
         throw std::logic_error("wb::Popup: the anchor must not be inside the popup");
+    // Under a hidden overlay it could not show, yet it would sit on the stack as open.
+    for (const Widget* x = parent(); x; x = x->parent())
+        if (!x->visible()) return *this;
 
     Context::DispatchGuard guard(*context());
     if (anchor_ != &anchor) {
@@ -132,6 +135,7 @@ Popup& Popup::open(Widget& anchor, Placement p) {
     }
     placement_ = p;
     open_ = true;
+    ++openGeneration_;
     win->raisePopup(*this);
     setVisible(true);
     invalidateLayout();  // also when it was already visible: the anchor or placement changed
@@ -148,8 +152,11 @@ void Popup::close() {
     for (const Widget* f = win ? win->focusedWidget() : nullptr; f && !focusInside; f = f->parent())
         focusInside = f == this;
     open_ = false;
+    const std::uint64_t generation = openGeneration_;
     setVisible(false);  // purges the popup stack and clears focus inside (blurred fires)
-    if (open_) return;  // a blurred handler re-opened it: it never closed
+    // A blurred handler re-opened it: it never closed, or the handler's own close() (of that
+    // re-opening) already emitted closed.
+    if (open_ || openGeneration_ != generation) return;
     closed.emit();
     if (focusInside && anchor_ && !open_) anchor_->focus();
 }
