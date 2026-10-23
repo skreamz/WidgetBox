@@ -162,16 +162,15 @@ void Window::routePointer(const PointerEvent& e) {
         captures_.push_back({key, target, bit, e.button == 0});
         refreshPressed(*target);
         if (target->focusable()) {
-            if (focused_ == target) {
-                // Already focused: no user code runs. The user may have hidden the on-screen
-                // keyboard while the field kept focus (Android Back), so a tap asks again.
-                reassertTextInput();
-            }
+            const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.
             cap = findCapture(key);
             if (cap == captures_.end() || cap->widget != target || ctx_->removalPending(*target))
                 return;
+            // The user may have hidden the on-screen keyboard while text input stayed cached as
+            // active (Android Back), so a tap on any text field asks the platform again.
+            if (wasActive && focused_ == target && target->acceptsTextInput()) reassertTextInput();
         }
         dispatch(target, e);
         return;

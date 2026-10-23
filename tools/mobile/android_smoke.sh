@@ -332,10 +332,14 @@ wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
 wait_for 'WB_SMOKE keyboard=1' "$MARKER_TIMEOUT"
 
-# 3a. Back with the keyboard up closes only the keyboard: the probe keeps focus, and the app's own
-#     Back handler (step 8) never sees it.
+# 3a. Back with the keyboard up closes only the keyboard: the IME takes the Back, so neither the
+#     focused probe (which logs "probe back" for any Back it sees) nor the app's own Back handler
+#     (step 8) gets it.
+probe_backs=$(count 'WB_SMOKE probe back')
 adbx shell input keyevent KEYCODE_BACK
 wait_count 'WB_SMOKE keyboard=0' 1 "$MARKER_TIMEOUT"
+sleep 1  # let a Back that leaked past the IME reach the app
+(($(count 'WB_SMOKE probe back') == probe_backs)) || die "Back that closed the keyboard reached the probe, so the IME did not take it"
 (($(count 'WB_SMOKE back handled') == 0)) || die "Back that closed the keyboard reached App::onBack"
 app_running || die "$PACKAGE is gone after Back closed the keyboard"
 

@@ -33,6 +33,8 @@ wb::text::install(ctx);  // real text, when widgetbox::text is built
 #endif
 ```
 
+Replacing a platform later with `ctx.setPlatform(&other)` calls the old one (`destroyWindow`, and `setTextInput(id, false)` for a window with active text input), so the old platform must still be alive at that call. Destroy it only afterwards.
+
 A window attached with `attachWindow` gets no theme background by default (`WindowDesc::clearBackground` resolves to false for a window not created through the platform), so the UI draws over whatever the host put in the target.
 
 ## 2. The per-frame call order

@@ -279,6 +279,8 @@ public:
     // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
     // accepts it) moves too: setTextInput(id, false) on the old platform, then (id, true) on the
     // new one, with exceptions swallowed. The same platform is a no-op.
+    // The old platform must still be alive when setPlatform is called: it is called for each
+    // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
 

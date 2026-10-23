@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/widgets.hpp>
 
 #include "platform_math.hpp"
 #include "sdl_support.hpp"
@@ -196,6 +197,41 @@ TEST_CASE("setTextInput starts and stops text input") {
   CHECK(SDL_TextInputActive(s));
   p.setTextInput(w.id(), false);
   CHECK(!SDL_TextInputActive(s));
+}
+
+namespace {
+struct TapField : Widget {
+  bool focusable() const override { return true; }
+  bool acceptsTextInput() const override { return true; }
+  Size measure(Size) override { return {50, 50}; }
+};
+}  // namespace
+
+TEST_CASE("tapping another text field restarts text input the IME had stopped") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& row = w.root().add<Row>();
+  auto& a = row.add<TapField>();
+  auto& b = row.add<TapField>();
+  a.layout().stretch = 1;
+  b.layout().stretch = 1;
+  ctx.update(0);
+  a.focus();
+  CHECK(SDL_TextInputActive(s));
+  SDL_StopTextInput(s);  // Android Back hides the IME
+  CHECK(!SDL_TextInputActive(s));
+  decltype(PointerEvent{}.pos) pb{b.bounds().x + 5, b.bounds().y + 5};
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Down, PointerType::Touch, pb});
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Up, PointerType::Touch, pb});
+  ctx.update(0);
+  CHECK(b.hasFocus());
+  CHECK(SDL_TextInputActive(s));
+  ctx.setPlatform(nullptr);
 }
 
 TEST_CASE("the wake hook pushes one event however many posts arrive") {

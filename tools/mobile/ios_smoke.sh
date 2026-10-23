@@ -121,13 +121,16 @@ say "runtime $RUNTIME, device type $DEVTYPE"
 # simctl create prints the new UDID; any other output (a warning, say) must not hide it, or the
 # device would leak. Exactly one UUID-shaped token is required; it is never a keyword such as
 # "all" or "booted", so the teardown cannot act on another device.
-created=$(simctl create "$NAME" "$DEVTYPE" "$RUNTIME" 2>&1) || die "simctl create failed: $created"
+create_err="$WORKDIR/simctl-create.err"
+created=$(simctl create "$NAME" "$DEVTYPE" "$RUNTIME" 2>"$create_err") ||
+    die "simctl create failed: $created $(cat "$create_err" 2>/dev/null)"
 uuids=$(grep -Eo '[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}' <<<"$created" | sort -u || true)
 if [[ $(grep -c . <<<"$uuids") -ne 1 ]]; then
-    die "simctl create printed no single UDID; a device named $NAME may have been left behind (delete it by its UDID): $created"
+    die "simctl create printed no single UDID on stdout; a device named $NAME may have been left behind (delete it by its UDID): $created $(cat "$create_err" 2>/dev/null)"
 fi
 UDID=$uuids
 [[ $created == "$UDID" ]] || say "simctl create also printed: $created"
+[[ ! -s $create_err ]] || say "simctl create wrote to stderr: $(cat "$create_err")"
 say "created $NAME as $UDID"
 
 # --- Helpers -----------------------------------------------------------------------------------

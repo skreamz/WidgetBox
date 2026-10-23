@@ -203,6 +203,29 @@ TEST_CASE("moving focus between two text-input widgets makes no platform call") 
     CHECK(p.textInput == Calls{{w.id(), true}});
 }
 
+TEST_CASE("tapping a different text-input widget re-asserts text input after the IME was hidden") {
+    wb::test::FakePlatform p;
+    wb::Context ctx;
+    ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<TextProbe>();
+    auto& b = row.add<TextProbe>();
+    a.layout().stretch = 1;
+    b.layout().stretch = 1;
+    ctx.update(0);
+    auto tap = [&](wb::Widget& t) {
+        decltype(wb::PointerEvent{}.pos) pt{t.bounds().x + 5, t.bounds().y + 5};
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Touch, pt});
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Touch, pt});
+        ctx.update(0);
+    };
+    tap(a);
+    tap(b);
+    CHECK(b.hasFocus());
+    CHECK(p.textInput == Calls{{w.id(), true}, {w.id(), true}});
+}
+
 TEST_CASE("destroying or hiding the focused text-input widget stops text input") {
     wb::test::FakePlatform p;
     wb::Context ctx;

@@ -17,7 +17,8 @@ public class WidgetBoxActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
-        if (!BuildConfig.DEBUG) return new String[0];
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0)
+            return new String[0];
         String args = getIntent() != null ? getIntent().getStringExtra("wb_args") : null;
         if (args == null || args.trim().isEmpty()) return new String[0];
         return args.trim().split("\\s+");
