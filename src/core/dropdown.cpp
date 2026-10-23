@@ -53,39 +53,77 @@ public:
     bool focusable() const override { return true; }
     std::string_view typeName() const override { return "DropdownItem"; }
 
-    // Up/Down and the D-pad move focus to the previous or next item, and are always consumed.
+    // In the list:
+    // - Up/Down and the D-pad move focus to the previous or next item; Home/End to the first or
+    //   last; PageUp/PageDown by a viewport of items. All are consumed, also at the ends.
+    // - Tab, Left/Right and D-pad left/right close the list (focus returns to the Dropdown) and
+    //   are not consumed, so the built-in navigation moves on from the Dropdown.
     bool handleEvent(const Event& e) override {
-        const int step = verticalStep(e);
-        if (step == 0) return false;
+        if (leavesList(e)) {
+            if (Dropdown* d = owner()) d->close();
+            return false;
+        }
         Widget* list = parent();
+        const int step = verticalStep(e);
+        std::optional<int> jump = jumpOf(e);
+        if (step == 0 && !jump) return false;
         if (!list) return true;
         const auto kids = list->children();
         const auto n = static_cast<int>(kids.size());
         int i = 0;
         while (i < n && kids[static_cast<std::size_t>(i)].get() != this) ++i;
-        for (int j = i + step; j >= 0 && j < n; j += step) {
-            Widget* next = kids[static_cast<std::size_t>(j)].get();
-            if (!next->visible() || !next->enabled() || !next->focusable()) continue;
-            next->focus();  // focus handlers are user code: read nothing from kids after this
-            if (next->hasFocus()) next->scrollIntoView();
-            break;
-        }
+        int target = std::clamp(step != 0 ? i + step : i + *jump, 0, n - 1);
+        if (target == i) return true;
+        Widget* next = kids[static_cast<std::size_t>(target)].get();
+        if (!next->visible() || !next->enabled() || !next->focusable()) return true;
+        next->focus();  // focus handlers are user code: read nothing from kids after this
+        if (next->hasFocus()) next->scrollIntoView();
         return true;
     }
 
 protected:
     void activate() override {
-        for (const Widget* w = parent(); w; w = w->parent())
-            if (auto* p = dynamic_cast<const Popup*>(w)) {
-                if (auto* d = dynamic_cast<Dropdown*>(p->anchor())) d->choose(index_);
-                return;
-            }
+        if (Dropdown* d = owner()) d->choose(index_);
     }
     void paintContent(Painter& p) override {
         paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, {});
     }
 
 private:
+    // The Dropdown whose list this item is in: the anchor of the enclosing Popup.
+    Dropdown* owner() const {
+        for (const Widget* w = parent(); w; w = w->parent())
+            if (auto* p = dynamic_cast<const Popup*>(w)) return dynamic_cast<Dropdown*>(p->anchor());
+        return nullptr;
+    }
+    static bool leavesList(const Event& e) {
+        if (auto* k = std::get_if<KeyEvent>(&e))
+            return k->down && (k->key == Key::Tab || k->key == Key::Left || k->key == Key::Right);
+        if (auto* g = std::get_if<GamepadEvent>(&e))
+            return g->down && (g->button == GamepadButton::DPadLeft || g->button == GamepadButton::DPadRight);
+        return false;
+    }
+    // The index offset for Home/End (to the ends) and PageUp/PageDown (a viewport of items).
+    std::optional<int> jumpOf(const Event& e) const {
+        auto* k = std::get_if<KeyEvent>(&e);
+        if (!k || !k->down) return std::nullopt;
+        constexpr int kFar = 1 << 30;
+        switch (k->key) {
+        case Key::Home: return -kFar;
+        case Key::End: return kFar;
+        case Key::PageUp: return -perPage();
+        case Key::PageDown: return perPage();
+        default: return std::nullopt;
+        }
+    }
+    // How many items of this height fit in the list's viewport (at least 1).
+    int perPage() const {
+        const Widget* list = parent();
+        const float h = bounds().h;
+        if (!list || !(h > 0)) return 1;
+        return std::max(1, static_cast<int>(list->bounds().h / h));
+    }
+
     std::string text_;
     int index_;
 };
@@ -102,6 +140,10 @@ Dropdown::~Dropdown() {
 }
 
 Dropdown& Dropdown::setItems(std::vector<std::string> items) {
+    // Closing runs focus handlers, which may remove this Dropdown: the removal waits for this
+    // scope (also when called outside dispatch).
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     discardList();
     items_ = std::move(items);
     selected_ = -1;

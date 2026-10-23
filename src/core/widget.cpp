@@ -86,6 +86,19 @@ void Widget::setHitTestVisible(bool v) {
     if (window_) window_->hoverDirty_ = true;
 }
 
+Widget& Widget::setTooltip(std::string text) {
+    if (text == tooltip_) return *this;
+    tooltip_ = std::move(text);
+    if (window_) {
+        for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
+            if (x == this) {
+                window_->hideTooltip();
+                break;
+            }
+    }
+    return *this;
+}
+
 Rect Widget::visibleBounds() const {
     Rect r = bounds_;
     for (const Widget* w = this; w; w = w->parent_) {

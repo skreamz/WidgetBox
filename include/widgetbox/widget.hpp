@@ -134,9 +134,11 @@ public:
     void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
 
     // Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
-    // without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A change
-    // applies from the next hover; a tooltip already showing keeps its text.
-    Widget& setTooltip(std::string text) { tooltip_ = std::move(text); return *this; }
+    // without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
+    // text hides the tooltip (and cancels a pending one) when the hovered widget it is for is
+    // this widget or a descendant; it shows again from the next hover change. The same text is
+    // a no-op.
+    Widget& setTooltip(std::string text);
     const std::string& tooltip() const { return tooltip_; }
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible

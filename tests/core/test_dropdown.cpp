@@ -523,3 +523,106 @@ TEST_CASE("the Dropdown paints its text and a chevron arrow in the right padding
             ++arrow;
     CHECK(arrow > 0);
 }
+
+TEST_CASE("setItems outside dispatch is safe when a focused handler removes the Dropdown") {
+    Fixture f;
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(f.dd.isOpen());
+    REQUIRE_FALSE(f.dd.hasFocus());  // focus is in the list
+    bool gone = false;
+    f.dd.destroyed.connect([&] { gone = true; });
+    f.dd.focused.connect([&] { f.dd.remove(); });
+    f.dd.setItems({"x"});  // closing returns focus to the Dropdown, whose handler removes it
+    CHECK(gone);
+    CHECK(f.col.children().empty());
+    f.ctx.update(0);
+    CHECK(popups(f.win).empty());
+}
+
+TEST_CASE("Tab and Left/Right in an open list close it and navigate on from the Dropdown") {
+    Fixture f;
+    auto& after = f.col.add<wb::Button>("after");
+    f.ctx.update(0);
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(f.dd.isOpen());
+    REQUIRE(f.item(0).hasFocus());
+    SUBCASE("Tab") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        CHECK(after.hasFocus());
+    }
+    SUBCASE("Right") {
+        key(f.ctx, f.win, wb::Key::Right);
+        CHECK_FALSE(f.item(0).hasFocus());
+    }
+    SUBCASE("D-pad left") {
+        pad(f.ctx, f.win, wb::GamepadButton::DPadLeft);
+        CHECK_FALSE(f.item(0).hasFocus());
+    }
+    CHECK_FALSE(f.dd.isOpen());
+    CHECK(f.changes.empty());
+}
+
+TEST_CASE("Home, End, PageUp and PageDown move focus within the list") {
+    Fixture f(names(50), {300, 300});
+    f.dd.setSelected(10);
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(f.item(10).hasFocus());
+    wb::ScrollArea* sa = listOf(f.win);
+    REQUIRE(sa);
+    auto visible = [&](wb::Widget& w) {
+        return w.bounds().y >= sa->bounds().y - 0.01f && bottom(w.bounds()) <= bottom(sa->bounds()) + 0.01f;
+    };
+    key(f.ctx, f.win, wb::Key::End);
+    CHECK(f.item(49).hasFocus());
+    CHECK(visible(f.item(49)));
+    key(f.ctx, f.win, wb::Key::Home);
+    CHECK(f.item(0).hasFocus());
+    CHECK(visible(f.item(0)));
+    const int perPage = static_cast<int>(sa->viewportSize().h / f.item(0).bounds().h);
+    REQUIRE(perPage > 1);
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(f.item(perPage).hasFocus());
+    CHECK(visible(f.item(perPage)));
+    key(f.ctx, f.win, wb::Key::PageUp);
+    CHECK(f.item(0).hasFocus());
+    key(f.ctx, f.win, wb::Key::PageUp);  // at the top: stays, consumed
+    CHECK(f.item(0).hasFocus());
+    CHECK(f.dd.isOpen());
+}
+
+TEST_CASE("a touch tap on an item selects it and closes the list") {
+    Fixture f;
+    click(f.ctx, f.win, f.dd.bounds().center());
+    REQUIRE(f.dd.isOpen());
+    const wb::Vec2 at = f.item(1).bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, at, 0, 5});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, at, 0, 5});
+    f.ctx.update(0);
+    CHECK(f.dd.selected() == 1);
+    CHECK_FALSE(f.dd.isOpen());
+    CHECK(f.changes == std::vector<int>{1});
+}
+
+TEST_CASE("a touch drag on the list scrolls it without selecting") {
+    Fixture f(names(50), {300, 300});
+    click(f.ctx, f.win, f.dd.bounds().center());
+    REQUIRE(f.dd.isOpen());
+    wb::ScrollArea* sa = listOf(f.win);
+    REQUIRE(sa);
+    const wb::Vec2 start = sa->bounds().center();
+    auto touch = [&](PointerAction a, wb::Vec2 p) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, PointerType::Touch, p, 0, 5});
+        f.ctx.update(0);
+    };
+    touch(PointerAction::Down, start);
+    touch(PointerAction::Move, start + wb::Vec2{0, -30});
+    touch(PointerAction::Move, start + wb::Vec2{0, -60});
+    touch(PointerAction::Up, start + wb::Vec2{0, -60});
+    CHECK(sa->scrollOffset().y == doctest::Approx(60));
+    CHECK(f.dd.selected() == -1);
+    CHECK(f.dd.isOpen());
+    CHECK(f.changes.empty());
+}

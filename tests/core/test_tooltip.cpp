@@ -383,3 +383,39 @@ TEST_CASE("hiding the overlay hides the tooltip, and the next hover shows it aga
     f.ctx.update(0.5);
     CHECK(shown(f.win));
 }
+
+TEST_CASE("changing or clearing the tooltip text of the hovered widget hides its tooltip") {
+    Fixture f;
+    SUBCASE("shown, cleared") {
+        f.showA();
+        f.a.setTooltip("");
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("shown, changed") {
+        f.showA();
+        f.a.setTooltip("Save as");
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("pending, cleared") {
+        f.hoverA();
+        f.a.setTooltip("");
+        f.ctx.update(1);
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("an ancestor's text cleared") {
+        f.a.setTooltip("");
+        f.canvas.setTooltip("canvas");
+        f.ctx.update(0);
+        f.hoverA();
+        f.ctx.update(0.5);
+        REQUIRE(shown(f.win));
+        f.canvas.setTooltip("");
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("unchanged text keeps it") {
+        f.showA();
+        f.a.setTooltip("Save");
+        CHECK(shown(f.win));
+    }
+    f.ctx.update(1);
+}
