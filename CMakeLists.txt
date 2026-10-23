@@ -41,6 +41,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/input.cpp
   src/core/focus.cpp
   src/core/popup.cpp
+  src/core/dropdown.cpp
   src/core/backend.cpp
 )
 

@@ -64,6 +64,7 @@ void Window::routeEvent(const Event& e) {
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             ScrollEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
+            hideTooltip();
             if (Widget* t = enabledOrNull(hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */)) dispatch(t, scaled);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
@@ -106,6 +107,7 @@ void Window::setHover(Widget* w, PointerKey k) {
     if (hover_) hover_->setStateFlag(Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(Hovered, true);
+    hoverChangedForTooltip(w, k);
 }
 
 bool Window::mayHover(PointerKey k) const {
@@ -159,6 +161,10 @@ void Window::refreshPressed(Widget& w) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
+    // A tooltip source going away hides the tooltip and cancels its timer.
+    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
+    if (within(tooltipSource_, w)) hideTooltip();
     if (within(hover_, w)) setHover(nullptr, {});  // clears the owner too
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
@@ -215,6 +221,7 @@ void Window::routePointer(const PointerEvent& e) {
 
     switch (e.action) {
     case PointerAction::Down: {
+        hideTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
         const std::uint32_t bit = buttonBit(e.button);
         if (cap != captures_.end()) {

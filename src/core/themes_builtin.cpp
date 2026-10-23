@@ -71,6 +71,37 @@ void addRules(Theme& t) {
     thumb.a = 0xB3;
     t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
+    // Button's base look, with room on the right for the arrow.
+    t.rule({"Dropdown"}, {.background = p.surfaceRaised,
+                          .foreground = p.text,
+                          .border = p.border,
+                          .borderWidth = 1.f,
+                          .radius = k.radiusSm,
+                          .padding = Insets{12, 6, 32, 6},
+                          .shadow = k.elevation1,
+                          .transitionSeconds = k.transitionSeconds});
+    t.rule({"Dropdown", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"Dropdown", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"Dropdown", "", Disabled}, {.foreground = p.textMuted});
+    t.rule({"Dropdown", "", 0, "arrow"}, {.foreground = p.textMuted});
+    Color highlight = p.primary;
+    highlight.a = 0x33;
+    t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
+                              .radius = k.radiusSm,
+                              .padding = Insets{8, 5, 8, 5},
+                              .transitionSeconds = k.transitionSeconds});
+    t.rule({"DropdownItem", "", Hovered}, {.background = highlight});
+    t.rule({"DropdownItem", "", Focused}, {.background = highlight});
+    t.rule({"DropdownItem", "", Checked}, {.foreground = p.primary});
+    t.rule({"Tooltip"}, {.background = p.surfaceRaised,
+                         .foreground = p.text,
+                         .border = p.border,
+                         .borderWidth = 1.f,
+                         .radius = k.radiusSm,
+                         .padding = Insets{8, 4, 8, 4},
+                         .shadow = k.elevation2,
+                         .fontSize = 12.f});
+    // The Dropdown list and other popups (Task 4).
     t.rule({"Popup"}, {.background = p.surfaceRaised,
                        .border = p.border,
                        .borderWidth = 1.f,

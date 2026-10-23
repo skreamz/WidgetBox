@@ -133,6 +133,12 @@ public:
     std::string_view label() const { return label_; }
     void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
 
+    // Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
+    // without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A change
+    // applies from the next hover; a tooltip already showing keeps its text.
+    Widget& setTooltip(std::string text) { tooltip_ = std::move(text); return *this; }
+    const std::string& tooltip() const { return tooltip_; }
+
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
     // this widget's `focused`; both widgets' Focused state is already updated. It does not
@@ -276,6 +282,7 @@ private:
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
     std::string label_;
+    std::string tooltip_;
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
 

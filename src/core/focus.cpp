@@ -176,6 +176,7 @@ bool isPopupDismissInput(const Event& e) {
 }  // namespace
 
 void Window::routeKeyboard(const Event& e) {
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();
     if (isNavigationInput(e)) setFocusVisible(true);
     if (isPopupDismissInput(e)) {
         if (Popup* top = topDismissiblePopup()) {

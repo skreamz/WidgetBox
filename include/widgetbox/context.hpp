@@ -27,6 +27,8 @@ namespace wb {
 class Context;
 class Popup;
 
+enum class TimerId : std::uint64_t { Invalid = 0 };
+
 // Units and scales.
 // - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
 //   units: physical pixels / dpiScale.
@@ -103,6 +105,16 @@ public:
     const std::string& title() const { return title_; }
     void setScreenRect(Rect screenLogical);
 
+    // Tooltips. When a mouse or pen hover moves to a widget whose tooltip() (or the nearest
+    // ancestor's) is not empty, a Context timer starts; if the hover has not changed when it
+    // fires kTooltipDelay seconds later (and that pointer is not pressed), the text shows in a
+    // tooltip popup (typeName "Tooltip", in the overlay) below the hovered widget, centred, and
+    // wrapped at kTooltipMaxWidth. The tooltip is never hit-test visible and never dismisses
+    // anything. Any hover change, pointer Down (of any pointer), scroll or key-down hides it and
+    // cancels a pending timer, and so does destroying the window. Touch never shows tooltips.
+    static constexpr double kTooltipDelay = 0.5;
+    static constexpr float kTooltipMaxWidth = 320;
+
     // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
     // focused widget and its ancestors all returned false. Runs inside the event's dispatch
     // scope, so removals requested by a handler are deferred.
@@ -148,6 +160,16 @@ private:
     };
     void routeEvent(const Event& e);
     void routePointer(const PointerEvent& e);
+
+    // Tooltips (popup.cpp).
+    // Hides the tooltip (without emitting closed) and cancels the pending timer. Runs no user
+    // code, so the destruction path may call it.
+    void hideTooltip();
+    // Called on every hover change: hides, then starts the timer when `hovered` is set, the
+    // pointer k is a mouse or pen, and `hovered` or an ancestor has a tooltip.
+    void hoverChangedForTooltip(Widget* hovered, PointerKey k);
+    // The timer's callback: shows the tooltip when the hover is still tooltipSource_.
+    void showTooltip();
     // `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
     Widget* hitTest(Vec2 p, PointerType type) const;
     static Widget* hitTest(Widget& w, Vec2 p, PointerType type);
@@ -235,6 +257,13 @@ private:
     std::optional<HoverPos> hoverPos_;
     // Set by layout invalidation, visibility, enabled and hit-test visibility changes, and removal.
     bool hoverDirty_ = false;
+    // The tooltip popup (an internal Popup subclass, typeName "Tooltip"), created in the overlay
+    // on first use (raw: onSubtreeUnavailable clears it when it is destroyed); the hovered widget
+    // the pending timer or the shown tooltip is for (cleared by every hide, and when it becomes
+    // unavailable); and the pending timer (cancelled by every hide and by teardown).
+    Popup* tooltip_ = nullptr;
+    Widget* tooltipSource_ = nullptr;
+    TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
@@ -246,8 +275,6 @@ private:
     bool respectSafeArea_ = true;
     void setFocusVisible(bool v);
 };
-
-enum class TimerId : std::uint64_t { Invalid = 0 };
 
 class Context {
 public:

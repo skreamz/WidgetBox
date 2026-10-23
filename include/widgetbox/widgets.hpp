@@ -5,12 +5,18 @@
 #include <string_view>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/draw.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
+
+class Popup;
+namespace detail {
+class DropdownItem;
+}
 
 // A styled container: lays its children out as a Column inside its style's padding and
 // clips them to its bounds. Unlike the layout containers it is hit-test visible, so a card
@@ -282,6 +288,90 @@ protected:
 
 private:
     float value_ = 0;
+};
+
+// A select-only drop-down list (an editable ComboBox is Layer 2). It draws the selected item's
+// text (or the placeholder, in the theme's textMuted, while nothing is selected) and a 10 x 6
+// chevron (the part "arrow", stroked 1.5 wide in its foreground) in the right padding, its
+// right edge 12 from the widget's. It measures the widest of its items and the placeholder,
+// plus the padding.
+//
+// Clicking it, or Enter, Space or gamepad A while it is focused, opens the list: a Popup in the
+// window's overlay (created on the first open), as wide as the Dropdown and at most 320 high,
+// holding a ScrollArea with one focusable item (typeName "DropdownItem", Checked while selected)
+// per entry. The list scrolls to show the selected item. When it was opened from the keyboard
+// or a gamepad (Window::focusVisible()), focus moves to the selected item (or the first);
+// otherwise Up/Down (or the D-pad) on the Dropdown move it there. In the list, Up/Down and the
+// D-pad move focus between the items, scrolling the new one into view, and are always
+// consumed. Enter, Space, gamepad A or a click choose an item: it is selected, the list closes,
+// the Dropdown takes focus, and `changed` is emitted when the index differs. Escape, gamepad B,
+// Back or a press outside close the list without changing anything.
+//
+// Lifetime: the list belongs to the overlay. Destroying the Dropdown removes it (deferred when
+// dispatching); removing the list (or destroying the window) leaves the Dropdown usable, and the
+// next open() creates a new one. isOpen() follows the list's Popup::isOpen(), so a list closed
+// by hiding the overlay reports closed.
+class Dropdown : public Widget {
+public:
+    explicit Dropdown(std::vector<std::string> items = {});
+    ~Dropdown() override;
+
+    // Replaces the entries and clears the selection, emitting nothing. An open list closes.
+    Dropdown& setItems(std::vector<std::string> items);
+    const std::vector<std::string>& items() const { return items_; }
+    // An index outside items() means -1 (nothing selected). Emits nothing.
+    Dropdown& setSelected(int index);
+    int selected() const { return selected_; }
+    // The selected entry, or empty when nothing is selected.
+    std::string_view selectedText() const;
+    // Shown while nothing is selected (default empty).
+    Dropdown& setPlaceholder(std::string text);
+    const std::string& placeholder() const { return placeholder_; }
+
+    // Opens the list. A no-op without a window, without items, or while disabled.
+    void open();
+    // Closes the list (focus inside it returns to the Dropdown). A no-op unless open.
+    void close();
+    bool isOpen() const;
+
+    // Connects fn to changed.
+    Dropdown& onChange(std::function<void(int)> fn) { changed.connect(std::move(fn)); return *this; }
+
+    Size measure(Size available) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    std::string_view typeName() const override { return "Dropdown"; }
+    Role role() const override { return Role::Dropdown; }
+
+    // Fires with the new index when the user chooses a different item (not from setSelected).
+    Signal<int> changed;
+
+protected:
+    // Opens the list, or closes it when open.
+    void activate() override;
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    friend class detail::DropdownItem;
+    // An item was chosen (by its activation).
+    void choose(int index);
+    void buildList(Window& win);
+    // Removes the list (closing it first), so the next open() builds a new one.
+    void discardList();
+    void syncChecked();
+    // The list's ScrollArea and its i-th item, or null.
+    Widget* listArea() const;
+    Widget* listItem(int i) const;
+    // Moves focus to the selected item (or the first) and scrolls it into view.
+    void focusList();
+
+    std::vector<std::string> items_;
+    int selected_ = -1;
+    std::string placeholder_;
+    // The list, in the overlay; nulled by popupGone_ when it is destroyed.
+    Popup* popup_ = nullptr;
+    ScopedConnection popupGone_;
 };
 
 }  // namespace wb

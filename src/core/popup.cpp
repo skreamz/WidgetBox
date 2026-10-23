@@ -5,11 +5,14 @@
 #include <cmath>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "layout_detail.hpp"
 #include "overlay.hpp"
+#include "widget_text.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
 
 namespace wb {
 
@@ -32,6 +35,52 @@ public:
 };
 
 std::unique_ptr<Widget> makeOverlay() { return std::make_unique<Overlay>(); }
+
+// The window's tooltip: a non-dismissible popup, never hit-test visible, with no children. It
+// draws its text itself, wrapped at Window::kTooltipMaxWidth (or the room the overlay gives).
+// Its label is the text.
+class TooltipPopup final : public Popup {
+public:
+    TooltipPopup() {
+        setDismissible(false);
+        setHitTestVisible(false);
+        setAlign(Align::Center);
+    }
+    void setText(const std::string& t) {
+        if (t == text_) return;
+        text_ = t;
+        setLabel(t);
+        invalidateLayout();
+    }
+    std::string_view typeName() const override { return "Tooltip"; }
+    Role role() const override { return Role::Tooltip; }
+    Size measure(Size available) override {
+        const Insets pad = style().padding;
+        const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
+        wrapWidth_ = Window::kTooltipMaxWidth;
+        if (std::isfinite(available.w)) wrapWidth_ = std::clamp(available.w - padW, 0.f, wrapWidth_);
+        const Size t = measureText(*this, text_, options());
+        return {t.w + padW, t.h + padH};
+    }
+    void arrange(Rect r) override { Widget::arrange(r); }
+
+protected:
+    void paintContent(Painter& p) override {
+        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, options(), Align::Start,
+                  bounds());
+    }
+
+private:
+    // The width measure() wrapped at, so painting breaks the lines the same way.
+    TextOptions options() const {
+        TextOptions o;
+        o.maxWidth = wrapWidth_;
+        o.wrap = true;
+        return o;
+    }
+    std::string text_;
+    float wrapWidth_ = Window::kTooltipMaxWidth;
+};
 
 }  // namespace detail
 
@@ -144,6 +193,48 @@ void Popup::place(Rect area) {
     crossPos = std::clamp(crossPos, areaCross, std::max(areaCross, areaCross + areaCrossLen - crossLen));
 
     arrange(vertical ? Rect{crossPos, mainPos, crossLen, mainLen} : Rect{mainPos, crossPos, mainLen, crossLen});
+}
+
+// Window's tooltip.
+
+namespace {
+// The text of w's tooltip, or of its nearest ancestor that has one; null when there is none.
+const std::string* tooltipTextFor(const Widget* w) {
+    for (; w; w = w->parent())
+        if (!w->tooltip().empty()) return &w->tooltip();
+    return nullptr;
+}
+}  // namespace
+
+void Window::hideTooltip() {
+    ctx_->cancelTimer(std::exchange(tooltipTimer_, TimerId::Invalid));
+    tooltipSource_ = nullptr;
+    // Hiding takes it off the popup stack without emitting closed: no user code runs.
+    if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false);
+}
+
+void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
+    hideTooltip();
+    if (!hovered || k.type == PointerType::Touch || tearingDown_ || !tooltipTextFor(hovered)) return;
+    tooltipSource_ = hovered;
+    // Cancelled by every hide and by teardown, so `this` is alive whenever it fires.
+    tooltipTimer_ = ctx_->addTimer(kTooltipDelay, [this] {
+        tooltipTimer_ = TimerId::Invalid;
+        showTooltip();
+    });
+}
+
+void Window::showTooltip() {
+    Widget* src = tooltipSource_;
+    if (!src || hover_ != src || tearingDown_) return;
+    // Not while the hovering pointer is pressed.
+    if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
+    const std::string* text = tooltipTextFor(src);
+    if (!text) return;
+    if (!tooltip_) tooltip_ = &overlayPtr_->add<detail::TooltipPopup>();
+    auto& tip = static_cast<detail::TooltipPopup&>(*tooltip_);  // tooltip_ only ever holds one
+    tip.setText(*text);
+    tip.open(*src, Placement::Below);
 }
 
 // Window's popup bookkeeping.
