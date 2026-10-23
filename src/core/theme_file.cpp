@@ -41,15 +41,24 @@ ThemeDiagnostic fileDiagnostic(ThemeDiagnostic::Severity severity, const std::st
 std::optional<std::string> readFileBytes(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::nullopt;
-    // A directory (which ifstream opens on POSIX) or an unseekable stream has no end position.
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    if (size < 0) return std::nullopt;
-    in.seekg(0, std::ios::beg);
-    if (!in) return std::nullopt;
-    std::string bytes(static_cast<std::size_t>(size), '\0');
-    if (size > 0) in.read(bytes.data(), static_cast<std::streamsize>(size));
-    if (in.fail() || in.gcount() != static_cast<std::streamsize>(size)) return std::nullopt;
+    // Read in chunks: never size a buffer from a seek offset (an ext4 htree directory reports
+    // LLONG_MAX as its end, and a sparse file claims its whole size). Pipes and /proc files work.
+    std::string bytes;
+    char buffer[64 * 1024];
+    for (;;) {
+        in.read(buffer, sizeof buffer);
+        bytes.append(buffer, static_cast<std::size_t>(in.gcount()));
+        if (!in) break;
+    }
+    // A read error: libstdc++'s istream::read turns EISDIR (a directory) into badbit.
+    if (in.bad() || !in.eof()) return std::nullopt;
+    if (bytes.empty()) {
+        // libc++ reports a directory's EISDIR as a plain end of file. A truly empty file ends at
+        // offset 0; a directory's end offset fails or is not 0. Only compared, never allocated.
+        in.clear();
+        in.seekg(0, std::ios::end);
+        if (!in || in.tellg() != std::streampos(0)) return std::nullopt;
+    }
     return bytes;
 }
 

@@ -86,8 +86,8 @@ ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& op
 // ("/../c" gives "/c"). Each kept segment keeps the separator that preceded it.
 std::string joinThemePath(std::string_view baseFile, std::string_view relative);
 
-// Reads a whole file in binary with std::ifstream; nullopt when it cannot be opened, sized or
-// read in full (a directory, an unseekable stream, a read error).
+// Reads a whole file in binary with std::ifstream, in 64 KiB chunks (pipes and /proc files work);
+// nullopt when it cannot be opened or read to the end (a directory, a read error).
 std::optional<std::string> readFileBytes(const std::string& path);
 
 struct ThemeFileOptions {

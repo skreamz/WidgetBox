@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -644,4 +645,27 @@ TEST_CASE("readFileBytes reads binary files and reports a missing one") {
     CHECK(png->find('\r') != std::string::npos);  // the PNG signature: no newline translation
     CHECK_FALSE(wb::readFileBytes(WB_TEST_ASSETS_DIR "/no-such-file.png"));
     CHECK_FALSE(wb::readFileBytes(WB_TEST_ASSETS_DIR));  // a directory, not an empty file
+    CHECK_FALSE(wb::readFileBytes(WB_TEST_TMP_DIR));
+
+    // Larger than one 64 KiB chunk.
+    const std::string big = std::string(WB_TEST_TMP_DIR) + "/big.bin";
+    std::string content(200 * 1024 + 7, '\0');
+    for (std::size_t i = 0; i < content.size(); ++i) content[i] = static_cast<char>(i * 31);
+    { std::ofstream(big, std::ios::binary | std::ios::trunc) << content; }
+    const auto bigRead = wb::readFileBytes(big);
+    REQUIRE(bigRead);
+    CHECK(*bigRead == content);
+
+    // An empty file is empty, not missing.
+    const std::string empty = std::string(WB_TEST_TMP_DIR) + "/empty.bin";
+    { std::ofstream(empty, std::ios::binary | std::ios::trunc); }
+    const auto emptyRead = wb::readFileBytes(empty);
+    REQUIRE(emptyRead);
+    CHECK(emptyRead->empty());
+#ifdef __linux__
+    // Size-less files (their end offset says nothing) read to their real end.
+    const auto status = wb::readFileBytes("/proc/self/status");
+    REQUIRE(status);
+    CHECK(status->find("Name:") == 0);
+#endif
 }
