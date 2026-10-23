@@ -3,6 +3,7 @@
 #include <iterator>
 #include <ranges>
 #include <span>
+#include <vector>
 
 #include <doctest/doctest.h>
 
@@ -251,6 +252,14 @@ TEST_CASE("nineSlice samples a texture sub-region") {
     // The first inner u: the region's left edge plus the left slice.
     CHECK(dl.vertices[1].uv.x == 40.f / 64);
     CHECK(dl.vertices[0].uv.x == 0.5f);
+    // The first quad's other corners: the inner v is the region's top plus the top slice.
+    CHECK(dl.vertices[2].uv.x == 40.f / 64);
+    CHECK(dl.vertices[2].uv.y == 8.f / 64);
+    CHECK(dl.vertices[3].uv.x == 0.5f);
+    CHECK(dl.vertices[3].uv.y == 8.f / 64);
+    // The last quad (bottom-right) ends at the region's right and bottom edges.
+    CHECK(dl.vertices[8 * 4 + 2].uv.x == 1.0f);
+    CHECK(dl.vertices[8 * 4 + 2].uv.y == 0.5f);
     // An empty region is the whole texture, as in the old overload.
     wb::DrawList whole, empty;
     wb::Painter pw(whole, 1.0f, {0,0,200,200}), pe(empty, 1.0f, {0,0,200,200});
@@ -300,4 +309,44 @@ TEST_CASE("strokePolyline stays within half the width plus one px of the path") 
     pn.strokePolyline(path, -1, {255,255,255,255});
     CHECK(none.vertices.empty());
     CHECK(none.commands.empty());
+}
+
+namespace {
+bool hasVertex(const wb::DrawList& dl, wb::Vec2 at, bool solid) {
+    for (const auto& v : dl.vertices)
+        if (std::abs(v.pos.x - at.x) < 1e-4f && std::abs(v.pos.y - at.y) < 1e-4f && ((v.color >> 24) != 0) == solid)
+            return true;
+    return false;
+}
+// A path from (10, 50) to (60, 50), then back at `deg` degrees to the first segment.
+std::vector<wb::Vec2> turn(float deg) {
+    const float r = deg * 3.14159265f / 180.f;
+    return {{10, 50}, {60, 50}, {60 - 40 * std::cos(r), 50 + 40 * std::sin(r)}};
+}
+}  // namespace
+
+TEST_CASE("strokePolyline mitres a right angle exactly") {
+    const wb::Vec2 path[] = {{10, 10}, {50, 10}, {50, 50}};
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+    p.strokePolyline(path, 4, {255,255,255,255});
+    CHECK(dl.vertices.size() == 3 * 4);  // three rows, no bevel wedge
+    // The joint row lies along the miter (1, -1) * offset: solid at +-1.5, clear at +-2.5.
+    CHECK(hasVertex(dl, {51.5f, 8.5f}, true));
+    CHECK(hasVertex(dl, {48.5f, 11.5f}, true));
+    CHECK(hasVertex(dl, {52.5f, 7.5f}, false));
+    CHECK(hasVertex(dl, {47.5f, 12.5f}, false));
+}
+
+TEST_CASE("strokePolyline bevels just past the miter limit and mitres just inside it") {
+    // The miter is 1 / sin(angle / 2) widths long: 2 at 60 degrees.
+    wb::DrawList inside, past;
+    wb::Painter pi(inside, 1.0f, {0,0,200,200}), pp(past, 1.0f, {0,0,200,200});
+    const auto a = turn(61), b = turn(59);
+    pi.strokePolyline(a, 4, {255,255,255,255});
+    pp.strokePolyline(b, 4, {255,255,255,255});
+    CHECK(inside.vertices.size() == 3 * 4);
+    CHECK_FALSE(hasVertex(inside, {60, 50}, true));
+    CHECK(past.vertices.size() == 4 * 4 + 1);  // the joint ends one row and starts another
+    CHECK(hasVertex(past, {60, 50}, true));     // the bevel wedge's centre
+    for (auto i : past.indices) CHECK(i < past.vertices.size());
 }

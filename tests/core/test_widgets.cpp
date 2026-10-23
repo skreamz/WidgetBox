@@ -117,7 +117,22 @@ TEST_CASE("Button lays out added children before its text") {
     CHECK(icon2.bounds().y == doctest::Approx(b.bounds().y + 6));
     CHECK_FALSE(icon.hitTestVisible());
     CHECK_FALSE(icon2.hitTestVisible());
-    CHECK(firstGlyphX(ctx.paintWindow(w)) >= right(icon2.bounds()) + 6 - 0.5f);
+    // The text starts exactly one gap after the last icon (whole pixels at scale 1).
+    CHECK(firstGlyphX(ctx.paintWindow(w)) == doctest::Approx(right(icon2.bounds()) + 6));
+}
+
+TEST_CASE("a Button with empty text and two icons has no trailing gap and draws no glyph") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& b = w.root().add<wb::Row>().add<wb::Button>("");
+    b.layout().crossAlign = wb::Align::Start;
+    auto& icon = b.add<Probe>(wb::Size{16, 16});
+    auto& icon2 = b.add<Probe>(wb::Size{10, 20});
+    ctx.update(0);
+    CHECK(b.bounds().w == doctest::Approx(16 + 6 + 10 + 24));
+    CHECK(b.bounds().h == doctest::Approx(20 + 12));
+    CHECK(icon.bounds().x == doctest::Approx(b.bounds().x + 12));
+    CHECK(right(icon2.bounds()) == doctest::Approx(right(b.bounds()) - 12));
+    CHECK(glyphCount(ctx.paintWindow(w)) == 0);
 }
 
 TEST_CASE("clicking a Button's icon clicks the Button") {
@@ -175,6 +190,20 @@ TEST_CASE("Spacer with no size stretches in a Row") {
     CHECK(a.bounds().x == 0);
     CHECK(s.bounds().w == doctest::Approx(320));
     CHECK(right(b.bounds()) == doctest::Approx(400));
+}
+
+TEST_CASE("Spacer with no size stretches in a Column") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 300}});
+    auto& col = w.root().add<wb::Column>();
+    auto& a = col.add<Probe>(wb::Size{10, 50});
+    auto& s = col.add<wb::Spacer>();
+    auto& b = col.add<Probe>(wb::Size{10, 30});
+    ctx.update(0);
+    CHECK(a.bounds().y == 0);
+    CHECK(s.bounds().y == doctest::Approx(50));
+    CHECK(s.bounds().h == doctest::Approx(220));
+    CHECK(b.bounds().y == doctest::Approx(270));
+    CHECK(b.bounds().y + b.bounds().h == doctest::Approx(300));
 }
 
 TEST_CASE("Spacer(8) measures 8 by 8") {
@@ -300,4 +329,20 @@ TEST_CASE("Panel.frame has a border and no background") {
     CHECK(p.style().background.a == 0);
     CHECK(p.style().border.packABGR() == k.palette.border.packABGR());
     CHECK(p.style().borderWidth == k.borderWidth);
+}
+
+TEST_CASE("an Image with no texture or a fully transparent tint draws nothing") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200, 200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& none = col.add<wb::Image>(wb::TextureId::Invalid, wb::Size{20, 20});
+    auto& clear = col.add<wb::Image>(kPhoto, wb::Size{20, 20});
+    clear.setTint({255, 255, 255, 0});
+    ctx.update(0);
+    CHECK(none.bounds().h == doctest::Approx(20));  // it still takes its space
+    const wb::DrawList& dl = ctx.paintWindow(w);
+    CHECK_FALSE(quadOf(dl, kPhoto).found);
+    for (auto& c : dl.commands) CHECK_FALSE((c.effect == wb::Effect::Textured && c.texture == wb::TextureId::Invalid));
+    clear.setTint({255, 255, 255, 255});
+    ctx.update(0);
+    CHECK(quadOf(ctx.paintWindow(w), kPhoto).found);
 }

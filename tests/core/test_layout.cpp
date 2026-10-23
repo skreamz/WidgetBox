@@ -337,3 +337,21 @@ TEST_CASE("a Row measures a preferred-width child's height at its arranged width
     CHECK(l.bounds().w == 300);
     CHECK(l.bounds().h == doctest::Approx(16.8));  // one line at 300, not three at 100
 }
+
+TEST_CASE("a Grid row honours a preferred height alone and measures the other axis") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300,300}});
+    auto& g = w.root().add<wb::Grid>();
+    g.setColumns({1});
+    auto& a = g.add<Fixed>(wb::Size{10, 20});
+    a.layout().preferred.h = 40;  // the row is 40 high
+    auto& b = g.add<Fixed>(wb::Size{10, 25});
+    b.layout().gridRow = 1;
+    b.layout().preferred.w = 77;  // the height is still measured: 25
+    auto& c = g.add<Fixed>(wb::Size{10, 10});
+    c.layout().gridRow = 2;
+    ctx.update(0);
+    CHECK(a.bounds().h == 40);
+    CHECK(b.bounds().y == 40);
+    CHECK(b.bounds().h == 25);
+    CHECK(c.bounds().y == 65);
+}
