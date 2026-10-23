@@ -94,7 +94,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // unless another subsystem kept SDL alive.
 //
 // IME: the App sets SDL_HINT_IME_IMPLEMENTED_UI=composition before SDL_Init, so TextField draws
-// the composition inline and the OS draws only the candidate list (see sdl3::Platform).
+// the composition inline and the OS draws only the candidate list. This replaces a value set
+// earlier with SDL_SetHint (the SDL_IME_IMPLEMENTED_UI environment variable still wins). Windows
+// honours it fully; on X11 and Wayland it depends on the IME framework; on Android and iOS the
+// soft keyboard decides (see sdl3::Platform).
 //
 // Back button: on Android the App sets SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1 before SDL_Init, so
 // Back arrives as Key::Back. A Back that no widget handles emits Window::backRequested; the App

@@ -315,8 +315,10 @@ void Context::update(double dtSeconds) {
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
     for (Window* w : windowPtrs_) w->refreshHover();
-    for (Window* w : windowPtrs_) w->sendTextInputArea();
+    // Deferred errors first, so a throwing platform cannot hide them; if one is rethrown the
+    // area goes out on the next update (sentArea_ is unchanged).
     rethrowDeferred();
+    for (Window* w : windowPtrs_) w->sendTextInputArea();
 }
 
 void Context::updateStyles(float dt) {

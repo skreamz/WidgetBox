@@ -317,9 +317,10 @@ public:
     // reference is. Whatever a hook uses must outlive any concurrent post(), so own it through
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
-    // Order inside update(): route events, posted jobs, timers, styles, layout, then each
-    // window's caret rectangle (PlatformBackend::setTextInputArea, while text input is active;
-    // a throw from it propagates). A re-entrant
+    // Order inside update(): route events, posted jobs, timers, styles, layout, a stored
+    // deferred-flush error is rethrown, then each window's caret rectangle
+    // (PlatformBackend::setTextInputArea, while text input is active; a throw from it
+    // propagates). A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
     // ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception

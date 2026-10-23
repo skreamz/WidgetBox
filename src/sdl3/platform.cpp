@@ -200,6 +200,10 @@ void Platform::setTextInputArea(WindowId id, Rect areaLogical, float cursorOffse
   SDL_SetTextInputArea(it->second.window, &r, a.cursor);
 }
 
+void Platform::clearComposition(WindowId id) {
+  if (SDL_Window* s = sdlWindow(id)) SDL_ClearComposition(s);
+}
+
 void Platform::WakeState::push() {
   const Uint32 t = type.load();
   if (t == 0) return;

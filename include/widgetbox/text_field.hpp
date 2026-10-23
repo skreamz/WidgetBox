@@ -53,8 +53,12 @@ namespace wb {
 // IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
 // selection (at the caret when there is none), underlined, with the caret at the composition's
 // cursor (its end when unset). It is never part of text(), and `changed` never fires for it.
-// textInputArea() reports the caret inside the preedit. An empty composition, a TextInputEvent
-// (the commit, which then replaces the selection as typing does) and blur clear it.
+// textInputArea() reports the caret inside the preedit. An empty composition and a
+// TextInputEvent (the commit, which then replaces the selection as typing does, as an undo step
+// of its own) clear it. Blur and a press in the field abandon it: the preedit is cleared and the
+// platform is told to drop the composition (PlatformBackend::clearComposition). While composing,
+// keys belong to the input method: every key-down is consumed without effect except Tab,
+// Escape, Back, PageUp and PageDown, which bubble as usual.
 //
 // While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
 // glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
@@ -140,6 +144,9 @@ private:
     float caretDisplayX() const;
     // Clears the preedit (a no-op without one).
     void clearPreedit();
+    // With a preedit: tells the platform to drop the composition (PlatformBackend::
+    // clearComposition, a throw swallowed), then clears the preedit.
+    void abandonComposition();
     // The index of the stop at byte b (b must be a stop), or of the last stop before it.
     std::size_t stopIndex(std::size_t byte) const;
     float stopX(std::size_t byte) const;

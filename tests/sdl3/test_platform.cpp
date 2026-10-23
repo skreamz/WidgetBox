@@ -572,6 +572,19 @@ TEST_CASE("setTextInputArea converts to SDL window coordinates") {
   CHECK_NOTHROW(p.setTextInputArea(WindowId{9999}, Rect{0, 0, 10, 10}, 0));
 }
 
+TEST_CASE("clearComposition is safe on a mapped window and ignores unknown ids") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  p.setTextInput(w.id(), true);
+  CHECK_NOTHROW(p.clearComposition(w.id()));
+  CHECK(SDL_TextInputActive(s));  // only the composition goes, text input stays on
+  CHECK_NOTHROW(p.clearComposition(WindowId{9999}));
+}
+
 TEST_CASE("the text input area converts with a non-1 factor") {
   // factor 1.5: logical / 1.5 = SDL window coordinates.
   const auto a = sdl3::detail::sdlTextInputArea(Rect{15, 31, 30, 16}, 9, 1.5f);

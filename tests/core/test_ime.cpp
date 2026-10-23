@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,6 +66,20 @@ struct Fixture {
                 n += dl.vertices[dl.indices[i]].color == packed ? 1 : 0;
         }
         return n / 6;
+    }
+    // Solid rects in the selection colour (the theme's primary at alpha 0x66).
+    int selectionRects() {
+        wb::Color sel = tf.theme().tokens().palette.primary;
+        sel.a = 0x66;
+        const wb::DrawList& dl = ctx.paintWindow(win);
+        const std::uint32_t packed = sel.packABGR();
+        int n = 0;
+        for (const auto& cmd : dl.commands) {
+            if (cmd.effect != wb::Effect::Solid) continue;
+            for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i)
+                n += dl.vertices[dl.indices[i]].color == packed ? 1 : 0;
+        }
+        return n;
     }
 };
 
@@ -254,5 +269,134 @@ TEST_CASE("only the focused widget's textInputArea is asked for") {
     CHECK(b.queries == 0);
     REQUIRE(platform.textAreas.size() == 1);
     CHECK(platform.textAreas[0].rect.x == doctest::Approx(a.bounds().x));
+    ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("keys that would edit or move are swallowed during a composition") {
+    Fixture f("abcd");
+    int submits = 0;
+    f.tf.onSubmit([&](const std::string&) { ++submits; });
+    f.focusByClick();
+    f.tf.setSelection(1, 3);
+    f.compose("x");
+    for (wb::Key k : {wb::Key::Backspace, wb::Key::Delete, wb::Key::Left, wb::Key::Right, wb::Key::Home,
+                      wb::Key::End, wb::Key::Up, wb::Key::Down, wb::Key::Enter})
+        f.send(wb::KeyEvent{k, true});
+    f.send(wb::KeyEvent{wb::Key::A, true, false, {.ctrl = true}});
+    f.send(wb::KeyEvent{wb::Key::V, true, false, {.ctrl = true}});
+    f.send(wb::KeyEvent{wb::Key::Z, true, false, {.ctrl = true}});
+    CHECK(f.tf.text() == "abcd");
+    CHECK(f.tf.anchor() == 1);
+    CHECK(f.tf.caret() == 3);
+    CHECK(submits == 0);
+    CHECK(f.changes.empty());
+    CHECK(f.tf.hasFocus());
+    CHECK(f.glyphQuads() == 4 - 2 + 1 + kOther);  // still composing
+}
+
+TEST_CASE("Tab, Escape and Back still bubble during a composition") {
+    Fixture f("ab");
+    int backs = 0;
+    f.win.backRequested.connect([&] { ++backs; });
+    f.focusByClick();
+    f.compose("x");
+    f.send(wb::KeyEvent{wb::Key::Back, true});
+    CHECK(backs == 1);
+    f.send(wb::KeyEvent{wb::Key::Tab, true});
+    CHECK(f.other.hasFocus());
+}
+
+TEST_CASE("blur during a composition asks the platform to drop it") {
+    Fixture f("ab");
+    f.focusByClick();
+    f.other.focus();
+    CHECK(f.platform.clearedCompositions.empty());  // nothing was composing
+    f.tf.focus();
+    f.compose("xyz");
+    f.other.focus();
+    REQUIRE(f.platform.clearedCompositions.size() == 1);
+    CHECK(f.platform.clearedCompositions[0] == f.win.id());
+    CHECK(f.glyphQuads() == 2 + kOther);
+}
+
+TEST_CASE("a press in the field during a composition drops it") {
+    Fixture f("abcd");
+    f.focusByClick();
+    f.compose("xyz");
+    f.click(f.tf.bounds().x + 8 + 1);  // near stop 0
+    REQUIRE(f.platform.clearedCompositions.size() == 1);
+    CHECK(f.glyphQuads() == 4 + kOther);
+    CHECK(f.tf.text() == "abcd");
+    CHECK(f.tf.caret() == 0);
+}
+
+TEST_CASE("an IME commit is its own undo step after typing") {
+    Fixture f;
+    f.focusByClick();
+    f.send(wb::TextInputEvent{"a"});
+    f.send(wb::TextInputEvent{"b"});
+    f.compose("wo");
+    f.compose("word");
+    f.send(wb::TextInputEvent{"word"});
+    REQUIRE(f.tf.text() == "abword");
+    f.send(wb::KeyEvent{wb::Key::Z, true, false, {.ctrl = true}});
+    CHECK(f.tf.text() == "ab");
+}
+
+TEST_CASE("cancelling a composition over a selection shows the selection again") {
+    Fixture f("abcd");
+    f.focusByClick();
+    f.tf.setSelection(1, 3);
+    f.ctx.update(0);
+    CHECK(f.selectionRects() > 0);
+    f.compose("x");
+    CHECK(f.selectionRects() == 0);
+    f.compose("");
+    CHECK(f.selectionRects() > 0);
+    CHECK(f.tf.text() == "abcd");
+    CHECK(f.tf.selectedText() == "bc");
+}
+
+TEST_CASE("hiding a composing field drops the composition") {
+    Fixture f("ab");
+    f.focusByClick();
+    f.compose("xyz");
+    f.tf.setVisible(false);
+    f.ctx.update(0);
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.platform.clearedCompositions.size() == 1);
+    f.tf.setVisible(true);
+    f.tf.focus();
+    f.ctx.update(0);
+    CHECK(f.glyphQuads() == 2 + kOther);
+}
+
+TEST_CASE("removing a composing field drops the composition and is clean") {
+    Fixture f("ab");
+    f.focusByClick();
+    f.compose("xyz");
+    const auto before = f.platform.textAreas.size();
+    f.tf.remove();
+    f.ctx.update(0);
+    f.ctx.update(1);
+    CHECK(f.platform.clearedCompositions.size() == 1);
+    CHECK(f.platform.textAreas.size() == before);  // nothing sent for a removed field
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+}
+
+TEST_CASE("a deferred error wins over a throwing setTextInputArea") {
+    struct Throwing : wb::test::FakePlatform {
+        void setTextInputArea(wb::WindowId, wb::Rect, float) override { throw std::logic_error("area"); }
+    } p;
+    wb::Context ctx;
+    ctx.setPlatform(&p);
+    wb::Window& main = ctx.createWindow({.size{400, 200}});
+    wb::Window& extra = ctx.createWindow({.detached = true});
+    auto& tf = main.root().add<wb::TextField>("ab");
+    tf.focus();
+    p.throwOnDestroy = true;
+    ctx.post([&] { ctx.destroyWindow(extra); });  // deferred: its error is stored, then rethrown
+    CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+    CHECK_THROWS_AS(ctx.update(0), std::logic_error);  // the area goes out on the next update
     ctx.setPlatform(nullptr);
 }

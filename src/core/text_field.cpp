@@ -180,6 +180,19 @@ float TextField::caretDisplayX() const {
     return xAtOrBefore(displayStops(), std::min(anchor_, caret_) + preeditCursor_);
 }
 
+void TextField::abandonComposition() {
+    if (preedit_.empty()) return;
+    Context* c = context();
+    if (c && c->platform() && window()) {
+        try {
+            c->platform()->clearComposition(window()->id());
+        } catch (...) {
+            // Also reached from blur on the destruction path, which must not throw.
+        }
+    }
+    clearPreedit();
+}
+
 void TextField::clearPreedit() {
     if (preedit_.empty()) return;
     preedit_.clear();
@@ -404,7 +417,7 @@ void TextField::focusChanged(bool gained) {
     lastEdit_ = EditKind::Idle;
     if (!gained) {
         focusedByThisDown_ = false;
-        clearPreedit();
+        abandonComposition();
         stopBlink();
         invalidatePaint();
         return;
@@ -435,6 +448,8 @@ bool TextField::handleEvent(const Event& e) {
     }
     if (auto* t = std::get_if<TextEditingEvent>(&e)) {
         if (!hasFocus()) return false;
+        // A new composition ends the typing run, so its commit is an undo step of its own.
+        if (preedit_.empty()) lastEdit_ = EditKind::Idle;
         preedit_ = clean(t->utf8);
         // The cursor counts code points; unset or past the end puts the caret at the end.
         preeditCursor_ = preedit_.size();
@@ -453,6 +468,18 @@ bool TextField::handleEvent(const Event& e) {
 
 bool TextField::handleKey(const KeyEvent& k) {
     if (!k.down) return false;
+    if (!preedit_.empty()) {
+        // The input method owns the keys while composing: nothing edits, moves or submits.
+        // Tab, Escape, Back, PageUp and PageDown still bubble.
+        switch (k.key) {
+        case Key::Tab:
+        case Key::Escape:
+        case Key::Back:
+        case Key::PageUp:
+        case Key::PageDown: return false;
+        default: return true;
+        }
+    }
     const bool shortcut = k.mods.ctrl || k.mods.super;
     const bool shift = k.mods.shift;
     const auto& s = stops();
@@ -538,6 +565,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
     case PointerAction::Down: {
         const bool focusedNow = std::exchange(focusedByThisDown_, false);
         if (p.button != 0 || !hasFocus()) return false;
+        abandonComposition();  // a press in the field drops the composition first
         if (touch) {
             // Never consumed: an enclosing ScrollArea measures its slop from this Down.
             tapPending_ = focusedNow;
