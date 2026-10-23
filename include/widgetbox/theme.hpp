@@ -26,6 +26,23 @@ struct NineSlice {
     Size textureSize{};
 };
 
+// A relative colour: the colour it is applied to, mixed `amount` of the way toward `toward`
+// (lerp). amount is cleaned when applied: clamped to [0, 1], NaN means 0.
+struct ColorMix {
+    Color toward;
+    float amount = 0;
+    friend bool operator==(const ColorMix&, const ColorMix&) = default;
+};
+
+// The keyboard-focus ring. Its inner edge sits `offset` outside the widget bounds (negative
+// moves it inside) and it is stroked `width` wide. A transparent colour or a width <= 0 draws
+// no ring.
+struct FocusRing {
+    Color color{0, 0, 0, 0};
+    float width = 2, offset = 0;
+    friend bool operator==(const FocusRing&, const FocusRing&) = default;
+};
+
 struct ThemeTokens {
     struct {
         Color background, surface, surfaceRaised, primary, onPrimary, text, textMuted, border,
@@ -52,11 +69,17 @@ struct Style {
     std::optional<NineSlice> skin;
     float fontSize = 14;
     float transitionSeconds = 0;
+    FocusRing focusRing;
+    // The family passed to the FontProvider; empty means the theme's tokens.fontFamily.
+    // Weights are picked by family name ("Inter SemiBold").
+    std::string fontFamily;
 };
 
 // Every Style field, optional. A set field overrides the style it is applied to.
 // shadow/skin are removed with clearShadow/clearSkin, which win over a value set in the
-// same patch. Member initializers keep partial designated initialization warning-free.
+// same patch. The mixes are relative: they run after every absolute field and tint the colour
+// the style holds at that point (so a state rule's mix tints whatever lower-specificity rules
+// produced). Member initializers keep partial designated initialization warning-free.
 struct StylePatch {
     std::optional<Color> background{}, foreground{}, border{};
     std::optional<float> borderWidth{}, radius{};
@@ -66,42 +89,72 @@ struct StylePatch {
     bool clearShadow = false, clearSkin = false;
     std::optional<float> fontSize{};
     std::optional<float> transitionSeconds{};
+    std::optional<ColorMix> backgroundMix{}, foregroundMix{}, borderMix{};
+    std::optional<FocusRing> focusRing{};
+    std::optional<std::string> fontFamily{};
 
     void applyTo(Style& s) const;
 };
 
-// Colors and floats interpolate (t clamped to [0, 1], NaN-safe); the optionals snap at t >= 0.5.
+// Colors and floats (the focus ring's colour, width and offset included) interpolate (t clamped
+// to [0, 1], NaN-safe); the optionals and fontFamily snap at t >= 0.5.
 Style lerp(const Style& a, const Style& b, float t);
 
 struct Selector {
     std::string type{};  // empty matches any widget type
     std::string tag{};   // empty matches any tag
     std::uint8_t states = 0;  // WidgetState bits that must all be set
+    // The style part this rule styles (Widget::styleParts); empty means the widget itself.
+    // A part must match exactly, so part rules and widget rules never mix. It does not
+    // count toward specificity.
+    std::string part{};
 
     int specificity() const {
         return (type.empty() ? 0 : 1) + (tag.empty() ? 0 : 10) + std::popcount(states) * 100;
     }
-    bool matches(std::string_view widgetType, std::string_view widgetTag, std::uint8_t state) const {
+    bool matches(std::string_view widgetType, std::string_view widgetTag, std::uint8_t state,
+                 std::string_view widgetPart = {}) const {
         return (type.empty() || type == widgetType) && (tag.empty() || tag == widgetTag) &&
-               (state & states) == states;
+               (state & states) == states && part == widgetPart;
     }
 };
 
+// Widgets record the Theme object and generation they resolved against, and re-resolve
+// (without animating) on the next Context::update() when either differs. So a theme can be
+// mutated in place after setTheme, and the change shows on the next update.
 class Theme {
 public:
-    explicit Theme(ThemeTokens tokens) : tokens_(std::move(tokens)) {}
+    explicit Theme(ThemeTokens tokens);
+    // Copies take the content and a fresh generation.
+    Theme(const Theme& other);
+    Theme& operator=(const Theme& other);
+    ~Theme() = default;
+
     const ThemeTokens& tokens() const { return tokens_; }
+    // Process-unique. Renewed by construction, copying, rule(), setTokens(), clearRules() and
+    // assign().
+    std::uint64_t generation() const { return generation_; }
 
     Theme& rule(Selector sel, StylePatch patch);
+    // Replaces the tokens. Rules already added (themes::fromTokens' built-in ones included)
+    // keep the values they were built with.
+    void setTokens(ThemeTokens tokens);
+    void clearRules();
+    // Replaces the tokens and rules with `other`'s, keeping this object's identity, so every
+    // widget that uses this theme re-resolves (hot reload).
+    void assign(const Theme& other);
 
-    // Starts from the token defaults, then applies matching rules in ascending specificity
-    // (ties by insertion order).
-    Style resolve(std::string_view type, std::string_view tag, std::uint8_t state) const;
+    // Starts from the token defaults (foreground palette.text, border palette.border,
+    // fontSize and fontFamily, focus ring {palette.focusRing, 2, 0}), then applies the rules
+    // matching (type, tag, state, part) in ascending specificity (ties by insertion order).
+    Style resolve(std::string_view type, std::string_view tag, std::uint8_t state,
+                  std::string_view part = {}) const;
 
 private:
     struct Rule { Selector selector; StylePatch patch; };
     ThemeTokens tokens_;
     std::vector<Rule> rules_;
+    std::uint64_t generation_;
 };
 
 namespace themes {

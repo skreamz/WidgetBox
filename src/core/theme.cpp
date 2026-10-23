@@ -1,9 +1,24 @@
 #include "widgetbox/theme.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <utility>
 
 namespace wb {
+
+namespace {
+float clamp01(float t) { return std::isnan(t) ? 0.f : std::clamp(t, 0.f, 1.f); }
+float mix(float a, float b, float t) { return a + (b - a) * t; }
+Color applyMix(Color c, const std::optional<ColorMix>& m) {
+    return m ? lerp(c, m->toward, clamp01(m->amount)) : c;
+}
+
+std::uint64_t nextGeneration() {
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
+}  // namespace
 
 void StylePatch::applyTo(Style& s) const {
     if (background) s.background = *background;
@@ -18,15 +33,16 @@ void StylePatch::applyTo(Style& s) const {
     if (clearSkin) s.skin.reset();
     if (fontSize) s.fontSize = *fontSize;
     if (transitionSeconds) s.transitionSeconds = *transitionSeconds;
+    if (focusRing) s.focusRing = *focusRing;
+    if (fontFamily) s.fontFamily = *fontFamily;
+    // Relative: after every absolute field.
+    s.background = applyMix(s.background, backgroundMix);
+    s.foreground = applyMix(s.foreground, foregroundMix);
+    s.border = applyMix(s.border, borderMix);
 }
 
-namespace {
-float clamp01(float t) { return std::isfinite(t) ? std::clamp(t, 0.f, 1.f) : 0.f; }
-float mix(float a, float b, float t) { return a + (b - a) * t; }
-}  // namespace
-
 Style lerp(const Style& a, const Style& b, float t) {
-    t = clamp01(t);
+    t = std::isfinite(t) ? std::clamp(t, 0.f, 1.f) : 0.f;
     const Style& snap = t >= 0.5f ? b : a;
     Style r;
     r.background = lerp(a.background, b.background, t);
@@ -40,23 +56,58 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.skin = snap.skin;
     r.fontSize = mix(a.fontSize, b.fontSize, t);
     r.transitionSeconds = mix(a.transitionSeconds, b.transitionSeconds, t);
+    r.focusRing = {lerp(a.focusRing.color, b.focusRing.color, t), mix(a.focusRing.width, b.focusRing.width, t),
+                   mix(a.focusRing.offset, b.focusRing.offset, t)};
+    r.fontFamily = snap.fontFamily;
     return r;
+}
+
+Theme::Theme(ThemeTokens tokens) : tokens_(std::move(tokens)), generation_(nextGeneration()) {}
+
+Theme::Theme(const Theme& other)
+    : tokens_(other.tokens_), rules_(other.rules_), generation_(nextGeneration()) {}
+
+Theme& Theme::operator=(const Theme& other) {
+    assign(other);
+    return *this;
+}
+
+void Theme::assign(const Theme& other) {
+    if (this != &other) {
+        tokens_ = other.tokens_;
+        rules_ = other.rules_;
+    }
+    generation_ = nextGeneration();
 }
 
 Theme& Theme::rule(Selector sel, StylePatch patch) {
     rules_.push_back({std::move(sel), std::move(patch)});
+    generation_ = nextGeneration();
     return *this;
 }
 
-Style Theme::resolve(std::string_view type, std::string_view tag, std::uint8_t state) const {
+void Theme::setTokens(ThemeTokens tokens) {
+    tokens_ = std::move(tokens);
+    generation_ = nextGeneration();
+}
+
+void Theme::clearRules() {
+    rules_.clear();
+    generation_ = nextGeneration();
+}
+
+Style Theme::resolve(std::string_view type, std::string_view tag, std::uint8_t state,
+                     std::string_view part) const {
     Style s;
     s.foreground = tokens_.palette.text;
     s.border = tokens_.palette.border;
     s.fontSize = tokens_.fontSize;
+    s.fontFamily = tokens_.fontFamily;
+    s.focusRing = {tokens_.palette.focusRing, 2, 0};
 
     std::vector<const Rule*> matched;
     for (const Rule& r : rules_)
-        if (r.selector.matches(type, tag, state)) matched.push_back(&r);
+        if (r.selector.matches(type, tag, state, part)) matched.push_back(&r);
     std::stable_sort(matched.begin(), matched.end(), [](const Rule* a, const Rule* b) {
         return a->selector.specificity() < b->selector.specificity();
     });

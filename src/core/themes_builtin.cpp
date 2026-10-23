@@ -12,14 +12,14 @@ namespace {
 constexpr Color kWhite{255, 255, 255, 255};
 constexpr Color kBlack{0, 0, 0, 255};
 
-// Hover: lightened 6% toward white (dark themes) or darkened 4% toward black (light themes).
-Color hovered(Color c, bool isLight) { return isLight ? lerp(c, kBlack, 0.04f) : lerp(c, kWhite, 0.06f); }
-// Pressed: darkened 12% toward black.
-Color pressed(Color c) { return lerp(c, kBlack, 0.12f); }
-
 void addRules(Theme& t) {
     const ThemeTokens& k = t.tokens();
     const auto& p = k.palette;
+    // Relative state tints, applied over whatever the type and tag rules produced: hover
+    // lightens 6% toward white (dark themes) or darkens 4% toward black (light themes), press
+    // darkens 12% toward black. Hovered and pressed together apply both, hover first.
+    const ColorMix hoverMix = k.isLight ? ColorMix{kBlack, 0.04f} : ColorMix{kWhite, 0.06f};
+    const ColorMix pressMix{kBlack, 0.12f};
     t.rule({"Panel"}, {.background = p.surface,
                        .radius = k.radiusMd,
                        .padding = Insets::all(k.spacingUnit * 3)});
@@ -31,15 +31,12 @@ void addRules(Theme& t) {
                         .padding = Insets{12, 6, 12, 6},
                         .shadow = k.elevation1,
                         .transitionSeconds = k.transitionSeconds});
-    t.rule({"Button", "", Hovered}, {.background = hovered(p.surfaceRaised, k.isLight)});
-    t.rule({"Button", "", Pressed}, {.background = p.primary, .foreground = p.onPrimary});
+    t.rule({"Button", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"Button", "", Pressed}, {.backgroundMix = pressMix});
     t.rule({"Button", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
-    // Tagged buttons keep their colour in every state (these outrank the untagged state rules).
-    for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}}) {
+    // Tagged buttons keep their colour in every state: the state mixes tint it.
+    for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
-        t.rule({"Button", tag, Hovered}, {.background = hovered(c, k.isLight), .foreground = p.onPrimary});
-        t.rule({"Button", tag, Pressed}, {.background = pressed(c), .foreground = p.onPrimary});
-    }
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
 }
 

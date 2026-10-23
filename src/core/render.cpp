@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -16,10 +17,14 @@ void Widget::paint(Painter& p) {
         p.fillRoundedRect(r, s.radius, s.background);
     if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
     paintContent(p);
-    // The ring only shows for keyboard/gamepad focus (Window::focusVisible).
-    if ((state() & Focused) && window() && window()->focusVisible()) {
-        Rect ring{r.x - 2, r.y - 2, r.w + 4, r.h + 4};
-        p.strokeRoundedRect(ring, s.radius + 2, 2, theme().tokens().palette.focusRing);
+    // The ring only shows for keyboard/gamepad focus (Window::focusVisible). Its inner edge
+    // sits `offset` outside the bounds and it is stroked `width` wide (inside the outset rect).
+    const FocusRing& fr = s.focusRing;
+    if ((state() & Focused) && window() && window()->focusVisible() && fr.color.a > 0 &&
+        fr.width > 0.f && std::isfinite(fr.width) && std::isfinite(fr.offset)) {
+        const float out = fr.offset + fr.width;
+        Rect ring{r.x - out, r.y - out, r.w + 2 * out, r.h + 2 * out};
+        p.strokeRoundedRect(ring, s.radius + out, fr.width, fr.color);
     }
 }
 

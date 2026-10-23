@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -23,7 +24,10 @@ class Context;
 class Window;
 class Painter;
 
-enum class Role { Generic, Panel, Label, Button, Window };
+enum class Role {
+    Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
+    Dropdown, ScrollArea, Separator, Popup, Tooltip
+};
 
 enum WidgetState : std::uint8_t {
     Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16
@@ -35,6 +39,10 @@ constexpr std::uint8_t operator|(WidgetState a, WidgetState b) {
 }
 template<std::integral I>
 constexpr std::uint8_t operator|(I a, WidgetState b) {
+    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+}
+template<std::integral I>
+constexpr std::uint8_t operator|(WidgetState a, I b) {
     return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
 }
 
@@ -127,7 +135,8 @@ public:
     void setTheme(std::shared_ptr<const Theme> t);
     // The nearest scoped theme, else the context's (themes::dark() for a detached widget).
     const Theme& theme() const;
-    // The current, animated style. The first call resolves it.
+    // The current, animated style. The first call resolves it. A theme mutated in place (or
+    // a different theme object) is picked up, without animating, on the next Context::update().
     const Style& style() const;
 
     virtual Size measure(Size /*available*/) { return {0, 0}; }
@@ -160,6 +169,15 @@ protected:
     virtual void activate() {}
     // Children are clipped to bounds() while painting.
     virtual bool clipsChildren() const { return false; }
+    // Named style parts (for example {"indicator"}), each with its own Style resolved as
+    // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
+    // widget's life.
+    virtual std::span<const std::string_view> styleParts() const { return {}; }
+    // The current, animated style of styleParts()[i]. Resolved lazily, like style(), and
+    // snapped with it. A state change starts its transition together with the widget's, but
+    // it runs for the part's own transitionSeconds. An out-of-range i asserts and returns
+    // style().
+    const Style& partStyle(std::size_t i) const;
 
 private:
     friend class Window;
@@ -176,6 +194,7 @@ private:
     // Tells the window that this subtree can no longer be hovered, pressed or captured.
     void notifyUnavailable();
     void snapStyle() const;
+    void snapStyle(const Theme& th) const;
     // Starts a transition when the state changed, then advances it. Returns true while animating.
     bool updateStyle(float dt);
     static bool updateStyleTree(Widget& w, float dt);
@@ -199,12 +218,19 @@ private:
     std::shared_ptr<const Theme> theme_;
 
     // Lazily resolved (hence mutable) so style() is valid before the first update().
-    struct StyleState {
+    struct StyleTrack {
         Style current, from, to;
-        float elapsed = 0;
+        bool animating = false;
+    };
+    struct StyleState {
+        StyleTrack self;
+        std::vector<StyleTrack> parts;  // one per styleParts() entry
+        float elapsed = 0;              // shared: parts start with the widget's transition
+        const Theme* theme = nullptr;   // what it was resolved against
+        std::uint64_t generation = 0;
         std::uint8_t resolvedState = 0;
         bool resolved = false;
-        bool animating = false;
+        bool animating = false;         // any track
     };
     mutable StyleState style_;
 };

@@ -372,3 +372,72 @@ TEST_CASE("elide shapes an elided non-empty run") {
     CHECK_FALSE(r.dst.empty());
     CHECK(r.size.w <= 50 + 1e-3f);
 }
+
+namespace {
+// Vertices drawn in `ring`'s RGB (the anti-aliasing fringe keeps the RGB), as an outer extent.
+struct RingExtent { int count = 0; float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; };
+RingExtent ringExtentOf(const wb::DrawList& dl, wb::Color ring) {
+    RingExtent e;
+    for (auto& v : dl.vertices) {
+        if ((v.color & 0xFFFFFF) != (ring.packABGR() & 0xFFFFFF)) continue;
+        ++e.count;
+        e.x0 = std::min(e.x0, v.pos.x); e.y0 = std::min(e.y0, v.pos.y);
+        e.x1 = std::max(e.x1, v.pos.x); e.y1 = std::max(e.y1, v.pos.y);
+    }
+    return e;
+}
+void tabTo(wb::Context& ctx, wb::Window& w) {
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Tab, true, false, {}});
+    ctx.update(1.0);
+}
+}  // namespace
+
+TEST_CASE("the focus ring comes from the style") {
+    constexpr wb::Color red{255, 0, 0, 255};
+    constexpr float scale = 2.0f;
+    {   // Default: 2 units outside the bounds on each side, as before.
+        wb::Context ctx; auto& w = ctx.createWindow({.size{100, 100}, .dpiScale = scale});
+        auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
+        tabTo(ctx, w);
+        REQUIRE(b.hasFocus());
+        REQUIRE(w.focusVisible());
+        CHECK(b.style().focusRing == wb::FocusRing{ctx.theme().tokens().palette.focusRing, 2, 0});
+        auto e = ringExtentOf(ctx.paintWindow(w), ctx.theme().tokens().palette.focusRing);
+        wb::Rect r = b.bounds();
+        REQUIRE(e.count > 0);
+        // Plus at most the 0.5 px anti-aliasing fringe.
+        CHECK(e.x0 <= (r.x - 2) * scale); CHECK(e.x0 >= (r.x - 2) * scale - 0.5f);
+        CHECK(e.y0 <= (r.y - 2) * scale); CHECK(e.y0 >= (r.y - 2) * scale - 0.5f);
+        CHECK(e.x1 >= (r.x + r.w + 2) * scale); CHECK(e.x1 <= (r.x + r.w + 2) * scale + 0.5f);
+        CHECK(e.y1 >= (r.y + r.h + 2) * scale); CHECK(e.y1 <= (r.y + r.h + 2) * scale + 0.5f);
+    }
+    {   // width 3, offset 1: the outer edge is 4 units out.
+        wb::Context ctx; auto& w = ctx.createWindow({.size{100, 100}, .dpiScale = scale});
+        auto t = wb::themes::fromTokens(wb::themes::darkTokens());
+        t->rule({"Button"}, {.focusRing = wb::FocusRing{red, 3, 1}});
+        ctx.setTheme(t);
+        auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
+        auto& unfocused = ctx.paintWindow(w);
+        CHECK(ringExtentOf(unfocused, red).count == 0);
+        tabTo(ctx, w);
+        REQUIRE(b.hasFocus());
+        auto e = ringExtentOf(ctx.paintWindow(w), red);
+        wb::Rect r = b.bounds();
+        REQUIRE(e.count > 0);
+        // The outermost vertex is the transparent fringe, kFringe (0.5 px) past the stroke's edge.
+        CHECK(e.x1 == doctest::Approx((r.x + r.w + 4) * scale + 0.5f));
+        CHECK(e.x0 == doctest::Approx((r.x - 4) * scale - 0.5f));
+    }
+    {   // A transparent ring emits nothing.
+        wb::Context ctx; auto& w = ctx.createWindow({.size{100, 100}, .dpiScale = scale});
+        auto t = wb::themes::fromTokens(wb::themes::darkTokens());
+        t->rule({"Button"}, {.focusRing = wb::FocusRing{}});
+        ctx.setTheme(t);
+        auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
+        auto before = ctx.paintWindow(w).vertices.size();
+        tabTo(ctx, w);
+        REQUIRE(b.hasFocus());
+        REQUIRE(w.focusVisible());
+        CHECK(ctx.paintWindow(w).vertices.size() == before);
+    }
+}

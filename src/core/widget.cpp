@@ -1,6 +1,8 @@
 #include "widgetbox/widget.hpp"
 
 #include <algorithm>
+#include <cassert>
+#include <cstddef>
 #include <optional>
 
 #include "widgetbox/context.hpp"
@@ -122,15 +124,35 @@ const Theme& Widget::theme() const {
 
 const Style& Widget::style() const {
     if (!style_.resolved) snapStyle();
-    return style_.current;
+    return style_.self.current;
 }
 
-void Widget::snapStyle() const {
-    style_.resolvedState = state();
-    style_.current = style_.from = style_.to = theme().resolve(typeName(), tag_, style_.resolvedState);
-    style_.elapsed = 0;
-    style_.animating = false;
-    style_.resolved = true;
+const Style& Widget::partStyle(std::size_t i) const {
+    if (!style_.resolved) snapStyle();
+    assert(i < style_.parts.size() && "partStyle index out of range");
+    if (i >= style_.parts.size()) return style_.self.current;
+    return style_.parts[i].current;
+}
+
+void Widget::snapStyle() const { snapStyle(theme()); }
+
+void Widget::snapStyle(const Theme& th) const {
+    StyleState& s = style_;
+    s.resolvedState = state();
+    s.self.current = s.self.from = s.self.to = th.resolve(typeName(), tag_, s.resolvedState);
+    s.self.animating = false;
+    const auto names = styleParts();
+    s.parts.resize(names.size());
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        StyleTrack& p = s.parts[i];
+        p.current = p.from = p.to = th.resolve(typeName(), tag_, s.resolvedState, names[i]);
+        p.animating = false;
+    }
+    s.theme = &th;
+    s.generation = th.generation();
+    s.elapsed = 0;
+    s.animating = false;
+    s.resolved = true;
 }
 
 void Widget::snapStyleTree(const Widget& w) {
@@ -143,34 +165,64 @@ float smoothstep(float t) {
     t = std::clamp(t, 0.f, 1.f);
     return t * t * (3.f - 2.f * t);
 }
+
+bool sameLayout(const Style& a, const Style& b) {
+    return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
+           a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
+           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily;
+}
 }  // namespace
 
 bool Widget::updateStyle(float dt) {
     StyleState& s = style_;
+    const Theme& th = theme();
     if (!s.resolved) {
-        snapStyle();
+        snapStyle(th);
+        return false;
+    }
+    // A different theme object, or this one mutated in place: snap, as setTheme does.
+    if (&th != s.theme || th.generation() != s.generation) {
+        snapStyle(th);
+        invalidateLayout();  // also requests a redraw
         return false;
     }
     if (std::uint8_t now = state(); now != s.resolvedState) {
         s.resolvedState = now;
-        s.from = s.current;
-        s.to = theme().resolve(typeName(), tag_, now);
+        s.self.from = s.self.current;
+        s.self.to = th.resolve(typeName(), tag_, now);
+        s.self.animating = true;
+        const auto names = styleParts();
+        for (std::size_t i = 0; i < s.parts.size() && i < names.size(); ++i) {
+            StyleTrack& p = s.parts[i];
+            p.from = p.current;
+            p.to = th.resolve(typeName(), tag_, now, names[i]);
+            p.animating = true;
+        }
         s.elapsed = 0;
         s.animating = true;
         if (Context* c = context()) c->requestRedraw();
     }
     if (!s.animating) return false;
-    Insets oldPad = s.current.padding;
-    float oldFont = s.current.fontSize;
-    float duration = s.to.transitionSeconds;
     s.elapsed += dt;
-    // A non-positive or NaN duration snaps.
-    bool done = !(duration > 0.f) || s.elapsed >= duration;
-    s.current = done ? s.to : lerp(s.from, s.to, smoothstep(s.elapsed / duration));
-    s.animating = !done;
-    const Insets& np = s.current.padding;
-    if (np.left != oldPad.left || np.top != oldPad.top || np.right != oldPad.right ||
-        np.bottom != oldPad.bottom || s.current.fontSize != oldFont) invalidateLayout();
+    bool relayout = false;
+    // Advances one track on its own duration. A non-positive or NaN duration snaps.
+    auto advance = [&](StyleTrack& t) {
+        if (!t.animating) return;
+        Style old = t.current;
+        float duration = t.to.transitionSeconds;
+        bool done = !(duration > 0.f) || s.elapsed >= duration;
+        t.current = done ? t.to : lerp(t.from, t.to, smoothstep(s.elapsed / duration));
+        t.animating = !done;
+        if (!sameLayout(old, t.current)) relayout = true;
+    };
+    advance(s.self);
+    bool any = s.self.animating;
+    for (StyleTrack& p : s.parts) {
+        advance(p);
+        any |= p.animating;
+    }
+    s.animating = any;
+    if (relayout) invalidateLayout();
     if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
     return s.animating;
 }

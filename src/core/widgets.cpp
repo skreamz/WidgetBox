@@ -8,6 +8,14 @@
 
 namespace wb {
 
+namespace {
+// The style's family, else the theme's token family.
+std::string_view fontFamilyOf(const Widget& w) {
+    const std::string& f = w.style().fontFamily;
+    return f.empty() ? std::string_view{w.theme().tokens().fontFamily} : std::string_view{f};
+}
+}  // namespace
+
 Size Panel::measure(Size available) {
     padding_ = style().padding;
     return BoxLayout::measure(available);
@@ -52,7 +60,7 @@ Size Label::measure(Size available) {
         opts.wrap = wrap_;
         opts.elide = elide_ && !wrap_;
     }
-    Size t = ctx->fonts().measure(text_, theme().tokens().fontFamily, s.fontSize, scale, opts);
+    Size t = ctx->fonts().measure(text_, fontFamilyOf(*this), s.fontSize, scale, opts);
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
 }
 
@@ -68,7 +76,7 @@ void Label::paintContent(Painter& p) {
         opts.wrap = wrap_;
         opts.elide = elide_ && !wrap_;
     }
-    GlyphRun run = ctx->fonts().shape(text_, theme().tokens().fontFamily, s.fontSize, p.scale(), opts);
+    GlyphRun run = ctx->fonts().shape(text_, fontFamilyOf(*this), s.fontSize, p.scale(), opts);
     Vec2 origin{content.x, content.y + (content.h - run.size.h) * 0.5f};
     constexpr float kEps = 1e-3f;
     bool overflow = run.size.w > content.w + kEps || run.size.h > content.h + kEps;

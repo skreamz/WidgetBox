@@ -1,12 +1,20 @@
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/theme.hpp"
+#include "widgetbox/widgets.hpp"
 
 TEST_CASE("specificity: tag beats type, state beats tag") {
     wb::Theme t(wb::themes::dark()->tokens());
@@ -119,7 +127,7 @@ TEST_CASE("built-in button rules") {
                                       : lerp(p.surfaceRaised, wb::Color{0,0,0,255}, 0.04f)));
         CHECK(hov.background != base.background);
         auto pr = th->resolve("Button", "", wb::Pressed);
-        CHECK(pr.background == p.primary); CHECK(pr.foreground == p.onPrimary);
+        CHECK(pr.background == lerp(p.surfaceRaised, wb::Color{0,0,0,255}, 0.12f)); CHECK(pr.foreground == p.text);
         auto dis = th->resolve("Button", "", wb::Disabled);
         CHECK(dis.foreground == p.textMuted); CHECK_FALSE(dis.shadow.has_value());
         CHECK(th->resolve("Button", "primary", 0).border == p.primary);
@@ -291,4 +299,300 @@ TEST_CASE("StylePatch clear flags remove shadow and skin and win over values") {
     CHECK(s.shadow.has_value());
     wb::StylePatch{.shadow = wb::Shadow{}, .clearShadow = true}.applyTo(s);
     CHECK_FALSE(s.shadow.has_value());
+}
+
+namespace {
+constexpr wb::Color kRed{255, 0, 0, 255};
+constexpr wb::Color kGreen{0, 255, 0, 255};
+constexpr wb::Color kBlue{0, 0, 255, 255};
+constexpr wb::Color kWhite{255, 255, 255, 255};
+constexpr wb::Color kBlack{0, 0, 0, 255};
+}  // namespace
+
+TEST_CASE("relative mixes tint the colour that lower-specificity rules produced") {
+    wb::Theme t(wb::themes::darkTokens());
+    t.rule({"Button"}, {.background = kRed});
+    t.rule({"Button", "x"}, {.background = kBlue});
+    t.rule({"Button", "", wb::Hovered}, {.backgroundMix = wb::ColorMix{kWhite, 0.5f}});
+    CHECK(t.resolve("Button", "x", wb::Hovered).background == lerp(kBlue, kWhite, 0.5f));
+    CHECK(t.resolve("Button", "", wb::Hovered).background == lerp(kRed, kWhite, 0.5f));
+    CHECK(t.resolve("Button", "x", 0).background == kBlue);
+}
+
+TEST_CASE("mixes run after every absolute field of the same patch and clean their amount") {
+    wb::Style s;
+    s.background = kRed; s.foreground = kRed; s.border = kRed;
+    wb::StylePatch{.background = kBlue, .foreground = kBlue, .border = kBlue,
+                   .backgroundMix = wb::ColorMix{kWhite, 0.5f},
+                   .foregroundMix = wb::ColorMix{kBlack, 0.25f},
+                   .borderMix = wb::ColorMix{kGreen, 1.0f}}.applyTo(s);
+    CHECK(s.background == lerp(kBlue, kWhite, 0.5f));
+    CHECK(s.foreground == lerp(kBlue, kBlack, 0.25f));
+    CHECK(s.border == kGreen);
+    wb::Style n;
+    n.background = kRed;
+    wb::StylePatch{.backgroundMix = wb::ColorMix{kWhite, std::numeric_limits<float>::quiet_NaN()}}.applyTo(n);
+    CHECK(n.background == kRed);
+    wb::StylePatch{.backgroundMix = wb::ColorMix{kWhite, -3.f}}.applyTo(n);
+    CHECK(n.background == kRed);
+    wb::StylePatch{.backgroundMix = wb::ColorMix{kWhite, 7.f}}.applyTo(n);
+    CHECK(n.background == kWhite);
+    CHECK(wb::ColorMix{kWhite, 0.5f} == wb::ColorMix{kWhite, 0.5f});
+    CHECK_FALSE(wb::ColorMix{kWhite, 0.5f} == wb::ColorMix{kWhite, 0.25f});
+    CHECK(wb::FocusRing{kRed, 3, 1} == wb::FocusRing{kRed, 3, 1});
+    CHECK_FALSE(wb::FocusRing{kRed, 3, 1} == wb::FocusRing{kRed, 3, 0});
+}
+
+TEST_CASE("built-in hover and press tint every button tag") {
+    for (bool dark : {true, false}) {
+        CAPTURE(dark);
+        auto th = dark ? wb::themes::dark() : wb::themes::light();
+        auto& p = th->tokens().palette;
+        const wb::Color hoverToward = dark ? kWhite : kBlack;
+        const float hoverAmount = dark ? 0.06f : 0.04f;
+        for (std::string_view tag : {"", "primary", "danger"}) {
+            CAPTURE(tag);
+            const wb::Color base = th->resolve("Button", tag, 0).background;
+            CHECK(th->resolve("Button", tag, wb::Hovered).background == lerp(base, hoverToward, hoverAmount));
+            CHECK(th->resolve("Button", tag, wb::Pressed).background == lerp(base, kBlack, 0.12f));
+            CHECK(th->resolve("Button", tag, wb::Hovered | wb::Pressed).background ==
+                  lerp(lerp(base, hoverToward, hoverAmount), kBlack, 0.12f));
+            if (!tag.empty())
+                for (std::uint8_t st : {std::uint8_t{0}, std::uint8_t{wb::Hovered}, std::uint8_t{wb::Pressed},
+                                        wb::Hovered | wb::Pressed}) {
+                    CAPTURE(int{st});
+                    CHECK(th->resolve("Button", tag, st).foreground == p.onPrimary);
+                }
+        }
+    }
+}
+
+TEST_CASE("resolve defaults the focus ring and font family from the tokens") {
+    auto tokens = wb::themes::darkTokens();
+    tokens.fontFamily = "Brand";
+    wb::Theme t(tokens);
+    auto s = t.resolve("Anything", "", 0);
+    CHECK(s.fontFamily == "Brand");
+    CHECK(s.focusRing == wb::FocusRing{tokens.palette.focusRing, 2, 0});
+    t.rule({"Label"}, {.focusRing = wb::FocusRing{kRed, 3, 1}, .fontFamily = "Inter SemiBold"});
+    auto l = t.resolve("Label", "", 0);
+    CHECK(l.fontFamily == "Inter SemiBold");
+    CHECK(l.focusRing == wb::FocusRing{kRed, 3, 1});
+}
+
+TEST_CASE("style lerp: the focus ring interpolates, fontFamily snaps at 0.5") {
+    wb::Style a, b;
+    a.focusRing = {kBlack, 2, 0};
+    b.focusRing = {kWhite, 4, 2};
+    a.fontFamily = "A"; b.fontFamily = "B";
+    auto m = lerp(a, b, 0.25f);
+    CHECK(m.focusRing.color == lerp(kBlack, kWhite, 0.25f));
+    CHECK(m.focusRing.width == doctest::Approx(2.5));
+    CHECK(m.focusRing.offset == doctest::Approx(0.5));
+    CHECK(m.fontFamily == "A");
+    CHECK(lerp(a, b, 0.5f).fontFamily == "B");
+}
+
+namespace {
+struct Recorder : wb::MonoTestFont {
+    std::vector<std::string>* families;
+    explicit Recorder(std::vector<std::string>* f) : families(f) {}
+    wb::Size measure(std::string_view utf8, std::string_view family, float size, float scale,
+                     const wb::TextOptions& opts) override {
+        families->emplace_back(family);
+        return MonoTestFont::measure(utf8, family, size, scale, opts);
+    }
+    wb::GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
+                       const wb::TextOptions& opts) override {
+        families->emplace_back(family);
+        return MonoTestFont::shape(utf8, family, size, scale, opts);
+    }
+};
+}  // namespace
+
+TEST_CASE("fontFamily in the style reaches the font provider") {
+    for (bool custom : {false, true}) {
+        CAPTURE(custom);
+        std::vector<std::string> families;
+        wb::Context ctx;
+        ctx.setFontProvider(std::make_unique<Recorder>(&families));
+        auto t = wb::themes::fromTokens(wb::themes::darkTokens());
+        if (custom) t->rule({"Label"}, {.fontFamily = "Inter SemiBold"});
+        ctx.setTheme(t);
+        auto& w = ctx.createWindow({.size{200, 100}});
+        w.root().add<wb::Label>("Hi");
+        ctx.update(0);
+        ctx.paintWindow(w);
+        REQUIRE_FALSE(families.empty());
+        const std::string expected = custom ? "Inter SemiBold" : t->tokens().fontFamily;
+        for (const auto& f : families) CHECK(f == expected);
+    }
+}
+
+TEST_CASE("part rules match only parts") {
+    wb::Theme t(wb::themes::darkTokens());
+    t.rule({"Checkbox", "", 0, "indicator"}, {.radius = 3});
+    CHECK(t.resolve("Checkbox", "", 0, "indicator").radius == 3);
+    CHECK(t.resolve("Checkbox", "", 0).radius == 0);
+    t.rule({"Checkbox"}, {.radius = 9});
+    CHECK(t.resolve("Checkbox", "", 0, "indicator").radius == 3);
+    CHECK(t.resolve("Checkbox", "", 0).radius == 9);
+    wb::Selector s{"Checkbox", "", 0, "indicator"};
+    CHECK(s.specificity() == 1);
+    CHECK(s.matches("Checkbox", "", 0, "indicator"));
+    CHECK_FALSE(s.matches("Checkbox", "", 0));
+    CHECK_FALSE(wb::Selector{"Checkbox"}.matches("Checkbox", "", 0, "indicator"));
+}
+
+namespace {
+struct PartProbe : wb::Widget {
+    std::string_view typeName() const override { return "Probe"; }
+    const wb::Style& knob() const { return partStyle(0); }
+protected:
+    std::span<const std::string_view> styleParts() const override {
+        static constexpr std::array<std::string_view, 1> parts{"knob"};
+        return parts;
+    }
+};
+}  // namespace
+
+TEST_CASE("partStyle animates with the widget state on its own duration") {
+    const wb::Color a{0, 0, 0, 255}, b{200, 0, 0, 255};
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto t = std::make_shared<wb::Theme>(wb::themes::darkTokens());
+    t->rule({"Probe"}, {.background = a, .transitionSeconds = 0});
+    t->rule({"Probe", "", wb::Hovered}, {.background = b});
+    t->rule({"Probe", "", 0, "knob"}, {.background = a, .transitionSeconds = 0.2f});
+    t->rule({"Probe", "", wb::Hovered, "knob"}, {.background = b});
+    ctx.setTheme(t);
+    auto& x = w.root().add<PartProbe>();
+    CHECK(x.knob().background == a);  // resolved lazily
+    ctx.update(0);
+    wb::test::setState(x, wb::Hovered);
+    ctx.update(0.1);
+    CHECK(x.style().background == b);
+    CHECK(x.knob().background.r > a.r);
+    CHECK(x.knob().background.r < b.r);
+    wb::test::clearRedraw(ctx);
+    ctx.update(0.2);
+    CHECK(x.knob().background == b);
+    CHECK(ctx.needsRedraw());
+    // Snapped with the widget.
+    x.setTag("other");
+    wb::test::setState(x, 0);
+    x.setTag("");
+    CHECK(x.knob().background == a);
+}
+
+TEST_CASE("a theme mutated after setTheme re-resolves on the next update without animating") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto t = wb::themes::fromTokens(wb::themes::darkTokens());
+    ctx.setTheme(t);
+    auto& b = w.root().add<Counting>();
+    ctx.update(0);
+    int before = b.n;
+    t->rule({"Widget"}, {.radius = 9, .transitionSeconds = 1.0f});
+    wb::test::clearRedraw(ctx);
+    ctx.update(0);
+    CHECK(b.style().radius == 9);
+    CHECK(ctx.needsRedraw());
+    CHECK(b.n == before + 1);
+    auto& btn = w.root().add<wb::Button>("x");
+    ctx.update(0);
+    t->rule({"Button"}, {.radius = 9});
+    ctx.update(0);
+    CHECK(btn.style().radius == 9);
+}
+
+TEST_CASE("mutating the theme mid-transition snaps to the new style") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto t = wb::themes::fromTokens(wb::themes::darkTokens());
+    ctx.setTheme(t);
+    auto& b = w.root().add<wb::Button>("x");
+    ctx.update(0);
+    wb::test::setState(b, wb::Hovered);
+    ctx.update(0.05);
+    REQUIRE(b.style().background != t->resolve("Button", "", wb::Hovered).background);  // mid-transition
+    t->rule({"Button", "", wb::Hovered}, {.background = kGreen});
+    ctx.update(0);
+    CHECK(b.style().background == kGreen);
+    ctx.update(0.2);
+    CHECK(b.style().background == kGreen);
+}
+
+TEST_CASE("assign on a theme in use re-resolves its widgets on the next update") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto t = std::make_shared<wb::Theme>(wb::themes::darkTokens());
+    t->rule({"Widget"}, {.radius = 1});
+    auto& x = w.root().add<wb::Widget>();
+    ctx.update(0);
+    x.setTheme(t);
+    CHECK(x.style().radius == 1);
+    auto u = std::make_shared<wb::Theme>(wb::themes::darkTokens());
+    u->rule({"Widget"}, {.radius = 5, .transitionSeconds = 1.0f});
+    t->assign(*u);
+    ctx.update(0);
+    CHECK(x.style().radius == 5);
+}
+
+TEST_CASE("assign keeps identity and renews the generation") {
+    auto t = std::make_shared<wb::Theme>(wb::themes::darkTokens());
+    const wb::Theme* id = t.get();
+    auto g0 = t->generation();
+    wb::Theme other(wb::themes::lightTokens());
+    other.rule({"Label"}, {.radius = 4});
+    t->assign(other);
+    CHECK(t.get() == id);
+    CHECK(t->generation() != g0);
+    CHECK(t->generation() != other.generation());
+    CHECK(t->tokens().isLight);
+    CHECK(t->resolve("Label", "", 0).radius == 4);
+    auto g1 = t->generation();
+    t->rule({"Label"}, {.radius = 6});
+    auto g2 = t->generation();
+    CHECK(g2 != g1);
+    t->setTokens(wb::themes::darkTokens());
+    auto g3 = t->generation();
+    CHECK(g3 != g2);
+    CHECK_FALSE(t->tokens().isLight);
+    t->clearRules();
+    CHECK(t->generation() != g3);
+    CHECK(t->resolve("Label", "", 0).radius == 0);
+}
+
+TEST_CASE("copies get a fresh generation") {
+    wb::Theme a(wb::themes::darkTokens());
+    a.rule({"Label"}, {.radius = 4});
+    wb::Theme b(a);
+    CHECK(b.generation() != a.generation());
+    CHECK(b.resolve("Label", "", 0).radius == 4);
+    wb::Theme c(wb::themes::lightTokens());
+    auto gc = c.generation();
+    c = a;
+    CHECK(c.generation() != gc);
+    CHECK(c.generation() != a.generation());
+    CHECK(c.resolve("Label", "", 0).radius == 4);
+    CHECK_FALSE(c.tokens().isLight);
+}
+
+TEST_CASE("generations differ across distinct themes") {
+    wb::Theme a(wb::themes::darkTokens()), b(wb::themes::darkTokens());
+    CHECK(a.generation() != b.generation());
+    CHECK(wb::themes::dark()->generation() != wb::themes::light()->generation());
+}
+
+TEST_CASE("WidgetState on either side of | yields a mask") {
+    static_assert(std::is_same_v<decltype(wb::Hovered | 1), std::uint8_t>);
+    static_assert((wb::Hovered | 2) == 3);
+    wb::WidgetState h = wb::Hovered;
+    int dynamicMask = 4;
+    CHECK((h | dynamicMask) == 5);
+}
+
+TEST_CASE("Role covers the whole widget set") {
+    using R = wb::Role;
+    for (R r : {R::Generic, R::Panel, R::Label, R::Button, R::Window, R::Image, R::Checkbox, R::Radio,
+                R::Slider, R::ProgressBar, R::TextField, R::Dropdown, R::ScrollArea, R::Separator,
+                R::Popup, R::Tooltip})
+        CHECK(static_cast<int>(r) >= 0);
 }
