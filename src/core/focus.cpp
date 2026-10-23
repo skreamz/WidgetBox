@@ -37,16 +37,26 @@ void Window::setFocus(Widget* w) {
     if (old) old->setStateFlag(Focused, false);
     if (w) w->setStateFlag(Focused, true);
     ctx_->requestRedraw();
-    if (old && owed) old->blurred.emit();
-    // A blurred handler may have moved focus again; then w's focused signal would be stale.
-    if (w && focused_ == w) {
-        focusAnnounced_ = true;
-        w->focused.emit();
-    }
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.
     bool oldDying = false;
     for (const Widget* x = old; x && !oldDying; x = x->parent_) oldDying = x->dying_;
+    try {
+        if (old && owed) old->blurred.emit();
+        // A blurred handler may have moved focus again; then w's focused signal would be stale.
+        if (w && focused_ == w) {
+            focusAnnounced_ = true;
+            w->focused.emit();
+        }
+    } catch (...) {
+        // Text input still follows the focus the handler left; the handler's error wins over
+        // a platform error.
+        try {
+            syncTextInput(oldDying);
+        } catch (...) {
+        }
+        throw;
+    }
     syncTextInput(oldDying);
 }
 
@@ -64,6 +74,10 @@ void Window::syncTextInput(bool silent) {
     } catch (...) {
         // The destruction path runs no user code and must not throw.
     }
+}
+
+void Window::reassertTextInput() {
+    if (textInputActive_ && ctx_->platform_) ctx_->platform_->setTextInput(id_, true);
 }
 
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {

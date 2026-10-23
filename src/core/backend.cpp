@@ -36,6 +36,14 @@ void Context::setRenderer(RendererBackend* r) {
 void Context::setPlatform(PlatformBackend* p) {
     if (p == platform_) return;
     PlatformBackend* old = platform_;
+    // Active text input moves with the platform: stopped on the old one before its windows go,
+    // started on the new one after they are re-homed. Backend exceptions are swallowed.
+    if (old) {
+        for (Window* w : windowPtrs_) {
+            if (!w->textInputActive_) continue;
+            try { old->setTextInput(w->id_, false); } catch (...) {}
+        }
+    }
     platform_ = p;
     // Re-home every detached window as createWindow would have under p. Backend exceptions are
     // swallowed: the window just floats.
@@ -52,6 +60,12 @@ void Context::setPlatform(PlatformBackend* p) {
                 w->platformWindow_ = true;
                 w->fallbackFloating_ = false;
             } catch (...) {}
+        }
+    }
+    if (p) {
+        for (Window* w : windowPtrs_) {
+            if (!w->textInputActive_) continue;
+            try { p->setTextInput(w->id_, true); } catch (...) {}
         }
     }
 }

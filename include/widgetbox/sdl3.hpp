@@ -384,7 +384,9 @@ public:
 
     // Starts or stops SDL text input (the on-screen keyboard on phones) on the window mapped
     // to `id`; ignores unknown ids. Context calls it when focus moves to or from a widget whose
-    // acceptsTextInput() is true.
+    // acceptsTextInput() is true, and with true on a tap on the focused one: SDL_StartTextInput
+    // shows a hidden keyboard again, also when SDL stopped text input itself (Android stops it
+    // when the user closes the keyboard with Back).
     void setTextInput(WindowId id, bool active) override;
 
     // A thread-safe callable that pushes one wake event unless one is already pending. It runs

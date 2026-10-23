@@ -29,9 +29,10 @@ class Context;
 // Units and scales.
 // - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
 //   units: physical pixels / dpiScale.
-// - Context::userScale() zooms the UI. Layout space is size / userScale: the root arranges its
-//   children in {0, 0, size.w / userScale, size.h / userScale}, and widget bounds are in these
-//   layout units.
+// - Context::userScale() zooms the UI. Layout space is size / userScale: the root, and with it
+//   its children, is arranged in contentRect() (below; {0, 0, size.w / userScale,
+//   size.h / userScale} when there are no safe insets), and widget bounds are in these layout
+//   units.
 // - Input routing divides pointer and scroll positions by userScale before hit-testing and
 //   dispatch, so widgets always see layout units.
 // - Window::safeInsets() are platform logical units, like size(). Layout divides them by
@@ -145,6 +146,9 @@ private:
     // Starts or stops the platform's text input when the focused widget's acceptsTextInput()
     // differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
     void syncTextInput(bool silent);
+    // While text input is active, sends setTextInput(true) again (a pointer Down on the focused
+    // text-input widget: the user may have hidden the on-screen keyboard meanwhile).
+    void reassertTextInput();
 
     Context* ctx_;
     WindowId id_;
@@ -168,7 +172,9 @@ private:
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
     bool focusVisible_ = false;
-    bool textInputActive_ = false;  // the last state sent to PlatformBackend::setTextInput
+    // Whether text input is on for this window: the focused widget accepted text input at the
+    // last sync. Kept with or without a platform; setPlatform sends it to a new one.
+    bool textInputActive_ = false;
     Insets safeInsets_{};
     bool respectSafeArea_ = true;
     void setFocusVisible(bool v);
@@ -270,7 +276,9 @@ public:
     // and otherwise the window floats (isFallbackFloating). Exceptions from either backend are
     // swallowed: a throwing destroyWindow on the old platform is ignored and the window is
     // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
-    // WindowDesc::clearBackground is not re-resolved. The same platform is a no-op.
+    // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
+    // accepts it) moves too: setTextInput(id, false) on the old platform, then (id, true) on the
+    // new one, with exceptions swallowed. The same platform is a no-op.
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
 

@@ -90,7 +90,12 @@ public:
     virtual void setCursor(Cursor) = 0;
     // Starts or stops text input (the on-screen keyboard on phones) for a window. Window calls it
     // when focus moves between a widget that accepts text input and one that does not (see
-    // Widget::acceptsTextInput). The default does nothing, so custom backends still compile.
+    // Widget::acceptsTextInput), and again with true when a pointer Down lands on the focused
+    // text-input widget (the user may have closed the keyboard meanwhile): a repeated true must
+    // show the keyboard again if it is hidden. An unknown window id must be ignored. A throw
+    // propagates out of the focus change, except on the destruction path (a focused widget being
+    // destroyed or its window going away), where Window swallows it. The default does nothing, so
+    // custom backends still compile.
     virtual void setTextInput(WindowId, bool /*active*/) {}
 };
 

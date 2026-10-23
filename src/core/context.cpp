@@ -19,7 +19,7 @@ Size cleanSize(Size s) { return {cleanSize(s.w), cleanSize(s.h)}; }
 class RootWidget final : public Widget {
 public:
     RootWidget() { setHitTestVisible(false); }  // empty window space is not a pointer target
-    // Every visible child fills the whole window.
+    // Every visible child fills the root's rect: the window's contentRect().
     void arrange(Rect r) override {
         Widget::arrange(r);
         for (auto& c : children())

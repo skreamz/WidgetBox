@@ -603,3 +603,27 @@ TEST_CASE("focusing a text-input widget starts SDL text input on its window") {
   CHECK_NOTHROW(p.setTextInput(WindowId{9999}, true));
   ctx.setPlatform(nullptr);
 }
+
+TEST_CASE("a tap on the focused text-input widget restarts SDL text input stopped behind its back") {
+  // Android stops SDL text input when the user hides the keyboard with Back (the field keeps
+  // focus): SDL_StopTextInput stands in for that here.
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{200, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& text = w.root().add<TextProbe>();
+  ctx.update(0);
+  text.focus();
+  REQUIRE(SDL_TextInputActive(s));
+  SDL_StopTextInput(s);
+  REQUIRE(!SDL_TextInputActive(s));
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Down, PointerType::Touch, {5, 5}});
+  ctx.queueEvent(w.id(), PointerEvent{PointerAction::Up, PointerType::Touch, {5, 5}});
+  ctx.update(0);
+  CHECK(text.hasFocus());
+  CHECK(SDL_TextInputActive(s));
+  ctx.setPlatform(nullptr);
+}

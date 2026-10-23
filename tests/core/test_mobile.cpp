@@ -62,6 +62,32 @@ TEST_CASE("the root is laid out inside the safe insets") {
     checkRect(w.root().bounds(), {0, 24, 200, 359});
 }
 
+TEST_CASE("children of the root are laid out inside the safe insets and hit there") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {400, 800}});
+    w.setSafeInsets({10, 48, 20, 34});
+    auto& col = w.root().add<wb::Column>();
+    auto& a = col.add<wb::Button>("a");
+    a.layout().stretch = 1;
+    auto& b = col.add<wb::Button>("b");
+    b.layout().stretch = 1;
+    ctx.update(0);
+    checkRect(col.bounds(), {10, 48, 370, 718});
+    const wb::Rect ra = a.bounds(), rb = b.bounds();
+    CHECK(ra.x >= 10);
+    CHECK(ra.y >= 48);
+    CHECK(rb.x + rb.w <= 380);
+    CHECK(rb.y + rb.h <= 766);
+    CHECK(ra.y < rb.y);
+    // The pointer is in window coordinates: a tap at the top of the content lands on a.
+    int clicks = 0;
+    a.onClick([&] { ++clicks; });
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {ra.x + 1, ra.y + 1}});
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {ra.x + 1, ra.y + 1}});
+    ctx.update(0);
+    CHECK(clicks == 1);
+}
+
 TEST_CASE("setSafeInsets cleans NaN and negatives and is a no-op when unchanged") {
     wb::Context ctx;
     auto& w = ctx.createWindow({.size = {400, 800}});
@@ -213,6 +239,103 @@ TEST_CASE("a throwing setTextInput on the destruction path is swallowed") {
     p.throwOnTextInput = true;
     CHECK_NOTHROW(probe.remove());
     CHECK(p.textInput == Calls{{w.id(), true}, {w.id(), false}});
+}
+
+TEST_CASE("a tap on the focused text-input widget asks for text input again") {
+    // The user may hide the on-screen keyboard while the field keeps focus (Android Back): a
+    // re-tap must bring it back, so it re-asserts text input even though focus is unchanged.
+    wb::test::FakePlatform p;
+    wb::Context ctx;
+    ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.size{100, 100}});
+    auto& probe = w.root().add<TextProbe>();
+    ctx.update(0);
+    const auto tap = [&] {
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {5, 5}});
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {5, 5}});
+        ctx.update(0);
+    };
+    tap();
+    REQUIRE(probe.hasFocus());
+    CHECK(p.textInput == Calls{{w.id(), true}});
+    tap();
+    CHECK(p.textInput == Calls{{w.id(), true}, {w.id(), true}});
+    probe.focus();  // a programmatic focus of the focused widget still makes no call
+    CHECK(p.textInput.size() == 2);
+}
+
+TEST_CASE("a tap on a focused widget that takes no text input makes no text-input call") {
+    wb::test::FakePlatform p;
+    wb::Context ctx;
+    ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.size{100, 100}});
+    auto& button = w.root().add<wb::Button>("b");
+    ctx.update(0);
+    for (int i = 0; i < 2; ++i) {
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {5, 5}});
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {5, 5}});
+        ctx.update(0);
+    }
+    REQUIRE(button.hasFocus());
+    CHECK(p.textInput.empty());
+}
+
+TEST_CASE("a throwing focused or blurred handler still syncs text input") {
+    wb::test::FakePlatform p;
+    wb::Context ctx;
+    ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({});
+    auto& probe = w.root().add<TextProbe>();
+    auto& button = w.root().add<wb::Button>("b");
+    SUBCASE("focused") {
+        probe.focused.connect([] { throw std::runtime_error("focused failed"); });
+        CHECK_THROWS_WITH_AS(probe.focus(), "focused failed", std::runtime_error);
+        CHECK(probe.hasFocus());
+        CHECK(p.textInput == Calls{{w.id(), true}});
+    }
+    SUBCASE("blurred") {
+        probe.focus();
+        probe.blurred.connect([] { throw std::runtime_error("blurred failed"); });
+        CHECK_THROWS_WITH_AS(button.focus(), "blurred failed", std::runtime_error);
+        CHECK(button.hasFocus());
+        CHECK(p.textInput == Calls{{w.id(), true}, {w.id(), false}});
+    }
+}
+
+TEST_CASE("setPlatform moves active text input to the new platform") {
+    wb::test::FakePlatform p1, p2;
+    wb::Context ctx;
+    ctx.setPlatform(&p1);
+    auto& w = ctx.createWindow({});
+    auto& probe = w.root().add<TextProbe>();
+    probe.focus();
+    REQUIRE(p1.textInput == Calls{{w.id(), true}});
+    ctx.setPlatform(&p2);
+    CHECK(p1.textInput == Calls{{w.id(), true}, {w.id(), false}});
+    CHECK(p2.textInput == Calls{{w.id(), true}});
+    ctx.setPlatform(nullptr);
+    CHECK(p2.textInput == Calls{{w.id(), true}, {w.id(), false}});
+    // Without active text input, a platform change makes no call.
+    probe.remove();
+    ctx.update(0);
+    ctx.setPlatform(&p1);
+    CHECK(p1.textInput.size() == 2);
+}
+
+TEST_CASE("destroying a window whose text-input widget has focus stops text input") {
+    wb::test::FakePlatform p;
+    wb::Context ctx;
+    ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.detached = true});
+    const wb::WindowId id = w.id();
+    auto& probe = w.root().add<TextProbe>();
+    probe.focus();
+    REQUIRE(p.textInput == Calls{{id, true}});
+    CHECK_NOTHROW(ctx.destroyWindow(w));
+    // The platform window is destroyed first, so the stop names an id the platform no longer
+    // knows (PlatformBackend::setTextInput ignores those).
+    CHECK(p.destroyed == std::vector<wb::WindowId>{id});
+    CHECK(p.textInput == Calls{{id, true}, {id, false}});
 }
 
 TEST_CASE("without a platform, text-input focus changes are silent") {
