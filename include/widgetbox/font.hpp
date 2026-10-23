@@ -74,6 +74,11 @@ public:
     /// together, never on the value alone: another provider (after Context::setFontProvider) may
     /// report the same number.
     virtual std::uint64_t atlasGeneration() const { return 0; }
+    /// Changes whenever the provider's set of faces changes (FontSystem::addFont), which can
+    /// change what any text measures. A widget that caches a measurement must measure again
+    /// when this changes. 0 for a provider whose faces never change. As with atlasGeneration,
+    /// key such a cache on the provider and this value together.
+    virtual std::uint64_t fontsGeneration() const { return 0; }
     /// Called by Context::render() before painting any window. Not called while the context is
     /// suspended or device-lost, because no frame is painted then. Glyph data referenced by an
     /// earlier frame may be recycled here and only here.

@@ -133,7 +133,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Arrow-key selection inside a Radio group (arrows move and check within the group, Tab leaves it, as in native toolkits). Today arrows move focus spatially, as for every widget. → Layer 2
 
 ## From the 1e-1 final re-review
-- Dropdown's measured-width cache is keyed on the provider pointer. `FontSystem::addFont` after first layout, or a reused provider address, leaves it stale until the theme, scale or style changes. Key on a provider generation as well. → not done in 1e-2 (its tasks touch no widget code): Layer 2
+- Dropdown's measured-width cache is keyed on the provider pointer. `FontSystem::addFont` after first layout, or a reused provider address, leaves it stale until the theme, scale or style changes. Key on a provider generation as well. → done in the 1e-2 final fix wave: the cache is also keyed on `FontProvider::fontsGeneration()`, which `FontSystem::addFont` bumps
 - Release note: ScrollArea scrolling now translates the laid-out children instead of re-arranging them. A custom widget that caches window coordinates or does virtualisation in `arrange()` must use `scrolled` instead. → release notes
 - The dark Slider track on `surfaceRaised` (a Slider inside a popup) has low contrast (a 15-step channel delta). → theme polish, Layer 3
 - A throwing `TextEditingEvent` handler escapes `Context::setPlatform` after the switch, and the remaining windows are not notified. Collect the exception and rethrow it after the loop. → small, whenever convenient

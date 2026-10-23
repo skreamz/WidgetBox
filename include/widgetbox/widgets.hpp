@@ -404,6 +404,7 @@ private:
     // setItems and setPlaceholder invalidate it.
     struct MeasureCache {
         const FontProvider* provider = nullptr;
+        std::uint64_t fontsGeneration = 0;  // provider->fontsGeneration()
         const Theme* theme = nullptr;
         std::uint64_t generation = 0;
         std::string family;

@@ -277,18 +277,21 @@ void Dropdown::choose(int index) {
 Size Dropdown::measure(Size) {
     const Insets pad = style().padding;
     // The text size is kept across layouts (measuring every item is O(items)): it depends only
-    // on the texts, the provider, the font and the scale, and the theme that chose the font.
+    // on the texts, the provider and its faces (fontsGeneration: FontSystem::addFont), the font
+    // and the scale, and the theme that chose the font.
     Context* ctx = context();
     const Theme& th = theme();
     MeasureCache key{.provider = ctx ? &ctx->fonts() : nullptr,
+                     .fontsGeneration = ctx ? ctx->fonts().fontsGeneration() : 0,
                      .theme = &th,
                      .generation = th.generation(),
                      .family = std::string(detail::fontFamilyOf(*this)),
                      .fontSize = style().fontSize,
                      .scale = ctx ? ctx->userScale() * window()->dpiScale() : 1.f};
     MeasureCache& c = measured_;
-    if (!(c.valid && c.provider == key.provider && c.theme == key.theme && c.generation == key.generation &&
-          c.family == key.family && c.fontSize == key.fontSize && c.scale == key.scale)) {
+    if (!(c.valid && c.provider == key.provider && c.fontsGeneration == key.fontsGeneration &&
+          c.theme == key.theme && c.generation == key.generation && c.family == key.family &&
+          c.fontSize == key.fontSize && c.scale == key.scale)) {
         // The placeholder counts even when empty, so an empty Dropdown keeps a line's height.
         Size m = detail::measureText(*this, placeholder_, {});
         for (const std::string& s : items_) {

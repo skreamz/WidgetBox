@@ -70,6 +70,7 @@ struct FontSystem::Impl {
     detail::GlyphCache cache{atlas};
     std::size_t pageLimit;          // effectiveMaxPages(): opts.maxPages, raised up to 4 times that
     std::uint64_t generation = 0;   // evictions so far
+    std::uint64_t fontsGeneration = 0;  // faces addFont added
     bool lastFrameEvicted = false;  // the previous beginFrame evicted: that frame began empty
 
     Impl(Context& c, FontSystemOptions o)
@@ -127,7 +128,9 @@ FontSystem::~FontSystem() = default;
 int FontSystem::addFont(std::string_view family, std::span<const std::byte> data) {
     std::vector<std::byte> copy(data.begin(), data.end());
     const std::span<const std::byte> view(copy);  // the heap buffer survives the move into Entry
-    return impl_->add(family, std::move(copy), view);
+    const int face = impl_->add(family, std::move(copy), view);
+    if (face >= 0) ++impl_->fontsGeneration;
+    return face;
 }
 
 std::vector<ShapedGlyph> FontSystem::shapeLine(std::string_view utf8, std::string_view family, float size,
@@ -242,6 +245,7 @@ void FontSystem::beginFrame() {
 }
 
 std::uint64_t FontSystem::atlasGeneration() const { return impl_->generation; }
+std::uint64_t FontSystem::fontsGeneration() const { return impl_->fontsGeneration; }
 
 std::size_t FontSystem::effectiveMaxPages() const { return impl_->pageLimit; }
 
