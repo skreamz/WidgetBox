@@ -1,18 +1,28 @@
 # CI job driver: every CI job's exact configure, build and test commands, runnable locally.
 #
-#   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] -P tools/ci/run.cmake
+#   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake
 #
-# JOB is one of default, shaders, lavapipe, tsan, msvc, macos (see .github/workflows/ci.yml for
-# which runner uses which). BUILD_DIR defaults to build-ci-<JOB>; a relative BUILD_DIR resolves
-# against the repository root. CC/CXX select the compilers for the Ninja jobs. Every command is
-# echoed before it runs, and the first non-zero exit stops the job.
+# JOB is one of default, shaders, lavapipe, tsan, msvc, macos, android, ios (see
+# .github/workflows/ci.yml for which runner uses which). BUILD_DIR defaults to build-ci-<JOB>; a
+# relative BUILD_DIR resolves against the repository root. CC/CXX select the compilers for the
+# Ninja jobs. Every command is echoed before it runs, and the first non-zero exit stops the job.
+#
+# The phone jobs build both mobile apps (the hello world and widgetbox_mobile_smoke) and then run
+# them on a device the job starts and stops itself; -DSKIP_DEVICE=ON builds only.
+#   android  NDK r30 library build (arm64-v8a), then both APKs (x86_64) with the Gradle wrapper,
+#            copied to BUILD_DIR/<app>.apk, then tools/mobile/android_smoke.sh on its own
+#            emulator (AVD widgetbox-test, emulator-5580; see the script). Needs ANDROID_SDK_ROOT
+#            (default $HOME/Android/Sdk) with NDK 30.0.16248370, JAVA_HOME (JDK 17), Ninja, and
+#            ANDROID_NDK_ROOT if the NDK lives elsewhere.
+#   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator, then
+#            tools/mobile/ios_smoke.sh on its own simulator device.
 
 cmake_minimum_required(VERSION 3.30)
 
 get_filename_component(_repo "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
 if(NOT JOB)
-  message(FATAL_ERROR "usage: cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] -P tools/ci/run.cmake")
+  message(FATAL_ERROR "usage: cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake")
 endif()
 if(NOT BUILD_DIR)
   set(BUILD_DIR "build-ci-${JOB}")
@@ -70,8 +80,107 @@ elseif(JOB STREQUAL "msvc")
     message(FATAL_ERROR "[ci:msvc] CC/CXX are not used by the Visual Studio generator")
   endif()
   set(_configure -G "Visual Studio 18 2026" -A x64)
+elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
+  if(CC OR CXX)
+    message(FATAL_ERROR "[ci:${JOB}] CC/CXX are not used: the ${JOB} job uses the platform toolchain")
+  endif()
 else()
-  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, msvc, macos)")
+  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, msvc, macos, android, ios)")
+endif()
+
+set(_mobile_apps widgetbox_hello_world widgetbox_mobile_smoke)
+
+if(JOB STREQUAL "android")
+  if(DEFINED ENV{ANDROID_SDK_ROOT} AND NOT "$ENV{ANDROID_SDK_ROOT}" STREQUAL "")
+    set(_sdk "$ENV{ANDROID_SDK_ROOT}")
+  else()
+    set(_sdk "$ENV{HOME}/Android/Sdk")
+  endif()
+  if(DEFINED ENV{ANDROID_NDK_ROOT} AND NOT "$ENV{ANDROID_NDK_ROOT}" STREQUAL "")
+    set(_ndk "$ENV{ANDROID_NDK_ROOT}")
+  else()
+    set(_ndk "${_sdk}/ndk/30.0.16248370")
+  endif()
+  set(_toolchain "${_ndk}/build/cmake/android.toolchain.cmake")
+  if(NOT EXISTS "${_toolchain}")
+    message(FATAL_ERROR "[ci:android] no NDK toolchain file: ${_toolchain}")
+  endif()
+  # NDK r30 is the only NDK verified (README); never test whatever ANDROID_NDK_ROOT points at.
+  file(STRINGS "${_ndk}/source.properties" _ndk_rev REGEX "^Pkg\\.Revision")
+  if(NOT _ndk_rev MATCHES "= *30\\.0\\.16248370$")
+    message(FATAL_ERROR "[ci:android] ${_ndk} is not NDK 30.0.16248370 (${_ndk_rev})")
+  endif()
+
+  # 1. The library and both app .so files with NDK Clang and every warning flag (-Werror).
+  wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}/ndk" -G Ninja
+    "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
+    -DANDROID_STL=c++_static -DWIDGETBOX_BUILD_TESTS=OFF -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON
+    -DWIDGETBOX_INSTALL=OFF)
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}/ndk")
+
+  # 2. Gradle's CMake is the one running this script (wb.cmakeVersion below must match it).
+  set(_local_properties "${_repo}/platform/android/local.properties")
+  if(NOT EXISTS "${_local_properties}")
+    get_filename_component(_cmake_dir "${_cmake_bin_dir}" DIRECTORY)
+    message(STATUS "writing ${_local_properties} (sdk.dir=${_sdk}, cmake.dir=${_cmake_dir})")
+    file(WRITE "${_local_properties}" "sdk.dir=${_sdk}\ncmake.dir=${_cmake_dir}\n")
+  endif()
+
+  # 3. One APK per app (both build into the same output path, so each is copied out).
+  foreach(_app IN LISTS _mobile_apps)
+    wb_ci_run("${_repo}/platform/android/gradlew" -p platform/android --no-daemon assembleDebug
+      "-Pwb.app=${_app}" -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
+    file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
+      "${BUILD_DIR}/${_app}.apk")
+  endforeach()
+
+  # 4. Each app on the script's own emulator, which it starts and kills again.
+  if(NOT SKIP_DEVICE)
+    wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_hello_world.apk"
+      org.widgetbox.hello hello)
+    wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_mobile_smoke.apk"
+      org.widgetbox.mobilesmoke smoke)
+  endif()
+
+  message(STATUS "[ci:${JOB}] passed")
+  return()
+endif()
+
+if(JOB STREQUAL "ios")
+  # 1. The Xcode project for the simulator (arm64), and both app bundles.
+  wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}" -G Xcode -DCMAKE_SYSTEM_NAME=iOS
+    -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DWIDGETBOX_BUILD_TESTS=OFF
+    -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON -DWIDGETBOX_INSTALL=OFF)
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Debug
+    --target ${_mobile_apps} -- -sdk iphonesimulator)
+
+  # The bundles land at BUILD_DIR/**/Debug-iphonesimulator/<app>.app.
+  file(GLOB_RECURSE _bundles LIST_DIRECTORIES true "${BUILD_DIR}/*.app")
+  foreach(_app IN LISTS _mobile_apps)
+    set(_app_${_app} "")
+    foreach(_b IN LISTS _bundles)
+      if(IS_DIRECTORY "${_b}" AND _b MATCHES "/Debug-iphonesimulator/${_app}\\.app$")
+        list(APPEND _app_${_app} "${_b}")
+      endif()
+    endforeach()
+    list(LENGTH _app_${_app} _n)
+    if(NOT _n EQUAL 1)
+      message(FATAL_ERROR "[ci:ios] expected one Debug-iphonesimulator/${_app}.app under "
+        "${BUILD_DIR}, found ${_n}: ${_app_${_app}}")
+    endif()
+    message(STATUS "${_app}: ${_app_${_app}}")
+  endforeach()
+
+  # 2. Each app on the script's own simulator device, which it creates and deletes again.
+  if(NOT SKIP_DEVICE)
+    wb_ci_run(tools/mobile/ios_smoke.sh "${_app_widgetbox_hello_world}" org.widgetbox.hello hello)
+    wb_ci_run(tools/mobile/ios_smoke.sh "${_app_widgetbox_mobile_smoke}"
+      org.widgetbox.mobilesmoke smoke)
+  endif()
+
+  message(STATUS "[ci:${JOB}] passed")
+  return()
 endif()
 
 # --no-warn-unused-cli: a system-deps build compiles no C, so CMAKE_C_COMPILER can go unused.

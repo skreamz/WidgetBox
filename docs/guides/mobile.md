@@ -1,0 +1,243 @@
+# WidgetBox on phones (Android and iOS)
+
+This guide covers building and running a WidgetBox app on Android and iOS: the entry point, the build, the app lifecycle, GPU device loss, safe areas, Back and the on-screen keyboard. The working examples are the hello world (`examples/hello_world/main.cpp`) and the smoke app the device tests drive (`tests/mobile/smoke_app.cpp`). The headers are the reference: `widgetbox/app.hpp` (App, `Lifecycle`), `widgetbox/sdl3.hpp` (Renderer, Platform) and `widgetbox/context.hpp` (Window).
+
+Requirements:
+
+- **Android:** an Android SDK with NDK `30.0.16248370` (r30, the only NDK verified), platform `android-36` and build-tools `36.0.0`, JDK 17, Ninja, and CMake 3.28 or later on `PATH`. The app targets SDK 36 and runs on Android 8.0 (API 26) and later, on devices with Vulkan 1.0.3.
+- **iOS:** macOS with Xcode (CI uses the `macos-26` runner's Xcode 26.6) and CMake. The app runs on iOS 15.0 and later, on iPhone and iPad.
+
+## 1. Entry point
+
+Write an ordinary `int main(int argc, char* argv[])` and include `<widgetbox/main.hpp>` in that one source file:
+
+```cpp
+#include <widgetbox/app.hpp>
+#include <widgetbox/main.hpp>  // SDL's entry point on Android and iOS; harmless on the desktop
+#include <widgetbox/widgets.hpp>
+
+int main(int, char**) {
+    wb::App app{"My App"};
+    app.window().root().add<wb::Button>("Tap me").onClick([] { /* ... */ });
+    return app.run();
+}
+```
+
+`main.hpp` only includes `<SDL3/SDL_main.h>`. On Android it turns `main` into the `SDL_main` that SDL's Java activity calls on its own thread; on iOS SDL renames it and runs it from `UIApplicationMain` (`SDL_RunApp`). The same `main` runs unchanged on the desktop.
+
+**Why not SDL's main callbacks** (`SDL_MAIN_USE_CALLBACKS`)? They were considered and not used:
+
+- `SDL_AppEvent` takes every event away from the App's own drain, so the App would need a second, SDL-typed event entry point.
+- On iOS the callbacks are driven by a display link that must not block, so the App's redraw-on-demand loop (an idle app sleeps in `SDL_WaitEventTimeout`) and its timer wake-ups would be lost.
+- The existing blocking loop runs unchanged under a classic `main` on both platforms.
+
+`App::iterate(false)` stays public, so a later layer can add a callbacks entry without changing App.
+
+Phones have one OS window. `app.supportsMultipleWindows()` is false there, and detached windows float inside the main window. `app.mobile()` is true on Android and iOS. The hello world uses both to leave out "New window" and "Quit".
+
+## 2. `wb_add_app` and the Gradle and Xcode projects
+
+Build the app with `wb_add_app` instead of `add_executable`. It comes with WidgetBox's CMake (in-tree, or from `find_package(WidgetBox COMPONENTS sdl3)`):
+
+```cmake
+wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My App" VERSION 1.2.0)
+```
+
+- **Desktop:** an executable.
+- **Android:** a shared library `libmy_app.so`, linked with `-Wl,--no-undefined`, with SDL3 linked statically into it (the app has one `.so`).
+- **iOS:** an app bundle with an `Info.plist` generated from `platform/ios/Info.plist.in` (all orientations, `UILaunchScreen`, Metal required). It is unsigned for the simulator. For a device, configure with `-DWIDGETBOX_IOS_TEAM=<team id>`.
+- `BUNDLE_ID` must be valid both as an iOS bundle id and as an Android package (dot-separated parts, each a letter followed by letters and digits, no Java keywords). It defaults to `org.widgetbox.<name>`. See `cmake/WidgetBoxApp.cmake` for every rule.
+
+**Android (Gradle).** `platform/android` is the Gradle project for the in-tree apps. It uses the Android Gradle Plugin 9.4.1 and the pinned Gradle 9.8.1 wrapper.
+
+- `app/build.gradle` builds the repository's `CMakeLists.txt` through `externalNativeBuild`.
+- One APK is built per run, chosen with `-Pwb.app=widgetbox_hello_world` (the default) or `-Pwb.app=widgetbox_mobile_smoke`.
+- `-Pwb.abis=` sets the ABIs (default `arm64-v8a,x86_64`).
+- `-Pwb.cmakeVersion=` must equal the version of the CMake that `cmake.dir` points at (default `4.4.4`).
+- The activity is `org.widgetbox.app.WidgetBoxActivity`, a 4-line subclass of SDL's `SDLActivity` that loads the library named by the `wb_main_library` string resource. For your own app, copy `platform/android` and change three things: the `wbApps` table (target, application id, label), the `externalNativeBuild` path (your `CMakeLists.txt`), and the arguments.
+- SDL's Java glue is not vendored. The Gradle task `fetchSdl` runs `cmake -P tools/mobile/fetch_sdl.cmake` before every build. It downloads the pinned SDL 3.4.18 tarball, checks its SHA256, and extracts it into `app/build/sdl/SDL3`. The CMake build takes SDL's C code from that same tree (`FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3`), so the C and Java halves always match. `SDLActivity` refuses a mismatch at run time. **`fetchSdl` runs the `cmake` on your `PATH`, which must be CMake 3.28 or later.** This is separate from `cmake.dir`, which runs the native build.
+
+`platform/android/local.properties` is git-ignored. It holds `sdk.dir` (the SDK) and `cmake.dir` (the directory that contains `bin/cmake`). Build an APK with:
+
+```sh
+platform/android/gradlew -p platform/android assembleDebug \
+  -Pwb.app=widgetbox_hello_world -Pwb.abis=x86_64 -Pwb.cmakeVersion=4.4.4
+```
+
+The APK is `platform/android/app/build/outputs/apk/debug/app-debug.apk`. `cmake -DJOB=android -DSKIP_DEVICE=ON -P tools/ci/run.cmake` does all of this for both apps, as CI does. It writes `local.properties` when it is missing and copies the APKs to `build-ci-android/<app>.apk`.
+
+**iOS (Xcode).** CMake's Xcode generator produces the project:
+
+```sh
+cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+cmake --build build-ios --config Debug --target widgetbox_hello_world -- -sdk iphonesimulator
+```
+
+The bundle lands at `build-ios/**/Debug-iphonesimulator/widgetbox_hello_world.app`. Open `build-ios/WidgetBox.xcodeproj` in Xcode to run it on a device, which needs `WIDGETBOX_IOS_TEAM`.
+
+## 3. Lifecycle
+
+A phone app is backgrounded, resumed and sometimes killed at the OS's discretion. SDL reports this through six lifecycle events, and `wb::App` handles them itself. SDL delivers them only to event watches, never to `SDL_PollEvent`, so the App handles them in its event watch, exactly once each:
+
+| Event | What the App does |
+|---|---|
+| `DidEnterBackground` | `Context::suspend()`, pauses the renderer (no command buffer is acquired, recorded or submitted) and waits for the GPU to go idle, all before the watch returns. iOS kills an app that submits GPU work after this. |
+| `WillEnterForeground` | Unpauses the renderer, then `Context::resume()`, which re-creates any textures that were evicted. |
+| `DidEnterForeground` | Requests a redraw. |
+| `Terminating` | `quit(0)`. |
+| `WillEnterBackground` (iOS: Control Centre, an incoming call), `LowMemory` | Nothing: rendering stays allowed. |
+
+Then your handler runs:
+
+```cpp
+app.onLifecycle([&](wb::Lifecycle e) {
+    if (e == wb::Lifecycle::DidEnterBackground)
+        saveState();  // synchronously: the process may be killed at any time from now on
+});
+```
+
+The rules:
+
+- **Save your state in `onLifecycle(DidEnterBackground)`.** After that the OS may kill the process without another event. `Terminating` is not guaranteed to arrive. On Android the activity can also be destroyed and the app ended for configuration changes (below).
+- `onLifecycle` runs on the UI thread, inside SDL's event watch, holding SDL's watch lock. **It must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
+- While suspended, no frame is rendered or counted (`frameCount()`), and device-loss recovery waits for the foreground.
+- `LowMemory` is only forwarded. Trimming caches is up to you (Layer 4 adds it).
+- An event raised while the App is busy, or on another thread, pauses the renderer at once and is applied at the end of that `iterate()` or at the start of the next one. App never calls the Context from another thread.
+
+**Android: activity re-creation ends the app.** The manifest lists SDL's `configChanges` (orientation, screen size, keyboard, locale, UI mode and others), so these changes re-lay out the running activity instead of re-creating it. Some changes cannot be listed, and Android re-creates the activity for them. Examples: an overlay or theme-colour change, a display-size (density) change from the settings, a SIM swap (`mcc`/`mnc`). SDL 3.4.18 handles a re-creation as follows:
+
+1. `onPause` arrives first, which the App sees as `DidEnterBackground`.
+2. `onDestroy` sends `SDL_EVENT_QUIT` and `Terminating`, then waits up to 1 s for `main` to return.
+3. The new activity's `onCreate` finds that SDL's `main` has finished and calls `System.exit(0)`.
+
+The user sees the app close. The state you saved on `DidEnterBackground` is what survives. (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` and adding `density` to `configChanges` are follow-ups. Neither is used today.)
+
+**Embedded hosts on phones** (your own loop, a borrowing `sdl3::Renderer`) do not get this from `wb::App`. `Platform`'s own watch only records the event and wakes the loop, and the deferred apply comes too late for iOS. Add your own watch with `SDL_AddEventWatch`:
+
+- For `SDL_EVENT_DID_ENTER_BACKGROUND` on the thread that owns the Context and the device: call `ctx.suspend()`, stop acquiring command buffers, and call `SDL_WaitForGPUIdle(device)` before returning.
+- For `SDL_EVENT_WILL_ENTER_FOREGROUND`: call `ctx.resume()`.
+- From any other thread: record the event and wake the UI thread. Never call the Context there.
+
+See "Lifecycle on phones" in `widgetbox/sdl3.hpp`.
+
+## 4. GPU device loss
+
+SDL_GPU reports no device loss. A lost Vulkan surface is re-created by SDL_GPU itself and is not a device loss. So WidgetBox detects a loss by counting failed frames.
+
+**With `wb::App`** (an owning renderer):
+
+- After 3 consecutive frames fail to acquire or submit a command buffer, the App calls `Context::deviceLost()`, then `Renderer::recreateDevice()`.
+- On success it calls `Context::resume()`, which re-creates every texture, the font atlas included, and then `onLifecycle(Lifecycle::DeviceReset)`.
+- A failed attempt is retried 1 s later, also while the UI is idle. After 5 attempts, `iterate()` throws `std::runtime_error("wb::App: the GPU device was lost and could not be re-created: ...")`.
+- External textures (`setExternalTexture`) were created on the destroyed device. On `DeviceReset`, drop the old handles (never `SDL_ReleaseGPUTexture` them), create new textures on `renderer()->device()` and bind them again.
+
+**Embedded hosts** own the device, so they detect and handle a loss themselves:
+
+1. `ctx.deviceLost()`.
+2. Create a new device and `Renderer::createBorrowing(newDevice)`.
+3. `ctx.setRenderer(newRenderer)`.
+4. `ctx.resume()`.
+5. Destroy the old renderer and device.
+6. Re-create and bind your external textures.
+
+See "Device loss" in `widgetbox/sdl3.hpp` and [Embedding WidgetBox in an SDL3 host](embedding-sdl3.md).
+
+## 5. Safe areas and orientation
+
+With `targetSdk 36`, Android 15 and later draw the app edge to edge, under the status bar, the navigation bar and the display cutout. iOS does the same around the notch and the home indicator.
+
+- `Window::safeInsets()` is the area to keep content out of, in platform logical units (the same units as `size()`). The SDL platform fills it from `SDL_GetWindowSafeArea` on every size or safe-area change.
+- With `respectSafeArea()` (the default) the root is laid out in `contentRect()`, the window inset by `safeInsets / userScale`. The background clear still covers the whole window.
+- Call `window.setRespectSafeArea(false)` to lay out under the bars yourself. Per-widget insets and a background that bleeds under the notch are Layer 4.
+
+Every orientation is allowed. On Android the manifest sets no `screenOrientation`, and SDL's `configChanges` keep the activity alive. On iOS the `Info.plist` lists portrait and both landscapes, plus upside-down on iPad. A rotation arrives as a new pixel size and new safe insets, and the App re-lays out the window. Nothing in your code needs to handle it.
+
+## 6. Back
+
+On Android the App sets `SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1`, so the system Back (the button or the back gesture) arrives as `Key::Back`. The manifest sets `android:enableOnBackInvokedCallback="false"`. Without it, predictive back on `targetSdk 36` keeps the gesture from ever reaching the app.
+
+- Back is routed like any key: the focused widget and its ancestors see it first.
+- A Back that no widget handles emits `Window::backRequested`, and the App calls your handler:
+
+```cpp
+app.onBack([&] {
+    if (dialogOpen) { closeDialog(); return true; }  // handled: nothing else happens
+    return false;                                    // the system action runs
+});
+```
+
+With no handler, or one that returns false, the App runs the system action (`SDL_SendAndroidBackButton()`). It **finishes the activity or moves the task to the background**:
+
+- If the activity finishes, `SDL_EVENT_QUIT` arrives and `run()` returns.
+- If the task moves to the background (Android 12 and later, for the launcher's root activity), the lifecycle events arrive and the App stays alive.
+
+Handle both. iOS has no Back, and on the desktop the system action does nothing.
+
+## 7. Soft keyboard
+
+A widget that takes text returns true from `Widget::acceptsTextInput()`. When focus moves to such a widget, the Context starts the platform's text input (`SDL_StartTextInput`), which shows the on-screen keyboard on a phone. When focus moves to a widget that does not take text, or the widget goes away, the Context stops it again.
+
+- Text arrives as `TextInputEvent`s, possibly a few characters at a time.
+- Return false for keys you do not use, so Back still reaches `backRequested`.
+- The caret rectangle (`SDL_SetTextInputArea`, which lets the IME place itself) comes with TextField in 1e.
+- Scrolling the focused field above the keyboard is Layer 4.
+
+## 8. Running the smoke tests locally
+
+Two scripts run the apps on a device the script owns and stop it afterwards. CI runs them through `tools/ci/run.cmake` (jobs `android` and `ios`).
+
+**Android:**
+
+```sh
+cmake -DJOB=android -P tools/ci/run.cmake   # builds both APKs, then runs both scripts; ends in "[ci:android] passed"
+# or one APK at a time:
+tools/mobile/android_smoke.sh build-ci-android/widgetbox_hello_world.apk org.widgetbox.hello hello
+tools/mobile/android_smoke.sh build-ci-android/widgetbox_mobile_smoke.apk org.widgetbox.mobilesmoke smoke
+```
+
+- `hello` checks the first frame and that the process is still alive 5 s later. `WB_SMOKE_SCREENSHOT=<path>` also saves a screenshot.
+- `smoke` drives the smoke app through tap, keyboard and text, HOME and resume, rotation, and both Backs.
+- `ANDROID_SDK_ROOT` defaults to `$HOME/Android/Sdk` and must contain `platform-tools`, `emulator`, `cmdline-tools/latest` and the image `system-images;android-33;google_apis;x86_64`.
+
+**Emulator isolation (a hard rule for anything you add here).** Developers usually have their own emulators and phones attached. The smoke runs must never touch them:
+
+- The script uses only its own AVD, `widgetbox-test`. It creates the AVD when missing, never with `--force`.
+- It uses only its own port, 5580, and addresses the device only as `adb -s emulator-5580`. It never runs a bare `adb` and never lists devices.
+- It refuses to start if `emulator-5580` is already present, if port 5580 or 5581 is in use, or if another run holds its lock (`~/.android/avd/widgetbox-test.smoke.lock`).
+- Before it changes anything on the device, and again before it kills it, it proves that `emulator-5580` is the `widgetbox-test` emulator it started (by PID).
+- On exit it kills that emulator, and only that PID. It never kills by name.
+
+After a run, `"$ANDROID_SDK_ROOT/platform-tools/adb" -s emulator-5580 get-state` reports the device as not found.
+
+**iOS** (macOS only):
+
+```sh
+cmake -DJOB=ios -P tools/ci/run.cmake
+# or one app at a time:
+tools/mobile/ios_smoke.sh <path>/widgetbox_hello_world.app org.widgetbox.hello hello
+tools/mobile/ios_smoke.sh <path>/widgetbox_mobile_smoke.app org.widgetbox.mobilesmoke smoke
+```
+
+- The script creates its own simulator device `widgetbox-test` (the newest iOS runtime and the newest iPhone) and deletes that device, by UDID, on exit. It never shuts down, erases or deletes another simulator.
+- `smoke` checks frames, then backgrounds the app by launching Settings (`lifecycle=DidEnterBackground suspended=1`), then relaunches it and checks the first frame after resume.
+
+## 9. Manual iOS checklist
+
+simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator or a device before a release. Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
+
+1. **Tap:** tap "Tap" and look for `WB_SMOKE tap`.
+2. **Keyboard:** tap the text probe below it. The keyboard appears (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
+3. **Rotation:** rotate to landscape. The layout follows, and a `size=` line with width greater than height appears with new `safe=` insets. Rotate back.
+4. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
+
+## 10. What Layer 4 adds
+
+Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
+
+- gestures and momentum scrolling
+- per-widget safe-area insets and backgrounds that bleed under the notch
+- keyboard avoidance (scrolling the focused field above the keyboard) and IME polish (the caret rectangle itself comes with TextField in 1e)
+- a launcher icon, store signing and store-ready packaging
+- pausing the display while idle, and trimming caches on `LowMemory`
+- possibly an SDL main-callbacks entry point (`App::iterate(false)` is ready for it)

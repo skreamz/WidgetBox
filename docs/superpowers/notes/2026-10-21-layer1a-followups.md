@@ -26,11 +26,11 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - No test covers `deviceLost()` on its own. `destroyTexture` doesn't request a redraw. `layoutSize()` isn't cleaned for a denormal userScale. → 1c-1 Task 3
 
 ## 1d: mobile
-- Multi-touch hover: another pointer can steal hover from a capturer, and touch id 0 shares `hoverPointer_` with the mouse.
-- iOS lifecycle: the SDL3 Platform event watch only records background/foreground in an atomic, which processEvent applies later (it must not call Context, or it deadlocks under the post lock). iOS requires GPU work to stop before DID_ENTER_BACKGROUND returns, so 1d needs a synchronous path that stays deadlock-safe, e.g. the watch stops the renderer directly without taking Context locks.
+- Multi-touch hover: another pointer can steal hover from a capturer, and touch id 0 shares `hoverPointer_` with the mouse. → 1d Task 1 (`PointerKey` ownership)
+- iOS lifecycle: the SDL3 Platform event watch only records background/foreground in an atomic, which processEvent applies later (it must not call Context, or it deadlocks under the post lock). iOS requires GPU work to stop before DID_ENTER_BACKGROUND returns, so 1d needs a synchronous path that stays deadlock-safe, e.g. the watch stops the renderer directly without taking Context locks. → 1d Task 4 (lifecycle is watch-only in SDL 3.4.18: on the owner thread `ctx.suspend`, pause and `waitIdle` before the watch returns; elsewhere the renderer is paused and the event is deferred and woken)
 
 ## 1e: widget set and theme files
-- Text input: SDL3 sends no `SDL_EVENT_TEXT_INPUT` until `SDL_StartTextInput`, and nothing calls `sdl3::Platform::setTextInput` yet. Focus changes (a text widget gaining or losing focus) must drive it through a `PlatformBackend` hook (e.g. `setTextInput(WindowId, bool)`), or text fields never receive text.
+- Text input: SDL3 sends no `SDL_EVENT_TEXT_INPUT` until `SDL_StartTextInput`, and nothing calls `sdl3::Platform::setTextInput` yet. Focus changes (a text widget gaining or losing focus) must drive it through a `PlatformBackend` hook (e.g. `setTextInput(WindowId, bool)`), or text fields never receive text. (hook and SDL implementation → 1d Tasks 2-3; TextField's acceptsTextInput and caret rect stay in 1e)
 - `LayoutParams::preferred` is all-or-nothing (`optional<Size>`): a fixed width with content-sized height is impossible (`{420, 0}` means zero height). Make it per-axis optional, or document it loudly. Found by the 1c hello-world example.
 - **Must fix:** `Button::label_` is a raw pointer, and it dangles if user code removes `children()[0]`. Extra children added to a Button are never arranged.
 - **Must fix, together with ScrollArea:**
@@ -90,7 +90,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Atlas edge tests: 1×1, w == page−2/page−1, short coverage span, and checking the border on all 4 sides. → 1c-2 Task 6
 
 ### 1d (mobile)
-- Tests for eviction while suspended, and that every texture is still live after an eviction.
+- Tests for eviction while suspended, and that every texture is still live after an eviction. → 1d Task 4 (`test_suspend.cpp`)
 
 ### 1e (widget set and theme files)
 - TextField needs a caret and hit-test API on `FontProvider`: line ranges, and the caret x for every cluster, including spaces and trailing spaces, which layout drops. Never use `measure(prefix)` for this.
@@ -111,3 +111,8 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 
 ### Small, whenever convenient
 - Install: the public headers of a component that is not installed (configure printed `WidgetBox: not installing <component>: <reason>`) are still installed under `include/widgetbox/`. They are harmless, because `find_package` refuses the missing component, but the install should skip them.
+
+## From Layer 1d (mobile)
+
+### Later (Layer 4, or a 1d follow-up once a device shows the need)
+- Android activity re-creation ends the app. A configuration change that `configChanges` cannot cover (an overlay or theme-colour change, a display-size change, a SIM swap) re-creates the activity, and SDL 3.4.18 then ends `main` and calls `System.exit(0)` (documented in `docs/guides/mobile.md`, section 3). Evaluate `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` with a re-attach that does not quit (the App keeps running and re-binds the new activity's surface), and adding `density` to `configChanges`.
