@@ -107,6 +107,21 @@ bool Widget::holdsCapture(const PointerEvent& e) const {
     return window_ && window_->capturedBy(*this, e);
 }
 
+void Widget::scrollIntoView() {
+    for (Widget* p = parent_; p; p = p->parent_) {
+        Rect r = bounds_;
+        for (const Widget* q = parent_; q != p; q = q->parent_)
+            if (q->clipsChildren()) r = r.intersect(q->bounds_);
+        p->reveal(r);
+    }
+}
+
+void Widget::requestAfterLayout() {
+    if (!window_ || dying_) return;
+    auto& list = window_->afterLayout_;
+    if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
+}
+
 void Widget::notifyUnavailable() {
     if (window_) window_->onSubtreeUnavailable(*this);
 }

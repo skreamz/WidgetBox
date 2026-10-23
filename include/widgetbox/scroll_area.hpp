@@ -1,0 +1,142 @@
+#pragma once
+
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "widgetbox/event.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
+// wide and tall as their measure on each scrollable axis (at least the viewport), and as the
+// viewport on the others. They are offset by -scrollOffset() and clipped to the bounds. Its
+// measure is the content's, clamped to the available size, so it shrinks or stretches like any
+// child. It is hit-test visible. typeName "ScrollArea", part "thumb".
+//
+// Input (only along the scrollable axes, see setDirections):
+// - Wheel: kWheelStep units per notch. The event is consumed only when the offset changed, so a
+//   wheel at the limit bubbles to an outer ScrollArea.
+// - Touch: a touch Down that bubbles here starts tracking. A Move that bubbles here (no child
+//   consumed it) and lies more than kTouchSlop from that Down along a scrollable axis takes the
+//   pointer's capture: the child that had it gets Cancel and never clicks. From then on the
+//   content follows the finger 1:1 from the Down position. A child that consumes the Down or the
+//   Moves (a Slider dragging) keeps its gesture: nothing pans.
+// - Mouse and pen never drag the content. The scrollbars are drawn over the content on each
+//   overflowing axis (6 thick, inset 2, the thumb at least 24 long and
+//   max(24, viewport * viewport / content)); a press there belongs to the ScrollArea, even over
+//   a child. Pressing the thumb drags it, moving the content proportionally; pressing the track
+//   beside it pages by the viewport minus 16 toward the press.
+// - Keys that bubble here unhandled: PageUp/PageDown move by the viewport minus 16, Home/End
+//   jump to the ends (the vertical axis when it scrolls, else the horizontal one). Consumed
+//   only when the offset changed.
+// - Focus moved by keyboard or gamepad calls Widget::scrollIntoView, which reveals the focused
+//   widget here: the least scroll that brings its rect inside the viewport, aligning its top
+//   (left) edge when it is larger than the viewport.
+//
+// Hover follows content moved by any scroll after the next layout (as for any layout change).
+class ScrollArea : public BoxLayout {
+public:
+    static constexpr float kWheelStep = 48;
+    static constexpr float kTouchSlop = 8;
+    static constexpr float kBarThickness = 6;
+    static constexpr float kBarInset = 2;
+    static constexpr float kMinThumb = 24;
+    static constexpr float kPageMargin = 16;
+
+    ScrollArea() : BoxLayout(true) {}
+
+    // Which axes scroll (default: vertical only).
+    ScrollArea& setDirections(bool horizontal, bool vertical);
+    ScrollArea& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
+    bool scrollsHorizontally() const { return horizontal_; }
+    bool scrollsVertically() const { return vertical_; }
+
+    // Layout units. Kept inside [0, content - viewport] per axis (0 on an axis that does not
+    // scroll; NaN counts as 0), clamped now against the last layout and again at the next one,
+    // which applies it.
+    Vec2 scrollOffset() const { return offset_; }
+    ScrollArea& setScrollOffset(Vec2 offset);
+    // As of the last layout.
+    Size contentSize() const { return content_; }
+    Size viewportSize() const { return Size{bounds().w, bounds().h}; }
+
+    // Reveals `descendant` (as scrollIntoView, in this ScrollArea only): at once when it has been
+    // laid out, and again inside the next arrange of this ScrollArea, after the children are
+    // placed, so that a child never laid out yet (a list in a popup about to open) shows in the
+    // same layout pass. Any other scroll before that arrange cancels the request, and so does
+    // the descendant's destruction. Ignored when `descendant` is not inside this ScrollArea.
+    ScrollArea& scrollToChild(Widget& descendant);
+
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+    std::string_view typeName() const override { return "ScrollArea"; }
+    Role role() const override { return Role::ScrollArea; }
+
+    // Emitted with the new offset after the layout pass that applies a change, whatever made it
+    // (input, setScrollOffset, a reveal, or a re-clamp when the content shrinks). Never emitted
+    // in the middle of an arrange.
+    Signal<Vec2> scrolled;
+
+protected:
+    bool clipsChildren() const override { return true; }
+    std::span<const std::string_view> styleParts() const override;
+    void paintOverChildren(Painter& p) override;
+    bool claimsPointerAt(Vec2 p) const override;
+    bool reveal(Rect windowRect) override;
+    void afterLayout() override;
+
+private:
+    struct Bar {
+        Rect track, thumb;
+        float range = 0;  // content - viewport
+    };
+    struct Touch {
+        PointerType type;
+        std::uint64_t id;
+        Vec2 start;        // the Down position
+        Vec2 startOffset;  // the offset at the Down
+    };
+    // The bar of one axis (0 horizontal, 1 vertical); false when that axis does not overflow.
+    bool bar(int axis, Bar& out) const;
+    Vec2 clampOffset(Vec2 v) const;
+    // Sets the offset (clamped), re-places the children when laid out, and asks for layout and
+    // the scrolled signal. Returns whether it changed.
+    bool applyOffset(Vec2 v);
+    // A scroll by the user or setScrollOffset: drops a pending scrollToChild request first.
+    bool userScroll(Vec2 v);
+    // Lays the children out in the content box at the current offset; bounds stay the viewport.
+    void placeChildren();
+    // The offset that reveals r (window layout units) in the viewport.
+    Vec2 revealOffset(Rect r) const;
+    bool contains(const Widget& w) const;
+    bool handlePointer(const PointerEvent& p);
+    bool handleKey(const KeyEvent& k);
+    void clearRequest();
+
+    bool horizontal_ = false, vertical_ = true;
+    Vec2 offset_{};
+    Vec2 emitted_{};      // the offset scrolled last reported
+    Size content_{};
+    bool arranged_ = false;
+    Widget* request_ = nullptr;  // scrollToChild's pending descendant
+    ScopedConnection requestGone_;
+    std::vector<Touch> touches_;
+    // The touch pointer panning, if any.
+    bool panning_ = false;
+    PointerType panType_ = PointerType::Touch;
+    std::uint64_t panId_ = 0;
+    // The pointer dragging a thumb, if any.
+    int dragAxis_ = -1;
+    PointerType dragType_ = PointerType::Mouse;
+    std::uint64_t dragId_ = 0;
+    float dragStart_ = 0, dragStartOffset_ = 0;
+};
+
+}  // namespace wb

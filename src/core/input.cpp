@@ -81,6 +81,7 @@ Widget* Window::hitTest(Vec2 p) const {
 Widget* Window::hitTest(Widget& w, Vec2 p) {
     if (!w.visible_) return nullptr;  // nothing under a hidden widget is hit
     if (w.clipsChildren() && !w.bounds_.contains(p)) return nullptr;
+    if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p)) return &w;
     for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
         if (Widget* hit = hitTest(**it, p)) return hit;
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
@@ -188,6 +189,8 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         return true;
     });
     std::erase_if(autoClose_, gone);
+    // A destroyed widget's afterLayout() request goes with it. A hidden or disabled one keeps it.
+    if (silent) std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
     if (within(focused_, w)) {
         if (!silent) {
             setFocus(nullptr);

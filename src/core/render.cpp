@@ -66,6 +66,7 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     if (!w.visible() || w.inkBounds().intersect(clip).empty()) return;
     w.paint(p);
     paintChildren(w, p, clip);
+    w.paintOverChildren(p);
 }
 
 void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {

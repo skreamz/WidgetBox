@@ -65,6 +65,11 @@ void addRules(Theme& t) {
                                        .shadow = k.elevation1});
     t.rule({"ProgressBar"}, {.background = p.surfaceRaised, .radius = 3.f});
     t.rule({"ProgressBar", "", 0, "fill"}, {.background = p.primary, .radius = 3.f});
+    Color thumb = p.textMuted;
+    thumb.a = 0x80;
+    t.rule({"ScrollArea", "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
+    thumb.a = 0xB3;
+    t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
     t.rule({"Popup"}, {.background = p.surfaceRaised,
                        .border = p.border,

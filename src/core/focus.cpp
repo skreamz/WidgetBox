@@ -105,7 +105,13 @@ void Window::navigateTab(bool backwards) {
         auto cur = static_cast<std::size_t>(it - list.begin());
         i = backwards ? (cur + n - 1) % n : (cur + 1) % n;
     }
-    setFocus(list[i]);
+    focusAndReveal(list[i]);
+}
+
+// Focus handlers may move focus elsewhere: only a widget that kept it is revealed.
+void Window::focusAndReveal(Widget* w) {
+    setFocus(w);
+    if (w && focused_ == w) w->scrollIntoView();
 }
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
@@ -113,7 +119,7 @@ void Window::navigateSpatial(Vec2 dir) {
     std::vector<Widget*> list = focusOrder();
     if (list.empty()) return;
     if (!focused_) {
-        setFocus(list.front());
+        focusAndReveal(list.front());
         return;
     }
     const Vec2 from = focused_->bounds().center();
@@ -129,7 +135,7 @@ void Window::navigateSpatial(Vec2 dir) {
         float score = primary + 2 * perp;
         if (!best || score < bestScore) { best = c; bestScore = score; }
     }
-    if (best) setFocus(best);
+    if (best) focusAndReveal(best);
 }
 
 void Window::setFocusVisible(bool v) {

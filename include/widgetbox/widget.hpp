@@ -138,6 +138,10 @@ public:
     // this widget's `focused`; both widgets' Focused state is already updated.
     void focus();
     bool hasFocus() const { return (state_ & Focused) != 0; }
+    // Asks each ancestor, innermost first, to reveal this widget: reveal() gets the widget's
+    // bounds clipped by the clipping ancestors below that ancestor, read again after every
+    // inner one has scrolled. Keyboard and gamepad focus navigation call it.
+    void scrollIntoView();
 
     // Includes Disabled when the widget is effectively disabled.
     std::uint8_t state() const;
@@ -190,6 +194,21 @@ public:
 
 protected:
     virtual void paintContent(Painter&) {}
+    // Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
+    virtual void paintOverChildren(Painter&) {}
+    // Whether a point inside bounds() belongs to this widget even where a child lies there (a
+    // scrollbar drawn over the content). Hit-testing then stops at this widget.
+    virtual bool claimsPointerAt(Vec2 /*p*/) const { return false; }
+    // Scrolls so that windowRect (layout units) shows, when this widget scrolls its children.
+    // Returns whether anything moved. The children must be placed at once, so that an outer
+    // ancestor's reveal() sees them where they now are.
+    virtual bool reveal(Rect /*windowRect*/) { return false; }
+    // Asks for afterLayout() once, right after the next layout pass of this widget's window
+    // (Context::update), outside every arrange and inside a dispatch scope, so it may run user
+    // code. A no-op outside a window. Requests made while afterLayout() calls run wait for the
+    // next update.
+    void requestAfterLayout();
+    virtual void afterLayout() {}
     // Called by the input router when a click completes (pointer Down, then Up inside this
     // widget, with the same pointer captured throughout).
     virtual void activate() {}

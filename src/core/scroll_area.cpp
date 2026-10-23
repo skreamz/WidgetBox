@@ -1,0 +1,321 @@
+// ScrollArea: clipping viewport, wheel chaining, touch pan, overlay scrollbars, reveal.
+#include "widgetbox/scroll_area.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+
+#include "widgetbox/painter.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+constexpr std::array<std::string_view, 1> kParts{"thumb"};
+
+float finiteOr0(float v) { return std::isfinite(v) ? v : 0.f; }
+float axisOf(Vec2 v, int axis) { return axis ? v.y : v.x; }
+void setAxis(Vec2& v, int axis, float x) { (axis ? v.y : v.x) = x; }
+
+// The scroll along one axis that brings [pos, pos + len) inside [view, view + viewLen): none
+// when it already is; the leading edges aligned when it starts before the view or is larger.
+float revealAxis(float pos, float len, float view, float viewLen, float offset) {
+    if (len > viewLen || pos < view) return offset + (pos - view);
+    if (pos + len > view + viewLen) return offset + (pos + len - (view + viewLen));
+    return offset;
+}
+
+}  // namespace
+
+ScrollArea& ScrollArea::setDirections(bool horizontal, bool vertical) {
+    horizontal_ = horizontal;
+    vertical_ = vertical;
+    offset_ = clampOffset(offset_);
+    invalidateLayout();
+    return *this;
+}
+
+ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
+    userScroll(offset);
+    return *this;
+}
+
+std::span<const std::string_view> ScrollArea::styleParts() const { return kParts; }
+
+Vec2 ScrollArea::clampOffset(Vec2 v) const {
+    const Rect b = bounds();
+    auto one = [&](bool scrolls, float x, float content, float view) {
+        if (!scrolls || !(x > 0)) return 0.f;  // NaN too
+        if (!arranged_) return std::isfinite(x) ? x : 0.f;  // clamped by the first arrange
+        return std::min(x, std::max(0.f, content - view));
+    };
+    return {one(horizontal_, v.x, content_.w, b.w), one(vertical_, v.y, content_.h, b.h)};
+}
+
+bool ScrollArea::applyOffset(Vec2 v) {
+    const Vec2 next = clampOffset(v);
+    if (next == offset_) return false;
+    offset_ = next;
+    if (arranged_) placeChildren();
+    invalidateLayout();  // the next layout settles it, and hover follows the content
+    requestAfterLayout();
+    return true;
+}
+
+bool ScrollArea::userScroll(Vec2 v) {
+    clearRequest();
+    return applyOffset(v);
+}
+
+void ScrollArea::clearRequest() {
+    request_ = nullptr;
+    requestGone_.disconnect();
+}
+
+bool ScrollArea::contains(const Widget& w) const {
+    for (const Widget* x = &w; x; x = x->parent())
+        if (x == this) return true;
+    return false;
+}
+
+Size ScrollArea::measure(Size available) {
+    const Size m = BoxLayout::measure({horizontal_ ? kInf : available.w, vertical_ ? kInf : available.h});
+    // std::min keeps m when available is NaN.
+    return {std::min(m.w, available.w), std::min(m.h, available.h)};
+}
+
+void ScrollArea::placeChildren() {
+    const Rect v = bounds();
+    BoxLayout::arrange({v.x - offset_.x, v.y - offset_.y, content_.w, content_.h});
+    Widget::arrange(v);  // BoxLayout::arrange set the bounds to the content box
+}
+
+void ScrollArea::arrange(Rect r) {
+    r = {finiteOr0(r.x), finiteOr0(r.y), std::max(finiteOr0(r.w), 0.f), std::max(finiteOr0(r.h), 0.f)};
+    const Size m = BoxLayout::measure({horizontal_ ? kInf : r.w, vertical_ ? kInf : r.h});
+    content_ = {horizontal_ ? std::max(m.w, r.w) : r.w, vertical_ ? std::max(m.h, r.h) : r.h};
+    Widget::arrange(r);
+    arranged_ = true;
+    offset_ = clampOffset(offset_);
+    placeChildren();
+    // A scrollToChild request: revealed with the children already placed, then placed again,
+    // all inside this arrange.
+    if (request_) {
+        Widget* target = request_;
+        clearRequest();
+        if (contains(*target)) {
+            const Vec2 next = revealOffset(target->bounds());
+            if (next != offset_) {
+                offset_ = next;
+                placeChildren();
+            }
+        }
+    }
+    // No user code here: scrolled is emitted after the layout pass.
+    if (offset_ != emitted_) requestAfterLayout();
+}
+
+void ScrollArea::afterLayout() {
+    if (offset_ == emitted_) return;
+    emitted_ = offset_;
+    scrolled.emit(offset_);
+}
+
+Vec2 ScrollArea::revealOffset(Rect r) const {
+    if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h))
+        return offset_;
+    const Rect v = bounds();
+    Vec2 o = offset_;
+    if (horizontal_) o.x = revealAxis(r.x, r.w, v.x, v.w, o.x);
+    if (vertical_) o.y = revealAxis(r.y, r.h, v.y, v.h, o.y);
+    return clampOffset(o);
+}
+
+bool ScrollArea::reveal(Rect windowRect) {
+    if (!arranged_) return false;
+    return userScroll(revealOffset(windowRect));
+}
+
+ScrollArea& ScrollArea::scrollToChild(Widget& descendant) {
+    if (&descendant == this || !contains(descendant)) return *this;
+    request_ = &descendant;
+    requestGone_ = descendant.destroyed.connect([this] { request_ = nullptr; });
+    const Rect b = descendant.bounds();
+    if (arranged_ && (b.w > 0 || b.h > 0)) applyOffset(revealOffset(b));
+    invalidateLayout();  // the request is consumed by the next arrange
+    return *this;
+}
+
+bool ScrollArea::bar(int axis, Bar& out) const {
+    const Rect v = bounds();
+    const bool scrolls = axis ? vertical_ : horizontal_;
+    const float content = axis ? content_.h : content_.w;
+    const float view = axis ? v.h : v.w;
+    if (!scrolls || !(content > view) || !(view > 0)) return false;
+    const bool other = axis ? horizontal_ && content_.w > v.w : vertical_ && content_.h > v.h;
+    const float trackLen = view - 2 * kBarInset - (other ? kBarThickness + kBarInset : 0.f);
+    if (!(trackLen > 0)) return false;
+    const float thumbLen = std::min(trackLen, std::max(kMinThumb, view * view / content));
+    out.range = content - view;
+    const float t = std::clamp(axisOf(offset_, axis) / out.range, 0.f, 1.f);
+    const float pos = (trackLen - thumbLen) * t;
+    if (axis) {
+        out.track = {v.x + v.w - kBarInset - kBarThickness, v.y + kBarInset, kBarThickness, trackLen};
+        out.thumb = {out.track.x, out.track.y + pos, kBarThickness, thumbLen};
+    } else {
+        out.track = {v.x + kBarInset, v.y + v.h - kBarInset - kBarThickness, trackLen, kBarThickness};
+        out.thumb = {out.track.x + pos, out.track.y, thumbLen, kBarThickness};
+    }
+    return true;
+}
+
+bool ScrollArea::claimsPointerAt(Vec2 p) const {
+    Bar b;
+    return (bar(1, b) && b.track.contains(p)) || (bar(0, b) && b.track.contains(p));
+}
+
+void ScrollArea::paintOverChildren(Painter& p) {
+    const Style& s = partStyle(0);
+    if (s.background.a == 0) return;
+    for (int axis : {1, 0}) {
+        Bar b;
+        if (bar(axis, b)) p.fillRoundedRect(b.thumb, s.radius, s.background);
+    }
+}
+
+bool ScrollArea::handleEvent(const Event& e) {
+    if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
+    if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
+    if (auto* s = std::get_if<ScrollEvent>(&e)) {
+        if (!std::isfinite(s->delta.x) || !std::isfinite(s->delta.y)) return false;
+        Vec2 next = offset_;
+        // +y scrolls the content up (toward its start), +x to the right.
+        if (horizontal_) next.x += s->delta.x * kWheelStep;
+        if (vertical_) next.y -= s->delta.y * kWheelStep;
+        return userScroll(next);
+    }
+    return false;
+}
+
+bool ScrollArea::handleKey(const KeyEvent& k) {
+    if (!k.down) return false;
+    const int axis = vertical_ ? 1 : horizontal_ ? 0 : -1;
+    if (axis < 0) return false;
+    const Rect v = bounds();
+    const float page = std::max(0.f, (axis ? v.h : v.w) - kPageMargin);
+    Vec2 next = offset_;
+    const float now = axisOf(offset_, axis);
+    switch (k.key) {
+    case Key::PageDown: setAxis(next, axis, now + page); break;
+    case Key::PageUp: setAxis(next, axis, now - page); break;
+    case Key::Home: setAxis(next, axis, 0); break;
+    case Key::End: setAxis(next, axis, axis ? content_.h : content_.w); break;
+    default: return false;
+    }
+    return userScroll(next);
+}
+
+bool ScrollArea::handlePointer(const PointerEvent& p) {
+    const bool touch = p.type == PointerType::Touch;
+    auto sameDrag = [&] { return dragAxis_ >= 0 && dragType_ == p.type && dragId_ == p.pointerId; };
+    auto samePan = [&] { return panning_ && panType_ == p.type && panId_ == p.pointerId; };
+    auto track = std::find_if(touches_.begin(), touches_.end(), [&](const Touch& t) {
+        return t.type == p.type && t.id == p.pointerId;
+    });
+
+    switch (p.action) {
+    case PointerAction::Down: {
+        if (touch) {
+            if (track != touches_.end()) touches_.erase(track);
+            if (samePan()) panning_ = false;  // a stale pan whose capture was dropped
+            touches_.push_back({p.type, p.pointerId, p.pos, offset_});
+        }
+        if (p.button != 0) return false;
+        for (int axis : {1, 0}) {
+            Bar b;
+            if (!bar(axis, b) || !b.track.contains(p.pos)) continue;
+            // Only a press aimed at this ScrollArea lands on its bar (claimsPointerAt). Another
+            // pointer never takes over a live thumb drag.
+            if (dragAxis_ >= 0 && !sameDrag()) {
+                PointerEvent first = p;
+                first.type = dragType_;
+                first.pointerId = dragId_;
+                if (holdsCapture(first)) return true;
+            }
+            const float at = axisOf(p.pos, axis);
+            if (b.thumb.contains(p.pos)) {
+                dragAxis_ = axis;
+                dragType_ = p.type;
+                dragId_ = p.pointerId;
+                dragStart_ = at;
+                dragStartOffset_ = axisOf(offset_, axis);
+            } else {
+                const Rect v = bounds();
+                const float page = std::max(0.f, (axis ? v.h : v.w) - kPageMargin);
+                const float thumbStart = axis ? b.thumb.y : b.thumb.x;
+                Vec2 next = offset_;
+                setAxis(next, axis, axisOf(offset_, axis) + (at < thumbStart ? -page : page));
+                userScroll(next);
+            }
+            return true;
+        }
+        return false;
+    }
+    case PointerAction::Move: {
+        if (sameDrag()) {
+            if (!holdsCapture(p)) {
+                dragAxis_ = -1;
+                return false;
+            }
+            Bar b;
+            if (!bar(dragAxis_, b)) return true;
+            const float travel = dragAxis_ ? b.track.h - b.thumb.h : b.track.w - b.thumb.w;
+            if (!(travel > 0)) return true;
+            Vec2 next = offset_;
+            setAxis(next, dragAxis_, dragStartOffset_ + (axisOf(p.pos, dragAxis_) - dragStart_) * b.range / travel);
+            userScroll(next);
+            return true;
+        }
+        if (track == touches_.end()) return false;
+        if (samePan()) {
+            if (!holdsCapture(p)) {
+                panning_ = false;
+                return false;
+            }
+        } else {
+            if (panning_) return false;  // one finger pans at a time
+            // A Move that bubbled here: start panning once it leaves the slop along an axis
+            // that can scroll.
+            const Vec2 d = p.pos - track->start;
+            const bool alongX = horizontal_ && content_.w > bounds().w && std::abs(d.x) > kTouchSlop;
+            const bool alongY = vertical_ && content_.h > bounds().h && std::abs(d.y) > kTouchSlop;
+            if (!alongX && !alongY) return false;
+            if (!capturePointer(p)) return false;
+            panning_ = true;
+            panType_ = p.type;
+            panId_ = p.pointerId;
+        }
+        userScroll(track->startOffset + (track->start - p.pos));
+        return true;
+    }
+    case PointerAction::Up:
+    case PointerAction::Cancel: {
+        if (track != touches_.end()) touches_.erase(track);
+        if (sameDrag()) {
+            dragAxis_ = -1;
+            return true;
+        }
+        if (samePan()) {
+            panning_ = false;
+            return true;
+        }
+        return false;
+    }
+    case PointerAction::Leave: return false;
+    }
+    return false;
+}
+
+}  // namespace wb

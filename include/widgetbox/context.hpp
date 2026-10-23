@@ -172,13 +172,16 @@ private:
     // hidden, disabled or destroyed.
     // `silent` (destruction safety net) clears focus without emitting blurred.
     // Also erases popup-stack and auto-close entries inside the subtree that are hidden or being
-    // destroyed (a disabled popup stays on the stack, so it can still be dismissed).
+    // destroyed (a disabled popup stays on the stack, so it can still be dismissed), and, when
+    // silent, the subtree's afterLayout entries.
     void onSubtreeUnavailable(Widget& w, bool silent = false);
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
     void setFocus(Widget* w);  // w is null or focusable, visible and enabled
     void navigateTab(bool backwards);
+    // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
+    void focusAndReveal(Widget* w);
     void navigateSpatial(Vec2 direction);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
     // The root's focusable widgets, then the overlay's.
@@ -214,6 +217,9 @@ private:
     // Popups the overlay's arrange found anchorless or with an empty anchor; closed by
     // Context::layoutWindows after its arrange loop. Purged like popups_.
     std::vector<Popup*> autoClose_;
+    // Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).
+    // A destroyed widget's entry is erased by onSubtreeUnavailable's silent (destructor) path.
+    std::vector<Widget*> afterLayout_;
     // One hovered widget per window, set by mouse/pen moves and by touch while down. The
     // pointer that set it owns it; while the owner holds a live capture, no other pointer
     // may change it.

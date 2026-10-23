@@ -34,6 +34,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/text_layout.cpp
   src/core/toggles.cpp
   src/core/range_widgets.cpp
+  src/core/scroll_area.cpp
   src/core/widgets.cpp
   src/core/widget_text.cpp
   src/core/render.cpp

@@ -115,6 +115,7 @@ void Window::teardown() noexcept {
     Widget::teardown(std::move(overlay_));  // with anything the root's handlers added
     popups_.clear();
     autoClose_.clear();
+    afterLayout_.clear();
 }
 
 void Window::setDpiScale(float s) {
@@ -356,6 +357,15 @@ void Context::layoutWindows() {
             w->autoClose_.erase(w->autoClose_.begin());
             p->close();
         }
+    }
+    // afterLayout() hooks (scrolled signals). Removal is deferred under the guard, so every
+    // widget taken here stays alive through the loop; requests made by these calls wait for the
+    // next update.
+    for (Window* w : wins) {
+        std::vector<Widget*> due;
+        due.swap(w->afterLayout_);
+        for (Widget* x : due)
+            if (!x->dying_ && !removalPending(*x)) x->afterLayout();
     }
 }
 
