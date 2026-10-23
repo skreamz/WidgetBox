@@ -15,7 +15,7 @@
 namespace wb {
 
 namespace {
-constexpr std::array<std::string_view, 1> kParts{"arrow"};
+constexpr std::array<std::string_view, 2> kParts{"arrow", "placeholder"};
 constexpr float kArrowWidth = 10, kArrowHeight = 6;
 constexpr float kArrowInset = 12;  // from the Dropdown's right edge to the arrow's
 constexpr float kArrowStroke = 1.5f;
@@ -277,7 +277,7 @@ void Dropdown::paintContent(Painter& p) {
     if (selected_ >= 0)
         detail::paintText(p, *this, items_[static_cast<std::size_t>(selected_)], content, style().foreground, {});
     else if (!placeholder_.empty())
-        detail::paintText(p, *this, placeholder_, content, theme().tokens().palette.textMuted, {});
+        detail::paintText(p, *this, placeholder_, content, partStyle(1).foreground, {});
     const Rect b = bounds();
     const float right = b.x + b.w - kArrowInset;
     const float cy = content.y + content.h * 0.5f;

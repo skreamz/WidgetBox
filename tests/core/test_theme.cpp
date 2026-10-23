@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -127,7 +128,8 @@ TEST_CASE("built-in button rules") {
                                       : lerp(p.surfaceRaised, wb::Color{0,0,0,255}, 0.04f)));
         CHECK(hov.background != base.background);
         auto pr = th->resolve("Button", "", wb::Pressed);
-        CHECK(pr.background == lerp(p.surfaceRaised, wb::Color{0,0,0,255}, 0.12f)); CHECK(pr.foreground == p.text);
+        CHECK(pr.background == lerp(p.surfaceRaised, dark ? wb::Color{255,255,255,255} : wb::Color{0,0,0,255}, 0.12f));
+        CHECK(pr.foreground == p.text);
         auto dis = th->resolve("Button", "", wb::Disabled);
         CHECK(dis.foreground == p.textMuted); CHECK_FALSE(dis.shadow.has_value());
         CHECK(th->resolve("Button", "primary", 0).border == p.primary);
@@ -158,8 +160,9 @@ TEST_CASE("tagged buttons keep their colour while hovered and pressed") {
         }
         CHECK(th->resolve("Button", "danger", wb::Hovered).background == hoverOf(p.danger));
         CHECK(th->resolve("Button", "primary", wb::Hovered).background == hoverOf(p.primary));
-        CHECK(th->resolve("Button", "danger", wb::Pressed).background == lerp(p.danger, wb::Color{0, 0, 0, 255}, 0.12f));
-        CHECK(th->resolve("Button", "primary", wb::Pressed).background == lerp(p.primary, wb::Color{0, 0, 0, 255}, 0.12f));
+        const wb::Color pressToward = dark ? wb::Color{255, 255, 255, 255} : wb::Color{0, 0, 0, 255};
+        CHECK(th->resolve("Button", "danger", wb::Pressed).background == lerp(p.danger, pressToward, 0.12f));
+        CHECK(th->resolve("Button", "primary", wb::Pressed).background == lerp(p.primary, pressToward, 0.12f));
     }
 }
 
@@ -354,9 +357,10 @@ TEST_CASE("built-in hover and press tint every button tag") {
             CAPTURE(tag);
             const wb::Color base = th->resolve("Button", tag, 0).background;
             CHECK(th->resolve("Button", tag, wb::Hovered).background == lerp(base, hoverToward, hoverAmount));
-            CHECK(th->resolve("Button", tag, wb::Pressed).background == lerp(base, kBlack, 0.12f));
+            // Press goes the theme's own way (dark: toward white), over hover.
+            CHECK(th->resolve("Button", tag, wb::Pressed).background == lerp(base, hoverToward, 0.12f));
             CHECK(th->resolve("Button", tag, wb::Hovered | wb::Pressed).background ==
-                  lerp(lerp(base, hoverToward, hoverAmount), kBlack, 0.12f));
+                  lerp(lerp(base, hoverToward, hoverAmount), hoverToward, 0.12f));
             if (!tag.empty())
                 for (std::uint8_t st : {std::uint8_t{0}, std::uint8_t{wb::Hovered}, std::uint8_t{wb::Pressed},
                                         wb::Hovered | wb::Pressed}) {
@@ -595,4 +599,90 @@ TEST_CASE("Role covers the whole widget set") {
                 R::Slider, R::ProgressBar, R::TextField, R::Dropdown, R::ScrollArea, R::Separator,
                 R::Popup, R::Tooltip})
         CHECK(static_cast<int>(r) >= 0);
+}
+
+namespace {
+// The largest per-channel difference (RGB) between two colours.
+int channelDelta(wb::Color a, wb::Color b) {
+    auto d = [](std::uint8_t x, std::uint8_t y) { return x > y ? x - y : y - x; };
+    return std::max({d(a.r, b.r), d(a.g, b.g), d(a.b, b.b)});
+}
+constexpr int kMinContrast = 20;  // a track against the surfaces it sits on
+constexpr int kMinPressDelta = 16;  // press against hover and rest
+}  // namespace
+
+TEST_CASE("built-in Slider track and ProgressBar track stand out from surface and background") {
+    for (bool dark : {true, false}) {
+        CAPTURE(dark);
+        auto th = dark ? wb::themes::dark() : wb::themes::light();
+        auto& p = th->tokens().palette;
+        const wb::Color slider = th->resolve("Slider", "", 0, "track").background;
+        const wb::Color bar = th->resolve("ProgressBar", "", 0).background;
+        for (wb::Color under : {p.surface, p.background}) {
+            CHECK(channelDelta(slider, under) >= kMinContrast);
+            CHECK(channelDelta(bar, under) >= kMinContrast);
+        }
+        CHECK(slider.a == 255);
+        CHECK(bar.a == 255);
+    }
+}
+
+TEST_CASE("built-in press differs clearly from hover and from rest") {
+    for (bool dark : {true, false}) {
+        CAPTURE(dark);
+        auto th = dark ? wb::themes::dark() : wb::themes::light();
+        struct Case { const char* type; const char* tag; std::uint8_t extra; const char* part; };
+        const Case cases[] = {{"Button", "", 0, ""},        {"Button", "primary", 0, ""},
+                              {"Button", "danger", 0, ""},  {"Dropdown", "", 0, ""},
+                              {"Checkbox", "", 0, "indicator"}, {"Checkbox", "", wb::Checked, "indicator"},
+                              {"Radio", "", 0, "indicator"},    {"Radio", "", wb::Checked, "indicator"}};
+        for (const Case& c : cases) {
+            CAPTURE(c.type);
+            CAPTURE(c.tag);
+            CAPTURE(int{c.extra});
+            auto bg = [&](std::uint8_t st) {
+                return th->resolve(c.type, c.tag, static_cast<std::uint8_t>(st | c.extra), c.part).background;
+            };
+            const wb::Color rest = bg(0), hover = bg(wb::Hovered), press = bg(wb::Pressed),
+                            both = bg(wb::Hovered | wb::Pressed);
+            CHECK(channelDelta(both, hover) >= kMinPressDelta);
+            CHECK(channelDelta(both, rest) >= kMinPressDelta);
+            CHECK(channelDelta(press, rest) >= kMinPressDelta);
+        }
+    }
+}
+
+TEST_CASE("built-in disabled indicators and Slider parts look muted") {
+    for (bool dark : {true, false}) {
+        CAPTURE(dark);
+        auto th = dark ? wb::themes::dark() : wb::themes::light();
+        auto& p = th->tokens().palette;
+        for (const char* type : {"Checkbox", "Radio"}) {
+            CAPTURE(type);
+            const auto on = th->resolve(type, "", wb::Checked | wb::Disabled, "indicator");
+            CHECK(on.background == p.border);
+            CHECK(on.border == p.border);
+            CHECK(on.foreground == p.textMuted);
+            const auto off = th->resolve(type, "", wb::Hovered | wb::Disabled, "indicator");
+            CHECK(off.border == p.border);
+        }
+        CHECK(th->resolve("Slider", "", wb::Disabled, "fill").background == p.textMuted);
+        const auto thumb = th->resolve("Slider", "", wb::Disabled, "thumb");
+        CHECK(thumb.background == p.textMuted);
+        CHECK(thumb.border == p.textMuted);
+        CHECK_FALSE(thumb.shadow.has_value());
+    }
+}
+
+TEST_CASE("built-in TextField and Dropdown placeholder and selection parts") {
+    for (bool dark : {true, false}) {
+        CAPTURE(dark);
+        auto th = dark ? wb::themes::dark() : wb::themes::light();
+        auto& p = th->tokens().palette;
+        wb::Color sel = p.primary;
+        sel.a = 0x66;
+        CHECK(th->resolve("TextField", "", 0, "selection").background == sel);
+        CHECK(th->resolve("TextField", "", 0, "placeholder").foreground == p.textMuted);
+        CHECK(th->resolve("Dropdown", "", 0, "placeholder").foreground == p.textMuted);
+    }
 }

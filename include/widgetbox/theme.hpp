@@ -58,7 +58,7 @@ struct ThemeTokens {
     std::string fontFamily;
     Shadow elevation1, elevation2;
     float transitionSeconds = 0;
-    // Picks the built-in hover math in themes::fromTokens: false lightens toward white
+    // Picks the built-in hover and press math in themes::fromTokens: false lightens toward white
     // (dark themes), true darkens toward black (light themes).
     bool isLight = false;
 };

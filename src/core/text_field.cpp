@@ -2,6 +2,7 @@
 #include "widgetbox/text_field.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <string>
@@ -16,6 +17,7 @@ namespace wb {
 namespace {
 
 constexpr float kCaretWidth = 1;  // layout units (at least 1 px when painted)
+constexpr std::array<std::string_view, 2> kParts{"selection", "placeholder"};
 
 // CR and LF become spaces; every byte that does not start a valid sequence becomes U+FFFD.
 std::string clean(std::string_view in) {
@@ -630,6 +632,8 @@ bool TextField::handlePointer(const PointerEvent& p) {
 
 // --- Painting ---------------------------------------------------------------------------------
 
+std::span<const std::string_view> TextField::styleParts() const { return kParts; }
+
 void TextField::paintContent(Painter& p) {
     Context* ctx = context();
     const Rect c = contentBox();
@@ -637,19 +641,17 @@ void TextField::paintContent(Painter& p) {
     const float s = p.scale();
     const float lh = lineHeight();
     const Vec2 origin{c.x - scrollX_, c.y + (c.h - lh) * 0.5f};
-    const auto& palette = theme().tokens().palette;
     p.pushClip(c);
     const bool composing = !preedit_.empty();
     if (anchor_ != caret_ && !composing) {
         const float x0 = stopX(anchor_), x1 = stopX(caret_);
-        Color sel = palette.primary;
-        sel.a = 0x66;
-        p.fillRect({origin.x + std::min(x0, x1), origin.y, std::abs(x1 - x0), lh}, sel);
+        const Color sel = partStyle(0).background;
+        if (sel.a > 0) p.fillRect({origin.x + std::min(x0, x1), origin.y, std::abs(x1 - x0), lh}, sel);
     }
     const std::string display = displayText();
     const bool empty = display.empty();
     const std::string& shown = empty ? placeholder_ : display;
-    const Color col = empty ? palette.textMuted : style().foreground;
+    const Color col = empty ? partStyle(1).foreground : style().foreground;
     if (!shown.empty() && col.a > 0) {
         const GlyphRun run = ctx->fonts().shape(shown, detail::fontFamilyOf(*this), style().fontSize, s, {});
         p.glyphRun(run, origin, col);

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,9 +64,10 @@ namespace wb {
 // While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
 // glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
 // again. The timer is cancelled on blur (including hide, disable and removal) and in the
-// destructor. The selection is drawn in the theme's primary colour at alpha 0x66, and the
-// placeholder, while the text is empty, in its textMuted. It accepts text input while enabled
-// and shows the IBeam cursor.
+// destructor. The selection is filled with the background of the part "selection" (built-in:
+// the theme's primary at alpha 0x66), and the placeholder, while the text is empty, is drawn in
+// the foreground of the part "placeholder" (built-in: textMuted). It accepts text input while
+// enabled and shows the IBeam cursor.
 class TextField : public Widget {
 public:
     static constexpr float kMinContentWidth = 160;
@@ -126,6 +128,7 @@ public:
 protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
+    std::span<const std::string_view> styleParts() const override;
 
 private:
     struct Snapshot {

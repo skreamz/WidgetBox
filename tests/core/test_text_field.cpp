@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <variant>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -728,4 +729,22 @@ TEST_CASE("the placeholder shows in textMuted while the text is empty") {
     CHECK(glyphVertices(f.ctx.paintWindow(f.win), muted) == 0);
     // "x", plus the Button's "other" in the same text colour.
     CHECK(glyphVertices(f.ctx.paintWindow(f.win), f.tf.style().foreground) == (1 + 5) * 6);
+}
+
+TEST_CASE("the selection and placeholder colours come from the parts selection and placeholder") {
+    Fixture f;
+    auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+    const wb::Color kSel{10, 200, 30, 255}, kHint{200, 20, 120, 255};
+    th->rule({"TextField", "", 0, "selection"}, {.background = kSel});
+    th->rule({"TextField", "", 0, "placeholder"}, {.foreground = kHint});
+    f.ctx.setTheme(th);
+    f.tf.setPlaceholder("Search");
+    f.ctx.update(0);
+    CHECK(glyphVertices(f.ctx.paintWindow(f.win), kHint) == 6 * 6);
+    f.tf.setText("abc");
+    f.tf.setSelection(0, 2);
+    f.ctx.update(0);
+    const auto sel = solidRects(f.ctx.paintWindow(f.win), kSel);
+    REQUIRE(sel.size() == 1);
+    CHECK(sel[0].w == doctest::Approx(2 * kCell));
 }

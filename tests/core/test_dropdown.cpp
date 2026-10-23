@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -625,4 +626,22 @@ TEST_CASE("a touch drag on the list scrolls it without selecting") {
     CHECK(f.dd.selected() == -1);
     CHECK(f.dd.isOpen());
     CHECK(f.changes.empty());
+}
+
+TEST_CASE("the Dropdown placeholder colour comes from the part placeholder") {
+    Fixture f;
+    auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+    const wb::Color kHint{200, 20, 120, 255};
+    th->rule({"Dropdown", "", 0, "placeholder"}, {.foreground = kHint});
+    f.ctx.setTheme(th);
+    f.dd.setPlaceholder("Pick");
+    f.ctx.update(0);
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    int n = 0;
+    for (const auto& cmd : dl.commands) {
+        if (cmd.effect == wb::Effect::Solid || cmd.effect == wb::Effect::Shadow) continue;
+        for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i)
+            n += dl.vertices[dl.indices[i]].color == kHint.packABGR() ? 1 : 0;
+    }
+    CHECK(n == 4 * 6);  // four glyph quads
 }

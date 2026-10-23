@@ -16,10 +16,14 @@ void addRules(Theme& t) {
     const ThemeTokens& k = t.tokens();
     const auto& p = k.palette;
     // Relative state tints, applied over whatever the type and tag rules produced: hover
-    // lightens 6% toward white (dark themes) or darkens 4% toward black (light themes), press
-    // darkens 12% toward black. Hovered and pressed together apply both, hover first.
+    // lightens 6% toward white (dark themes) or darkens 4% toward black (light themes). Hovered
+    // and pressed together apply both, hover first.
+    // Press moves 12% further in the theme's own direction: toward white in dark themes, toward
+    // black in light ones (option (a) of the 1e-1 final review). A fixed press toward black
+    // (the earlier rule) cancelled the dark hover, so a pressed control read as resting; now
+    // pressed differs from hover and from rest by a clear step in both themes.
     const ColorMix hoverMix = k.isLight ? ColorMix{kBlack, 0.04f} : ColorMix{kWhite, 0.06f};
-    const ColorMix pressMix{kBlack, 0.12f};
+    const ColorMix pressMix = k.isLight ? ColorMix{kBlack, 0.12f} : ColorMix{kWhite, 0.12f};
     t.rule({"Panel"}, {.background = p.surface,
                        .radius = k.radiusMd,
                        .padding = Insets::all(k.spacingUnit * 3)});
@@ -54,8 +58,15 @@ void addRules(Theme& t) {
         t.rule({type, "", Hovered, "indicator"}, {.border = p.textMuted});
         t.rule({type, "", Checked, "indicator"}, {.background = p.primary, .border = p.primary});
         t.rule({type, "", Pressed, "indicator"}, {.backgroundMix = pressMix});
+        // Disabled: no hover border, and a checked box drops the primary fill.
+        t.rule({type, "", Disabled, "indicator"}, {.border = p.border});
+        t.rule({type, "", Checked | Disabled, "indicator"}, {.background = p.border,
+                                                            .foreground = p.textMuted,
+                                                            .border = p.border});
     }
-    t.rule({"Slider", "", 0, "track"}, {.background = p.surfaceRaised, .radius = 2.f});
+    // Tracks use the border colour: surfaceRaised is white in the light theme, so a track on a
+    // Panel (surface, also white) would not show.
+    t.rule({"Slider", "", 0, "track"}, {.background = p.border, .radius = 2.f});
     t.rule({"Slider", "", 0, "fill"}, {.background = p.primary, .radius = 2.f});
     t.rule({"Slider", "", Disabled, "fill"}, {.background = p.textMuted});
     t.rule({"Slider", "", 0, "thumb"}, {.background = Color{255, 255, 255, 255},
@@ -63,7 +74,8 @@ void addRules(Theme& t) {
                                        .borderWidth = 1.f,
                                        .radius = 8.f,
                                        .shadow = k.elevation1});
-    t.rule({"ProgressBar"}, {.background = p.surfaceRaised, .radius = 3.f});
+    t.rule({"Slider", "", Disabled, "thumb"}, {.background = p.textMuted, .border = p.textMuted, .clearShadow = true});
+    t.rule({"ProgressBar"}, {.background = p.border, .radius = 3.f});
     t.rule({"ProgressBar", "", 0, "fill"}, {.background = p.primary, .radius = 3.f});
     Color thumb = p.textMuted;
     thumb.a = 0x80;
@@ -82,6 +94,10 @@ void addRules(Theme& t) {
     t.rule({"TextField", "", Hovered}, {.border = p.textMuted});
     t.rule({"TextField", "", Focused}, {.border = p.primary});
     t.rule({"TextField", "", Disabled}, {.foreground = p.textMuted});
+    Color selection = p.primary;
+    selection.a = 0x66;
+    t.rule({"TextField", "", 0, "selection"}, {.background = selection});
+    t.rule({"TextField", "", 0, "placeholder"}, {.foreground = p.textMuted});
     // Button's base look, with room on the right for the arrow.
     t.rule({"Dropdown"}, {.background = p.surfaceRaised,
                           .foreground = p.text,
@@ -95,6 +111,7 @@ void addRules(Theme& t) {
     t.rule({"Dropdown", "", Pressed}, {.backgroundMix = pressMix});
     t.rule({"Dropdown", "", Disabled}, {.foreground = p.textMuted});
     t.rule({"Dropdown", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"Dropdown", "", 0, "placeholder"}, {.foreground = p.textMuted});
     Color highlight = p.primary;
     highlight.a = 0x33;
     t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
