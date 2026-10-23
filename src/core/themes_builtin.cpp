@@ -55,6 +55,16 @@ void addRules(Theme& t) {
         t.rule({type, "", Checked, "indicator"}, {.background = p.primary, .border = p.primary});
         t.rule({type, "", Pressed, "indicator"}, {.backgroundMix = pressMix});
     }
+    t.rule({"Slider", "", 0, "track"}, {.background = p.surfaceRaised, .radius = 2.f});
+    t.rule({"Slider", "", 0, "fill"}, {.background = p.primary, .radius = 2.f});
+    t.rule({"Slider", "", Disabled, "fill"}, {.background = p.textMuted});
+    t.rule({"Slider", "", 0, "thumb"}, {.background = Color{255, 255, 255, 255},
+                                       .border = p.border,
+                                       .borderWidth = 1.f,
+                                       .radius = 8.f,
+                                       .shadow = k.elevation1});
+    t.rule({"ProgressBar"}, {.background = p.surfaceRaised, .radius = 3.f});
+    t.rule({"ProgressBar", "", 0, "fill"}, {.background = p.primary, .radius = 3.f});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
     t.rule({"Popup"}, {.background = p.surfaceRaised,
                        .border = p.border,

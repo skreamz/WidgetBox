@@ -214,4 +214,71 @@ private:
     Color tint_{255, 255, 255, 255};
 };
 
+// A horizontal value slider (parts "track", "fill", "thumb"). It measures {160, 20} plus the
+// padding. The thumb is a 16 circle whose centre spans the content box inset by 8 on each side.
+// A primary-button press sets the value from x and captures the pointer, so a drag keeps
+// tracking outside the widget and an ancestor ScrollArea never takes it. Left/Right and D-pad
+// left/right step by step (or 1/100 of the range when the step is 0), PageUp/PageDown by 10
+// steps, Home/End go to the ends; Up/Down are not consumed. Values are always finite and inside
+// [minimum(), maximum()].
+class Slider : public Widget {
+public:
+    // Non-finite bounds fall back to 0 and 1, and reversed bounds are swapped.
+    explicit Slider(float min = 0, float max = 1, float value = 0);
+    // Ignored when either bound is not finite (or the span overflows); reversed bounds are
+    // swapped. Re-clamps the value without emitting.
+    Slider& setRange(float min, float max);
+    // NaN is ignored. Clamps and snaps to the step; emits nothing.
+    Slider& setValue(float v);
+    // 0, a negative or a non-finite step means continuous. Re-snaps the value without emitting.
+    Slider& setStep(float step);
+    float value() const { return value_; }
+    float minimum() const { return min_; }
+    float maximum() const { return max_; }
+    float step() const { return step_; }
+    // Connects fn to changed.
+    Slider& onChange(std::function<void(float)> fn) { changed.connect(std::move(fn)); return *this; }
+    Size measure(Size available) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    Rect inkBounds() const override;
+    std::string_view typeName() const override { return "Slider"; }
+    Role role() const override { return Role::Slider; }
+
+    // Fires with the new value when user input changes it (not from setValue).
+    Signal<float> changed;
+
+protected:
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    float clampSnap(float v) const;
+    void userSet(float v);
+    void setFromX(float x);
+    float keyStep() const;
+
+    float min_ = 0, max_ = 1, value_ = 0, step_ = 0;
+    bool dragging_ = false;
+};
+
+// A read-only fraction bar (part "fill"): the widget's own background is the track. It measures
+// {160, 6} plus the padding.
+class ProgressBar : public Widget {
+public:
+    // Clamped to [0, 1]; NaN is ignored.
+    ProgressBar& setValue(float fraction);
+    float value() const { return value_; }
+    Size measure(Size available) override;
+    std::string_view typeName() const override { return "ProgressBar"; }
+    Role role() const override { return Role::ProgressBar; }
+
+protected:
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    float value_ = 0;
+};
+
 }  // namespace wb
