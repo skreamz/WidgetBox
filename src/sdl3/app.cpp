@@ -166,16 +166,8 @@ struct App::Impl {
   ~Impl() {
     // First: no watch frame may start while the rest is torn down.
     SDL_RemoveEventWatch(&Impl::eventWatch, this);
-    if (watchError) {
-      // No later iterate() saw it: report rather than drop it silently.
-      try {
-        std::rethrow_exception(watchError);
-      } catch (const std::exception& ex) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: %s threw: %s", watchErrorSource, ex.what());
-      } catch (...) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: %s threw", watchErrorSource);
-      }
-    }
+    // No later iterate() saw it: report rather than drop it silently.
+    if (watchError) logError(watchError, watchErrorSource, "");
     // ~Platform fires onWindowDestroying for its windows after the renderer is gone: clear the
     // callbacks first so nothing reaches a destroyed renderer or Context.
     if (platform) {
@@ -317,10 +309,24 @@ struct App::Impl {
     return true;
   }
 
+  // Keeps the first error for the next iterate; a later one is logged, not dropped silently.
   void keepWatchError(const char* source) {
-    if (watchError) return;
+    if (watchError) {
+      logError(std::current_exception(), source, " (dropped: an earlier error is pending)");
+      return;
+    }
     watchError = std::current_exception();
     watchErrorSource = source;
+  }
+
+  static void logError(const std::exception_ptr& error, const char* source, const char* note) {
+    try {
+      std::rethrow_exception(error);
+    } catch (const std::exception& ex) {
+      SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: %s threw: %s%s", source, ex.what(), note);
+    } catch (...) {
+      SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: %s threw%s", source, note);
+    }
   }
 
   // Any thread but the owner: the renderer is paused at once (an atomic), the event waits for

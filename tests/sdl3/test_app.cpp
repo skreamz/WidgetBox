@@ -808,6 +808,33 @@ TEST_CASE("WILL_ENTER_FOREGROUND resumes synchronously and wakes a blocking iter
   CHECK(a.app.frameCount() == f + 1);
 }
 
+TEST_CASE("WILL_ENTER_FOREGROUND wakes a blocking iterate whose window is hidden") {
+  // With no visible window a pending redraw does not shorten the wait (waitTimeoutMs), so only
+  // the wake event ends it. A 3 s timer bounds the wait if the wake were missing.
+  LifecycleApp a;
+  SDL_Window* s = a.app.platform().sdlWindow(a.app.window().id());
+  REQUIRE(SDL_HideWindow(s));
+  SDL_SyncWindow(s);
+  a.app.iterate(false);
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+  REQUIRE(a.app.context().suspended());
+  a.app.iterate(false);
+  REQUIRE_FALSE(a.wakeQueued());
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  REQUIRE(!a.app.context().suspended());
+  REQUIRE(a.app.context().needsRedraw());
+  REQUIRE(waitTimeoutMs(true, false, std::nullopt) == -1);  // the wait the wake must end
+  CHECK(a.wakeQueued());
+  bool timerFired = false;
+  a.app.context().addTimer(3.0, [&] { timerFired = true; });
+  Watchdog watchdog("the hidden-window foreground wake test", 30);
+  const auto t0 = Clock::now();
+  CHECK(a.app.iterate(true));
+  CHECK(msSince(t0) < 1000);
+  CHECK_FALSE(timerFired);
+}
+
 TEST_CASE("a lifecycle event sent from another thread is applied once by the next iterate") {
   LifecycleApp a;
   Watchdog watchdog("the off-thread lifecycle test", 30);
@@ -942,6 +969,22 @@ TEST_CASE("an exception from onLifecycle is rethrown by the next iterate") {
   CHECK(a.app.context().suspended());
   CHECK_THROWS_WITH_AS(a.app.iterate(false), "handler failed", std::runtime_error);
   CHECK(a.app.iterate(false));  // rethrown once
+}
+
+TEST_CASE("a second watch error before the next iterate is logged, the first is rethrown") {
+  LifecycleApp a;
+  LogCapture log;
+  int n = 0;
+  a.app.onLifecycle([&n](Lifecycle) { throw std::runtime_error(++n == 1 ? "first" : "second"); });
+  sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
+  sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
+  REQUIRE(n == 2);
+  bool loggedSecond = false;
+  for (const auto& line : log.lines)
+    loggedSecond = loggedSecond || line == "wb::App: onLifecycle threw: second (dropped: an earlier error is pending)";
+  CHECK(loggedSecond);
+  CHECK_THROWS_WITH_AS(a.app.iterate(false), "first", std::runtime_error);
+  CHECK(a.app.iterate(false));
 }
 
 TEST_CASE("lifecycle events on the UI thread while workers post never deadlock") {

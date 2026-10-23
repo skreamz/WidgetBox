@@ -119,6 +119,21 @@ TEST_CASE("a paused renderer records nothing and keeps uploads queued") {
   CHECK(f.gpuWarnings == 0);
 }
 
+TEST_CASE("a paused owning renderer acquires and submits nothing until it is unpaused") {
+  ValidationScope v;
+  OwningScene s;
+  renderFrame(s.ctx);
+  REQUIRE(s.renderer->submittedFrames() == 1);
+  s.renderer->setPaused(true);
+  for (int i = 0; i < 3; ++i) renderFrame(s.ctx);
+  CHECK(s.renderer->submittedFrames() == 1);
+  CHECK(s.renderer->consecutiveFrameFailures() == 0);
+  s.renderer->setPaused(false);
+  renderFrame(s.ctx);
+  CHECK(s.renderer->submittedFrames() == 2);
+  CHECK(s.renderer->consecutiveFrameFailures() == 0);
+}
+
 TEST_CASE("waitIdle returns with no work in flight") {
   GpuFixture f;
   SDL_GPUTexture* t = f.makeTarget();
