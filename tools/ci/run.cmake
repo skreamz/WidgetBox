@@ -124,6 +124,22 @@ if(JOB STREQUAL "android")
     get_filename_component(_cmake_dir "${_cmake_bin_dir}" DIRECTORY)
     message(STATUS "writing ${_local_properties} (sdk.dir=${_sdk}, cmake.dir=${_cmake_dir})")
     file(WRITE "${_local_properties}" "sdk.dir=${_sdk}\ncmake.dir=${_cmake_dir}\n")
+  else()
+    # An existing file must name this CMake too, or Gradle runs another one under this version.
+    file(STRINGS "${_local_properties}" _cmake_dir_line REGEX "^cmake\\.dir=")
+    string(REGEX REPLACE "^cmake\\.dir=" "" _cmake_dir "${_cmake_dir_line}")
+    string(STRIP "${_cmake_dir}" _cmake_dir)
+    file(REAL_PATH "${CMAKE_COMMAND}" _this_cmake)
+    set(_their_cmake "")
+    if(NOT _cmake_dir STREQUAL "" AND EXISTS "${_cmake_dir}/bin/cmake")
+      file(REAL_PATH "${_cmake_dir}/bin/cmake" _their_cmake)
+    endif()
+    if(NOT _their_cmake STREQUAL _this_cmake)
+      message(FATAL_ERROR "[ci:android] ${_local_properties} has cmake.dir='${_cmake_dir}', but "
+        "this job runs ${CMAKE_COMMAND} (${CMAKE_VERSION}), which Gradle is told to use "
+        "(-Pwb.cmakeVersion). Set cmake.dir to the directory that holds this CMake's bin/, or "
+        "delete the file to have it written.")
+    endif()
   endif()
 
   # 3. One APK per app (both build into the same output path, so each is copied out).

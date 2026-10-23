@@ -4,8 +4,10 @@ This guide covers building and running a WidgetBox app on Android and iOS: the e
 
 Requirements:
 
-- **Android:** an Android SDK with NDK `30.0.16248370` (r30, the only NDK verified), platform `android-36` and build-tools `36.0.0`, JDK 17, Ninja, and CMake 3.28 or later on `PATH`. The app targets SDK 36 and runs on Android 8.0 (API 26) and later, on devices with Vulkan 1.0.3.
-- **iOS:** macOS with Xcode (CI uses the `macos-26` runner's Xcode 26.6) and CMake. The app runs on iOS 15.0 and later, on iPhone and iPad.
+- **Android:** an Android SDK with NDK `30.0.16248370` (r30, the only NDK verified), platform `android-36` and build-tools `36.0.0`, JDK 17, Ninja, CMake 3.28 or later on `PATH` (for `fetchSdl`), and CMake 3.30 or later as `cmake.dir` (for the native build). The app targets SDK 36 and Android 8.0 (API 26) and later, on devices with Vulkan 1.0.3.
+- **iOS:** macOS with Xcode (CI uses the `macos-26` runner's Xcode) and CMake 3.30 or later. The app targets iOS 15.0 and later, on iPhone and iPad.
+
+Android is verified on an API 33 emulator; iOS is built and run only by CI and is not yet verified.
 
 ## 1. Entry point
 
@@ -54,8 +56,16 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 - One APK is built per run, chosen with `-Pwb.app=widgetbox_hello_world` (the default) or `-Pwb.app=widgetbox_mobile_smoke`.
 - `-Pwb.abis=` sets the ABIs (default `arm64-v8a,x86_64`).
 - `-Pwb.cmakeVersion=` must equal the version of the CMake that `cmake.dir` points at (default `4.4.4`).
-- The activity is `org.widgetbox.app.WidgetBoxActivity`, a 4-line subclass of SDL's `SDLActivity` that loads the library named by the `wb_main_library` string resource. For your own app, copy `platform/android` and change three things: the `wbApps` table (target, application id, label), the `externalNativeBuild` path (your `CMakeLists.txt`), and the arguments.
-- SDL's Java glue is not vendored. The Gradle task `fetchSdl` runs `cmake -P tools/mobile/fetch_sdl.cmake` before every build. It downloads the pinned SDL 3.4.18 tarball, checks its SHA256, and extracts it into `app/build/sdl/SDL3`. The CMake build takes SDL's C code from that same tree (`FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3`), so the C and Java halves always match. `SDLActivity` refuses a mismatch at run time. **`fetchSdl` runs the `cmake` on your `PATH`, which must be CMake 3.28 or later.** This is separate from `cmake.dir`, which runs the native build.
+- The activity is `org.widgetbox.app.WidgetBoxActivity`, a 4-line subclass of SDL's `SDLActivity` that loads the library named by the `wb_main_library` string resource.
+- SDL's Java glue is not vendored. The Gradle task `fetchSdl` runs `cmake -P tools/mobile/fetch_sdl.cmake` before every build. It downloads the pinned SDL 3.4.18 tarball, checks its SHA256, and extracts it into `app/build/sdl/SDL3`. The CMake build takes SDL's C code from that same tree (`FETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3`), so the C and Java halves always match. `SDLActivity` refuses a mismatch at run time. **`fetchSdl` runs the `cmake` on your `PATH`, which must be CMake 3.28 or later.** This is separate from `cmake.dir`, which runs the native build and must be CMake 3.30 or later.
+
+**Your own Android app.** On Android, WidgetBox must be added to your build as source (`add_subdirectory`, or FetchContent of the WidgetBox repository), not through `find_package`: the app's SDL C code must be built from the same fetched tree as SDL's Java glue, which only the source build can be pointed at. Then copy `platform/android` (including `app/src/main/java/org/widgetbox/app/WidgetBoxActivity.java`, the manifest and the resources) and edit `app/build.gradle`:
+
+1. `wbApps`: your target, application id and label, and the `wb.app` default.
+2. `repoRoot`: the WidgetBox source tree (for example a submodule at `third_party/WidgetBox`), not `../..`. `fetchSdl` runs `<repoRoot>/tools/mobile/fetch_sdl.cmake`, which reads the SDL pin from `<repoRoot>/cmake/WidgetBoxSDL3Pin.cmake`; neither file exists in your repository.
+3. `externalNativeBuild.cmake.path`: your `CMakeLists.txt`, which adds WidgetBox as source and calls `wb_add_app`.
+4. The CMake arguments: keep `-DANDROID_STL=c++_static`, `-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON` and `-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=${sdlDir}`. Drop WidgetBox's own build options (`WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_MOBILE_SMOKE`, `WIDGETBOX_INSTALL`); they default to OFF when WidgetBox is not the top-level project.
+5. `local.properties` (`sdk.dir`, `cmake.dir`) and `-Pwb.cmakeVersion`, as below.
 
 `platform/android/local.properties` is git-ignored. It holds `sdk.dir` (the SDK) and `cmake.dir` (the directory that contains `bin/cmake`). Build an APK with:
 
@@ -70,7 +80,8 @@ The APK is `platform/android/app/build/outputs/apk/debug/app-debug.apk`. `cmake 
 
 ```sh
 cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+  -DWIDGETBOX_BUILD_TESTS=OFF -DWIDGETBOX_INSTALL=OFF
 cmake --build build-ios --config Debug --target widgetbox_hello_world -- -sdk iphonesimulator
 ```
 
@@ -100,7 +111,7 @@ app.onLifecycle([&](wb::Lifecycle e) {
 The rules:
 
 - **Save your state in `onLifecycle(DidEnterBackground)`.** After that the OS may kill the process without another event. `Terminating` is not guaranteed to arrive. On Android the activity can also be destroyed and the app ended for configuration changes (below).
-- `onLifecycle` runs on the UI thread, inside SDL's event watch, holding SDL's watch lock. **It must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
+- `onLifecycle` runs on the UI thread. On the synchronous path (the event arrives while the App is idle on its UI thread, as on devices) it runs inside SDL's event watch, holding SDL's watch lock; an event deferred to `iterate()` runs it from the loop instead. **It must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
 - While suspended, no frame is rendered or counted (`frameCount()`), and device-loss recovery waits for the foreground.
 - `LowMemory` is only forwarded. Trimming caches is up to you (Layer 4 adds it).
 - An event raised while the App is busy, or on another thread, pauses the renderer at once and is applied at the end of that `iterate()` or at the start of the next one. App never calls the Context from another thread.
@@ -109,7 +120,7 @@ The rules:
 
 1. `onPause` arrives first, which the App sees as `DidEnterBackground`.
 2. `onDestroy` sends `SDL_EVENT_QUIT` and `Terminating`, then waits up to 1 s for `main` to return.
-3. The new activity's `onCreate` finds that SDL's `main` has finished and calls `System.exit(0)`.
+3. The new activity's `onCreate` sees that an SDL activity was already created (or that SDL's `main` has finished) and, because re-creation is not allowed (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` is unset), calls `System.exit(0)`.
 
 The user sees the app close. The state you saved on `DidEnterBackground` is what survives. (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` and adding `density` to `configChanges` are follow-ups. Neither is used today.)
 

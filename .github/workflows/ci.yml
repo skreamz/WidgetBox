@@ -234,7 +234,8 @@ jobs:
             echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
             echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/30.0.16248370"
           } >> "$GITHUB_ENV"
-      # (yes || true): under pipefail, yes's SIGPIPE would otherwise fail the step.
+      # The default run shell is bash -e without pipefail, so the pipeline's status is sdkmanager's.
+      # (yes || true) keeps it so if pipefail is ever enabled (yes then exits on SIGPIPE).
       - name: Install the SDK packages, the emulator image and Ninja
         run: |
           ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
@@ -258,12 +259,19 @@ jobs:
           ADB=$ANDROID_SDK_ROOT/platform-tools/adb
           test -x "$ADB"
           cmake -DJOB=android -P tools/ci/run.cmake
-      # The smoke script killed its emulator: adb must report emulator-5580 as not found.
+      # The smoke script killed its emulator: nothing listens on its console or adb port, and adb
+      # reports emulator-5580 as not found.
       - name: Check the emulator is gone
         run: |
           ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
           ADB=$ANDROID_SDK_ROOT/platform-tools/adb
           test -x "$ADB"
+          for port in 5580 5581; do
+            if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+              echo "port $port is still in use"
+              exit 1
+            fi
+          done
           if out=$("$ADB" -s emulator-5580 get-state 2>&1); then
             echo "emulator-5580 is still up ($out)"
             exit 1

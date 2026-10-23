@@ -45,10 +45,10 @@ Three runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/exampl
 
 ## Phones
 
-The same app runs on Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Requirements:
+The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Android is verified on an API 33 emulator; iOS is built and run only by CI and is not yet verified. Requirements:
 
-- **Android:** an Android SDK with NDK r30 (`30.0.16248370`), platform `android-36`, JDK 17, Ninja and CMake 3.28+ on `PATH`.
-- **iOS:** macOS with Xcode.
+- **Android:** an Android SDK with NDK r30 (`30.0.16248370`), platform `android-36`, JDK 17, Ninja, CMake 3.28+ on `PATH`, and CMake 3.30+ as `cmake.dir`. Add WidgetBox as source (`add_subdirectory` or FetchContent), not with `find_package`.
+- **iOS:** macOS with Xcode and CMake 3.30+.
 
 Include `<widgetbox/main.hpp>` in the file that defines `main` (it makes `main` SDL's entry point on phones), and build the app with `wb_add_app` instead of `add_executable`:
 
@@ -77,7 +77,7 @@ platform/android/gradlew -p platform/android assembleDebug \
 And for the iOS simulator:
 
 ```sh
-cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DWIDGETBOX_BUILD_TESTS=OFF -DWIDGETBOX_INSTALL=OFF
 cmake --build build-ios --config Debug --target widgetbox_hello_world -- -sdk iphonesimulator
 ```
 
