@@ -148,6 +148,83 @@ TEST_CASE("corrupt, truncated, empty and oversized inputs give nullopt") {
     CHECK_FALSE(wb::decodeImage(svg, 3000));  // 24000 px a side
 }
 
+TEST_CASE("an SVG prologue of a comment or a DOCTYPE still marks SVG") {
+    const auto comment = wb::decodeImage(bytesOf(
+        "<!-- an icon -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">"
+        "<rect width=\"4\" height=\"4\" fill=\"#FF0000\"/></svg>"));
+    REQUIRE(comment);
+    CHECK(comment->width == 4);
+    CHECK(pixel(*comment, 2, 2) == Rgba{255, 0, 0, 255});
+    const auto doctype = wb::decodeImage(bytesOf(
+        "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">"
+        "<rect width=\"4\" height=\"4\" fill=\"#FF0000\"/></svg>"));
+    REQUIRE(doctype);
+    CHECK(doctype->width == 4);
+    CHECK(pixel(*doctype, 2, 2) == Rgba{255, 0, 0, 255});
+}
+
+TEST_CASE("an SVG whose rasterising work is unbounded gives nullopt") {
+    // 50 000 dashes on one 30 px image (several seconds unchecked).
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M0 0 L1000 0\" stroke=\"#000\" stroke-width=\"2\" "
+        "stroke-dasharray=\"0.01,0.01\"/></svg>")));
+    // Dashes far from the origin: below the coordinates' float precision a dash never advances
+    // (a hang unchecked).
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M9999991 1 L29 3 Z\" fill=\"#f00\" stroke=\"#0f0\" "
+        "stroke-width=\"2\" stroke-dasharray=\"1,2\"/></svg>")));
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M1000000 1 L1000010 1\" stroke=\"#0f0\" "
+        "stroke-dasharray=\"0.01,0.01\"/></svg>")));
+    // Beyond 1e6 px the rasteriser's fixed-point edge x overflows int (found by fuzzing).
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M2500000 1 L29 3 L5 29 Z\" fill=\"#f00\"/></svg>")));
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M200000 1 L29 3 L5 29 Z\" fill=\"#f00\"/></svg>"), 10));
+    CHECK(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M900000 1 L29 3 L5 29 Z\" fill=\"#f00\"/></svg>")));
+    // Coordinates beyond 1e7.
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M0 0 L20000000 0 L0 5 Z\" fill=\"#f00\"/></svg>")));
+    // A stroke too wide to divide its round joins.
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg width=\"30\" height=\"30\"><path d=\"M0 0 L10 10\" stroke=\"#f00\" stroke-width=\"10000000\" "
+        "stroke-linejoin=\"round\" stroke-linecap=\"round\"/></svg>")));
+    // More than a million path points.
+    std::string many = "<svg width=\"30\" height=\"30\"><path fill=\"#f00\" d=\"M0 0";
+    for (int i = 0; i < 400000; ++i) many += (i & 1) ? " L0 0" : " L1 1";
+    many += "\"/></svg>";
+    CHECK_FALSE(wb::decodeImage(bytesOf(many)));
+
+    // Ordinary dashes and strokes still draw.
+    const auto dashed = wb::decodeImage(bytesOf(
+        "<svg width=\"8\" height=\"8\"><path d=\"M0 4 L8 4\" stroke=\"#0000FF\" stroke-width=\"8\" "
+        "stroke-dasharray=\"2,2\"/></svg>"));
+    REQUIRE(dashed);
+    CHECK(pixel(*dashed, 1, 4) == Rgba{0, 0, 255, 255});
+    CHECK(pixel(*dashed, 3, 4)[3] == 0);
+}
+
+TEST_CASE("a PNG with an empty IDAT chunk decodes") {
+    // Valid PNG, but stb would memcpy zero bytes into a null buffer (UBSan: nonnull-attribute).
+    const auto img = wb::decodeImage(readAsset("empty-idat.png"));
+    REQUIRE(img);
+    CHECK(img->width == 1);
+    CHECK(pixel(*img, 0, 0) == Rgba{255, 0, 0, 255});
+
+    // An empty IDAT whose CRC is cut off (found by fuzzing): truncated, nullopt, no copy to null.
+    auto cut = readAsset("empty-idat.png");
+    cut.resize(8 + 25 + 8);  // signature, IHDR, then the empty IDAT's header alone
+    CHECK_FALSE(wb::decodeImage(cut));
+}
+
+TEST_CASE("a PNG that inflates past its own pixel size gives nullopt") {
+    // 1x1, but its 8 KB of zlib data inflates to 8 MiB.
+    CHECK_FALSE(wb::decodeImage(readAsset("zbomb.png")));
+    CHECK(wb::decodeImage(readAsset("quadrants.png")));
+}
+
 TEST_CASE("an ImageAsset registers a texture and destroys it with itself") {
     wb::Context ctx;
     const auto img = wb::decodeImage(readAsset("quadrants.png"));

@@ -20,12 +20,17 @@ struct DecodedImage {
     std::vector<std::byte> rgba;
 };
 
-// Decodes PNG, JPEG or SVG from memory. Input whose first non-space bytes are "<svg" or "<?xml"
-// is SVG: it is parsed in px at 96 dpi and rasterised to ceil(w * svgScale) x ceil(h * svgScale)
-// pixels. Anything else is PNG or JPEG, and svgScale is ignored. Returns nullopt for empty,
-// corrupt or truncated input, an SVG without a positive size, a svgScale that is not a positive
-// finite number, or a result wider or taller than 16384 px or larger than 64 M px. Reads no
-// files.
+// Decodes PNG, JPEG or SVG from memory. Input whose first byte after an optional UTF-8 byte
+// order mark and white space is '<' is SVG (with or without an XML declaration, comment or
+// DOCTYPE): it is parsed in px at 96 dpi and rasterised to ceil(w * svgScale) x
+// ceil(h * svgScale) pixels. Anything else is PNG or JPEG, and svgScale is ignored. Returns
+// nullopt for empty, corrupt or truncated input, an SVG without a positive size, a svgScale that
+// is not a positive finite number, or a result wider or taller than 16384 px or larger than
+// 64 M px. Hostile input is bounded too: a PNG or JPEG may not need more than about 24 bytes per
+// pixel while decoding (a zlib bomb gives nullopt), and an SVG whose rasterising work is
+// unbounded gives nullopt (coordinates beyond 1e7, or 1e6 px once scaled, more than 1 M path points or 10 000 dashes,
+// a stroke wider than 4096 px, dashes too fine for their coordinates, or too many edges). Reads
+// no files.
 std::optional<DecodedImage> decodeImage(std::span<const std::byte> data, float svgScale = 1);
 
 // A host's own image loading: decodes the image at `path` (any path scheme the host knows), or
@@ -64,7 +69,8 @@ private:
 };
 
 // decodeImage, then an ImageAsset. An SVG is rasterised at svgScale pixels per unit, which is
-// also its pixelsPerUnit, so its size() is the SVG's own size; PNG and JPEG are 1 pixel per unit.
+// also its pixelsPerUnit, so its size() is the SVG's own size rounded up to whole pixels:
+// ceil(w * svgScale) / svgScale. PNG and JPEG are 1 pixel per unit.
 // Returns nullopt when decoding or the upload fails.
 std::optional<ImageAsset> loadImage(Context& ctx, std::span<const std::byte> data, float svgScale = 1);
 

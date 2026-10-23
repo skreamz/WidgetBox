@@ -75,6 +75,9 @@ foreach(_wb_pin IN ITEMS
   string(REPLACE "=" ";" _wb_pin "${_wb_pin}")
   list(GET _wb_pin 0 _wb_pin_file)
   list(GET _wb_pin 1 _wb_pin_hash)
+  # Re-run this check (re-configure) whenever the file changes.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/${_wb_pin_file}")
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/${_wb_pin_file}" _wb_h)
   if(NOT _wb_h STREQUAL _wb_pin_hash)
     message(FATAL_ERROR "third_party/${_wb_pin_file}: SHA256 ${_wb_h} does not match the pin ${_wb_pin_hash}")
