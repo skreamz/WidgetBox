@@ -1,9 +1,13 @@
+#include "widgetbox/widgets.hpp"
+
 #include <algorithm>
 #include <array>
+#include <optional>
+#include <vector>
 
 #include "widget_text.hpp"
+#include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
-#include "widgetbox/widgets.hpp"
 
 namespace wb {
 
@@ -64,27 +68,34 @@ void Checkbox::paintIndicator(Painter& p, Rect box, const Style& part) {
 
 Radio::Radio(std::string text, bool checked) : Toggle(std::move(text)) { setCheckedState(checked); }
 
-Radio* Radio::checkedSibling() const {
-    if (!parent()) return nullptr;
+std::vector<Radio*> Radio::checkedSiblings() const {
+    std::vector<Radio*> out;
+    if (!parent()) return out;
     for (const auto& c : parent()->children())
-        if (auto* r = dynamic_cast<Radio*>(c.get()); r && r != this && r->checked()) return r;
-    return nullptr;
+        if (auto* r = dynamic_cast<Radio*>(c.get()); r && r != this && r->checked()) out.push_back(r);
+    return out;
 }
 
 Radio& Radio::setChecked(bool on) {
     if (on)
-        if (Radio* other = checkedSibling()) other->setCheckedState(false);
+        for (Radio* other : checkedSiblings()) other->setCheckedState(false);
     setCheckedState(on);
     return *this;
 }
 
 void Radio::activate() {
     if (checked()) return;
-    Radio* other = checkedSibling();
-    if (other) other->setCheckedState(false);
+    // Handlers may remove radios: the removals wait for this scope, so the pointers stay valid.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    const std::vector<Radio*> others = checkedSiblings();
+    for (Radio* other : others) other->setCheckedState(false);
     setCheckedState(true);
-    if (other) other->toggled.emit(false);
-    toggled.emit(true);
+    // A handler may check a radio again (unchecking this one): each signal reports the state
+    // as it still is when its turn comes.
+    for (Radio* other : others)
+        if (!other->checked()) other->toggled.emit(false);
+    if (checked()) toggled.emit(true);
 }
 
 void Radio::paintIndicator(Painter& p, Rect box, const Style& part) {

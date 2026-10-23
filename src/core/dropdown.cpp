@@ -55,7 +55,8 @@ public:
 
     // In the list:
     // - Up/Down and the D-pad move focus to the previous or next item; Home/End to the first or
-    //   last; PageUp/PageDown by a viewport of items. All are consumed, also at the ends.
+    //   last; PageUp/PageDown by a viewport of items. Hidden and disabled items are skipped. All
+    //   are consumed, also at the ends.
     // - Tab, Left/Right and D-pad left/right close the list (focus returns to the Dropdown) and
     //   are not consumed, so the built-in navigation moves on from the Dropdown.
     bool handleEvent(const Event& e) override {
@@ -72,10 +73,22 @@ public:
         const auto n = static_cast<int>(kids.size());
         int i = 0;
         while (i < n && kids[static_cast<std::size_t>(i)].get() != this) ++i;
-        int target = std::clamp(step != 0 ? i + step : i + *jump, 0, n - 1);
+        const int target = std::clamp(step != 0 ? i + step : i + *jump, 0, n - 1);
         if (target == i) return true;
-        Widget* next = kids[static_cast<std::size_t>(target)].get();
-        if (!next->visible() || !next->enabled() || !next->focusable()) return true;
+        // Hidden and disabled items are skipped: the first available item at or past the
+        // target (moving away from this one), else the available one nearest before it.
+        auto available = [&](int k) {
+            const Widget* w = kids[static_cast<std::size_t>(k)].get();
+            return w->visible() && w->enabled() && w->focusable();
+        };
+        const int dir = target > i ? 1 : -1;
+        int pick = -1;
+        for (int k = target; k >= 0 && k < n && pick < 0; k += dir)
+            if (available(k)) pick = k;
+        for (int k = target - dir; k != i && pick < 0; k -= dir)
+            if (available(k)) pick = k;
+        if (pick < 0) return true;
+        Widget* next = kids[static_cast<std::size_t>(pick)].get();
         next->focus();  // focus handlers are user code: read nothing from kids after this
         if (next->hasFocus()) next->scrollIntoView();
         return true;

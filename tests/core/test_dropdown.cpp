@@ -553,16 +553,70 @@ TEST_CASE("Tab and Left/Right in an open list close it and navigate on from the 
         key(f.ctx, f.win, wb::Key::Tab);
         CHECK(after.hasFocus());
     }
-    SUBCASE("Right") {
-        key(f.ctx, f.win, wb::Key::Right);
-        CHECK_FALSE(f.item(0).hasFocus());
-    }
-    SUBCASE("D-pad left") {
-        pad(f.ctx, f.win, wb::GamepadButton::DPadLeft);
-        CHECK_FALSE(f.item(0).hasFocus());
-    }
     CHECK_FALSE(f.dd.isOpen());
     CHECK(f.changes.empty());
+}
+
+TEST_CASE("Right and D-pad left in an open list move focus to the Dropdown's neighbours") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{600, 300}});
+    auto& row = win.root().add<wb::Row>();
+    row.layout().crossAlign = wb::Align::Start;
+    auto& left = row.add<wb::Button>("left");
+    auto& dd = row.add<wb::Dropdown>(std::vector<std::string>{"alpha", "beta"});
+    auto& right = row.add<wb::Button>("right");
+    for (wb::Widget* w : {static_cast<wb::Widget*>(&left), static_cast<wb::Widget*>(&dd),
+                          static_cast<wb::Widget*>(&right)})
+        w->layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    auto openFromKeyboard = [&] {
+        dd.focus();
+        key(ctx, win, wb::Key::Enter);
+        REQUIRE(dd.isOpen());
+        REQUIRE_FALSE(dd.hasFocus());
+    };
+    openFromKeyboard();
+    key(ctx, win, wb::Key::Right);
+    CHECK_FALSE(dd.isOpen());
+    CHECK(right.hasFocus());
+    openFromKeyboard();
+    pad(ctx, win, wb::GamepadButton::DPadLeft);
+    CHECK_FALSE(dd.isOpen());
+    CHECK(left.hasFocus());
+    openFromKeyboard();
+    pad(ctx, win, wb::GamepadButton::DPadRight);
+    CHECK(right.hasFocus());
+    openFromKeyboard();
+    key(ctx, win, wb::Key::Left);
+    CHECK(left.hasFocus());
+}
+
+TEST_CASE("Up, Down, Home, End and PageDown skip disabled and hidden items") {
+    Fixture f(names(8));
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(f.item(0).hasFocus());
+    f.item(1).setEnabled(false);
+    f.item(2).setVisible(false);
+    f.item(6).setEnabled(false);
+    f.item(7).setVisible(false);
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.item(3).hasFocus());
+    key(f.ctx, f.win, wb::Key::Up);
+    CHECK(f.item(0).hasFocus());
+    key(f.ctx, f.win, wb::Key::End);
+    CHECK(f.item(5).hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);  // nothing further: stays, consumed
+    CHECK(f.item(5).hasFocus());
+    f.item(0).setEnabled(false);
+    key(f.ctx, f.win, wb::Key::Home);
+    CHECK(f.item(3).hasFocus());
+    key(f.ctx, f.win, wb::Key::PageDown);  // the page target, or the nearest before it
+    CHECK(f.item(5).hasFocus());
+    pad(f.ctx, f.win, wb::GamepadButton::DPadUp);
+    CHECK(f.item(4).hasFocus());
+    CHECK(f.dd.isOpen());
 }
 
 TEST_CASE("Home, End, PageUp and PageDown move focus within the list") {

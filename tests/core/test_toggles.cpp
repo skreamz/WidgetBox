@@ -165,3 +165,64 @@ TEST_CASE("a Checkbox that removes its panel from toggled is safe") {
     ctx.update(0);
     (void)ctx.paintWindow(w);
 }
+
+TEST_CASE("Enter toggles a focused Checkbox and checks a focused Radio") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& cb = row.add<wb::Checkbox>("c");
+    auto& r = row.add<wb::Radio>("r");
+    ctx.update(0);
+    auto enter = [&] {
+        ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Enter, true});
+        ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Enter, false});
+        ctx.update(0);
+    };
+    cb.focus();
+    enter();
+    CHECK(cb.checked());
+    r.focus();
+    enter();
+    CHECK(r.checked());
+}
+
+TEST_CASE("checking a Radio unchecks every checked sibling, constructor-checked ones included") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Radio>("a", true);
+    auto& b = row.add<wb::Radio>("b", true);  // the constructor cannot see `a`: two are checked
+    auto& c = row.add<wb::Radio>("c");
+    std::vector<char> off;
+    a.onToggle([&](bool v) { if (!v) off.push_back('a'); });
+    b.onToggle([&](bool v) { if (!v) off.push_back('b'); });
+    ctx.update(0);
+    REQUIRE(a.checked());
+    REQUIRE(b.checked());
+    click(ctx, w, centre(c));
+    CHECK(c.checked());
+    CHECK_FALSE(a.checked());
+    CHECK_FALSE(b.checked());
+    CHECK(off == std::vector<char>{'a', 'b'});
+    // setChecked repairs a group the same way.
+    auto& d = row.add<wb::Radio>("d", true);
+    REQUIRE(c.checked());
+    a.setChecked(true);
+    CHECK(a.checked());
+    CHECK_FALSE(c.checked());
+    CHECK_FALSE(d.checked());
+}
+
+TEST_CASE("a Radio does not report toggled(true) when a handler unchecked it again") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Radio>("a", true);
+    auto& b = row.add<wb::Radio>("b");
+    std::vector<bool> bSeen;
+    // a's toggled(false) handler checks a again, which unchecks b.
+    a.onToggle([&](bool v) { if (!v) a.setChecked(true); });
+    b.onToggle([&](bool v) { bSeen.push_back(v); });
+    ctx.update(0);
+    click(ctx, w, centre(b));
+    CHECK(a.checked());
+    CHECK_FALSE(b.checked());
+    CHECK(bSeen.empty());
+}

@@ -139,11 +139,15 @@ protected:
 };
 
 // As Checkbox, in a group of the Radio siblings under the same parent: at most one is checked.
-// Checking one unchecks the others. Activating a checked Radio does nothing.
+// Checking one unchecks the others. Activating a checked Radio does nothing. Arrow keys move
+// focus spatially, as for any widget (arrow-key selection within a group is Layer 2).
 class Radio : public detail::Toggle {
 public:
+    // `checked` is applied before the radio has siblings, so it unchecks nothing: adding a
+    // second constructor-checked radio leaves two checked until one is activated or
+    // setChecked(true), which uncheck every other checked sibling.
     explicit Radio(std::string text, bool checked = false);
-    // Sets the Checked state, unchecking the checked sibling when turning on; emits nothing.
+    // Sets the Checked state, unchecking every checked sibling when turning on; emits nothing.
     Radio& setChecked(bool on);
     Radio& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
@@ -151,13 +155,15 @@ public:
     Role role() const override { return Role::Radio; }
 
 protected:
-    // Checks this radio, emitting toggled(false) on the sibling it unchecked, then toggled(true).
+    // Checks this radio and unchecks every checked sibling, then emits toggled(false) on each
+    // sibling still unchecked and toggled(true) if this one is still checked (a handler may
+    // have changed them).
     void activate() override;
     void paintIndicator(Painter& p, Rect box, const Style& part) override;
 
 private:
-    // The checked Radio sibling other than this one, or null.
-    Radio* checkedSibling() const;
+    // The checked Radio siblings other than this one.
+    std::vector<Radio*> checkedSiblings() const;
 };
 
 // Empty space. Spacer() takes the free space in a Row or Column (layout().stretch = 1) and
@@ -304,8 +310,8 @@ private:
 // per entry. The list scrolls to show the selected item. When it was opened from the keyboard
 // or a gamepad (Window::focusVisible()), focus moves to the selected item (or the first);
 // otherwise Up/Down (or the D-pad) on the Dropdown move it there. In the list, Up/Down and the
-// D-pad move focus between the items, scrolling the new one into view, and are always
-// consumed. Enter, Space, gamepad A or a click choose an item: it is selected, the list closes,
+// D-pad move focus between the items (skipping hidden and disabled ones), scrolling the new one
+// into view, and are always consumed. Enter, Space, gamepad A or a click choose an item: it is selected, the list closes,
 // the Dropdown takes focus, and `changed` is emitted when the index differs. Escape, gamepad B,
 // Back or a press outside close the list without changing anything.
 //
