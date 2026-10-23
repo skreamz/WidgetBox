@@ -8,6 +8,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/image.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/popup.hpp"

@@ -1,0 +1,222 @@
+#include <doctest/doctest.h>
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/image.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/widgets.hpp"
+
+// A host that links its own nanosvg and stb_image beside WidgetBox. These are the C-linkage
+// symbols an unwrapped copy of either library would define. If widgetbox_core exported any of
+// them, linking this executable (which pulls in image_decode.cpp through decodeImage) would fail
+// with a duplicate definition. The host's copies must also stay the ones the host calls.
+extern "C" {
+struct NSVGimage;
+struct NSVGrasterizer;
+struct NSVGpath;
+NSVGimage* nsvgParse(char* input, const char* units, float dpi);
+NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi);
+NSVGpath* nsvgDuplicatePath(NSVGpath* p);
+void nsvgDelete(NSVGimage* image);
+NSVGrasterizer* nsvgCreateRasterizer();
+void nsvgRasterize(NSVGrasterizer* r, NSVGimage* image, float tx, float ty, float scale, unsigned char* dst,
+                   int w, int h, int stride);
+void nsvgDeleteRasterizer(NSVGrasterizer* r);
+unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* comp,
+                                     int req_comp);
+int stbi_info_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* comp);
+void stbi_image_free(void* retval_from_stbi_load);
+}
+
+namespace {
+int hostCalls = 0;
+}  // namespace
+
+extern "C" {
+NSVGimage* nsvgParse(char*, const char*, float) { ++hostCalls; return nullptr; }
+NSVGimage* nsvgParseFromFile(const char*, const char*, float) { ++hostCalls; return nullptr; }
+NSVGpath* nsvgDuplicatePath(NSVGpath*) { ++hostCalls; return nullptr; }
+void nsvgDelete(NSVGimage*) { ++hostCalls; }
+NSVGrasterizer* nsvgCreateRasterizer() { ++hostCalls; return nullptr; }
+void nsvgRasterize(NSVGrasterizer*, NSVGimage*, float, float, float, unsigned char*, int, int, int) { ++hostCalls; }
+void nsvgDeleteRasterizer(NSVGrasterizer*) { ++hostCalls; }
+unsigned char* stbi_load_from_memory(const unsigned char*, int, int*, int*, int*, int) { ++hostCalls; return nullptr; }
+int stbi_info_from_memory(const unsigned char*, int, int*, int*, int*) { ++hostCalls; return 0; }
+void stbi_image_free(void*) { ++hostCalls; }
+}
+
+namespace {
+
+std::vector<std::byte> readAsset(std::string_view name) {
+    std::ifstream in(std::string(WB_TEST_ASSETS_DIR) + "/" + std::string(name), std::ios::binary);
+    REQUIRE_MESSAGE(in.good(), "cannot open test asset " << name);
+    const std::string s{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const auto b = std::as_bytes(std::span(s));
+    return {b.begin(), b.end()};
+}
+
+std::vector<std::byte> bytesOf(std::string_view s) {
+    const auto b = std::as_bytes(std::span(s));
+    return {b.begin(), b.end()};
+}
+
+using Rgba = std::array<int, 4>;
+
+Rgba pixel(const wb::DecodedImage& img, int x, int y) {
+    const auto i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(img.width) + static_cast<std::size_t>(x)) * 4;
+    return {std::to_integer<int>(img.rgba[i]), std::to_integer<int>(img.rgba[i + 1]),
+            std::to_integer<int>(img.rgba[i + 2]), std::to_integer<int>(img.rgba[i + 3])};
+}
+
+}  // namespace
+
+TEST_CASE("a PNG decodes to straight-alpha RGBA in row order") {
+    const auto img = wb::decodeImage(readAsset("quadrants.png"));
+    REQUIRE(img);
+    CHECK(img->width == 4);
+    CHECK(img->height == 4);
+    REQUIRE(img->rgba.size() == 4u * 4u * 4u);
+    CHECK(pixel(*img, 0, 0) == Rgba{255, 0, 0, 255});
+    CHECK(pixel(*img, 3, 0) == Rgba{0, 255, 0, 255});
+    CHECK(pixel(*img, 0, 3) == Rgba{0, 0, 255, 255});
+    CHECK(pixel(*img, 3, 3) == Rgba{255, 255, 255, 128});
+}
+
+TEST_CASE("an SVG rasterises at its scale") {
+    const auto svg = readAsset("dot.svg");
+    const auto one = wb::decodeImage(svg);
+    REQUIRE(one);
+    CHECK(one->width == 8);
+    CHECK(one->height == 8);
+    CHECK(one->rgba.size() == 8u * 8u * 4u);
+    CHECK(pixel(*one, 4, 4) == Rgba{0, 255, 0, 255});
+
+    const auto big = wb::decodeImage(svg, 2.5f);
+    REQUIRE(big);
+    CHECK(big->width == 20);  // ceil(8 * 2.5)
+    CHECK(big->height == 20);
+    CHECK(pixel(*big, 10, 10) == Rgba{0, 255, 0, 255});
+
+    // Leading whitespace and an XML declaration still mark SVG.
+    const auto xml = wb::decodeImage(bytesOf(
+        "  \n<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"3\" height=\"2\">"
+        "<rect width=\"3\" height=\"2\" fill=\"#0000FF\"/></svg>"));
+    REQUIRE(xml);
+    CHECK(xml->width == 3);
+    CHECK(xml->height == 2);
+    CHECK(pixel(*xml, 1, 1) == Rgba{0, 0, 255, 255});
+}
+
+TEST_CASE("corrupt, truncated, empty and oversized inputs give nullopt") {
+    const auto png = readAsset("quadrants.png");
+    CHECK_FALSE(wb::decodeImage(bytesOf("this is not an image at all")));
+    CHECK_FALSE(wb::decodeImage(std::span(png).first(png.size() / 2)));
+    CHECK_FALSE(wb::decodeImage(std::span(png).first(8)));  // the signature alone
+    CHECK_FALSE(wb::decodeImage({}));
+    CHECK_FALSE(wb::decodeImage(bytesOf("   ")));
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20000\" height=\"8\">"
+        "<rect width=\"8\" height=\"8\" fill=\"#00FF00\"/></svg>")));
+    // 16384 a side passes the side limit, but not the 64 M px area limit.
+    CHECK_FALSE(wb::decodeImage(bytesOf(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16384\" height=\"16384\"></svg>")));
+    CHECK_FALSE(wb::decodeImage(bytesOf("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")));  // no size
+    CHECK_FALSE(wb::decodeImage(bytesOf("<svg")));
+
+    // A PNG header claiming 20000 px wide is refused before anything is allocated.
+    auto wide = png;
+    wide[16] = std::byte{0}, wide[17] = std::byte{0}, wide[18] = std::byte{0x4E}, wide[19] = std::byte{0x20};
+    CHECK_FALSE(wb::decodeImage(wide));
+
+    // A scale that is not a positive finite number.
+    const auto svg = readAsset("dot.svg");
+    CHECK_FALSE(wb::decodeImage(svg, 0));
+    CHECK_FALSE(wb::decodeImage(svg, -1));
+    CHECK_FALSE(wb::decodeImage(svg, std::nanf("")));
+    CHECK_FALSE(wb::decodeImage(svg, 3000));  // 24000 px a side
+}
+
+TEST_CASE("an ImageAsset registers a texture and destroys it with itself") {
+    wb::Context ctx;
+    const auto img = wb::decodeImage(readAsset("quadrants.png"));
+    REQUIRE(img);
+    const std::size_t before = wb::test::registeredTextures(ctx);
+    {
+        wb::ImageAsset a(ctx, *img, 2);
+        CHECK(a);
+        CHECK(a.texture() != wb::TextureId::Invalid);
+        CHECK(wb::test::registeredTextures(ctx) == before + 1);
+        CHECK(a.pixelSize() == wb::Size{4, 4});
+        CHECK(a.size() == wb::Size{2, 2});
+
+        // Moving hands the texture over: the moved-from asset destroys nothing.
+        const wb::TextureId id = a.texture();
+        wb::ImageAsset b(std::move(a));
+        CHECK(b.texture() == id);
+        CHECK_FALSE(a);  // NOLINT(bugprone-use-after-move)
+        CHECK(wb::test::registeredTextures(ctx) == before + 1);
+        wb::ImageAsset c;
+        CHECK_FALSE(c);
+        CHECK(c.texture() == wb::TextureId::Invalid);
+        c = std::move(b);
+        CHECK(c.texture() == id);
+        CHECK(wb::test::registeredTextures(ctx) == before + 1);
+    }
+    CHECK(wb::test::registeredTextures(ctx) == before);
+
+    // Assigning over a live asset destroys its old texture.
+    {
+        wb::ImageAsset a(ctx, *img), b(ctx, *img);
+        CHECK(wb::test::registeredTextures(ctx) == before + 2);
+        a = std::move(b);
+        CHECK(wb::test::registeredTextures(ctx) == before + 1);
+    }
+    CHECK(wb::test::registeredTextures(ctx) == before);
+
+    // An empty image registers nothing.
+    const wb::ImageAsset none(ctx, wb::DecodedImage{});
+    CHECK_FALSE(none);
+    CHECK(wb::test::registeredTextures(ctx) == before);
+}
+
+TEST_CASE("an Image built from an asset measures the asset's layout size") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{100, 100}});
+    auto asset = wb::loadImage(ctx, readAsset("dot.svg"), 2);
+    REQUIRE(asset);
+    CHECK(asset->pixelSize() == wb::Size{16, 16});
+    CHECK(asset->size() == wb::Size{8, 8});
+    auto& image = w.root().add<wb::Canvas>().add<wb::Image>(*asset);
+    ctx.update(0);
+    CHECK(image.texture() == asset->texture());
+    CHECK(image.bounds().w == doctest::Approx(8));
+    CHECK(image.bounds().h == doctest::Approx(8));
+
+    // A raster image is one pixel per unit, whatever the scale.
+    auto png = wb::loadImage(ctx, readAsset("quadrants.png"), 2);
+    REQUIRE(png);
+    CHECK(png->size() == wb::Size{4, 4});
+    CHECK_FALSE(wb::loadImage(ctx, bytesOf("junk")));
+}
+
+TEST_CASE("a host's own nanosvg and stb_image link beside widgetbox core") {
+    hostCalls = 0;
+    std::string text = "<svg/>";
+    CHECK(nsvgParse(text.data(), "px", 96) == nullptr);  // the host's copy
+    CHECK(hostCalls == 1);
+    CHECK(wb::decodeImage(readAsset("dot.svg")));
+    CHECK(wb::decodeImage(readAsset("quadrants.png")));
+    CHECK(hostCalls == 1);  // WidgetBox never calls the host's copies
+}
