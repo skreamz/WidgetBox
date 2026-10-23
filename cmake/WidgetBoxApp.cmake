@@ -102,6 +102,17 @@ function(_wb_app_short_version out target version)
   set(${out} "${_wb_short}" PARENT_SCOPE)
 endfunction()
 
+# The default VERSION: the calling project's PROJECT_VERSION, or 1.0 when it is undefined (a
+# project() without VERSION) or empty. DEFINED first: if() would otherwise compare an undefined
+# variable's name.
+function(_wb_app_default_version out)
+  if(DEFINED PROJECT_VERSION AND NOT PROJECT_VERSION STREQUAL "")
+    set(${out} "${PROJECT_VERSION}" PARENT_SCOPE)
+  else()
+    set(${out} 1.0 PARENT_SCOPE)
+  endif()
+endfunction()
+
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
   cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION"
@@ -120,11 +131,7 @@ function(wb_add_app target)
     set(_wb_DISPLAY_NAME "${target}")
   endif()
   if(NOT DEFINED _wb_VERSION OR _wb_VERSION STREQUAL "")
-    if(NOT PROJECT_VERSION STREQUAL "")
-      set(_wb_VERSION "${PROJECT_VERSION}")
-    else()
-      set(_wb_VERSION 1.0)
-    endif()
+    _wb_app_default_version(_wb_VERSION)
   endif()
   _wb_app_short_version(_wb_short_version "${target}" "${_wb_VERSION}")
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
