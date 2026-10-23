@@ -32,6 +32,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/themes_builtin.cpp
   src/core/mono_test_font.cpp
   src/core/text_layout.cpp
+  src/core/toggles.cpp
   src/core/widgets.cpp
   src/core/widget_text.cpp
   src/core/render.cpp

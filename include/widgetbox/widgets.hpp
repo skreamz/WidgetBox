@@ -1,6 +1,8 @@
 #pragma once
 
 #include <functional>
+#include <span>
+#include <string_view>
 #include <string>
 #include <utility>
 
@@ -82,6 +84,72 @@ protected:
 private:
     std::string text_;
     Rect textBox_{};  // where the text is drawn, set by arrange
+};
+
+namespace detail {
+// Shared by Checkbox and Radio: a 16x16 indicator (the part "indicator"), an 8 gap, then the text
+// drawn by the widget in style().foreground.
+class Toggle : public Widget {
+public:
+    bool checked() const { return (state() & Checked) != 0; }
+    const std::string& text() const { return text_; }
+    // {16 + 8 + text width, max(16, text height)} plus the padding.
+    Size measure(Size available) override;
+    bool focusable() const override { return true; }
+
+    // Fires with the new value when the user toggles it (not from setChecked).
+    Signal<bool> toggled;
+
+protected:
+    explicit Toggle(std::string text) : text_(std::move(text)) {}
+    void setTextImpl(std::string t);
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+    // Draws the indicator's shape in `box` from the part style; checked marks are drawn after it.
+    virtual void paintIndicator(Painter& p, Rect box, const Style& part) = 0;
+
+private:
+    std::string text_;
+};
+}  // namespace detail
+
+// A labelled two-state box. Clicking, Space, Enter or gamepad A flips it and emits toggled.
+class Checkbox : public detail::Toggle {
+public:
+    explicit Checkbox(std::string text, bool checked = false);
+    // Sets the Checked state; emits nothing.
+    Checkbox& setChecked(bool on) { setCheckedState(on); return *this; }
+    Checkbox& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    // Connects fn to toggled.
+    Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    std::string_view typeName() const override { return "Checkbox"; }
+    Role role() const override { return Role::Checkbox; }
+
+protected:
+    void activate() override;
+    void paintIndicator(Painter& p, Rect box, const Style& part) override;
+};
+
+// As Checkbox, in a group of the Radio siblings under the same parent: at most one is checked.
+// Checking one unchecks the others. Activating a checked Radio does nothing.
+class Radio : public detail::Toggle {
+public:
+    explicit Radio(std::string text, bool checked = false);
+    // Sets the Checked state, unchecking the checked sibling when turning on; emits nothing.
+    Radio& setChecked(bool on);
+    Radio& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    std::string_view typeName() const override { return "Radio"; }
+    Role role() const override { return Role::Radio; }
+
+protected:
+    // Checks this radio, emitting toggled(false) on the sibling it unchecked, then toggled(true).
+    void activate() override;
+    void paintIndicator(Painter& p, Rect box, const Style& part) override;
+
+private:
+    // The checked Radio sibling other than this one, or null.
+    Radio* checkedSibling() const;
 };
 
 // Empty space. Spacer() takes the free space in a Row or Column (layout().stretch = 1) and

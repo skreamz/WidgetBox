@@ -212,6 +212,8 @@ protected:
     // it runs for the part's own transitionSeconds. An out-of-range i asserts and returns
     // style().
     const Style& partStyle(std::size_t i) const;
+    // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
+    void setCheckedState(bool on) { setStateFlag(Checked, on); }
 
 private:
     friend class Window;

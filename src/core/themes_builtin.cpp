@@ -42,6 +42,19 @@ void addRules(Theme& t) {
     // Tagged buttons keep their colour in every state: the state mixes tint it.
     for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
+    for (const char* type : {"Checkbox", "Radio"}) {
+        t.rule({type}, {.background = Color{0, 0, 0, 0}, .foreground = p.text, .padding = Insets{0, 2, 0, 2}});
+        t.rule({type, "", Disabled}, {.foreground = p.textMuted});
+        t.rule({type, "", 0, "indicator"}, {.background = p.background,
+                                           .foreground = p.onPrimary,
+                                           .border = p.border,
+                                           .borderWidth = 1.f,
+                                           .radius = type[0] == 'R' ? 8.f : k.radiusSm,
+                                           .transitionSeconds = k.transitionSeconds});
+        t.rule({type, "", Hovered, "indicator"}, {.border = p.textMuted});
+        t.rule({type, "", Checked, "indicator"}, {.background = p.primary, .border = p.primary});
+        t.rule({type, "", Pressed, "indicator"}, {.backgroundMix = pressMix});
+    }
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
     t.rule({"Popup"}, {.background = p.surfaceRaised,
                        .border = p.border,
