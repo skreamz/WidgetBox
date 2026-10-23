@@ -177,7 +177,9 @@ private:
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
     std::vector<PointerCapture>::iterator findCapture(PointerKey k);
-    // Sets hover_ to w; k becomes the owner, or there is no owner when w is null.
+    // Sets hover_ to w; k becomes the owner, or there is no owner when w is null. A change made
+    // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none;
+    // a throwing setCursor is swallowed (the destruction path and hover refresh call this).
     void setHover(Widget* w, PointerKey k);
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
@@ -377,6 +379,8 @@ public:
     // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
+    // The attached platform, or null (headless). Widgets reach the clipboard through it.
+    PlatformBackend* platform() const { return platform_; }
 
     // Textures live in a CPU-side registry and are forwarded to the renderer. TextureId{1} is a
     // built-in 1x1 white RGBA8 texture (the default font atlas); user ids start at 2.

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
@@ -74,6 +75,13 @@ struct LayoutParams {
     Anchors anchors{};
     Insets offsets{};
     int gridColumn = 0, gridRow = 0, gridColumnSpan = 1, gridRowSpan = 1;
+};
+
+// Where text input happens, for the platform's input method (the caret rectangle). Layout units:
+// `rect` is window-relative, `cursorX` is relative to rect.x.
+struct TextInputArea {
+    Rect rect;
+    float cursorX;
 };
 
 class Widget {
@@ -188,6 +196,11 @@ public:
     // Whether the widget takes text input while focused. Focusing such a widget starts the
     // platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
     virtual bool acceptsTextInput() const { return false; }
+    // The pointer cursor shown while a mouse or pen hovers this widget (the window sets it through
+    // PlatformBackend::setCursor on every mouse or pen hover change).
+    virtual PlatformBackend::Cursor cursor() const { return PlatformBackend::Cursor::Arrow; }
+    // Where text input goes (the content box and the caret), for a widget that accepts it.
+    virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
 
     // Fires children-first, while the widget is still fully alive (derived parts intact) and
     // already detached from its parent. remove()/destroyWindow() calls made from a handler are
@@ -244,6 +257,12 @@ protected:
     // it runs for the part's own transitionSeconds. An out-of-range i asserts and returns
     // style().
     const Style& partStyle(std::size_t i) const;
+    // Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
+    // already changed, and the focused or blurred signal follows. Unlike those signals it cannot
+    // be disconnected, so a widget keeps its own focus bookkeeping here (TextField's caret timer).
+    // It is not called on the destructor path (a focused widget destroyed without teardown), so
+    // the destructor must clean up too. It must run no user code and must not throw.
+    virtual void focusChanged(bool /*gained*/) {}
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
 

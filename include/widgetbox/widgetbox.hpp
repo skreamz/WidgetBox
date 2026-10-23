@@ -13,6 +13,7 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"

@@ -107,6 +107,13 @@ void Window::setHover(Widget* w, PointerKey k) {
     if (hover_) hover_->setStateFlag(Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(Hovered, true);
+    if (k.type != PointerType::Touch && ctx_->platform_) {
+        try {
+            ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
+        } catch (...) {
+            // Cosmetic, and reached from the destruction path: never propagates.
+        }
+    }
     hoverChangedForTooltip(w, k);
 }
 

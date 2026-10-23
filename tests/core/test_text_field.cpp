@@ -1,0 +1,731 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <variant>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/widgets.hpp"
+
+// MonoTestFont at the theme's size 14: every code point advances 8.4 and a line is 16.8 high.
+// The field's padding is {8, 6, 8, 6}, so a field at the window's top-left has its content box
+// at {8, 6, 160, 16.8}.
+
+namespace {
+
+using wb::Key;
+using wb::PointerAction;
+using wb::PointerType;
+
+constexpr float kCell = 8.4f;
+constexpr float kContentX = 8;
+
+wb::Modifiers ctrl() { return {.ctrl = true}; }
+
+// A field (content width 160) above a Button, in a Column at the window's top-left.
+struct Fixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::TextField& tf = col.add<wb::TextField>();
+    wb::Button& other = col.add<wb::Button>("other");
+    std::vector<std::string> changes;
+
+    explicit Fixture(std::string text = {}) {
+        ctx.setPlatform(&platform);
+        tf.setText(std::move(text));
+        tf.layout().crossAlign = wb::Align::Start;
+        other.layout().crossAlign = wb::Align::Start;
+        tf.onChange([this](const std::string& s) { changes.push_back(s); });
+        ctx.update(0);
+    }
+    float midY() const { return tf.bounds().center().y; }
+
+    void key(Key k, wb::Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+        ctx.update(0);
+    }
+    void type(std::string s) {
+        ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(s)});
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, wb::Vec2 p, PointerType t = PointerType::Mouse, std::uint64_t id = 0) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, t, p, 0, id});
+        ctx.update(0);
+    }
+    void click(float x) {
+        ptr(PointerAction::Down, {x, midY()});
+        ptr(PointerAction::Up, {x, midY()});
+    }
+    // Focuses the field by a click at its right end (caret at the end of short text).
+    void focusByClick() { click(tf.bounds().x + tf.bounds().w - 2); }
+};
+
+// Solid axis-aligned rects of colour c in the draw list, read back from the two triangles
+// Painter::fillRect emits (a, b, c then a, c, d).
+std::vector<wb::Rect> solidRects(const wb::DrawList& dl, wb::Color col) {
+    std::vector<wb::Rect> out;
+    const std::uint32_t packed = col.packABGR();
+    for (const auto& cmd : dl.commands) {
+        if (cmd.effect != wb::Effect::Solid) continue;
+        for (std::uint32_t i = cmd.indexOffset; i + 5 < cmd.indexOffset + cmd.indexCount; i += 3) {
+            const auto& a = dl.vertices[dl.indices[i]];
+            const auto& b = dl.vertices[dl.indices[i + 1]];
+            const auto& c = dl.vertices[dl.indices[i + 2]];
+            if (a.color != packed || b.color != packed || c.color != packed) continue;
+            if (a.pos.y != b.pos.y || b.pos.x != c.pos.x || !(b.pos.x > a.pos.x) || !(c.pos.y > b.pos.y))
+                continue;
+            out.push_back({a.pos.x, a.pos.y, b.pos.x - a.pos.x, c.pos.y - b.pos.y});
+        }
+    }
+    return out;
+}
+
+// The caret's quad (physical pixels), if the field paints one.
+std::optional<wb::Rect> caretQuad(Fixture& f) {
+    const float scale = f.ctx.userScale() * f.win.dpiScale();
+    const auto rects = solidRects(f.ctx.paintWindow(f.win), f.tf.style().foreground);
+    for (const wb::Rect& r : rects)
+        if (r.w <= std::max(1.f, std::round(scale)) + 0.01f) return r;
+    return std::nullopt;
+}
+
+// Vertices of colour c in textured (glyph) commands.
+int glyphVertices(const wb::DrawList& dl, wb::Color c) {
+    const std::uint32_t packed = c.packABGR();
+    int n = 0;
+    for (const auto& cmd : dl.commands) {
+        if (cmd.effect == wb::Effect::Solid || cmd.effect == wb::Effect::Shadow) continue;
+        for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i)
+            n += dl.vertices[dl.indices[i]].color == packed ? 1 : 0;
+    }
+    return n;
+}
+
+// A container that records the keys bubbling to it and consumes none.
+struct KeySink : wb::Column {
+    std::vector<Key> keys;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down) keys.push_back(k->key);
+        return false;
+    }
+};
+
+// A 200 x 100 ScrollArea at the window's top-left holding a TextField and a 300-high block.
+struct ScrollFixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 300}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::ScrollArea& sa = col.add<wb::ScrollArea>();
+    wb::TextField& tf = sa.add<wb::TextField>("hello world");
+
+    ScrollFixture() {
+        ctx.setPlatform(&platform);
+        sa.layout().preferred = wb::Size{200, 100};
+        sa.layout().crossAlign = wb::Align::Start;
+        tf.layout().crossAlign = wb::Align::Start;
+        sa.add<wb::Widget>().layout().preferred.h = 300;
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, wb::Vec2 p, PointerType t = PointerType::Touch, std::uint64_t id = 1) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, t, p, 0, id});
+        ctx.update(0);
+    }
+    void tap(wb::Vec2 p) {
+        ptr(PointerAction::Down, p);
+        ptr(PointerAction::Up, p);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("TextField measures a 160-wide content box plus padding") {
+    Fixture f;
+    CHECK(f.tf.bounds().w == doctest::Approx(176));
+    CHECK(f.tf.bounds().h == doctest::Approx(16.8 + 12));
+    CHECK(f.tf.typeName() == "TextField");
+    CHECK(f.tf.role() == wb::Role::TextField);
+    CHECK(f.tf.focusable());
+    CHECK(f.tf.cursor() == wb::PlatformBackend::Cursor::IBeam);
+    const auto area = f.tf.textInputArea();
+    REQUIRE(area);
+    CHECK(area->rect.x == doctest::Approx(8));
+    CHECK(area->rect.y == doctest::Approx(6));
+    CHECK(area->rect.w == doctest::Approx(160));
+    CHECK(area->rect.h == doctest::Approx(16.8));
+    CHECK_FALSE(f.other.textInputArea());
+    CHECK(f.other.cursor() == wb::PlatformBackend::Cursor::Arrow);
+}
+
+TEST_CASE("typing inserts at the caret and emits changed") {
+    Fixture f("ac");
+    f.focusByClick();
+    f.tf.setSelection(1, 1);
+    f.type("b");
+    CHECK(f.tf.text() == "abc");
+    CHECK(f.tf.caret() == 2);
+    CHECK(f.tf.anchor() == 2);
+    REQUIRE(f.changes.size() == 1);
+    CHECK(f.changes[0] == "abc");
+}
+
+TEST_CASE("typing replaces the selection") {
+    Fixture f("hello");
+    f.focusByClick();
+    f.tf.setSelection(1, 4);
+    CHECK(f.tf.selectedText() == "ell");
+    f.type("i");
+    CHECK(f.tf.text() == "hio");
+    CHECK(f.tf.caret() == 2);
+    CHECK(f.tf.selectedText().empty());
+}
+
+TEST_CASE("Backspace and Delete remove one caret stop or the selection") {
+    Fixture f("abcdef");
+    f.focusByClick();
+    f.tf.setSelection(3, 3);
+    f.key(Key::Backspace);
+    CHECK(f.tf.text() == "abdef");
+    CHECK(f.tf.caret() == 2);
+    f.key(Key::Delete);
+    CHECK(f.tf.text() == "abef");
+    CHECK(f.tf.caret() == 2);
+    f.tf.setSelection(3, 1);
+    f.key(Key::Delete);
+    CHECK(f.tf.text() == "af");
+    CHECK(f.tf.caret() == 1);
+    f.tf.setSelection(0, 2);
+    f.key(Key::Backspace);
+    CHECK(f.tf.text() == "");
+    // At the ends there is nothing to remove: no change is emitted.
+    const auto emitted = f.changes.size();
+    f.key(Key::Backspace);
+    f.key(Key::Delete);
+    CHECK(f.changes.size() == emitted);
+}
+
+TEST_CASE("a multi-byte character is deleted whole") {
+    Fixture f("a\xC3\xA9");
+    f.focusByClick();
+    CHECK(f.tf.caret() == 3);
+    f.key(Key::Backspace);
+    CHECK(f.tf.text() == "a");
+    f.tf.setText("\xC3\xA9z");
+    f.tf.setSelection(0, 0);
+    f.key(Key::Delete);
+    CHECK(f.tf.text() == "z");
+}
+
+TEST_CASE("Left and Right move by stop, Shift extends, Home and End jump") {
+    Fixture f("a\xC3\xA9z");  // stops 0, 1, 3, 4
+    f.focusByClick();
+    CHECK(f.tf.caret() == 4);
+    f.key(Key::Left);
+    CHECK(f.tf.caret() == 3);
+    f.key(Key::Left);
+    CHECK(f.tf.caret() == 1);
+    f.key(Key::Right, {.shift = true});
+    CHECK(f.tf.anchor() == 1);
+    CHECK(f.tf.caret() == 3);
+    CHECK(f.tf.selectedText() == "\xC3\xA9");
+    // Without Shift, a selection collapses to its start (Left) or end (Right).
+    f.key(Key::Left);
+    CHECK(f.tf.caret() == 1);
+    CHECK(f.tf.anchor() == 1);
+    f.key(Key::End, {.shift = true});
+    CHECK(f.tf.selectedText() == "\xC3\xA9z");
+    f.key(Key::Right);
+    CHECK(f.tf.caret() == 4);
+    CHECK(f.tf.selectedText().empty());
+    f.key(Key::Home);
+    CHECK(f.tf.caret() == 0);
+    f.key(Key::Left);  // stays at the start, still consumed (focus does not move)
+    CHECK(f.tf.caret() == 0);
+    CHECK(f.tf.hasFocus());
+    f.key(Key::End);
+    CHECK(f.tf.caret() == 4);
+    // setSelection snaps each end to the stop at or before it.
+    f.tf.setSelection(2, 99);
+    CHECK(f.tf.anchor() == 1);
+    CHECK(f.tf.caret() == 4);
+}
+
+TEST_CASE("shortcut Left, Right and Backspace work on words") {
+    for (wb::Modifiers m : {wb::Modifiers{.ctrl = true}, wb::Modifiers{.super = true}}) {
+        CAPTURE(m.ctrl);
+        Fixture f("hello big, world");
+        f.focusByClick();
+        CHECK(f.tf.caret() == 16);
+        f.key(Key::Left, m);
+        CHECK(f.tf.caret() == 11);  // before "world"
+        f.key(Key::Left, m);
+        CHECK(f.tf.caret() == 9);   // before ","
+        f.key(Key::Left, m);
+        CHECK(f.tf.caret() == 6);   // before "big"
+        f.key(Key::Right, m);
+        CHECK(f.tf.caret() == 9);   // after "big"
+        wb::Modifiers ms = m;
+        ms.shift = true;
+        f.key(Key::Right, ms);
+        CHECK(f.tf.selectedText() == ",");
+        f.key(Key::End);
+        f.key(Key::Backspace, m);
+        CHECK(f.tf.text() == "hello big, ");
+        f.tf.setSelection(0, 0);
+        f.key(Key::Delete, m);
+        CHECK(f.tf.text() == " big, ");
+    }
+}
+
+TEST_CASE("select all, copy, cut and paste use the platform clipboard") {
+    Fixture f("hello");
+    f.focusByClick();
+    f.key(Key::A, ctrl());
+    CHECK(f.tf.selectedText() == "hello");
+    f.key(Key::C, ctrl());
+    CHECK(f.platform.clipboard == "hello");
+    CHECK(f.tf.text() == "hello");
+    f.key(Key::Right);
+    f.key(Key::V, ctrl());
+    CHECK(f.tf.text() == "hellohello");
+    CHECK(f.tf.caret() == 10);
+    f.tf.setSelection(0, 5);
+    f.key(Key::X, {.super = true});
+    CHECK(f.platform.clipboard == "hello");
+    CHECK(f.tf.text() == "hello");
+    CHECK(f.tf.caret() == 0);
+    // Copy with nothing selected leaves the clipboard alone.
+    f.platform.clipboard = "keep";
+    f.key(Key::C, ctrl());
+    CHECK(f.platform.clipboard == "keep");
+    CHECK(f.changes == std::vector<std::string>{"hellohello", "hello"});
+}
+
+TEST_CASE("pasted newlines become spaces and invalid UTF-8 becomes U+FFFD") {
+    Fixture f;
+    f.focusByClick();
+    f.platform.clipboard = "a\r\nb";
+    f.key(Key::V, ctrl());
+    CHECK(f.tf.text() == "a  b");
+    f.type("\n\xC3");
+    CHECK(f.tf.text() == "a  b \xEF\xBF\xBD");
+    f.tf.setText("x\xFFy");
+    CHECK(f.tf.text() == "x\xEF\xBF\xBDy");
+    CHECK(f.tf.caret() == 5);
+    CHECK(f.tf.selectedText().empty());
+}
+
+TEST_CASE("undo reverts a run of typing in one step and redo restores it") {
+    Fixture f("x");
+    f.focusByClick();
+    f.type("a");
+    f.type("b");
+    f.type("c");
+    CHECK(f.tf.text() == "xabc");
+    f.key(Key::Left);  // moving the caret ends the run
+    f.type("d");
+    CHECK(f.tf.text() == "xabdc");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "xabc");
+    CHECK(f.tf.caret() == 3);  // the selection from before the edit
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "x");
+    CHECK(f.tf.caret() == 1);
+    f.key(Key::Z, ctrl());  // nothing left to undo
+    CHECK(f.tf.text() == "x");
+    f.key(Key::Z, {.shift = true, .ctrl = true});
+    CHECK(f.tf.text() == "xabc");
+    f.key(Key::Z, {.shift = true, .super = true});
+    CHECK(f.tf.text() == "xabdc");
+    CHECK(f.changes == std::vector<std::string>{"xa", "xab", "xabc", "xabdc", "xabc", "x", "xabc", "xabdc"});
+    // A new edit clears redo; setText clears the whole history.
+    f.key(Key::Z, ctrl());
+    f.type("q");
+    f.key(Key::Z, {.shift = true, .ctrl = true});
+    CHECK(f.tf.text() == "xabqc");
+    f.tf.setText("new");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "new");
+}
+
+TEST_CASE("undo keeps at most 64 steps") {
+    Fixture f;
+    f.focusByClick();
+    for (int i = 0; i < 70; ++i) {
+        f.type("a");
+        f.key(Key::Home);  // each insertion is its own step
+        f.key(Key::End);
+    }
+    for (int i = 0; i < 80; ++i) f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == std::string(6, 'a'));
+}
+
+TEST_CASE("Enter emits submitted and inserts nothing") {
+    Fixture f("go");
+    std::vector<std::string> submitted;
+    f.tf.onSubmit([&](const std::string& s) { submitted.push_back(s); });
+    f.focusByClick();
+    f.key(Key::Enter);
+    CHECK(submitted == std::vector<std::string>{"go"});
+    CHECK(f.tf.text() == "go");
+    CHECK(f.changes.empty());
+}
+
+TEST_CASE("clicking places the caret at the nearest stop and dragging selects") {
+    Fixture f("abcdefgh");
+    const float y = f.midY();
+    f.click(kContentX + kCell * 2 + 3);
+    CHECK(f.tf.hasFocus());
+    CHECK(f.tf.caret() == 2);
+    CHECK(f.tf.selectedText().empty());
+    f.ctx.update(1);  // no double-click
+    f.click(kContentX + kCell * 2 + 5);
+    CHECK(f.tf.caret() == 3);
+    f.ctx.update(1);
+    f.ptr(PointerAction::Down, {kContentX + kCell * 1, y});
+    f.ptr(PointerAction::Move, {kContentX + kCell * 4, y + 30});  // captured: off the field too
+    CHECK(f.tf.anchor() == 1);
+    CHECK(f.tf.caret() == 4);
+    f.ptr(PointerAction::Up, {kContentX + kCell * 4, y + 30});
+    CHECK(f.tf.selectedText() == "bcd");
+    // A Move after the Up does not extend.
+    f.ptr(PointerAction::Move, {kContentX + kCell * 6, y});
+    CHECK(f.tf.selectedText() == "bcd");
+}
+
+TEST_CASE("double-click selects a word") {
+    Fixture f("hello big world");
+    const float onBig = kContentX + kCell * 7 + 1;
+    f.click(onBig);
+    f.click(onBig + 2);
+    CHECK(f.tf.selectedText() == "big");
+    // Too slow: the second click only places the caret.
+    f.ctx.update(1);
+    f.click(onBig);
+    f.ctx.update(0.5);
+    f.click(onBig);
+    CHECK(f.tf.selectedText().empty());
+    // Too far apart (more than 4 units).
+    f.ctx.update(1);
+    f.click(kContentX + kCell * 12);
+    f.click(kContentX + kCell * 12 + 5);
+    CHECK(f.tf.selectedText().empty());
+}
+
+TEST_CASE("Tab focus selects all and a click does not") {
+    Fixture f("hello");
+    f.other.focus();
+    f.key(Key::Tab, {.shift = true});
+    REQUIRE(f.tf.hasFocus());
+    CHECK(f.tf.selectedText() == "hello");
+    f.other.focus();
+    f.ctx.update(1);
+    f.click(kContentX + kCell * 2);
+    CHECK(f.tf.hasFocus());
+    CHECK(f.tf.selectedText().empty());
+    CHECK(f.tf.caret() == 2);
+}
+
+TEST_CASE("the text scrolls to keep the caret visible") {
+    Fixture f(std::string(100, 'a'));
+    f.focusByClick();
+    auto area = f.tf.textInputArea();
+    REQUIRE(area);
+    CHECK(area->rect.w == doctest::Approx(160));
+    CHECK(f.tf.caret() == 100);
+    CHECK(area->cursorX >= 0);
+    CHECK(area->cursorX <= area->rect.w);
+    CHECK(area->cursorX == doctest::Approx(159));  // the 1-wide caret's right edge on the box's
+    f.key(Key::Home);
+    area = f.tf.textInputArea();
+    CHECK(area->cursorX == doctest::Approx(0));
+    // Scrolled back to 0: a click maps to the stops from the start again.
+    f.ctx.update(1);
+    f.click(kContentX + kCell * 3);
+    CHECK(f.tf.caret() == 3);
+    // Deleting the text scrolls back too.
+    f.key(Key::End);
+    f.key(Key::A, ctrl());
+    f.key(Key::Backspace);
+    CHECK(f.tf.textInputArea()->cursorX == doctest::Approx(0));
+}
+
+TEST_CASE("the caret blinks every 0.53 s while focused and shows again on input") {
+    Fixture f("ab");
+    CHECK_FALSE(caretQuad(f));  // not focused: no caret
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    f.focusByClick();
+    CHECK(caretQuad(f));
+    CHECK(*f.ctx.timeUntilNextTimer() == doctest::Approx(0.53));
+    wb::test::clearRedraw(f.ctx);
+    f.ctx.update(0.53);
+    CHECK(f.ctx.needsRedraw());
+    CHECK_FALSE(caretQuad(f));
+    f.ctx.update(0.53);
+    CHECK(caretQuad(f));
+    f.ctx.update(0.53);
+    CHECK_FALSE(caretQuad(f));
+    f.type("c");
+    CHECK(caretQuad(f));
+    CHECK(*f.ctx.timeUntilNextTimer() == doctest::Approx(0.53));
+    f.ctx.update(0.53);
+    CHECK_FALSE(caretQuad(f));
+    f.key(Key::Left);  // caret movement shows it too
+    CHECK(caretQuad(f));
+    // Blurring stops the blink.
+    f.other.focus();
+    CHECK_FALSE(caretQuad(f));
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("the caret quad is snapped to physical pixels") {
+    Fixture f("ab");
+    f.ctx.setUserScale(1.3f);
+    f.ctx.update(0);
+    f.focusByClick();
+    f.key(Key::Left);
+    REQUIRE(f.tf.caret() == 1);
+    const auto q = caretQuad(f);
+    REQUIRE(q);
+    // The text origin (content x 8) snaps to round(10.4) = 10 px and the stop (8.4) is offset by
+    // round(10.92) = 11 px, as Painter::glyphRun places glyphs. Unsnapped it would be 21.32.
+    CHECK(q->x == doctest::Approx(21).epsilon(1e-5));
+    CHECK(q->w == doctest::Approx(1).epsilon(1e-5));
+    CHECK(std::abs(q->y - std::round(q->y)) < 1e-3f);
+    CHECK(std::abs(q->h - std::round(q->h)) < 1e-3f);
+}
+
+TEST_CASE("focusing a TextField starts text input and a disabled one ignores text") {
+    Fixture f("t");
+    f.focusByClick();
+    using Calls = std::vector<std::pair<wb::WindowId, bool>>;
+    CHECK(f.platform.textInput == Calls{{f.win.id(), true}});
+    CHECK(f.tf.acceptsTextInput());
+    f.tf.setEnabled(false);
+    CHECK_FALSE(f.tf.acceptsTextInput());
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.platform.textInput == Calls{{f.win.id(), true}, {f.win.id(), false}});
+    f.focusByClick();
+    CHECK_FALSE(f.tf.hasFocus());
+    f.type("x");
+    f.key(Key::Backspace);
+    CHECK(f.tf.text() == "t");
+    CHECK(f.changes.empty());
+    CHECK(f.platform.textInput.size() == 2);
+}
+
+TEST_CASE("hovering a TextField sets the IBeam cursor and leaving restores Arrow") {
+    Fixture f("t");
+    using C = wb::PlatformBackend::Cursor;
+    f.ptr(PointerAction::Move, {20, f.midY()});
+    CHECK(f.platform.cursor == C::IBeam);
+    f.ptr(PointerAction::Move, {20, f.other.bounds().center().y});
+    CHECK(f.platform.cursor == C::Arrow);
+    f.ptr(PointerAction::Move, {20, f.midY()});
+    CHECK(f.platform.cursor == C::IBeam);
+    f.ptr(PointerAction::Leave, {20, f.midY()});
+    CHECK(f.platform.cursor == C::Arrow);
+    // Touch never sets the cursor.
+    f.ptr(PointerAction::Down, {20, f.midY()}, PointerType::Touch, 3);
+    CHECK(f.platform.cursor == C::Arrow);
+    f.ptr(PointerAction::Up, {20, f.midY()}, PointerType::Touch, 3);
+    // Hiding the hovered field restores Arrow.
+    f.ptr(PointerAction::Move, {20, f.midY()});
+    REQUIRE(f.platform.cursor == C::IBeam);
+    f.tf.setVisible(false);
+    CHECK(f.platform.cursor == C::Arrow);
+}
+
+TEST_CASE("Escape, Tab, Up and Down are not consumed") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    auto& win = ctx.createWindow({.size{400, 200}});
+    auto& sink = win.root().add<KeySink>();
+    auto& tf = sink.add<wb::TextField>("abc");
+    auto& next = sink.add<wb::Button>("next");
+    ctx.update(0);
+    // Refocused before each key: an unconsumed Up or Down moves focus spatially.
+    auto key = [&](Key k) {
+        tf.focus();
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true});
+        ctx.update(0);
+    };
+    for (Key k : {Key::Escape, Key::Up, Key::Down, Key::PageUp, Key::PageDown, Key::Left, Key::Right,
+                  Key::Home, Key::End, Key::Backspace, Key::Delete, Key::Enter, Key::Space})
+        key(k);
+    CHECK(sink.keys == std::vector<Key>{Key::Escape, Key::Up, Key::Down, Key::PageUp, Key::PageDown});
+    key(Key::Tab);
+    CHECK(sink.keys.back() == Key::Tab);
+    CHECK(next.hasFocus());
+}
+
+TEST_CASE("destroying a focused TextField cancels its caret timer") {
+    Fixture f("abc");
+    f.focusByClick();
+    REQUIRE(f.ctx.timeUntilNextTimer());
+    f.tf.remove();
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    f.ctx.update(1);  // a stale timer would run on the freed field (ASan)
+    f.ctx.update(1);
+}
+
+TEST_CASE("destroying a focused TextField from its own changed handler cancels its caret timer") {
+    Fixture f("abc");
+    f.tf.onChange([&](const std::string&) { f.tf.remove(); });
+    f.focusByClick();
+    f.type("d");  // the removal is deferred to the end of the event
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    f.ctx.update(1);
+}
+
+TEST_CASE("hiding, disabling or blurring a focused TextField cancels its caret timer") {
+    Fixture f("abc");
+    f.focusByClick();
+    REQUIRE(f.ctx.timeUntilNextTimer());
+    f.col.setVisible(false);  // an ancestor
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    f.col.setVisible(true);
+    f.ctx.update(1);
+    f.focusByClick();
+    REQUIRE(f.ctx.timeUntilNextTimer());
+    f.tf.setEnabled(false);
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    f.tf.setEnabled(true);
+    f.focusByClick();
+    REQUIRE(f.ctx.timeUntilNextTimer());
+    f.tf.blurred.clear();  // the public signal plays no part
+    f.tf.focused.clear();
+    f.other.focus();
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    f.ctx.update(1);
+}
+
+TEST_CASE("destroying the window with a focused TextField leaves no timer") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 200}});
+    auto& tf = win.root().add<wb::TextField>("abc");
+    ctx.update(0);
+    tf.focus();
+    REQUIRE(ctx.timeUntilNextTimer());
+    ctx.destroyWindow(win);
+    CHECK_FALSE(ctx.timeUntilNextTimer());
+    ctx.update(1);
+}
+
+TEST_CASE("a touch drag on an unfocused TextField in a ScrollArea pans") {
+    ScrollFixture f;
+    const float y = f.tf.bounds().center().y;
+    f.ptr(PointerAction::Down, {20, y});
+    CHECK(f.tf.hasFocus());  // focused on Down (the keyboard shows: Layer 4 keyboard avoidance)
+    f.ptr(PointerAction::Move, {60, y - 4});
+    f.ptr(PointerAction::Move, {100, y - 30});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(30));
+    CHECK(f.tf.selectedText().empty());
+    f.ptr(PointerAction::Up, {100, y - 30});
+    CHECK(f.tf.selectedText().empty());
+}
+
+TEST_CASE("a touch drag on a focused TextField moves the caret without selecting or panning") {
+    ScrollFixture f;
+    const float y = f.tf.bounds().center().y;
+    f.tap({20, y});
+    REQUIRE(f.tf.hasFocus());
+    // The tap that focused it placed the caret on release: x 20 is 12 into the content box.
+    CHECK(f.tf.caret() == 1);
+    f.ctx.update(1);
+    f.ptr(PointerAction::Down, {kContentX + kCell * 2, y});
+    CHECK(f.tf.caret() == 2);
+    f.ptr(PointerAction::Move, {kContentX + kCell * 5, y - 30});
+    CHECK(f.tf.caret() == 5);
+    CHECK(f.tf.anchor() == 5);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    f.ptr(PointerAction::Move, {kContentX + kCell * 7, y - 60});
+    CHECK(f.tf.caret() == 7);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    f.ptr(PointerAction::Up, {kContentX + kCell * 7, y - 60});
+    CHECK(f.tf.selectedText().empty());
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    // The next touch drag starting off the field pans again.
+    f.ptr(PointerAction::Down, {20, 80});
+    f.ptr(PointerAction::Move, {20, 50});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(30));
+    f.ptr(PointerAction::Up, {20, 50});
+}
+
+// Ruling N4: Tab focus (focus visible) does not arm the "this Down focused me" flag, so the field
+// counts as focused before the touch, and the drag moves the caret.
+TEST_CASE("after Tab focus a touch drag on the TextField moves the caret and does not pan") {
+    ScrollFixture f;
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Tab, true});
+    f.ctx.update(0);
+    REQUIRE(f.tf.hasFocus());
+    REQUIRE(f.tf.selectedText() == "hello world");
+    const float y = f.tf.bounds().center().y;
+    f.ptr(PointerAction::Down, {kContentX + kCell * 3, y});
+    f.ptr(PointerAction::Move, {kContentX + kCell * 6, y - 30});
+    CHECK(f.tf.caret() == 6);
+    CHECK(f.tf.selectedText().empty());
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    f.ptr(PointerAction::Up, {kContentX + kCell * 6, y - 30});
+}
+
+TEST_CASE("a programmatically focused TextField pans on the first touch drag and is not stale after") {
+    ScrollFixture f;
+    f.tf.focus();  // focus not visible: treated like a focus given by this Down
+    const float y = f.tf.bounds().center().y;
+    f.ptr(PointerAction::Down, {20, y});
+    f.ptr(PointerAction::Move, {20, y - 30});
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(30));
+    f.ptr(PointerAction::Up, {20, y - 30});
+    // Cleared on that Down: the next drag on the still-focused field moves the caret.
+    f.sa.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    const float y2 = f.tf.bounds().center().y;
+    f.ptr(PointerAction::Down, {kContentX + kCell * 2, y2});
+    f.ptr(PointerAction::Move, {kContentX + kCell * 4, y2 - 30});
+    CHECK(f.tf.caret() == 4);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+    f.ptr(PointerAction::Up, {kContentX + kCell * 4, y2 - 30});
+}
+
+TEST_CASE("TextField built-in style follows hover, focus and disabled") {
+    Fixture f("t");
+    const auto& p = f.tf.theme().tokens().palette;
+    CHECK(f.tf.style().background == p.background);
+    CHECK(f.tf.style().border == p.border);
+    CHECK(f.tf.style().borderWidth == 1.f);
+    f.focusByClick();
+    f.ctx.update(1);  // past the transition
+    CHECK(f.tf.style().border == p.primary);
+    f.tf.setEnabled(false);
+    f.ctx.update(1);
+    CHECK(f.tf.style().foreground == p.textMuted);
+}
+
+TEST_CASE("the placeholder shows in textMuted while the text is empty") {
+    Fixture f;
+    f.tf.setPlaceholder("Search");
+    f.ctx.update(0);
+    const wb::Color muted = f.tf.theme().tokens().palette.textMuted;
+    CHECK(glyphVertices(f.ctx.paintWindow(f.win), muted) == 6 * 6);  // six glyph quads, 6 indices each
+    f.type("x");  // not focused: ignored
+    CHECK(f.tf.text().empty());
+    f.focusByClick();
+    CHECK(glyphVertices(f.ctx.paintWindow(f.win), muted) == 6 * 6);  // still empty while focused
+    f.type("x");
+    CHECK(glyphVertices(f.ctx.paintWindow(f.win), muted) == 0);
+    // "x", plus the Button's "other" in the same text colour.
+    CHECK(glyphVertices(f.ctx.paintWindow(f.win), f.tf.style().foreground) == (1 + 5) * 6);
+}

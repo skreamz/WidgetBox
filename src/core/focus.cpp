@@ -37,6 +37,9 @@ void Window::setFocus(Widget* w) {
     const bool owed = std::exchange(focusAnnounced_, false);
     if (old) old->setStateFlag(Focused, false);
     if (w) w->setStateFlag(Focused, true);
+    // The internal hooks: no user code, so both run before either signal.
+    if (old) old->focusChanged(false);
+    if (w) w->focusChanged(true);
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.

@@ -71,6 +71,17 @@ void addRules(Theme& t) {
     thumb.a = 0xB3;
     t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
+    // Hover is inserted before focus, so a hovered focused field shows the focus border.
+    t.rule({"TextField"}, {.background = p.background,
+                           .foreground = p.text,
+                           .border = p.border,
+                           .borderWidth = 1.f,
+                           .radius = k.radiusSm,
+                           .padding = Insets{8, 6, 8, 6},
+                           .transitionSeconds = k.transitionSeconds});
+    t.rule({"TextField", "", Hovered}, {.border = p.textMuted});
+    t.rule({"TextField", "", Focused}, {.border = p.primary});
+    t.rule({"TextField", "", Disabled}, {.foreground = p.textMuted});
     // Button's base look, with room on the right for the arrow.
     t.rule({"Dropdown"}, {.background = p.surfaceRaised,
                           .foreground = p.text,
