@@ -14,11 +14,13 @@ struct Vec2 {
 
 struct Size {
     float w{}, h{};
+    friend constexpr bool operator==(Size, Size) = default;
 };
 
 struct Insets {
     float left{}, top{}, right{}, bottom{};
     static constexpr Insets all(float v) { return {v, v, v, v}; }
+    friend constexpr bool operator==(Insets, Insets) = default;
 };
 
 struct Rect {
@@ -39,6 +41,7 @@ struct Rect {
     }
     constexpr Vec2 center() const { return {x + w * 0.5f, y + h * 0.5f}; }
     constexpr bool empty() const { return w <= 0.f || h <= 0.f; }
+    friend constexpr bool operator==(Rect, Rect) = default;
 };
 
 }  // namespace wb

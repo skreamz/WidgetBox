@@ -18,6 +18,7 @@ struct Shadow {
     Vec2 offset{};
     float blur = 0;
     Color color{0, 0, 0, 0};
+    friend constexpr bool operator==(const Shadow&, const Shadow&) = default;
 };
 
 struct NineSlice {
@@ -27,6 +28,7 @@ struct NineSlice {
     // The sub-rectangle of the texture to slice, in texture pixels (an atlas entry). Empty means
     // the whole texture, {0, 0, textureSize}.
     Rect region{};
+    friend constexpr bool operator==(const NineSlice&, const NineSlice&) = default;
 };
 
 // A relative colour: the colour it is applied to, mixed `amount` of the way toward `toward`
@@ -76,6 +78,7 @@ struct Style {
     // The family passed to the FontProvider; empty means the theme's tokens.fontFamily.
     // Weights are picked by family name ("Inter SemiBold").
     std::string fontFamily;
+    friend bool operator==(const Style&, const Style&) = default;
 };
 
 // Every Style field, optional. A set field overrides the style it is applied to.
