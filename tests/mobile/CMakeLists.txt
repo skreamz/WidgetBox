@@ -18,6 +18,6 @@ if(WIDGETBOX_BUILD_TESTS)
     add_test(NAME mobile_smoke_desktop
       COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:widgetbox_mobile_smoke>
         -P ${CMAKE_CURRENT_SOURCE_DIR}/run_desktop_smoke.cmake)
-    set_tests_properties(mobile_smoke_desktop PROPERTIES TIMEOUT 60)
+    set_tests_properties(mobile_smoke_desktop PROPERTIES TIMEOUT 60 ${_wb_sdl3_tsan_env})
   endif()
 endif()

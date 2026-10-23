@@ -76,6 +76,14 @@ endif()
 
 if(WIDGETBOX_BUILD_TESTS)
   enable_testing()
+  # TSan builds: every test that initialises SDL (tests/, tests/mobile, examples/) appends this to
+  # its properties, which suppresses the libdbus-internal report from SDL_Init/SDL_Quit (see the
+  # file). string_append keeps a developer's own TSAN_OPTIONS. Empty otherwise.
+  set(_wb_sdl3_tsan_env "")
+  if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    set(_wb_sdl3_tsan_env ENVIRONMENT_MODIFICATION
+      "TSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/tsan.supp")
+  endif()
   add_subdirectory(tests)
 endif()
 

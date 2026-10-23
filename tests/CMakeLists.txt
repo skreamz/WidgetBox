@@ -92,13 +92,7 @@ if(TARGET widgetbox_text)
 endif()
 
 if(TARGET widgetbox_sdl3)
-  # TSan builds: suppress the libdbus-internal report from SDL_Init/SDL_Quit (see the file).
-  # string_append keeps a developer's own TSAN_OPTIONS. Empty otherwise.
-  set(_wb_sdl3_tsan_env "")
-  if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
-    set(_wb_sdl3_tsan_env ENVIRONMENT_MODIFICATION
-      "TSAN_OPTIONS=string_append::suppressions=${CMAKE_CURRENT_SOURCE_DIR}/sanitizers/tsan.supp")
-  endif()
+  # _wb_sdl3_tsan_env (the TSan suppressions, empty otherwise) is set by the top-level CMakeLists.
   # TIMEOUT: a deadlock (the live-resize watch, say) fails the case instead of hanging the suite.
   set(_wb_sdl3_test_props PROPERTIES TIMEOUT 120 ${_wb_sdl3_tsan_env})
 
