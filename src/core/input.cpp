@@ -167,7 +167,20 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
             if (!x->visible_ || x->dying_) return true;
         return false;
     };
-    std::erase_if(popups_, gone);
+    // A purged popup is closed (isOpen() means "on the stack") and hidden, so showing an
+    // ancestor again does not bring it back. No user code runs: `closed` is not emitted. The
+    // silent (destructor) path writes nothing, since the popup may be partly destroyed.
+    std::erase_if(popups_, [&](Popup* p) {
+        if (!gone(p)) return false;
+        if (!silent) {
+            p->open_ = false;
+            if (p->visible_) {
+                p->visible_ = false;
+                p->invalidateLayout();
+            }
+        }
+        return true;
+    });
     std::erase_if(autoClose_, gone);
     if (within(focused_, w)) {
         if (!silent) {
@@ -210,6 +223,8 @@ void Window::routePointer(const PointerEvent& e) {
         }
         // Light dismiss: a press outside the topmost dismissible popup only closes it.
         if (Popup* dismissed = popupDismissedAt(e.pos)) {
+            // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
+            captures_.push_back({key, nullptr, bit, false});
             dismissed->close();
             return;
         }

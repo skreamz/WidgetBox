@@ -27,8 +27,8 @@ enum class Placement { Below, Above, Right, Left };
 // Center or End; Fill behaves as Start. A popup never leaves its window.
 //
 // Closing: close(), or a light dismiss of a dismissible() popup (the default). A pointer Down
-// outside the topmost open dismissible popup closes it and is not delivered to anything (as
-// with native menus). A Down inside a hit-test visible open popup stacked above it counts as
+// outside the topmost open dismissible popup closes it, and neither it nor the rest of that
+// gesture (Moves, the Up) is delivered to anything (as with native menus). A Down inside a hit-test visible open popup stacked above it counts as
 // inside. A key-down of Escape or Back (not a repeat), or a gamepad-down of B,
 // closes the topmost open dismissible popup and is consumed before the focused widget sees it.
 // It also closes by itself when its anchor is destroyed (at once) or when the anchor's
@@ -38,9 +38,11 @@ enum class Placement { Below, Above, Right, Left };
 // Styling: theme() continues from the anchor instead of the overlay, so a popup and its
 // children use the anchor's scoped theme. Its style comes from "Popup" rules.
 //
-// Lifetime: removing an open popup (directly or deferred), hiding it with setVisible(false) or
-// destroying its window takes it off the window's popup stack without emitting `closed` (unless
-// its anchor is destroyed first, which closes it). Disabling it does not: a disabled open popup
+// Lifetime: removing an open popup (directly or deferred), hiding it or one of its ancestors
+// (the overlay) with setVisible(false), or destroying its window takes it off the window's popup
+// stack and closes it without emitting `closed` (unless its anchor is destroyed first, which
+// closes it normally). A popup closed by hiding the overlay stays hidden when the overlay is shown
+// again. isOpen() is true exactly while the popup is on the stack. Disabling it does not: a disabled open popup
 // stays on the stack and still closes as above.
 class Popup : public Panel {
 public:
@@ -57,7 +59,8 @@ public:
     //   this one, since the theme lookup would never end.
     Popup& open(Widget& anchor, Placement p = Placement::Below);
     // A no-op unless open. Records whether focus is inside the popup, hides it, emits `closed`,
-    // then focuses the anchor when focus was inside. Runs in a dispatch scope, so a `closed`
+    // then focuses the anchor when focus was inside. If a blurred handler re-opens the popup while
+    // it is being hidden, close() stops there and `closed` is not emitted. Runs in a dispatch scope, so a `closed`
     // handler may remove the popup or its anchor (the removal waits for close() to return).
     void close();
     bool isOpen() const { return open_ && visible(); }
@@ -90,6 +93,7 @@ protected:
 
 private:
     friend class detail::Overlay;
+    friend class Window;  // the purge in onSubtreeUnavailable closes it
     // Called by the overlay's arrange with the overlay rect.
     void place(Rect area);
 

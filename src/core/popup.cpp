@@ -72,10 +72,13 @@ Popup& Popup::open(Widget& anchor, Placement p) {
     Context::DispatchGuard guard(*context());
     if (anchor_ != &anchor) {
         anchor_ = &anchor;
-        anchorGone_ = anchor.destroyed.connect([this] {
+        anchorGone_ = anchor.destroyed.connect([this, gone = &anchor] {
             close();
-            anchor_ = nullptr;
-            anchorGone_.disconnect();
+            // A `closed` handler may have re-opened against another anchor: keep that one.
+            if (anchor_ == gone) {
+                anchor_ = nullptr;
+                anchorGone_.disconnect();
+            }
         });
     }
     placement_ = p;
@@ -97,6 +100,7 @@ void Popup::close() {
         focusInside = f == this;
     open_ = false;
     setVisible(false);  // purges the popup stack and clears focus inside (blurred fires)
+    if (open_) return;  // a blurred handler re-opened it: it never closed
     closed.emit();
     if (focusInside && anchor_ && !open_) anchor_->focus();
 }

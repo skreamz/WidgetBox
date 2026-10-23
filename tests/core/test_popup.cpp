@@ -579,16 +579,138 @@ TEST_CASE("a root destroyed handler may use the overlay during window teardown")
     open.closed.connect([&] { ++openClosed; });
     std::size_t overlayChildren = 99;
     bool reopened = true;
-    anchor.destroyed.connect([&] {
+    w.root().destroyed.connect([&] {
         overlayChildren = w.overlay().children().size();
+        // Both live in the overlay, which is not dying yet: only the window's teardown state
+        // refuses this open().
+        auto& liveAnchor = w.overlay().add<wb::Widget>();
         auto& mine = w.overlay().add<wb::Popup>();
-        mine.open(anchor);
+        mine.open(liveAnchor);
         reopened = mine.isOpen();
     });
     ctx.destroyWindow(w);
     CHECK(overlayChildren == 0);  // the popups went first
     CHECK_FALSE(reopened);
     CHECK(openClosed == 0);
+}
+
+TEST_CASE("a closed handler may re-anchor a popup whose anchor is being destroyed") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& other = place(s.canvas.add<wb::Widget>(), 100, 100, 150, 120);
+    auto& p = s.popup(30, 30);
+    int closed = 0;
+    p.closed.connect([&] {
+        if (++closed == 1) p.open(other);
+    });
+    p.open(a);
+    s.ctx.update(0);
+    a.remove();
+    CHECK(p.anchor() == &other);
+    CHECK(p.isOpen());
+    s.ctx.update(0);
+    CHECK(p.isOpen());
+    CHECK(closed == 1);
+    CHECK(p.bounds().y == 124);
+    // And the new anchor's destruction still closes it.
+    other.remove();
+    CHECK_FALSE(p.isOpen());
+    CHECK(p.anchor() == nullptr);
+    CHECK(closed == 2);
+}
+
+TEST_CASE("hiding the overlay or the popup closes it without emitting closed") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    int closed = 0;
+    p.closed.connect([&] { ++closed; });
+    p.open(a);
+    s.ctx.update(0);
+    s.w.overlay().setVisible(false);
+    CHECK_FALSE(p.isOpen());
+    s.w.overlay().setVisible(true);
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    CHECK_FALSE(p.visible());
+    // Escape is no longer taken by it: it reaches the window as usual.
+    a.focus();
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK(a.hasFocus());
+    CHECK(closed == 0);
+
+    p.open(a);
+    s.ctx.update(0);
+    REQUIRE(p.isOpen());
+    p.setVisible(false);
+    CHECK_FALSE(p.isOpen());
+    p.setVisible(true);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 0);
+}
+
+namespace {
+// Counts the pointer events it receives.
+struct Spy : wb::Widget {
+    int downs = 0, ups = 0, moves = 0;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* p = std::get_if<wb::PointerEvent>(&e)) {
+            if (p->action == wb::PointerAction::Down) ++downs;
+            if (p->action == wb::PointerAction::Up) ++ups;
+            if (p->action == wb::PointerAction::Move) ++moves;
+        }
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("the press that dismisses a popup is ignored until its release") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& spy = place(s.canvas.add<Spy>(), 100, 150, 190, 190);
+    auto& p = s.popup();
+    p.open(a);
+    s.ctx.update(0);
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {150, 170}});
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {155, 172}});
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {155, 172}});
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    CHECK(spy.downs == 0);
+    CHECK(spy.moves == 0);
+    CHECK(spy.ups == 0);
+    // The next gesture is delivered normally.
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, {150, 170}});
+    s.ctx.queueEvent(s.w.id(), wb::PointerEvent{wb::PointerAction::Up, {}, {150, 170}});
+    s.ctx.update(0);
+    CHECK(spy.downs == 1);
+    CHECK(spy.ups == 1);
+}
+
+TEST_CASE("a popup re-opened by a blurred handler while closing does not emit closed") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& p = s.popup();
+    auto& inside = p.add<wb::Button>("in");
+    int closed = 0;
+    p.closed.connect([&] { ++closed; });
+    bool reopen = true;
+    inside.blurred.connect([&] {
+        if (reopen) p.open(a);
+    });
+    p.open(a);
+    s.ctx.update(0);
+    inside.focus();
+    REQUIRE(inside.hasFocus());
+    p.close();
+    CHECK(p.isOpen());
+    CHECK(closed == 0);
+    CHECK_FALSE(a.hasFocus());
+    // Escape still finds it on the stack.
+    reopen = false;
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 1);
 }
 
 TEST_CASE("an anchor removed from the closed handler during auto-close is safe") {
