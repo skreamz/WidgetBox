@@ -19,8 +19,8 @@
 # with a digit, is empty or is a Java keyword (my-app -> myapp, 2048game -> app2048game,
 # new -> appnew).
 # DISPLAY_NAME defaults to <target>. VERSION defaults to ${PROJECT_VERSION}, or 1.0 when that is
-# empty; it is CFBundleVersion, and its first three numeric parts are CFBundleShortVersionString
-# (a longer version is truncated there, with a warning).
+# empty. Its first three numeric parts are both CFBundleVersion and CFBundleShortVersionString,
+# which allow at most three (a longer version is truncated, with a warning).
 #
 # Included by WidgetBox's own build and by the installed WidgetBoxConfig.cmake (with the sdl3
 # component), so consumers get it from find_package(WidgetBox).
@@ -90,14 +90,14 @@ function(_wb_app_check_bundle_id target id)
   endif()
 endfunction()
 
-# CFBundleShortVersionString: the first three numeric parts of <version>, with a warning when
-# more are dropped.
+# CFBundleVersion and CFBundleShortVersionString: the first three numeric parts of <version>,
+# with a warning when more are dropped.
 function(_wb_app_short_version out target version)
   set(_wb_short "${version}")
   if(version MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)\\.[0-9]+(\\.[0-9]+)*$")
     set(_wb_short "${CMAKE_MATCH_1}")
     message(WARNING "wb_add_app(${target}): VERSION ${version} has more than 3 parts; "
-                    "CFBundleShortVersionString uses ${_wb_short}")
+                    "CFBundleVersion and CFBundleShortVersionString use ${_wb_short}")
   endif()
   set(${out} "${_wb_short}" PARENT_SCOPE)
 endfunction()
@@ -147,7 +147,7 @@ function(wb_add_app target)
       MACOSX_BUNDLE_GUI_IDENTIFIER "${_wb_BUNDLE_ID}"
       MACOSX_BUNDLE_BUNDLE_NAME "${_wb_DISPLAY_NAME}"
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${_wb_short_version}"
-      MACOSX_BUNDLE_BUNDLE_VERSION "${_wb_VERSION}"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${_wb_short_version}"
       XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${_wb_BUNDLE_ID}"
       XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
       XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET 15.0)
