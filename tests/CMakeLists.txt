@@ -29,9 +29,10 @@ wb_reject_semicolon_test_names(${WB_CORE_TEST_SOURCES})
 
 add_executable(widgetbox_core_tests ${WB_CORE_TEST_SOURCES})
 target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::core doctest::doctest)
-# Image decoding fixtures (tests/assets), read with std::ifstream.
+# Image decoding fixtures (tests/assets), read with std::ifstream; the examples directory holds
+# the theme switcher's golden .wbtheme files.
 target_compile_definitions(widgetbox_core_tests PRIVATE WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
-  WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")
+  WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp" WB_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
 wb_set_warnings(widgetbox_core_tests)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")

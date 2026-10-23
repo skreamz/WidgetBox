@@ -1,0 +1,110 @@
+// Every built-in WidgetBox rule, spelled out in the theme-file syntax.
+//
+// dark.wbtheme and light.wbtheme set the tokens and import this file, which then reproduces
+// themes::dark() and themes::light() exactly (plus the two Label rules at the end): a core
+// test (tests/core/test_theme_file_examples.cpp) compares every style. Edit freely while the
+// example runs; the golden test only guards the copy in the repository.
+//
+// Rules follow the order of addRules in src/core/themes_builtin.cpp, because rules of equal
+// specificity apply in file order. The custom tokens hover-tint, hover-amount, press-tint and
+// press-amount (set by the importing file) carry the theme's direction: hover and press tint
+// toward white in the dark theme and toward black in the light one.
+
+// A card. The built-in padding is spacingUnit * 3; the grammar has no arithmetic, so it is the
+// literal 12 here and does not follow $spacing-unit.
+Panel { background: $surface; radius: $radius-md; padding: 12 }
+// A framed group: a border, no fill.
+Panel.frame { background: transparent; border-color: $border; border-width: $border-width }
+Separator { border-color: $border; border-width: 1 }
+
+Button {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: 6 12; shadow: $elevation-1; transition: $transition;
+}
+// Relative tints, applied over whatever the type and tag rules produced. Hovered and pressed
+// together apply both, hover first.
+Button:hover { background: mix($hover-tint, $hover-amount) }
+Button:pressed { background: mix($press-tint, $press-amount) }
+Button:disabled { color: $text-muted; shadow: none }
+// Tagged buttons keep their colour in every state: the state mixes tint it.
+Button.primary { background: $primary; color: $on-primary; border-color: $primary }
+Button.danger { background: $danger; color: $on-primary; border-color: $danger }
+
+// The radius only rounds the focus ring (no fill, no border).
+Checkbox { background: transparent; color: $text; radius: $radius-sm; padding: 2 0 }
+Checkbox:disabled { color: $text-muted }
+Checkbox::indicator {
+  background: $background; color: $on-primary; border-color: $border; border-width: 1;
+  radius: $radius-sm; transition: $transition;
+}
+Checkbox::indicator:hover { border-color: $text-muted }
+Checkbox::indicator:checked { background: $primary; border-color: $primary }
+Checkbox::indicator:pressed { background: mix($press-tint, $press-amount) }
+// Disabled: no hover border, and a checked box drops the primary fill.
+Checkbox::indicator:disabled { border-color: $border }
+Checkbox::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
+
+Radio { background: transparent; color: $text; radius: $radius-sm; padding: 2 0 }
+Radio:disabled { color: $text-muted }
+Radio::indicator {
+  background: $background; color: $on-primary; border-color: $border; border-width: 1;
+  radius: 8; transition: $transition;
+}
+Radio::indicator:hover { border-color: $text-muted }
+Radio::indicator:checked { background: $primary; border-color: $primary }
+Radio::indicator:pressed { background: mix($press-tint, $press-amount) }
+Radio::indicator:disabled { border-color: $border }
+Radio::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
+
+// Tracks use the border colour: surface-raised is white in the light theme, so a track on a
+// Panel (surface, also white) would not show.
+Slider::track { background: $border; radius: 2 }
+Slider::fill { background: $primary; radius: 2 }
+Slider::fill:disabled { background: $text-muted }
+Slider::thumb { background: white; border-color: $border; border-width: 1; radius: 8; shadow: $elevation-1 }
+Slider::thumb:disabled { background: $text-muted; border-color: $text-muted; shadow: none }
+ProgressBar { background: $border; radius: 3 }
+ProgressBar::fill { background: $primary; radius: 3 }
+// alpha() replaces the alpha: 50% is 0x80 and 70% is 0xB3.
+ScrollArea::thumb { background: alpha($text-muted, 50%); radius: 3 }
+ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
+Label { background: transparent; color: $text }
+
+// Hover comes before focus, so a hovered focused field shows the focus border.
+TextField {
+  background: $background; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: 6 8; transition: $transition;
+}
+TextField:hover { border-color: $text-muted }
+TextField:focus { border-color: $primary }
+TextField:disabled { color: $text-muted }
+TextField::selection { background: alpha($primary, 40%) }
+TextField::placeholder { color: $text-muted }
+
+// Button's base look, with room on the right for the arrow.
+Dropdown {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: 6 32 6 12; shadow: $elevation-1; transition: $transition;
+}
+Dropdown:hover { background: mix($hover-tint, $hover-amount) }
+Dropdown:pressed { background: mix($press-tint, $press-amount) }
+Dropdown:disabled { color: $text-muted }
+Dropdown::arrow { color: $text-muted }
+Dropdown::placeholder { color: $text-muted }
+DropdownItem { background: transparent; radius: $radius-sm; padding: 5 8; transition: $transition }
+DropdownItem:hover { background: alpha($primary, 20%) }
+DropdownItem:focus { background: alpha($primary, 20%) }
+DropdownItem:checked { color: $primary }
+Tooltip {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: 4 8; shadow: $elevation-2; font-size: 12;
+}
+// The Dropdown list and other popups.
+Popup {
+  background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;
+  padding: 4; shadow: $elevation-2;
+}
+
+// The example's own styles (not built in).
+Label.muted { color: $text-muted }
+Label.heading { font-size: 18 }

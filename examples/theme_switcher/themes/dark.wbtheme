@@ -1,0 +1,31 @@
+// The dark theme: themes::darkTokens(), then every built-in rule from widgets.wbtheme.
+// Try changing primary while the example runs: the change shows within half a second.
+@tokens {
+  background: #16171B;
+  surface: #1F2127;
+  surface-raised: #2A2D35;
+  primary: #4C8DFF;
+  on-primary: #FFFFFF;
+  text: #E8EAEF;
+  text-muted: #9AA0AB;
+  border: #363A44;
+  focus-ring: #7FB0FF;
+  danger: #F2545B;
+  radius-sm: 4;
+  radius-md: 6;
+  radius-lg: 10;
+  spacing-unit: 4;
+  border-width: 1;
+  font-size: 14;
+  font-family: "Inter";
+  elevation-1: 0 1 3 #00000059;
+  elevation-2: 0 4 12 #00000066;
+  transition: 0.12;
+  light: false;
+  // Hover lightens 6% toward white; press moves 12% toward white.
+  hover-tint: white;
+  hover-amount: 6%;
+  press-tint: white;
+  press-amount: 12%;
+}
+@import "widgets.wbtheme";
