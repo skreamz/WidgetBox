@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdint>
+#include <span>
 
 #include "shaper.hpp"
 #include "widgetbox/detail/text_layout.hpp"
@@ -16,6 +18,7 @@ struct Paragraph {
     std::vector<ShapedGlyphPx> glyphs;      // shaped order
     std::vector<wb::detail::Cluster> cs;    // logical order
     std::vector<std::size_t> clusterOfGlyph;  // glyph index -> index into cs
+    std::vector<float> shapedAdvance;       // per cluster, as shaped (tabs paragraph-relative)
 };
 
 Paragraph shapeClusters(std::span<Face* const> chain, std::string_view text, wb::detail::ByteRange r, float px) {
@@ -29,7 +32,7 @@ Paragraph shapeClusters(std::span<Face* const> chain, std::string_view text, wb:
     p.cs.reserve(bytes.size());
     for (auto b : bytes) {
         const char c = b < text.size() ? text[b] : '\0';
-        p.cs.push_back({b, 0.0f, c == ' ' || c == '\t'});
+        p.cs.push_back({b, 0.0f, c == ' ' || c == '\t', c == '\t'});
     }
     p.clusterOfGlyph.reserve(p.glyphs.size());
     for (const auto& g : p.glyphs) {
@@ -37,6 +40,8 @@ Paragraph shapeClusters(std::span<Face* const> chain, std::string_view text, wb:
         p.clusterOfGlyph.push_back(idx);
         p.cs[idx].advance += g.advance;
     }
+    p.shapedAdvance.reserve(p.cs.size());
+    for (const auto& c : p.cs) p.shapedAdvance.push_back(c.advance);
     return p;
 }
 
@@ -57,9 +62,10 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
         for (const auto& g : ellipsis) ellipsisWidth += g.advance;
     }
 
+    const float tabStep = tabStepPx(chain, px);
     for (const auto para : wb::detail::splitParagraphs(utf8)) {
-        const Paragraph p = shapeClusters(chain, utf8, para, px);
-        const auto lines = wb::detail::breakLines(p.cs, maxWidthPx, wrap);
+        Paragraph p = shapeClusters(chain, utf8, para, px);
+        const auto lines = wb::detail::breakLines(p.cs, maxWidthPx, wrap, tabStep);
         // Bucket glyph indices by line in one pass (shaped order kept within each line).
         std::vector<std::size_t> lineOfCluster(p.cs.size(), 0);
         for (std::size_t l = 0; l < lines.size(); ++l)
@@ -69,6 +75,9 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
 
         for (std::size_t l = 0; l < lines.size(); ++l) {
             const auto& ln = lines[l];
+            // Tab stops are measured from this line's start: a tab on a wrapped line gets a new
+            // advance, which its first glyph (the one that carries a tab's advance) takes on.
+            wb::detail::setTabAdvances(std::span(p.cs.data() + ln.first, ln.last - ln.first), tabStep);
             const long long b = static_cast<long long>(out.lineCount) * out.metrics.lineHeight + out.metrics.ascent;
             const int baseline = static_cast<int>(std::min<long long>(b, INT_MAX));
             std::size_t keep = ln.last - ln.first;
@@ -91,12 +100,18 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
             const std::size_t base = out.glyphs.size();
             std::vector<float> pens;
             float pen = 0;
+            std::size_t lastTab = SIZE_MAX;
             for (std::size_t i : lineGlyphs[l]) {
-                if (p.clusterOfGlyph[i] >= keepEnd) continue;
+                const std::size_t c = p.clusterOfGlyph[i];
+                if (c >= keepEnd) continue;
                 const auto& g = p.glyphs[i];
                 out.glyphs.push_back({g.chainIndex, g.glyph, g.cluster, pen + g.dx, baseline, g.dy});
                 pens.push_back(pen);
                 pen += g.advance;
+                if (p.cs[c].tab && c != lastTab) {
+                    lastTab = c;
+                    pen += p.cs[c].advance - p.shapedAdvance[c];
+                }
             }
             if (addEllipsis) {
                 // Insert before the glyphs of the last kept cluster when it is RTL, else at the end.

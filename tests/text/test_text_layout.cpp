@@ -198,3 +198,36 @@ TEST_CASE("layoutText: LTR ellipsis is appended and its cluster is the first und
     CHECK(l.glyphs[0].x == 0);
     CHECK(l.glyphs[0].baseline == l.metrics.ascent);
 }
+
+TEST_CASE("tabs align to four-space stops in shape, measure and caretStops") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    auto adv = [&](std::string_view s) {
+        float w = 0;
+        for (const auto& g : fs.shapeLine(s, "Inter", 16, 1)) w += g.advance;
+        return w;
+    };
+    const float step = 4 * adv(" "), b = adv("b");
+    REQUIRE(step > 0);
+    const float bx = fs.shape("b", "Inter", 16, 1, {}).dst.at(0).x;  // b's bearing from its pen
+    for (std::string_view text : {"a\tb", "abcdefgh\tb", "\t\tb"}) {
+        CAPTURE(text);
+        const auto tab = text.rfind('\t');
+        const auto stops = fs.caretStops(text, "Inter", 16, 1);
+        REQUIRE(stops.size() == text.size() + 1);
+        const float pen = stops[tab].x;
+        const float expected = (std::floor(pen / step) + 1) * step;
+        CHECK(stops[tab + 1].x == doctest::Approx(expected));
+        CHECK(stops[tab + 1].x > pen);
+        CHECK(adv(text) == doctest::Approx(expected + b));
+        CHECK(fs.measure(text, "Inter", 16, 1, {}).w == std::ceil(expected + b));
+        const auto run = fs.shape(text, "Inter", 16, 1, {});
+        CHECK(std::fabs(run.dst.back().x - (expected + bx)) <= 1.0f);  // quads snap to whole px
+    }
+    // Stops are measured from each wrapped line's start, not the paragraph's.
+    const auto one = fs.shape("aaaa\tb", "Inter", 16, 1, {});
+    const auto wrapped = fs.shape("aaaa aaaa\tb", "Inter", 16, 1, {.maxWidth = adv("aaaa\tb") + 1, .wrap = true});
+    REQUIRE(wrapped.lineCount == 2);
+    CHECK(wrapped.dst.back().x == doctest::Approx(one.dst.back().x));
+    CHECK(wrapped.size.w == one.size.w);
+}

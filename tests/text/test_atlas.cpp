@@ -2,9 +2,12 @@
 
 #include <cmath>
 #include <cstddef>
+#include <string_view>
 #include <vector>
 
 #include "glyph_atlas.hpp"
+#include "text_support.hpp"
+#include "widgetbox/text.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -203,4 +206,78 @@ TEST_CASE("adjacent glyphs each keep a zero border on all 4 sides") {
         CHECK(page[static_cast<std::size_t>((y0 + 2) * 32 + x0 + 2)] == std::byte{255});  // interior
         checkBorder(page, 32, s, 5, 5);
     }
+}
+
+namespace {
+// 40 px capitals in 64 px pages: about four glyphs fit a page, so this needs three pages.
+constexpr std::string_view kThreePages = "ABCDEFGHIJK";
+}  // namespace
+
+TEST_CASE("atlas generation increases exactly on eviction") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::FontSystem fs(ctx, {.pageSize = 64, .maxPages = 1});
+    wb::FontProvider& base = fs;
+    CHECK(base.atlasGeneration() == 0);
+    fs.beginFrame();
+    fs.shape("Hi", "Inter", 16, 1, {});
+    fs.beginFrame();  // one page: nothing to evict
+    CHECK(base.atlasGeneration() == 0);
+    fs.shape("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "Inter", 24, 1, {});
+    REQUIRE(fs.pageCount() > 1);
+    fs.beginFrame();
+    CHECK(fs.pageCount() == 1);
+    CHECK(base.atlasGeneration() == 1);
+    fs.beginFrame();
+    CHECK(base.atlasGeneration() == 1);
+    CHECK(wb::MonoTestFont{}.atlasGeneration() == 0);
+}
+
+TEST_CASE("a frame needing more pages than maxPages raises the limit instead of thrashing") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::FontSystem fs(ctx, {.pageSize = 64, .maxPages = 1});
+    auto frame = [&] {
+        fs.beginFrame();
+        return fs.shape(kThreePages, "Inter", 40, 1, {});
+    };
+    frame();
+    REQUIRE(fs.pageCount() == 3);
+    CHECK(fs.effectiveMaxPages() == 1);
+    // Frame 2 starts over the limit with pages that several frames may have filled, so it evicts
+    // first. Frame 2 alone then needs three pages again.
+    frame();
+    CHECK(fs.atlasGeneration() == 1);
+    REQUIRE(fs.pageCount() == 3);
+    const auto glyphs = fs.cachedGlyphCount();
+    const auto generation = fs.atlasGeneration();
+    const auto run = frame();
+    CHECK(fs.cachedGlyphCount() == glyphs);
+    CHECK(fs.effectiveMaxPages() == 3);
+    CHECK(fs.atlasGeneration() == generation);
+    CHECK(fs.pageCount() == 3);
+    for (std::size_t i = 0; i < run.pages.size(); ++i)
+        CHECK(wb::test::coverageAt(r, run.pages[i], run.uv[i], 64) > 0);
+    frame();
+    CHECK(fs.atlasGeneration() == generation);
+    CHECK(fs.effectiveMaxPages() == 3);
+}
+
+TEST_CASE("the raised page limit is capped at four times maxPages") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::FontSystem fs(ctx, {.pageSize = 64, .maxPages = 1});
+    auto frame = [&] {
+        fs.beginFrame();
+        fs.shape("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "Inter", 40, 1, {});
+    };
+    frame();
+    REQUIRE(fs.pageCount() > 4);
+    frame();
+    frame();
+    CHECK(fs.effectiveMaxPages() == 4);
+    CHECK(fs.atlasGeneration() == 2);  // still over the cap: it evicts every frame
 }

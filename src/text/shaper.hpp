@@ -36,9 +36,15 @@ struct ShapedGlyphPx {
 //   that face's .notdef); if no face covers the base, the primary's .notdef shows. Each cluster
 //   comes from exactly one face and no glyph is emitted twice.
 // - An invalid UTF-8 byte is one U+FFFD (the same as wb::detail::decodeUtf8).
-// - Control characters (Cc) never show .notdef: a tab is the space glyph four spaces wide, and
-//   any other control is a zero-advance space glyph (no quad).
+// - Control characters (Cc) never show .notdef: each is a space glyph with no quad. A tab
+//   advances to the next multiple of tabStepPx strictly greater than its pen x, with the pen
+//   measured in logical (byte) order from `begin`; any other control has a zero advance. Callers
+//   that wrap re-measure tabs from each line's start (see layout.hpp).
 std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
                                           std::size_t end, float px);
+
+// The tab stop interval at `px`: four times the space advance of the first face in `chain` that
+// has a space glyph, or 0 if none has one.
+float tabStepPx(std::span<Face* const> chain, float px);
 
 }  // namespace wb::text::detail

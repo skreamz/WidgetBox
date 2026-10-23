@@ -50,7 +50,7 @@ public:
     GlyphCache& operator=(const GlyphCache&) = delete;
 
     // The glyph at `px` pixels per em, shifted right by bucket / 4 px (no shift above
-    // maxRasterPx), rasterizing it on a miss.
+    // maxRasterPx), rasterizing it on a miss. Marks the glyph's atlas page as touched.
     // The reference stays valid until clear().
     const CachedGlyph& get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket, float maxRasterPx);
     void clear() { glyphs_.clear(); }

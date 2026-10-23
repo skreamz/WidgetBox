@@ -114,6 +114,9 @@ TEST_CASE("setFontProvider swaps the font") {
         wb::FontMetrics metrics(std::string_view, float, float) override { return {8, 2, 10}; }
         wb::Size measure(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {99, 10}; }
         wb::GlyphRun shape(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {}; }
+        std::vector<wb::CaretStop> caretStops(std::string_view s, std::string_view, float, float) override {
+            return {{0, 0}, {static_cast<std::uint32_t>(s.size()), 99}};
+        }
     };
     wb::Context ctx; ctx.setFontProvider(std::make_unique<Wide>());
     auto& w = ctx.createWindow({.size{400,100}});
@@ -126,6 +129,9 @@ TEST_CASE("setFontProvider after layout re-lays out every window") {
         wb::FontMetrics metrics(std::string_view, float, float) override { return {8, 2, 10}; }
         wb::Size measure(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {99, 10}; }
         wb::GlyphRun shape(std::string_view, std::string_view, float, float, const wb::TextOptions&) override { return {}; }
+        std::vector<wb::CaretStop> caretStops(std::string_view s, std::string_view, float, float) override {
+            return {{0, 0}, {static_cast<std::uint32_t>(s.size()), 99}};
+        }
     };
     wb::Context ctx;
     auto& w1 = ctx.createWindow({.size{400,100}});

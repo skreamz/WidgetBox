@@ -35,6 +35,7 @@ private:
 struct AtlasSlot {
     TextureId page;
     Rect uv;  // inner glyph rect, normalized to the page
+    std::size_t pageIndex = 0;  // index of `page` in GlyphAtlas::pages()
 };
 
 // Fixed-size R8 pages registered through Context::createTexture. Pages are only ever added
@@ -50,9 +51,14 @@ public:
     // coverage span smaller than w*h, or a padded size larger than a page.
     std::optional<AtlasSlot> add(int w, int h, std::span<const std::byte> coverage);
     // Destroys every page but the first, re-zeroes the first (one full-page upload) and clears
-    // all packing. Every earlier slot is invalid afterwards.
+    // all packing. Every earlier slot is invalid afterwards. Touch marks are cleared too.
     void reset();
     std::span<const TextureId> pages() const { return pages_; }
+    // Marks the page at `pageIndex` as used since the last clearTouched().
+    void touch(std::size_t pageIndex);
+    // The number of distinct pages marked since the last clearTouched() (or reset()).
+    std::size_t touchedPages() const { return touchedCount_; }
+    void clearTouched();
     int pageSize() const { return pageSize_; }
 
 private:
@@ -62,6 +68,8 @@ private:
     int pageSize_;
     std::vector<TextureId> pages_;
     std::vector<ShelfPacker> packers_;
+    std::vector<bool> touched_;  // per page
+    std::size_t touchedCount_ = 0;
 };
 
 }  // namespace wb::text::detail

@@ -173,16 +173,82 @@ TEST_CASE("fitsWidth tolerance is capped so a wide line cannot overflow by sever
     for (std::uint32_t i = 0; i < 20; ++i) wide.push_back({i, 100.0f, false});  // 2000 wide
     CHECK(wb::detail::breakLines(wide, 1998.5f, true).size() == 2);
 }
-TEST_CASE("MonoTestFont: a tab is four blank cells, other control characters are invisible") {
-    wb::MonoTestFont f;  // size 10: cell 6
+TEST_CASE("MonoTestFont: a tab advances to the next four-cell stop, other control characters are invisible") {
+    wb::MonoTestFont f;  // size 10: cell 6, tab stops every 24
     auto tab = f.shape("a\tb", "", 10, 1, {});
     CHECK(tab.dst.size() == 2);
-    CHECK(tab.size.w == doctest::Approx(36));  // a + 4 cells + b
-    CHECK(tab.dst[1].x == doctest::Approx(30));
+    CHECK(tab.size.w == doctest::Approx(30));  // a, tab to 24, b
+    CHECK(tab.dst[1].x == doctest::Approx(24));
     auto cr = f.shape("a\rb", "", 10, 1, {});
     CHECK(cr.dst.size() == 2);
     CHECK(cr.size.w == doctest::Approx(12));
     auto c1 = f.shape("a\x01\x7F\xC2\x85" "b", "", 10, 1, {});  // SOH, DEL, NEL (C1)
     CHECK(c1.dst.size() == 2);
     CHECK(c1.size.w == doctest::Approx(12));
+}
+
+namespace {
+std::vector<std::uint32_t> stopBytes(const std::vector<wb::CaretStop>& s) {
+    std::vector<std::uint32_t> out;
+    for (const auto& c : s) out.push_back(c.byte);
+    return out;
+}
+std::vector<float> stopXs(const std::vector<wb::CaretStop>& s) {
+    std::vector<float> out;
+    for (const auto& c : s) out.push_back(c.x);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("MonoTestFont caret stops: one per code point at 0.6 * size") {
+    wb::MonoTestFont f;  // size 10: cell 6
+    const auto ab = f.caretStops("ab", "", 10, 1);
+    CHECK(stopBytes(ab) == std::vector<std::uint32_t>{0, 1, 2});
+    CHECK(stopXs(ab) == std::vector<float>{0, 6, 12});
+    CHECK(stopBytes(f.caretStops("\xC3\xA9x", "", 10, 1)) == std::vector<std::uint32_t>{0, 2, 3});
+    const auto empty = f.caretStops("", "", 10, 1);
+    REQUIRE(empty.size() == 1);
+    CHECK(empty[0].byte == 0);
+    CHECK(empty[0].x == 0);
+    for (float sc : {0.f, -1.f, std::nanf(""), INFINITY}) {
+        const auto bad = f.caretStops("ab", "", 10, sc);
+        CHECK(stopBytes(bad) == std::vector<std::uint32_t>{0, 1, 2});
+        CHECK(stopXs(bad) == std::vector<float>{0, 0, 0});
+    }
+}
+TEST_CASE("trailing spaces get caret stops") {
+    wb::MonoTestFont f;
+    const auto s = f.caretStops("a  ", "", 10, 1);
+    CHECK(stopBytes(s) == std::vector<std::uint32_t>{0, 1, 2, 3});
+    CHECK(s.back().x == doctest::Approx(18));
+}
+TEST_CASE("a tab advances to the next four-cell stop") {
+    wb::MonoTestFont f;  // size 10: cell 6, tab stops every 24
+    CHECK(stopXs(f.caretStops("a\tb", "", 10, 1)) == std::vector<float>{0, 6, 24, 30});
+    CHECK(f.measure("a\tb", "", 10, 1, {}).w == doctest::Approx(30));
+    // A pen already on a stop moves to the next one: strictly greater.
+    CHECK(stopXs(f.caretStops("aaaa\tb", "", 10, 1))[5] == doctest::Approx(48));
+    CHECK(f.shape("aaaa\tb", "", 10, 1, {}).dst[4].x == doctest::Approx(48));
+    CHECK(stopXs(f.caretStops("\t\t", "", 10, 1)) == std::vector<float>{0, 24, 48});
+}
+TEST_CASE("MonoTestFont: tab stops are measured from each wrapped line's start") {
+    wb::MonoTestFont f;  // size 10: cell 6, tab stops every 24
+    // "aaaaa " wraps; the second line "aa\tb" puts b at 24, not at a paragraph-relative stop.
+    auto run = f.shape("aaaaa aa\tb", "", 10, 1, {.maxWidth = 40, .wrap = true});
+    REQUIRE(run.lineCount == 2);
+    REQUIRE(run.dst.size() == 8);
+    CHECK(run.dst.back().y == doctest::Approx(12));
+    CHECK(run.dst.back().x == doctest::Approx(24));
+    CHECK(run.size.w == doctest::Approx(30));
+}
+TEST_CASE("breakLines computes tab advances from each line's start") {
+    // Clusters 1 wide, tab stops every 4: "ab\tc" is a(0) b(1) tab(2..4) c(4..5), 5 wide.
+    std::vector<wb::detail::Cluster> c{{0, 1, false}, {1, 1, false}, {2, 0, true, true}, {3, 1, false}};
+    const auto one = wb::detail::breakLines(c, HUGE_VALF, false, 4);
+    REQUIRE(one.size() == 1);
+    CHECK(one[0].width == doctest::Approx(5));
+    CHECK(wb::detail::tabAdvance(0, 4) == doctest::Approx(4));
+    CHECK(wb::detail::tabAdvance(2.5f, 4) == doctest::Approx(1.5f));
+    CHECK(wb::detail::tabAdvance(4, 4) == doctest::Approx(4));
+    CHECK(wb::detail::tabAdvance(3, 0) == 0);
 }

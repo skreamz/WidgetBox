@@ -34,6 +34,8 @@ struct TextLayoutPx {
 // !wrap and maxWidthPx is finite: an over-wide line keeps a prefix of clusters plus "…" at the
 // LOGICAL end. If the last kept cluster is in an RTL run, the "…" goes at that run's visual left
 // edge and the glyphs from there to the right shift by its width (all-RTL line: "…" at x = 0).
+// A tab advances to the next tab stop (tabStepPx) after its pen x, measured from the start of
+// its line in logical order, so a tab on a wrapped line aligns from that line's start.
 // NaN or +inf maxWidthPx is unbounded. With wrap, maxWidthPx <= 0 gives one cluster per line. `chain` must be non-empty; otherwise the result is empty with lineCount 0.
 TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, float px, float maxWidthPx, bool wrap,
                         bool elide);

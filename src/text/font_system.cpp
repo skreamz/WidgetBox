@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -13,6 +14,7 @@
 #include "glyph_cache.hpp"
 #include "layout.hpp"
 #include "shaper.hpp"
+#include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/text.hpp"
 
 namespace wb::text {
@@ -66,8 +68,12 @@ struct FontSystem::Impl {
     std::optional<std::string> defaultFamily;  // the first family added
     detail::GlyphAtlas atlas;
     detail::GlyphCache cache{atlas};
+    std::size_t pageLimit;          // effectiveMaxPages(): opts.maxPages, raised up to 4 times that
+    std::uint64_t generation = 0;   // evictions so far
+    bool lastFrameEvicted = false;  // the previous beginFrame evicted: that frame began empty
 
-    Impl(Context& c, FontSystemOptions o) : ctx(c), opts(clampOptions(o)), atlas(c, opts.pageSize) {}
+    Impl(Context& c, FontSystemOptions o)
+        : ctx(c), opts(clampOptions(o)), atlas(c, opts.pageSize), pageLimit(static_cast<std::size_t>(opts.maxPages)) {}
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
 
@@ -218,10 +224,109 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
 
 void FontSystem::beginFrame() {
     // Only here may slots be recycled: within a frame pages are only appended, so every glyph
-    // already queued in this frame's DrawList stays valid even past maxPages.
-    if (impl_->atlas.pages().size() <= static_cast<std::size_t>(impl_->opts.maxPages)) return;
-    impl_->cache.clear();  // every cached slot points into the pages reset() recycles
-    impl_->atlas.reset();
+    // already queued in this frame's DrawList stays valid even past the limit.
+    auto& m = *impl_;
+    const std::size_t touched = m.atlas.touchedPages();
+    m.atlas.clearTouched();
+    // The previous frame began on an evicted (one empty page) atlas, so every page it touched
+    // holds its own glyphs: that frame alone needs `touched` pages. Evicting again would only
+    // re-rasterize the same glyphs next frame, so raise the limit instead (up to a cap).
+    const std::size_t cap = 4 * static_cast<std::size_t>(m.opts.maxPages);
+    if (m.lastFrameEvicted && touched > m.pageLimit) m.pageLimit = std::min(touched, cap);
+    m.lastFrameEvicted = false;
+    if (m.atlas.pages().size() <= m.pageLimit) return;
+    m.cache.clear();  // every cached slot points into the pages reset() recycles
+    m.atlas.reset();
+    ++m.generation;
+    m.lastFrameEvicted = true;
+}
+
+std::uint64_t FontSystem::atlasGeneration() const { return impl_->generation; }
+
+std::size_t FontSystem::effectiveMaxPages() const { return impl_->pageLimit; }
+
+namespace {
+
+// Whether a code point inside a cluster (not its first) gets a caret stop of its own: not a
+// combining mark (Mn, Mc, Me), not U+200D ZERO WIDTH JOINER, not a variation selector
+// U+FE00..U+FE0F.
+bool ownsCaretStop(char32_t cp) {
+    if (cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F)) return false;
+    switch (hb_unicode_general_category(hb_unicode_funcs_get_default(), static_cast<hb_codepoint_t>(cp))) {
+    case HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK:
+    case HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK:
+    case HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK: return false;
+    default: return true;
+    }
+}
+
+}  // namespace
+
+std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string_view family, float size,
+                                              float scale) {
+    const auto end = static_cast<std::uint32_t>(utf8.size());
+    const float px = sanitizePx(size, scale);
+    const std::vector<int>* indices = impl_->chainIndices(family);
+    std::vector<detail::ShapedGlyphPx> glyphs;
+    if (px > 0 && indices && !indices->empty()) {
+        const auto chain = impl_->chain(*indices);
+        glyphs = detail::shapeParagraph(chain, utf8, 0, utf8.size(), px);
+    }
+    if (glyphs.empty()) {  // empty text, unusable size or scale, or no faces: every x is 0
+        std::vector<CaretStop> out;
+        for (std::size_t i = 0; i < utf8.size();) {
+            out.push_back({static_cast<std::uint32_t>(i), 0});
+            wb::detail::decodeUtf8(utf8, i);
+        }
+        out.push_back({end, 0});
+        return out;
+    }
+
+    // Each cluster's left edge (the pen at its first glyph in shaped order, which is visual
+    // order), advance and direction, in logical (byte) order.
+    struct Span {
+        std::uint32_t byte;
+        float left, advance;
+        bool rtl;
+    };
+    std::vector<Span> perGlyph;
+    perGlyph.reserve(glyphs.size());
+    float pen = 0;
+    for (const auto& g : glyphs) {
+        perGlyph.push_back({g.cluster, pen, g.advance, g.rtl});
+        pen += g.advance;
+    }
+    std::ranges::stable_sort(perGlyph, {}, &Span::byte);
+    std::vector<Span> spans;
+    for (const auto& g : perGlyph) {
+        if (!spans.empty() && spans.back().byte == g.byte) {
+            spans.back().left = std::min(spans.back().left, g.left);
+            spans.back().advance += g.advance;
+        } else {
+            spans.push_back(g);
+        }
+    }
+    if (spans.front().byte != 0) spans.insert(spans.begin(), {0, 0, 0, false});  // HarfBuzz starts at 0
+
+    std::vector<CaretStop> out;
+    for (std::size_t c = 0; c < spans.size(); ++c) {
+        const Span& sp = spans[c];
+        const std::size_t spanEnd = c + 1 < spans.size() ? spans[c + 1].byte : utf8.size();
+        std::vector<std::uint32_t> bytes;  // the cluster start, then each code point owning a stop
+        for (std::size_t i = sp.byte; i < spanEnd;) {
+            const auto at = static_cast<std::uint32_t>(i);
+            const char32_t cp = wb::detail::decodeUtf8(utf8.substr(0, spanEnd), i);
+            if (at == sp.byte || ownsCaretStop(cp)) bytes.push_back(at);
+        }
+        const float k = static_cast<float>(bytes.size());
+        for (std::size_t j = 0; j < bytes.size(); ++j) {
+            const float d = sp.advance * static_cast<float>(j) / k;
+            out.push_back({bytes[j], (sp.rtl ? sp.left + sp.advance - d : sp.left + d) / scale});
+        }
+    }
+    const Span& last = spans.back();
+    out.push_back({end, (last.rtl ? last.left : last.left + last.advance) / scale});
+    return out;
 }
 
 std::size_t FontSystem::pageCount() const { return impl_->atlas.pages().size(); }
