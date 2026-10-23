@@ -29,7 +29,7 @@ struct ThemeDiagnostic {
     int line = 0, column = 0;
     std::string message;
     // "<file>:<line>:<column>: error: <message>" (or "warning:"); "<file>: error: <message>"
-    // when line is 0 (a problem with a whole file, such as a font file).
+    // when line is 0 (a problem with a whole file, such as an unreadable theme file).
     std::string format() const;
 };
 
@@ -175,9 +175,9 @@ struct ThemeFileOptions {
 //
 // Textures: ThemeFile owns the textures its skins use (images rasterised at 1 px per layout
 // unit). A failed parse destroys the ones it created. A successful reload keeps the replaced
-// textures until the next Context::update() (a zero-delay timer), which re-resolves every
-// widget before anything paints, so a frame painted or prepared before that update never draws
-// a destroyed texture. The destructor destroys every texture it owns.
+// textures until the next Context::update() (a zero-delay timer destroys them there), which
+// also re-resolves every widget before anything paints again, so no frame, painted or prepared,
+// draws a destroyed texture. The destructor destroys every texture it owns.
 //
 // Trust: a theme file can read any file the process can. Its @import, image() and @font paths
 // may be absolute or climb with "..", and its diagnostics quote up to 64 bytes of what they

@@ -194,13 +194,14 @@ public:
 
     // Loads a theme file (see ThemeFile) and makes it the Context's theme. Empty callbacks in
     // `options` are filled in:
-    //   - read: sdl3::readFile (SDL_LoadFile), which also reads Android APK assets and iOS bundle
-    //     resources by relative path (putting the files there is the app's job);
+    //   - read: sdl3::readFile capped at options.maxFileBytes, which also reads Android APK
+    //     assets and iOS bundle resources by relative path (putting the files there is the app's
+    //     job);
     //   - loadFont: FontSystem::addFont when wb::text is the Context's font provider (checked at
-    //     each call); otherwise, or when the font is rejected, a Warning is logged.
-    // Every diagnostic is logged (SDL_LogError for an Error, SDL_LogWarn for a Warning, in
-    // SDL_LOG_CATEGORY_APPLICATION, as ThemeDiagnostic::format()), then options.onDiagnostics is
-    // called if set. On phones (mobile()) watch is forced off: there is no hot reload.
+    //     each call); otherwise, or when the font is rejected, a Warning is logged at the @font.
+    // The diagnostics are logged (SDL_LogError for an Error, SDL_LogWarn for a Warning, in
+    // SDL_LOG_CATEGORY_APPLICATION, as ThemeDiagnostic::format()) each time onDiagnostics would
+    // fire (once per distinct content), then options.onDiagnostics is called if set. On phones (mobile()) watch is forced off: there is no hot reload.
     // The App owns the ThemeFile until unloadTheme, or destroys it right before the Context.
     // Each call loads another file; the last one loaded is the Context's theme.
     ThemeFile& loadTheme(std::string path, ThemeFileOptions options = {});

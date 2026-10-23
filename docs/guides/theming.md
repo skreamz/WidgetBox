@@ -93,9 +93,9 @@ B { focus-ring: 2 -1.5 white }
 
 A ring follows the widget's `radius`, so `Checkbox` and `Radio` (which have no fill or border) carry a `radius` only to round the ring.
 
-**Fonts.** `font-family` selects a face by family name; there are no weight axes, so a weight is a family name such as `"Inter SemiBold"`. The family is passed to the `FontProvider`; the default is the theme's `font-family` token. A theme file can register more faces with `@font "Family Name" "path.ttf";`, loaded through `ThemeFileOptions::loadFont` (`App::loadTheme` fills it in when `wb::text` is installed). A font is registered once per (family, path) for a ThemeFile's life, and font files are not hot reloaded. Without a loader every `@font` gives the Warning "fonts need a loader".
+**Fonts.** `font-family` selects a face by family name; there are no weight axes, so a weight is a family name such as `"Inter SemiBold"`. The family is passed to the `FontProvider`; the default is the theme's `font-family` token. A theme file can register more faces with `@font "Family Name" "path.ttf";`, loaded through `ThemeFileOptions::loadFont` (`App::loadTheme` fills it in when `wb::text` is installed). A font is registered once per (family, path) for a ThemeFile's life, and font files are not hot reloaded. Without a loader every `@font` gives the Warning "fonts need a loader: '<path>' is not loaded".
 
-**Font warnings reach only the log.** `loadFont` returns `void`, so when `App::loadTheme`'s loader cannot register a font (the file is rejected, or `wb::text` is not the Context's font provider), it logs the Warning ("the font file was rejected", "fonts need a loader") but `ThemeFile::diagnostics()` and `onDiagnostics` do not see it. The warnings `ThemeFile` produces itself (an unreadable font file, a changed font file, no `loadFont` at all) are in `diagnostics()`. Follow-up: have `loadFont` return a Warning that `ThemeFile` adds to the parse's diagnostics.
+**Font warnings.** Every font diagnostic is located at the `@font`'s path string in the theme file (`ThemeFontRef::file`, `line` and `column`) and names the font file in its message, for example `themes/dark.wbtheme:3:15: warning: cannot read font file 'themes/brand.ttf'`. `loadFont` returns `void`, so when `App::loadTheme`'s loader cannot register a font (the file is rejected, or `wb::text` is not the Context's font provider), it only logs the Warning ("the font file '<path>' was rejected", "fonts need a loader: '<path>' is not loaded"): `ThemeFile::diagnostics()` and `onDiagnostics` do not see it. The warnings `ThemeFile` produces itself (an unreadable font file, a changed font file, no `loadFont` at all) are in `diagnostics()`. A `loadFont` that throws gives an Error, and the theme is not applied. Follow-up: have `loadFont` return a Warning that `ThemeFile` adds to the parse's diagnostics.
 
 **Transitions.** `transition` is a time in seconds. When a widget's state changes, its style animates to the new style over the target rule's `transition` (colours and floats interpolate; the optional fields snap half-way). A part has its own `transition`. A theme change or a hot reload re-resolves without animating.
 
@@ -206,15 +206,17 @@ Within one block a later declaration of the same property wins. The grammar has 
 
 ### Diagnostics
 
-Every problem is a `ThemeDiagnostic {severity, file, line, column, message}`. Lines and columns are 1-based and columns count bytes (after a BOM). `format()` gives `<file>:<line>:<column>: error: <message>` (or `warning:`), and `<file>: error: <message>` for a problem with a whole file (line 0, such as a font file). For example:
+Every problem is a `ThemeDiagnostic {severity, file, line, column, message}`. Lines and columns are 1-based and columns count bytes (after a BOM). `format()` gives `<file>:<line>:<column>: error: <message>` (or `warning:`), and `<file>: error: <message>` for a problem with a whole file (line 0, such as an unreadable theme file). For example, this (from the parser's tests):
 
-```
-<memory>:1:13: error: expected a number
+```cpp
+wb::ThemeParseResult r = wb::parseTheme("A { radius: ; }\nB { radius: 2 }");
+// r.diagnostics[0].format() == "<memory>:1:13: error: expected a number"
 ```
 
 - An **unknown property** is a Warning and the declaration is skipped.
 - Everything else is an **Error**: a syntax error, an unknown state, at-rule, token or `@base` value, a wrong value type or count, a relative mix in `@tokens`, an image without a resolver, an unreadable import or image, an import cycle.
-- After an Error the parser skips to the next `}` (or the end of the statement) and continues, so one run reports several problems. It stops collecting after 50 diagnostics (the first Error is always kept).
+- After an Error the parser skips to the next `}` (or the end of the statement) and continues, so one run reports several problems. Inside `@tokens` it skips only the failed definition (to its `;`), so the later tokens are still defined; after an `@tokens` Error a reference to an undefined token is not reported again. A string's bad escape, control character or invalid UTF-8 is reported at that byte. It stops collecting after 50 diagnostics (the first Error is always kept).
+- Names quoted from the source in a message are cut to 64 bytes.
 - `ThemeParseResult::ok()` means no Error. A result that is not ok has **no theme**. Warnings do not stop a theme from loading.
 
 ## 7. Images: skins, regions and SVG
@@ -229,7 +231,7 @@ Panel.plain { skin: none }
 
 `image("path")` names a PNG, JPEG or SVG file, resolved against the directory of the theme file that contains it. `image("path", x, y, w, h)` uses a sub-rectangle of the image in texture pixels (an atlas entry): the `region`. The slices are the border sizes in layout units, in CSS order (`1 2 3 4` is top 1, right 2, bottom 3, left 4). `skin: none` removes a skin from a more general rule.
 
-`decodeImage(bytes, svgScale)` decodes PNG, JPEG and SVG (detected by a leading `<`) to straight-alpha sRGB RGBA8. Inside a theme file, SVGs are rasterised at **1 pixel per layout unit**; re-rasterising for the display scale is not done (Layer 3, with SDF text). For a sharper SVG, load it yourself with `loadImage(ctx, bytes, svgScale)`, whose `ImageAsset::size()` is in layout units, as the theme switcher does for its logo:
+`decodeImage(bytes, svgScale)` decodes PNG, JPEG and SVG to straight-alpha sRGB RGBA8. An input is SVG when its first byte after an optional UTF-8 byte order mark and white space is `<` (with or without an XML declaration, comment or DOCTYPE); anything else is PNG or JPEG. Inside a theme file, SVGs are rasterised at **1 pixel per layout unit**; re-rasterising for the display scale is not done (Layer 3, with SDF text). For a sharper SVG, load it yourself with `loadImage(ctx, bytes, svgScale)`, whose `ImageAsset::size()` is in layout units, as the theme switcher does for its logo (`wb::sdl3::readFile` is declared in `<widgetbox/sdl3.hpp>`):
 
 ```cpp
 if (std::optional<std::string> svg = wb::sdl3::readFile(dir + "/logo.svg"))
@@ -244,7 +246,7 @@ An `ImageAsset` owns its texture: destroy it before its `Context`.
 
 - **A theme file can read any file the process can.** `@import`, `image()` and `@font` take absolute paths and `..` segments, so developer themes can share files across directories, and a diagnostic may quote up to 64 bytes of a file that is not a theme. Load only theme files you trust, or confine them: with `ThemeFileOptions::root` (or `ThemeParseOptions::root`) set to a directory, any joined path outside it, compared lexically after normalisation, is the Error "'<path>' is outside the theme root '<root>'" and is not read. Give the root in the same form as the theme path (both relative to one directory, or both absolute). Symbolic links are not resolved.
 - Only regular files are read: a directory, a FIFO or a device such as `/dev/zero` is "cannot read" (checked before opening, so nothing blocks). Each file is at most `ThemeFileOptions::maxFileBytes` (default 64 MiB, `wb::kDefaultMaxFileBytes`); a larger one is "cannot read" too. `readFileBytes` and `sdl3::readFile` stop reading at the cap.
-- Each image side is at most 16384 px and the area at most 64 M px. A larger, empty or corrupt image gives no image; the theme then has the Error "cannot load image".
+- Each image side is at most 16384 px and the area at most 64 M px. An SVG source is at most 1 MiB, and an SVG whose rasterising is estimated above about 0.6 s (at -O2 on a desktop) is refused. A larger, refused, empty or corrupt image gives no image; the theme then has the Error "cannot load image".
 - Decoding is bounded against the known pathological inputs (zlib bombs, SVG dash, flatten, crossing-edge and per-shape pass blow-ups, gradient-stop copies and oversized sources). The limits are listed at `decodeImage` in `image.hpp`.
 - **Theme images are expected to be trusted developer assets.** `ThemeFile` decodes them on the UI thread, so a slow or hostile image stalls the frame.
 - **Decode untrusted images off the UI thread.** `decodeImage` is safe on any thread: call it on a worker, then upload with `ImageAsset` (or `loadImage`) on the UI thread.
@@ -269,7 +271,7 @@ wb::ThemeFile& file = app.loadTheme("themes/dark.wbtheme");
 
 **Cost.** Each poll reads and hashes every watched file: about 1 to 2 ms per MB on a desktop with the files cached (more on a slow disk), and it holds the bytes only on a poll that may parse. With large images or fonts, set `watch = false` (and call `reload()` on demand) or a larger `pollSeconds`. The poll timer also wakes the standalone loop, which is acceptable for a development feature.
 
-**Errors.** A failed parse (any Error) keeps the previous theme, sets `ok()` false and reports through `diagnostics()` and `onDiagnostics`, once per distinct content: polling the same broken content again does not call it again. If the very first parse fails, the theme holds `themes::dark()`'s content, so the app runs while the file is fixed. `App::loadTheme` also logs every diagnostic through SDL (`SDL_LogError` for an Error, `SDL_LogWarn` for a Warning, as `ThemeDiagnostic::format()`), then calls `onDiagnostics`. The theme switcher shows the first diagnostic in a status label:
+**Errors.** A failed parse (any Error) keeps the previous theme, sets `ok()` false and reports through `diagnostics()` and `onDiagnostics`, once per distinct content: polling the same broken content again does not call it again. If the very first parse fails, the theme holds `themes::dark()`'s content, so the app runs while the file is fixed. `App::loadTheme` also logs the diagnostics through SDL (`SDL_LogError` for an Error, `SDL_LogWarn` for a Warning, as `ThemeDiagnostic::format()`) each time `onDiagnostics` would fire (so once per distinct content), then calls your `onDiagnostics` if you set one. The theme switcher shows the first diagnostic in a status label:
 
 ```cpp
 std::string statusText(const wb::ThemeFile& dark, const wb::ThemeFile& light) {
@@ -279,9 +281,9 @@ std::string statusText(const wb::ThemeFile& dark, const wb::ThemeFile& light) {
 }
 ```
 
-A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in place with `Theme::assign`, so `ctx.setTheme(file.theme())` and any scoped `setTheme` follow the file. Skin textures replaced by a reload are destroyed only on the next `Context::update()`, after every widget has re-resolved, so a frame painted before that never draws a destroyed texture.
+A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in place with `Theme::assign`, so `ctx.setTheme(file.theme())` and any scoped `setTheme` follow the file. Skin textures replaced by a reload are destroyed only during the next `Context::update()`, which also re-resolves every widget before anything paints again, so no frame, painted or prepared, draws a destroyed texture.
 
-**Phones.** There is no hot reload on Android and iOS: `App::loadTheme` forces `watch` off when `mobile()`. `App::loadTheme` reads files through `sdl3::readFile` (`SDL_LoadFile`), which reads Android APK assets and iOS bundle resources by relative path, and the theme paths are normalised lexically because Android assets reject `.` and `..` segments. Getting the theme files and images into the APK or app bundle is the app's job (packaging them is Layer 4). The mobile loading path is not yet exercised on a device by the project's smoke tests; treat it as unverified until your app has run it.
+**Phones.** There is no hot reload on Android and iOS: `App::loadTheme` forces `watch` off when `mobile()`. `App::loadTheme` reads files through `sdl3::readFile` (`SDL_IOFromFile`, capped at `maxFileBytes`), which reads Android APK assets and iOS bundle resources by relative path, and the theme paths are normalised lexically because Android assets reject `.` and `..` segments. Getting the theme files and images into the APK or app bundle is the app's job (packaging them is Layer 4). The mobile loading path is not yet exercised on a device by the project's smoke tests; treat it as unverified until your app has run it.
 
 ## 9. ThemeFile lifetime rules
 
