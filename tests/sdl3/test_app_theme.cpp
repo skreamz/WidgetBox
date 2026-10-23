@@ -137,9 +137,9 @@ TEST_CASE("App::loadTheme reports a font file that is not a font") {
   REQUIRE(warnings.size() == 1);
 #if WB_SDL3_HAS_TEXT
   // wb::text is installed: FontSystem::addFont was reached and rejected the bytes.
-  CHECK(warnings[0] == font + ": warning: the font file was rejected");
+  CHECK(warnings[0] == path + ":2:15: warning: the font file '" + font + "' was rejected");
 #else
-  CHECK(warnings[0] == font + ": warning: fonts need a loader");
+  CHECK(warnings[0] == path + ":2:15: warning: fonts need a loader: '" + font + "' is not loaded");
 #endif
 }
 
@@ -153,7 +153,7 @@ TEST_CASE("App::loadTheme without wb::text installed says fonts need a loader") 
   CHECK(file.ok());
   const auto warnings = warningsAbout(log, "Inter-Regular.ttf");
   REQUIRE(warnings.size() == 1);
-  CHECK(warnings[0] == std::string(WB_TEST_INTER_FONT) + ": warning: fonts need a loader");
+  CHECK(warnings[0] == path + ":2:15: warning: fonts need a loader: '" WB_TEST_INTER_FONT "' is not loaded");
 }
 
 #if WB_SDL3_HAS_TEXT

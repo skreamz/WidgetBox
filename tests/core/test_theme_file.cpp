@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -526,8 +527,9 @@ TEST_CASE("a font is loaded once and a changed font file only warns") {
     CHECK(f.ok());
     REQUIRE(f.diagnostics().size() == 1);
     CHECK(f.diagnostics()[0].severity == wb::ThemeDiagnostic::Severity::Warning);
-    CHECK(f.diagnostics()[0].format() ==
-          "t/fonts/a.ttf: warning: font files are not reloaded; restart to apply");
+    // Located at the @font's path in the theme file, so a log scan for ".wbtheme" sees it.
+    CHECK(f.diagnostics()[0].format() == "t/theme.wbtheme:2:15: warning: font file 't/fonts/a.ttf' changed: font "
+                                         "files are not reloaded; restart to apply");
 
     // A registered font file that can no longer be read says so.
     files.erase("t/fonts/a.ttf");
@@ -535,7 +537,7 @@ TEST_CASE("a font is loaded once and a changed font file only warns") {
     CHECK(f.poll());
     CHECK(f.ok());
     REQUIRE(f.diagnostics().size() == 1);
-    CHECK(f.diagnostics()[0].format() == "t/fonts/a.ttf: warning: cannot read font file 't/fonts/a.ttf'");
+    CHECK(f.diagnostics()[0].format() == "t/theme.wbtheme:2:15: warning: cannot read font file 't/fonts/a.ttf'");
     CHECK(calls.size() == 1);
 
     // Without a loader every @font warns.
@@ -543,7 +545,7 @@ TEST_CASE("a font is loaded once and a changed font file only warns") {
     wb::ThemeFile g(ctx, "u.wbtheme", optionsFor(files));
     CHECK(g.ok());
     REQUIRE(g.diagnostics().size() == 1);
-    CHECK(g.diagnostics()[0].message == "fonts need a loader");
+    CHECK(g.diagnostics()[0].format() == "u.wbtheme:1:15: warning: fonts need a loader: 'x.ttf' is not loaded");
 }
 
 TEST_CASE("watch false starts no timer and destroying the ThemeFile cancels its timer") {
@@ -795,4 +797,186 @@ TEST_CASE("ThemeFileOptions::root confines imports, images and fonts") {
     wb::ThemeFile g(ctx, "t/theme.wbtheme", opts);
     CHECK(g.ok());
     CHECK(*files.reads == 3);  // the theme file and secret.txt
+}
+
+namespace {
+
+// A reader over `files` that throws std::runtime_error("disk on fire") for the path in *throwFor.
+wb::FileReader throwingReader(const Files& files, std::shared_ptr<std::string> throwFor) {
+    return [inner = files.reader(), throwFor](const std::string& path) -> std::optional<std::string> {
+        if (*throwFor == path) throw std::runtime_error("disk on fire");
+        return inner(path);
+    };
+}
+
+bool hasMessagePart(const wb::ThemeFile& f, const std::string& part) {
+    for (const auto& d : f.diagnostics())
+        if (d.message.find(part) != std::string::npos) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("a read that throws is an Error, also inside the poll timer, and is not retried in a loop") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = "@base dark;\n@import \"a.wbtheme\";\nButton { radius: 4; }";
+    files["a.wbtheme"] = "";
+    auto throwFor = std::make_shared<std::string>();
+    int reports = 0;
+    auto opts = optionsFor(files);
+    opts.read = throwingReader(files, throwFor);
+    opts.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic>) { ++reports; };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    REQUIRE(f.ok());
+
+    *throwFor = "a.wbtheme";
+    // The timer polls: the throw never escapes update().
+    for (int i = 0; i < 6; ++i) CHECK_NOTHROW(ctx.update(0.25));
+    CHECK_FALSE(f.ok());
+    CHECK(hasMessage(f, "cannot read 'a.wbtheme'"));
+    CHECK(reports == 1);
+    CHECK(buttonRadius(f) == 4);
+
+    // A direct reload reports the exception's message.
+    CHECK_NOTHROW(f.reload());
+    CHECK_FALSE(f.ok());
+    CHECK(hasMessagePart(f, "reading 'a.wbtheme' threw: disk on fire"));
+
+    // Recovers once the reader works again.
+    throwFor->clear();
+    files["theme.wbtheme"] = "@base dark;\n@import \"a.wbtheme\";\nButton { radius: 6; }";
+    for (int i = 0; i < 3; ++i) ctx.update(0.25);
+    CHECK(f.ok());
+    CHECK(buttonRadius(f) == 6);
+
+    // The root file itself throwing, on the first parse.
+    *throwFor = "theme.wbtheme";
+    std::optional<wb::ThemeFile> g;
+    CHECK_NOTHROW(g.emplace(ctx, "theme.wbtheme", opts));
+    CHECK_FALSE(g->ok());
+    CHECK(hasMessagePart(*g, "reading 'theme.wbtheme' threw: disk on fire"));
+}
+
+TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes are recorded") {
+    wb::Context ctx;
+    Files files;
+    files["fonts/x.ttf"] = "FONT";
+    files["theme.wbtheme"] = "@base dark;\n@font \"Brand\" \"fonts/x.ttf\";\nButton { radius: 4; }";
+    int fontCalls = 0, reports = 0;
+    auto opts = optionsFor(files);
+    opts.loadFont = [&](const wb::ThemeFontRef&, std::span<const std::byte>) {
+        ++fontCalls;
+        throw std::runtime_error("bad font");
+    };
+    opts.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic>) { ++reports; };
+    std::optional<wb::ThemeFile> f;
+    CHECK_NOTHROW(f.emplace(ctx, "theme.wbtheme", opts));
+    CHECK_FALSE(f->ok());
+    REQUIRE(f->diagnostics().size() == 1);
+    CHECK(f->diagnostics()[0].format() ==
+          "theme.wbtheme:2:15: error: font file 'fonts/x.ttf': the font loader threw: bad font");
+    CHECK(fontCalls == 1);
+
+    // Through the poll timer: one parse per change, no loop.
+    files["theme.wbtheme"] = "@base dark;\n@font \"Brand\" \"fonts/x.ttf\";\nButton { radius: 5; }";
+    for (int i = 0; i < 8; ++i) CHECK_NOTHROW(ctx.update(0.25));
+    CHECK(fontCalls == 2);
+    CHECK(reports == 2);
+    CHECK_FALSE(f->ok());
+
+    // An image loader.
+    files["skin.png"] = "PNG";
+    files["img.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
+    auto iopts = optionsFor(files);
+    iopts.loadImage = [](const std::string&) -> std::optional<wb::DecodedImage> {
+        throw std::runtime_error("bad image");
+    };
+    std::optional<wb::ThemeFile> g;
+    CHECK_NOTHROW(g.emplace(ctx, "img.wbtheme", iopts));
+    CHECK_FALSE(g->ok());
+    CHECK(hasMessagePart(*g, "loading image 'skin.png' threw: bad image"));
+    CHECK(hasMessage(*g, "cannot load image 'skin.png'"));
+}
+
+TEST_CASE("a reload while suspended reaches the renderer on resume") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        ctx.setTheme(f.theme());
+        w.root().add<wb::Button>("x");
+        ctx.update(0);
+        ctx.render();
+        const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+        REQUIRE(drawsTexture(rr, first));
+
+        ctx.suspend();
+        const int calls = rr.textureCalls();
+        files["skin.svg"] = svg("#00ff00");
+        CHECK(f.reload());
+        const wb::TextureId second = f.theme()->resolve("Button", "", 0).skin->texture;
+        CHECK(second != first);
+        ctx.update(0);  // re-resolves and retires the old texture: registry only
+        ctx.render();   // no renderer calls while suspended
+        CHECK(rr.textureCalls() == calls);
+        CHECK(rr.textures.contains(first));
+
+        ctx.resume();
+        CHECK(rr.textures.contains(second));
+        CHECK_FALSE(rr.textures.contains(first));
+        CHECK(rr.textures.size() == wb::test::registeredTextures(ctx));
+        ctx.update(0);
+        ctx.render();
+        CHECK(drawsTexture(rr, second));
+        CHECK(drawnTexturesLive(rr));
+    }
+    CHECK(rr.textures.size() == wb::test::registeredTextures(ctx));
+    ctx.setTheme(nullptr);
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a reload after device loss is uploaded with every texture on resume") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        ctx.setTheme(f.theme());
+        w.root().add<wb::Button>("x");
+        ctx.update(0);
+        ctx.render();
+        const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+        REQUIRE(drawsTexture(rr, first));
+
+        ctx.deviceLost();
+        rr.textures.clear();  // the lost device took every texture with it
+        files["skin.svg"] = svg("#00ff00");
+        CHECK_FALSE(f.poll());
+        CHECK(f.poll());
+        const wb::TextureId second = f.theme()->resolve("Button", "", 0).skin->texture;
+        ctx.update(0);
+        CHECK(rr.textures.empty());
+
+        ctx.resume();
+        CHECK(rr.textures.contains(second));
+        CHECK_FALSE(rr.textures.contains(first));
+        CHECK(rr.textures.size() == wb::test::registeredTextures(ctx));
+        ctx.update(0);
+        ctx.render();
+        CHECK(drawsTexture(rr, second));
+        CHECK(drawnTexturesLive(rr));
+    }
+    CHECK(rr.textures.size() == wb::test::registeredTextures(ctx));
+    ctx.setTheme(nullptr);
+    ctx.setRenderer(nullptr);
 }

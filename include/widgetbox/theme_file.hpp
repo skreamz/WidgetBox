@@ -46,9 +46,13 @@ struct ResolvedImage {
 using ImageResolver = std::function<std::optional<ResolvedImage>(const std::string& path)>;
 
 // An @font statement: the family name and the font file's path (joined to the theme file's
-// directory). The parser only records it; loading is the caller's.
+// directory), and where the statement names it: the theme file and the 1-based line and column
+// of the path string (diagnostics about the font point there). The parser only records it;
+// loading is the caller's.
 struct ThemeFontRef {
     std::string family, path;
+    std::string file{};
+    int line = 0, column = 0;
 };
 
 struct ThemeParseOptions {
@@ -127,7 +131,7 @@ struct ThemeFileOptions {
     ImageLoader loadImage{};
     // Registers an @font: the family, the joined path and the file's bytes. Called once per
     // (family, path) for the ThemeFile's life. Empty: each @font gives the Warning
-    // "fonts need a loader".
+    // "fonts need a loader: '<path>' is not loaded".
     std::function<void(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
     // Called after a parse that produced diagnostics (Errors or Warnings), once per distinct
     // content: polling the same broken content again does not call it again.
@@ -159,6 +163,15 @@ struct ThemeFileOptions {
 //
 // A failed parse keeps the previous theme, sets ok() false and reports through onDiagnostics
 // (once per distinct content). Polling never re-parses content it already parsed.
+//
+// A read, loadImage or loadFont callback that throws is caught: the file counts as unreadable
+// (or the image or font as not loaded) and the parse gets the Error "... threw: <what()>", so
+// the theme is not applied. Its hashes are still recorded, so the poll timer does not retry
+// the same content. Inside poll() a throwing read counts as a missing file. No exception from
+// these callbacks leaves the constructor, reload(), poll() or Context::update().
+//
+// Font diagnostics are located at the @font's path in the theme file (ThemeFontRef::file, line
+// and column) and name the font file in the message.
 //
 // Textures: ThemeFile owns the textures its skins use (images rasterised at 1 px per layout
 // unit). A failed parse destroys the ones it created. A successful reload keeps the replaced

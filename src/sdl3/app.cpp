@@ -574,7 +574,7 @@ ThemeFile& App::loadTheme(std::string path, ThemeFileOptions options) {
   if (!options.loadFont) {
     options.loadFont = [ctx = impl_->ctx.get()](const ThemeFontRef& font, std::span<const std::byte> data) {
       if (std::optional<std::string> problem = detail::addThemeFont(*ctx, font, data))
-        logThemeDiagnostic({ThemeDiagnostic::Severity::Warning, font.path, 0, 0, std::move(*problem)});
+        logThemeDiagnostic({ThemeDiagnostic::Severity::Warning, font.file, font.line, font.column, std::move(*problem)});
     };
   }
   // Always logged first, so the log shows every problem even when the app handles them too.

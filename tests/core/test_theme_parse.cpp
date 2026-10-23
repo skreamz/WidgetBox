@@ -431,6 +431,13 @@ TEST_CASE("@font records family and path") {
     CHECK(r.fonts[0].path == "themes/fonts/brand.ttf");
     CHECK(r.fonts[1].family == "Brand Bold");
     CHECK(r.fonts[1].path == "themes/sub/fonts/brand-bold.ttf");
+    // Where each @font names its file.
+    CHECK(r.fonts[0].file == "themes/main.wbtheme");
+    CHECK(r.fonts[0].line == 2);
+    CHECK(r.fonts[0].column == 23);
+    CHECK(r.fonts[1].file == "themes/sub/x.wbtheme");
+    CHECK(r.fonts[1].line == 1);
+    CHECK(r.fonts[1].column == 20);
     CHECK(r.theme->resolve("Label", "", 0).fontFamily == "Brand");
     CHECK(errorCount(wb::parseTheme("@font \"Brand\";")) == 1);
 }

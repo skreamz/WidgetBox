@@ -28,8 +28,9 @@ bool installDefaultText(Context& ctx);
 
 // App::loadTheme's font loader: registers the @font with FontSystem::addFont when ctx's font
 // provider is a wb::text::FontSystem (looked up at each call). Returns nullopt when it was
-// added, otherwise the Warning message: "fonts need a loader" (no FontSystem, or built without
-// wb::text) or "the font file was rejected" (FreeType or HarfBuzz refused it).
+// added, otherwise the Warning message: "fonts need a loader: '<path>' is not loaded" (no
+// FontSystem, or built without wb::text) or "the font file '<path>' was rejected" (FreeType or
+// HarfBuzz refused it). App logs it at the @font (ThemeFontRef::file, line and column).
 std::optional<std::string> addThemeFont(Context& ctx, const ThemeFontRef& font, std::span<const std::byte> data);
 
 // Whether a window with these flags shows what is rendered (the loop's "visible"): not hidden,

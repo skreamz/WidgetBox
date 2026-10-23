@@ -674,7 +674,7 @@ private:
         const Token* fileTok = &peek();
         auto file = expectValue(Kind::String, 0);
         if (!file || !endOfStatement()) return false;
-        ThemeFontRef ref{family->text, joinThemePath(path_, file->text)};
+        ThemeFontRef ref{family->text, joinThemePath(path_, file->text), path_, fileTok->line, fileTok->column};
         if (auto outside = st_.outsideRoot(ref.path)) {
             error(*fileTok, std::move(*outside));
             return true;

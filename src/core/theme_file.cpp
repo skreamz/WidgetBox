@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <fstream>
 #include <ios>
 #include <span>
@@ -36,6 +37,27 @@ std::optional<std::uint64_t> hashOf(const std::optional<std::string>& bytes) {
 }
 
 std::span<const std::byte> asBytes(const std::string& s) { return std::as_bytes(std::span(s.data(), s.size())); }
+
+// What a caught exception says.
+std::string describe(const std::exception_ptr& e) {
+    try {
+        std::rethrow_exception(e);
+    } catch (const std::exception& x) {
+        return x.what();
+    } catch (...) {
+        return "an exception that is not a std::exception";
+    }
+}
+
+// Calls `read`; an exception counts as an unreadable file and its text goes to `problem`.
+std::optional<std::string> readCaught(const FileReader& read, const std::string& path, std::string& problem) {
+    try {
+        return read(path);
+    } catch (...) {
+        problem = describe(std::current_exception());
+        return std::nullopt;
+    }
+}
 
 // A problem with a whole file: no line or column.
 ThemeDiagnostic fileDiagnostic(ThemeDiagnostic::Severity severity, const std::string& file, std::string message) {
@@ -173,7 +195,9 @@ bool ThemeFile::poll() {
     Snapshot snapshot;
     Hashes now;
     for (const auto& entry : watched_) {
-        std::optional<std::string> bytes = options_.read(entry.first);
+        // A reader that throws reads as a missing file here; the parse it leads to reports it.
+        std::string problem;
+        std::optional<std::string> bytes = readCaught(options_.read, entry.first, problem);
         now.emplace(entry.first, hashOf(bytes));
         if (mayParse) snapshot.emplace(entry.first, std::move(bytes));
     }
@@ -193,11 +217,19 @@ bool ThemeFile::poll() {
 bool ThemeFile::parse(Snapshot snapshot, bool initial) {
     // Every file this parse reads, each once: from the snapshot when it has it, else fresh.
     // std::map keeps references to its values valid across inserts.
+    // A callback that throws (read, imageLoader, loadFont) is an Error, never an exception out of
+    // parse(): from the poll timer it would escape Context::update() on every poll.
+    constexpr auto Error = ThemeDiagnostic::Severity::Error;
+    constexpr auto Warning = ThemeDiagnostic::Severity::Warning;
+    std::vector<ThemeDiagnostic> thrown;
     Snapshot reads;
     const auto read = [&](const std::string& p) -> const std::optional<std::string>& {
         if (auto it = reads.find(p); it != reads.end()) return it->second;
         if (auto it = snapshot.find(p); it != snapshot.end()) return reads.insert(snapshot.extract(it)).position->second;
-        return reads.emplace(p, options_.read(p)).first->second;
+        std::string problem;
+        std::optional<std::string> bytes = readCaught(options_.read, p, problem);
+        if (!problem.empty()) thrown.push_back(fileDiagnostic(Error, p, "reading '" + p + "' threw: " + problem));
+        return reads.emplace(p, std::move(bytes)).first->second;
     };
 
     std::vector<ImageAsset> created;
@@ -210,52 +242,71 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
         po.resolveImage = [&](const std::string& p) -> std::optional<ResolvedImage> {
             // Read (and so hashed and watched) even when a host loader decodes it.
             const std::optional<std::string>& bytes = read(p);
-            std::optional<DecodedImage> img;
-            if (options_.loadImage) img = options_.loadImage(p);
-            else if (bytes) img = decodeImage(asBytes(*bytes));
-            if (!img) return std::nullopt;
-            ImageAsset asset(ctx_, *img);
-            if (!asset) return std::nullopt;
-            const ResolvedImage resolved{asset.texture(), asset.pixelSize()};
-            created.push_back(std::move(asset));
-            return resolved;
+            try {
+                std::optional<DecodedImage> img;
+                if (options_.loadImage) img = options_.loadImage(p);
+                else if (bytes) img = decodeImage(asBytes(*bytes));
+                if (!img) return std::nullopt;
+                ImageAsset asset(ctx_, *img);
+                if (!asset) return std::nullopt;
+                const ResolvedImage resolved{asset.texture(), asset.pixelSize()};
+                created.push_back(std::move(asset));
+                return resolved;
+            } catch (...) {
+                thrown.push_back(fileDiagnostic(Error, p, "loading image '" + p +
+                                                              "' threw: " + describe(std::current_exception())));
+                return std::nullopt;
+            }
         };
         result = parseTheme(*root, po);
     } else {
         result.files.push_back(path_);
-        result.diagnostics.push_back(
-            fileDiagnostic(ThemeDiagnostic::Severity::Error, path_, "cannot read '" + path_ + "'"));
+        result.diagnostics.push_back(fileDiagnostic(Error, path_, "cannot read '" + path_ + "'"));
     }
+    for (ThemeDiagnostic& d : thrown) result.diagnostics.push_back(std::move(d));
+    thrown.clear();
 
-    const bool applied = result.ok();
-    if (applied) {
-        constexpr auto Warning = ThemeDiagnostic::Severity::Warning;
+    // Font diagnostics point at the @font's path in the theme file and name the font file.
+    const auto fontDiagnostic = [&](ThemeDiagnostic::Severity severity, const ThemeFontRef& font, std::string message) {
+        result.diagnostics.push_back({severity, font.file, font.line, font.column, std::move(message)});
+    };
+    if (result.ok()) {
         for (const ThemeFontRef& font : result.fonts) {
+            const std::string quoted = "'" + font.path + "'";
             if (!options_.loadFont) {
-                result.diagnostics.push_back(fileDiagnostic(Warning, font.path, "fonts need a loader"));
+                fontDiagnostic(Warning, font, "fonts need a loader: " + quoted + " is not loaded");
                 continue;
             }
             const std::optional<std::string>& bytes = read(font.path);
             const auto key = std::pair(font.family, font.path);
             if (auto it = fonts_.find(key); it != fonts_.end()) {
                 if (!bytes)
-                    result.diagnostics.push_back(
-                        fileDiagnostic(Warning, font.path, "cannot read font file '" + font.path + "'"));
+                    fontDiagnostic(Warning, font, "cannot read font file " + quoted);
                 else if (it->second != hashOf(bytes))
-                    result.diagnostics.push_back(
-                        fileDiagnostic(Warning, font.path, "font files are not reloaded; restart to apply"));
+                    fontDiagnostic(Warning, font,
+                                   "font file " + quoted + " changed: font files are not reloaded; restart to apply");
                 continue;
             }
             if (!bytes) {
                 // Not registered: a later parse tries again.
-                result.diagnostics.push_back(
-                    fileDiagnostic(Warning, font.path, "cannot read font file '" + font.path + "'"));
+                fontDiagnostic(Warning, font, "cannot read font file " + quoted);
                 continue;
             }
-            options_.loadFont(font, asBytes(*bytes));
+            try {
+                options_.loadFont(font, asBytes(*bytes));
+            } catch (...) {
+                // Not registered either; the theme is not applied (an Error).
+                fontDiagnostic(Error, font,
+                               "font file " + quoted + ": the font loader threw: " + describe(std::current_exception()));
+                continue;
+            }
             fonts_.emplace(key, hashOf(bytes));
         }
-    } else {
+    }
+    // A read that threw while checking the fonts.
+    for (ThemeDiagnostic& d : thrown) result.diagnostics.push_back(std::move(d));
+    const bool applied = result.ok();
+    if (!applied) {
         // Keep watching the last good files too, so a fix to either set is seen.
         for (const std::string& p : lastGood_) read(p);
     }
