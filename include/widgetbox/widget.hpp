@@ -51,12 +51,23 @@ enum class Align { Start, Center, End, Fill };
 // Fractions of the parent rect (as in Godot).
 struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
 
+// A per-axis size preference. An unset axis is measured. Built implicitly from a Size, so
+// `layout().preferred = Size{w, h}` sets both axes.
+struct PreferredSize {
+    std::optional<float> w, h;
+    PreferredSize() = default;
+    PreferredSize(Size s) : w(s.w), h(s.h) {}
+};
+
 // Non-finite or negative sizes, margins and stretch are treated as 0 by the layouts
 // (maxSize: NaN means unbounded).
 struct LayoutParams {
     Size minSize{};
     Size maxSize{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
-    std::optional<Size> preferred;
+    // Both axes set: the widget is not measured. One axis set: it is measured with that axis's
+    // available size equal to the preference, then that axis is overridden. A preference, not a
+    // cap: Align::Fill and stretch still size the widget.
+    PreferredSize preferred;
     float stretch = 0;
     Align crossAlign = Align::Fill;
     Insets margin{};
@@ -139,6 +150,11 @@ public:
     // a different theme object) is picked up, without animating, on the next Context::update().
     const Style& style() const;
 
+    // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
+    // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring. Painting skips a
+    // widget whose ink bounds miss the clip. Override when paint() draws further out.
+    virtual Rect inkBounds() const;
+
     virtual Size measure(Size /*available*/) { return {0, 0}; }
     virtual void arrange(Rect r) { bounds_ = r; }
     // Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
@@ -193,6 +209,8 @@ private:
     void setStateFlag(std::uint8_t flag, bool on);
     // Tells the window that this subtree can no longer be hovered, pressed or captured.
     void notifyUnavailable();
+    // Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
+    bool focusRingShows() const;
     void snapStyle() const;
     void snapStyle(const Theme& th) const;
     // Starts a transition when the state changed, then advances it. Returns true while animating.

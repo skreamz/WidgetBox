@@ -24,6 +24,9 @@ struct NineSlice {
     TextureId texture{TextureId::Invalid};
     Insets slice{};
     Size textureSize{};
+    // The sub-rectangle of the texture to slice, in texture pixels (an atlas entry). Empty means
+    // the whole texture, {0, 0, textureSize}.
+    Rect region{};
 };
 
 // A relative colour: the colour it is applied to, mixed `amount` of the way toward `toward`

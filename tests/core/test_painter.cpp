@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <ranges>
+#include <span>
 
 #include <doctest/doctest.h>
 
@@ -117,6 +119,20 @@ TEST_CASE("nineSlice shrinks borders when dst is smaller than the slices") {
     wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
     p.nineSlice(wb::TextureId{7}, {0,0,8,8}, wb::Insets::all(8), {32,32});
     for (auto& v : dl.vertices) { CHECK(v.pos.x >= 0); CHECK(v.pos.x <= 8); CHECK(v.pos.y >= 0); CHECK(v.pos.y <= 8); }
+    // 10x10 with 8-unit slices: the corners shrink to 5 units. Snapping the grid lines to whole
+    // pixels moves each border by less than 1 px from its exact size.
+    for (float scale : {1.0f, 1.25f, 1.5f}) {
+        CAPTURE(scale);
+        wb::DrawList d2; wb::Painter p2(d2, scale, {0,0,200,200});
+        p2.nineSlice(wb::TextureId{7}, {0.3f, 0.3f, 10, 10}, wb::Insets::all(8), {32,32});
+        REQUIRE(d2.vertices.size() == 9 * 4);
+        const float exact = 5 * scale;
+        // Cell (i, j) is quad j * 3 + i; its vertices are top-left, top-right, bottom-right, bottom-left.
+        auto cellW = [&](int i) { auto& q = d2.vertices; return q[std::size_t(i) * 4 + 1].pos.x - q[std::size_t(i) * 4].pos.x; };
+        auto cellH = [&](int j) { auto& q = d2.vertices; return q[std::size_t(j) * 12 + 3].pos.y - q[std::size_t(j) * 12].pos.y; };
+        CHECK(std::abs(cellW(0) - exact) < 1); CHECK(std::abs(cellW(2) - exact) < 1);
+        CHECK(std::abs(cellH(0) - exact) < 1); CHECK(std::abs(cellH(2) - exact) < 1);
+    }
 }
 TEST_CASE("glyphs emit one quad per rect with the given effect") {
     wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
@@ -182,7 +198,106 @@ TEST_CASE("glyphRun snaps the origin once and batches by page") {
     CHECK(q2 == 21);  // second quad starts at 15 + round(6)
 }
 TEST_CASE("nineSlice grid lines land on whole pixels") {
-    wb::DrawList dl; wb::Painter p(dl, 1.5f, {0,0,200,200});
-    p.nineSlice(wb::TextureId{7}, {0.3f, 0.3f, 33.3f, 20.1f}, wb::Insets::all(3), {32,32});
-    for (auto& v : dl.vertices) { CHECK(v.pos.x == std::round(v.pos.x)); CHECK(v.pos.y == std::round(v.pos.y)); }
+    for (float scale : {1.25f, 1.5f}) {
+        CAPTURE(scale);
+        wb::DrawList dl; wb::Painter p(dl, scale, {0,0,200,200});
+        p.nineSlice(wb::TextureId{7}, {0.3f, 0.3f, 33.3f, 20.1f}, wb::Insets::all(3), {32,32});
+        REQUIRE(dl.vertices.size() == 9 * 4);
+        for (auto& v : dl.vertices) { CHECK(v.pos.x == std::round(v.pos.x)); CHECK(v.pos.y == std::round(v.pos.y)); }
+        // Neighbouring cells share their edge exactly: no gap, no overlap.
+        auto& q = dl.vertices;
+        for (std::size_t j = 0; j < 3; ++j)
+            for (std::size_t i = 0; i + 1 < 3; ++i)
+                CHECK(q[(j * 3 + i) * 4 + 1].pos.x == q[(j * 3 + i + 1) * 4].pos.x);
+        for (std::size_t j = 0; j + 1 < 3; ++j)
+            for (std::size_t i = 0; i < 3; ++i)
+                CHECK(q[(j * 3 + i) * 4 + 3].pos.y == q[((j + 1) * 3 + i) * 4].pos.y);
+    }
+}
+
+TEST_CASE("glyphRun with pages A, B, A makes three commands") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    wb::GlyphRun run;
+    run.dst = {{0,0,4,4}, {4,0,4,4}, {8,0,4,4}}; run.uv = {{0,0,1,1}, {0,0,1,1}, {0,0,1,1}};
+    run.pages = {wb::TextureId{2}, wb::TextureId{3}, wb::TextureId{2}};
+    p.glyphRun(run, {0, 0}, {255,255,255,255});
+    REQUIRE(dl.commands.size() == 3);
+    CHECK(dl.commands[0].texture == wb::TextureId{2});
+    CHECK(dl.commands[1].texture == wb::TextureId{3});
+    CHECK(dl.commands[2].texture == wb::TextureId{2});
+    for (auto& c : dl.commands) CHECK(c.indexCount == 6);
+}
+
+TEST_CASE("glyphRun with a short pages array uses the atlas for the rest") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    wb::GlyphRun run;
+    run.atlas = wb::TextureId{9};
+    run.dst = {{0,0,4,4}, {4,0,4,4}, {8,0,4,4}}; run.uv = {{0,0,1,1}, {0,0,1,1}, {0,0,1,1}};
+    run.pages = {wb::TextureId{2}};
+    p.glyphRun(run, {0, 0}, {255,255,255,255});
+    REQUIRE(dl.commands.size() == 2);
+    CHECK(dl.commands[0].texture == wb::TextureId{2}); CHECK(dl.commands[0].indexCount == 6);
+    CHECK(dl.commands[1].texture == wb::TextureId{9}); CHECK(dl.commands[1].indexCount == 12);
+}
+
+TEST_CASE("nineSlice samples a texture sub-region") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+    p.nineSlice(wb::TextureId{7}, {0,0,100,50}, wb::Insets::all(8), {64,64}, wb::Rect{32, 0, 32, 32});
+    REQUIRE(dl.vertices.size() == 9 * 4);
+    for (auto& v : dl.vertices) {
+        CHECK(v.uv.x >= 0.5f); CHECK(v.uv.x <= 1.0f);
+        CHECK(v.uv.y >= 0.0f); CHECK(v.uv.y <= 0.5f);
+    }
+    // The first inner u: the region's left edge plus the left slice.
+    CHECK(dl.vertices[1].uv.x == 40.f / 64);
+    CHECK(dl.vertices[0].uv.x == 0.5f);
+    // An empty region is the whole texture, as in the old overload.
+    wb::DrawList whole, empty;
+    wb::Painter pw(whole, 1.0f, {0,0,200,200}), pe(empty, 1.0f, {0,0,200,200});
+    pw.nineSlice(wb::TextureId{7}, {0,0,100,50}, wb::Insets::all(8), {64,64});
+    pe.nineSlice(wb::TextureId{7}, {0,0,100,50}, wb::Insets::all(8), {64,64}, wb::Rect{});
+    REQUIRE(whole.vertices.size() == empty.vertices.size());
+    for (std::size_t i = 0; i < whole.vertices.size(); ++i) {
+        CHECK(whole.vertices[i].uv.x == empty.vertices[i].uv.x);
+        CHECK(whole.vertices[i].uv.y == empty.vertices[i].uv.y);
+    }
+}
+
+namespace {
+float distToSegment(wb::Vec2 p, wb::Vec2 a, wb::Vec2 b) {
+    wb::Vec2 d = b - a, ap = p - a;
+    float l2 = d.x * d.x + d.y * d.y;
+    float t = l2 > 0 ? std::clamp((ap.x * d.x + ap.y * d.y) / l2, 0.f, 1.f) : 0.f;
+    wb::Vec2 q = a + d * t - p;
+    return std::sqrt(q.x * q.x + q.y * q.y);
+}
+}  // namespace
+
+TEST_CASE("strokePolyline stays within half the width plus one px of the path") {
+    // A gentle mitred bend, then a hairpin that is bevelled.
+    const wb::Vec2 path[] = {{10, 10}, {40, 14}, {70, 10}, {20, 20}};
+    constexpr float width = 4, scale = 2;
+    wb::DrawList dl; wb::Painter p(dl, scale, {0,0,200,200});
+    p.strokePolyline(path, width, {255,255,255,255});
+    REQUIRE_FALSE(dl.vertices.empty());
+    REQUIRE(dl.commands.size() == 1);
+    CHECK(dl.commands[0].effect == wb::Effect::Solid);
+    for (auto i : dl.indices) CHECK(i < dl.vertices.size());
+    bool fringe = false;
+    for (auto& v : dl.vertices) {
+        float best = 1e9f;
+        for (std::size_t i = 0; i + 1 < std::size(path); ++i)
+            best = std::min(best, distToSegment(v.pos, path[i] * scale, path[i + 1] * scale));
+        CHECK(best <= width * scale * 0.5f + 1);
+        fringe = fringe || (v.color >> 24) == 0;
+    }
+    CHECK(fringe);  // anti-aliased
+    // Fewer than 2 points, or a non-positive width, emit nothing.
+    wb::DrawList none; wb::Painter pn(none, 1.0f, {0,0,200,200});
+    pn.strokePolyline(std::span(path, 1), width, {255,255,255,255});
+    pn.strokePolyline({}, width, {255,255,255,255});
+    pn.strokePolyline(path, 0, {255,255,255,255});
+    pn.strokePolyline(path, -1, {255,255,255,255});
+    CHECK(none.vertices.empty());
+    CHECK(none.commands.empty());
 }

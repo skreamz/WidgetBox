@@ -24,12 +24,24 @@ public:
     void fillRoundedRect(Rect r, float radius, Color c);
     // The stroke lies inside `r` (like a CSS border); the outer edge matches fillRoundedRect.
     void strokeRoundedRect(Rect r, float radius, float width, Color c);
+    // An anti-aliased open polyline through `pts` (layout units), `width` wide, centred on the
+    // path, with butt ends. Joins are mitred, or bevelled where the miter would be longer than
+    // 2 * width (an SVG miter limit of 2). Strokes thinner than one pixel render one pixel wide
+    // with proportional alpha. Fewer than 2 points, a width <= 0 or a non-finite value emit
+    // nothing; repeated points are skipped.
+    void strokePolyline(std::span<const Vec2> pts, float width, Color c);
     // `blur` follows CSS box-shadow semantics (sigma = blur / 2); the quad is expanded by
     // 1.5 * blur (3 sigma) on every side. The un-expanded rect goes in DrawCmd::shadowRect.
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);
     void image(TextureId tex, Rect dst, Rect uv, Color tint = {255, 255, 255, 255});
     // slicePx: border sizes in texture pixels; also used as the corner sizes on dst in layout units
-    // (shrunk proportionally if dst is smaller than the borders). Grid lines snap to whole pixels.
+    // (shrunk proportionally if dst is smaller than the borders). Grid lines snap to whole pixels,
+    // so each border may differ from its exact size by up to 1 px; neighbouring cells always
+    // share their edge exactly. regionPx is the sliced part of the texture, in texture pixels;
+    // the slices are measured inside it. An empty region is the whole texture.
+    void nineSlice(TextureId tex, Rect dst, Insets slicePx, Size textureSize, Rect regionPx,
+                   Color tint = {255, 255, 255, 255});
+    // The whole texture: regionPx = {0, 0, textureSize.w, textureSize.h}.
     void nineSlice(TextureId tex, Rect dst, Insets slicePx, Size textureSize,
                    Color tint = {255, 255, 255, 255});
     // effect must be Textured or SdfText (anything else falls back to Textured). Each quad's origin

@@ -35,11 +35,29 @@ Limits limitsOf(const LayoutParams& lp) {
     return l;
 }
 
-Size preferredOf(Widget& c, Size avail, const Limits& l) {
-    const auto& lp = paramsOf(c);
-    // A child never gets more room than its own maximum (so wrapping honours maxSize).
-    Size p = lp.preferred ? *lp.preferred : c.measure({std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)});
+Size clampSize(Size p, const Limits& l) {
     return {clampTo(clean(p.w), l.min.w, l.max.w), clampTo(clean(p.h), l.min.h, l.max.h)};
+}
+
+// The measured size, clamped. A child never gets more room than its own maximum (so wrapping
+// honours maxSize).
+Size measuredOf(Widget& c, Size avail, const Limits& l) {
+    return clampSize(c.measure({std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)}), l);
+}
+
+// Both preferred axes set: no measure. One set: measured with that axis's available size equal
+// to the preference, which then overrides the measured value on that axis.
+Size preferredOf(Widget& c, Size avail, const Limits& l) {
+    const PreferredSize& pr = paramsOf(c).preferred;
+    if (pr.w && pr.h) return clampSize({*pr.w, *pr.h}, l);
+    if (!pr.w && !pr.h) return measuredOf(c, avail, l);
+    Size room{std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)};
+    if (pr.w) room.w = clean(*pr.w);
+    if (pr.h) room.h = clean(*pr.h);
+    Size p = c.measure(room);
+    if (pr.w) p.w = *pr.w;
+    if (pr.h) p.h = *pr.h;
+    return clampSize(p, l);
 }
 
 struct Placed { float offset, size; };
@@ -124,7 +142,7 @@ void distribute(std::vector<BoxItem>& items, float free) {
 
 // Shared by measure() and arrange(): height-for-width. Resolves each item's main size with
 // distribute() (preferred sizes when the main axis is unbounded), then re-measures every Row child
-// at that main size and the cross space to get its cross size.
+// without a preferred height at that main size and the cross space to get its cross size.
 std::vector<BoxItem> resolveBox(Widget& self, bool vertical, Size inner, float gap) {
     auto items = gatherBox(self, vertical, inner);
     float innerMain = vertical ? inner.h : inner.w;
@@ -136,13 +154,13 @@ std::vector<BoxItem> resolveBox(Widget& self, bool vertical, Size inner, float g
         distribute(items, innerMain - used);
     }
     // A Column's children were already measured at the full cross width, so only a Row needs this.
+    // A preferred width does not apply here: the height is measured at the resolved width.
     if (!vertical) {
         for (auto& it : items) {
             const auto& lp = paramsOf(*it.w);
-            if (lp.preferred) continue;
+            if (lp.preferred.h) continue;
             float crossAvail = std::isfinite(innerCross) ? std::max(0.f, innerCross - it.crossLead - it.crossTrail) : kInf;
-            Size p = preferredOf(*it.w, {it.size, crossAvail}, limitsOf(lp));
-            it.cross = p.h;
+            it.cross = measuredOf(*it.w, {it.size, crossAvail}, limitsOf(lp)).h;
         }
     }
     return items;

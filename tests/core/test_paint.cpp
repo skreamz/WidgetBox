@@ -441,3 +441,62 @@ TEST_CASE("the focus ring comes from the style") {
         CHECK(ctx.paintWindow(w).vertices.size() == before);
     }
 }
+
+namespace {
+// A widget placed by a Canvas at (x, y) with a fixed size.
+template <class T, class... A>
+T& placeAt(wb::Window& w, float x, float y, wb::Size size, A&&... args) {
+    auto& t = w.root().add<wb::Canvas>().add<T>(std::forward<A>(args)...);
+    t.layout().offsets = {x, y, 0, 0};
+    t.layout().preferred = size;
+    return t;
+}
+// Panels cast an upward shadow; Buttons cast none, so only their focus ring overflows.
+std::shared_ptr<wb::Theme> inkTheme() {
+    auto t = wb::themes::fromTokens(wb::themes::darkTokens());
+    t->rule({"Panel"}, {.shadow = wb::Shadow{{0, -8}, 4.f, wb::Color{0, 0, 0, 128}}});
+    t->rule({"Button"}, {.clearShadow = true});
+    return t;
+}
+long shadowCount(const wb::DrawList& dl) {
+    return std::ranges::count_if(dl.commands, [](auto& c) { return c.effect == wb::Effect::Shadow; });
+}
+}  // namespace
+
+TEST_CASE("a shadow reaching into the clip is painted though the bounds are outside") {
+    wb::Context ctx; ctx.setTheme(inkTheme());
+    auto& w = ctx.createWindow({.size{100, 100}});
+    auto& p = placeAt<wb::Panel>(w, 10, 100 + 2, {50, 20});
+    ctx.update(0);
+    REQUIRE(p.bounds().y == 102);
+    REQUIRE(p.style().shadow);
+    // The shadow quad starts at 102 - 8 - 1.5 * 4 = 88.
+    CHECK(shadowCount(ctx.paintWindow(w)) == 1);
+}
+
+TEST_CASE("a focus ring reaching into the clip is painted") {
+    wb::Context ctx; ctx.setTheme(inkTheme());
+    auto& w = ctx.createWindow({.size{100, 100}});
+    auto& b = placeAt<wb::Button>(w, 10, 100 + 1, {50, 20}, "x");
+    ctx.update(0);
+    REQUIRE_FALSE(b.style().shadow);
+    tabTo(ctx, w);
+    REQUIRE(b.hasFocus());
+    REQUIRE(w.focusVisible());
+    // The default ring is 2 wide and starts at the bounds: its top edge is at 99.
+    auto e = ringExtentOf(ctx.paintWindow(w), ctx.theme().tokens().palette.focusRing);
+    CHECK(e.count > 0);
+    CHECK(e.y0 <= 99); CHECK(e.y0 >= 99 - 0.5f);
+}
+
+TEST_CASE("ink outside the clip is still culled") {
+    wb::Context ctx; ctx.setTheme(inkTheme());
+    auto& w = ctx.createWindow({.size{100, 100}});
+    placeAt<wb::Panel>(w, 10, 100 + 15, {50, 20});  // shadow quad from 115 - 8 - 6 = 101
+    auto& b = placeAt<wb::Button>(w, 10, 100 + 3, {50, 20}, "x");  // ring from 101
+    ctx.update(0);
+    tabTo(ctx, w);
+    REQUIRE(b.hasFocus());
+    REQUIRE(w.focusVisible());
+    CHECK(ctx.paintWindow(w).commands.empty());
+}
