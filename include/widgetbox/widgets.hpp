@@ -259,7 +259,10 @@ private:
     float keyStep() const;
 
     float min_ = 0, max_ = 1, value_ = 0, step_ = 0;
+    // The pointer of the drag in progress; its capture is checked on every event.
     bool dragging_ = false;
+    PointerType dragType_ = PointerType::Mouse;
+    std::uint64_t dragId_ = 0;
 };
 
 // A read-only fraction bar (part "fill"): the widget's own background is the track. It measures

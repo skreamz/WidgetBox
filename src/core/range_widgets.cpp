@@ -14,6 +14,12 @@ constexpr float kTrackH = 4;
 constexpr std::array<std::string_view, 3> kSliderParts{"track", "fill", "thumb"};
 constexpr std::array<std::string_view, 1> kBarParts{"fill"};
 
+// Whether a part's shadow draws (shared by paint and inkBounds).
+bool showsShadow(const Style& s) {
+    return s.shadow && s.shadow->color.a > 0 && std::isfinite(s.shadow->blur) &&
+           std::isfinite(s.shadow->offset.x) && std::isfinite(s.shadow->offset.y);
+}
+
 bool finiteSpan(float a, float b) { return std::isfinite(a) && std::isfinite(b) && std::isfinite(b - a); }
 }  // namespace
 
@@ -86,19 +92,29 @@ bool Slider::handleEvent(const Event& e) {
         switch (p->action) {
         case PointerAction::Down:
             if (p->button != 0) return false;
+            // Another pointer than the dragging one is consumed without taking over, unless the
+            // drag lost its capture (disabled or hidden meanwhile).
+            if (dragging_ && (dragType_ != p->type || dragId_ != p->pointerId)) {
+                PointerEvent first = *p;
+                first.type = dragType_;
+                first.pointerId = dragId_;
+                if (holdsCapture(first)) return true;
+            }
             capturePointer(*p);
             dragging_ = true;
+            dragType_ = p->type;
+            dragId_ = p->pointerId;
             setFromX(p->pos.x);
             return true;
         case PointerAction::Move:
             if (!dragging_) return false;
+            if (dragType_ != p->type || dragId_ != p->pointerId) return false;
+            if (!holdsCapture(*p)) { dragging_ = false; return false; }
             setFromX(p->pos.x);
             return true;
         case PointerAction::Up:
-            if (p->button != 0 || !dragging_) return false;
-            dragging_ = false;
-            return true;
         case PointerAction::Cancel:
+            if (!dragging_ || dragType_ != p->type || dragId_ != p->pointerId) return false;
             dragging_ = false;
             return true;
         default: return false;
@@ -134,16 +150,14 @@ bool Slider::handleEvent(const Event& e) {
 Rect Slider::inkBounds() const {
     Rect r = Widget::inkBounds();
     const Style& s = partStyle(2);
-    if (s.shadow && s.shadow->color.a > 0 && std::isfinite(s.shadow->blur) && std::isfinite(s.shadow->offset.x) &&
-        std::isfinite(s.shadow->offset.y)) {
-        const float o = 1.5f * std::max(s.shadow->blur, 0.f) + std::max(std::abs(s.shadow->offset.x), std::abs(s.shadow->offset.y));
-        const Rect b = bounds();
-        const float x0 = std::min(r.x, b.x - kThumb * 0.5f - o), x1 = std::max(r.x + r.w, b.x + b.w + kThumb * 0.5f + o);
-        const float y0 = std::min(r.y, b.y + (b.h - kThumb) * 0.5f - o);
-        const float y1 = std::max(r.y + r.h, b.y + (b.h + kThumb) * 0.5f + o);
-        r = {x0, y0, x1 - x0, y1 - y0};
-    }
-    return r;
+    if (!showsShadow(s)) return r;
+    // The thumb's shadow at either end of its travel: the offset quad grown by 1.5 * blur.
+    const Rect c = bounds().inset(style().padding);
+    const float g = 1.5f * std::max(s.shadow->blur, 0.f);
+    const Rect t{c.x + s.shadow->offset.x, c.y + (c.h - kThumb) * 0.5f + s.shadow->offset.y, c.w, kThumb};
+    const float x0 = std::min(r.x, t.x - g), y0 = std::min(r.y, t.y - g);
+    const float x1 = std::max(r.x + r.w, t.x + t.w + g), y1 = std::max(r.y + r.h, t.y + t.h + g);
+    return {x0, y0, x1 - x0, y1 - y0};
 }
 
 std::span<const std::string_view> Slider::styleParts() const { return kSliderParts; }
@@ -162,7 +176,7 @@ void Slider::paintContent(Painter& p) {
     if (fs.background.a > 0 && fill.w > 0) p.fillRoundedRect(fill, fs.radius, fs.background);
     const Style& th = partStyle(2);
     const Rect thumb{cx - kThumb * 0.5f, cy - kThumb * 0.5f, kThumb, kThumb};
-    if (th.shadow && th.shadow->color.a > 0 && std::isfinite(th.shadow->blur))
+    if (showsShadow(th))
         p.shadow(thumb, th.radius, th.shadow->blur, th.shadow->offset, th.shadow->color);
     if (th.background.a > 0) p.fillRoundedRect(thumb, th.radius, th.background);
     if (th.border.a > 0 && th.borderWidth > 0) p.strokeRoundedRect(thumb, th.radius, th.borderWidth, th.border);

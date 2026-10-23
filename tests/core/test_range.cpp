@@ -15,8 +15,8 @@ constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
 void ptr(wb::Context& c, wb::Window& w, wb::PointerAction a, wb::Vec2 p,
-         wb::PointerType t = wb::PointerType::Mouse) {
-    c.queueEvent(w.id(), wb::PointerEvent{a, t, p, 0, 1});
+         wb::PointerType t = wb::PointerType::Mouse, std::uint64_t id = 1) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, t, p, 0, id});
     c.update(0);
 }
 
@@ -225,4 +225,57 @@ TEST_CASE("ProgressBar fill width follows the value and clamps") {
     CHECK(b.value() == 0);
     CHECK(b.typeName() == "ProgressBar");
     CHECK(b.role() == wb::Role::ProgressBar);
+}
+
+TEST_CASE("a drag interrupted by disabling does not resume when the Slider is enabled again") {
+    Fixture f;
+    const float y = f.s.bounds().y + 10;
+    ptr(f.ctx, f.win, wb::PointerAction::Down, {108, y});
+    CHECK(f.s.value() == doctest::Approx(50));
+    f.s.setEnabled(false);
+    f.ctx.update(0);
+    f.s.setEnabled(true);
+    f.ctx.update(0);
+    // Buttonless hover moves, from the dropped pointer and from another one.
+    ptr(f.ctx, f.win, wb::PointerAction::Move, {208, y});
+    ptr(f.ctx, f.win, wb::PointerAction::Move, {208, y}, wb::PointerType::Mouse, 2);
+    ptr(f.ctx, f.win, wb::PointerAction::Move, {208, y}, wb::PointerType::Mouse, 0);
+    CHECK(f.s.value() == doctest::Approx(50));
+}
+
+TEST_CASE("step snapping is anchored at the minimum") {
+    wb::Slider s(5, 25, 5);
+    s.setStep(10);
+    s.setValue(14);
+    CHECK(s.value() == doctest::Approx(15));
+    s.setValue(20);
+    CHECK(s.value() == doctest::Approx(25));
+    s.setValue(9);
+    CHECK(s.value() == doctest::Approx(5));
+}
+
+TEST_CASE("a second touch cannot hijack a Slider drag and only the first finger's Up ends it") {
+    Fixture f;
+    const float y = f.s.bounds().y + 10;
+    const auto T = wb::PointerType::Touch;
+    ptr(f.ctx, f.win, wb::PointerAction::Down, {58, y}, T, 1);
+    CHECK(f.s.value() == doctest::Approx(25));
+    ptr(f.ctx, f.win, wb::PointerAction::Down, {158, y}, T, 2);
+    ptr(f.ctx, f.win, wb::PointerAction::Move, {158, y}, T, 2);
+    CHECK(f.s.value() == doctest::Approx(25));
+    ptr(f.ctx, f.win, wb::PointerAction::Up, {158, y}, T, 2);
+    ptr(f.ctx, f.win, wb::PointerAction::Move, {108, y}, T, 1);
+    CHECK(f.s.value() == doctest::Approx(50));  // still dragging with the first finger
+    ptr(f.ctx, f.win, wb::PointerAction::Up, {108, y}, T, 1);
+    ptr(f.ctx, f.win, wb::PointerAction::Move, {208, y}, T, 1);
+    CHECK(f.s.value() == doctest::Approx(50));
+}
+
+TEST_CASE("Slider inkBounds covers the thumb shadow") {
+    Fixture f;
+    const wb::Rect b = f.s.bounds(), ink = f.s.inkBounds();
+    // elevation1: offset {0, 1}, blur 3, so the quad grows by 4.5 on every side of the thumb.
+    CHECK(ink.x == doctest::Approx(b.x - 4.5f));
+    CHECK(ink.x + ink.w == doctest::Approx(b.x + b.w + 4.5f));
+    CHECK(ink.y + ink.h == doctest::Approx(b.y + b.h * 0.5f + 8 + 1 + 4.5f));
 }

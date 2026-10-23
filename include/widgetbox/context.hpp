@@ -165,6 +165,8 @@ private:
     void refreshHover();
     // Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
     bool transferCapture(Widget& to, const PointerEvent& e);
+    // Whether e's pointer is currently captured by w itself (not dropped, not moved elsewhere).
+    bool capturedBy(const Widget& w, const PointerEvent& e) const;
     void refreshPressed(Widget& w);
     // The single place that forgets per-window pointer state for w's subtree, called when w is
     // hidden, disabled or destroyed.

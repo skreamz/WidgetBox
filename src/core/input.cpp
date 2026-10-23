@@ -145,6 +145,12 @@ bool Window::transferCapture(Widget& to, const PointerEvent& e) {
     return true;
 }
 
+bool Window::capturedBy(const Widget& w, const PointerEvent& e) const {
+    const PointerKey key{e.type, e.pointerId};
+    return std::any_of(captures_.begin(), captures_.end(),
+                       [&](const PointerCapture& c) { return c.pointer == key && c.widget == &w; });
+}
+
 void Window::refreshPressed(Widget& w) {
     bool pressed = std::any_of(captures_.begin(), captures_.end(),
                                [&](const PointerCapture& c) { return c.widget == &w; });

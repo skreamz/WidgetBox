@@ -203,6 +203,9 @@ protected:
     // click. The old capturer receives a PointerAction::Cancel through its own handleEvent only
     // (no bubbling), and Pressed is refreshed on both. Returns false (changing nothing) otherwise.
     bool capturePointer(const PointerEvent& e);
+    // Whether e's pointer is captured by this widget right now. False after the capture was
+    // dropped (the widget was hidden or disabled) or moved to another widget.
+    bool holdsCapture(const PointerEvent& e) const;
     // Named style parts (for example {"indicator"}), each with its own Style resolved as
     // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
     // widget's life.

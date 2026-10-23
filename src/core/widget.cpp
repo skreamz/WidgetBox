@@ -103,6 +103,10 @@ bool Widget::capturePointer(const PointerEvent& e) {
     return window_ && window_->transferCapture(*this, e);
 }
 
+bool Widget::holdsCapture(const PointerEvent& e) const {
+    return window_ && window_->capturedBy(*this, e);
+}
+
 void Widget::notifyUnavailable() {
     if (window_) window_->onSubtreeUnavailable(*this);
 }
