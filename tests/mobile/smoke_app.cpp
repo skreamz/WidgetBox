@@ -37,7 +37,8 @@ const char* lifecycleName(wb::Lifecycle e) {
 }
 
 // A focusable text target: focusing it starts text input (the on-screen keyboard on phones), and
-// it shows everything typed so far. It never handles a key, so Back is never swallowed.
+// it shows everything typed so far. While it has focus it consumes Back ("probe back"): Back with
+// the keyboard up only closes the keyboard, so it never counts as the app's Back (onBack).
 class TextProbe : public wb::Label {
 public:
     TextProbe() : wb::Label("Tap here, then type") {}
@@ -46,6 +47,10 @@ public:
     const std::string& received() const { return received_; }
 
     bool handleEvent(const wb::Event& e) override {
+        if (const auto* k = std::get_if<wb::KeyEvent>(&e); k && k->key == wb::Key::Back) {
+            if (k->down) WB_SMOKE_LOG("probe back");
+            return true;
+        }
         const auto* text = std::get_if<wb::TextInputEvent>(&e);
         if (!text) return false;
         // One typed string may arrive in several events: log the whole text each time.
@@ -94,11 +99,12 @@ int runSmoke(const Flags& flags) {
     auto& probe = page.add<TextProbe>();
     probe.layout().stretch = 1;
 
-    // Keyboard markers: "keyboard=1" once the keyboard shows after the probe gained focus,
-    // "keyboard=0" once it is gone again after the probe lost it.
-    bool awaitShown = false, keyboardShown = false, awaitHidden = false;
-    probe.focused.connect([&] { awaitShown = true; awaitHidden = false; });
-    probe.blurred.connect([&] { awaitShown = false; awaitHidden = keyboardShown; });
+    // Keyboard markers: while the probe has focus, and after it lost focus until the keyboard is
+    // gone, every change of the on-screen keyboard is logged: "keyboard=1" when it shows,
+    // "keyboard=0" when it hides (the user may hide it with Back while the probe keeps focus, and
+    // a tap on the probe brings it back).
+    bool keyboardShown = false, awaitHidden = false;
+    probe.blurred.connect([&] { awaitHidden = keyboardShown; });
 
     bool backHandled = false;
     app.onBack([&] {
@@ -154,17 +160,13 @@ int runSmoke(const Flags& flags) {
         // keyboard before the script presses Back.
         if (probe.hasFocus() && probe.received().ends_with("hello")) tap.focus();
 
-        if (awaitShown || awaitHidden) {
+        if (probe.hasFocus() || awaitHidden) {
             const bool shown = SDL_ScreenKeyboardShown(app.platform().sdlWindow(app.window().id()));
-            if (awaitShown && shown) {
-                awaitShown = false;
-                keyboardShown = true;
-                WB_SMOKE_LOG("keyboard=1");
-            } else if (awaitHidden && !shown) {
-                awaitHidden = false;
-                keyboardShown = false;
-                WB_SMOKE_LOG("keyboard=0");
+            if (shown != keyboardShown) {
+                keyboardShown = shown;
+                WB_SMOKE_LOG("keyboard=%d", shown ? 1 : 0);
             }
+            if (!shown) awaitHidden = false;
         }
 
         if (flags.exitAfter > 0 && frames >= flags.exitAfter) app.quit(0);

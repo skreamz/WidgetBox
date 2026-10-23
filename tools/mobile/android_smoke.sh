@@ -14,7 +14,8 @@
 #   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, keyboard,
-#           text, HOME and resume, rotation and Back, waiting for its "WB_SMOKE ..." markers.
+#           Back to close the keyboard and a tap to bring it back, text, HOME and resume,
+#           rotation and Back, waiting for its "WB_SMOKE ..." markers.
 #
 # The system Back (the second Back, which the app does not handle) either finishes the activity
 # (the app logs "quit code=0" and its process exits) or moves the task to the background (Android
@@ -38,6 +39,9 @@ EMULATOR=$ANDROID_SDK_ROOT/emulator/emulator
 AVDMANAGER=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager
 for tool in "$ADB" "$EMULATOR" "$AVDMANAGER"; do
     [[ -x $tool ]] || { echo "android smoke: missing tool: $tool" >&2; exit 2; }
+done
+for tool in flock timeout; do
+    command -v "$tool" >/dev/null || { echo "android smoke: missing tool: $tool (util-linux, coreutils)" >&2; exit 2; }
 done
 
 AVD=widgetbox-test
@@ -158,10 +162,20 @@ say "emulator PID $EMU_PID on $SERIAL (log: $WORKDIR/emulator.log)"
 # --- Helpers -------------------------------------------------------------------------------------
 logs() { adbx logcat -d 2>/dev/null || true; }
 
+# Every wait loop calls this first: if our emulator died mid-run, stop at once, before another
+# emulator could take port 5580 and answer as emulator-5580.
+require_alive() {
+    if emulator_gone; then
+        tail -n 50 "$WORKDIR/emulator.log" >&2
+        die "the emulator (PID $EMU_PID) exited during the run"
+    fi
+}
+
 # wait_for <regex> <seconds>: polls the log once a second; prints the newest matching line.
 wait_for() {
     local re=$1 end=$((SECONDS + $2)) out
     while ((SECONDS < end)); do
+        require_alive
         out=$(logs)
         if grep -E -- "$re" <<<"$out" >/dev/null; then
             say "saw /$re/: $(grep -E -- "$re" <<<"$out" | tail -n 1)"
@@ -182,6 +196,24 @@ dump_app_log() {
 }
 
 count() { logs | grep -cE -- "$1" || true; }
+
+# wait_count <regex> <n> <seconds>: waits until the log holds at least n matching lines (for a
+# marker that an earlier step already logged).
+wait_count() {
+    local re=$1 n=$2 end=$((SECONDS + $3))
+    while ((SECONDS < end)); do
+        require_alive
+        if (($(count "$re") >= n)); then
+            say "saw /$re/ x$n: $(logs | grep -E -- "$re" | tail -n 1)"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "android smoke: timed out after $3 s waiting for /$re/ x$n; the last 200 log lines:" >&2
+    logs | tail -n 200 >&2
+    dump_app_log
+    die "marker /$re/ not seen $n times"
+}
 app_running() { adbx shell pidof "$PACKAGE" >/dev/null 2>&1; }
 
 # The window that has input focus, e.g. "org.example/org.example.Activity".
@@ -193,6 +225,7 @@ focus() {
 wait_focus() {
     local pattern=$1 end=$((SECONDS + $2)) f=
     while ((SECONDS < end)); do
+        require_alive
         f=$(focus)
         [[ $f == $pattern ]] && return 0
         sleep 1
@@ -299,10 +332,21 @@ wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
 wait_for 'WB_SMOKE keyboard=1' "$MARKER_TIMEOUT"
 
+# 3a. Back with the keyboard up closes only the keyboard: the probe keeps focus, and the app's own
+#     Back handler (step 8) never sees it.
+adbx shell input keyevent KEYCODE_BACK
+wait_count 'WB_SMOKE keyboard=0' 1 "$MARKER_TIMEOUT"
+(($(count 'WB_SMOKE back handled') == 0)) || die "Back that closed the keyboard reached App::onBack"
+app_running || die "$PACKAGE is gone after Back closed the keyboard"
+
+# 3b. A tap on the still-focused probe brings the keyboard back.
+adbx shell input tap $((W / 2)) $((H * 80 / 100))
+wait_count 'WB_SMOKE keyboard=1' 2 "$MARKER_TIMEOUT"
+
 # 4. Type: the probe logs its whole text, then moves focus to the button, which closes the keyboard.
 adbx shell input text hello
 wait_for 'WB_SMOKE text=.*hello[[:space:]]*$' "$MARKER_TIMEOUT"
-wait_for 'WB_SMOKE keyboard=0' "$MARKER_TIMEOUT"
+wait_count 'WB_SMOKE keyboard=0' 2 "$MARKER_TIMEOUT"
 
 # 5. HOME: suspended.
 adbx shell input keyevent KEYCODE_HOME
@@ -318,6 +362,7 @@ adbx shell settings put system user_rotation 1
 landscape=
 end=$((SECONDS + MARKER_TIMEOUT))
 while ((SECONDS < end)); do
+    require_alive
     landscape=$(logs | sed -n 's/.*WB_SMOKE \(size=\([0-9]*\)x\([0-9]*\) .*\)$/\2 \3 \1/p' |
         awk '$1 > $2 { line = $0 } END { if (line != "") { sub(/^[0-9]+ [0-9]+ /, "", line); print line } }')
     [[ -n $landscape ]] && break
@@ -342,6 +387,7 @@ outcome=
 grace=
 end=$((SECONDS + MARKER_TIMEOUT))
 while ((SECONDS < end)); do
+    require_alive
     if logs | grep -E 'WB_SMOKE quit code=0' >/dev/null; then
         outcome=finished
         break
