@@ -29,6 +29,9 @@ int main(int, char**) try {
     card.setSpacing(12);
     card.layout().crossAlign = wb::Align::Center;
     card.layout().maxSize.w = 420;
+    // On the desktop the card keeps its 420-unit width (as before phones were supported); on a
+    // phone it may be narrower, so it fits the screen.
+    if (!app.mobile()) card.layout().minSize.w = 420;
     page.add<wb::Widget>().layout().stretch = 1;
 
     card.add<wb::Label>("Hello, WidgetBox").setTag("title");
