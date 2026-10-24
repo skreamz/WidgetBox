@@ -11,6 +11,8 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/image.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/item_selection.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/painter.hpp"
