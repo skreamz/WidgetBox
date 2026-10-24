@@ -67,7 +67,7 @@ enum class KeyboardScroll { Auto, Always, Never };
 //   real elapsed time(), until the speed drops below kFlingStopSpeed or the content edge is
 //   reached. A touch Down that reaches this ScrollArea, a wheel, a key, setScrollOffset,
 //   scrollToChild, a reveal, hiding (the next step finds the area not visible) and destruction
-//   stop it. While flinging, touch is claimed (claimsPointerAt) so the tap that stops a fling
+//   stop it (so do disabling and a mouse or pen Down). While flinging, touch is claimed (claimsPointerAt) so the tap that stops a fling
 //   reaches no child. Each step emits scrolled like any scroll.
 //
 // Hover follows content moved by any scroll at the next update (as for any layout change).
@@ -93,7 +93,7 @@ public:
     ~ScrollArea() override;
 
     // Whether a kinetic fling is running. stopFling ends it, keeping the offset.
-    bool flinging() const { return static_cast<std::uint64_t>(flingTimer_) != 0; }
+    bool flinging() const { return flingActive_; }
     void stopFling();
 
     // Auto (default): focusable when it overflows with nothing focusable inside (as of the last
@@ -219,6 +219,7 @@ private:
     };
     std::vector<Sample> samples_;
     TimerId flingTimer_{};
+    bool flingActive_ = false;
     Context* flingCtx_ = nullptr;
     Vec2 flingVelocity_{};
     double flingLast_ = 0;

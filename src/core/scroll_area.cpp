@@ -42,8 +42,9 @@ ScrollArea& ScrollArea::setDirections(bool horizontal, bool vertical) {
 ScrollArea::~ScrollArea() { stopFling(); }
 
 void ScrollArea::stopFling() {
-    if (flingCtx_ && flinging()) flingCtx_->cancelTimer(flingTimer_);
+    if (flingCtx_ && flingActive_) flingCtx_->cancelTimer(flingTimer_);
     flingTimer_ = TimerId{};
+    flingActive_ = false;
     flingVelocity_ = {};
 }
 
@@ -58,16 +59,17 @@ void ScrollArea::startFling(Vec2 v) {
     flingCtx_ = ctx;
     flingVelocity_ = v;
     flingLast_ = ctx->time();
+    flingActive_ = true;
     armFling();
-    if (!flinging()) flingVelocity_ = {};
+    if (static_cast<std::uint64_t>(flingTimer_) == 0) stopFling();
 }
 
 void ScrollArea::flingStep() {
-    flingTimer_ = TimerId{};  // fired
+    flingTimer_ = TimerId{};  // fired; flinging() stays true until the fling ends
     const double now = flingCtx_->time();
     const Rect vis = visibleBounds();
-    if (!window() || !(vis.w > 0) || !(vis.h > 0)) {
-        flingVelocity_ = {};
+    if (!window() || !enabled() || !(vis.w > 0) || !(vis.h > 0)) {
+        stopFling();
         return;
     }
     const double dt = std::max(0.0, now - flingLast_);
@@ -79,14 +81,17 @@ void ScrollArea::flingStep() {
     // An axis that hit the content edge stops there.
     if (clamped.x != target.x) flingVelocity_.x = 0;
     if (clamped.y != target.y) flingVelocity_.y = 0;
-    flingVelocity_ = {flingVelocity_.x * static_cast<float>(decay), flingVelocity_.y * static_cast<float>(decay)};
+    const float keep = static_cast<float>(decay);
+    flingVelocity_ = {flingVelocity_.x * keep, flingVelocity_.y * keep};
     applyOffset(clamped);
+    // A handler of an earlier signal may have stopped (or restarted) the fling meanwhile.
+    if (!flingActive_ || static_cast<std::uint64_t>(flingTimer_) != 0) return;
     if (std::hypot(flingVelocity_.x, flingVelocity_.y) < kFlingStopSpeed) {
-        flingVelocity_ = {};
+        stopFling();
         return;
     }
     armFling();
-    if (!flinging()) flingVelocity_ = {};
+    if (static_cast<std::uint64_t>(flingTimer_) == 0) stopFling();
 }
 
 ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
@@ -362,6 +367,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             touches_.push_back({p.type, p.pointerId, p.pos, offset_});
             return false;  // the bars do not take touch
         }
+        stopFling();  // delivered all the same
         if (p.button != 0) return false;
         // A Down that bubbled here unconsumed focuses the viewport (unless focus is already inside).
         if (focusable()) {
@@ -457,7 +463,9 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 if (samples_.size() - first >= 2) {
                     const Sample& a = samples_[first];
                     const Sample& z = samples_.back();
-                    const double span = z.t - a.t;
+                    // A rest before lifting (longer than a frame) slows the fling.
+                    const double idle = now - z.t;
+                    const double span = z.t - a.t + (idle > kFlingFrame ? idle : 0.0);
                     if (span > 0) {
                         Vec2 v{horizontal_ ? static_cast<float>((a.pos.x - z.pos.x) / span) : 0.f,
                                vertical_ ? static_cast<float>((a.pos.y - z.pos.y) / span) : 0.f};

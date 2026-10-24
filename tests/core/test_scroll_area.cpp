@@ -1154,3 +1154,120 @@ TEST_CASE("removing the scroll area mid-fling is safe") {
     f.ctx.update(0.1);
     f.ctx.update(1);
 }
+
+TEST_CASE("a finger that rests before lifting flings slower or not at all") {
+    FlingFixture a, b, c;
+    a.swipe(5, 20, 0.01);
+    const float base = a.sa.scrollOffset().y;
+    a.ctx.update(5);
+    const float full = a.sa.scrollOffset().y - base;
+    // Rest 0.05 s: the window holds a slower stretch, so the fling is much shorter.
+    float y = 150;
+    b.pt(PointerAction::Down, y);
+    for (int i = 0; i < 5; ++i) b.pt(PointerAction::Move, y -= 20);
+    b.ctx.update(0.05);
+    b.pt(PointerAction::Up, y);
+    const float baseB = b.sa.scrollOffset().y;
+    b.ctx.update(5);
+    CHECK(b.sa.scrollOffset().y - baseB < full * 0.6);
+    // Rest 0.09 s: nothing moved in the last 0.1 s, so no fling.
+    y = 150;
+    c.pt(PointerAction::Down, y);
+    for (int i = 0; i < 5; ++i) c.pt(PointerAction::Move, y -= 20);
+    c.ctx.update(0.09);
+    c.pt(PointerAction::Up, y);
+    CHECK_FALSE(c.sa.flinging());
+}
+
+TEST_CASE("a downward swipe flings toward the start") {
+    FlingFixture f;
+    f.sa.setScrollOffset({0, 2000});
+    f.ctx.update(0);
+    float y = 20;
+    f.pt(PointerAction::Down, y);
+    for (int i = 0; i < 5; ++i) f.pt(PointerAction::Move, y += 20);
+    f.pt(PointerAction::Up, y);
+    const float released = f.sa.scrollOffset().y;
+    REQUIRE(f.sa.flinging());
+    f.ctx.update(0.1);
+    CHECK(f.sa.scrollOffset().y < released);
+    f.ctx.update(5);
+    CHECK(released - f.sa.scrollOffset().y == doctest::Approx(2000 * 0.325).epsilon(0.1));
+}
+
+TEST_CASE("a horizontal-only area flings horizontally") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& sa = win.root().add<wb::ScrollArea>();
+    sa.setDirections(true, false);
+    sa.add<wb::Widget>().layout().preferred.w = 5000;
+    ctx.update(0);
+    auto ev = [&](PointerAction a, float x) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, {x, 100}, 0, 1});
+        ctx.update(0.01);
+    };
+    float x = 250;
+    ev(PointerAction::Down, x);
+    for (int i = 0; i < 5; ++i) ev(PointerAction::Move, x -= 20);
+    ev(PointerAction::Up, x);
+    const float released = sa.scrollOffset().x;
+    REQUIRE(sa.flinging());
+    ctx.update(5);
+    CHECK(sa.scrollOffset().x - released == doctest::Approx(2000 * 0.325).epsilon(0.1));
+    CHECK(sa.scrollOffset().y == 0);
+}
+
+TEST_CASE("a mouse Down stops a fling and still reaches the Button") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(0.1);
+    REQUIRE(f.sa.flinging());
+    ptr(f.ctx, f.win, PointerAction::Down, {100, 100});
+    CHECK_FALSE(f.sa.flinging());
+    ptr(f.ctx, f.win, PointerAction::Up, {100, 100});
+    CHECK(f.clicks == 1);
+}
+
+TEST_CASE("a tap after a fling comes to rest clicks the Button") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(5);
+    REQUIRE_FALSE(f.sa.flinging());
+    f.pt(PointerAction::Down, 100);
+    f.pt(PointerAction::Up, 100);
+    CHECK(f.clicks == 1);
+}
+
+TEST_CASE("a fling travels the same whatever the frame rate") {
+    auto run = [](double dt, int frames) {
+        FlingFixture f;
+        f.swipe(5, 20, 0.01);
+        const float released = f.sa.scrollOffset().y;
+        for (int i = 0; i < frames; ++i) f.ctx.update(dt);
+        return f.sa.scrollOffset().y - released;
+    };
+    const float fine = run(1.0 / 120, 600);  // 5 s
+    const float coarse = run(1.0 / 30, 150);
+    CHECK(fine == doctest::Approx(coarse).epsilon(0.02));
+}
+
+TEST_CASE("flinging is true inside scrolled handlers during a tick") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    int seen = 0, total = 0;
+    f.sa.onScrolled([&](wb::Vec2) { ++total; if (f.sa.flinging()) ++seen; });
+    f.ctx.update(0.05);
+    CHECK(total >= 1);
+    CHECK(seen == total);
+}
+
+TEST_CASE("disabling the scroll area stops its fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.setEnabled(false);
+    f.ctx.update(0.1);
+    f.ctx.update(0.1);
+    CHECK_FALSE(f.sa.flinging());
+}
