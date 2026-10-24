@@ -120,6 +120,13 @@ struct ItemDelegate {
 // capture keeps its row while it does (placed outside the viewport while that row is out of
 // range). Parked items beyond twice the rows needed are removed.
 //
+// Delegate content follows row order among the view's children (bound rows by index, then
+// the parked items), so Tab walks a delegate's fields row by row.
+//
+// Precision: rows are placed at index * rowHeight() in float layout units, exact for the 100000
+// rows the views are built for; past about 10^6 rows of 20 units positions lose sub-unit
+// precision (variable and very large row counts are out of scope).
+//
 // Model changes (the protected items* calls, made by a subclass's model handlers) only keep
 // books and ask for a layout; rows rebind in the next afterLayout(). The view is a single
 // focusable widget (one Tab stop) whatever its rows hold.
@@ -151,6 +158,7 @@ public:
     ViewItem* itemAt(std::size_t index) const;
 
     bool focusable() const override { return true; }
+    void arrange(Rect r) override;
 
 protected:
     explicit ItemView(std::string_view itemType);
@@ -173,14 +181,15 @@ protected:
     void itemsChanged(std::size_t first, std::size_t n);
     void itemsReset(std::size_t newCount);
 
-    // The content size for a viewport (default {viewport.w, count() * rowHeight()}).
+    // The content size for a viewport. Default {viewport.w, count() * h}, where h is the row
+    // height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
+    // first one), so it resolves no style per call.
     virtual Size contentExtent(Size viewport) const;
     // A row's rect in the content box (default: a full-width row).
     virtual Rect itemBox(std::size_t index, Rect contentBox) const;
     // The rows that meet the viewport, half-open, before the overscan.
     virtual std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const;
 
-    void arrange(Rect r) override;
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }
@@ -190,6 +199,8 @@ private:
     friend class ViewItem;
     // The item bound to `index` (stale or not), or null.
     ViewItem* boundAt(std::size_t index) const;
+    // Whether the window's focus is the item or inside it.
+    bool focusWithin(const ViewItem& item) const;
     // Whether the item must keep its row: focus or a pointer capture inside it.
     bool pinned(const ViewItem& item) const;
     // The content box at the current offset, as of the last layout.
@@ -203,6 +214,8 @@ private:
     void bindOne(ViewItem& item, std::size_t index);
     ViewItem& createItem();
     void unbind(ViewItem& item);
+    // Puts the bound items in row order among the children, parked ones after (delegates only).
+    void orderItems();
     // Whether user code removed this view or changed the books since `gen`.
     bool interrupted(std::uint64_t gen) const;
     void forget(ViewItem& item);  // from ~ViewItem

@@ -8,6 +8,7 @@
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -21,12 +22,10 @@ float finiteOr0(float v) { return std::isfinite(v) ? v : 0.f; }
 float axisOf(Vec2 v, int axis) { return axis ? v.y : v.x; }
 void setAxis(Vec2& v, int axis, float x) { (axis ? v.y : v.x) = x; }
 
-// The scroll along one axis that brings [pos, pos + len) inside [view, view + viewLen): none
-// when it already is; the leading edges aligned when it starts before the view or is larger.
-float revealAxis(float pos, float len, float view, float viewLen, float offset) {
-    if (len > viewLen || pos < view) return offset + (pos - view);
-    if (pos + len > view + viewLen) return offset + (pos + len - (view + viewLen));
-    return offset;
+// A requested offset: NaN, infinite and negative values count as 0.
+Vec2 cleanOffset(Vec2 v) {
+    auto clean = [](float x) { return std::isfinite(x) && x > 0 ? x : 0.f; };
+    return {clean(v.x), clean(v.y)};
 }
 
 }  // namespace
@@ -97,16 +96,14 @@ void ScrollArea::flingStep() {
 ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
     stopFling();
     clearRequest();
-    auto clean = [](float v) { return std::isfinite(v) && v > 0 ? v : 0.f; };
-    pendingOffset_ = Vec2{clean(offset.x), clean(offset.y)};
+    pendingOffset_ = cleanOffset(offset);
     applyOffset(*pendingOffset_);  // clamped against the last layout until the next one
     invalidateLayout();            // which applies the request against the content it finds
     return *this;
 }
 
 void ScrollArea::setArrangeOffset(Vec2 offset) {
-    auto clean = [](float v) { return std::isfinite(v) && v > 0 ? v : 0.f; };
-    pendingOffset_ = Vec2{clean(offset.x), clean(offset.y)};
+    pendingOffset_ = cleanOffset(offset);
 }
 
 ScrollArea& ScrollArea::setKeyboardScroll(KeyboardScroll mode) {
@@ -230,8 +227,8 @@ Vec2 ScrollArea::revealOffset(Rect r) const {
         return offset_;
     const Rect v = bounds();
     Vec2 o = offset_;
-    if (horizontal_) o.x = revealAxis(r.x, r.w, v.x, v.w, o.x);
-    if (vertical_) o.y = revealAxis(r.y, r.h, v.y, v.h, o.y);
+    if (horizontal_) o.x = detail::revealAxis(r.x, r.w, v.x, v.w, o.x);
+    if (vertical_) o.y = detail::revealAxis(r.y, r.h, v.y, v.h, o.y);
     return clampOffset(o);
 }
 

@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "layout_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -29,13 +30,6 @@ Rect unite(Rect a, Rect b) {
     const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
     const float x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);
     return {x0, y0, x1 - x0, y1 - y0};
-}
-
-// The scroll along one axis that brings [pos, pos + len) inside [view, view + viewLen).
-float revealAxis(float pos, float len, float view, float viewLen, float offset) {
-    if (len > viewLen || pos < view) return offset + (pos - view);
-    if (pos + len > view + viewLen) return offset + (pos + len - (view + viewLen));
-    return offset;
 }
 
 }  // namespace
@@ -219,12 +213,14 @@ ViewItem* ItemView::boundAt(std::size_t index) const {
 
 ViewItem* ItemView::itemAt(std::size_t index) const { return boundAt(index); }
 
-bool ItemView::pinned(const ViewItem& item) const {
+bool ItemView::focusWithin(const ViewItem& item) const {
     if (Window* w = window())
         for (const Widget* x = w->focusedWidget(); x; x = x->parent())
             if (x == &item) return true;
-    return item.captureWithin();
+    return false;
 }
+
+bool ItemView::pinned(const ViewItem& item) const { return focusWithin(item) || item.captureWithin(); }
 
 Size ItemView::contentExtent(Size viewport) const {
     return {std::isfinite(viewport.w) ? std::max(viewport.w, 0.f) : 0.f, static_cast<float>(count_) * rh_};
@@ -275,8 +271,8 @@ void ItemView::arrange(Rect r) {
             Vec2 off = pendingScrollOffset();
             const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
             const Rect box = itemBox(index, cb);
-            if (scrollsHorizontally()) off.x = revealAxis(box.x, box.w, v.x, v.w, off.x);
-            if (scrollsVertically()) off.y = revealAxis(box.y, box.h, v.y, v.h, off.y);
+            if (scrollsHorizontally()) off.x = detail::revealAxis(box.x, box.w, v.x, v.w, off.x);
+            if (scrollsVertically()) off.y = detail::revealAxis(box.y, box.h, v.y, v.h, off.y);
             setArrangeOffset(off);  // clamped by ScrollArea::arrange
         }
     }
@@ -345,7 +341,12 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     if (!item.visible()) item.setVisible(true);
     const std::uint64_t gen = gen_;
     bindItem(item, index);  // user code
-    if (interrupted(gen)) return;
+    if (interrupted(gen)) {
+        // The model changed while it was read (a lazy model appending rows): the delegate has
+        // not run, so the item binds again in the next pass.
+        if (item.index_ != npos) item.stale_ = true;
+        return;
+    }
     if (delegate_.bind && item.content_) delegate_.bind(item, *item.content_);
 }
 
@@ -365,7 +366,9 @@ void ItemView::bindRows() {
     // The rows already bound, and the items free to take: those that left the range (visible)
     // first, then the parked ones. Items keeping a row for focus or a capture are neither.
     std::unordered_map<std::size_t, ViewItem*> bound;
-    std::vector<ViewItem*> spare, parked;
+    // orphans: visible items whose row went while focus or a capture is inside them; parked,
+    // never reused in this pass.
+    std::vector<ViewItem*> spare, parked, orphans;
     for (ViewItem* it : pool_) {
         if (removalPendingFor(*it)) {
             unbind(*it);  // user code removed it: its row binds another item
@@ -376,7 +379,10 @@ void ItemView::bindRows() {
             bound[it->index_] = it;
             continue;
         }
-        if (hasRow && pinned(*it)) continue;
+        if (pinned(*it)) {
+            if (!hasRow) orphans.push_back(it);
+            continue;
+        }
         (it->visible() ? spare : parked).push_back(it);
     }
     // Reversed, so pop_back takes them in pool order.
@@ -413,10 +419,19 @@ void ItemView::bindRows() {
     } else {
         // Park what was not taken. Hiding may run user code (blurred), so stop if it changes
         // anything.
-        for (auto* list : {&spare, &parked}) {
+        for (auto* list : {&orphans, &spare, &parked}) {
             for (ViewItem* it : *list) {
                 if (removalPendingFor(*it)) continue;
                 unbind(*it);
+                // A parked item that held focus hands it to the view (its row is gone), so the
+                // keyboard stays in the list.
+                if (it->visible() && focusWithin(*it)) {
+                    focus();
+                    if (interrupted(gen)) {
+                        if (!removalPendingFor(*this) && window()) requestAfterLayout();
+                        return;
+                    }
+                }
                 if (it->visible()) it->setVisible(false);
                 if (interrupted(gen)) {
                     if (!removalPendingFor(*this) && window()) requestAfterLayout();
@@ -433,10 +448,28 @@ void ItemView::bindRows() {
             it->view_ = nullptr;
             it->remove();  // deferred: runs no user code now
         }
+        if (delegate_.create) orderItems();
     }
     // Shown in this update: placed at once, hover refreshed after the layout step.
     placeContent(contentBoxNow());
     if (!translateChildren({})) invalidateLayout();  // a popup anchored inside follows at layout
+}
+
+void ItemView::orderItems() {
+    std::vector<ViewItem*> order;
+    order.reserve(pool_.size());
+    for (ViewItem* it : pool_)
+        if (it->index_ != npos && !removalPendingFor(*it)) order.push_back(it);
+    std::sort(order.begin(), order.end(), [](const ViewItem* a, const ViewItem* b) { return a->index_ < b->index_; });
+    for (ViewItem* it : pool_)
+        if (it->index_ == npos && !removalPendingFor(*it)) order.push_back(it);
+    // A same-parent move is immediate and keeps focus, hover, captures and requests; only the
+    // items out of place move (one per recycled row on a scroll step).
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const auto kids = children();
+        if (k < kids.size() && kids[k].get() == order[k]) continue;
+        order[k]->moveTo(*this, k);
+    }
 }
 
 void ItemView::forget(ViewItem& item) { std::erase(pool_, &item); }

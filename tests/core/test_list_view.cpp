@@ -564,3 +564,244 @@ TEST_CASE("destroying the model's last owner while the view shows it is safe") {
     CHECK(list.children().empty());
     ctx.update(0);
 }
+
+namespace {
+
+// Appends one row the first time its last row is read (a lazy, infinite-scroll model).
+struct GrowingModel : wb::ListModel {
+    std::size_t rows;
+    mutable bool grown = false;
+    explicit GrowingModel(std::size_t n) : rows(n) {}
+    std::size_t rowCount() const override { return rows; }
+    std::string text(std::size_t row, std::size_t) const override {
+        if (!grown && row + 1 == rows) {
+            grown = true;
+            auto* self = const_cast<GrowingModel*>(this);
+            ++self->rows;
+            self->rowsInserted.emit(rows - 1, 1);
+        }
+        return "Row " + std::to_string(row);
+    }
+};
+
+wb::ItemDelegate labelDelegate(int* binds = nullptr) {
+    return {.create = [](ViewItem& item) -> wb::Widget& { return item.add<wb::Label>(""); },
+            .bind = [binds](ViewItem& item, wb::Widget& content) {
+                if (binds) ++*binds;
+                static_cast<wb::Label&>(content).setText("L " + item.text());
+            }};
+}
+
+wb::ItemDelegate fieldDelegate() {
+    return {.create = [](ViewItem& item) -> wb::Widget& { return item.add<wb::TextField>(); },
+            .bind = [](ViewItem& item, wb::Widget& content) {
+                static_cast<wb::TextField&>(content).setText(item.text());
+            }};
+}
+
+// A list with TextField rows over 100 strings "a<i>", then a Button, in a 300 x 200 window.
+struct FieldFixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::Column& col = win.root().add<wb::Column>();
+    ListView& list = col.add<ListView>();
+    wb::Button& after = col.add<wb::Button>("after");
+    std::shared_ptr<wb::StringListModel> model = stringRows(100);
+    FieldFixture() {
+        list.layout().stretch = 1;
+        list.setRowHeight(20);
+        list.setModel(model);
+        list.setDelegate(fieldDelegate());
+        ctx.update(0);
+    }
+    wb::TextField& field(std::size_t row) {
+        ViewItem* item = list.itemAt(row);
+        REQUIRE(item);
+        return *static_cast<wb::TextField*>(item->content());
+    }
+    // The row whose content has focus (npos: focus is not in a row).
+    std::size_t focusedRow() {
+        wb::Widget* f = win.focusedWidget();
+        if (!f || !f->parent() || f->parent()->parent() != &list) return wb::Widget::npos;
+        return static_cast<ViewItem*>(f->parent())->index();
+    }
+};
+
+// A Column that records whether an arrange is in progress below it.
+struct ArrangeProbe : wb::Column {
+    bool arranging = false;
+    void arrange(wb::Rect r) override {
+        arranging = true;
+        wb::Column::arrange(r);
+        arranging = false;
+    }
+};
+
+// Counts the calls made while `probe` is arranging.
+struct ProbeModel : CountingModel {
+    const ArrangeProbe* probe = nullptr;
+    mutable int duringArrange = 0;
+    using CountingModel::CountingModel;
+    std::size_t rowCount() const override {
+        if (probe && probe->arranging) ++duringArrange;
+        return CountingModel::rowCount();
+    }
+    std::string text(std::size_t row, std::size_t column) const override {
+        if (probe && probe->arranging) ++duringArrange;
+        return CountingModel::text(row, column);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a model change while a row is read rebinds that row") {
+    Fixture f;
+    auto m = std::make_shared<GrowingModel>(5);
+    f.list.setDelegate(labelDelegate());
+    f.list.setModel(m);
+    f.ctx.update(0);
+    CHECK(f.list.count() == 6);
+    for (std::size_t i = 0; i < 6; ++i) {
+        ViewItem* row = f.list.itemAt(i);
+        REQUIRE(row);
+        CHECK(row->text() == "Row " + std::to_string(i));
+        CHECK(static_cast<wb::Label*>(row->content())->text() == "L Row " + std::to_string(i));
+    }
+}
+
+TEST_CASE("Tab walks delegate fields in row order after scrolling") {
+    FieldFixture f;
+    f.list.setScrollOffset({0, 100});
+    f.ctx.update(0);
+    f.field(5).focus();
+    for (std::size_t want = 6; want <= 10; ++want) {
+        key(f.ctx, f.win, wb::Key::Tab);
+        CHECK(f.focusedRow() == want);
+    }
+    f.list.setScrollOffset({0, 1e9f});
+    f.ctx.update(0);
+    f.field(90).focus();
+    for (std::size_t want = 91; want <= 99; ++want) {
+        key(f.ctx, f.win, wb::Key::Tab);
+        CHECK(f.focusedRow() == want);
+    }
+    key(f.ctx, f.win, wb::Key::Tab);  // from the last row's field out of the list
+    CHECK(f.win.focusedWidget() == &f.after);
+    // Bound rows come first among the children, in row order.
+    std::size_t last = 0;
+    bool parked = false;
+    for (const auto& c : f.list.children()) {
+        auto* row = static_cast<ViewItem*>(c.get());
+        if (row->index() == wb::Widget::npos) {
+            parked = true;
+            continue;
+        }
+        CHECK_FALSE(parked);
+        CHECK(row->index() >= last);
+        last = row->index();
+    }
+}
+
+TEST_CASE("focus and hover survive the reordering of recycled rows") {
+    FieldFixture f;
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, {250, 50}, 0, 0});
+    f.ctx.update(0);
+    wb::TextField& kept = f.field(4);
+    kept.focus();
+    ViewItem* row0 = f.list.itemAt(0);
+    f.list.setScrollOffset({0, 60});  // rows 1-14: row 0's item is recycled and moves
+    f.ctx.update(0);
+    CHECK(row0->index() != 0);
+    CHECK(kept.hasFocus());
+    CHECK(f.focusedRow() == 4);
+    REQUIRE(f.list.itemAt(5));  // y 50 is content 110: row 5
+    CHECK(((f.list.itemAt(5)->state() | f.field(5).state()) & wb::Hovered) != 0);
+    CHECK(f.list.indexOf(*f.list.itemAt(5)) < f.list.indexOf(*f.list.itemAt(6)));
+}
+
+TEST_CASE("removing the rows under a focused delegate field moves focus to the view") {
+    FieldFixture f;
+    f.field(2).focus();
+    f.model->remove(0, 5);
+    f.ctx.update(0);
+    CHECK(f.win.focusedWidget() == &f.list);
+    REQUIRE(f.list.itemAt(0));
+    CHECK(f.list.itemAt(0)->text() == "a5");
+    for (const auto& c : f.list.children())
+        if (!c->visible()) CHECK_FALSE(c->children().front()->hasFocus());
+    f.model->remove(0, 95);  // everything
+    f.ctx.update(0);
+    CHECK(f.list.count() == 0);
+    CHECK(f.win.focusedWidget() == &f.list);
+    f.ctx.update(0);
+}
+
+TEST_CASE("a row whose content holds a pointer capture keeps its row until the release") {
+    FieldFixture f;
+    ViewItem* held = f.list.itemAt(3);
+    REQUIRE(held);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, {50, 70}, 0, 0});
+    f.ctx.update(0);
+    f.list.focus();  // only the capture pins the row now
+    f.list.setScrollOffset({0, 400});  // rows 20-29
+    f.ctx.update(0);
+    CHECK(f.list.itemAt(3) == held);
+    CHECK(held->index() == 3);
+    CHECK(held->visible());
+    CHECK(static_cast<wb::TextField*>(held->content())->text() == "a3");
+    REQUIRE(f.list.itemAt(25));
+    CHECK(f.list.itemAt(25)->text() == "a25");
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, {50, 70}, 0, 0});
+    f.ctx.update(0);
+    f.list.focus();  // the press focused the field, which pins the row too
+    f.list.setScrollOffset({0, 420});
+    f.ctx.update(0);
+    CHECK(f.list.itemAt(3) == nullptr);
+    CHECK(held->index() != 3);
+}
+
+TEST_CASE("layout runs no model or delegate code") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& probe = win.root().add<ArrangeProbe>();
+    ListView& list = probe.add<ListView>();
+    list.layout().stretch = 1;
+    list.setRowHeight(20);
+    auto m = std::make_shared<ProbeModel>(1000);
+    m->probe = &probe;
+    int delegateDuringArrange = 0, binds = 0;
+    list.setDelegate({.create = [&](ViewItem& item) -> wb::Widget& {
+                          if (probe.arranging) ++delegateDuringArrange;
+                          return item.add<wb::Label>("");
+                      },
+                      .bind = [&](ViewItem&, wb::Widget&) {
+                          ++binds;
+                          if (probe.arranging) ++delegateDuringArrange;
+                      }});
+    list.setModel(m);
+    ctx.update(0);
+    // A pure re-layout binds nothing.
+    const int t0 = m->textCalls, b0 = binds;
+    list.invalidateLayout();
+    ctx.update(0);
+    CHECK(m->textCalls == t0);
+    CHECK(binds == b0);
+    wheel(ctx, win, {50, 50}, -2);
+    list.setScrollOffset({0, 5000});
+    ctx.update(0);
+    win.resize({300, 500});
+    ctx.update(0);
+    m->insertRows(250, 3);
+    ctx.update(0);
+    m->changeRows(251, 4);
+    ctx.update(0);
+    m->removeRows(240, 20);
+    ctx.update(0);
+    m->resetTo(300);
+    ctx.update(0);
+    list.scrollToIndex(299);
+    ctx.update(0);
+    CHECK(m->textCalls > t0);
+    CHECK(m->duringArrange == 0);
+    CHECK(delegateDuringArrange == 0);
+}
