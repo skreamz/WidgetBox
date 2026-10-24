@@ -321,6 +321,11 @@ protected:
     // next update.
     void requestAfterLayout();
     virtual void afterLayout() {}
+    // Sets the platform cursor to cursor() again when this widget is its window's mouse or pen
+    // hover. The window asks cursor() only when the hover changes: a widget whose cursor depends
+    // on where the pointer is over it (a Splitter's handles) calls this when its answer changes.
+    // Runs no user code; a throwing setCursor is swallowed.
+    void refreshCursor();
     // Called by the input router when a click completes (pointer Down, then Up inside this
     // widget, with the same pointer captured throughout).
     virtual void activate() {}

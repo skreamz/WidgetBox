@@ -177,6 +177,16 @@ void addRules(Theme& t) {
     t.rule({"ToolButton", "", Pressed}, {.backgroundMix = pressMix});
     t.rule({"ToolButton", "", Checked}, {.background = highlight, .foreground = p.primary});
     t.rule({"ToolButton", "", Disabled}, {.foreground = p.textMuted});
+    // Splitter handles: a centred 1-unit line in the border colour; hover and drag fill the
+    // whole handle.
+    t.rule({"Splitter", "", 0, "handle"}, {.background = Color{0, 0, 0, 0},
+                                          .border = p.border,
+                                          .borderWidth = 1.f,
+                                          .transitionSeconds = k.transitionSeconds});
+    Color handleHover = p.primary;
+    handleHover.a = 0x66;
+    t.rule({"Splitter", "", Hovered, "handle"}, {.background = handleHover});
+    t.rule({"Splitter", "", Pressed, "handle"}, {.background = p.primary});
 }
 
 }  // namespace

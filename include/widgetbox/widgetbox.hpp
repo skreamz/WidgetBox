@@ -17,6 +17,7 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/splitter.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"

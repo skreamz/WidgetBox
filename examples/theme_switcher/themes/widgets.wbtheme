@@ -138,6 +138,10 @@ ToolButton:hover { background: alpha($primary, 20%) }
 ToolButton:pressed { background: mix($press-tint, $press-amount) }
 ToolButton:checked { background: alpha($primary, 20%); color: $primary }
 ToolButton:disabled { color: $text-muted }
+// Splitter handles: a centred 1-unit line; hover and drag fill the whole handle.
+Splitter::handle { background: transparent; border-color: $border; border-width: 1; transition: $transition }
+Splitter::handle:hover { background: alpha($primary, 40%) }
+Splitter::handle:pressed { background: $primary }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

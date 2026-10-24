@@ -312,6 +312,17 @@ void Widget::requestAfterLayout() {
     if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
 }
 
+void Widget::refreshCursor() {
+    if (!window_ || dying_) return;
+    Window& w = *window_;
+    if (w.hover_ != this || !w.hoverOwner_ || w.hoverOwner_->type == PointerType::Touch || !w.ctx_->platform_) return;
+    try {
+        w.ctx_->platform_->setCursor(cursor());
+    } catch (...) {
+        // Cosmetic: never propagates.
+    }
+}
+
 void Widget::notifyUnavailable() {
     if (window_) window_->onSubtreeUnavailable(*this);
 }
