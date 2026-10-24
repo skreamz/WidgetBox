@@ -93,6 +93,7 @@ UndoStack::UndoStack() : alive_(std::make_shared<bool>(true)) {}
 
 UndoStack::~UndoStack() {
     if (busy_ > 0) std::terminate();  // destroyed from inside a redo/undo
+    destroyed_.emit();
 }
 
 bool UndoStack::macroDirty() const {
@@ -106,7 +107,10 @@ bool UndoStack::isClean() const {
 }
 
 void UndoStack::finish(bool wasClean, bool didChange) {
+    // A handler may destroy the stack: look at nothing of it afterwards.
+    std::weak_ptr<bool> alive = alive_;
     if (didChange) changed.emit();
+    if (alive.expired()) return;
     const bool now = isClean();
     if (now != wasClean) cleanChanged.emit(now);
 }
@@ -144,9 +148,16 @@ void UndoStack::append(std::unique_ptr<UndoCommand> c) {
     if (clean_ && *clean_ > index_) clean_.reset();
     const int id = c->mergeId();
     const bool cleanTop = clean_ && *clean_ == index_;
-    if (id != -1 && index_ > 0 && !cleanTop && entries_.back()->mergeId() == id &&
-        entries_.back()->mergeWith(*c))
-        return;
+    if (id != -1 && index_ > 0 && !cleanTop && entries_.back()->mergeId() == id) {
+        // Merging is an optimisation: when it throws, keep the edit as its own entry so it
+        // stays undoable.
+        bool merged = false;
+        try {
+            merged = entries_.back()->mergeWith(*c);
+        } catch (...) {
+        }
+        if (merged) return;
+    }
     entries_.push_back(std::move(c));
     ++index_;
     enforceLimit();
@@ -248,6 +259,19 @@ void UndoStack::endMacro() {
     finish(wasClean, true);
 }
 
+UndoStack::MacroGuard UndoStack::macro(std::string label) {
+    beginMacro(std::move(label));
+    return MacroGuard(*this);
+}
+
+UndoStack::MacroGuard::~MacroGuard() {
+    if (!s_) return;
+    try {
+        s_->endMacro();
+    } catch (...) {
+    }
+}
+
 // ---- binding ----
 
 struct UndoBinding::State {
@@ -303,6 +327,13 @@ UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo) {
     b.conns_.emplace_back(redo.triggered.connect([w] {
         auto p = w.lock();
         if (p && p->live() && p->stack->canRedo() && !p->stack->inMacro()) p->stack->redo();
+    }));
+    // The stack is going away: leave the commands disabled with their original labels.
+    b.conns_.emplace_back(s.destroyed_.connect([w] {
+        auto p = w.lock();
+        if (!p) return;
+        if (auto c = p->undo.lock()) c->setEnabled(false).setLabel(p->undoPrefix);
+        if (auto c = p->redo.lock()) c->setEnabled(false).setLabel(p->redoPrefix);
     }));
     b.conns_.emplace_back(undo.removed.connect([w] {
         if (auto p = w.lock()) p->undo.reset();

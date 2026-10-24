@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/command.hpp"
@@ -43,7 +44,15 @@ public:
 //   reverse. Macros nest and make one entry; an empty one adds nothing. While a macro is open
 //   undo(), redo(), clear() and setClean() throw std::logic_error, and isClean() is false once
 //   the macro has done anything. When a macro entry's child throws during undo (redo), the
-//   children already reverted (applied) are put back, so the state is as before the call.
+//   children already reverted (applied) are put back (reverted), best effort and in the
+//   reverse order, so the state is as before the call when that succeeds. A child that throws
+//   during this rollback has its error swallowed and the rollback goes on with the next child;
+//   that child (and the state it manages) is then left as its own failed operation left it.
+//   The original exception is rethrown and the index is unchanged either way. MacroGuard /
+//   macro(label) is the exception-safe way to open a macro.
+// - A throwing mergeWith is ignored: the command becomes its own entry (every applied edit
+//   stays undoable). Destroying the stack leaves bound Undo/Redo commands disabled with their
+//   bind-time labels.
 // - Re-entrancy: every mutating member throws std::logic_error when called from inside a
 //   command's redo()/undo() (a handler that pushes, undoes or clears). `changed` and
 //   `cleanChanged` are emitted after the operation completed, with the stack consistent, so
@@ -90,6 +99,24 @@ public:
     void endMacro();
     bool inMacro() const { return !macros_.empty(); }
 
+    // Ends the macro it opened when destroyed, also while an exception unwinds. An error from
+    // endMacro() or a `changed` handler in the destructor is swallowed.
+    class [[nodiscard]] MacroGuard {
+    public:
+        MacroGuard(MacroGuard&& o) noexcept : s_(std::exchange(o.s_, nullptr)) {}
+        MacroGuard(const MacroGuard&) = delete;
+        MacroGuard& operator=(const MacroGuard&) = delete;
+        MacroGuard& operator=(MacroGuard&&) = delete;
+        ~MacroGuard();
+
+    private:
+        friend class UndoStack;
+        explicit MacroGuard(UndoStack& s) : s_(&s) {}
+        UndoStack* s_;
+    };
+    // beginMacro(label) and a guard that calls endMacro().
+    [[nodiscard]] MacroGuard macro(std::string label);
+
     // After every push, merge, undo, redo, clear, limit drop, beginMacro and endMacro.
     Signal<> changed;
     Signal<bool> cleanChanged;
@@ -110,6 +137,7 @@ private:
     std::size_t limit_ = 0;
     std::optional<std::size_t> clean_{0};  // nullopt: unreachable
     int busy_ = 0;
+    Signal<> destroyed_;  // emitted first thing in the destructor (bindings reset their commands)
     std::shared_ptr<bool> alive_;  // weak link for bindings
 };
 

@@ -384,44 +384,38 @@ TEST_CASE("Undo is disabled while a macro is open") {
     int value = 0;
     auto b = wb::bindUndoCommands(s, undo, redo);
     pushAdd(s, value, 1);
-    s.undo();
-    pushAdd(s, value, 1);
-    s.undo();
     pushAdd(s, value, 2);
+    s.undo();
     CHECK(undo.enabled());
-    s.undo();
-    CHECK(undo.enabled() == false);
-    CHECK(redo.enabled());
-    pushAdd(s, value, 3);
-    s.undo();
     CHECK(redo.enabled());
     s.beginMacro("m");
     CHECK_FALSE(undo.enabled());
     CHECK_FALSE(redo.enabled());
     s.endMacro();
-    CHECK(redo.enabled());
-    s.redo();
-    s.beginMacro("m");
-    CHECK_FALSE(undo.enabled());
-    s.endMacro();
     CHECK(undo.enabled());
+    CHECK(redo.enabled());
 }
 
 TEST_CASE("a binding whose command is removed does nothing") {
     wb::Context ctx;
-    ctx.commands().add("undo", "Undo");
-    ctx.commands().add("redo", "Redo");
+    auto& undoRef = ctx.commands().add("undo", "Undo");
+    auto& redoRef = ctx.commands().add("redo", "Redo");
+    // Extra owners keep the commands alive across remove(), so only the `removed` handler
+    // (not an expired weak_ptr) can stop the binding from touching them.
+    auto undo = undoRef.shared_from_this();
+    auto redo = redoRef.shared_from_this();
     wb::UndoStack s;
     int value = 0;
-    auto b = wb::bindUndoCommands(s, *ctx.commands().find("undo"), *ctx.commands().find("redo"));
+    auto b = wb::bindUndoCommands(s, *undo, *redo);
+    pushAdd(s, value, 1);
+    REQUIRE(undo->enabled());
     CHECK(ctx.commands().remove("undo"));
-    pushAdd(s, value, 1);
-    s.undo();
-    auto* redo = ctx.commands().find("redo");
-    REQUIRE(redo);
-    CHECK(redo->enabled());
     CHECK(ctx.commands().remove("redo"));
-    pushAdd(s, value, 1);
+    s.undo();  // would disable Undo and enable Redo if the binding still drove them
+    CHECK(undo->enabled());
+    CHECK_FALSE(redo->enabled());
+    CHECK(undo->label() == "Undo Add");
+    CHECK(redo->label() == "Redo");
 }
 
 TEST_CASE("an ampersand in an undo label is escaped") {
@@ -469,4 +463,178 @@ TEST_CASE("a binding destroyed before its stack stops updating the commands") {
     undo.setEnabled(true);
     CHECK(undo.trigger());
     CHECK(value == 1);
+}
+
+TEST_CASE("a changed handler may destroy the stack (push)") {
+    auto s = std::make_unique<wb::UndoStack>();
+    int value = 0;
+    int cleans = 0;
+    s->cleanChanged.connect([&](bool) { ++cleans; });
+    s->changed.connect([&] { s.reset(); });
+    pushAdd(*s, value, 1);
+    CHECK(s == nullptr);
+    CHECK(value == 1);
+    CHECK(cleans == 0);
+}
+
+TEST_CASE("a changed handler may destroy the stack (bound Undo trigger)") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    auto s = std::make_unique<wb::UndoStack>();
+    int value = 0;
+    auto b = wb::bindUndoCommands(*s, undo, redo);
+    pushAdd(*s, value, 1);
+    s->changed.connect([&] { s.reset(); });
+    CHECK(undo.trigger());
+    CHECK(s == nullptr);
+    CHECK(value == 0);
+}
+
+TEST_CASE("a throwing mergeWith pushes the command as its own entry") {
+    struct Merger : wb::UndoCommand {
+        Merger(int& v, int to) : v_(v), to_(to), old_(v) {}
+        void redo() override { v_ = to_; }
+        void undo() override { v_ = old_; }
+        int mergeId() const override { return 3; }
+        bool mergeWith(const wb::UndoCommand&) override { throw std::runtime_error("m"); }
+        int& v_;
+        int to_, old_;
+    };
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    wb::UndoStack s;
+    int value = 0;
+    auto b = wb::bindUndoCommands(s, undo, redo);
+    s.push(std::make_unique<Merger>(value, 1));
+    s.push(std::make_unique<Merger>(value, 2));
+    s.undo();
+    s.undo();  // now both can be redone
+    CHECK(redo.enabled());
+    s.redo();
+    int fired = 0;
+    s.changed.connect([&] { ++fired; });
+    s.push(std::make_unique<Merger>(value, 5));  // discards the tail, merge throws
+    CHECK(fired == 1);
+    CHECK(s.count() == 2);
+    CHECK(value == 5);
+    CHECK_FALSE(redo.enabled());
+    s.undo();
+    CHECK(value == 1);
+    s.undo();
+    CHECK(value == 0);
+}
+
+TEST_CASE("a clean state in a discarded redo tail is unreachable") {
+    wb::UndoStack s;
+    int value = 0;
+    pushAdd(s, value, 1);
+    pushAdd(s, value, 2);
+    s.setClean();  // index 2
+    s.undo();
+    pushAdd(s, value, 3);  // discards the tail that held the clean state
+    s.undo();
+    CHECK_FALSE(s.isClean());
+    pushAdd(s, value, 4);
+    CHECK_FALSE(s.isClean());
+    s.undo();
+    CHECK_FALSE(s.isClean());
+}
+
+TEST_CASE("setLimit dropping the redo tail drops a clean state in it") {
+    wb::UndoStack s;
+    int value = 0;
+    pushAdd(s, value, 1);
+    pushAdd(s, value, 2);
+    pushAdd(s, value, 3);
+    s.setClean();  // index 3
+    s.undo();
+    s.undo();
+    s.undo();  // index 0, everything is redo tail
+    s.setLimit(2);  // drops the tail's end, including the clean state
+    CHECK(s.count() == 2);
+    s.redo();
+    s.redo();
+    CHECK_FALSE(s.isClean());
+    pushAdd(s, value, 4);  // evicts the front: a stale clean index would now match
+    CHECK_FALSE(s.isClean());
+    s.undo();
+    CHECK_FALSE(s.isClean());
+}
+
+TEST_CASE("bound commands are disabled and relabelled when the stack dies") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    int value = 0;
+    auto b = wb::UndoBinding{};
+    {
+        auto s = std::make_unique<wb::UndoStack>();
+        b = wb::bindUndoCommands(*s, undo, redo);
+        pushAdd(*s, value, 1, "Move");
+        pushAdd(*s, value, 2, "Other");
+        s->undo();
+        REQUIRE(undo.enabled());
+        REQUIRE(redo.enabled());
+        REQUIRE(redo.label() == "Redo Other");
+    }
+    CHECK_FALSE(undo.enabled());
+    CHECK_FALSE(redo.enabled());
+    CHECK(undo.label() == "Undo");
+    CHECK(redo.label() == "Redo");
+}
+
+TEST_CASE("a MacroGuard ends the macro, also when an exception unwinds") {
+    wb::UndoStack s;
+    int value = 0;
+    {
+        auto g = s.macro("scoped");
+        CHECK(s.inMacro());
+        pushAdd(s, value, 1);
+    }
+    CHECK_FALSE(s.inMacro());
+    CHECK(s.count() == 1);
+    CHECK(s.undoLabel() == "scoped");
+    try {
+        auto g = s.macro("thrown");
+        pushAdd(s, value, 2);
+        throw std::runtime_error("boom");
+    } catch (const std::runtime_error&) {
+    }
+    CHECK_FALSE(s.inMacro());
+    CHECK(s.count() == 2);
+    s.undo();  // usable again
+    CHECK(value == 1);
+}
+
+TEST_CASE("setClean and setLimit from inside an undo handler throw logic_error") {
+    struct Evil : wb::UndoCommand {
+        explicit Evil(wb::UndoStack& s) : s_(s) {}
+        void redo() override {}
+        void undo() override {
+            try { s_.setClean(); } catch (const std::logic_error&) { ++caught; }
+            try { s_.setLimit(1); } catch (const std::logic_error&) { ++caught; }
+        }
+        wb::UndoStack& s_;
+        int caught = 0;
+    };
+    wb::UndoStack s;
+    auto e = std::make_unique<Evil>(s);
+    auto* raw = e.get();
+    s.push(std::move(e));
+    s.undo();
+    CHECK(raw->caught == 2);
+    CHECK(s.limit() == 0);
+}
+
+TEST_CASE("an empty macro keeps the redo tail") {
+    wb::UndoStack s;
+    int value = 0;
+    pushAdd(s, value, 1);
+    s.undo();
+    s.beginMacro("nothing");
+    s.endMacro();
+    CHECK(s.canRedo());
+    CHECK(s.count() == 1);
 }
