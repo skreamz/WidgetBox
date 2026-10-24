@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "widgetbox/backend.hpp"
+#include "widgetbox/command.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
@@ -214,6 +215,9 @@ private:
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
+    // Offers a key-down that nothing consumed to Context::commands() (see CommandRegistry for the
+    // order). Returns whether a binding consumed it.
+    bool routeShortcut(const KeyEvent& k);
     void setFocus(Widget* w);  // w is null or focusable, visible and enabled
     void navigateTab(bool backwards);
     // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
@@ -383,6 +387,9 @@ public:
     // itself when the provider or its atlasGeneration() or fontsGeneration() changes, and
     // setFontProvider clears it. A custom widget may use it the same way.
     TextCache& textCache() { return textCache_; }
+    // The commands and key bindings shortcut routing matches (see CommandRegistry). It outlives
+    // every window, so destroyed handlers may still use it.
+    CommandRegistry& commands() { return commands_; }
 
     // Paints the tree depth-first into the window's own DrawList (cleared first). The reference
     // stays valid until the next paintWindow of that window or its destruction. Does not lay out.
@@ -528,6 +535,7 @@ private:
     bool removalPending(const Widget& w) const;
 
     // Declared before windows_ so it outlives widget destructors.
+    CommandRegistry commands_;
     std::vector<Widget*> pendingWidgets_;
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;

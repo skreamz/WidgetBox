@@ -214,6 +214,7 @@ void Window::routeKeyboard(const Event& e) {
         }
     }
     if (focused_ && dispatch(focused_, e)) return;
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && routeShortcut(*k)) return;
     if (navigation && typing) setFocusVisible(true);
     // Built-in navigation and activation: key-down and gamepad-down only.
     bool tab = false, backwards = false, activate = false, back = false;
@@ -249,6 +250,19 @@ void Window::routeKeyboard(const Event& e) {
     else if (dir) navigateSpatial(*dir);
     else if (activate && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
         focused_->activate();
+}
+
+bool Window::routeShortcut(const KeyEvent& k) {
+    // The focused widget and the widgets it is inside, innermost first: parents, continuing
+    // through a popup's anchor (as theme() does).
+    std::vector<const Widget*> chain;
+    for (const Widget* w = focused_; w;) {
+        chain.push_back(w);
+        const Widget* source = w->themeSource();
+        w = source ? source : w->parent();
+    }
+    const bool textInput = focused_ && focused_->acceptsTextInput();
+    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers());
 }
 
 }  // namespace wb
