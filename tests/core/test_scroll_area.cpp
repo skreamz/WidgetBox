@@ -1012,3 +1012,145 @@ TEST_CASE("modified arrows do not scroll and bubble") {
     CHECK(f.sa.scrollOffset().y == 0);
     CHECK(f.catcher.keys == 1);
 }
+
+namespace {
+
+// A 300 x 200 window holding a ScrollArea of 125 Buttons, each 40 high (content 5000).
+struct FlingFixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::ScrollArea& sa = win.root().add<wb::ScrollArea>();
+    int clicks = 0, downs = 0;
+
+    explicit FlingFixture(int rows = 125) {
+        for (int i = 0; i < rows; ++i) {
+            auto& b = sa.add<wb::Button>("b");
+            b.layout().preferred.h = 40;
+            b.onClick([this] { ++clicks; });
+        }
+        ctx.update(0);
+    }
+    void pt(PointerAction a, float y, double dt = 0.01) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, {100, y}, 0, 1});
+        ctx.update(dt);
+    }
+    // Pans up by `steps` Moves of `step` units, one per `dt`, then lifts.
+    void swipe(int steps, float step, double dt) {
+        float y = 150;
+        pt(PointerAction::Down, y, dt);
+        for (int i = 0; i < steps; ++i) {
+            y -= step;
+            pt(PointerAction::Move, y, dt);
+        }
+        pt(PointerAction::Up, y, dt);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a fast swipe keeps scrolling after the finger lifts and comes to rest") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    const float released = f.sa.scrollOffset().y;
+    CHECK(released == doctest::Approx(100));
+    CHECK(f.sa.flinging());
+    f.ctx.update(0.1);
+    CHECK(f.sa.scrollOffset().y > released);
+    f.ctx.update(3);
+    const float rest = f.sa.scrollOffset().y;
+    f.ctx.update(0.5);
+    f.ctx.update(0.5);
+    CHECK(f.sa.scrollOffset().y == rest);
+    CHECK_FALSE(f.sa.flinging());
+    CHECK(rest - released == doctest::Approx(2000 * 0.325).epsilon(0.1));
+}
+
+TEST_CASE("a slow drag released does not fling") {
+    FlingFixture f;
+    f.swipe(5, 2, 0.04);  // 10 units in 0.2 s
+    CHECK_FALSE(f.sa.flinging());
+    const float at = f.sa.scrollOffset().y;
+    f.ctx.update(1);
+    CHECK(f.sa.scrollOffset().y == at);
+}
+
+TEST_CASE("a touch Down stops a fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(0.1);
+    REQUIRE(f.sa.flinging());
+    f.pt(PointerAction::Down, 100);
+    CHECK_FALSE(f.sa.flinging());
+    const float at = f.sa.scrollOffset().y;
+    f.ctx.update(1);
+    CHECK(f.sa.scrollOffset().y == at);
+}
+
+TEST_CASE("the wheel stops a fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    wheel(f.ctx, f.win, {100, 100}, {0, -1});
+    CHECK_FALSE(f.sa.flinging());
+}
+
+TEST_CASE("setScrollOffset stops a fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.setScrollOffset({0, 40});
+    CHECK_FALSE(f.sa.flinging());
+    f.ctx.update(1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(40));
+}
+
+TEST_CASE("a tap that stops a fling clicks nothing") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(0.1);
+    REQUIRE(f.sa.flinging());
+    f.pt(PointerAction::Down, 100);
+    f.pt(PointerAction::Up, 100);
+    CHECK(f.clicks == 0);
+    // The next tap clicks.
+    f.pt(PointerAction::Down, 100);
+    f.pt(PointerAction::Up, 100);
+    CHECK(f.clicks == 1);
+}
+
+TEST_CASE("a fling stops at the end of the content") {
+    FlingFixture f(12);  // content 480, viewport 200
+    f.swipe(5, 40, 0.01);
+    f.ctx.update(5);
+    CHECK_FALSE(f.sa.flinging());
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(480 - 200));
+}
+
+TEST_CASE("a fling emits scrolled") {
+    FlingFixture f;
+    int n = 0;
+    f.sa.onScrolled([&](wb::Vec2) { ++n; });
+    f.swipe(5, 20, 0.01);
+    const int before = n;
+    f.ctx.update(0.1);
+    CHECK(n > before);
+}
+
+TEST_CASE("hiding the scroll area stops its fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.setVisible(false);
+    f.ctx.update(0.1);
+    f.ctx.update(0.1);
+    CHECK_FALSE(f.sa.flinging());
+}
+
+TEST_CASE("removing the scroll area mid-fling is safe") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.remove();
+    f.ctx.update(0.1);
+    f.ctx.update(1);
+}

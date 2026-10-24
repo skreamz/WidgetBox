@@ -39,7 +39,58 @@ ScrollArea& ScrollArea::setDirections(bool horizontal, bool vertical) {
     return *this;
 }
 
+ScrollArea::~ScrollArea() { stopFling(); }
+
+void ScrollArea::stopFling() {
+    if (flingCtx_ && flinging()) flingCtx_->cancelTimer(flingTimer_);
+    flingTimer_ = TimerId{};
+    flingVelocity_ = {};
+}
+
+void ScrollArea::armFling() {
+    flingTimer_ = flingCtx_->addTimer(kFlingFrame, [this] { flingStep(); });
+}
+
+void ScrollArea::startFling(Vec2 v) {
+    Context* ctx = context();
+    if (!ctx) return;
+    stopFling();
+    flingCtx_ = ctx;
+    flingVelocity_ = v;
+    flingLast_ = ctx->time();
+    armFling();
+    if (!flinging()) flingVelocity_ = {};
+}
+
+void ScrollArea::flingStep() {
+    flingTimer_ = TimerId{};  // fired
+    const double now = flingCtx_->time();
+    const Rect vis = visibleBounds();
+    if (!window() || !(vis.w > 0) || !(vis.h > 0)) {
+        flingVelocity_ = {};
+        return;
+    }
+    const double dt = std::max(0.0, now - flingLast_);
+    flingLast_ = now;
+    const double decay = std::exp(-dt / kFlingTimeConstant);
+    const float travel = static_cast<float>(kFlingTimeConstant * (1.0 - decay));
+    const Vec2 target = offset_ + Vec2{flingVelocity_.x * travel, flingVelocity_.y * travel};
+    const Vec2 clamped = clampOffset(target);
+    // An axis that hit the content edge stops there.
+    if (clamped.x != target.x) flingVelocity_.x = 0;
+    if (clamped.y != target.y) flingVelocity_.y = 0;
+    flingVelocity_ = {flingVelocity_.x * static_cast<float>(decay), flingVelocity_.y * static_cast<float>(decay)};
+    applyOffset(clamped);
+    if (std::hypot(flingVelocity_.x, flingVelocity_.y) < kFlingStopSpeed) {
+        flingVelocity_ = {};
+        return;
+    }
+    armFling();
+    if (!flinging()) flingVelocity_ = {};
+}
+
 ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
+    stopFling();
     clearRequest();
     auto clean = [](float v) { return std::isfinite(v) && v > 0 ? v : 0.f; };
     pendingOffset_ = Vec2{clean(offset.x), clean(offset.y)};
@@ -98,6 +149,7 @@ bool ScrollArea::applyOffset(Vec2 v) {
 }
 
 bool ScrollArea::userScroll(Vec2 v) {
+    stopFling();
     clearRequest();
     pendingOffset_.reset();
     return applyOffset(v);
@@ -176,6 +228,7 @@ bool ScrollArea::reveal(Rect windowRect) {
 
 ScrollArea& ScrollArea::scrollToChild(Widget& descendant) {
     if (&descendant == this || !contains(descendant)) return *this;
+    stopFling();
     pendingOffset_.reset();
     request_ = &descendant;
     requestGone_ = descendant.destroyed.connect([this] { request_ = nullptr; });
@@ -210,7 +263,7 @@ bool ScrollArea::bar(int axis, Bar& out) const {
 
 // The bars are mouse and pen controls; for touch they only indicate.
 bool ScrollArea::claimsPointerAt(Vec2 p, PointerType type) const {
-    if (type == PointerType::Touch) return false;
+    if (type == PointerType::Touch) return flinging();
     Bar b;
     return (bar(1, b) && b.track.contains(p)) || (bar(0, b) && b.track.contains(p));
 }
@@ -299,6 +352,9 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
     switch (p.action) {
     case PointerAction::Down: {
         if (touch) {
+            stopFling();
+            if (!panning_) samples_.clear();
+            if (!panning_ && context()) samples_.push_back({context()->time(), p.pos});
             if (track != touches_.end()) touches_.erase(track);
             if (samePan()) panning_ = false;  // a stale pan whose capture was dropped
             // Bounded: a track whose Up never bubbled here goes when 16 newer ones exist.
@@ -376,6 +432,10 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             panType_ = p.type;
             panId_ = p.pointerId;
         }
+        if (context()) {
+            samples_.push_back({context()->time(), p.pos});
+            if (samples_.size() > 64) samples_.erase(samples_.begin());
+        }
         userScroll(track->startOffset + (track->start - p.pos));
         return true;
     }
@@ -388,6 +448,28 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         }
         if (samePan()) {
             panning_ = false;
+            if (p.action == PointerAction::Up && context()) {
+                // Velocity of the content: opposite to the finger's, over the last window.
+                const double now = context()->time();
+                std::size_t first = samples_.size();
+                for (std::size_t i = 0; i < samples_.size(); ++i)
+                    if (samples_[i].t >= now - kFlingSampleWindow - 1e-9) { first = i; break; }
+                if (samples_.size() - first >= 2) {
+                    const Sample& a = samples_[first];
+                    const Sample& z = samples_.back();
+                    const double span = z.t - a.t;
+                    if (span > 0) {
+                        Vec2 v{horizontal_ ? static_cast<float>((a.pos.x - z.pos.x) / span) : 0.f,
+                               vertical_ ? static_cast<float>((a.pos.y - z.pos.y) / span) : 0.f};
+                        const float speed = std::hypot(v.x, v.y);
+                        if (speed >= kFlingMinSpeed) {
+                            const float k = std::min(1.f, kFlingMaxSpeed / speed);
+                            startFling({v.x * k, v.y * k});
+                        }
+                    }
+                }
+            }
+            samples_.clear();
             // The Up stops here, so the enclosing ScrollAreas would keep this finger's track.
             for (Widget* a = parent(); a; a = a->parent())
                 if (auto* outer = dynamic_cast<ScrollArea*>(a)) outer->forgetTouch(p.type, p.pointerId);

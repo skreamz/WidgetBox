@@ -17,6 +17,9 @@
 
 namespace wb {
 
+class Context;
+enum class TimerId : std::uint64_t;
+
 // When a ScrollArea is a keyboard-focusable viewport.
 enum class KeyboardScroll { Auto, Always, Never };
 
@@ -57,6 +60,15 @@ enum class KeyboardScroll { Auto, Always, Never };
 //   arrows and the gamepad D-pad scroll by kLineStep along the scrolling axes, consumed only when
 //   the offset changed. Arrows bubbling from a focused descendant are left to spatial
 //   navigation. Only unmodified keys scroll. A ScrollArea that stops qualifying keeps focus until focus moves elsewhere.
+// - Kinetic scrolling: a touch pan released faster than kFlingMinSpeed keeps scrolling, its
+//   velocity (units/s) taken from the pan's Moves in the last kFlingSampleWindow seconds and
+//   clamped to kFlingMaxSpeed, decaying as v0 * e^(-t / kFlingTimeConstant) (so it travels about
+//   v0 * kFlingTimeConstant). A Context timer steps it every kFlingFrame, integrating over the
+//   real elapsed time(), until the speed drops below kFlingStopSpeed or the content edge is
+//   reached. A touch Down that reaches this ScrollArea, a wheel, a key, setScrollOffset,
+//   scrollToChild, a reveal, hiding (the next step finds the area not visible) and destruction
+//   stop it. While flinging, touch is claimed (claimsPointerAt) so the tap that stops a fling
+//   reaches no child. Each step emits scrolled like any scroll.
 //
 // Hover follows content moved by any scroll at the next update (as for any layout change).
 //
@@ -73,8 +85,16 @@ public:
     static constexpr float kMinThumb = 24;
     static constexpr float kPageMargin = 16;
     static constexpr float kLineStep = 40;
+    static constexpr float kFlingMinSpeed = 120, kFlingStopSpeed = 10, kFlingMaxSpeed = 8000;
+    static constexpr double kFlingTimeConstant = 0.325, kFlingFrame = 1.0 / 60,
+                            kFlingSampleWindow = 0.1;
 
     ScrollArea() : BoxLayout(true) {}
+    ~ScrollArea() override;
+
+    // Whether a kinetic fling is running. stopFling ends it, keeping the offset.
+    bool flinging() const { return static_cast<std::uint64_t>(flingTimer_) != 0; }
+    void stopFling();
 
     // Auto (default): focusable when it overflows with nothing focusable inside (as of the last
     // arrange). Always / Never override.
@@ -168,6 +188,9 @@ private:
     // Drops a touch track (a pan by a nested ScrollArea ended).
     void forgetTouch(PointerType type, std::uint64_t id);
     void clearRequest();
+    void startFling(Vec2 velocity);
+    void flingStep();
+    void armFling();
 
     bool horizontal_ = false, vertical_ = true;
     Vec2 offset_{};
@@ -189,6 +212,16 @@ private:
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
     float dragStart_ = 0, dragStartOffset_ = 0;
+    // Kinetic scrolling: finger samples of the current touch, the fling's state.
+    struct Sample {
+        double t;
+        Vec2 pos;
+    };
+    std::vector<Sample> samples_;
+    TimerId flingTimer_{};
+    Context* flingCtx_ = nullptr;
+    Vec2 flingVelocity_{};
+    double flingLast_ = 0;
 };
 
 }  // namespace wb
