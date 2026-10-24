@@ -150,6 +150,10 @@ protected:
     // Where close() sends focus when focus was inside the popup (or a popup it owns). Null
     // leaves focus nowhere. Default: the anchor.
     virtual Widget* focusReturnTarget() const { return anchor_; }
+    // Called right after isOpen() may have changed: when open() or openAt() opens it, when it
+    // closes, and when it leaves the popup stack by hiding or removal (not on the destructor
+    // path). It must run no user code and must not throw.
+    virtual void openChanged() {}
 
 private:
     friend class detail::Overlay;

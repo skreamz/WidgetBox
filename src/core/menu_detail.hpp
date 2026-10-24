@@ -25,4 +25,9 @@ char32_t keyChar(Key k);
 // The letter or digit key typing c (either case), else Key::Unknown.
 Key keyForChar(char32_t c);
 
+// The key event Window::routeKeyboard is routing right now (innermost), else null. Raw binding
+// handlers cannot see the event, so the MenuBar's F10 handler reads it here to skip repeats.
+// Defined in focus.cpp.
+const KeyEvent* routedKey();
+
 }  // namespace wb::detail

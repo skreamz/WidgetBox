@@ -194,7 +194,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // A purged popup is closed (isOpen() means "on the stack") and hidden, so showing an
     // ancestor again does not bring it back. No user code runs: `closed` is not emitted. The
     // silent (destructor) path writes nothing, since the popup may be partly destroyed.
-    std::vector<const Popup*> purged;  // non-silent only
+    std::vector<Popup*> purged;  // non-silent only
     std::erase_if(popups_, [&](Popup* p) {
         if (!gone(p)) return false;
         if (!silent) {
@@ -207,6 +207,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         }
         return true;
     });
+    for (Popup* p : purged) p->openChanged();  // no user code
     std::erase_if(autoClose_, gone);
     // Hiding an owner closes every open popup it owns, in turn, wherever it is anchored: after
     // the next layout, as an auto-close (no user code runs here).
@@ -242,6 +243,28 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
         if (!m || m->window_ != this || m->parent_ != overlayPtr_ || ctx_->removalPending(*m) ||
             themeChainReaches(target, *m))
             continue;
+        // One menu at a time: every open Menu chain of this window closes first (focus returns
+        // from it, so the new menu records the right return target), except one holding target.
+        std::vector<Popup*> roots;
+        for (Popup* p : popups_) {
+            if (!p->isOpen() || !dynamic_cast<Menu*>(p)) continue;
+            Popup* root = p;
+            for (Popup* o = p->owner(); o; o = o->owner())
+                if (o->isOpen() && dynamic_cast<Menu*>(o)) root = o;
+            bool holdsTarget = false;
+            for (const Widget* x = &target; x && !holdsTarget; x = x->parent_)
+                if (auto* xp = dynamic_cast<const Popup*>(x))
+                    for (const Popup* o = xp; o && !holdsTarget; o = o->owner()) holdsTarget = o == root;
+            if (!holdsTarget && std::find(roots.begin(), roots.end(), root) == roots.end()) roots.push_back(root);
+        }
+        if (!roots.empty()) {
+            Context::DispatchGuard guard(*ctx_);  // closed handlers: removals wait
+            for (Popup* r : roots) r->close();
+            // A handler removed the target or the menu, or moved one of them away.
+            if (target.window_ != this || m->window_ != this || ctx_->removalPending(target) ||
+                ctx_->removalPending(*m))
+                return true;
+        }
         if (point) m->showAt(target, *point, false);
         else m->showBelow(target, true);
         return true;

@@ -36,14 +36,13 @@ MenuBarItem::MenuBarItem(Passkey, std::string text, Menu& menu) : menu_(&menu) {
     mnemonicAt_ = m.mnemonicAt;
     mnemonicLen_ = m.mnemonicLen;
     mnemonic_ = m.mnemonic;
+    menu.barTitle_ = this;
     menuGone_ = menu.destroyed.connect([this] {
         menu_ = nullptr;
-        closedConn_.disconnect();
         outConn_.disconnect();
         menuGone_.disconnect();
         setCheckedState(false);
     });
-    closedConn_ = menu.closed.connect([this] { setCheckedState(false); });
     outConn_ = menu.navigateOut.connect([this](int dir) {
         if (MenuBar* b = bar()) b->navigateOut(*this, dir);
     });
@@ -52,12 +51,22 @@ MenuBarItem::MenuBarItem(Passkey, std::string text, Menu& menu) : menu_(&menu) {
 // Runs inside Widget::teardown's dispatch scope (titles only exist in a window), so the removal
 // is deferred.
 MenuBarItem::~MenuBarItem() {
-    if (!menu_) return;
-    menuGone_.disconnect();
-    closedConn_.disconnect();
-    outConn_.disconnect();
-    std::exchange(menu_, nullptr)->remove();
+    if (Menu* m = menu_) {
+        dropMenu();
+        m->remove();
+    }
 }
+
+void MenuBarItem::dropMenu() {
+    if (!menu_) return;
+    if (menu_->barTitle_ == this) menu_->barTitle_ = nullptr;
+    menuGone_.disconnect();
+    outConn_.disconnect();
+    menu_ = nullptr;
+    setCheckedState(false);
+}
+
+void MenuBarItem::syncChecked() { setCheckedState(menu_ && menu_->isOpen()); }
 
 MenuBar* MenuBarItem::bar() const { return dynamic_cast<MenuBar*>(parent()); }
 
@@ -68,10 +77,17 @@ bool MenuBarItem::focusable() const {
     return b && (b->focusing_ || hasFocus());
 }
 
-// The bar's mnemonics show while one of its titles has focus.
-void MenuBarItem::focusChanged(bool) {
-    if (MenuBar* b = bar()) b->invalidatePaint();
+// The bar's mnemonics show while one of its titles has focus. Focus leaving the titles ends
+// bar mode, which forgets the focus from before it (no user code runs here).
+void MenuBarItem::focusChanged(bool gained) {
+    MenuBar* b = bar();
     invalidatePaint();
+    if (!b) return;
+    b->invalidatePaint();
+    if (gained) return;
+    const Window* w = window();
+    auto* now = w ? dynamic_cast<const MenuBarItem*>(w->focusedWidget()) : nullptr;
+    if (!now || now->bar() != b) b->forgetSavedFocus();
 }
 
 Size MenuBarItem::measure(Size) {
@@ -246,7 +262,6 @@ void MenuBar::openMenu(MenuBarItem& t, bool fromKeyboard) {
     }
     m->showBelow(t, fromKeyboard);
     if (!m->isOpen()) return;
-    t.setCheckedState(true);
     if (ret) m->setReturnFocus(*ret);
     // Focus is in the new menu now, so the old one closes without moving it.
     if (cur && cur != &t && cur->menu_ && cur->menu_->isOpen()) cur->menu_->close();
@@ -266,45 +281,77 @@ void MenuBar::focusTitle(MenuBarItem& t) {
     if (t.hasFocus()) t.scrollIntoView();
 }
 
+MenuBarItem* MenuBar::focusedTitle() const {
+    const Window* w = window();
+    auto* t = w ? dynamic_cast<MenuBarItem*>(w->focusedWidget()) : nullptr;
+    return t && t->bar() == this ? t : nullptr;
+}
+
 bool MenuBar::enterKeyboard() {
-    Window* win = window();
-    Context* ctx = context();
-    if (!win || !ctx || removalPendingFor(*this)) return false;
-    Widget* prev = win->focusedWidget();
-    if (auto* f = dynamic_cast<MenuBarItem*>(prev); f && f->bar() == this) {
+    if (!window() || removalPendingFor(*this)) return false;
+    // A held F10 toggles nothing: its repeats pass on.
+    if (const KeyEvent* k = detail::routedKey(); k && k->repeat) return false;
+    if (focusedTitle()) {
         leaveKeyboard();  // F10 again leaves the bar
         return true;
     }
     const auto ts = titles();
-    if (ts.empty() || !shown(*ts.front())) return false;
+    return !ts.empty() && enterAt(*ts.front());
+}
+
+bool MenuBar::enterAt(MenuBarItem& t) {
+    Window* win = window();
+    Context* ctx = context();
+    if (!win || !ctx || !shown(t)) return false;
+    if (focusedTitle()) {  // already in bar mode: keep the focus from before it
+        focusTitle(t);
+        return t.hasFocus();
+    }
     Context::DispatchGuard guard(*ctx);
-    focusTitle(*ts.front());
-    if (!ts.front()->hasFocus()) return false;
+    Widget* prev = win->focusedWidget();
+    focusTitle(t);
+    if (!t.hasFocus()) return false;
     savedFocus_ = prev;
     savedGone_.disconnect();
     if (prev)
-        savedGone_ = prev->destroyed.connect([this] {
-            savedFocus_ = nullptr;
-            savedGone_.disconnect();
-        });
+        savedGone_ = prev->destroyed.connect([this] { forgetSavedFocus(); });
     return true;
 }
 
-void MenuBar::leaveKeyboard() {
-    Widget* s = std::exchange(savedFocus_, nullptr);
+void MenuBar::forgetSavedFocus() {
+    savedFocus_ = nullptr;
     savedGone_.disconnect();
+}
+
+void MenuBar::leaveKeyboard() {
+    Widget* s = savedFocus_;
+    Window* win = window();
+    Context* ctx = context();
+    if (!win || !ctx) return;
+    Context::DispatchGuard guard(*ctx);  // s stays alive through the handlers below
+    forgetSavedFocus();
     if (s) s->focus();
+    // Nothing was focused before (or that widget can no longer take focus): nothing is now.
+    if (focusedTitle()) win->clearFocus();
 }
 
 bool MenuBar::mnemonicKey(char32_t c) {
     const Context* ctx = context();
     if (!ctx || ctx->appleModifiers() || removalPendingFor(*this)) return false;
+    std::vector<MenuBarItem*> matches;
     for (MenuBarItem* t : titles())
-        if (t->mnemonic_ && detail::lowerAscii(t->mnemonic_) == c && shown(*t)) {
-            openMenu(*t, true);
-            return true;
-        }
-    return false;
+        if (t->mnemonic_ && detail::lowerAscii(t->mnemonic_) == c && shown(*t)) matches.push_back(t);
+    if (matches.empty()) return false;
+    if (matches.size() == 1) {
+        openMenu(*matches.front(), true);
+        return true;
+    }
+    // Several titles share it: they take focus in turn (as Menu's items do).
+    const auto cur = std::find(matches.begin(), matches.end(), focusedTitle());
+    const std::size_t next =
+        cur == matches.end() ? 0 : static_cast<std::size_t>(cur - matches.begin() + 1) % matches.size();
+    enterAt(*matches[next]);
+    return true;
 }
 
 void MenuBar::rebind() {
@@ -333,8 +380,7 @@ void MenuBar::rebind() {
 // moveTo closed the menus (anchored on the titles) before the move, so they move closed, and
 // their submenus with them (Menu::windowChanged). Runs in a dispatch scope: removals wait.
 void MenuBar::windowChanged(Window* /*old*/) {
-    savedFocus_ = nullptr;
-    savedGone_.disconnect();
+    forgetSavedFocus();
     Window* win = window();
     if (!win) {
         bindings_.clear();
@@ -347,10 +393,8 @@ void MenuBar::windowChanged(Window* /*old*/) {
         Menu* m = t->menu_;
         if (!m || m->window() == win) continue;
         if (!m->moveTo(win->overlay())) {  // the menu is being removed: forget it
-            t->menuGone_.disconnect();
-            t->closedConn_.disconnect();
-            t->outConn_.disconnect();
-            std::exchange(t->menu_, nullptr)->remove();
+            t->dropMenu();
+            m->remove();
         }
     }
     rebind();

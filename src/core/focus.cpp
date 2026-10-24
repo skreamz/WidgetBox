@@ -3,8 +3,10 @@
 #include <cmath>
 #include <optional>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
+#include "menu_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
@@ -12,6 +14,8 @@
 namespace wb {
 
 namespace {
+
+const KeyEvent* gRoutedKey = nullptr;  // see detail::routedKey (single-threaded UI)
 
 bool effectivelyVisible(const Widget* w) {
     for (; w; w = w->parent())
@@ -65,6 +69,8 @@ void Window::setFocus(Widget* w) {
     }
     syncTextInput(oldDying);
 }
+
+void Window::clearFocus() { setFocus(nullptr); }
 
 void Window::syncTextInput(bool silent) {
     const bool want = focused_ && focused_->acceptsTextInput();
@@ -224,7 +230,16 @@ bool isPopupDismissInput(const Event& e) {
 }
 }  // namespace
 
+const KeyEvent* detail::routedKey() { return gRoutedKey; }
+
 void Window::routeKeyboard(const Event& e) {
+    struct RoutedKey {
+        const KeyEvent* prev;
+        explicit RoutedKey(const KeyEvent* k) : prev(std::exchange(gRoutedKey, k)) {}
+        ~RoutedKey() { gRoutedKey = prev; }
+        RoutedKey(const RoutedKey&) = delete;
+        RoutedKey& operator=(const RoutedKey&) = delete;
+    } routed{std::get_if<KeyEvent>(&e)};
     if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();
     // In a text-input widget, Space, Enter and the arrows edit or move the caret: they show the
     // focus ring only when they navigate (nothing consumed them).

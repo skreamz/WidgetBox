@@ -650,3 +650,211 @@ TEST_CASE("clearing or destroying the context menu leaves the widget safe") {
     cm3.remove();
     f.ctx.update(0);
 }
+
+// Fix round 1.
+
+TEST_CASE("F10 then Escape with nothing focused leaves nothing focused") {
+    Fixture f;
+    auto m = f.standard();
+    auto t = f.titles();
+    REQUIRE(f.win.focusedWidget() == nullptr);
+    key(f.ctx, f.win, wb::Key::F10);
+    REQUIRE(t[0]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.win.focusedWidget() == nullptr);
+    key(f.ctx, f.win, wb::Key::F10);
+    REQUIRE(t[0]->hasFocus());
+    key(f.ctx, f.win, wb::Key::F10);
+    CHECK(f.win.focusedWidget() == nullptr);
+    // Window::clearFocus moves focus nowhere, firing blurred.
+    int blurred = 0;
+    f.tf.blurred.connect([&] { ++blurred; });
+    f.tf.focus();
+    f.win.clearFocus();
+    CHECK(f.win.focusedWidget() == nullptr);
+    CHECK(blurred == 1);
+    f.win.clearFocus();  // nothing focused: a no-op
+    CHECK(blurred == 1);
+    // A menu opened from bar mode returns focus nowhere too, and the earlier focus is forgotten.
+    key(f.ctx, f.win, wb::Key::F10);
+    key(f.ctx, f.win, wb::Key::Down);
+    REQUIRE(m.file.isOpen());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.win.focusedWidget() == nullptr);
+}
+
+TEST_CASE("hiding the overlay while a bar menu is open clears the title's Checked look") {
+    Fixture f;
+    auto m = f.standard();
+    auto t = f.titles();
+    click(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(m.file.isOpen());
+    REQUIRE(checked(*t[0]));
+    f.win.overlay().setVisible(false);
+    f.ctx.update(0);
+    CHECK_FALSE(m.file.isOpen());
+    CHECK_FALSE(checked(*t[0]));
+    f.win.overlay().setVisible(true);
+    f.ctx.update(0);
+    CHECK_FALSE(checked(*t[0]));
+    click(f.ctx, f.win, t[0]->bounds().center());
+    CHECK(checked(*t[0]));
+    // Hiding the menu itself too.
+    m.file.setVisible(false);
+    CHECK_FALSE(checked(*t[0]));
+}
+
+TEST_CASE("a right click on the bar while a bar menu is open leaves exactly one menu open") {
+    Fixture f;
+    auto m = f.standard();
+    auto t = f.titles();
+    wb::Menu& cm = f.win.overlay().add<wb::Menu>();
+    cm.addAction("Cut", [] {});
+    f.col.setContextMenu(&cm);
+    f.ctx.update(0);
+    f.tf.focus();
+    click(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(m.file.isOpen());
+    rightClick(f.ctx, f.win, t[1]->bounds().center());
+    CHECK_FALSE(m.file.isOpen());
+    CHECK_FALSE(m.edit.isOpen());
+    REQUIRE(cm.isOpen());
+    int open = 0;
+    for (const auto& c : f.win.overlay().children())
+        if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->isOpen()) ++open;
+    CHECK(open == 1);
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.tf.hasFocus());
+    // A submenu chain open: a right click outside it closes the whole chain, then opens.
+    key(f.ctx, f.win, wb::Key::F, kAlt);
+    key(f.ctx, f.win, wb::Key::M);
+    REQUIRE(m.more.isOpen());
+    const wb::Vec2 q{f.tf.bounds().x + f.tf.bounds().w - 3, f.tf.bounds().y + f.tf.bounds().h - 3};
+    REQUIRE_FALSE(m.file.bounds().contains(q));
+    REQUIRE_FALSE(m.more.bounds().contains(q));
+    rightClick(f.ctx, f.win, q);
+    CHECK_FALSE(m.more.isOpen());
+    CHECK_FALSE(m.file.isOpen());
+    CHECK(cm.isOpen());
+    key(f.ctx, f.win, wb::Key::Escape);
+}
+
+TEST_CASE("holding F10 does not toggle bar mode on every repeat") {
+    Fixture f;
+    f.standard();
+    auto t = f.titles();
+    f.tf.focus();
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::F10, true, false});
+    for (int i = 0; i < 3; ++i) f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::F10, true, true});
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::F10, false, false});
+    f.ctx.update(0);
+    CHECK(t[0]->hasFocus());
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::F10, true, false});
+    for (int i = 0; i < 4; ++i) f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::F10, true, true});
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::F10, false, false});
+    f.ctx.update(0);
+    CHECK(f.tf.hasFocus());
+}
+
+TEST_CASE("the Menu key with nothing focused opens nothing") {
+    Fixture f;
+    wb::Menu& cm = f.win.overlay().add<wb::Menu>();
+    cm.addAction("Cut", [] {});
+    f.col.setContextMenu(&cm);
+    f.ctx.update(0);
+    REQUIRE(f.win.focusedWidget() == nullptr);
+    key(f.ctx, f.win, wb::Key::Menu);
+    CHECK_FALSE(cm.isOpen());
+    key(f.ctx, f.win, wb::Key::F10, kShift);
+    CHECK_FALSE(cm.isOpen());
+}
+
+TEST_CASE("a right press while another button holds the pointer opens no context menu") {
+    Fixture f;
+    std::vector<std::string> log;
+    auto& a = f.col.add<Logger>(log, "a");
+    wb::Menu& cm = f.win.overlay().add<wb::Menu>();
+    cm.addAction("Cut", [] {});
+    a.setContextMenu(&cm);
+    f.ctx.update(0);
+    const wb::Vec2 p = a.bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 0});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 2});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p, 2});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p, 0});
+    f.ctx.update(0);
+    CHECK(log == std::vector<std::string>{"a down 0", "a down 2"});
+    CHECK_FALSE(cm.isOpen());
+    // On its own, the right press opens it.
+    rightClick(f.ctx, f.win, p);
+    CHECK(cm.isOpen());
+}
+
+TEST_CASE("titles sharing a mnemonic take focus in turn") {
+    Fixture f;
+    wb::Menu& file = f.bar.addMenu("&File");
+    file.addAction("New", [] {});
+    wb::Menu& format = f.bar.addMenu("F&ormat");  // o: unique
+    format.addAction("Bold", [] {});
+    wb::Menu& find = f.bar.addMenu("&Find");
+    find.addAction("Next", [] {});
+    f.ctx.update(0);
+    auto t = f.titles();
+    f.tf.focus();
+    key(f.ctx, f.win, wb::Key::F, kAlt);
+    CHECK(t[0]->hasFocus());
+    CHECK_FALSE(file.isOpen());
+    key(f.ctx, f.win, wb::Key::F);  // a plain letter on a title cycles too
+    CHECK(t[2]->hasFocus());
+    key(f.ctx, f.win, wb::Key::F);
+    CHECK(t[0]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Right);
+    key(f.ctx, f.win, wb::Key::Right);
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(find.isOpen());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.tf.hasFocus());  // the focus from before the bar took it
+    // A unique mnemonic still opens at once.
+    key(f.ctx, f.win, wb::Key::O, kAlt);
+    CHECK(format.isOpen());
+    key(f.ctx, f.win, wb::Key::Escape);
+    // Escape from a cycled title returns focus too.
+    key(f.ctx, f.win, wb::Key::F, kAlt);
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.tf.hasFocus());
+}
+
+TEST_CASE("removing the bar or a title from aboutToOpen during a switch is safe") {
+    for (int what = 0; what < 4; ++what) {
+        CAPTURE(what);
+        Fixture f;
+        auto m = f.standard();
+        auto t = f.titles();
+        const bool removeBar = what % 2 == 0;
+        const bool byHover = what < 2;
+        wb::MenuBar* bar = &f.bar;
+        wb::MenuBarItem* title = t[1];
+        m.edit.aboutToOpen.connect([=](wb::Widget&, wb::Vec2) {
+            if (removeBar) bar->remove();
+            else title->remove();
+        });
+        f.tf.focus();
+        click(f.ctx, f.win, t[0]->bounds().center());
+        REQUIRE(m.file.isOpen());
+        if (byHover) {
+            move(f.ctx, f.win, t[1]->bounds().center());
+        } else {
+            key(f.ctx, f.win, wb::Key::Down);
+            key(f.ctx, f.win, wb::Key::Right);  // New has no submenu: to the next title
+        }
+        f.ctx.update(0);
+        for (const auto& c : f.win.overlay().children())
+            if (auto* p = dynamic_cast<wb::Popup*>(c.get())) CHECK_FALSE(p->isOpen());
+        CHECK(f.tf.hasFocus());
+        key(f.ctx, f.win, wb::Key::F, kAlt);
+        key(f.ctx, f.win, wb::Key::Escape);
+        key(f.ctx, f.win, wb::Key::F10);
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(f.tf.hasFocus());
+    }
+}

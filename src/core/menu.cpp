@@ -690,6 +690,10 @@ bool Menu::handleEvent(const Event& e) {
     }
 }
 
+void Menu::openChanged() {
+    if (barTitle_) barTitle_->syncChecked();
+}
+
 void Menu::setReturnFocus(Widget* w) {
     returnFocus_ = w;
     returnGone_.disconnect();

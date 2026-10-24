@@ -20,6 +20,7 @@ namespace wb {
 
 class Menu;
 class MenuBar;
+class MenuBarItem;
 class ScrollArea;
 
 // One entry of a Menu: a Command, a plain action, or a submenu. Built only by Menu (addCommand,
@@ -176,6 +177,8 @@ public:
 
 protected:
     Widget* focusReturnTarget() const override;
+    // A MenuBar title's Checked look follows isOpen().
+    void openChanged() override;
     void windowChanged(Window* old) override;
     // Gives focus back to the open menu when a focused item was removed.
     void afterLayout() override;
@@ -183,6 +186,7 @@ protected:
 private:
     friend class MenuItem;
     friend class MenuBar;
+    friend class MenuBarItem;
     enum class FocusOnOpen { Keep, Self, FirstItem };
 
     // Where closing returns focus (MenuBar: the focus from before its titles took it, or that of
@@ -237,12 +241,13 @@ private:
     TimerId hoverTimer_ = TimerId::Invalid;
     mutable bool iconsKnown_ = false, hasIcons_ = false;  // hasIcons() cache (iconsChanged)
     ScopedConnection closedConn_;  // cancels the hover timer
+    MenuBarItem* barTitle_ = nullptr;  // the MenuBar title opening it (cleared by ~MenuBarItem)
 };
 
 // One title of a MenuBar, opening its menu. Built only by MenuBar::addMenu (MenuBarItem::Passkey).
 // typeName "MenuBarItem", Role::MenuItem. The title text is markup ('&' marks the mnemonic, "&&"
 // is a literal '&'); the mnemonic is underlined (1 unit, the foreground colour) while the bar
-// mnemonicsShown(). Checked while its menu is open.
+// mnemonicsShown(). Checked exactly while its menu isOpen() (also when it closes by hiding).
 //
 // Titles are focusable only while the bar has the keyboard (F10, below): a click on a title
 // leaves focus where it was, so the menu returns it there. Destroying the title removes its
@@ -277,15 +282,20 @@ protected:
 
 private:
     friend class MenuBar;
+    friend class Menu;
     // The MenuBar it is a direct child of (null when moved elsewhere).
     MenuBar* bar() const;
+    // Checked while its menu isOpen() (Menu::openChanged).
+    void syncChecked();
+    // Forgets the menu (destroyed, or being removed): no more links either way.
+    void dropMenu();
 
     std::string text_;
     std::size_t mnemonicAt_ = std::string::npos;
     std::size_t mnemonicLen_ = 0;
     char32_t mnemonic_ = 0;
     Menu* menu_ = nullptr;
-    ScopedConnection menuGone_, closedConn_, outConn_;
+    ScopedConnection menuGone_, outConn_;
 };
 
 // A row of titles (spacing 0) opening menus below them, the in-window menu bar (macOS too).
@@ -302,10 +312,12 @@ private:
 // KeyBinding::Fallback binding) focuses the first title and shows the mnemonics (not with
 // Context::appleModifiers()); there Left and Right move between titles (wrapping), Down, Enter
 // and Space (and the D-pad and A) open the focused title's menu on its first item, a letter or
-// digit opens the title with that mnemonic, and Escape or F10 returns focus to where it was
-// before F10 (focus stays on the title when there was none). Alt plus a title's mnemonic
+// digit is a mnemonic (below), and Escape or F10 returns focus to where it was before (nowhere,
+// through Window::clearFocus, when nothing was focused); a held F10 does not toggle. Focus
+// leaving the titles any other way ends bar mode too. Alt plus a title's mnemonic
 // (window-scoped Fallback bindings, one per letter or digit) opens that title's menu from the
-// keyboard; in Apple modifier mode the handlers decline (checked when they fire), so the key
+// keyboard; when several titles share it, they take focus in turn instead (bar mode, as F10),
+// and Enter or Down opens the focused one. In Apple modifier mode the handlers decline (checked when they fire), so the key
 // passes on. Being Fallback bindings, an application or window binding of the same key (an
 // Alt+F command) wins. While focus is inside an open Menu no binding fires, so Alt+mnemonic
 // does not switch menus then (use Left and Right).
@@ -349,9 +361,16 @@ private:
     MenuBarItem* stepFrom(const MenuBarItem* from, int step) const;
     // F10: focuses the first title, remembering the focus (F10 on a title leaves instead).
     bool enterKeyboard();
+    // Focuses t, entering bar mode (remembering the focus) unless a title already has focus.
+    bool enterAt(MenuBarItem& t);
+    // The title of this bar that has focus, or null.
+    MenuBarItem* focusedTitle() const;
+    // Bar mode ended: the focus from before it is no longer needed. No user code.
+    void forgetSavedFocus();
     // Focuses t (titles are focusable only during this call or while they have focus).
     void focusTitle(MenuBarItem& t);
-    // Escape or F10 on a title: focus goes back to where it was before F10, if anywhere.
+    // Escape or F10 on a title: focus goes back to where it was before bar mode, or nowhere
+    // (Window::clearFocus) when nothing was focused then.
     void leaveKeyboard();
     // Alt plus c, or a plain c on a focused title: opens the first title with that mnemonic.
     bool mnemonicKey(char32_t c);

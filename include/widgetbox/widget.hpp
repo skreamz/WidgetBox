@@ -197,9 +197,12 @@ public:
     // nearest ancestor-or-self whose context menu is in the same window shows it with its
     // top-left at the pointer (Menu::showAt, the hit widget as target). The Menu key or
     // Shift+F10, when the focused widget and its ancestors decline it, shows the focused widget's
-    // nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings. A
-    // menu in another window, or one the widget is inside, is skipped. Destroying the menu
-    // clears it. Returns Widget&.
+    // nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings; with
+    // nothing focused those keys open nothing. A right press while another button of the same
+    // pointer holds its capture (mid-drag) is delivered to the capturer and opens nothing. Every
+    // open Menu chain of the window (a menu bar's menu, another context menu) closes before the
+    // menu opens, unless the target is inside it. A menu in another window, or one the widget
+    // is inside, is skipped. Destroying the menu clears it. Returns Widget&.
     Widget& setContextMenu(Menu* m);
     Menu* contextMenu() const { return contextMenu_; }
 

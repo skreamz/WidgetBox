@@ -97,6 +97,9 @@ public:
     bool isFallbackFloating() const { return fallbackFloating_; }
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    // Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
+    // another widget is focused). A no-op when nothing is focused.
+    void clearFocus();
     // Whether the focus ring should show (CSS :focus-visible). Initially false. Keyboard and
     // gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it, except a
     // key that a focused text-input widget consumes (typing a space, moving the caret); any

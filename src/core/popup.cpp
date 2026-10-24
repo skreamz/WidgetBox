@@ -162,6 +162,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point) {
     win->raisePopup(*this);
     setVisible(true);
     invalidateLayout();  // also when it was already visible: the anchor or placement changed
+    openChanged();
     return *this;
 }
 
@@ -211,6 +212,7 @@ void Popup::closeChain(bool returnFocus) {
     open_ = false;
     const std::uint64_t generation = openGeneration_;
     setVisible(false);  // purges the popup stack and clears focus inside (blurred fires)
+    openChanged();
     // A blurred handler re-opened it: it never closed, or the handler's own close() (of that
     // re-opening) already emitted closed.
     if (open_ || openGeneration_ != generation) return;
