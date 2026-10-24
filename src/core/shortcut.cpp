@@ -33,9 +33,9 @@ constexpr KeyRow kKeys[] = {
     {Key::Space, "Space", "Space"}, {Key::Backspace, "Backspace", "Backspace"},
     {Key::Delete, "Delete Del", "Del"}, {Key::Insert, "Insert Ins", "Ins"},
     {Key::Home, "Home", "Home"}, {Key::End, "End", "End"},
-    {Key::PageUp, "PageUp", "PgUp"}, {Key::PageDown, "PageDown", "PgDn"},
+    {Key::PageUp, "PageUp PgUp", "PgUp"}, {Key::PageDown, "PageDown PgDn", "PgDn"},
     {Key::Left, "Left", "Left"}, {Key::Right, "Right", "Right"}, {Key::Up, "Up", "Up"},
-    {Key::Down, "Down", "Down"}, {Key::Menu, "Menu", "Menu"},
+    {Key::Down, "Down", "Down"}, {Key::Menu, "Menu", "Menu"}, {Key::Back, "Back", "Back"},
     {Key::Minus, "-", "-"}, {Key::Equals, "=", "="}, {Key::LeftBracket, "[", "["},
     {Key::RightBracket, "]", "]"}, {Key::Backslash, "\\", "\\"}, {Key::Semicolon, ";", ";"},
     {Key::Apostrophe, "'", "'"}, {Key::Comma, ",", ","}, {Key::Period, ".", "."},
@@ -72,7 +72,7 @@ std::optional<Key> keyFromName(std::string_view name) {
 const char* displayName(Key key) {
     for (const KeyRow& row : kKeys)
         if (row.key == key) return row.display;
-    return "";
+    return "Unknown";
 }
 
 struct Resolved { bool ctrl, alt, shift, super; };
@@ -81,30 +81,39 @@ Resolved resolve(const Shortcut& s, bool apple) {
     return {s.ctrl || (s.primary && !apple), s.alt, s.shift, s.super || (s.primary && apple)};
 }
 
+std::string_view trim(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return s;
+}
+
+// The Shortcut flag a modifier name sets, or nullptr for a name that is not a modifier.
+bool* modifierFor(Shortcut& out, std::string_view tok) {
+    const auto is = [&](std::string_view n) { return equalsNoCase(tok, n); };
+    if (is("primary")) return &out.primary;
+    if (is("ctrl") || is("control")) return &out.ctrl;
+    if (is("alt") || is("option")) return &out.alt;
+    if (is("shift")) return &out.shift;
+    if (is("super") || is("cmd") || is("meta") || is("win")) return &out.super;
+    return nullptr;
+}
+
 }  // namespace
 
 std::optional<Shortcut> Shortcut::parse(std::string_view text) {
     Shortcut out;
-    bool sawPrimary = false, sawCtrl = false, sawAlt = false, sawShift = false, sawSuper = false;
     while (true) {
         const auto plus = text.find('+');
         if (plus == std::string_view::npos) break;
-        const std::string_view tok = text.substr(0, plus);
+        const std::string_view tok = trim(text.substr(0, plus));
         text.remove_prefix(plus + 1);
-        bool* seen = nullptr;
-        bool* field = nullptr;
-        if (equalsNoCase(tok, "primary")) { seen = &sawPrimary; field = &out.primary; }
-        else if (equalsNoCase(tok, "ctrl") || equalsNoCase(tok, "control")) { seen = &sawCtrl; field = &out.ctrl; }
-        else if (equalsNoCase(tok, "alt") || equalsNoCase(tok, "option")) { seen = &sawAlt; field = &out.alt; }
-        else if (equalsNoCase(tok, "shift")) { seen = &sawShift; field = &out.shift; }
-        else if (equalsNoCase(tok, "super") || equalsNoCase(tok, "cmd") || equalsNoCase(tok, "meta") ||
-                 equalsNoCase(tok, "win")) { seen = &sawSuper; field = &out.super; }
-        else return std::nullopt;
-        if (*seen) return std::nullopt;
-        *seen = true;
-        *field = true;
+        bool* flag = modifierFor(out, tok);
+        if (!flag || *flag) return std::nullopt;  // unknown or repeated modifier
+        *flag = true;
     }
-    const auto key = keyFromName(text);
+    // Primary already means Ctrl or Cmd, so combining it with either is ambiguous.
+    if (out.primary && (out.ctrl || out.super)) return std::nullopt;
+    const auto key = keyFromName(trim(text));
     if (!key) return std::nullopt;
     out.key = *key;
     return out;
@@ -114,10 +123,10 @@ std::string Shortcut::text(bool apple) const {
     const Resolved r = resolve(*this, apple);
     std::string s;
     if (apple) {
-        if (r.ctrl) s += "⌃";
-        if (r.alt) s += "⌥";
-        if (r.shift) s += "⇧";
-        if (r.super) s += "⌘";
+        if (r.ctrl) s += "\u2303";
+        if (r.alt) s += "\u2325";
+        if (r.shift) s += "\u21E7";
+        if (r.super) s += "\u2318";
     } else {
         if (r.ctrl) s += "Ctrl+";
         if (r.alt) s += "Alt+";

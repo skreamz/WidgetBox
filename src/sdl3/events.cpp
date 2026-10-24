@@ -18,6 +18,9 @@ float toLogicalFactor(float pixelDensity, float displayScale) {
 
 namespace wb::sdl3 {
 
+// Maps SDL keycodes, so matching is layout-dependent: Ctrl+Z follows the printed Z (on AZERTY it
+// is the key SDL reports as Z). Numpad keys are unmapped, except where Layer 1 already maps them
+// (SDLK_KP_ENTER).
 Key keyFromSdl(SDL_Keycode k) {
   switch (k) {
     case SDLK_TAB: return Key::Tab;

@@ -562,11 +562,13 @@ private:
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;
+    static constexpr bool kBuildIsApple =
 #ifdef __APPLE__
-    bool appleModifiers_ = true;
+        true;
 #else
-    bool appleModifiers_ = false;
+        false;
 #endif
+    bool appleModifiers_ = kBuildIsApple;
     std::unique_ptr<FontProvider> fonts_ = std::make_unique<MonoTestFont>();
     TextCache textCache_;
     // The provider and fontsGeneration() the windows were last laid out with (layoutWindows

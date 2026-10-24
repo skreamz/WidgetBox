@@ -39,9 +39,9 @@ TEST_CASE("Shortcut text off Apple") {
 }
 
 TEST_CASE("Shortcut text on Apple") {
-    CHECK(txt("Primary+Shift+S", true) == "⇧⌘S");
-    CHECK(txt("Ctrl+Alt+X", true) == "⌃⌥X");
-    CHECK(txt("Primary+Delete", true) == "⌘Del");
+    CHECK(txt("Primary+Shift+S", true) == "\u21E7\u2318S");
+    CHECK(txt("Ctrl+Alt+X", true) == "\u2303\u2325X");
+    CHECK(txt("Primary+Delete", true) == "\u2318Del");
 }
 
 TEST_CASE("Primary matches Ctrl off Apple and Cmd on Apple, exactly") {
@@ -78,4 +78,51 @@ TEST_CASE("appleModifiers defaults to the build platform and can be set") {
     CHECK(ctx.appleModifiers());
     ctx.setAppleModifiers(false);
     CHECK(!ctx.appleModifiers());
+}
+
+TEST_CASE("Shortcut parse rejects Primary with Ctrl or Super") {
+    CHECK(!wb::Shortcut::parse("Primary+Ctrl+S"));
+    CHECK(!wb::Shortcut::parse("Ctrl+Primary+S"));
+    CHECK(!wb::Shortcut::parse("Primary+Cmd+S"));
+    CHECK(wb::Shortcut::parse("Primary+Alt+S"));
+}
+
+TEST_CASE("Shortcut parse trims whitespace around tokens") {
+    const auto want = wb::Shortcut::parse("Ctrl+S");
+    REQUIRE(want);
+    CHECK(wb::Shortcut::parse(" Ctrl+S") == want);
+    CHECK(wb::Shortcut::parse("Ctrl + S") == want);
+    CHECK(wb::Shortcut::parse("Ctrl+ S ") == want);
+    CHECK(!wb::Shortcut::parse("Ctrl+ "));
+    CHECK(!wb::Shortcut::parse("   "));
+}
+
+TEST_CASE("Shortcut parse handles plus, case and mixed case") {
+    CHECK(!wb::Shortcut::parse("Ctrl+Plus"));
+    CHECK(!wb::Shortcut::parse("Ctrl++"));
+    CHECK(!wb::Shortcut::parse("+"));
+    CHECK(wb::Shortcut::parse("SHIFT+ENTER") == wb::Shortcut{.key = wb::Key::Enter, .shift = true});
+    CHECK(wb::Shortcut::parse("cTrL+pAgEuP") == wb::Shortcut{.key = wb::Key::PageUp, .ctrl = true});
+}
+
+TEST_CASE("Shortcut keys: Back, Unknown and a text round trip for every key") {
+    CHECK(wb::Shortcut::parse("Back")->key == wb::Key::Back);
+    CHECK(wb::Shortcut{.key = wb::Key::Back}.text(false) == "Back");
+    CHECK(!wb::Shortcut::parse("Unknown"));
+    CHECK(wb::Shortcut{}.text(false) == "Unknown");
+    CHECK(wb::Shortcut{.ctrl = true}.text(false) == "Ctrl+Unknown");
+    for (int k = static_cast<int>(wb::Key::Tab); k <= static_cast<int>(wb::Key::Menu); ++k) {
+        for (bool apple : {false, true}) {
+            wb::Shortcut s{.key = static_cast<wb::Key>(k), .shift = true};
+            const std::string t = s.text(false);
+            CAPTURE(k);
+            CHECK(!t.empty());
+            CHECK(t.back() != '+');
+            CHECK(wb::Shortcut::parse(t) == s);
+            CHECK(!s.text(apple).empty());
+        }
+    }
+    CHECK(wb::Shortcut::parse("Ins") == wb::Shortcut::parse("Insert"));
+    CHECK(wb::Shortcut::parse("PgDn") == wb::Shortcut::parse("PageDown"));
+    CHECK(txt("Shift+S", true) == "\u21E7S");
 }

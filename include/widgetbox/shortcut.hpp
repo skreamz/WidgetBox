@@ -14,7 +14,9 @@ namespace wb {
 // (Option), Shift, Super (Cmd, Meta, Win). Keys: A-Z, 0-9, F1-F12, Enter, Escape (Esc), Tab,
 // Space, Backspace, Delete (Del), Insert (Ins), Home, End, PageUp, PageDown, Left, Right, Up,
 // Down, Menu, and - = [ ] \ ; ' , . / `. A repeated modifier, an unknown name or a missing key
-// is invalid.
+// is invalid, as is Primary combined with Ctrl or Super (ambiguous
+// across platforms). Whitespace around each token is ignored (" Ctrl + S" is Ctrl+S). Key::Unknown
+// never parses; Key::Back parses and displays as "Back".
 //
 // Primary is Ctrl, or Cmd (the super modifier) when apple is true (Context::appleModifiers()).
 // Matching is exact on all four modifiers after resolving Primary.

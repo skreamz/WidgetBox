@@ -363,7 +363,7 @@ TEST_CASE("a Dropdown laid out before addFont measures with the added face after
 TEST_CASE("text: the default face covers the Apple modifier symbols") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
-    for (const char* s : {"⌃", "⌥", "⇧", "⌘"}) {
+    for (const char* s : {"\u2303", "\u2325", "\u21E7", "\u2318"}) {
         auto g = fs.shapeLine(s, "Inter", 16, 1);
         REQUIRE(!g.empty());
         CHECK(g[0].glyph != 0);
