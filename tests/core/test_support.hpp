@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -110,6 +111,10 @@ struct FakePlatform : PlatformBackend {
     };
     std::vector<TextArea> textAreas;  // every setTextInputArea call, in order
     std::vector<WindowId> clearedCompositions;  // every clearComposition call, in order
+    // Window positions (screen logical units) and sizes: windowOrigin answers from origins,
+    // windowAt with the first window (by id) whose origin-and-size rect holds the point.
+    std::map<WindowId, Vec2> origins;
+    std::map<WindowId, Size> sizes;
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
@@ -129,6 +134,18 @@ struct FakePlatform : PlatformBackend {
     void setTextInput(WindowId id, bool active) override { textInput.emplace_back(id, active); }
     void setTextInputArea(WindowId id, Rect r, float offset) override { textAreas.push_back({id, r, offset}); }
     void clearComposition(WindowId id) override { clearedCompositions.push_back(id); }
+    std::optional<Vec2> windowOrigin(WindowId id) override {
+        auto it = origins.find(id);
+        if (it == origins.end()) return std::nullopt;
+        return it->second;
+    }
+    std::optional<WindowId> windowAt(Vec2 p) override {
+        for (const auto& [id, o] : origins) {
+            auto s = sizes.find(id);
+            if (s != sizes.end() && Rect{o.x, o.y, s->second.w, s->second.h}.contains(p)) return id;
+        }
+        return std::nullopt;
+    }
 };
 }  // namespace test
 }  // namespace wb

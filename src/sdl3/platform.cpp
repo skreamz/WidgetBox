@@ -396,6 +396,43 @@ std::string Platform::clipboardText() {
   return s;
 }
 
+namespace {
+
+// Wayland gives clients no global window positions (2c's degraded Wayland mode).
+bool positionsKnown() {
+  const char* d = SDL_GetCurrentVideoDriver();
+  return !(d && std::strcmp(d, "wayland") == 0);
+}
+
+}  // namespace
+
+std::optional<Vec2> Platform::windowOrigin(WindowId id) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || !positionsKnown()) return std::nullopt;
+  int x = 0, y = 0;
+  if (!SDL_GetWindowPosition(it->second.window, &x, &y)) return std::nullopt;
+  const float f = it->second.factor;
+  return Vec2{static_cast<float>(x) * f, static_cast<float>(y) * f};
+}
+
+std::optional<WindowId> Platform::windowAt(Vec2 p) {
+  if (!positionsKnown()) return std::nullopt;
+  std::optional<WindowId> found;
+  SDL_Window* const focus = SDL_GetKeyboardFocus();
+  for (const auto& [id, e] : windows_) {
+    if (SDL_GetWindowFlags(e.window) & SDL_WINDOW_MINIMIZED) continue;
+    int x = 0, y = 0, w = 0, h = 0;
+    if (!SDL_GetWindowPosition(e.window, &x, &y) || !SDL_GetWindowSize(e.window, &w, &h)) continue;
+    const float f = e.factor;
+    const Rect r{static_cast<float>(x) * f, static_cast<float>(y) * f, static_cast<float>(w) * f,
+                 static_cast<float>(h) * f};
+    if (!r.contains(p)) continue;
+    if (e.window == focus) return id;  // the keyboard-focused one wins where windows overlap
+    if (!found) found = id;
+  }
+  return found;
+}
+
 void Platform::setCursor(Cursor c) {
   auto it = cursors_.find(c);
   if (it == cursors_.end()) it = cursors_.emplace(c, SDL_CreateSystemCursor(systemCursor(c))).first;

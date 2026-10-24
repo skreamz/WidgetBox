@@ -663,22 +663,39 @@ private:
     bool dragPressMoved(Window& w, const PointerEvent& e);
     // Up or Cancel of a pointer: forgets its press.
     void dragPressEnded(const Window& w, const PointerEvent& e);
-    // Whether the session owns this window's pointer.
+    // Where the session's pointer is: a window and a position in it (layout units).
+    struct DragSpot {
+        Window* window;
+        Vec2 pos;
+    };
+    // Whether the session owns this window's pointer: the origin window's, or with window
+    // positions (PlatformBackend::windowOrigin) any window's.
     bool dragOwns(const Window& w, PointerType type, std::uint64_t id) const;
-    // A pointer event of the session's pointer.
-    void dragPointer(const PointerEvent& e);
+    // A pointer event of the session's pointer, routed by window `from`.
+    void dragPointer(Window& from, const PointerEvent& e);
+    // An OsDropEvent of window w (pos in layout units): starts, moves, fills or ends an OS drag.
+    void dragOs(Window& w, const OsDropEvent& e);
     // A key event of any window: Escape cancels (returns true: consumed); a modifier change
     // asks the target again.
     bool dragKey(const KeyEvent& k);
     // Starts the session (Widget::startDrag, or a drag source's press). `caller` gets no Cancel.
     bool beginDrag(Window& w, Widget& source, const Widget* caller, const PointerEvent& e, DragData data,
                    DragOptions options);
-    // Hit-tests at pos and asks the targets; updates the preview and the cursor. User code.
-    void dragRetarget(Vec2 pos, Modifiers mods);
-    // Ends the session: a drop at pos, or a cancel. pointerEnded (its Up or Cancel) erases the
+    // The window and position under pos of window `from`: another window of this Context when
+    // the platform reports window positions and that window is under it, else `from` itself.
+    // No user code (a throwing platform query reads as nullopt).
+    DragSpot dragLocate(Window& from, Vec2 pos) const;
+    // Makes spot the session's position, moving the preview into its window. No user code.
+    void dragMoveTo(DragSession& s, DragSpot spot);
+    // Adds the preview to the current window's overlay when the options have a label or icon.
+    void dragShowPreview(DragSession& s);
+    // Moves to spot, hit-tests there and asks the targets; updates the preview and the cursor.
+    // User code.
+    void dragRetarget(DragSpot spot, Modifiers mods);
+    // Ends the session: a drop at spot, or a cancel. pointerEnded (its Up or Cancel) erases the
     // pointer's dropped capture; otherwise it stays, so the rest of the gesture is ignored. User
     // code.
-    void endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods);
+    void endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers mods);
     // Ends it with no user code (~Context).
     void dropDragSilently();
     void dragAutoScrollStep();
@@ -687,8 +704,9 @@ private:
     bool dragTargetable(const Widget& x, const Window* w, bool shown) const;
     // Called when w is destroyed (forget): the session and the press forget it.
     void dragForget(const Widget& w);
-    // Called when window w is being destroyed: a drag in it is cancelled (user code; silently
-    // during ~Context), a press in it forgotten.
+    // Called when window w is being destroyed: a drag that started in it is cancelled (user
+    // code; silently during ~Context); a drag only over it goes back to its own window with no
+    // target; a press in it is forgotten.
     void dragWindowGone(Window& w);
 
     // Declared before windows_ so it outlives widget destructors.

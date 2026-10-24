@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -736,4 +737,51 @@ TEST_CASE("a tap on the focused text-input widget restarts SDL text input stoppe
   CHECK(text.hasFocus());
   CHECK(SDL_TextInputActive(s));
   ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("windowOrigin follows SDL_GetWindowPosition and windowAt finds that window") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  // Hidden (openWindow) windows: the offscreen driver ignores SDL_SetWindowPosition on a shown one.
+  Window& a = ctx.createWindow({.title = "A", .size{200, 100}});
+  Window& b = ctx.createWindow({.title = "B", .size{200, 100}});
+  SDL_Window* sa = p.openWindow(a);
+  SDL_Window* sb = p.openWindow(b);
+  REQUIRE(sa != nullptr);
+  REQUIRE(sb != nullptr);
+  SDL_SetWindowPosition(sa, 30, 40);
+  SDL_SetWindowPosition(sb, 400, 40);
+  SDL_SyncWindow(sa);
+  SDL_SyncWindow(sb);
+  int ax = 0, ay = 0, bx = 0, by = 0;
+  SDL_GetWindowPosition(sa, &ax, &ay);
+  SDL_GetWindowPosition(sb, &bx, &by);
+  const bool wayland = std::string(SDL_GetCurrentVideoDriver()) == "wayland";
+  const auto oa = p.windowOrigin(a.id());
+  const auto ob = p.windowOrigin(b.id());
+  if (wayland) {
+    CHECK_FALSE(oa.has_value());
+    CHECK_FALSE(p.windowAt({float(ax) + 5, float(ay) + 5}).has_value());
+  } else {
+    REQUIRE(oa.has_value());
+    REQUIRE(ob.has_value());
+    CHECK(oa->x == float(ax));
+    CHECK(oa->y == float(ay));
+    CHECK(ob->x == float(bx));
+    CHECK(ob->y == float(by));
+    CHECK(p.windowAt({float(ax) + 5, float(ay) + 5}) == std::optional<WindowId>{a.id()});
+    CHECK(p.windowAt({float(bx) + 199, float(by) + 99}) == std::optional<WindowId>{b.id()});
+    CHECK_FALSE(p.windowAt({float(bx) + 200, float(by) + 5}).has_value());  // just past B
+    CHECK_FALSE(p.windowAt({-10000, -10000}).has_value());
+  }
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("an unknown window has no origin") {
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  CHECK_FALSE(p.windowOrigin(WindowId{9999}).has_value());
+  CHECK_FALSE(p.windowAt({0, 0}).has_value());  // no windows mapped
 }

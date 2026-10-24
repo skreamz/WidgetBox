@@ -111,6 +111,14 @@ public:
     // when it abandons a non-empty preedit; a throw is swallowed. An unknown window id must be
     // ignored. The default does nothing.
     virtual void clearComposition(WindowId) {}
+    // Optional window positions, which let a drag cross between windows of one Context
+    // (drag_drop.hpp). windowOrigin: the window's content top-left in screen logical units.
+    // windowAt: the window of this platform under a point in screen logical units (the one
+    // the user sees on top, or the keyboard-focused one where windows overlap). Both return
+    // nullopt for an unknown id or when the platform cannot tell; drags then stay in their
+    // window. A throw is treated as nullopt. The defaults return nullopt.
+    virtual std::optional<Vec2> windowOrigin(WindowId) { return std::nullopt; }
+    virtual std::optional<WindowId> windowAt(Vec2 /*screenLogical*/) { return std::nullopt; }
 };
 
 }  // namespace wb

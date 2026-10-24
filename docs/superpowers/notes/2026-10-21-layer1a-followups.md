@@ -271,3 +271,13 @@ From the 2b-1 final review (structural, for 2b-2):
 From the 2b-1 final re-review:
 - `ItemView::setDelegate` focuses the view first (blur/focus handlers run) and then continues without a gone or generation check; a handler that calls `setDelegate` again is overridden by the outer call. → small
 - No test covers a cross-window `moveTo` where a handler moves the new parent back into the old window and then checks `focusWithinChanged`. Low risk (focus is dropped first). → small
+
+## From Layer 2b-2
+
+Release notes (Task 8 carries them into the README):
+- `wb::Event` gained `OsDropEvent` (Task 7): code that `std::visit`s an `Event` exhaustively must handle it. Widgets never receive it (the drag session does).
+
+Accepted behaviours (documented, not defects), from Task 7:
+- `sdl3::Platform::windowAt` cannot read SDL's window stacking order: where windows overlap it prefers the keyboard-focused one, otherwise the first by id, which may be the one behind.
+- Window positions are each window's SDL position times its own factor, so across displays with different scales the "screen logical" space is not uniform; a cross-window drag between such displays may land a few units off.
+- An OS drag is not cancelled by Escape (the OS owns it), carries no modifiers, sets no cursor and shows no preview. SDL drop events with `windowID` 0 (an app-level open request such as a file opened from the macOS Dock) are not translated.

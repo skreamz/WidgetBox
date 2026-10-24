@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "test_support.hpp"
@@ -767,4 +768,395 @@ TEST_CASE("the cursor is restored when the drag's window is destroyed") {
     f.ctx.destroyWindow(f.win);
     CHECK(f.plat.cursor == Cursor::Arrow);
     CHECK_FALSE(f.ctx.dragActive());
+}
+
+// ---- Between windows (Task 7) ----
+
+namespace {
+
+// A drop target that records what each over and drop saw. Accepts Copy and Move.
+struct Recorder {
+    struct Seen {
+        wb::Vec2 pos;
+        std::vector<std::string> files;
+        std::optional<std::string> text;
+        const wb::Widget* source;
+        bool fromOs;
+        DropAction proposed;
+    };
+    std::vector<Seen> overs, drops;
+    std::vector<DropAction> dropActions;
+    int leaves = 0;
+    // Answers over; the default accepts what is proposed.
+    std::function<DropAction(const wb::DragEvent&)> answer = [](const wb::DragEvent& e) { return e.proposed; };
+
+    static Seen seen(const wb::DragEvent& e) {
+        const auto t = e.data.text(wb::kTextFormat);
+        return {e.pos,
+                std::vector<std::string>(e.data.files().begin(), e.data.files().end()),
+                t ? std::optional<std::string>(std::string(*t)) : std::nullopt,
+                e.source,
+                e.fromOs,
+                e.proposed};
+    }
+    void attach(wb::Widget& w) {
+        w.setDropHandler({.over = [this](const wb::DragEvent& e) {
+                              overs.push_back(seen(e));
+                              return answer(e);
+                          },
+                          .leave = [this] { ++leaves; },
+                          .drop = [this](const wb::DragEvent& e, DropAction a) {
+                              drops.push_back(seen(e));
+                              dropActions.push_back(a);
+                              return true;
+                          }});
+    }
+};
+
+// Fixture plus a second 400 x 300 window whose panel C (10,10)-(110,60) records drops. With
+// `positions`, the platform places window 1 at (0, 0) and window 2 at (500, 0).
+struct TwoWindows : Fixture {
+    wb::Window& win2;
+    wb::Canvas& canvas2;
+    wb::Panel& c;
+    Recorder rec;
+
+    explicit TwoWindows(bool positions = true)
+        : win2(ctx.createWindow({.size{400, 300}})), canvas2(win2.root().add<wb::Canvas>()),
+          c(place(canvas2.add<wb::Panel>(), 10, 10, 110, 60)) {
+        rec.attach(c);
+        if (positions) {
+            plat.origins = {{win.id(), {0, 0}}, {win2.id(), {500, 0}}};
+            plat.sizes = {{win.id(), {400, 300}}, {win2.id(), {400, 300}}};
+        }
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a drag crosses into another window when the platform reports window positions") {
+    TwoWindows f;
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    REQUIRE(f.ctx.dragActive());
+    CHECK(preview(f.win) != nullptr);
+    f.ptr(A::Move, {520, 30});  // window 2's local (20, 30): over C
+    REQUIRE_FALSE(f.rec.overs.empty());
+    CHECK(f.rec.overs.back().pos.x == 20);
+    CHECK(f.rec.overs.back().pos.y == 30);
+    CHECK(preview(f.win) == nullptr);
+    REQUIRE(preview(f.win2) != nullptr);
+    CHECK(preview(f.win2)->tag() != "refused");
+    CHECK(preview(f.win2)->bounds().x == 20 + 12);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    f.ptr(A::Up, {520, 30});
+    REQUIRE(f.rec.drops.size() == 1);
+    CHECK(f.rec.drops[0].pos.x == 20);
+    CHECK(f.rec.drops[0].source == &f.a);
+    CHECK(f.rec.dropActions == Actions{DropAction::Move});
+    CHECK(f.finished == Actions{DropAction::Move});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(preview(f.win) == nullptr);
+    CHECK(preview(f.win2) == nullptr);
+}
+
+TEST_CASE("a cross-window drag also follows its pointer reported by the other window") {
+    // A platform that does not capture the pointer reports it to the window under it.
+    TwoWindows f;
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    auto ptr2 = [&](A act, wb::Vec2 p) {
+        f.ctx.queueEvent(f.win2.id(), wb::PointerEvent{act, PointerType::Mouse, p, 0, 0, 0, {}});
+        f.ctx.update(0);
+    };
+    ptr2(A::Move, {20, 30});
+    REQUIRE(f.rec.overs.size() == 1);
+    CHECK(f.rec.overs[0].pos.x == 20);
+    CHECK(preview(f.win2) != nullptr);
+    ptr2(A::Up, {20, 30});
+    CHECK(f.rec.dropActions == Actions{DropAction::Move});
+    CHECK(f.finished == Actions{DropAction::Move});
+    CHECK_FALSE(f.ctx.dragActive());
+    // Window 1's capture of the pointer is gone: a new press there works.
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    CHECK(f.ctx.dragActive());
+    f.ptr(A::Up, {60, 30});
+}
+
+TEST_CASE("a cross-window drag coming back leaves the other window's target") {
+    TwoWindows f;
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, {520, 30});
+    REQUIRE(preview(f.win2) != nullptr);
+    f.ptr(A::Move, {250, 30});  // back over B in window 1
+    CHECK(f.rec.leaves == 1);
+    CHECK(f.overs.size() == 1);
+    CHECK(preview(f.win2) == nullptr);
+    CHECK(preview(f.win) != nullptr);
+    f.ptr(A::Up, {250, 30});
+    CHECK(f.drops == Actions{DropAction::Move});
+    CHECK(f.rec.drops.empty());
+}
+
+TEST_CASE("a cross-window drag scales positions by the user scale") {
+    TwoWindows f;
+    f.ctx.setUserScale(2);
+    f.ctx.update(0);
+    // Queued positions are platform logical units: layout (50, 30) on panel A is (100, 60).
+    f.ptr(A::Down, {100, 60});
+    f.ptr(A::Move, {120, 60});
+    f.ptr(A::Move, {520, 30});  // screen (520, 30): window 2's local (10, 15) in layout units
+    REQUIRE_FALSE(f.rec.overs.empty());
+    CHECK(f.rec.overs.back().pos.x == 10);
+    CHECK(f.rec.overs.back().pos.y == 15);
+    f.ptr(A::Up, {520, 30});
+    CHECK(f.rec.drops.size() == 1);
+}
+
+TEST_CASE("without window positions a drag stays in its window") {
+    TwoWindows f(false);
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, {520, 30});
+    CHECK(f.rec.overs.empty());
+    CHECK(preview(f.win) != nullptr);
+    CHECK(preview(f.win2) == nullptr);
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    f.ptr(A::Up, {520, 30});
+    CHECK(f.rec.drops.empty());
+    CHECK(f.finished == Actions{DropAction::Ignore});
+}
+
+TEST_CASE("closing the window under a cross-window drag ends it safely") {
+    TwoWindows f;
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, {520, 30});
+    REQUIRE(preview(f.win2) != nullptr);
+    REQUIRE(f.rec.overs.size() == 1);
+    SUBCASE("the window under the pointer: the drag goes on in its own window, with no target") {
+        f.ctx.destroyWindow(f.win2);
+        CHECK(f.ctx.dragActive());
+        CHECK(f.rec.leaves == 0);  // destroyed with its window: forgotten, never told
+        f.ctx.update(0);
+        REQUIRE(preview(f.win) != nullptr);
+        CHECK(preview(f.win)->tag() == "refused");
+        CHECK(f.plat.cursor == Cursor::NotAllowed);
+        f.ptr(A::Move, {525, 30});  // over where window 2 was: nothing
+        f.ptr(A::Up, {525, 30});
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(f.finished == Actions{DropAction::Ignore});
+        CHECK(preview(f.win) == nullptr);
+    }
+    SUBCASE("the drag's own window: cancelled") {
+        f.ctx.destroyWindow(f.win);
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(f.finished == Actions{DropAction::Ignore});
+        CHECK(f.rec.leaves == 1);
+        CHECK(f.rec.drops.empty());
+        f.ctx.update(0);
+        CHECK(preview(f.win2) == nullptr);
+    }
+}
+
+// ---- Drops from the OS (Task 7) ----
+
+namespace {
+
+// Fixture plus an OS-drop recorder on B (which keeps its Fixture handler otherwise unused here).
+struct OsFixture : Fixture {
+    Recorder rec;
+    OsFixture() {
+        rec.attach(b);
+        ctx.update(0);
+    }
+    void os(wb::OsDropAction act, wb::Vec2 p = {}, std::string data = {}) {
+        ctx.queueEvent(win.id(), wb::OsDropEvent{act, p, std::move(data)});
+        ctx.update(0);
+    }
+};
+
+using Files = std::vector<std::string>;
+using OA = wb::OsDropAction;
+
+}  // namespace
+
+TEST_CASE("an OS file drop reaches the target under the pointer with the files") {
+    OsFixture f;
+    f.os(OA::Begin);
+    CHECK(f.ctx.dragActive());
+    f.os(OA::Move, {250, 30});
+    REQUIRE(f.rec.overs.size() == 1);
+    CHECK(f.rec.overs[0].fromOs);
+    CHECK(f.rec.overs[0].files.empty());  // the files are named only at the drop
+    CHECK(f.rec.overs[0].source == nullptr);
+    CHECK(f.rec.overs[0].proposed == DropAction::Copy);
+    CHECK(preview(f.win) == nullptr);  // the OS shows the drag
+    f.os(OA::File, {250, 30}, "a.png");
+    f.os(OA::File, {250, 30}, "b.png");
+    CHECK(f.rec.drops.empty());
+    f.os(OA::Complete, {250, 30});
+    REQUIRE(f.rec.overs.size() >= 2);
+    CHECK(f.rec.overs.back().files == Files{"a.png", "b.png"});  // asked again with the files (P24)
+    REQUIRE(f.rec.drops.size() == 1);
+    CHECK(f.rec.drops[0].files == Files{"a.png", "b.png"});
+    CHECK(f.rec.drops[0].fromOs);
+    CHECK(f.rec.drops[0].source == nullptr);
+    CHECK(f.rec.drops[0].pos.x == 250);
+    CHECK(f.rec.dropActions == Actions{DropAction::Copy});
+    CHECK(f.rec.leaves == 0);
+    CHECK_FALSE(f.ctx.dragActive());
+}
+
+TEST_CASE("an OS drop's positions are scaled like a pointer's") {
+    OsFixture f;
+    f.ctx.setUserScale(2);
+    f.ctx.update(0);
+    f.os(OA::Begin);
+    f.os(OA::Move, {500, 60});  // layout (250, 30): over B
+    REQUIRE(f.rec.overs.size() == 1);
+    CHECK(f.rec.overs[0].pos.x == 250);
+    CHECK(f.rec.overs[0].pos.y == 30);
+    f.os(OA::File, {500, 60}, "x");
+    f.os(OA::Complete, {500, 60});
+    CHECK(f.rec.drops.size() == 1);
+}
+
+TEST_CASE("an OS text drop sets text/plain") {
+    OsFixture f;
+    f.os(OA::Begin);
+    f.os(OA::Move, {250, 30});
+    f.os(OA::Text, {250, 30}, "some text");
+    f.os(OA::Complete, {250, 30});
+    REQUIRE(f.rec.drops.size() == 1);
+    CHECK(f.rec.drops[0].text == std::optional<std::string>{"some text"});
+    CHECK(f.rec.drops[0].files.empty());
+    CHECK(f.rec.dropActions == Actions{DropAction::Copy});
+}
+
+TEST_CASE("a text-only target refuses an OS file drop at Complete") {
+    OsFixture f;
+    f.rec.answer = [](const wb::DragEvent& e) {
+        if (e.data.has(wb::kTextFormat)) return DropAction::Copy;
+        // Before the drop an OS drag carries nothing yet: accepted for now.
+        return e.fromOs && e.data.formats().empty() ? DropAction::Copy : DropAction::Ignore;
+    };
+    f.os(OA::Begin);
+    f.os(OA::Move, {250, 30});
+    REQUIRE(f.rec.overs.size() == 1);
+    f.os(OA::File, {250, 30}, "a.png");
+    f.os(OA::Complete, {250, 30});
+    CHECK(f.rec.overs.size() == 2);
+    CHECK(f.rec.drops.empty());
+    CHECK(f.rec.leaves == 1);
+    CHECK_FALSE(f.ctx.dragActive());
+}
+
+TEST_CASE("an OS drop over nothing is ignored") {
+    OsFixture f;
+    f.os(OA::Begin);
+    f.os(OA::Move, {350, 200});
+    f.os(OA::File, {350, 200}, "a.png");
+    f.os(OA::Complete, {350, 200});
+    CHECK(f.rec.overs.empty());
+    CHECK(f.rec.drops.empty());
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.plat.cursor == Cursor::Arrow);  // the OS owns the cursor: never set
+}
+
+TEST_CASE("an OS drag that leaves without dropping ends with no drop") {
+    OsFixture f;
+    f.os(OA::Begin);
+    f.os(OA::Move, {250, 30});
+    REQUIRE(f.rec.overs.size() == 1);
+    f.os(OA::Complete, {250, 30});  // nothing was dropped (the drag left the window)
+    CHECK(f.rec.drops.empty());
+    CHECK(f.rec.leaves == 1);
+    CHECK_FALSE(f.ctx.dragActive());
+}
+
+TEST_CASE("an OS drop during an in-app drag is ignored") {
+    OsFixture f;
+    f.dragToB();
+    REQUIRE(f.ctx.dragActive());
+    const std::size_t overs = f.rec.overs.size();
+    f.os(OA::Begin);
+    f.os(OA::Move, {250, 30});
+    f.os(OA::File, {250, 30}, "a.png");
+    f.os(OA::Complete, {250, 30});
+    CHECK(f.ctx.dragActive());
+    CHECK(f.rec.overs.size() == overs);
+    CHECK(f.rec.drops.empty());
+    for (const auto& s : f.rec.overs) CHECK_FALSE(s.fromOs);
+    f.ptr(A::Up, {250, 30});
+    REQUIRE(f.rec.drops.size() == 1);
+    CHECK_FALSE(f.rec.drops[0].fromOs);
+    CHECK(f.rec.drops[0].files.empty());
+    CHECK(f.finished == Actions{DropAction::Move});
+}
+
+TEST_CASE("an OS drop ends safely when its window closes or cancelDrag runs") {
+    SUBCASE("the window closes") {
+        OsFixture f;
+        f.ctx.createWindow({.size{100, 100}});
+        f.os(OA::Begin);
+        f.os(OA::Move, {250, 30});
+        f.ctx.destroyWindow(f.win);
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(f.rec.leaves == 1);
+        f.ctx.update(0);
+    }
+    SUBCASE("cancelDrag, then the rest of the OS drag is ignored") {
+        OsFixture f;
+        f.os(OA::Begin);
+        f.os(OA::Move, {250, 30});
+        f.ctx.cancelDrag();
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(f.rec.leaves == 1);
+        f.os(OA::Move, {250, 30});
+        f.os(OA::File, {250, 30}, "a.png");
+        f.os(OA::Complete, {250, 30});
+        CHECK(f.rec.overs.size() == 1);
+        CHECK(f.rec.drops.empty());
+        CHECK_FALSE(f.ctx.dragActive());
+    }
+    SUBCASE("Escape does not cancel it: the OS owns that drag") {
+        OsFixture f;
+        f.os(OA::Begin);
+        f.os(OA::Move, {250, 30});
+        f.key(wb::Key::Escape);
+        CHECK(f.ctx.dragActive());
+        f.os(OA::File, {250, 30}, "a.png");
+        f.os(OA::Complete, {250, 30});
+        CHECK(f.rec.drops.size() == 1);
+    }
+}
+
+TEST_CASE("an OsDropEvent never reaches the focused widget") {
+    struct Field : wb::TextField {
+        int osDrops = 0;
+        bool handleEvent(const wb::Event& e) override {
+            if (std::holds_alternative<wb::OsDropEvent>(e)) ++osDrops;
+            return wb::TextField::handleEvent(e);
+        }
+    };
+    OsFixture f;
+    auto& field = place(f.canvas.add<Field>(), 10, 200, 210, 230);
+    f.ctx.update(0);
+    field.focus();
+    REQUIRE(field.hasFocus());
+    f.os(OA::Begin);
+    f.os(OA::Move, {50, 215});
+    f.os(OA::Text, {50, 215}, "dropped");
+    f.os(OA::Complete, {50, 215});
+    f.os(OA::Begin);
+    f.os(OA::Move, {250, 30});
+    f.os(OA::File, {250, 30}, "a.png");
+    f.os(OA::Complete, {250, 30});
+    CHECK(field.osDrops == 0);
+    CHECK(field.text().empty());
+    CHECK(f.rec.drops.size() == 1);
 }

@@ -68,6 +68,11 @@ void Window::routeEvent(const Event& e) {
             scaled.pos = ev.pos * toLayout;
             hideTooltip();
             if (Widget* t = enabledOrNull(hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */)) dispatch(t, scaled);
+        } else if constexpr (std::is_same_v<T, OsDropEvent>) {
+            // Files or text dragged in from the OS: the drag session's, never a widget's.
+            OsDropEvent scaled = ev;
+            scaled.pos = ev.pos * toLayout;
+            ctx_->dragOs(*this, scaled);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }
@@ -385,7 +390,7 @@ void Window::routePointer(const PointerEvent& in) {
         hoverPos_ = HoverPos{key, e.pos};
     // A drag session owns its pointer until the drag ends (drag_drop.hpp).
     if (ctx_->dragOwns(*this, e.type, e.pointerId)) {
-        ctx_->dragPointer(e);
+        ctx_->dragPointer(*this, e);
         return;
     }
 

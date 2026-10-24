@@ -44,6 +44,25 @@
 //   ScrollArea under it, a 1/60 s Context timer scrolls the innermost one that can still move
 //   (ScrollArea::autoScroll), then asks the targets again.
 //
+// - Between windows. When the platform reports window positions (PlatformBackend::windowOrigin
+//   and windowAt), a pointer over another window of the same Context hit-tests that window: the
+//   targets there are asked with its local positions, the preview moves into its overlay and the
+//   drop runs there. The window the drag started in keeps the pointer's capture. Without
+//   positions (Wayland, embedded hosts) a drag stays in its window. Closing the window the drag
+//   started in cancels it; closing only the window under the pointer forgets its target (no
+//   leave: it dies with the window) and the drag goes on from its own window.
+// - From the OS. OsDropEvents (event.hpp) run the same session with no source and no pointer
+//   capture: Begin starts it (DragEvent::fromOs true, source null, allowed and proposed Copy, the
+//   data empty: the OS names the files only at the drop), each Move asks the targets (a target
+//   that wants files accepts fromOs while the data is empty), File (DragData::addFile) and Text
+//   (kTextFormat; several are joined one per line) fill the data, and Complete asks the target
+//   again at the last position with the filled data (so a text-only target can refuse files),
+//   then drops. A Complete with nothing dropped (the drag left the window) cancels. Until the
+//   first Move, File and Text events give the position. The OS shows the drag: there is no
+//   preview and the cursor is not set; Escape does not cancel it (cancelDrag does, and the rest
+//   of that OS drag is then ignored). OS events of another window than the OS drag's are
+//   ignored, except a Begin, which replaces it; OS events during an in-app drag are ignored.
+//
 // User code (prepare, the hooks, finished) runs inside the event's dispatch scope, so removals
 // it requests are deferred. Every hook may call Context::cancelDrag (a no-op once the drag is
 // ending, inside drop).
@@ -120,9 +139,10 @@ private:
     std::vector<std::string> files_;
 };
 
-// What a target is asked and given. pos is window-relative, in layout units; data lives for the
-// session (keep no reference past the hook); source is null when it was destroyed (or for an
-// OS drop). proposed is the action the modifiers ask for, within `allowed`.
+// What a target is asked and given. pos is relative to the target's window, in layout units;
+// data lives for the session (keep no reference past the hook); source is null when it was
+// destroyed (or for an OS drop, where fromOs is true). proposed is the action the modifiers ask
+// for, within `allowed`.
 struct DragEvent {
     Vec2 pos;
     const DragData& data;

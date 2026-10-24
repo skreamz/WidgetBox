@@ -183,7 +183,10 @@ struct Context::DragPress {
 };
 
 struct Context::DragSession {
-    Window* window = nullptr;
+    Window* origin = nullptr;   // the pointer's capture is here (an OS drag's window)
+    Window* current = nullptr;  // under the pointer: hit-tested, holds the preview
+    bool fromOs = false;        // an OS drag: no source, no capture, no cursor
+    bool osPlaced = false;      // an OS drag had a Move (File and Text positions are then unused)
     PointerType type = PointerType::Mouse;
     std::uint64_t id = 0;
     std::uint32_t buttons = 0;  // the capture's buttons at the start: their Up drops
@@ -198,8 +201,9 @@ struct Context::DragSession {
     ScopedConnection previewGone;
     Vec2 downPos;
     double downTime = 0;
-    Vec2 pos;  // the last position and modifiers the targets were asked with
+    Vec2 pos;  // the last position (in `current`) and modifiers the targets were asked with
     Modifiers mods;
+    Vec2 originPos;  // the pointer in origin's coordinates, for when `current` closes
     TimerId timer = TimerId::Invalid;  // auto-scroll
     double lastStep = 0;
     bool ending = false;  // inside endDrag: cancelDrag is a no-op
@@ -233,6 +237,15 @@ bool nearScrollEdge(const ScrollArea& a, Vec2 p) {
     constexpr float m = ScrollArea::kAutoScrollMargin;
     return (a.scrollsVertically() && (p.y < b.y + m || p.y > b.y + b.h - m)) ||
            (a.scrollsHorizontally() && (p.x < b.x + m || p.x > b.x + b.w - m));
+}
+
+// The platform's window origin; a throw reads as nullopt.
+std::optional<Vec2> windowOriginOf(PlatformBackend& p, WindowId id) {
+    try {
+        return p.windowOrigin(id);
+    } catch (...) {
+        return std::nullopt;
+    }
 }
 
 }  // namespace
@@ -317,7 +330,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     DispatchGuard guard(*this);
     dragPress_.reset();
     auto s = std::make_shared<DragSession>();
-    s->window = &w;
+    s->origin = s->current = &w;
     s->type = e.type;
     s->id = e.pointerId;
     s->buttons = cap->buttons;
@@ -325,7 +338,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     s->sourceGone = source.destroyed.connect([raw = s.get()] { raw->source = nullptr; });
     s->data = std::move(data);
     s->options = std::move(options);
-    s->downPos = s->pos = e.pos;
+    s->downPos = s->pos = s->originPos = e.pos;
     s->downTime = time_;
     s->mods = e.mods;
     // The session owns the pointer: the capture entry stays, dropped, so nothing else hears it
@@ -336,35 +349,81 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     drag_ = s;
     w.hideTooltip();
     if (!w.hoverOwner_ || *w.hoverOwner_ == key) w.setHover(nullptr, key);
-    if (!s->options.label.empty() || s->options.icon) {  // else the cursor alone shows the drag
-        auto& preview = w.overlayPtr_->add<detail::DragPreview>(s->options.label, s->options.icon);
-        s->preview = &preview;
-        s->previewGone = preview.destroyed.connect([raw = s.get()] { raw->preview = nullptr; });
-        preview.follow(e.pos);
-    }
+    dragShowPreview(*s);
     if (old != caller) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
         old->handleEvent(cancel);  // the old capturer only: no bubbling
         if (drag_ != s) return true;
     }
-    dragRetarget(e.pos, e.mods);
+    dragRetarget({&w, e.pos}, e.mods);
     return true;
 }
 
 bool Context::dragOwns(const Window& w, PointerType type, std::uint64_t id) const {
-    return drag_ && drag_->window == &w && drag_->type == type && drag_->id == id;
+    if (!drag_ || drag_->fromOs || drag_->type != type || drag_->id != id) return false;
+    if (drag_->origin == &w) return true;
+    // A platform that does not capture the pointer may report it to the window under it.
+    return platform_ && windowOriginOf(*platform_, w.id()).has_value() &&
+           std::find(windowPtrs_.begin(), windowPtrs_.end(), &w) != windowPtrs_.end();
 }
 
-void Context::dragRetarget(Vec2 pos, Modifiers mods) {
+Context::DragSpot Context::dragLocate(Window& from, Vec2 pos) const {
+    const DragSpot here{&from, pos};
+    if (!platform_ || (drag_ && drag_->fromOs)) return here;
+    const auto o = windowOriginOf(*platform_, from.id());
+    if (!o) return here;
+    const float k = userScale_;
+    const Vec2 screen{o->x + pos.x * k, o->y + pos.y * k};
+    std::optional<WindowId> id;
+    try {
+        id = platform_->windowAt(screen);
+    } catch (...) {
+        return here;
+    }
+    if (!id || *id == from.id()) return here;
+    const auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [&](Window* x) { return x->id() == *id; });
+    if (it == windowPtrs_.end() || (*it)->tearingDown_) return here;
+    const auto o2 = windowOriginOf(*platform_, *id);
+    if (!o2) return here;
+    return {*it, {(screen.x - o2->x) / k, (screen.y - o2->y) / k}};
+}
+
+void Context::dragShowPreview(DragSession& s) {
+    if (s.options.label.empty() && !s.options.icon) return;  // the cursor alone shows the drag
+    auto& preview = s.current->overlayPtr_->add<detail::DragPreview>(s.options.label, s.options.icon);
+    s.preview = &preview;
+    s.previewGone = preview.destroyed.connect([raw = &s] { raw->preview = nullptr; });
+    preview.follow(s.pos);
+    preview.setRefused(!s.target);
+}
+
+void Context::dragMoveTo(DragSession& s, DragSpot spot) {
+    if (spot.window != s.current) {
+        // Into another window: the preview goes with the pointer (the target is left by the
+        // caller's hit test).
+        if (detail::DragPreview* pv = std::exchange(s.preview, nullptr)) {
+            s.previewGone.disconnect();
+            pv->remove();
+        }
+        s.current = spot.window;
+        s.pos = spot.pos;
+        s.current->hideTooltip();
+        dragShowPreview(s);
+    }
+    s.pos = spot.pos;
+}
+
+void Context::dragRetarget(DragSpot spot, Modifiers mods) {
     const std::shared_ptr<DragSession> s = drag_;  // keeps data alive while user code runs
     if (!s) return;
     DispatchGuard guard(*this);
-    s->pos = pos;
+    dragMoveTo(*s, spot);
     s->mods = mods;
-    Window& w = *s->window;
+    const Vec2 pos = s->pos;
+    Window& w = *s->current;
     DragEvent ev{pos, s->data, s->source, s->options.allowed, propose(s->options.allowed, mods, appleModifiers_),
-                 s->type, mods, false};
+                 s->type, mods, s->fromOs};
     Widget* found = nullptr;
     DropAction act = DropAction::Ignore;
     for (Widget* x = w.hitTest(pos, s->type); x; x = x->parent_) {
@@ -395,7 +454,7 @@ void Context::dragRetarget(Vec2 pos, Modifiers mods) {
         s->preview->follow(pos);
         s->preview->setRefused(!s->target);
     }
-    if (s->type != PointerType::Touch && platform_) {
+    if (!s->fromOs && s->type != PointerType::Touch && platform_) {
         try {
             platform_->setCursor(s->target ? PlatformBackend::Cursor::Arrow : PlatformBackend::Cursor::NotAllowed);
         } catch (...) {
@@ -404,17 +463,29 @@ void Context::dragRetarget(Vec2 pos, Modifiers mods) {
     }
 }
 
-void Context::dragPointer(const PointerEvent& e) {
+void Context::dragPointer(Window& from, const PointerEvent& e) {
     const std::shared_ptr<DragSession> s = drag_;
     if (!s) return;
     DispatchGuard guard(*this);
+    // Where the pointer is in the origin window's coordinates (kept for when the window under
+    // it closes).
+    auto trackOrigin = [&] {
+        if (&from == s->origin) {
+            s->originPos = e.pos;
+        } else if (platform_) {
+            const auto a = windowOriginOf(*platform_, from.id());
+            const auto b = windowOriginOf(*platform_, s->origin->id());
+            if (a && b) s->originPos = e.pos + (*a - *b) * (1.0f / userScale_);
+        }
+    };
     switch (e.action) {
     case PointerAction::Move: {
-        dragRetarget(e.pos, e.mods);
+        trackOrigin();
+        dragRetarget(dragLocate(from, e.pos), e.mods);
         if (drag_ != s || s->timer != TimerId::Invalid) return;
         // Auto-scroll while the pointer rests near a ScrollArea's edge.
         bool near = false;
-        for (Widget* x = s->window->hitTest(s->pos, s->type); x && !near; x = x->parent_)
+        for (Widget* x = s->current->hitTest(s->pos, s->type); x && !near; x = x->parent_)
             if (auto* a = dynamic_cast<ScrollArea*>(x)) near = nearScrollEdge(*a, s->pos);
         if (!near) return;
         s->lastStep = time_;
@@ -423,10 +494,13 @@ void Context::dragPointer(const PointerEvent& e) {
     }
     case PointerAction::Up: {
         const std::uint32_t bit = std::uint32_t{1} << (e.button < 0 ? 0 : e.button > 31 ? 31 : e.button);
-        if (s->buttons & bit) endDrag(true, true, e.pos, e.mods);
+        if (s->buttons & bit) {
+            trackOrigin();
+            endDrag(true, true, dragLocate(from, e.pos), e.mods);
+        }
         return;
     }
-    case PointerAction::Cancel: endDrag(false, true, e.pos, e.mods); return;
+    case PointerAction::Cancel: endDrag(false, true, {s->current, s->pos}, e.mods); return;
     case PointerAction::Down:  // another button of the same pointer: ignored
     case PointerAction::Leave: return;
     }
@@ -439,35 +513,36 @@ void Context::dragAutoScrollStep() {
     const double dt = std::clamp(time_ - s->lastStep, 0.0, kMaxAutoScrollStep);
     s->lastStep = time_;
     bool moved = false;
-    for (Widget* x = s->window->hitTest(s->pos, s->type); x && !moved; x = x->parent_)
+    for (Widget* x = s->current->hitTest(s->pos, s->type); x && !moved; x = x->parent_)
         if (auto* a = dynamic_cast<ScrollArea*>(x); a && nearScrollEdge(*a, s->pos))
             moved = a->autoScroll(s->pos, static_cast<float>(dt));
     if (!moved) return;  // at the content's end, or the pointer left the edge: the steps stop
-    dragRetarget(s->pos, s->mods);  // the content moved under the pointer
+    dragRetarget({s->current, s->pos}, s->mods);  // the content moved under the pointer
     if (drag_ != s || s->timer != TimerId::Invalid) return;
     s->timer = addTimer(kAutoScrollFrame, [this] { dragAutoScrollStep(); });
 }
 
 bool Context::dragKey(const KeyEvent& k) {
     const std::shared_ptr<DragSession> s = drag_;
-    if (!s || s->ending) return false;
+    // The OS owns an OS drag: its keys are not the app's to read.
+    if (!s || s->ending || s->fromOs) return false;
     if (k.down && !k.repeat && k.key == Key::Escape) {
         cancelDrag();
         return true;
     }
-    if (!sameMods(k.mods, s->mods)) dragRetarget(s->pos, k.mods);
+    if (!sameMods(k.mods, s->mods)) dragRetarget({s->current, s->pos}, k.mods);
     return false;
 }
 
 void Context::cancelDrag() {
     if (!drag_ || drag_->ending) return;
-    endDrag(false, false, drag_->pos, drag_->mods);
+    endDrag(false, false, {drag_->current, drag_->pos}, drag_->mods);
 }
 
 // Pointer Cancel and cancelDrag share the cancel path; a pointer Up (dropIt) drops. After a
 // cancel by key or code the pointer's dropped capture stays, so the rest of its gesture is
 // ignored; a pointer that ended (Up or Cancel) leaves no entry.
-void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) {
+void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers mods) {
     const std::shared_ptr<DragSession> s = drag_;
     if (!s || s->ending) return;
     DispatchGuard guard(*this);
@@ -475,11 +550,12 @@ void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) 
     DropAction result = DropAction::Ignore;
     if (dropIt) {
         // Asked again where the release is, or when the target can no longer take it (hidden,
-        // disabled or awaiting removal since the last Move).
-        if (pos.x != s->pos.x || pos.y != s->pos.y || !sameMods(mods, s->mods) ||
-            (s->target && !dragTargetable(*s->target, s->window, true))) {
+        // disabled or awaiting removal since the last Move). An OS drop always is: its data was
+        // only filled in since.
+        if (s->fromOs || spot.window != s->current || spot.pos.x != s->pos.x || spot.pos.y != s->pos.y ||
+            !sameMods(mods, s->mods) || (s->target && !dragTargetable(*s->target, s->current, true))) {
             try {
-                dragRetarget(pos, mods);
+                dragRetarget(spot, mods);
             } catch (...) {
                 err = std::current_exception();
             }
@@ -501,8 +577,9 @@ void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) 
             }
         } else if (s->target && s->action != DropAction::Ignore) {
             Widget* const t = s->target;
-            const DragEvent ev{s->pos, s->data, s->source, s->options.allowed,
-                               propose(s->options.allowed, s->mods, appleModifiers_), s->type, s->mods, false};
+            const DragEvent ev{s->pos,  s->data, s->source, s->options.allowed,
+                               propose(s->options.allowed, s->mods, appleModifiers_),
+                               s->type, s->mods, s->fromOs};
             try {
                 if (t->drop(ev, s->action)) result = s->action;
             } catch (...) {
@@ -530,13 +607,17 @@ void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) 
         s->previewGone.disconnect();
         pv->remove();
     }
-    Window& w = *s->window;
+    // An OS drag has no capture, hover or cursor of ours to restore.
     const Window::PointerKey key{s->type, s->id};
-    if (auto cap = w.findCapture(key); cap != w.captures_.end() && !cap->widget) {
-        if (pointerEnded) w.captures_.erase(cap);
-        else if (s->type != PointerType::Touch) w.rehoverOnRelease_ = key;
+    if (Window& o = *s->origin; !s->fromOs) {
+        if (auto cap = o.findCapture(key); cap != o.captures_.end() && !cap->widget) {
+            if (pointerEnded) o.captures_.erase(cap);
+            else if (s->type != PointerType::Touch) o.rehoverOnRelease_ = key;
+        }
     }
-    if (s->type != PointerType::Touch) {
+    if (!s->fromOs && s->type != PointerType::Touch) {
+        // The hover goes to what is under the pointer, in the window it is over.
+        Window& w = *s->current;
         if (w.mayHover(key)) {
             Widget* h = w.hitTest(s->pos, s->type);
             w.setHover(h && h->enabled() ? h : nullptr, key);
@@ -562,6 +643,57 @@ void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) 
     if (err) std::rethrow_exception(err);
 }
 
+// An OS drag (drag_drop.hpp): Begin starts a session with no source and no pointer capture
+// (Copy only, empty data), Move asks the targets, File and Text fill the data, Complete asks
+// again with it and drops, or cancels when nothing was dropped (the drag left the window).
+// Events of another window than the session's, and every OS event during an in-app drag, are
+// ignored; a Begin in another window replaces an OS drag that never completed.
+void Context::dragOs(Window& w, const OsDropEvent& e) {
+    const std::shared_ptr<DragSession> cur = drag_;
+    if (e.action == OsDropAction::Begin) {
+        if (cur && (!cur->fromOs || cur->origin == &w || cur->ending)) return;
+        if (tearingDown_ || w.tearingDown_) return;
+        DispatchGuard guard(*this);
+        if (cur) {
+            endDrag(false, false, {cur->current, cur->pos}, cur->mods);
+            if (drag_) return;  // a hook started another drag
+        }
+        auto s = std::make_shared<DragSession>();
+        s->origin = s->current = &w;
+        s->fromOs = true;
+        s->options.allowed = static_cast<std::uint8_t>(DropAction::Copy);
+        s->downPos = s->pos = s->originPos = e.pos;  // not asked until a Move: Begin's position is unknown
+        s->downTime = time_;
+        drag_ = std::move(s);
+        return;
+    }
+    if (!cur || !cur->fromOs || cur->origin != &w || cur->ending) return;
+    DispatchGuard guard(*this);
+    switch (e.action) {
+    case OsDropAction::Begin: return;
+    case OsDropAction::Move:
+        cur->osPlaced = true;
+        dragRetarget({&w, e.pos}, cur->mods);
+        return;
+    case OsDropAction::File:
+    case OsDropAction::Text:
+        // A File or Text before any Move gives the position (a host may send no Moves).
+        if (!cur->osPlaced) cur->pos = e.pos;
+        if (e.action == OsDropAction::File) {
+            cur->data.addFile(e.data);
+        } else {
+            // Several texts in one drop are joined, one per line.
+            const auto had = cur->data.text(kTextFormat);
+            cur->data.setText(std::string(kTextFormat), had ? std::string(*had) + "\n" + e.data : e.data);
+        }
+        return;
+    case OsDropAction::Complete:
+        if (cur->data.formats().empty()) endDrag(false, false, {cur->current, cur->pos}, cur->mods);
+        else endDrag(true, false, {cur->current, cur->pos}, cur->mods);
+        return;
+    }
+}
+
 void Context::dropDragSilently() {
     dragPress_.reset();
     const std::shared_ptr<DragSession> s = std::move(drag_);
@@ -574,9 +706,20 @@ void Context::dropDragSilently() {
 
 void Context::dragWindowGone(Window& w) {
     if (dragPress_ && dragPress_->window == &w) dragPress_.reset();
-    if (!drag_ || drag_->window != &w) return;
-    if (tearingDown_) dropDragSilently();
-    else endDrag(false, true, drag_->pos, drag_->mods);
+    const std::shared_ptr<DragSession> s = drag_;
+    if (!s || (s->origin != &w && s->current != &w)) return;
+    if (tearingDown_) {
+        dropDragSilently();
+    } else if (s->origin == &w) {
+        endDrag(false, true, {s->current, s->pos}, s->mods);
+    } else {
+        // Only the window under the pointer closes: its target is forgotten (it dies with the
+        // window, so it is not told) and the drag goes on from its own window.
+        s->targetGone.disconnect();
+        s->target = nullptr;
+        s->action = DropAction::Ignore;
+        dragRetarget({s->origin, s->originPos}, s->mods);
+    }
 }
 
 void Context::dragForget(const Widget& w) {

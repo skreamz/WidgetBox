@@ -228,6 +228,23 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
       return make(e.key.windowID, [&](const WindowInfo&) {
         return Event{KeyEvent{keyFromSdl(e.key.key), e.key.down, e.key.repeat, modsFromSdl(e.key.mod)}};
       });
+    case SDL_EVENT_DROP_BEGIN:
+    case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_FILE:
+    case SDL_EVENT_DROP_TEXT:
+    case SDL_EVENT_DROP_COMPLETE: {
+      // windowID 0 is an app-level open request (a file opened from the macOS Dock or Finder),
+      // not a drop on a window: not translated.
+      if (e.drop.windowID == 0) return std::nullopt;
+      const OsDropAction a = e.type == SDL_EVENT_DROP_BEGIN      ? OsDropAction::Begin
+                             : e.type == SDL_EVENT_DROP_POSITION ? OsDropAction::Move
+                             : e.type == SDL_EVENT_DROP_FILE     ? OsDropAction::File
+                             : e.type == SDL_EVENT_DROP_TEXT     ? OsDropAction::Text
+                                                                 : OsDropAction::Complete;
+      return make(e.drop.windowID, [&](const WindowInfo& w) {
+        return Event{OsDropEvent{a, scaled(e.drop.x, e.drop.y, w.toLogical), e.drop.data ? e.drop.data : ""}};
+      });
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP: {
       const auto b = gamepadButtonFromSdl(e.gbutton.button);

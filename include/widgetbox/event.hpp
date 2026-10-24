@@ -76,6 +76,24 @@ struct GamepadEvent {
 
 struct ScrollEvent { Vec2 pos; Vec2 delta; };
 
-using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent, TextEditingEvent>;
+// Files or text dragged in from another application (SDL's drop events). Begin starts the OS
+// drag, Move reports the pointer over the window, File and Text name what is dropped (one file
+// per File event; SDL names them only at the drop), Complete ends it: with a File or Text
+// before it, a drop; without, the drag left the window. pos is window-relative like a
+// PointerEvent's (platform logical units when queued); data is the path or the text (empty for
+// Begin, Move and Complete). Window::routeEvent hands it to the drag session (drag_drop.hpp);
+// it never reaches a widget's handleEvent.
+enum class OsDropAction { Begin, Move, File, Text, Complete };
+
+struct OsDropEvent {
+    OsDropAction action;
+    Vec2 pos;
+    std::string data;
+};
+
+// Code that std::visits an Event exhaustively must handle every alternative (OsDropEvent came
+// in Layer 2b-2).
+using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent, TextEditingEvent,
+                           OsDropEvent>;
 
 }  // namespace wb
