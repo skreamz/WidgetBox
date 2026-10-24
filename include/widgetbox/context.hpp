@@ -125,6 +125,10 @@ public:
     // cancels a pending timer, and so does destroying the window. Touch never shows tooltips.
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
+    // Click counting for pointers the platform does not count: the slop (layout units) between
+    // two Downs, for mouse and pen and for touch.
+    static constexpr float kDoubleClickSlop = 4;
+    static constexpr float kDoubleClickTouchSlop = 16;
 
     // The modal stack (Dialog uses it). While a modal is set, input is limited to the modal
     // region: the topmost modal's subtree plus the overlay children stacked after the overlay
@@ -225,6 +229,9 @@ private:
     };
     void routeEvent(const Event& e);
     void routePointer(const PointerEvent& e);
+    // The Down's click count: the platform's, else this window's (continuing the last Down of the
+    // same pointer and button inside the interval and slop).
+    int countClick(const PointerEvent& e);
 
     // Tooltips (popup.cpp).
     // Hides the tooltip (without emitting closed) and cancels the pending timer. Runs no user
@@ -350,6 +357,14 @@ private:
     Widget* tooltipSource_ = nullptr;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
+    struct LastDown {
+        PointerKey key;
+        double time;
+        Vec2 pos;
+        int button;
+        int count;
+    };
+    std::vector<LastDown> lastDowns_;
     // Nesting depth of routePointer (Widget::capturePointer works only inside it).
     int pointerRouting_ = 0;
     Widget* focused_ = nullptr;
@@ -410,6 +425,13 @@ public:
 
     // The sum of the finite, positive dt values passed to update().
     double time() const { return time_; }
+
+    // The longest gap between two Downs that count as a double click (default 0.5 s). A NaN or
+    // negative value is ignored.
+    double doubleClickInterval() const { return doubleClickInterval_; }
+    void setDoubleClickInterval(double seconds) {
+        if (seconds >= 0) doubleClickInterval_ = seconds;  // false for NaN
+    }
     // Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
     // dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     // Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
@@ -616,6 +638,7 @@ private:
     std::vector<Timer> timers_;
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
+    double doubleClickInterval_ = 0.5;
     std::vector<std::pair<WindowId, Event>> eventQueue_;
     int dispatchDepth_ = 0;
     bool flushing_ = false;

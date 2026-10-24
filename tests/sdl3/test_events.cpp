@@ -565,3 +565,16 @@ TEST_CASE("sdl3: keyFromSdl maps letters, digits, function keys and punctuation"
   CHECK(sdl3::keyFromSdl(SDLK_A) == Key::A);
   CHECK(sdl3::keyFromSdl(SDLK_AC_BACK) == Key::Back);
 }
+
+TEST_CASE("mouse button clicks and modifiers are translated") {
+  SDL_SetModState(SDL_KMOD_LSHIFT);
+  SDL_Event e = mouseButton(SDL_EVENT_MOUSE_BUTTON_DOWN, 1, 10, 20);
+  e.button.clicks = 2;
+  PointerEvent p = pointer(sdl3::translateEvent(e, lookup));
+  SDL_SetModState(SDL_KMOD_NONE);
+  CHECK(p.clicks == 2);
+  CHECK(p.mods.shift);
+  CHECK_FALSE(p.mods.ctrl);
+  PointerEvent q = pointer(sdl3::translateEvent(e, lookup));
+  CHECK_FALSE(q.mods.shift);
+}

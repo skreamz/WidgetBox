@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <string>
@@ -998,4 +999,110 @@ TEST_CASE("a user scale change keeps the hover under the resting mouse") {
     ctx.update(0);
     CHECK(has(top, wb::Hovered));
     CHECK_FALSE(has(below, wb::Hovered));
+}
+
+namespace {
+
+// Records each Down's click count and modifiers.
+struct ClickProbe : wb::Widget {
+    std::vector<int> clicks;
+    std::vector<wb::Modifiers> mods;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* p = std::get_if<wb::PointerEvent>(&e); p && p->action == wb::PointerAction::Down) {
+            clicks.push_back(p->clicks);
+            mods.push_back(p->mods);
+        }
+        return false;
+    }
+};
+
+// Queues a Down and an Up, routed by an update whose dt is the gap before them.
+void tap(wb::Context& c, wb::Window& w, double gap, wb::Vec2 p, int button = 0,
+         wb::PointerType t = wb::PointerType::Mouse, int platformClicks = 0, std::uint64_t id = 0) {
+    c.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, t, p, button, id, platformClicks});
+    c.update(gap);
+    c.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, t, p, button, id});
+    c.update(0);
+}
+
+}  // namespace
+
+TEST_CASE("a second Down within the interval and slop counts two") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    tap(ctx, w, 0, {10, 10});
+    tap(ctx, w, 0.2, {12, 11});
+    CHECK(p.clicks == std::vector{1, 2});
+    tap(ctx, w, 0.2, {12, 11});
+    CHECK(p.clicks == std::vector{1, 2, 3});
+}
+
+TEST_CASE("after the interval the count restarts") {
+    {
+        wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+        auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+        ctx.update(0);
+        tap(ctx, w, 0, {10, 10});
+        tap(ctx, w, 0.6, {10, 10});
+        CHECK(p.clicks == std::vector{1, 1});
+    }
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.setDoubleClickInterval(1.0);
+    CHECK(ctx.doubleClickInterval() == 1.0);
+    ctx.setDoubleClickInterval(-1);
+    ctx.setDoubleClickInterval(std::nan(""));
+    CHECK(ctx.doubleClickInterval() == 1.0);
+    ctx.update(0);
+    tap(ctx, w, 0, {10, 10});
+    tap(ctx, w, 0.6, {10, 10});
+    CHECK(p.clicks == std::vector{1, 2});
+}
+
+TEST_CASE("the default double-click interval is half a second") {
+    wb::Context ctx;
+    CHECK(ctx.doubleClickInterval() == 0.5);
+}
+
+TEST_CASE("a Down outside the slop restarts the count") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    tap(ctx, w, 0, {10, 10});
+    tap(ctx, w, 0.1, {15, 10});
+    CHECK(p.clicks == std::vector{1, 1});
+    tap(ctx, w, 0, {50, 50}, 0, wb::PointerType::Touch);
+    tap(ctx, w, 0.1, {62, 50}, 0, wb::PointerType::Touch);
+    CHECK(p.clicks == std::vector{1, 1, 1, 2});
+}
+
+TEST_CASE("another button restarts the count") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    tap(ctx, w, 0, {10, 10}, 0);
+    tap(ctx, w, 0.1, {10, 10}, 1);
+    CHECK(p.clicks == std::vector{1, 1});
+}
+
+TEST_CASE("a count from the platform is kept") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    tap(ctx, w, 0, {10, 10}, 0, wb::PointerType::Mouse, 3);
+    tap(ctx, w, 0.1, {10, 10});
+    CHECK(p.clicks == std::vector{3, 4});
+}
+
+TEST_CASE("modifiers reach the widget") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    wb::PointerEvent e{wb::PointerAction::Down, wb::PointerType::Mouse, {5, 5}, 0, 0, 0, {.shift = true}};
+    ctx.queueEvent(w.id(), e);
+    ctx.update(0);
+    REQUIRE(p.mods.size() == 1);
+    CHECK(p.mods[0].shift);
+    CHECK_FALSE(p.mods[0].ctrl);
 }

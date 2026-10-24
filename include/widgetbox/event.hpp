@@ -21,12 +21,18 @@ enum class PointerAction { Down, Up, Move, Cancel, Leave };
 
 // pos is window-relative: platform logical units when queued, layout units (divided by
 // userScale) when a widget's handleEvent sees it.
+struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
+
 struct PointerEvent {
     PointerAction action;
     PointerType type = PointerType::Mouse;
     Vec2 pos;
     int button = 0;
     std::uint64_t pointerId = 0;
+    // On a Down: 1 single, 2 double, ... Queued as 0 it means "not counted": the window counts
+    // (Context::doubleClickInterval) before dispatch. A platform count (> 0) is kept.
+    int clicks = 0;
+    Modifiers mods{};  // the keyboard modifiers at the event
 };
 
 enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End,
@@ -39,7 +45,6 @@ enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home
                  Comma, Period, Slash, Grave,
                  Menu /* the context-menu key */ };
 
-struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
 
 struct KeyEvent {
     Key key;

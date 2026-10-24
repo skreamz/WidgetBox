@@ -340,7 +340,31 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
     return false;
 }
 
-void Window::routePointer(const PointerEvent& e) {
+int Window::countClick(const PointerEvent& e) {
+    const PointerKey key{e.type, e.pointerId};
+    const double now = ctx_->time();
+    const double interval = ctx_->doubleClickInterval();
+    // Forget Downs too old to continue (touch ids are per finger, so this keeps the list short).
+    std::erase_if(lastDowns_, [&](const LastDown& d) { return now - d.time > interval; });
+    auto it = std::find_if(lastDowns_.begin(), lastDowns_.end(),
+                           [&](const LastDown& d) { return d.key == key; });
+    int count = 1;
+    if (e.clicks > 0) {
+        count = e.clicks;
+    } else if (it != lastDowns_.end() && it->button == e.button) {
+        const float slop = e.type == PointerType::Touch ? kDoubleClickTouchSlop : kDoubleClickSlop;
+        const Vec2 d = e.pos - it->pos;
+        if (d.x * d.x + d.y * d.y <= slop * slop) count = it->count + 1;
+    }
+    const LastDown rec{key, now, e.pos, e.button, count};
+    if (it != lastDowns_.end()) *it = rec;
+    else lastDowns_.push_back(rec);
+    return count;
+}
+
+void Window::routePointer(const PointerEvent& in) {
+    PointerEvent e = in;
+    if (e.action == PointerAction::Down) e.clicks = countClick(e);
     struct Routing {
         int& depth;
         explicit Routing(int& d) : depth(d) { ++depth; }
