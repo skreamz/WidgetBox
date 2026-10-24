@@ -6,6 +6,7 @@
 #include <tuple>
 #include <vector>
 
+#include "test_support.hpp"
 #include "widgetbox/item_model.hpp"
 
 namespace {
@@ -241,13 +242,98 @@ TEST_CASE("adding under an unknown parent throws invalid_argument") {
     CHECK(l.log.empty());
 }
 
-TEST_CASE("a 100000-child node adds and looks up without scanning") {
+TEST_CASE("TreeStore indexOf renumbers lazily and at most once per change") {
     wb::TreeStore t;
     const ItemKey p = t.add(kRootItem, "p");
-    ItemKey last = 0;
-    for (int i = 0; i < 100000; ++i) last = t.add(p, "c");
-    CHECK(t.indexOf(last) == 99999);
-    CHECK(t.parentOf(last) == p);
+    constexpr int kN = 100000;
+    std::vector<ItemKey> ids;
+    ids.reserve(kN);
+    for (int i = 0; i < kN; ++i) {
+        ids.push_back(t.add(p, "c"));
+        if (i % 1000 == 0) CHECK(t.indexOf(ids.back()) == static_cast<std::size_t>(i));
+    }
+    // Pure appends never invalidate an index: nothing was renumbered.
+    CHECK(wb::TestAccess::renumbered(t) == 0);
+    t.add(p, "front", std::nullopt, 0);
+    // One insert at the front, then every lookup: a single renumbering pass, not one per query.
+    for (int i = 0; i < kN; ++i) CHECK(t.indexOf(ids[static_cast<std::size_t>(i)]) == static_cast<std::size_t>(i) + 1);
+    CHECK(wb::TestAccess::renumbered(t) <= static_cast<std::size_t>(kN) + 1);
+    CHECK(t.parentOf(ids.back()) == p);
     t.remove(p);
     CHECK(t.size() == 0);
+}
+
+TEST_CASE("a handler that removes the moving item during move leaves a consistent store") {
+    wb::TreeStore t;
+    const ItemKey a = t.add(kRootItem, "a");
+    const ItemKey x = t.add(a, "x");
+    const ItemKey y = t.add(a, "y");
+    const ItemKey b = t.add(kRootItem, "b");
+    const ItemKey sub = t.add(x, "sub");
+    ScopedConnection c = t.childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) { t.remove(x); });
+    TreeLog l(t);
+    CHECK_FALSE(t.move(x, b, 0));
+    CHECK_FALSE(t.contains(x));
+    CHECK_FALSE(t.contains(sub));
+    CHECK(t.childCount(a) == 1);
+    CHECK(t.indexOf(y) == 0);
+    CHECK(t.childCount(b) == 0);
+    CHECK(t.size() == 3);
+    // Only the move's own removal was signalled; the handler's remove of a detached item is silent.
+    CHECK(l.log == Log{{"rem", a, 0, 1}});
+}
+
+TEST_CASE("a handler that removes the target parent during move drops the item") {
+    wb::TreeStore t;
+    const ItemKey a = t.add(kRootItem, "a");
+    const ItemKey x = t.add(a, "x");
+    const ItemKey b = t.add(kRootItem, "b");
+    bool once = false;
+    ScopedConnection c = t.childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) {
+        if (!once) { once = true; t.remove(b); }
+    });
+    CHECK_FALSE(t.move(x, b, 0));
+    CHECK_FALSE(t.contains(x));
+    CHECK_FALSE(t.contains(b));
+    CHECK(t.childCount(a) == 0);
+    CHECK(t.childCount(kRootItem) == 1);
+    CHECK(t.size() == 1);
+}
+
+TEST_CASE("a handler that adds a sibling under the old parent keeps indices correct") {
+    wb::TreeStore t;
+    const ItemKey a = t.add(kRootItem, "a");
+    const ItemKey c0 = t.add(a, "c0");
+    const ItemKey x = t.add(a, "x");
+    const ItemKey c2 = t.add(a, "c2");
+    const ItemKey b = t.add(kRootItem, "b");
+    ItemKey added = 0;
+    bool once = false;
+    ScopedConnection c = t.childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) {
+        if (!once) { once = true; added = t.add(a, "new", std::nullopt, 0); }
+    });
+    CHECK(t.move(x, b, 0));
+    CHECK(t.childCount(a) == 3);
+    CHECK(t.child(a, 0) == added);
+    CHECK(t.indexOf(added) == 0);
+    CHECK(t.indexOf(c0) == 1);
+    CHECK(t.indexOf(c2) == 2);
+    CHECK(t.parentOf(x) == b);
+    CHECK(t.indexOf(x) == 0);
+}
+
+TEST_CASE("a throwing childrenRemoved handler still attaches the moved item") {
+    wb::TreeStore t;
+    const ItemKey a = t.add(kRootItem, "a");
+    const ItemKey x = t.add(a, "x");
+    const ItemKey b = t.add(kRootItem, "b");
+    ScopedConnection c = t.childrenRemoved.connect([](ItemKey, std::size_t, std::size_t) { throw std::runtime_error("boom"); });
+    bool inserted = false;
+    ScopedConnection d = t.childrenInserted.connect([&](ItemKey, std::size_t, std::size_t) { inserted = true; });
+    CHECK_THROWS_AS(t.move(x, b, 0), std::runtime_error);
+    CHECK(t.parentOf(x) == b);
+    CHECK(t.indexOf(x) == 0);
+    CHECK(t.childCount(a) == 0);
+    CHECK_FALSE(inserted);
+    CHECK(t.size() == 3);
 }

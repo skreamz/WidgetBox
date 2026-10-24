@@ -5,6 +5,7 @@
 #include <limits>
 #include <numeric>
 #include <random>
+#include <set>
 #include <vector>
 
 #include "widgetbox/item_selection.hpp"
@@ -192,4 +193,59 @@ TEST_CASE("selections compare equal by their ranges") {
     CHECK(a == b);
     b.toggle(9);
     CHECK_FALSE(a == b);
+}
+
+TEST_CASE("randomised operations match a std::set reference") {
+    std::mt19937_64 rng(12345);
+    ItemSelection s;
+    std::set<std::uint64_t> ref;
+    constexpr std::uint64_t kSpan = 200;
+    auto key = [&] { return rng() % kSpan; };
+    for (int step = 0; step < 4000; ++step) {
+        const std::uint64_t a = key(), b = key();
+        const std::uint64_t lo = std::min(a, b), hi = std::max(a, b);
+        switch (rng() % 5) {
+        case 0:
+            s.add(a, b);
+            for (auto k = lo; k <= hi; ++k) ref.insert(k);
+            break;
+        case 1:
+            s.remove(a, b);
+            for (auto k = lo; k <= hi; ++k) ref.erase(k);
+            break;
+        case 2:
+            s.toggle(a);
+            if (!ref.erase(a)) ref.insert(a);
+            break;
+        case 3: {
+            const std::uint64_t n = rng() % 5;
+            s.shiftInserted(a, n);
+            std::set<std::uint64_t> next;
+            for (auto k : ref) next.insert(k >= a ? k + n : k);
+            ref = std::move(next);
+            break;
+        }
+        default: {
+            const std::uint64_t n = rng() % 5;
+            s.shiftRemoved(a, n);
+            std::set<std::uint64_t> next;
+            for (auto k : ref) {
+                if (k < a) next.insert(k);
+                else if (k >= a + n) next.insert(k - n);
+            }
+            ref = std::move(next);
+            break;
+        }
+        }
+        // Ranges are sorted, disjoint and non-adjacent.
+        for (std::size_t i = 0; i < s.ranges().size(); ++i) {
+            const auto r = s.ranges()[i];
+            REQUIRE(r.first <= r.last);
+            if (i > 0) REQUIRE(s.ranges()[i - 1].last + 1 < r.first);
+        }
+        REQUIRE(s.count() == ref.size());
+        if (step % 20 == 0) {
+            for (std::uint64_t k = 0; k < kSpan + 12; ++k) REQUIRE(s.contains(k) == ref.contains(k));
+        }
+    }
 }

@@ -80,6 +80,13 @@ public:
 // the later siblings on the next query), and removing a subtree costs its size plus a shift of
 // the removed item's later siblings.
 //
+// Re-entrancy: handlers may mutate the store, including from childrenRemoved during move().
+// While move() is between its two signals the item is detached: contains() still holds,
+// parentOf() is kRootItem and indexOf() is 0; it may be removed, and a target removed or moved
+// into the item makes move() drop the item and return false. A handler that throws from that
+// childrenRemoved still gets the item attached at the target (no childrenInserted) before the
+// exception propagates. add() leaves the store unchanged if it throws before its signal.
+//
 // Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
 // item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
 // already gone is harmless); move returns false; parentOf and indexOf return kRootItem and 0.
@@ -118,13 +125,19 @@ private:
         mutable std::size_t index = 0;
         // children[0, validPrefix) have a correct `index`.
         mutable std::size_t validPrefix = 0;
+        bool detached = false;  // taken out of its parent by move(), not yet re-attached
     };
+    friend struct TestAccess;
+
+    bool isLive(ItemKey item) const;  // reaches the root without crossing a detached node
+    void eraseSubtree(ItemKey item);  // detaches if needed, then erases the nodes
 
     void attach(ItemKey item, ItemKey parent, std::size_t index);
     void detach(ItemKey item);
 
     std::unordered_map<ItemKey, Node> nodes_{{kRootItem, Node{}}};
     ItemKey next_ = 1;
+    mutable std::size_t renumbered_ = 0;  // nodes re-indexed by indexOf (tests)
 };
 
 }  // namespace wb

@@ -10,6 +10,7 @@
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_model.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -28,6 +29,7 @@ struct TestAccess {
     template <class... A>
     static std::size_t compactions(const Signal<A...>& s) { return s.block_->compactions; }
     static bool skipsTab(const Widget& w) { return w.skipsTab(); }
+    static std::size_t renumbered(const TreeStore& t) { return t.renumbered_; }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
