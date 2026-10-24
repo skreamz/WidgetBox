@@ -53,7 +53,7 @@
 - **Performance** (design §8 "within a frame budget"): proven by counting, as 2a-1 ruled: model and delegate calls per scroll step are bounded by the visible rows, nothing is O(row count) per frame, and the pool is bounded. Wall-clock time is not gated.
 - **Fluent helpers** (notes: uneven `onX`). The rule in Global Constraints; Task 1 sweeps the existing widgets once (`Toast::onClosed`, `Splitter::onSizesChanged`, `Splitter::onHandleMoved`, `Menu::onAboutToOpen`, `Menu::onNavigateOut`, `Menu::onClosed` re-declared). Base `Widget` signals (`destroyed`, `focused`, `blurred`) and non-widget services (`Command::changed`, `UndoStack`, `ThemeFile`, `Window::backRequested`) are outside the rule: they are connected directly.
 - **Target:** `widgetbox::core` (Global Constraints).
-- **Out of scope, recorded:** variable row heights; rubber-band selection in lists and trees (2b-2 adds it to the grid); overscroll bounce and touch long-press context menus (Layer 4); tree connector lines; drag and drop, table and grid (2b-2).
+- **Out of scope, recorded:** variable row heights; rubber-band selection in lists and trees (2b-2 adds it to the grid); overscroll bounce and touch long-press context menus (Layer 4); tree connector lines; sub-unit row precision past about 4x10^5 rows of 20 units (offsets are floats, controller ruling Task 7); drag and drop, table and grid (2b-2).
 
 ---
 
