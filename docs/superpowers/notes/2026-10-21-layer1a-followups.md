@@ -229,3 +229,8 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 - childClipRect clips all of a widget's children alike, not one child at a time, so a 2b table's sticky header must be a sibling of a clipping viewport, not a child of it. → 2b (plan)
 - The Menu key and Shift+F10 open the context menu below the focused widget; a virtualized view, where one focused widget stands for many rows, should handle those keys itself and `showAt` the row's rect. → 2b (plan)
 - Fluent signal helpers are uneven: Popup has `onClosed` and Dialog `onFinished`, but Toast `closed`, Splitter `sizesChanged` / `handleMoved` and Menu `aboutToOpen` / `navigateOut` have no `onX` helper. Decide and sweep once. → 2b
+
+### 2a-2 final re-review residuals
+- (2c) A cross-window `moveTo` aborted after an open Dialog was rejected leaves it visible but closed in the old window; hide it on that abort path.
+- (2c) A Splitter drag or `setSizes` while a stretch pane is hidden saves the visible panes' sizes, so the re-shown stretch pane can land at its minimum. Revisit with docking's maximize/restore.
+- (any) test_menu_bar.cpp hand-declares `wb::detail::routedKey()`; include the internal header instead so the return type is checked.
