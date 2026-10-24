@@ -56,44 +56,51 @@ TextCache::Entry* TextCache::find() {
     return &*it->second;
 }
 
-TextCache::Entry& TextCache::insert() {
-    lru_.push_front(Entry{key_, nullptr, {}});
+void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
+    std::size_t bytes = key_.size() + kEntryOverhead;
+    if (run)
+        bytes += (run->dst.size() + run->uv.size()) * sizeof(Rect) + run->pages.size() * sizeof(TextureId) +
+                 run->clusters.size() * sizeof(std::uint32_t);
+    lru_.push_front(Entry{key_, std::move(run), size, bytes});
     try {
-        index_.emplace(key_, lru_.begin());
+        index_.emplace(std::string_view{lru_.front().key}, lru_.begin());
     } catch (...) {
         lru_.pop_front();
         throw;
     }
+    bytes_ += bytes;
     evict();
-    return lru_.front();
 }
 
 void TextCache::evict() {
-    while (lru_.size() > capacity_) {
-        index_.erase(lru_.back().key);
+    while (!lru_.empty() && (lru_.size() > capacity_ || bytes_ > byteBudget_)) {
+        index_.erase(std::string_view{lru_.back().key});
+        bytes_ -= lru_.back().bytes;
         lru_.pop_back();
     }
 }
 
 std::shared_ptr<const GlyphRun> TextCache::shape(FontProvider& f, std::string_view utf8, std::string_view family,
                                                  float size, float scale, const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes)
+        return std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
     sync(f);
     makeKey('s', utf8, family, size, scale, o);
     if (Entry* e = find()) return e->run;
     // Shaped before inserting: a throwing provider leaves no entry behind.
     auto run = std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
-    Entry& e = insert();
-    e.run = run;
+    insert(run, {});
     return run;
 }
 
 Size TextCache::measure(FontProvider& f, std::string_view utf8, std::string_view family, float size, float scale,
                         const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes) return f.measure(utf8, family, size, scale, o);
     sync(f);
     makeKey('m', utf8, family, size, scale, o);
     if (Entry* e = find()) return e->size;
     const Size s = f.measure(utf8, family, size, scale, o);
-    insert().size = s;
+    insert(nullptr, s);
     return s;
 }
 
@@ -102,9 +109,15 @@ void TextCache::setCapacity(std::size_t n) {
     evict();
 }
 
+void TextCache::setByteBudget(std::size_t bytes) {
+    byteBudget_ = bytes;
+    evict();
+}
+
 void TextCache::clear() {
     index_.clear();
     lru_.clear();
+    bytes_ = 0;
     provider_ = nullptr;
     atlasGeneration_ = 0;
     fontsGeneration_ = 0;

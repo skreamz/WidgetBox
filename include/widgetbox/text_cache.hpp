@@ -16,15 +16,28 @@ namespace wb {
 /// A least-recently-used cache of FontProvider::shape and FontProvider::measure results.
 /// An entry is keyed on its kind (shape or measure), the text, the family, the bit patterns of
 /// `size`, `scale` and `opts.maxWidth`, and `opts.wrap` and `opts.elide`. Shape and measure
-/// entries share one LRU of `capacity()` entries.
-/// Every shape() and measure() call first compares the provider and its atlasGeneration() and
-/// fontsGeneration() with those the entries were made with, and clears the cache when any
-/// differs, so a cached GlyphRun never refers to recycled glyph data. clear() also forgets the
-/// provider (Context::setFontProvider calls it: a new provider may reuse the old one's address).
+/// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
+/// insertion, least recently used entries are evicted until both hold. An entry's bytes are
+/// estimated as its key (about the text and family lengths plus 18), plus for a shape entry the
+/// glyph records (two Rects, a TextureId and a cluster per glyph), plus kEntryOverhead.
+/// Text longer than kMaxCachedTextBytes bytes is never cached: shape() and measure() call the
+/// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
+/// with one copy per keystroke). Such a call counts as neither a hit nor a miss.
+/// Every other shape() and measure() call first compares the provider's address and its
+/// atlasGeneration() and fontsGeneration() with those the entries were made with, and clears the
+/// cache when any differs, so a cached GlyphRun never refers to recycled glyph data. Because the
+/// provider is identified by its address, a caller that destroys or replaces a provider must call
+/// clear() before using the cache with the replacement: a new provider at the same address with
+/// the same generations would otherwise be served the old one's entries. clear() forgets the
+/// provider (Context::setFontProvider calls it for the Context's cache).
 /// The cache counts a lookup that finds an entry as a hit and one that calls the provider as a
 /// miss. Not thread-safe: use it from the UI thread, like the provider.
 class TextCache {
 public:
+    static constexpr std::size_t kDefaultByteBudget = 16u * 1024 * 1024;
+    static constexpr std::size_t kMaxCachedTextBytes = 2048;
+    static constexpr std::size_t kEntryOverhead = 128;  // list node, index slot, Entry, GlyphRun
+
     explicit TextCache(std::size_t capacity = 4096);
 
     /// The cached f.shape(utf8, family, size, scale, o), shaping on a miss. Never null. The run
@@ -40,6 +53,12 @@ public:
     /// Sets the entry limit (0 means 1), evicting the least recently used entries above it.
     void setCapacity(std::size_t n);
     std::size_t capacity() const { return capacity_; }
+    /// Sets the byte limit (see above), evicting the least recently used entries above it. An
+    /// entry larger than the budget on its own is returned but not kept.
+    void setByteBudget(std::size_t bytes);
+    std::size_t byteBudget() const { return byteBudget_; }
+    /// The estimated bytes the entries hold.
+    std::size_t bytes() const { return bytes_; }
     /// The number of entries held.
     std::size_t size() const { return lru_.size(); }
     /// Drops every entry and forgets the provider. hits() and misses() are kept.
@@ -52,6 +71,7 @@ private:
         std::string key;
         std::shared_ptr<const GlyphRun> run;  // shape entries
         Size size{};                          // measure entries
+        std::size_t bytes = 0;                // the estimate counted in bytes_
     };
     using List = std::list<Entry>;
 
@@ -62,13 +82,17 @@ private:
                  const TextOptions& o);
     // The entry for key_, moved to the front, or null (a miss).
     Entry* find();
-    // Inserts a new entry for key_ at the front, evicting above capacity.
-    Entry& insert();
+    // Inserts a new entry for key_ at the front with its run or size, then evicts until both
+    // limits hold (possibly evicting the new entry itself).
+    void insert(std::shared_ptr<const GlyphRun> run, Size size);
     void evict();
 
     std::size_t capacity_;
+    std::size_t byteBudget_ = kDefaultByteBudget;
+    std::size_t bytes_ = 0;
     List lru_;  // most recently used first
-    std::unordered_map<std::string, List::iterator> index_;
+    // Keyed on a view of the entry's own key: list nodes never move, so the text is stored once.
+    std::unordered_map<std::string_view, List::iterator> index_;
     std::string key_;  // scratch, reused across lookups
     const FontProvider* provider_ = nullptr;
     std::uint64_t atlasGeneration_ = 0;

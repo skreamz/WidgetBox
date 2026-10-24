@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -8,6 +9,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/text_cache.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -126,10 +128,16 @@ TEST_CASE("a returned run stays valid after eviction") {
     REQUIRE(a);
     const std::size_t n = a->dst.size();
     REQUIRE(n == 3);
+    const wb::Rect first = a->dst[0];
+    REQUIRE(first.w > 0);
     c.shape(f, "xy", "", 10, 1, {});
     c.shape(f, "abc", "", 10, 1, {});
     CHECK(c.misses() == 3);
     CHECK(a->dst.size() == n);
+    CHECK(a->dst[0].x == first.x);
+    CHECK(a->dst[0].y == first.y);
+    CHECK(a->dst[0].w == first.w);
+    CHECK(a->dst[0].h == first.h);
 }
 
 TEST_CASE("different options, sizes or scales are different entries") {
@@ -173,4 +181,96 @@ TEST_CASE("relayout measures text through the cache") {
     t.ctx.setUserScale(1);
     t.ctx.update(0);
     CHECK(t.font->measures == measures);
+}
+
+TEST_CASE("the byte budget evicts the least recently used entries") {
+    CountingFont f;
+    wb::TextCache c;
+    CHECK(c.byteBudget() == wb::TextCache::kDefaultByteBudget);
+    CHECK(wb::TextCache::kDefaultByteBudget == 16u * 1024 * 1024);
+    c.shape(f, std::string(100, 'a'), "", 10, 1, {});
+    const std::size_t one = c.bytes();
+    REQUIRE(one > 100);
+    // Room for two such entries, not three.
+    c.setByteBudget(2 * one + one / 2);
+    CHECK(c.byteBudget() == 2 * one + one / 2);
+    c.shape(f, std::string(100, 'b'), "", 10, 1, {});
+    c.shape(f, std::string(100, 'c'), "", 10, 1, {});
+    CHECK(c.size() == 2);
+    CHECK(c.bytes() <= c.byteBudget());
+    c.shape(f, std::string(100, 'a'), "", 10, 1, {});  // evicted first
+    CHECK(c.misses() == 4);
+    CHECK(c.hits() == 0);
+    // Lowering the budget evicts at once.
+    c.setByteBudget(one);
+    CHECK(c.size() == 1);
+    CHECK(c.bytes() <= one);
+    c.clear();
+    CHECK(c.bytes() == 0);
+}
+
+TEST_CASE("an entry larger than the byte budget is returned but not kept") {
+    CountingFont f;
+    wb::TextCache c;
+    c.setByteBudget(1);
+    const auto run = c.shape(f, "abc", "", 10, 1, {});
+    REQUIRE(run);
+    CHECK(run->dst.size() == 3);
+    CHECK(c.size() == 0);
+    CHECK(c.bytes() == 0);
+}
+
+TEST_CASE("long text is not cached") {
+    CountingFont f;
+    wb::TextCache c;
+    const std::string text(3000, 'x');
+    const auto a = c.shape(f, text, "", 10, 1, {});
+    const auto b = c.shape(f, text, "", 10, 1, {});
+    CHECK(f.shapes == 2);
+    REQUIRE(a);
+    REQUIRE(b);
+    CHECK(a->dst.size() == 3000);
+    c.measure(f, text, "", 10, 1, {});
+    c.measure(f, text, "", 10, 1, {});
+    CHECK(f.measures == 2);
+    CHECK(c.size() == 0);
+    // At the limit it is still cached.
+    const std::string limit(wb::TextCache::kMaxCachedTextBytes, 'y');
+    CHECK(wb::TextCache::kMaxCachedTextBytes == 2048);
+    c.shape(f, limit, "", 10, 1, {});
+    c.shape(f, limit, "", 10, 1, {});
+    CHECK(f.shapes == 3);
+}
+
+TEST_CASE("bytes stay bounded under a typing loop") {
+    CountingFont f;
+    wb::TextCache c;
+    c.setByteBudget(1024 * 1024);
+    std::string text(1000, 'k');
+    std::size_t peak = 0;
+    for (int i = 0; i < 1000; ++i) {
+        text.push_back(static_cast<char>('a' + i % 26));
+        c.shape(f, text, "", 14, 2, {});
+        c.measure(f, text, "", 14, 2, {});
+        peak = std::max(peak, c.bytes());
+    }
+    CHECK(peak <= c.byteBudget());
+    CHECK(c.size() < 100);  // the byte budget, not the 4096 entry cap, is what bounds it
+}
+
+TEST_CASE("a TextField paints its text through the cache") {
+    wb::Context ctx;
+    CountingFont* font = Labels::install(ctx);
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& tf = win.root().add<wb::Column>().add<wb::TextField>("hello");
+    ctx.update(0);
+    const int before = font->shapes;
+    ctx.paintWindow(win);
+    ctx.paintWindow(win);
+    CHECK(font->shapes == before + 1);
+    tf.setText("hello!");
+    ctx.update(0);
+    ctx.paintWindow(win);
+    ctx.paintWindow(win);
+    CHECK(font->shapes == before + 2);
 }
