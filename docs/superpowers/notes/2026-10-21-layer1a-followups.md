@@ -162,3 +162,12 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `sdl3::readFile` now reads through `SDL_IOFromFile` with `SDL_GetPathInfo` and `SDL_GetIOSize` checks instead of `SDL_LoadFile`. On Android and iOS a path `SDL_GetPathInfo` does not know is still tried as an asset or bundle resource. Like the rest of mobile theme loading (the Task 5 note), it is unverified on a device. → with the mobile theme smoke test
 - `ThemeFileOptions::root` confines theme paths lexically; symbolic links inside the root that point outside it are followed. A real-path check needs per-platform code (or `std::filesystem`, which iOS 15 lacks). → only if untrusted themes become a use case
 - `FontSystem::addFont` does not request a relayout: a Dropdown (and any text) measures with the new face on the next layout, which something else must trigger. → small, whenever convenient
+
+## From the 1e-2 final re-review
+- Parser: when an `@tokens` value starts with an unbalanced `(`, the rest of the file is skipped and only "expected '}'" is reported. Matches CSS; consider a line-limited recovery. → small, whenever convenient
+- Diagnostics: paths quoted in "cannot read", "cannot load image", "import cycle" and "outside the theme root" are not clipped to 64 bytes; the docs slightly overstate this. → small
+- `sdl3::readFile`: `reserve(size)` can throw when a caller raises `maxBytes` very high on a sparse file. Clamp the reserve or catch. → small
+- `App::unloadTheme` returns false when called from `onDiagnostics` during the initial `loadTheme`, because the file is not registered yet. Document this, or register before the first parse. → small
+- macOS: desktop `sdl3::readFile` now refuses paths that `SDL_GetPathInfo` does not know, so bundle-only relative resources are refused. tvOS is not in the mobile branch. → verify on first macOS push
+- Windows root confinement compares path segments case-sensitively. It only ever refuses too much, never allows an escape. It also ignores trailing-dot and 8.3 names. → Layer 2
+- `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small
