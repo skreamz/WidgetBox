@@ -95,15 +95,45 @@ public:
     Widget& operator=(const Widget&) = delete;
     virtual ~Widget();
 
-    // Creates a child of type T owned by this widget.
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+
+    // Creates a child of type T owned by this widget, last among the children.
     template <class T, class... A>
     T& add(A&&... args) {
+        return insert<T>(npos, std::forward<A>(args)...);
+    }
+    // Creates a child of type T at position min(index, children().size()). Children order is
+    // paint, hit-test and Tab order.
+    template <class T, class... A>
+    T& insert(std::size_t index, A&&... args) {
         assert(!dying_ && "do not add children from a destroyed handler");
         auto child = std::make_unique<T>(std::forward<A>(args)...);
         T& ref = *child;
-        attach(std::move(child));
+        attach(std::move(child), index);
         return ref;
     }
+    // child's position among children(), or npos when it is not a child of this widget.
+    std::size_t indexOf(const Widget& child) const;
+
+    // Moves this live subtree under newParent, at position min(index, number of newParent's
+    // other children); the same parent reorders. Immediate, also while dispatching: a pointer
+    // event being bubbled continues along the new ancestors.
+    // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
+    //   afterLayout requests are kept.
+    // - To another window of the same Context, it first closes (Popup::close) every open popup
+    //   of the old window that lies in the subtree or is anchored in it, then runs the old
+    //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
+    //   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
+    //   every widget of the subtree, top-down, in a dispatch scope.
+    // Returns false, changing nothing, when this widget, newParent or an ancestor of either is
+    // dying or awaiting a deferred removal; and when a handler run by a cross-window move
+    // (closed, blurred) changed the tree so that the move no longer applies (this widget's
+    // parent or window changed, or a refusal below now holds), or left focus, a capture or an
+    // open popup in the subtree. Throws std::logic_error for a widget with no parent (a window
+    // root, an overlay, a detached top), a newParent that is this widget or inside it, a widget
+    // or newParent that is not in a window of the same Context, and for a moveTo of a widget
+    // that is already being moved (from a handler the move runs).
+    bool moveTo(Widget& newParent, std::size_t index = npos);
 
     // Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
     void remove();
@@ -291,6 +321,11 @@ protected:
     virtual void focusChanged(bool /*gained*/) {}
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
+    // Called after moveTo changed window() (old is the previous window), on every widget of the
+    // moved subtree, top-down, inside a dispatch scope. It may run user code and move other
+    // widgets. Popups of the old window anchored in the subtree are already closed, so an
+    // override that owns popups moves them (closed) into the new window's overlay.
+    virtual void windowChanged(Window* /*old*/) {}
 
 private:
     friend class Window;
@@ -299,7 +334,13 @@ private:
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
-    void attach(std::unique_ptr<Widget> child);
+    void attach(std::unique_ptr<Widget> child, std::size_t index);
+    // Why moveTo(newParent) may not run: nullptr when it may. `refused` is set for the cases
+    // that return false (dying or awaiting removal) rather than throw.
+    const char* moveRefusal(const Widget& newParent, bool& refused) const;
+    // Detaches this widget from its parent and inserts it under newParent at index.
+    void reparent(Widget& newParent, std::size_t index);
+    static void runWindowChanged(Widget& top, Window* old);
     void setWindow(Window* w);
     void removeNow();
     void setState(std::uint8_t s) { state_ = s; }
@@ -327,6 +368,8 @@ private:
     bool visible_ = true;
     bool enabled_ = true;
     bool dying_ = false;
+    bool pendingRemoval_ = false;  // queued by Context::deferRemove, cleared by its flush
+    bool moving_ = false;          // inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;

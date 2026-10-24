@@ -1,12 +1,21 @@
 #include <doctest/doctest.h>
 
+#include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/widget.hpp"
+#include "widgetbox/widgets.hpp"
 
 TEST_CASE("add returns typed reference owned by parent") {
     wb::Context ctx; auto& w = ctx.createWindow({});
@@ -254,4 +263,372 @@ TEST_CASE("resize and setDpiScale from a destroyed handler during window teardow
     w.root().destroyed.connect([&]{ w.resize({20, 20}); w.setDpiScale(3.0f); });
     ctx.destroyWindow(w);
     CHECK(ctx.windows().empty());
+}
+
+// Layer 2a: insert, indexOf and moveTo.
+
+namespace {
+
+using WindowLog = std::vector<std::pair<std::string, std::uint32_t>>;
+
+std::uint32_t idOf(const wb::Window* w) { return w ? static_cast<std::uint32_t>(w->id()) : 0u; }
+
+// A 20x10 leaf that can log windowChanged calls as (name, old window id).
+struct TreeProbe : wb::Widget {
+    explicit TreeProbe(std::string n = {}, WindowLog* log = nullptr) : name(std::move(n)), log_(log) {}
+    wb::Size measure(wb::Size) override { return {20, 10}; }
+    std::string name;
+    bool sawDispatch = false;
+
+protected:
+    void windowChanged(wb::Window* old) override {
+        if (context()) sawDispatch = context()->dispatching();
+        if (log_) log_->emplace_back(name, idOf(old));
+    }
+
+private:
+    WindowLog* log_;
+};
+
+// A Button that runs onTab when a Tab key-down reaches it, then declines it.
+struct TabHook : wb::Button {
+    using wb::Button::Button;
+    std::function<void()> onTab;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down && k->key == wb::Key::Tab && onTab) onTab();
+        return false;
+    }
+};
+
+void pointer(wb::Context& c, wb::Window& w, wb::PointerAction a, wb::Vec2 p) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p});
+    c.update(0);
+}
+
+}  // namespace
+
+TEST_CASE("insert places a child at an index and clamps past the end") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& a = w.root().add<TreeProbe>("a");
+    auto& b = w.root().add<TreeProbe>("b");
+    auto& x = w.root().insert<TreeProbe>(1, "x");
+    REQUIRE(w.root().children().size() == 3);
+    CHECK(w.root().children()[0].get() == &a);
+    CHECK(w.root().children()[1].get() == &x);
+    CHECK(w.root().children()[2].get() == &b);
+    CHECK(x.parent() == &w.root());
+    CHECK(x.window() == &w);
+    auto& y = w.root().insert<TreeProbe>(99, "y");
+    REQUIRE(w.root().children().size() == 4);
+    CHECK(w.root().children()[3].get() == &y);
+    auto& z = w.root().insert<TreeProbe>(wb::Widget::npos, "z");
+    CHECK(w.root().children()[4].get() == &z);
+}
+
+TEST_CASE("indexOf finds a child and returns npos otherwise") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& a = w.root().add<TreeProbe>("a");
+    auto& b = w.root().add<TreeProbe>("b");
+    auto& grandchild = a.add<TreeProbe>("g");
+    CHECK(w.root().indexOf(a) == 0);
+    CHECK(w.root().indexOf(b) == 1);
+    CHECK(w.root().indexOf(grandchild) == wb::Widget::npos);
+    CHECK(a.indexOf(grandchild) == 0);
+    CHECK(a.indexOf(a) == wb::Widget::npos);
+}
+
+TEST_CASE("moveTo reorders within a parent") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {200, 200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& a = col.add<TreeProbe>("a");
+    auto& b = col.add<TreeProbe>("b");
+    auto& c = col.add<TreeProbe>("c");
+    ctx.update(0);
+    CHECK(c.moveTo(col, 0));
+    REQUIRE(col.children().size() == 3);
+    CHECK(col.children()[0].get() == &c);
+    CHECK(col.children()[1].get() == &a);
+    CHECK(col.children()[2].get() == &b);
+    ctx.update(0);
+    CHECK(c.bounds().y == col.bounds().y);
+    CHECK(a.bounds().y > c.bounds().y);
+    // Past the end clamps; moving to the last place again is a no-op reorder.
+    CHECK(c.moveTo(col, 99));
+    CHECK(col.children()[2].get() == &c);
+    CHECK(c.moveTo(col));
+    CHECK(col.indexOf(c) == 2);
+}
+
+TEST_CASE("moveTo reparents and invalidates both parents' layout") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {200, 200}});
+    auto& row = w.root().add<wb::Row>();
+    auto& left = row.add<wb::Column>();
+    auto& right = row.add<wb::Column>();
+    auto& a1 = left.add<TreeProbe>("a1");
+    auto& a2 = left.add<TreeProbe>("a2");
+    right.add<TreeProbe>("b1");
+    ctx.update(0);
+    REQUIRE(a2.bounds().y > left.bounds().y);
+    CHECK(a1.moveTo(right));
+    CHECK(a1.parent() == &right);
+    CHECK(right.indexOf(a1) == 1);
+    CHECK(left.children().size() == 1);
+    ctx.update(0);
+    const wb::Rect r = right.bounds(), m = a1.bounds();
+    CHECK(m.x >= r.x);
+    CHECK(m.y >= r.y);
+    CHECK(m.x + m.w <= r.x + r.w);
+    CHECK(m.y + m.h <= r.y + r.h);
+    CHECK(a2.bounds().y == left.bounds().y);
+}
+
+TEST_CASE("moveTo keeps focus and a pointer capture within the same window") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {400, 200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& row1 = col.add<wb::Row>();
+    auto& row2 = col.add<wb::Row>();
+    row2.add<TreeProbe>("filler");
+    auto& btn = row1.add<wb::Button>("go");
+    int clicks = 0;
+    btn.onClick([&] { ++clicks; });
+    ctx.update(0);
+    pointer(ctx, w, wb::PointerAction::Down, btn.bounds().center());
+    REQUIRE(btn.hasFocus());
+    const wb::Rect before = btn.bounds();
+    bool moved = false;
+    ctx.post([&] { moved = btn.moveTo(row2); });
+    ctx.update(0);
+    CHECK(moved);
+    CHECK(btn.parent() == &row2);
+    CHECK(btn.bounds().x > before.x);  // after the filler (row1, now empty, collapsed)
+    CHECK(btn.hasFocus());
+    CHECK(w.focusedWidget() == &btn);
+    CHECK((btn.state() & wb::Pressed) != 0);
+    pointer(ctx, w, wb::PointerAction::Up, btn.bounds().center());
+    CHECK(clicks == 1);
+    CHECK(btn.hasFocus());
+}
+
+TEST_CASE("moveTo to another window clears focus, hover and captures and closes anchored popups") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& col = w1.root().add<wb::Column>();
+    auto& btn = col.add<wb::Button>("go");
+    int clicks = 0;
+    btn.onClick([&] { ++clicks; });
+    auto& pop = w1.overlay().add<wb::Popup>();
+    pop.add<TreeProbe>("content");
+    ctx.update(0);
+    pointer(ctx, w1, wb::PointerAction::Move, btn.bounds().center());
+    pointer(ctx, w1, wb::PointerAction::Down, btn.bounds().center());
+    REQUIRE(btn.hasFocus());
+    pop.open(btn);
+    ctx.update(0);
+    REQUIRE(pop.isOpen());
+    REQUIRE((btn.state() & wb::Hovered) != 0);
+    REQUIRE((btn.state() & wb::Pressed) != 0);
+    std::string order;
+    int closed = 0, blurred = 0;
+    pop.closed.connect([&] { order += 'c'; ++closed; });
+    btn.blurred.connect([&] { order += 'b'; ++blurred; });
+    CHECK(btn.moveTo(w2.root()));
+    CHECK_FALSE(pop.isOpen());
+    CHECK(closed == 1);
+    CHECK(blurred == 1);
+    CHECK(order == "cb");
+    CHECK(w1.focusedWidget() == nullptr);
+    CHECK(w2.focusedWidget() == nullptr);
+    CHECK_FALSE(btn.hasFocus());
+    CHECK(btn.window() == &w2);
+    CHECK(btn.parent() == &w2.root());
+    CHECK((btn.state() & (wb::Hovered | wb::Pressed)) == 0);
+    // The dropped capture's release is ignored: no click in either window.
+    pointer(ctx, w1, wb::PointerAction::Up, {10, 5});
+    CHECK(clicks == 0);
+    ctx.update(0);
+    CHECK_FALSE(pop.isOpen());
+}
+
+TEST_CASE("moveTo refuses a cycle, a window root and the overlay") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& parent = w.root().add<TreeProbe>("p");
+    auto& child = parent.add<TreeProbe>("c");
+    auto& grandchild = child.add<TreeProbe>("g");
+    CHECK_THROWS_AS(parent.moveTo(child), std::logic_error);
+    CHECK_THROWS_AS(parent.moveTo(grandchild), std::logic_error);
+    CHECK_THROWS_AS(parent.moveTo(parent), std::logic_error);
+    CHECK_THROWS_AS(w.root().moveTo(parent), std::logic_error);
+    CHECK_THROWS_AS(w.overlay().moveTo(parent), std::logic_error);
+    wb::Context other; auto& ow = other.createWindow({});
+    CHECK_THROWS_AS(parent.moveTo(ow.root()), std::logic_error);
+    CHECK(parent.parent() == &w.root());
+    CHECK(child.parent() == &parent);
+    CHECK(ow.root().children().empty());
+    // The overlay is a valid target.
+    CHECK(grandchild.moveTo(w.overlay()));
+    CHECK(grandchild.parent() == &w.overlay());
+}
+
+TEST_CASE("moveTo into a detached tree throws") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& a = w.root().add<TreeProbe>("a");
+    wb::Widget detached;
+    auto& loose = detached.add<TreeProbe>("loose");
+    CHECK_THROWS_AS(a.moveTo(detached), std::logic_error);
+    CHECK_THROWS_AS(a.moveTo(loose), std::logic_error);
+    CHECK_THROWS_AS(loose.moveTo(w.root()), std::logic_error);
+    CHECK(a.parent() == &w.root());
+    CHECK(loose.parent() == &detached);
+    CHECK(detached.children().size() == 1);
+}
+
+TEST_CASE("a blurred handler that removes the moving widget makes moveTo return false") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({});
+    auto& w2 = ctx.createWindow({});
+    auto& b = w1.root().add<wb::Button>("b");
+    b.focus();
+    REQUIRE(b.hasFocus());
+    bool gone = false;
+    b.destroyed.connect([&] { gone = true; });
+    b.blurred.connect([&] { b.remove(); });
+    ctx.post([&] {
+        CHECK_FALSE(b.moveTo(w2.root()));
+        CHECK(b.parent() == &w1.root());
+        CHECK(b.window() == &w1);
+        CHECK(w2.root().children().empty());
+        CHECK_FALSE(gone);
+    });
+    ctx.update(0);
+    CHECK(gone);
+    CHECK(w1.root().children().empty());
+    CHECK(w2.root().children().empty());
+}
+
+TEST_CASE("a nested moveTo of a widget that is mid-move throws logic_error") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({});
+    auto& w2 = ctx.createWindow({});
+    auto& b = w1.root().add<wb::Button>("b");
+    auto& other = w1.root().add<TreeProbe>("other");
+    b.focus();
+    bool threw = false;
+    b.blurred.connect([&] {
+        CHECK_THROWS_AS(b.moveTo(w2.root()), std::logic_error);
+        CHECK_THROWS_AS(b.moveTo(other), std::logic_error);
+        threw = true;
+    });
+    CHECK(b.moveTo(w2.root()));
+    CHECK(threw);
+    CHECK(b.window() == &w2);
+    // The flag is cleared: the widget moves again.
+    CHECK(b.moveTo(w1.root()));
+    CHECK(b.window() == &w1);
+}
+
+TEST_CASE("moveTo returns false for a widget awaiting deferred removal") {
+    wb::Context ctx; auto& w = ctx.createWindow({});
+    auto& a = w.root().add<TreeProbe>("a");
+    auto& inner = a.add<TreeProbe>("inner");
+    auto& other = w.root().add<TreeProbe>("other");
+    auto& z = w.root().add<TreeProbe>("z");
+    ctx.post([&] {
+        a.remove();
+        CHECK_FALSE(a.moveTo(other));
+        CHECK_FALSE(inner.moveTo(other));  // an ancestor is pending
+        CHECK_FALSE(z.moveTo(a));          // the target is pending
+        CHECK_FALSE(z.moveTo(inner));      // the target's ancestor is pending
+        CHECK(a.parent() == &w.root());
+        CHECK(z.parent() == &w.root());
+    });
+    ctx.update(0);
+    REQUIRE(w.root().children().size() == 2);
+    CHECK(other.children().empty());
+    CHECK(z.parent() == &w.root());
+    // The flag does not outlive the flush: a survivor still moves.
+    CHECK(z.moveTo(other));
+}
+
+TEST_CASE("moving a widget from its own click handler is safe") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& col1 = w1.root().add<wb::Column>();
+    auto& col2 = w2.root().add<wb::Column>();
+    col2.add<TreeProbe>("first");
+    auto& b = col1.add<wb::Button>("go");
+    int clicks = 0;
+    b.onClick([&] {
+        ++clicks;
+        if (b.window() == &w1) CHECK(b.moveTo(col2));   // to another window
+        else CHECK(b.moveTo(col2, 0));                  // within the window
+    });
+    ctx.update(0);
+    const wb::Vec2 p = b.bounds().center();
+    pointer(ctx, w1, wb::PointerAction::Down, p);
+    pointer(ctx, w1, wb::PointerAction::Up, p);
+    CHECK(clicks == 1);
+    CHECK(b.window() == &w2);
+    CHECK(col2.indexOf(b) == 1);
+    ctx.update(0);
+    const wb::Vec2 q = b.bounds().center();
+    pointer(ctx, w2, wb::PointerAction::Down, q);
+    pointer(ctx, w2, wb::PointerAction::Up, q);
+    CHECK(clicks == 2);
+    CHECK(col2.indexOf(b) == 0);
+    CHECK(b.hasFocus());
+    ctx.update(0);
+}
+
+TEST_CASE("windowChanged runs top-down after a move to another window") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({});
+    auto& w2 = ctx.createWindow({});
+    WindowLog log;
+    auto& top = w1.root().add<TreeProbe>("top", &log);
+    auto& c1 = top.add<TreeProbe>("c1", &log);
+    c1.add<TreeProbe>("g", &log);
+    top.add<TreeProbe>("c2", &log);
+    CHECK(top.moveTo(w2.root()));
+    const WindowLog expected{{"top", idOf(&w1)}, {"c1", idOf(&w1)}, {"g", idOf(&w1)}, {"c2", idOf(&w1)}};
+    CHECK(log == expected);
+    CHECK(top.sawDispatch);
+    CHECK(c1.window() == &w2);
+    // A move within the window does not call it.
+    log.clear();
+    w2.root().add<TreeProbe>("sibling");
+    CHECK(top.moveTo(w2.root(), 1));
+    CHECK(c1.moveTo(w2.root()));
+    CHECK(log.empty());
+}
+
+TEST_CASE("a widget moved under a scoped theme re-resolves on the next update") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {200, 200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& scoped = col.add<wb::Panel>();
+    scoped.setTheme(wb::themes::light());
+    auto& b = col.add<wb::Button>("b");
+    ctx.update(0);
+    CHECK(b.style().background == wb::themes::darkTokens().palette.surfaceRaised);
+    CHECK(b.moveTo(scoped));
+    ctx.update(0);
+    CHECK(b.style().background == wb::themes::lightTokens().palette.surfaceRaised);
+}
+
+TEST_CASE("Tab skips a subtree awaiting deferred removal") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {200, 200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& a = col.add<TabHook>("a");
+    auto& group = col.add<wb::Column>();
+    group.add<wb::Button>("g1");
+    group.add<wb::Button>("g2");
+    auto& c = col.add<wb::Button>("c");
+    a.onTab = [&] { group.remove(); };
+    ctx.update(0);
+    a.focus();
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Tab, true});
+    ctx.update(0);
+    CHECK(c.hasFocus());
+    CHECK(col.children().size() == 2);
 }

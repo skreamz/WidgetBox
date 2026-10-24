@@ -804,3 +804,28 @@ TEST_CASE("a Dropdown re-measures its items after the font provider's fonts chan
     ++p->generation;  // what FontSystem::addFont does
     CHECK(f.dd.measure({}).w > before);
 }
+
+TEST_CASE("a Dropdown moved to another window opens its list there") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {300, 300}});
+    auto& w2 = ctx.createWindow({.size = {300, 300}});
+    auto& col1 = w1.root().add<wb::Column>();
+    auto& col2 = w2.root().add<wb::Column>();
+    auto& d = col1.add<wb::Dropdown>(names(3));
+    ctx.update(0);
+    click(ctx, w1, d.bounds().center());
+    REQUIRE(d.isOpen());
+    REQUIRE(popups(w1).size() == 1);
+    CHECK(d.moveTo(col2));
+    CHECK_FALSE(d.isOpen());
+    CHECK(popups(w1).empty());
+    ctx.update(0);
+    click(ctx, w2, d.bounds().center());
+    auto ps = popups(w2);
+    REQUIRE(ps.size() == 1);
+    CHECK(ps[0]->window() == &w2);
+    CHECK(ps[0]->isOpen());
+    CHECK(ps[0]->anchor() == &d);
+    CHECK(d.isOpen());
+    CHECK(popups(w1).empty());
+}

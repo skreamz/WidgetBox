@@ -240,6 +240,16 @@ void Dropdown::open() {
     if (win->focusVisible()) target->focus();  // last: focus handlers are user code
 }
 
+// moveTo closed the list before the move, so the popup moves closed.
+void Dropdown::windowChanged(Window* /*old*/) {
+    Window* win = window();
+    if (!popup_ || !win || popup_->window() == win) return;
+    if (!popup_->moveTo(win->overlay())) {  // the list is being removed: forget it
+        popupGone_.disconnect();
+        std::exchange(popup_, nullptr)->remove();
+    }
+}
+
 void Dropdown::close() {
     if (isOpen()) popup_->close();
 }

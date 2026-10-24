@@ -382,6 +382,8 @@ protected:
     void activate() override;
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
+    // Moves the (closed) list popup into the new window's overlay.
+    void windowChanged(Window* old) override;
 
 private:
     friend class detail::DropdownItem;

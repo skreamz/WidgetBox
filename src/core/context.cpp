@@ -388,21 +388,22 @@ void Context::setUserScale(float s) {
 }
 
 void Context::deferRemove(Widget& w) {
-    if (std::find(pendingWidgets_.begin(), pendingWidgets_.end(), &w) == pendingWidgets_.end())
-        pendingWidgets_.push_back(&w);
+    if (w.pendingRemoval_) return;
+    w.pendingRemoval_ = true;
+    pendingWidgets_.push_back(&w);
 }
 
 // Called from ~Widget so neither the pending list nor the window's pointer state holds a
 // dangling pointer.
 void Context::forget(Widget& w) {
-    std::erase(pendingWidgets_, &w);
+    if (w.pendingRemoval_) std::erase(pendingWidgets_, &w);
     if (w.window_) w.window_->onSubtreeUnavailable(w, true);
 }
 
+// O(depth): each queued widget carries its own flag.
 bool Context::removalPending(const Widget& w) const {
     for (const Widget* x = &w; x; x = x->parent_)
-        if (std::find(pendingWidgets_.begin(), pendingWidgets_.end(), x) != pendingWidgets_.end())
-            return true;
+        if (x->pendingRemoval_) return true;
     return false;
 }
 
@@ -416,6 +417,9 @@ void Context::flushDeferred() {
         if (!pendingWidgets_.empty()) {
             Widget* w = pendingWidgets_.front();
             pendingWidgets_.erase(pendingWidgets_.begin());
+            // Cleared also on a widget already dying in an ancestor's teardown, whose own
+            // removal is moot.
+            w->pendingRemoval_ = false;
             if (!w->dying_) w->removeNow();
         } else {
             Window* w = pendingWindows_.front();

@@ -2,6 +2,7 @@
 #include "widgetbox/popup.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <optional>
 #include <stdexcept>
@@ -162,6 +163,8 @@ void Popup::close() {
 }
 
 void Popup::place(Rect area) {
+    // A cross-window moveTo closes the popups anchored in the moved subtree first.
+    assert((!open_ || !anchor_ || anchor_->window() == window()) && "an open popup's anchor is in another window");
     if (open_ && (!anchor_ || anchor_->visibleBounds().empty())) {
         if (Window* win = window()) win->markAutoClose(*this);
         return;

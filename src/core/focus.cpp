@@ -106,8 +106,9 @@ void Window::sendTextInputArea() {
 }
 
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
-    if (!w.visible() || !w.enabled() || w.dying_ || ctx_->removalPending(w)) return;
-    // (a hidden, disabled or doomed widget hides its whole subtree)
+    // A hidden, disabled or doomed widget hides its whole subtree, so reaching w means no
+    // ancestor is any of those: w's own flags decide (O(1) per node).
+    if (!w.visible_ || !w.enabled_ || w.dying_ || w.pendingRemoval_) return;
     if (w.focusable()) out.push_back(&w);
     for (auto& c : w.children_) collectFocusable(*c, out);
 }

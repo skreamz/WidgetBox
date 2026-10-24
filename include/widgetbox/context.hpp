@@ -495,6 +495,7 @@ private:
     bool rendererUsable() const { return renderer_ && !suspended_ && !deviceLost_; }
     void layoutWindows();
     void updateStyles(float dt);
+    // Queues w and sets its pendingRemoval_ flag; flushDeferred clears the flag as it takes w.
     void deferRemove(Widget& w);
     void forget(Widget& w);  // widget is being destroyed
     void flushDeferred();
@@ -504,7 +505,7 @@ private:
     std::vector<FrameOutput> paintFrame();
     void destroyWindowNow(Window& w);
     void routeEvents();
-    // True if w or an ancestor is waiting for a deferred removal.
+    // True if w or an ancestor is waiting for a deferred removal (O(depth): reads the flags).
     bool removalPending(const Widget& w) const;
 
     // Declared before windows_ so it outlives widget destructors.

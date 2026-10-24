@@ -4,7 +4,9 @@
 #include <cassert>
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/popup.hpp"
@@ -33,11 +35,122 @@ void Widget::teardown(std::unique_ptr<Widget> self) noexcept {
 
 Context* Widget::context() const { return window_ ? &window_->context() : nullptr; }
 
-void Widget::attach(std::unique_ptr<Widget> child) {
+void Widget::attach(std::unique_ptr<Widget> child, std::size_t index) {
     child->parent_ = this;
     child->setWindow(window_);
-    children_.push_back(std::move(child));
+    index = std::min(index, children_.size());
+    children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), std::move(child));
     invalidateLayout();
+}
+
+std::size_t Widget::indexOf(const Widget& child) const {
+    for (std::size_t i = 0; i < children_.size(); ++i)
+        if (children_[i].get() == &child) return i;
+    return npos;
+}
+
+namespace {
+bool within(const Widget* x, const Widget& root) {
+    for (; x; x = x->parent()) if (x == &root) return true;
+    return false;
+}
+}  // namespace
+
+const char* Widget::moveRefusal(const Widget& newParent, bool& refused) const {
+    refused = true;
+    for (const Widget* x = this; x; x = x->parent_)
+        if (x->dying_ || x->pendingRemoval_) return "wb::Widget::moveTo: the widget is being removed";
+    for (const Widget* x = &newParent; x; x = x->parent_)
+        if (x->dying_ || x->pendingRemoval_) return "wb::Widget::moveTo: the new parent is being removed";
+    refused = false;
+    if (!parent_) return "wb::Widget::moveTo: the widget has no parent (a window root, an overlay or a detached top)";
+    if (!window_ || !newParent.window_)
+        return "wb::Widget::moveTo: the widget and the new parent must be in windows";
+    if (window_->ctx_ != newParent.window_->ctx_)
+        return "wb::Widget::moveTo: the widget and the new parent must be in windows of the same Context";
+    if (within(&newParent, *this)) return "wb::Widget::moveTo: the new parent is this widget or inside it";
+    return nullptr;
+}
+
+void Widget::reparent(Widget& newParent, std::size_t index) {
+    Widget* old = parent_;
+    auto it = std::find_if(old->children_.begin(), old->children_.end(),
+                           [this](const auto& u) { return u.get() == this; });
+    auto self = std::move(*it);
+    old->children_.erase(it);
+    old->invalidateLayout();
+    newParent.attach(std::move(self), index);
+}
+
+void Widget::runWindowChanged(Widget& top, Window* old) {
+    // A snapshot, top-down: a call may move widgets. One moved to yet another window got its own
+    // call from that move, so it is skipped here.
+    std::vector<Widget*> order;
+    auto collect = [&](auto& self, Widget& w) -> void {
+        order.push_back(&w);
+        for (auto& c : w.children_) self(self, *c);
+    };
+    collect(collect, top);
+    Window* const now = top.window_;
+    for (Widget* w : order)
+        if (w->window_ == now && !w->dying_) w->windowChanged(old);
+}
+
+bool Widget::moveTo(Widget& newParent, std::size_t index) {
+    if (moving_) throw std::logic_error("wb::Widget::moveTo: the widget is already being moved");
+    bool refused = false;
+    if (const char* why = moveRefusal(newParent, refused)) {
+        if (refused) return false;
+        throw std::logic_error(why);
+    }
+    // Removals requested by the handlers below wait for this scope.
+    Context::DispatchGuard guard(*context());
+    struct Moving {
+        bool& f;
+        ~Moving() { f = false; }
+    } moving{moving_};
+    moving_ = true;
+    Window* const oldWin = window_;
+    Widget* const oldParent = parent_;
+    if (newParent.window_ == oldWin) {
+        reparent(newParent, index);
+        return true;
+    }
+
+    // Another window: close the old window's popups in or anchored in the subtree (their closed
+    // handlers run while the anchor is still here), then drop focus, hover and captures.
+    auto involved = [this](const Popup* p) { return within(p, *this) || within(p->anchor(), *this); };
+    std::vector<Popup*> toClose;
+    for (Popup* p : oldWin->popups_)
+        if (involved(p)) toClose.push_back(p);
+    for (Popup* p : toClose) p->close();  // removals are deferred, so every p is alive
+    oldWin->onSubtreeUnavailable(*this);
+
+    // The handlers were user code: the move must still apply, and must leave nothing of the old
+    // window's per-widget state in the subtree.
+    if (parent_ != oldParent || window_ != oldWin || moveRefusal(newParent, refused)) return false;
+    Window* const newWin = newParent.window_;
+    if (newWin == oldWin) {  // a handler moved newParent into this window
+        reparent(newParent, index);
+        return true;
+    }
+    if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
+        within(oldWin->tooltipSource_, *this))
+        return false;
+    for (const auto& c : oldWin->captures_)
+        if (within(c.widget, *this)) return false;
+    for (const Popup* p : oldWin->popups_)
+        if (p->isOpen() && involved(p)) return false;
+
+    reparent(newParent, index);
+    std::erase_if(oldWin->afterLayout_, [&](Widget* x) {
+        if (!within(x, *this)) return false;
+        auto& to = newWin->afterLayout_;
+        if (std::find(to.begin(), to.end(), x) == to.end()) to.push_back(x);
+        return true;
+    });
+    runWindowChanged(*this, oldWin);
+    return true;
 }
 
 void Widget::setWindow(Window* w) {

@@ -2,6 +2,8 @@
 #include <vector>
 #include <widgetbox/signal.hpp>
 
+#include "test_support.hpp"
+
 TEST_CASE("emit calls slots in connect order with args") {
     wb::Signal<int> s; std::vector<int> got;
     s.connect([&](int v){ got.push_back(v); });
@@ -106,4 +108,19 @@ TEST_CASE("connecting an empty function is ignored") {
     CHECK_FALSE(c.connected());
     CHECK(s.size() == 0);
     CHECK_NOTHROW(s.emit(1));
+}
+TEST_CASE("connect after many disconnects keeps only live slots") {
+    wb::Signal<> s;
+    int calls = 0;
+    auto f = [&] { ++calls; };
+    for (int i = 0; i < 10000; ++i) {
+        auto c = s.connect(f);
+        c.disconnect();
+    }
+    s.connect(f);
+    CHECK(s.size() == 1);
+    CHECK(wb::TestAccess::rawSlotCount(s) <= 9);
+    CHECK(wb::TestAccess::compactions(s) <= 10000 / 8 + 1);
+    s.emit();
+    CHECK(calls == 1);
 }
