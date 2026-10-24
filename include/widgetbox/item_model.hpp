@@ -1,0 +1,143 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "widgetbox/command.hpp"
+#include "widgetbox/signal.hpp"
+
+namespace wb {
+
+// Names an item: the model row for a ListModel (keys shift on insert and remove), the host's
+// stable id for a TreeModel. kRootItem is the invisible root of a tree, never a real item.
+using ItemKey = std::uint64_t;
+inline constexpr ItemKey kRootItem = 0;
+
+// A flat, indexable model. Hosts derive from it and are held by std::shared_ptr by views. The
+// model emits its signals after the change was made.
+class ListModel {
+public:
+    virtual ~ListModel() = default;
+
+    virtual std::size_t rowCount() const = 0;
+    virtual std::string text(std::size_t row, std::size_t column) const;
+    virtual std::optional<Icon> icon(std::size_t row, std::size_t column) const;
+
+    Signal<std::size_t, std::size_t> rowsInserted;  // first, count
+    Signal<std::size_t, std::size_t> rowsRemoved;   // first, count
+    Signal<std::size_t, std::size_t> rowsChanged;   // first, count
+    Signal<> reset;                                 // everything may have changed
+};
+
+// A list of strings (column 0).
+class StringListModel : public ListModel {
+public:
+    StringListModel() = default;
+    explicit StringListModel(std::vector<std::string> rows);
+
+    std::size_t rowCount() const override { return rows_.size(); }
+    std::string text(std::size_t row, std::size_t column) const override;
+
+    void setRows(std::vector<std::string> rows);  // emits reset
+    // Inserts before `row`; a row past the end appends (as remove clamps).
+    void insert(std::size_t row, std::string text);
+    // Removes up to `count` rows from `row`, clamped to the rows that exist. Nothing to remove
+    // (count 0 or row past the end) emits nothing.
+    void remove(std::size_t row, std::size_t count = 1);
+    // Throws std::out_of_range for a row that does not exist (there is nothing to clamp to).
+    void set(std::size_t row, std::string text);
+    // Throws std::out_of_range for a row that does not exist.
+    const std::string& at(std::size_t row) const;
+
+private:
+    std::vector<std::string> rows_;
+};
+
+// A hierarchical model. Item keys are stable ids; kRootItem names the invisible root whose
+// children are the top-level items. Signals are emitted after the change.
+class TreeModel {
+public:
+    virtual ~TreeModel() = default;
+
+    virtual std::size_t childCount(ItemKey parent) const = 0;
+    virtual ItemKey child(ItemKey parent, std::size_t index) const = 0;
+    virtual bool hasChildren(ItemKey item) const { return childCount(item) > 0; }
+    virtual std::string text(ItemKey item, std::size_t column) const;
+    virtual std::optional<Icon> icon(ItemKey item, std::size_t column) const;
+
+    Signal<ItemKey, std::size_t, std::size_t> childrenInserted;  // parent, first, count
+    Signal<ItemKey, std::size_t, std::size_t> childrenRemoved;   // parent, first, count
+    Signal<ItemKey> itemChanged;
+    Signal<> reset;
+};
+
+// A ready-made tree of text items (column 0). Ids start at 1 and are never reused. Lookups are
+// hash-based; indexOf is O(1) amortised (appends keep it valid, an insert or removal re-numbers
+// the later siblings on the next query), and removing a subtree costs its size plus a shift of
+// the removed item's later siblings.
+//
+// Re-entrancy: handlers may mutate the store, including from childrenRemoved during move().
+// While move() is between its two signals the item is detached: contains() still holds,
+// parentOf() is kRootItem and indexOf() is 0; it may be removed, and a target removed or moved
+// into the item makes move() drop the item and return false. A handler that throws from that
+// childrenRemoved still gets the item attached at the target (no childrenInserted) before the
+// exception propagates. add() leaves the store unchanged if it throws before its signal.
+//
+// Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
+// item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
+// already gone is harmless); move returns false; parentOf and indexOf return kRootItem and 0.
+class TreeStore : public TreeModel {
+public:
+    // index past the end (the default) appends.
+    ItemKey add(ItemKey parent, std::string text, std::optional<Icon> icon = std::nullopt,
+                std::size_t index = static_cast<std::size_t>(-1));
+    // Removes the item and its subtree; emits childrenRemoved once.
+    void remove(ItemKey item);
+    // Moves the item (with its subtree) under newParent at index (clamped, counted after the
+    // item left its old place). False when newParent is the item or inside it, or either key is
+    // unknown. Emits childrenRemoved, then childrenInserted. While the first is emitted the item
+    // is detached (see Re-entrancy above).
+    bool move(ItemKey item, ItemKey newParent, std::size_t index);
+    void setText(ItemKey item, std::string text);
+    void setIcon(ItemKey item, std::optional<Icon> icon);
+
+    bool contains(ItemKey item) const;  // false for kRootItem
+    ItemKey parentOf(ItemKey item) const;
+    std::size_t indexOf(ItemKey item) const;
+    std::size_t size() const { return nodes_.size() - 1; }  // items, not counting the root
+
+    std::size_t childCount(ItemKey parent) const override;
+    ItemKey child(ItemKey parent, std::size_t index) const override;
+    std::string text(ItemKey item, std::size_t column) const override;
+    std::optional<Icon> icon(ItemKey item, std::size_t column) const override;
+
+private:
+    struct Node {
+        ItemKey parent = kRootItem;
+        std::string text;
+        std::optional<Icon> icon;
+        std::vector<ItemKey> children;
+        // This node's index in its parent's children; valid when < the parent's validPrefix.
+        mutable std::size_t index = 0;
+        // children[0, validPrefix) have a correct `index`.
+        mutable std::size_t validPrefix = 0;
+        bool detached = false;  // taken out of its parent by move(), not yet re-attached
+    };
+    friend struct TestAccess;
+
+    bool isLive(ItemKey item) const;  // reaches the root without crossing a detached node
+    void eraseSubtree(ItemKey item);  // detaches if needed, then erases the nodes
+
+    void attach(ItemKey item, ItemKey parent, std::size_t index);
+    void detach(ItemKey item);
+
+    std::unordered_map<ItemKey, Node> nodes_{{kRootItem, Node{}}};
+    ItemKey next_ = 1;
+    mutable std::size_t renumbered_ = 0;  // nodes re-indexed by indexOf (tests)
+};
+
+}  // namespace wb

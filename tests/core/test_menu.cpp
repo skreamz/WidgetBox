@@ -960,3 +960,17 @@ TEST_CASE("a key right after hiding the focused item stays in the menu") {
     CHECK(f.m.isOpen());
     CHECK(two.hasFocus());
 }
+
+TEST_CASE("the onX helpers connect and chain") {
+    Fixture f;
+    int about = 0, nav = 0, closed = 0;
+    CHECK(&f.m.onAboutToOpen([&](wb::Widget&, wb::Vec2) { ++about; }) == &f.m);
+    CHECK(&f.m.onNavigateOut([&](int d) { nav += d; }) == &f.m);
+    CHECK(&f.m.onClosed([&] { ++closed; }) == &f.m);
+    f.m.aboutToOpen.emit(f.win.root(), wb::Vec2{0, 0});
+    f.m.navigateOut.emit(1);
+    f.m.closed.emit();
+    CHECK(about == 1);
+    CHECK(nav == 1);
+    CHECK(closed == 1);
+}

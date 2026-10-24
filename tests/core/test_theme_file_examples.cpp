@@ -128,7 +128,7 @@ const Triples kBuiltinTriples = {
     {"Radio", "", ""}, {"Radio", "", "indicator"},
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
     {"ProgressBar", "", ""}, {"ProgressBar", "", "fill"},
-    {"ScrollArea", "", "thumb"},
+    {"ScrollArea", "", "thumb"}, {"ScrollArea", "", ""},
     {"Dropdown", "", ""}, {"Dropdown", "", "arrow"}, {"Dropdown", "", "placeholder"},
     {"TextField", "", ""}, {"TextField", "", "selection"}, {"TextField", "", "placeholder"},
     {"Popup", "", ""}, {"DropdownItem", "", ""}, {"Tooltip", "", ""}, {"Separator", "", ""},
@@ -138,6 +138,8 @@ const Triples kBuiltinTriples = {
     {"Dialog", "", ""}, {"Dialog", "", "card"}, {"Dialog", "", "title"},
     {"Toast", "", ""}, {"Toast", "", "accent"}, {"Toast", "", "close"}, {"Toast", "success", "accent"},
     {"Toast", "warning", "accent"}, {"Toast", "error", "accent"},
+    {"ListView", "", ""}, {"ListRow", "", ""}, {"ListRow", "inactive", ""},
+    {"TreeView", "", ""}, {"TreeRow", "", ""}, {"TreeRow", "inactive", ""}, {"TreeRow", "", "branch"},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

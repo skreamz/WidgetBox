@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -801,4 +802,599 @@ TEST_CASE("onScrolled connects a handler and chains") {
     f.ctx.update(0);
     wheel(f.ctx, f.win, {50, 50}, {0, -1});
     CHECK(seen == std::vector<float>{wb::ScrollArea::kWheelStep});
+}
+
+namespace {
+
+// An ancestor that records the keys that bubble up to it.
+struct KeyCatcher : wb::Column {
+    int keys = 0;
+    bool handleEvent(const wb::Event& e) override {
+        if (std::get_if<wb::KeyEvent>(&e)) ++keys;
+        return false;
+    }
+};
+
+// A 300 x 200 window with a ScrollArea of `n` Labels 40 high, `buttons` of them Buttons.
+struct LabelFixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    KeyCatcher& catcher = win.root().add<KeyCatcher>();
+    wb::ScrollArea& sa = catcher.add<wb::ScrollArea>();
+    std::vector<wb::Widget*> items;
+
+    explicit LabelFixture(int n = 20, int buttonAt = -1) {
+        sa.layout().preferred = wb::Size{300, 200};
+        for (int i = 0; i < n; ++i) {
+            wb::Widget* w;
+            if (i == buttonAt) w = &sa.add<wb::Button>("b");
+            else w = &sa.add<wb::Label>("l" + std::to_string(i));
+            w->layout().preferred.h = 40;
+            items.push_back(w);
+        }
+        ctx.update(0);
+    }
+};
+
+void pad(wb::Context& c, wb::Window& w, wb::GamepadButton b) {
+    c.queueEvent(w.id(), wb::GamepadEvent{b, true});
+    c.update(0);
+}
+
+}  // namespace
+
+TEST_CASE("an overflowing scroll area of labels is a Tab stop") {
+    LabelFixture f;
+    REQUIRE(f.sa.scrollOffset().y == 0);
+    CHECK(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.sa.hasFocus());
+}
+
+TEST_CASE("a scroll area with a focusable child is not a Tab stop") {
+    LabelFixture f(20, 3);
+    CHECK_FALSE(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(f.sa.hasFocus());
+    CHECK(f.items[3]->hasFocus());
+}
+
+TEST_CASE("a scroll area with nothing to scroll is not a Tab stop") {
+    LabelFixture f(2);
+    CHECK_FALSE(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(f.sa.hasFocus());
+}
+
+TEST_CASE("clicking a scroll area of labels focuses it and PageDown scrolls it") {
+    LabelFixture f;
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 50});
+    ptr(f.ctx, f.win, PointerAction::Up, {50, 50});
+    CHECK(f.sa.hasFocus());
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(f.sa.scrollOffset().y > 0);
+}
+
+TEST_CASE("arrows scroll a focused scroll area by a line and stop being consumed at the end") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sa.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.sa.scrollOffset().y == wb::ScrollArea::kLineStep);
+    CHECK(f.catcher.keys == 0);  // consumed here
+    key(f.ctx, f.win, wb::Key::Up);
+    CHECK(f.sa.scrollOffset().y == 0);
+    key(f.ctx, f.win, wb::Key::Up);  // at the start: not consumed
+    CHECK(f.catcher.keys == 1);
+    key(f.ctx, f.win, wb::Key::End);
+    const int before = f.catcher.keys;
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.catcher.keys == before + 1);
+}
+
+TEST_CASE("arrows from a focused child still move focus") {
+    LabelFixture f(20, -1);
+    auto& a = f.sa.add<wb::Button>("a");
+    auto& b = f.sa.add<wb::Button>("b");
+    a.layout().preferred.h = 40;
+    b.layout().preferred.h = 40;
+    f.ctx.update(0);
+    a.focus();
+    REQUIRE(a.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(b.hasFocus());
+}
+
+TEST_CASE("Always and Never override the automatic rule") {
+    LabelFixture few(2);
+    few.sa.setKeyboardScroll(wb::KeyboardScroll::Always);
+    CHECK(few.sa.keyboardScroll() == wb::KeyboardScroll::Always);
+    CHECK(few.sa.focusable());
+    LabelFixture many(20);
+    many.sa.setKeyboardScroll(wb::KeyboardScroll::Never);
+    CHECK_FALSE(many.sa.focusable());
+    key(many.ctx, many.win, wb::Key::Tab);
+    CHECK_FALSE(many.sa.hasFocus());
+}
+
+TEST_CASE("the D-pad scrolls a focused scroll area") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sa.hasFocus());
+    pad(f.ctx, f.win, wb::GamepadButton::DPadDown);
+    CHECK(f.sa.scrollOffset().y == wb::ScrollArea::kLineStep);
+    pad(f.ctx, f.win, wb::GamepadButton::DPadUp);
+    CHECK(f.sa.scrollOffset().y == 0);
+}
+
+TEST_CASE("a focused scroll area that stops overflowing keeps focus and scrolls nothing") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sa.hasFocus());
+    for (std::size_t i = 2; i < f.items.size(); ++i) f.items[i]->setVisible(false);
+    f.ctx.update(0);
+    CHECK_FALSE(f.sa.focusable());
+    CHECK(f.sa.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.sa.scrollOffset().y == 0);
+}
+
+TEST_CASE("disabling the only focusable child makes the area a Tab stop at once") {
+    LabelFixture f(20, 3);
+    REQUIRE_FALSE(f.sa.focusable());
+    f.items[3]->setEnabled(false);
+    CHECK(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.sa.hasFocus());
+    f.items[3]->setEnabled(true);
+    CHECK_FALSE(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.items[3]->hasFocus());
+}
+
+TEST_CASE("a hidden Button does not count as a focusable descendant") {
+    LabelFixture f(20, 3);
+    f.items[3]->setVisible(false);
+    f.ctx.update(0);
+    CHECK(f.sa.focusable());
+}
+
+TEST_CASE("a nested overflowing scroll area is the Tab stop and the outer is not") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& outer = win.root().add<wb::ScrollArea>();
+    outer.layout().preferred = wb::Size{300, 200};
+    auto& inner = outer.add<wb::ScrollArea>();
+    inner.layout().preferred = wb::Size{300, 300};
+    for (int i = 0; i < 20; ++i) inner.add<wb::Label>("l").layout().preferred.h = 40;
+    for (int i = 0; i < 5; ++i) outer.add<wb::Label>("o").layout().preferred.h = 100;
+    ctx.update(0);
+    CHECK(inner.focusable());
+    CHECK_FALSE(outer.focusable());
+    key(ctx, win, wb::Key::Tab);
+    CHECK(inner.hasFocus());
+}
+
+TEST_CASE("a click inside an area that already has focus within it does not steal focus") {
+    LabelFixture f;
+    f.sa.setKeyboardScroll(wb::KeyboardScroll::Always);
+    auto& child = f.sa.add<wb::Button>("c");
+    child.focus();
+    f.ctx.update(0);
+    // A button is focusable, so Auto would not apply; with Always a click on a label inside
+    // must not steal focus from the child.
+    REQUIRE(child.hasFocus());
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 50});
+    ptr(f.ctx, f.win, PointerAction::Up, {50, 50});
+    CHECK(child.hasFocus());
+}
+
+TEST_CASE("a horizontal-only area scrolls with Left and Right") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& sa = win.root().add<wb::ScrollArea>();
+    sa.setDirections(true, false);
+    sa.layout().preferred = wb::Size{300, 200};
+    sa.add<wb::Label>("l").layout().preferred.w = 900;
+    ctx.update(0);
+    key(ctx, win, wb::Key::Tab);
+    REQUIRE(sa.hasFocus());
+    key(ctx, win, wb::Key::Right);
+    CHECK(sa.scrollOffset().x == wb::ScrollArea::kLineStep);
+    key(ctx, win, wb::Key::Left);
+    CHECK(sa.scrollOffset().x == 0);
+}
+
+TEST_CASE("modified arrows do not scroll and bubble") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Down, true, false, {.ctrl = true}});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == 0);
+    CHECK(f.catcher.keys == 1);
+}
+
+namespace {
+
+// A 300 x 200 window holding a ScrollArea of 125 Buttons, each 40 high (content 5000).
+struct FlingFixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::ScrollArea& sa = win.root().add<wb::ScrollArea>();
+    int clicks = 0, downs = 0;
+
+    explicit FlingFixture(int rows = 125) {
+        for (int i = 0; i < rows; ++i) {
+            auto& b = sa.add<wb::Button>("b");
+            b.layout().preferred.h = 40;
+            b.onClick([this] { ++clicks; });
+        }
+        ctx.update(0);
+    }
+    void pt(PointerAction a, float y, double dt = 0.01) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, {100, y}, 0, 1});
+        ctx.update(dt);
+    }
+    // Pans up by `steps` Moves of `step` units, one per `dt`, then lifts.
+    void swipe(int steps, float step, double dt) {
+        float y = 150;
+        pt(PointerAction::Down, y, dt);
+        for (int i = 0; i < steps; ++i) {
+            y -= step;
+            pt(PointerAction::Move, y, dt);
+        }
+        pt(PointerAction::Up, y, dt);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a fast swipe keeps scrolling after the finger lifts and comes to rest") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    const float released = f.sa.scrollOffset().y;
+    CHECK(released == doctest::Approx(100));
+    CHECK(f.sa.flinging());
+    f.ctx.update(0.1);
+    CHECK(f.sa.scrollOffset().y > released);
+    f.ctx.update(3);
+    const float rest = f.sa.scrollOffset().y;
+    f.ctx.update(0.5);
+    f.ctx.update(0.5);
+    CHECK(f.sa.scrollOffset().y == rest);
+    CHECK_FALSE(f.sa.flinging());
+    CHECK(rest - released == doctest::Approx(2000 * 0.325).epsilon(0.1));
+}
+
+TEST_CASE("a slow drag released does not fling") {
+    FlingFixture f;
+    f.swipe(5, 2, 0.04);  // 10 units in 0.2 s
+    CHECK_FALSE(f.sa.flinging());
+    const float at = f.sa.scrollOffset().y;
+    f.ctx.update(1);
+    CHECK(f.sa.scrollOffset().y == at);
+}
+
+TEST_CASE("a touch Down stops a fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(0.1);
+    REQUIRE(f.sa.flinging());
+    f.pt(PointerAction::Down, 100);
+    CHECK_FALSE(f.sa.flinging());
+    const float at = f.sa.scrollOffset().y;
+    f.ctx.update(1);
+    CHECK(f.sa.scrollOffset().y == at);
+}
+
+TEST_CASE("the wheel stops a fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    wheel(f.ctx, f.win, {100, 100}, {0, -1});
+    CHECK_FALSE(f.sa.flinging());
+}
+
+TEST_CASE("setScrollOffset stops a fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.setScrollOffset({0, 40});
+    CHECK_FALSE(f.sa.flinging());
+    f.ctx.update(1);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(40));
+}
+
+TEST_CASE("a tap that stops a fling clicks nothing") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(0.1);
+    REQUIRE(f.sa.flinging());
+    f.pt(PointerAction::Down, 100);
+    f.pt(PointerAction::Up, 100);
+    CHECK(f.clicks == 0);
+    // The next tap clicks.
+    f.pt(PointerAction::Down, 100);
+    f.pt(PointerAction::Up, 100);
+    CHECK(f.clicks == 1);
+}
+
+TEST_CASE("a fling stops at the end of the content") {
+    FlingFixture f(12);  // content 480, viewport 200
+    f.swipe(5, 40, 0.01);
+    f.ctx.update(5);
+    CHECK_FALSE(f.sa.flinging());
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(480 - 200));
+}
+
+TEST_CASE("a fling emits scrolled") {
+    FlingFixture f;
+    int n = 0;
+    f.sa.onScrolled([&](wb::Vec2) { ++n; });
+    f.swipe(5, 20, 0.01);
+    const int before = n;
+    f.ctx.update(0.1);
+    CHECK(n > before);
+}
+
+TEST_CASE("hiding the scroll area stops its fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.setVisible(false);
+    f.ctx.update(0.1);
+    f.ctx.update(0.1);
+    CHECK_FALSE(f.sa.flinging());
+}
+
+TEST_CASE("removing the scroll area mid-fling is safe") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.remove();
+    f.ctx.update(0.1);
+    f.ctx.update(1);
+}
+
+TEST_CASE("a finger that rests before lifting flings slower or not at all") {
+    FlingFixture a, b, c;
+    a.swipe(5, 20, 0.01);
+    const float base = a.sa.scrollOffset().y;
+    a.ctx.update(5);
+    const float full = a.sa.scrollOffset().y - base;
+    // Rest 0.05 s: the window holds a slower stretch, so the fling is much shorter.
+    float y = 150;
+    b.pt(PointerAction::Down, y);
+    for (int i = 0; i < 5; ++i) b.pt(PointerAction::Move, y -= 20);
+    b.ctx.update(0.05);
+    b.pt(PointerAction::Up, y);
+    const float baseB = b.sa.scrollOffset().y;
+    b.ctx.update(5);
+    CHECK(b.sa.scrollOffset().y - baseB < full * 0.6);
+    // Rest 0.09 s: nothing moved in the last 0.1 s, so no fling.
+    y = 150;
+    c.pt(PointerAction::Down, y);
+    for (int i = 0; i < 5; ++i) c.pt(PointerAction::Move, y -= 20);
+    c.ctx.update(0.09);
+    c.pt(PointerAction::Up, y);
+    CHECK_FALSE(c.sa.flinging());
+}
+
+TEST_CASE("a downward swipe flings toward the start") {
+    FlingFixture f;
+    f.sa.setScrollOffset({0, 2000});
+    f.ctx.update(0);
+    float y = 20;
+    f.pt(PointerAction::Down, y);
+    for (int i = 0; i < 5; ++i) f.pt(PointerAction::Move, y += 20);
+    f.pt(PointerAction::Up, y);
+    const float released = f.sa.scrollOffset().y;
+    REQUIRE(f.sa.flinging());
+    f.ctx.update(0.1);
+    CHECK(f.sa.scrollOffset().y < released);
+    f.ctx.update(5);
+    CHECK(released - f.sa.scrollOffset().y == doctest::Approx(2000 * 0.325).epsilon(0.1));
+}
+
+TEST_CASE("a horizontal-only area flings horizontally") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& sa = win.root().add<wb::ScrollArea>();
+    sa.setDirections(true, false);
+    sa.add<wb::Widget>().layout().preferred.w = 5000;
+    ctx.update(0);
+    auto ev = [&](PointerAction a, float x) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, {x, 100}, 0, 1});
+        ctx.update(0.01);
+    };
+    float x = 250;
+    ev(PointerAction::Down, x);
+    for (int i = 0; i < 5; ++i) ev(PointerAction::Move, x -= 20);
+    ev(PointerAction::Up, x);
+    const float released = sa.scrollOffset().x;
+    REQUIRE(sa.flinging());
+    ctx.update(5);
+    CHECK(sa.scrollOffset().x - released == doctest::Approx(2000 * 0.325).epsilon(0.1));
+    CHECK(sa.scrollOffset().y == 0);
+}
+
+TEST_CASE("a mouse Down stops a fling and still reaches the Button") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(0.1);
+    REQUIRE(f.sa.flinging());
+    ptr(f.ctx, f.win, PointerAction::Down, {100, 100});
+    CHECK_FALSE(f.sa.flinging());
+    ptr(f.ctx, f.win, PointerAction::Up, {100, 100});
+    CHECK(f.clicks == 1);
+}
+
+TEST_CASE("a tap after a fling comes to rest clicks the Button") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    f.ctx.update(5);
+    REQUIRE_FALSE(f.sa.flinging());
+    f.pt(PointerAction::Down, 100);
+    f.pt(PointerAction::Up, 100);
+    CHECK(f.clicks == 1);
+}
+
+TEST_CASE("a fling travels the same whatever the frame rate") {
+    auto run = [](double dt, int frames) {
+        FlingFixture f;
+        f.swipe(5, 20, 0.01);
+        const float released = f.sa.scrollOffset().y;
+        for (int i = 0; i < frames; ++i) f.ctx.update(dt);
+        return f.sa.scrollOffset().y - released;
+    };
+    const float fine = run(1.0 / 120, 600);  // 5 s
+    const float coarse = run(1.0 / 30, 150);
+    CHECK(fine == doctest::Approx(coarse).epsilon(0.02));
+}
+
+TEST_CASE("flinging is true inside scrolled handlers during a tick") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    int seen = 0, total = 0;
+    f.sa.onScrolled([&](wb::Vec2) { ++total; if (f.sa.flinging()) ++seen; });
+    f.ctx.update(0.05);
+    CHECK(total >= 1);
+    CHECK(seen == total);
+}
+
+TEST_CASE("disabling the scroll area stops its fling") {
+    FlingFixture f;
+    f.swipe(5, 20, 0.01);
+    REQUIRE(f.sa.flinging());
+    f.sa.setEnabled(false);
+    f.ctx.update(0.1);
+    f.ctx.update(0.1);
+    CHECK_FALSE(f.sa.flinging());
+}
+
+namespace {
+
+// A ScrollArea whose content is virtual: measured as {w, virtualHeight}, placed by recording the
+// box (and placing its children as usual).
+struct VirtualArea : wb::ScrollArea {
+    float virtualHeight = 10000;
+    bool translates = true;
+    int places = 0;
+    wb::Rect box{};
+    wb::Size measureContent(wb::Size available) override {
+        return {std::isfinite(available.w) ? available.w : 0.f, virtualHeight};
+    }
+    void placeContent(wb::Rect contentBox) override {
+        ++places;
+        box = contentBox;
+        ScrollArea::placeContent(contentBox);
+    }
+    bool translatesOnScroll() const override { return translates; }
+};
+
+struct VirtualFixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 300}});
+    wb::Column& col = win.root().add<wb::Column>();
+    VirtualArea& sa = col.add<VirtualArea>();
+    VirtualFixture() {
+        sa.layout().preferred = wb::Size{200, 100};
+        sa.layout().crossAlign = wb::Align::Start;
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("measureContent sizes the content") {
+    VirtualFixture f;
+    CHECK(f.sa.contentSize().h == doctest::Approx(10000));
+    CHECK(f.sa.contentSize().w == doctest::Approx(200));
+    // A vertical bar shows, with the content (no children) far taller than the viewport.
+    const wb::Color thumb = f.ctx.theme().resolve("ScrollArea", "", 0, "thumb").background;
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    int n = 0;
+    for (const auto& v : dl.vertices) n += v.color == thumb.packABGR();
+    CHECK(n > 0);
+    // The offset clamps against the virtual content.
+    f.sa.setScrollOffset({0, 9950});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(9900));
+}
+
+TEST_CASE("placeContent receives the content box at the offset") {
+    VirtualFixture f;
+    f.sa.setScrollOffset({0, 300});
+    f.ctx.update(0);
+    CHECK(f.sa.box.y == doctest::Approx(f.sa.bounds().y - 300));
+    CHECK(f.sa.box.h == doctest::Approx(10000));
+    CHECK(f.sa.bounds().h == doctest::Approx(100));  // the viewport bounds are restored
+}
+
+TEST_CASE("a scroll area that does not translate re-places its content on a wheel") {
+    VirtualFixture f;
+    f.sa.translates = false;
+    const float top = f.sa.bounds().y;
+    auto& child = f.sa.add<wb::Widget>();
+    child.layout().preferred.h = 20;
+    f.ctx.update(0);
+    for (int i = 1; i <= 3; ++i) {
+        const int before = f.sa.places;
+        // Posted jobs run after the events and before the layout step.
+        int placesBeforeLayout = -1;
+        float yBeforeLayout = 0, childBeforeLayout = 0;
+        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{50, 50}, {0, -1}});
+        f.ctx.post([&] {
+            placesBeforeLayout = f.sa.places;
+            yBeforeLayout = f.sa.box.y;
+            childBeforeLayout = child.bounds().y;
+        });
+        f.ctx.update(0);
+        const float y = top - 48 * static_cast<float>(i);
+        CHECK(placesBeforeLayout == before + 1);
+        CHECK(yBeforeLayout == doctest::Approx(y));
+        CHECK(childBeforeLayout == doctest::Approx(y));
+        CHECK(f.sa.places == before + 1);  // the layout step placed nothing again
+        CHECK(f.sa.scrollOffset().y == doctest::Approx(48 * static_cast<float>(i)));
+    }
+}
+
+TEST_CASE("a scroll area that does not translate lays out for a popup anchored inside") {
+    VirtualFixture f;
+    f.sa.translates = false;
+    std::vector<wb::Button*> bs;
+    for (int i = 0; i < 4; ++i) {
+        auto& b = f.sa.add<wb::Button>("b" + std::to_string(i));
+        b.layout().preferred.h = 40;
+        bs.push_back(&b);
+    }
+    auto& pop = f.win.overlay().add<wb::Popup>();
+    pop.add<wb::Label>("tip");
+    f.ctx.update(0);
+    pop.open(*bs[1]);
+    f.ctx.update(0);
+    REQUIRE(pop.isOpen());
+    const int before = f.sa.places;
+    wheel(f.ctx, f.win, {195, 90}, {0, -1});  // b1 at -8..32
+    CHECK(f.sa.places == before + 2);         // placed at once, then by the layout pass
+    CHECK(pop.isOpen());
+    CHECK(pop.bounds().y == doctest::Approx(32 + 4));  // it followed its anchor
+}
+
+TEST_CASE("hover follows content that a scroll area places again on a wheel") {
+    VirtualFixture f;
+    f.sa.translates = false;
+    std::vector<wb::Button*> bs;
+    for (int i = 0; i < 4; ++i) {
+        auto& b = f.sa.add<wb::Button>("b" + std::to_string(i));
+        b.layout().preferred.h = 40;
+        bs.push_back(&b);
+    }
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 20});
+    CHECK((bs[0]->state() & wb::Hovered) != 0);
+    wheel(f.ctx, f.win, {50, 20}, {0, -1});  // offset 48: y 20 is content 68, in b1
+    CHECK((bs[0]->state() & wb::Hovered) == 0);
+    CHECK((bs[1]->state() & wb::Hovered) != 0);
 }

@@ -31,7 +31,9 @@ enum class Role {
     Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
     Dropdown, ScrollArea, Separator, Popup, Tooltip,
     // The editor chrome (Layer 2a-2).
-    Menu, MenuItem, MenuBar, Toolbar, ToolButton, Splitter, Dialog, Toast
+    Menu, MenuItem, MenuBar, Toolbar, ToolButton, Splitter, Dialog, Toast,
+    // The data views (Layer 2b).
+    ListView, TreeView, ViewItem
 };
 
 enum WidgetState : std::uint8_t {
@@ -123,7 +125,8 @@ public:
     // other children); the same parent reorders. Immediate, also while dispatching.
     // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
     //   afterLayout requests are kept, and an event being bubbled continues along the new
-    //   ancestors. Under a hidden or disabled new parent (or ancestor), the subtree is released
+    //   ancestors. Focus kept inside updates focusWithinChanged on the old and new ancestor
+    //   chains. Under a hidden or disabled new parent (or ancestor), the subtree is released
     //   as setVisible(false) / setEnabled(false) would: focus (blurred fires), hover and
     //   captures drop.
     // - To another window of the same Context, it first closes (Popup::close) every open popup
@@ -320,8 +323,9 @@ protected:
     virtual bool reveal(Rect /*windowRect*/) { return false; }
     // Asks for afterLayout() once, right after the next layout pass of this widget's window
     // (Context::update), outside every arrange and inside a dispatch scope, so it may run user
-    // code. A no-op outside a window. Requests made while afterLayout() calls run wait for the
-    // next update.
+    // code. A no-op outside a window. Whatever afterLayout() invalidates is laid out again in
+    // the same update (a second layout round), and requests made by first-round afterLayout()
+    // calls run after it; requests made by the second round's calls wait for the next update.
     void requestAfterLayout();
     virtual void afterLayout() {}
     // Sets the platform cursor to cursor() again when this widget is its window's mouse or pen
@@ -377,6 +381,19 @@ protected:
     // code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
     // called on widgets that are being destroyed without teardown.
     virtual void hoverWithinChanged(bool /*inside*/) {}
+    // Called by the window when the focused widget enters this widget's subtree (true: it is
+    // now this widget or a descendant, and was not before) or leaves it (false). On a focus
+    // change, the old focused widget and its ancestors that are not ancestors (or self) of the
+    // new one get false first, then the new one and its ancestors that were not ancestors of the
+    // old one get true; innermost first in both, O(depth). Removing a subtree that holds focus
+    // tells the whole old chain (innermost first) before the subtree is detached. A same-window
+    // moveTo of a subtree that holds focus gives false to the old parent and its ancestors below
+    // the nearest common ancestor of the old and new parents (before the move), then true to the
+    // new parent and its ancestors below it (after), innermost first; the moved subtree is not
+    // told. It is not called on widgets being destroyed without teardown. It must
+    // run no user code and must not throw (it runs inside focus changes, setVisible, setEnabled
+    // and teardown).
+    virtual void focusWithinChanged(bool /*inside*/) {}
     // Whether Tab and Shift+Tab pass over this focusable widget. It still takes focus by click,
     // focus(), arrow keys and the D-pad (spatial navigation ignores it), and Tab moves on from
     // it as usual while it has focus. A Toolbar's ToolButtons skip Tab except its current item,
@@ -390,11 +407,25 @@ protected:
     // false for it. It must run no user code and must not throw (it runs inside setVisible,
     // setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
     virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
+    // Whether a live pointer capture of this widget's window is held by this widget or a
+    // descendant. O(captures * depth). Runs no user code.
+    bool captureWithin() const;
+    // Whether e's pointer is captured by this widget or a descendant right now (live, not
+    // dropped). Runs no user code.
+    bool captureWithin(const PointerEvent& e) const;
     // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
     // False outside a context.
     bool removalPendingFor(const Widget& w) const;
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
+    // Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
+    // Menu key does: only a menu of this window that is in the modal region's reach, after every
+    // other open menu chain closes, opened from the keyboard (the first enabled item focused,
+    // mnemonics shown), but with its top-left at windowPoint (window layout units, flipped and
+    // clamped into the window like a context click). For a widget that stands for many items (a
+    // list's current row). Returns whether a menu opened; false outside a window. Runs user
+    // code (the menu's aboutToOpen, closed handlers of the menus it closes).
+    bool showContextMenuAt(Vec2 windowPoint);
     // Called after moveTo changed window() (old is the previous window), on every widget of the
     // moved subtree, top-down, inside a dispatch scope. It may run user code and move other
     // widgets. Popups of the old window anchored in the subtree are already closed, so an

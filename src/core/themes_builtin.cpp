@@ -86,6 +86,8 @@ void addRules(Theme& t) {
     t.rule({"ScrollArea", "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
     thumb.a = 0xB3;
     t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
+    // Inset, so a ScrollArea filling the window still shows its focus ring.
+    t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
     // Hover is inserted before focus, so a hovered focused field shows the focus border.
     t.rule({"TextField"}, {.background = p.background,
@@ -211,6 +213,22 @@ void addRules(Theme& t) {
     t.rule({"Toast", "error", 0, "accent"}, {.background = p.danger});
     t.rule({"Toast", "", 0, "close"}, {.foreground = p.textMuted});
     t.rule({"Toast", "", Hovered, "close"}, {.foreground = p.text});
+    // Data views (2b): the view draws no focus ring (its current row does); rows snap between
+    // looks (no transition), so a recycled row never fades from another row's selection.
+    Color inactive = p.textMuted;
+    inactive.a = 0x33;
+    for (const auto& [view, row] : {std::pair{"ListView", "ListRow"}, std::pair{"TreeView", "TreeRow"}}) {
+        t.rule({view}, {.background = p.surface, .focusRing = FocusRing{}});
+        t.rule({row}, {.background = Color{0, 0, 0, 0},
+                       .foreground = p.text,
+                       .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                       .focusRing = FocusRing{p.focusRing, 1.f, -1.f}});
+        t.rule({row, "", Hovered}, {.background = highlight});
+        t.rule({row, "", Checked}, {.background = selection});
+        t.rule({row, "inactive", Checked}, {.background = inactive});
+    }
+    t.rule({"TreeRow", "", 0, "branch"}, {.foreground = p.textMuted});
+    t.rule({"TreeRow", "", Hovered, "branch"}, {.foreground = p.text});
 }
 
 }  // namespace

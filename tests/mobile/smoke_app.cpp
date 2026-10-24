@@ -9,11 +9,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/item_model.hpp>
+#include <widgetbox/list_view.hpp>
 #include <widgetbox/main.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/text_field.hpp>
@@ -87,11 +91,30 @@ int runSmoke(const Flags& flags) {
     auto& page = app.window().root().add<wb::Column>();
     page.setSpacing(8).setPadding(wb::Insets::all(16));
     page.add<wb::Label>("WidgetBox smoke");
+    // The button, the list and the probe share the spare height 2:1:2, so the scripts' tap at 35%
+    // of the screen hits the button, their swipe between 55% and 45% the list, and their tap at
+    // 80% the probe.
     auto& tap = page.add<wb::Button>("Tap");
-    tap.layout().stretch = 1;
+    tap.layout().stretch = 2;
     tap.onClick([] { WB_SMOKE_LOG("tap"); });
+    // A 10 000-row list the scripts swipe: "list-scrolled" once its offset passes one row.
+    std::vector<std::string> rows;
+    rows.reserve(10000);
+    for (int i = 1; i <= 10000; ++i) rows.push_back("Row " + std::to_string(i));
+    auto& list = page.add<wb::ListView>();
+    list.setModel(std::make_shared<wb::StringListModel>(std::move(rows)));
+    // A ScrollArea measures as tall as it may be: preferred 0 leaves its height to the stretch.
+    list.layout().preferred.h = 0;
+    list.layout().stretch = 1;
+    bool loggedScrolled = false;
+    list.onScrolled([&](wb::Vec2 offset) {
+        if (!loggedScrolled && offset.y > list.rowHeight()) {
+            loggedScrolled = true;
+            WB_SMOKE_LOG("list-scrolled");
+        }
+    });
     auto& probe = page.add<TextProbe>();
-    probe.layout().stretch = 1;
+    probe.layout().stretch = 2;
 
     // Keyboard markers: while the probe has focus, and after it lost focus until the keyboard is
     // gone, every change of the on-screen keyboard is logged: "keyboard=1" when it shows,

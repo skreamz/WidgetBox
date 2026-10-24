@@ -17,6 +17,12 @@
 
 namespace wb {
 
+class Context;
+enum class TimerId : std::uint64_t;
+
+// When a ScrollArea is a keyboard-focusable viewport.
+enum class KeyboardScroll { Auto, Always, Never };
+
 // A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
 // wide and tall as their measure on each scrollable axis (at least the viewport), and as the
 // viewport on the others. They are offset by -scrollOffset() and clipped to the bounds. Its
@@ -46,12 +52,35 @@ namespace wb {
 //   widget here: the least scroll that brings its rect inside the viewport, aligning its top
 //   (left) edge when it is larger than the viewport.
 //
+// - Keyboard scrolling (setKeyboardScroll): under Auto a ScrollArea is focusable, so a Tab stop
+//   and focused by a mouse or pen press that reaches it, when at its last arrange a scrolling
+//   axis overflowed (as of the last arrange) and no visible, enabled descendant is focusable
+//   (checked when focus is asked, so enabling a Button takes the area out of the Tab order at
+//   once; a nested ScrollArea that is itself focusable counts as a focusable descendant). While it is itself the focused widget, the
+//   arrows and the gamepad D-pad scroll by kLineStep along the scrolling axes, consumed only when
+//   the offset changed. Arrows bubbling from a focused descendant are left to spatial
+//   navigation. Only unmodified keys scroll. A ScrollArea that stops qualifying keeps focus until focus moves elsewhere.
+// - Kinetic scrolling: a touch pan released faster than kFlingMinSpeed keeps scrolling, its
+//   velocity (units/s) taken from the pan's Moves in the last kFlingSampleWindow seconds and
+//   clamped to kFlingMaxSpeed, decaying as v0 * e^(-t / kFlingTimeConstant) (so it travels about
+//   v0 * kFlingTimeConstant). A Context timer steps it every kFlingFrame, integrating over the
+//   real elapsed time(), until the speed drops below kFlingStopSpeed or the content edge is
+//   reached. A touch Down that reaches this ScrollArea, a wheel, a key, setScrollOffset,
+//   scrollToChild, a reveal, hiding (the next step finds the area not visible) and destruction
+//   stop it (so do disabling and a mouse or pen Down). While flinging, touch is claimed (claimsPointerAt) so the tap that stops a fling
+//   reaches no child. Each step emits scrolled like any scroll.
+//
 // Hover follows content moved by any scroll at the next update (as for any layout change).
 //
 // Cost: once laid out, a scroll by input, a reveal or scrollToChild moves the children by the
 // offset change (Widget::translateChildren) without measuring or arranging them, and the window
 // is not laid out again. An open popup anchored inside makes it lay out instead, so the popup
-// follows its anchor.
+// follows its anchor. A subclass whose translatesOnScroll() is false has its content placed
+// again at once (placeContent) on every offset change instead, still without a layout pass.
+//
+// Subclasses with virtual content (an item view) override the protected content hooks:
+// measureContent sizes the content, placeContent places it in the content box, and
+// translatesOnScroll chooses between moving the placed children and placing them again.
 class ScrollArea : public BoxLayout {
 public:
     static constexpr float kWheelStep = 48;
@@ -60,8 +89,23 @@ public:
     static constexpr float kBarInset = 2;
     static constexpr float kMinThumb = 24;
     static constexpr float kPageMargin = 16;
+    static constexpr float kLineStep = 40;
+    static constexpr float kFlingMinSpeed = 120, kFlingStopSpeed = 10, kFlingMaxSpeed = 8000;
+    static constexpr double kFlingTimeConstant = 0.325, kFlingFrame = 1.0 / 60,
+                            kFlingSampleWindow = 0.1;
 
     ScrollArea() : BoxLayout(true) {}
+    ~ScrollArea() override;
+
+    // Whether a kinetic fling is running. stopFling ends it, keeping the offset.
+    bool flinging() const { return flingActive_; }
+    void stopFling();
+
+    // Auto (default): focusable when it overflows with nothing focusable inside (as of the last
+    // arrange). Always / Never override.
+    ScrollArea& setKeyboardScroll(KeyboardScroll mode);
+    KeyboardScroll keyboardScroll() const { return keyboardScroll_; }
+    bool focusable() const override;
 
     // Which axes scroll (default: vertical only).
     ScrollArea& setDirections(bool horizontal, bool vertical);
@@ -113,6 +157,25 @@ protected:
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     bool reveal(Rect windowRect) override;
     void afterLayout() override;
+    // The content's size for `available` (infinite along the scrolling axes). measure and
+    // arrange use it; the content box is at least the viewport. Default: the Column's measure.
+    // It runs inside measure and arrange, so it must run no user code.
+    virtual Size measureContent(Size available) { return BoxLayout::measure(available); }
+    // Places the content in contentBox (window layout units: the viewport's top-left minus the
+    // offset, contentSize() large). Default: the Column's arrange. The viewport bounds are
+    // restored after it. It runs inside arrange and on scrolls, so it must run no user code.
+    virtual void placeContent(Rect contentBox) { BoxLayout::arrange(contentBox); }
+    // True (default): an offset change moves the placed children (translateChildren). False:
+    // every offset change, whatever made it (wheel, keys, a fling, a thumb drag, a reveal,
+    // setScrollOffset's layout), places the content again at once with placeContent.
+    virtual bool translatesOnScroll() const { return true; }
+    // The offset the next arrange starts from: a pending setScrollOffset request, else
+    // scrollOffset().
+    Vec2 pendingScrollOffset() const { return pendingOffset_ ? *pendingOffset_ : offset_; }
+    // For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
+    // applies (clamped there against the content it measures), as a setScrollOffset request
+    // would, but placing nothing now. A scrollToChild request still wins inside the arrange.
+    void setArrangeOffset(Vec2 offset);
 
 private:
     struct Bar {
@@ -141,17 +204,25 @@ private:
     bool contains(const Widget& w) const;
     bool handlePointer(const PointerEvent& p);
     bool handleKey(const KeyEvent& k);
+    // Arrows and the D-pad while this widget is the focused one.
+    bool lineScroll(Key key, bool plain);
+    static bool hasFocusableDescendant(const Widget& w);
     // The PageUp/PageDown and track-click step along an axis.
     float pageAmount(int axis) const;
     // Drops a touch track (a pan by a nested ScrollArea ended).
     void forgetTouch(PointerType type, std::uint64_t id);
     void clearRequest();
+    void startFling(Vec2 velocity);
+    void flingStep();
+    void armFling();
 
     bool horizontal_ = false, vertical_ = true;
     Vec2 offset_{};
     Vec2 emitted_{};      // the offset scrolled last reported
     Size content_{};
     bool arranged_ = false;
+    KeyboardScroll keyboardScroll_ = KeyboardScroll::Auto;
+    bool overflows_ = false;  // computed in arrange
     std::optional<Vec2> pendingOffset_;  // setScrollOffset's request, unclamped
     Widget* request_ = nullptr;  // scrollToChild's pending descendant
     ScopedConnection requestGone_;
@@ -165,6 +236,17 @@ private:
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
     float dragStart_ = 0, dragStartOffset_ = 0;
+    // Kinetic scrolling: finger samples of the current touch, the fling's state.
+    struct Sample {
+        double t;
+        Vec2 pos;
+    };
+    std::vector<Sample> samples_;
+    TimerId flingTimer_{};
+    bool flingActive_ = false;
+    Context* flingCtx_ = nullptr;
+    Vec2 flingVelocity_{};
+    double flingLast_ = 0;
 };
 
 }  // namespace wb

@@ -125,9 +125,38 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     moving_ = true;
     Window* const oldWin = window_;
     Widget* const oldParent = parent_;
-    if (newParent.window_ == oldWin) {
-        reparent(newParent, index);
+    // A same-window move keeps focus inside the subtree: the old parent's chain below the
+    // nearest common ancestor loses it and the new parent's chain gains it, innermost first
+    // (focusWithinChanged runs no user code).
+    auto moveWithin = [this, index](Widget& to) {
+        Window* const win = window_;
+        const bool holds = win && !win->focusWithinGone_ && within(win->focused_, *this);
+        const Widget* common = nullptr;
+        if (holds) {
+            auto depth = [](const Widget* x) {
+                std::size_t d = 0;
+                for (; x; x = x->parent_) ++d;
+                return d;
+            };
+            const Widget* x = parent_;
+            const Widget* y = &to;
+            std::size_t dx = depth(x), dy = depth(y);
+            for (; dx > dy; --dx) x = x->parent_;
+            for (; dy > dx; --dy) y = y->parent_;
+            while (x != y) {
+                x = x->parent_;
+                y = y->parent_;
+            }
+            common = x;
+            for (Widget* z = parent_; z != common; z = z->parent_) z->focusWithinChanged(false);
+        }
+        reparent(to, index);
+        if (holds)
+            for (Widget* z = &to; z != common; z = z->parent_) z->focusWithinChanged(true);
         releaseIfUnavailable();
+    };
+    if (newParent.window_ == oldWin) {
+        moveWithin(newParent);
         return true;
     }
 
@@ -155,7 +184,13 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
             bool& f;
             ~Again() { f = true; }
         } again{moving_};
-        for (Dialog* d : lost) d->modalLost();  // removals are deferred, so every d is alive
+        for (Dialog* d : lost) {  // removals are deferred, so every d is alive
+            try {
+                d->modalLost();
+            } catch (...) {
+                context()->deferError(std::current_exception());  // rethrown by the next update()
+            }
+        }
     }
 
     // The handlers were user code: the move must still apply, and must leave nothing of the old
@@ -163,8 +198,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     if (parent_ != oldParent || window_ != oldWin || moveRefusal(newParent, refused)) return false;
     Window* const newWin = newParent.window_;
     if (newWin == oldWin) {  // a handler moved newParent into this window
-        reparent(newParent, index);
-        releaseIfUnavailable();
+        moveWithin(newParent);
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
@@ -215,11 +249,20 @@ void Widget::removeNow() {
     // The hover leaves while the subtree is still attached, so the ancestors that keep living get
     // hoverWithinChanged(false) (teardown clears it again only after detaching). No user code.
     if (window_ && within(window_->hover_, *this)) window_->setHover(nullptr, {});
+    // Likewise focus-within: the whole chain is told now, innermost first, while it is still
+    // one chain; the focus itself is cleared by the teardown (blurred runs there).
+    if (window_ && !window_->focusWithinGone_ && within(window_->focused_, *this)) {
+        window_->focusWithinMoved(window_->focused_, nullptr);
+        window_->focusWithinGone_ = true;
+    }
     auto self = std::move(*it);
     p->children_.erase(it);
     parent_ = nullptr;
     p->invalidateLayout();
+    [[maybe_unused]] Window* const win = window_;
     teardown(std::move(self));
+    // The teardown cleared the focus that was inside, consuming the flag set above.
+    assert(!win || !win->focusWithinGone_);
 }
 
 void Widget::setVisible(bool v) {
@@ -292,6 +335,25 @@ bool Widget::holdsCapture(const PointerEvent& e) const {
     return window_ && window_->capturedBy(*this, e);
 }
 
+bool Widget::captureWithin(const PointerEvent& e) const {
+    if (!window_) return false;
+    const Window::PointerKey key{e.type, e.pointerId};
+    for (const Window::PointerCapture& c : window_->captures_) {
+        if (!(c.pointer == key)) continue;
+        for (const Widget* x = c.widget; x; x = x->parent_)
+            if (x == this) return true;
+    }
+    return false;
+}
+
+bool Widget::captureWithin() const {
+    if (!window_) return false;
+    for (const Window::PointerCapture& c : window_->captures_)
+        for (const Widget* x = c.widget; x; x = x->parent_)
+            if (x == this) return true;
+    return false;
+}
+
 namespace {
 void shiftTree(Widget& w, Vec2 d, void (*shift)(Widget&, Vec2)) {
     for (const auto& c : w.children()) {
@@ -329,6 +391,11 @@ void Widget::scrollIntoView() {
             if (q->clipsChildren()) r = r.intersect(q->childClipRect());
         p->reveal(r);
     }
+}
+
+bool Widget::showContextMenuAt(Vec2 windowPoint) {
+    if (!window_ || dying_) return false;
+    return window_->openContextMenu(*this, windowPoint, true);
 }
 
 void Widget::requestAfterLayout() {

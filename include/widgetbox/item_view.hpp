@@ -1,0 +1,417 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/command.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/item_selection.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+class ItemView;
+
+// One materialised row of an ItemView: a pooled widget the view binds to a row and rebinds as
+// it scrolls. Only the view creates them. typeName is the view's row type ("ListRow",
+// "TreeRow"), Role::ViewItem, part "branch" (the tree's expander). Not focusable; hit-test
+// visible, so it takes hover and clicks bubble from it to the view.
+//
+// Without a delegate's content it paints its background, then in its content box (after the
+// view's leading inset, the tree indent) the icon (kIconSize square, tinted with
+// style().foreground when monochrome) and the elided text. With content (ItemDelegate::create)
+// it paints only its background and places the content in that box with arrangeCached. The
+// view's current row draws its focus ring (style().focusRing) while the view has focus and its
+// window shows focus (Window::focusVisible).
+//
+// The view sets the index, key, depth, the Checked state (selected rows) and the tag
+// ("inactive" while the view has no focus within it): the view owns the row's tag, so a tag a
+// delegate or host sets on a ViewItem is overwritten at the next focus change. Its measure is the content's plus the
+// padding and inset ({0, 0} without content): a view sizes its rows itself.
+class ViewItem : public Widget {
+public:
+    class Passkey {
+        Passkey() = default;
+        friend class ItemView;
+    };
+    ViewItem(Passkey, std::string_view type);
+    ~ViewItem() override;
+
+    // The row this item shows (Widget::npos while parked).
+    std::size_t index() const { return index_; }
+    ItemKey key() const { return key_; }
+    bool selected() const { return (state() & Checked) != 0; }
+    bool isCurrent() const { return current_; }
+    // The nesting depth (0 outside a tree).
+    std::size_t depth() const { return depth_; }
+    // A tree row's expander, set by the view: Leaf (no children, no arrow), Collapsed or Expanded. Drawn
+    // with the "branch" part's foreground at the view's branch rect (ItemView::branchRect).
+    enum class Branch { Leaf, Collapsed, Expanded };
+    Branch branch() const { return branch_; }
+
+    // Filled by the view from its model before the delegate's bind. They repaint; they do not
+    // lay out (the row's size is the view's).
+    ViewItem& setText(std::string text);
+    const std::string& text() const { return text_; }
+    ViewItem& setIcon(std::optional<Icon> icon);
+    const std::optional<Icon>& icon() const { return icon_; }
+    // The delegate's widget (null without a delegate).
+    Widget* content() const { return content_; }
+
+    std::string_view typeName() const override { return type_; }
+    Role role() const override { return Role::ViewItem; }
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    void paint(Painter& p) override;
+    Rect inkBounds() const override;
+
+protected:
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+    // Focus leaving a row that kept its old content for focus (stale, or out of range) asks
+    // the view to bind or park it.
+    void focusWithinChanged(bool inside) override;
+
+private:
+    friend class ItemView;
+    // The current row's ring: current, the view focused, focus visible, a visible ring style.
+    bool ringShows() const;
+    // The content box after the view's leading inset.
+    Rect innerBox(Rect r) const;
+
+    std::string type_;
+    ItemView* view_ = nullptr;  // cleared by ~ItemView (the items outlive it on that path)
+    std::size_t index_ = npos;
+    ItemKey key_ = 0;
+    std::size_t depth_ = 0;
+    Branch branch_ = Branch::Leaf;
+    bool current_ = false;
+    bool stale_ = false;  // bound, but its row changed: bind again
+    std::string text_;
+    std::optional<Icon> icon_;
+    Widget* content_ = nullptr;
+    ScopedConnection contentGone_;
+};
+
+// Custom row content. `create` runs once per pooled item, adds the content to it
+// (item.add<T>(...)) and returns it; `bind` runs on every bind, after the item's text() and
+// icon() were filled from the model. Both are user code, run from the view's afterLayout() or
+// event handlers, never from a layout pass. The item's tag belongs to the view (see ViewItem):
+// tag the content, not the item.
+struct ItemDelegate {
+    std::function<Widget&(ViewItem& item)> create;
+    std::function<void(ViewItem& item, Widget& content)> bind;
+};
+
+// The base of the virtualized data views (ListView, TreeView): a ScrollArea whose rows are
+// pooled ViewItem widgets. Only the rows in the viewport plus kOverscan on each side are
+// materialised; scrolling rebinds them to other rows. All rows have one height (rowHeight()).
+//
+// Binding (user code: the model and the delegate) never runs in measure or arrange. arrange
+// places the items already bound to rows in range at their itemBox, puts the others outside
+// the viewport, and when a row in range has no item (or a stale one) asks for afterLayout().
+// afterLayout() emits ScrollArea's scrolled first, then binds the missing rows (reusing items
+// that left the range, then parked ones, then creating items), parks the unused items, and
+// places the bound ones at once, so they show in the same update. A row that becomes visible
+// on a scroll (wheel, keys, fling, setScrollOffset) or a resize shows in that update.
+//
+// Pool rules: a parked item is hidden (so Tab, spatial navigation and hit-testing never reach
+// its content) and arranged 1 unit above the viewport; parking and unparking happen only in
+// afterLayout() or handlers. An item whose subtree holds the window's focus or a pointer
+// capture keeps its row while it does (placed outside the viewport while that row is out of
+// range). Parked items beyond twice the rows needed are removed.
+//
+// Delegate content follows row order among the view's children (bound rows by index, then
+// the parked items), so Tab walks a delegate's fields row by row.
+//
+// Precision: rows are placed at index * rowHeight() in float layout units, exact for the 100000
+// rows the views are built for; past about 4 x 10^5 rows of 20 units (2^23 units) positions
+// lose sub-unit precision (variable and very large row counts are out of scope).
+//
+// Model changes (the protected items* calls, made by a subclass's model handlers) keep books
+// and ask for a layout; rows rebind in the next afterLayout(). The view is a single focusable
+// widget (one Tab stop) whatever its rows hold. Item views are always focusable, so
+// ScrollArea::setKeyboardScroll has no effect on them (the view's keys move the current row
+// and reveal it).
+//
+// Selection and the current row (SelectionMode, default Single). selection() holds keys; the
+// current row is one row (or none) that the keyboard moves, and the anchor is where a Shift
+// range starts (the last row a plain or Primary click, a plain key move or setCurrent made
+// current). Primary is Ctrl, or Cmd with Context::appleModifiers().
+// - Mouse and pen: a Down on a row focuses the view and selects. Plain: that row only, except
+//   that a plain Down on a row of a multi-row selection keeps the selection until the release
+//   (then that row only). Primary toggles the row (Multi). Shift selects the range from the
+//   anchor (Multi; with Primary it is added). In Single mode every click selects its row only;
+//   in NoSelection mode clicks only move the current row. A secondary-button Down selects an
+//   unselected row (that row only) and keeps a selection holding it; the context menu opens
+//   after it (Widget::setContextMenu). A primary Down with clicks == 2 activates the row.
+// - Touch: a tap selects on its release, as a plain click; a pan (ScrollArea) selects nothing,
+//   and neither does the tap that stops a fling. A tap whose Down had clicks == 2 activates.
+// - Keys, while the view itself has focus: Up/Down (and the D-pad) move the current row (from
+//   no current row: the first), Home/End, PageUp/PageDown by max(1, floor(viewport / row
+//   height) - 1) rows; plain moves select the row, Shift extends from the anchor (Multi),
+//   Primary moves the current row only (Multi). Up/Down are consumed whenever the view has rows.
+//   Space selects the current row, Primary+Space toggles it (Multi), Primary+A selects every
+//   row (Multi). Enter and gamepad A emit activated for the current row. The Menu key and
+//   Shift+F10 open the context menu at the current row's bottom-left (clamped into the
+//   viewport); with no current row the view declines them (the window opens the menu below
+//   the view). Letters and digits without Ctrl, Alt or Super are type-ahead: keys typed within
+//   kTypeAheadSeconds form a prefix and the next row (wrapping) whose column-0 text starts with
+//   it, ASCII case-insensitively, becomes current and selected; repeating one letter cycles
+//   through its matches (it reads the model's text per row: O(rows) per key at worst). Every
+//   keyboard move reveals the current row. Other keys go to ScrollArea.
+// - Model changes: list keys (keysAreIndices) shift with inserts and removes, as do the current
+//   row and the anchor; removed keys leave the selection (stable keys: the removed rows' keys a
+//   subclass passes). A removed current row moves to the row now at its index, else the last
+//   row (a tree's collapse moves it to the collapsed item). A reset clears the selection and the
+//   current row.
+//
+// Signals, emitted from event handlers, the model's handlers or the setters (never from
+// layout): selectionChanged when selection() changed (a list's keys shifting by an insert or
+// remove above them included); currentChanged(current()) when current() changed or the current
+// row was removed, with std::nullopt when the current row goes away (a reset, the last row
+// removed, setModel(nullptr)); activated(key) on a double click, a double tap, Enter or
+// gamepad A.
+//
+// Looks: selected rows have the Checked state; every row has the tag "inactive" while focus is
+// neither on the view nor inside it ("" otherwise); the current row draws the focus ring while
+// the view has focus and focus is visible.
+class ItemView : public ScrollArea {
+public:
+    static constexpr std::size_t kOverscan = 2;
+    static constexpr float kIconSize = 16;
+    static constexpr double kTypeAheadSeconds = 1.0;
+
+    // NoSelection clears the selection; Single keeps one key (the current row's when it is
+    // selected, else the first).
+    ItemView& setSelectionMode(SelectionMode mode);
+    SelectionMode selectionMode() const { return mode_; }
+    const ItemSelection& selection() const { return selection_; }
+    // Replaces the selection (ignored in NoSelection mode; Single keeps its first key). Keys
+    // are not checked against the model.
+    ItemView& setSelection(ItemSelection s);
+    ItemView& clearSelection();
+    bool isSelected(ItemKey key) const;
+    // The current row's key and index (none while there is no current row).
+    std::optional<ItemKey> current() const;
+    std::optional<std::size_t> currentIndex() const;
+    // Makes the row current and the anchor (no selection change, no scroll: see scrollToIndex).
+    // False when the key has no row.
+    bool setCurrent(ItemKey key);
+
+    // Connects fn to selectionChanged.
+    ItemView& onSelectionChanged(std::function<void()> fn) {
+        selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to currentChanged.
+    ItemView& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to activated.
+    ItemView& onActivated(std::function<void(ItemKey)> fn) {
+        activated.connect(std::move(fn));
+        return *this;
+    }
+
+    Signal<> selectionChanged;
+    Signal<std::optional<ItemKey>> currentChanged;
+    Signal<ItemKey> activated;
+
+    ~ItemView() override;
+
+    // The rows, as of the model's last signal.
+    std::size_t count() const { return count_; }
+    // A fixed row height (0, the default: derived from the row style). Non-finite or negative
+    // values count as 0.
+    ItemView& setRowHeight(float h);
+    // The effective row height: the fixed one, else the row style's font line height (at least
+    // kIconSize) plus its vertical padding.
+    float rowHeight() const;
+    // Replaces the delegate: the pooled items are removed and created again. When a row's
+    // content holds focus, the view takes it first (its focused and blurred handlers run).
+    ItemView& setDelegate(ItemDelegate d);
+
+    // Window layout units at the current offset, as of the last layout.
+    Rect itemRect(std::size_t index) const;
+    // The row under a window point inside the viewport, as of the last layout.
+    std::optional<std::size_t> indexAt(Vec2 windowPoint) const;
+    // Reveals the row (the least scroll) at the next layout.
+    ItemView& scrollToIndex(std::size_t index);
+    // The item bound to that row, when it is materialised (else null).
+    ViewItem* itemAt(std::size_t index) const;
+
+    bool focusable() const override { return true; }
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+
+protected:
+    explicit ItemView(std::string_view itemType);
+
+    // True when a row's key is its index (lists): a Shift range is one add(first, last) and
+    // keys shift with inserts and removes. False (default): keys are stable ids, a range adds
+    // each row's key.
+    virtual bool keysAreIndices() const { return false; }
+    // A subclass's keys, offered first (the view has focus, key-down): the tree's Left/Right.
+    virtual bool handleItemKey(const KeyEvent& /*k*/) { return false; }
+    // A double click or double tap on a row. Default: emits activated(keyAt(index)).
+    virtual void itemDoubleClicked(std::size_t index);
+    // Called on the selecting event (a primary-button mouse or pen Down on a row, a touch
+    // tap's release),
+    // after the view took focus and before the selection changes. True skips the selection and
+    // the double-click activation (a tree's branch arrow). Default false.
+    virtual bool handleItemPress(std::size_t /*index*/, const PointerEvent& /*e*/) { return false; }
+    // The row's column-0 text, for type-ahead (user code: the model). Default "".
+    virtual std::string itemText(std::size_t /*index*/) { return {}; }
+
+    virtual ItemKey keyAt(std::size_t index) const = 0;
+    virtual std::optional<std::size_t> indexOfKey(ItemKey key) const = 0;
+    // Fills the item's text and icon from the model (user code). Called only from afterLayout()
+    // or handlers, with the item's index, key and depth already set.
+    virtual void bindItem(ViewItem& item, std::size_t index) = 0;
+    // The nesting depth of a row (a tree's; 0 by default). Runs no user code.
+    virtual std::size_t depthAt(std::size_t /*index*/) const { return 0; }
+    // The space before a row's content inside its padding (a tree's indent; 0 by default).
+    virtual float leadingInset(const ViewItem& /*item*/) const { return 0; }
+    // Where a row's expander is drawn, in window units (a tree's; empty by default). Runs no
+    // user code.
+    virtual Rect branchRect(const ViewItem& /*item*/) const { return {}; }
+    // Sets a row's expander (repaints on a change).
+    static void setItemBranch(ViewItem& item, ViewItem::Branch b);
+
+    // Bookkeeping for a model change, made by a subclass's model handlers after the model
+    // changed: shifts the bound items, marks changed ones stale, and asks for a layout. Rows
+    // are bound again in the next afterLayout().
+    void itemsInserted(std::size_t first, std::size_t n);
+    void itemsRemoved(std::size_t first, std::size_t n);
+    // For stable-id keys (a tree): as above, and the removed rows' keys `removedKeys` leave the
+    // selection (one selectionChanged with the current-row move). A removed current row moves
+    // to `currentTo` when given (an index after the removal: a collapsed parent), else as above.
+    void itemsRemoved(std::size_t first, std::size_t n, std::span<const ItemKey> removedKeys,
+                      std::optional<std::size_t> currentTo = std::nullopt);
+    void itemsChanged(std::size_t first, std::size_t n);
+    void itemsReset(std::size_t newCount);
+
+    // The content size for a viewport. Default {viewport.w, count() * h}, where h is the row
+    // height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
+    // first one), so it resolves no style per call.
+    virtual Size contentExtent(Size viewport) const;
+    // A row's rect in the content box (default: a full-width row).
+    virtual Rect itemBox(std::size_t index, Rect contentBox) const;
+    // The rows that meet the viewport, half-open, before the overscan.
+    virtual std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const;
+
+    // A keyboard move to `index`: current, then the selection by the modifiers; reveals it.
+    void moveCurrent(std::size_t index, bool shift, bool primary);
+
+    Size measureContent(Size available) override;
+    void placeContent(Rect contentBox) override;
+    bool translatesOnScroll() const override { return false; }
+    void afterLayout() override;
+    void focusChanged(bool gained) override;
+    void focusWithinChanged(bool inside) override;
+
+private:
+    friend class ViewItem;
+    // The item bound to `index` (stale or not), or null.
+    ViewItem* boundAt(std::size_t index) const;
+    // Whether the window's focus is the item or inside it.
+    bool focusWithin(const ViewItem& item) const;
+    // Whether the item must keep its row: focus or a pointer capture inside it.
+    bool pinned(const ViewItem& item) const;
+    // The content box at the current offset, as of the last layout.
+    Rect contentBoxNow() const;
+    // The rows to materialise: visibleRange plus the overscan, clamped to count().
+    std::pair<std::size_t, std::size_t> wantedRange(Rect contentBox) const;
+    // Where items out of range wait: 1 unit above the viewport.
+    Rect outsideRect() const;
+    // Binds the missing rows, parks the rest, trims the pool, places the items.
+    void bindRows();
+    void bindOne(ViewItem& item, std::size_t index);
+    ViewItem& createItem();
+    void unbind(ViewItem& item);
+    // Puts the bound items in row order among the children, parked ones after (delegates only).
+    void orderItems();
+    // Whether user code removed this view or changed the books since `gen`.
+    bool interrupted(std::uint64_t gen) const;
+    void forget(ViewItem& item);  // from ~ViewItem
+
+    // Selection and current-row helpers. The row looks of the bound items follow the books.
+    void syncRow(ViewItem& item) const;
+    void syncRows() const;
+    // Syncs the row looks, then, under a dispatch scope, emits selectionChanged when
+    // `selectionChanged_`, and currentChanged when current() differs from the value last announced
+    // (or `currentMoved`: the current row was removed).
+    void announce(bool selectionChanged_, bool currentMoved = false);
+    // Whether user code removed the view (or took it out of its window) since `win`.
+    bool gone(const Window* win) const;
+    // The selection as `rows` [a, b] (in either order), replacing or added. Both return whether
+    // the selection changed, in O(log ranges) for a list (no copy of the selection).
+    bool selectRows(std::size_t a, std::size_t b, bool add);
+    bool selectOnly(std::size_t index);
+    // Whether one range of the selection holds every key in [a, b].
+    bool covers(ItemKey a, ItemKey b) const;
+    // Mouse, pen and touch selection on `index` (the selecting event).
+    void pointerSelect(std::size_t index, const PointerEvent& e);
+    bool handleItemPointer(const Event& e, const PointerEvent& p);
+    bool handleKeyDown(const KeyEvent& k);
+    bool typeAhead(char c);
+    bool primaryHeld(const Modifiers& m) const;
+    void activateCurrent();
+
+    SelectionMode mode_ = SelectionMode::Single;
+    ItemSelection selection_;
+    std::size_t cur_ = npos;  // the current row's index
+    std::size_t anchor_ = npos;
+    std::optional<ItemKey> announcedCurrent_;  // the key currentChanged last reported
+    bool focusWithin_ = false;
+    // A plain press on a row of a multi-row selection, applied at its release.
+    struct PendingPress {
+        PointerType type;
+        std::uint64_t id;
+        std::size_t index;
+    };
+    std::optional<PendingPress> pending_;
+    // A touch Down on a row, a tap if it is released without a pan.
+    struct TouchPress {
+        std::uint64_t id;
+        std::size_t index;
+        int clicks;  // counted on this row (countPress)
+    };
+    std::optional<TouchPress> touch_;
+    // The row of the last primary press on a row and its click count on that row.
+    struct LastPress {
+        ItemKey key;
+        int clicks;
+    };
+    std::optional<LastPress> lastPress_;
+    // The click count of a primary press on `index` given the window's count `clicks`: 1 unless
+    // the previous press hit the same row, then the window's count capped at that press's + 1.
+    int countPress(std::size_t index, int clicks);
+    std::string typed_;
+    double typedAt_ = 0;
+
+    std::string itemType_;
+    std::vector<ViewItem*> pool_;  // every item, bound or parked
+    std::size_t count_ = 0;
+    float fixedRowHeight_ = 0;
+    float rh_ = 0;  // the row height of the last measure or arrange
+    ItemDelegate delegate_;
+    std::pair<std::size_t, std::size_t> range_{0, 0};  // the last placeContent's wantedRange
+    std::optional<std::size_t> reveal_;  // scrollToIndex's request
+    std::uint64_t gen_ = 0;  // bumped by every bookkeeping change and pool reset
+    bool binding_ = false;
+};
+
+}  // namespace wb

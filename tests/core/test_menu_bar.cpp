@@ -898,3 +898,74 @@ TEST_CASE("the key being routed is per thread") {
     CHECK(probe.elsewhere == nullptr);  // another thread (another Context's UI) sees no key
     CHECK(wb::detail::routedKey() == nullptr);
 }
+
+namespace {
+
+// Exposes the protected Widget::showContextMenuAt.
+struct MenuHost : wb::Widget {
+    using Widget::showContextMenuAt;
+    wb::Size measure(wb::Size) override { return {60, 30}; }
+};
+
+}  // namespace
+
+TEST_CASE("showContextMenuAt opens the nearest context menu at the point with the first item focused") {
+    Fixture f;
+    auto& host = f.col.add<MenuHost>();
+    wb::Menu& cm = f.win.overlay().add<wb::Menu>();
+    cm.addAction("Cut", [] {});
+    cm.addAction("Copy", [] {});
+    wb::Widget* target = nullptr;
+    wb::Vec2 at{};
+    cm.aboutToOpen.connect([&](wb::Widget& w, wb::Vec2 p) {
+        target = &w;
+        at = p;
+    });
+    f.col.setContextMenu(&cm);  // the nearest ancestor's menu
+    // Another menu chain open: it closes first.
+    wb::Menu& other = f.win.overlay().add<wb::Menu>();
+    other.addAction("Other", [] {});
+    f.ctx.update(0);
+    f.tf.focus();
+    other.showBelow(f.btn, true);
+    f.ctx.update(0);
+    REQUIRE(other.isOpen());
+    const wb::Vec2 p{host.bounds().x + 10, host.bounds().y + 20};
+    CHECK(host.showContextMenuAt(p));
+    f.ctx.update(0);
+    CHECK_FALSE(other.isOpen());
+    REQUIRE(cm.isOpen());
+    CHECK(target == &host);
+    CHECK(at.x == p.x);
+    CHECK(at.y == p.y);
+    CHECK(cm.bounds().x == doctest::Approx(p.x));
+    CHECK(cm.bounds().y == doctest::Approx(p.y));
+    CHECK(itemsOf(cm)[0]->hasFocus());
+    CHECK(cm.mnemonicsShown());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK_FALSE(cm.isOpen());
+    // No menu on the widget or its ancestors: nothing opens.
+    f.col.setContextMenu(nullptr);
+    CHECK_FALSE(host.showContextMenuAt(p));
+    CHECK_FALSE(cm.isOpen());
+    // Outside a window: nothing.
+    MenuHost loose;
+    CHECK_FALSE(loose.showContextMenuAt(p));
+}
+
+TEST_CASE("showContextMenuAt outside the modal region opens nothing") {
+    Fixture f;
+    auto& host = f.col.add<MenuHost>();
+    wb::Menu& cm = f.win.overlay().add<wb::Menu>();
+    cm.addAction("Cut", [] {});
+    f.col.setContextMenu(&cm);
+    wb::Column& panel = f.col.add<wb::Column>();
+    panel.add<wb::Button>("in");
+    f.ctx.update(0);
+    f.win.pushModal(panel);
+    CHECK_FALSE(host.showContextMenuAt(host.bounds().center()));
+    CHECK_FALSE(cm.isOpen());
+    f.win.popModal(panel);
+    CHECK(host.showContextMenuAt(host.bounds().center()));
+    CHECK(cm.isOpen());
+}

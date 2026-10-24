@@ -13,9 +13,9 @@
 #
 #   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
-#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, keyboard,
-#           Back to close the keyboard and a tap to bring it back, text, HOME and resume,
-#           rotation and Back, waiting for its "WB_SMOKE ..." markers.
+#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, a swipe over
+#           its list, keyboard, Back to close the keyboard and a tap to bring it back, text, HOME
+#           and resume, rotation and Back, waiting for its "WB_SMOKE ..." markers.
 #
 # The system Back (the second Back, which the app does not handle) either finishes the activity
 # (the app logs "quit code=0" and its process exits) or moves the task to the background (Android
@@ -327,6 +327,10 @@ say "display ${W}x${H} px"
 # 2. Tap the button.
 adbx shell input tap $((W / 2)) $((H * 35 / 100))
 wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
+
+# 2a. Swipe up over the list (between the button and the probe): it scrolls past one row.
+adbx shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 45 / 100)) 300
+wait_for 'WB_SMOKE list-scrolled' "$MARKER_TIMEOUT"
 
 # 3. Tap the text probe: the keyboard shows.
 adbx shell input tap $((W / 2)) $((H * 80 / 100))

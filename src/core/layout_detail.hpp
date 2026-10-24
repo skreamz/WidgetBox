@@ -22,4 +22,13 @@ Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing);
 // A Column's or Row's arrange of self's visible children inside `inner`, through arrangeCached.
 void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing);
 
+// The scroll along one axis that brings [pos, pos + len) inside [view, view + viewLen) from
+// `offset`: none when it already is; the leading edges aligned when it starts before the view or
+// is larger (ScrollArea's reveal, ItemView::scrollToIndex).
+inline float revealAxis(float pos, float len, float view, float viewLen, float offset) {
+    if (len > viewLen || pos < view) return offset + (pos - view);
+    if (pos + len > view + viewLen) return offset + (pos + len - (view + viewLen));
+    return offset;
+}
+
 }  // namespace wb::detail

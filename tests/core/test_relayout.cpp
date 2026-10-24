@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -21,6 +24,7 @@ namespace {
 struct Leaf : wb::Widget {
     wb::Size size{20, 10};
     int measures = 0, arranges = 0;
+    int* arrangeLog = nullptr;  // also counted here (outlives the leaf)
     Leaf() = default;
     explicit Leaf(wb::Size s) : size(s) {}
     wb::Size measure(wb::Size) override {
@@ -29,6 +33,7 @@ struct Leaf : wb::Widget {
     }
     void arrange(wb::Rect r) override {
         ++arranges;
+        if (arrangeLog) ++*arrangeLog;
         Widget::arrange(r);
     }
     void set(wb::Size s) {
@@ -36,6 +41,12 @@ struct Leaf : wb::Widget {
         invalidateLayout();
     }
     void reset() { measures = arranges = 0; }
+    // Asks for afterLayout(), which runs `after` (if set).
+    void ask() { requestAfterLayout(); }
+    std::function<void(Leaf&)> after;
+    void afterLayout() override {
+        if (after) after(*this);
+    }
 };
 
 // A root Row holding 10 Columns of 100 Leaves (20 x 10) each, side by side, in a 400 x 1200
@@ -358,4 +369,223 @@ TEST_CASE("a state change to a Separator's border width relayouts it") {
     ctx.update(0);
     CHECK(sep.bounds().h == 5);
     CHECK(below.bounds().y == 5);
+}
+
+// Requests afterLayout() from its first arrange; that afterLayout() grows it.
+struct BindProbe : wb::Widget {
+    wb::Size size{20, 10};
+    int arranges = 0, hooks = 0;
+    bool rerequest = false;  // re-request from every afterLayout() instead
+    wb::Size measure(wb::Size) override { return size; }
+    void arrange(wb::Rect r) override {
+        ++arranges;
+        Widget::arrange(r);
+        if (arranges == 1) requestAfterLayout();
+    }
+    void afterLayout() override {
+        ++hooks;
+        if (rerequest) {
+            requestAfterLayout();
+            return;
+        }
+        size = {20, 30};
+        invalidateLayout();
+    }
+};
+
+TEST_CASE("a widget invalidated from afterLayout is laid out again in the same update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& col = win.root().add<wb::Column>();
+    auto& probe = col.add<BindProbe>();
+    probe.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(probe.hooks == 1);
+    CHECK(probe.arranges == 2);
+    CHECK(probe.bounds().h == doctest::Approx(30));
+    ctx.update(0);
+    CHECK(probe.hooks == 1);
+    CHECK(probe.arranges == 2);
+}
+
+TEST_CASE("afterLayout requests made in the second round wait for the next update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& probe = win.root().add<BindProbe>();
+    probe.rerequest = true;
+    ctx.update(0);
+    CHECK(probe.hooks == 2);
+    ctx.update(0);
+    CHECK(probe.hooks == 4);
+    ctx.update(0);
+    CHECK(probe.hooks == 6);
+}
+
+TEST_CASE("a second round re-lays out only the invalidated path") {
+    Grid10 g;
+    Leaf& l = *g.leaf[3][50];
+    l.after = [](Leaf& self) { self.set({20, 20}); };
+    g.reset();
+    l.ask();
+    g.ctx.update(0);
+    CHECK(l.arranges == 1);
+    CHECK(l.bounds().h == doctest::Approx(20));
+    int before = 0, after = 0, others = 0, measuredElsewhere = 0;
+    for (int i = 0; i < 50; ++i) before += g.leaf[3][i]->arranges;
+    for (int i = 51; i < 100; ++i) after += g.leaf[3][i]->arranges == 1;
+    for (int c = 0; c < 10; ++c)
+        if (c != 3)
+            for (Leaf* x : g.leaf[c]) {
+                others += x->arranges;
+                measuredElsewhere += x->measures;
+            }
+    CHECK(before == 0);
+    CHECK(after == 49);
+    CHECK(others == 0);
+    CHECK(measuredElsewhere == 0);
+}
+
+TEST_CASE("a throwing afterLayout propagates and its window is laid out on the next update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& col = win.root().add<wb::Column>();
+    Leaf& l = col.add<Leaf>();
+    ctx.update(0);
+    bool thrown = false;
+    l.after = [&](Leaf& self) {
+        self.set({20, 40});
+        if (!thrown) {
+            thrown = true;
+            throw std::runtime_error("hook");
+        }
+    };
+    l.reset();
+    l.ask();
+    CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+    CHECK(l.arranges == 0);  // no second round after the throw
+    ctx.update(0);
+    CHECK(l.arranges == 1);
+    CHECK(l.bounds().h == doctest::Approx(40));
+}
+
+TEST_CASE("a window destroyed from afterLayout is not laid out in the second round") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    Leaf& l = win.root().add<Leaf>();
+    ctx.update(0);
+    int arranged = 0;
+    l.arrangeLog = &arranged;
+    l.after = [&](Leaf& self) {
+        self.set({20, 40});  // would be laid out in round 2
+        ctx.destroyWindow(win);
+    };
+    l.ask();
+    ctx.update(0);
+    CHECK(ctx.windows().empty());
+    CHECK(arranged == 0);
+}
+
+TEST_CASE("a window created from afterLayout is laid out in the same update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    Leaf& l = win.root().add<Leaf>();
+    ctx.update(0);
+    Leaf* inNew = nullptr;
+    l.after = [&](Leaf&) {
+        wb::Window& w2 = ctx.createWindow({.size = {100, 100}});
+        inNew = &w2.root().add<Leaf>(wb::Size{30, 15});
+    };
+    l.ask();
+    ctx.update(0);
+    REQUIRE(inNew != nullptr);
+    CHECK(inNew->arranges == 1);
+    CHECK(inNew->bounds().w > 0);
+}
+
+TEST_CASE("a fonts generation change made in afterLayout re-lays out in the same update") {
+    wb::Context ctx;
+    auto fontOwner = std::make_unique<CountingFont>();
+    CountingFont& font = *fontOwner;
+    ctx.setFontProvider(std::move(fontOwner));
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& col = win.root().add<wb::Column>();
+    col.add<wb::Label>("alpha");
+    Leaf& l = col.add<Leaf>();
+    ctx.update(0);
+    font.measured.clear();
+    l.after = [&](Leaf&) { font.generation = 9; };
+    l.ask();
+    ctx.update(0);
+    CHECK(font.measured.count("alpha") == 1);
+    font.measured.clear();
+    ctx.update(0);
+    CHECK(font.measured.empty());
+}
+
+// Sets Checked from afterLayout and invalidates (as a view binding a selected row), and measures
+// its style's padding.
+struct CheckProbe : wb::Widget {
+    bool invalidates = true;
+    void ask() { requestAfterLayout(); }
+    wb::Size measure(wb::Size) override {
+        return {20 + style().padding.left + style().padding.right, 10};
+    }
+    void afterLayout() override {
+        setCheckedState(true);
+        if (invalidates) invalidateLayout();
+    }
+};
+
+TEST_CASE("a state set from afterLayout is styled before the second round and the paint") {
+    wb::Context ctx;
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Widget"}, {.background = wb::Color{10, 0, 0, 255}});
+    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}, .padding = wb::Insets{8, 0, 8, 0}});
+    ctx.setTheme(t);
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& col = win.root().add<wb::Column>();
+    auto& probe = col.add<CheckProbe>();
+    probe.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(probe.style().background.r == 10);
+    probe.ask();
+    ctx.update(0);
+    CHECK(probe.style().background.r == 200);
+    CHECK(probe.bounds().w == doctest::Approx(36));  // round 2 measured the checked padding
+}
+
+TEST_CASE("a transition started from afterLayout runs as one started on the next frame") {
+    wb::Context ctx;
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Widget"}, {.background = wb::Color{0, 0, 0, 255}, .transitionSeconds = 1.0f});
+    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}});
+    ctx.setTheme(t);
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& probe = win.root().add<CheckProbe>();
+    ctx.update(0);
+    probe.ask();
+    ctx.update(0);
+    CHECK(probe.style().background.r == 0);  // no time has passed: the transition starts
+    wb::test::clearRedraw(ctx);
+    ctx.update(0.5);
+    CHECK(probe.style().background.r == 100);
+    CHECK(ctx.needsRedraw());
+    ctx.update(0.6);
+    CHECK(probe.style().background.r == 200);
+}
+
+TEST_CASE("a state set from afterLayout without an invalidation is styled in the same update") {
+    wb::Context ctx;
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Widget"}, {.background = wb::Color{10, 0, 0, 255}});
+    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}});
+    ctx.setTheme(t);
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& probe = win.root().add<CheckProbe>();
+    probe.invalidates = false;  // a recycled row whose size does not change
+    ctx.update(0);
+    CHECK(probe.style().background.r == 10);
+    probe.ask();
+    ctx.update(0);
+    CHECK(probe.style().background.r == 200);
 }

@@ -39,9 +39,14 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/shortcut.cpp
   src/core/command.cpp
   src/core/undo.cpp
+  src/core/item_model.cpp
+  src/core/item_selection.cpp
   src/core/toggles.cpp
   src/core/range_widgets.cpp
   src/core/scroll_area.cpp
+  src/core/item_view.cpp
+  src/core/list_view.cpp
+  src/core/tree_view.cpp
   src/core/text_field.cpp
   src/core/widgets.cpp
   src/core/widget_text.cpp

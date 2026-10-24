@@ -125,6 +125,10 @@ public:
     // cancels a pending timer, and so does destroying the window. Touch never shows tooltips.
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
+    // Click counting for pointers the platform does not count: the slop (layout units) between
+    // two Downs, for mouse and pen and for touch.
+    static constexpr float kDoubleClickSlop = 4;
+    static constexpr float kDoubleClickTouchSlop = 16;
 
     // The modal stack (Dialog uses it). While a modal is set, input is limited to the modal
     // region: the topmost modal's subtree plus the overlay children stacked after the overlay
@@ -190,9 +194,10 @@ private:
     };
     Dismiss popupDismissedAt(Vec2 pos, PointerType type) const;
     // Shows the context menu (Widget::setContextMenu) of `target` or its nearest ancestor whose
-    // menu is in this window and can be anchored at `target`: at `point` (a context click), or
-    // below `target` from the keyboard (no point). Returns whether one was shown.
-    bool openContextMenu(Widget& target, std::optional<Vec2> point);
+    // menu is in this window and can be anchored at `target`: with its top-left at `point` (a
+    // context click, Widget::showContextMenuAt), or below `target` (no point, the Menu key).
+    // fromKeyboard focuses the first item and shows the mnemonics. Returns whether one was shown.
+    bool openContextMenu(Widget& target, std::optional<Vec2> point, bool fromKeyboard);
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
     // Whether w is in the topmost modal's region (true when there is no modal). With `pointer`
@@ -225,6 +230,9 @@ private:
     };
     void routeEvent(const Event& e);
     void routePointer(const PointerEvent& e);
+    // The Down's click count: the platform's, else this window's (continuing the last Down of the
+    // same pointer and button inside the interval and slop).
+    int countClick(const PointerEvent& e);
 
     // Tooltips (popup.cpp).
     // Hides the tooltip (without emitting closed) and cancels the pending timer. Runs no user
@@ -278,6 +286,11 @@ private:
     // it used the key (see CommandRegistry for when plain keys come here before bindings).
     bool builtInKey(const KeyEvent& k);
     void setFocus(Widget* w);  // w is null or focusable, visible and enabled
+    // Calls Widget::focusWithinChanged on the ancestor-or-self chains below the nearest common
+    // ancestor of old and now: false on old's (except the widgets inside `dying`, the silent
+    // destruction path), then true on now's, innermost first. When focusWithinGone_ is set the
+    // old chain was already told (Widget::removeNow) and is skipped. No user code, no throw.
+    void focusWithinMoved(Widget* old, Widget* now, const Widget* dying = nullptr) noexcept;
     // Both return false when there was nothing to move focus to.
     bool navigateTab(bool backwards);
     // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
@@ -350,10 +363,21 @@ private:
     Widget* tooltipSource_ = nullptr;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
+    struct LastDown {
+        PointerKey key;
+        double time;
+        Vec2 pos;
+        int button;
+        int count;
+    };
+    std::vector<LastDown> lastDowns_;
     // Nesting depth of routePointer (Widget::capturePointer works only inside it).
     int pointerRouting_ = 0;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
+    // focused_'s ancestors already got focusWithinChanged(false) (a removal detaching the
+    // subtree that holds focus); the next focusWithinMoved skips the old chain.
+    bool focusWithinGone_ = false;
     bool focusVisible_ = false;
     // Whether text input is on for this window: the focused widget accepted text input at the
     // last sync. Kept with or without a platform; setPlatform sends it to a new one.
@@ -405,11 +429,28 @@ public:
     // ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
     // propagates and the other due timers stay queued for the next update().
+    // Layout runs in two rounds. Round 1, every window: layout if dirty, auto-close popups, then
+    // the afterLayout() hooks (Widget::requestAfterLayout). Then, with no time passing, the
+    // styles of every window a hook ran in or that runs round 2 (a state a hook set resolves
+    // now, before the paint). Round 2, only the windows (those the hooks created included) that
+    // are layout-dirty or have pending afterLayout() requests after those hooks: layout if dirty
+    // (only the invalidated paths, through the layout caches), auto-close, then the requests
+    // made by round-1 hooks or round-2 arranges. Requests made by round-2 hooks wait for the next
+    // update. So what an afterLayout() hook invalidates (rows a view binds) shows in the same
+    // update. A throwing hook propagates and round 2 does not run.
     // Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 
     // The sum of the finite, positive dt values passed to update().
     double time() const { return time_; }
+
+    // The gap two Downs must stay under to count as a double click (default 0.5 s). 0 turns the
+    // window's counting off (every Down without a platform count counts 1). A NaN or negative
+    // value is ignored.
+    double doubleClickInterval() const { return doubleClickInterval_; }
+    void setDoubleClickInterval(double seconds) {
+        if (seconds >= 0) doubleClickInterval_ = seconds;  // false for NaN
+    }
     // Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
     // dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     // Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
@@ -587,6 +628,8 @@ private:
     void forget(Widget& w);  // widget is being destroyed
     void flushDeferred();
     void rethrowDeferred();
+    // Stores e for rethrowDeferred() unless an error is already stored (the flushDeferred rule).
+    void deferError(std::exception_ptr e);
     void discardPreparedFrame();
     // fonts().beginFrame(), then paintWindow for every window (render() and prepareFrame()).
     std::vector<FrameOutput> paintFrame();
@@ -614,6 +657,7 @@ private:
     std::vector<Timer> timers_;
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
+    double doubleClickInterval_ = 0.5;
     std::vector<std::pair<WindowId, Event>> eventQueue_;
     int dispatchDepth_ = 0;
     bool flushing_ = false;

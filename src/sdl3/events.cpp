@@ -147,8 +147,8 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
     if (!info) return std::nullopt;
     return Translated{info->id, build(*info)};
   };
-  auto pointer = [](PointerAction a, PointerType t, Vec2 pos, int button, std::uint64_t id) {
-    return Event{PointerEvent{a, t, pos, button, id}};
+  auto pointer = [](PointerAction a, PointerType t, Vec2 pos, int button, std::uint64_t id, int clicks = 0) {
+    return Event{PointerEvent{a, t, pos, button, id, clicks, modsFromSdl(SDL_GetModState())}};
   };
 
   switch (e.type) {
@@ -162,7 +162,8 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
       if (syntheticMouse(e.button.which)) return std::nullopt;
       return make(e.button.windowID, [&](const WindowInfo& w) {
         return pointer(e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? PointerAction::Down : PointerAction::Up,
-                       PointerType::Mouse, scaled(e.button.x, e.button.y, w.toLogical), static_cast<int>(e.button.button) - 1, 0);
+                       PointerType::Mouse, scaled(e.button.x, e.button.y, w.toLogical), static_cast<int>(e.button.button) - 1, 0,
+                       e.button.clicks);
       });
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
       return make(e.window.windowID, [&](const WindowInfo&) {

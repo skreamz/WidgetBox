@@ -1115,3 +1115,51 @@ TEST_CASE("a dialog whose return target was destroyed closes safely") {
     f.below.focus();
     CHECK(f.below.hasFocus());
 }
+
+TEST_CASE("a throwing finished handler still lets every lost dialog finish") {
+    Fixture f;
+    // A Dialog must be a direct child of the overlay, so one hidden ancestor is the overlay.
+    wb::Dialog& d1 = f.dialog("one");
+    wb::Dialog& d2 = f.dialog("two");
+    d1.addButton("OK", wb::Dialog::Accepted, true);
+    d2.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> log;
+    d1.onFinished([&](int) {
+        log.push_back(1);
+        throw std::runtime_error("boom");
+    });
+    d2.onFinished([&](int) { log.push_back(2); });
+    d1.open();
+    d2.open();
+    f.win.overlay().setVisible(false);
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(log.size() == 2);
+    CHECK_FALSE(d1.isOpen());
+    CHECK_FALSE(d2.isOpen());
+    CHECK_NOTHROW(f.ctx.update(0));
+}
+
+TEST_CASE("a throwing finished handler still lets every dialog lost by a cross-window move finish") {
+    Fixture f;
+    wb::Window& w2 = f.ctx.createWindow({.size = {400, 300}});
+    wb::Dialog& d1 = f.dialog("one");
+    wb::Dialog& d2 = f.dialog("two");
+    d1.addButton("OK", wb::Dialog::Accepted, true);
+    d2.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> log;
+    d1.onFinished([&](int) {
+        log.push_back(1);
+        throw std::runtime_error("boom");
+    });
+    d2.onFinished([&](int) { log.push_back(2); });
+    d1.open();
+    d2.open();
+    REQUIRE(d2.moveTo(d1));  // same window: d2 stays modal, now inside d1
+    REQUIRE(f.win.modal() == &d2);
+    CHECK_NOTHROW(d1.moveTo(w2.overlay()));
+    CHECK(log.size() == 2);
+    CHECK_FALSE(d1.isOpen());
+    CHECK_FALSE(d2.isOpen());
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK_NOTHROW(f.ctx.update(0));
+}

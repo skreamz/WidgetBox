@@ -59,7 +59,9 @@ The widgets and their parts:
 | `TextField` | `selection`, `placeholder` | hover, focus, disabled |
 | `Dropdown` | `arrow`, `placeholder` | hover, pressed, disabled |
 | `DropdownItem` (the rows of the open list) | none | hover, focus, checked |
-| `ScrollArea` | `thumb` | `thumb`: hover |
+| `ScrollArea` | `thumb` | `thumb`: hover. Its focus ring (`focus-ring: 2 -2 $focus-ring` in the built-in rules) is inset and shows while a keyboard-scrollable area has focus (section 4) |
+| `ListView`, `TreeView` (the view; the built-in rules give it no ring, `focus-ring: none`: its current row draws one) | none | |
+| `ListRow`, `TreeRow` (the rows of a list and a tree; tag `inactive` while focus is outside the view) | `TreeRow` only: `branch` (the expander arrow, drawn in the part's foreground) | hover, checked (a selected row); `.inactive:checked` (the selection of an unfocused view); `branch`: hover. The current row draws the row's `focus-ring` while the view has focus |
 | `Separator` | none | |
 | `Tooltip`, `Popup` | none | |
 | `Menu` (a popup: the raised box around the items) | none | |
@@ -74,6 +76,12 @@ The widgets and their parts:
 | `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |
 
 For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. Two tagged built-in children can be styled too: a Dialog's button row is a `Row` tagged `dialog-buttons`, and a toast's action is a `Button` tagged `toast-action`. `widgets.wbtheme` in the example spells out all the built-in rules.
+
+The data view rows are pooled: a view rebinds the same row widget to other rows as it scrolls. So:
+
+- The view owns a row's tag (`inactive`, or none): a tag set on a row by other code is overwritten at the next focus change.
+- Rows have one height per view, derived from the row style's font and padding unless `setRowHeight` fixes it.
+- Rows take no `transition`: the built-in rules give them none, so a recycled row never fades from another row's look. Give `ListRow` or `TreeRow` a transition only if you accept that fade.
 
 ## 3. Relative mixes, and why state rules tint tagged widgets
 
@@ -106,6 +114,8 @@ B { focus-ring: 2 -1.5 white }
 ```
 
 A ring follows the widget's `radius`, so `Checkbox` and `Radio` (which have no fill or border) carry a `radius` only to round the ring.
+
+A ScrollArea's ring is inset (a negative offset), so one that fills the window still shows it. It is drawn under the area's content, so opaque content covering the edges hides it. Give that content a margin, or the area a padding, if the ring must show.
 
 **Fonts.** `font-family` selects a face by family name; there are no weight axes, so a weight is a family name such as `"Inter SemiBold"`. The family is passed to the `FontProvider`; the default is the theme's `font-family` token. A theme file can register more faces with `@font "Family Name" "path.ttf";`, loaded through `ThemeFileOptions::loadFont` (`App::loadTheme` fills it in when `wb::text` is installed). A font is registered once per (family, path) for a ThemeFile's life, and font files are not hot reloaded. Without a loader every `@font` gives the Warning "fonts need a loader: '<path>' is not loaded".
 

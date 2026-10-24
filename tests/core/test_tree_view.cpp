@@ -1,0 +1,740 @@
+#include <doctest/doctest.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/item_selection.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/theme.hpp"
+#include "widgetbox/tree_view.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using wb::ItemKey;
+using wb::ItemSelection;
+using wb::Key;
+using wb::Modifiers;
+using wb::PointerAction;
+using wb::PointerType;
+using wb::SelectionMode;
+using wb::TreeView;
+using wb::ViewItem;
+using Currents = std::vector<std::optional<ItemKey>>;
+
+constexpr Modifiers kAlt{.alt = true};
+
+// Drives a window's input.
+struct Driver {
+    wb::Context& ctx;
+    wb::Window& win;
+
+    void pointer(PointerAction a, wb::Vec2 p, Modifiers m = {}, int clicks = 1, PointerType t = PointerType::Mouse) {
+        wb::PointerEvent e{a, t, p, 0, 0};
+        e.clicks = a == PointerAction::Down ? clicks : 0;
+        e.mods = m;
+        ctx.queueEvent(win.id(), e);
+        ctx.update(0);
+    }
+    void click(wb::Vec2 p, Modifiers m = {}, int clicks = 1) {
+        pointer(PointerAction::Down, p, m, clicks);
+        pointer(PointerAction::Up, p, m);
+    }
+    void key(Key k, Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+        ctx.update(0);
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, m});
+        ctx.update(0);
+    }
+};
+
+// A (A1, A2, A3 (A3a)) and B, in a 300 x 200 window filled by a TreeView of 20-unit rows.
+struct Fixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    TreeView& tree = win.root().add<TreeView>();
+    std::shared_ptr<wb::TreeStore> store = std::make_shared<wb::TreeStore>();
+    Driver in{ctx, win};
+    ItemKey A = 0, A1 = 0, A2 = 0, A3 = 0, A3a = 0, B = 0;
+    int selections = 0;
+    Currents currents;
+    std::vector<ItemKey> activations;
+    std::vector<std::string> log;  // expanding/expanded/collapsed, as "<signal> <text>"
+
+    Fixture() {
+        ctx.setAppleModifiers(false);
+        A = store->add(wb::kRootItem, "A");
+        A1 = store->add(A, "A1");
+        A2 = store->add(A, "A2");
+        A3 = store->add(A, "A3");
+        A3a = store->add(A3, "A3a");
+        B = store->add(wb::kRootItem, "B");
+        tree.setRowHeight(20);
+        tree.setModel(store);
+        tree.onSelectionChanged([this] { ++selections; })
+            .onCurrentChanged([this](std::optional<ItemKey> k) { currents.push_back(k); })
+            .onActivated([this](ItemKey k) { activations.push_back(k); })
+            .onExpanding([this](ItemKey k) { log.push_back("expanding " + store->text(k, 0)); })
+            .onExpanded([this](ItemKey k) { log.push_back("expanded " + store->text(k, 0)); })
+            .onCollapsed([this](ItemKey k) { log.push_back("collapsed " + store->text(k, 0)); });
+        ctx.update(0);
+    }
+    // The texts of the shown rows, in order (bound after an update).
+    std::vector<std::string> rows() {
+        ctx.update(0);
+        std::vector<std::string> out;
+        for (std::size_t i = 0; i < tree.count(); ++i) {
+            ViewItem* it = tree.itemAt(i);
+            out.push_back(it ? it->text() : "?");
+        }
+        return out;
+    }
+    // A point on row i's text, and on its branch arrow (20-unit rows, unscrolled).
+    wb::Vec2 rowAt(std::size_t i) const { return {200, static_cast<float>(i) * 20 + 10}; }
+    wb::Vec2 arrowAt(std::size_t i) {
+        ViewItem* it = tree.itemAt(i);
+        REQUIRE(it);
+        const wb::Insets pad = it->style().padding;
+        return {it->bounds().x + pad.left + static_cast<float>(it->depth()) * 16 + 6,
+                static_cast<float>(i) * 20 + 10};
+    }
+    std::vector<ItemSelection::Range> ranges() const {
+        auto r = tree.selection().ranges();
+        return {r.begin(), r.end()};
+    }
+};
+
+using Rows = std::vector<std::string>;
+
+// A root with one item (id 1) holding `children` leaves (ids 2...); counts the calls a view makes.
+struct CountingTree : wb::TreeModel {
+    std::size_t children;
+    mutable int childCountCalls = 0, childCalls = 0, hasChildrenCalls = 0, textCalls = 0;
+    explicit CountingTree(std::size_t n) : children(n) {}
+    std::size_t childCount(ItemKey parent) const override {
+        ++childCountCalls;
+        if (parent == wb::kRootItem) return 1;
+        return parent == 1 ? children : 0;
+    }
+    ItemKey child(ItemKey parent, std::size_t index) const override {
+        ++childCalls;
+        return parent == wb::kRootItem ? 1 : 2 + index;
+    }
+    bool hasChildren(ItemKey item) const override {
+        ++hasChildrenCalls;
+        return item == 1;
+    }
+    std::string text(ItemKey item, std::size_t) const override {
+        ++textCalls;
+        return "Item " + std::to_string(item);
+    }
+    void zero() const { childCountCalls = childCalls = hasChildrenCalls = textCalls = 0; }
+};
+
+}  // namespace
+
+TEST_CASE("a tree shows top-level items collapsed") {
+    Fixture f;
+    CHECK(f.tree.count() == 2);
+    CHECK(f.rows() == Rows{"A", "B"});
+    CHECK(f.tree.typeName() == "TreeView");
+    CHECK(f.tree.role() == wb::Role::TreeView);
+    REQUIRE(f.tree.itemAt(0));
+    CHECK(f.tree.itemAt(0)->typeName() == "TreeRow");
+    CHECK(f.tree.itemAt(0)->key() == f.A);
+    CHECK(f.tree.itemAt(0)->branch() == ViewItem::Branch::Collapsed);
+    CHECK(f.tree.itemAt(1)->branch() == ViewItem::Branch::Leaf);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("expanding inserts the children below their parent at depth 1") {
+    Fixture f;
+    f.tree.expand(f.A);
+    CHECK(f.tree.count() == 5);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "B"});
+    REQUIRE(f.tree.itemAt(1));
+    CHECK(f.tree.itemAt(1)->depth() == 1);
+    CHECK(f.tree.itemAt(1)->key() == f.A1);
+    CHECK(f.tree.itemAt(0)->branch() == ViewItem::Branch::Expanded);
+    CHECK(f.tree.itemAt(3)->branch() == ViewItem::Branch::Collapsed);
+    CHECK(f.tree.isExpanded(f.A));
+    CHECK(f.log == Rows{"expanding A", "expanded A"});
+    f.tree.expand(f.A);  // already expanded: nothing
+    CHECK(f.log.size() == 2);
+    CHECK(f.tree.depthOf(f.A1) == 1u);
+    CHECK(f.tree.depthOf(f.A) == 0u);
+    CHECK(f.tree.parentOf(f.A2) == f.A);
+    CHECK(f.tree.parentOf(f.A) == wb::kRootItem);
+    CHECK_FALSE(f.tree.parentOf(f.A3a));  // not shown
+    CHECK_FALSE(f.tree.depthOf(f.A3a));
+}
+
+TEST_CASE("expanding emits expanding first so a lazy model can fill the children") {
+    Fixture f;
+    // A lazy item: reports children before it has them.
+    struct Lazy : wb::TreeStore {
+        ItemKey lazy = 0;
+        bool hasChildren(ItemKey item) const override { return item == lazy || TreeStore::hasChildren(item); }
+    };
+    auto lazy = std::make_shared<Lazy>();
+    const ItemKey L = lazy->add(wb::kRootItem, "L");
+    lazy->lazy = L;
+    f.tree.setModel(lazy);
+    std::vector<std::string> order;
+    f.tree.onExpanding([&](ItemKey k) {
+        order.push_back("expanding");
+        if (k == L && lazy->childCount(L) == 0) {
+            lazy->add(L, "L1");
+            lazy->add(L, "L2");
+        }
+    });
+    f.tree.onExpanded([&](ItemKey) { order.push_back("expanded"); });
+    f.ctx.update(0);
+    REQUIRE(f.tree.itemAt(0));
+    CHECK(f.tree.itemAt(0)->branch() == ViewItem::Branch::Collapsed);
+    f.tree.expand(L);
+    CHECK(order == Rows{"expanding", "expanded"});
+    CHECK(f.tree.count() == 3);
+    CHECK(f.rows() == Rows{"L", "L1", "L2"});
+    CHECK(f.tree.itemAt(1)->depth() == 1);
+}
+
+TEST_CASE("collapsing removes the descendants, deselects them and moves current to the collapsed item") {
+    Fixture f;
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B"});
+    ItemSelection s;
+    s.add(f.A2, f.A2);
+    s.add(f.A3a, f.A3a);
+    s.add(f.B, f.B);
+    f.tree.setSelection(s);
+    REQUIRE(f.tree.setCurrent(f.A3a));
+    f.selections = 0;
+    f.currents.clear();
+    f.log.clear();
+    f.tree.collapse(f.A);
+    CHECK(f.tree.count() == 2);
+    CHECK(f.rows() == Rows{"A", "B"});
+    CHECK(f.ranges() == std::vector<ItemSelection::Range>{{f.B, f.B}});
+    CHECK(f.selections == 1);
+    CHECK(f.tree.current() == f.A);
+    CHECK(f.currents == Currents{f.A});
+    CHECK(f.log == Rows{"collapsed A"});
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.tree.isExpanded(f.A3));  // remembered
+    CHECK(f.tree.itemAt(0)->branch() == ViewItem::Branch::Collapsed);
+    f.tree.collapse(f.A);  // already collapsed: nothing
+    CHECK(f.log.size() == 1);
+}
+
+TEST_CASE("re-expanding restores the expansion of descendants") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    f.tree.collapse(f.A);
+    f.log.clear();
+    f.tree.expand(f.A);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B"});
+    CHECK(f.tree.itemAt(4)->depth() == 2);
+    CHECK(f.tree.itemAt(3)->branch() == ViewItem::Branch::Expanded);
+    // expanding for every item whose children are read (P18); expanded only for A.
+    CHECK(f.log == Rows{"expanding A", "expanding A3", "expanded A"});
+    // An item expanded before it shows is remembered too.
+    const ItemKey X = f.store->add(f.B, "X");
+    f.store->add(X, "X1");
+    f.tree.expand(X);
+    CHECK(f.tree.isExpanded(X));
+    CHECK(f.tree.count() == 6);
+    f.tree.expand(f.B);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B", "X", "X1"});
+}
+
+TEST_CASE("Right expands then moves to the first child, Left collapses then moves to the parent") {
+    Fixture f;
+    f.tree.focus();
+    REQUIRE(f.tree.setCurrent(f.A));
+    f.in.key(Key::Right);
+    CHECK(f.tree.isExpanded(f.A));
+    CHECK(f.tree.current() == f.A);
+    f.in.key(Key::Right);
+    CHECK(f.tree.current() == f.A1);
+    CHECK(f.tree.isSelected(f.A1));
+    f.in.key(Key::Right);  // a leaf: stays
+    CHECK(f.tree.current() == f.A1);
+    f.in.key(Key::Left);
+    CHECK(f.tree.current() == f.A);
+    CHECK(f.tree.isExpanded(f.A));
+    f.in.key(Key::Left);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.tree.count() == 2);
+    CHECK(f.tree.current() == f.A);
+    f.in.key(Key::Down);  // the arrows still move
+    CHECK(f.tree.current() == f.B);
+}
+
+TEST_CASE("a click on the branch arrow toggles without changing the selection") {
+    Fixture f;
+    f.in.click(f.rowAt(1));
+    CHECK(f.tree.isSelected(f.B));
+    CHECK(f.tree.current() == f.B);
+    f.selections = 0;
+    f.in.click(f.arrowAt(0));
+    CHECK(f.tree.isExpanded(f.A));
+    CHECK(f.tree.count() == 5);
+    CHECK(f.selections == 0);
+    CHECK(f.tree.isSelected(f.B));
+    CHECK_FALSE(f.tree.isSelected(f.A));
+    CHECK(f.tree.current() == f.B);
+    f.in.click(f.arrowAt(0));
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.tree.count() == 2);
+    CHECK(f.selections == 0);
+    // A touch tap on the arrow toggles on its release.
+    f.in.pointer(PointerAction::Down, f.arrowAt(0), {}, 1, PointerType::Touch);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    f.in.pointer(PointerAction::Up, f.arrowAt(0), {}, 0, PointerType::Touch);
+    CHECK(f.tree.isExpanded(f.A));
+    CHECK(f.tree.isSelected(f.B));
+}
+
+TEST_CASE("Alt+click on the arrow expands the whole subtree") {
+    Fixture f;
+    f.in.click(f.arrowAt(0), kAlt);
+    CHECK(f.tree.isExpanded(f.A));
+    CHECK(f.tree.isExpanded(f.A3));
+    CHECK_FALSE(f.tree.isExpanded(f.A1));  // a leaf
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B"});
+    f.in.click(f.arrowAt(0), kAlt);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK_FALSE(f.tree.isExpanded(f.A3));
+    CHECK(f.tree.count() == 2);
+    // On an expanded item, a recursive expand adds the collapsed descendants in place.
+    f.tree.expand(f.A);
+    CHECK(f.tree.count() == 5);
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    REQUIRE(f.tree.setCurrent(f.A2));
+    f.currents.clear();
+    f.tree.expand(f.A, true);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B"});
+    CHECK(f.tree.current() == f.A2);
+    CHECK(f.currents.empty());
+}
+
+TEST_CASE("a double click on a parent toggles it and activates it") {
+    Fixture f;
+    f.in.click(f.rowAt(0), {}, 1);
+    f.in.click(f.rowAt(0), {}, 2);
+    CHECK(f.tree.isExpanded(f.A));
+    CHECK(f.activations == std::vector<ItemKey>{f.A});
+    f.in.click(f.rowAt(0), {}, 2);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.activations == std::vector<ItemKey>{f.A, f.A});
+    f.tree.setExpandOnDoubleClick(false);
+    f.in.click(f.rowAt(0), {}, 2);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.activations.size() == 3);
+}
+
+TEST_CASE("children inserted under an expanded parent appear in place") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    REQUIRE(f.tree.setCurrent(f.A2));
+    const ItemKey N = f.store->add(f.A, "N", std::nullopt, 1);
+    CHECK(f.rows() == Rows{"A", "A1", "N", "A2", "A3", "B"});
+    CHECK(f.tree.itemAt(2)->depth() == 1);
+    CHECK(f.tree.current() == f.A2);
+    CHECK(f.tree.currentIndex() == 3u);
+    f.store->add(f.A, "Z");  // appended after A3's subtree
+    CHECK(f.rows() == Rows{"A", "A1", "N", "A2", "A3", "Z", "B"});
+    // A moved item keeps its remembered expansion where it lands.
+    const ItemKey X = f.store->add(f.B, "X");
+    f.store->add(X, "X1");
+    f.tree.expand(X);
+    f.log.clear();
+    REQUIRE(f.store->move(X, f.A, 0));
+    CHECK(f.rows() == Rows{"A", "X", "X1", "A1", "N", "A2", "A3", "Z", "B"});
+    CHECK(f.tree.itemAt(2)->depth() == 2);
+    CHECK(f.log == Rows{"expanding X"});
+    CHECK(f.tree.parentOf(N) == f.A);
+}
+
+TEST_CASE("children added under a collapsed parent only show its branch arrow") {
+    Fixture f;
+    REQUIRE(f.tree.itemAt(1));
+    CHECK(f.tree.itemAt(1)->branch() == ViewItem::Branch::Leaf);
+    f.store->add(f.B, "B1");
+    f.ctx.update(0);
+    CHECK(f.tree.count() == 2);
+    CHECK(f.tree.itemAt(1)->branch() == ViewItem::Branch::Collapsed);
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("removing an item removes its visible subtree and its selection") {
+    Fixture f;
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    ItemSelection s;
+    s.add(f.A3, f.A3);
+    s.add(f.A3a, f.A3a);
+    s.add(f.B, f.B);
+    s.add(f.A1, f.A1);
+    f.tree.setSelection(s);
+    REQUIRE(f.tree.setCurrent(f.A3a));
+    f.selections = 0;
+    f.currents.clear();
+    f.store->remove(f.A3);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "B"});
+    std::vector<ItemSelection::Range> want{{f.A1, f.A1}, {f.B, f.B}};
+    CHECK(f.ranges() == want);
+    CHECK(f.selections == 1);
+    CHECK(f.tree.current() == f.B);  // the row now at its index, as in a list
+    CHECK(f.currents == Currents{f.B});
+    CHECK_FALSE(f.tree.isExpanded(f.A3));
+    // Removing the last child leaves the parent without an arrow.
+    f.store->remove(f.A1);
+    f.store->remove(f.A2);
+    CHECK(f.rows() == Rows{"A", "B"});
+    CHECK(f.tree.itemAt(0)->branch() == ViewItem::Branch::Leaf);
+    // A top-level item.
+    f.store->remove(f.A);
+    CHECK(f.rows() == Rows{"B"});
+}
+
+TEST_CASE("selection keys are item ids and survive expanding above them") {
+    Fixture f;
+    f.in.click(f.rowAt(1));
+    CHECK(f.ranges() == std::vector<ItemSelection::Range>{{f.B, f.B}});
+    f.selections = 0;
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    CHECK(f.selections == 0);
+    CHECK(f.ranges() == std::vector<ItemSelection::Range>{{f.B, f.B}});
+    CHECK(f.tree.current() == f.B);
+    CHECK(f.tree.currentIndex() == 5u);
+    f.ctx.update(0);
+    REQUIRE(f.tree.itemAt(5));
+    CHECK(f.tree.itemAt(5)->selected());
+    CHECK_FALSE(f.tree.itemAt(1)->selected());
+}
+
+TEST_CASE("rows indent by depth") {
+    Fixture f;
+    f.tree.setDelegate({.create = [](ViewItem& item) -> wb::Widget& { return item.add<wb::Label>(""); },
+                        .bind = [](ViewItem& item, wb::Widget& c) { static_cast<wb::Label&>(c).setText(item.text()); }});
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    f.ctx.update(0);
+    ViewItem* top = f.tree.itemAt(0);
+    ViewItem* deep = f.tree.itemAt(4);
+    REQUIRE(top);
+    REQUIRE(deep);
+    REQUIRE(deep->content());
+    CHECK(static_cast<wb::Label*>(deep->content())->text() == "A3a");
+    CHECK(deep->content()->bounds().x == doctest::Approx(deep->bounds().x + deep->style().padding.left + 3 * 16));
+    CHECK(top->content()->bounds().x == doctest::Approx(top->bounds().x + top->style().padding.left + 16));
+    f.tree.setIndent(20);
+    f.ctx.update(0);
+    CHECK(deep->content()->bounds().x == doctest::Approx(deep->bounds().x + deep->style().padding.left + 3 * 20));
+    // Under kBranchSize the effective indent is kBranchSize, so the arrow never overlaps the content.
+    f.tree.setIndent(4);
+    f.ctx.update(0);
+    CHECK(f.tree.indent() == 4);
+    CHECK(deep->content()->bounds().x == doctest::Approx(deep->bounds().x + deep->style().padding.left + 3 * 12));
+}
+
+TEST_CASE("a 100000-item tree expands with O(children) model calls and scrolls binding only visible rows") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    TreeView& tree = win.root().add<TreeView>();
+    tree.setRowHeight(20);
+    auto model = std::make_shared<CountingTree>(100000);
+    tree.setModel(model);
+    ctx.update(0);
+    model->zero();
+    tree.expand(1);
+    CHECK(model->childCountCalls == 1);
+    CHECK(model->childCalls == 100000);
+    CHECK(model->hasChildrenCalls == 0);
+    CHECK(model->textCalls == 0);
+    CHECK(tree.count() == 100001);
+    ctx.update(0);
+    REQUIRE(tree.itemAt(1));
+    CHECK(tree.itemAt(1)->text() == "Item 2");
+    for (int step = 1; step <= 5; ++step) {
+        model->zero();
+        tree.setScrollOffset({0, 20.f * static_cast<float>(step)});
+        ctx.update(0);
+        CHECK(model->textCalls <= 3);
+        CHECK(model->hasChildrenCalls <= 3);
+        CHECK(model->childCalls == 0);
+        CHECK(model->childCountCalls == 0);
+    }
+    // Collapsing reads nothing.
+    model->zero();
+    tree.collapse(1);
+    CHECK(tree.count() == 1);
+    CHECK(model->childCountCalls + model->childCalls + model->hasChildrenCalls + model->textCalls == 0);
+}
+
+TEST_CASE("a reset rebuilds from the root and clears the selection") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.in.click(f.rowAt(1));
+    CHECK(f.tree.isSelected(f.A1));
+    f.selections = 0;
+    f.currents.clear();
+    f.store->add(wb::kRootItem, "C");
+    f.store->reset.emit();
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "B", "C"});  // the expansion is remembered
+    CHECK(f.tree.selection().empty());
+    CHECK_FALSE(f.tree.current());
+    CHECK(f.selections == 1);
+    CHECK(f.currents == Currents{std::nullopt});
+    // A new model forgets the expansion.
+    auto other = std::make_shared<wb::TreeStore>();
+    other->add(wb::kRootItem, "only");
+    f.tree.setModel(other);
+    CHECK(f.rows() == Rows{"only"});
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+}
+
+TEST_CASE("removing the tree from an expanding handler is safe") {
+    SUBCASE("expand called by the host") {
+        Fixture f;
+        f.tree.onExpanding([&](ItemKey) { f.tree.remove(); });
+        f.tree.expand(f.A);
+        CHECK(f.win.root().children().empty());
+        f.ctx.update(0);
+    }
+    SUBCASE("Right on the current row") {
+        Fixture f;
+        f.tree.focus();
+        REQUIRE(f.tree.setCurrent(f.A));
+        f.tree.onExpanding([&](ItemKey) { f.tree.remove(); });
+        f.in.key(Key::Right);
+        CHECK(f.win.root().children().empty());
+    }
+    SUBCASE("a remembered descendant") {
+        Fixture f;
+        f.tree.expand(f.A);
+        f.tree.expand(f.A3);
+        f.tree.collapse(f.A);
+        f.tree.onExpanding([&](ItemKey k) {
+            if (k == f.A3) f.tree.remove();
+        });
+        f.tree.expand(f.A);
+        CHECK(f.win.root().children().empty());
+    }
+    SUBCASE("a collapse handler") {
+        Fixture f;
+        f.tree.expand(f.A);
+        f.tree.onCollapsed([&](ItemKey) { f.tree.remove(); });
+        f.tree.collapse(f.A, true);
+        CHECK(f.win.root().children().empty());
+    }
+}
+
+TEST_CASE("a model change from an expanding handler is applied") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.onExpanding([&](ItemKey k) {
+        if (k == f.A3) f.store->remove(f.A1);  // a shown row, outside the subtree being read
+    });
+    f.tree.expand(f.A3);
+    CHECK(f.rows() == Rows{"A", "A2", "A3", "A3a", "B"});
+    // While the subtree of an inserted child is read.
+    const ItemKey X = f.store->add(f.B, "X");
+    f.store->add(X, "X1");
+    f.tree.expand(X);
+    f.tree.onExpanding([&](ItemKey k) {
+        if (k == X && f.store->contains(f.A2)) f.store->remove(f.A2);
+    });
+    REQUIRE(f.store->move(X, f.A, 0));
+    CHECK(f.rows() == Rows{"A", "X", "X1", "A3", "A3a", "B"});
+    CHECK(f.tree.isExpanded(f.A));
+    CHECK(f.tree.isExpanded(X));
+}
+
+TEST_CASE("fluent helpers chain on a TreeView") {
+    Fixture f;
+    int scrolls = 0;
+    TreeView& t = f.tree.setTooltip("tip")
+                      .onScrolled([&](wb::Vec2) { ++scrolls; })
+                      .setIndent(20)
+                      .setExpandOnDoubleClick(true)
+                      .setSelectionMode(SelectionMode::Multi);
+    CHECK(&t == &f.tree);
+    CHECK(f.tree.indent() == 20);
+}
+
+TEST_CASE("Left and Right bubble when they would do nothing") {
+    wb::Context ctx;
+    ctx.setAppleModifiers(false);
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    auto& row = win.root().add<wb::Row>();
+    auto& left = row.add<wb::Button>("left");
+    TreeView& tree = row.add<TreeView>();
+    tree.layout().stretch = 1;
+    auto& right = row.add<wb::Button>("right");
+    auto store = std::make_shared<wb::TreeStore>();
+    const ItemKey A = store->add(wb::kRootItem, "A");
+    const ItemKey A1 = store->add(A, "A1");
+    const ItemKey B = store->add(wb::kRootItem, "B");
+    tree.setRowHeight(20);
+    tree.setModel(store);
+    ctx.update(0);
+    Driver in{ctx, win};
+    tree.focus();
+    REQUIRE(tree.setCurrent(A));
+    in.key(Key::Right);  // expands
+    in.key(Key::Right);  // to A1
+    CHECK(tree.current() == A1);
+    CHECK(tree.hasFocus());
+    in.key(Key::Right);  // a leaf: declined
+    CHECK(right.hasFocus());
+    tree.focus();
+    REQUIRE(tree.setCurrent(B));
+    in.key(Key::Right);  // a top-level leaf
+    CHECK(right.hasFocus());
+    tree.focus();
+    in.key(Key::Left);  // a collapsed top-level row
+    CHECK(left.hasFocus());
+    CHECK(tree.current() == B);
+}
+
+TEST_CASE("the D-pad left and right expand, collapse and move") {
+    Fixture f;
+    f.tree.focus();
+    REQUIRE(f.tree.setCurrent(f.A));
+    auto pad = [&](wb::GamepadButton b) {
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{b, true});
+        f.ctx.update(0);
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{b, false});
+        f.ctx.update(0);
+    };
+    pad(wb::GamepadButton::DPadRight);
+    CHECK(f.tree.isExpanded(f.A));
+    pad(wb::GamepadButton::DPadRight);
+    CHECK(f.tree.current() == f.A1);
+    pad(wb::GamepadButton::DPadLeft);
+    CHECK(f.tree.current() == f.A);
+    pad(wb::GamepadButton::DPadLeft);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.tree.count() == 2);
+    CHECK(f.tree.hasFocus());
+}
+
+TEST_CASE("an item its expanding handler removes is not expanded") {
+    Fixture f;
+    f.tree.onExpanding([&](ItemKey k) {
+        if (k == f.A) f.store->remove(f.A);
+    });
+    f.tree.expand(f.A);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.rows() == Rows{"B"});
+    CHECK(f.log == Rows{"expanding A"});  // no expanded
+}
+
+TEST_CASE("a double click on the branch arrow toggles once per press and does not activate") {
+    Fixture f;
+    const wb::Vec2 at = f.arrowAt(0);
+    f.in.click(at, {}, 1);
+    CHECK(f.tree.isExpanded(f.A));
+    f.in.click(at, {}, 2);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.activations.empty());
+    CHECK(f.tree.selection().empty());
+}
+
+TEST_CASE("a double click on a leaf only activates") {
+    Fixture f;
+    f.in.click(f.rowAt(1), {}, 1);
+    f.in.click(f.rowAt(1), {}, 2);
+    CHECK(f.activations == std::vector<ItemKey>{f.B});
+    CHECK_FALSE(f.tree.isExpanded(f.B));
+    CHECK(f.tree.count() == 2);
+}
+
+TEST_CASE("inserts and removes at nested boundaries land in place") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    f.store->add(f.A3, "A3x", std::nullopt, 0);  // first child at depth 2
+    f.store->add(f.A3, "A3z");                   // last child at depth 2
+    const ItemKey Am = f.store->add(f.A, "Am", std::nullopt, 2);  // between A2 and A3
+    f.store->add(wb::kRootItem, "R", std::nullopt, 1);             // between A's subtree and B
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "Am", "A3", "A3x", "A3a", "A3z", "R", "B"});
+    CHECK(f.tree.depthOf(Am) == 1u);
+    CHECK(f.tree.itemAt(5)->depth() == 2);
+    CHECK(f.tree.itemAt(8)->depth() == 0);
+    f.store->remove(f.A2);  // a middle leaf
+    CHECK(f.rows() == Rows{"A", "A1", "Am", "A3", "A3x", "A3a", "A3z", "R", "B"});
+    f.store->remove(f.A1);  // a first child
+    CHECK(f.rows() == Rows{"A", "Am", "A3", "A3x", "A3a", "A3z", "R", "B"});
+    f.store->add(f.A, "An");  // after the last child's subtree
+    CHECK(f.rows() == Rows{"A", "Am", "A3", "A3x", "A3a", "A3z", "An", "R", "B"});
+    f.store->remove(f.A3);  // a middle child with an expanded subtree
+    CHECK(f.rows() == Rows{"A", "Am", "An", "R", "B"});
+    CHECK_FALSE(f.tree.isExpanded(f.A3));
+}
+
+TEST_CASE("children inserted under a hidden parent show when it expands") {
+    Fixture f;
+    f.tree.expand(f.A3);  // remembered: A is collapsed
+    f.store->add(f.A3, "A3b");
+    CHECK(f.tree.count() == 2);
+    f.tree.expand(f.A);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "A3b", "B"});
+}
+
+TEST_CASE("a parent's row paints its branch arrow and a leaf's none") {
+    Fixture f;
+    auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+    const wb::Color kArrow{200, 20, 120, 255};
+    th->rule({"TreeRow", "", 0, "branch"}, {.foreground = kArrow});
+    th->rule({"TreeRow", "", wb::Hovered, "branch"}, {.foreground = kArrow});
+    f.ctx.setTheme(th);
+    f.ctx.update(0);
+    auto arrowVertices = [&](float y0, float y1) {
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        int n = 0;
+        for (const auto& v : dl.vertices)
+            if (v.color == kArrow.packABGR() && v.pos.y >= y0 && v.pos.y < y1) ++n;
+        return n;
+    };
+    CHECK(arrowVertices(0, 20) > 0);   // A: collapsed parent
+    CHECK(arrowVertices(20, 40) == 0); // B: a leaf
+    f.tree.expand(f.A);
+    f.ctx.update(0);
+    CHECK(arrowVertices(0, 20) > 0);   // A: expanded
+    CHECK(arrowVertices(20, 40) == 0); // A1: a leaf
+}
+
+TEST_CASE("ItemView and ScrollArea setters chain as TreeView") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{300, 200}});
+    auto store = std::make_shared<wb::TreeStore>();
+    store->add(wb::kRootItem, "a");
+    TreeView& tree = w.root()
+                         .add<TreeView>()
+                         .setRowHeight(24)
+                         .setDelegate({})
+                         .scrollToIndex(0)
+                         .setKeyboardScroll(wb::KeyboardScroll::Never)
+                         .setDirections(false, true)
+                         .setModel(store);
+    ctx.update(0);
+    CHECK(tree.rowHeight() == 24);
+    CHECK(tree.count() == 1);
+    CHECK(tree.focusable());
+}

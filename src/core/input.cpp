@@ -280,6 +280,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         if (!silent) {
             setFocus(nullptr);
         } else {  // the widget is being destroyed: no user code may run
+            focusWithinMoved(focused_, nullptr, &w);
             focused_->setStateFlag(Focused, false);
             focused_ = nullptr;
             focusAnnounced_ = false;
@@ -291,11 +292,17 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // returns focus (user code). The guard keeps every dialog alive until all have run.
     if (!lost.empty()) {
         Context::DispatchGuard guard(*ctx_);
-        for (Dialog* d : lost) d->modalLost();
+        for (Dialog* d : lost) {
+            try {
+                d->modalLost();
+            } catch (...) {
+                ctx_->deferError(std::current_exception());  // rethrown by the next update()
+            }
+        }
     }
 }
 
-bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
+bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fromKeyboard) {
     if (target.window_ != this || ctx_->removalPending(target)) return false;
     for (Widget* w = &target; w; w = w->parent_) {
         if (!modals_.empty() && !inModalRegion(*w)) break;  // nothing outside the modal region
@@ -327,14 +334,41 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
                 ctx_->removalPending(*m))
                 return true;
         }
-        if (point) m->showAt(target, *point, false);
-        else m->showBelow(target, true);
+        if (point) m->showAt(target, *point, fromKeyboard);
+        else m->showBelow(target, fromKeyboard);
         return true;
     }
     return false;
 }
 
-void Window::routePointer(const PointerEvent& e) {
+int Window::countClick(const PointerEvent& e) {
+    // Touch ids are per finger (each tap is a new id), so all touch Downs share one record.
+    const PointerKey key{e.type, e.type == PointerType::Touch ? 0 : e.pointerId};
+    const double now = ctx_->time();
+    const double interval = ctx_->doubleClickInterval();
+    // Forget Downs too old to continue (touch ids are per finger, so this keeps the list short).
+    // A Down exactly one interval old is forgotten too, so an interval of 0 turns counting off
+    // even for Downs queued in one update (they share a time()).
+    std::erase_if(lastDowns_, [&](const LastDown& d) { return now - d.time >= interval; });
+    auto it = std::find_if(lastDowns_.begin(), lastDowns_.end(),
+                           [&](const LastDown& d) { return d.key == key; });
+    int count = 1;
+    if (e.clicks > 0) {
+        count = e.clicks;
+    } else if (it != lastDowns_.end() && it->button == e.button) {
+        const float slop = e.type == PointerType::Touch ? kDoubleClickTouchSlop : kDoubleClickSlop;
+        const Vec2 d = e.pos - it->pos;
+        if (d.x * d.x + d.y * d.y <= slop * slop) count = it->count + 1;
+    }
+    const LastDown rec{key, now, e.pos, e.button, count};
+    if (it != lastDowns_.end()) *it = rec;
+    else lastDowns_.push_back(rec);
+    return count;
+}
+
+void Window::routePointer(const PointerEvent& in) {
+    PointerEvent e = in;
+    if (e.action == PointerAction::Down) e.clicks = countClick(e);
     struct Routing {
         int& depth;
         explicit Routing(int& d) : depth(d) { ++depth; }
@@ -401,7 +435,7 @@ void Window::routePointer(const PointerEvent& e) {
         // A context click: after the Down, the nearest context menu opens at the pointer (unless
         // a handler moved the target away or removed it).
         if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
-            openContextMenu(*target, e.pos);
+            openContextMenu(*target, e.pos, false);
         return;
     }
     case PointerAction::Move: {

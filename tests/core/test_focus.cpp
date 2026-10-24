@@ -441,3 +441,115 @@ TEST_CASE("clicking a button focuses it without a ring, Tab shows it, pointer Do
     ctx.update(1.0);
     CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);
 }
+
+namespace {
+// A column that logs its focusWithinChanged calls as "<name>+" and "<name>-".
+struct WithinProbe : wb::Column {
+    std::string name;
+    std::string* log = nullptr;
+    WithinProbe(std::string n, std::string& l) : name(std::move(n)), log(&l) {}
+
+protected:
+    void focusWithinChanged(bool inside) override { *log += name + (inside ? "+ " : "- "); }
+};
+}  // namespace
+
+TEST_CASE("focusWithinChanged follows focus into and out of a subtree") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{300, 300}});
+    std::string log;
+    auto& a = w.root().add<WithinProbe>("A", log);
+    auto& b = a.add<WithinProbe>("B", log);
+    auto& c = a.add<WithinProbe>("C", log);
+    auto& b1 = b.add<wb::Button>("b1");
+    auto& c1 = c.add<wb::Button>("c1");
+    auto& d = w.root().add<WithinProbe>("D", log);
+    auto& d1 = d.add<wb::Button>("d1");
+    ctx.update(0);
+    b1.focus();  // innermost first
+    CHECK(log == "B+ A+ ");
+    log.clear();
+    c1.focus();  // A keeps it
+    CHECK(log == "B- C+ ");
+    log.clear();
+    c1.focus();
+    CHECK(log.empty());
+    w.clearFocus();
+    CHECK(log == "C- A- ");
+    log.clear();
+    // The probe itself focused counts as inside (ancestor-or-self).
+    struct FocusableProbe : WithinProbe {
+        using WithinProbe::WithinProbe;
+        bool focusable() const override { return true; }
+    };
+    auto& e = d.add<FocusableProbe>("E", log);
+    ctx.update(0);
+    e.focus();
+    CHECK(log == "E+ D+ ");
+    log.clear();
+    d1.focus();
+    CHECK(log == "E- ");
+    log.clear();
+    // Hiding the focused widget's subtree.
+    d.setVisible(false);
+    CHECK(log == "D- ");
+    log.clear();
+    // Removing a subtree that holds focus: the ancestors that stay get false (once).
+    b1.focus();
+    log.clear();
+    b.remove();
+    CHECK(log == "B- A- ");
+    log.clear();
+    // Destroying the window tears its widgets down while they are alive: the focus chain is
+    // told once, innermost first, before anything is destroyed.
+    c1.focus();
+    log.clear();
+    ctx.destroyWindow(w);
+    ctx.update(0);
+    CHECK(log == "C- A- ");
+}
+
+TEST_CASE("a same-window move of a subtree holding focus tells both chains") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{300, 300}});
+    std::string log;
+    // root > R > { A > A2, B > B2 }; the moved column holds a focused button.
+    auto& r = w.root().add<WithinProbe>("R", log);
+    auto& a = r.add<WithinProbe>("A", log);
+    auto& a2 = a.add<WithinProbe>("A2", log);
+    auto& b = r.add<WithinProbe>("B", log);
+    auto& b2 = b.add<WithinProbe>("B2", log);
+    auto& moved = a2.add<WithinProbe>("M", log);
+    auto& btn = moved.add<wb::Button>("x");
+    ctx.update(0);
+    btn.focus();
+    CHECK(log == "M+ A2+ A+ R+ ");
+    log.clear();
+    // Old chain up to the common ancestor R gets false, then the new chain true, innermost
+    // first; the moved subtree and R keep theirs.
+    REQUIRE(moved.moveTo(b2, 0));
+    CHECK(btn.hasFocus());
+    CHECK(log == "A2- A- B2+ B+ ");
+    log.clear();
+    w.clearFocus();
+    CHECK(log == "M- B2- B- R- ");
+    log.clear();
+    // Within one parent nothing changes; to an ancestor of the old parent only the old chain
+    // below it changes.
+    btn.focus();
+    log.clear();
+    auto& sib = b2.add<WithinProbe>("S", log);
+    REQUIRE(moved.moveTo(b2, 1));
+    CHECK(log.empty());
+    REQUIRE(moved.moveTo(r, 0));
+    CHECK(log == "B2- B- ");
+    log.clear();
+    REQUIRE(moved.moveTo(sib, 0));
+    CHECK(log == "S+ B2+ B+ ");
+    log.clear();
+    // A move that does not hold focus tells nothing.
+    w.clearFocus();
+    log.clear();
+    REQUIRE(moved.moveTo(a2, 0));
+    CHECK(log.empty());
+}

@@ -584,3 +584,13 @@ TEST_CASE("a toast posted while a popup is open shows above it and the popup sta
     click(f.ctx, f.win, closeAt(t));
     CHECK(closed == 1);
 }
+
+TEST_CASE("the onClosed helper connects and chains") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 300}});
+    wb::Toast& t = wb::notify(win, "Saved");
+    int closed = 0;
+    CHECK(&t.onClosed([&] { ++closed; }) == &t);
+    t.closed.emit();
+    CHECK(closed == 1);
+}

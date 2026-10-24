@@ -69,6 +69,8 @@ ProgressBar::fill { background: $primary; radius: 3 }
 // alpha() replaces the alpha: 50% is 0x80 and 70% is 0xB3.
 ScrollArea::thumb { background: alpha($text-muted, 50%); radius: 3 }
 ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
+// Inset, so a ScrollArea filling the window still shows its focus ring.
+ScrollArea { focus-ring: 2 -2 $focus-ring }
 Label { background: transparent; color: $text }
 
 // Hover comes before focus, so a hovered focused field shows the focus border.
@@ -162,6 +164,21 @@ Toast.warning::accent { background: $warning }
 Toast.error::accent { background: $danger }
 Toast::close { color: $text-muted }
 Toast::close:hover { color: $text }
+
+// Data views: the view draws no focus ring (its current row does); rows snap between looks (no
+// transition), so a recycled row never fades from another row's selection.
+ListView { background: $surface; focus-ring: none }
+ListRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
+ListRow:hover { background: alpha($primary, 20%) }
+ListRow:checked { background: alpha($primary, 40%) }
+ListRow.inactive:checked { background: alpha($text-muted, 20%) }
+TreeView { background: $surface; focus-ring: none }
+TreeRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
+TreeRow:hover { background: alpha($primary, 20%) }
+TreeRow:checked { background: alpha($primary, 40%) }
+TreeRow.inactive:checked { background: alpha($text-muted, 20%) }
+TreeRow::branch { color: $text-muted }
+TreeRow::branch:hover { color: $text }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

@@ -1,0 +1,47 @@
+// ListView: an ItemView over a ListModel.
+#include "widgetbox/list_view.hpp"
+
+namespace wb {
+
+ListView::ListView() : ItemView("ListRow") {}
+
+ListView& ListView::setModel(std::shared_ptr<ListModel> model) {
+    // Disconnected before the old model may go with the last reference.
+    inserted_.disconnect();
+    removed_.disconnect();
+    changed_.disconnect();
+    reset_.disconnect();
+    model_ = std::move(model);
+    if (model_) {
+        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) { itemsInserted(f, n); });
+        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) { itemsRemoved(f, n); });
+        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { itemsChanged(f, n); });
+        reset_ = model_->reset.connect([this] { itemsReset(model_ ? model_->rowCount() : 0); });
+    }
+    itemsReset(model_ ? model_->rowCount() : 0);
+    return *this;
+}
+
+std::optional<std::size_t> ListView::indexOfKey(ItemKey key) const {
+    if (key >= count()) return std::nullopt;
+    return static_cast<std::size_t>(key);
+}
+
+void ListView::bindItem(ViewItem& item, std::size_t index) {
+    if (!model_) {
+        item.setText({});
+        item.setIcon(std::nullopt);
+        return;
+    }
+    // Held across the calls: a handler they run may replace the model.
+    const std::shared_ptr<ListModel> m = model_;
+    item.setText(m->text(index, 0));
+    item.setIcon(m->icon(index, 0));
+}
+
+std::string ListView::itemText(std::size_t index) {
+    const std::shared_ptr<ListModel> m = model_;
+    return m && index < m->rowCount() ? m->text(index, 0) : std::string();
+}
+
+}  // namespace wb

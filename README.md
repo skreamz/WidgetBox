@@ -79,7 +79,7 @@ size.setSelected(1);
 size.onChange([&](int i) { std::printf("%s\n", size.items()[i].c_str()); });
 ```
 
-**ScrollArea** (a vertical column by default; the wheel, touch drags, the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view):
+**ScrollArea** (a vertical column by default; the wheel, touch drags (with a kinetic fling when released fast), the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view; one with nothing focusable inside becomes a Tab stop whose arrow keys scroll it, see Layer 2b-1 below):
 
 ```cpp
 auto& list = root.add<wb::ScrollArea>();
@@ -116,6 +116,39 @@ save.onTriggered([&] { wb::notify(win, "Saved", {.kind = wb::ToastKind::Success}
 auto& bar = win.root().add<wb::Column>().add<wb::MenuBar>();
 bar.addMenu("&File").addCommand(save);
 ```
+
+### Layer 2b-1: virtualized views
+
+Layer 2b-1 adds the data views' virtualization core with a list and a tree that stay smooth at 100 000 rows. Like 2a, it all lives in `widgetbox::core`. The table, the thumbnail grid and drag and drop come in Layer 2b-2.
+
+- **Models** (`<widgetbox/item_model.hpp>`): abstract `ListModel` and `TreeModel` classes that a host derives from. They are held by `std::shared_ptr`, so a view keeps its model alive and several views can share one. They emit incremental change signals (rows inserted, removed or changed, and reset). Two models are ready-made: `StringListModel`, and `TreeStore` (stable ids). An `ItemKey` names a row: the row index in a list (it shifts on insert and remove), the model's id in a tree. `ItemSelection` (`<widgetbox/item_selection.hpp>`) stores keys as ranges, so selecting 100 000 rows is cheap.
+- **ListView** and **TreeView** (`<widgetbox/list_view.hpp>`, `<widgetbox/tree_view.hpp>`, on `ItemView` in `<widgetbox/item_view.hpp>`):
+  - **Rows.** Only the visible rows, plus a small overscan, exist as pooled `ViewItem` widgets, and scrolling rebinds them to other rows. An `ItemDelegate` (`create` once per pooled item, `bind` per row) gives rows any content. All rows have one height (`setRowHeight`, or derived from the row style).
+  - **Selection.** `SelectionMode::NoSelection`, `Single` (default) or `Multi`, with click, Shift-click and Primary-click.
+  - **Keyboard.** Up/Down, Home/End and PageUp/PageDown, with Shift and Primary; Primary+A selects all and Space selects; type-ahead.
+  - **Gamepad.** The D-pad moves, A activates.
+  - **Activation.** Enter, A or a double click emits `activated`.
+  - **Signals.** `selectionChanged`, `currentChanged` (a `std::optional<ItemKey>`: `nullopt` when no row is current any more) and `activated`. On a touch screen a tap selects on release, and a pan never selects.
+  - **Context menus.** A view's context menu (`setContextMenu`) opens on a right click at the clicked row (which it selects first), and on the Menu key or Shift+F10 at the current row.
+  - **TreeView.** It expands lazily (`expanding` is emitted before a node's children are read, so a lazy model can fill them in), remembers expansion per key, and reads only the children it shows. Right and Left expand, collapse and move between parent and child, and the branch arrow toggles (with Alt, the whole subtree).
+- **Scrolling** (`<widgetbox/scroll_area.hpp>`):
+  - **Keyboard scrolling.** `setKeyboardScroll(wb::KeyboardScroll::Auto)` is the default. A ScrollArea that overflows and has no focusable descendant becomes a Tab stop. A mouse or pen press on it, its scrollbars included, focuses it. While it has focus, the unmodified arrow keys and the D-pad scroll it; modified ones are left to shortcuts. `Always` and `Never` override this.
+  - **Kinetic scrolling.** A touch pan released fast keeps scrolling with exponential decay. A tap stops the fling and clicks nothing.
+- **Input:** `PointerEvent` carries `clicks` (the platform's click count on a Down; SDL3 fills it from the OS double-click settings) and `mods`. When the platform does not count, as with touch, the window counts within `Context::doubleClickInterval()` (default 0.5 s), touch by pointer type rather than by finger.
+- **Layout:** `Context` runs a second layout round in the same update for windows that an `afterLayout()` hook invalidated, so rows bound there show without a blank frame.
+
+```cpp
+auto names = std::make_shared<wb::StringListModel>(std::vector<std::string>{"Alpha", "Beta", "Gamma"});
+auto& list = root.add<wb::ListView>();
+list.setModel(names).setSelectionMode(wb::SelectionMode::Multi);
+list.onActivated([&](wb::ItemKey row) { std::printf("open %s\n", names->at(row).c_str()); });
+```
+
+The `widgetbox_data_views` example shows a tree of 2000 files and a list of 100 000 rows, with a context menu bound to commands. Known limits:
+
+- Rows have one height per view; variable row heights are out of scope.
+- Offsets are floats in layout units, so a list beyond about 400 000 rows of 20 units loses sub-unit row placement.
+- A tree `reset` keeps the remembered expansion, because its ids are stable; `setModel` forgets it.
 
 ## Theming
 
