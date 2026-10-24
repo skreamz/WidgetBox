@@ -197,3 +197,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | Colour emoji; SDF/MSDF glyphs (deferred from 1b, "Layers 2-3") | Layer 3 (game kit); unchanged |
 | Windows root confinement compares case-sensitively, ignores trailing dots and 8.3 names (1e-2 final re-review, "Layer 2") | 2d: the `FileSystem` adapter and file dialogs own path handling on Windows |
 | Release note: ScrollArea translates children instead of re-arranging (1e-1 final re-review) | 2a-1 Task 2 relies on it (stored arrange rects shift too); stays a release note |
+
+### 2a-1 final-review residuals (→ 2d, when the inspector adopts UndoStack)
+- A command removed from its registry while bound by an UndoBinding keeps its rewritten "Undo …" label; rebinding that removed command can stack the prefix. Restore the base label in the `removed` handler.
+- `~State` in undo.cpp releases Undo and Redo in one try block; a throwing `changed` handler on Undo skips the Redo release (stale label). Release each in its own try.
