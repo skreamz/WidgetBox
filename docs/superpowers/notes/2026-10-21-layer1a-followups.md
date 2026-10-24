@@ -173,7 +173,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small
 
 ## Layer 2a-1 follow-up dispositions
-Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 adds only 2a-2's rows.
+Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones.
 
 | Item (source) | Where |
 |---|---|
@@ -185,9 +185,9 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | A shaped-run cache; every paint reshapes (deferred from 1b) | 2a-1 Task 3 (`TextCache`) |
 | Grid row weights (1e-2 final review, "Layer 2") | 2a-1 Task 2 (`Grid::setRows`) |
 | `FontSystem::addFont` does not request a relayout (1e-2 final review, small) | 2a-1 Task 2 (fonts generation bumps the layout epoch) |
-| Arrow-key selection inside a Radio group (1e-1 final review, "Layer 2") | 2a-2 Task 4 (arrows move and check; Tab enters at the checked radio) |
+| Arrow-key selection inside a Radio group (1e-1 final review, "Layer 2") | Done in 2a-2 Task 4: arrows move and check within the group, Tab enters at the checked radio (an enabled, visible one) |
 | Keyboard scrolling of a ScrollArea with no focusable descendant (1e-1 final review, "Layer 2") | 2b: it needs the focusable-viewport or scroll-target model that the virtualized views define |
-| Native popup windows (1e-1 Decisions, "Layer 2") | 2a-2 Decisions: no in 2a; revisit in 2c with the platform capabilities |
+| Native popup windows (1e-1 Decisions, "Layer 2") | Decided in 2a-2: no. Menus, submenus, dialogs and toasts live in the window's overlay and are clamped into it (a menu taller than the window scrolls); revisit in 2c with the platform capabilities |
 | Editable ComboBox (spec section 7, 1e-1 finding 18) | 2d (as the design stages it) |
 | Password fields, indeterminate ProgressBar, vertical Slider (1e-1 out of scope, "Layer 2") | 2d: form and editing widgets |
 | Double-click timing from the platform (1e-1 out of scope, "Layer 2") | 2b: tree and table rows are its first real users |
@@ -197,7 +197,26 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | Colour emoji; SDF/MSDF glyphs (deferred from 1b, "Layers 2-3") | Layer 3 (game kit); unchanged |
 | Windows root confinement compares case-sensitively, ignores trailing dots and 8.3 names (1e-2 final re-review, "Layer 2") | 2d: the `FileSystem` adapter and file dialogs own path handling on Windows |
 | Release note: ScrollArea translates children instead of re-arranging (1e-1 final re-review) | 2a-1 Task 2 relies on it (stored arrange rects shift too); stays a release note |
+| Menu bar, context menus, accelerators, submenus, checked and radio items, separators, keyboard navigation, command binding (design 2a scope) | Done in 2a-2 Tasks 1-3 (`Popup` chains, `Menu`, `MenuBar`, `Widget::setContextMenu`) |
+| Toolbar (design 2a scope) | Done in 2a-2 Task 4 (`Toolbar`, `ToolButton`) |
+| Splitter (design 2a scope) | Done in 2a-2 Task 5 |
+| Modal dialog (design 2a scope) | Done in 2a-2 Task 6 (`Dialog`, the window's modal stack, `showMessage`) |
+| Notifications (design 2a scope) | Done in 2a-2 Task 7 (`notify`, `Toast`) |
+| Where 2a-2 lives (design section 6.1 puts editor widgets in `widgetbox::editor`) | Decided at the 2a-2 preflight: all of 2a-2 is in `widgetbox::core` (core routing calls Menu and the modal stack); `widgetbox::editor` stays reserved, decided at the 2c/2d preflight |
+| Press-drag-release menus (2a-2 out of scope) | 2c |
+| Toolbar overflow menu; until then a fully clipped ToolButton cannot be reached from the keyboard (2a-2 Task 4 ruling) | 2c |
+| Splitter keyboard resizing (2a-2 out of scope) | 2c (docking reuses splitters) |
+| Touch long-press context menus (2a-2 out of scope) | Layer 4 |
+| Toast enter and exit animations (2a-2 out of scope) | Layer 3 |
+| Dialog dragging and resizing (2a-2 out of scope) | 2d (file dialogs) |
+| A per-command "works under a modal" opt-in: while a modal is open, application- and window-scoped bindings (F10 and the Alt mnemonics too) do not fire (2a-2 Task 6 ruling) | Only if an application needs one; none planned |
 
 ### 2a-1 final-review residuals (→ 2d, when the inspector adopts UndoStack)
 - A command removed from its registry while bound by an UndoBinding keeps its rewritten "Undo …" label; rebinding that removed command can stack the prefix. Restore the base label in the `removed` handler.
 - `~State` in undo.cpp releases Undo and Redo in one try block; a throwing `changed` handler on Undo skips the Redo release (stale label). Release each in its own try.
+
+## From Layer 2a
+- Mnemonic underlines (MenuItem, MenuBarItem) are drawn 1 unit thick, 1 unit below the baseline (the font ascent): `FontMetrics` has no underline position or thickness. Take them from the font's underline metrics. → Layer 3 (text)
+- The cursor reverts to Arrow while a captured drag (a Splitter handle) leaves the widget's bounds, because the cursor follows the hovered widget. The capturing widget should own the cursor for the whole drag. → 2c (docking drags need it too)
+- A keyboard-reachable overflow menu for the Toolbar: today a button clipped away entirely is skipped by the arrow keys and Tab. → 2c
+- Manual check on Linux hardware: whether SDL3 sends an `SDL_EVENT_TEXT_INPUT` for a plain Alt+letter. If it does, an Alt binding (a menu bar mnemonic) fired with a TextField focused would also type the letter. TextField lets Alt+letter through to the bindings, but the text event is separate. → manual check (no CI covers it)

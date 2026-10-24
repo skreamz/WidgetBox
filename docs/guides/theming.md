@@ -12,7 +12,7 @@ A `Theme` is a set of **tokens** plus an ordered list of **rules**. `ThemeTokens
 |---|---|
 | Palette (colours) | `background`, `surface`, `surface-raised`, `primary`, `on-primary`, `text`, `text-muted`, `border`, `focus-ring`, `danger`, `success`, `warning`, `scrim` (the dimming layer behind a modal dialog) |
 | Numbers | `radius-sm`, `radius-md`, `radius-lg`, `spacing-unit`, `border-width`, `font-size`, `transition` (seconds) |
-| Density (numbers) | `control-pad-x`, `control-pad-y` (Button, Dropdown, TextField vertical), `item-pad-x`, `item-pad-y` (TextField horizontal, DropdownItem, Tooltip), `panel-pad` (Panel). Defaults 12, 6, 8, 5, 12 reproduce the Layer 1 paddings |
+| Density (numbers) | `control-pad-x`, `control-pad-y` (Button, Dropdown, TextField vertical; `control-pad-y` alone pads a ToolButton on every side), `item-pad-x`, `item-pad-y` (TextField horizontal, DropdownItem, Tooltip, MenuItem, MenuBarItem), `panel-pad` (Panel, the Dialog card, Toast). Defaults 12, 6, 8, 5, 12 reproduce the Layer 1 paddings |
 | String | `font-family` |
 | Shadows | `elevation-1`, `elevation-2` |
 | Flag | `light` (`ThemeTokens::isLight`: whether hover and press tint toward black in the built-in rules) |
@@ -62,10 +62,18 @@ The widgets and their parts:
 | `ScrollArea` | `thumb` | `thumb`: hover |
 | `Separator` | none | |
 | `Tooltip`, `Popup` | none | |
+| `Menu` (a popup: the raised box around the items) | none | |
+| `MenuItem` (a command, action or submenu row of a Menu) | `check` (the tick or radio dot), `shortcut` (the right-aligned shortcut text), `arrow` (the submenu arrow) | hover, focus, disabled. The mnemonic underline uses the item's foreground |
+| `MenuBar` | none | |
+| `MenuBarItem` (a title of the bar) | none | hover, focus, checked (its menu is open) |
+| `Toolbar` | none | |
+| `ToolButton` | none | hover, pressed, checked (a checked checkable command), disabled |
+| `Splitter` | `handle` (between two panes: its background, then a centred line `border-width` wide in its border colour) | on the part: hover (the hovered handle), pressed (the dragged one) |
+| `Dialog` (its own background is the scrim over the window; `$scrim` in the built-in rules) | `card`, `title` | |
 | `Toast` (tags `info`, `success`, `warning`, `error`) | `accent`, `close` | `close`: hover (the toast's own hover: the x lights while the pointer is anywhere over the toast except its action button, not only over the x) |
 | `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |
 
-For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. `widgets.wbtheme` in the example spells out all the built-in rules.
+For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. Two tagged built-in children can be styled too: a Dialog's button row is a `Row` tagged `dialog-buttons`, and a toast's action is a `Button` tagged `toast-action`. `widgets.wbtheme` in the example spells out all the built-in rules.
 
 ## 3. Relative mixes, and why state rules tint tagged widgets
 
