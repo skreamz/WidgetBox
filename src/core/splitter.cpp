@@ -197,15 +197,20 @@ void Splitter::arrange(Rect r) {
 
     // A live drag whose panes the layout resized follows from the pointer's last position.
     if (drag_) {
-        const std::size_t h = drag_->handle;
+        // (When other panes came or went, the two dragged ones may still be neighbours, at a new
+        // index: the drag goes on from there.)
         const bool samePanes = panes_.size() == n && sizes_.size() == n &&
                                std::equal(panes_.begin(), panes_.end(), panes.begin());
-        if (samePanes && h + 1 < n && panes[h] == drag_->a && panes[h + 1] == drag_->b) {
-            if (sizes_[h] != s[h] || sizes_[h + 1] != s[h + 1]) {
-                drag_->a0 = s[h];
-                drag_->b0 = s[h + 1];
+        for (std::size_t k = 0; k + 1 < n; ++k) {
+            if (panes[k] != drag_->a || panes[k + 1] != drag_->b) continue;
+            const std::size_t h = drag_->handle;
+            if (!samePanes || h != k || sizes_[h] != s[h] || sizes_[h + 1] != s[h + 1]) {
+                drag_->handle = k;
+                drag_->a0 = s[k];
+                drag_->b0 = s[k + 1];
                 drag_->start = drag_->last;
             }
+            break;
         }
         // A drag whose capture was dropped (hidden, disabled, moved away) ends after this layout.
         if (!(state() & Pressed)) requestAfterLayout();

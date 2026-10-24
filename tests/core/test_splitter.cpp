@@ -429,6 +429,28 @@ TEST_CASE("a pane removed or hidden mid-drag ends the drag") {
     CHECK(f.sp.sizes() == std::vector<float>{312});  // one pane left: no handle
 }
 
+TEST_CASE("hiding another pane mid-drag keeps the drag on its two panes") {
+    Fixture f(312);
+    auto p = f.panes(3);
+    f.sp.setSizes({100, 100, 100});
+    f.ctx.update(0);
+    pointer(f.ctx, f.win, PointerAction::Down, {209, 50});  // handle 1: panes 1 and 2
+    pointer(f.ctx, f.win, PointerAction::Move, {219, 50});
+    CHECK(f.sp.sizes() == std::vector<float>{100, 110, 90});
+    p[0]->setVisible(false);
+    f.ctx.update(0);
+    auto s = f.sp.sizes();
+    REQUIRE(s.size() == 2);
+    CHECK(near(s[0] + s[1], 306));
+    std::vector<std::size_t> moved;
+    f.sp.handleMoved.connect([&](std::size_t i) { moved.push_back(i); });
+    pointer(f.ctx, f.win, PointerAction::Move, {229, 50});  // 10 further
+    pointer(f.ctx, f.win, PointerAction::Up, {229, 50});
+    CHECK(moved == std::vector<std::size_t>{0});
+    CHECK(f.sp.sizes()[0] == doctest::Approx(s[0] + 10));
+    CHECK(near(f.sp.sizes()[0] + f.sp.sizes()[1], 306));
+}
+
 TEST_CASE("a splitter moved or destroyed mid-drag") {
     SUBCASE("moved: the drag follows the pointer") {
         Fixture f;
