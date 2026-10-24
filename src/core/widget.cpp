@@ -155,7 +155,13 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
             bool& f;
             ~Again() { f = true; }
         } again{moving_};
-        for (Dialog* d : lost) d->modalLost();  // removals are deferred, so every d is alive
+        for (Dialog* d : lost) {  // removals are deferred, so every d is alive
+            try {
+                d->modalLost();
+            } catch (...) {
+                context()->deferError(std::current_exception());  // rethrown by the next update()
+            }
+        }
     }
 
     // The handlers were user code: the move must still apply, and must leave nothing of the old
