@@ -463,9 +463,9 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 if (samples_.size() - first >= 2) {
                     const Sample& a = samples_[first];
                     const Sample& z = samples_.back();
-                    // A rest before lifting (longer than a frame) slows the fling.
-                    const double idle = now - z.t;
-                    const double span = z.t - a.t + (idle > kFlingFrame ? idle : 0.0);
+                    // A rest before lifting slows the fling; the first frame of it is the
+                    // Up's own delivery delay, so it does not count.
+                    const double span = z.t - a.t + std::max(0.0, now - z.t - kFlingFrame);
                     if (span > 0) {
                         Vec2 v{horizontal_ ? static_cast<float>((a.pos.x - z.pos.x) / span) : 0.f,
                                vertical_ ? static_cast<float>((a.pos.y - z.pos.y) / span) : 0.f};
