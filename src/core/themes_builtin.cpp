@@ -253,6 +253,16 @@ void addRules(Theme& t) {
     t.rule({"GridCell", "", Hovered}, {.background = highlight});
     t.rule({"GridCell", "", Checked}, {.background = selection});
     t.rule({"GridCell", "inactive", Checked}, {.background = inactive});
+    // Drag and drop (2b-2): the preview follows the pointer on a raised card; muted while
+    // nothing accepts the drag.
+    t.rule({"DragPreview"}, {.background = p.surfaceRaised,
+                             .foreground = p.text,
+                             .border = p.border,
+                             .borderWidth = 1.f,
+                             .radius = k.radiusSm,
+                             .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                             .shadow = k.elevation2});
+    t.rule({"DragPreview", "refused"}, {.foreground = p.textMuted});
 }
 
 }  // namespace

@@ -1,0 +1,155 @@
+#pragma once
+// Drag and drop: the data a drag carries, the events and hooks of its targets, and the options
+// of its source. The session itself is Context state (Context::dragActive, cancelDrag); widgets
+// take part through Widget::setDragSource, Widget::setDropHandler, the protected
+// Widget::startDrag and the protected drop hooks (Widget::dragOver, dragLeave, drop).
+//
+// The session, one per Context at a time:
+// - Starting. A mouse or pen press (button 0) on a widget with a drag source, or inside one
+//   (the nearest such ancestor-or-self is the source), that moves more than kDragThreshold
+//   while the press's capture stays inside the source, calls the source's prepare(data,
+//   options); true starts the drag. Touch needs a long press: at the first Move past
+//   kLongPressSlop from the Down, a finger held kLongPressSeconds (Context::time() since the
+//   Down; no timer) drags, while a quicker one is left alone, so a ScrollArea pans it. A widget
+//   may instead call startDrag from its handleEvent. Either way the capturer of the pointer gets
+//   PointerAction::Cancel (never a click; not the widget that called startDrag itself), the
+//   session owns the pointer until the drag ends, the hover is cleared and tooltips hide.
+// - Targets. Every Move of the pointer hit-tests its window and asks the hit widget, then each
+//   ancestor, dragOver(event) until one answers an action the source allows: that widget is
+//   the target (disabled widgets and widgets awaiting removal are skipped). When the target
+//   changes, the previous one gets dragLeave().
+// - Actions. The source allows a set of DropAction bits (DragOptions::allowed). The proposal is
+//   Move; Copy while Primary (Ctrl, or Cmd with Context::appleModifiers()) is held; Link with
+//   Primary+Shift when Link is allowed; a proposal the source does not allow falls back to
+//   Move, then Copy, then Link. A key event whose modifiers differ from the last ones seen
+//   (modifier keys arrive as Key::Unknown with their mods) asks the target again at the last
+//   position.
+// - Ending. The release asks the targets again at its position, then calls the target's
+//   drop(event, action); `finished` runs with that action when drop returns true, and with
+//   Ignore when the drop is refused, released over no target, or cancelled (Escape key-down in
+//   any window, a pointer Cancel, Context::cancelDrag, the window closing). A cancel gives the
+//   target dragLeave(); a drop does not. `finished` runs only while the source lives, after the
+//   session has ended (so dragActive() is false there). A destroyed target is forgotten (no
+//   leave); a destroyed source reads as null in DragEvent::source.
+// - Feedback. A DragPreview (an overlay child, typeName "DragPreview", never hit-test visible)
+//   shows the options' icon and label 12 right of and 16 below the pointer, tagged "refused"
+//   while nothing accepts. A mouse or pen drag shows Cursor::Arrow over a target and
+//   Cursor::NotAllowed elsewhere; at the end the hovered widget's cursor returns.
+// - Auto-scroll. While the pointer rests within ScrollArea::kAutoScrollMargin of the edge of a
+//   ScrollArea under it, a 1/60 s Context timer scrolls the innermost one that can still move
+//   (ScrollArea::autoScroll), then asks the targets again.
+//
+// User code (prepare, the hooks, finished) runs inside the event's dispatch scope, so removals
+// it requests are deferred. Every hook may call Context::cancelDrag (a no-op once the drag is
+// ending, inside drop).
+#include <any>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/command.hpp"
+#include "widgetbox/event.hpp"
+#include "widgetbox/geometry.hpp"
+
+namespace wb {
+
+class Widget;
+
+// A set of drop actions is a std::uint8_t of these bits. Ignore (0) is "no action".
+enum class DropAction : std::uint8_t { Ignore = 0, Copy = 1, Move = 2, Link = 4 };
+
+constexpr std::uint8_t operator|(DropAction a, DropAction b) {
+    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+}
+constexpr std::uint8_t operator|(std::uint8_t a, DropAction b) {
+    return static_cast<std::uint8_t>(a | static_cast<std::uint8_t>(b));
+}
+// Whether the set holds the action (never for Ignore).
+constexpr bool allowsAction(std::uint8_t set, DropAction a) {
+    return a != DropAction::Ignore && (set & static_cast<std::uint8_t>(a)) != 0;
+}
+
+// The text format, and the format addFile marks.
+inline constexpr std::string_view kTextFormat = "text/plain", kFilesFormat = "files";
+
+// What a drag carries, by format: texts, in-app values (std::any, so T must be copyable) and
+// file paths. Setting a format again replaces its text or value. formats() lists every format
+// that holds something, in the order first set.
+class DragData {
+public:
+    DragData& setText(std::string format, std::string text);
+    std::optional<std::string_view> text(std::string_view format) const;
+    template <class T>
+    DragData& setValue(std::string format, T value) {
+        entry(std::move(format)).value = std::any(std::move(value));
+        return *this;
+    }
+    // Null when the format holds no value or a value of another type.
+    template <class T>
+    const T* value(std::string_view format) const {
+        const Entry* e = find(format);
+        return e ? std::any_cast<T>(&e->value) : nullptr;
+    }
+    // Appends a path and marks kFilesFormat.
+    DragData& addFile(std::string path);
+    std::span<const std::string> files() const { return files_; }
+    bool has(std::string_view format) const { return find(format) != nullptr; }
+    std::vector<std::string> formats() const;
+
+private:
+    struct Entry {
+        std::string format;
+        std::optional<std::string> text;
+        std::any value;
+    };
+    Entry& entry(std::string format);
+    const Entry* find(std::string_view format) const;
+    std::vector<Entry> entries_;
+    std::vector<std::string> files_;
+};
+
+// What a target is asked and given. pos is window-relative, in layout units; data lives for the
+// session (keep no reference past the hook); source is null when it was destroyed (or for an
+// OS drop). proposed is the action the modifiers ask for, within `allowed`.
+struct DragEvent {
+    Vec2 pos;
+    const DragData& data;
+    Widget* source;
+    std::uint8_t allowed;
+    DropAction proposed;
+    PointerType pointerType;
+    Modifiers mods;
+    bool fromOs = false;
+};
+
+// Filled by a drag source's prepare (or given to startDrag). finished gets the action the drop
+// took, or Ignore.
+struct DragOptions {
+    std::uint8_t allowed = DropAction::Copy | DropAction::Move;
+    std::string label{};
+    std::optional<Icon> icon{};
+    std::function<void(DropAction)> finished{};
+};
+
+// A widget's drop hooks without subclassing (Widget::setDropHandler): over answers the action it
+// accepts (Ignore: not this widget; an empty over accepts nothing), leave follows when the
+// pointer moves to another target or the drag is cancelled, drop returns whether it took the
+// data.
+struct DropHandler {
+    std::function<DropAction(const DragEvent&)> over{};
+    std::function<void()> leave{};
+    std::function<bool(const DragEvent&, DropAction)> drop{};
+};
+
+// The press travel (layout units) that starts a mouse or pen drag; a touch drag's long press:
+// held this long within this slop.
+inline constexpr float kDragThreshold = 4;
+inline constexpr double kLongPressSeconds = 0.5;
+inline constexpr float kLongPressSlop = 8;
+
+}  // namespace wb

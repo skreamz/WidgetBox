@@ -589,6 +589,14 @@ public:
 
     bool dispatching() const { return dispatchDepth_ > 0; }
 
+    // Drag and drop (drag_drop.hpp has the session's rules). Whether a drag runs: from its start
+    // until it has ended (false again inside `finished`).
+    bool dragActive() const { return drag_ != nullptr; }
+    // Cancels the drag: the target gets dragLeave(), the source's finished gets Ignore. A no-op
+    // without a drag, and while one is ending (inside a drop hook). ~Context drops a drag
+    // without either call (its source and target die with the windows).
+    void cancelDrag();
+
     // Deferred-flush errors: when the outermost DispatchGuard closes, deferred window
     // destructions run, and an exception from one (a throwing PlatformBackend::destroyWindow)
     // does not stop the others. The first such exception is stored and rethrown by the next
@@ -638,6 +646,42 @@ private:
     // True if w or an ancestor is waiting for a deferred removal (O(depth): reads the flags).
     bool removalPending(const Widget& w) const;
 
+    // The drag session (drag_drop.cpp). Input routing calls these.
+    struct DragSession;
+    struct DragPress;
+    // A button-0 press captured by `capturer` (routePointer's Down): remembers it when the
+    // capturer or an ancestor is a drag source.
+    void dragPressed(Window& w, Widget& capturer, const PointerEvent& e);
+    // A Move of a captured pointer: starts the remembered press's drag when it qualifies.
+    // Returns whether the session took the Move.
+    bool dragPressMoved(Window& w, const PointerEvent& e);
+    // Up or Cancel of a pointer: forgets its press.
+    void dragPressEnded(const Window& w, const PointerEvent& e);
+    // Whether the session owns this window's pointer.
+    bool dragOwns(const Window& w, PointerType type, std::uint64_t id) const;
+    // A pointer event of the session's pointer.
+    void dragPointer(const PointerEvent& e);
+    // A key event of any window: Escape cancels (returns true: consumed); a modifier change
+    // asks the target again.
+    bool dragKey(const KeyEvent& k);
+    // Starts the session (Widget::startDrag, or a drag source's press). `caller` gets no Cancel.
+    bool beginDrag(Window& w, Widget& source, const Widget* caller, const PointerEvent& e, DragData data,
+                   DragOptions options);
+    // Hit-tests at pos and asks the targets; updates the preview and the cursor. User code.
+    void dragRetarget(Vec2 pos, Modifiers mods);
+    // Ends the session: a drop at pos, or a cancel. pointerEnded (its Up or Cancel) erases the
+    // pointer's dropped capture; otherwise it stays, so the rest of the gesture is ignored. User
+    // code.
+    void endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods);
+    // Ends it with no user code (~Context).
+    void dropDragSilently();
+    void dragAutoScrollStep();
+    // Called when w is destroyed (forget): the session and the press forget it.
+    void dragForget(const Widget& w);
+    // Called when window w is being destroyed: a drag in it is cancelled (user code; silently
+    // during ~Context), a press in it forgotten.
+    void dragWindowGone(Window& w);
+
     // Declared before windows_ so it outlives widget destructors.
     CommandRegistry commands_;
     std::vector<Widget*> pendingWidgets_;
@@ -663,6 +707,10 @@ private:
     bool flushing_ = false;
     bool tearingDown_ = false;
     std::exception_ptr deferredError_;  // the first error from a deferred flush, not yet rethrown
+    // The drag session (shared: user code holds it alive while a hook runs, even when the hook
+    // ends the drag) and the press that may start one.
+    std::shared_ptr<DragSession> drag_;
+    std::shared_ptr<DragPress> dragPress_;
     // The frame prepareFrame() painted: outputs for preparedIds_, in that order.
     bool framePrepared_ = false;
     std::vector<FrameOutput> prepared_;

@@ -77,7 +77,8 @@ public:
 // platform swap); ignore unknown ids.
 class PlatformBackend {
 public:
-    enum class Cursor { Arrow, IBeam, Hand, ResizeH, ResizeV, Move };
+    // NotAllowed: a drag over no target (drag_drop.hpp).
+    enum class Cursor { Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed };
 
     virtual ~PlatformBackend() = default;
     virtual bool supportsMultipleWindows() const = 0;

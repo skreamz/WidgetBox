@@ -609,6 +609,44 @@ TEST_CASE("a quick touch swipe on the header never drags a column and a tap stil
     }
 }
 
+TEST_CASE("a quick touch swipe on the header pans the body horizontally") {
+    Fixture f;
+    f.table.setColumns({col("Row", 300), col("Name", 300)});  // 600 wide in a 400 window
+    f.ctx.update(0);
+    std::vector<std::pair<std::size_t, std::size_t>> moves;
+    int sorts = 0;
+    f.table.onColumnMoved([&](std::size_t a, std::size_t b) { moves.emplace_back(a, b); });
+    f.table.onSortChanged([&](std::size_t, SortOrder) { ++sorts; });
+    const float y = f.headerY();
+    const float x0 = f.table.header().sectionRect(1).x;
+    f.pointer(PointerAction::Down, {250, y}, PointerType::Touch);
+    f.pointer(PointerAction::Move, {230, y}, PointerType::Touch);
+    CHECK(f.table.body().scrollOffset().x == doctest::Approx(20));
+    f.pointer(PointerAction::Move, {150, y}, PointerType::Touch);
+    CHECK(f.table.body().scrollOffset().x == doctest::Approx(100));
+    CHECK(f.table.header().sectionRect(1).x == doctest::Approx(x0 - 100));  // in step
+    f.pointer(PointerAction::Move, {-200, y}, PointerType::Touch);  // clamped at the content's end
+    CHECK(f.table.body().scrollOffset().x == doctest::Approx(200));
+    f.pointer(PointerAction::Move, {200, y}, PointerType::Touch);
+    CHECK(f.table.body().scrollOffset().x == doctest::Approx(50));
+    f.pointer(PointerAction::Up, {200, y}, PointerType::Touch);
+    CHECK(moves.empty());
+    CHECK(sorts == 0);
+    CHECK(f.table.body().scrollOffset().x == doctest::Approx(50));
+    // A long press still drags the section, a tap still sorts.
+    f.pointer(PointerAction::Down, {f.table.header().sectionRect(0).x + 100, y}, PointerType::Touch);
+    f.ctx.update(0.6);
+    f.pointer(PointerAction::Move, {f.table.header().sectionRect(1).x + 250, y}, PointerType::Touch);
+    f.pointer(PointerAction::Up, {f.table.header().sectionRect(1).x + 250, y}, PointerType::Touch);
+    CHECK(moves == std::vector<std::pair<std::size_t, std::size_t>>{{0, 1}});
+    CHECK(f.table.body().scrollOffset().x == doctest::Approx(50));
+    const float tapX = f.table.header().sectionRect(1).x + 50;  // the section's visible part
+    f.pointer(PointerAction::Down, {tapX, y}, PointerType::Touch);
+    f.pointer(PointerAction::Up, {tapX, y}, PointerType::Touch);
+    CHECK(sorts == 1);
+    CHECK(f.table.body().scrollOffset().x == doctest::Approx(50));
+}
+
 TEST_CASE("a scrollToIndex requested before a sort reveals the same model row after it") {
     Fixture f(numbered(1000));
     f.table.body().scrollToIndex(5);  // model row 5, at the top already

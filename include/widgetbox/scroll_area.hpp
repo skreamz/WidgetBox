@@ -194,6 +194,10 @@ protected:
     // subclass drops its own pending scroll requests (an item view's scrollToIndex). It must run
     // no user code.
     virtual void userScrolled() {}
+    // A scroll by input or a reveal: stops a fling, drops pending setScrollOffset and
+    // scrollToChild requests (userScrolled), then moves to v (clamped). Returns whether the
+    // offset changed. Runs no user code (scrolled follows after the layout pass).
+    bool userScroll(Vec2 v);
 
 private:
     struct Bar {
@@ -213,8 +217,6 @@ private:
     // them again and asking for layout), and asks for the scrolled signal. Returns whether it
     // changed.
     bool applyOffset(Vec2 v);
-    // A scroll by input or a reveal: drops pending setScrollOffset and scrollToChild requests.
-    bool userScroll(Vec2 v);
     // Lays the children out in the content box at the current offset; bounds stay the viewport.
     void placeChildren();
     // The offset that reveals r (window layout units) in the viewport.

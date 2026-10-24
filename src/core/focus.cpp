@@ -369,6 +369,8 @@ void Window::routeKeyboard(const Event& e) {
         RoutedKey(const RoutedKey&) = delete;
         RoutedKey& operator=(const RoutedKey&) = delete;
     } routed{std::get_if<KeyEvent>(&e)};
+    // A drag in any window: Escape cancels it, a modifier change asks its target again.
+    if (auto* k = std::get_if<KeyEvent>(&e); k && ctx_->dragActive() && ctx_->dragKey(*k)) return;
     if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();
     // In a text-input widget, Space, Enter and the arrows edit or move the caret: they show the
     // focus ring only when they navigate (nothing consumed them).

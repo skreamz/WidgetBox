@@ -73,21 +73,19 @@ struct TableColumn {
 //
 // Sorting and moving columns: a press on a section (outside an edge) that is released over the
 // same section without having dragged is a click: it sorts by that column (TableView's
-// Sorting). A mouse or pen press that then moves more than kDragThreshold horizontally drags
-// the section: it follows the pointer (drawn last, Pressed) and the release moves the column
-// to where the section's centre is among the other visible sections' centres (moveColumn,
-// columnMoved); a Cancel drops it. Touch drags only after a long press: at the first Move past
-// kLongPressSlop from the Down, a finger held kLongPressSeconds (Context::time() since the Down)
-// drags, a quicker one is a swipe that neither drags nor sorts. The sorted column's section has
+// Sorting). A mouse or pen press that then moves more than kDragThreshold (drag_drop.hpp)
+// horizontally drags the section: it follows the pointer (drawn last, Pressed) and the release
+// moves the column to where the section's centre is among the other visible sections' centres
+// (moveColumn, columnMoved); a Cancel drops it. Touch drags only after a long press: at the
+// first Move past kLongPressSlop from the Down, a finger held kLongPressSeconds
+// (Context::time() since the Down) drags, a quicker one is a swipe that neither drags nor sorts
+// but pans the body horizontally, following the finger from the Down as a touch pan in the body
+// does (no fling). The sorted column's section has
 // the Checked state and a chevron (part "sortArrow", its foreground) at its right, pointing up
 // for Ascending and down for Descending.
 class TableHeader : public Widget {
 public:
     static constexpr float kEdgeZone = 4, kTouchEdgeZone = 12;
-    // Section dragging (the drag-and-drop thresholds: kDragThreshold, kLongPressSeconds and
-    // kLongPressSlop of the drag session).
-    static constexpr float kDragThreshold = 4, kLongPressSlop = 8;
-    static constexpr double kLongPressSeconds = 0.5;
 
     class Passkey {
         Passkey() = default;
@@ -146,7 +144,8 @@ private:
         double time = 0;    // the Down's Context::time()
         float dx = 0;       // the drag's horizontal travel
         bool dragging = false;
-        bool swiped = false;  // a quick touch swipe: neither a drag nor a click
+        bool swiped = false;  // a quick touch swipe: neither a drag nor a click; it pans the body
+        float panX0 = 0;      // the body's horizontal offset when the swipe started
     };
     std::optional<Press> press_;
     std::optional<std::uint64_t> emitPending_;  // columnResized in afterLayout (a dropped capture), by id
@@ -234,6 +233,9 @@ protected:
 
 private:
     friend class TableView;
+    friend class TableHeader;
+    // A touch swipe on the header pans the body horizontally to x (a user scroll).
+    void headerPan(float x);
     // The row's widget for a column id (null when it has none).
     Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
     void setModel(std::shared_ptr<ListModel> model);

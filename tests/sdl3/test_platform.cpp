@@ -179,7 +179,8 @@ TEST_CASE("clipboard round-trips and an unsupported cursor is a no-op") {
   p.setClipboardText("");
   CHECK(p.clipboardText().empty());
   for (auto c : {PlatformBackend::Cursor::Arrow, PlatformBackend::Cursor::IBeam, PlatformBackend::Cursor::Hand,
-                 PlatformBackend::Cursor::ResizeH, PlatformBackend::Cursor::ResizeV, PlatformBackend::Cursor::Move}) {
+                 PlatformBackend::Cursor::ResizeH, PlatformBackend::Cursor::ResizeV, PlatformBackend::Cursor::Move,
+                 PlatformBackend::Cursor::NotAllowed}) {
     // System cursors may be unavailable (offscreen): this must be a quiet no-op.
     CHECK_NOTHROW(p.setCursor(c));
     CHECK_NOTHROW(p.setCursor(c));

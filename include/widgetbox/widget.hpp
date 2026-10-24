@@ -5,6 +5,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -26,6 +27,18 @@ class Context;
 class Window;
 class Painter;
 class Menu;
+// Drag and drop (drag_drop.hpp).
+enum class DropAction : std::uint8_t;
+class DragData;
+struct DragOptions;
+struct DragEvent;
+struct DropHandler;
+namespace detail {
+struct DragHooks;
+struct DragHooksDeleter {
+    void operator()(DragHooks* h) const noexcept;
+};
+}  // namespace detail
 
 enum class Role {
     Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
@@ -212,6 +225,17 @@ public:
     Widget& setContextMenu(Menu* m);
     Menu* contextMenu() const { return contextMenu_; }
 
+    // Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
+    // drag source: a press on it (or on a descendant, unless a nearer one is a source too) that
+    // moves past the drag threshold (a long press for touch) calls prepare(data, options), whose
+    // true starts the drag. setDropHandler gives the default drop hooks (dragOver, dragLeave,
+    // drop) their callbacks, so a plain widget accepts drops without subclassing. A null prepare
+    // and a handler with all three callbacks empty clear them. Both are kept in one block
+    // allocated on first use. Returns Widget&.
+    Widget& setDragSource(std::function<bool(DragData&, DragOptions&)> prepare);
+    Widget& setDropHandler(DropHandler handler);
+    bool isDragSource() const;
+
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
     // this widget's `focused`; both widgets' Focused state is already updated. It does not
@@ -353,6 +377,19 @@ protected:
     // Whether e's pointer is captured by this widget right now. False after the capture was
     // dropped (the widget was hidden or disabled) or moved to another widget.
     bool holdsCapture(const PointerEvent& e) const;
+    // Drop hooks, asked by the drag session (drag_drop.hpp). dragOver answers the action this
+    // widget accepts for the event (Ignore: not a target; the session then asks the parent).
+    // Defaults: the DropHandler's over (Ignore without one), its leave, its drop (false without
+    // one). They run user code and may call Context::cancelDrag.
+    virtual DropAction dragOver(const DragEvent& e);
+    virtual void dragLeave();
+    virtual bool drop(const DragEvent& e, DropAction action);
+    // Starts a drag of `data` with this widget as its source, from handleEvent while a Down or
+    // Move of e's pointer is routed and captured by this widget or a descendant (captureWithin):
+    // the capturer, unless it is this widget, gets PointerAction::Cancel and the session takes
+    // the pointer. Returns false, starting nothing, otherwise, or while a drag is active.
+    bool startDrag(const PointerEvent& e, DragData data, DragOptions options);
+    bool startDrag(const PointerEvent& e, DragData data);
     // Named style parts (for example {"indicator"}), each with its own Style resolved as
     // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
     // widget's life (a style first resolved in a base constructor, before the derived list
@@ -491,6 +528,8 @@ private:
     ScopedConnection contextMenuGone_;  // contextMenu_->destroyed: forget it
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
+    // The drag source and drop handler (allocated on first use).
+    std::unique_ptr<detail::DragHooks, detail::DragHooksDeleter> dragHooks_;
 
     // Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
     struct MeasureEntry {

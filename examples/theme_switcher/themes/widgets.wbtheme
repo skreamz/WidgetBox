@@ -200,6 +200,13 @@ GridCell { background: transparent; color: $text; radius: $radius-md; padding: 6
 GridCell:hover { background: alpha($primary, 20%) }
 GridCell:checked { background: alpha($primary, 40%) }
 GridCell.inactive:checked { background: alpha($text-muted, 20%) }
+// Drag and drop: the preview follows the pointer on a raised card; muted while nothing accepts
+// the drag.
+DragPreview {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $item-pad-y $item-pad-x; shadow: $elevation-2;
+}
+DragPreview.refused { color: $text-muted }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

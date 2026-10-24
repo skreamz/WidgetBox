@@ -206,6 +206,11 @@ Size TableBody::contentExtent(Size viewport) const {
     return s;
 }
 
+void TableBody::headerPan(float x) {
+    if (!std::isfinite(x)) return;
+    userScroll({x, scrollOffset().y});
+}
+
 void TableBody::placeContent(Rect contentBox) {
     // Column widths changed (a resize, the stretch following the viewport): the rows' cells
     // move with them, keeping their content. A row whose cells are for other columns is stale

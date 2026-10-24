@@ -6,6 +6,7 @@
 
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/table_view.hpp"
 
@@ -214,7 +215,11 @@ bool TableHeader::handleEvent(const Event& e) {
     case PointerAction::Move: {
         if (pressing) {
             Press& pr = *press_;
-            if (pr.swiped) return true;
+            if (pr.swiped) {
+                // The swipe pans the body, following the finger from the Down.
+                table_->body_->headerPan(pr.panX0 + (pr.start.x - p->pos.x));
+                return true;
+            }
             if (!pr.dragging) {
                 if (pr.type == PointerType::Touch) {
                     // A long press drags; a quicker move past the slop is a swipe.
@@ -225,7 +230,9 @@ bool TableHeader::handleEvent(const Event& e) {
                         pr.dragging = true;
                     } else {
                         pr.swiped = true;
+                        pr.panX0 = table_->body_->scrollOffset().x;
                         invalidatePaint();
+                        table_->body_->headerPan(pr.panX0 + (pr.start.x - p->pos.x));
                         return true;
                     }
                 } else if (std::abs(p->pos.x - pr.start.x) > kDragThreshold) {

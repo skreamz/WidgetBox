@@ -381,6 +381,11 @@ void Window::routePointer(const PointerEvent& in) {
     if (!touch && (e.action == PointerAction::Down || e.action == PointerAction::Move ||
                    e.action == PointerAction::Up))
         hoverPos_ = HoverPos{key, e.pos};
+    // A drag session owns its pointer until the drag ends (drag_drop.hpp).
+    if (ctx_->dragOwns(*this, e.type, e.pointerId)) {
+        ctx_->dragPointer(e);
+        return;
+    }
 
     switch (e.action) {
     case PointerAction::Down: {
@@ -432,6 +437,11 @@ void Window::routePointer(const PointerEvent& in) {
             if (wasActive && focused_ == target && target->acceptsTextInput()) reassertTextInput();
         }
         dispatch(target, e);
+        // A press that may start a drag (a drag source's): judged at its Moves.
+        if (e.button == 0) {
+            cap = findCapture(key);
+            if (cap != captures_.end() && cap->widget) ctx_->dragPressed(*this, *cap->widget, e);
+        }
         // A context click: after the Down, the nearest context menu opens at the pointer (unless
         // a handler moved the target away or removed it).
         if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
@@ -442,6 +452,8 @@ void Window::routePointer(const PointerEvent& in) {
         if (cap != captures_.end()) {
             Widget* c = cap->widget;
             if (!c) return;
+            // The press's drag starts here (the capturer gets Cancel instead of this Move).
+            if (ctx_->dragPressMoved(*this, e)) return;
             // While captured, hover only applies to the capturer.
             if (mayHover(key)) setHover(c->visibleBounds().contains(e.pos) ? c : nullptr, key);
             dispatch(c, e);
@@ -454,6 +466,7 @@ void Window::routePointer(const PointerEvent& in) {
     }
     case PointerAction::Up:
     case PointerAction::Cancel: {
+        ctx_->dragPressEnded(*this, e);
         if (cap == captures_.end()) {
             if (e.action == PointerAction::Cancel) return;
             Widget* target = enabledOrNull(hitTest(e.pos, e.type));

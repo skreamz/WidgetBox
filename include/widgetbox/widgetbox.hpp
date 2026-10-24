@@ -6,6 +6,7 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
