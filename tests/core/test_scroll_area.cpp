@@ -937,3 +937,78 @@ TEST_CASE("a focused scroll area that stops overflowing keeps focus and scrolls 
     key(f.ctx, f.win, wb::Key::Down);
     CHECK(f.sa.scrollOffset().y == 0);
 }
+
+TEST_CASE("disabling the only focusable child makes the area a Tab stop at once") {
+    LabelFixture f(20, 3);
+    REQUIRE_FALSE(f.sa.focusable());
+    f.items[3]->setEnabled(false);
+    CHECK(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.sa.hasFocus());
+    f.items[3]->setEnabled(true);
+    CHECK_FALSE(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.items[3]->hasFocus());
+}
+
+TEST_CASE("a hidden Button does not count as a focusable descendant") {
+    LabelFixture f(20, 3);
+    f.items[3]->setVisible(false);
+    f.ctx.update(0);
+    CHECK(f.sa.focusable());
+}
+
+TEST_CASE("a nested overflowing scroll area is the Tab stop and the outer is not") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& outer = win.root().add<wb::ScrollArea>();
+    outer.layout().preferred = wb::Size{300, 200};
+    auto& inner = outer.add<wb::ScrollArea>();
+    inner.layout().preferred = wb::Size{300, 300};
+    for (int i = 0; i < 20; ++i) inner.add<wb::Label>("l").layout().preferred.h = 40;
+    for (int i = 0; i < 5; ++i) outer.add<wb::Label>("o").layout().preferred.h = 100;
+    ctx.update(0);
+    CHECK(inner.focusable());
+    CHECK_FALSE(outer.focusable());
+    key(ctx, win, wb::Key::Tab);
+    CHECK(inner.hasFocus());
+}
+
+TEST_CASE("a click inside an area that already has focus within it does not steal focus") {
+    LabelFixture f;
+    f.sa.setKeyboardScroll(wb::KeyboardScroll::Always);
+    auto& child = f.sa.add<wb::Button>("c");
+    child.focus();
+    f.ctx.update(0);
+    // A button is focusable, so Auto would not apply; with Always a click on a label inside
+    // must not steal focus from the child.
+    REQUIRE(child.hasFocus());
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 50});
+    ptr(f.ctx, f.win, PointerAction::Up, {50, 50});
+    CHECK(child.hasFocus());
+}
+
+TEST_CASE("a horizontal-only area scrolls with Left and Right") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& sa = win.root().add<wb::ScrollArea>();
+    sa.setDirections(true, false);
+    sa.layout().preferred = wb::Size{300, 200};
+    sa.add<wb::Label>("l").layout().preferred.w = 900;
+    ctx.update(0);
+    key(ctx, win, wb::Key::Tab);
+    REQUIRE(sa.hasFocus());
+    key(ctx, win, wb::Key::Right);
+    CHECK(sa.scrollOffset().x == wb::ScrollArea::kLineStep);
+    key(ctx, win, wb::Key::Left);
+    CHECK(sa.scrollOffset().x == 0);
+}
+
+TEST_CASE("modified arrows do not scroll and bubble") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Down, true, false, {.ctrl = true}});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == 0);
+    CHECK(f.catcher.keys == 1);
+}

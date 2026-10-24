@@ -59,7 +59,7 @@ bool ScrollArea::focusable() const {
     case KeyboardScroll::Never: return false;
     case KeyboardScroll::Auto: break;
     }
-    return autoFocusable_;
+    return overflows_ && !hasFocusableDescendant(*this);
 }
 
 bool ScrollArea::hasFocusableDescendant(const Widget& w) {
@@ -135,10 +135,7 @@ void ScrollArea::arrange(Rect r) {
     offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
     pendingOffset_.reset();
     placeChildren();
-    {
-        const bool overflows = (horizontal_ && content_.w > r.w) || (vertical_ && content_.h > r.h);
-        autoFocusable_ = overflows && !hasFocusableDescendant(*this);
-    }
+    overflows_ = (horizontal_ && content_.w > r.w) || (vertical_ && content_.h > r.h);
     // A scrollToChild request: revealed with the children already placed, then placed again,
     // all inside this arrange.
     if (request_) {
@@ -233,10 +230,10 @@ bool ScrollArea::handleEvent(const Event& e) {
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
         if (!g->down) return false;
         switch (g->button) {
-        case GamepadButton::DPadUp: return lineScroll(Key::Up);
-        case GamepadButton::DPadDown: return lineScroll(Key::Down);
-        case GamepadButton::DPadLeft: return lineScroll(Key::Left);
-        case GamepadButton::DPadRight: return lineScroll(Key::Right);
+        case GamepadButton::DPadUp: return lineScroll(Key::Up, true);
+        case GamepadButton::DPadDown: return lineScroll(Key::Down, true);
+        case GamepadButton::DPadLeft: return lineScroll(Key::Left, true);
+        case GamepadButton::DPadRight: return lineScroll(Key::Right, true);
         default: return false;
         }
     }
@@ -251,8 +248,8 @@ bool ScrollArea::handleEvent(const Event& e) {
     return false;
 }
 
-bool ScrollArea::lineScroll(Key key) {
-    if (!hasFocus()) return false;  // from a focused descendant: spatial navigation's
+bool ScrollArea::lineScroll(Key key, bool plain) {
+    if (!plain || !hasFocus()) return false;  // from a focused descendant: spatial navigation's
     Vec2 next = offset_;
     switch (key) {
     case Key::Up: if (!vertical_) return false; next.y -= kLineStep; break;
@@ -266,7 +263,7 @@ bool ScrollArea::lineScroll(Key key) {
 
 bool ScrollArea::handleKey(const KeyEvent& k) {
     if (!k.down) return false;
-    if (lineScroll(k.key)) return true;
+    if (lineScroll(k.key, !k.mods.shift && !k.mods.ctrl && !k.mods.alt && !k.mods.super)) return true;
     const int axis = vertical_ ? 1 : horizontal_ ? 0 : -1;
     if (axis < 0) return false;
     const float page = pageAmount(axis);
@@ -310,12 +307,8 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             return false;  // the bars do not take touch
         }
         if (p.button != 0) return false;
-        const bool onBar = [&] {
-            Bar b0;
-            return (bar(1, b0) && b0.track.contains(p.pos)) || (bar(0, b0) && b0.track.contains(p.pos));
-        }();
         // A Down that bubbled here unconsumed focuses the viewport (unless focus is already inside).
-        if (!onBar && !touch && focusable()) {
+        if (focusable()) {
             Window* w = window();
             Widget* f = w ? w->focusedWidget() : nullptr;
             if (!f || !contains(*f)) focus();
