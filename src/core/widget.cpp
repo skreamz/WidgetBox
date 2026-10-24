@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -49,12 +50,7 @@ std::size_t Widget::indexOf(const Widget& child) const {
     return npos;
 }
 
-namespace {
-bool within(const Widget* x, const Widget& root) {
-    for (; x; x = x->parent()) if (x == &root) return true;
-    return false;
-}
-}  // namespace
+using detail::within;
 
 const char* Widget::moveRefusal(const Widget& newParent, bool& refused) const {
     refused = true;
@@ -80,6 +76,14 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     old->children_.erase(it);
     old->invalidateLayout();
     newParent.attach(std::move(self), index);
+}
+
+void Widget::releaseIfUnavailable() {
+    for (const Widget* x = parent_; x; x = x->parent_)
+        if (!x->visible_ || !x->enabled_) {
+            notifyUnavailable();  // as setVisible(false) / setEnabled(false) would
+            return;
+        }
 }
 
 void Widget::runWindowChanged(Widget& top, Window* old) {
@@ -114,6 +118,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     Widget* const oldParent = parent_;
     if (newParent.window_ == oldWin) {
         reparent(newParent, index);
+        releaseIfUnavailable();
         return true;
     }
 
@@ -132,6 +137,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     Window* const newWin = newParent.window_;
     if (newWin == oldWin) {  // a handler moved newParent into this window
         reparent(newParent, index);
+        releaseIfUnavailable();
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||

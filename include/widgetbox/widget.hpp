@@ -116,15 +116,18 @@ public:
     std::size_t indexOf(const Widget& child) const;
 
     // Moves this live subtree under newParent, at position min(index, number of newParent's
-    // other children); the same parent reorders. Immediate, also while dispatching: a pointer
-    // event being bubbled continues along the new ancestors.
+    // other children); the same parent reorders. Immediate, also while dispatching.
     // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
-    //   afterLayout requests are kept.
+    //   afterLayout requests are kept, and an event being bubbled continues along the new
+    //   ancestors. Under a hidden or disabled new parent (or ancestor), the subtree is released
+    //   as setVisible(false) / setEnabled(false) would: focus (blurred fires), hover and
+    //   captures drop.
     // - To another window of the same Context, it first closes (Popup::close) every open popup
     //   of the old window that lies in the subtree or is anchored in it, then runs the old
     //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
     //   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
-    //   every widget of the subtree, top-down, in a dispatch scope.
+    //   every widget of the subtree, top-down, in a dispatch scope. An event being bubbled
+    //   (a move from handleEvent) stops: it belongs to the old window.
     // Returns false, changing nothing, when this widget, newParent or an ancestor of either is
     // dying or awaiting a deferred removal; and when a handler run by a cross-window move
     // (closed, blurred) changed the tree so that the move no longer applies (this widget's
@@ -340,6 +343,8 @@ private:
     const char* moveRefusal(const Widget& newParent, bool& refused) const;
     // Detaches this widget from its parent and inserts it under newParent at index.
     void reparent(Widget& newParent, std::size_t index);
+    // After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled.
+    void releaseIfUnavailable();
     static void runWindowChanged(Widget& top, Window* old);
     void setWindow(Window* w);
     void removeNow();

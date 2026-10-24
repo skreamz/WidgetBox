@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -631,4 +632,159 @@ TEST_CASE("Tab skips a subtree awaiting deferred removal") {
     ctx.update(0);
     CHECK(c.hasFocus());
     CHECK(col.children().size() == 2);
+}
+
+TEST_CASE("a pressed button moved into a disabled Row does not click on release") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {300, 200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& btn = col.add<wb::Button>("go");
+    auto& off = col.add<wb::Row>();
+    off.add<TreeProbe>("filler");
+    off.setEnabled(false);
+    int clicks = 0, blurred = 0;
+    btn.onClick([&] { ++clicks; });
+    btn.blurred.connect([&] { ++blurred; });
+    ctx.update(0);
+    pointer(ctx, w, wb::PointerAction::Down, btn.bounds().center());
+    REQUIRE(btn.hasFocus());
+    ctx.post([&] { CHECK(btn.moveTo(off)); });
+    ctx.update(0);
+    CHECK_FALSE(btn.hasFocus());
+    CHECK(blurred == 1);
+    CHECK((btn.state() & wb::Pressed) == 0);
+    pointer(ctx, w, wb::PointerAction::Up, btn.bounds().center());
+    CHECK(clicks == 0);
+}
+
+TEST_CASE("a focused button moved into a hidden holder does not click on Enter") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {300, 200}});
+    auto& col = w.root().add<wb::Column>();
+    auto& btn = col.add<wb::Button>("go");
+    auto& holder = col.add<wb::Column>();
+    holder.setVisible(false);
+    int clicks = 0;
+    btn.onClick([&] { ++clicks; });
+    ctx.update(0);
+    btn.focus();
+    REQUIRE(btn.hasFocus());
+    CHECK(btn.moveTo(holder));
+    CHECK_FALSE(btn.hasFocus());
+    CHECK(w.focusedWidget() == nullptr);
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Enter, true});
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Enter, false});
+    ctx.update(0);
+    CHECK(clicks == 0);
+    // Moved back into a live parent, it works again.
+    CHECK(btn.moveTo(col, 0));
+    btn.focus();
+    CHECK(btn.hasFocus());
+}
+
+TEST_CASE("a blurred handler that re-focuses the mover makes moveTo return false") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({});
+    auto& w2 = ctx.createWindow({});
+    auto& b = w1.root().add<wb::Button>("b");
+    b.focus();
+    bool once = true;
+    b.blurred.connect([&] {
+        if (std::exchange(once, false)) b.focus();
+    });
+    CHECK_FALSE(b.moveTo(w2.root()));
+    CHECK(b.window() == &w1);
+    CHECK(b.parent() == &w1.root());
+    CHECK(w1.focusedWidget() == &b);
+    CHECK(w2.root().children().empty());
+}
+
+TEST_CASE("a closed handler that reopens an anchored popup makes moveTo return false") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& col = w1.root().add<wb::Column>();
+    auto& b = col.add<wb::Button>("b");
+    auto& pop = w1.overlay().add<wb::Popup>();
+    pop.add<TreeProbe>("content");
+    ctx.update(0);
+    pop.open(b);
+    bool once = true;
+    pop.closed.connect([&] {
+        if (std::exchange(once, false)) pop.open(b);
+    });
+    CHECK_FALSE(b.moveTo(w2.root()));
+    CHECK(b.window() == &w1);
+    CHECK(pop.isOpen());
+    CHECK(pop.anchor() == &b);
+    CHECK(w2.root().children().empty());
+    ctx.update(0);  // the open popup still places against its anchor in its own window
+    CHECK(pop.isOpen());
+}
+
+TEST_CASE("a handler that moves newParent into the old window makes a same-window move") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({});
+    auto& w2 = ctx.createWindow({});
+    auto& b = w1.root().add<wb::Button>("b");
+    auto& target = w2.root().add<wb::Column>();
+    b.focus();
+    b.blurred.connect([&] { CHECK(target.moveTo(w1.root())); });
+    CHECK(b.moveTo(target));
+    CHECK(target.window() == &w1);
+    CHECK(b.parent() == &target);
+    CHECK(b.window() == &w1);
+    CHECK(w2.root().children().empty());
+}
+
+namespace {
+// Counts pointer Downs that reach it (bubbling) and declines them; runs onDown first.
+struct DownLog : wb::Column {
+    explicit DownLog(int* n = nullptr) : count(n) {}
+    int* count;
+    std::function<void()> onDown;
+    wb::Size measure(wb::Size a) override {
+        const wb::Size s = wb::Column::measure(a);
+        return {std::max(s.w, 20.f), std::max(s.h, 10.f)};
+    }
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* p = std::get_if<wb::PointerEvent>(&e); p && p->action == wb::PointerAction::Down) {
+            if (count) ++*count;
+            if (onDown) onDown();
+        }
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("an event bubbles along the new parents after a same-window move") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size = {300, 200}});
+    int oldParent = 0, newParent = 0, moverSaw = 0;
+    auto& col = w.root().add<wb::Column>();
+    auto& from = col.add<DownLog>(&oldParent);
+    auto& to = col.add<DownLog>(&newParent);
+    auto& mover = from.add<DownLog>(&moverSaw);
+    mover.setHitTestVisible(true);
+    mover.onDown = [&] { CHECK(mover.moveTo(to)); };
+    ctx.update(0);
+    pointer(ctx, w, wb::PointerAction::Down, mover.bounds().center());
+    CHECK(moverSaw == 1);
+    CHECK(oldParent == 0);
+    CHECK(newParent == 1);
+}
+
+TEST_CASE("a cross-window move stops the event from bubbling") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {300, 200}});
+    auto& w2 = ctx.createWindow({.size = {300, 200}});
+    int oldParent = 0, newParent = 0, moverSaw = 0;
+    auto& from = w1.root().add<wb::Column>().add<DownLog>(&oldParent);
+    auto& to = w2.root().add<DownLog>(&newParent);
+    auto& mover = from.add<DownLog>(&moverSaw);
+    mover.setHitTestVisible(true);
+    mover.onDown = [&] { CHECK(mover.moveTo(to)); };
+    ctx.update(0);
+    pointer(ctx, w1, wb::PointerAction::Down, mover.bounds().center());
+    CHECK(moverSaw == 1);
+    CHECK(mover.window() == &w2);
+    CHECK(oldParent == 0);
+    CHECK(newParent == 0);
 }

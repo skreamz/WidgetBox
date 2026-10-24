@@ -6,10 +6,13 @@
 #include <type_traits>
 #include <utility>
 
+#include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/popup.hpp"
 
 namespace wb {
+
+using detail::within;
 
 namespace {
 
@@ -18,11 +21,6 @@ Widget* enabledOrNull(Widget* w) { return w && w->enabled() ? w : nullptr; }
 
 std::uint32_t buttonBit(int button) {
     return std::uint32_t{1} << (button < 0 ? 0 : button > 31 ? 31 : button);
-}
-
-bool within(const Widget* x, const Widget& root) {
-    for (; x; x = x->parent()) if (x == &root) return true;
-    return false;
 }
 
 }  // namespace
@@ -89,7 +87,11 @@ Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
 }
 
 bool Window::dispatch(Widget* target, const Event& e) {
+    Window* const win = target ? target->window_ : nullptr;
     for (Widget* w = target; w; w = w->parent_) {
+        // A handler moved the chain to another window (Widget::moveTo): the event belongs to
+        // the old window (its coordinates are the old window's), so it bubbles no further.
+        if (w->window_ != win) return false;
         if (!w->enabled()) return false;  // a handler may have disabled the rest of the chain
         if (w->handleEvent(e)) return true;
     }

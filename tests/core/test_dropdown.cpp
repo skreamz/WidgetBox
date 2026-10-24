@@ -816,6 +816,7 @@ TEST_CASE("a Dropdown moved to another window opens its list there") {
     click(ctx, w1, d.bounds().center());
     REQUIRE(d.isOpen());
     REQUIRE(popups(w1).size() == 1);
+    wb::Popup* const list = popups(w1)[0];
     CHECK(d.moveTo(col2));
     CHECK_FALSE(d.isOpen());
     CHECK(popups(w1).empty());
@@ -823,6 +824,7 @@ TEST_CASE("a Dropdown moved to another window opens its list there") {
     click(ctx, w2, d.bounds().center());
     auto ps = popups(w2);
     REQUIRE(ps.size() == 1);
+    CHECK(ps[0] == list);  // the same list, moved (not rebuilt)
     CHECK(ps[0]->window() == &w2);
     CHECK(ps[0]->isOpen());
     CHECK(ps[0]->anchor() == &d);
