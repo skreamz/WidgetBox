@@ -12,16 +12,15 @@
 // press-amount (set by the importing file) carry the theme's direction: hover and press tint
 // toward white in the dark theme and toward black in the light one.
 
-// A card. The built-in padding is spacingUnit * 3; the grammar has no arithmetic, so it is the
-// literal 12 here and does not follow $spacing-unit.
-Panel { background: $surface; radius: $radius-md; padding: 12 }
+// A card.
+Panel { background: $surface; radius: $radius-md; padding: $panel-pad }
 // A framed group: a border, no fill.
 Panel.frame { background: transparent; border-color: $border; border-width: $border-width }
 Separator { border-color: $border; border-width: 1 }
 
 Button {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
-  radius: $radius-sm; padding: 6 12; shadow: $elevation-1; transition: $transition;
+  radius: $radius-sm; padding: $control-pad-y $control-pad-x; shadow: $elevation-1; transition: $transition;
 }
 // Relative tints, applied over whatever the type and tag rules produced. Hovered and pressed
 // together apply both, hover first.
@@ -75,7 +74,7 @@ Label { background: transparent; color: $text }
 // Hover comes before focus, so a hovered focused field shows the focus border.
 TextField {
   background: $background; color: $text; border-color: $border; border-width: 1;
-  radius: $radius-sm; padding: 6 8; transition: $transition;
+  radius: $radius-sm; padding: $control-pad-y $item-pad-x; transition: $transition;
 }
 TextField:hover { border-color: $text-muted }
 TextField:focus { border-color: $primary }
@@ -86,20 +85,20 @@ TextField::placeholder { color: $text-muted }
 // Button's base look, with room on the right for the arrow.
 Dropdown {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
-  radius: $radius-sm; padding: 6 32 6 12; shadow: $elevation-1; transition: $transition;
+  radius: $radius-sm; padding: $control-pad-y 32 $control-pad-y $control-pad-x; shadow: $elevation-1; transition: $transition;
 }
 Dropdown:hover { background: mix($hover-tint, $hover-amount) }
 Dropdown:pressed { background: mix($press-tint, $press-amount) }
 Dropdown:disabled { color: $text-muted }
 Dropdown::arrow { color: $text-muted }
 Dropdown::placeholder { color: $text-muted }
-DropdownItem { background: transparent; radius: $radius-sm; padding: 5 8; transition: $transition }
+DropdownItem { background: transparent; radius: $radius-sm; padding: $item-pad-y $item-pad-x; transition: $transition }
 DropdownItem:hover { background: alpha($primary, 20%) }
 DropdownItem:focus { background: alpha($primary, 20%) }
 DropdownItem:checked { color: $primary }
 Tooltip {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
-  radius: $radius-sm; padding: 4 8; shadow: $elevation-2; font-size: 12;
+  radius: $radius-sm; padding: 4 $item-pad-x; shadow: $elevation-2; font-size: 12;
 }
 // The Dropdown list and other popups.
 Popup {

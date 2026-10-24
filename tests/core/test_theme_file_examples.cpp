@@ -83,7 +83,8 @@ std::string tokenDifference(const wb::ThemeTokens& got, const wb::ThemeTokens& w
                        C{"primary", g.primary, w.primary}, C{"on-primary", g.onPrimary, w.onPrimary},
                        C{"text", g.text, w.text}, C{"text-muted", g.textMuted, w.textMuted},
                        C{"border", g.border, w.border}, C{"focus-ring", g.focusRing, w.focusRing},
-                       C{"danger", g.danger, w.danger}})
+                       C{"danger", g.danger, w.danger}, C{"success", g.success, w.success},
+                       C{"warning", g.warning, w.warning}, C{"scrim", g.scrim, w.scrim}})
         if (c.a != c.b) return std::string("palette ") + c.name + ": got " + hex(c.a) + ", want " + hex(c.b);
     struct F { const char* name; float a, b; };
     for (const F& f : {F{"radius-sm", got.radiusSm, want.radiusSm}, F{"radius-md", got.radiusMd, want.radiusMd},
@@ -91,7 +92,12 @@ std::string tokenDifference(const wb::ThemeTokens& got, const wb::ThemeTokens& w
                        F{"spacing-unit", got.spacingUnit, want.spacingUnit},
                        F{"border-width", got.borderWidth, want.borderWidth},
                        F{"font-size", got.fontSize, want.fontSize},
-                       F{"transition", got.transitionSeconds, want.transitionSeconds}})
+                       F{"transition", got.transitionSeconds, want.transitionSeconds},
+                       F{"control-pad-x", got.controlPadX, want.controlPadX},
+                       F{"control-pad-y", got.controlPadY, want.controlPadY},
+                       F{"item-pad-x", got.itemPadX, want.itemPadX},
+                       F{"item-pad-y", got.itemPadY, want.itemPadY},
+                       F{"panel-pad", got.panelPad, want.panelPad}})
         if (f.a != f.b) return std::string(f.name) + ": got " + num(f.a) + ", want " + num(f.b);
     if (got.fontFamily != want.fontFamily)
         return "font-family: got " + got.fontFamily + ", want " + want.fontFamily;
@@ -192,7 +198,9 @@ std::string compareTheme(const std::string& text, const std::string& path, const
 TEST_CASE("the example theme files reproduce the built-in themes") {
     struct Case { const char* file; wb::ThemeTokens tokens; };
     for (const Case& c : {Case{"dark.wbtheme", wb::themes::darkTokens()},
-                          Case{"light.wbtheme", wb::themes::lightTokens()}}) {
+                          Case{"light.wbtheme", wb::themes::lightTokens()},
+                          Case{"editor_dark.wbtheme", wb::themes::editorDarkTokens()},
+                          Case{"editor_light.wbtheme", wb::themes::editorLightTokens()}}) {
         const std::string file = c.file;
         CAPTURE(file);
         const std::string path = themesDir() + file;
@@ -232,18 +240,24 @@ TEST_CASE("widgets.wbtheme follows every token like the built-in rules") {
                  .textMuted = wb::Color::fromHex(0x808182FF),
                  .border = wb::Color::fromHex(0x404142FF),
                  .focusRing = wb::Color::fromHex(0x50A060FF),
-                 .danger = wb::Color::fromHex(0xC03030FF)};
+                 .danger = wb::Color::fromHex(0xC03030FF),
+                 .success = wb::Color::fromHex(0x30C040FF),
+                 .warning = wb::Color::fromHex(0xC0A020FF),
+                 .scrim = wb::Color::fromHex(0x0A0B0C70)};
     k.radiusSm = 3; k.radiusMd = 7; k.radiusLg = 11;
-    k.spacingUnit = 4; k.borderWidth = 2; k.fontSize = 15; k.fontFamily = "Test Sans";
+    k.spacingUnit = 5; k.borderWidth = 2; k.fontSize = 15; k.fontFamily = "Test Sans";
     k.elevation1 = {{1, 2}, 5, wb::Color::fromHex(0x01020340)};
     k.elevation2 = {{2, 6}, 14, wb::Color::fromHex(0x04050650)};
     k.transitionSeconds = 0.2f;
+    k.controlPadX = 9; k.controlPadY = 4; k.itemPadX = 7; k.itemPadY = 3; k.panelPad = 10;
     k.isLight = false;
     const std::string text = R"(@tokens {
   background: #101112; surface: #202122; surface-raised: #303132; primary: #A01020;
   on-primary: #F0F0E0; text: #D0D1D2; text-muted: #808182; border: #404142;
   focus-ring: #50A060; danger: #C03030;
-  radius-sm: 3; radius-md: 7; radius-lg: 11; spacing-unit: 4; border-width: 2; font-size: 15;
+  success: #30C040; warning: #C0A020; scrim: #0A0B0C70;
+  control-pad-x: 9; control-pad-y: 4; item-pad-x: 7; item-pad-y: 3; panel-pad: 10;
+  radius-sm: 3; radius-md: 7; radius-lg: 11; spacing-unit: 5; border-width: 2; font-size: 15;
   font-family: "Test Sans"; elevation-1: 1 2 5 #01020340; elevation-2: 2 6 14 #04050650;
   transition: 0.2; light: false;
   hover-tint: white; hover-amount: 6%; press-tint: white; press-amount: 12%;

@@ -5,6 +5,7 @@
 // environment variable). Edit themes/dark.wbtheme, light.wbtheme or widgets.wbtheme while the
 // example runs: the change shows within half a second, and a mistake shows in the status line
 // while the last good look is kept.
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
@@ -79,8 +80,8 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
 }
 
 // The first diagnostic of either file (dark first), or the all-clear.
-std::string statusText(const wb::ThemeFile& dark, const wb::ThemeFile& light) {
-    for (const wb::ThemeFile* f : {&dark, &light})
+std::string statusText(std::span<wb::ThemeFile* const> files) {
+    for (const wb::ThemeFile* f : files)
         if (!f->diagnostics().empty()) return f->diagnostics().front().format();
     return "Theme files OK - edit themes/*.wbtheme to restyle live";
 }
@@ -95,19 +96,23 @@ int main() try {
     // App::loadTheme logs every diagnostic itself; this callback only refreshes the status line,
     // which does not exist yet during the two initial parses.
     wb::Label* status = nullptr;
-    wb::ThemeFile* darkFile = nullptr;
-    wb::ThemeFile* lightFile = nullptr;
+    // dark, light, editor dark, editor light.
+    std::array<wb::ThemeFile*, 4> files{};
     auto refreshStatus = [&] {
-        if (status && darkFile && lightFile) status->setText(statusText(*darkFile, *lightFile));
+        if (status && files[3]) status->setText(statusText(files));
     };
     wb::ThemeFileOptions options;
     options.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic>) { refreshStatus(); };
-    darkFile = &app.loadTheme(dir + "/dark.wbtheme", options);
-    lightFile = &app.loadTheme(dir + "/light.wbtheme", options);
-    const auto dark = darkFile->theme();
-    const auto light = lightFile->theme();
-    ctx.setTheme(dark);
-    for (wb::ThemeFile* f : {darkFile, lightFile})
+    const char* const names[] = {"/dark.wbtheme", "/light.wbtheme", "/editor_dark.wbtheme",
+                                 "/editor_light.wbtheme"};
+    for (std::size_t i = 0; i < files.size(); ++i) files[i] = &app.loadTheme(dir + names[i], options);
+    // Each file keeps one Theme object for its whole life, so the choice just picks one.
+    bool useDark = true, editorDensity = false;
+    auto themeFor = [&](bool darkTheme) {
+        return files[(editorDensity ? 2 : 0) + (darkTheme ? 0 : 1)]->theme();
+    };
+    ctx.setTheme(themeFor(true));
+    for (wb::ThemeFile* f : files)
         f->reloaded.connect([&refreshStatus, f] {
             SDL_Log("theme_switcher: reloaded %s", f->path().c_str());
             refreshStatus();
@@ -126,18 +131,21 @@ int main() try {
     header.setSpacing(8);
     auto& darkButton = header.add<wb::Button>("Dark");
     auto& lightButton = header.add<wb::Button>("Light");
+    auto& densityButton = header.add<wb::Button>("Density: Default");
     darkButton.setTag("primary");
     // The window background and the left panel follow the context theme; the right panel is
     // scoped to the opposite theme, so the two always differ.
     wb::Widget* sampleRight = nullptr;
-    auto choose = [&](bool useDark) {
-        ctx.setTheme(useDark ? dark : light);
-        sampleRight->setTheme(useDark ? light : dark);
+    auto choose = [&] {
+        ctx.setTheme(themeFor(useDark));
+        sampleRight->setTheme(themeFor(!useDark));
         darkButton.setTag(useDark ? "primary" : "");
         lightButton.setTag(useDark ? "" : "primary");
+        densityButton.setText(editorDensity ? "Density: Editor" : "Density: Default");
     };
-    darkButton.onClick([&] { choose(true); });
-    lightButton.onClick([&] { choose(false); });
+    darkButton.onClick([&] { useDark = true; choose(); });
+    lightButton.onClick([&] { useDark = false; choose(); });
+    densityButton.onClick([&] { editorDensity = !editorDensity; choose(); });
     header.add<wb::Spacer>();
     static constexpr float kZoom[] = {0.9f, 1.f, 1.25f, 1.5f};
     header.add<wb::Dropdown>(std::vector<std::string>{"90 %", "100 %", "125 %", "150 %"})
@@ -159,7 +167,7 @@ int main() try {
     const wb::ImageAsset* logoPtr = logo && *logo ? &*logo : nullptr;
     addSample(samples, "Context theme", logoPtr);
     sampleRight = &addSample(samples, "Scoped theme (opposite)", logoPtr);
-    sampleRight->setTheme(light);
+    sampleRight->setTheme(themeFor(false));
 
     return app.run();
 } catch (const std::exception& e) {
