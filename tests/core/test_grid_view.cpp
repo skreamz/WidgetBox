@@ -91,7 +91,7 @@ TEST_CASE("cells flow into as many columns as fit") {
     CHECK(r.h == doctest::Approx(112));
     REQUIRE(f.grid.itemAt(4));
     CHECK(f.grid.itemAt(4)->typeName() == "GridCell");
-    CHECK(f.grid.itemAt(4)->layout() == ViewItem::Layout::Tile);
+    CHECK(f.grid.itemAt(4)->itemLayout() == ViewItem::Layout::Tile);
     CHECK(f.grid.itemAt(4)->bounds() == r);
     // 334 grid rows of 120, less the last spacing, plus the padding.
     CHECK(f.grid.contentSize().h == doctest::Approx(8 + 334 * 120 - 8 + 8));
@@ -214,7 +214,7 @@ TEST_CASE("setCellSize changes the columns and keeps the current cell visible") 
     CHECK(r.y + r.h <= b.y + b.h + 0.01f);
     REQUIRE(f.grid.itemAt(50));
     CHECK(f.grid.itemAt(50)->bounds() == r);
-    f.grid.setSpacing(0);
+    f.grid.setCellSpacing(0);
     f.ctx.update(0);
     CHECK(f.grid.columns() == 2);  // (400 - 16) / 150
     CHECK(f.grid.itemRect(1).x == doctest::Approx(b.x + 8 + 150));
@@ -342,6 +342,57 @@ TEST_CASE("a marquee past the bottom edge auto-scrolls") {
     CHECK_FALSE(f.ctx.timeUntilNextTimer());
 }
 
+TEST_CASE("Escape cancels a marquee and restores the selection it started from") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.grid.setSelection([] {
+        wb::ItemSelection s;
+        s.add(20, 21);
+        return s;
+    }());
+    SUBCASE("a plain marquee") {
+        f.ptr(PointerAction::Down, {350, 20});
+        f.ptr(PointerAction::Move, {150, 320});  // auto-scrolling too
+        CHECK(f.ctx.timeUntilNextTimer());
+        CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2, 4, 5, 7, 8});
+    }
+    SUBCASE("a Primary marquee") {
+        f.ptr(PointerAction::Down, {350, 20}, {.ctrl = true});
+        f.ptr(PointerAction::Move, {150, 100}, {.ctrl = true});
+        CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2, 20, 21});
+    }
+    int changes = 0;
+    f.grid.onSelectionChanged([&] { ++changes; });
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Escape, true, true, {}});  // a repeat: ignored
+    f.ctx.update(0);
+    CHECK(f.grid.marquee());
+    f.key(wb::Key::Escape);
+    CHECK_FALSE(f.grid.marquee());
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{20, 21});
+    CHECK(changes == 1);
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    // The rest of the drag changes nothing; the release is no click.
+    f.ptr(PointerAction::Move, {150, 200});
+    f.ptr(PointerAction::Up, {150, 200});
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{20, 21});
+    // Without a marquee Escape is not the grid's.
+    f.key(wb::Key::Escape);
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{20, 21});
+}
+
+TEST_CASE("auto-scroll keeps going while the pointer is held still near an edge") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.ptr(PointerAction::Down, {350, 20});
+    f.ptr(PointerAction::Move, {150, 290});  // 10 inside the bottom edge, then held still
+    for (int i = 0; i < 60; ++i) f.ctx.update(1.0 / 60);
+    // depth 14 of 24: 700 units/s for one second, no further Move.
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(700).epsilon(0.01));
+    CHECK(f.ctx.timeUntilNextTimer());
+    f.ptr(PointerAction::Up, {150, 290});
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+}
+
 TEST_CASE("hiding the grid during a marquee ends it and its auto-scroll") {
     Fixture f;
     f.grid.setSelectionMode(wb::SelectionMode::Multi);
@@ -393,7 +444,7 @@ TEST_CASE("GridView fluent helpers return the grid") {
                       .add<GridView>()
                       .setModel(std::make_shared<CellModel>(10))
                       .setCellSize({64, 80})
-                      .setSpacing(4)
+                      .setCellSpacing(4)
                       .setSelectionMode(wb::SelectionMode::Multi)
                       .setTooltip("grid")
                       .onSelectionChanged([&] { ++n; })
@@ -404,7 +455,7 @@ TEST_CASE("GridView fluent helpers return the grid") {
                       .setKeyboardScroll(wb::KeyboardScroll::Auto)
                       .setDirections(false, true)
                       .clearSelection();
-    CHECK(g.spacing() == 4);
+    CHECK(g.cellSpacing() == 4);
     CHECK(g.model()->rowCount() == 10);
     ctx.update(0);
     CHECK(g.columns() == 5);  // (400 - 16 + 4) / 68

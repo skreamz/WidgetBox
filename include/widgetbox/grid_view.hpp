@@ -21,7 +21,7 @@ namespace wb {
 class Context;
 
 // A virtualized thumbnail grid of a ListModel's column 0 (text and icon): cells of cellSize()
-// (default 96 x 112), spacing() apart (default 8), flowed row-major inside the view's padding
+// (default 96 x 112), cellSpacing() apart (default 8), flowed row-major inside the view's padding
 // into max(1, floor((width - padding.left - padding.right + spacing) / (cell.w + spacing)))
 // columns. Keys are the cell indices (they shift on insert and remove, as a ListView's).
 // typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
@@ -29,7 +29,7 @@ class Context;
 // and "marquee". The view keeps its model alive.
 //
 // Only the grid rows meeting the viewport are materialised, plus ItemView::kOverscan cells on
-// each side. A change of the column count (a resize, setCellSize, setSpacing, the padding)
+// each side. A change of the column count (a resize, setCellSize, setCellSpacing, the padding)
 // keeps the first visible cell's grid row at the top (applied inside arrange, running no user
 // code).
 //
@@ -40,7 +40,8 @@ class Context;
 // cell; at the first or last row they stay); Home/End go to the first and last cell; the
 // gamepad D-pad moves as the arrows. Every other key as ItemView.
 //
-// Marquee (rubber-band) selection, in SelectionMode::Multi: a mouse or pen primary-button press
+// Marquee (rubber-band) selection, only in SelectionMode::Multi (in the other modes a press on
+// empty space does what it does in any item view: nothing): a mouse or pen primary-button press
 // on empty space (no cell, not a scrollbar) and a drag draw a rectangle (part "marquee",
 // painted over the cells and after the scrollbars) from the press to the pointer. Its start
 // stays on the content, so it grows as the view scrolls. It selects the cells it touches: in
@@ -49,7 +50,10 @@ class Context;
 // without a drag clears the selection. While the pointer is within
 // ScrollArea::kAutoScrollMargin of the viewport's top or bottom edge (or past it), a 1/60 s
 // Context timer scrolls toward it (ScrollArea::autoScroll, integrating over the real elapsed
-// Context::time()), extending the marquee. The release or a Cancel ends it; so do the loss of
+// Context::time()), extending the marquee, and keeps scrolling while the pointer is held still
+// there, until the content's end. The release or a Cancel ends it, keeping the selection;
+// Escape (key-down, not a repeat, while the view has focus) cancels it, restoring the
+// selection the press found; so do the loss of
 // the pointer capture (hiding, disabling, removal), which also cancels the timer. Touch never
 // draws a marquee: it pans, as in any item view.
 class GridView : public ItemView {
@@ -67,9 +71,10 @@ public:
     GridView& setCellSize(Size s);
     Size cellSize() const { return cell_; }
     // The space between cells, both ways (default 8); non-finite or negative values count as 0.
-    // Hides ScrollArea::setSpacing (the Column spacing, which a grid does not use).
-    GridView& setSpacing(float s);
-    float spacing() const { return gap_; }
+    // Keeps the current cell shown, as setCellSize. (ScrollArea::setSpacing, the Column spacing,
+    // has no effect on a grid.)
+    GridView& setCellSpacing(float s);
+    float cellSpacing() const { return gap_; }
     // The column count as of the last layout (1 before it).
     std::size_t columns() const { return cols_; }
     // The marquee being dragged, in window layout units at the current offset (normalised: a
@@ -147,6 +152,7 @@ private:
         Vec2 start;  // content units (from the content box's top-left)
         Vec2 pos;    // the pointer, window layout units
         ItemSelection base;  // kept under the marquee (Primary at the press), else empty
+        ItemSelection before;  // the selection at the press, restored by Escape
     };
     // The column count for a content width.
     std::size_t columnsFor(float width) const;

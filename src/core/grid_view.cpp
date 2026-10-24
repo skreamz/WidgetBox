@@ -42,20 +42,32 @@ GridView& GridView::setModel(std::shared_ptr<ListModel> model) {
     changed_.disconnect();
     reset_.disconnect();
     model_ = std::move(model);
-    if (marquee_) marquee_->base.clear();
+    if (marquee_) {
+        marquee_->base.clear();
+        marquee_->before.clear();
+    }
     if (model_) {
         // A marquee's base selection follows the keys as the selection does.
         inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) {
-            if (marquee_) marquee_->base.shiftInserted(f, n);
+            if (marquee_) {
+                marquee_->base.shiftInserted(f, n);
+                marquee_->before.shiftInserted(f, n);
+            }
             itemsInserted(f, n);
         });
         removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) {
-            if (marquee_) marquee_->base.shiftRemoved(f, n);
+            if (marquee_) {
+                marquee_->base.shiftRemoved(f, n);
+                marquee_->before.shiftRemoved(f, n);
+            }
             itemsRemoved(f, n);
         });
         changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { itemsChanged(f, n); });
         reset_ = model_->reset.connect([this] {
-            if (marquee_) marquee_->base.clear();
+            if (marquee_) {
+                marquee_->base.clear();
+                marquee_->before.clear();
+            }
             itemsReset(model_ ? model_->rowCount() : 0);
         });
     }
@@ -72,7 +84,7 @@ GridView& GridView::setCellSize(Size s) {
     return *this;
 }
 
-GridView& GridView::setSpacing(float s) {
+GridView& GridView::setCellSpacing(float s) {
     s = finitePositiveOr0(s);
     if (s == gap_) return *this;
     gap_ = s;
@@ -231,6 +243,13 @@ bool GridView::handleEvent(const Event& e) {
         if (p->type != PointerType::Touch && handleMarquee(*p)) return true;
         return ItemView::handleEvent(e);
     }
+    if (auto* k = std::get_if<KeyEvent>(&e); k && marquee_ && k->down && !k->repeat && k->key == Key::Escape) {
+        // Cancels the marquee: the selection goes back to what the press found.
+        ItemSelection before = std::move(marquee_->before);
+        endMarquee();
+        if (before != selection()) ItemView::setSelection(std::move(before));  // user code
+        return true;
+    }
     if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasFocus() && count() > 0) {
         Key k = Key::Unknown;
         switch (g->button) {
@@ -262,7 +281,7 @@ bool GridView::handleMarquee(const PointerEvent& p) {
         if (!capturePointer(p)) return false;
         endMarquee();  // another pointer's
         marquee_ = Marquee{p.type, p.pointerId, p.pos - contentOrigin(), p.pos,
-                           primaryOf(context(), p.mods) ? selection() : ItemSelection{}};
+                           primaryOf(context(), p.mods) ? selection() : ItemSelection{}, selection()};
         invalidatePaint();
         applyMarquee();
         return true;

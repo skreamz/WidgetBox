@@ -29,7 +29,7 @@ class ItemView;
 //
 // Without a delegate's content it paints its background, then in its content box (after the
 // view's leading inset, the tree indent) the icon (kIconSize square, tinted with
-// style().foreground when monochrome) and the elided text (a Tile item, layout(): the icon
+// style().foreground when monochrome) and the elided text (a Tile item, itemLayout(): the icon
 // fitted in the top square of its content box and the text centred below). With content (ItemDelegate::create)
 // it paints only its background and places the content in that box with arrangeCached. With
 // cells (setCells: a table row's columns) it paints each text cell in its own box and places
@@ -64,10 +64,9 @@ public:
     // How the item lays out its text and icon, set by the view: Row (the icon, then the text,
     // left to right) or Tile (a grid's cell: the icon fitted, keeping its aspect, in the top
     // square of the content box, as wide as the cell less its padding, and the text centred
-    // below it on one elided line). Note: this hides Widget::layout() (the LayoutParams) on a
-    // ViewItem; the view sizes its items itself.
+    // below it on one elided line).
     enum class Layout { Row, Tile };
-    Layout layout() const { return itemLayout_; }
+    Layout itemLayout() const { return itemLayout_; }
 
     // Filled by the view from its model before the delegate's bind. They repaint; they do not
     // lay out (the row's size is the view's).
