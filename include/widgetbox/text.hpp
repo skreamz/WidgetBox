@@ -81,7 +81,7 @@ public:
     FontSystem& operator=(const FontSystem&) = delete;
 
     /// Copies `data` and appends the face to `family`'s chain. Returns the face index, or -1 if
-    /// FreeType or HarfBuzz rejects the data.
+    /// FreeType or HarfBuzz rejects the data. A face added increases fontsGeneration() by one.
     int addFont(std::string_view family, std::span<const std::byte> data);
 
     /// Shapes one line (no wrapping, no newline handling). Glyphs are in visual order within
@@ -120,6 +120,8 @@ public:
     void beginFrame() override;
     /// The number of evictions so far.
     std::uint64_t atlasGeneration() const override;
+    /// The number of faces addFont added so far.
+    std::uint64_t fontsGeneration() const override;
     /// The page limit eviction uses now: `maxPages`, or more once a frame alone needed more
     /// (at most 4 * `maxPages`).
     std::size_t effectiveMaxPages() const;

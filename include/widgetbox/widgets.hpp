@@ -15,6 +15,7 @@
 
 namespace wb {
 
+class ImageAsset;
 class Popup;
 namespace detail {
 class DropdownItem;
@@ -218,6 +219,9 @@ enum class ImageFit { Contain, Cover, Fill, Natural };
 class Image : public Widget {
 public:
     Image(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
+    // Image(a.texture(), a.size()). It does not own the texture: keep the asset alive while the
+    // Image is drawn.
+    explicit Image(const ImageAsset& a);
     Image& setTexture(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
     Image& setFit(ImageFit f);
     Image& setTint(Color c);
@@ -400,6 +404,7 @@ private:
     // setItems and setPlaceholder invalidate it.
     struct MeasureCache {
         const FontProvider* provider = nullptr;
+        std::uint64_t fontsGeneration = 0;  // provider->fontsGeneration()
         const Theme* theme = nullptr;
         std::uint64_t generation = 0;
         std::string family;

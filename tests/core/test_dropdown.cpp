@@ -777,3 +777,30 @@ TEST_CASE("a wheel step over a long open list measures no item and moves the ite
     REQUIRE(hovered >= 0);
     CHECK(f.item(hovered).bounds().contains(at));
 }
+
+namespace {
+// A provider whose added fonts widen every text (as FontSystem::addFont can change a family).
+struct AddableFont : wb::MonoTestFont {
+    float widen = 1;
+    std::uint64_t generation = 0;
+    wb::Size measure(std::string_view utf8, std::string_view family, float size, float scale,
+                     const wb::TextOptions& opts) override {
+        wb::Size s = MonoTestFont::measure(utf8, family, size, scale, opts);
+        s.w *= widen;
+        return s;
+    }
+    std::uint64_t fontsGeneration() const override { return generation; }
+};
+}  // namespace
+
+TEST_CASE("a Dropdown re-measures its items after the font provider's fonts change") {
+    Fixture f(names(3));
+    auto font = std::make_unique<AddableFont>();
+    AddableFont* p = font.get();
+    f.ctx.setFontProvider(std::move(font));
+    f.ctx.update(0);
+    const float before = f.dd.measure({}).w;
+    p->widen = 2;
+    ++p->generation;  // what FontSystem::addFont does
+    CHECK(f.dd.measure({}).w > before);
+}

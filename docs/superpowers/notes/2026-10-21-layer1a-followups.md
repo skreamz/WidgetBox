@@ -122,9 +122,9 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - An editable ComboBox (spec §7 "Dropdown/ComboBox"). → accepted as Layer 2; the select-only Dropdown (1e-1 Task 9) meets Layer 1
 - Gamepad focus navigation (spec §7). → already met by 1a (D-pad and A); 1e-1 Task 4 adds B to close popups, Task 7 the D-pad on Slider. Sticks and focus maps: Layer 3
 - An IME/composition-aware text field (spec §6.6). → 1e-1 Task 12
-- Theme files with hot reload, the CSS-like grammar and token references (spec §6.7.4). → 1e-2
-- Image decoding (stb_image, nanosvg) and a host loader callback (spec §6.7.3). → 1e-2
-- The theme switcher example update (spec §7 examples). → 1e-2
+- Theme files with hot reload, the CSS-like grammar and token references (spec §6.7.4). → 1e-2 Tasks 1, 3 and 5 (grammar and parser; `ThemeFile` content polling; `docs/guides/theming.md`)
+- Image decoding (stb_image, nanosvg) and a host loader callback (spec §6.7.3). → 1e-2 Tasks 2 and 3 (`decodeImage`, `ImageAsset`, `ThemeFileOptions::loadImage`)
+- The theme switcher example update (spec §7 examples). → 1e-2 Task 4
 
 ## From the 1e-1 final review
 
@@ -133,7 +133,41 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Arrow-key selection inside a Radio group (arrows move and check within the group, Tab leaves it, as in native toolkits). Today arrows move focus spatially, as for every widget. → Layer 2
 
 ## From the 1e-1 final re-review
-- Dropdown's measured-width cache is keyed on the provider pointer. `FontSystem::addFont` after first layout, or a reused provider address, leaves it stale until the theme, scale or style changes. Key on a provider generation as well. → 1e-2 or Layer 2
+- Dropdown's measured-width cache is keyed on the provider pointer. `FontSystem::addFont` after first layout, or a reused provider address, leaves it stale until the theme, scale or style changes. Key on a provider generation as well. → done in the 1e-2 final fix wave: the cache is also keyed on `FontProvider::fontsGeneration()`, which `FontSystem::addFont` bumps
 - Release note: ScrollArea scrolling now translates the laid-out children instead of re-arranging them. A custom widget that caches window coordinates or does virtualisation in `arrange()` must use `scrolled` instead. → release notes
 - The dark Slider track on `surfaceRaised` (a Slider inside a popup) has low contrast (a 15-step channel delta). → theme polish, Layer 3
 - A throwing `TextEditingEvent` handler escapes `Context::setPlatform` after the switch, and the remaining windows are not notified. Collect the exception and rethrow it after the loop. → small, whenever convenient
+
+## From 1e-2 Task 2 (image decoding)
+- Carry into `docs/guides/theming.md` (1e-2 Task 5), in this order: (1) SVG, PNG and JPEG decoding is bounded against the known pathological inputs (zlib bombs, SVG dash, flatten, crossing-edge and per-shape pass blow-ups, gradient-stop copies, oversized sources; the limits are listed at `decodeImage` in `image.hpp`). (2) Theme images are expected to be trusted developer assets: ThemeFile decodes them on the UI thread. (3) Decode untrusted images off the UI thread (`decodeImage` is thread-safe), then upload with `ImageAsset` on the UI thread. (4) Residual risk: the SVG cost estimate is calibrated on one desktop at -O2, not proven, so an unknown pathological SVG may still take seconds or a few hundred MB, and a slow device scales every time up; a valid 64 M px PNG or JPEG takes seconds and over 1 GB. → done in 1e-2 Task 5 (theming.md section 7)
+- The SVG limits put large SVGs below the PNG area limit (a full-size fill fits up to about 5000 x 5000 px). If a real asset needs more, raise `kMaxCost` in `image_decode.cpp` rather than adding exceptions.
+- Remaining vendored issues seen only with `-fsanitize=float-cast-overflow`: nanosvgrast.h:878 casts an out-of-range slope for near-horizontal edges (the value is never used), and nanosvg.h:2311 casts NaN for a NaN arc inside `nsvgParse`. Fixing either means patching the pinned files.
+
+## From 1e-2 Task 3 (ThemeFile)
+- `ThemeFileOptions::loadFont` returns void, so a host loader (App's `detail::addThemeFont`) cannot put "fonts need a loader" or "the font file was rejected" into `ThemeFile::diagnostics()`; App only logs them. Consider a return value (an optional Warning message) that ThemeFile adds to the parse's diagnostics. The guide documents that font warnings reach only the log (theming.md section 4). → small, whenever convenient (1e-2 final fix wave: these warnings are now located at the `@font` in the `.wbtheme`, so the example's log gate catches them)
+
+## From 1e-2 Task 5 (theming guide)
+- **Mobile theme loading is unverified on a device.** `App::loadTheme` reads through `sdl3::readFile` (`SDL_LoadFile`, with Android assets and iOS bundle resources by relative path) and turns `watch` off, but no device test loads a theme file: the 1e-2 constraints forbid running on a device. Add theme files to `widgetbox_mobile_smoke`, verified only through `cmake -DJOB=android -P tools/ci/run.cmake` (the isolated emulator on port 5580), never a bare `adb`. The guide says the path is unverified. → Layer 4 or a 1d follow-up
+- Hot reload polling cost grows with asset size (about 1 to 2 ms per MB per poll). A file-system watcher or an mtime pre-check could avoid re-reading unchanged large files. The guide advises `watch = false` or a larger `pollSeconds`. → out of scope (1e-2 decided on content polling)
+- Out of scope for 1e-2, as decided in the plan:
+  - DPI-aware SVG re-rasterising (theme SVGs are rasterised at 1 px per layout unit). → Layer 3, with SDF
+  - Font hot reload (a changed font file only warns; restart to apply). → Layer 3 or later
+  - Theme assets packaged into the APK or app bundle (`wb_add_app ASSETS`). → Layer 4 store packaging
+- Theme-file grammar has no arithmetic or `calc()`, so `Panel` padding is the literal `12` rather than `spacing-unit * 3`. → only if a theme author needs it
+
+## From the 1e-2 final review
+- Grid rows size to their content: `Grid::setColumns` takes column stretch weights, rows have none. Not a bug (seen while building the theme switcher). Row weights are a feature request. → Layer 2
+- Theme images are decoded on the UI thread under the general image limits: a valid 64 M px PNG or JPEG decodes in about 4 to 5 s and 1.4 GB. A lower area limit for theme images (or decoding them off the UI thread) is a later decision. → follow-up, decide with Layer 3 asset work
+- `readFileBytes` on Windows converts the UTF-8 path to UTF-16 (`_wstat64`, `std::ifstream` with a `wchar_t*` path) by hand. Nothing here builds for Windows; the MSVC CI job is the first to compile it. → check on the first MSVC run
+- `sdl3::readFile` now reads through `SDL_IOFromFile` with `SDL_GetPathInfo` and `SDL_GetIOSize` checks instead of `SDL_LoadFile`. On Android and iOS a path `SDL_GetPathInfo` does not know is still tried as an asset or bundle resource. Like the rest of mobile theme loading (the Task 5 note), it is unverified on a device. → with the mobile theme smoke test
+- `ThemeFileOptions::root` confines theme paths lexically; symbolic links inside the root that point outside it are followed. A real-path check needs per-platform code (or `std::filesystem`, which iOS 15 lacks). → only if untrusted themes become a use case
+- `FontSystem::addFont` does not request a relayout: a Dropdown (and any text) measures with the new face on the next layout, which something else must trigger. → small, whenever convenient
+
+## From the 1e-2 final re-review
+- Parser: when an `@tokens` value starts with an unbalanced `(`, the rest of the file is skipped and only "expected '}'" is reported. Matches CSS; consider a line-limited recovery. → small, whenever convenient
+- Diagnostics: paths quoted in "cannot read", "cannot load image", "import cycle" and "outside the theme root" are not clipped to 64 bytes; the docs slightly overstate this. → small
+- `sdl3::readFile`: `reserve(size)` can throw when a caller raises `maxBytes` very high on a sparse file. Clamp the reserve or catch. → small
+- `App::unloadTheme` returns false when called from `onDiagnostics` during the initial `loadTheme`, because the file is not registered yet. Document this, or register before the first parse. → small
+- macOS: desktop `sdl3::readFile` now refuses paths that `SDL_GetPathInfo` does not know, so bundle-only relative resources are refused. tvOS is not in the mobile branch. → verify on first macOS push
+- Windows root confinement compares path segments case-sensitively. It only ever refuses too much, never allows an escape. It also ignores trailing-dot and 8.3 names. → Layer 2
+- `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small

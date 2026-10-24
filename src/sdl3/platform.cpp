@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "platform_math.hpp"
@@ -45,6 +48,42 @@ Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float 
   if (safe.w <= 0 || safe.h <= 0 || !std::isfinite(toLogical)) return {};
   const auto side = [toLogical](int coords) { return std::max(0.0f, static_cast<float>(coords) * toLogical); };
   return {side(safe.x), side(safe.y), side(windowW - (safe.x + safe.w)), side(windowH - (safe.y + safe.h))};
+}
+
+std::optional<std::string> readFile(const std::string& path, std::size_t maxBytes) {
+  // Only regular files: a FIFO's open blocks until a writer comes, and a device such as
+  // /dev/zero never ends. Checked before opening.
+  SDL_PathInfo info{};
+  const bool known = SDL_GetPathInfo(path.c_str(), &info);
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+  // A relative path may be an APK asset or a bundle resource, which SDL_GetPathInfo need not know.
+  if (known && info.type != SDL_PATHTYPE_FILE) return std::nullopt;
+#else
+  if (!known || info.type != SDL_PATHTYPE_FILE) return std::nullopt;
+#endif
+  SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "rb");
+  if (!io) return std::nullopt;
+  std::optional<std::string> out;
+  const Sint64 size = SDL_GetIOSize(io);
+  if (size >= 0 && static_cast<Uint64>(size) <= maxBytes) {
+    // The size only screens the file: it is read to its real end in chunks, still capped.
+    std::string bytes;
+    bytes.reserve(static_cast<std::size_t>(size));
+    char buffer[64 * 1024];
+    bool over = false;
+    for (;;) {
+      const std::size_t n = SDL_ReadIO(io, buffer, sizeof buffer);
+      if (n > maxBytes - bytes.size()) {
+        over = true;
+        break;
+      }
+      bytes.append(buffer, n);
+      if (n == 0) break;
+    }
+    if (!over && SDL_GetIOStatus(io) == SDL_IO_STATUS_EOF) out = std::move(bytes);
+  }
+  SDL_CloseIO(io);
+  return out;
 }
 
 Platform::Platform() : wake_(std::make_shared<WakeState>()) {

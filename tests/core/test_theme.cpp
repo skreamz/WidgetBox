@@ -751,3 +751,16 @@ TEST_CASE("built-in Checkbox and Radio have a rounded focus ring") {
         }
     }
 }
+
+TEST_CASE("Theme::selectors lists every rule's selector in insertion order") {
+    wb::Theme t{wb::ThemeTokens{}};
+    CHECK(t.selectors().empty());
+    t.rule({"Button", "primary", wb::Hovered}, {});
+    t.rule({"Slider", "", 0, "thumb"}, {});
+    const auto s = t.selectors();
+    REQUIRE(s.size() == 2);
+    CHECK(s[0].type == "Button");
+    CHECK(s[0].tag == "primary");
+    CHECK(s[0].states == wb::Hovered);
+    CHECK(s[1].part == "thumb");
+}

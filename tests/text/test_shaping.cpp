@@ -4,12 +4,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/text.hpp"
+#include "widgetbox/theme.hpp"
+#include "widgetbox/widgets.hpp"
 
 namespace {
 struct ExpectedRun {
@@ -321,4 +325,37 @@ TEST_CASE("a zero vertical offset is +0, not -0") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
     for (auto& x : fs.shapeLine("AV", "Inter", 16, 1)) CHECK_FALSE(std::signbit(x.dy));
+}
+
+TEST_CASE("addFont bumps fontsGeneration, and a rejected font does not") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    const std::uint64_t g0 = fs.fontsGeneration();
+    REQUIRE(fs.addFont("Brand", wb::test::hebrewFont()) >= 0);
+    CHECK(fs.fontsGeneration() == g0 + 1);
+    const std::byte junk[4] = {};
+    CHECK(fs.addFont("Brand", junk) < 0);
+    CHECK(fs.fontsGeneration() == g0 + 1);
+}
+
+TEST_CASE("a Dropdown laid out before addFont measures with the added face afterwards") {
+    wb::Context ctx;
+    wb::text::install(ctx);
+    auto& fs = dynamic_cast<wb::text::FontSystem&>(ctx.fonts());
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"Dropdown"}, {.fontFamily = "Brand"});
+    ctx.setTheme(theme);
+    auto& w = ctx.createWindow({.size = {800, 200}});
+    auto& col = w.root().add<wb::Column>();
+    // Hebrew text: the fallback (Inter) has no Hebrew glyphs, so the added face measures it
+    // differently.
+    auto& dd = col.add<wb::Dropdown>(std::vector<std::string>{"\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D"});
+    ctx.update(0);
+    const float before = dd.measure({}).w;
+    REQUIRE(fs.addFont("Brand", wb::test::hebrewFont()) >= 0);
+    // What a fresh Dropdown measures now.
+    auto& fresh = col.add<wb::Dropdown>(dd.items());
+    ctx.update(0);
+    CHECK(fresh.measure({}).w != doctest::Approx(before));
+    CHECK(dd.measure({}).w == doctest::Approx(fresh.measure({}).w));
 }

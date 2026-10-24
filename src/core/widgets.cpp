@@ -6,6 +6,7 @@
 #include "layout_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/image.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -156,6 +157,8 @@ Size cleanSize(Size s) {
 }  // namespace
 
 Image::Image(TextureId tex, Size natural, Rect uv) : tex_(tex), natural_(cleanSize(natural)), uv_(uv) {}
+
+Image::Image(const ImageAsset& a) : Image(a.texture(), a.size()) {}
 
 Image& Image::setTexture(TextureId tex, Size natural, Rect uv) {
     tex_ = tex;

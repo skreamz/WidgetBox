@@ -110,10 +110,10 @@ This is **Layer 1e-2**. It requires **1e-1** (`2026-10-23-layer1e-widgets.md`) t
   - A failed reload keeps the previous content, sets `ok()` false, and reports through `onDiagnostics` once per distinct failing content.
   - If the very first parse fails, the theme holds `themes::dark()`'s content, so the app still runs while the file is being fixed.
 - **Textures and fonts.**
-  - ThemeFile owns the textures its skins use. A successful reload creates the new set and destroys the old set after `assign`. A failed reload destroys the textures it just created.
+  - ThemeFile owns the textures its skins use. A successful reload creates the new set and destroys the old set after `assign`, deferred to the next `Context::update()` (a zero-delay timer), so a frame painted or prepared before the widgets re-resolve never draws a destroyed texture. A failed reload destroys the textures it just created.
   - SVG skins are rasterised at 1 px per layout unit. DPI-aware re-rasterising is Layer 3, with SDF.
   - Fonts are registered once per (family, path) for a ThemeFile's life. A changed font file gives a Warning ("font files are not reloaded; restart to apply"), because `FontSystem::addFont` only appends to a chain.
-  - **Lifetime rule:** destroy a ThemeFile before its Context, and only once no widget uses its theme. `wb::App` destroys its ThemeFiles first.
+  - **Lifetime rule:** destroy a ThemeFile before its Context, and render no frame afterwards while widgets still use its theme. `wb::App` destroys its ThemeFiles right before its Context (`App::Impl::themeFiles`, cleared in `~Impl` immediately before `ctx.reset()`).
 - **Image decoding.**
   - `decodeImage` detects SVG by the first non-space bytes (`<svg` or `<?xml`). Anything else goes to `stbi_load_from_memory` with 4 channels.
   - stb is built with `STB_IMAGE_STATIC`, `STBI_ONLY_PNG`, `STBI_ONLY_JPEG` and `STBI_NO_STDIO`.

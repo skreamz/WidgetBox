@@ -10,6 +10,9 @@ endif()
 add_executable(widgetbox_theme_switcher theme_switcher/main.cpp)
 target_link_libraries(widgetbox_theme_switcher PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_theme_switcher)
+# The example's .wbtheme files, read in place so edits show live (WIDGETBOX_THEME_DIR overrides).
+target_compile_definitions(widgetbox_theme_switcher PRIVATE
+  WB_THEME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/theme_switcher/themes")
 
 if(WIDGETBOX_BUILD_TESTS)
   foreach(_wb_ex IN ITEMS hello_world theme_switcher)
@@ -18,6 +21,11 @@ if(WIDGETBOX_BUILD_TESTS)
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3"
       ${_wb_sdl3_tsan_env})
   endforeach()
+  # App::loadTheme logs every theme diagnostic: an error or warning in the example's .wbtheme
+  # files (with a position, or a whole-file one such as an unreadable theme file) fails the smoke
+  # test. A font diagnostic names the font file, not the .wbtheme, so this does not catch it.
+  set_tests_properties(example_theme_switcher_smoke PROPERTIES
+    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
 endif()
 
 # A host that owns its SDL window, its SDL_GPUDevice and its loop, and embeds WidgetBox with the

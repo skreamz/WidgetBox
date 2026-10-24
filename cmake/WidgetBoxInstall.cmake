@@ -152,3 +152,7 @@ endif()
 
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/third_party/inter/OFL.txt"
   DESTINATION "${_wb_doc_dir}")
+# nanosvg is compiled into widgetbox::core (zlib licence). stb_image, also compiled in, is used
+# under its public-domain alternative and needs no notice.
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"
+  DESTINATION "${_wb_doc_dir}" RENAME nanosvg-LICENSE.txt)

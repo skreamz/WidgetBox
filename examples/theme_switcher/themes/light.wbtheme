@@ -1,0 +1,31 @@
+// The light theme: themes::lightTokens(), then every built-in rule from widgets.wbtheme.
+@tokens {
+  background: #F6F7F9;
+  surface: #FFFFFF;
+  surface-raised: #FFFFFF;
+  primary: #2F6FEB;
+  on-primary: #FFFFFF;
+  text: #1B1D22;
+  text-muted: #5E6573;
+  border: #D9DCE3;
+  focus-ring: #2F6FEB;
+  danger: #F2545B;
+  radius-sm: 4;
+  radius-md: 6;
+  radius-lg: 10;
+  spacing-unit: 4;
+  border-width: 1;
+  font-size: 14;
+  font-family: "Inter";
+  // Half of the dark theme's shadow alpha.
+  elevation-1: 0 1 3 #0000002C;
+  elevation-2: 0 4 12 #00000033;
+  transition: 0.12;
+  light: true;
+  // Hover darkens 4% toward black; press moves 12% toward black.
+  hover-tint: black;
+  hover-amount: 4%;
+  press-tint: black;
+  press-amount: 12%;
+}
+@import "widgets.wbtheme";

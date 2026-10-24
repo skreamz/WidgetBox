@@ -1,0 +1,293 @@
+# Theming WidgetBox
+
+This guide covers how a widget gets its look: tokens, rules, parts and states, the `.wbtheme` file format, skins and images, hot reload and the lifetime rules of a loaded theme file. The headers are the reference: `widgetbox/theme.hpp` (`Theme`, `Style`, `StylePatch`, `Selector`, `themes::`), `widgetbox/theme_file.hpp` (`parseTheme`, `ThemeFile`), `widgetbox/image.hpp` (`decodeImage`, `ImageAsset`) and `widgetbox/app.hpp` (`App::loadTheme`, `App::unloadTheme`). The working example is `examples/theme_switcher/`, whose `themes/*.wbtheme` files spell out every built-in rule.
+
+All lengths in a theme (radii, padding, borders, font sizes, shadows) are layout units, which the UI scale and the display scale multiply into pixels. Times are seconds.
+
+## 1. Tokens and the built-in themes
+
+A `Theme` is a set of **tokens** plus an ordered list of **rules**. `ThemeTokens` holds the design values:
+
+| Group | Tokens |
+|---|---|
+| Palette (colours) | `background`, `surface`, `surface-raised`, `primary`, `on-primary`, `text`, `text-muted`, `border`, `focus-ring`, `danger` |
+| Numbers | `radius-sm`, `radius-md`, `radius-lg`, `spacing-unit`, `border-width`, `font-size`, `transition` (seconds) |
+| String | `font-family` |
+| Shadows | `elevation-1`, `elevation-2` |
+| Flag | `light` (`ThemeTokens::isLight`: whether hover and press tint toward black in the built-in rules) |
+
+`wb::themes::dark()` and `wb::themes::light()` are the two built-in themes: each is `themes::fromTokens` over `themes::darkTokens()` or `themes::lightTokens()`, which generates a rule for every widget from the tokens. Both return one shared, read-only instance. To customise one in C++, copy it and add rules:
+
+```cpp
+auto t = std::make_shared<Theme>(*themes::dark());
+t->rule({"Button"}, {.radius = 8});
+```
+
+Or edit the tokens and generate a fresh theme with `themes::fromTokens(tokens)`. Set a theme with `Context::setTheme`. Widgets re-resolve their styles on the next `Context::update()` after the theme or its content changes (`Theme::generation`).
+
+`Theme::setTokens` replaces only the tokens: rules already added keep the values they were built with. A theme **file** avoids that trap, because `@base` regenerates the built-in rules from the final tokens (section 6).
+
+## 2. Rules: selectors, tags, states, specificity and parts
+
+A rule is a `Selector` plus a `StylePatch`. `Theme::resolve(type, tag, state, part)` starts from the token defaults (foreground `text`, border `border`, the font size and family, a focus ring of `focus-ring`, 2 wide), then applies every matching rule in ascending specificity, and rules of equal specificity in insertion order (file order in a theme file).
+
+A selector has up to four pieces:
+
+- **Type**: `Button`, `Checkbox`, ... the widget's `typeName()`. `*` or an omitted type matches any widget.
+- **Tag**: `.danger`, set with `Widget::setTag`. `Button.danger` needs both.
+- **Part**: `::indicator`, a named piece of the widget (the table below). A part rule styles only that part, and a widget rule never styles a part.
+- **States**: `:hover`, `:pressed`, `:focus`, `:disabled`, `:checked`. All listed states must be set on the widget.
+
+Specificity is 1 for a type, 10 for a tag and 100 per state. A part adds nothing. So `Button:hover` (101) beats `Button.primary` (11), which beats `Button` (1).
+
+The widgets and their parts:
+
+| Widget (`typeName`) | Parts | States used by the built-in rules |
+|---|---|---|
+| `Panel` (tag `frame`: a border, no fill) | none | |
+| `Label` | none | |
+| `Button` | none | hover, pressed, disabled |
+| `Checkbox` | `indicator` | disabled; on the part: hover, checked, pressed, disabled |
+| `Radio` | `indicator` | disabled; on the part: hover, checked, pressed, disabled |
+| `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
+| `ProgressBar` | `fill` | |
+| `TextField` | `selection`, `placeholder` | hover, focus, disabled |
+| `Dropdown` | `arrow`, `placeholder` | hover, pressed, disabled |
+| `DropdownItem` (the rows of the open list) | none | hover, focus, checked |
+| `ScrollArea` | `thumb` | `thumb`: hover |
+| `Separator` | none | |
+| `Tooltip`, `Popup` | none | |
+| `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |
+
+For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. `widgets.wbtheme` in the example spells out all the built-in rules.
+
+## 3. Relative mixes, and why state rules tint tagged widgets
+
+A colour field can be **absolute** (`background: #2A2D35`) or a **relative mix**, `mix(color, percent)`: "this much of the way toward `color`" applied to whatever the style holds at that point. All relative mixes run after every absolute field of the resolved style. So this pair:
+
+```wbtheme
+Button { background: #102030 }
+Button:hover { background: mix(white, 6%) }
+```
+
+gives a hovered button 6 % toward white of *its own* background, whatever type and tag rules made that background. That is why a `Button.primary` or `Button.danger` hovers and presses in its own colour: the state rule does not replace the tag's background, it tints it. Hovered and pressed together apply both, hover first.
+
+In C++ the same values are `StylePatch::backgroundMix`, `foregroundMix` and `borderMix` (a `ColorMix{toward, amount}`).
+
+The direction is the theme's choice. The built-in dark theme tints toward white, the light theme toward black. The example files carry that choice in custom tokens, `hover-tint`, `hover-amount`, `press-tint` and `press-amount`, and write `mix($hover-tint, $hover-amount)`.
+
+Two other colour functions produce absolute colours:
+
+- `mix(a, b, p%)`: `a` lerped toward `b` by `p / 100`. `mix(#000000, #FFFFFF, 50%)` is mid grey.
+- `alpha(c, p%)`: `c` with its alpha **replaced** (not multiplied) by `p / 100`. `alpha($text-muted, 50%)` has alpha 0x80, `70%` gives 0xB3 and `20%` gives 0x33.
+
+## 4. Focus ring, fonts and transitions
+
+**Focus ring.** `Style::focusRing` is `{color, width, offset}`: the ring's inner edge sits `offset` outside the widget bounds (negative moves it inside) and it is stroked `width` wide. It defaults to `focus-ring`, 2 wide, offset 0. A transparent colour or a width of 0 or less draws no ring. In a file:
+
+```wbtheme
+A { shadow: 0 1 3 #00000059; focus-ring: 3 1 #FF0000 }
+A.flat { shadow: none; focus-ring: none }
+B { focus-ring: 2 -1.5 white }
+```
+
+A ring follows the widget's `radius`, so `Checkbox` and `Radio` (which have no fill or border) carry a `radius` only to round the ring.
+
+**Fonts.** `font-family` selects a face by family name; there are no weight axes, so a weight is a family name such as `"Inter SemiBold"`. The family is passed to the `FontProvider`; the default is the theme's `font-family` token. A theme file can register more faces with `@font "Family Name" "path.ttf";`, loaded through `ThemeFileOptions::loadFont` (`App::loadTheme` fills it in when `wb::text` is installed). A font is registered once per (family, path) for a ThemeFile's life, and font files are not hot reloaded. Without a loader every `@font` gives the Warning "fonts need a loader: '<path>' is not loaded".
+
+**Font warnings.** Every font diagnostic is located at the `@font`'s path string in the theme file (`ThemeFontRef::file`, `line` and `column`) and names the font file in its message, for example `themes/dark.wbtheme:3:15: warning: cannot read font file 'themes/brand.ttf'`. `loadFont` returns `void`, so when `App::loadTheme`'s loader cannot register a font (the file is rejected, or `wb::text` is not the Context's font provider), it only logs the Warning ("the font file '<path>' was rejected", "fonts need a loader: '<path>' is not loaded"): `ThemeFile::diagnostics()` and `onDiagnostics` do not see it. The warnings `ThemeFile` produces itself (an unreadable font file, a changed font file, no `loadFont` at all) are in `diagnostics()`. A `loadFont` that throws gives an Error, and the theme is not applied. Follow-up: have `loadFont` return a Warning that `ThemeFile` adds to the parse's diagnostics.
+
+**Transitions.** `transition` is a time in seconds. When a widget's state changes, its style animates to the new style over the target rule's `transition` (colours and floats interpolate; the optional fields snap half-way). A part has its own `transition`. A theme change or a hot reload re-resolves without animating.
+
+## 5. Scoped themes
+
+`Context::setTheme` sets the theme for every window. `Widget::setTheme` scopes a theme to that widget and its descendants, so one panel can look different from the rest. The theme switcher puts the opposite theme on its right panel:
+
+```cpp
+ctx.setTheme(useDark ? dark : light);
+sampleRight->setTheme(useDark ? light : dark);
+```
+
+Both arguments can be a `ThemeFile::theme()`; the scoped widget then follows that file's reloads as well.
+
+## 6. Theme files
+
+A theme file is UTF-8 text with the extension `.wbtheme` (a leading byte order mark is skipped). Parse it from memory with `wb::parseTheme(source, options)`, or load it with hot reload through `wb::ThemeFile` or `App::loadTheme` (section 8). The example themes, `examples/theme_switcher/themes/dark.wbtheme`, `light.wbtheme` and `widgets.wbtheme`, are tested to resolve exactly like `themes::dark()` and `themes::light()` (plus two `Label` rules).
+
+A small complete file (this one regenerates every built-in rule from a new `primary`):
+
+```wbtheme
+@base dark;
+@tokens { primary: #E0457B; }
+Button.primary { color: $on-primary }
+```
+
+### Lexical rules
+
+- Whitespace is space, tab, CR and LF. Comments are `/* ... */` and `// ...` to the end of the line.
+- An identifier is `[A-Za-z_][A-Za-z0-9_-]*`.
+- A number is `-?[0-9]+(\.[0-9]+)?`: no exponent and no units (`12px` is an error). A percent is a number followed by `%`, and converts as `float(n) / 100.0f`, so `6%` is exactly `0.06f` and `12%` is `0.12f`. Numbers are parsed by hand and do not depend on the C locale.
+- A colour is `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` (any case), `white`, `black` or `transparent` (`#00000000`). These three names always lex as colours.
+- A string is `"..."` with the escapes `\"` and `\\` only.
+- `$name` refers to a token. A reference is accepted anywhere a literal of its type is, function arguments included.
+
+### Statements
+
+```
+@base dark | light | none;                  first statement of the root file only
+@tokens { name: value; ... }                known names set ThemeTokens; others are custom
+@import "relative/or/absolute.wbtheme";     inlined at this position
+@font "Family Name" "path.ttf";             registered through ThemeFileOptions::loadFont
+selector-list { property: value; ... }      the ';' before '}' is optional
+```
+
+**`@base`.** The tokens start from `themes::darkTokens()` (`dark`, `none` and no `@base`) or `themes::lightTokens()` (`light`). With `dark` or `light`, the built-in rules are generated by `themes::fromTokens` from the **final** tokens and placed before the file's own rules, so `@tokens { primary: #E0457B; }` recolours every built-in widget wherever the `@tokens` block sits. With `none` (or no `@base`) the theme has no built-in rules, only yours. An `@base` after another statement, or in an imported file, is an error.
+
+**`@tokens`.** The known names above set `ThemeTokens`. Their value types are fixed: colours for the palette, numbers for the number tokens and `font-family` a string, shadows `x y blur colour`, and `light: true;` or `light: false;`. Any other name is a custom token and keeps the type of its literal (colour, number, percent, string, shadow or identifier). A relative `mix(c, p%)` cannot be a token (give `mix` three arguments or use it in a rule). This is from the parser's tests:
+
+```wbtheme
+@tokens {
+    primary: #FF0000;
+    accent: $primary;
+    pad: 5;
+    radius-md: 9;
+    font-family: "Inter Display";
+    elevation-1: 0 2 4 #00000080;
+    light: true;
+    transition: 0.25;
+    soft: $elevation-1;
+}
+Button { background: $accent; padding: $pad; radius: $radius-md; shadow: $soft }
+```
+
+A `$name` must be defined **earlier**. Tokens form one scope in the inlined text order, across imports: anything defined before the point of use is visible, including the importer's tokens before an `@import`, but a token defined after the `@import` is not visible inside it. Every known token is defined from the start (with the base tokens' values).
+
+**`@import`.** The named file's text is inlined at that position. A relative path is resolved against the **importing** file's directory (`/` and `\` both separate; `X:` or a leading separator mark an absolute path), and `.` and `..` segments are normalised lexically, so `../common.wbtheme` from `t/a/one.wbtheme` is `t/common.wbtheme`. An import cycle, imports nested deeper than 16 files, more than 256 inlined files, an unreadable file and an `@import` with no file reader are errors.
+
+**`@font`.** Records the family and the font path (resolved like an import). The parser only records it; `ThemeFile` loads it.
+
+### Selectors
+
+`Type`, `.tag`, `Type.tag` and `*`, each optionally followed by `::part` and then any number of `:state`. A comma separates a selector list: the block applies to each selector. There are no descendant selectors (no spaces inside a selector), at most one tag, and the `::part` comes before the `:states`.
+
+```wbtheme
+Button.danger:hover:focus { radius: 7 }
+Checkbox::indicator:checked { radius: 2 }
+* { font-size: 13 }
+.muted { color: #888 }
+Checkbox, Radio::indicator:pressed, .x { radius: 3 }
+```
+
+An unknown state (`Button:hovered`) is an error. Specificity and ties are section 2's: `*` has specificity 0, ties go in file order.
+
+### Properties
+
+| Property | Value | Style field |
+|---|---|---|
+| `background`, `color`, `border-color` | a colour, `mix(c1, c2, p%)` and `alpha(c, p%)` (absolute), or `mix(c, p%)` (relative) | background / foreground / border (`backgroundMix` / `foregroundMix` / `borderMix` when relative) |
+| `border-width`, `radius`, `font-size` | number | borderWidth / radius / fontSize |
+| `transition` | number (seconds) | transitionSeconds |
+| `padding` | 1, 2 or 4 numbers in CSS order (top right bottom left; 2 numbers are vertical then horizontal) | padding (`Insets`) |
+| `shadow` | `none`, `x y blur colour`, or a shadow token | shadow / clearShadow |
+| `skin` | `none`, or `nine-slice(image("path"[, x, y, w, h]), slices)` with 1, 2 or 4 slice numbers in CSS order | skin / clearSkin (`region` from x y w h) |
+| `font-family` | string | fontFamily |
+| `focus-ring` | `none`, or `width offset colour` | focusRing (`none` is a transparent colour) |
+
+Padding forms:
+
+```wbtheme
+A { padding: 1 2 3 4 }
+B { padding: 6 12 }
+C { padding: 5 }
+D { padding: 2 0; }
+```
+
+Within one block a later declaration of the same property wins. The grammar has no arithmetic: the built-in `Panel` padding, `spacing-unit * 3`, is the literal `12` in `widgets.wbtheme` and does **not** follow `$spacing-unit`.
+
+### Diagnostics
+
+Every problem is a `ThemeDiagnostic {severity, file, line, column, message}`. Lines and columns are 1-based and columns count bytes (after a BOM). `format()` gives `<file>:<line>:<column>: error: <message>` (or `warning:`), and `<file>: error: <message>` for a problem with a whole file (line 0, such as an unreadable theme file). For example, this (from the parser's tests):
+
+```cpp
+wb::ThemeParseResult r = wb::parseTheme("A { radius: ; }\nB { radius: 2 }");
+// r.diagnostics[0].format() == "<memory>:1:13: error: expected a number"
+```
+
+- An **unknown property** is a Warning and the declaration is skipped.
+- Everything else is an **Error**: a syntax error, an unknown state, at-rule, token or `@base` value, a wrong value type or count, a relative mix in `@tokens`, an image without a resolver, an unreadable import or image, an import cycle.
+- After an Error the parser skips to the next `}` (or the end of the statement) and continues, so one run reports several problems. Inside `@tokens` it skips only the failed definition (to its `;`), so the later tokens are still defined; after an `@tokens` Error a reference to an undefined token is not reported again. A string's bad escape, control character or invalid UTF-8 is reported at that byte. It stops collecting after 50 diagnostics (the first Error is always kept).
+- Names quoted from the source in a message are cut to 64 bytes.
+- `ThemeParseResult::ok()` means no Error. A result that is not ok has **no theme**. Warnings do not stop a theme from loading.
+
+## 7. Images: skins, regions and SVG
+
+A **skin** draws a widget's background as a nine-slice from a texture:
+
+```wbtheme
+Button { skin: nine-slice(image("btn.png", 32, 0, 32, 32), 8) }
+Panel { skin: nine-slice(image("panel.png"), 1 2 3 4) }
+Panel.plain { skin: none }
+```
+
+`image("path")` names a PNG, JPEG or SVG file, resolved against the directory of the theme file that contains it. `image("path", x, y, w, h)` uses a sub-rectangle of the image in texture pixels (an atlas entry): the `region`. The slices are the border sizes in layout units, in CSS order (`1 2 3 4` is top 1, right 2, bottom 3, left 4). `skin: none` removes a skin from a more general rule.
+
+`decodeImage(bytes, svgScale)` decodes PNG, JPEG and SVG to straight-alpha sRGB RGBA8. An input is SVG when its first byte after an optional UTF-8 byte order mark and white space is `<` (with or without an XML declaration, comment or DOCTYPE); anything else is PNG or JPEG. Inside a theme file, SVGs are rasterised at **1 pixel per layout unit**; re-rasterising for the display scale is not done (Layer 3, with SDF text). For a sharper SVG, load it yourself with `loadImage(ctx, bytes, svgScale)`, whose `ImageAsset::size()` is in layout units, as the theme switcher does for its logo (`wb::sdl3::readFile` is declared in `<widgetbox/sdl3.hpp>`):
+
+```cpp
+if (std::optional<std::string> svg = wb::sdl3::readFile(dir + "/logo.svg"))
+    logo = wb::loadImage(ctx, std::as_bytes(std::span(*svg)), 2);
+```
+
+An `ImageAsset` owns its texture: destroy it before its `Context`.
+
+**The host loader.** `ThemeFileOptions::imageLoader` (`ImageLoader`: `std::optional<DecodedImage>(const std::string& path)`) replaces decoding for theme images. It gets the joined path, so a host can read images from its own packaging. Change detection still hashes each image path through `ThemeFileOptions::read`: if `read` cannot open a path your loader resolves, that image is not watched, and edits to it need `ThemeFile::reload()`.
+
+**Limits and trust.**
+
+- **A theme file can read any file the process can.** `@import`, `image()` and `@font` take absolute paths and `..` segments, so developer themes can share files across directories, and a diagnostic may quote up to 64 bytes of a file that is not a theme. Load only theme files you trust, or confine them: with `ThemeFileOptions::root` (or `ThemeParseOptions::root`) set to a directory, any joined path outside it, compared lexically after normalisation, is the Error "'<path>' is outside the theme root '<root>'" and is not read. Give the root in the same form as the theme path (both relative to one directory, or both absolute). Symbolic links are not resolved.
+- Only regular files are read: a directory, a FIFO or a device such as `/dev/zero` is "cannot read" (checked before opening, so nothing blocks). Each file is at most `ThemeFileOptions::maxFileBytes` (default 64 MiB, `wb::kDefaultMaxFileBytes`); a larger one is "cannot read" too. `readFileBytes` and `sdl3::readFile` stop reading at the cap.
+- Each image side is at most 16384 px and the area at most 64 M px. An SVG source is at most 1 MiB, and an SVG whose rasterising is estimated above about 0.6 s (at -O2 on a desktop) is refused. A larger, refused, empty or corrupt image gives no image; the theme then has the Error "cannot load image".
+- Decoding is bounded against the known pathological inputs (zlib bombs, SVG dash, flatten, crossing-edge and per-shape pass blow-ups, gradient-stop copies and oversized sources). The limits are listed at `decodeImage` in `image.hpp`.
+- **Theme images are expected to be trusted developer assets.** `ThemeFile` decodes them on the UI thread, so a slow or hostile image stalls the frame.
+- **Decode untrusted images off the UI thread.** `decodeImage` is safe on any thread: call it on a worker, then upload with `ImageAsset` (or `loadImage`) on the UI thread.
+- **Residual risk.** The SVG cost estimate is calibrated on one desktop at -O2, not proven, so an unknown pathological SVG may still take seconds or a few hundred MB, and a slow device scales every time up. A valid 64 M px PNG or JPEG takes seconds and over 1 GB. The vendored decoders (stb_image and nanosvg) are not fuzzed beyond the project's own runs.
+- Large SVGs fit below the PNG area limit (a full-size fill fits up to about 5000 x 5000 px). If a real asset needs more, raise `kMaxCost` in `src/core/image_decode.cpp`.
+
+## 8. Hot reload
+
+```cpp
+wb::ThemeFile& file = app.loadTheme("themes/dark.wbtheme");
+```
+
+`App::loadTheme` creates a `ThemeFile`, makes its theme the Context's theme, and keeps the file alive until `App::unloadTheme(file)` or the App's end. `unloadTheme` destroys the file (its poll timer and textures); if its theme was the Context's theme, the Context falls back to `themes::dark()`, so set another theme first to choose. With `watch` on (the default), saving the file, an import, an image or a font updates the running app, 0.25 to 0.5 s after the save. The ThemeFile does not use OS file notifications: a Context timer **polls the content** every `pollSeconds` (default 0.25), so it works the same on every desktop.
+
+**How a poll works.** `poll()` reads every file the last parse read (the root, its imports, its images and its fonts; after a failed parse, also the last good parse's files, so a fix to either the new import or the old one is seen) and hashes the bytes (FNV-1a 64; a missing file has its own value). A changed set is applied only once the **same** set has been seen on two consecutive polls (the stability rule), so a half-saved file is never applied, and the parse then uses exactly the bytes that poll read.
+
+**Caveats of the stability rule.**
+
+- A writer that **stalls** for longer than a poll interval leaves a half-written file looking stable. If that content parses, it is applied; the finished file is applied by the polls after it.
+- A file that the new parse reads for the **first time** (for instance a newly added `@import` or image) is read at that moment and is not stability-checked: if it is half-written, the parse may fail (the previous theme is kept) or apply it, and its next stable content is applied by later polls.
+- Saving by writing to a temporary file and renaming it avoids both.
+
+**Cost.** Each poll reads and hashes every watched file: about 1 to 2 ms per MB on a desktop with the files cached (more on a slow disk), and it holds the bytes only on a poll that may parse. With large images or fonts, set `watch = false` (and call `reload()` on demand) or a larger `pollSeconds`. The poll timer also wakes the standalone loop, which is acceptable for a development feature.
+
+**Errors.** A failed parse (any Error) keeps the previous theme, sets `ok()` false and reports through `diagnostics()` and `onDiagnostics`, once per distinct content: polling the same broken content again does not call it again. If the very first parse fails, the theme holds `themes::dark()`'s content, so the app runs while the file is fixed. `App::loadTheme` also logs the diagnostics through SDL (`SDL_LogError` for an Error, `SDL_LogWarn` for a Warning, as `ThemeDiagnostic::format()`) each time `onDiagnostics` would fire (so once per distinct content), then calls your `onDiagnostics` if you set one. The theme switcher shows the first diagnostic in a status label:
+
+```cpp
+std::string statusText(const wb::ThemeFile& dark, const wb::ThemeFile& light) {
+    for (const wb::ThemeFile* f : {&dark, &light})
+        if (!f->diagnostics().empty()) return f->diagnostics().front().format();
+    return "Theme files OK - edit themes/*.wbtheme to restyle live";
+}
+```
+
+A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in place with `Theme::assign`, so `ctx.setTheme(file.theme())` and any scoped `setTheme` follow the file. Skin textures replaced by a reload are destroyed only during the next `Context::update()`, which also re-resolves every widget before anything paints again, so no frame, painted or prepared, draws a destroyed texture.
+
+**Phones.** There is no hot reload on Android and iOS: `App::loadTheme` forces `watch` off when `mobile()`. `App::loadTheme` reads files through `sdl3::readFile` (`SDL_IOFromFile`, capped at `maxFileBytes`), which reads Android APK assets and iOS bundle resources by relative path, and the theme paths are normalised lexically because Android assets reject `.` and `..` segments. Getting the theme files and images into the APK or app bundle is the app's job (packaging them is Layer 4). The mobile loading path is not yet exercised on a device by the project's smoke tests; treat it as unverified until your app has run it.
+
+## 9. ThemeFile lifetime rules
+
+- `ThemeFile::theme()` returns one `std::shared_ptr<Theme>` for the ThemeFile's whole life.
+- **Destroy a ThemeFile before its Context**, and render no frame afterwards while widgets still use its theme: the theme then names destroyed textures, which draw nothing. A ThemeFile owns the textures its skins use. `wb::App` destroys its ThemeFiles right before its Context, so a `ThemeFile&` from `App::loadTheme` is valid until `App::unloadTheme` destroys it or the App is destroyed. A widget scoped with `Widget::setTheme(file.theme())` must get another theme before `unloadTheme`.
+- A ThemeFile may be destroyed from its own `reloaded` slots and from `onDiagnostics`. The other callbacks (`read`, `imageLoader`, `loadFont`) must not destroy it or call `reload()` or `poll()`.
+- UI thread only. `parseTheme` itself touches no Context and no files except through its `read` and `resolveImage` options.

@@ -91,6 +91,27 @@ for (int i = 0; i < 100; ++i) list.add<wb::Label>("Row " + std::to_string(i));
 
 Popups, the Dropdown's list and tooltips live in each window's overlay (`Window::overlay()`), above the root. A `wb::Popup` opens next to an anchor (`popup.open(anchor, wb::Placement::Below)`), flips to the other side when it does not fit, and closes on `close()`, a press outside, Escape, Back or gamepad B. A tooltip is one call: `button.setTooltip("Saves the file")` shows it after the pointer rests on the widget. Popups and tooltips stay inside their window: they are clamped into it and never become OS windows of their own, so a popup near the edge of a small window is shortened or moved rather than drawn outside it.
 
+## Theming
+
+Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:
+
+```wbtheme
+// themes/brand.wbtheme
+@base dark;
+@tokens { primary: #E0457B; radius-sm: 8; }
+Button.primary { color: $on-primary }
+Button:hover { background: mix(white, 8%) }
+Panel.frame { border-color: alpha($primary, 50%) }
+Label.muted { color: $text-muted }
+TextField:focus { border-color: $primary }
+```
+
+```cpp
+app.loadTheme("themes/brand.wbtheme");  // logs problems, keeps the last good theme, reloads on save
+```
+
+`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. Skins (nine-slice PNG, JPEG or SVG images), fonts, imports and scoped themes are covered in the [theming guide](docs/guides/theming.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
+
 ## Phones
 
 The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Android is verified on an API 33 emulator; iOS is built and run only by CI and is not yet verified. Requirements:
@@ -170,7 +191,7 @@ Options:
 
 ### Downloads and offline builds
 
-Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB), and, with the SDL3 backend, SDL3 3.4.18 (about 15.6 MB). Inter is vendored in `third_party/inter/`, so it is never downloaded. The tests also fetch doctest and a Hebrew test font.
+Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB), and, with the SDL3 backend, SDL3 3.4.18 (about 15.6 MB). Inter is vendored in `third_party/inter/`, and the image decoders stb_image and nanosvg in `third_party/stb/` and `third_party/nanosvg/`, so they are never downloaded. The tests also fetch doctest and a Hebrew test font.
 
 To configure offline, point FetchContent at local copies of the extracted sources:
 
@@ -207,7 +228,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
 - A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.
 - `WIDGETBOX_INSTALL=OFF` generates no install rules. That is the default when WidgetBox is not the top-level project.
-- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
+- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), `nanosvg-LICENSE.txt` (nanosvg), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
 
 ## Compiler minimums (C++26 mode)
 
@@ -224,6 +245,8 @@ CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clan
 - Inter 4.1 (embedded font, vendored in `third_party/inter/`): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
 - HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
 - SDL3 3.4.18: zlib license.
+- stb_image 2.30: public domain (or MIT), `third_party/stb/stb_image.h`. WidgetBox uses it under the public-domain alternative.
+- nanosvg: zlib licence, see `third_party/nanosvg/LICENSE.txt`.
 - FreeType: Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 
 ## License
