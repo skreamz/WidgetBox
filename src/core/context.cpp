@@ -357,28 +357,33 @@ void Context::setTheme(std::shared_ptr<const Theme> t) {
 }
 
 // Two rounds. Round 1, every window: layout if dirty, then auto-close, then the afterLayout()
-// hooks. Round 2, only the windows that are layout-dirty or have pending afterLayout() requests
-// after round 1's hooks (a view that bound rows in afterLayout and invalidated itself): layout
-// if dirty, auto-close, then the requests made by round-1 hooks or round-2 arranges. Requests
-// made by round-2 hooks wait for the next update, which bounds the work per update.
+// hooks. Round 2, the windows (a fresh list, so windows the hooks created count; windows whose
+// destruction they queued do not) that are layout-dirty or have pending afterLayout() requests
+// after round 1's hooks (a view that bound rows in afterLayout and invalidated itself): their
+// styles are brought up to date with no time passing (updateStyleTree with dt 0: a state set by
+// a hook, such as a bound row's Checked, resolves now and starts its transition as the next
+// frame would have, and a style that changes the layout invalidates it), then layout if dirty,
+// auto-close, then the requests made by round-1 hooks or round-2 arranges. Requests made by
+// round-2 hooks wait for the next update, which bounds the work per update.
 //
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again is laid
 // out in round 2 (or, in round 2, on the next update). The roots are arranged directly (their
 // children through arrangeCached, so a round-2 layout re-lays out only the invalidated paths). A
-// change of the font provider's fontsGeneration() (FontSystem::addFont) re-lays out every
-// window. The overlay is arranged after the root, so popups read their anchors' new rects.
-// Arrange runs no user code: popups that must auto-close are only marked there, and closed
-// here, after every window of the round is arranged (their `closed` handlers run in this
-// dispatch scope). A throwing hook propagates: the hooks after it in its round are dropped and
-// round 2 does not run.
+// change of the font provider's fontsGeneration() (FontSystem::addFont), checked before each
+// round, re-lays out every window. The overlay is arranged after the root, so popups read their
+// anchors' new rects. Arrange runs no user code: popups that must auto-close are only marked
+// there, and closed here, after every window of the round is arranged (their `closed` handlers
+// run in this dispatch scope). A throwing hook propagates: the hooks after it in its round are
+// dropped and round 2 does not run.
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
-    auto wins = windowPtrs_;
-    if (fonts_.get() != layoutFonts_ || fonts_->fontsGeneration() != layoutFontsGeneration_) {
+    // Window destruction is deferred by the guard, so every window listed stays alive.
+    auto checkFonts = [&] {
+        if (fonts_.get() == layoutFonts_ && fonts_->fontsGeneration() == layoutFontsGeneration_) return;
         layoutFonts_ = fonts_.get();
         layoutFontsGeneration_ = fonts_->fontsGeneration();
-        for (Window* w : wins) w->bumpLayoutEpoch();
-    }
+        for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    };
     auto round = [&](const std::vector<Window*>& ws) {
         for (Window* w : ws) {
             if (!w->layoutDirty_) continue;
@@ -387,9 +392,8 @@ void Context::layoutWindows() {
             w->overlayPtr_->arrange(w->contentRect());
             requestRedraw();
         }
-        // Window destruction is deferred by the guard, so every w is alive. Entries are taken
-        // one at a time because a handler may hide or remove another marked popup (which
-        // purges it).
+        // Entries are taken one at a time because a handler may hide or remove another marked
+        // popup (which purges it).
         for (Window* w : ws) {
             while (!w->autoClose_.empty()) {
                 Popup* p = w->autoClose_.front();
@@ -407,14 +411,22 @@ void Context::layoutWindows() {
                 if (!x->dying_ && !removalPending(*x)) x->afterLayout();
         }
     };
-    round(wins);
-    // A window whose destruction a round-1 hook queued is left to it.
+    checkFonts();
+    round(std::vector<Window*>(windowPtrs_));  // a copy: a hook may create a window
+    checkFonts();
     std::vector<Window*> again;
-    for (Window* w : wins)
+    for (Window* w : windowPtrs_)
         if ((w->layoutDirty_ || !w->afterLayout_.empty()) &&
             std::find(pendingWindows_.begin(), pendingWindows_.end(), w) == pendingWindows_.end())
             again.push_back(w);
-    if (!again.empty()) round(again);
+    if (again.empty()) return;
+    bool animating = false;
+    for (Window* w : again) {
+        animating |= Widget::updateStyleTree(*w->rootPtr_, 0.f);
+        animating |= Widget::updateStyleTree(*w->overlayPtr_, 0.f);
+    }
+    if (animating) requestRedraw();
+    round(again);
 }
 
 void Context::setUserScale(float s) {

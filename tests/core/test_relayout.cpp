@@ -14,6 +14,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -23,6 +24,7 @@ namespace {
 struct Leaf : wb::Widget {
     wb::Size size{20, 10};
     int measures = 0, arranges = 0;
+    int* arrangeLog = nullptr;  // also counted here (outlives the leaf)
     Leaf() = default;
     explicit Leaf(wb::Size s) : size(s) {}
     wb::Size measure(wb::Size) override {
@@ -31,6 +33,7 @@ struct Leaf : wb::Widget {
     }
     void arrange(wb::Rect r) override {
         ++arranges;
+        if (arrangeLog) ++*arrangeLog;
         Widget::arrange(r);
     }
     void set(wb::Size s) {
@@ -465,17 +468,107 @@ TEST_CASE("a throwing afterLayout propagates and its window is laid out on the n
     CHECK(l.bounds().h == doctest::Approx(40));
 }
 
-TEST_CASE("a window destroyed from an afterLayout that invalidated it is safe") {
+TEST_CASE("a window destroyed from afterLayout is not laid out in the second round") {
     wb::Context ctx;
     wb::Window& win = ctx.createWindow({.size = {200, 200}});
     Leaf& l = win.root().add<Leaf>();
     ctx.update(0);
+    int arranged = 0;
+    l.arrangeLog = &arranged;
     l.after = [&](Leaf& self) {
-        self.set({20, 40});
+        self.set({20, 40});  // would be laid out in round 2
         ctx.destroyWindow(win);
     };
-    l.reset();
     l.ask();
     ctx.update(0);
     CHECK(ctx.windows().empty());
+    CHECK(arranged == 0);
+}
+
+TEST_CASE("a window created from afterLayout is laid out in the same update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    Leaf& l = win.root().add<Leaf>();
+    ctx.update(0);
+    Leaf* inNew = nullptr;
+    l.after = [&](Leaf&) {
+        wb::Window& w2 = ctx.createWindow({.size = {100, 100}});
+        inNew = &w2.root().add<Leaf>(wb::Size{30, 15});
+    };
+    l.ask();
+    ctx.update(0);
+    REQUIRE(inNew != nullptr);
+    CHECK(inNew->arranges == 1);
+    CHECK(inNew->bounds().w > 0);
+}
+
+TEST_CASE("a fonts generation change made in afterLayout re-lays out in the same update") {
+    wb::Context ctx;
+    auto fontOwner = std::make_unique<CountingFont>();
+    CountingFont& font = *fontOwner;
+    ctx.setFontProvider(std::move(fontOwner));
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& col = win.root().add<wb::Column>();
+    col.add<wb::Label>("alpha");
+    Leaf& l = col.add<Leaf>();
+    ctx.update(0);
+    font.measured.clear();
+    l.after = [&](Leaf&) { font.generation = 9; };
+    l.ask();
+    ctx.update(0);
+    CHECK(font.measured.count("alpha") == 1);
+    font.measured.clear();
+    ctx.update(0);
+    CHECK(font.measured.empty());
+}
+
+// Sets Checked from afterLayout and invalidates (as a view binding a selected row), and measures
+// its style's padding.
+struct CheckProbe : wb::Widget {
+    void ask() { requestAfterLayout(); }
+    wb::Size measure(wb::Size) override {
+        return {20 + style().padding.left + style().padding.right, 10};
+    }
+    void afterLayout() override {
+        setCheckedState(true);
+        invalidateLayout();
+    }
+};
+
+TEST_CASE("a state set from afterLayout is styled before the second round and the paint") {
+    wb::Context ctx;
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Widget"}, {.background = wb::Color{10, 0, 0, 255}});
+    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}, .padding = wb::Insets{8, 0, 8, 0}});
+    ctx.setTheme(t);
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& col = win.root().add<wb::Column>();
+    auto& probe = col.add<CheckProbe>();
+    probe.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(probe.style().background.r == 10);
+    probe.ask();
+    ctx.update(0);
+    CHECK(probe.style().background.r == 200);
+    CHECK(probe.bounds().w == doctest::Approx(36));  // round 2 measured the checked padding
+}
+
+TEST_CASE("a transition started from afterLayout runs as one started on the next frame") {
+    wb::Context ctx;
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Widget"}, {.background = wb::Color{0, 0, 0, 255}, .transitionSeconds = 1.0f});
+    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}});
+    ctx.setTheme(t);
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& probe = win.root().add<CheckProbe>();
+    ctx.update(0);
+    probe.ask();
+    ctx.update(0);
+    CHECK(probe.style().background.r == 0);  // no time has passed: the transition starts
+    wb::test::clearRedraw(ctx);
+    ctx.update(0.5);
+    CHECK(probe.style().background.r == 100);
+    CHECK(ctx.needsRedraw());
+    ctx.update(0.6);
+    CHECK(probe.style().background.r == 200);
 }

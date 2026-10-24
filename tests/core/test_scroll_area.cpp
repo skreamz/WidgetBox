@@ -1359,3 +1359,42 @@ TEST_CASE("a scroll area that does not translate re-places its content on a whee
         CHECK(f.sa.scrollOffset().y == doctest::Approx(48 * static_cast<float>(i)));
     }
 }
+
+TEST_CASE("a scroll area that does not translate lays out for a popup anchored inside") {
+    VirtualFixture f;
+    f.sa.translates = false;
+    std::vector<wb::Button*> bs;
+    for (int i = 0; i < 4; ++i) {
+        auto& b = f.sa.add<wb::Button>("b" + std::to_string(i));
+        b.layout().preferred.h = 40;
+        bs.push_back(&b);
+    }
+    auto& pop = f.win.overlay().add<wb::Popup>();
+    pop.add<wb::Label>("tip");
+    f.ctx.update(0);
+    pop.open(*bs[1]);
+    f.ctx.update(0);
+    REQUIRE(pop.isOpen());
+    const int before = f.sa.places;
+    wheel(f.ctx, f.win, {195, 90}, {0, -1});  // b1 at -8..32
+    CHECK(f.sa.places == before + 2);         // placed at once, then by the layout pass
+    CHECK(pop.isOpen());
+    CHECK(pop.bounds().y == doctest::Approx(32 + 4));  // it followed its anchor
+}
+
+TEST_CASE("hover follows content that a scroll area places again on a wheel") {
+    VirtualFixture f;
+    f.sa.translates = false;
+    std::vector<wb::Button*> bs;
+    for (int i = 0; i < 4; ++i) {
+        auto& b = f.sa.add<wb::Button>("b" + std::to_string(i));
+        b.layout().preferred.h = 40;
+        bs.push_back(&b);
+    }
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Move, {50, 20});
+    CHECK((bs[0]->state() & wb::Hovered) != 0);
+    wheel(f.ctx, f.win, {50, 20}, {0, -1});  // offset 48: y 20 is content 68, in b1
+    CHECK((bs[0]->state() & wb::Hovered) == 0);
+    CHECK((bs[1]->state() & wb::Hovered) != 0);
+}
