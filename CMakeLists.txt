@@ -35,6 +35,10 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/image_decode.cpp
   src/core/mono_test_font.cpp
   src/core/text_layout.cpp
+  src/core/text_cache.cpp
+  src/core/shortcut.cpp
+  src/core/command.cpp
+  src/core/undo.cpp
   src/core/toggles.cpp
   src/core/range_widgets.cpp
   src/core/scroll_area.cpp

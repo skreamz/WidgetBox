@@ -1,0 +1,39 @@
+// The editor dark theme: themes::editorDarkTokens() (denser: 12 px type, small radii and padding),
+// then every built-in rule from widgets.wbtheme.
+@tokens {
+  background: #16171B;
+  surface: #1F2127;
+  surface-raised: #2A2D35;
+  primary: #4C8DFF;
+  on-primary: #FFFFFF;
+  text: #E8EAEF;
+  text-muted: #9AA0AB;
+  border: #363A44;
+  focus-ring: #7FB0FF;
+  danger: #F2545B;
+  success: #3FB950;
+  warning: #D29922;
+  scrim: #00000080;
+  radius-sm: 3;
+  radius-md: 4;
+  radius-lg: 6;
+  spacing-unit: 3;
+  control-pad-x: 8;
+  control-pad-y: 3;
+  item-pad-x: 6;
+  item-pad-y: 2;
+  panel-pad: 6;
+  border-width: 1;
+  font-size: 12;
+  font-family: "Inter";
+  elevation-1: 0 1 3 #00000059;
+  elevation-2: 0 4 12 #00000066;
+  transition: 0.08;
+  light: false;
+  // Hover lightens 6% toward white; press moves 12% toward white.
+  hover-tint: white;
+  hover-amount: 6%;
+  press-tint: white;
+  press-amount: 12%;
+}
+@import "widgets.wbtheme";

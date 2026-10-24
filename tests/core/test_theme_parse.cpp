@@ -836,3 +836,46 @@ TEST_CASE("an error inside @tokens skips only that definition") {
     // Without an @tokens error, an unknown token is still an error.
     CHECK(errorCount(wb::parseTheme("A { color: $nope }")) == 1);
 }
+
+TEST_CASE("@base editor-dark starts from the editor tokens") {
+    auto r = wb::parseTheme("@base editor-dark;");
+    REQUIRE(r.ok());
+    CHECK(r.theme->tokens().fontSize == 12);
+    CHECK(r.theme->resolve("Button", "", 0).padding == wb::Insets{8, 3, 8, 3});
+    auto l = wb::parseTheme("@base editor-light;");
+    REQUIRE(l.ok());
+    CHECK(l.theme->tokens().isLight);
+    CHECK(l.theme->tokens().panelPad == 6);
+    checkSameStyles(*l.theme, *wb::themes::editorLight(), "Button");
+    checkSameStyles(*r.theme, *wb::themes::editorDark(), "Panel");
+}
+
+TEST_CASE("the density tokens are known names") {
+    auto r = wb::parseTheme("@tokens { control-pad-x: 9; control-pad-y: 2; item-pad-x: 3; item-pad-y: 4; "
+                            "panel-pad: 5; success: #00FF00; warning: #FFFF00; scrim: #00000080; }");
+    REQUIRE(r.ok());
+    const auto& k = r.theme->tokens();
+    CHECK(k.controlPadX == 9);
+    CHECK(k.controlPadY == 2);
+    CHECK(k.itemPadX == 3);
+    CHECK(k.itemPadY == 4);
+    CHECK(k.panelPad == 5);
+    CHECK(k.palette.success == wb::Color::fromHex(0x00FF00FF));
+    CHECK(k.palette.warning == wb::Color::fromHex(0xFFFF00FF));
+    CHECK(k.palette.scrim == wb::Color::fromHex(0x00000080));
+}
+
+TEST_CASE("a density or palette token of the wrong type is an error") {
+    auto r = wb::parseTheme("@tokens { success: 5; }");
+    CHECK_FALSE(r.ok());
+    CHECK(hasErrorContaining(r, "token 'success' must be a colour"));
+    auto p = wb::parseTheme("@tokens { control-pad-y: #fff; }");
+    CHECK_FALSE(p.ok());
+    CHECK(hasErrorContaining(p, "token 'control-pad-y' must be a number"));
+}
+
+TEST_CASE("an unknown @base editor is an error") {
+    auto r = wb::parseTheme("@base editor;");
+    CHECK_FALSE(r.ok());
+    CHECK(hasErrorContaining(r, "editor-dark, editor-light or none after @base"));
+}

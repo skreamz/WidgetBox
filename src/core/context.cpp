@@ -26,7 +26,7 @@ public:
     void arrange(Rect r) override {
         Widget::arrange(r);
         for (auto& c : children())
-            if (c->visible()) c->arrange(r);
+            if (c->visible()) c->arrangeCached(r);
     }
     std::string_view typeName() const override { return "Window"; }
     Role role() const override { return Role::Window; }
@@ -37,6 +37,7 @@ Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
     : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
       detached_(desc.detached), title_(desc.title), overlay_(detail::makeOverlay()),
       root_(std::make_unique<RootWidget>()) {
+    layoutEpoch_ = ctx.nextLayoutEpoch_++;
     overlayPtr_ = overlay_.get();
     overlay_->setWindow(this);
     rootPtr_ = root_.get();
@@ -46,6 +47,13 @@ Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
 }
 
 Window::~Window() = default;
+
+void Window::bumpLayoutEpoch() {
+    layoutEpoch_ = ctx_->nextLayoutEpoch_++;
+    layoutDirty_ = true;
+    hoverDirty_ = true;
+    ctx_->requestRedraw();
+}
 
 Size Window::layoutSize() const {
     const float us = ctx_->userScale();
@@ -126,15 +134,21 @@ void Window::setDpiScale(float s) {
     if (!validScale(s) || s == dpi_) return;
     dpi_ = s;
     ctx_->discardPreparedFrame();
-    rootPtr_->invalidateLayout();
+    bumpLayoutEpoch();
 }
 
-Context::Context() { registerBuiltinTextures(); }
+Context::Context() : layoutFonts_(fonts_.get()), layoutFontsGeneration_(fonts_->fontsGeneration()) {
+    registerBuiltinTextures();
+}
 
 void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
     discardPreparedFrame();  // its glyph atlases may die with the old provider
+    textCache_.clear();  // its runs may refer to the old provider's glyph atlases
     fonts_ = f ? std::move(f) : std::make_unique<MonoTestFont>();
-    for (Window* w : windowPtrs_) w->rootPtr_->invalidateLayout();  // text measures differently
+    // Text measures differently. Recorded here: an address may be reused.
+    layoutFonts_ = fonts_.get();
+    layoutFontsGeneration_ = fonts_->fontsGeneration();
+    for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
     requestRedraw();
 }
 
@@ -336,19 +350,26 @@ void Context::setTheme(std::shared_ptr<const Theme> t) {
     for (Window* w : windowPtrs_) {
         Widget::snapStyleTree(*w->rootPtr_);
         Widget::snapStyleTree(*w->overlayPtr_);
-        w->rootPtr_->invalidateLayout();
+        w->bumpLayoutEpoch();
     }
     requestRedraw();
 }
 
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again
-// is simply laid out on the next update. The overlay is arranged after the root, so popups read
-// their anchors' new rects. Arrange runs no user code: popups that must auto-close are only
+// is simply laid out on the next update. The roots are arranged directly (their children through
+// arrangeCached). A change of the font provider's fontsGeneration() (FontSystem::addFont) re-lays
+// out every window. The overlay is arranged after the root, so popups read their anchors' new
+// rects. Arrange runs no user code: popups that must auto-close are only
 // marked there, and closed here, after every window is arranged (their `closed` handlers run in
 // this dispatch scope, and whatever they invalidate is laid out on the next update).
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     auto wins = windowPtrs_;
+    if (fonts_.get() != layoutFonts_ || fonts_->fontsGeneration() != layoutFontsGeneration_) {
+        layoutFonts_ = fonts_.get();
+        layoutFontsGeneration_ = fonts_->fontsGeneration();
+        for (Window* w : wins) w->bumpLayoutEpoch();
+    }
     for (Window* w : wins) {
         if (!w->layoutDirty_) continue;
         w->layoutDirty_ = false;
@@ -382,27 +403,32 @@ void Context::setUserScale(float s) {
     // The resting mouse stays at the same platform point, which is a different layout point.
     for (Window* w : windowPtrs_)
         if (w->hoverPos_) w->hoverPos_->pos = w->hoverPos_->pos * (userScale_ / s);
+    const bool changed = s != userScale_;
     userScale_ = s;
-    for (Window* w : windowPtrs_) w->rootPtr_->invalidateLayout();
+    for (Window* w : windowPtrs_) {
+        if (changed) w->bumpLayoutEpoch();
+        else w->rootPtr_->invalidateLayout();
+    }
     requestRedraw();
 }
 
 void Context::deferRemove(Widget& w) {
-    if (std::find(pendingWidgets_.begin(), pendingWidgets_.end(), &w) == pendingWidgets_.end())
-        pendingWidgets_.push_back(&w);
+    if (w.pendingRemoval_) return;
+    w.pendingRemoval_ = true;
+    pendingWidgets_.push_back(&w);
 }
 
 // Called from ~Widget so neither the pending list nor the window's pointer state holds a
 // dangling pointer.
 void Context::forget(Widget& w) {
-    std::erase(pendingWidgets_, &w);
+    if (w.pendingRemoval_) std::erase(pendingWidgets_, &w);
     if (w.window_) w.window_->onSubtreeUnavailable(w, true);
 }
 
+// O(depth): each queued widget carries its own flag.
 bool Context::removalPending(const Widget& w) const {
     for (const Widget* x = &w; x; x = x->parent_)
-        if (std::find(pendingWidgets_.begin(), pendingWidgets_.end(), x) != pendingWidgets_.end())
-            return true;
+        if (x->pendingRemoval_) return true;
     return false;
 }
 
@@ -416,6 +442,9 @@ void Context::flushDeferred() {
         if (!pendingWidgets_.empty()) {
             Widget* w = pendingWidgets_.front();
             pendingWidgets_.erase(pendingWidgets_.begin());
+            // Cleared also on a widget already dying in an ancestor's teardown, whose own
+            // removal is moot.
+            w->pendingRemoval_ = false;
             if (!w->dying_) w->removeNow();
         } else {
             Window* w = pendingWindows_.front();

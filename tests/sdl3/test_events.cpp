@@ -188,7 +188,7 @@ TEST_CASE("keys map by keycode with modifiers, unknown keys are kept") {
   CHECK(kk->key == Key::Enter);
   CHECK(!kk->down);
 
-  auto f5 = sdl3::translateEvent(keyEvent(SDLK_F5, SDL_KMOD_NONE, true, true), lookup);
+  auto f5 = sdl3::translateEvent(keyEvent(SDLK_F13, SDL_KMOD_NONE, true, true), lookup);
   const auto* kf = std::get_if<KeyEvent>(&f5->event);
   REQUIRE(kf != nullptr);
   CHECK(kf->key == Key::Unknown);
@@ -548,4 +548,20 @@ TEST_CASE("GAMEPAD_ADDED for a missing joystick is ignored") {
   CHECK(p.processEvent(ctx, e));
   e.type = SDL_EVENT_GAMEPAD_REMOVED;
   CHECK(p.processEvent(ctx, e));
+}
+
+TEST_CASE("sdl3: keyFromSdl maps letters, digits, function keys and punctuation") {
+  CHECK(sdl3::keyFromSdl(SDLK_B) == Key::B);
+  CHECK(sdl3::keyFromSdl(SDLK_Y) == Key::Y);
+  CHECK(sdl3::keyFromSdl(SDLK_0) == Key::Num0);
+  CHECK(sdl3::keyFromSdl(SDLK_9) == Key::Num9);
+  CHECK(sdl3::keyFromSdl(SDLK_F1) == Key::F1);
+  CHECK(sdl3::keyFromSdl(SDLK_F12) == Key::F12);
+  CHECK(sdl3::keyFromSdl(SDLK_F13) == Key::Unknown);
+  CHECK(sdl3::keyFromSdl(SDLK_MINUS) == Key::Minus);
+  CHECK(sdl3::keyFromSdl(SDLK_GRAVE) == Key::Grave);
+  CHECK(sdl3::keyFromSdl(SDLK_INSERT) == Key::Insert);
+  CHECK(sdl3::keyFromSdl(SDLK_APPLICATION) == Key::Menu);
+  CHECK(sdl3::keyFromSdl(SDLK_A) == Key::A);
+  CHECK(sdl3::keyFromSdl(SDLK_AC_BACK) == Key::Back);
 }

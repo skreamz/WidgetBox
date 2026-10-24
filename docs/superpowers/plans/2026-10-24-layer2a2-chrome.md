@@ -18,6 +18,8 @@
 - Everything in 2a-1's Global Constraints, verbatim: the C++26 subset and the iOS 15 bans (no `std::filesystem`, `std::format`, float `from_chars`/`to_chars`, `atomic::wait`, `barrier`/`latch`, `expected`), MIT and no new dependency, no OS calls in core, ASCII public headers, `-Werror`, single-threaded UI with safe removal from any handler, doctest with no `;` in test names, `RESOURCE_LOCK gpu` for GPU tests, Android only through `cmake -DJOB=android -P tools/ci/run.cmake`, layout units, counted (not timed) performance tests.
 - **Theme rules:** every task that adds built-in rules adds them, in the same task, to `src/core/themes_builtin.cpp` (in `addRules`), to `examples/theme_switcher/themes/widgets.wbtheme` (same order, tokens as `$name`) and every new (type, tag, part) triple to `kBuiltinTriples` in `tests/core/test_theme_file_examples.cpp`. The golden tests derive triples from `Theme::selectors()` and fail otherwise. Rules below use `highlight = alpha(primary, 0x33)` (`alpha($primary, 20%)` in the file), `hoverMix`/`pressMix` as in `addRules`, and the 2a-1 tokens.
 - New widgets follow Layer 1's patterns: parts for composite looks (no raw pointers to children the user can remove), `ColorMix` state tints, `ScopedConnection` members for every cross-object link, auto-close marked during arrange and run after it, `inkBounds()` for anything drawn outside bounds, `holdsCapture()` before acting on a release, `focusChanged()` for internal focus bookkeeping, timers cancelled on hide and in the destructor.
+- **Layout rule (2a-1 Task 2):** every new container (Menu list, MenuBar, Toolbar, Dialog card, ToastStack, Splitter) places its children with `measureCached`/`arrangeCached`; only `Popup::place` and the window roots call `measure`/`arrange` directly. Task 8 re-runs 2a-1 Task 2's grep.
+- **Target:** whether these widgets go in `widgetbox::core` or a `widgetbox::editor` target is decided at 2a-2's preflight (2a-1 sits in `widgetbox::core`, amending OD §6.1 for foundations only).
 - Builds: `build` (GCC), `build-clang`, `build-text-asan` (ASan).
 
 ## Review Focus
@@ -26,7 +28,7 @@
 2. **A right-click while a context menu is already open.** The second menu opens at once at the new point, not after a second click. Test: Task 3, "a right click outside an open context menu opens the next one at once".
 3. **A dialog opened while a dropdown or menu is open, or a toast arriving under a dialog.** Popups below the dialog close; the dialog's own dropdowns work; the toast's close part still works. Tests: Task 6, "popups open before the dialog close when it opens" and "a dropdown inside a dialog opens above it and works"; Task 7, "a toast posted while a dialog is open is shown above it and its close part works".
 4. **The window shrinks below the splitter's minimum pane sizes, or a menu is taller than the window.** Panes clamp without negative sizes; the menu scrolls inside the window. Tests: Task 5, "a splitter narrower than its minimums gives no pane a negative size"; Task 2, "a menu taller than the window scrolls".
-5. **A typing user hits a menu mnemonic or an Alt shortcut inside a text field.** Plain letters type (2a-1 rule); Alt+letter opens the menu bar menu only when no binding or widget took it. Test: Task 3, "Alt plus a mnemonic opens that menu with its first item focused".
+5. **A typing user hits a menu mnemonic or an Alt shortcut inside a text field.** Plain letters type (2a-1 rule); Alt+letter opens the menu bar menu only when no binding or widget took it (the mnemonics are `Fallback` bindings, so an application Alt+F command wins). Tests: Task 3, "Alt plus a mnemonic opens that menu with its first item focused" and "an application Alt+F command beats the File mnemonic".
 
 ---
 
@@ -45,17 +47,17 @@
   - `Popup::setPassThrough(Widget*)`: a Down inside that widget's visible bounds neither dismisses nor is consumed.
   - `Popup::openAt(anchor, point)`: the top-left at `point` (window layout units); flips left (right edge at `point.x`) or up (bottom edge at `point.y`) when it does not fit, then clamps. The point stays fixed while open; the anchor still supplies the theme, focus return and auto-close.
 - **Menus.**
-  - Items are `MenuItem`s, built by the Menu, never by user code. A command item follows its command's label, shortcut, enabled, checked, group and icon through `changed`; on `removed` it disables itself and keeps its last text. An action item has a label, a function and an optional shortcut shown (not bound).
+  - Items are `MenuItem`s, built by the Menu, never by user code (a passkey: `MenuItem` has a public constructor taking `MenuItem::Passkey`, whose own constructor is private with `Menu` as a friend, so `insert<MenuItem>(i, Passkey{}, ...)` works inside `Menu` and `attach` stays private). A command item follows its command's label, shortcut, enabled, checked, group and icon through `changed`; on `removed` it disables itself and keeps its last text. An action item has a label, a function and an optional shortcut shown (not bound).
   - Before a menu opens, every bound command's `update()` runs.
   - Activating an item closes the whole chain (focus returns to the chain root's anchor), then triggers the command or action, inside the same dispatch scope.
   - Columns: check 16, icon 16 + 6 (only when an item of that menu has an icon), the label, 24 of gap, the shortcut text right-aligned, the submenu arrow 12. Separators are `Separator` widgets (no new rule).
   - Hover focuses the hovered enabled item (one highlight for mouse and keys). Hovering an item with a submenu opens it after 0.3 s (a Context timer, cancelled on hover change, close and destruction); hovering another item of the parent closes the open submenu at once. Press-drag-release selection is not in 2a (recorded below).
   - Keys (in `Menu::handleEvent`, bubbled from the focused item): Up/Down move between enabled items and wrap, Home/End, Right opens a submenu on its first item, Left in a submenu closes it and focuses the parent item, Enter/Space activate. Left on a root menu or Right on an item without a submenu emits `navigateOut(-1 or +1)` (the MenuBar switches menus). A letter key with no Ctrl or Super is a mnemonic: one match activates it (or opens its submenu), several matches move focus to the next of them.
-  - Labels: `&` marks the mnemonic, `&&` is a literal `&`. The mnemonic is underlined (1 unit, foreground colour) only while the menu shows mnemonics: opened from the keyboard, and not in Apple modifier mode.
+  - Labels: the markup (`&` marks the mnemonic, `&&` is a literal `&`) is defined in 2a-1 Task 5 (`Command::label()`, `Command::plainLabel()`). The mnemonic is underlined (1 unit, foreground colour) only while the menu shows mnemonics: opened from the keyboard, and not in Apple modifier mode.
   - While focus is inside an open Menu, no key binding fires (2a-1 routing gains this check).
 - **Context menus.** `Widget::setContextMenu(Menu*)` (null clears; the widget holds a `ScopedConnection` on the menu's `destroyed`). A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's nearest ancestor-or-self with a context menu in the same window shows it at the pointer (`aboutToOpen(target, point)` first, so the host can fill it). `Key::Menu` or `Shift+F10`, unhandled by the focused widget, show the focused widget's nearest context menu below it from the keyboard (before key bindings). Touch long-press is Layer 4.
-- **MenuBar.** Click a title to open its menu below it (the title gets `Checked` while open); click it again to close. While a menu is open, hovering another title switches menus, and `navigateOut` moves to the previous or next title (wrapping), opened from the keyboard. Its menus pass Downs on the bar through (`setPassThrough(bar)`). F10 (window-scoped binding) focuses the first title and shows mnemonics; in that mode Left/Right move between titles, Down/Enter/Space open the menu on its first item, Escape returns focus to where it was. Alt+mnemonic (window-scoped bindings, not in Apple mode) opens that title's menu from the keyboard. Bindings are rebuilt in `windowChanged`, and the menus move to the new overlay with the bar.
-- **Toolbar.** A `Toolbar` lays out its children in a row (or column), spacing 2. Items past its end are clipped (`clipsChildren`); `setWrap(true)` flows them onto further rows instead. An overflow menu is deferred to 2c (recorded below). ToolButtons are icon-only when their command has an icon and text-only otherwise (`setShowText(true)` shows both). Their tooltip is the label plus the shortcut text in parentheses, unless the user set one.
+- **MenuBar.** Click a title to open its menu below it (the title gets `Checked` while open); click it again to close. While a menu is open, hovering another title switches menus, and `navigateOut` moves to the previous or next title (wrapping), opened from the keyboard. Its menus pass Downs on the bar through (`setPassThrough(bar)`). F10 (a window-scoped `Fallback` binding) focuses the first title and shows mnemonics; in that mode Left/Right move between titles, Down/Enter/Space open the menu on its first item, Escape returns focus to where it was. Alt+mnemonic (window-scoped `Fallback` bindings, not in Apple mode, so a user's application-scope Alt+F command beats the File mnemonic) opens that title's menu from the keyboard. Bindings are rebuilt in `windowChanged`, and the menus move to the new overlay with the bar (`moveTo` has already closed any open menu, so only closed popups move).
+- **Toolbar.** A `Toolbar` lays out its children in a row (or column), spacing 2. Items past its end are clipped (`clipsChildren`); `setWrap(true)` flows them onto further rows instead. An overflow menu is deferred to 2c (recorded below). ToolButtons are icon-only when their command has an icon and text-only otherwise (`setShowText(true)` shows both). Their tooltip is the command's `plainLabel()` plus the shortcut text in parentheses, unless the user set one.
   - **One Tab stop with roving arrows:** a core hook `virtual bool Widget::skipsTab() const` (default false) removes a focusable widget from Tab order only. A ToolButton skips Tab unless it is its toolbar's current item (the one focused last, else the first enabled). Left/Right (Up/Down when vertical) bubbled to the Toolbar move focus to the previous/next focusable item, wrapping, and are consumed.
   - **Radio arrow keys** (notes, 1e-1 final review) use the same hook: arrows move focus to the previous/next enabled, visible Radio sibling (wrapping) and check it; an unchecked Radio skips Tab while a sibling is checked.
 - **Splitter.** Panes are its children; handles sit between visible panes. Handle hit thickness 6 (16 for touch, through `claimsPointerAt`'s pointer type), cursor `ResizeH` (horizontal splitter) or `ResizeV`. Dragging handle *i* moves only panes *i* and *i+1*, clamped to their `layout().minSize` along the axis. On resize, panes with `layout().stretch > 0` absorb the change by stretch; with none, every pane scales proportionally. When the room is below the sum of minimums, panes shrink proportionally to 0, never negative. The hovered or dragged handle is drawn with the animated `handle` part style; the others with the resting resolution of that part. Keyboard resizing is deferred to 2c, with dock splitters.
@@ -83,7 +85,7 @@ src/core/popup.cpp, input.cpp, focus.cpp, widget.cpp, toggles.cpp, themes_builti
 src/core/menu.cpp, menu_bar.cpp, toolbar.cpp, splitter.cpp, dialog.cpp, toast.cpp   (new)
 CMakeLists.txt                    WIDGETBOX_CORE_SOURCES
 examples/editor_shell/main.cpp    (new), examples/CMakeLists.txt
-examples/theme_switcher/themes/widgets.wbtheme, dark/light/editor_*.wbtheme (custom `scrim` token)
+examples/theme_switcher/themes/widgets.wbtheme
 tests/core/test_popup.cpp, test_menu.cpp, test_menu_bar.cpp, test_toolbar.cpp, test_toggles.cpp,
   test_splitter.cpp, test_dialog.cpp, test_toast.cpp (new as named), test_theme_file_examples.cpp
 README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-followups.md
@@ -132,7 +134,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 **Interfaces:**
 - Consumes: Task 1 (`openAt`, `setOwner`); `Command`, `Shortcut::text`, `Context::appleModifiers()`, `Icon` (2a-1 Tasks 4-5); `ScrollArea`, `Separator`.
 - Produces (menu.hpp):
-  - `class MenuItem : public Widget`: `const std::string& text() const` (without `&` marks), `Command* command() const`, `Menu* submenu() const`, `std::string shortcutText() const`, `char32_t mnemonic() const` (0 for none). typeName `"MenuItem"`, `Role::MenuItem`, focusable, `styleParts()` `{"check", "shortcut", "arrow"}`. Not constructible by user code (a private constructor, Menu is a friend).
+  - `class MenuItem : public Widget`: `const std::string& text() const` (without `&` marks), `Command* command() const`, `Menu* submenu() const`, `std::string shortcutText() const`, `char32_t mnemonic() const` (0 for none). typeName `"MenuItem"`, `Role::MenuItem`, focusable, `styleParts()` `{"check", "shortcut", "arrow"}`. Constructed only by Menu through a passkey: a public constructor whose first parameter is `MenuItem::Passkey`, a type with a private constructor and `Menu` as a friend, so `insert<MenuItem>(i, Passkey{}, ...)` works inside `Menu` (C2).
   - `class Menu : public Popup`: typeName `"Menu"`, `Role::Menu`, focusable.
     - `MenuItem& addCommand(Command& c)`; `MenuItem& addAction(std::string text, std::function<void()> fn, std::optional<Shortcut> shown = std::nullopt)`; `Menu& addSubmenu(std::string text)` (throws `std::logic_error` outside a window); `Separator& addSeparator()`; `void clear()`.
     - `Menu& showBelow(Widget& anchor, bool fromKeyboard = false)`, `Menu& showAt(Widget& target, Vec2 windowPoint, bool fromKeyboard = false)`: emit `aboutToOpen(target, point)` (the anchor's bottom-left for `showBelow`), run the commands' `update()`, open, and with `fromKeyboard` focus the first enabled item and show mnemonics.
@@ -165,7 +167,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - "a submenu goes when its item or parent menu is removed": the overlay child count drops by two.
   - "a separator is not focusable and has the Separator style".
 - [ ] **Step 2: Run them to verify they fail.** Compile error: no `widgetbox/menu.hpp`.
-- [ ] **Step 3: Implement** as specified, plus the rules in all three places.
+- [ ] **Step 3: Implement** as specified, plus the rules in all three places. The menu list places its items with `measureCached`/`arrangeCached`.
 - [ ] **Step 4: Run them to verify they pass.** `ctest --test-dir build -R "menu|theme" --output-on-failure`, the whole suite, `ctest --test-dir build-text-asan -R menu`.
 - [ ] **Step 5: Commit.** `feat(core): Menu and MenuItem with commands, submenus, check and radio items, keys and mnemonics`
 
@@ -193,8 +195,9 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - "Right and Left in an open menu move to the next and previous title's menu, wrapping".
   - "F10 focuses the first title and Escape returns focus".
   - "Alt plus a mnemonic opens that menu with its first item focused": `&File` opens on Alt+F with a TextField focused; with `setAppleModifiers(true)` Alt+F does nothing.
+  - "an application Alt+F command beats the File mnemonic": an application-scoped `Alt+F` command and a `&File` menu: Alt+F triggers the command and the menu stays closed; with no such command Alt+F opens the menu.
   - "a click on the bar while a menu is open is delivered, not swallowed".
-  - "a MenuBar moved to another window takes its menus and bindings along": Alt+F in window 2 opens the menu in window 2's overlay; in window 1 it does nothing.
+  - "a MenuBar moved to another window takes its menus and bindings along": an open menu is closed by the move, then Alt+F in window 2 opens the menu in window 2's overlay; in window 1 it does nothing.
   - "addMenu outside a window throws logic_error".
   - "removing the bar while a menu is open is safe" (ASan).
   - "a right click opens the nearest context menu at the pointer after the Down is delivered": a log records the target's Down before `aboutToOpen`; the menu's top-left is the pointer.
@@ -203,7 +206,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - "a context menu in another window is ignored".
   - "clearing or destroying the context menu leaves the widget safe" (ASan).
 - [ ] **Step 2: Run them to verify they fail.** Compile error: no `wb::MenuBar`.
-- [ ] **Step 3: Implement** as specified, plus the rules in all three places.
+- [ ] **Step 3: Implement** as specified, plus the rules in all three places. The bar places its titles with `measureCached`/`arrangeCached`; the Alt mnemonics and F10 are bound with `KeyBinding::Fallback`.
 - [ ] **Step 4: Run them to verify they pass.** `ctest --test-dir build -R "menu|popup|theme" --output-on-failure`, the whole suite, `ctest --test-dir build-text-asan -R menu`.
 - [ ] **Step 5: Commit.** `feat(core): MenuBar with hover switching, F10 and Alt mnemonics; context menus by right click, Menu key and Shift+F10`
 
@@ -230,7 +233,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 - [ ] **Step 1: Write the failing tests:**
   - "a ToolButton follows its command's enabled, checked, label and icon".
   - "clicking a ToolButton triggers its command".
-  - "a ToolButton's tooltip is the label with the shortcut text": `"Save (Ctrl+S)"`; a user tooltip wins.
+  - "a ToolButton's tooltip is the label with the shortcut text": `"Save (Ctrl+S)"` (a command labelled `"&Save"` gives the same: the tooltip uses `plainLabel()`); a user tooltip wins.
   - "a removed command disables its ToolButton" (ASan).
   - "icon-only when the command has an icon, text when it has none": measured width with a 16 icon and padding 6 is 28.
   - "Tab enters a toolbar once, at the last focused item": Tab order is `before`, (one item), `after`; after focusing item 3 by arrows, Tab from `before` lands on item 3.
@@ -238,7 +241,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - "a toolbar clips items past its end, and setWrap flows them onto a second row": width 100, five 28-wide buttons, spacing 2, padding 2: the fourth button's `y` is the first's `y + 28 + 2`.
   - test_toggles: "arrow keys move to and check the next radio in a group, wrapping" (each emits `toggled`); "Tab enters a radio group at its checked radio and leaves it"; "with no checked radio, Tab visits every radio"; "arrows skip disabled radios".
 - [ ] **Step 2: Run them to verify they fail.** Compile error: no `widgetbox/toolbar.hpp`.
-- [ ] **Step 3: Implement** as specified, plus the rules in all three places. Update Radio's header comment (arrow keys are no longer "Layer 2").
+- [ ] **Step 3: Implement** as specified, plus the rules in all three places. The Toolbar places its items with `measureCached`/`arrangeCached`. Update Radio's header comment (arrow keys are no longer "Layer 2").
 - [ ] **Step 4: Run them to verify they pass.** `ctest --test-dir build -R "toolbar|toggle|focus|theme" --output-on-failure`, the whole suite.
 - [ ] **Step 5: Commit.** `feat(core): Toolbar and ToolButton bound to commands, one Tab stop with roving arrows; Radio arrow keys`
 
@@ -255,7 +258,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 - Produces (splitter.hpp): `class Splitter : public Widget`:
   - `explicit Splitter(Orientation o = Orientation::Horizontal)` (Horizontal: panes side by side).
   - `std::vector<float> sizes() const` (visible panes' main sizes after the last layout), `Splitter& setSizes(std::vector<float>)` (applied at the next layout, scaled to fit), `Splitter& setHandleThickness(float)` (default 6).
-  - `Signal<std::size_t> handleMoved;` (during a drag), `Signal<> sizesChanged;` (at the end of a drag, and after `setSizes` is applied).
+  - `Signal<std::size_t> handleMoved;` (during a drag), `Signal<> sizesChanged;` (at the end of a drag, and after `setSizes` is applied). `arrange` runs no user code, so when it applies sizes it calls `requestAfterLayout()`, and `sizesChanged` is emitted from `afterLayout()`.
   - typeName `"Splitter"`, `Role::Splitter`, `styleParts()` `{"handle"}`, `cursor()` per hovered handle, `claimsPointerAt` for handles (pane children must not steal a touch within 8 of a handle's centre line).
 - Built-in rules (and widgets.wbtheme, and triple `Splitter::handle`):
   - `Splitter::handle {background transparent, border border, borderWidth 1, transitionSeconds}` (a centred 1-unit line in `border`, the full handle filled with `background`); `Splitter::handle:hover {background alpha(primary, 0x66)}`; `Splitter::handle:pressed {background primary}`
@@ -268,13 +271,14 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - "without stretch a resize scales every pane": width 406: `{133.333, 266.667}` (Approx).
   - "a splitter narrower than its minimums gives no pane a negative size".
   - "setSizes is scaled to fit the available space".
+  - "sizesChanged after setSizes is emitted after the layout pass, not inside arrange": a handler that reads `sizes()` sees the applied sizes; a counter inside a Leaf's `arrange` shows the handler ran after it.
   - "the cursor is ResizeH over a handle and Arrow over a pane" (FakePlatform cursor); vertical gives ResizeV.
   - "a touch within 8 units of a handle grabs the handle".
   - "the hovered handle uses the hover part style and the others the resting style".
   - "a hidden pane drops its handle".
   - "removing a pane from a sizesChanged handler is safe" (ASan).
 - [ ] **Step 2: Run them to verify they fail.** Compile error: no `widgetbox/splitter.hpp`.
-- [ ] **Step 3: Implement** as specified, plus the rules in all three places.
+- [ ] **Step 3: Implement** as specified, plus the rules in all three places. Panes are placed with `measureCached`/`arrangeCached`; `arrange` applies sizes and calls `requestAfterLayout()`, and `afterLayout()` emits `sizesChanged`.
 - [ ] **Step 4: Run them to verify they pass.** `ctest --test-dir build -R "splitter|theme" --output-on-failure`, the whole suite, `ctest --test-dir build-text-asan -R splitter`.
 - [ ] **Step 5: Commit.** `feat(core): Splitter with draggable handles, min sizes, stretch-weighted resize and touch slop`
 
@@ -284,7 +288,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 
 **Files:**
 - Create: `include/widgetbox/dialog.hpp`, `src/core/dialog.cpp`, `tests/core/test_dialog.cpp`
-- Modify: `include/widgetbox/context.hpp`, `src/core/focus.cpp` (focus order, `focus()` refusal, binding rules), `src/core/input.cpp` (nothing outside the modal region is hit), `src/core/popup.cpp` (purge, closing popups below), `src/core/themes_builtin.cpp`, `widgets.wbtheme`, the four theme files (custom token `scrim`), `test_theme_file_examples.cpp`, `include/widgetbox/widgetbox.hpp`, `CMakeLists.txt`
+- Modify: `include/widgetbox/context.hpp`, `src/core/focus.cpp` (focus order, `focus()` refusal, binding rules), `src/core/input.cpp` (nothing outside the modal region is hit), `src/core/popup.cpp` (purge, closing popups below), `src/core/themes_builtin.cpp`, `widgets.wbtheme`, `test_theme_file_examples.cpp`, `include/widgetbox/widgetbox.hpp`, `CMakeLists.txt`
 
 **Interfaces:**
 - Produces (context.hpp): `void Window::pushModal(Widget& w)` (throws `std::logic_error` unless `w` is in this window), `void Window::popModal(Widget& w)` (a no-op if not on the stack), `Widget* Window::modal() const` (topmost, or null).
@@ -296,8 +300,8 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - `close` pops the modal, hides the dialog, returns focus to the widget focused before `open()` if it can still take it, then emits `finished`.
   - typeName `"Dialog"`, `Role::Dialog`, focusable, `styleParts()` `{"card", "title"}`, `inkBounds()` = its bounds (the whole overlay).
   - `Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<std::pair<std::string, int>> buttons = {{"OK", Dialog::Accepted}}, std::function<void(int)> done = {})`: the last button is the default; the dialog removes itself after `finished`.
-- Built-in rules (and widgets.wbtheme, and triples `Dialog`, `Dialog::card`, `Dialog::title`); `scrim` is `#00000080` (dark presets) or `#0000004D` (light presets), a custom token in the files:
-  - `Dialog {background scrim}`
+- Built-in rules (and widgets.wbtheme, and triples `Dialog`, `Dialog::card`, `Dialog::title`); `scrim` is the 2a-1 palette token `palette.scrim` (file name `$scrim`; dark `#00000080`, light `#0000004D`), so the distinct-token golden test covers it:
+  - `Dialog {background palette.scrim}` (`background: $scrim` in the file)
   - `Dialog::card {background surface, border border, borderWidth 1, radius radiusLg, padding all(panelPad), shadow elevation2}`
   - `Dialog::title {foreground text, fontSize 16, padding {0, 0, 0, 8}}`
 
@@ -317,7 +321,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - "a finished handler may open another dialog".
   - "open on a dialog outside the overlay throws logic_error".
 - [ ] **Step 2: Run them to verify they fail.** Compile error: no `widgetbox/dialog.hpp`.
-- [ ] **Step 3: Implement** as specified, plus the rules and the `scrim` token in all theme files.
+- [ ] **Step 3: Implement** as specified, plus the rules in all three places (no new theme-file token: `scrim` comes from 2a-1 Task 7). The card places its children with `measureCached`/`arrangeCached`.
 - [ ] **Step 4: Run them to verify they pass.** `ctest --test-dir build -R "dialog|popup|focus|command|theme|example_theme_switcher" --output-on-failure`, the whole suite, `ctest --test-dir build-text-asan -R dialog`.
 - [ ] **Step 5: Commit.** `feat(core): window modal stack and Dialog with scrim, focus trap, default and escape buttons, showMessage`
 
@@ -355,7 +359,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
   - "destroying the window with pending toasts cancels their timers" (ASan).
   - "a toast posted while a dialog is open is shown above it and its close part works".
 - [ ] **Step 2: Run them to verify they fail.** Compile error: no `widgetbox/toast.hpp`.
-- [ ] **Step 3: Implement** as specified, plus the rules in all three places.
+- [ ] **Step 3: Implement** as specified, plus the rules in all three places. The ToastStack places toasts with `measureCached`/`arrangeCached`.
 - [ ] **Step 4: Run them to verify they pass.** `ctest --test-dir build -R "toast|theme" --output-on-failure`, the whole suite, `ctest --test-dir build-text-asan -R toast`.
 - [ ] **Step 5: Commit.** `feat(core): toast notifications with kinds, timers paused on hover, actions and a bottom-right stack`
 
@@ -365,7 +369,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 
 **Files:**
 - Create: `examples/editor_shell/main.cpp`
-- Modify: `examples/CMakeLists.txt` (`widgetbox_editor_shell`, desktop only, and `example_editor_shell` in the smoke-test loop), `README.md` (the Layer 2a widget and service list), `docs/guides/theming.md` (section 2's parts table gains Menu, MenuItem, MenuBar, MenuBarItem, Toolbar, ToolButton, Splitter, Dialog, Toast with their parts and states; the `scrim` custom token), `docs/superpowers/notes/2026-10-21-layer1a-followups.md` (the 2a-1 disposition table, and a "From Layer 2a" section for anything new)
+- Modify: `examples/CMakeLists.txt` (`widgetbox_editor_shell`, desktop only, and `example_editor_shell` in the smoke-test loop), `README.md` (the Layer 2a widget and service list), `docs/guides/theming.md` (section 2's parts table gains Menu, MenuItem, MenuBar, MenuBarItem, Toolbar, ToolButton, Splitter, Dialog, Toast with their parts and states), `docs/superpowers/notes/2026-10-21-layer1a-followups.md` (2a-2's disposition rows only, since 2a-1 Task 7 already wrote the 2a-1 table; and a "From Layer 2a" section for anything new)
 
 **Interfaces:**
 - Consumes: everything above.
@@ -374,7 +378,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 - [ ] **Step 1: Write the example and register the smoke test.** `ctest --test-dir build -R example_editor_shell` fails until it builds and runs.
 - [ ] **Step 2: Implement** it with no new library API (if the example needs one, that is a gap in an earlier task: fix it there).
 - [ ] **Step 3: Update the docs and the notes** as listed.
-- [ ] **Step 4: Verify.** `ctest --test-dir build --output-on-failure`, `ctest --test-dir build-clang`, `ctest --test-dir build-text-asan`, then `cmake -DJOB=default -P tools/ci/run.cmake` and `cmake -DJOB=android -P tools/ci/run.cmake` (the mobile smoke still runs with the new keys and popup rules; this is the only device step).
+- [ ] **Step 4: Verify.** Re-run 2a-1 Task 2's grep, `grep -nE '(->|\.)(measure|arrange)\(' src/core/*.cpp`: the new containers (Menu list, MenuBar, Toolbar, Dialog card, ToastStack, Splitter) appear only through the cached forms. Then `ctest --test-dir build --output-on-failure`, `ctest --test-dir build-clang`, `ctest --test-dir build-text-asan`, then `cmake -DJOB=default -P tools/ci/run.cmake` and `cmake -DJOB=android -P tools/ci/run.cmake` (the mobile smoke still runs with the new keys and popup rules; this is the only device step).
 - [ ] **Step 5: Commit.** `feat(examples): editor_shell example; docs and follow-up dispositions for Layer 2a`
 
 ---
@@ -400,3 +404,20 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 | Touch long-press context menus | Layer 4 |
 | Toast enter and exit animations | Layer 3 |
 | Dialog dragging and resizing | 2d (file dialogs) |
+
+---
+
+## Revision log
+
+Preflight rulings (`.superpowers/sdd/2026-10-24-layer2a-foundations/preflight.md`) applied to this plan. The P-rulings listed are those that reach 2a-2 through 2a-1's interfaces.
+
+- C1: Alt mnemonics and F10 are bound as `KeyBinding::Fallback`; Review Focus 5, Decisions and Task 3 updated; test "an application Alt+F command beats the File mnemonic" (Task 3).
+- C2: `MenuItem` passkey constructor (`MenuItem::Passkey`, private constructor, `Menu` friend) replaces the private constructor (Decisions, Task 2).
+- C3: label markup now defined in 2a-1 Task 5; ToolButton tooltip uses `plainLabel()` (Decisions, Task 4).
+- C4: Dialog rule reads `palette.scrim` from 2a-1 Task 7; the custom `scrim` token is removed from the theme files, the Files lists and the Task 8 docs (Task 6, File Structure, Task 8).
+- C5: Splitter calls `requestAfterLayout()` in `arrange` and emits `sizesChanged` from `afterLayout()`; test added (Task 5).
+- C6: Global Constraints gain the cached-layout rule for new containers; Tasks 2-7 Step 3 name it; Task 8 re-runs 2a-1 Task 2's grep.
+- P2: MenuBar's `windowChanged` moves only closed menus (`moveTo` closes them first); test text updated (Decisions, Task 3).
+- P26: Task 8's notes update adds only 2a-2's disposition rows; 2a-1 Task 7 writes the 2a-1 table (Task 8).
+- P27: Global Constraints record that 2a-2's target (`widgetbox::core` or `widgetbox::editor`) is decided at 2a-2's preflight.
+- 2a-1 final review item 7: Task 2's MenuItem line now matches C2 (passkey constructor, constructible through `insert<T>`); the passkey is named `MenuItem::Passkey` throughout, so it does not hide `wb::Key` inside MenuItem (Decisions, Task 2, this log).

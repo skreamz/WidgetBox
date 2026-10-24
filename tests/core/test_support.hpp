@@ -22,6 +22,11 @@ struct TestAccess {
     static const std::vector<std::byte>& texturePixels(const Context& c, TextureId id) {
         return c.textures_.at(id).pixels;
     }
+    // A Signal's slot vector, dead entries included, and how many compactions it has run.
+    template <class... A>
+    static std::size_t rawSlotCount(const Signal<A...>& s) { return s.block_->slots.size(); }
+    template <class... A>
+    static std::size_t compactions(const Signal<A...>& s) { return s.block_->compactions; }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.

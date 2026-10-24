@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -95,15 +96,48 @@ public:
     Widget& operator=(const Widget&) = delete;
     virtual ~Widget();
 
-    // Creates a child of type T owned by this widget.
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+
+    // Creates a child of type T owned by this widget, last among the children.
     template <class T, class... A>
     T& add(A&&... args) {
+        return insert<T>(npos, std::forward<A>(args)...);
+    }
+    // Creates a child of type T at position min(index, children().size()). Children order is
+    // paint, hit-test and Tab order.
+    template <class T, class... A>
+    T& insert(std::size_t index, A&&... args) {
         assert(!dying_ && "do not add children from a destroyed handler");
         auto child = std::make_unique<T>(std::forward<A>(args)...);
         T& ref = *child;
-        attach(std::move(child));
+        attach(std::move(child), index);
         return ref;
     }
+    // child's position among children(), or npos when it is not a child of this widget.
+    std::size_t indexOf(const Widget& child) const;
+
+    // Moves this live subtree under newParent, at position min(index, number of newParent's
+    // other children); the same parent reorders. Immediate, also while dispatching.
+    // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
+    //   afterLayout requests are kept, and an event being bubbled continues along the new
+    //   ancestors. Under a hidden or disabled new parent (or ancestor), the subtree is released
+    //   as setVisible(false) / setEnabled(false) would: focus (blurred fires), hover and
+    //   captures drop.
+    // - To another window of the same Context, it first closes (Popup::close) every open popup
+    //   of the old window that lies in the subtree or is anchored in it, then runs the old
+    //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
+    //   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
+    //   every widget of the subtree, top-down, in a dispatch scope. An event being bubbled
+    //   (a move from handleEvent) stops: it belongs to the old window.
+    // Returns false, changing nothing, when this widget, newParent or an ancestor of either is
+    // dying or awaiting a deferred removal; and when a handler run by a cross-window move
+    // (closed, blurred) changed the tree so that the move no longer applies (this widget's
+    // parent or window changed, or a refusal below now holds), or left focus, a capture or an
+    // open popup in the subtree. Throws std::logic_error for a widget with no parent (a window
+    // root, an overlay, a detached top), a newParent that is this widget or inside it, a widget
+    // or newParent that is not in a window of the same Context, and for a moveTo of a widget
+    // that is already being moved (from a handler the move runs).
+    bool moveTo(Widget& newParent, std::size_t index = npos);
 
     // Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
     void remove();
@@ -170,8 +204,20 @@ public:
     // Includes Disabled when the widget is effectively disabled.
     std::uint8_t state() const;
 
+    // Marks this widget and every ancestor for measuring and arranging again, and its window
+    // for a layout pass on the next update.
     void invalidateLayout();
     void invalidatePaint();
+
+    // measure(available) through a cache of the last two available sizes (compared exactly;
+    // NaN counts as +inf). A miss after invalidateLayout() on this widget or a descendant, or
+    // when the window's layoutEpoch() changed (theme, scale or font changes). Layout containers
+    // measure their children with it; a container that calls measure() directly still works,
+    // uncached.
+    Size measureCached(Size available);
+    // arrange(r), unless r equals the rect of the last arrangeCached and nothing in the subtree
+    // was invalidated since (and the window's layoutEpoch() is the same).
+    void arrangeCached(Rect r);
 
     // Mutable access invalidates layout, so edits apply on the next update().
     LayoutParams& layout() { invalidateLayout(); return layout_; }
@@ -201,6 +247,8 @@ public:
     // further out.
     virtual Rect inkBounds() const;
 
+    // Layout containers call it through measureCached, so it must have no side effect that
+    // paint relies on: state that paint reads is recorded again in arrange().
     virtual Size measure(Size /*available*/) { return {0, 0}; }
     // Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
     // arranged subtree by shifting every bounds() without calling arrange again, so an override
@@ -291,15 +339,33 @@ protected:
     virtual void focusChanged(bool /*gained*/) {}
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
+    // Called after moveTo changed window() (old is the previous window), on every widget of the
+    // moved subtree, top-down, inside a dispatch scope. It may run user code and move other
+    // widgets. Popups of the old window anchored in the subtree are already closed, so an
+    // override that owns popups moves them (closed) into the new window's overlay.
+    virtual void windowChanged(Window* /*old*/) {}
 
 private:
     friend class Window;
     friend class Context;
+    friend class CommandRegistry;  // rejects scope widgets that are being destroyed
     friend struct TestAccess;
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
-    void attach(std::unique_ptr<Widget> child);
+    void attach(std::unique_ptr<Widget> child, std::size_t index);
+    // Why moveTo(newParent) may not run: nullptr when it may. `refused` is set for the cases
+    // that return false (dying or awaiting removal) rather than throw.
+    const char* moveRefusal(const Widget& newParent, bool& refused) const;
+    // Detaches this widget from its parent and inserts it under newParent at index.
+    void reparent(Widget& newParent, std::size_t index);
+    // After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled.
+    void releaseIfUnavailable();
+    static void runWindowChanged(Widget& top, Window* old);
+    // invalidateLayout() for this widget and every descendant (their caches are all stale).
+    void invalidateLayoutTree();
+    // Clears both caches when the window's layout epoch differs from the one they were taken in.
+    void syncLayoutEpoch();
     void setWindow(Window* w);
     void removeNow();
     void setState(std::uint8_t s) { state_ = s; }
@@ -327,6 +393,8 @@ private:
     bool visible_ = true;
     bool enabled_ = true;
     bool dying_ = false;
+    bool pendingRemoval_ = false;  // queued by Context::deferRemove, cleared by its flush
+    bool moving_ = false;          // inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
@@ -334,6 +402,17 @@ private:
     std::string tooltip_;
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
+
+    // Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
+    struct MeasureEntry {
+        Size available;
+        Size result;
+    };
+    std::array<MeasureEntry, 2> measureCache_{};
+    std::uint8_t measureEntries_ = 0;
+    bool measureStale_ = true, arrangeStale_ = true;
+    Rect arrangedRect_{};
+    std::uint64_t layoutEpoch_ = 0;  // the window's layoutEpoch() the caches were taken in
 
     // Lazily resolved (hence mutable) so style() is valid before the first update().
     struct StyleTrack {

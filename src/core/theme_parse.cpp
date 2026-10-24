@@ -431,6 +431,7 @@ constexpr KnownColor kKnownColors[] = {
     {"on-primary", &Palette::onPrimary}, {"text", &Palette::text},
     {"text-muted", &Palette::textMuted}, {"border", &Palette::border},
     {"focus-ring", &Palette::focusRing}, {"danger", &Palette::danger},
+    {"success", &Palette::success}, {"warning", &Palette::warning}, {"scrim", &Palette::scrim},
 };
 
 struct KnownNumber { std::string_view name; float ThemeTokens::*member; };
@@ -439,6 +440,9 @@ constexpr KnownNumber kKnownNumbers[] = {
     {"radius-lg", &ThemeTokens::radiusLg}, {"spacing-unit", &ThemeTokens::spacingUnit},
     {"border-width", &ThemeTokens::borderWidth}, {"font-size", &ThemeTokens::fontSize},
     {"transition", &ThemeTokens::transitionSeconds},
+    {"control-pad-x", &ThemeTokens::controlPadX}, {"control-pad-y", &ThemeTokens::controlPadY},
+    {"item-pad-x", &ThemeTokens::itemPadX}, {"item-pad-y", &ThemeTokens::itemPadY},
+    {"panel-pad", &ThemeTokens::panelPad},
 };
 
 struct KnownShadow { std::string_view name; Shadow ThemeTokens::*member; };
@@ -490,7 +494,7 @@ std::optional<Color> parseHex(std::string_view h) {
 
 // ---- Shared parse state (one per parseTheme call, across every inlined file).
 
-enum class Base { None, Dark, Light };
+enum class Base { None, Dark, Light, EditorDark, EditorLight };
 
 struct State {
     const ThemeParseOptions& options;
@@ -676,8 +680,10 @@ private:
     bool baseStatement() {
         next();
         const Token& v = peek();
-        if (v.kind != Tok::Ident || (v.text != "dark" && v.text != "light" && v.text != "none")) {
-            error(v, "expected dark, light or none after @base");
+        if (v.kind != Tok::Ident ||
+            (v.text != "dark" && v.text != "light" && v.text != "editor-dark" &&
+             v.text != "editor-light" && v.text != "none")) {
+            error(v, "expected dark, light, editor-dark, editor-light or none after @base");
             return false;
         }
         next();
@@ -685,6 +691,14 @@ private:
         if (v.text == "light") {
             st_.base = Base::Light;
             st_.tokens = themes::lightTokens();
+            st_.seedScope();
+        } else if (v.text == "editor-dark") {
+            st_.base = Base::EditorDark;
+            st_.tokens = themes::editorDarkTokens();
+            st_.seedScope();
+        } else if (v.text == "editor-light") {
+            st_.base = Base::EditorLight;
+            st_.tokens = themes::editorLightTokens();
             st_.seedScope();
         } else {
             st_.base = v.text == "dark" ? Base::Dark : Base::None;
@@ -1438,7 +1452,7 @@ ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& op
 
     ThemeParseResult result = std::move(st.result);
     if (!st.hasError) {
-        // @base dark/light: the built-in rules come from the final tokens, before the file's.
+        // @base dark/light/editor-*: the built-in rules come from the final tokens, before the file's.
         result.theme = st.base == Base::None ? std::make_shared<Theme>(st.tokens) : themes::fromTokens(st.tokens);
         for (auto& [sel, patch] : st.rules) result.theme->rule(std::move(sel), std::move(patch));
     }

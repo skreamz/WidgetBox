@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -288,6 +289,42 @@ TEST_CASE("a long tooltip wraps at 320 and stays inside the window") {
     CHECK(t->bounds().w <= 320 + 16 + 0.01f);
     CHECK(t->bounds().h > 12 * 1.2f * 2);  // more than one line
     CHECK(t->bounds().x + t->bounds().w <= 600 + 0.01f);
+}
+
+TEST_CASE("a tooltip wraps at the width it is arranged with after a cached measure") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {600, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<wb::Button>("A"), 20, 20, 70, 50);
+    std::string text;
+    for (int i = 0; i < 60; ++i) text += "xxxx ";
+    a.setTooltip(text);
+    ctx.update(0);
+    ptr(ctx, win, PointerAction::Move, a.bounds().center());
+    ctx.update(0.5);
+    REQUIRE(shown(win));
+    // The furthest right a glyph of the tooltip reaches, from the tooltip's left edge.
+    auto textWidth = [&] {
+        const wb::DrawList& dl = ctx.paintWindow(win);
+        float x1 = -1e9f;
+        for (auto& c : dl.commands)
+            if (c.texture == wb::TextureId{1})
+                for (unsigned i = 0; i < c.indexCount; ++i)
+                    x1 = std::max(x1, dl.vertices[dl.indices[c.indexOffset + i]].pos.x);
+        return x1 - shown(win)->bounds().x;
+    };
+    const float wide = textWidth();
+    CHECK(wide > 250);
+    // Measured at 200 wide (wrapping at 184), then at 600 again: that measure is a cache hit.
+    win.resize({200, 300});
+    ctx.update(0);
+    REQUIRE(shown(win));
+    CHECK(textWidth() < 200);
+    win.resize({600, 300});
+    ctx.update(0);
+    REQUIRE(shown(win));
+    CHECK(shown(win)->bounds().w > 250);
+    CHECK(textWidth() == doctest::Approx(wide));
 }
 
 TEST_CASE("destroying the window with a pending tooltip, then update(1), is safe") {

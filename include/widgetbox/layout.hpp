@@ -41,11 +41,15 @@ public:
     std::string_view typeName() const override { return "Column"; }
 };
 
-// Columns split the width by stretch weight (weight 0 = size to content); rows size to content.
+// Columns split the width by stretch weight (weight 0 = size to content; columns past the list
+// weigh 1). Rows size to content by default; rows given a weight > 0 by setRows share the height
+// left after the content rows and spacing, by weight (rows past the list weigh 0). As with
+// setColumns, a list longer than the rows in use adds empty rows, each adding row spacing.
 class Grid : public Widget {
 public:
     Grid() { setHitTestVisible(false); }
     Grid& setColumns(std::vector<float> stretch) { columns_ = std::move(stretch); invalidateLayout(); return *this; }
+    Grid& setRows(std::vector<float> stretch) { rows_ = std::move(stretch); invalidateLayout(); return *this; }
     Grid& setSpacing(Vec2 s) { spacing_ = s; invalidateLayout(); return *this; }
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -53,6 +57,7 @@ public:
 
 private:
     std::vector<float> columns_;
+    std::vector<float> rows_;
     Vec2 spacing_{};
 };
 

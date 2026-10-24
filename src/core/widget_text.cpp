@@ -1,5 +1,7 @@
 #include "widget_text.hpp"
 
+#include <memory>
+
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -14,7 +16,7 @@ Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {
     Context* ctx = w.context();
     if (!ctx) return {0, 0};
     const float scale = ctx->userScale() * (w.window() ? w.window()->dpiScale() : 1.0f);
-    return ctx->fonts().measure(text, fontFamilyOf(w), w.style().fontSize, scale, o);
+    return ctx->textCache().measure(ctx->fonts(), text, fontFamilyOf(w), w.style().fontSize, scale, o);
 }
 
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
@@ -26,7 +28,9 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
                Align h, Rect overflowClip) {
     Context* ctx = w.context();
     if (!ctx || text.empty() || c.a == 0) return;
-    GlyphRun run = ctx->fonts().shape(text, fontFamilyOf(w), w.style().fontSize, p.scale(), o);
+    const std::shared_ptr<const GlyphRun> shaped =
+        ctx->textCache().shape(ctx->fonts(), text, fontFamilyOf(w), w.style().fontSize, p.scale(), o);
+    const GlyphRun& run = *shaped;
     float x = box.x;
     if (h == Align::Center) x += (box.w - run.size.w) * 0.5f;
     else if (h == Align::End) x += box.w - run.size.w;

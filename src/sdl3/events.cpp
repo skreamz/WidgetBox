@@ -18,6 +18,9 @@ float toLogicalFactor(float pixelDensity, float displayScale) {
 
 namespace wb::sdl3 {
 
+// Maps SDL keycodes, so matching is layout-dependent: Ctrl+Z follows the printed Z (on AZERTY it
+// is the key SDL reports as Z). Numpad keys are unmapped, except where Layer 1 already maps them
+// (SDLK_KP_ENTER).
 Key keyFromSdl(SDL_Keycode k) {
   switch (k) {
     case SDLK_TAB: return Key::Tab;
@@ -42,6 +45,62 @@ Key keyFromSdl(SDL_Keycode k) {
     case SDLK_X: return Key::X;
     case SDLK_Z: return Key::Z;
     case SDLK_AC_BACK: return Key::Back;
+    case SDLK_B: return Key::B;
+    case SDLK_D: return Key::D;
+    case SDLK_E: return Key::E;
+    case SDLK_F: return Key::F;
+    case SDLK_G: return Key::G;
+    case SDLK_H: return Key::H;
+    case SDLK_I: return Key::I;
+    case SDLK_J: return Key::J;
+    case SDLK_K: return Key::K;
+    case SDLK_L: return Key::L;
+    case SDLK_M: return Key::M;
+    case SDLK_N: return Key::N;
+    case SDLK_O: return Key::O;
+    case SDLK_P: return Key::P;
+    case SDLK_Q: return Key::Q;
+    case SDLK_R: return Key::R;
+    case SDLK_S: return Key::S;
+    case SDLK_T: return Key::T;
+    case SDLK_U: return Key::U;
+    case SDLK_W: return Key::W;
+    case SDLK_Y: return Key::Y;
+    case SDLK_0: return Key::Num0;
+    case SDLK_1: return Key::Num1;
+    case SDLK_2: return Key::Num2;
+    case SDLK_3: return Key::Num3;
+    case SDLK_4: return Key::Num4;
+    case SDLK_5: return Key::Num5;
+    case SDLK_6: return Key::Num6;
+    case SDLK_7: return Key::Num7;
+    case SDLK_8: return Key::Num8;
+    case SDLK_9: return Key::Num9;
+    case SDLK_F1: return Key::F1;
+    case SDLK_F2: return Key::F2;
+    case SDLK_F3: return Key::F3;
+    case SDLK_F4: return Key::F4;
+    case SDLK_F5: return Key::F5;
+    case SDLK_F6: return Key::F6;
+    case SDLK_F7: return Key::F7;
+    case SDLK_F8: return Key::F8;
+    case SDLK_F9: return Key::F9;
+    case SDLK_F10: return Key::F10;
+    case SDLK_F11: return Key::F11;
+    case SDLK_F12: return Key::F12;
+    case SDLK_INSERT: return Key::Insert;
+    case SDLK_MINUS: return Key::Minus;
+    case SDLK_EQUALS: return Key::Equals;
+    case SDLK_LEFTBRACKET: return Key::LeftBracket;
+    case SDLK_RIGHTBRACKET: return Key::RightBracket;
+    case SDLK_BACKSLASH: return Key::Backslash;
+    case SDLK_SEMICOLON: return Key::Semicolon;
+    case SDLK_APOSTROPHE: return Key::Apostrophe;
+    case SDLK_COMMA: return Key::Comma;
+    case SDLK_PERIOD: return Key::Period;
+    case SDLK_SLASH: return Key::Slash;
+    case SDLK_GRAVE: return Key::Grave;
+    case SDLK_APPLICATION: return Key::Menu;
     default: return Key::Unknown;
   }
 }

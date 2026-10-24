@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <utility>
+#include <vector>
 
+#include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -33,11 +38,131 @@ void Widget::teardown(std::unique_ptr<Widget> self) noexcept {
 
 Context* Widget::context() const { return window_ ? &window_->context() : nullptr; }
 
-void Widget::attach(std::unique_ptr<Widget> child) {
+void Widget::attach(std::unique_ptr<Widget> child, std::size_t index) {
     child->parent_ = this;
     child->setWindow(window_);
-    children_.push_back(std::move(child));
+    index = std::min(index, children_.size());
+    children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), std::move(child));
     invalidateLayout();
+}
+
+std::size_t Widget::indexOf(const Widget& child) const {
+    for (std::size_t i = 0; i < children_.size(); ++i)
+        if (children_[i].get() == &child) return i;
+    return npos;
+}
+
+using detail::within;
+
+const char* Widget::moveRefusal(const Widget& newParent, bool& refused) const {
+    refused = true;
+    for (const Widget* x = this; x; x = x->parent_)
+        if (x->dying_ || x->pendingRemoval_) return "wb::Widget::moveTo: the widget is being removed";
+    for (const Widget* x = &newParent; x; x = x->parent_)
+        if (x->dying_ || x->pendingRemoval_) return "wb::Widget::moveTo: the new parent is being removed";
+    refused = false;
+    if (!parent_) return "wb::Widget::moveTo: the widget has no parent (a window root, an overlay or a detached top)";
+    if (!window_ || !newParent.window_)
+        return "wb::Widget::moveTo: the widget and the new parent must be in windows";
+    if (window_->ctx_ != newParent.window_->ctx_)
+        return "wb::Widget::moveTo: the widget and the new parent must be in windows of the same Context";
+    if (within(&newParent, *this)) return "wb::Widget::moveTo: the new parent is this widget or inside it";
+    return nullptr;
+}
+
+void Widget::reparent(Widget& newParent, std::size_t index) {
+    Widget* old = parent_;
+    auto it = std::find_if(old->children_.begin(), old->children_.end(),
+                           [this](const auto& u) { return u.get() == this; });
+    auto self = std::move(*it);
+    old->children_.erase(it);
+    old->invalidateLayout();
+    newParent.attach(std::move(self), index);
+}
+
+void Widget::releaseIfUnavailable() {
+    for (const Widget* x = parent_; x; x = x->parent_)
+        if (!x->visible_ || !x->enabled_) {
+            notifyUnavailable();  // as setVisible(false) / setEnabled(false) would
+            return;
+        }
+}
+
+void Widget::runWindowChanged(Widget& top, Window* old) {
+    // A snapshot, top-down: a call may move widgets. One moved to yet another window got its own
+    // call from that move, so it is skipped here.
+    std::vector<Widget*> order;
+    auto collect = [&](auto& self, Widget& w) -> void {
+        order.push_back(&w);
+        for (auto& c : w.children_) self(self, *c);
+    };
+    collect(collect, top);
+    Window* const now = top.window_;
+    for (Widget* w : order)
+        if (w->window_ == now && !w->dying_) w->windowChanged(old);
+}
+
+bool Widget::moveTo(Widget& newParent, std::size_t index) {
+    if (moving_) throw std::logic_error("wb::Widget::moveTo: the widget is already being moved");
+    bool refused = false;
+    if (const char* why = moveRefusal(newParent, refused)) {
+        if (refused) return false;
+        throw std::logic_error(why);
+    }
+    // Removals requested by the handlers below wait for this scope.
+    Context::DispatchGuard guard(*context());
+    struct Moving {
+        bool& f;
+        ~Moving() { f = false; }
+    } moving{moving_};
+    moving_ = true;
+    Window* const oldWin = window_;
+    Widget* const oldParent = parent_;
+    if (newParent.window_ == oldWin) {
+        reparent(newParent, index);
+        releaseIfUnavailable();
+        return true;
+    }
+
+    // Another window: close the old window's popups in or anchored in the subtree (their closed
+    // handlers run while the anchor is still here), then drop focus, hover and captures.
+    auto involved = [this](const Popup* p) { return within(p, *this) || within(p->anchor(), *this); };
+    std::vector<Popup*> toClose;
+    for (Popup* p : oldWin->popups_)
+        if (involved(p)) toClose.push_back(p);
+    for (Popup* p : toClose) p->close();  // removals are deferred, so every p is alive
+    oldWin->onSubtreeUnavailable(*this);
+
+    // The handlers were user code: the move must still apply, and must leave nothing of the old
+    // window's per-widget state in the subtree.
+    if (parent_ != oldParent || window_ != oldWin || moveRefusal(newParent, refused)) return false;
+    Window* const newWin = newParent.window_;
+    if (newWin == oldWin) {  // a handler moved newParent into this window
+        reparent(newParent, index);
+        releaseIfUnavailable();
+        return true;
+    }
+    if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
+        within(oldWin->tooltipSource_, *this))
+        return false;
+    for (const auto& c : oldWin->captures_)
+        if (within(c.widget, *this)) return false;
+    for (const Popup* p : oldWin->popups_)
+        if (p->isOpen() && involved(p)) return false;
+
+    reparent(newParent, index);
+    // Defensive (Decision P10): the caches were taken in the old window, and since layout epochs
+    // are unique per Context the moved subtree already misses them; this keeps it so if that
+    // ever changes.
+    invalidateLayoutTree();
+    std::erase_if(oldWin->afterLayout_, [&](Widget* x) {
+        if (!within(x, *this)) return false;
+        auto& to = newWin->afterLayout_;
+        if (std::find(to.begin(), to.end(), x) == to.end()) to.push_back(x);
+        return true;
+    });
+    runWindowChanged(*this, oldWin);
+    return true;
 }
 
 void Widget::setWindow(Window* w) {
@@ -125,11 +250,10 @@ bool Widget::holdsCapture(const PointerEvent& e) const {
 }
 
 namespace {
-void shiftTree(Widget& w, Vec2 d, void (*set)(Widget&, Rect)) {
+void shiftTree(Widget& w, Vec2 d, void (*shift)(Widget&, Vec2)) {
     for (const auto& c : w.children()) {
-        const Rect b = c->bounds();
-        set(*c, {b.x + d.x, b.y + d.y, b.w, b.h});
-        shiftTree(*c, d, set);
+        shift(*c, d);
+        shiftTree(*c, d, shift);
     }
 }
 }  // namespace
@@ -142,7 +266,12 @@ bool Widget::translateChildren(Vec2 delta) {
         for (const Widget* x = p->anchor(); x; x = x->parent_)
             if (x == this) return false;
     }
-    shiftTree(*this, delta, [](Widget& w, Rect r) { w.bounds_ = r; });
+    // The arranged rects move with the bounds, so the next layout pass finds the children where
+    // their parent now places them and does not arrange them again.
+    shiftTree(*this, delta, [](Widget& w, Vec2 d) {
+        w.bounds_ = {w.bounds_.x + d.x, w.bounds_.y + d.y, w.bounds_.w, w.bounds_.h};
+        w.arrangedRect_ = {w.arrangedRect_.x + d.x, w.arrangedRect_.y + d.y, w.arrangedRect_.w, w.arrangedRect_.h};
+    });
     window_->hoverDirty_ = true;
     if (Context* c = context()) c->requestRedraw();
     return true;
@@ -190,7 +319,7 @@ std::uint8_t Widget::state() const {
 void Widget::setTheme(std::shared_ptr<const Theme> t) {
     theme_ = std::move(t);
     snapStyleTree(*this);
-    invalidateLayout();
+    invalidateLayoutTree();
 }
 
 void Widget::setTag(std::string t) {
@@ -256,10 +385,11 @@ float smoothstep(float t) {
     return t * t * (3.f - 2.f * t);
 }
 
+// Every Style field a built-in measure() reads (Separator measures its borderWidth).
 bool sameLayout(const Style& a, const Style& b) {
     return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
            a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
-           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily;
+           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth;
 }
 }  // namespace
 
@@ -330,12 +460,69 @@ bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
     return animating;
 }
 
+// Every ancestor, with no early stop: a hidden child may be stale under a fresh parent.
 void Widget::invalidateLayout() {
+    for (Widget* w = this; w; w = w->parent_) w->measureStale_ = w->arrangeStale_ = true;
     if (window_) {
         window_->layoutDirty_ = true;
         window_->hoverDirty_ = true;
     }
     if (auto* c = context()) c->requestRedraw();
+}
+
+void Widget::invalidateLayoutTree() {
+    auto mark = [](auto& self, Widget& w) -> void {
+        w.measureStale_ = w.arrangeStale_ = true;
+        for (auto& c : w.children_) self(self, *c);
+    };
+    mark(mark, *this);
+    invalidateLayout();
+}
+
+void Widget::syncLayoutEpoch() {
+    const std::uint64_t epoch = window_ ? window_->layoutEpoch() : 0;
+    if (epoch == layoutEpoch_) return;
+    layoutEpoch_ = epoch;
+    measureStale_ = arrangeStale_ = true;
+}
+
+namespace {
+// NaN is +inf, so equal keys compare equal.
+float keyOf(float v) { return std::isnan(v) ? std::numeric_limits<float>::infinity() : v; }
+}  // namespace
+
+Size Widget::measureCached(Size available) {
+    const Size key{keyOf(available.w), keyOf(available.h)};
+    syncLayoutEpoch();
+    if (measureStale_) {
+        measureEntries_ = 0;
+        measureStale_ = false;  // before measure(): an invalidation from inside it sticks
+    }
+    for (std::uint8_t i = 0; i < measureEntries_; ++i) {
+        const MeasureEntry e = measureCache_[i];
+        if (e.available.w != key.w || e.available.h != key.h) continue;
+        if (i != 0) {
+            measureCache_[i] = measureCache_[0];
+            measureCache_[0] = e;
+        }
+        return e.result;
+    }
+    const Size result = measure(key);
+    if (measureStale_) return result;  // invalidated while measuring: do not keep it
+    measureCache_[1] = measureCache_[0];
+    measureCache_[0] = {key, result};
+    measureEntries_ = static_cast<std::uint8_t>(std::min<int>(measureEntries_ + 1, 2));
+    return result;
+}
+
+void Widget::arrangeCached(Rect r) {
+    syncLayoutEpoch();
+    if (!arrangeStale_ && r.x == arrangedRect_.x && r.y == arrangedRect_.y && r.w == arrangedRect_.w &&
+        r.h == arrangedRect_.h)
+        return;
+    arrangeStale_ = false;  // before arrange(): an invalidation from inside it sticks
+    arrangedRect_ = r;
+    arrange(r);
 }
 
 void Widget::invalidatePaint() {

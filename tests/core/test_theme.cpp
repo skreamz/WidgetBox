@@ -15,6 +15,7 @@
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
@@ -763,4 +764,57 @@ TEST_CASE("Theme::selectors lists every rule's selector in insertion order") {
     CHECK(s[0].tag == "primary");
     CHECK(s[0].states == wb::Hovered);
     CHECK(s[1].part == "thumb");
+}
+
+TEST_CASE("the default tokens reproduce the Layer 1 paddings") {
+    for (auto th : {wb::themes::dark(), wb::themes::light()}) {
+        CHECK(th->resolve("Button", "", 0).padding == wb::Insets{12, 6, 12, 6});
+        CHECK(th->resolve("Panel", "", 0).padding == wb::Insets::all(12));
+        CHECK(th->resolve("TextField", "", 0).padding == wb::Insets{8, 6, 8, 6});
+        CHECK(th->resolve("Dropdown", "", 0).padding == wb::Insets{12, 6, 32, 6});
+        CHECK(th->resolve("DropdownItem", "", 0).padding == wb::Insets{8, 5, 8, 5});
+        CHECK(th->resolve("Tooltip", "", 0).padding == wb::Insets{8, 4, 8, 4});
+    }
+}
+
+TEST_CASE("the editor density preset is denser") {
+    auto heightOf = [](std::shared_ptr<const wb::Theme> th) {
+        wb::Context ctx; auto& w = ctx.createWindow({});
+        ctx.setTheme(th);
+        auto& b = w.root().add<wb::Button>("OK");
+        ctx.update(0);
+        return b.measure({}).h;
+    };
+    CHECK(heightOf(wb::themes::dark()) == doctest::Approx(14 * 1.2 + 12));
+    CHECK(heightOf(wb::themes::editorDark()) == doctest::Approx(12 * 1.2 + 6));
+    CHECK(wb::themes::editorDark()->resolve("Panel", "", 0).padding == wb::Insets::all(6));
+}
+
+TEST_CASE("editorDark and editorLight are shared instances") {
+    CHECK(wb::themes::editorDark() == wb::themes::editorDark());
+    CHECK(wb::themes::editorLight() == wb::themes::editorLight());
+    CHECK(wb::themes::editorDark() != wb::themes::dark());
+    CHECK(wb::themes::editorLight()->tokens().isLight);
+    CHECK(wb::themes::editorLight()->tokens().controlPadX == 8);
+    CHECK(wb::themes::editorLight()->tokens().palette.scrim == wb::Color::fromHex(0x0000004D));
+    CHECK(wb::themes::editorDark()->tokens().palette.scrim == wb::Color::fromHex(0x00000080));
+}
+
+TEST_CASE("a token change through a theme swap re-measures a Button") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 400}});
+    ctx.setTheme(wb::themes::dark());
+    auto& col = w.root().add<wb::Column>();
+    auto& b = col.add<wb::Button>("OK");
+    ctx.update(0);
+    const float before = b.bounds().h;
+    REQUIRE(b.measureCached({}).h == doctest::Approx(before));
+    wb::ThemeTokens k = wb::themes::dark()->tokens();
+    k.controlPadY = 1;
+    ctx.setTheme(wb::themes::fromTokens(k));
+    ctx.update(0);
+    // Through layout: the Column measures the Button through measureCached, so a stale cache
+    // would keep the old height.
+    CHECK(b.bounds().h == doctest::Approx(before - 10));
+    CHECK(b.measureCached({}).h == doctest::Approx(before - 10));
+    CHECK(b.style().padding.top == 1);
 }

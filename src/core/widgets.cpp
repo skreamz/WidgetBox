@@ -118,7 +118,7 @@ void Button::arrange(Rect r) {
         const Size s = detail::preferredSize(*c, {content.w, content.h});
         // A no-op once set, so a re-layout does not mark the hover dirty.
         c->setHitTestVisible(false);
-        c->arrange({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
+        c->arrangeCached({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
         x += s.w + kButtonGap;
     }
     // Relative to the bounds' origin: a scroll may move the Button without arranging it.

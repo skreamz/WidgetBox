@@ -1,0 +1,126 @@
+#include "widgetbox/text_cache.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <utility>
+
+namespace wb {
+
+namespace {
+
+void appendU32(std::string& s, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) s.push_back(static_cast<char>((v >> (8 * i)) & 0xffu));
+}
+
+void appendBytes(std::string& s, std::string_view v) {
+    // Length-prefixed, so (text, family) pairs never collide.
+    const auto n = static_cast<std::uint64_t>(v.size());
+    appendU32(s, static_cast<std::uint32_t>(n));
+    appendU32(s, static_cast<std::uint32_t>(n >> 32));
+    s.append(v);
+}
+
+}  // namespace
+
+TextCache::TextCache(std::size_t capacity) : capacity_(std::max<std::size_t>(capacity, 1)) {}
+
+void TextCache::sync(const FontProvider& f) {
+    const std::uint64_t atlas = f.atlasGeneration(), faces = f.fontsGeneration();
+    if (&f == provider_ && atlas == atlasGeneration_ && faces == fontsGeneration_) return;
+    clear();
+    provider_ = &f;
+    atlasGeneration_ = atlas;
+    fontsGeneration_ = faces;
+}
+
+void TextCache::makeKey(char kind, std::string_view utf8, std::string_view family, float size, float scale,
+                        const TextOptions& o) {
+    key_.clear();
+    key_.push_back(kind);
+    appendU32(key_, std::bit_cast<std::uint32_t>(size));
+    appendU32(key_, std::bit_cast<std::uint32_t>(scale));
+    appendU32(key_, std::bit_cast<std::uint32_t>(o.maxWidth));
+    key_.push_back(static_cast<char>((o.wrap ? 1 : 0) | (o.elide ? 2 : 0)));
+    appendBytes(key_, family);
+    appendBytes(key_, utf8);
+}
+
+TextCache::Entry* TextCache::find() {
+    const auto it = index_.find(key_);
+    if (it == index_.end()) {
+        ++misses_;
+        return nullptr;
+    }
+    ++hits_;
+    lru_.splice(lru_.begin(), lru_, it->second);
+    return &*it->second;
+}
+
+void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
+    std::size_t bytes = key_.size() + kEntryOverhead;
+    if (run)
+        bytes += (run->dst.size() + run->uv.size()) * sizeof(Rect) + run->pages.size() * sizeof(TextureId) +
+                 run->clusters.size() * sizeof(std::uint32_t);
+    lru_.push_front(Entry{key_, std::move(run), size, bytes});
+    try {
+        index_.emplace(std::string_view{lru_.front().key}, lru_.begin());
+    } catch (...) {
+        lru_.pop_front();
+        throw;
+    }
+    bytes_ += bytes;
+    evict();
+}
+
+void TextCache::evict() {
+    while (!lru_.empty() && (lru_.size() > capacity_ || bytes_ > byteBudget_)) {
+        index_.erase(std::string_view{lru_.back().key});
+        bytes_ -= lru_.back().bytes;
+        lru_.pop_back();
+    }
+}
+
+std::shared_ptr<const GlyphRun> TextCache::shape(FontProvider& f, std::string_view utf8, std::string_view family,
+                                                 float size, float scale, const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes)
+        return std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
+    sync(f);
+    makeKey('s', utf8, family, size, scale, o);
+    if (Entry* e = find()) return e->run;
+    // Shaped before inserting: a throwing provider leaves no entry behind.
+    auto run = std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
+    insert(run, {});
+    return run;
+}
+
+Size TextCache::measure(FontProvider& f, std::string_view utf8, std::string_view family, float size, float scale,
+                        const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes) return f.measure(utf8, family, size, scale, o);
+    sync(f);
+    makeKey('m', utf8, family, size, scale, o);
+    if (Entry* e = find()) return e->size;
+    const Size s = f.measure(utf8, family, size, scale, o);
+    insert(nullptr, s);
+    return s;
+}
+
+void TextCache::setCapacity(std::size_t n) {
+    capacity_ = std::max<std::size_t>(n, 1);
+    evict();
+}
+
+void TextCache::setByteBudget(std::size_t bytes) {
+    byteBudget_ = bytes;
+    evict();
+}
+
+void TextCache::clear() {
+    index_.clear();
+    lru_.clear();
+    bytes_ = 0;
+    provider_ = nullptr;
+    atlasGeneration_ = 0;
+    fontsGeneration_ = 0;
+}
+
+}  // namespace wb

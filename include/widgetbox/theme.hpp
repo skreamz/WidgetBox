@@ -51,10 +51,13 @@ struct FocusRing {
 struct ThemeTokens {
     struct {
         Color background, surface, surfaceRaised, primary, onPrimary, text, textMuted, border,
-            focusRing, danger;
+            focusRing, danger, success, warning, scrim;
     } palette{};
     float radiusSm = 0, radiusMd = 0, radiusLg = 0;
+    // A host token: no built-in rule reads it (the pad tokens below replaced it).
     float spacingUnit = 4;
+    // Layout density read by the built-in rules; the defaults reproduce the Layer 1 paddings.
+    float controlPadX = 12, controlPadY = 6, itemPadX = 8, itemPadY = 5, panelPad = 12;
     float borderWidth = 1;
     float fontSize = 14;
     std::string fontFamily;
@@ -170,6 +173,9 @@ namespace themes {
 // The tokens of the built-in themes, as a starting point for edits.
 ThemeTokens darkTokens();
 ThemeTokens lightTokens();
+// The dark and light tokens at editor density: smaller type, radii and padding.
+ThemeTokens editorDarkTokens();
+ThemeTokens editorLightTokens();
 // A new, mutable theme with every built-in rule generated from `tokens` (hover, pressed and
 // tag colours derive from its palette; tokens.isLight picks the hover math). Add or override
 // rules with ->rule(...).
@@ -180,6 +186,9 @@ std::shared_ptr<Theme> fromTokens(ThemeTokens tokens);
 //     t->rule({"Button"}, {.radius = 8});
 std::shared_ptr<const Theme> dark();
 std::shared_ptr<const Theme> light();
+// fromTokens(editorDarkTokens()) and fromTokens(editorLightTokens()); shared instances too.
+std::shared_ptr<const Theme> editorDark();
+std::shared_ptr<const Theme> editorLight();
 }  // namespace themes
 
 }  // namespace wb

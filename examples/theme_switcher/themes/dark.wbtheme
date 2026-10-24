@@ -11,10 +11,18 @@
   border: #363A44;
   focus-ring: #7FB0FF;
   danger: #F2545B;
+  success: #3FB950;
+  warning: #D29922;
+  scrim: #00000080;
   radius-sm: 4;
   radius-md: 6;
   radius-lg: 10;
   spacing-unit: 4;
+  control-pad-x: 12;
+  control-pad-y: 6;
+  item-pad-x: 8;
+  item-pad-y: 5;
+  panel-pad: 12;
   border-width: 1;
   font-size: 14;
   font-family: "Inter";

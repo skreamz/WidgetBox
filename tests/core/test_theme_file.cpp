@@ -21,6 +21,7 @@
 #include "scratch.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
 #include "widgetbox/widgets.hpp"
@@ -94,6 +95,30 @@ TEST_CASE("a ThemeFile parses at once and its theme drives widgets through setTh
     ctx.update(0);
     CHECK(b.style().radius == 4);
     CHECK(&ctx.theme() == f.theme().get());
+}
+
+TEST_CASE("a hot reload that changes a density token re-measures a Button") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{400, 400}});
+    Files files;
+    files["theme.wbtheme"] = "@base dark;\n@tokens { control-pad-y: 6; }";
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    REQUIRE(f.ok());
+    ctx.setTheme(f.theme());
+    auto& col = w.root().add<wb::Column>();
+    auto& b = col.add<wb::Button>("x");
+    ctx.update(0);
+    const float before = b.bounds().h;
+    REQUIRE(b.style().padding.top == 6);
+    files["theme.wbtheme"] = "@base dark;\n@tokens { control-pad-y: 1; }";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    REQUIRE(f.ok());
+    ctx.update(0);
+    CHECK(b.style().padding.top == 1);
+    // Through layout: the Column measures the Button through measureCached.
+    CHECK(b.bounds().h == doctest::Approx(before - 10));
+    CHECK(b.measureCached({}).h == doctest::Approx(before - 10));
 }
 
 TEST_CASE("a change is applied only after it is stable for one poll") {

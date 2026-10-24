@@ -8,6 +8,8 @@
 
 namespace wb {
 
+struct TestAccess;
+
 // Copyable, non-owning handle to a connected slot. Safe to use after the
 // Signal is destroyed (it then reports disconnected and disconnect is a no-op).
 class Connection {
@@ -70,9 +72,15 @@ public:
     // Disconnects everything so an in-progress emit stops calling slots.
     ~Signal() { disconnectAll(); }
 
+    // Dead slots are dropped when the slot vector reaches a threshold (8, then twice the live
+    // count after each compaction), so connect is amortised O(1) however many connections were
+    // dropped before.
     Connection connect(std::function<void(Args...)> fn) {
         if (!fn) return {};
-        compact();
+        if (block_->slots.size() >= block_->compactAt) {
+            compact();
+            block_->compactAt = std::max<std::size_t>(8, 2 * block_->slots.size());
+        }
         auto alive = std::make_shared<bool>(true);
         block_->slots.push_back(std::make_shared<Entry>(Entry{std::move(fn), alive}));
         return Connection{alive};
@@ -104,6 +112,7 @@ public:
     void clear() { disconnectAll(); }
 
 private:
+    friend struct TestAccess;
     struct Entry {
         std::function<void(Args...)> fn;
         std::shared_ptr<bool> alive;
@@ -111,9 +120,12 @@ private:
     };
     struct Block {
         std::vector<std::shared_ptr<Entry>> slots;
+        std::size_t compactAt = 8;
+        std::size_t compactions = 0;  // compactions run (read by tests)
         int depth = 0;
         void compact() {
             if (depth != 0) return;
+            ++compactions;
             std::erase_if(slots, [](const std::shared_ptr<Entry>& e) { return !e->isAlive(); });
         }
     };

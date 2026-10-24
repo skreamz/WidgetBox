@@ -44,7 +44,7 @@ Size clampSize(Size p, const Limits& l) {
 // The measured size, clamped. A child never gets more room than its own maximum (so wrapping
 // honours maxSize).
 Size measuredOf(Widget& c, Size avail, const Limits& l) {
-    return clampSize(c.measure({std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)}), l);
+    return clampSize(c.measureCached({std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)}), l);
 }
 
 // Both preferred axes set: no measure. One set: measured with that axis's available size equal
@@ -55,7 +55,7 @@ Size preferredOf(Widget& c, Size avail, const Limits& l, const PreferredSize& pr
     Size room{std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)};
     if (pr.w) room.w = clean(*pr.w);
     if (pr.h) room.h = clean(*pr.h);
-    Size p = c.measure(room);
+    Size p = c.measureCached(room);
     if (pr.w) p.w = *pr.w;
     if (pr.h) p.h = *pr.h;
     return clampSize(p, l);
@@ -205,7 +205,7 @@ void BoxLayout::arrange(Rect rect) {
         float crossPos = (vertical_ ? inner.x : inner.y) + it.crossLead + c.offset;
         pos += it.lead;
         Rect out = vertical_ ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
-        it.w->arrange(out);
+        it.w->arrangeCached(out);
         pos += it.size + it.trail + gap;
     }
 }
@@ -222,11 +222,12 @@ struct Cell {
 
 struct GridMetrics {
     std::vector<Cell> cells;
-    std::vector<float> colContent, rowContent, weight;
+    std::vector<float> colContent, rowContent, weight, rowWeight;
     int ncols = 0, nrows = 0;
 };
 
-GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, Size avail) {
+GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, const std::vector<float>& rows,
+                       Size avail) {
     GridMetrics g;
     for (auto& c : self.children()) {
         if (!c->visible()) continue;
@@ -245,10 +246,13 @@ GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, Size ava
         g.cells.push_back(cell);
     }
     g.ncols = std::max(g.ncols, static_cast<int>(std::min<std::size_t>(columns.size(), 1 << 16)));
+    g.nrows = std::max(g.nrows, static_cast<int>(std::min<std::size_t>(rows.size(), 1 << 16)));
     g.colContent.assign(static_cast<std::size_t>(g.ncols), 0.f);
     g.rowContent.assign(static_cast<std::size_t>(g.nrows), 0.f);
     g.weight.assign(static_cast<std::size_t>(g.ncols), 1.f);
     for (std::size_t i = 0; i < g.weight.size() && i < columns.size(); ++i) g.weight[i] = clean(columns[i]);
+    g.rowWeight.assign(static_cast<std::size_t>(g.nrows), 0.f);  // rows default to content-sized
+    for (std::size_t i = 0; i < g.rowWeight.size() && i < rows.size(); ++i) g.rowWeight[i] = clean(rows[i]);
     for (auto& c : g.cells) {
         if (c.colSpan == 1) {
             auto& v = g.colContent[static_cast<std::size_t>(c.col)];
@@ -265,7 +269,7 @@ GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, Size ava
 }  // namespace
 
 Size Grid::measure(Size available) {
-    auto g = gatherGrid(*this, columns_, {availOf(available.w), availOf(available.h)});
+    auto g = gatherGrid(*this, columns_, rows_, {availOf(available.w), availOf(available.h)});
     float w = 0, h = 0;
     for (float v : g.colContent) w += v;
     for (float v : g.rowContent) h += v;
@@ -277,7 +281,7 @@ Size Grid::measure(Size available) {
 void Grid::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
-    auto g = gatherGrid(*this, columns_, {r.w, r.h});
+    auto g = gatherGrid(*this, columns_, rows_, {r.w, r.h});
     if (g.cells.empty()) return;
     float gx = clean(spacing_.x), gy = clean(spacing_.y);
     float fixed = 0, totalWeight = 0;
@@ -292,8 +296,18 @@ void Grid::arrange(Rect rect) {
         colW[i] = g.weight[i] > 0 ? share * g.weight[i] / totalWeight : g.colContent[i];
         colX[i + 1] = colX[i] + colW[i] + gx;
     }
+    // Rows with weight > 0 share the height left after the content rows and spacing.
+    float fixedH = 0, totalRowWeight = 0;
+    for (std::size_t i = 0; i < g.rowContent.size(); ++i) {
+        if (g.rowWeight[i] > 0) totalRowWeight += g.rowWeight[i];
+        else fixedH += g.rowContent[i];
+    }
+    const float shareH = std::max(0.f, r.h - fixedH - gy * static_cast<float>(std::max(0, g.nrows - 1)));
     rowY[0] = r.y;
-    for (std::size_t i = 0; i < g.rowContent.size(); ++i) rowY[i + 1] = rowY[i] + g.rowContent[i] + gy;
+    for (std::size_t i = 0; i < g.rowContent.size(); ++i) {
+        const float h = g.rowWeight[i] > 0 ? shareH * g.rowWeight[i] / totalRowWeight : g.rowContent[i];
+        rowY[i + 1] = rowY[i] + h + gy;
+    }
     for (auto& c : g.cells) {
         auto c0 = static_cast<std::size_t>(c.col), c1 = static_cast<std::size_t>(c.col + c.colSpan);
         auto r0 = static_cast<std::size_t>(c.row), r1 = static_cast<std::size_t>(c.row + c.rowSpan);
@@ -302,7 +316,7 @@ void Grid::arrange(Rect rect) {
         Align a = paramsOf(*c.w).crossAlign;
         Placed px = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, a);
         Placed py = alignIn(ah, c.pref.h, c.lim.min.h, c.lim.max.h, a);
-        c.w->arrange({colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size});
+        c.w->arrangeCached({colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size});
     }
 }
 
@@ -343,7 +357,7 @@ void arrangeCanvasChild(Widget& c, Rect rect) {
     if (y1 <= y0) y1 = y0 + p.h;
     float w = clampTo(x1 - x0, l.min.w, l.max.w), h = clampTo(y1 - y0, l.min.h, l.max.h);
     // Huge finite anchors or offsets can still overflow to inf (or inf - inf = NaN).
-    c.arrange(cleanRect({r.x + x0, r.y + y0, w, h}));
+    c.arrangeCached(cleanRect({r.x + x0, r.y + y0, w, h}));
 }
 
 Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth) {

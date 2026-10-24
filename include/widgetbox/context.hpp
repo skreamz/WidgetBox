@@ -14,11 +14,13 @@
 #include <vector>
 
 #include "widgetbox/backend.hpp"
+#include "widgetbox/command.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/text_cache.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -84,6 +86,11 @@ public:
     float dpiScale() const { return dpi_; }
     // Ignores invalid values (see the scale range above) and is a no-op when unchanged.
     void setDpiScale(float s);
+    // Changes (to a value no other window of the Context has had) whenever every widget of the
+    // window must measure and arrange again: Context::setTheme, setUserScale, setFontProvider,
+    // setDpiScale, and a change of the provider's fontsGeneration() seen by Context::update.
+    // Widget::measureCached and arrangeCached miss when it differs from their entries'.
+    std::uint64_t layoutEpoch() const { return layoutEpoch_; }
     Context& context() { return *ctx_; }
     // True for a detached window that has no OS window of its own (no platform, or one without
     // multi-window support): the layer above should float it inside the host window.
@@ -129,6 +136,9 @@ private:
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
     void teardown() noexcept;
+    // A fresh layoutEpoch() from the Context's counter; marks layout and hover dirty and
+    // requests a redraw.
+    void bumpLayoutEpoch();
 
     // Popups (popup.cpp).
     // Puts p last among the overlay's children and on top of the popup stack.
@@ -205,11 +215,18 @@ private:
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
+    // Offers a key-down that nothing consumed to Context::commands() (see CommandRegistry for the
+    // order). Returns whether a binding consumed it.
+    bool routeShortcut(const KeyEvent& k);
+    // Built-in key-down handling: Tab, arrows, Enter/Space activation and Back. Returns whether
+    // it used the key (see CommandRegistry for when plain keys come here before bindings).
+    bool builtInKey(const KeyEvent& k);
     void setFocus(Widget* w);  // w is null or focusable, visible and enabled
-    void navigateTab(bool backwards);
+    // Both return false when there was nothing to move focus to.
+    bool navigateTab(bool backwards);
     // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
     void focusAndReveal(Widget* w);
-    void navigateSpatial(Vec2 direction);
+    bool navigateSpatial(Vec2 direction);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
     // The root's focusable widgets, then the overlay's.
     std::vector<Widget*> focusOrder() const;
@@ -230,6 +247,7 @@ private:
     Size size_;
     float dpi_;
     bool layoutDirty_ = true;
+    std::uint64_t layoutEpoch_ = 0;
     bool clearBackground_ = false;
     bool fallbackFloating_ = false;
     bool detached_ = false;
@@ -369,6 +387,13 @@ public:
     // its destructor.
     void setFontProvider(std::unique_ptr<FontProvider> f);
     FontProvider& fonts() { return *fonts_; }
+    // The shaped-text cache built-in widgets measure and shape through (with fonts()). It clears
+    // itself when the provider or its atlasGeneration() or fontsGeneration() changes, and
+    // setFontProvider clears it. A custom widget may use it the same way.
+    TextCache& textCache() { return textCache_; }
+    // The commands and key bindings shortcut routing matches (see CommandRegistry). It outlives
+    // every window, so destroyed handlers may still use it.
+    CommandRegistry& commands() { return commands_; }
 
     // Paints the tree depth-first into the window's own DrawList (cleared first). The reference
     // stays valid until the next paintWindow of that window or its destruction. Does not lay out.
@@ -378,6 +403,11 @@ public:
     bool needsRedraw() const { return needsRedraw_; }
     void setUserScale(float s);
     float userScale() const { return userScale_; }
+
+    // Whether Shortcut's Primary modifier is Cmd (Modifiers::super) rather than Ctrl. Defaults to
+    // the build platform (true when __APPLE__); a test or a host that knows better may set it.
+    bool appleModifiers() const { return appleModifiers_; }
+    void setAppleModifiers(bool apple) { appleModifiers_ = apple; }
 
     // Both are non-owning and may be null (headless). A renderer attached late is given every
     // registered texture; destroying a detached window calls platform->destroyWindow, except
@@ -495,6 +525,7 @@ private:
     bool rendererUsable() const { return renderer_ && !suspended_ && !deviceLost_; }
     void layoutWindows();
     void updateStyles(float dt);
+    // Queues w and sets its pendingRemoval_ flag; flushDeferred clears the flag as it takes w.
     void deferRemove(Widget& w);
     void forget(Widget& w);  // widget is being destroyed
     void flushDeferred();
@@ -504,10 +535,11 @@ private:
     std::vector<FrameOutput> paintFrame();
     void destroyWindowNow(Window& w);
     void routeEvents();
-    // True if w or an ancestor is waiting for a deferred removal.
+    // True if w or an ancestor is waiting for a deferred removal (O(depth): reads the flags).
     bool removalPending(const Widget& w) const;
 
     // Declared before windows_ so it outlives widget destructors.
+    CommandRegistry commands_;
     std::vector<Widget*> pendingWidgets_;
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;
@@ -542,7 +574,21 @@ private:
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;
+    static constexpr bool kBuildIsApple =
+#ifdef __APPLE__
+        true;
+#else
+        false;
+#endif
+    bool appleModifiers_ = kBuildIsApple;
     std::unique_ptr<FontProvider> fonts_ = std::make_unique<MonoTestFont>();
+    TextCache textCache_;
+    // The provider and fontsGeneration() the windows were last laid out with (layoutWindows
+    // bumps every window's layout epoch when either changes).
+    const FontProvider* layoutFonts_ = nullptr;
+    std::uint64_t layoutFontsGeneration_ = 0;
+    // Window layout epochs are drawn from here, so no two windows ever share one.
+    std::uint64_t nextLayoutEpoch_ = 1;
     std::uint32_t nextId_ = 1;
     RendererBackend* renderer_ = nullptr;
     PlatformBackend* platform_ = nullptr;

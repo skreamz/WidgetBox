@@ -26,7 +26,7 @@ void addRules(Theme& t) {
     const ColorMix pressMix = k.isLight ? ColorMix{kBlack, 0.12f} : ColorMix{kWhite, 0.12f};
     t.rule({"Panel"}, {.background = p.surface,
                        .radius = k.radiusMd,
-                       .padding = Insets::all(k.spacingUnit * 3)});
+                       .padding = Insets::all(k.panelPad)});
     // A framed group: a border, no fill.
     t.rule({"Panel", "frame"}, {.background = Color{0, 0, 0, 0},
                                 .border = p.border,
@@ -37,7 +37,7 @@ void addRules(Theme& t) {
                         .border = p.border,
                         .borderWidth = 1.f,
                         .radius = k.radiusSm,
-                        .padding = Insets{12, 6, 12, 6},
+                        .padding = Insets{k.controlPadX, k.controlPadY, k.controlPadX, k.controlPadY},
                         .shadow = k.elevation1,
                         .transitionSeconds = k.transitionSeconds});
     t.rule({"Button", "", Hovered}, {.backgroundMix = hoverMix});
@@ -93,7 +93,7 @@ void addRules(Theme& t) {
                            .border = p.border,
                            .borderWidth = 1.f,
                            .radius = k.radiusSm,
-                           .padding = Insets{8, 6, 8, 6},
+                           .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
                            .transitionSeconds = k.transitionSeconds});
     t.rule({"TextField", "", Hovered}, {.border = p.textMuted});
     t.rule({"TextField", "", Focused}, {.border = p.primary});
@@ -108,7 +108,7 @@ void addRules(Theme& t) {
                           .border = p.border,
                           .borderWidth = 1.f,
                           .radius = k.radiusSm,
-                          .padding = Insets{12, 6, 32, 6},
+                          .padding = Insets{k.controlPadX, k.controlPadY, 32, k.controlPadY},
                           .shadow = k.elevation1,
                           .transitionSeconds = k.transitionSeconds});
     t.rule({"Dropdown", "", Hovered}, {.backgroundMix = hoverMix});
@@ -120,7 +120,7 @@ void addRules(Theme& t) {
     highlight.a = 0x33;
     t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
                               .radius = k.radiusSm,
-                              .padding = Insets{8, 5, 8, 5},
+                              .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
                               .transitionSeconds = k.transitionSeconds});
     t.rule({"DropdownItem", "", Hovered}, {.background = highlight});
     t.rule({"DropdownItem", "", Focused}, {.background = highlight});
@@ -130,7 +130,7 @@ void addRules(Theme& t) {
                          .border = p.border,
                          .borderWidth = 1.f,
                          .radius = k.radiusSm,
-                         .padding = Insets{8, 4, 8, 4},
+                         .padding = Insets{k.itemPadX, 4, k.itemPadX, 4},
                          .shadow = k.elevation2,
                          .fontSize = 12.f});
     // The Dropdown list and other popups (Task 4).
@@ -155,7 +155,10 @@ ThemeTokens darkTokens() {
                  .textMuted = Color::fromHex(0x9AA0ABFF),
                  .border = Color::fromHex(0x363A44FF),
                  .focusRing = Color::fromHex(0x7FB0FFFF),
-                 .danger = Color::fromHex(0xF2545BFF)};
+                 .danger = Color::fromHex(0xF2545BFF),
+                 .success = Color::fromHex(0x3FB950FF),
+                 .warning = Color::fromHex(0xD29922FF),
+                 .scrim = Color::fromHex(0x00000080)};
     k.radiusSm = 4; k.radiusMd = 6; k.radiusLg = 10;
     k.spacingUnit = 4; k.borderWidth = 1; k.fontSize = 14; k.fontFamily = "Inter";
     k.elevation1 = {{0, 1}, 3, Color::fromHex(0x00000059)};
@@ -175,9 +178,33 @@ ThemeTokens lightTokens() {
     k.palette.textMuted = Color::fromHex(0x5E6573FF);
     k.palette.border = Color::fromHex(0xD9DCE3FF);
     k.palette.focusRing = Color::fromHex(0x2F6FEBFF);
+    k.palette.success = Color::fromHex(0x1A7F37FF);
+    k.palette.warning = Color::fromHex(0x9A6700FF);
+    k.palette.scrim = Color::fromHex(0x0000004D);
     // Half of dark's shadow alpha (integer division: 0x59 -> 44, 0x66 -> 51).
     k.elevation1.color.a = static_cast<std::uint8_t>(k.elevation1.color.a / 2);
     k.elevation2.color.a = static_cast<std::uint8_t>(k.elevation2.color.a / 2);
+    return k;
+}
+
+namespace {
+void applyEditorDensity(ThemeTokens& k) {
+    k.fontSize = 12; k.spacingUnit = 3;
+    k.radiusSm = 3; k.radiusMd = 4; k.radiusLg = 6;
+    k.controlPadX = 8; k.controlPadY = 3; k.itemPadX = 6; k.itemPadY = 2; k.panelPad = 6;
+    k.transitionSeconds = 0.08f;
+}
+}  // namespace
+
+ThemeTokens editorDarkTokens() {
+    ThemeTokens k = darkTokens();
+    applyEditorDensity(k);
+    return k;
+}
+
+ThemeTokens editorLightTokens() {
+    ThemeTokens k = lightTokens();
+    applyEditorDensity(k);
     return k;
 }
 
@@ -194,6 +221,16 @@ std::shared_ptr<const Theme> dark() {
 
 std::shared_ptr<const Theme> light() {
     static const std::shared_ptr<const Theme> t = fromTokens(lightTokens());
+    return t;
+}
+
+std::shared_ptr<const Theme> editorDark() {
+    static const std::shared_ptr<const Theme> t = fromTokens(editorDarkTokens());
+    return t;
+}
+
+std::shared_ptr<const Theme> editorLight() {
+    static const std::shared_ptr<const Theme> t = fromTokens(editorLightTokens());
     return t;
 }
 

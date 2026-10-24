@@ -106,8 +106,9 @@ void Window::sendTextInputArea() {
 }
 
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
-    if (!w.visible() || !w.enabled() || w.dying_ || ctx_->removalPending(w)) return;
-    // (a hidden, disabled or doomed widget hides its whole subtree)
+    // A hidden, disabled or doomed widget hides its whole subtree, so reaching w means no
+    // ancestor is any of those: w's own flags decide (O(1) per node).
+    if (!w.visible_ || !w.enabled_ || w.dying_ || w.pendingRemoval_) return;
     if (w.focusable()) out.push_back(&w);
     for (auto& c : w.children_) collectFocusable(*c, out);
 }
@@ -119,9 +120,9 @@ std::vector<Widget*> Window::focusOrder() const {
     return list;
 }
 
-void Window::navigateTab(bool backwards) {
+bool Window::navigateTab(bool backwards) {
     std::vector<Widget*> list = focusOrder();
-    if (list.empty()) return;
+    if (list.empty()) return false;
     auto it = std::find(list.begin(), list.end(), focused_);
     std::size_t n = list.size(), i;
     if (it == list.end()) i = backwards ? n - 1 : 0;
@@ -130,6 +131,7 @@ void Window::navigateTab(bool backwards) {
         i = backwards ? (cur + n - 1) % n : (cur + 1) % n;
     }
     focusAndReveal(list[i]);
+    return true;
 }
 
 // Focus handlers may move focus elsewhere: only a widget that kept it is revealed.
@@ -139,12 +141,12 @@ void Window::focusAndReveal(Widget* w) {
 }
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
-void Window::navigateSpatial(Vec2 dir) {
+bool Window::navigateSpatial(Vec2 dir) {
     std::vector<Widget*> list = focusOrder();
-    if (list.empty()) return;
+    if (list.empty()) return false;
     if (!focused_) {
         focusAndReveal(list.front());
-        return;
+        return true;
     }
     const Vec2 from = focused_->bounds().center();
     Widget* best = nullptr;
@@ -159,7 +161,9 @@ void Window::navigateSpatial(Vec2 dir) {
         float score = primary + 2 * perp;
         if (!best || score < bestScore) { best = c; bestScore = score; }
     }
-    if (best) focusAndReveal(best);
+    if (!best) return false;
+    focusAndReveal(best);
+    return true;
 }
 
 void Window::setFocusVisible(bool v) {
@@ -190,6 +194,19 @@ bool isNavigationInput(const Event& e) {
     return false;
 }
 
+// Space, Enter, Tab, Shift+Tab, the arrows and Escape with no other modifier: built-in
+// handling sees them before bindings do. (Escape's built-in use, closing a popup, runs earlier.)
+bool isPlainBuiltInKey(const KeyEvent& k) {
+    const Modifiers& m = k.mods;
+    if (m.ctrl || m.alt || m.super) return false;
+    switch (k.key) {
+    case Key::Tab: return true;
+    case Key::Space: case Key::Enter: case Key::Left: case Key::Right: case Key::Up:
+    case Key::Down: case Key::Escape: return !m.shift;
+    default: return false;
+    }
+}
+
 // Escape or Back (key-down, not a repeat) and gamepad B (down) close the topmost popup.
 bool isPopupDismissInput(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e))
@@ -213,41 +230,75 @@ void Window::routeKeyboard(const Event& e) {
         }
     }
     if (focused_ && dispatch(focused_, e)) return;
-    if (navigation && typing) setFocusVisible(true);
-    // Built-in navigation and activation: key-down and gamepad-down only.
-    bool tab = false, backwards = false, activate = false, back = false;
-    std::optional<Vec2> dir;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return;
-        switch (k->key) {
-        case Key::Tab: tab = true; backwards = k->mods.shift; break;
-        case Key::Left: dir = Vec2{-1, 0}; break;
-        case Key::Right: dir = Vec2{1, 0}; break;
-        case Key::Up: dir = Vec2{0, -1}; break;
-        case Key::Down: dir = Vec2{0, 1}; break;
-        case Key::Enter:
-        case Key::Space: activate = !k->repeat; break;
-        case Key::Back: back = !k->repeat; break;
-        default: break;
+        // Unmodified activation and navigation keys go to the built-in handling first; a
+        // binding gets them only when it does not use them (CommandRegistry).
+        if (isPlainBuiltInKey(*k)) {
+            if (navigation && typing) setFocusVisible(true);
+            if (builtInKey(*k)) return;
+            routeShortcut(*k);
+            return;
         }
-    } else if (auto* g = std::get_if<GamepadEvent>(&e)) {
-        if (!g->down) return;
-        switch (g->button) {
-        case GamepadButton::DPadLeft: dir = Vec2{-1, 0}; break;
-        case GamepadButton::DPadRight: dir = Vec2{1, 0}; break;
-        case GamepadButton::DPadUp: dir = Vec2{0, -1}; break;
-        case GamepadButton::DPadDown: dir = Vec2{0, 1}; break;
-        case GamepadButton::A: activate = true; break;
-        default: break;
-        }
-    } else {
-        return;  // text input has no built-in behavior
+        if (routeShortcut(*k)) return;
+        if (navigation && typing) setFocusVisible(true);
+        builtInKey(*k);
+        return;
     }
-    if (back) backRequested.emit();
-    else if (tab) navigateTab(backwards);
-    else if (dir) navigateSpatial(*dir);
+    // Gamepad: built-in navigation and activation, button-down only.
+    auto* g = std::get_if<GamepadEvent>(&e);
+    if (!g || !g->down) return;  // text input has no built-in behavior
+    std::optional<Vec2> dir;
+    bool activate = false;
+    switch (g->button) {
+    case GamepadButton::DPadLeft: dir = Vec2{-1, 0}; break;
+    case GamepadButton::DPadRight: dir = Vec2{1, 0}; break;
+    case GamepadButton::DPadUp: dir = Vec2{0, -1}; break;
+    case GamepadButton::DPadDown: dir = Vec2{0, 1}; break;
+    case GamepadButton::A: activate = true; break;
+    default: break;
+    }
+    if (dir) navigateSpatial(*dir);
     else if (activate && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
         focused_->activate();
+}
+
+bool Window::builtInKey(const KeyEvent& k) {
+    switch (k.key) {
+    case Key::Tab: return navigateTab(k.mods.shift);
+    case Key::Left: return navigateSpatial({-1, 0});
+    case Key::Right: return navigateSpatial({1, 0});
+    case Key::Up: return navigateSpatial({0, -1});
+    case Key::Down: return navigateSpatial({0, 1});
+    case Key::Enter:
+    case Key::Space:
+        // A focused widget that can be activated uses the key; a held key's repeats are used
+        // without activating again.
+        if (!focused_ || !focused_->enabled() || ctx_->removalPending(*focused_)) return false;
+        if (!k.repeat) focused_->activate();
+        return true;
+    case Key::Back:
+        if (k.repeat) return false;
+        backRequested.emit();
+        return true;
+    default: return false;
+    }
+}
+
+bool Window::routeShortcut(const KeyEvent& k) {
+    // The focused widget and the widgets it is inside, innermost first: parents, continuing
+    // through a popup's anchor (as theme() does).
+    // A focused widget awaiting a deferred removal (or inside one) feeds no widget scope, as
+    // it gets no activation.
+    std::vector<const Widget*> chain;
+    const Widget* start = focused_ && !ctx_->removalPending(*focused_) ? focused_ : nullptr;
+    for (const Widget* w = start; w;) {
+        chain.push_back(w);
+        const Widget* source = w->themeSource();
+        w = source ? source : w->parent();
+    }
+    const bool textInput = focused_ && focused_->acceptsTextInput();
+    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers());
 }
 
 }  // namespace wb

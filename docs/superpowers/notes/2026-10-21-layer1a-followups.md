@@ -171,3 +171,33 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - macOS: desktop `sdl3::readFile` now refuses paths that `SDL_GetPathInfo` does not know, so bundle-only relative resources are refused. tvOS is not in the mobile branch. → verify on first macOS push
 - Windows root confinement compares path segments case-sensitively. It only ever refuses too much, never allows an escape. It also ignores trailing-dot and 8.3 names. → Layer 2
 - `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small
+
+## Layer 2a-1 follow-up dispositions
+Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 adds only 2a-2's rows.
+
+| Item (source) | Where |
+|---|---|
+| Reparent / insert-at-index; `attach` private (notes "Layer 2") | 2a-1 Task 1 (`insert`, `moveTo`) |
+| `updateStyleTree` O(N*depth) (notes "Layer 2" performance) | Already done in the 1e-1 final wave (the inherited theme is passed down); no task |
+| Any invalidation re-lays out the whole window (notes "Layer 2" performance) | 2a-1 Task 2 (measure/arrange caches, epochs) |
+| `collectFocusable` calls `removalPending` per node (notes "Layer 2" performance) | 2a-1 Task 1 (`pendingRemoval_` flag) |
+| Signal compaction and `connect` are O(n) (notes "Layer 2" performance) | 2a-1 Task 1 (amortised compaction) |
+| A shaped-run cache; every paint reshapes (deferred from 1b) | 2a-1 Task 3 (`TextCache`) |
+| Grid row weights (1e-2 final review, "Layer 2") | 2a-1 Task 2 (`Grid::setRows`) |
+| `FontSystem::addFont` does not request a relayout (1e-2 final review, small) | 2a-1 Task 2 (fonts generation bumps the layout epoch) |
+| Arrow-key selection inside a Radio group (1e-1 final review, "Layer 2") | 2a-2 Task 4 (arrows move and check; Tab enters at the checked radio) |
+| Keyboard scrolling of a ScrollArea with no focusable descendant (1e-1 final review, "Layer 2") | 2b: it needs the focusable-viewport or scroll-target model that the virtualized views define |
+| Native popup windows (1e-1 Decisions, "Layer 2") | 2a-2 Decisions: no in 2a; revisit in 2c with the platform capabilities |
+| Editable ComboBox (spec section 7, 1e-1 finding 18) | 2d (as the design stages it) |
+| Password fields, indeterminate ProgressBar, vertical Slider (1e-1 out of scope, "Layer 2") | 2d: form and editing widgets |
+| Double-click timing from the platform (1e-1 out of scope, "Layer 2") | 2b: tree and table rows are its first real users |
+| Multi-line editing (1e-1 out of scope, "Layer 2") | 2e (`TextEdit`) |
+| Full Unicode bidi UAX #9 and line breaking UAX #14 (deferred from 1b, "Layers 2-3") | 2e: TextEdit wrapping and caret movement need them |
+| Full UAX #29 graphemes (1e-1 Decisions, with UAX #14) | 2e |
+| Colour emoji; SDF/MSDF glyphs (deferred from 1b, "Layers 2-3") | Layer 3 (game kit); unchanged |
+| Windows root confinement compares case-sensitively, ignores trailing dots and 8.3 names (1e-2 final re-review, "Layer 2") | 2d: the `FileSystem` adapter and file dialogs own path handling on Windows |
+| Release note: ScrollArea translates children instead of re-arranging (1e-1 final re-review) | 2a-1 Task 2 relies on it (stored arrange rects shift too); stays a release note |
+
+### 2a-1 final-review residuals (→ 2d, when the inspector adopts UndoStack)
+- A command removed from its registry while bound by an UndoBinding keeps its rewritten "Undo …" label; rebinding that removed command can stack the prefix. Restore the base label in the `removed` handler.
+- `~State` in undo.cpp releases Undo and Redo in one try block; a throwing `changed` handler on Undo skips the Redo release (stale label). Release each in its own try.

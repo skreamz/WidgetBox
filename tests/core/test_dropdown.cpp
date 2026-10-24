@@ -719,27 +719,35 @@ TEST_CASE("a relayout does not measure a Dropdown's items again until they chang
     f.ctx.setFontProvider(std::make_unique<CountingFont>(&n));
     f.ctx.update(0);
     CHECK(n == 200);
+    // Each step clears the Context's text cache, so n counts the Dropdown's own measure
+    // requests rather than only the ones the text cache misses.
     n = 0;
+    f.ctx.textCache().clear();
     f.col.add<wb::Label>("another");  // a window relayout
     f.ctx.update(0);
     CHECK(n == 0);
+    f.ctx.textCache().clear();
     f.dd.setPlaceholder("Pick one");
     f.ctx.update(0);
     CHECK(n == 200);
     n = 0;
+    f.ctx.textCache().clear();
     f.dd.setItems(names(3));
     f.ctx.update(0);
     CHECK(n == 3);
     n = 0;
+    f.ctx.textCache().clear();
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
     f.ctx.setTheme(th);
     f.ctx.update(0);
     CHECK(n == 3);  // a different theme
     n = 0;
+    f.ctx.textCache().clear();
     th->rule({"Label"}, {.fontSize = 20});  // the same theme, mutated
     f.ctx.update(0);
     CHECK(n == 3);
     n = 0;
+    f.ctx.textCache().clear();
     f.ctx.setUserScale(2);
     f.ctx.update(0);
     CHECK(n == 3);
@@ -803,4 +811,31 @@ TEST_CASE("a Dropdown re-measures its items after the font provider's fonts chan
     p->widen = 2;
     ++p->generation;  // what FontSystem::addFont does
     CHECK(f.dd.measure({}).w > before);
+}
+
+TEST_CASE("a Dropdown moved to another window opens its list there") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {300, 300}});
+    auto& w2 = ctx.createWindow({.size = {300, 300}});
+    auto& col1 = w1.root().add<wb::Column>();
+    auto& col2 = w2.root().add<wb::Column>();
+    auto& d = col1.add<wb::Dropdown>(names(3));
+    ctx.update(0);
+    click(ctx, w1, d.bounds().center());
+    REQUIRE(d.isOpen());
+    REQUIRE(popups(w1).size() == 1);
+    wb::Popup* const list = popups(w1)[0];
+    CHECK(d.moveTo(col2));
+    CHECK_FALSE(d.isOpen());
+    CHECK(popups(w1).empty());
+    ctx.update(0);
+    click(ctx, w2, d.bounds().center());
+    auto ps = popups(w2);
+    REQUIRE(ps.size() == 1);
+    CHECK(ps[0] == list);  // the same list, moved (not rebuilt)
+    CHECK(ps[0]->window() == &w2);
+    CHECK(ps[0]->isOpen());
+    CHECK(ps[0]->anchor() == &d);
+    CHECK(d.isOpen());
+    CHECK(popups(w1).empty());
 }
