@@ -226,8 +226,8 @@ public:
     Menu* contextMenu() const { return contextMenu_; }
 
     // Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
-    // drag source: a press on it (or on a descendant, unless a nearer one is a source too) that
-    // moves past the drag threshold (a long press for touch) calls prepare(data, options), whose
+    // drag source: a press on it (or on a descendant, unless a nearer one is a source too, or a
+    // descendant between the two consumed the Down) that moves past the drag threshold (a long press for touch) calls prepare(data, options), whose
     // true starts the drag. setDropHandler gives the default drop hooks (dragOver, dragLeave,
     // drop) their callbacks, so a plain widget accepts drops without subclassing. A null prepare
     // and a handler with all three callbacks empty clear them. Both are kept in one block

@@ -8,7 +8,10 @@
 // - Starting. A mouse or pen press (button 0) on a widget with a drag source, or inside one
 //   (the nearest such ancestor-or-self is the source), that moves more than kDragThreshold
 //   while the press's capture stays inside the source, calls the source's prepare(data,
-//   options); true starts the drag. Touch needs a long press: at the first Move past
+//   options); true starts the drag. A press whose Down a widget strictly between the press
+//   target and the source consumed (a Slider, a TextField inside a draggable card) never
+//   starts one: that widget keeps its gesture. One press is remembered per Context: a second
+//   pointer's press on a source replaces the first one's. Touch needs a long press: at the first Move past
 //   kLongPressSlop from the Down, a finger held kLongPressSeconds (Context::time() since the
 //   Down; no timer) drags, while a quicker one is left alone, so a ScrollArea pans it. A widget
 //   may instead call startDrag from its handleEvent. Either way the capturer of the pointer gets
@@ -19,8 +22,9 @@
 //   the target (disabled widgets and widgets awaiting removal are skipped). When the target
 //   changes, the previous one gets dragLeave().
 // - Actions. The source allows a set of DropAction bits (DragOptions::allowed). The proposal is
-//   Move; Copy while Primary (Ctrl, or Cmd with Context::appleModifiers()) is held; Link with
-//   Primary+Shift when Link is allowed; a proposal the source does not allow falls back to
+//   Move; Copy while Ctrl is held, Link with Ctrl+Shift when Link is allowed. With
+//   Context::appleModifiers() the macOS keys: Option (alt) for Copy, Option+Cmd for Link (Cmd
+//   alone proposes Move). A proposal the source does not allow falls back to
 //   Move, then Copy, then Link. A key event whose modifiers differ from the last ones seen
 //   (modifier keys arrive as Key::Unknown with their mods) asks the target again at the last
 //   position.
@@ -33,7 +37,8 @@
 //   leave); a destroyed source reads as null in DragEvent::source.
 // - Feedback. A DragPreview (an overlay child, typeName "DragPreview", never hit-test visible)
 //   shows the options' icon and label 12 right of and 16 below the pointer, tagged "refused"
-//   while nothing accepts. A mouse or pen drag shows Cursor::Arrow over a target and
+//   while nothing accepts. With neither a label nor an icon there is no preview (only the
+//   cursor). A mouse or pen drag shows Cursor::Arrow over a target and
 //   Cursor::NotAllowed elsewhere; at the end the hovered widget's cursor returns.
 // - Auto-scroll. While the pointer rests within ScrollArea::kAutoScrollMargin of the edge of a
 //   ScrollArea under it, a 1/60 s Context timer scrolls the innermost one that can still move

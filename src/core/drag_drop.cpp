@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -212,11 +213,13 @@ bool sameMods(Modifiers a, Modifiers b) {
     return a.shift == b.shift && a.ctrl == b.ctrl && a.alt == b.alt && a.super == b.super;
 }
 
+// Copy with Ctrl, Link with Ctrl+Shift; on Apple, Copy with Option, Link with Option+Cmd.
 DropAction propose(std::uint8_t allowed, Modifiers m, bool apple) {
-    const bool primary = apple ? m.super : m.ctrl;
-    DropAction want = primary && m.shift && allowsAction(allowed, DropAction::Link) ? DropAction::Link
-                      : primary                                                    ? DropAction::Copy
-                                                                                   : DropAction::Move;
+    const bool copy = apple ? m.alt : m.ctrl;
+    const bool link = copy && (apple ? m.super : m.shift);
+    DropAction want = link && allowsAction(allowed, DropAction::Link) ? DropAction::Link
+                      : copy                                         ? DropAction::Copy
+                                                                     : DropAction::Move;
     if (allowsAction(allowed, want)) return want;
     for (DropAction a : {DropAction::Move, DropAction::Copy, DropAction::Link})
         if (allowsAction(allowed, a)) return a;
@@ -234,11 +237,21 @@ bool nearScrollEdge(const ScrollArea& a, Vec2 p) {
 
 }  // namespace
 
-void Context::dragPressed(Window& w, Widget& capturer, const PointerEvent& e) {
+bool Context::dragTargetable(const Widget& x, const Window* w, bool shown) const {
+    if (x.dying_ || x.window_ != w || !x.enabled() || removalPending(x)) return false;
+    if (shown)
+        for (const Widget* y = &x; y; y = y->parent_)
+            if (!y->visible_) return false;
+    return true;
+}
+
+void Context::dragPressed(Window& w, Widget& capturer, const Widget* consumer, const PointerEvent& e) {
     if (e.button != 0 || drag_) return;
     Widget* source = nullptr;
     for (Widget* x = &capturer; x && !source; x = x->parent_)
         if (x->isDragSource()) source = x;
+    // A descendant of the source consumed the Down: the gesture is its own.
+    if (source && consumer && consumer != source && detail::within(consumer, *source)) source = nullptr;
     if (!source) {
         if (dragPress_ && dragPress_->window == &w && dragPress_->type == e.type && dragPress_->id == e.pointerId)
             dragPress_.reset();
@@ -287,11 +300,11 @@ bool Context::dragPressMoved(Window& w, const PointerEvent& e) {
     auto prepare = src->dragHooks_->prepare;  // a copy: prepare may replace it
     DragData data;
     DragOptions options;
-    if (!prepare(data, options)) return false;
+    if (!prepare(data, options)) return drag_ != nullptr;  // prepare may have started one itself
     // prepare is user code. Removals are deferred, so src is alive; it must still hold the press.
-    if (drag_ || src->window_ != &w || removalPending(*src) || !src->captureWithin(e)) return false;
-    beginDrag(w, *src, nullptr, e, std::move(data), std::move(options));
-    return true;
+    if (drag_) return true;  // prepare called startDrag: the session has the pointer
+    if (src->window_ != &w || removalPending(*src) || !src->captureWithin(e)) return false;
+    return beginDrag(w, *src, nullptr, e, std::move(data), std::move(options));
 }
 
 bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const PointerEvent& e, DragData data,
@@ -323,10 +336,12 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     drag_ = s;
     w.hideTooltip();
     if (!w.hoverOwner_ || *w.hoverOwner_ == key) w.setHover(nullptr, key);
-    auto& preview = w.overlayPtr_->add<detail::DragPreview>(s->options.label, s->options.icon);
-    s->preview = &preview;
-    s->previewGone = preview.destroyed.connect([raw = s.get()] { raw->preview = nullptr; });
-    preview.follow(e.pos);
+    if (!s->options.label.empty() || s->options.icon) {  // else the cursor alone shows the drag
+        auto& preview = w.overlayPtr_->add<detail::DragPreview>(s->options.label, s->options.icon);
+        s->preview = &preview;
+        s->previewGone = preview.destroyed.connect([raw = s.get()] { raw->preview = nullptr; });
+        preview.follow(e.pos);
+    }
     if (old != caller) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
@@ -353,7 +368,7 @@ void Context::dragRetarget(Vec2 pos, Modifiers mods) {
     Widget* found = nullptr;
     DropAction act = DropAction::Ignore;
     for (Widget* x = w.hitTest(pos, s->type); x; x = x->parent_) {
-        if (x->dying_ || x->window_ != &w || !x->enabled() || removalPending(*x)) continue;
+        if (!dragTargetable(*x, &w, false)) continue;
         ev.source = s->source;
         const DropAction a = x->dragOver(ev);
         if (drag_ != s) return;  // the hook ended the drag
@@ -461,13 +476,8 @@ void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) 
     if (dropIt) {
         // Asked again where the release is, or when the target can no longer take it (hidden,
         // disabled or awaiting removal since the last Move).
-        auto usable = [&](const Widget* t) {
-            if (!t || t->dying_ || t->window_ != s->window || !t->enabled() || removalPending(*t)) return false;
-            for (const Widget* x = t; x; x = x->parent_)
-                if (!x->visible_) return false;
-            return true;
-        };
-        if (pos.x != s->pos.x || pos.y != s->pos.y || !sameMods(mods, s->mods) || (s->target && !usable(s->target))) {
+        if (pos.x != s->pos.x || pos.y != s->pos.y || !sameMods(mods, s->mods) ||
+            (s->target && !dragTargetable(*s->target, s->window, true))) {
             try {
                 dragRetarget(pos, mods);
             } catch (...) {
@@ -479,7 +489,17 @@ void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) 
             }
         }
         s->ending = true;
-        if (!err && s->target && s->action != DropAction::Ignore) {
+        if (err) {
+            // The release's re-ask threw: the target chosen so far is left, not dropped on.
+            if (Widget* const t = std::exchange(s->target, nullptr)) {
+                s->targetGone.disconnect();
+                try {
+                    t->dragLeave();
+                } catch (...) {
+                    // The first error wins.
+                }
+            }
+        } else if (s->target && s->action != DropAction::Ignore) {
             Widget* const t = s->target;
             const DragEvent ev{s->pos, s->data, s->source, s->options.allowed,
                                propose(s->options.allowed, s->mods, appleModifiers_), s->type, s->mods, false};
@@ -512,8 +532,10 @@ void Context::endDrag(bool dropIt, bool pointerEnded, Vec2 pos, Modifiers mods) 
     }
     Window& w = *s->window;
     const Window::PointerKey key{s->type, s->id};
-    if (auto cap = w.findCapture(key); pointerEnded && cap != w.captures_.end() && !cap->widget)
-        w.captures_.erase(cap);
+    if (auto cap = w.findCapture(key); cap != w.captures_.end() && !cap->widget) {
+        if (pointerEnded) w.captures_.erase(cap);
+        else if (s->type != PointerType::Touch) w.rehoverOnRelease_ = key;
+    }
     if (s->type != PointerType::Touch) {
         if (w.mayHover(key)) {
             Widget* h = w.hitTest(s->pos, s->type);

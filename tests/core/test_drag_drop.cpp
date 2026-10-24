@@ -3,6 +3,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -177,7 +178,7 @@ TEST_CASE("a drag source starts after the threshold and the target receives over
     CHECK(f.finished.size() == 2);
 }
 
-TEST_CASE("Primary held proposes Copy and Primary+Shift Link when allowed") {
+TEST_CASE("Ctrl proposes Copy and Ctrl+Shift Link, Option and Option+Cmd on Apple") {
     Fixture f;
     f.ctx.setAppleModifiers(false);
     SUBCASE("Link not allowed: Primary+Shift proposes Copy") {
@@ -203,12 +204,28 @@ TEST_CASE("Primary held proposes Copy and Primary+Shift Link when allowed") {
         f.dragToB();
         CHECK(f.overs.back() == DropAction::Copy);
     }
-    SUBCASE("Apple: Cmd is Primary") {
+    SUBCASE("Apple: Option copies, Option+Cmd links, Cmd and Ctrl alone move") {
         f.ctx.setAppleModifiers(true);
+        f.allowed = DropAction::Copy | DropAction::Move | DropAction::Link;
         f.dragToB({.ctrl = true});
         CHECK(f.overs.back() == DropAction::Move);
         f.ptr(A::Move, {251, 30}, {.super = true});
+        CHECK(f.overs.back() == DropAction::Move);
+        f.ptr(A::Move, {252, 30}, {.shift = true, .ctrl = true});
+        CHECK(f.overs.back() == DropAction::Move);
+        f.ptr(A::Move, {253, 30}, {.alt = true});
         CHECK(f.overs.back() == DropAction::Copy);
+        f.ptr(A::Move, {254, 30}, {.alt = true, .super = true});
+        CHECK(f.overs.back() == DropAction::Link);
+        f.ptr(A::Move, {255, 30}, {.shift = true, .alt = true});
+        CHECK(f.overs.back() == DropAction::Copy);
+    }
+    SUBCASE("not Apple: Option and Cmd alone move") {
+        f.allowed = DropAction::Copy | DropAction::Move | DropAction::Link;
+        f.dragToB({.alt = true});
+        CHECK(f.overs.back() == DropAction::Move);
+        f.ptr(A::Move, {251, 30}, {.alt = true, .super = true});
+        CHECK(f.overs.back() == DropAction::Move);
     }
 }
 
@@ -597,6 +614,8 @@ TEST_CASE("destroying the window or the context during a drag is safe") {
     SUBCASE("the context") {
         auto f = std::make_unique<Fixture>();
         f->dragToB();
+        CHECK(f->ctx.dragActive());
+        CHECK(preview(f->win) != nullptr);
         f->ctx.setPlatform(nullptr);
         f.reset();
     }
@@ -610,4 +629,142 @@ TEST_CASE("destroying the window or the context during a drag is safe") {
         CHECK(f.finished == Actions{DropAction::Ignore});
         f.ctx.update(0);
     }
+}
+
+TEST_CASE("an interactive child of a source keeps its gesture, a passive one drags") {
+    Fixture f;
+    auto& card = place(f.canvas.add<wb::Canvas>(), 10, 100, 390, 290);
+    card.setHitTestVisible(true);
+    auto& slider = place(card.add<wb::Slider>(), 10, 10, 210, 40);  // window (20,110)-(220,140)
+    auto& label = place(card.add<wb::Label>("Title"), 10, 60, 210, 90);  // window (20,160)-(220,190)
+    (void)label;
+    int prepared = 0;
+    card.setDragSource([&](wb::DragData& d, wb::DragOptions&) {
+        ++prepared;
+        d.setText(str(wb::kTextFormat), "card");
+        return true;
+    });
+    f.ctx.update(0);
+    const float v0 = slider.value();
+    f.ptr(A::Down, {40, 125});
+    f.ptr(A::Move, {120, 125});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(prepared == 0);
+    CHECK(slider.value() != v0);
+    f.ptr(A::Up, {120, 125});
+    // A press on the label (which consumes nothing) drags the card.
+    f.ptr(A::Down, {50, 175});
+    f.ptr(A::Move, {60, 175});
+    CHECK(f.ctx.dragActive());
+    CHECK(prepared == 1);
+    f.ptr(A::Move, {250, 30});
+    CHECK(f.overTexts.back() == "card");
+    f.ptr(A::Up, {250, 30});
+    CHECK(f.drops == Actions{DropAction::Move});
+}
+
+TEST_CASE("a startDrag from prepare is honoured and the capturer hears no further Move") {
+    Fixture f;
+    struct Host : RecButton {
+        bool started = false;
+        std::optional<wb::PointerEvent> last;
+        bool handleEvent(const wb::Event& e) override {
+            if (auto* p = std::get_if<wb::PointerEvent>(&e)) last = *p;
+            return RecButton::handleEvent(e);
+        }
+        bool start() {
+            wb::DragData d;
+            d.setText(str(wb::kTextFormat), "inner");
+            return started = startDrag(*last, std::move(d));
+        }
+    };
+    auto& h = place(f.canvas.add<Host>(), 10, 100, 110, 140);
+    h.setDragSource([&](wb::DragData&, wb::DragOptions&) {
+        h.start();  // starts its own drag (with the Down it saw) and refuses the source's
+        return false;
+    });
+    f.ctx.update(0);
+    f.ptr(A::Down, {50, 120});
+    f.ptr(A::Move, {60, 120});
+    REQUIRE(h.started);
+    CHECK(f.ctx.dragActive());
+    CHECK(h.got == std::vector<A>{A::Down});  // the caller holds the capture: no Cancel, and not the Move
+    f.ptr(A::Move, {250, 30});
+    CHECK(f.overTexts.back() == "inner");
+    f.ptr(A::Up, {250, 30});
+    CHECK(f.drops == Actions{DropAction::Move});
+    CHECK(h.got == std::vector<A>{A::Down});
+}
+
+TEST_CASE("a throwing re-ask at the release leaves the target and ends the drag") {
+    Fixture f;
+    f.dragToB();
+    f.b.setDropHandler({.over = [](const wb::DragEvent&) -> DropAction { throw std::runtime_error("over"); },
+                        .leave = [&] { ++f.leaves; },
+                        .drop = [&](const wb::DragEvent&, DropAction a) {
+                            f.drops.push_back(a);
+                            return true;
+                        }});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, PointerType::Mouse, {251, 30}, 0, 0, 0, {}});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(f.leaves == 1);
+    CHECK(f.drops.empty());
+    CHECK(f.finished == Actions{DropAction::Ignore});
+    CHECK_FALSE(f.ctx.dragActive());
+    f.ctx.update(0);
+    CHECK(preview(f.win) == nullptr);
+}
+
+TEST_CASE("a drag with neither label nor icon shows no preview, only the cursor") {
+    Fixture f;
+    auto& s = place(f.canvas.add<Starter>(), 10, 100, 110, 140);
+    f.ctx.update(0);
+    f.ptr(A::Down, {50, 120});
+    f.ptr(A::Move, {51, 120});
+    REQUIRE(f.ctx.dragActive());
+    CHECK(preview(f.win) == nullptr);
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    f.ptr(A::Move, {250, 30});
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    f.ptr(A::Up, {250, 30});
+    CHECK(s.got.size() == 2);
+}
+
+TEST_CASE("Escape from another window cancels, a repeat does not") {
+    Fixture f;
+    auto& other = f.ctx.createWindow({.size{100, 100}});
+    f.dragToB();
+    f.ctx.queueEvent(other.id(), wb::KeyEvent{wb::Key::Escape, true, true, {}});  // a repeat
+    f.ctx.update(0);
+    CHECK(f.ctx.dragActive());
+    f.ctx.queueEvent(other.id(), wb::KeyEvent{wb::Key::Escape, true, false, {}});
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.finished == Actions{DropAction::Ignore});
+    CHECK(f.leaves == 1);
+}
+
+TEST_CASE("the cursor is restored after Escape and follows the release of the held button") {
+    Fixture f;
+    place(f.canvas.add<wb::TextField>(), 10, 200, 200, 230);
+    f.ctx.update(0);
+    f.dragToB();
+    f.ptr(A::Move, {350, 200});
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    f.key(wb::Key::Escape);
+    CHECK(f.plat.cursor == Cursor::Arrow);  // nothing hovered there
+    f.ptr(A::Move, {50, 215});              // the held button's rest of the gesture: ignored
+    f.ptr(A::Up, {50, 215});
+    CHECK(f.plat.cursor == Cursor::IBeam);  // the release re-hovers the field
+}
+
+TEST_CASE("the cursor is restored when the drag's window is destroyed") {
+    Fixture f;
+    f.ctx.createWindow({.size{100, 100}});
+    f.dragToB();
+    f.ptr(A::Move, {350, 200});
+    REQUIRE(f.plat.cursor == Cursor::NotAllowed);
+    f.ctx.destroyWindow(f.win);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    CHECK_FALSE(f.ctx.dragActive());
 }

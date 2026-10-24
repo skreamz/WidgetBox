@@ -249,6 +249,8 @@ private:
     // Offers e to target, then to each ancestor until one returns true.
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
+    // As dispatch, returning the widget that handled it (null: none).
+    static Widget* dispatchConsumer(Widget* target, const Event& e);
     std::vector<PointerCapture>::iterator findCapture(PointerKey k);
     // Sets hover_ to w; k becomes the owner, or there is no owner when w is null. A change made
     // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none;
@@ -363,6 +365,9 @@ private:
     Widget* tooltipSource_ = nullptr;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
+    // A mouse or pen whose drag was cancelled (Escape) while its button was held: the release
+    // that ends its dropped capture re-hovers, so the cursor follows where it ended.
+    std::optional<PointerKey> rehoverOnRelease_;
     struct LastDown {
         PointerKey key;
         double time;
@@ -649,9 +654,10 @@ private:
     // The drag session (drag_drop.cpp). Input routing calls these.
     struct DragSession;
     struct DragPress;
-    // A button-0 press captured by `capturer` (routePointer's Down): remembers it when the
-    // capturer or an ancestor is a drag source.
-    void dragPressed(Window& w, Widget& capturer, const PointerEvent& e);
+    // A button-0 press captured by `capturer` (routePointer's Down) and handled by `consumer`
+    // (null: nobody): remembers it when the capturer or an ancestor is a drag source and the
+    // consumer, if any, is that source or one of its ancestors. One slot per Context.
+    void dragPressed(Window& w, Widget& capturer, const Widget* consumer, const PointerEvent& e);
     // A Move of a captured pointer: starts the remembered press's drag when it qualifies.
     // Returns whether the session took the Move.
     bool dragPressMoved(Window& w, const PointerEvent& e);
@@ -676,6 +682,9 @@ private:
     // Ends it with no user code (~Context).
     void dropDragSilently();
     void dragAutoScrollStep();
+    // Whether x may be asked as a drop target: alive in window w, enabled, not awaiting removal
+    // and, with `shown`, not under a hidden ancestor.
+    bool dragTargetable(const Widget& x, const Window* w, bool shown) const;
     // Called when w is destroyed (forget): the session and the press forget it.
     void dragForget(const Widget& w);
     // Called when window w is being destroyed: a drag in it is cancelled (user code; silently

@@ -95,16 +95,18 @@ Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 
-bool Window::dispatch(Widget* target, const Event& e) {
+bool Window::dispatch(Widget* target, const Event& e) { return dispatchConsumer(target, e) != nullptr; }
+
+Widget* Window::dispatchConsumer(Widget* target, const Event& e) {
     Window* const win = target ? target->window_ : nullptr;
     for (Widget* w = target; w; w = w->parent_) {
         // A handler moved the chain to another window (Widget::moveTo): the event belongs to
         // the old window (its coordinates are the old window's), so it bubbles no further.
-        if (w->window_ != win) return false;
-        if (!w->enabled()) return false;  // a handler may have disabled the rest of the chain
-        if (w->handleEvent(e)) return true;
+        if (w->window_ != win) return nullptr;
+        if (!w->enabled()) return nullptr;  // a handler may have disabled the rest of the chain
+        if (w->handleEvent(e)) return w;
     }
-    return false;
+    return nullptr;
 }
 
 std::vector<Window::PointerCapture>::iterator Window::findCapture(PointerKey k) {
@@ -389,6 +391,7 @@ void Window::routePointer(const PointerEvent& in) {
 
     switch (e.action) {
     case PointerAction::Down: {
+        if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();
         hideTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
         const std::uint32_t bit = buttonBit(e.button);
@@ -436,11 +439,11 @@ void Window::routePointer(const PointerEvent& in) {
             // active (Android Back), so a tap on any text field asks the platform again.
             if (wasActive && focused_ == target && target->acceptsTextInput()) reassertTextInput();
         }
-        dispatch(target, e);
+        Widget* const consumer = dispatchConsumer(target, e);
         // A press that may start a drag (a drag source's): judged at its Moves.
         if (e.button == 0) {
             cap = findCapture(key);
-            if (cap != captures_.end() && cap->widget) ctx_->dragPressed(*this, *cap->widget, e);
+            if (cap != captures_.end() && cap->widget) ctx_->dragPressed(*this, *cap->widget, consumer, e);
         }
         // A context click: after the Down, the nearest context menu opens at the pointer (unless
         // a handler moved the target away or removed it).
@@ -481,7 +484,14 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* c = cap->widget;
         if (!c) {  // dropped: releases are ignored, and the drop ends with the last button
             cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
-            if (!cap->buttons) captures_.erase(cap);
+            if (cap->buttons) return;
+            captures_.erase(cap);
+            // A drag cancelled while the button was held (Escape): the hover and the cursor
+            // catch up with where the gesture ended.
+            if (rehoverOnRelease_ == key) {
+                rehoverOnRelease_.reset();
+                if (!touch && mayHover(key)) setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
+            }
             return;
         }
         dispatch(c, e);
