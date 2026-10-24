@@ -8,12 +8,8 @@
 
 namespace wb {
 
-// X11 defines a `None` macro; it is lifted around the enumerator so this header survives it
-// (a program that includes X11 headers must spell the enumerator after #undef None).
-#pragma push_macro("None")
-#undef None
-enum class SelectionMode { None, Single, Multi };
-#pragma pop_macro("None")
+// `NoSelection` (not `None`): X11 defines a `None` macro.
+enum class SelectionMode { NoSelection, Single, Multi };
 
 // A set of ItemKeys stored as sorted, disjoint, non-adjacent, inclusive ranges, so selecting
 // 100000 contiguous rows is one range and contains() is O(log ranges).
