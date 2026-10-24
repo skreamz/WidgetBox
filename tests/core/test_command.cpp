@@ -134,6 +134,99 @@ TEST_CASE("a plain-key shortcut does not fire while a text field is focused") {
     CHECK(naltgr.n == 1);
 }
 
+TEST_CASE("on Apple, Option in a text field types text and fires no binding") {
+    Fixture f;
+    f.ctx.setAppleModifiers(true);
+    auto& tf = f.col.add<wb::TextField>("x");
+    auto& btn = f.col.add<wb::Button>("b");
+    auto& copt = f.reg().add("opt", "Option E", sc("Alt+E"));
+    auto& csopt = f.reg().add("sopt", "Shift Option E", sc("Alt+Shift+E"));
+    auto& ccmd = f.reg().add("cmdopt", "Cmd Option E", sc("Primary+Alt+E"));
+    auto& cctl = f.reg().add("ctlopt", "Ctrl Option E", sc("Ctrl+Alt+E"));
+    Counter nopt(copt), nsopt(csopt), ncmd(ccmd), nctl(cctl);
+    f.ctx.update(0);
+    tf.focus();
+    REQUIRE(tf.hasFocus());
+    press(f.ctx, f.win, Key::E, Modifiers{.alt = true});
+    press(f.ctx, f.win, Key::E, Modifiers{.shift = true, .alt = true});
+    CHECK(nopt.n == 0);
+    CHECK(nsopt.n == 0);
+    // Cmd with Option is still a command chord. Ctrl+Option without Cmd falls under the AltGr
+    // rule, as on every platform.
+    press(f.ctx, f.win, Key::E, Modifiers{.alt = true, .super = true});
+    press(f.ctx, f.win, Key::E, Modifiers{.ctrl = true, .alt = true});
+    CHECK(ncmd.n == 1);
+    CHECK(nctl.n == 0);
+    // Outside text input, Option chords fire.
+    btn.focus();
+    REQUIRE(btn.hasFocus());
+    press(f.ctx, f.win, Key::E, Modifiers{.alt = true});
+    press(f.ctx, f.win, Key::E, Modifiers{.shift = true, .alt = true});
+    CHECK(nopt.n == 1);
+    CHECK(nsopt.n == 1);
+}
+
+TEST_CASE("off Apple, Alt in a text field still fires its binding") {
+    Fixture f;
+    auto& tf = f.col.add<wb::TextField>("x");
+    auto& c = f.reg().add("alt", "Alt E", sc("Alt+E"));
+    Counter n(c);
+    f.ctx.update(0);
+    tf.focus();
+    press(f.ctx, f.win, Key::E, Modifiers{.alt = true});
+    CHECK(n.n == 1);
+}
+
+TEST_CASE("an app-level Space command does not stop a focused Button being pressed with Space") {
+    Fixture f;
+    auto& btn = f.col.add<wb::Button>("b");
+    auto& cmd = f.reg().add("play", "Play", sc("Space"));
+    Counter c(cmd);
+    int clicks = 0;
+    auto conn = btn.clicked.connect([&] { ++clicks; });
+    f.ctx.update(0);
+    // Nothing focused uses Space: the command fires.
+    REQUIRE(f.win.focusedWidget() == nullptr);
+    press(f.ctx, f.win, Key::Space);
+    CHECK(c.n == 1);
+    CHECK(clicks == 0);
+    btn.focus();
+    REQUIRE(btn.hasFocus());
+    press(f.ctx, f.win, Key::Space);
+    CHECK(clicks == 1);
+    CHECK(c.n == 1);
+    // A modified key keeps the old order: bindings first.
+    auto& shifted = f.reg().add("shiftplay", "Shift Play", sc("Shift+Space"));
+    Counter cs(shifted);
+    press(f.ctx, f.win, Key::Space, Modifiers{.shift = true});
+    CHECK(cs.n == 1);
+    CHECK(clicks == 1);
+}
+
+TEST_CASE("plain Tab and arrow bindings yield to built-in navigation") {
+    Fixture f;
+    auto& a = f.col.add<wb::Button>("a");
+    auto& b = f.col.add<wb::Button>("b");
+    auto& tab = f.reg().add("tab", "Tab", sc("Tab"));
+    auto& down = f.reg().add("down", "Down", sc("Down"));
+    auto& left = f.reg().add("left", "Left", sc("Left"));
+    Counter ntab(tab), ndown(down), nleft(left);
+    f.ctx.update(0);
+    a.focus();
+    press(f.ctx, f.win, Key::Tab);
+    CHECK(b.hasFocus());
+    CHECK(ntab.n == 0);
+    press(f.ctx, f.win, Key::Tab, Modifiers{.shift = true});
+    CHECK(a.hasFocus());
+    press(f.ctx, f.win, Key::Down);
+    CHECK(b.hasFocus());
+    CHECK(ndown.n == 0);
+    // No focusable widget lies to the left: navigation does not use the key.
+    press(f.ctx, f.win, Key::Left);
+    CHECK(b.hasFocus());
+    CHECK(nleft.n == 1);
+}
+
 TEST_CASE("F2 still fires while a text field is focused") {
     Fixture f;
     auto& tf = f.col.add<wb::TextField>("x");
@@ -276,16 +369,17 @@ TEST_CASE("a repeat triggers only an auto-repeat command and is consumed either 
     auto& row = f.col.add<wb::Row>();
     auto& b1 = row.add<wb::Button>("one");
     auto& b2 = row.add<wb::Button>("two");
-    auto& cmd = f.reg().add("right", "Right", sc("Right"));
+    // Shift+Right: a modified arrow reaches bindings before spatial navigation.
+    auto& cmd = f.reg().add("right", "Right", sc("Shift+Right"));
     Counter c(cmd);
     f.ctx.update(0);
     b1.focus();
-    repeatKey(f.ctx, f.win, Key::Right);
+    repeatKey(f.ctx, f.win, Key::Right, Modifiers{.shift = true});
     CHECK(c.n == 0);
     CHECK(b1.hasFocus());  // consumed: no spatial navigation
     CHECK_FALSE(cmd.autoRepeat());
     cmd.setAutoRepeat(true);
-    repeatKey(f.ctx, f.win, Key::Right);
+    repeatKey(f.ctx, f.win, Key::Right, Modifiers{.shift = true});
     CHECK(c.n == 1);
     CHECK(b1.hasFocus());
     CHECK_FALSE(b2.hasFocus());
@@ -639,13 +733,14 @@ TEST_CASE("a handler returning false lets the key continue") {
     auto& b1 = row.add<wb::Button>("one");
     auto& b2 = row.add<wb::Button>("two");
     int calls = 0;
-    KeyBinding kb = f.reg().bindKey(sc("Right"), ShortcutScope::application(), [&] {
+    // Shift+Right: a modified arrow reaches bindings before spatial navigation.
+    KeyBinding kb = f.reg().bindKey(sc("Shift+Right"), ShortcutScope::application(), [&] {
         ++calls;
         return false;
     });
     f.ctx.update(0);
     b1.focus();
-    press(f.ctx, f.win, Key::Right);
+    press(f.ctx, f.win, Key::Right, Modifiers{.shift = true});
     CHECK(calls == 1);
     CHECK(b2.hasFocus());
 }

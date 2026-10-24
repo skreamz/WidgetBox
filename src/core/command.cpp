@@ -51,12 +51,14 @@ bool isFunctionKey(Key k) {
 }
 
 // Text-input mode: whether s carries a command modifier (Primary resolved). Ctrl+Alt without
-// Super is AltGr, which types text, so it counts as none.
+// Super is AltGr, which types text, so it counts as none. On Apple, Option (Alt) without Cmd or
+// Ctrl types text too (Option+E starts an accent), so it also counts as none.
 bool matchesInText(const Shortcut& s, bool apple) {
     if (isFunctionKey(s.key)) return true;
     const bool ctrl = s.ctrl || (s.primary && !apple);
     const bool super = s.super || (s.primary && apple);
     if (ctrl && s.alt && !super) return false;
+    if (apple && s.alt && !ctrl && !super) return false;
     return ctrl || s.alt || super;
 }
 

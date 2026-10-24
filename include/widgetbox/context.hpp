@@ -218,11 +218,15 @@ private:
     // Offers a key-down that nothing consumed to Context::commands() (see CommandRegistry for the
     // order). Returns whether a binding consumed it.
     bool routeShortcut(const KeyEvent& k);
+    // Built-in key-down handling: Tab, arrows, Enter/Space activation and Back. Returns whether
+    // it used the key (see CommandRegistry for when plain keys come here before bindings).
+    bool builtInKey(const KeyEvent& k);
     void setFocus(Widget* w);  // w is null or focusable, visible and enabled
-    void navigateTab(bool backwards);
+    // Both return false when there was nothing to move focus to.
+    bool navigateTab(bool backwards);
     // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
     void focusAndReveal(Widget* w);
-    void navigateSpatial(Vec2 direction);
+    bool navigateSpatial(Vec2 direction);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
     // The root's focusable widgets, then the overlay's.
     std::vector<Widget*> focusOrder() const;
