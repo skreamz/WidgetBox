@@ -30,7 +30,10 @@ namespace wb {
 //   change to fill it: the panes with layout().stretch > 0 absorb the change in proportion to
 //   their stretch (their desired size may go below their minimum, or below 0); with none, every
 //   pane scales in proportion to its desired size (with no room at all they are left as they
-//   were).
+//   were). While a pane is hidden, the visible panes fill the room this way without changing
+//   their desired sizes, so a pane shown again (a stretch pane, or every pane after a
+//   "maximize") comes back at its earlier size, and a resize meanwhile goes to the stretch panes
+//   then. setSizes and drags still set the desired sizes of the visible panes.
 // - The laid-out sizes are the desired sizes clamped to the minimums (layout().minSize along the
 //   axis): a pane below its minimum gets it, and the others give way in proportion to their
 //   size, none below its own minimum. When the room is below the sum of the minimums, every
@@ -51,14 +54,18 @@ namespace wb {
 // changed the sizes. A drag ends:
 // - on the release or a cancel, as it does when one of its two panes is removed or hidden or
 //   stops being next to the other (at the next event of its pointer); sizesChanged fires there
-//   when sizes() differs from where the drag began;
-// - at once when its capture is dropped (the splitter or an ancestor hidden or disabled, or
-//   moved to another window; Widget::captureDropped). sizesChanged then follows in afterLayout()
-//   after the next update.
+//   when a move changed the sizes and sizes() differs from where the drag began (a pane shown,
+//   hidden or removed during the drag, or a resize, is a refill and does not count);
+// - at once when its capture is dropped (the splitter or an ancestor hidden or disabled, moved
+//   to another window or being removed, or a Window::pushModal that leaves it outside the modal
+//   region; Widget::captureDropped). sizesChanged then follows, on the same terms, in
+//   afterLayout() after the next update.
 // Another pointer's press on a handle during a drag is consumed without taking it over.
 //
 // The cursor is ResizeH (ResizeV when vertical) over a handle and while dragging, Arrow
-// elsewhere on the splitter. The handle hovered or dragged is painted with the animated
+// elsewhere on the splitter. Limitation: the cursor follows the hovered widget, so while a
+// captured drag is outside the splitter's bounds it reverts to Arrow until the pointer comes
+// back (the drag itself goes on; the capturing widget owning the cursor is deferred to 2c). The handle hovered or dragged is painted with the animated
 // "handle" part style (background over the whole handle, then a centred line borderWidth wide
 // in border); the others, and every handle while the pointer is elsewhere on the splitter, use
 // the part's resting style for the splitter's state without Hovered and Pressed (so a handle
@@ -119,6 +126,7 @@ private:
         float a0 = 0, b0 = 0; // the two panes' sizes then
         float cur = 0;        // pane a's size now
         std::vector<float> begin;  // sizes() when the drag began
+        bool moved = false;        // a move changed the sizes
     };
 
     float mainOf(Vec2 p) const { return orientation_ == Orientation::Horizontal ? p.x : p.y; }
@@ -128,7 +136,9 @@ private:
     // Whether the drag's two panes are still visible children, next to each other in sizes(),
     // and if so where.
     bool dragPanesValid(std::size_t& handle) const;
-    // Ends the drag; emits sizesChanged when the sizes differ from where it began (user code).
+    // Whether the drag moved a handle and left sizes() other than where it began.
+    bool dragChanged() const;
+    // Ends the drag; emits sizesChanged when dragChanged() (user code).
     void endDrag();
     void setHover(std::size_t h);
     Desired* desired(const Widget& pane);

@@ -146,7 +146,10 @@ void Splitter::arrange(Rect r) {
         stretch[i] = clean(lp.stretch);
     }
 
-    // The desired sizes, made to fill the room.
+    // The desired sizes, made to fill the room. While a pane is hidden the fill is not written
+    // back: the desired sizes stay those of the full layout, so a pane shown again (a stretch
+    // pane, or every pane after a maximize) gets its earlier size back.
+    bool keep = true;
     if (pending_) {
         const std::vector<float>& want = *pending_;
         for (std::size_t i = 0; i < n; ++i) d[i] = i < want.size() ? clean(want[i]) : clean(preferred(*panes[i]));
@@ -171,8 +174,10 @@ void Splitter::arrange(Rect r) {
             const float total = sum(d);
             for (float& v : d) v = total > 0 ? v * room / total : room / static_cast<float>(n);
         }
+        keep = n == children().size();
     }
-    for (std::size_t i = 0; i < n; ++i) setDesired(*panes[i], d[i]);
+    if (keep)
+        for (std::size_t i = 0; i < n; ++i) setDesired(*panes[i], d[i]);
 
     // The laid-out sizes: the desired ones clamped to the minimums.
     std::vector<float> s(n);
@@ -239,7 +244,7 @@ void Splitter::afterLayout() {
 void Splitter::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (!drag_ || drag_->type != type || drag_->id != pointerId) return;
     // No user code here: sizesChanged follows in afterLayout().
-    if (drag_->begin != sizes_) {
+    if (dragChanged()) {
         emitPending_ = true;
         requestAfterLayout();
     }
@@ -315,9 +320,15 @@ bool Splitter::dragPanesValid(std::size_t& handle) const {
     return false;
 }
 
+bool Splitter::dragChanged() const {
+    // Only a move sets sizes: a layout during the drag (a resize, a pane shown, hidden or
+    // removed) is a refill, not a change. sizes() after a pane left is compared to nothing.
+    return drag_->moved && (drag_->begin.size() != sizes_.size() || drag_->begin != sizes_);
+}
+
 void Splitter::endDrag() {
     if (!drag_) return;
-    const bool changed = drag_->begin != sizes_;
+    const bool changed = dragChanged();
     drag_.reset();
     invalidatePaint();
     refreshCursor();
@@ -401,6 +412,7 @@ bool Splitter::handleEvent(const Event& e) {
         sizes_[h] = na;
         sizes_[h + 1] = nb;
         drag_->cur = na;
+        drag_->moved = true;
         // The drag sets every visible pane's desired size to what it shows now.
         for (const auto& c : children())
             for (std::size_t i = 0; i < panes_.size() && i < sizes_.size(); ++i)

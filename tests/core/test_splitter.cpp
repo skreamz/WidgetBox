@@ -808,3 +808,81 @@ TEST_CASE("a pane added after another was removed starts at its own preferred si
     // The new pane keeps its preferred 40; the stretch pane gives way.
     CHECK(f.sp.sizes() == std::vector<float>{40, 260});
 }
+
+TEST_CASE("the only stretch pane hidden and shown again comes back at its earlier size") {
+    Fixture f;
+    auto p = f.panes(2);
+    p[1]->layout().stretch = 1;
+    f.sp.setSizes({100, 200});
+    f.ctx.update(0);
+    REQUIRE(f.sp.sizes() == std::vector<float>{100, 200});
+    p[1]->setVisible(false);
+    f.ctx.update(0);
+    CHECK(f.sp.sizes() == std::vector<float>{306});  // the other pane fills the room meanwhile
+
+    SUBCASE("shown again at the same room") {
+        p[1]->setVisible(true);
+        f.ctx.update(0);
+        CHECK(f.sp.sizes() == std::vector<float>{100, 200});
+    }
+    SUBCASE("a resize while it is hidden goes to it when it is shown") {
+        f.win.resize({406, 100});
+        f.ctx.update(0);
+        CHECK(f.sp.sizes() == std::vector<float>{406});
+        p[1]->setVisible(true);
+        f.ctx.update(0);
+        CHECK(f.sp.sizes() == std::vector<float>{100, 300});
+    }
+}
+
+TEST_CASE("maximizing a pane by hiding the others and restoring them gives the earlier sizes back") {
+    for (bool withStretch : {true, false}) {
+        for (int keep : {0, 1}) {
+            CAPTURE(withStretch);
+            CAPTURE(keep);
+            Fixture f(318);  // 306 of room for three panes
+            auto p = f.panes(3);
+            if (withStretch) p[1]->layout().stretch = 1;
+            f.sp.setSizes({100, 106, 100});
+            f.ctx.update(0);
+            REQUIRE(f.sp.sizes() == std::vector<float>{100, 106, 100});
+            for (int i = 0; i < 3; ++i)
+                if (i != keep) p[i]->setVisible(false);
+            f.ctx.update(0);
+            CHECK(f.sp.sizes() == std::vector<float>{318});
+            for (int i = 0; i < 3; ++i) p[i]->setVisible(true);
+            f.ctx.update(0);
+            const auto s = f.sp.sizes();
+            REQUIRE(s.size() == 3);
+            CHECK(near(s[0], 100));
+            CHECK(near(s[1], 106));
+            CHECK(near(s[2], 100));
+        }
+    }
+}
+
+TEST_CASE("a pane removed or hidden mid-drag before any move emits no sizesChanged") {
+    for (int how : {0, 1, 2}) {  // removed, hidden, hidden then the capture dropped
+        CAPTURE(how);
+        Fixture f(312);
+        auto p = f.panes(3);
+        f.sp.setSizes({100, 100, 100});
+        f.ctx.update(0);
+        f.ctx.update(0);
+        int changed = 0;
+        f.sp.sizesChanged.connect([&] { ++changed; });
+        pointer(f.ctx, f.win, PointerAction::Down, {103, 50});  // handle 0, not moved
+        if (how == 0) p[2]->remove();
+        else p[2]->setVisible(false);
+        f.ctx.update(0);
+        REQUIRE(f.sp.sizes().size() == 2);  // refilled: not a drag change
+        if (how == 2) {
+            f.sp.setEnabled(false);
+            f.ctx.update(0);
+        } else {
+            pointer(f.ctx, f.win, PointerAction::Up, {103, 50});
+        }
+        f.ctx.update(0);
+        CHECK(changed == 0);
+    }
+}
