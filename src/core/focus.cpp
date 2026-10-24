@@ -255,8 +255,11 @@ void Window::routeKeyboard(const Event& e) {
 bool Window::routeShortcut(const KeyEvent& k) {
     // The focused widget and the widgets it is inside, innermost first: parents, continuing
     // through a popup's anchor (as theme() does).
+    // A focused widget awaiting a deferred removal (or inside one) feeds no widget scope, as
+    // it gets no activation.
     std::vector<const Widget*> chain;
-    for (const Widget* w = focused_; w;) {
+    const Widget* start = focused_ && !ctx_->removalPending(*focused_) ? focused_ : nullptr;
+    for (const Widget* w = start; w;) {
         chain.push_back(w);
         const Widget* source = w->themeSource();
         w = source ? source : w->parent();

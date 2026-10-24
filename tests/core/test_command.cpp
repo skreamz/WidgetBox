@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "widgetbox/command.hpp"
@@ -153,12 +154,14 @@ TEST_CASE("a widget-scoped shortcut fires only with focus inside that widget, in
     auto& inner = b.add<wb::Panel>();
     auto& bi = inner.add<wb::Button>("i");
     auto& be = f.col.add<wb::Button>("elsewhere");
-    auto& ca = f.reg().add("a.del", "Delete A", sc("Delete"));
-    ca.setScope(ShortcutScope::of(a));
-    auto& cb = f.reg().add("b.del", "Delete B", sc("Delete"));
-    cb.setScope(ShortcutScope::of(b));
+    // The inner scope is registered first and the outer ones after it: the level decides, not
+    // the registration order.
     auto& ci = f.reg().add("i.del", "Delete inner", sc("Delete"));
     ci.setScope(ShortcutScope::of(inner));
+    auto& cb = f.reg().add("b.del", "Delete B", sc("Delete"));
+    cb.setScope(ShortcutScope::of(b));
+    auto& ca = f.reg().add("a.del", "Delete A", sc("Delete"));
+    ca.setScope(ShortcutScope::of(a));
     CHECK(ci.scope().kind == ShortcutScope::Kind::Widget);
     CHECK(ci.scope().widget == &inner);
     Counter na(ca), nb(cb), ni(ci);
@@ -185,26 +188,53 @@ TEST_CASE("a widget-scoped shortcut fires only with focus inside that widget, in
 TEST_CASE("a window-scoped shortcut beats an application one and fires only in its window") {
     Fixture f;
     auto& w2 = f.ctx.createWindow({.size{200, 200}});
-    auto& app = f.reg().add("app", "App", sc("F5"));
+    // The window binding is registered first, the application one after it: the level decides.
     auto& win = f.reg().add("win", "Win", sc("F5"));
     win.setScope(ShortcutScope::of(f.win));
     CHECK(win.scope().window == &f.win);
-    // Registered after the window one: the level decides, not the order.
-    auto& app2 = f.reg().add("app2", "App 2", sc("F6"));
-    auto& win2 = f.reg().add("win2", "Win 2", sc("F6"));
-    win2.setScope(ShortcutScope::of(f.win));
-    app2.setShortcut(sc("F6"));
-    Counter na(app), nw(win), na2(app2), nw2(win2);
+    auto& app = f.reg().add("app", "App", sc("F5"));
+    // A raw application binding registered last of all loses too.
+    int raw = 0;
+    KeyBinding kb = f.reg().bindKey(sc("F5"), ShortcutScope::application(), [&] {
+        ++raw;
+        return true;
+    });
+    Counter na(app), nw(win);
     f.ctx.update(0);
     press(f.ctx, f.win, Key::F5);
     CHECK(nw.n == 1);
     CHECK(na.n == 0);
-    press(f.ctx, w2, Key::F5);
+    CHECK(raw == 0);
+    kb.disconnect();
+    press(f.ctx, w2, Key::F5);  // the window scope does not apply in another window
     CHECK(nw.n == 1);
     CHECK(na.n == 1);
-    press(f.ctx, f.win, Key::F6);
-    CHECK(nw2.n == 1);
-    CHECK(na2.n == 0);
+    // Re-registering the application command (a shortcut change) does not let it win.
+    app.setShortcut(std::nullopt).setShortcut(sc("F5"));
+    press(f.ctx, f.win, Key::F5);
+    CHECK(nw.n == 2);
+    CHECK(na.n == 1);
+}
+
+TEST_CASE("a widget-scoped shortcut beats a more recent window-scoped one") {
+    Fixture f;
+    auto& panel = f.col.add<wb::Panel>();
+    auto& in = panel.add<wb::Button>("in");
+    auto& out = f.col.add<wb::Button>("out");
+    auto& wid = f.reg().add("wid", "Widget", sc("F5"));
+    wid.setScope(ShortcutScope::of(panel));
+    auto& win = f.reg().add("win", "Window", sc("F5"));
+    win.setScope(ShortcutScope::of(f.win));
+    Counter nwid(wid), nwin(win);
+    f.ctx.update(0);
+    in.focus();
+    press(f.ctx, f.win, Key::F5);
+    CHECK(nwid.n == 1);
+    CHECK(nwin.n == 0);
+    out.focus();
+    press(f.ctx, f.win, Key::F5);
+    CHECK(nwid.n == 1);
+    CHECK(nwin.n == 1);
 }
 
 TEST_CASE("a disabled command's shortcut falls through to the next binding") {
@@ -328,33 +358,56 @@ TEST_CASE("removing a command from its own triggered handler is safe") {
     CHECK(after == 1);
     CHECK(f.reg().commands().empty());
     CHECK_FALSE(f.reg().remove("bye"));
-    press(f.ctx, f.win, Key::F8);  // the binding went with it
+    int reached = 0;
+    KeyBinding probe = f.reg().bindKey(
+        sc("F8"), ShortcutScope::application(),
+        [&] {
+            ++reached;
+            return true;
+        },
+        KeyBinding::Fallback);
+    press(f.ctx, f.win, Key::F8);  // the binding went with it: the key reaches the fallback
+    CHECK(reached == 1);
+    CHECK(after == 1);
+    CHECK(removed == 1);
 }
 
 TEST_CASE("a binding scoped to a destroyed widget never fires") {
     Fixture f;
     auto& panel = f.col.add<wb::Panel>();
-    panel.add<wb::Button>("in");
+    auto& in = panel.add<wb::Button>("in");
     auto& out = f.col.add<wb::Button>("out");
     auto& cmd = f.reg().add("p", "P", sc("F3"));
     cmd.setScope(ShortcutScope::of(panel));
     int raw = 0;
     KeyBinding kb = f.reg().bindKey(sc("F3"), ShortcutScope::of(panel), [&] {
         ++raw;
-        return true;
+        return false;  // lets the key continue to the command
     });
     CHECK(kb.active());
     Counter c(cmd);
     f.ctx.update(0);
+    in.focus();
+    press(f.ctx, f.win, Key::F3);  // alive: both fire
+    CHECK(raw == 1);
+    CHECK(c.n == 1);
     panel.remove();
     f.ctx.update(0);
     out.focus();
     press(f.ctx, f.win, Key::F3);
-    CHECK(c.n == 0);
-    CHECK(raw == 0);
+    CHECK(c.n == 1);
+    CHECK(raw == 1);
     CHECK_FALSE(kb.active());
     CHECK(cmd.scope().kind == ShortcutScope::Kind::Widget);
     CHECK(cmd.scope().widget == nullptr);
+    // A new panel (perhaps at the old address) does not pick up the dead bindings.
+    auto& again = f.col.add<wb::Panel>();
+    auto& in2 = again.add<wb::Button>("in2");
+    f.ctx.update(0);
+    in2.focus();
+    press(f.ctx, f.win, Key::F3);
+    CHECK(c.n == 1);
+    CHECK(raw == 1);
     // A window scope dies with its window too.
     auto& w2 = f.ctx.createWindow({.size{100, 100}});
     auto& wcmd = f.reg().add("w", "W", sc("F9"));
@@ -421,6 +474,39 @@ TEST_CASE("bindKey and setScope throw logic_error for a widget outside a window"
     CHECK(cmd.scope().kind == ShortcutScope::Kind::Application);
 }
 
+TEST_CASE("bindKey and setScope throw logic_error for a widget being destroyed") {
+    Fixture f;
+    auto& panel = f.col.add<wb::Panel>();
+    auto& child = panel.add<wb::Button>("child");
+    auto& cmd = f.reg().add("x", "X", sc("F1"));
+    int ownThrows = 0, parentThrows = 0;
+    // Destroyed handlers must not throw: each catches what it provokes.
+    wb::ScopedConnection own = panel.destroyed.connect([&] {
+        try {
+            (void)f.reg().bindKey(sc("F1"), ShortcutScope::of(panel), [] { return true; });
+        } catch (const std::logic_error&) {
+            ++ownThrows;
+        }
+        try {
+            cmd.setScope(ShortcutScope::of(panel));
+        } catch (const std::logic_error&) {
+            ++ownThrows;
+        }
+    });
+    // The child goes first; its parent is already dying then.
+    wb::ScopedConnection fromChild = child.destroyed.connect([&] {
+        try {
+            (void)f.reg().bindKey(sc("F1"), ShortcutScope::of(panel), [] { return true; });
+        } catch (const std::logic_error&) {
+            ++parentThrows;
+        }
+    });
+    panel.remove();
+    CHECK(ownThrows == 2);
+    CHECK(parentThrows == 1);
+    CHECK(cmd.scope().kind == ShortcutScope::Kind::Application);
+}
+
 TEST_CASE("a fallback binding is tried after every normal binding at every level") {
     Fixture f;
     int fallback = 0, normal = 0;
@@ -440,6 +526,52 @@ TEST_CASE("a fallback binding is tried after every normal binding at every level
     });
     press(f.ctx, f.win, Key::F, Modifiers{.alt = true});
     CHECK(normal == 1);
+    CHECK(fallback == 1);
+}
+
+TEST_CASE("fallbacks at several levels are tried innermost first") {
+    Fixture f;
+    auto& panel = f.col.add<wb::Panel>();
+    auto& in = panel.add<wb::Button>("in");
+    std::vector<std::string> calls;
+    auto fb = [&](std::string name, bool consume) {
+        return [&calls, name, consume] {
+            calls.push_back(name);
+            return consume;
+        };
+    };
+    // Registered innermost first, so recency alone would pick the application one.
+    KeyBinding w = f.reg().bindKey(sc("Alt+G"), ShortcutScope::of(panel), fb("widget", false),
+                                   KeyBinding::Fallback);
+    KeyBinding n = f.reg().bindKey(sc("Alt+G"), ShortcutScope::of(f.win), fb("window", false),
+                                   KeyBinding::Fallback);
+    KeyBinding a = f.reg().bindKey(sc("Alt+G"), ShortcutScope::application(), fb("app", true),
+                                   KeyBinding::Fallback);
+    f.ctx.update(0);
+    in.focus();
+    press(f.ctx, f.win, Key::G, Modifiers{.alt = true});
+    CHECK(calls == std::vector<std::string>{"widget", "window", "app"});
+}
+
+TEST_CASE("a fallback fires when the normal command is disabled") {
+    Fixture f;
+    auto& cmd = f.reg().add("alt.h", "H", sc("Alt+H"));
+    int fallback = 0;
+    KeyBinding fb = f.reg().bindKey(
+        sc("Alt+H"), ShortcutScope::of(f.win),
+        [&] {
+            ++fallback;
+            return true;
+        },
+        KeyBinding::Fallback);
+    Counter c(cmd);
+    f.ctx.update(0);
+    press(f.ctx, f.win, Key::H, Modifiers{.alt = true});
+    CHECK(c.n == 1);
+    CHECK(fallback == 0);
+    cmd.setEnabled(false);
+    press(f.ctx, f.win, Key::H, Modifiers{.alt = true});
+    CHECK(c.n == 1);
     CHECK(fallback == 1);
 }
 
@@ -533,4 +665,52 @@ TEST_CASE("commandsFor lists the commands on a shortcut in add order") {
     a.setIcon(icon);
     CHECK(a.icon() == icon);
     CHECK(a.icon()->size == wb::Size{16, 16});
+}
+
+namespace {
+// Focusable; on any key-down it removes its parent (deferred: routing runs in a dispatch scope)
+// and declines the key.
+struct RemovesParent : wb::Widget {
+    bool focusable() const override { return true; }
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down && parent()) parent()->remove();
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("a widget scope pending removal is skipped by routing") {
+    Fixture f;
+    auto& panel = f.col.add<wb::Panel>();
+    auto& w = panel.add<RemovesParent>();
+    auto& wid = f.reg().add("wid", "Widget", sc("F3"));
+    wid.setScope(ShortcutScope::of(panel));
+    auto& app = f.reg().add("app", "App", sc("F3"));
+    Counter nwid(wid), napp(app);
+    f.ctx.update(0);
+    w.focus();
+    REQUIRE(w.hasFocus());
+    press(f.ctx, f.win, Key::F3);
+    CHECK(nwid.n == 0);  // the focused widget's panel awaits removal
+    CHECK(napp.n == 1);  // other levels still apply
+    CHECK(f.col.children().empty());
+}
+
+TEST_CASE("a shortcut handler runs in a dispatch scope, so removals wait") {
+    Fixture f;
+    auto& panel = f.col.add<wb::Panel>();
+    auto& in = panel.add<wb::Button>("in");
+    auto& cmd = f.reg().add("close", "Close", sc("F3"));
+    cmd.setScope(ShortcutScope::of(panel));
+    bool stillAttached = false;
+    cmd.onTriggered([&] {
+        panel.remove();  // the scope widget and the focused widget
+        stillAttached = panel.parent() == &f.col && in.window() == &f.win;
+    });
+    f.ctx.update(0);
+    in.focus();
+    press(f.ctx, f.win, Key::F3);
+    CHECK(stillAttached);
+    CHECK(f.col.children().empty());
+    CHECK(cmd.scope().widget == nullptr);
 }

@@ -42,8 +42,8 @@ struct Icon {
 // - Widget: only while focus is that widget or inside it. "Inside" follows the parents and
 //   continues through a Popup's anchor (as Widget::theme() does), so a panel's shortcut still
 //   works while a dropdown list opened from it has focus.
-// Binding to a widget that is not in a window (bindKey, Command::setScope) throws
-// std::logic_error. When a scope widget or window is destroyed, its bindings become inert (they
+// Binding to a widget that is not in a window, or that is being destroyed (bindKey,
+// Command::setScope), throws std::logic_error. When a scope widget or window is destroyed, its bindings become inert (they
 // never fire again) and a command's scope() keeps its kind with the pointer reading null.
 struct ShortcutScope {
     enum class Kind { Application, Window, Widget };
@@ -115,8 +115,8 @@ public:
     const std::optional<Shortcut>& shortcut() const { return shortcut_; }
     Command& setShortcut(std::optional<Shortcut> s);
     const ShortcutScope& scope() const { return scope_; }
-    // Throws std::logic_error for a Widget scope whose widget is not in a window (the command
-    // is unchanged then).
+    // Throws std::logic_error for a Widget scope whose widget is not in a window or is being
+    // destroyed (the command is unchanged then).
     Command& setScope(ShortcutScope s);
 
     bool enabled() const { return enabled_; }
@@ -174,7 +174,8 @@ private:
 // The Context's commands and raw key bindings (Context::commands()).
 //
 // Routing (Window, for every key-down that the focused widget and its ancestors declined, or
-// with nothing focused; before Tab and arrow navigation): bindings whose shortcut matches the
+// with nothing focused; before Tab and arrow navigation): widget scopes are skipped while the
+// focused widget or an ancestor awaits a deferred removal (as activation is). Bindings whose shortcut matches the
 // event (Shortcut::matches with Context::appleModifiers()) are tried widget-scoped from the
 // focused widget outward (innermost first), then window-scoped, then application-scoped; within
 // one level the most recently registered first. Fallback bindings come after every Normal
@@ -189,7 +190,6 @@ private:
 // Ctrl+Alt without Super counts as none (AltGr types text).
 class CommandRegistry {
 public:
-    CommandRegistry() = default;
     CommandRegistry(const CommandRegistry&) = delete;
     CommandRegistry& operator=(const CommandRegistry&) = delete;
     ~CommandRegistry();
@@ -203,7 +203,8 @@ public:
     bool remove(std::string_view id);
     // In add order.
     std::vector<Command*> commands() const;
-    // Throws std::logic_error for a Widget scope whose widget is not in a window. A Window or
+    // Throws std::logic_error for a Widget scope whose widget is not in a window or is being
+    // destroyed (from a destroyed handler). A Window or
     // Widget scope with a null pointer gives an inert binding (it never fires).
     [[nodiscard]] KeyBinding bindKey(Shortcut s, ShortcutScope scope, std::function<bool()> handler,
                                      KeyBinding::Priority p = KeyBinding::Normal);
@@ -214,6 +215,12 @@ private:
     friend class Command;
     friend class KeyBinding;
     friend class Window;
+    friend class Context;  // the only owner: routing reaches no other registry
+    CommandRegistry() = default;
+
+    // Throws std::logic_error for a Widget scope whose widget is not in a window or is being
+    // destroyed (it or an ancestor is in its destroyed phase).
+    static void validate(const ShortcutScope& s, const char* who);
 
     // The scope must already be validated.
     std::shared_ptr<detail::BindingEntry> addEntry(const Shortcut& s, const ShortcutScope& scope,

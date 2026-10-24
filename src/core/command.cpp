@@ -31,12 +31,6 @@ struct BindingEntry {
 
 namespace {
 
-// Throws for a Widget scope outside a window.
-void validate(const ShortcutScope& s, const char* who) {
-    if (s.kind == ShortcutScope::Kind::Widget && s.widget && !s.widget->window())
-        throw std::logic_error(std::string(who) + ": the scope widget must be in a window");
-}
-
 // The widget, or the window's root, whose destroyed signal ends the scope; null for the
 // application scope or a scope that is already dead.
 Widget* scopeOwner(const ShortcutScope& s) {
@@ -67,6 +61,17 @@ bool matchesInText(const Shortcut& s, bool apple) {
 }
 
 }  // namespace
+
+void CommandRegistry::validate(const ShortcutScope& s, const char* who) {
+    if (s.kind != ShortcutScope::Kind::Widget || !s.widget) return;
+    if (!s.widget->window())
+        throw std::logic_error(std::string(who) + ": the scope widget must be in a window");
+    // A dying widget's destroyed has fired or is firing: a binding connected now would never
+    // learn of its death. A child's destroyed handler still reaches its dying parent here.
+    for (const Widget* w = s.widget; w; w = w->parent_)
+        if (w->dying_)
+            throw std::logic_error(std::string(who) + ": the scope widget is being destroyed");
+}
 
 // ---- KeyBinding ----
 
@@ -130,7 +135,7 @@ Command& Command::setShortcut(std::optional<Shortcut> s) {
 }
 
 Command& Command::setScope(ShortcutScope s) {
-    validate(s, "wb::Command::setScope");
+    CommandRegistry::validate(s, "wb::Command::setScope");
     if (s == scope_) return *this;
     scope_ = s;
     watchScope();

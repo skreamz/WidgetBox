@@ -348,6 +348,7 @@ protected:
 private:
     friend class Window;
     friend class Context;
+    friend class CommandRegistry;  // rejects scope widgets that are being destroyed
     friend struct TestAccess;
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
