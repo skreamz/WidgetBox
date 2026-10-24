@@ -240,12 +240,16 @@ struct ItemDelegate {
 //   data holds kItemsFormat (DraggedItems{this, keys}) and kTextFormat (their column-0 texts,
 //   one per line, itemText); the options' label is the first text plus " (+N)" for N more rows.
 //   dragStarting(keys, data, options) runs before the drag starts (user code: it may add
-//   formats, change the label, the allowed actions or set finished). The drag takes the
+//   formats, change the label, the allowed actions or set finished). If the rows change while
+//   the texts are read or in dragStarting, or a handler turns dragging off or removes the view,
+//   no drag starts and the press goes on as a plain press. The drag takes the
 //   pointer: the view forgets the press itself (no Cancel reaches it: the row holds the
 //   capture), so the release does not collapse the selection, a touch press is no tap, and a
 //   grid's marquee of that pointer ends. A press on a tree's branch arrow never drags.
 // - Target (setDropEnabled): the view answers dragOver itself (its DropHandler is then not
-//   asked). The position (dropIndicator) is read from the rows: the top quarter of a row is
+//   asked; with drops disabled the DropHandler answers, and hears leave and drop only when its
+//   over accepted). The position (dropIndicator) is read from the rows, by the pointer's height
+//   (a point beside a row is on it): the top quarter of a row is
 //   Between, before it; the bottom quarter Between, after it; the middle half OnItem when
 //   setDropOnItems(true) (default for TreeView and GridView), else the upper and lower halves
 //   split between before and after; past the last row Between at the end (index count()). A
@@ -259,8 +263,10 @@ struct ItemDelegate {
 //   view and the data holds DraggedItems naming it) as a Move. An accepted position shows as the
 //   indicator (part "dropIndicator": a line borderWidth thick in its background between rows or
 //   cells, the item's outline in its border colour on an item), drawn over the rows and cleared
-//   when the drag leaves, is cancelled or drops. The drop emits dropped(event, position,
-//   action) from the drop hook; the host changes the model (a tree's host with TreeStore::move,
+//   when the drag leaves, is cancelled or drops. The drop reads the position and the refusal
+//   again at the release (the rows may have changed since the last Move; a place that is gone
+//   or refused now refuses the drop, without asking the filter again) and emits
+//   dropped(event, position, action) from the drop hook; the host changes the model (a tree's host with TreeStore::move,
 //   which keeps expansion and selection through childMoved).
 class ItemView : public ScrollArea {
 public:
@@ -488,7 +494,11 @@ protected:
     // The drop place under a window point (none: not a place). Default: a list's (dropHitAt; a
     // line across the content box). Runs no user code.
     virtual std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const;
-    // Asked before the filter: true refuses the drop (a tree's own subtree). Default false.
+    // Bumped by every bookkeeping change (the rows, their keys) and pool reset: a subclass
+    // memoises row reads by it. Runs no user code.
+    std::uint64_t rowsGeneration() const { return gen_; }
+    // Asked before the filter, and again (with dropPlaceAt) at the drop: true refuses the drop
+    // (a tree's own subtree). Default false. Runs no user code.
     virtual bool refusesDrop(const DragEvent& /*e*/, const DropPosition& /*position*/) const { return false; }
     // Called when a drag of this view's rows took pointer p, after the view forgot its presses
     // of that pointer (a grid ends its marquee). Runs no user code.
@@ -597,6 +607,9 @@ private:
     std::function<DropAction(const DragEvent&, const DropPosition&)> dropFilter_;
     // The shown indicator; its box relative to the content box's top-left.
     std::optional<DropPlace> indicator_;
+    // The last dragOver made this view the target through its DropHandler (drops disabled):
+    // only then do dragLeave and drop go to the handler.
+    bool handlerTarget_ = false;
     void setIndicator(std::optional<DropPlace> place);
     // The keys a drag from row `pressed` carries, in view order. Runs no user code.
     std::vector<ItemKey> draggedKeys(std::size_t pressed) const;

@@ -279,6 +279,30 @@ private:
     std::unordered_set<ItemKey> vanished_;  // opening_ items the model removed meanwhile
     std::optional<ItemKey> announced_;     // the item whose expanding is being emitted
     std::uint64_t epoch_ = 0;              // bumped by every change of the rows or the model
+    // Drop lookups, memoised by ItemView::rowsGeneration (no user code): the parent and child
+    // index of the last row asked (a nearby row of the same parent is found from it), the
+    // top-level count, and the dragged rows' merged subtree spans, sorted (per drag: its data,
+    // keys and generation).
+    struct PlaceMemo {
+        std::uint64_t gen;
+        std::size_t row;
+        ItemKey parent;
+        std::size_t index;
+    };
+    mutable std::optional<PlaceMemo> placeMemo_;
+    mutable std::optional<std::pair<std::uint64_t, std::size_t>> topMemo_;
+    struct RefuseMemo {
+        const DragData* data;
+        std::vector<ItemKey> keys;
+        std::uint64_t gen;
+        std::vector<std::pair<std::size_t, std::size_t>> spans;  // [first row, subtree end)
+    };
+    mutable std::optional<RefuseMemo> refuseMemo_;
+    mutable std::size_t dropRowReads_ = 0;  // rows read by the drop lookups (tests)
+    friend struct TestAccess;
+    // The parent and child index of the shown row.
+    std::pair<ItemKey, std::size_t> parentAndIndex(std::size_t row) const;
+    std::size_t topLevelCount() const;
     float indent_ = 16;
     bool expandOnDoubleClick_ = true;
 };

@@ -392,7 +392,9 @@ public:
         body_->activated.connect(std::move(fn));
         return *this;
     }
-    // The body's drag and drop setters and helpers (ItemView), returning this type.
+    // The body's drag and drop setters and helpers (ItemView), returning this type. The body
+    // is the drag's source and the drop's target: DraggedItems::view and DragEvent::source are
+    // &body(), never the TableView (compare a filter's source with &table.body()).
     TableView& setDragEnabled(bool on) { body_->setDragEnabled(on); return *this; }
     TableView& setDropEnabled(bool on) { body_->setDropEnabled(on); return *this; }
     TableView& setDropOnItems(bool on) { body_->setDropOnItems(on); return *this; }

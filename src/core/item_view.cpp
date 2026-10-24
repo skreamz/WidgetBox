@@ -1493,14 +1493,22 @@ void ItemView::setIndicator(std::optional<DropPlace> place) {
 std::optional<ItemView::DropHit> ItemView::dropHitAt(Vec2 p) const {
     if (!bounds().contains(p)) return std::nullopt;
     if (count_ == 0) return DropHit{0, DropSide::Before};
-    const std::optional<std::size_t> i = indexAt(p);
-    if (!i || *i >= count_) {
+    // The row by y alone: a point beside the rows (a padding, a row narrower than the view)
+    // is on the row at its height.
+    const Rect cb = contentBoxNow();
+    std::optional<std::size_t> i;
+    auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
+    last = std::min(std::max(last, first + 1), count_);
+    for (std::size_t j = first; j < last && !i; ++j) {
+        const Rect b = itemBox(j, cb);
+        if (p.y >= b.y && p.y < b.y + b.h) i = j;
+    }
+    if (!i) {
         // Past the last row (above the first one only while the content is shorter: never).
-        const Rect first = itemRect(0);
-        if (p.y < first.y) return DropHit{0, DropSide::Before};
+        if (p.y < itemBox(0, cb).y) return DropHit{0, DropSide::Before};
         return DropHit{count_, DropSide::Before};
     }
-    const Rect box = itemRect(*i);
+    const Rect box = itemBox(*i, cb);
     const float f = box.h > 0 ? (p.y - box.y) / box.h : 0.f;
     DropSide side = f < 0.5f ? DropSide::Before : DropSide::After;
     if (dropOnItems_) side = f < 0.25f ? DropSide::Before : f >= 0.75f ? DropSide::After : DropSide::On;
@@ -1544,8 +1552,12 @@ std::optional<ItemView::DropPlace> ItemView::dropPlaceAt(Vec2 p) const {
 DropAction ItemView::dragOver(const DragEvent& e) {
     if (!dropEnabled_) {
         setIndicator(std::nullopt);
-        return Widget::dragOver(e);
+        handlerTarget_ = false;
+        const DropAction a = Widget::dragOver(e);  // the DropHandler's over
+        handlerTarget_ = allowsAction(e.allowed, a);
+        return a;
     }
+    handlerTarget_ = false;
     std::optional<DropPlace> place = dropPlaceAt(e.pos);
     DropAction act = DropAction::Ignore;
     if (place && !refusesDrop(e, place->position)) {
@@ -1568,19 +1580,19 @@ DropAction ItemView::dragOver(const DragEvent& e) {
 
 void ItemView::dragLeave() {
     setIndicator(std::nullopt);
-    if (!dropEnabled_) Widget::dragLeave();
+    // The DropHandler hears leave only when its over made this view the target.
+    if (std::exchange(handlerTarget_, false)) Widget::dragLeave();
 }
 
 bool ItemView::drop(const DragEvent& e, DropAction action) {
-    if (!dropEnabled_) {
-        setIndicator(std::nullopt);
-        return Widget::drop(e, action);
-    }
-    // The session asked dragOver at the release's position just before: the indicator is it.
-    const std::optional<DropPosition> at = dropIndicator();
     setIndicator(std::nullopt);
-    if (!at) return false;
-    dropped.emit(e, *at, action);  // user code, inside the drop's dispatch scope
+    if (std::exchange(handlerTarget_, false)) return Widget::drop(e, action);
+    if (!dropEnabled_) return false;
+    // Read again at the release (no user code): the session re-asks only when the pointer or
+    // the modifiers moved, and the rows may have changed since the last Move.
+    const std::optional<DropPlace> place = dropPlaceAt(e.pos);
+    if (!place || refusesDrop(e, place->position)) return false;
+    dropped.emit(e, place->position, action);  // user code, inside the drop's dispatch scope
     return true;
 }
 
@@ -1639,6 +1651,7 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     std::vector<ItemKey> keys = draggedKeys(index);
     if (keys.empty()) return false;
     Window* const win = window();
+    const std::uint64_t gen = gen_;
     // The indices first (no user code), then the texts (user code: the model).
     std::vector<std::size_t> rows;
     rows.reserve(keys.size());
@@ -1656,8 +1669,11 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     data.setValue(std::string(kItemsFormat), DraggedItems{this, keys});
     DragOptions options;
     options.label = keys.size() > 1 ? first + " (+" + std::to_string(keys.size() - 1) + ")" : first;
+    if (gen != gen_) return false;  // the model changed under itemText: no drag
     dragStarting.emit(keys, data, options);  // user code
-    if (gone(win) || !dragEnabled_) return false;
+    // A handler that removed the view, turned dragging off or changed the rows (the keys and
+    // texts may name other data now) aborts the start: the press acts as a plain press.
+    if (gone(win) || !dragEnabled_ || gen != gen_) return false;
     if (!startDrag(p, std::move(data), std::move(options))) return false;
     // The drag owns the pointer. No Cancel reaches the view (its row holds the capture, and a
     // Cancel does not bubble), so the presses of that pointer go here: the release must not

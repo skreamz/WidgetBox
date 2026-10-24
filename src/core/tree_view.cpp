@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_set>
 
 #include "widgetbox/context.hpp"
 
@@ -675,6 +674,56 @@ void TreeView::itemDoubleClicked(std::size_t index) {
 
 // ---- Drag and drop (no user code) ----
 
+std::pair<ItemKey, std::size_t> TreeView::parentAndIndex(std::size_t row) const {
+    const std::uint64_t gen = rowsGeneration();
+    const std::uint32_t d = rows_[row].depth;
+    if (placeMemo_ && placeMemo_->gen == gen && placeMemo_->row < rows_.size() &&
+        rows_[placeMemo_->row].depth == d) {
+        // From the memoised row: the same parent while no row between them is shallower.
+        const PlaceMemo m = *placeMemo_;
+        const std::size_t lo = std::min(row, m.row), hi = std::max(row, m.row);
+        std::size_t siblings = 0;
+        bool same = true;
+        for (std::size_t j = lo + 1; j <= hi; ++j) {
+            ++dropRowReads_;
+            if (rows_[j].depth < d) {
+                same = false;
+                break;
+            }
+            if (rows_[j].depth == d) ++siblings;
+        }
+        if (same) {
+            const std::size_t index = row >= m.row ? m.index + siblings : m.index - siblings;
+            placeMemo_ = PlaceMemo{gen, row, m.parent, index};
+            return {m.parent, index};
+        }
+    }
+    ItemKey parent = kRootItem;
+    std::size_t index = 0;
+    for (std::size_t j = row; j-- > 0;) {
+        ++dropRowReads_;
+        if (rows_[j].depth == d) ++index;
+        else if (rows_[j].depth < d) {
+            parent = rows_[j].key;
+            break;
+        }
+    }
+    placeMemo_ = PlaceMemo{gen, row, parent, index};
+    return {parent, index};
+}
+
+std::size_t TreeView::topLevelCount() const {
+    const std::uint64_t gen = rowsGeneration();
+    if (topMemo_ && topMemo_->first == gen) return topMemo_->second;
+    std::size_t top = 0;
+    for (const Row& r : rows_) {
+        ++dropRowReads_;
+        if (r.depth == 0) ++top;
+    }
+    topMemo_ = std::pair{gen, top};
+    return top;
+}
+
 std::optional<ItemView::DropPlace> TreeView::dropPlaceAt(Vec2 p) const {
     const std::optional<DropHit> hit = dropHitAt(p);
     if (!hit) return std::nullopt;
@@ -697,25 +746,13 @@ std::optional<ItemView::DropPlace> TreeView::dropPlaceAt(Vec2 p) const {
     };
     DropPlace place;
     if (hit->index >= n) {
-        std::size_t top = 0;
-        for (const Row& r : rows_)
-            if (r.depth == 0) ++top;
-        place.position.index = top;
+        place.position.index = topLevelCount();
         place.box = line(n, 0);
         return place;
     }
     const std::size_t row = hit->index;
     const std::uint32_t d = rows_[row].depth;
-    // The parent and the child index under it.
-    ItemKey parent = kRootItem;
-    std::size_t index = 0;
-    for (std::size_t j = row; j-- > 0;) {
-        if (rows_[j].depth == d) ++index;
-        else if (rows_[j].depth < d) {
-            parent = rows_[j].key;
-            break;
-        }
-    }
+    const auto [parent, index] = parentAndIndex(row);
     place.position.parent = parent;
     switch (hit->side) {
     case DropSide::Before:
@@ -754,18 +791,37 @@ bool TreeView::refusesDrop(const DragEvent& e, const DropPosition& position) con
     if (!mine) return false;
     const ItemKey target = position.kind == DropPosition::Kind::OnItem ? position.item : position.parent;
     if (target == kRootItem) return false;
-    const std::unordered_set<ItemKey> dragged(items->keys.begin(), items->keys.end());
-    if (dragged.contains(target)) return true;
-    const std::optional<std::size_t> r = indexOfKey(target);
-    if (!r) return false;
-    // The target's shown ancestors, nearest first.
-    std::uint32_t d = rows_[*r].depth;
-    for (std::size_t j = *r; j-- > 0 && d > 0;) {
-        if (rows_[j].depth >= d) continue;
-        d = rows_[j].depth;
-        if (dragged.contains(rows_[j].key)) return true;
+    const std::optional<std::size_t> t = indexOfKey(target);
+    if (!t) return false;
+    // The dragged rows' subtrees, once per drag and row generation: a shown target is inside
+    // one exactly when its row is.
+    const std::uint64_t gen = rowsGeneration();
+    if (!refuseMemo_ || refuseMemo_->data != &e.data || refuseMemo_->gen != gen || refuseMemo_->keys != items->keys) {
+        RefuseMemo m{&e.data, items->keys, gen, {}};
+        m.spans.reserve(items->keys.size());
+        for (ItemKey k : items->keys) {
+            const std::optional<std::size_t> r = indexOfKey(k);
+            if (!r) continue;
+            const std::size_t end = subtreeEnd(*r);
+            dropRowReads_ += end - *r;
+            m.spans.emplace_back(*r, end);
+        }
+        std::sort(m.spans.begin(), m.spans.end());
+        std::vector<std::pair<std::size_t, std::size_t>> merged;
+        for (const auto& sp : m.spans) {
+            if (!merged.empty() && sp.first <= merged.back().second)
+                merged.back().second = std::max(merged.back().second, sp.second);
+            else merged.push_back(sp);
+        }
+        m.spans = std::move(merged);
+        refuseMemo_ = std::move(m);
     }
-    return false;
+    const auto& spans = refuseMemo_->spans;
+    auto it = std::upper_bound(spans.begin(), spans.end(), *t,
+                               [](std::size_t row, const std::pair<std::size_t, std::size_t>& sp) { return row < sp.first; });
+    if (it == spans.begin()) return false;
+    --it;
+    return *t < it->second;
 }
 
 }  // namespace wb
