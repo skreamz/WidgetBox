@@ -393,6 +393,11 @@ public:
     void setUserScale(float s);
     float userScale() const { return userScale_; }
 
+    // Whether Shortcut's Primary modifier is Cmd (Modifiers::super) rather than Ctrl. Defaults to
+    // the build platform (true when __APPLE__); a test or a host that knows better may set it.
+    bool appleModifiers() const { return appleModifiers_; }
+    void setAppleModifiers(bool apple) { appleModifiers_ = apple; }
+
     // Both are non-owning and may be null (headless). A renderer attached late is given every
     // registered texture; destroying a detached window calls platform->destroyWindow, except
     // during ~Context, which never calls either backend.
@@ -557,6 +562,11 @@ private:
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;
+#ifdef __APPLE__
+    bool appleModifiers_ = true;
+#else
+    bool appleModifiers_ = false;
+#endif
     std::unique_ptr<FontProvider> fonts_ = std::make_unique<MonoTestFont>();
     TextCache textCache_;
     // The provider and fontsGeneration() the windows were last laid out with (layoutWindows

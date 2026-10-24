@@ -1,0 +1,40 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "widgetbox/event.hpp"
+
+namespace wb {
+
+// A key plus modifiers, as written in menus and key bindings.
+//
+// Text grammar: "Mod+Mod+Key", case-insensitive. Modifiers: Primary, Ctrl (Control), Alt
+// (Option), Shift, Super (Cmd, Meta, Win). Keys: A-Z, 0-9, F1-F12, Enter, Escape (Esc), Tab,
+// Space, Backspace, Delete (Del), Insert (Ins), Home, End, PageUp, PageDown, Left, Right, Up,
+// Down, Menu, and - = [ ] \ ; ' , . / `. A repeated modifier, an unknown name or a missing key
+// is invalid.
+//
+// Primary is Ctrl, or Cmd (the super modifier) when apple is true (Context::appleModifiers()).
+// Matching is exact on all four modifiers after resolving Primary.
+struct Shortcut {
+    Key key = Key::Unknown;
+    bool primary = false, ctrl = false, alt = false, shift = false, super = false;
+
+    friend bool operator==(const Shortcut&, const Shortcut&) = default;
+
+    static std::optional<Shortcut> parse(std::string_view text);
+
+    // Display text. Off Apple: "Ctrl+Alt+Shift+Super+Key". On Apple: the symbols for Ctrl, Option,
+    // Shift and Cmd in that order, then the key, with no separators.
+    std::string text(bool apple) const;
+
+    // True when the event's key and modifiers match exactly. The caller checks e.down.
+    bool matches(const KeyEvent& e, bool apple) const;
+
+    // True when Ctrl, Alt or Super is set after resolving Primary.
+    bool hasCommandModifier(bool apple) const;
+};
+
+}  // namespace wb

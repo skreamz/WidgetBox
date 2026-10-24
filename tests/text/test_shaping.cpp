@@ -359,3 +359,13 @@ TEST_CASE("a Dropdown laid out before addFont measures with the added face after
     CHECK(fresh.measure({}).w != doctest::Approx(before));
     CHECK(dd.measure({}).w == doctest::Approx(fresh.measure({}).w));
 }
+
+TEST_CASE("text: the default face covers the Apple modifier symbols") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    for (const char* s : {"⌃", "⌥", "⇧", "⌘"}) {
+        auto g = fs.shapeLine(s, "Inter", 16, 1);
+        REQUIRE(!g.empty());
+        CHECK(g[0].glyph != 0);
+    }
+}

@@ -13,6 +13,7 @@
 #include "widgetbox/painter.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/shortcut.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/text_field.hpp"
