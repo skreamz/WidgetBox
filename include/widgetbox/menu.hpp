@@ -36,9 +36,10 @@ class ScrollArea;
 // the foreground colour) while its menu mnemonicsShown().
 //
 // Keys: Up/Down (and the D-pad) move focus to the previous or next enabled item, wrapping;
-// Home/End to the first or last; PageUp/PageDown by a viewport of items. They are handled here,
-// so the menu's list does not scroll instead, and the new item is revealed. Hovering with a mouse
-// or pen focuses the item. Destroying the item removes its submenu (deferred while dispatching).
+// Home/End to the first or last; PageUp/PageDown by the list's visible height (every shown row
+// counts, separators and disabled items too), landing on the nearest enabled item. They are
+// handled here, so the menu's list does not scroll instead, and the new item is revealed.
+// Hovering with a mouse or pen focuses the item. Destroying the item removes its submenu (deferred while dispatching).
 class MenuItem : public Widget {
 public:
     // Only Menu can make one, so only Menu can build items.
@@ -86,6 +87,7 @@ private:
     void syncCommand();
     void commandRemoved();
     void setEnabledInMenu(bool on);
+    void focusChanged(bool gained) override;
 
     std::string text_;
     std::size_t mnemonicAt_ = std::string::npos;  // byte offset of the mnemonic in text_
@@ -99,6 +101,8 @@ private:
     bool radio_ = false;  // the command is in a group
     Menu* submenu_ = nullptr;
     ScopedConnection submenuGone_;
+    Menu* owner_ = nullptr;  // the Menu that built it (null once that Menu is destroyed)
+    ScopedConnection ownerGone_;
 };
 
 // A popup menu: a Popup holding a scrolling list of MenuItems and Separators. Put it in the
@@ -109,7 +113,7 @@ private:
 // with its top-left at the point, flipping and clamping into the window; a menu taller than the
 // window scrolls). Opened from the keyboard, the first enabled item takes focus and the mnemonics
 // show (not with Context::appleModifiers()); opened by the mouse, the Menu itself takes focus, so
-// the arrows work.
+// the arrows work. Every opening starts scrolled to the top (then reveals the focused item).
 //
 // Focus return: when a menu with no owner (the chain root) opens, it records the window's focused
 // widget (unless it is inside this menu's chain); closing returns focus there, else to the
@@ -146,7 +150,9 @@ public:
     // owned by this menu. Throws std::logic_error when the menu is not in a window.
     Menu& addSubmenu(std::string text);
     Separator& addSeparator();
-    // Removes every item and separator (and the items' submenus).
+    // Removes every item and separator (and the items' submenus). With the menu open and focus in
+    // its chain, the Menu itself takes focus first. A focused item removed otherwise hands focus to
+    // the open Menu after the next layout.
     void clear();
 
     // Opens below `anchor` (flipping above when there is more room there).
@@ -170,12 +176,27 @@ public:
 protected:
     Widget* focusReturnTarget() const override;
     void windowChanged(Window* old) override;
+    // Gives focus back to the open menu when a focused item was removed.
+    void afterLayout() override;
 
 private:
     friend class MenuItem;
     enum class FocusOnOpen { Keep, Self, FirstItem };
 
     ScrollArea& list();
+    // Records `it` as built by this menu (owner_, the icon column).
+    MenuItem& adopt(MenuItem& it);
+    // The icon column may have appeared or gone: recount, and every item measures again.
+    void iconsChanged();
+    // Asks afterLayout() to focus the menu if focus is then nowhere.
+    void requestRefocus();
+    bool removalPending(const Widget& w) const;
+    // Closes the open submenus of every item but `keep`.
+    void closeOtherSubmenus(const MenuItem* keep);
+    // The enabled item a page (the list's viewport height, every shown row counted) from `from`,
+    // or from the top (dir > 0) or bottom (dir < 0) when `from` is null: the nearest enabled item
+    // to the row there.
+    MenuItem* pageTarget(const MenuItem* from, int dir) const;
     // Emits aboutToOpen, updates the commands, opens (at `point`, or next to the anchor with
     // `placement`), then focuses as asked.
     void show(Widget& target, std::optional<Vec2> point, Placement placement, Vec2 announced,
@@ -190,7 +211,8 @@ private:
     // The item that has focus, or null (also when the Menu itself has it).
     MenuItem* focusedItem() const;
     // Moves focus from `from` (null: the Menu itself) by `step` items (wrapping) or to an end
-    // (`jump`: -1 first, +1 last), or by a page (`page`: +-1, clamped). Reveals the new item.
+    // (`jump`: -1 first, +1 last), or by a page (`page`: +-1, see pageTarget). Reveals the new
+    // item.
     void navigate(MenuItem* from, int step, int jump, int page);
     void focusItem(MenuItem& it);
     void activateItem(MenuItem& it, bool fromKeyboard);
@@ -208,6 +230,7 @@ private:
     MenuItem* hoverItem_ = nullptr;
     ScopedConnection hoverGone_;
     TimerId hoverTimer_ = TimerId::Invalid;
+    mutable bool iconsKnown_ = false, hasIcons_ = false;  // hasIcons() cache (iconsChanged)
     ScopedConnection closedConn_;  // cancels the hover timer
 };
 

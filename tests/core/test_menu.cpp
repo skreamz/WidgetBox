@@ -14,6 +14,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -637,4 +638,295 @@ TEST_CASE("Menu and MenuItem use the built-in rules") {
     it.setEnabled(false);
     f.ctx.update(1);
     CHECK(it.style().foreground == k.palette.textMuted);
+}
+
+// Fix round 1.
+
+TEST_CASE("an aboutToOpen handler that refills the menu focuses the new first item") {
+    Fixture f;
+    int fills = 0;
+    f.m.aboutToOpen.connect([&](wb::Widget&, wb::Vec2) {
+        f.m.clear();
+        f.m.addAction("fresh " + std::to_string(++fills), [] {});
+        f.m.addAction("second", [] {});
+    });
+    f.a.focus();
+    for (int round = 0; round < 2; ++round) {
+        CAPTURE(round);
+        f.m.showBelow(f.a, true);
+        f.ctx.update(0);
+        REQUIRE(f.m.isOpen());
+        auto its = itemsOf(f.m);
+        REQUIRE(its.size() == 2);
+        CHECK(its[0]->hasFocus());
+        key(f.ctx, f.win, wb::Key::Down);
+        CHECK(its[1]->hasFocus());
+        f.m.close();
+        CHECK(f.a.hasFocus());
+    }
+}
+
+TEST_CASE("an aboutToOpen refill inside a dispatch keeps focus in the menu") {
+    Fixture f;
+    f.m.addAction("old", [] {});
+    f.m.aboutToOpen.connect([&](wb::Widget&, wb::Vec2) {
+        f.m.clear();
+        f.m.addAction("new", [] {});
+        f.m.addAction("newer", [] {});
+    });
+    // Opened from a key handler: the old item's removal waits for the event's scope.
+    auto kb = f.ctx.commands().bindKey(*wb::Shortcut::parse("Ctrl+M"), wb::ShortcutScope::application(), [&] {
+        f.m.showBelow(f.a, true);
+        return true;
+    });
+    f.a.focus();
+    key(f.ctx, f.win, wb::Key::M, {.ctrl = true});
+    REQUIRE(f.m.isOpen());
+    wb::Widget* fw = f.win.focusedWidget();
+    REQUIRE(fw);
+    CHECK((fw == &f.m || dynamic_cast<wb::MenuItem*>(fw)));
+    key(f.ctx, f.win, wb::Key::Down);
+    auto its = itemsOf(f.m);
+    REQUIRE(its.size() == 2);
+    CHECK((its[0]->hasFocus() || its[1]->hasFocus()));
+}
+
+TEST_CASE("clear() while open with focus in a submenu moves focus to the menu") {
+    Fixture f;
+    wb::Menu& sub = f.m.addSubmenu("More");
+    sub.addAction("leaf", [] {});
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::Right);
+    REQUIRE(itemsOf(sub)[0]->hasFocus());
+    f.m.clear();
+    CHECK(f.m.isOpen());
+    CHECK(f.m.hasFocus());
+    f.m.addAction("new", [] {});
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(itemsOf(f.m)[0]->hasFocus());
+}
+
+TEST_CASE("removing the focused item while open moves focus to the menu") {
+    Fixture f;
+    wb::MenuItem& one = f.m.addAction("one", [] {});
+    f.m.addAction("two", [] {});
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    REQUIRE(one.hasFocus());
+    one.remove();
+    f.ctx.update(0);
+    CHECK(f.m.isOpen());
+    CHECK(f.m.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(itemsOf(f.m)[0]->hasFocus());
+    CHECK(itemsOf(f.m)[0]->text() == "two");
+}
+
+namespace {
+// y relative to the first row of the list (independent of the scroll offset).
+float rowY(const wb::Menu& m, const wb::Widget& w) {
+    const wb::Widget& list = *m.children().front();
+    return w.bounds().y - list.children().front()->bounds().y;
+}
+}  // namespace
+
+TEST_CASE("PageDown and PageUp move by the visible page height") {
+    Fixture f({300, 200});
+    for (int i = 0; i < 60; ++i) f.m.addAction("item " + std::to_string(i), [] {});
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    auto its = itemsOf(f.m);
+    const float page = f.m.children().front()->bounds().h;
+    const float row = its[0]->bounds().h;
+    key(f.ctx, f.win, wb::Key::PageDown);
+    f.ctx.update(0);
+    wb::Widget* fw = f.win.focusedWidget();
+    REQUIRE(dynamic_cast<wb::MenuItem*>(fw));
+    float moved = rowY(f.m, *fw);
+    CHECK(moved > page - row);
+    CHECK(moved <= page + row);
+    key(f.ctx, f.win, wb::Key::PageDown);
+    f.ctx.update(0);
+    const float twice = rowY(f.m, *f.win.focusedWidget());
+    CHECK(twice - moved > page - row);
+    CHECK(twice - moved <= page + row);
+    key(f.ctx, f.win, wb::Key::PageUp);
+    f.ctx.update(0);
+    const float back = twice - rowY(f.m, *f.win.focusedWidget());
+    CHECK(back > page - row);
+    CHECK(back <= page + row);
+    // With the Menu itself focused: PageDown pages from the top, PageUp from the bottom.
+    f.m.close();
+    f.m.showBelow(f.a);
+    f.ctx.update(0);
+    REQUIRE(f.m.hasFocus());
+    key(f.ctx, f.win, wb::Key::PageDown);
+    f.ctx.update(0);
+    CHECK(rowY(f.m, *f.win.focusedWidget()) == doctest::Approx(moved));
+    f.m.close();
+    f.m.showBelow(f.a);
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::PageUp);
+    f.ctx.update(0);
+    const float last = rowY(f.m, *its.back());
+    const float up = last - rowY(f.m, *f.win.focusedWidget());
+    CHECK(up > page - row);
+    CHECK(up <= page + row);
+}
+
+TEST_CASE("PageDown counts separators and disabled rows and lands on an enabled item") {
+    Fixture f({300, 200});
+    for (int i = 0; i < 60; ++i) {
+        wb::MenuItem& it = f.m.addAction("item " + std::to_string(i), [] {});
+        if (i % 3 != 0) it.setEnabled(false);  // two of every three rows are disabled
+        if (i % 3 == 2) f.m.addSeparator();
+    }
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    auto its = itemsOf(f.m);
+    REQUIRE(its[0]->hasFocus());
+    const float page = f.m.children().front()->bounds().h;
+    const float row = its[0]->bounds().h;
+    key(f.ctx, f.win, wb::Key::PageDown);
+    f.ctx.update(0);
+    wb::Widget* fw = f.win.focusedWidget();
+    REQUIRE(dynamic_cast<wb::MenuItem*>(fw));
+    CHECK(fw->enabled());
+    const float moved = rowY(f.m, *fw);
+    // Nearest enabled item to a page down: within two rows (and a separator) of it.
+    CHECK(moved > page - 3 * row);
+    CHECK(moved < page + 3 * row);
+    key(f.ctx, f.win, wb::Key::PageUp);
+    f.ctx.update(0);
+    fw = f.win.focusedWidget();
+    REQUIRE(dynamic_cast<wb::MenuItem*>(fw));
+    CHECK(fw->enabled());
+    const float back = moved - rowY(f.m, *fw);
+    CHECK(back > page - 3 * row);
+    CHECK(back < page + 3 * row);
+}
+
+TEST_CASE("a trailing lone ampersand is dropped as plainLabel drops it") {
+    Fixture f;
+    wb::Command& c = f.cmd("amp", "Save &");
+    wb::MenuItem& it = f.m.addCommand(c);
+    CHECK(it.text() == c.plainLabel());
+    CHECK(it.text() == "Save ");
+    CHECK(it.mnemonic() == 0);
+    // A multi-byte mnemonic.
+    wb::MenuItem& u = f.m.addAction("&\xC3\x89t\xC3\xA9", [] {});
+    CHECK(u.mnemonic() == U'É');
+    CHECK(u.text() == "\xC3\x89t\xC3\xA9");
+}
+
+TEST_CASE("a menu moved with its submenus open closes the chain and reopens in the new window") {
+    Fixture f;
+    wb::Menu& sub = f.m.addSubmenu("More");
+    wb::Menu& deep = sub.addSubmenu("Deeper");
+    deep.addAction("leaf", [] {});
+    f.a.focus();
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::Right);
+    key(f.ctx, f.win, wb::Key::Right);
+    REQUIRE(deep.isOpen());
+    wb::Window& w2 = f.ctx.createWindow({.size = {300, 300}});
+    auto& b2 = w2.root().add<wb::Column>().add<wb::Button>("There");
+    REQUIRE(f.m.moveTo(w2.overlay()));
+    CHECK_FALSE(f.m.isOpen());
+    CHECK_FALSE(sub.isOpen());
+    CHECK_FALSE(deep.isOpen());
+    CHECK(f.a.hasFocus());
+    CHECK(sub.window() == &w2);
+    CHECK(deep.window() == &w2);
+    CHECK(sub.owner() == &f.m);
+    CHECK(deep.owner() == &sub);
+    f.ctx.update(0);
+    b2.focus();
+    f.m.showBelow(b2, true);
+    f.ctx.update(0);
+    key(f.ctx, w2, wb::Key::Right);
+    key(f.ctx, w2, wb::Key::Right);
+    CHECK(deep.isOpen());
+    CHECK(itemsOf(deep)[0]->hasFocus());
+    for (int i = 0; i < 3; ++i) key(f.ctx, w2, wb::Key::Escape);
+    CHECK_FALSE(f.m.isOpen());
+    CHECK(b2.hasFocus());
+}
+
+TEST_CASE("an updater that removes commands disables their items") {
+    Fixture f;
+    wb::Command& keep = f.cmd("keep", "Keep");
+    wb::Command& self = f.cmd("self", "Self");
+    f.cmd("other", "Other");
+    self.setUpdater([&](wb::Command&) {
+        f.ctx.commands().remove("self");
+        f.ctx.commands().remove("other");
+    });
+    wb::MenuItem& ik = f.m.addCommand(keep);
+    wb::MenuItem& is = f.m.addCommand(self);
+    wb::MenuItem& io = f.m.addCommand(*f.ctx.commands().find("other"));
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    CHECK(f.m.isOpen());
+    CHECK(ik.enabled());
+    CHECK_FALSE(is.enabled());
+    CHECK_FALSE(io.enabled());
+    CHECK(is.command() == nullptr);
+    CHECK(io.command() == nullptr);
+    CHECK(ik.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(ik.hasFocus());  // the only enabled item
+}
+
+TEST_CASE("a menu opens scrolled to the top") {
+    Fixture f({300, 200});
+    for (int i = 0; i < 60; ++i) f.m.addAction("item " + std::to_string(i), [] {});
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::End);
+    f.ctx.update(0);
+    auto its = itemsOf(f.m);
+    REQUIRE_FALSE(its.back()->visibleBounds().empty());
+    f.m.close();
+    f.m.showBelow(f.a);  // the mouse: the Menu itself takes focus
+    f.ctx.update(0);
+    auto* list = dynamic_cast<wb::ScrollArea*>(f.m.children().front().get());
+    REQUIRE(list);
+    CHECK(list->scrollOffset().y == 0);
+    CHECK_FALSE(its.front()->visibleBounds().empty());
+    CHECK(its.back()->visibleBounds().empty());
+    // From the keyboard too, with the first item revealed.
+    key(f.ctx, f.win, wb::Key::End);
+    f.ctx.update(0);
+    f.m.close();
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    CHECK(list->scrollOffset().y == 0);
+    CHECK(its.front()->hasFocus());
+}
+
+TEST_CASE("the icon column follows items added, removed and changed") {
+    Fixture f;
+    wb::Command& c = f.cmd("pic", "Pic");
+    wb::MenuItem& plain = f.m.addAction("plain", [] {});
+    f.m.showBelow(f.a);
+    f.ctx.update(0);
+    const float w0 = plain.bounds().w;
+    c.setIcon(wb::Icon{});
+    wb::MenuItem& pic = f.m.addCommand(c);
+    f.ctx.update(0);
+    CHECK(plain.bounds().w == doctest::Approx(w0 + 22));
+    pic.remove();
+    f.ctx.update(0);
+    CHECK(plain.bounds().w == doctest::Approx(w0));
+    wb::MenuItem& pic2 = f.m.addCommand(c);
+    f.ctx.update(0);
+    CHECK(plain.bounds().w == doctest::Approx(w0 + 22));
+    c.setIcon(std::nullopt);
+    f.ctx.update(0);
+    CHECK(plain.bounds().w == doctest::Approx(w0));
+    (void)pic2;
 }

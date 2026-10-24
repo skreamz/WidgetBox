@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "widget_text.hpp"
+#include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scroll_area.hpp"
@@ -26,26 +27,6 @@ constexpr float kIconWidth = 16, kIconGap = 6;
 constexpr float kShortcutGap = 24;
 constexpr float kArrowWidth = 12;
 constexpr float kSeparatorMargin = 4;
-
-// Decodes the UTF-8 code point at s[i] (a lone or invalid byte reads as itself). `len` gets its
-// length in bytes.
-char32_t decodeAt(std::string_view s, std::size_t i, std::size_t& len) {
-    const auto b0 = static_cast<unsigned char>(s[i]);
-    std::size_t n = b0 < 0x80 ? 1 : (b0 >> 5) == 0x6 ? 2 : (b0 >> 4) == 0xE ? 3 : (b0 >> 3) == 0x1E ? 4 : 1;
-    if (i + n > s.size()) n = 1;
-    char32_t c = n == 1 ? b0 : n == 2 ? (b0 & 0x1F) : n == 3 ? (b0 & 0x0F) : (b0 & 0x07);
-    for (std::size_t k = 1; k < n; ++k) {
-        const auto b = static_cast<unsigned char>(s[i + k]);
-        if ((b & 0xC0) != 0x80) {
-            n = 1;
-            c = b0;
-            break;
-        }
-        c = (c << 6) | (b & 0x3F);
-    }
-    len = n;
-    return c;
-}
 
 char32_t lowerAscii(char32_t c) { return c >= U'A' && c <= U'Z' ? c - U'A' + U'a' : c; }
 
@@ -100,6 +81,7 @@ MenuItem::MenuItem(Passkey, std::string text, Menu& submenu) : submenu_(&submenu
 
 // Runs inside Widget::teardown's dispatch scope (in a window), so the removal is deferred.
 MenuItem::~MenuItem() {
+    if (owner_ && icon_) owner_->iconsChanged();
     if (!submenu_) return;
     submenuGone_.disconnect();
     std::exchange(submenu_, nullptr)->remove();
@@ -111,25 +93,26 @@ void MenuItem::setMarkup(const std::string& markup) {
     mnemonicAt_ = std::string::npos;
     mnemonicLen_ = 0;
     mnemonic_ = 0;
+    // As Command::plainLabel(): "&&" is '&', a lone trailing '&' is dropped.
     for (std::size_t i = 0; i < markup.size(); ++i) {
-        if (markup[i] != '&' || i + 1 >= markup.size()) {
+        if (markup[i] != '&') {
             plain += markup[i];
             continue;
         }
-        ++i;  // the character after '&'
+        if (++i >= markup.size()) break;  // the character after '&'
         if (markup[i] == '&') {
             plain += '&';
             continue;
         }
-        std::size_t len = 1;
-        const char32_t c = decodeAt(markup, i, len);
+        std::size_t end = i;
+        const char32_t c = detail::decodeUtf8(markup, end);
         if (mnemonicAt_ == std::string::npos) {
             mnemonicAt_ = plain.size();
-            mnemonicLen_ = len;
+            mnemonicLen_ = end - i;
             mnemonic_ = c;
         }
-        plain.append(markup, i, len);
-        i += len - 1;
+        plain.append(markup, i, end - i);
+        i = end - 1;
     }
     if (plain != text_) {
         text_ = std::move(plain);
@@ -153,7 +136,7 @@ void MenuItem::syncCommand() {
         const bool presence = icon_.has_value() != c->icon().has_value();
         icon_ = c->icon();
         if (presence)
-            if (Menu* m = menu()) m->invalidateItems();
+            if (Menu* m = menu()) m->iconsChanged();
     }
     invalidatePaint();
 }
@@ -164,6 +147,12 @@ void MenuItem::commandRemoved() {
     changedConn_.disconnect();
     removedConn_.disconnect();
     setEnabledInMenu(false);
+}
+
+// Removed (or moved out of its menu) while focused: the menu takes focus after the next layout.
+// No user code may run here, so the focus waits for Menu::afterLayout.
+void MenuItem::focusChanged(bool gained) {
+    if (!gained && owner_ && !menu() && owner_->isOpen()) owner_->requestRefocus();
 }
 
 // A focused item that gets disabled hands focus to its open menu, so the keys still reach it.
@@ -293,7 +282,33 @@ Menu::Menu() {
     });
 }
 
-Menu::~Menu() { cancelHoverTimer(); }
+Menu::~Menu() {
+    cancelHoverTimer();
+    // A detached menu's items are destroyed after this body: they must not reach it.
+    if (list_)
+        for (const auto& c : list_->children())
+            if (auto* it = dynamic_cast<MenuItem*>(c.get())) it->owner_ = nullptr;
+}
+
+MenuItem& Menu::adopt(MenuItem& it) {
+    it.owner_ = this;
+    it.ownerGone_ = destroyed.connect([&it] { it.owner_ = nullptr; });
+    if (it.icon_) iconsChanged();
+    return it;
+}
+
+void Menu::iconsChanged() {
+    iconsKnown_ = false;
+    invalidateItems();
+}
+
+void Menu::requestRefocus() { requestAfterLayout(); }
+
+void Menu::afterLayout() {
+    Popup::afterLayout();
+    Window* win = window();
+    if (isOpen() && win && !win->focusedWidget()) focus();
+}
 
 ScrollArea& Menu::list() {
     if (!list_) {
@@ -307,13 +322,11 @@ ScrollArea& Menu::list() {
 }
 
 MenuItem& Menu::addCommand(Command& c) {
-    MenuItem& it = list().add<MenuItem>(MenuItem::Passkey{}, c);
-    if (c.icon()) invalidateItems();
-    return it;
+    return adopt(list().add<MenuItem>(MenuItem::Passkey{}, c));
 }
 
 MenuItem& Menu::addAction(std::string text, std::function<void()> fn, std::optional<Shortcut> shown) {
-    return list().add<MenuItem>(MenuItem::Passkey{}, std::move(text), std::move(fn), shown);
+    return adopt(list().add<MenuItem>(MenuItem::Passkey{}, std::move(text), std::move(fn), shown));
 }
 
 Menu& Menu::addSubmenu(std::string text) {
@@ -322,7 +335,7 @@ Menu& Menu::addSubmenu(std::string text) {
     Menu& sub = win->overlay().add<Menu>();
     sub.setGap(0);
     sub.setOwner(this);
-    list().add<MenuItem>(MenuItem::Passkey{}, std::move(text), sub);
+    adopt(list().add<MenuItem>(MenuItem::Passkey{}, std::move(text), sub));
     return sub;
 }
 
@@ -338,6 +351,11 @@ void Menu::clear() {
     // detached menu runs no handlers.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    // Focus inside the chain (an item, or a submenu that goes with its item) moves to the menu
+    // first, so the keys still reach it.
+    if (Window* win = window();
+        win && isOpen() && win->focusedWidget() != this && inChainOf(win->focusedWidget(), *this))
+        focus();
     std::vector<Widget*> kids;
     for (const auto& c : list_->children()) kids.push_back(c.get());
     for (Widget* w : kids) w->remove();
@@ -365,7 +383,7 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
     if (list_) {
         std::vector<std::weak_ptr<Command>> cmds;
         for (const auto& c : list_->children())
-            if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->command_)
+            if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->command_ && !removalPending(*it))
                 cmds.push_back(it->command_->weak_from_this());
         for (const auto& w : cmds)
             if (auto c = w.lock()) c->update();
@@ -383,6 +401,8 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
                 });
         }
     }
+    // Each opening starts scrolled to the top (applied at the next layout).
+    if (list_) list_->setScrollOffset({0, 0});
     if (point) openAt(target, *point);
     else open(target, placement);
     if (!isOpen()) return;
@@ -392,12 +412,23 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
     if (focus == FocusOnOpen::Self) {
         this->focus();
     } else if (focus == FocusOnOpen::FirstItem) {
-        const auto items = enabledItems();
-        if (items.empty()) {
+        // The first enabled item that takes focus; else the Menu itself, so the keys still work.
+        MenuItem* first = nullptr;
+        for (MenuItem* it : enabledItems()) {
+            it->focus();  // focus handlers are user code
+            if (it->hasFocus()) {
+                first = it;
+                break;
+            }
+        }
+        if (!first) {
             this->focus();
-        } else {
-            list_->scrollToChild(*items.front());  // not laid out yet: revealed at layout
-            items.front()->focus();
+        } else if (list_ && first->parent() == list_ && !list_->children().empty()) {
+            // Revealed from the top: only an item below the first page scrolls the list.
+            const float top = list_->children().front()->bounds().y;
+            const Rect r = first->bounds();
+            const bool laidOut = list_->bounds().h > 0;
+            if (!laidOut || r.y + r.h - top > list_->bounds().h) list_->scrollToChild(*first);
         }
     }
 }
@@ -409,19 +440,29 @@ Menu* Menu::chainRoot() {
     return root;
 }
 
+bool Menu::removalPending(const Widget& w) const {
+    const Context* c = context();
+    return c && c->removalPending(w);
+}
+
 std::vector<MenuItem*> Menu::enabledItems() const {
     std::vector<MenuItem*> out;
     if (!list_) return out;
     for (const auto& c : list_->children())
-        if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->visible() && it->enabled()) out.push_back(it);
+        if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->visible() && it->enabled() && !removalPending(*it))
+            out.push_back(it);
     return out;
 }
 
 bool Menu::hasIcons() const {
-    if (!list_) return false;
-    for (const auto& c : list_->children())
-        if (auto* it = dynamic_cast<const MenuItem*>(c.get()); it && it->icon_) return true;
-    return false;
+    if (!iconsKnown_) {
+        hasIcons_ = false;
+        if (list_)
+            for (const auto& c : list_->children())
+                if (auto* it = dynamic_cast<const MenuItem*>(c.get()); it && it->icon_) hasIcons_ = true;
+        iconsKnown_ = true;
+    }
+    return hasIcons_;
 }
 
 void Menu::invalidateItems() {
@@ -445,16 +486,55 @@ void Menu::navigate(MenuItem* from, int step, int jump, int page) {
     if (jump != 0) {
         target = jump < 0 ? 0 : n - 1;
     } else if (page != 0) {
-        // How many items of this height fit in the list's viewport (at least 1).
-        const float h = items.front()->bounds().h;
-        const int per = list_ && h > 0 ? std::max(1, static_cast<int>(list_->bounds().h / h)) : 1;
-        target = i < 0 ? (page > 0 ? 0 : n - 1) : std::clamp(i + page * per, 0, n - 1);
+        if (MenuItem* paged = pageTarget(from, page)) focusItem(*paged);
+        return;
     } else if (i < 0) {
         target = step > 0 ? 0 : n - 1;
     } else {
         target = ((i + step) % n + n) % n;
     }
     focusItem(*items[static_cast<std::size_t>(target)]);
+}
+
+MenuItem* Menu::pageTarget(const MenuItem* from, int dir) const {
+    if (!list_) return nullptr;
+    // Every shown row counts: items (disabled ones too) and separators.
+    std::vector<Widget*> rows;
+    for (const auto& c : list_->children())
+        if (c->visible() && !removalPending(*c)) rows.push_back(c.get());
+    if (rows.empty()) return nullptr;
+    const int n = static_cast<int>(rows.size());
+    auto usable = [&](int k) -> MenuItem* {
+        auto* it = dynamic_cast<MenuItem*>(rows[static_cast<std::size_t>(k)]);
+        return it && it->enabled() ? it : nullptr;
+    };
+    const float page = list_->bounds().h;
+    int t;
+    if (!(page > 0)) {
+        t = dir > 0 ? n - 1 : 0;  // not laid out: the far end
+    } else {
+        // From the current item, or from the top (PageDown) or the bottom (PageUp) of the list.
+        const bool fromRow = from && std::find(rows.begin(), rows.end(), from) != rows.end();
+        const float ref = fromRow ? from->bounds().y : (dir > 0 ? rows.front() : rows.back())->bounds().y;
+        const float y = ref + static_cast<float>(dir) * page;
+        // The row containing y (clamped to the ends).
+        t = n - 1;
+        for (int k = 0; k < n; ++k) {
+            const Rect r = rows[static_cast<std::size_t>(k)]->bounds();
+            if (r.y + r.h > y) {
+                t = k;
+                break;
+            }
+        }
+    }
+    // The nearest enabled item; on a tie, the one back toward the start of the move.
+    for (int d = 0; d < n; ++d) {
+        if (t - dir * d >= 0 && t - dir * d < n)
+            if (MenuItem* it = usable(t - dir * d)) return it;
+        if (d > 0 && t + dir * d >= 0 && t + dir * d < n)
+            if (MenuItem* it = usable(t + dir * d)) return it;
+    }
+    return nullptr;
 }
 
 void Menu::focusItem(MenuItem& it) {
@@ -488,12 +568,7 @@ void Menu::openSubmenu(MenuItem& it, FocusOnOpen focus, bool fromKeyboard) {
     cancelHoverTimer();
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    // Another item's open submenu closes first.
-    if (list_)
-        for (const auto& c : list_->children())
-            if (auto* other = dynamic_cast<MenuItem*>(c.get()); other && other != &it && other->submenu_ &&
-                                                                other->submenu_->isOpen())
-                other->submenu_->close();
+    closeOtherSubmenus(&it);  // another item's open submenu closes first
     const Rect r = it.bounds();
     sub->show(it, std::nullopt, Placement::Right, {r.x + r.w, r.y}, focus, fromKeyboard);
 }
@@ -509,12 +584,7 @@ void Menu::hoverItem(MenuItem& it) {
         });
         std::optional<Context::DispatchGuard> guard;
         if (Context* c = context()) guard.emplace(*c);
-        // Hovering another item closes the open submenu at once.
-        if (list_)
-            for (const auto& c : list_->children())
-                if (auto* other = dynamic_cast<MenuItem*>(c.get()); other && other != &it && other->submenu_ &&
-                                                                    other->submenu_->isOpen())
-                    other->submenu_->close();
+        closeOtherSubmenus(&it);  // hovering another item closes the open submenu at once
         if (hoverItem_ == &it && it.submenu_ && !it.submenu_->isOpen() && it.enabled())
             if (Context* c = context())
                 // Cancelled by every hover change, close and ~Menu, so `this` is alive when it fires.
@@ -525,6 +595,17 @@ void Menu::hoverItem(MenuItem& it) {
                 });
     }
     if (hoverItem_ == &it && !it.hasFocus()) it.focus();
+}
+
+void Menu::closeOtherSubmenus(const MenuItem* keep) {
+    if (!list_) return;
+    // Collected first: closing runs handlers (removals wait for the caller's dispatch scope).
+    std::vector<Menu*> open;
+    for (const auto& c : list_->children())
+        if (auto* other = dynamic_cast<MenuItem*>(c.get());
+            other && other != keep && other->submenu_ && other->submenu_->isOpen())
+            open.push_back(other->submenu_);
+    for (Menu* sub : open) sub->close();
 }
 
 void Menu::cancelHoverTimer() {
@@ -546,7 +627,8 @@ bool Menu::mnemonicKey(const KeyEvent& k) {
         return true;
     }
     const auto cur = std::find(matches.begin(), matches.end(), focusedItem());
-    const std::size_t next = cur == matches.end() ? 0 : static_cast<std::size_t>(cur - matches.begin() + 1) % matches.size();
+    const std::size_t next =
+        cur == matches.end() ? 0 : static_cast<std::size_t>(cur - matches.begin() + 1) % matches.size();
     focusItem(*matches[next]);
     return true;
 }
@@ -594,10 +676,10 @@ bool Menu::handleEvent(const Event& e) {
     // The Menu itself has focus (an item handles these itself).
     case Key::Down: navigate(nullptr, 1, 0, 0); return true;
     case Key::Up: navigate(nullptr, -1, 0, 0); return true;
-    case Key::Home:
-    case Key::PageUp: navigate(nullptr, 0, -1, 0); return true;
-    case Key::End:
-    case Key::PageDown: navigate(nullptr, 0, 1, 0); return true;
+    case Key::Home: navigate(nullptr, 0, -1, 0); return true;
+    case Key::End: navigate(nullptr, 0, 1, 0); return true;
+    case Key::PageUp: navigate(nullptr, 0, 0, -1); return true;
+    case Key::PageDown: navigate(nullptr, 0, 0, 1); return true;
     default: return mnemonicKey(*k);
     }
 }
