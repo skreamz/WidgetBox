@@ -6,7 +6,7 @@
 //   click on a folder toggles it, and a double click (or Enter) activates it. Folders drag:
 //   dropped between two folders they move there, dropped on a folder they move into it
 //   (TreeStore::move, which keeps their expansion and selection). Assets dropped on a folder
-//   move into it in the host's data.
+//   move into it in the host's data; the status line counts the current folder's assets.
 // - In the middle a Toolbar (a Dropdown "Grid / Details" and a Slider for the cell size) over
 //   either a GridView or a TableView of 100 000 generated assets. Their 16 procedural 64x64
 //   thumbnails are colour textures (Context::createTexture, Icon::monochrome false). The table
@@ -14,10 +14,11 @@
 //   of a header edge resizes. The grid has marquee selection. Both drag their selected assets.
 // - On the right an "Inspector" Panel: a field that takes asset drags (it shows the asset's
 //   name) and files dropped from the OS (it shows their paths), and the current asset's details.
-//   Below it the Layer 2b-1 ListView of 100 000 StringListModel rows with multi-selection and a
+//   Below it a ListView of 100 000 StringListModel rows with multi-selection and a
 //   context menu holding Copy Name and Delete, bound to commands with shortcuts (Primary+C and
 //   Delete, scoped to the list). Delete removes the selected rows from the model.
-// - A status line shows the list's selection count and the last activated item.
+// - A status line shows the list's selection count, the last activated item and how many
+//   assets the tree's current folder holds (directly).
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -264,9 +265,17 @@ int main() try {
     auto& status = page.add<wb::Label>("");
     status.setTag("muted");
     std::string lastActivated = "(none)";
+    // The assets directly in a folder (a scan of the host's data).
+    auto assetsIn = [&](wb::ItemKey folder) {
+        return std::count_if(assets->begin(), assets->end(), [&](const Asset& a) { return a.folder == folder; });
+    };
     auto showStatus = [&] {
-        status.setText(std::to_string(list.selection().count()) + " selected | last activated: " +
-                       lastActivated);
+        std::string text = std::to_string(list.selection().count()) + " selected | last activated: " + lastActivated;
+        if (const std::optional<wb::ItemKey> f = tree.current()) {
+            const auto n = assetsIn(*f);
+            text += " | " + store->text(*f, 0) + ": " + std::to_string(n) + (n == 1 ? " asset" : " assets");
+        }
+        status.setText(text);
     };
     showStatus();
 
@@ -334,6 +343,7 @@ int main() try {
             for (wb::ItemKey k : items->keys)
                 if (k < assets->size()) (*assets)[k].folder = pos.item;
             details.setText("Moved " + std::to_string(items->keys.size()) + " assets to " + store->text(pos.item, 0));
+            showStatus();  // the current folder's count
             return;
         }
         const std::vector<wb::ItemKey> keys = items->keys;  // a copy: the moves below run user code
@@ -412,15 +422,17 @@ int main() try {
         lastActivated = store->text(k, 0);
         showStatus();
     });
+    tree.onCurrentChanged([&](std::optional<wb::ItemKey>) { showStatus(); });
 
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless
-    // frames through queued real input. Layer 2b-1: a click on the tree's first row, Right to
-    // expand it and a double click on a child; a click and a Shift-click in the list, ten wheel
-    // notches, Primary+End, the Menu key and a click on Delete in the context menu, and a touch
-    // pan. Layer 2b-2: the Details view, a click on the Size header (sorts), a drag of the Name
-    // edge (widens), the Grid view, a marquee over the first cells, a drag of a cell onto the
-    // inspector's field, Escape in the middle of a second drag, an OS file drop on the field, and
-    // a tree folder dragged between two others. A failed check returns 1.
+    // frames through queued real input: a click on the tree's first row, Right to expand it and
+    // a double click on a child; a click and a Shift-click in the list, ten wheel notches,
+    // Primary+End, the Menu key and a click on Delete in the context menu, and a touch pan; the
+    // Details view, a click on the Size header (sorts), a drag of the Name edge (widens), the
+    // Grid view, a marquee over the first cells, a drag of a cell onto the inspector's field,
+    // Escape in the middle of a second drag, an OS file drop on the field, a tree folder dragged
+    // between two others, and an asset dragged onto the current folder (its count in the status
+    // line goes up). A failed check returns 1.
     if (const char* smoke = SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS"); smoke && *smoke) {
         bool ok = true;
         auto check = [&ok](bool pass, const char* what) {
@@ -633,6 +645,19 @@ int main() try {
                   store->text(store->child(*project, 3), 0) == "Module 4" && tree.isExpanded(*module1) &&
                   tree.isSelected(*module1) && tree.current() == module1 && tree.count() == 1u + kModules + kPackages,
               "a folder dragged between two others did not move there keeping its expansion and selection");
+
+        // The grid's selected asset (cell 2) dragged onto the middle of the current folder's row
+        // ("Module 1", which holds no assets itself) moves it there: the status line counts it.
+        std::optional<std::size_t> module1Row;
+        for (std::size_t i = 0; i < tree.count() && !module1Row; ++i)
+            if (module1 && tree.keyOfIndex(i) == *module1) module1Row = i;
+        check(module1Row && grid.selection().count() == 1 && grid.isSelected(2) &&
+                  status.text().ends_with("Module 1: 0 assets"),
+              "the status line does not count the current folder's assets");
+        if (module1Row) drag(centreOf(grid.itemRect(2)), centreOf(tree.itemRect(*module1Row)));
+        check(module1 && (*assets)[2].folder == *module1 && status.text().ends_with("Module 1: 1 asset") &&
+                  !ctx.dragActive(),
+              "an asset dropped on the current folder did not move into it");
 
         if (!ok) return 1;
     }

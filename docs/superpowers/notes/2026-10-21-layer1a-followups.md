@@ -283,7 +283,7 @@ Release notes (Task 8 carried them into the README):
 
 Accepted behaviours (documented, not defects), from Task 7:
 - `sdl3::Platform::windowAt` cannot read SDL's window stacking order: where windows overlap it prefers the keyboard-focused one, otherwise the first by id, which may be the one behind.
-- Window positions are each window's SDL position times its own factor, so across displays with different scales the "screen logical" space is not uniform; a cross-window drag between such displays may land a few units off.
+- ~~Window positions are each window's SDL position times its own factor, so across displays with different scales the "screen logical" space is not uniform; a cross-window drag between such displays may land a few units off.~~ Understated (the final review found it hundreds of units off on Windows per-monitor DPI) and fixed in the final-review wave: `windowOrigin` and `windowAt` use one global desktop space (SDL's global window coordinates) and `windowScale` gives each window's desktop units per logical unit; the session maps local offsets with the window's own scale. Done.
 - An OS drag is not cancelled by Escape (the OS owns it), carries no modifiers, sets no cursor and shows no preview. SDL drop events with `windowID` 0 (an app-level open request such as a file opened from the macOS Dock) are not translated.
 
 Accepted behaviours (documented, not defects), from Tasks 1-6:
@@ -295,5 +295,15 @@ Accepted behaviours (documented, not defects), from Tasks 1-6:
 - In `NoSelection` mode an item view drags the pressed row; a touch long press on an unselected row selects it first; while drops are enabled, an item view's own `DropHandler` is not asked; a drag start aborts when user code changes the rows meanwhile; the painted drop indicator can lag the rows until the next Move (the position a drop reports is always read again at the release) (Task 6).
 
 Residuals (parked during 2b-2):
-- A `DropHandler` on an item view with drops disabled whose `over` accepted and then refuses at a later Move gets no `leave` (`handlerTarget_` is reset at each `dragOver`), so a host-drawn indicator can stay until the drag ends. Call the handler's `leave` when an accepting over turns into a refusal. → small
-- Two long comment lines to reflow (`widget.hpp`, the `setDragSource` comment; `drag_drop.hpp`, "Starting"). → small
+- A `DropHandler` on an item view with drops disabled whose `over` accepted and then refuses at a later Move gets no `leave` (`handlerTarget_` is reset at each `dragOver`), so a host-drawn indicator can stay until the drag ends. Call the handler's `leave` when an accepting over turns into a refusal. → small. Done in the final-review wave (I3).
+- Two long comment lines to reflow (`widget.hpp`, the `setDragSource` comment; `drag_drop.hpp`, "Starting"). → small. Done in the final-review wave (M11).
+
+Final review (fixed in the final-review wave): an active drag's `DraggedItems` keys follow model changes in the source view (a reset cancels the drag); one global desktop space for cross-window drags (`windowScale`); the `DropHandler` leave above; `TableView` forwards `setSelection`, `clearSelection`, `scrollToIndex`; Escape cancels a header column drag or resize (a window offers Escape to the widgets holding its pointers before focus routing); Android Back and gamepad B cancel a drag; a sorted table's default filter refuses own-row reorders; a touch row drag wins over a drag-source ancestor; without window positions an Up or Cancel reported by another window cancels the drag; header drags auto-scroll the body; one place for the auto-scroll constants and edge test (`ScrollArea::kAutoScrollFrame`, `kAutoScrollMaxStep`, `nearAutoScrollEdge`); `DragOptions::finished` takes a `DragResult` (action, window, desktop point).
+
+Accepted limits after the final review:
+- A tree drag's keys drop items removed from the model only while their rows are shown: an item removed while hidden under a collapsed parent stays in `DraggedItems::keys` (TreeModel has no "contains" query). Hosts check their own data at the drop. → 2c, if a tree model grows a membership query
+- A drag whose keys all leave goes on with an empty `DraggedItems::keys` (the drop sees none) rather than cancelling.
+- Without window positions (Wayland, embedded hosts) a release another window reports cancels the drag (`finished` gets Ignore, `window` that window); the drag never targets it. Re-dock on Wayland needs the OS drag path or a dedicated mode. → 2c
+- Non-modifier keys (shortcuts, the context-menu key) still act during a drag; a Menu opened mid-drag takes no part in it, and Escape cancels the drag first (the menu stays open until the next Escape).
+- `DragResult::window` is the window whose area holds the end point; with a capturing platform and no window positions, a release over another window reports null (outside the origin) or the origin.
+- Per-window modality: a Dialog in one window refuses drops behind it, while another window without a modal still takes drops (as for ordinary input).
