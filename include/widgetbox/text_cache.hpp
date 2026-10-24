@@ -18,7 +18,7 @@ namespace wb {
 /// `size`, `scale` and `opts.maxWidth`, and `opts.wrap` and `opts.elide`. Shape and measure
 /// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
 /// insertion, least recently used entries are evicted until both hold. An entry's bytes are
-/// estimated as its key (about the text and family lengths plus 18), plus for a shape entry the
+/// estimated as its key (about the text and family lengths plus 30), plus for a shape entry the
 /// glyph records (two Rects, a TextureId and a cluster per glyph), plus kEntryOverhead.
 /// Text longer than kMaxCachedTextBytes bytes is never cached: shape() and measure() call the
 /// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
