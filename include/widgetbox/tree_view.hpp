@@ -49,6 +49,14 @@ namespace wb {
 // the row now at its index, as in a list); the ids of removed items that were not shown cannot
 // be known, so a model that reuses ids may find one remembered as expanded, and keys of unshown
 // items put in the selection with setSelection stay selected after an ancestor's removal.
+// A move (TreeModel::childMoved, emitted by TreeStore::move) keeps the moved item's expansion
+// and selection (its descendants' too) and the current row on the same item: with both places
+// shown the subtree's rows move (depths updated); with only the old place shown they leave the
+// rows (a current row inside moves to the new parent's row when it is shown, else as a
+// removal) and show again, expanded as they were, when their new parent expands; with only the
+// new place shown the subtree is read as for an insert (with its remembered expansion). Both
+// parents' arrows follow. A model that reports a move as a removal then an insertion gets the
+// removal's behaviour instead (the moved item's expansion and selection are forgotten).
 // If an expanding handler changes the model while the subtree of inserted children is read,
 // the parent's shown subtree is read again whole: the selection inside it is dropped and a
 // current row inside it moves to the parent (at the root: as a reset). itemChanged rebinds
@@ -221,11 +229,15 @@ private:
 
     void onInserted(ItemKey parent, std::size_t first, std::size_t n);
     void onRemoved(ItemKey parent, std::size_t first, std::size_t n);
+    void onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParent, std::size_t newIndex);
+    // Whether `parent`'s children are shown (the root, or a shown, expanded item not being read);
+    // its row in `row` (npos for the root).
+    bool childrenShown(ItemKey parent, std::size_t& row) const;
     void onChanged(ItemKey key);
     void onReset();
 
     std::shared_ptr<TreeModel> model_;
-    ScopedConnection inserted_, removed_, changed_, reset_;
+    ScopedConnection inserted_, removed_, moved_, changed_, reset_;
     std::vector<Row> rows_;
     std::unordered_set<ItemKey> expanded_;
     // key -> row, valid for rows below validBelow_ (entries of later rows may be stale).

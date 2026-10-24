@@ -556,9 +556,9 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
         it->key_ = keyAt(it->index_);
     }
     // List keys shift with their rows; so do the current row, the anchor and pending presses.
-    bool selChanged = false;
-    if (keysAreIndices() && !selection_.empty()) {
-        selChanged = selection_.ranges().back().last >= first;
+    bool selChanged = std::exchange(keysSelChanged_, false);
+    if (keysShiftWithRows() && !selection_.empty()) {
+        selChanged = selChanged || selection_.ranges().back().last >= first;
         selection_.shiftInserted(first, n);
     }
     auto shift = [&](std::size_t& i) {
@@ -568,9 +568,12 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     shift(anchor_);
     if (pending_) shift(pending_->index);
     if (touch_) shift(touch_->index);
+    // A current or anchor key shiftKeys dropped: the row stays where its index went.
+    const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
+    if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
     ++gen_;
     invalidateLayout();
-    announce(selChanged);
+    announce(selChanged, curDropped);
 }
 
 void ItemView::setItemBranch(ViewItem& item, ViewItem::Branch b) {
@@ -596,12 +599,12 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
             it->key_ = keyAt(it->index_);
         }
     }
-    bool selChanged = false;
-    if (keysAreIndices() && !selection_.empty()) {
-        selChanged = selection_.ranges().back().last >= first;
+    bool selChanged = std::exchange(keysSelChanged_, false);
+    if (keysShiftWithRows() && !selection_.empty()) {
+        selChanged = selChanged || selection_.ranges().back().last >= first;
         selection_.shiftRemoved(first, n);
     }
-    if (!keysAreIndices() && !selection_.empty() && !removedKeys.empty()) {
+    if (!keysShiftWithRows() && !selection_.empty() && !removedKeys.empty()) {
         // Stable keys: the removed ones leave, as runs of consecutive keys (ids handed out in
         // order are mostly consecutive), each O(log ranges) to test.
         std::vector<ItemKey> keys(removedKeys.begin(), removedKeys.end());
@@ -621,8 +624,8 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
         }
     }
     // A removed current row moves to `currentTo`, else the row now at its index, else the last
-    // row.
-    bool moved = false;
+    // row. A current key shiftKeys dropped counts as removed.
+    bool moved = std::exchange(curKeyDropped_, false) && cur_ < oldCount;
     if (cur_ < oldCount && cur_ >= first) {
         if (cur_ >= first + n) {
             cur_ -= n;
@@ -633,6 +636,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
         }
     }
     if (anchor_ < oldCount && anchor_ >= first) anchor_ = anchor_ >= first + n ? anchor_ - n : cur_;
+    if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
     auto fix = [&](auto& press) {
         if (!press || press->index < first) return;
         if (press->index < first + n) press.reset();
@@ -671,10 +675,97 @@ void ItemView::itemsReset(std::size_t newCount) {
     pending_.reset();
     touch_.reset();
     lastPress_.reset();
+    keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
     ++gen_;
     invalidateLayout();
     announce(selChanged);
+}
+
+void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
+    if (delta == 0) return;
+    constexpr ItemKey kMax = std::numeric_limits<ItemKey>::max();
+    // The magnitude, without negating INT64_MIN.
+    const std::uint64_t n = delta > 0 ? static_cast<std::uint64_t>(delta)
+                                      : static_cast<std::uint64_t>(-(delta + 1)) + 1;
+    if (!selection_.empty() && selection_.ranges().back().last >= first) {
+        keysSelChanged_ = true;
+        if (delta > 0) selection_.shiftInserted(first, n);
+        else selection_.shiftRemoved(first, n);
+    }
+    // Shifts one key; false when it is dropped (removed, or pushed past the key space).
+    auto shift = [&](ItemKey& k) {
+        if (k < first) return true;
+        if (delta > 0) {
+            if (kMax - k < n) return false;
+            k += n;
+            return true;
+        }
+        if (k - first < n) return false;
+        k -= n;
+        return true;
+    };
+    if (cur_ < count_ && !curKeyDropped_ && !shift(curKey_)) curKeyDropped_ = true;
+    if (anchor_ < count_ && !anchorKeyDropped_ && !shift(anchorKey_)) anchorKeyDropped_ = true;
+    if (pending_ && !shift(pending_->key)) pending_.reset();
+    if (touch_ && !shift(touch_->key)) touch_.reset();
+    if (lastPress_ && !shift(lastPress_->key)) lastPress_.reset();
+}
+
+void ItemView::itemsReordered(std::size_t newCount) {
+    const std::size_t oldCount = count_;
+    count_ = newCount;
+    for (ViewItem* it : pool_) {
+        if (it->index_ == npos) continue;
+        if (it->index_ >= newCount) {
+            unbind(*it);  // parked by the next afterLayout
+        } else {
+            it->key_ = keyAt(it->index_);
+            it->stale_ = true;
+        }
+    }
+    // The index of a recorded key, when it still has a row.
+    auto find = [&](ItemKey key) -> std::optional<std::size_t> {
+        const std::optional<std::size_t> i = indexOfKey(key);
+        return i && *i < newCount ? i : std::nullopt;
+    };
+    // The current row follows its key; a dropped key moves it as a removal does: to the row now
+    // at its old index, clamped.
+    bool moved = false;
+    const bool curDropped = std::exchange(curKeyDropped_, false);
+    if (cur_ < oldCount) {
+        const std::optional<std::size_t> i = curDropped ? std::nullopt : find(curKey_);
+        if (i) {
+            cur_ = *i;
+        } else {
+            moved = true;
+            cur_ = newCount == 0 ? npos : std::min(cur_, newCount - 1);
+        }
+    } else {
+        cur_ = npos;
+    }
+    const bool anchorDropped = std::exchange(anchorKeyDropped_, false);
+    if (anchor_ < oldCount) {
+        const std::optional<std::size_t> i = anchorDropped ? std::nullopt : find(anchorKey_);
+        anchor_ = i ? *i : cur_;
+    } else {
+        anchor_ = npos;
+    }
+    auto refind = [&](auto& press) {
+        if (!press) return;
+        if (const std::optional<std::size_t> i = find(press->key)) press->index = *i;
+        else press.reset();
+    };
+    refind(pending_);
+    refind(touch_);
+    ++gen_;
+    invalidateLayout();
+    announce(std::exchange(keysSelChanged_, false), moved);
+}
+
+std::optional<ItemKey> ItemView::keyOfIndex(std::size_t index) const {
+    if (index >= count_) return std::nullopt;
+    return keyAt(index);
 }
 
 // ---- Selection and the current row ----
@@ -695,7 +786,15 @@ void ItemView::syncRows() const {
     for (ViewItem* it : pool_) syncRow(*it);
 }
 
+void ItemView::recordKeys() {
+    if (cur_ < count_) curKey_ = keyAt(cur_);
+    if (anchor_ < count_) anchorKey_ = keyAt(anchor_);
+    if (pending_ && pending_->index < count_) pending_->key = keyAt(pending_->index);
+    if (touch_ && touch_->index < count_) touch_->key = keyAt(touch_->index);
+}
+
 void ItemView::announce(bool selChanged, bool currentMoved) {
+    recordKeys();
     syncRows();
     const std::optional<ItemKey> now = current();
     const bool curChanged = now != announcedCurrent_ || (now && currentMoved);
@@ -801,7 +900,7 @@ bool ItemView::selectOnly(std::size_t index) {
 
 bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
     if (a > b) std::swap(a, b);
-    if (keysAreIndices()) {
+    if (contiguousKeys()) {
         const ItemKey ka = keyAt(a), kb = keyAt(b);
         if (add) {
             if (covers(ka, kb)) return false;
@@ -948,7 +1047,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             touch_.reset();
             const std::optional<std::size_t> i =
                 !wasFlinging && !used && p.button == 0 ? indexAt(p.pos) : std::nullopt;
-            if (i && *i < count_) touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks)};
+            if (i && *i < count_) touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks), keyAt(*i)};
             else lastPress_.reset();
             return used;
         }
@@ -983,7 +1082,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         const bool several = r.size() > 1 || (r.size() == 1 && r[0].first != r[0].last);
         if (plain && mode_ == SelectionMode::Multi && several && isSelected(keyAt(index))) {
             // Kept until the release (a drag of the selection may start from here).
-            pending_ = PendingPress{p.type, p.pointerId, index};
+            pending_ = PendingPress{p.type, p.pointerId, index, keyAt(index)};
             cur_ = anchor_ = index;
             announce(false);
         } else {

@@ -33,6 +33,7 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
     // Disconnected before the old model may go with the last reference.
     inserted_.disconnect();
     removed_.disconnect();
+    moved_.disconnect();
     changed_.disconnect();
     reset_.disconnect();
     model_ = std::move(model);
@@ -41,6 +42,9 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
             [this](ItemKey p, std::size_t f, std::size_t n) { onInserted(p, f, n); });
         removed_ = model_->childrenRemoved.connect(
             [this](ItemKey p, std::size_t f, std::size_t n) { onRemoved(p, f, n); });
+        moved_ = model_->childMoved.connect([this](ItemKey op, std::size_t oi, ItemKey np, std::size_t ni) {
+            onMoved(op, oi, np, ni);
+        });
         changed_ = model_->itemChanged.connect([this](ItemKey k) { onChanged(k); });
         reset_ = model_->reset.connect([this] { onReset(); });
     }
@@ -159,6 +163,86 @@ void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
         refreshBranch(prow);
     }
     if (b > a) spliceOut(a, b, std::nullopt, true);
+}
+
+bool TreeView::childrenShown(ItemKey parent, std::size_t& row) const {
+    row = npos;
+    if (parent == kRootItem) return true;
+    const auto r = indexOfKey(parent);
+    if (!r) return false;
+    row = *r;
+    return expanded_.contains(parent) && !opening_.contains(parent);
+}
+
+void TreeView::onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParent, std::size_t newIndex) {
+    if (!model_) return;
+    const Scope scope(*this);
+    if (announced_ != oldParent || announced_ != newParent) changed();
+    if (inserting_.contains(oldParent) || inserting_.contains(newParent)) {
+        // A parent being read is read again whole by its reader: handled as remove and insert.
+        onRemoved(oldParent, oldIndex, 1);
+        if (!lost(Watch{window(), model_.get()})) onInserted(newParent, newIndex, 1);
+        return;
+    }
+    std::size_t oldRow = npos, newRow = npos;
+    const bool oldShown = childrenShown(oldParent, oldRow);
+    const bool newShown = childrenShown(newParent, newRow);
+    // The moved subtree's rows [a, b), when the old place is shown.
+    std::size_t a = npos, b = npos;
+    if (oldShown) {
+        const std::uint32_t depth = oldRow == npos ? 0 : rows_[oldRow].depth + 1;
+        const std::size_t end = oldRow == npos ? rows_.size() : subtreeEnd(oldRow);
+        const std::size_t at = childRow(oldRow, depth, oldIndex);
+        if (at < end && rows_[at].depth == depth) {
+            a = at;
+            b = subtreeEnd(at);
+        }
+    }
+    // The old parent's arrow (computed on the rows before the move): a shown parent losing its
+    // only shown child has none left; a collapsed one is read again at its next bind.
+    if (oldRow != npos) {
+        if (!oldShown) rows_[oldRow].kids = Kids::Unknown;
+        else if (a == oldRow + 1 && b == subtreeEnd(oldRow) && newParent != oldParent) rows_[oldRow].kids = Kids::No;
+        refreshBranch(oldRow);
+    }
+    if (newRow != npos) {
+        rows_[newRow].kids = Kids::Yes;
+        refreshBranch(newRow);
+    }
+    if (a == npos) {
+        // The old place is not shown: the item shows as an insertion where it lands.
+        if (newShown) onInserted(newParent, newIndex, 1);
+        return;
+    }
+    const std::size_t n = b - a;
+    if (!newShown) {
+        // Only the old place is shown: the rows leave, nothing is forgotten (expansion and
+        // selection stay for when the item shows again). A current row inside moves to the new
+        // parent's row when it is shown.
+        std::optional<std::size_t> currentTo;
+        if (newRow != npos) currentTo = newRow < a ? newRow : newRow - n;
+        for (std::size_t i = a; i < b; ++i) rowOf_.erase(rows_[i].key);
+        rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(a), rows_.begin() + static_cast<std::ptrdiff_t>(b));
+        validBelow_ = std::min(validBelow_, a);
+        changed();
+        itemsRemoved(a, n, {}, currentTo);  // may run user code (the signals)
+        return;
+    }
+    // Both places shown: the subtree's rows move, with their depths, and ItemView finds the
+    // current row, the anchor and the presses again by key.
+    std::vector<Row> moving(rows_.begin() + static_cast<std::ptrdiff_t>(a), rows_.begin() + static_cast<std::ptrdiff_t>(b));
+    rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(a), rows_.begin() + static_cast<std::ptrdiff_t>(b));
+    validBelow_ = std::min(validBelow_, a);
+    // The new parent's row is outside the moved subtree (move refuses a move into it).
+    const std::size_t prow = newRow == npos ? npos : newRow < a ? newRow : newRow - n;
+    const std::uint32_t depth = prow == npos ? 0 : rows_[prow].depth + 1;
+    const std::int64_t shift = static_cast<std::int64_t>(depth) - static_cast<std::int64_t>(moving.front().depth);
+    for (Row& r : moving) r.depth = static_cast<std::uint32_t>(static_cast<std::int64_t>(r.depth) + shift);
+    const std::size_t at = childRow(prow, depth, newIndex);
+    rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(at), moving.begin(), moving.end());
+    validBelow_ = std::min(validBelow_, std::min(a, at));
+    changed();
+    itemsReordered(rows_.size());  // may run user code (the signals)
 }
 
 void TreeView::onChanged(ItemKey key) {

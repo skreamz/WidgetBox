@@ -190,26 +190,39 @@ TEST_CASE("move refuses a move into the item's own subtree") {
     CHECK(t.parentOf(c) == b);
 }
 
-TEST_CASE("move emits removed then inserted") {
+TEST_CASE("move emits childMoved once with the old and new places") {
     wb::TreeStore t;
     const ItemKey a = t.add(kRootItem, "a");
     const ItemKey b = t.add(kRootItem, "b");
     const ItemKey c = t.add(a, "c");
     const ItemKey d = t.add(a, "d");
     TreeLog l(t);
+    std::vector<std::tuple<ItemKey, std::size_t, ItemKey, std::size_t>> moves;
+    ScopedConnection m = t.childMoved.connect([&](ItemKey op, std::size_t oi, ItemKey np, std::size_t ni) {
+        // Emitted after the move completed: the store already shows the new place.
+        CHECK(t.parentOf(t.child(np, ni)) == np);
+        CHECK(t.indexOf(t.child(np, ni)) == ni);
+        moves.emplace_back(op, oi, np, ni);
+    });
     CHECK(t.move(c, b, 0));
-    CHECK(l.log == Log{{"rem", a, 0, 1}, {"ins", b, 0, 1}});
+    CHECK(moves == decltype(moves){{a, 0, b, 0}});
+    CHECK(l.log.empty());  // no removed or inserted
     CHECK(t.parentOf(c) == b);
     CHECK(t.indexOf(d) == 0);
     CHECK(t.childCount(a) == 1);
-    l.log.clear();
     // Within one parent the index counts after the item left.
     const ItemKey e = t.add(a, "e");
     l.log.clear();
+    moves.clear();
     CHECK(t.move(d, a, 99));
     CHECK(t.child(a, 1) == d);
     CHECK(t.child(a, 0) == e);
-    CHECK(l.log == Log{{"rem", a, 0, 1}, {"ins", a, 1, 1}});
+    CHECK(moves == decltype(moves){{a, 0, a, 1}});
+    CHECK(l.log.empty());
+    // A move to where the item already is emits nothing.
+    moves.clear();
+    CHECK(t.move(d, a, 1));
+    CHECK(moves.empty());
 }
 
 TEST_CASE("TreeStore indexOf stays right after inserts removals and moves") {
@@ -263,41 +276,24 @@ TEST_CASE("TreeStore indexOf renumbers lazily and at most once per change") {
     CHECK(t.size() == 0);
 }
 
-TEST_CASE("a handler that removes the moving item during move leaves a consistent store") {
+TEST_CASE("a childMoved handler that removes the moved item leaves a consistent store") {
     wb::TreeStore t;
     const ItemKey a = t.add(kRootItem, "a");
     const ItemKey x = t.add(a, "x");
     const ItemKey y = t.add(a, "y");
     const ItemKey b = t.add(kRootItem, "b");
     const ItemKey sub = t.add(x, "sub");
-    ScopedConnection c = t.childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) { t.remove(x); });
+    ScopedConnection c = t.childMoved.connect([&](ItemKey, std::size_t, ItemKey, std::size_t) { t.remove(x); });
     TreeLog l(t);
-    CHECK_FALSE(t.move(x, b, 0));
+    CHECK(t.move(x, b, 0));
     CHECK_FALSE(t.contains(x));
     CHECK_FALSE(t.contains(sub));
     CHECK(t.childCount(a) == 1);
     CHECK(t.indexOf(y) == 0);
     CHECK(t.childCount(b) == 0);
     CHECK(t.size() == 3);
-    // Only the move's own removal was signalled; the handler's remove of a detached item is silent.
-    CHECK(l.log == Log{{"rem", a, 0, 1}});
-}
-
-TEST_CASE("a handler that removes the target parent during move drops the item") {
-    wb::TreeStore t;
-    const ItemKey a = t.add(kRootItem, "a");
-    const ItemKey x = t.add(a, "x");
-    const ItemKey b = t.add(kRootItem, "b");
-    bool once = false;
-    ScopedConnection c = t.childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) {
-        if (!once) { once = true; t.remove(b); }
-    });
-    CHECK_FALSE(t.move(x, b, 0));
-    CHECK_FALSE(t.contains(x));
-    CHECK_FALSE(t.contains(b));
-    CHECK(t.childCount(a) == 0);
-    CHECK(t.childCount(kRootItem) == 1);
-    CHECK(t.size() == 1);
+    // The handler's removal is signalled from the new place.
+    CHECK(l.log == Log{{"rem", b, 0, 1}});
 }
 
 TEST_CASE("a handler that adds a sibling under the old parent keeps indices correct") {
@@ -309,7 +305,7 @@ TEST_CASE("a handler that adds a sibling under the old parent keeps indices corr
     const ItemKey b = t.add(kRootItem, "b");
     ItemKey added = 0;
     bool once = false;
-    ScopedConnection c = t.childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) {
+    ScopedConnection c = t.childMoved.connect([&](ItemKey, std::size_t, ItemKey, std::size_t) {
         if (!once) { once = true; added = t.add(a, "new", std::nullopt, 0); }
     });
     CHECK(t.move(x, b, 0));
@@ -322,18 +318,19 @@ TEST_CASE("a handler that adds a sibling under the old parent keeps indices corr
     CHECK(t.indexOf(x) == 0);
 }
 
-TEST_CASE("a throwing childrenRemoved handler still attaches the moved item") {
+TEST_CASE("a throwing childMoved handler leaves the item moved") {
     wb::TreeStore t;
     const ItemKey a = t.add(kRootItem, "a");
     const ItemKey x = t.add(a, "x");
     const ItemKey b = t.add(kRootItem, "b");
-    ScopedConnection c = t.childrenRemoved.connect([](ItemKey, std::size_t, std::size_t) { throw std::runtime_error("boom"); });
-    bool inserted = false;
-    ScopedConnection d = t.childrenInserted.connect([&](ItemKey, std::size_t, std::size_t) { inserted = true; });
+    ScopedConnection c = t.childMoved.connect([](ItemKey, std::size_t, ItemKey, std::size_t) {
+        throw std::runtime_error("boom");
+    });
+    TreeLog l(t);
     CHECK_THROWS_AS(t.move(x, b, 0), std::runtime_error);
     CHECK(t.parentOf(x) == b);
     CHECK(t.indexOf(x) == 0);
     CHECK(t.childCount(a) == 0);
-    CHECK_FALSE(inserted);
+    CHECK(l.log.empty());
     CHECK(t.size() == 3);
 }

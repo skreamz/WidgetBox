@@ -72,7 +72,8 @@ protected:
     ItemKey keyAt(std::size_t index) const override { return index; }
     std::optional<std::size_t> indexOfKey(ItemKey key) const override;
     void bindItem(ViewItem& item, std::size_t index) override;
-    bool keysAreIndices() const override { return true; }
+    bool keysShiftWithRows() const override { return true; }
+    bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
 
 private:
