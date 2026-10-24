@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,12 @@ struct Leaf : wb::Widget {
         invalidateLayout();
     }
     void reset() { measures = arranges = 0; }
+    // Asks for afterLayout(), which runs `after` (if set).
+    void ask() { requestAfterLayout(); }
+    std::function<void(Leaf&)> after;
+    void afterLayout() override {
+        if (after) after(*this);
+    }
 };
 
 // A root Row holding 10 Columns of 100 Leaves (20 x 10) each, side by side, in a 400 x 1200
@@ -358,4 +366,116 @@ TEST_CASE("a state change to a Separator's border width relayouts it") {
     ctx.update(0);
     CHECK(sep.bounds().h == 5);
     CHECK(below.bounds().y == 5);
+}
+
+// Requests afterLayout() from its first arrange; that afterLayout() grows it.
+struct BindProbe : wb::Widget {
+    wb::Size size{20, 10};
+    int arranges = 0, hooks = 0;
+    bool rerequest = false;  // re-request from every afterLayout() instead
+    wb::Size measure(wb::Size) override { return size; }
+    void arrange(wb::Rect r) override {
+        ++arranges;
+        Widget::arrange(r);
+        if (arranges == 1) requestAfterLayout();
+    }
+    void afterLayout() override {
+        ++hooks;
+        if (rerequest) {
+            requestAfterLayout();
+            return;
+        }
+        size = {20, 30};
+        invalidateLayout();
+    }
+};
+
+TEST_CASE("a widget invalidated from afterLayout is laid out again in the same update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& col = win.root().add<wb::Column>();
+    auto& probe = col.add<BindProbe>();
+    probe.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(probe.hooks == 1);
+    CHECK(probe.arranges == 2);
+    CHECK(probe.bounds().h == doctest::Approx(30));
+    ctx.update(0);
+    CHECK(probe.hooks == 1);
+    CHECK(probe.arranges == 2);
+}
+
+TEST_CASE("afterLayout requests made in the second round wait for the next update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& probe = win.root().add<BindProbe>();
+    probe.rerequest = true;
+    ctx.update(0);
+    CHECK(probe.hooks == 2);
+    ctx.update(0);
+    CHECK(probe.hooks == 4);
+    ctx.update(0);
+    CHECK(probe.hooks == 6);
+}
+
+TEST_CASE("a second round re-lays out only the invalidated path") {
+    Grid10 g;
+    Leaf& l = *g.leaf[3][50];
+    l.after = [](Leaf& self) { self.set({20, 20}); };
+    g.reset();
+    l.ask();
+    g.ctx.update(0);
+    CHECK(l.arranges == 1);
+    CHECK(l.bounds().h == doctest::Approx(20));
+    int before = 0, after = 0, others = 0, measuredElsewhere = 0;
+    for (int i = 0; i < 50; ++i) before += g.leaf[3][i]->arranges;
+    for (int i = 51; i < 100; ++i) after += g.leaf[3][i]->arranges == 1;
+    for (int c = 0; c < 10; ++c)
+        if (c != 3)
+            for (Leaf* x : g.leaf[c]) {
+                others += x->arranges;
+                measuredElsewhere += x->measures;
+            }
+    CHECK(before == 0);
+    CHECK(after == 49);
+    CHECK(others == 0);
+    CHECK(measuredElsewhere == 0);
+}
+
+TEST_CASE("a throwing afterLayout propagates and its window is laid out on the next update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& col = win.root().add<wb::Column>();
+    Leaf& l = col.add<Leaf>();
+    ctx.update(0);
+    bool thrown = false;
+    l.after = [&](Leaf& self) {
+        self.set({20, 40});
+        if (!thrown) {
+            thrown = true;
+            throw std::runtime_error("hook");
+        }
+    };
+    l.reset();
+    l.ask();
+    CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+    CHECK(l.arranges == 0);  // no second round after the throw
+    ctx.update(0);
+    CHECK(l.arranges == 1);
+    CHECK(l.bounds().h == doctest::Approx(40));
+}
+
+TEST_CASE("a window destroyed from an afterLayout that invalidated it is safe") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    Leaf& l = win.root().add<Leaf>();
+    ctx.update(0);
+    l.after = [&](Leaf& self) {
+        self.set({20, 40});
+        ctx.destroyWindow(win);
+    };
+    l.reset();
+    l.ask();
+    ctx.update(0);
+    CHECK(ctx.windows().empty());
 }

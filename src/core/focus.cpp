@@ -368,7 +368,7 @@ void Window::routeKeyboard(const Event& e) {
         if (!k->down) return;
         // The context-menu keys, declined by the focused widget, open its nearest context menu
         // before any binding sees them.
-        if (focused_ && isContextMenuKey(*k) && openContextMenu(*focused_, std::nullopt)) return;
+        if (focused_ && isContextMenuKey(*k) && openContextMenu(*focused_, std::nullopt, true)) return;
         // Unmodified activation and navigation keys go to the built-in handling first; a
         // binding gets them only when it does not use them (CommandRegistry).
         if (isPlainBuiltInKey(*k)) {

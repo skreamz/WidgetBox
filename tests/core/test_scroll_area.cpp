@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -1270,4 +1271,91 @@ TEST_CASE("disabling the scroll area stops its fling") {
     f.ctx.update(0.1);
     f.ctx.update(0.1);
     CHECK_FALSE(f.sa.flinging());
+}
+
+namespace {
+
+// A ScrollArea whose content is virtual: measured as {w, virtualHeight}, placed by recording the
+// box (and placing its children as usual).
+struct VirtualArea : wb::ScrollArea {
+    float virtualHeight = 10000;
+    bool translates = true;
+    int places = 0;
+    wb::Rect box{};
+    wb::Size measureContent(wb::Size available) override {
+        return {std::isfinite(available.w) ? available.w : 0.f, virtualHeight};
+    }
+    void placeContent(wb::Rect contentBox) override {
+        ++places;
+        box = contentBox;
+        ScrollArea::placeContent(contentBox);
+    }
+    bool translatesOnScroll() const override { return translates; }
+};
+
+struct VirtualFixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 300}});
+    wb::Column& col = win.root().add<wb::Column>();
+    VirtualArea& sa = col.add<VirtualArea>();
+    VirtualFixture() {
+        sa.layout().preferred = wb::Size{200, 100};
+        sa.layout().crossAlign = wb::Align::Start;
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("measureContent sizes the content") {
+    VirtualFixture f;
+    CHECK(f.sa.contentSize().h == doctest::Approx(10000));
+    CHECK(f.sa.contentSize().w == doctest::Approx(200));
+    // A vertical bar shows, with the content (no children) far taller than the viewport.
+    const wb::Color thumb = f.ctx.theme().resolve("ScrollArea", "", 0, "thumb").background;
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    int n = 0;
+    for (const auto& v : dl.vertices) n += v.color == thumb.packABGR();
+    CHECK(n > 0);
+    // The offset clamps against the virtual content.
+    f.sa.setScrollOffset({0, 9950});
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(9900));
+}
+
+TEST_CASE("placeContent receives the content box at the offset") {
+    VirtualFixture f;
+    f.sa.setScrollOffset({0, 300});
+    f.ctx.update(0);
+    CHECK(f.sa.box.y == doctest::Approx(f.sa.bounds().y - 300));
+    CHECK(f.sa.box.h == doctest::Approx(10000));
+    CHECK(f.sa.bounds().h == doctest::Approx(100));  // the viewport bounds are restored
+}
+
+TEST_CASE("a scroll area that does not translate re-places its content on a wheel") {
+    VirtualFixture f;
+    f.sa.translates = false;
+    const float top = f.sa.bounds().y;
+    auto& child = f.sa.add<wb::Widget>();
+    child.layout().preferred.h = 20;
+    f.ctx.update(0);
+    for (int i = 1; i <= 3; ++i) {
+        const int before = f.sa.places;
+        // Posted jobs run after the events and before the layout step.
+        int placesBeforeLayout = -1;
+        float yBeforeLayout = 0, childBeforeLayout = 0;
+        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{50, 50}, {0, -1}});
+        f.ctx.post([&] {
+            placesBeforeLayout = f.sa.places;
+            yBeforeLayout = f.sa.box.y;
+            childBeforeLayout = child.bounds().y;
+        });
+        f.ctx.update(0);
+        const float y = top - 48 * static_cast<float>(i);
+        CHECK(placesBeforeLayout == before + 1);
+        CHECK(yBeforeLayout == doctest::Approx(y));
+        CHECK(childBeforeLayout == doctest::Approx(y));
+        CHECK(f.sa.places == before + 1);  // the layout step placed nothing again
+        CHECK(f.sa.scrollOffset().y == doctest::Approx(48 * static_cast<float>(i)));
+    }
 }

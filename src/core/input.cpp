@@ -301,7 +301,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     }
 }
 
-bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
+bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fromKeyboard) {
     if (target.window_ != this || ctx_->removalPending(target)) return false;
     for (Widget* w = &target; w; w = w->parent_) {
         if (!modals_.empty() && !inModalRegion(*w)) break;  // nothing outside the modal region
@@ -333,8 +333,8 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
                 ctx_->removalPending(*m))
                 return true;
         }
-        if (point) m->showAt(target, *point, false);
-        else m->showBelow(target, true);
+        if (point) m->showAt(target, *point, fromKeyboard);
+        else m->showBelow(target, fromKeyboard);
         return true;
     }
     return false;
@@ -432,7 +432,7 @@ void Window::routePointer(const PointerEvent& in) {
         // A context click: after the Down, the nearest context menu opens at the pointer (unless
         // a handler moved the target away or removed it).
         if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
-            openContextMenu(*target, e.pos);
+            openContextMenu(*target, e.pos, false);
         return;
     }
     case PointerAction::Move: {

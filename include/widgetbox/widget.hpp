@@ -320,8 +320,9 @@ protected:
     virtual bool reveal(Rect /*windowRect*/) { return false; }
     // Asks for afterLayout() once, right after the next layout pass of this widget's window
     // (Context::update), outside every arrange and inside a dispatch scope, so it may run user
-    // code. A no-op outside a window. Requests made while afterLayout() calls run wait for the
-    // next update.
+    // code. A no-op outside a window. Whatever afterLayout() invalidates is laid out again in
+    // the same update (a second layout round), and requests made by first-round afterLayout()
+    // calls run after it; requests made by the second round's calls wait for the next update.
     void requestAfterLayout();
     virtual void afterLayout() {}
     // Sets the platform cursor to cursor() again when this widget is its window's mouse or pen
@@ -395,6 +396,14 @@ protected:
     bool removalPendingFor(const Widget& w) const;
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
+    // Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
+    // Menu key does: only a menu of this window that is in the modal region's reach, after every
+    // other open menu chain closes, opened from the keyboard (the first enabled item focused,
+    // mnemonics shown), but with its top-left at windowPoint (window layout units, flipped and
+    // clamped into the window like a context click). For a widget that stands for many items (a
+    // list's current row). Returns whether a menu opened; false outside a window. Runs user
+    // code (the menu's aboutToOpen, closed handlers of the menus it closes).
+    bool showContextMenuAt(Vec2 windowPoint);
     // Called after moveTo changed window() (old is the previous window), on every widget of the
     // moved subtree, top-down, inside a dispatch scope. It may run user code and move other
     // widgets. Popups of the old window anchored in the subtree are already closed, so an

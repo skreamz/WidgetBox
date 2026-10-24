@@ -356,13 +356,21 @@ void Context::setTheme(std::shared_ptr<const Theme> t) {
     requestRedraw();
 }
 
-// The dirty flag is cleared before arranging, so an arrange() that invalidates again
-// is simply laid out on the next update. The roots are arranged directly (their children through
-// arrangeCached). A change of the font provider's fontsGeneration() (FontSystem::addFont) re-lays
-// out every window. The overlay is arranged after the root, so popups read their anchors' new
-// rects. Arrange runs no user code: popups that must auto-close are only
-// marked there, and closed here, after every window is arranged (their `closed` handlers run in
-// this dispatch scope, and whatever they invalidate is laid out on the next update).
+// Two rounds. Round 1, every window: layout if dirty, then auto-close, then the afterLayout()
+// hooks. Round 2, only the windows that are layout-dirty or have pending afterLayout() requests
+// after round 1's hooks (a view that bound rows in afterLayout and invalidated itself): layout
+// if dirty, auto-close, then the requests made by round-1 hooks or round-2 arranges. Requests
+// made by round-2 hooks wait for the next update, which bounds the work per update.
+//
+// The dirty flag is cleared before arranging, so an arrange() that invalidates again is laid
+// out in round 2 (or, in round 2, on the next update). The roots are arranged directly (their
+// children through arrangeCached, so a round-2 layout re-lays out only the invalidated paths). A
+// change of the font provider's fontsGeneration() (FontSystem::addFont) re-lays out every
+// window. The overlay is arranged after the root, so popups read their anchors' new rects.
+// Arrange runs no user code: popups that must auto-close are only marked there, and closed
+// here, after every window of the round is arranged (their `closed` handlers run in this
+// dispatch scope). A throwing hook propagates: the hooks after it in its round are dropped and
+// round 2 does not run.
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     auto wins = windowPtrs_;
@@ -371,31 +379,42 @@ void Context::layoutWindows() {
         layoutFontsGeneration_ = fonts_->fontsGeneration();
         for (Window* w : wins) w->bumpLayoutEpoch();
     }
-    for (Window* w : wins) {
-        if (!w->layoutDirty_) continue;
-        w->layoutDirty_ = false;
-        w->rootPtr_->arrange(w->contentRect());
-        w->overlayPtr_->arrange(w->contentRect());
-        requestRedraw();
-    }
-    // Window destruction is deferred by the guard, so every w is alive. Entries are taken one at
-    // a time because a handler may hide or remove another marked popup (which purges it).
-    for (Window* w : wins) {
-        while (!w->autoClose_.empty()) {
-            Popup* p = w->autoClose_.front();
-            w->autoClose_.erase(w->autoClose_.begin());
-            p->close();
+    auto round = [&](const std::vector<Window*>& ws) {
+        for (Window* w : ws) {
+            if (!w->layoutDirty_) continue;
+            w->layoutDirty_ = false;
+            w->rootPtr_->arrange(w->contentRect());
+            w->overlayPtr_->arrange(w->contentRect());
+            requestRedraw();
         }
-    }
-    // afterLayout() hooks (scrolled signals). Removal is deferred under the guard, so every
-    // widget taken here stays alive through the loop; requests made by these calls wait for the
-    // next update.
-    for (Window* w : wins) {
-        std::vector<Widget*> due;
-        due.swap(w->afterLayout_);
-        for (Widget* x : due)
-            if (!x->dying_ && !removalPending(*x)) x->afterLayout();
-    }
+        // Window destruction is deferred by the guard, so every w is alive. Entries are taken
+        // one at a time because a handler may hide or remove another marked popup (which
+        // purges it).
+        for (Window* w : ws) {
+            while (!w->autoClose_.empty()) {
+                Popup* p = w->autoClose_.front();
+                w->autoClose_.erase(w->autoClose_.begin());
+                p->close();
+            }
+        }
+        // afterLayout() hooks (scrolled signals, row binding). Removal is deferred under the
+        // guard, so every widget taken here stays alive through the loop; requests made by
+        // these calls wait for round 2 (in round 2, for the next update).
+        for (Window* w : ws) {
+            std::vector<Widget*> due;
+            due.swap(w->afterLayout_);
+            for (Widget* x : due)
+                if (!x->dying_ && !removalPending(*x)) x->afterLayout();
+        }
+    };
+    round(wins);
+    // A window whose destruction a round-1 hook queued is left to it.
+    std::vector<Window*> again;
+    for (Window* w : wins)
+        if ((w->layoutDirty_ || !w->afterLayout_.empty()) &&
+            std::find(pendingWindows_.begin(), pendingWindows_.end(), w) == pendingWindows_.end())
+            again.push_back(w);
+    if (!again.empty()) round(again);
 }
 
 void Context::setUserScale(float s) {

@@ -337,6 +337,11 @@ void Widget::scrollIntoView() {
     }
 }
 
+bool Widget::showContextMenuAt(Vec2 windowPoint) {
+    if (!window_ || dying_) return false;
+    return window_->openContextMenu(*this, windowPoint, true);
+}
+
 void Widget::requestAfterLayout() {
     if (!window_ || dying_) return;
     auto& list = window_->afterLayout_;

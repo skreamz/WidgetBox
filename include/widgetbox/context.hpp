@@ -194,9 +194,10 @@ private:
     };
     Dismiss popupDismissedAt(Vec2 pos, PointerType type) const;
     // Shows the context menu (Widget::setContextMenu) of `target` or its nearest ancestor whose
-    // menu is in this window and can be anchored at `target`: at `point` (a context click), or
-    // below `target` from the keyboard (no point). Returns whether one was shown.
-    bool openContextMenu(Widget& target, std::optional<Vec2> point);
+    // menu is in this window and can be anchored at `target`: with its top-left at `point` (a
+    // context click, Widget::showContextMenuAt), or below `target` (no point, the Menu key).
+    // fromKeyboard focuses the first item and shows the mnemonics. Returns whether one was shown.
+    bool openContextMenu(Widget& target, std::optional<Vec2> point, bool fromKeyboard);
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
     // Whether w is in the topmost modal's region (true when there is no modal). With `pointer`
@@ -420,6 +421,13 @@ public:
     // ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
     // propagates and the other due timers stay queued for the next update().
+    // Layout runs in two rounds. Round 1, every window: layout if dirty, auto-close popups, then
+    // the afterLayout() hooks (Widget::requestAfterLayout). Round 2, only the windows that are
+    // layout-dirty or have pending afterLayout() requests after those hooks: layout if dirty
+    // (only the invalidated paths, through the layout caches), auto-close, then the requests
+    // made by round-1 hooks or round-2 arranges. Requests made by round-2 hooks wait for the next
+    // update. So what an afterLayout() hook invalidates (rows a view binds) shows in the same
+    // update. A throwing hook propagates and round 2 does not run.
     // Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 

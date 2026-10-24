@@ -75,7 +75,12 @@ enum class KeyboardScroll { Auto, Always, Never };
 // Cost: once laid out, a scroll by input, a reveal or scrollToChild moves the children by the
 // offset change (Widget::translateChildren) without measuring or arranging them, and the window
 // is not laid out again. An open popup anchored inside makes it lay out instead, so the popup
-// follows its anchor.
+// follows its anchor. A subclass whose translatesOnScroll() is false has its content placed
+// again at once (placeContent) on every offset change instead, still without a layout pass.
+//
+// Subclasses with virtual content (an item view) override the protected content hooks:
+// measureContent sizes the content, placeContent places it in the content box, and
+// translatesOnScroll chooses between moving the placed children and placing them again.
 class ScrollArea : public BoxLayout {
 public:
     static constexpr float kWheelStep = 48;
@@ -152,6 +157,18 @@ protected:
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     bool reveal(Rect windowRect) override;
     void afterLayout() override;
+    // The content's size for `available` (infinite along the scrolling axes). measure and
+    // arrange use it; the content box is at least the viewport. Default: the Column's measure.
+    // It runs inside measure and arrange, so it must run no user code.
+    virtual Size measureContent(Size available) { return BoxLayout::measure(available); }
+    // Places the content in contentBox (window layout units: the viewport's top-left minus the
+    // offset, contentSize() large). Default: the Column's arrange. The viewport bounds are
+    // restored after it. It runs inside arrange and on scrolls, so it must run no user code.
+    virtual void placeContent(Rect contentBox) { BoxLayout::arrange(contentBox); }
+    // True (default): an offset change moves the placed children (translateChildren). False:
+    // every offset change, whatever made it (wheel, keys, a fling, a thumb drag, a reveal,
+    // setScrollOffset's layout), places the content again at once with placeContent.
+    virtual bool translatesOnScroll() const { return true; }
 
 private:
     struct Bar {

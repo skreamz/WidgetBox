@@ -147,8 +147,12 @@ bool ScrollArea::applyOffset(Vec2 v) {
     // Laid out: the children move at once (an outer reveal() sees them where they now are),
     // shifted by the delta without measuring anything, and hover follows after the update.
     // An open popup anchored inside needs the layout pass to follow its anchor.
-    if (arranged_ && translateChildren(delta)) return true;
+    if (arranged_ && translatesOnScroll() && translateChildren(delta)) return true;
     if (arranged_) placeChildren();
+    // Content that does not translate is placed again at once; a zero translation then marks
+    // the hover and the redraw, and reports an open popup anchored inside (false), which still
+    // needs the layout pass.
+    if (arranged_ && !translatesOnScroll() && translateChildren({})) return true;
     invalidateLayout();  // the next layout settles it, and hover follows the content
     return true;
 }
@@ -172,20 +176,20 @@ bool ScrollArea::contains(const Widget& w) const {
 }
 
 Size ScrollArea::measure(Size available) {
-    const Size m = BoxLayout::measure({horizontal_ ? kInf : available.w, vertical_ ? kInf : available.h});
+    const Size m = measureContent({horizontal_ ? kInf : available.w, vertical_ ? kInf : available.h});
     // std::min keeps m when available is NaN.
     return {std::min(m.w, available.w), std::min(m.h, available.h)};
 }
 
 void ScrollArea::placeChildren() {
     const Rect v = bounds();
-    BoxLayout::arrange({v.x - offset_.x, v.y - offset_.y, content_.w, content_.h});
-    Widget::arrange(v);  // BoxLayout::arrange set the bounds to the content box
+    placeContent({v.x - offset_.x, v.y - offset_.y, content_.w, content_.h});
+    Widget::arrange(v);  // BoxLayout::arrange (the default placeContent) set the bounds to the content box
 }
 
 void ScrollArea::arrange(Rect r) {
     r = {finiteOr0(r.x), finiteOr0(r.y), std::max(finiteOr0(r.w), 0.f), std::max(finiteOr0(r.h), 0.f)};
-    const Size m = BoxLayout::measure({horizontal_ ? kInf : r.w, vertical_ ? kInf : r.h});
+    const Size m = measureContent({horizontal_ ? kInf : r.w, vertical_ ? kInf : r.h});
     content_ = {horizontal_ ? std::max(m.w, r.w) : r.w, vertical_ ? std::max(m.h, r.h) : r.h};
     Widget::arrange(r);
     arranged_ = true;
