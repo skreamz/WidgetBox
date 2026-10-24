@@ -61,8 +61,12 @@ class Window;
 // Lifetime: hiding an open dialog (setVisible(false), or hiding an ancestor), removing it, or
 // moving it to another window (it arrives hidden) takes it off the modal stack, returns focus as
 // close() does and emits `finished(Rejected)` once; on removal that runs inside the teardown, so
-// handlers must not throw. Destroying its window, or the Context, emits nothing. Show a dialog
-// with open() only: setVisible(true) shows it without making it modal.
+// handlers must not throw. On a move to another window this all happens in the old window,
+// before the move: a `finished` handler may re-open the dialog (it stays open in the old window)
+// or move it itself, and the outer moveTo then returns false. A focus handler that re-opens it
+// while focus returns cancels the rejection (no `finished` for that round). Destroying its
+// window, or the Context, emits nothing. Show a dialog with open() only: setVisible(true) shows
+// it without making it modal.
 class Dialog : public Widget {
 public:
     static constexpr int Rejected = 0, Accepted = 1;
@@ -127,6 +131,7 @@ protected:
 
 private:
     friend class Window;  // modalLost
+    friend class Widget;  // modalLost (a cross-window moveTo)
     friend Dialog& showMessage(Window&, std::string, std::string, std::vector<std::pair<std::string, int>>,
                                std::function<void(int)>);
     // The title's size (its part padding included), or {0, 0} without a title.

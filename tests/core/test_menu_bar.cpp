@@ -3,8 +3,10 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "widgetbox/command.hpp"
@@ -14,6 +16,11 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
+
+// Internal (src/core/menu_detail.hpp, defined in focus.cpp): the key being routed right now.
+namespace wb::detail {
+const KeyEvent* routedKey();
+}
 
 namespace {
 
@@ -857,4 +864,37 @@ TEST_CASE("removing the bar or a title from aboutToOpen during a switch is safe"
         key(f.ctx, f.win, wb::Key::Escape);
         CHECK(f.tf.hasFocus());
     }
+}
+
+namespace {
+// Focusable; records detail::routedKey() on this thread and on another one while it handles a key.
+struct KeyProbe : wb::Widget {
+    bool seen = false;
+    const wb::KeyEvent* here = nullptr;
+    const wb::KeyEvent* elsewhere = reinterpret_cast<const wb::KeyEvent*>(1);
+    bool focusable() const override { return true; }
+    bool handleEvent(const wb::Event& e) override {
+        if (!std::holds_alternative<wb::KeyEvent>(e) || seen) return false;
+        seen = true;
+        here = wb::detail::routedKey();
+        std::thread t([this] { elsewhere = wb::detail::routedKey(); });
+        t.join();
+        return true;
+    }
+};
+}  // namespace
+
+TEST_CASE("the key being routed is per thread") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 100}});
+    auto& probe = win.root().add<KeyProbe>();
+    ctx.update(0);
+    probe.focus();
+    REQUIRE(probe.hasFocus());
+    ctx.queueEvent(win.id(), wb::KeyEvent{wb::Key::A, true, false, {}});
+    ctx.update(0);
+    REQUIRE(probe.seen);
+    CHECK(probe.here != nullptr);
+    CHECK(probe.elsewhere == nullptr);  // another thread (another Context's UI) sees no key
+    CHECK(wb::detail::routedKey() == nullptr);
 }

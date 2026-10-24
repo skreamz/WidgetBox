@@ -12,6 +12,7 @@
 
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -137,10 +138,25 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     for (Popup* p : oldWin->popups_)
         if (involved(p)) toClose.push_back(p);
     for (Popup* p : toClose) p->close();  // removals are deferred, so every p is alive
-    // A modal in the subtree leaves the old window's modal stack.
+    // A modal in the subtree leaves the old window's modal stack. An open Dialog among them is
+    // rejected here, while still in the old window, as hiding it would: after the unavailable
+    // path, focus returns there and finished(Rejected) runs. Those handlers run outside the
+    // moving flag, so one may re-open or move the dialog; the checks below then refuse this move.
+    std::vector<Dialog*> lost;
     for (Widget* m : std::vector<Widget*>(oldWin->modals_))
-        if (within(m, *this)) oldWin->popModal(*m);
+        if (within(m, *this)) {
+            if (auto* d = dynamic_cast<Dialog*>(m)) lost.push_back(d);
+            oldWin->popModal(*m);
+        }
     oldWin->onSubtreeUnavailable(*this);
+    if (!lost.empty()) {
+        moving_ = false;
+        struct Again {
+            bool& f;
+            ~Again() { f = true; }
+        } again{moving_};
+        for (Dialog* d : lost) d->modalLost();  // removals are deferred, so every d is alive
+    }
 
     // The handlers were user code: the move must still apply, and must leave nothing of the old
     // window's per-widget state in the subtree.
@@ -158,6 +174,8 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         if (within(c.widget, *this)) return false;
     for (const Popup* p : oldWin->popups_)
         if (p->isOpen() && involved(p)) return false;
+    for (const Widget* m : oldWin->modals_)
+        if (within(m, *this)) return false;
 
     reparent(newParent, index);
     // Defensive (Decision P10): the caches were taken in the old window, and since layout epochs

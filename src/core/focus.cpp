@@ -18,7 +18,8 @@ namespace wb {
 
 namespace {
 
-const KeyEvent* gRoutedKey = nullptr;  // see detail::routedKey (single-threaded UI)
+// See detail::routedKey. Per thread: Contexts on different threads route keys independently.
+thread_local const KeyEvent* gRoutedKey = nullptr;
 
 bool effectivelyVisible(const Widget* w) {
     for (; w; w = w->parent())

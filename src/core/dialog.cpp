@@ -198,8 +198,10 @@ void Dialog::modalLost() {
     Window* win = window();
     if (!win) return;
     Context::DispatchGuard guard(*context());
+    const std::uint64_t gen = generation_;
     const Widget* f = win->focusedWidget();
     returnFocus(*win, !f || Window::themeChainReaches(*f, *this));
+    if (generation_ != gen || isOpen()) return;  // a focus handler re-opened it
     finished.emit(Rejected);
 }
 
@@ -231,14 +233,10 @@ bool Dialog::handleEvent(const Event& e) {
     return std::holds_alternative<PointerEvent>(e) || std::holds_alternative<ScrollEvent>(e);
 }
 
-void Dialog::windowChanged(Window* old) {
-    // Moved to another window: it left the old window's modal stack, so it arrives hidden, and
-    // an open one is rejected (focus returns in the old window).
+void Dialog::windowChanged(Window* /*old*/) {
+    // Moved to another window: an open one was already rejected in the old window (moveTo's
+    // pre-phase), so it only arrives hidden.
     if (!isOpen() && visible()) setVisible(false);
-    if (!open_) return;
-    open_ = false;
-    if (old) returnFocus(*old, true);
-    finished.emit(Rejected);
 }
 
 Size Dialog::titleSize() const {

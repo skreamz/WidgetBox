@@ -129,14 +129,17 @@ public:
     // - To another window of the same Context, it first closes (Popup::close) every open popup
     //   of the old window that lies in the subtree or is anchored in it, then runs the old
     //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
+    //   A modal in the subtree leaves the old window's modal stack; an open Dialog is rejected
+    //   there (focus returns in the old window, then finished(Rejected) runs; its handlers may
+    //   moveTo or re-open the dialog, which is not a nested move).
     //   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
     //   every widget of the subtree, top-down, in a dispatch scope. An event being bubbled
     //   (a move from handleEvent) stops: it belongs to the old window.
     // Returns false, changing nothing, when this widget, newParent or an ancestor of either is
     // dying or awaiting a deferred removal; and when a handler run by a cross-window move
     // (closed, blurred) changed the tree so that the move no longer applies (this widget's
-    // parent or window changed, or a refusal below now holds), or left focus, a capture or an
-    // open popup in the subtree. Throws std::logic_error for a widget with no parent (a window
+    // parent or window changed, or a refusal below now holds), or left focus, a capture, an
+    // open popup or a modal in the subtree. Throws std::logic_error for a widget with no parent (a window
     // root, an overlay, a detached top), a newParent that is this widget or inside it, a widget
     // or newParent that is not in a window of the same Context, and for a moveTo of a widget
     // that is already being moved (from a handler the move runs).
@@ -381,11 +384,11 @@ protected:
     // titles always skip it. It must run no user code and must not throw.
     virtual bool skipsTab() const { return false; }
     // Called when the window drops a live pointer capture this widget holds because it (or an
-    // ancestor) was hidden, disabled, moved to another window or is being removed: the pointer's
-    // rest of the gesture (its Moves, its release) is ignored, and no Cancel is delivered.
-    // holdsCapture() is already false for it. It must run no user code and must not throw (it
-    // runs inside setVisible, setEnabled and moveTo); a widget that owes a signal requests
-    // afterLayout().
+    // ancestor) was hidden, disabled, moved to another window or is being removed, or because
+    // Window::pushModal left it outside the new modal region: the pointer's rest of the gesture
+    // (its Moves, its release) is ignored, and no Cancel is delivered. holdsCapture() is already
+    // false for it. It must run no user code and must not throw (it runs inside setVisible,
+    // setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
     virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
     // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
     // False outside a context.

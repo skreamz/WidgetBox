@@ -987,3 +987,131 @@ TEST_CASE("removing a dialog from the middle of the stack") {
     a.close(1);
     CHECK(f.win.modal() == nullptr);
 }
+
+TEST_CASE("an open dialog moved to another window is rejected in the old window before the move") {
+    Fixture f;
+    wb::Window& w2 = f.ctx.createWindow({.size = {400, 300}});
+    wb::Window& w3 = f.ctx.createWindow({.size = {400, 300}});
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    std::vector<wb::Window*> windows;  // d.window() when finished ran
+    bool focusBack = false;            // focus had returned when finished ran
+    f.below.focus();
+    d.open();
+    f.ctx.update(0);
+    REQUIRE(f.win.modal() == &d);
+
+    SUBCASE("finished runs while it is still in the old window, after focus returns") {
+        d.onFinished([&](int r) {
+            results.push_back(r);
+            windows.push_back(d.window());
+            focusBack = f.below.hasFocus();
+        });
+        CHECK(d.moveTo(w2.overlay()));
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(windows == std::vector<wb::Window*>{&f.win});
+        CHECK(focusBack);
+        CHECK(d.window() == &w2);
+        CHECK_FALSE(d.isOpen());
+        CHECK_FALSE(d.visible());
+        CHECK(f.win.modal() == nullptr);
+        CHECK(w2.modal() == nullptr);
+        CHECK(f.below.hasFocus());
+    }
+    SUBCASE("a finished handler that re-opens it: the move returns false, it stays open in the old window") {
+        d.onFinished([&](int r) {
+            results.push_back(r);
+            if (results.size() == 1) d.open();
+        });
+        bool moved = true;
+        CHECK_NOTHROW(moved = d.moveTo(w2.overlay()));
+        CHECK_FALSE(moved);
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(d.window() == &f.win);
+        CHECK(d.isOpen());
+        CHECK(d.visible());
+        CHECK(f.win.modal() == &d);
+        CHECK(w2.modal() == nullptr);
+        d.accept();
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected, wb::Dialog::Accepted});
+        CHECK(f.below.hasFocus());
+    }
+    SUBCASE("a finished handler that moves it elsewhere: that move wins, the outer one returns false") {
+        d.onFinished([&](int r) {
+            results.push_back(r);
+            CHECK(d.moveTo(w3.overlay()));
+        });
+        bool moved = true;
+        CHECK_NOTHROW(moved = d.moveTo(w2.overlay()));
+        CHECK_FALSE(moved);
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(d.window() == &w3);
+        CHECK_FALSE(d.isOpen());
+        CHECK_FALSE(d.visible());
+        CHECK(f.win.modal() == nullptr);
+        CHECK(w3.modal() == nullptr);
+        d.open();
+        CHECK(w3.modal() == &d);
+    }
+}
+
+TEST_CASE("a focus handler that re-opens a hidden dialog cancels its rejection") {
+    Fixture f;
+    const std::size_t before = f.win.overlay().children().size();
+    f.below.focus();
+    int got = -1, finishedCount = 0;
+    wb::Dialog& d = wb::showMessage(f.win, "T", "text", {{"OK", 1}}, [&](int r) {
+        got = r;
+        ++finishedCount;
+    });
+    REQUIRE(d.isOpen());
+    int reopens = 0;
+    f.below.focused.connect([&] {
+        if (++reopens == 1) d.open();
+    });
+    f.ctx.post([&] { d.setVisible(false); });
+    f.ctx.update(0);
+    CHECK(reopens == 1);
+    CHECK(finishedCount == 0);  // the re-open superseded the lost one
+    CHECK(d.isOpen());
+    CHECK(f.win.modal() == &d);
+    REQUIRE(f.win.overlay().children().size() == before + 1);  // not removed by showMessage
+    d.accept();
+    f.ctx.update(0);
+    CHECK(got == 1);
+    CHECK(finishedCount == 1);
+    CHECK(f.win.overlay().children().size() == before);
+}
+
+TEST_CASE("a dialog whose return target was destroyed closes safely") {
+    Fixture f;
+    wb::Button& target = f.col.add<wb::Button>("target");
+    f.ctx.update(0);
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    int finished = 0;
+    d.onFinished([&](int) { ++finished; });
+    target.focus();
+    REQUIRE(target.hasFocus());
+    d.open();
+    REQUIRE(d.isOpen());
+    target.remove();  // destroyed now (not dispatching): the saved target must be forgotten
+    f.ctx.update(0);
+
+    SUBCASE("accepted") {
+        d.accept();
+    }
+    SUBCASE("hidden") {
+        d.setVisible(false);
+    }
+    SUBCASE("removed") {
+        d.remove();
+        f.ctx.update(0);
+    }
+    CHECK(finished == 1);
+    CHECK(f.win.modal() == nullptr);
+    CHECK(f.win.focusedWidget() == nullptr);
+    f.below.focus();
+    CHECK(f.below.hasFocus());
+}
