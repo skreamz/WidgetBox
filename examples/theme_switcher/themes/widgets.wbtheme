@@ -105,6 +105,21 @@ Popup {
   background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;
   padding: 4; shadow: $elevation-2;
 }
+// Menus.
+Menu {
+  background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;
+  padding: 4; shadow: $elevation-2;
+}
+MenuItem {
+  background: transparent; color: $text; radius: $radius-sm; padding: $item-pad-y $item-pad-x;
+  transition: $transition;
+}
+MenuItem:hover { background: alpha($primary, 20%) }
+MenuItem:focus { background: alpha($primary, 20%) }
+MenuItem:disabled { color: $text-muted }
+MenuItem::check { color: $text }
+MenuItem::shortcut { color: $text-muted }
+MenuItem::arrow { color: $text-muted }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

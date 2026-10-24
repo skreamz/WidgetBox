@@ -11,6 +11,7 @@
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/image.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"

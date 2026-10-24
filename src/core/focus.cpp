@@ -6,6 +6,7 @@
 #include <variant>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
 namespace wb {
@@ -286,6 +287,9 @@ bool Window::builtInKey(const KeyEvent& k) {
 }
 
 bool Window::routeShortcut(const KeyEvent& k) {
+    // No binding fires while focus is inside an open Menu (the menu owns the keyboard).
+    for (const Widget* w = focused_; w; w = w->parent())
+        if (auto* m = dynamic_cast<const Menu*>(w); m && m->isOpen()) return false;
     // The focused widget and the widgets it is inside, innermost first: parents, continuing
     // through a popup's anchor (as theme() does).
     // A focused widget awaiting a deferred removal (or inside one) feeds no widget scope, as

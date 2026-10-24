@@ -140,6 +140,24 @@ void addRules(Theme& t) {
                        .radius = k.radiusMd,
                        .padding = Insets::all(4),
                        .shadow = k.elevation2});
+    // Menus (2a-2): the Popup look, with highlighted items in the editor density's padding.
+    t.rule({"Menu"}, {.background = p.surfaceRaised,
+                      .border = p.border,
+                      .borderWidth = 1.f,
+                      .radius = k.radiusMd,
+                      .padding = Insets::all(4),
+                      .shadow = k.elevation2});
+    t.rule({"MenuItem"}, {.background = Color{0, 0, 0, 0},
+                          .foreground = p.text,
+                          .radius = k.radiusSm,
+                          .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                          .transitionSeconds = k.transitionSeconds});
+    t.rule({"MenuItem", "", Hovered}, {.background = highlight});
+    t.rule({"MenuItem", "", Focused}, {.background = highlight});
+    t.rule({"MenuItem", "", Disabled}, {.foreground = p.textMuted});
+    t.rule({"MenuItem", "", 0, "check"}, {.foreground = p.text});
+    t.rule({"MenuItem", "", 0, "shortcut"}, {.foreground = p.textMuted});
+    t.rule({"MenuItem", "", 0, "arrow"}, {.foreground = p.textMuted});
 }
 
 }  // namespace
