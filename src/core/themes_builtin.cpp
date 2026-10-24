@@ -167,6 +167,16 @@ void addRules(Theme& t) {
     t.rule({"MenuBarItem", "", Hovered}, {.background = highlight});
     t.rule({"MenuBarItem", "", Checked}, {.background = highlight});
     t.rule({"MenuBarItem", "", Focused}, {.background = highlight});
+    t.rule({"Toolbar"}, {.background = p.surface, .padding = Insets::all(2)});
+    t.rule({"ToolButton"}, {.background = Color{0, 0, 0, 0},
+                            .foreground = p.text,
+                            .radius = k.radiusSm,
+                            .padding = Insets::all(k.controlPadY),
+                            .transitionSeconds = k.transitionSeconds});
+    t.rule({"ToolButton", "", Hovered}, {.background = highlight});
+    t.rule({"ToolButton", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"ToolButton", "", Checked}, {.background = highlight, .foreground = p.primary});
+    t.rule({"ToolButton", "", Disabled}, {.foreground = p.textMuted});
 }
 
 }  // namespace

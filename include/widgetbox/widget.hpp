@@ -354,6 +354,12 @@ protected:
     // It is not called on the destructor path (a focused widget destroyed without teardown), so
     // the destructor must clean up too. It must run no user code and must not throw.
     virtual void focusChanged(bool /*gained*/) {}
+    // Whether Tab and Shift+Tab pass over this focusable widget. It still takes focus by click,
+    // focus(), arrow keys and the D-pad (spatial navigation ignores it), and Tab moves on from
+    // it as usual while it has focus. A Toolbar's ToolButtons skip Tab except its current item,
+    // an unchecked Radio skips Tab while an enabled, visible sibling is checked, and menu bar
+    // titles always skip it. It must run no user code and must not throw.
+    virtual bool skipsTab() const { return false; }
     // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
     // False outside a context.
     bool removalPendingFor(const Widget& w) const;

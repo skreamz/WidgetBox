@@ -128,6 +128,16 @@ MenuBarItem {
 MenuBarItem:hover { background: alpha($primary, 20%) }
 MenuBarItem:checked { background: alpha($primary, 20%) }
 MenuBarItem:focus { background: alpha($primary, 20%) }
+// Toolbars.
+Toolbar { background: $surface; padding: 2 }
+ToolButton {
+  background: transparent; color: $text; radius: $radius-sm; padding: $control-pad-y;
+  transition: $transition;
+}
+ToolButton:hover { background: alpha($primary, 20%) }
+ToolButton:pressed { background: mix($press-tint, $press-amount) }
+ToolButton:checked { background: alpha($primary, 20%); color: $primary }
+ToolButton:disabled { color: $text-muted }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

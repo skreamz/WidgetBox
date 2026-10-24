@@ -149,8 +149,13 @@ protected:
 };
 
 // As Checkbox, in a group of the Radio siblings under the same parent: at most one is checked.
-// Checking one unchecks the others. Activating a checked Radio does nothing. Arrow keys move
-// focus spatially, as for any widget (arrow-key selection within a group is Layer 2).
+// Checking one unchecks the others. Activating a checked Radio does nothing.
+//
+// Keys: Left/Up and Right/Down (no modifiers) move focus to the previous or next enabled,
+// visible Radio sibling, wrapping, and check it (as a click would, emitting toggled); with no
+// other such sibling they are not used, so spatial navigation moves on. Tab enters a group at
+// its checked radio and then leaves the group: an unchecked Radio skips Tab while an enabled,
+// visible sibling is checked (with none checked, Tab visits every radio).
 class Radio : public detail::Toggle {
 public:
     // `checked` is applied before the radio has siblings, so it unchecks nothing: adding a
@@ -163,10 +168,12 @@ public:
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     // Widget::setTooltip, returning this type for fluent chains.
     Radio& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    bool handleEvent(const Event& e) override;
     std::string_view typeName() const override { return "Radio"; }
     Role role() const override { return Role::Radio; }
 
 protected:
+    bool skipsTab() const override;
     // Checks this radio and unchecks every checked sibling, then emits toggled(false) on each
     // sibling still unchecked and toggled(true) if this one is still checked (a handler may
     // have changed them).
@@ -176,6 +183,9 @@ protected:
 private:
     // The checked Radio siblings other than this one.
     std::vector<Radio*> checkedSiblings() const;
+    // The enabled, visible Radio sibling `step` (+1 or -1) places from this one among the
+    // Radio siblings, wrapping, or null when there is no other.
+    Radio* stepSibling(int step) const;
 };
 
 // Empty space. Spacer() takes the free space in a Row or Column (layout().stretch = 1) and

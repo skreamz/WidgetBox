@@ -249,9 +249,9 @@ private:
 // is a literal '&'); the mnemonic is underlined (1 unit, the foreground colour) while the bar
 // mnemonicsShown(). Checked exactly while its menu isOpen() (also when it closes by hiding).
 //
-// Titles are focusable only while the bar has the keyboard (F10, below): a click on a title
-// leaves focus where it was, so the menu returns it there. Destroying the title removes its
-// menu (deferred while dispatching).
+// Titles are focusable only while the bar has the keyboard (F10, below), and never Tab stops
+// (skipsTab): a click on a title leaves focus where it was, so the menu returns it there.
+// Destroying the title removes its menu (deferred while dispatching).
 class MenuBarItem : public Widget {
 public:
     // Only MenuBar can make one, so only MenuBar can build titles.
@@ -279,6 +279,8 @@ public:
 protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
+    // Menu bar titles are never Tab stops: F10 and Alt mnemonics focus them.
+    bool skipsTab() const override { return true; }
 
 private:
     friend class MenuBar;

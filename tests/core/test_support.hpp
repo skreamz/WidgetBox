@@ -27,6 +27,7 @@ struct TestAccess {
     static std::size_t rawSlotCount(const Signal<A...>& s) { return s.block_->slots.size(); }
     template <class... A>
     static std::size_t compactions(const Signal<A...>& s) { return s.block_->compactions; }
+    static bool skipsTab(const Widget& w) { return w.skipsTab(); }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
@@ -34,6 +35,8 @@ inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }
 inline std::size_t ownedWindows(const Context& c) { return TestAccess::ownedWindows(c); }
 inline std::size_t registeredTextures(const Context& c) { return TestAccess::textureCount(c); }
+// Widget::skipsTab (protected).
+inline bool skipsTab(const Widget& w) { return TestAccess::skipsTab(w); }
 
 // Records every call. Draw lists are deep-copied so they can be inspected after render returns.
 struct RecordingRenderer : RendererBackend {

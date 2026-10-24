@@ -21,6 +21,7 @@
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
+#include "widgetbox/toolbar.hpp"
 #include "widgetbox/undo.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"

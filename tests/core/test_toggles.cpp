@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
 
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
+#include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/widgets.hpp"
@@ -225,4 +228,145 @@ TEST_CASE("a Radio does not report toggled(true) when a handler unchecked it aga
     CHECK(a.checked());
     CHECK_FALSE(b.checked());
     CHECK(bSeen.empty());
+}
+
+namespace {
+
+void pressKey(wb::Context& c, wb::Window& w, wb::Key k, wb::Modifiers m = {}) {
+    c.queueEvent(w.id(), wb::KeyEvent{k, true, false, m});
+    c.queueEvent(w.id(), wb::KeyEvent{k, false, false, m});
+    c.update(0);
+}
+
+// A Column: a Button "before", a Column of radios a, b, c, a Button "after".
+struct RadioGroup {
+    wb::Context ctx;
+    wb::Window& w;
+    wb::Column& col;
+    wb::Button& before;
+    wb::Column& group;
+    wb::Radio& a;
+    wb::Radio& b;
+    wb::Radio& c;
+    wb::Button& after;
+    RadioGroup()
+        : w(ctx.createWindow({.size{300, 300}})),
+          col(w.root().add<wb::Column>()),
+          before(col.add<wb::Button>("before")),
+          group(col.add<wb::Column>()),
+          a(group.add<wb::Radio>("a")),
+          b(group.add<wb::Radio>("b")),
+          c(group.add<wb::Radio>("c")),
+          after(col.add<wb::Button>("after")) {
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("arrow keys move to and check the next radio in a group, wrapping") {
+    RadioGroup g;
+    std::vector<std::string> seen;
+    for (auto [r, n] : {std::pair{&g.a, "a"}, std::pair{&g.b, "b"}, std::pair{&g.c, "c"}})
+        r->onToggle([&seen, n](bool v) { seen.push_back(std::string(n) + (v ? "+" : "-")); });
+    // A plain arrow binding does not fire while the radio uses the arrows.
+    int bound = 0;
+    auto kb = g.ctx.commands().bindKey(*wb::Shortcut::parse("Down"), wb::ShortcutScope::application(), [&] {
+        ++bound;
+        return true;
+    });
+    g.a.setChecked(true);
+    g.a.focus();
+    pressKey(g.ctx, g.w, wb::Key::Down);
+    CHECK(g.b.hasFocus());
+    CHECK(g.b.checked());
+    CHECK_FALSE(g.a.checked());
+    CHECK(seen == std::vector<std::string>{"a-", "b+"});
+    pressKey(g.ctx, g.w, wb::Key::Right);
+    CHECK(g.c.hasFocus());
+    CHECK(g.c.checked());
+    pressKey(g.ctx, g.w, wb::Key::Down);  // wraps to the first
+    CHECK(g.a.hasFocus());
+    CHECK(g.a.checked());
+    pressKey(g.ctx, g.w, wb::Key::Up);  // wraps to the last
+    CHECK(g.c.hasFocus());
+    CHECK(g.c.checked());
+    pressKey(g.ctx, g.w, wb::Key::Left);
+    CHECK(g.b.hasFocus());
+    CHECK(g.b.checked());
+    CHECK(seen == std::vector<std::string>{"a-", "b+", "b-", "c+", "c-", "a+", "a-", "c+", "c-", "b+"});
+    CHECK(bound == 0);
+    // An arrow with a modifier is not the radio's (it checks nothing).
+    pressKey(g.ctx, g.w, wb::Key::Down, {.ctrl = true});
+    CHECK(g.b.checked());
+    CHECK_FALSE(g.c.checked());
+}
+
+TEST_CASE("Tab enters a radio group at its checked radio and leaves it") {
+    RadioGroup g;
+    g.b.setChecked(true);
+    g.before.focus();
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.b.hasFocus());
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.after.hasFocus());
+    pressKey(g.ctx, g.w, wb::Key::Tab, {.shift = true});
+    CHECK(g.b.hasFocus());
+    pressKey(g.ctx, g.w, wb::Key::Tab, {.shift = true});
+    CHECK(g.before.hasFocus());
+    // Focused by code, an unchecked radio Tabs onward from where it is (to the next Tab stop).
+    g.a.focus();
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.b.hasFocus());
+    g.c.focus();
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.after.hasFocus());
+    // Spatial navigation still reaches every radio (only Tab skips them).
+    CHECK(wb::test::skipsTab(g.a));
+    CHECK_FALSE(wb::test::skipsTab(g.b));
+}
+
+TEST_CASE("with no checked radio, Tab visits every radio") {
+    RadioGroup g;
+    g.before.focus();
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.a.hasFocus());
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.b.hasFocus());
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.c.hasFocus());
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.after.hasFocus());
+    // Tab only moves focus: nothing was checked.
+    CHECK_FALSE(g.a.checked());
+    CHECK_FALSE(g.b.checked());
+    CHECK_FALSE(g.c.checked());
+}
+
+TEST_CASE("arrows skip disabled radios") {
+    RadioGroup g;
+    g.b.setEnabled(false);
+    g.a.setChecked(true);
+    g.a.focus();
+    pressKey(g.ctx, g.w, wb::Key::Down);
+    CHECK(g.c.hasFocus());
+    CHECK(g.c.checked());
+    CHECK_FALSE(g.b.checked());
+    pressKey(g.ctx, g.w, wb::Key::Up);
+    CHECK(g.a.hasFocus());
+    CHECK(g.a.checked());
+    // Hidden radios are skipped too.
+    g.c.setVisible(false);
+    g.ctx.update(0);
+    pressKey(g.ctx, g.w, wb::Key::Down);  // no other radio: spatial navigation moves on
+    CHECK(g.after.hasFocus());
+    CHECK(g.a.checked());
+    // A checked but disabled sibling does not hide the group from Tab.
+    g.c.setVisible(true);
+    g.c.setChecked(true);
+    g.c.setEnabled(false);
+    g.ctx.update(0);
+    g.before.focus();
+    pressKey(g.ctx, g.w, wb::Key::Tab);
+    CHECK(g.a.hasFocus());
 }

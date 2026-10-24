@@ -128,7 +128,10 @@ std::vector<Widget*> Window::focusOrder() const {
 }
 
 bool Window::navigateTab(bool backwards) {
+    // Tab passes over widgets that skip it (Widget::skipsTab), except the focused one, so Tab
+    // moves on from where focus is. Spatial navigation still uses the whole focusOrder().
     std::vector<Widget*> list = focusOrder();
+    std::erase_if(list, [this](const Widget* w) { return w != focused_ && w->skipsTab(); });
     if (list.empty()) return false;
     auto it = std::find(list.begin(), list.end(), focused_);
     std::size_t n = list.size(), i;
