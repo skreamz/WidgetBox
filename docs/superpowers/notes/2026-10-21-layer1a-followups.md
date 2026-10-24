@@ -173,7 +173,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small
 
 ## Layer 2a-1 follow-up dispositions
-Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones.
+Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones. 2b-1 Task 10 updated the two 2b rows in place and added, last, the "From Layer 2a" items 2b-1 closed.
 
 | Item (source) | Where |
 |---|---|
@@ -186,11 +186,11 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | Grid row weights (1e-2 final review, "Layer 2") | 2a-1 Task 2 (`Grid::setRows`) |
 | `FontSystem::addFont` does not request a relayout (1e-2 final review, small) | 2a-1 Task 2 (fonts generation bumps the layout epoch) |
 | Arrow-key selection inside a Radio group (1e-1 final review, "Layer 2") | Done in 2a-2 Task 4: arrows move and check within the group, Tab enters at the checked radio (an enabled, visible one) |
-| Keyboard scrolling of a ScrollArea with no focusable descendant (1e-1 final review, "Layer 2") | 2b: it needs the focusable-viewport or scroll-target model that the virtualized views define |
+| Keyboard scrolling of a ScrollArea with no focusable descendant (1e-1 final review, "Layer 2") | Done in 2b-1 Task 3: the focusable viewport (`ScrollArea::setKeyboardScroll`, `KeyboardScroll::Auto` by default). An area that overflows with no focusable descendant is a Tab stop; a mouse or pen press on it, its scrollbars included, focuses it; while focused, unmodified arrows and the D-pad scroll it (modified keys are left to shortcuts). Item views are always focusable |
 | Native popup windows (1e-1 Decisions, "Layer 2") | Decided in 2a-2: no. Menus, submenus, dialogs and toasts live in the window's overlay and are clamped into it (a menu taller than the window scrolls); revisit in 2c with the platform capabilities |
 | Editable ComboBox (spec section 7, 1e-1 finding 18) | 2d (as the design stages it) |
 | Password fields, indeterminate ProgressBar, vertical Slider (1e-1 out of scope, "Layer 2") | 2d: form and editing widgets |
-| Double-click timing from the platform (1e-1 out of scope, "Layer 2") | 2b: tree and table rows are its first real users |
+| Double-click timing from the platform (1e-1 out of scope, "Layer 2") | Done in 2b-1 Task 2: `PointerEvent::clicks` and `mods`, filled by SDL3 from the OS settings; where the platform does not count (touch, pen, hosts), the window counts within `Context::doubleClickInterval()` (touch keyed by pointer type, not finger id: each tap gets a new finger id) |
 | Multi-line editing (1e-1 out of scope, "Layer 2") | 2e (`TextEdit`) |
 | Full Unicode bidi UAX #9 and line breaking UAX #14 (deferred from 1b, "Layers 2-3") | 2e: TextEdit wrapping and caret movement need them |
 | Full UAX #29 graphemes (1e-1 Decisions, with UAX #14) | 2e |
@@ -210,6 +210,10 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | Toast enter and exit animations (2a-2 out of scope) | Layer 3 |
 | Dialog dragging and resizing (2a-2 out of scope) | 2d (file dialogs) |
 | A per-command "works under a modal" opt-in: while a modal is open, application- and window-scoped bindings (F10 and the Alt mnemonics too) do not fire (2a-2 Task 6 ruling) | Only if an application needs one; none planned |
+| The Splitter "item 4" test does not discriminate (From Layer 2a) | Done in 2b-1 Task 1: rewritten with the second pointer in a capture outside the Splitter |
+| One throwing `finished` handler skips the other lost dialogs (From Layer 2a) | Done in 2b-1 Task 1: each dialog's handler runs in its own try, errors go through `Context::deferError` |
+| The Menu key and Shift+F10 in virtualized views (From Layer 2a) | Done in 2b-1 Task 8: an item view opens its context menu at the current row (`Widget::showContextMenuAt`); with no current row it declines and the window's fallback opens it below the view |
+| Uneven fluent `onX` signal helpers (From Layer 2a) | Done in 2b-1 Task 1: every public widget `Signal` has an `onName` helper returning the declaring class, re-declared by built-in subclasses (Toast, Splitter, Menu swept) |
 
 ### 2a-1 final-review residuals (→ 2d, when the inspector adopts UndoStack)
 - A command removed from its registry while bound by an UndoBinding keeps its rewritten "Undo …" label; rebinding that removed command can stack the prefix. Restore the base label in the `removed` handler.
@@ -222,15 +226,39 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 - A keyboard-reachable overflow menu for the Toolbar: today a button clipped away entirely is skipped by the arrow keys and Tab. → 2c
 - Manual check on Linux hardware: whether SDL3 sends an `SDL_EVENT_TEXT_INPUT` for a plain Alt+letter. If it does, an Alt binding (a menu bar mnemonic) fired with a TextField focused would also type the letter. TextField lets Alt+letter through to the bindings, but the text event is separate. → manual check (no CI covers it)
 - The Splitter handle loses its hover fade-out: on un-hover it snaps to the resting style instead of animating out (cosmetic, documented in splitter.hpp). → 2c (when the handle styles are revisited for docking)
-- The Splitter "item 4" test (test_splitter.cpp, "a second pointer pressing a gap does not delay the end of a drag that lost its capture") does not discriminate: `setEnabled(false)` also drops the second pointer's capture, and nothing reads Pressed. Rewrite it with the second pointer in a separate capture that the disable does not drop, or delete it. → 2b
-- One throwing `finished` handler skips the other dialogs lost in the same `onSubtreeUnavailable` (input.cpp, the `modalLost` loop). Route the error through Context's deferred-error mechanism (`rethrowDeferred`) so every dialog is told. → 2b
+- The Splitter "item 4" test (test_splitter.cpp, "a second pointer pressing a gap does not delay the end of a drag that lost its capture") does not discriminate: `setEnabled(false)` also drops the second pointer's capture, and nothing reads Pressed. Rewrite it with the second pointer in a separate capture that the disable does not drop, or delete it. → done in 2b-1 Task 1
+- One throwing `finished` handler skips the other dialogs lost in the same `onSubtreeUnavailable` (input.cpp, the `modalLost` loop). Route the error through Context's deferred-error mechanism (`rethrowDeferred`) so every dialog is told. → done in 2b-1 Task 1
 - With a Dropdown list open above a Menu, focus can stay null: the routing fallback looks only at the topmost open popup. Needs a non-menu popup opened above a menu, which nothing in 2a does. → 2d (if form widgets are ever embedded in menus)
 - hoverWithinChanged can go stale after a same-window moveTo that keeps the hover inside the moved subtree (documented in widget.hpp). 2c drag-to-dock reparents panels under the pointer: have `reparent` recompute the two chains. → 2c (preflight)
-- childClipRect clips all of a widget's children alike, not one child at a time, so a 2b table's sticky header must be a sibling of a clipping viewport, not a child of it. → 2b (plan)
-- The Menu key and Shift+F10 open the context menu below the focused widget; a virtualized view, where one focused widget stands for many rows, should handle those keys itself and `showAt` the row's rect. → 2b (plan)
-- Fluent signal helpers are uneven: Popup has `onClosed` and Dialog `onFinished`, but Toast `closed`, Splitter `sizesChanged` / `handleMoved` and Menu `aboutToOpen` / `navigateOut` have no `onX` helper. Decide and sweep once. → 2b
+- childClipRect clips all of a widget's children alike, not one child at a time, so a 2b table's sticky header must be a sibling of a clipping viewport, not a child of it. → 2b-2 Task 1 (`TableView` = `TableHeader` + `TableBody`)
+- The Menu key and Shift+F10 open the context menu below the focused widget; a virtualized view, where one focused widget stands for many rows, should handle those keys itself and `showAt` the row's rect. → done in 2b-1 Task 8
+- Fluent signal helpers are uneven: Popup has `onClosed` and Dialog `onFinished`, but Toast `closed`, Splitter `sizesChanged` / `handleMoved` and Menu `aboutToOpen` / `navigateOut` have no `onX` helper. Decide and sweep once. → done in 2b-1 Task 1
 
 ### 2a-2 final re-review residuals
 - (2c) A cross-window `moveTo` aborted after an open Dialog was rejected leaves it visible but closed in the old window; hide it on that abort path.
 - (2c) A Splitter drag or `setSizes` while a stretch pane is hidden saves the visible panes' sizes, so the re-shown stretch pane can land at its minimum. Revisit with docking's maximize/restore.
 - (any) test_menu_bar.cpp hand-declares `wb::detail::routedKey()`; include the internal header instead so the return type is checked.
+
+## From Layer 2b-1
+
+Accepted behaviours (documented, not defects):
+- A tap that stops a kinetic fling clicks and selects nothing: while flinging, the ScrollArea claims touch (`claimsPointerAt`), so the tap reaches no child (preflight P7).
+- A ScrollArea that stops qualifying for keyboard scrolling (its content now fits, or a focusable descendant appears) keeps focus until focus moves.
+- A ScrollArea's inset focus ring is drawn under its content, so opaque content covering its edges hides it (P5; theming.md section 4).
+- Rows have one height per view; variable row heights are out of scope.
+- Rows have no style transition: a recycled row must not fade from another row's look (P13; theming.md section 2).
+- A tree `reset` keeps the remembered expansion (ids are stable across a reset); `setModel` forgets it. A host that resets to unrelated data collapses explicitly.
+- Offsets and row boxes are floats in layout units: past about 4 x 10^5 rows of 20 units (2^23 units) rows lose sub-unit placement, and past about 8 x 10^5 they jitter by whole units. The 100 000-row target is exact. → out of scope (a float-unit layout system)
+- Touch double-tap counting is keyed by pointer type, not finger id, so two fingers landing near-simultaneously within 16 units and the interval count as a double tap. Rare. → revisit with Layer 4 multi-touch gestures
+- Enumerators avoid X11's `None` macro: `SelectionMode::NoSelection`, `ViewItem::Branch::Leaf` (2b-2 uses `SortOrder::Unsorted`, `DropAction::Ignore`).
+- `currentChanged` is `Signal<std::optional<ItemKey>>`: `nullopt` when the current row goes from some to none (a reset, the last row removed, the model cleared).
+- Only unmodified arrow keys scroll a focused ScrollArea, so shortcuts with modifiers bubble; a press on a focusable ScrollArea's scrollbar focuses it, as desktop toolkits do.
+- A no-op user scroll (the wheel at an edge) still stops a fling. Harmless.
+
+Residuals (parked during 2b-1):
+- `Context::setDoubleClickInterval(0)` still counts Downs at the same instant (the prune keeps entries with `now - time > interval`). Use `>=` if 0 should disable counting. → small
+- Click-count test gaps: pen keying, a mouse then a touch at the same spot (expects 1), touch and pen `mods` in the SDL3 translation, and mixed platform and window counting across a button change. → small
+- `TreeStore::move`: a `bad_alloc` while attaching leaves the item live but without a parent. Only on allocation failure. → small
+- ItemView: a bind pass interrupted by user code defers the delegate rows' reorder (Tab order) by one pass, and a reorder in round 2 costs one more cached relayout. → small
+- TreeView: each model insert or remove costs O(the parent's shown subtree + the later rows), so streaming n children one at a time into a large expanded node is O(n x rows). Batch inserts (documented in tree_view.hpp). An incremental row index would fix it. → if a host needs it (2c/2d file browsers)
+- Two wording nits in Task 3 (the `KeyboardScroll` header comment and a scroll test comment). → small

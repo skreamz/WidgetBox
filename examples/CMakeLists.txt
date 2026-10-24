@@ -1,6 +1,6 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
 # The hello world is mobile-ready: wb_add_app builds it for the desktop, Android and iOS. The
-# others (theme switcher, editor shell, embedded) are desktop-only.
+# others (theme switcher, editor shell, data views, embedded) are desktop-only.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   _WB_INTERNAL_WARNINGS)
 if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -20,8 +20,14 @@ add_executable(widgetbox_editor_shell editor_shell/main.cpp)
 target_link_libraries(widgetbox_editor_shell PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_editor_shell)
 
+# The Layer 2b-1 virtualized views: a tree of 2000 files and a list of 100 000 rows with
+# multi-selection and a context menu, at the editor density.
+add_executable(widgetbox_data_views data_views/main.cpp)
+target_link_libraries(widgetbox_data_views PRIVATE widgetbox::sdl3)
+wb_set_warnings(widgetbox_data_views)
+
 if(WIDGETBOX_BUILD_TESTS)
-  foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell)
+  foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell data_views)
     add_test(NAME example_${_wb_ex}_smoke COMMAND widgetbox_${_wb_ex})
     set_tests_properties(example_${_wb_ex}_smoke PROPERTIES ENVIRONMENT
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3"

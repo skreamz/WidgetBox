@@ -213,7 +213,7 @@ tools/mobile/android_smoke.sh build-ci-android/widgetbox_mobile_smoke.apk org.wi
 ```
 
 - `hello` checks the first frame and that the process is still alive 5 s later. `WB_SMOKE_SCREENSHOT=<path>` also saves a screenshot.
-- `smoke` drives the smoke app through tap, keyboard (including Back to close it and a tap to bring it back), text, HOME and resume, rotation, and both Backs.
+- `smoke` drives the smoke app through tap, a swipe over its 10 000-row list (`list-scrolled` once it passes one row), keyboard (including Back to close it and a tap to bring it back), text, HOME and resume, rotation, and both Backs.
 - `ANDROID_SDK_ROOT` defaults to `$HOME/Android/Sdk` and must contain `platform-tools`, `emulator`, `cmdline-tools/latest` and the image `system-images;android-33;google_apis;x86_64`.
 
 **Emulator isolation (a hard rule for anything you add here).** Developers usually have their own emulators and phones attached. The smoke runs must never touch them:
@@ -243,15 +243,16 @@ tools/mobile/ios_smoke.sh <path>/widgetbox_mobile_smoke.app org.widgetbox.mobile
 simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator or a device before a release. Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
 
 1. **Tap:** tap "Tap" and look for `WB_SMOKE tap`.
-2. **Keyboard:** tap the text field below it. The keyboard appears (`keyboard=1`). Close it with the keyboard's own dismiss key, if it has one (`keyboard=0`), then tap the text field again (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
-3. **Rotation:** rotate to landscape. The layout follows, and a `size=` line with width greater than height appears with new `safe=` insets. Rotate back.
-4. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
+2. **Swipe:** swipe up over the list below the button. It scrolls, keeps scrolling briefly after a fast swipe (a fling), and `WB_SMOKE list-scrolled` appears. A tap on the list while it flings stops it without selecting a row.
+3. **Keyboard:** tap the text field below the list. The keyboard appears (`keyboard=1`). Close it with the keyboard's own dismiss key, if it has one (`keyboard=0`), then tap the text field again (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
+4. **Rotation:** rotate to landscape. The layout follows, and a `size=` line with width greater than height appears with new `safe=` insets. Rotate back.
+5. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
 
 ## 10. What Layer 4 adds
 
 Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 
-- gestures and momentum scrolling
+- gestures (momentum scrolling, the kinetic fling after a touch pan, is already in Layer 2b-1; overscroll bounce and touch long-press context menus are Layer 4)
 - per-widget safe-area insets and backgrounds that bleed under the notch
 - keyboard avoidance (scrolling the focused field above the keyboard) and IME polish (the caret rectangle and inline composition are already in Layer 1)
 - a launcher icon, store signing and store-ready packaging
