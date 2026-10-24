@@ -719,27 +719,35 @@ TEST_CASE("a relayout does not measure a Dropdown's items again until they chang
     f.ctx.setFontProvider(std::make_unique<CountingFont>(&n));
     f.ctx.update(0);
     CHECK(n == 200);
+    // Each step clears the Context's text cache, so n counts the Dropdown's own measure
+    // requests rather than only the ones the text cache misses.
     n = 0;
+    f.ctx.textCache().clear();
     f.col.add<wb::Label>("another");  // a window relayout
     f.ctx.update(0);
     CHECK(n == 0);
+    f.ctx.textCache().clear();
     f.dd.setPlaceholder("Pick one");
     f.ctx.update(0);
     CHECK(n == 200);
     n = 0;
+    f.ctx.textCache().clear();
     f.dd.setItems(names(3));
     f.ctx.update(0);
     CHECK(n == 3);
     n = 0;
+    f.ctx.textCache().clear();
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
     f.ctx.setTheme(th);
     f.ctx.update(0);
     CHECK(n == 3);  // a different theme
     n = 0;
+    f.ctx.textCache().clear();
     th->rule({"Label"}, {.fontSize = 20});  // the same theme, mutated
     f.ctx.update(0);
     CHECK(n == 3);
     n = 0;
+    f.ctx.textCache().clear();
     f.ctx.setUserScale(2);
     f.ctx.update(0);
     CHECK(n == 3);

@@ -143,6 +143,7 @@ Context::Context() : layoutFonts_(fonts_.get()), layoutFontsGeneration_(fonts_->
 
 void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
     discardPreparedFrame();  // its glyph atlases may die with the old provider
+    textCache_.clear();  // its runs may refer to the old provider's glyph atlases
     fonts_ = f ? std::move(f) : std::make_unique<MonoTestFont>();
     // Text measures differently. Recorded here: an address may be reused.
     layoutFonts_ = fonts_.get();

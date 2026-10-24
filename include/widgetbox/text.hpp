@@ -72,7 +72,7 @@ struct ShapedGlyph {
 ///
 /// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line
 /// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, font
-/// weight/style selection beyond family names, and a shaped-run cache.
+/// weight/style selection beyond family names.
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});

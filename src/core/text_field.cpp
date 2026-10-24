@@ -667,8 +667,9 @@ void TextField::paintContent(Painter& p) {
     const std::string& shown = empty ? placeholder_ : display;
     const Color col = empty ? partStyle(1).foreground : style().foreground;
     if (!shown.empty() && col.a > 0) {
-        const GlyphRun run = ctx->fonts().shape(shown, detail::fontFamilyOf(*this), style().fontSize, s, {});
-        p.glyphRun(run, origin, col);
+        const auto run =
+            ctx->textCache().shape(ctx->fonts(), shown, detail::fontFamilyOf(*this), style().fontSize, s, {});
+        p.glyphRun(*run, origin, col);
     }
     if (composing && col.a > 0 && s > 0) {
         // The preedit's underline: 1 unit (at least 1 px) along the bottom of the line, snapped

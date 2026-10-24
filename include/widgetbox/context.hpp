@@ -19,6 +19,7 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/text_cache.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -378,6 +379,10 @@ public:
     // its destructor.
     void setFontProvider(std::unique_ptr<FontProvider> f);
     FontProvider& fonts() { return *fonts_; }
+    // The shaped-text cache built-in widgets measure and shape through (with fonts()). It clears
+    // itself when the provider or its atlasGeneration() or fontsGeneration() changes, and
+    // setFontProvider clears it. A custom widget may use it the same way.
+    TextCache& textCache() { return textCache_; }
 
     // Paints the tree depth-first into the window's own DrawList (cleared first). The reference
     // stays valid until the next paintWindow of that window or its destruction. Does not lay out.
@@ -553,6 +558,7 @@ private:
     std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;
     std::unique_ptr<FontProvider> fonts_ = std::make_unique<MonoTestFont>();
+    TextCache textCache_;
     // The provider and fontsGeneration() the windows were last laid out with (layoutWindows
     // bumps every window's layout epoch when either changes).
     const FontProvider* layoutFonts_ = nullptr;
