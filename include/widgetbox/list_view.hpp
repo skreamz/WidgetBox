@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_view.hpp"
@@ -67,12 +68,31 @@ public:
         activated.connect(std::move(fn));
         return *this;
     }
+    // ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    ListView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
+    ListView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
+    ListView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
+    ListView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        ItemView::setDropFilter(std::move(filter));
+        return *this;
+    }
+    // Connects fn to dragStarting.
+    ListView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    ListView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     ItemKey keyAt(std::size_t index) const override { return index; }
     std::optional<std::size_t> indexOfKey(ItemKey key) const override;
     void bindItem(ViewItem& item, std::size_t index) override;
-    bool keysAreIndices() const override { return true; }
+    bool keysShiftWithRows() const override { return true; }
+    bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
 
 private:

@@ -1,19 +1,27 @@
-// Data views: the Layer 2b-1 virtualized views in one window, at the editor density
-// (themes::editorDark()).
+// Data views: an asset browser composed of the Layer 2b building blocks, at the editor density
+// (themes::editorDark()). Nothing in the library knows about assets: the example owns them.
 //
-// - A horizontal splitter with a TreeView on the left: a TreeStore "Project" of folders three
-//   levels deep (Project, modules, packages) holding 2000 files. Right and Left expand and
-//   collapse, a double click on a folder toggles it, and a double click (or Enter) on any item
-//   activates it.
-// - On the right a ListView of 100 000 StringListModel rows with multi-selection: click, Shift
-//   and Primary (Ctrl, or Cmd on Apple) clicks, the arrow keys, Home/End, PageUp/PageDown,
-//   type-ahead, the wheel and touch pans (with kinetic flings). Only the visible rows exist as
-//   widgets, however long the list.
-// - The list's context menu (a right click, the Menu key or Shift+F10 at the current row) holds
-//   Copy Name and Delete, bound to commands with shortcuts (Primary+C and Delete, scoped to the
-//   list). Delete removes the selected rows from the model.
-// - A status line shows the list's selection count and the last activated item.
+// - A horizontal splitter. On the left a folder TreeView (a TreeStore "Project" of folders
+//   three levels deep: Project, modules, packages). Right and Left expand and collapse, a double
+//   click on a folder toggles it, and a double click (or Enter) activates it. Folders drag:
+//   dropped between two folders they move there, dropped on a folder they move into it
+//   (TreeStore::move, which keeps their expansion and selection). Assets dropped on a folder
+//   move into it in the host's data; the status line counts the current folder's assets.
+// - In the middle a Toolbar (a Dropdown "Grid / Details" and a Slider for the cell size) over
+//   either a GridView or a TableView of 100 000 generated assets. Their 16 procedural 64x64
+//   thumbnails are colour textures (Context::createTexture, Icon::monochrome false). The table
+//   has Name, Type and Size columns: a click on a header sorts (Size by its byte count), a drag
+//   of a header edge resizes. The grid has marquee selection. Both drag their selected assets.
+// - On the right an "Inspector" Panel: a field that takes asset drags (it shows the asset's
+//   name) and files dropped from the OS (it shows their paths), and the current asset's details.
+//   Below it a ListView of 100 000 StringListModel rows with multi-selection and a
+//   context menu holding Copy Name and Delete, bound to commands with shortcuts (Primary+C and
+//   Delete, scoped to the list). Delete removes the selected rows from the model.
+// - A status line shows the list's selection count, the last activated item and how many
+//   assets the tree's current folder holds (directly).
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -29,20 +37,27 @@
 #include <widgetbox/backend.hpp>
 #include <widgetbox/command.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/drag_drop.hpp>
 #include <widgetbox/event.hpp>
 #include <widgetbox/geometry.hpp>
+#include <widgetbox/grid_view.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/item_selection.hpp>
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/menu.hpp>
 #include <widgetbox/splitter.hpp>
+#include <widgetbox/table_view.hpp>
+#include <widgetbox/text_field.hpp>
+#include <widgetbox/toolbar.hpp>
 #include <widgetbox/tree_view.hpp>
 #include <widgetbox/widgets.hpp>
 
 namespace {
 
 constexpr std::size_t kListRows = 100000;
-constexpr int kModules = 10, kPackages = 10, kFilesPerPackage = 20;  // 2000 files
+constexpr std::size_t kAssets = 100000;
+constexpr int kModules = 10, kPackages = 10;  // 100 package folders
+constexpr int kThumbs = 16, kThumbSize = 64;
 
 // "Item 000001" ... "Item 100000".
 std::vector<std::string> listRows() {
@@ -56,54 +71,301 @@ std::vector<std::string> listRows() {
     return rows;
 }
 
-// Project / Module m / package_p / file_f.cpp. Returns the "Project" item.
-wb::ItemKey fillProject(wb::TreeStore& store) {
+// Project / Module m / package_p. Returns the package folders.
+std::vector<wb::ItemKey> fillProject(wb::TreeStore& store) {
+    std::vector<wb::ItemKey> packages;
     const wb::ItemKey project = store.add(wb::kRootItem, "Project");
     for (int m = 1; m <= kModules; ++m) {
         const wb::ItemKey module = store.add(project, "Module " + std::to_string(m));
-        for (int p = 1; p <= kPackages; ++p) {
-            const wb::ItemKey package = store.add(module, "package_" + std::to_string(p));
-            for (int f = 1; f <= kFilesPerPackage; ++f)
-                store.add(package, "file_" + std::to_string(f) + ".cpp");
+        for (int p = 1; p <= kPackages; ++p)
+            packages.push_back(store.add(module, "package_" + std::to_string(p)));
+    }
+    return packages;
+}
+
+// The host's data: the library never sees these, only the model's texts and icons.
+struct Asset {
+    std::string name;
+    std::uint8_t type = 0;
+    std::uint64_t bytes = 0;
+    wb::ItemKey folder = wb::kRootItem;
+};
+
+constexpr std::array<const char*, 4> kTypeNames{"Texture", "Mesh", "Sound", "Material"};
+constexpr std::array<const char*, 4> kTypeExtensions{".png", ".mesh", ".ogg", ".mat"};
+
+// 100 000 assets spread over the package folders, with sizes from a fixed-seed LCG. The first
+// asset is large, so a sort by size moves another one to the top.
+std::vector<Asset> makeAssets(const std::vector<wb::ItemKey>& folders) {
+    std::vector<Asset> assets(kAssets);
+    std::uint32_t seed = 0x2b2u;
+    char buf[48];
+    for (std::size_t i = 0; i < kAssets; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        Asset& a = assets[i];
+        a.type = static_cast<std::uint8_t>((seed >> 8) % kTypeNames.size());
+        std::snprintf(buf, sizeof buf, "asset_%06zu%s", i + 1, kTypeExtensions[a.type]);
+        a.name = buf;
+        a.bytes = 512 + (seed >> 4) % 48'000'000u;
+        a.folder = folders[i % folders.size()];
+    }
+    assets[0].bytes = 47'000'000;
+    return assets;
+}
+
+std::string formatBytes(std::uint64_t bytes) {
+    char buf[32];
+    if (bytes < 1024) std::snprintf(buf, sizeof buf, "%llu B", static_cast<unsigned long long>(bytes));
+    else if (bytes < 1024 * 1024) std::snprintf(buf, sizeof buf, "%.1f KB", static_cast<double>(bytes) / 1024);
+    else std::snprintf(buf, sizeof buf, "%.1f MB", static_cast<double>(bytes) / (1024 * 1024));
+    return buf;
+}
+
+// 16 procedural thumbnails: a hue each, as a diagonal gradient, rings or a checkerboard.
+std::vector<wb::Icon> makeThumbnails(wb::Context& ctx) {
+    constexpr std::array<std::array<int, 3>, 8> kHues{{{230, 90, 80},
+                                                       {240, 170, 60},
+                                                       {220, 210, 80},
+                                                       {110, 200, 110},
+                                                       {70, 190, 200},
+                                                       {90, 130, 230},
+                                                       {160, 110, 220},
+                                                       {220, 110, 170}}};
+    std::vector<wb::Icon> icons;
+    std::vector<std::byte> px(static_cast<std::size_t>(kThumbSize * kThumbSize * 4));
+    for (int t = 0; t < kThumbs; ++t) {
+        const auto& hue = kHues[static_cast<std::size_t>(t % 8)];
+        for (int y = 0; y < kThumbSize; ++y)
+            for (int x = 0; x < kThumbSize; ++x) {
+                float f = 0;  // 0..1 brightness of the pattern
+                switch (t / 8 + (t % 3 == 2 ? 2 : 0)) {
+                    case 0: f = static_cast<float>(x + y) / (2 * kThumbSize); break;
+                    case 1: {
+                        const int dx = x - kThumbSize / 2, dy = y - kThumbSize / 2;
+                        f = ((dx * dx + dy * dy) / 64) % 2 ? 0.9f : 0.4f;
+                        break;
+                    }
+                    default: f = ((x / 8 + y / 8) % 2) ? 0.85f : 0.45f; break;
+                }
+                const std::size_t i = static_cast<std::size_t>((y * kThumbSize + x) * 4);
+                for (std::size_t c = 0; c < 3; ++c) {
+                    const float v = static_cast<float>(hue[c]) * (0.35f + 0.65f * f);
+                    px[i + c] = static_cast<std::byte>(std::clamp(static_cast<int>(v), 0, 255));
+                }
+                px[i + 3] = std::byte{255};
+            }
+        const wb::TextureId id = ctx.createTexture({kThumbSize, kThumbSize, wb::PixelFormat::RGBA8}, px);
+        icons.push_back(wb::Icon{id, {kThumbSize, kThumbSize}, {0, 0, 1, 1}, false});
+    }
+    return icons;
+}
+
+// The assets as a ListModel: column 0 the name (with the thumbnail), 1 the type, 2 the size.
+class AssetModel : public wb::ListModel {
+public:
+    AssetModel(std::shared_ptr<const std::vector<Asset>> assets, std::vector<wb::Icon> thumbs)
+        : assets_(std::move(assets)), thumbs_(std::move(thumbs)) {}
+    std::size_t rowCount() const override { return assets_->size(); }
+    std::string text(std::size_t row, std::size_t column) const override {
+        if (row >= assets_->size()) return {};
+        const Asset& a = (*assets_)[row];
+        switch (column) {
+            case 0: return a.name;
+            case 1: return kTypeNames[a.type];
+            case 2: return formatBytes(a.bytes);
+            default: return {};
         }
     }
-    return project;
-}
+    std::optional<wb::Icon> icon(std::size_t row, std::size_t column) const override {
+        if (column != 0 || row >= assets_->size() || thumbs_.empty()) return std::nullopt;
+        return thumbs_[row % thumbs_.size()];
+    }
+
+private:
+    std::shared_ptr<const std::vector<Asset>> assets_;
+    std::vector<wb::Icon> thumbs_;
+};
 
 }  // namespace
 
 int main() try {
-    wb::App app{"Data views", {1100, 720}};
+    wb::App app{"Data views", {1280, 760}};
     wb::Context& ctx = app.context();
     wb::Window& win = app.window();
     ctx.setTheme(wb::themes::editorDark());
 
     auto store = std::make_shared<wb::TreeStore>();
-    fillProject(*store);
+    const std::vector<wb::ItemKey> packages = fillProject(*store);
+    auto assets = std::make_shared<std::vector<Asset>>(makeAssets(packages));
+    auto assetModel = std::make_shared<AssetModel>(assets, makeThumbnails(ctx));
     auto rows = std::make_shared<wb::StringListModel>(listRows());
 
     auto& page = win.root().add<wb::Column>();
     auto& split = page.add<wb::Splitter>(wb::Orientation::Horizontal);
     split.layout().stretch = 1;
 
+    // The folders.
     auto& tree = split.add<wb::TreeView>();
     tree.setModel(store);
-    tree.layout().preferred.w = 300;
+    tree.layout().preferred.w = 260;
     tree.layout().minSize.w = 140;
 
-    auto& list = split.add<wb::ListView>();
+    // The assets: a toolbar over the grid or the table.
+    auto& browser = split.add<wb::Column>();
+    browser.layout().stretch = 1;
+    browser.layout().minSize.w = 320;
+    auto& toolbar = browser.add<wb::Toolbar>();
+    auto& viewChoice = toolbar.add<wb::Dropdown>(std::vector<std::string>{"Grid", "Details"});
+    viewChoice.setSelected(0).setTooltip("How the assets are shown");
+    auto& cellSize = toolbar.add<wb::Slider>(64, 192, 96);
+    cellSize.setStep(8).setTooltip("Thumbnail size");
+    cellSize.layout().preferred.w = 140;
+    cellSize.layout().crossAlign = wb::Align::Center;
+
+    auto& grid = browser.add<wb::GridView>();
+    grid.setModel(assetModel).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true);
+    grid.layout().stretch = 1;
+
+    auto& table = browser.add<wb::TableView>();
+    table.setModel(assetModel).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true);
+    table.addColumn({.title = "Name", .width = 220, .modelColumn = 0});
+    table.addColumn({.title = "Type", .width = 100, .modelColumn = 1});
+    table.addColumn({.title = "Size",
+                     .width = 100,
+                     .align = wb::Align::End,
+                     .modelColumn = 2,
+                     .less = [assets](std::size_t a, std::size_t b) {
+                         return (*assets)[a].bytes < (*assets)[b].bytes;
+                     }});
+    table.layout().stretch = 1;
+    table.setVisible(false);
+
+    viewChoice.onChange([&](int index) {
+        grid.setVisible(index == 0);
+        table.setVisible(index == 1);
+    });
+    cellSize.onChange([&](float v) { grid.setCellSize({v, v + 16}); });
+
+    // The inspector and the list.
+    auto& side = split.add<wb::Column>();
+    side.layout().preferred.w = 300;
+    side.layout().minSize.w = 200;
+    auto& inspector = side.add<wb::Panel>();
+    inspector.setSpacing(6);
+    inspector.add<wb::Label>("Inspector");
+    auto& field = inspector.add<wb::TextField>();
+    field.setPlaceholder("Drop an asset or files here");
+    auto& details = inspector.add<wb::Label>("No asset");
+    details.setTag("muted");
+
+    auto& list = side.add<wb::ListView>();
     list.setModel(rows).setSelectionMode(wb::SelectionMode::Multi);
     list.layout().stretch = 1;
-    list.layout().minSize.w = 200;
 
     auto& status = page.add<wb::Label>("");
     status.setTag("muted");
     std::string lastActivated = "(none)";
+    // The assets directly in a folder (a scan of the host's data).
+    auto assetsIn = [&](wb::ItemKey folder) {
+        return std::count_if(assets->begin(), assets->end(), [&](const Asset& a) { return a.folder == folder; });
+    };
     auto showStatus = [&] {
-        status.setText(std::to_string(list.selection().count()) + " selected | last activated: " +
-                       lastActivated);
+        std::string text = std::to_string(list.selection().count()) + " selected | last activated: " + lastActivated;
+        if (const std::optional<wb::ItemKey> f = tree.current()) {
+            const auto n = assetsIn(*f);
+            text += " | " + store->text(*f, 0) + ": " + std::to_string(n) + (n == 1 ? " asset" : " assets");
+        }
+        status.setText(text);
     };
     showStatus();
+
+    // The inspector's details follow the current asset of either view.
+    auto showAsset = [&](std::optional<wb::ItemKey> k) {
+        if (!k || *k >= assets->size()) {
+            details.setText("No asset");
+            return;
+        }
+        const Asset& a = (*assets)[*k];
+        details.setText(a.name + " | " + kTypeNames[a.type] + " | " + formatBytes(a.bytes) + " | in " +
+                        store->text(a.folder, 0));
+    };
+    grid.onCurrentChanged(showAsset);
+    table.onCurrentChanged(showAsset);
+
+    // An asset drag carries DraggedItems naming its view (the grid, or the table's body).
+    auto assetDrag = [&](const wb::DragEvent& e) -> const wb::DraggedItems* {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        if (!items || items->keys.empty() || !e.source) return nullptr;
+        const bool fromAssets = items->view == &grid || items->view == &table.body();
+        return fromAssets && items->view == e.source ? items : nullptr;
+    };
+
+    // The field: an asset drag shows the asset's name; files from the OS show their paths. While
+    // an OS drag is over it the files are not known yet (the OS names them at the drop), so it
+    // accepts an OS drag with no data, and refuses one that turns out to hold only text.
+    field.setDropHandler({
+        .over = [&](const wb::DragEvent& e) {
+            if (e.fromOs)
+                return e.data.formats().empty() || !e.data.files().empty() ? wb::DropAction::Copy
+                                                                           : wb::DropAction::Ignore;
+            return assetDrag(e) ? wb::DropAction::Copy : wb::DropAction::Ignore;
+        },
+        .drop = [&](const wb::DragEvent& e, wb::DropAction) {
+            if (e.fromOs) {
+                std::string paths;
+                for (const std::string& f : e.data.files()) paths += (paths.empty() ? "" : "; ") + f;
+                field.setText(paths);
+                return !paths.empty();
+            }
+            const wb::DraggedItems* items = assetDrag(e);
+            if (!items || items->keys.front() >= assets->size()) return false;
+            std::string text = (*assets)[items->keys.front()].name;
+            if (items->keys.size() > 1) text += " (+" + std::to_string(items->keys.size() - 1) + " more)";
+            field.setText(text);
+            return true;
+        },
+    });
+
+    // The tree takes its own folders (between folders or onto one) and assets dropped onto a
+    // folder. It refuses a folder dropped into its own subtree by itself.
+    tree.setDragEnabled(true).setDropEnabled(true);
+    tree.setDropFilter([&](const wb::DragEvent& e, const wb::DropPosition& pos) {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        if (items && e.source == &tree && items->view == &tree) return wb::DropAction::Move;
+        if (assetDrag(e) && pos.kind == wb::DropPosition::Kind::OnItem) return wb::DropAction::Move;
+        return wb::DropAction::Ignore;
+    });
+    tree.onDropped([&](const wb::DragEvent& e, const wb::DropPosition& pos, wb::DropAction) {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        if (!items) return;
+        if (items->view != &tree) {
+            // Assets: into the folder, in the host's data.
+            for (wb::ItemKey k : items->keys)
+                if (k < assets->size()) (*assets)[k].folder = pos.item;
+            details.setText("Moved " + std::to_string(items->keys.size()) + " assets to " + store->text(pos.item, 0));
+            showStatus();  // the current folder's count
+            return;
+        }
+        const std::vector<wb::ItemKey> keys = items->keys;  // a copy: the moves below run user code
+        auto dragged = [&](wb::ItemKey k) { return std::find(keys.begin(), keys.end(), k) != keys.end(); };
+        if (pos.kind == wb::DropPosition::Kind::OnItem) {
+            for (wb::ItemKey k : keys) store->move(k, pos.item, store->childCount(pos.item));
+            return;
+        }
+        // Between: before the first sibling at or after the index that is not being moved.
+        std::optional<wb::ItemKey> anchor;
+        for (std::size_t i = pos.index; i < store->childCount(pos.parent); ++i)
+            if (const wb::ItemKey c = store->child(pos.parent, i); !dragged(c)) {
+                anchor = c;
+                break;
+            }
+        for (wb::ItemKey k : keys) {
+            std::size_t at = anchor ? store->indexOf(*anchor) : store->childCount(pos.parent);
+            // move counts the index after the item left its old place.
+            if (anchor && store->parentOf(k) == pos.parent && store->indexOf(k) < at) --at;
+            store->move(k, pos.parent, at);
+        }
+    });
 
     // Commands: the list's context menu and its shortcuts share them. Enabled while the list
     // has a selection.
@@ -160,12 +422,17 @@ int main() try {
         lastActivated = store->text(k, 0);
         showStatus();
     });
+    tree.onCurrentChanged([&](std::optional<wb::ItemKey>) { showStatus(); });
 
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless
-    // frames through queued real input: a click on the tree's first row, Right to expand it and a
-    // double click on a child; a click and a Shift-click in the list, ten wheel notches,
-    // Primary+End, the Menu key and a click on Delete in the context menu, and a touch pan. A
-    // failed check returns 1.
+    // frames through queued real input: a click on the tree's first row, Right to expand it and
+    // a double click on a child; a click and a Shift-click in the list, ten wheel notches,
+    // Primary+End, the Menu key and a click on Delete in the context menu, and a touch pan; the
+    // Details view, a click on the Size header (sorts), a drag of the Name edge (widens), the
+    // Grid view, a marquee over the first cells, a drag of a cell onto the inspector's field,
+    // Escape in the middle of a second drag, an OS file drop on the field, a tree folder dragged
+    // between two others, and an asset dragged onto the current folder (its count in the status
+    // line goes up). A failed check returns 1.
     if (const char* smoke = SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS"); smoke && *smoke) {
         bool ok = true;
         auto check = [&ok](bool pass, const char* what) {
@@ -187,6 +454,16 @@ int main() try {
         auto click = [&](wb::Vec2 p, wb::Modifiers mods = {}) {
             pointer(wb::PointerAction::Down, p, wb::PointerType::Mouse, 0, mods);
             pointer(wb::PointerAction::Up, p, wb::PointerType::Mouse, 0, mods);
+        };
+        // A mouse drag: Down at `from`, three Moves to `to` (the first passes the drag
+        // threshold), and Up there unless `release` is false.
+        auto drag = [&](wb::Vec2 from, wb::Vec2 to, bool release = true) {
+            pointer(wb::PointerAction::Down, from);
+            for (int i = 1; i <= 3; ++i) {
+                const float t = static_cast<float>(i) / 3;
+                pointer(wb::PointerAction::Move, {from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t});
+            }
+            if (release) pointer(wb::PointerAction::Up, to);
         };
         auto sendKey = [&](wb::Key k, wb::Modifiers m = {}) {
             ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
@@ -276,6 +553,111 @@ int main() try {
         check(list.scrollOffset().y < before - 100, "a touch pan did not scroll the list");
         check(list.selection().empty(), "a touch pan selected a row");
         list.stopFling();
+
+        // The view choice: a click opens the Dropdown's list, Down moves focus to the chosen
+        // entry, Up or Down to the wanted one, and Enter chooses it.
+        auto chooseView = [&](int index) {
+            const int from = viewChoice.selected();
+            click(centreOf(viewChoice.bounds()));
+            sendKey(wb::Key::Down);
+            if (index != from) sendKey(index > from ? wb::Key::Down : wb::Key::Up);
+            sendKey(wb::Key::Enter);
+        };
+
+        // Details: the table replaces the grid.
+        chooseView(1);
+        check(viewChoice.selected() == 1 && table.visible() && !grid.visible() && table.body().count() == kAssets,
+              "choosing Details did not show the table");
+
+        // A click on the Size header sorts by size: the first row becomes the smallest asset.
+        std::uint64_t smallest = (*assets)[0].bytes;
+        for (const Asset& a : *assets) smallest = std::min(smallest, a.bytes);
+        auto firstRowBytes = [&] { return (*assets)[table.body().keyOfIndex(0).value_or(0)].bytes; };
+        check(firstRowBytes() != smallest, "the table's first row is already the smallest");
+        click(centreOf(table.header().sectionRect(2)));
+        check(table.sortColumn() == 2u && table.sortOrder() == wb::SortOrder::Ascending && firstRowBytes() == smallest,
+              "a click on the Size header did not sort the smallest asset first");
+
+        // A drag of the Name section's right edge widens the column by the pointer's travel.
+        const float nameWidth = table.column(0).width;
+        const wb::Rect nameSection = table.header().sectionRect(0);
+        const wb::Vec2 edge{nameSection.x + nameSection.w - 1, nameSection.y + nameSection.h / 2};
+        drag(edge, {edge.x + 60, edge.y});
+        check(nameWidth == 220 && table.column(0).width > nameWidth + 59 && table.column(0).width < nameWidth + 61,
+              "a drag of the Name edge did not widen the column by 60");
+
+        // Grid: the grid replaces the table.
+        chooseView(0);
+        ctx.update(0);
+        check(viewChoice.selected() == 0 && grid.visible() && !table.visible() && grid.columns() >= 3,
+              "choosing Grid did not show the grid with three or more columns");
+
+        // A marquee from the spacing between the first row's second and third cells to the
+        // second row's first cell selects the four cells it touches.
+        const std::size_t cols = grid.columns();
+        const wb::Rect c1 = grid.itemRect(1), c2 = grid.itemRect(2);
+        check(grid.selection().empty(), "the grid has a selection before the marquee");
+        drag({(c1.x + c1.w + c2.x) / 2, c1.y + 10}, centreOf(grid.itemRect(cols)));
+        check(grid.selection().count() == 4 && grid.isSelected(0) && grid.isSelected(1) && grid.isSelected(cols) &&
+                  grid.isSelected(cols + 1) && !grid.isSelected(2) && !ctx.dragActive(),
+              "a marquee over the first cells did not select the four it touches");
+
+        // A drag of a selected cell onto the inspector's field drops the four assets on it.
+        const wb::Vec2 fieldCentre = centreOf(field.bounds());
+        drag(centreOf(grid.itemRect(0)), fieldCentre);
+        const std::string dropped = (*assets)[0].name + " (+3 more)";
+        check(field.text() == dropped && !ctx.dragActive() && grid.selection().count() == 4,
+              "dragging the selected cells onto the inspector did not show the first asset's name");
+
+        // Escape in the middle of a second drag (of cell 2, over the field) cancels it: the
+        // release drops nothing.
+        click(centreOf(grid.itemRect(2)));
+        check(grid.selection().count() == 1 && grid.isSelected(2), "a click on cell 2 did not select it alone");
+        drag(centreOf(grid.itemRect(2)), fieldCentre, false);
+        const bool dragging = ctx.dragActive();
+        sendKey(wb::Key::Escape);
+        pointer(wb::PointerAction::Up, fieldCentre);
+        check(dragging && !ctx.dragActive() && field.text() == dropped, "Escape did not cancel the second drag");
+
+        // A file dropped from the OS on the field shows its path.
+        const wb::Vec2 osAt{fieldCentre.x * s, fieldCentre.y * s};
+        const std::string path = "/home/user/textures/brick.png";
+        for (const wb::OsDropEvent& e : {wb::OsDropEvent{wb::OsDropAction::Begin, osAt, {}},
+                                         wb::OsDropEvent{wb::OsDropAction::Move, osAt, {}},
+                                         wb::OsDropEvent{wb::OsDropAction::File, osAt, path},
+                                         wb::OsDropEvent{wb::OsDropAction::Complete, osAt, {}}}) {
+            ctx.queueEvent(win.id(), e);
+            ctx.update(0);
+        }
+        check(field.text() == path && !ctx.dragActive(), "an OS file drop on the field did not show its path");
+
+        // The tree: "Module 1" (expanded, selected and current) dragged into the top quarter of
+        // "Module 4"'s row lands between "Module 3" and "Module 4", keeping its expansion,
+        // selection and current row.
+        const std::size_t module4Row = 1 + 1 + kPackages + 2;  // Project, Module 1, its packages, Modules 2 and 3
+        check(project && module1 && store->child(*project, 2) != *module1 &&
+                  store->text(store->child(*project, 3), 0) == "Module 4" && tree.isSelected(*module1) &&
+                  tree.keyOfIndex(module4Row) == store->child(*project, 3),
+              "the tree is not as the folder drag expects");
+        const wb::Rect module4 = tree.itemRect(module4Row);
+        drag(centreOf(tree.itemRect(1)), {module4.x + module4.w / 2, module4.y + module4.h / 8});
+        check(project && module1 && store->child(*project, 2) == *module1 &&
+                  store->text(store->child(*project, 3), 0) == "Module 4" && tree.isExpanded(*module1) &&
+                  tree.isSelected(*module1) && tree.current() == module1 && tree.count() == 1u + kModules + kPackages,
+              "a folder dragged between two others did not move there keeping its expansion and selection");
+
+        // The grid's selected asset (cell 2) dragged onto the middle of the current folder's row
+        // ("Module 1", which holds no assets itself) moves it there: the status line counts it.
+        std::optional<std::size_t> module1Row;
+        for (std::size_t i = 0; i < tree.count() && !module1Row; ++i)
+            if (module1 && tree.keyOfIndex(i) == *module1) module1Row = i;
+        check(module1Row && grid.selection().count() == 1 && grid.isSelected(2) &&
+                  status.text().ends_with("Module 1: 0 assets"),
+              "the status line does not count the current folder's assets");
+        if (module1Row) drag(centreOf(grid.itemRect(2)), centreOf(tree.itemRect(*module1Row)));
+        check(module1 && (*assets)[2].folder == *module1 && status.text().ends_with("Module 1: 1 asset") &&
+                  !ctx.dragActive(),
+              "an asset dropped on the current folder did not move into it");
 
         if (!ok) return 1;
     }

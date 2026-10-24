@@ -71,6 +71,12 @@ public:
 
     Signal<ItemKey, std::size_t, std::size_t> childrenInserted;  // parent, first, count
     Signal<ItemKey, std::size_t, std::size_t> childrenRemoved;   // parent, first, count
+    // An item moved with its subtree: old parent, old index, new parent, new index (counted
+    // after the item left its old place). Emitted once, after the move. A view keeps the moved
+    // item's expansion and selection. Models that report a move as childrenRemoved then
+    // childrenInserted still work, but views treat it as a removal (the item's expansion and
+    // selection are forgotten) followed by an insertion.
+    Signal<ItemKey, std::size_t, ItemKey, std::size_t> childMoved;
     Signal<ItemKey> itemChanged;
     Signal<> reset;
 };
@@ -80,12 +86,16 @@ public:
 // the later siblings on the next query), and removing a subtree costs its size plus a shift of
 // the removed item's later siblings.
 //
-// Re-entrancy: handlers may mutate the store, including from childrenRemoved during move().
-// While move() is between its two signals the item is detached: contains() still holds,
-// parentOf() is kRootItem and indexOf() is 0; it may be removed, and a target removed or moved
-// into the item makes move() drop the item and return false. A handler that throws from that
-// childrenRemoved still gets the item attached at the target (no childrenInserted) before the
-// exception propagates. add() leaves the store unchanged if it throws before its signal.
+// Re-entrancy: every signal is emitted after its change completed, so handlers see a consistent
+// store and may mutate it (remove the item a childMoved reports, add siblings, move again). A
+// handler that throws leaves the change made (move(): the item at its new place). add() leaves
+// the store unchanged if it throws before its signal; move() allocates before it changes
+// anything, so an allocation failure leaves the item where it was.
+// Handler order: handlers run in connection order, and a handler that mutates the store emits
+// the nested signals before later handlers see the first one. A view (TreeView) keeps its rows
+// in step with the signals in the order it receives them, so connect the views to the store
+// before any handler that mutates it from a signal; otherwise a view may get the nested signal
+// (a childrenRemoved at the new place) while its rows still show the old one.
 //
 // Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
 // item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
@@ -99,8 +109,7 @@ public:
     void remove(ItemKey item);
     // Moves the item (with its subtree) under newParent at index (clamped, counted after the
     // item left its old place). False when newParent is the item or inside it, or either key is
-    // unknown. Emits childrenRemoved, then childrenInserted. While the first is emitted the item
-    // is detached (see Re-entrancy above).
+    // unknown. Emits childMoved once, after the move (nothing when the item is already there).
     bool move(ItemKey item, ItemKey newParent, std::size_t index);
     void setText(ItemKey item, std::string text);
     void setIcon(ItemKey item, std::optional<Icon> icon);
@@ -125,12 +134,10 @@ private:
         mutable std::size_t index = 0;
         // children[0, validPrefix) have a correct `index`.
         mutable std::size_t validPrefix = 0;
-        bool detached = false;  // taken out of its parent by move(), not yet re-attached
     };
     friend struct TestAccess;
 
-    bool isLive(ItemKey item) const;  // reaches the root without crossing a detached node
-    void eraseSubtree(ItemKey item);  // detaches if needed, then erases the nodes
+    void eraseSubtree(ItemKey item);  // detaches, then erases the nodes
 
     void attach(ItemKey item, ItemKey parent, std::size_t index);
     void detach(ItemKey item);

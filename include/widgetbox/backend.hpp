@@ -77,7 +77,8 @@ public:
 // platform swap); ignore unknown ids.
 class PlatformBackend {
 public:
-    enum class Cursor { Arrow, IBeam, Hand, ResizeH, ResizeV, Move };
+    // NotAllowed: a drag over no target (drag_drop.hpp).
+    enum class Cursor { Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed };
 
     virtual ~PlatformBackend() = default;
     virtual bool supportsMultipleWindows() const = 0;
@@ -110,6 +111,22 @@ public:
     // when it abandons a non-empty preedit; a throw is swallowed. An unknown window id must be
     // ignored. The default does nothing.
     virtual void clearComposition(WindowId) {}
+    // Optional window positions, which let a drag cross between windows of one Context
+    // (drag_drop.hpp). They share ONE global desktop space for every window: the platform's own
+    // global window coordinates (SDL: what SDL_GetWindowPosition returns, which are pixels on
+    // Windows and points on macOS), never per-window scaled units, so windows on displays of
+    // different scales line up. windowOrigin: the window's content top-left in that space.
+    // windowScale: that space's units per platform logical unit of the window (SDL: 1 / the
+    // window's logical factor), so a window-local point p in platform logical units (the units
+    // its pointer events carry) lies at origin + p * scale, and a desktop point d lies at
+    // (d - origin) / scale in it. windowAt: the window under a desktop point (the one the user
+    // sees on top, or the keyboard-focused one where windows overlap). windowOrigin and windowAt
+    // return nullopt for an unknown id or when the platform cannot tell; drags then stay in
+    // their window. A throw is treated as nullopt, and so is a windowScale that is not finite
+    // and positive. The defaults return nullopt, 1 and nullopt.
+    virtual std::optional<Vec2> windowOrigin(WindowId) { return std::nullopt; }
+    virtual float windowScale(WindowId) { return 1.0f; }
+    virtual std::optional<WindowId> windowAt(Vec2 /*desktop*/) { return std::nullopt; }
 };
 
 }  // namespace wb

@@ -578,3 +578,44 @@ TEST_CASE("mouse button clicks and modifiers are translated") {
   PointerEvent q = pointer(sdl3::translateEvent(e, lookup));
   CHECK_FALSE(q.mods.shift);
 }
+
+TEST_CASE("drop events become OsDropEvents") {
+  struct Case {
+    SDL_EventType type;
+    OsDropAction action;
+    const char* data;
+    std::string expected;
+  };
+  const Case cases[] = {
+      {SDL_EVENT_DROP_BEGIN, OsDropAction::Begin, nullptr, ""},
+      {SDL_EVENT_DROP_POSITION, OsDropAction::Move, nullptr, ""},
+      {SDL_EVENT_DROP_FILE, OsDropAction::File, "/tmp/a.png", "/tmp/a.png"},
+      {SDL_EVENT_DROP_TEXT, OsDropAction::Text, "hello", "hello"},
+      {SDL_EVENT_DROP_COMPLETE, OsDropAction::Complete, nullptr, ""},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(static_cast<int>(c.type));
+    SDL_Event e = ev(c.type);
+    e.drop.windowID = 3;
+    e.drop.x = 10;
+    e.drop.y = 20;
+    e.drop.data = c.data;
+    auto t = sdl3::translateEvent(e, lookup);
+    REQUIRE(t.has_value());
+    CHECK(t->window == WindowId{7});
+    const auto* d = std::get_if<OsDropEvent>(&t->event);
+    REQUIRE(d != nullptr);
+    CHECK(d->action == c.action);
+    CHECK(d->pos.x == 5.0f);  // scaled like a mouse position (factor 0.5)
+    CHECK(d->pos.y == 10.0f);
+    CHECK(d->data == c.expected);
+  }
+  // A drop on an unknown window is dropped.
+  SDL_Event e = ev(SDL_EVENT_DROP_FILE);
+  e.drop.windowID = 99;
+  e.drop.data = "x";
+  CHECK_FALSE(sdl3::translateEvent(e, lookup).has_value());
+  // windowID 0 is an app-level open request, not a drop on a window.
+  e.drop.windowID = 0;
+  CHECK_FALSE(sdl3::translateEvent(e, lookup).has_value());
+}

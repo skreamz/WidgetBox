@@ -1,0 +1,511 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/item_view.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+class TableView;
+
+// A table column's sort order.
+enum class SortOrder { Unsorted, Ascending, Descending };
+
+// Natural order, a strict weak order: ASCII letters compare case-insensitively, and runs of
+// digits compare by their numeric value (as strings: leading zeros stripped, the longer run
+// larger, then by bytes, so any length works without overflow); a string that runs out first
+// is smaller. Strings equal under these rules are ordered by their bytes, so only identical
+// strings are equivalent. "file2" < "file10", "File3" < "file4", "a01" < "a1".
+bool naturalLess(std::string_view a, std::string_view b);
+
+// One column of a TableView, in display order. Widths are layout units; a width below minWidth
+// (or not finite) counts as minWidth, and minWidth below 0 (or not finite) as 0. modelColumn is
+// the ListModel column the cells read (npos: the column's index when it is first added). `less`
+// orders two model rows for sorting (empty: the cells' texts). A `delegate` makes each row's
+// cell a widget: its `create` adds the widget to the row (item.add<T>(...)) and returns it, its
+// `bind` reads item.index() and item.key() and fills it (user code, run as ItemDelegate's).
+// Every field has a default, so designated initializers may name only some
+// (`{.title = "Name", .width = 200}`).
+struct TableColumn {
+    std::string title;
+    float width = 120, minWidth = 32;
+    bool resizable = true, sortable = true, visible = true;
+    Align align = Align::Start;
+    std::size_t modelColumn = static_cast<std::size_t>(-1);
+    std::function<bool(std::size_t, std::size_t)> less{};
+    ItemDelegate delegate{};
+};
+
+// The sticky header of a TableView: one section per visible column, drawn by the header itself
+// (no widget per column) and offset by the body's horizontal scroll. Only a TableView creates
+// it. typeName "TableHeader", Role::TableHeader, parts "section" and "sortArrow".
+//
+// Looks: the header's own style fills its bounds and draws a bottom line (border, borderWidth
+// thick). Each section is styled theme().resolve("TableHeader", tag(), state, "section"), where
+// state is the header's Disabled bit plus Hovered (the pointer over that section), Pressed (the
+// section pressed) and Checked (the sorted column); it fills the section, draws a right
+// separator (border, borderWidth wide) and the title, elided and aligned like the column, inside
+// its padding, in the section style's font (which also sets the header's height and the
+// title's width for fitColumn). The resolved section styles are cached per theme generation.
+//
+// Input (mouse, pen and touch, button 0): a press within kEdgeZone (kTouchEdgeZone for touch)
+// of a resizable section's right edge captures the pointer and resizes that column by the
+// pointer's travel from its displayed width, clamped at its min width, while it moves (a
+// stretched last column: widening sets its width and the edge follows; narrowing stores the
+// smaller width while the edge stays at the viewport); columnResized follows the release (or
+// the Cancel) when the stored width changed, or afterLayout() when the capture was dropped.
+// Each side of an edge's zone reaches at most a third into its section. A
+// double click on an edge fits the column (TableView::fitColumn). A press elsewhere on a section
+// presses it until the release. The cursor is ResizeH over an edge and while resizing, Arrow
+// elsewhere.
+//
+// Sorting and moving columns: a press on a section (outside an edge) that is released over the
+// same section without having dragged is a click: it sorts by that column (TableView's
+// Sorting). A mouse or pen press that then moves more than kDragThreshold (drag_drop.hpp)
+// horizontally drags the section: it follows the pointer (drawn last, Pressed) and the release
+// moves the column to where the section's centre is among the other visible sections' centres
+// (moveColumn, columnMoved); a Cancel drops it. Held within ScrollArea::kAutoScrollMargin of
+// the body's left or right edge (or past it), the drag scrolls the body horizontally (a 1/60 s
+// timer, ScrollArea::autoScroll) and the section stays under the pointer. Escape ends a press
+// or a column drag with no sort or move, and a resize back at the width it started from (no
+// columnResized), whatever has focus (the window asks the header's cancelPointerGesture while
+// it holds the pointer); the rest of the gesture is then ignored. Touch drags only after a long press: at the
+// first Move past kLongPressSlop from the Down, a finger held kLongPressSeconds
+// (Context::time() since the Down) drags, a quicker one is a swipe that neither drags nor sorts
+// but pans the body horizontally, following the finger from the Down as a touch pan in the body
+// does (no fling). The sorted column's section has
+// the Checked state and a chevron (part "sortArrow", its foreground) at its right, pointing up
+// for Ascending and down for Descending.
+class TableHeader : public Widget {
+public:
+    static constexpr float kEdgeZone = 4, kTouchEdgeZone = 12;
+
+    class Passkey {
+        Passkey() = default;
+        friend class TableView;
+    };
+    TableHeader(Passkey, TableView& table);
+    ~TableHeader() override;
+
+    // Column `displayIndex`'s section (an index into the columns, which are in display order)
+    // in window units, after the body's horizontal scroll, as of the last layout. Empty for a
+    // hidden or missing column.
+    Rect sectionRect(std::size_t displayIndex) const;
+
+    std::string_view typeName() const override { return "TableHeader"; }
+    Role role() const override { return Role::TableHeader; }
+    Size measure(Size available) override;
+    void paint(Painter& p) override;
+    bool handleEvent(const Event& e) override;
+    PlatformBackend::Cursor cursor() const override;
+
+protected:
+    std::span<const std::string_view> styleParts() const override;
+    void afterLayout() override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    void hoverWithinChanged(bool inside) override;
+
+private:
+    friend class TableView;
+    // A section's style for a state (cached per theme and generation).
+    const Style& sectionStyle(std::uint8_t state) const;
+    // The column whose resize edge holds p for that pointer type, or npos.
+    std::size_t edgeAt(Vec2 p, PointerType type) const;
+    // The column whose section holds p, or npos.
+    std::size_t sectionAt(Vec2 p) const;
+    void setHover(std::size_t section, std::size_t edge);
+    // Ends a resize; emits columnResized when the width changed (user code).
+    void endResize();
+    // Where a section dragged by dx lands: the display index for moveColumn (`from` when it
+    // stays).
+    std::size_t dropIndex(std::size_t from, float dx) const;
+    // A column drag's travel: the pointer's from the press plus the body's horizontal scroll
+    // since then (the sections move with it).
+    float dragTravel(float pointerX) const;
+    // Escape during a press, a column drag or a resize: the press ends with no sort or move, a
+    // resize restores the width it started from (no columnResized). Runs no user code.
+    void cancelGesture();
+    bool cancelPointerGesture() override;
+    // A column drag held within ScrollArea::kAutoScrollMargin of the body's left or right edge
+    // (or past it) scrolls the body horizontally from a 1/60 s Context timer.
+    void armAutoScroll();
+    void stopAutoScroll();
+    void autoScrollStep();
+
+    TableView* table_;
+    struct Resize {
+        std::uint64_t column = 0;  // the column's id (TableView::ids_)
+        PointerType type = PointerType::Mouse;
+        std::uint64_t id = 0;
+        float start = 0;    // the pointer's x at the press
+        float width0 = 0;   // the column's displayed width then (the drag starts from it)
+        float stored0 = 0;  // its stored width then (columnResized when it changed)
+    };
+    std::optional<Resize> resize_;
+    struct Press {
+        std::uint64_t column = 0;  // the column's id
+        PointerType type = PointerType::Mouse;
+        std::uint64_t id = 0;
+        Vec2 start;         // the Down's position
+        double time = 0;    // the Down's Context::time()
+        float dx = 0;       // the drag's horizontal travel
+        bool dragging = false;
+        bool swiped = false;  // a quick touch swipe: neither a drag nor a click; it pans the body
+        float panX0 = 0;      // the body's horizontal offset when the swipe started
+        float scrollX0 = 0;   // the body's horizontal offset at the press (a drag's travel)
+        float lastX = 0;      // the pointer's last x (the auto-scroll's point)
+    };
+    std::optional<Press> press_;
+    std::optional<std::uint64_t> emitPending_;  // columnResized in afterLayout (a dropped capture), by id
+    Context* timerCtx_ = nullptr;
+    TimerId timer_{};
+    double lastStep_ = 0;
+    std::size_t hoverSection_ = npos, hoverEdge_ = npos;
+    struct SectionCache {
+        const Theme* theme = nullptr;
+        std::uint64_t generation = 0;
+        std::string tag;
+        std::array<std::optional<Style>, 32> styles;
+    };
+    mutable SectionCache cache_;
+};
+
+// The rows of a TableView: an ItemView scrolling both ways, with one ViewItem::Cell per visible
+// column on every row. Only a TableView creates it. typeName "TableBody", Role::TableView, rows
+// "TableRow". Keys are model rows. Its content is as wide as the visible columns (at least the
+// viewport) and count() rows tall; a horizontal scroll repaints the header in step.
+class TableBody : public ItemView {
+public:
+    class Passkey {
+        Passkey() = default;
+        friend class TableView;
+    };
+    TableBody(Passkey, TableView& table);
+
+    ListModel* model() const { return model_.get(); }
+
+    std::string_view typeName() const override { return "TableBody"; }
+    Role role() const override { return Role::TableView; }
+
+    // Widget::setTooltip, returning this type for fluent chains.
+    TableBody& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    // Connects fn to scrolled.
+    TableBody& onScrolled(std::function<void(Vec2)> fn) {
+        scrolled.connect(std::move(fn));
+        return *this;
+    }
+    // ItemView's setters and helpers, returning this type for fluent chains. A row delegate
+    // (setDelegate with a create) takes precedence over the cells: its content is drawn and
+    // placed instead, and the columns' delegates make no widgets while it is set.
+    TableBody& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
+    TableBody& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
+    TableBody& clearSelection() { ItemView::clearSelection(); return *this; }
+    TableBody& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
+    TableBody& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
+    TableBody& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    // ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    TableBody& setKeyboardScroll(KeyboardScroll mode) {
+        ScrollArea::setKeyboardScroll(mode);
+        return *this;
+    }
+    TableBody& setDirections(bool horizontal, bool vertical) {
+        ScrollArea::setDirections(horizontal, vertical);
+        return *this;
+    }
+    // Connects fn to selectionChanged.
+    TableBody& onSelectionChanged(std::function<void()> fn) {
+        selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to currentChanged.
+    TableBody& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to activated.
+    TableBody& onActivated(std::function<void(ItemKey)> fn) {
+        activated.connect(std::move(fn));
+        return *this;
+    }
+    // ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    TableBody& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
+    TableBody& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
+    TableBody& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
+    TableBody& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        ItemView::setDropFilter(std::move(filter));
+        return *this;
+    }
+    // Connects fn to dragStarting.
+    TableBody& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    TableBody& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
+
+protected:
+    // Model rows in view order: the sort permutation (identity while unsorted).
+    ItemKey keyAt(std::size_t index) const override;
+    std::optional<std::size_t> indexOfKey(ItemKey key) const override;
+    void bindItem(ViewItem& item, std::size_t index) override;
+    bool keysShiftWithRows() const override { return !sorted_; }
+    bool contiguousKeys() const override { return !sorted_; }
+    // The first visible column's text.
+    std::string itemText(std::size_t index) override;
+    Size contentExtent(Size viewport) const override;
+    void placeContent(Rect contentBox) override;
+    // True with a row delegate or a column delegate: Tab walks the cell widgets row by row.
+    bool itemsHoldWidgets() const override;
+    // While sorted and with no drop filter set, the default filter's own-row reorders (Between
+    // positions of this table's own items) are refused: the sort would put the rows back.
+    // OnItem positions, and every position a filter answers, are not refused.
+    bool refusesDrop(const DragEvent& e, const DropPosition& position) const override;
+
+private:
+    friend class TableView;
+    friend class TableHeader;
+    // A touch swipe on the header pans the body horizontally to x (a user scroll).
+    void headerPan(float x);
+    // The row's widget for a column id (null when it has none).
+    Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
+    void setModel(std::shared_ptr<ListModel> model);
+    // The model's handlers: plain item bookkeeping while unsorted; while sorted, the keys shift
+    // (shiftKeys), the rows sort again and itemsReordered announces.
+    void modelInserted(std::size_t first, std::size_t n);
+    void modelRemoved(std::size_t first, std::size_t n);
+    void modelChanged(std::size_t first, std::size_t n);
+    void modelReset();
+    // Sorts the rows by the table's sort (reading the model or the comparator: user code, under
+    // a dispatch scope) and applies the permutation with itemsReordered. Does nothing more when
+    // a model change inside that user code sorted again already.
+    void sortRows();
+    // Back to model order (itemsReordered); no user code.
+    void unsortRows();
+    // The columns changed which cells a row has (shown, hidden, moved, replaced): every bound
+    // row binds again.
+    void columnsRestructured();
+    // Removes every cell widget (the columns were replaced).
+    void dropCellWidgets();
+
+    TableView* table_;
+    std::shared_ptr<ListModel> model_;
+    ScopedConnection inserted_, removed_, changed_, reset_;
+    // The sort permutation: view index -> model row, and its inverse (both empty: identity).
+    std::vector<std::size_t> order_, inverse_;
+    bool sorted_ = false;
+    std::size_t rows_ = 0;         // the model's rows, as of its last signal
+    std::uint64_t modelGen_ = 0;   // bumped by every model signal and setModel
+    float lastScrollX_ = 0;
+    // The delegate widgets of each row, by column id; kept while their column is hidden.
+    struct CellWidget {
+        std::uint64_t column = 0;
+        Widget* widget = nullptr;
+        ScopedConnection gone;
+    };
+    struct RowWidgets {
+        std::vector<std::unique_ptr<CellWidget>> cells;
+        ScopedConnection gone;
+    };
+    std::unordered_map<const ViewItem*, RowWidgets> cellWidgets_;
+};
+
+// A table: a sticky TableHeader above a virtualized TableBody (siblings, placed with
+// arrangeCached), showing a ListModel's rows with one cell per visible column. typeName
+// "TableView", Role::Generic. The view keeps its model alive.
+//
+// Columns (TableColumn) are in display order. The visible ones are laid side by side from the
+// content's left edge, each at its width (never below its min width). With
+// setStretchLastColumn(true) (the default) the last visible column widens to fill the viewport
+// when the columns are narrower; the content is then at least the viewport, and wider columns
+// scroll horizontally with the header in step. A cell shows the model's text and icon of its
+// column's modelColumn for the row, or the column delegate's widget.
+//
+// Sorting: a click on a sortable column's section (while setSortingEnabled(true), the default)
+// sorts by it: a new column starts Ascending, then it alternates Descending and Ascending;
+// setSort sorts programmatically (any column), and SortOrder::Unsorted restores model order.
+// Without a comparator the column's model texts are read once per row and ordered with
+// naturalLess; a column's `less` orders model rows instead (no text read; it must not change
+// the model or the view). Ties keep model order (a stable sort). Keys stay model rows, so the
+// selection, the current row and a pending scrollToIndex follow their data; a sort emits
+// neither selectionChanged nor currentChanged and keeps the scroll offset. While sorted, every
+// model change sorts again in full (O(n log n)): inserted rows land in sorted position, and a
+// reset keeps the sort column (the new rows are sorted). The sort follows its column through
+// moves and hides; setColumns drops it (model order; sortChanged(the old index, Unsorted)).
+// Sorting runs in handlers and setSort, never in layout.
+//
+// Signals, emitted from handlers and setters (never from layout): columnResized(column) when a
+// column's width changed by setColumnWidth, fitColumn, or a header resize (once, at its
+// release); columnMoved(from, to) by moveColumn or a header section drag (at its release);
+// sortChanged(column, order) by setSort, setColumns or a header click, after the rows were
+// sorted, with the sorted column's display index as it is then (Unsorted: the column that was
+// sorted). The
+// selection API is the body's (body() gives the rest of ItemView).
+class TableView : public Widget {
+public:
+    TableView();
+
+    // Shows `model` (null clears), reading its rowCount() once; its signals keep the view in
+    // step from then on.
+    TableView& setModel(std::shared_ptr<ListModel> model);
+    ListModel* model() const;
+
+    // Replaces the columns (their delegate widgets go). A modelColumn left npos becomes the
+    // column's index.
+    TableView& setColumns(std::vector<TableColumn> columns);
+    // Appends a column (modelColumn npos: its index).
+    TableView& addColumn(TableColumn column);
+    std::size_t columnCount() const { return columns_.size(); }
+    // Throws std::out_of_range past columnCount().
+    const TableColumn& column(std::size_t index) const { return columns_.at(index); }
+    // Clamped to the column's min width. Out of range: ignored.
+    TableView& setColumnWidth(std::size_t index, float width);
+    TableView& setColumnVisible(std::size_t index, bool visible);
+    // Moves column `from` to display index `to` (clamped to the last); out of range: ignored.
+    TableView& moveColumn(std::size_t from, std::size_t to);
+    // Sets the column's width to fit its title and the column's cells in the rows materialised
+    // now (the model's text and icon for the row, or the row's widget's measure), plus the
+    // section padding. Reads the model (user code) for those rows.
+    TableView& fitColumn(std::size_t index);
+    TableView& setStretchLastColumn(bool on);
+    bool stretchLastColumn() const { return stretch_; }
+
+    // Sorts by column `column` (a display index) in `order`; Unsorted restores model order.
+    // Out of range, or no change: ignored. Emits sortChanged(column, order) after sorting (the
+    // column's index then); when user code run by the sort (the model's text, the comparator)
+    // changed the sort itself, that change is the one announced and this call emits nothing.
+    // Unsorted (any column, even out of range) drops a sort and emits sortChanged(the column
+    // that was sorted, Unsorted); nothing when there was no sort.
+    TableView& setSort(std::size_t column, SortOrder order);
+    // The sorted column's display index (none while unsorted).
+    std::optional<std::size_t> sortColumn() const;
+    SortOrder sortOrder() const { return sortOrder_; }
+    // Whether header clicks sort (setSort works either way). Default true.
+    TableView& setSortingEnabled(bool on);
+    bool sortingEnabled() const { return sortingEnabled_; }
+
+    TableHeader& header() { return *header_; }
+    const TableHeader& header() const { return *header_; }
+    TableBody& body() { return *body_; }
+    const TableBody& body() const { return *body_; }
+
+    // The body's selection API, returning this type for fluent chains.
+    TableView& setSelectionMode(SelectionMode mode) { body_->setSelectionMode(mode); return *this; }
+    TableView& setSelection(ItemSelection s) { body_->setSelection(std::move(s)); return *this; }
+    TableView& clearSelection() { body_->clearSelection(); return *this; }
+    // A view index (a sorted table's row order).
+    TableView& scrollToIndex(std::size_t index) { body_->scrollToIndex(index); return *this; }
+    const ItemSelection& selection() const { return body_->selection(); }
+    std::optional<ItemKey> current() const { return body_->current(); }
+    TableView& onSelectionChanged(std::function<void()> fn) {
+        body_->selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+    TableView& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
+        body_->currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    TableView& onActivated(std::function<void(ItemKey)> fn) {
+        body_->activated.connect(std::move(fn));
+        return *this;
+    }
+    // The body's drag and drop setters and helpers (ItemView), returning this type. The body
+    // is the drag's source and the drop's target: DraggedItems::view and DragEvent::source are
+    // &body(), never the TableView (compare a filter's source with &table.body()).
+    TableView& setDragEnabled(bool on) { body_->setDragEnabled(on); return *this; }
+    TableView& setDropEnabled(bool on) { body_->setDropEnabled(on); return *this; }
+    TableView& setDropOnItems(bool on) { body_->setDropOnItems(on); return *this; }
+    TableView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        body_->setDropFilter(std::move(filter));
+        return *this;
+    }
+    TableView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        body_->dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    TableView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        body_->dropped.connect(std::move(fn));
+        return *this;
+    }
+
+    Signal<std::size_t> columnResized;
+    Signal<std::size_t, std::size_t> columnMoved;
+    Signal<std::size_t, SortOrder> sortChanged;
+    // Connects fn to sortChanged.
+    TableView& onSortChanged(std::function<void(std::size_t, SortOrder)> fn) {
+        sortChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to columnResized.
+    TableView& onColumnResized(std::function<void(std::size_t)> fn) {
+        columnResized.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to columnMoved.
+    TableView& onColumnMoved(std::function<void(std::size_t, std::size_t)> fn) {
+        columnMoved.connect(std::move(fn));
+        return *this;
+    }
+    // Widget::setTooltip, returning this type for fluent chains.
+    TableView& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+
+    std::string_view typeName() const override { return "TableView"; }
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+
+private:
+    friend class TableHeader;
+    friend class TableBody;
+    // Lays the visible columns out for a viewport width (no user code).
+    void layoutColumns(float viewportW);
+    // Sets a column's width without a signal; returns whether it changed.
+    bool storeWidth(std::size_t index, float width);
+    // After a width change: lay out again, place the rows' cells.
+    void widthsChanged();
+    // After a change of the visible set or order.
+    void structureChanged();
+    // The sum of the visible columns' widths (no stretch).
+    float naturalWidth() const;
+    // Emits columnResized under a dispatch scope.
+    void emitResized(std::size_t index);
+    // The index of the column with that id (npos when it went).
+    std::size_t indexOfId(std::uint64_t id) const;
+    // Fills a new column's defaults (modelColumn, clamped widths) for display index `index`.
+    void normalize(TableColumn& c, std::size_t index) const;
+    // A header click on a section: sorts by it when it is sortable and sorting is enabled.
+    void clickSort(std::size_t index);
+    // Back to model order; emits sortChanged(the column that was sorted, Unsorted).
+    void dropSort();
+
+    std::vector<TableColumn> columns_;
+    std::vector<std::uint64_t> ids_;  // a column's identity, for its delegate widgets
+    std::uint64_t nextId_ = 1;
+    bool stretch_ = true;
+    bool sortingEnabled_ = true;
+    std::uint64_t sortId_ = 0;  // the sorted column's id (0: none)
+    SortOrder sortOrder_ = SortOrder::Unsorted;
+    float viewportW_ = 0;
+    // The visible columns (indices into columns_) and their laid-out x and widths.
+    std::vector<std::size_t> visible_;
+    std::vector<float> xs_, ws_;
+    TableHeader* header_;
+    TableBody* body_;
+};
+
+}  // namespace wb

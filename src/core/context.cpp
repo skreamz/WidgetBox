@@ -157,6 +157,8 @@ Context::~Context() {
     // Tear everything down while all members are alive; queued jobs are dropped unrun. The
     // backends are non-owning and may already be gone, so they are not called from here.
     tearingDown_ = true;
+    // A drag ends with no user code: its source and target die with the windows.
+    dropDragSilently();
     discardPreparedFrame();
     renderer_ = nullptr;
     platform_ = nullptr;
@@ -230,6 +232,13 @@ void Context::destroyWindowNow(Window& w) {
     discardPreparedFrame();  // its outputs point at this window's DrawList
     requestRedraw();
     DispatchGuard guard(*this);
+    // A drag in this window is cancelled (its hooks run while the window is still whole, but
+    // unregistered, so they cannot destroy it again).
+    try {
+        dragWindowGone(w);
+    } catch (...) {
+        deferError(std::current_exception());  // rethrown by the next update()
+    }
     if (owned->platformWindow_ && platform_) {
         try {
             platform_->destroyWindow(owned->id());
@@ -463,6 +472,7 @@ void Context::deferRemove(Widget& w) {
 // dangling pointer.
 void Context::forget(Widget& w) {
     if (w.pendingRemoval_) std::erase(pendingWidgets_, &w);
+    dragForget(w);
     if (w.window_) w.window_->onSubtreeUnavailable(w, true);
 }
 

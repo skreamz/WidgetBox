@@ -1,7 +1,6 @@
 #include "widgetbox/item_model.hpp"
 
 #include <algorithm>
-#include <exception>
 #include <stdexcept>
 #include <utility>
 
@@ -67,23 +66,12 @@ void TreeStore::attach(ItemKey item, ItemKey parent, std::size_t index) {
 
 void TreeStore::detach(ItemKey item) {
     Node& n = nodes_.at(item);
-    if (n.detached) return;
     const std::size_t idx = indexOf(item);
     Node& p = nodes_.at(n.parent);
     p.children.erase(p.children.begin() + static_cast<std::ptrdiff_t>(idx));
     p.validPrefix = std::min(p.validPrefix, idx);
     n.parent = kRootItem;
     n.index = 0;
-    n.detached = true;
-}
-
-bool TreeStore::isLive(ItemKey item) const {
-    for (ItemKey k = item;;) {
-        const Node& n = nodes_.at(k);
-        if (n.detached) return false;
-        if (n.parent == kRootItem) return true;
-        k = n.parent;
-    }
 }
 
 void TreeStore::eraseSubtree(ItemKey item) {
@@ -112,50 +100,34 @@ ItemKey TreeStore::add(ItemKey parent, std::string text, std::optional<Icon> ico
         nodes_.erase(id);
         throw;
     }
-    // A node added under a detached item is not in the visible tree: nothing to signal.
-    if (isLive(id)) childrenInserted.emit(parent, indexOf(id), 1);
+    childrenInserted.emit(parent, indexOf(id), 1);
     return id;
 }
 
 void TreeStore::remove(ItemKey item) {
     if (!contains(item)) return;
-    const bool live = isLive(item);
     const ItemKey parent = nodes_.at(item).parent;
-    const std::size_t idx = live ? indexOf(item) : 0;
+    const std::size_t idx = indexOf(item);
     eraseSubtree(item);
-    if (live) childrenRemoved.emit(parent, idx, 1);
+    childrenRemoved.emit(parent, idx, 1);
 }
 
 bool TreeStore::move(ItemKey item, ItemKey newParent, std::size_t index) {
-    if (!contains(item) || !nodes_.contains(newParent) || nodes_.at(item).detached) return false;
+    if (!contains(item) || !nodes_.contains(newParent)) return false;
     for (ItemKey a = newParent; a != kRootItem; a = nodes_.at(a).parent) {
         if (a == item) return false;
     }
-    if (newParent != kRootItem && !isLive(newParent)) return false;
     const ItemKey oldParent = nodes_.at(item).parent;
     const std::size_t oldIndex = indexOf(item);
+    // The only allocation, before anything changes: the insertion below cannot throw.
+    std::vector<ItemKey>& to = nodes_.at(newParent).children;
+    // Grown geometrically, so appending moves into one parent stay amortised O(1).
+    if (to.size() == to.capacity()) to.reserve(std::max<std::size_t>(4, to.size() * 2));
     detach(item);
-    std::exception_ptr err;
-    try {
-        childrenRemoved.emit(oldParent, oldIndex, 1);
-    } catch (...) {
-        err = std::current_exception();
-    }
-    // Handlers may have removed the item or the target, or moved the target into the item.
-    bool ok = nodes_.contains(item) && nodes_.at(item).detached && nodes_.contains(newParent);
-    for (ItemKey a = ok ? newParent : kRootItem; a != kRootItem; a = nodes_.at(a).parent) {
-        if (a == item) ok = false;
-    }
-    if (ok && newParent != kRootItem && !isLive(newParent)) ok = false;
-    if (!ok) {
-        if (nodes_.contains(item) && nodes_.at(item).detached) eraseSubtree(item);
-        if (err) std::rethrow_exception(err);
-        return false;
-    }
-    nodes_.at(item).detached = false;
     attach(item, newParent, index);
-    if (err) std::rethrow_exception(err);
-    childrenInserted.emit(newParent, indexOf(item), 1);
+    const std::size_t newIndex = indexOf(item);
+    if (newParent == oldParent && newIndex == oldIndex) return true;  // already there
+    childMoved.emit(oldParent, oldIndex, newParent, newIndex);
     return true;
 }
 
@@ -180,7 +152,6 @@ ItemKey TreeStore::parentOf(ItemKey item) const {
 std::size_t TreeStore::indexOf(ItemKey item) const {
     if (!contains(item)) return 0;
     const Node& n = nodes_.at(item);
-    if (n.detached) return 0;
     const Node& p = nodes_.at(n.parent);
     if (n.index >= p.validPrefix) {
         for (std::size_t i = p.validPrefix; i < p.children.size(); ++i) {

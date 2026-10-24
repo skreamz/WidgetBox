@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "test_support.hpp"
@@ -737,4 +740,222 @@ TEST_CASE("ItemView and ScrollArea setters chain as TreeView") {
     CHECK(tree.rowHeight() == 24);
     CHECK(tree.count() == 1);
     CHECK(tree.focusable());
+}
+
+TEST_CASE("a TreeStore move of a shown item keeps its expansion, selection and current row") {
+    Fixture f;
+    const ItemKey B1 = f.store->add(f.B, "B1");
+    f.store->add(B1, "B1a");
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    f.tree.expand(f.B);
+    f.tree.expand(B1);
+    REQUIRE(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B", "B1", "B1a"});
+    ItemSelection s;
+    s.add(f.A3, f.A3);
+    f.tree.setSelection(s);
+    REQUIRE(f.tree.setCurrent(f.A3));
+    f.selections = 0;
+    f.currents.clear();
+    f.log.clear();
+    REQUIRE(f.store->move(f.A3, B1, 0));
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "B", "B1", "A3", "A3a", "B1a"});
+    CHECK(f.tree.itemAt(5)->depth() == 2);
+    CHECK(f.tree.itemAt(6)->depth() == 3);
+    CHECK(f.tree.depthOf(f.A3a) == std::size_t{3});
+    CHECK(f.tree.parentOf(f.A3) == B1);
+    CHECK(f.tree.isExpanded(f.A3));
+    CHECK(f.tree.itemAt(5)->branch() == ViewItem::Branch::Expanded);
+    CHECK(f.ranges() == std::vector<ItemSelection::Range>{{f.A3, f.A3}});
+    CHECK(f.tree.itemAt(5)->selected());
+    CHECK(f.tree.current() == f.A3);
+    CHECK(f.tree.currentIndex() == std::size_t{5});
+    CHECK(f.tree.itemAt(5)->isCurrent());
+    CHECK(f.selections == 0);
+    CHECK(f.currents.empty());
+    CHECK(f.log.empty());  // no collapsed, no expanding
+    // The old parent's last child leaving drops its arrow.
+    REQUIRE(f.store->move(f.A1, f.B, 0));
+    REQUIRE(f.store->move(f.A2, f.B, 0));
+    CHECK(f.rows() == Rows{"A", "B", "A2", "A1", "B1", "A3", "A3a", "B1a"});
+    CHECK(f.tree.itemAt(0)->branch() == ViewItem::Branch::Leaf);
+    CHECK(f.tree.current() == f.A3);
+}
+
+TEST_CASE("a move within one parent reorders the rows") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    REQUIRE(f.tree.setCurrent(f.A1));
+    f.currents.clear();
+    REQUIRE(f.store->move(f.A1, f.A, 2));
+    CHECK(f.rows() == Rows{"A", "A2", "A3", "A3a", "A1", "B"});
+    CHECK(f.tree.current() == f.A1);
+    CHECK(f.tree.currentIndex() == std::size_t{4});
+    REQUIRE(f.store->move(f.A3, f.A, 0));
+    CHECK(f.rows() == Rows{"A", "A3", "A3a", "A2", "A1", "B"});
+    CHECK(f.tree.isExpanded(f.A3));
+    CHECK(f.tree.currentIndex() == std::size_t{4});
+    // Top-level items too.
+    REQUIRE(f.store->move(f.B, wb::kRootItem, 0));
+    CHECK(f.rows() == Rows{"B", "A", "A3", "A3a", "A2", "A1"});
+    CHECK(f.tree.currentIndex() == std::size_t{5});
+    CHECK(f.currents.empty());
+}
+
+TEST_CASE("moving an item under a collapsed parent hides its rows and keeps it expanded for later") {
+    Fixture f;
+    f.store->add(f.B, "B1");
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    ItemSelection s;
+    s.add(f.A3, f.A3);
+    f.tree.setSelection(s);
+    REQUIRE(f.tree.setCurrent(f.A3a));
+    f.selections = 0;
+    f.currents.clear();
+    f.log.clear();
+    REQUIRE(f.store->move(f.A3, f.B, 1));
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "B"});
+    CHECK(f.tree.current() == f.B);  // the new parent's row
+    CHECK(f.currents == Currents{f.B});
+    CHECK(f.selections == 0);
+    CHECK(f.tree.isSelected(f.A3));  // kept while hidden
+    CHECK(f.tree.isExpanded(f.A3));
+    CHECK_FALSE(f.tree.isExpanded(f.B));
+    CHECK(f.tree.itemAt(3)->branch() == ViewItem::Branch::Collapsed);
+    CHECK(f.log.empty());
+    f.tree.expand(f.B);
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "B", "B1", "A3", "A3a"});
+    CHECK(f.tree.itemAt(5)->selected());
+    CHECK(f.tree.itemAt(5)->branch() == ViewItem::Branch::Expanded);
+}
+
+TEST_CASE("moving a hidden item under an expanded parent shows its subtree") {
+    Fixture f;
+    const ItemKey B1 = f.store->add(f.B, "B1");
+    f.tree.expand(f.A3);  // not shown: remembered
+    f.tree.expand(f.B);
+    REQUIRE(f.rows() == Rows{"A", "B", "B1"});
+    REQUIRE(f.tree.setCurrent(B1));
+    f.currents.clear();
+    REQUIRE(f.store->move(f.A3, f.B, 0));
+    CHECK(f.rows() == Rows{"A", "B", "A3", "A3a", "B1"});
+    CHECK(f.tree.itemAt(2)->depth() == 1);
+    CHECK(f.tree.itemAt(3)->depth() == 2);
+    CHECK(f.tree.itemAt(0)->branch() == ViewItem::Branch::Collapsed);  // A keeps A1 and A2
+    CHECK(f.tree.currentIndex() == std::size_t{4});
+    CHECK(f.currents.empty());
+}
+
+TEST_CASE("a move to a parent above the item's old place shifts its depth and keeps its state") {
+    Fixture f;
+    const ItemKey B1 = f.store->add(f.B, "B1");
+    const ItemKey B1a = f.store->add(B1, "B1a");
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    f.tree.expand(f.B);
+    f.tree.expand(B1);
+    REQUIRE(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B", "B1", "B1a"});
+    ItemSelection s;
+    s.add(B1a, B1a);
+    f.tree.setSelection(s);
+    REQUIRE(f.tree.setCurrent(B1a));
+    f.selections = 0;
+    f.currents.clear();
+    // B1 (depth 1, row 6) under A3 (depth 1, row 3) at its first child: depth 2, before A3a.
+    REQUIRE(f.store->move(B1, f.A3, 0));
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "B1", "B1a", "A3a", "B"});
+    CHECK(f.tree.itemAt(4)->depth() == 2);
+    CHECK(f.tree.itemAt(5)->depth() == 3);
+    CHECK(f.tree.itemAt(6)->depth() == 2);
+    CHECK(f.tree.isExpanded(B1));
+    CHECK(f.tree.current() == B1a);
+    CHECK(f.tree.currentIndex() == std::size_t{5});
+    CHECK(f.tree.itemAt(5)->selected());
+    CHECK(f.selections == 0);
+    CHECK(f.currents.empty());
+    CHECK(f.tree.itemAt(7)->branch() == ViewItem::Branch::Leaf);  // B lost its only child
+}
+
+TEST_CASE("a Shift range after a tree move starts at the anchor's item") {
+    Fixture f;
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    REQUIRE(f.rows() == Rows{"A", "A1", "A2", "A3", "B"});
+    f.in.click(f.rowAt(1));  // A1: current and anchor
+    REQUIRE(f.tree.current() == f.A1);
+    REQUIRE(f.store->move(f.A1, f.A, 2));  // A, A2, A3, A1, B
+    REQUIRE(f.rows() == Rows{"A", "A2", "A3", "A1", "B"});
+    f.in.click(f.rowAt(4), wb::Modifiers{.shift = true});  // B
+    // From A1 (row 3) to B (row 4), not from row 1 (A2).
+    std::vector<ItemSelection::Range> want{{f.A1, f.A1}, {f.B, f.B}};
+    CHECK(f.ranges() == want);
+    CHECK_FALSE(f.tree.isSelected(f.A2));
+    CHECK_FALSE(f.tree.isSelected(f.A3));
+}
+
+namespace {
+
+// A host tree model that reports a move as a removal then an insertion (no childMoved).
+struct HostTree : wb::TreeModel {
+    std::unordered_map<ItemKey, std::vector<ItemKey>> kids;
+    std::unordered_map<ItemKey, std::string> names;
+    std::size_t childCount(ItemKey p) const override {
+        auto it = kids.find(p);
+        return it == kids.end() ? 0 : it->second.size();
+    }
+    ItemKey child(ItemKey p, std::size_t i) const override {
+        auto it = kids.find(p);
+        return it == kids.end() || i >= it->second.size() ? wb::kRootItem : it->second[i];
+    }
+    std::string text(ItemKey k, std::size_t) const override {
+        auto it = names.find(k);
+        return it == names.end() ? std::string() : it->second;
+    }
+    void move(ItemKey item, ItemKey from, ItemKey to, std::size_t index) {
+        auto& src = kids[from];
+        const auto i = static_cast<std::size_t>(std::find(src.begin(), src.end(), item) - src.begin());
+        src.erase(src.begin() + static_cast<std::ptrdiff_t>(i));
+        childrenRemoved.emit(from, i, 1);
+        auto& dst = kids[to];
+        dst.insert(dst.begin() + static_cast<std::ptrdiff_t>(index), item);
+        childrenInserted.emit(to, index, 1);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a host model emitting remove then insert keeps the 2b-1 behaviour") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    TreeView& tree = win.root().add<TreeView>();
+    auto m = std::make_shared<HostTree>();
+    // P (P1 (P1a)), Q (Q1)
+    m->kids[wb::kRootItem] = {1, 4};
+    m->kids[1] = {2};
+    m->kids[2] = {3};
+    m->kids[4] = {5};
+    m->names = {{1, "P"}, {2, "P1"}, {3, "P1a"}, {4, "Q"}, {5, "Q1"}};
+    tree.setRowHeight(20);
+    tree.setModel(m);
+    tree.expand(1);
+    tree.expand(2);
+    tree.expand(4);
+    ItemSelection s;
+    s.add(2, 2);
+    tree.setSelection(s);
+    REQUIRE(tree.setCurrent(2));
+    m->move(2, 1, 4, 1);
+    ctx.update(0);
+    std::vector<std::string> rows;
+    for (std::size_t i = 0; i < tree.count(); ++i) rows.push_back(tree.itemAt(i) ? tree.itemAt(i)->text() : "?");
+    CHECK(rows == Rows{"P", "Q", "Q1", "P1"});
+    // The removal forgot the moved item's expansion and selection; current moved off it.
+    CHECK_FALSE(tree.isExpanded(2));
+    CHECK(tree.selection().empty());
+    CHECK(tree.current() == ItemKey{4});
 }

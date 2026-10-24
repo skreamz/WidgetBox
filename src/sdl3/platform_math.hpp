@@ -31,6 +31,11 @@ inline SdlTextInputArea sdlTextInputArea(Rect logical, float cursorOffset, float
             static_cast<int>(std::lround(conv(cursorOffset)))};
 }
 
+// PlatformBackend::windowScale for a window whose logical factor (platform logical units per
+// SDL coordinate) is `factor`: SDL coordinates per platform logical unit, 1 for a factor that
+// is not finite and positive.
+inline float desktopScale(float factor) { return std::isfinite(factor) && factor > 0 ? 1.0f / factor : 1.0f; }
+
 // Platform-logical size of a window that is pw x ph physical pixels at `dpiScale`.
 inline Size logicalFromPixels(int pw, int ph, float dpiScale) {
   return Size{static_cast<float>(pw) / dpiScale, static_cast<float>(ph) / dpiScale};

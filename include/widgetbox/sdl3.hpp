@@ -64,7 +64,10 @@ struct Translated {
 // to its WindowInfo (nullopt: unknown window, the event is dropped). lookup(0) means "the window
 // that receives gamepad events". Returns nullopt for events with no mapping, for events of
 // unknown windows, and for mouse or touch events SDL synthesizes from touch, pen or mouse
-// (SDL_TOUCH_MOUSEID, SDL_PEN_MOUSEID, SDL_MOUSE_TOUCHID, SDL_PEN_TOUCHID).
+// (SDL_TOUCH_MOUSEID, SDL_PEN_MOUSEID, SDL_MOUSE_TOUCHID, SDL_PEN_TOUCHID). SDL's drop events
+// (BEGIN, POSITION, FILE, TEXT, COMPLETE) become OsDropEvents (Begin, Move, File, Text,
+// Complete) with positions scaled like mouse positions and a null data as ""; a drop event with
+// windowID 0 (an app-level open request, not a drop on a window) is not translated.
 std::optional<Translated> translateEvent(const SDL_Event& e,
                                          const std::function<std::optional<WindowInfo>(SDL_WindowID)>& lookup);
 Key keyFromSdl(SDL_Keycode k);
@@ -474,6 +477,18 @@ public:
     void setClipboardText(std::string_view text) override;
     std::string clipboardText() override;
     void setCursor(Cursor c) override;
+    // Window positions for drags between windows (backend.hpp), in SDL's global window
+    // coordinates: windowOrigin is SDL_GetWindowPosition as it is; windowScale is SDL
+    // coordinates per platform logical unit (1 / the window's cached factor), so windows on
+    // displays of different scales map through one space; windowAt is the mapped window,
+    // neither hidden nor minimized, whose SDL position and size hold the point, preferring the
+    // keyboard-focused one where several do (SDL cannot tell the stacking order). A hidden or
+    // minimized window has no origin either. On Wayland (SDL_GetCurrentVideoDriver() is
+    // "wayland") windowOrigin and windowAt return nullopt: clients get no global positions, so
+    // drags stay in their window. Unknown ids return nullopt (windowScale: 1).
+    std::optional<Vec2> windowOrigin(WindowId id) override;
+    float windowScale(WindowId id) override;
+    std::optional<WindowId> windowAt(Vec2 desktop) override;
 
 private:
     struct Entry {

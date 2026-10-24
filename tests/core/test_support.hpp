@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
+#include "widgetbox/tree_view.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -30,6 +32,8 @@ struct TestAccess {
     static std::size_t compactions(const Signal<A...>& s) { return s.block_->compactions; }
     static bool skipsTab(const Widget& w) { return w.skipsTab(); }
     static std::size_t renumbered(const TreeStore& t) { return t.renumbered_; }
+    // The rows TreeView's drop lookups have read (dropPlaceAt, refusesDrop).
+    static std::size_t dropRowReads(const TreeView& t) { return t.dropRowReads_; }
 };
 namespace test {
 // Reaches Widget's private state setter via `friend struct TestAccess`.
@@ -107,6 +111,12 @@ struct FakePlatform : PlatformBackend {
     };
     std::vector<TextArea> textAreas;  // every setTextInputArea call, in order
     std::vector<WindowId> clearedCompositions;  // every clearComposition call, in order
+    // Window positions in one desktop space and sizes in desktop units: windowOrigin answers
+    // from origins, windowScale from scales (desktop units per platform logical unit; 1 when
+    // absent), windowAt with the first window (by id) whose origin-and-size rect holds the point.
+    std::map<WindowId, Vec2> origins;
+    std::map<WindowId, Size> sizes;
+    std::map<WindowId, float> scales;
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
@@ -126,6 +136,22 @@ struct FakePlatform : PlatformBackend {
     void setTextInput(WindowId id, bool active) override { textInput.emplace_back(id, active); }
     void setTextInputArea(WindowId id, Rect r, float offset) override { textAreas.push_back({id, r, offset}); }
     void clearComposition(WindowId id) override { clearedCompositions.push_back(id); }
+    std::optional<Vec2> windowOrigin(WindowId id) override {
+        auto it = origins.find(id);
+        if (it == origins.end()) return std::nullopt;
+        return it->second;
+    }
+    float windowScale(WindowId id) override {
+        auto it = scales.find(id);
+        return it == scales.end() ? 1.0f : it->second;
+    }
+    std::optional<WindowId> windowAt(Vec2 p) override {
+        for (const auto& [id, o] : origins) {
+            auto s = sizes.find(id);
+            if (s != sizes.end() && Rect{o.x, o.y, s->second.w, s->second.h}.contains(p)) return id;
+        }
+        return std::nullopt;
+    }
 };
 }  // namespace test
 }  // namespace wb

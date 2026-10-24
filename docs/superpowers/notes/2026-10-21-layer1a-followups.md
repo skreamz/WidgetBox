@@ -173,7 +173,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small
 
 ## Layer 2a-1 follow-up dispositions
-Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones. 2b-1 Task 10 updated the two 2b rows in place and added the "From Layer 2a" items 2b-1 closed; the 2b-1 final fix wave added, last, its design-scope row.
+Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones. 2b-1 Task 10 updated the two 2b rows in place and added the "From Layer 2a" items 2b-1 closed; the 2b-1 final fix wave added, last, its design-scope row. 2b-2 Task 8 added 2b-2's design-scope row after it.
 
 | Item (source) | Where |
 |---|---|
@@ -215,6 +215,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | The Menu key and Shift+F10 in virtualized views (From Layer 2a) | Done in 2b-1 Task 8: an item view opens its context menu at the current row (`Widget::showContextMenuAt`); with no current row it declines and the window's fallback opens it below the view |
 | Uneven fluent `onX` signal helpers (From Layer 2a) | Done in 2b-1 Task 1: every public widget `Signal` has an `onName` helper returning the declaring class, re-declared by built-in subclasses (Toast, Splitter, Menu swept) |
 | Virtualization core, tree view (design 2b scope) | Done in 2b-1 Tasks 5-9 (`ItemView`, `ListView`, `TreeView`; models, selection, the second layout round) |
+| Table, thumbnail grid, drag and drop (design 2b scope) | Done in 2b-2 Tasks 2-7 (`TableView` with a sticky header and sortable, resizable, movable columns; `GridView` with marquee selection; the drag session, item views as sources and targets, drags between windows, files and text from the OS). Dragging out to other apps is not in Layer 2 (design section 6); a borderless OS preview window outside every window → 2c |
 
 ### 2a-1 final-review residuals (→ 2d, when the inspector adopts UndoStack)
 - A command removed from its registry while bound by an UndoBinding keeps its rewritten "Undo …" label; rebinding that removed command can stack the prefix. Restore the base label in the `removed` handler.
@@ -231,7 +232,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 - One throwing `finished` handler skips the other dialogs lost in the same `onSubtreeUnavailable` (input.cpp, the `modalLost` loop). Route the error through Context's deferred-error mechanism (`rethrowDeferred`) so every dialog is told. → done in 2b-1 Task 1
 - With a Dropdown list open above a Menu, focus can stay null: the routing fallback looks only at the topmost open popup. Needs a non-menu popup opened above a menu, which nothing in 2a does. → 2d (if form widgets are ever embedded in menus)
 - hoverWithinChanged can go stale after a same-window moveTo that keeps the hover inside the moved subtree (documented in widget.hpp). 2c drag-to-dock reparents panels under the pointer: have `reparent` recompute the two chains. → 2c (preflight)
-- childClipRect clips all of a widget's children alike, not one child at a time, so a 2b table's sticky header must be a sibling of a clipping viewport, not a child of it. → 2b-2 Task 1 (`TableView` = `TableHeader` + `TableBody`)
+- childClipRect clips all of a widget's children alike, not one child at a time, so a 2b table's sticky header must be a sibling of a clipping viewport, not a child of it. → done in 2b-2 Task 2 (`TableView` = `TableHeader` + `TableBody`, siblings placed with `arrangeCached`)
 - The Menu key and Shift+F10 open the context menu below the focused widget; a virtualized view, where one focused widget stands for many rows, should handle those keys itself and `showAt` the row's rect. → done in 2b-1 Task 8
 - Fluent signal helpers are uneven: Popup has `onClosed` and Dialog `onFinished`, but Toast `closed`, Splitter `sizesChanged` / `handleMoved` and Menu `aboutToOpen` / `navigateOut` have no `onX` helper. Decide and sweep once. → done in 2b-1 Task 1
 
@@ -259,15 +260,50 @@ Accepted behaviours (documented, not defects):
 Residuals (parked during 2b-1):
 - `Context::setDoubleClickInterval(0)` still counts Downs at the same instant (the prune keeps entries with `now - time > interval`). Use `>=` if 0 should disable counting. → done in the 2b-1 final fix wave (`>=`; 0 turns the window's counting off)
 - Click-count test gaps: pen keying, a mouse then a touch at the same spot (expects 1), touch and pen `mods` in the SDL3 translation, and mixed platform and window counting across a button change. → small
-- `TreeStore::move`: a `bad_alloc` while attaching leaves the item live but without a parent. Only on allocation failure. → small
+- `TreeStore::move`: a `bad_alloc` while attaching leaves the item live but without a parent. Only on allocation failure. → done in 2b-2 Task 1 (`move` allocates before it detaches, so a failure leaves the item where it was)
 - ItemView: a bind pass interrupted by user code defers the delegate rows' reorder (Tab order) by one pass, and a reorder in round 2 costs one more cached relayout. → small
 - TreeView: each model insert or remove costs O(the parent's shown subtree + the later rows), so streaming n children one at a time into a large expanded node is O(n x rows). Batch inserts (documented in tree_view.hpp). An incremental row index would fix it. → if a host needs it (2c/2d file browsers)
 - Two wording nits in Task 3 (the `KeyboardScroll` header comment and a scroll test comment). → small
 
 From the 2b-1 final review (structural, for 2b-2):
-- ItemView cannot be told "rows reordered, keys unchanged", and `keysAreIndices` ties two properties together (keys shift with rows; contiguous rows are contiguous keys). A sorted TableBody whose keys are model rows would either shift keys by view index or never shift them, and a re-sort can only be an `itemsReset`, which drops the selection and the current row. `itemsReordered` must also mark bound items stale and emit `currentChanged` only if the current key changed. Split the flag (`keysShiftWithRows()` with a protected `shiftKeys(first, delta)`, and `contiguousKeys()` for the Shift-range fast path) and add a protected `itemsReordered()` that keeps the selection and re-derives the current row, anchor and presses from their keys. → 2b-2 (plan)
-- A model move (`TreeStore::move`, or any remove plus insert) collapses, deselects and moves the current row off the moved item in TreeView, because `TreeModel` has no move signal and the removal forgets the subtree's expansion and selection. Add `TreeModel::childMoved` (old parent and index, new parent and index), emitted by `TreeStore::move`, and have TreeView splice the shown subtree without forgetting, keeping its selection and current key (sharing the `itemsReordered` primitive above). The removal side should leave ItemView's books with an empty removed-keys span (nothing forgotten); the fallback, if a move signal is not added, is for TreeView to remember expansion and selection across a remove-then-insert of the same key within one dispatch. Tree drag and drop depends on it. → 2b-2 (plan)
+- ItemView cannot be told "rows reordered, keys unchanged", and `keysAreIndices` ties two properties together (keys shift with rows; contiguous rows are contiguous keys). A sorted TableBody whose keys are model rows would either shift keys by view index or never shift them, and a re-sort can only be an `itemsReset`, which drops the selection and the current row. `itemsReordered` must also mark bound items stale and emit `currentChanged` only if the current key changed. Split the flag (`keysShiftWithRows()` with a protected `shiftKeys(first, delta)`, and `contiguousKeys()` for the Shift-range fast path) and add a protected `itemsReordered()` that keeps the selection and re-derives the current row, anchor and presses from their keys. → done in 2b-2 Task 1 (`keysShiftWithRows()`, `contiguousKeys()`, `shiftKeys`, `itemsReordered`, public `keyOfIndex`)
+- A model move (`TreeStore::move`, or any remove plus insert) collapses, deselects and moves the current row off the moved item in TreeView, because `TreeModel` has no move signal and the removal forgets the subtree's expansion and selection. Add `TreeModel::childMoved` (old parent and index, new parent and index), emitted by `TreeStore::move`, and have TreeView splice the shown subtree without forgetting, keeping its selection and current key (sharing the `itemsReordered` primitive above). The removal side should leave ItemView's books with an empty removed-keys span (nothing forgotten); the fallback, if a move signal is not added, is for TreeView to remember expansion and selection across a remove-then-insert of the same key within one dispatch. Tree drag and drop depends on it. → done in 2b-2 Task 1 (`TreeModel::childMoved`, emitted once by `TreeStore::move`; TreeView splices the shown subtree in all four cases)
 
 From the 2b-1 final re-review:
 - `ItemView::setDelegate` focuses the view first (blur/focus handlers run) and then continues without a gone or generation check; a handler that calls `setDelegate` again is overridden by the outer call. → small
 - No test covers a cross-window `moveTo` where a handler moves the new parent back into the old window and then checks `focusWithinChanged`. Low risk (focus is dropped first). → small
+
+## From Layer 2b-2
+
+Release notes (Task 8 carried them into the README):
+- `wb::Event` gained `OsDropEvent` (Task 7): code that `std::visit`s an `Event` exhaustively must handle it. Widgets never receive it (the drag session does).
+- `ItemView::keysAreIndices()` became `keysShiftWithRows()` and `contiguousKeys()`, with `shiftKeys` and `itemsReordered` for subclasses whose keys move independently of their rows, and a public `keyOfIndex` (Task 1).
+- `TreeStore::move` emits `TreeModel::childMoved` once instead of `childrenRemoved` then `childrenInserted` (Task 1).
+- `TableColumn`'s `less` and `delegate` have default member initializers (Task 8), so designated initializers may leave them out under Clang's `-Wmissing-designated-field-initializers`.
+
+Accepted behaviours (documented, not defects), from Task 7:
+- `sdl3::Platform::windowAt` cannot read SDL's window stacking order: where windows overlap it prefers the keyboard-focused one, otherwise the first by id, which may be the one behind.
+- ~~Window positions are each window's SDL position times its own factor, so across displays with different scales the "screen logical" space is not uniform; a cross-window drag between such displays may land a few units off.~~ Understated (the final review found it hundreds of units off on Windows per-monitor DPI) and fixed in the final-review wave: `windowOrigin` and `windowAt` use one global desktop space (SDL's global window coordinates) and `windowScale` gives each window's desktop units per logical unit; the session maps local offsets with the window's own scale. Done.
+- An OS drag is not cancelled by Escape (the OS owns it), carries no modifiers, sets no cursor and shows no preview. SDL drop events with `windowID` 0 (an app-level open request such as a file opened from the macOS Dock) are not translated.
+
+Accepted behaviours (documented, not defects), from Tasks 1-6:
+- A shifted current key emits `currentChanged(newKey)` once, as a ListView insert above the current row does, so a sorted table emits it when a row is inserted above the current one (Task 1).
+- A current row inside an item moved under a parent that is not shown moves as on a removal (to the nearest shown row), since `TreeModel` has no parent query (Task 1).
+- A model reset while sorted keeps the sort column and sorts the new rows (Task 3).
+- The grid's marquee works only in `SelectionMode::Multi`; Escape cancels it and restores the selection the press found (Task 4).
+- A drag auto-scrolls only the scroll area under the pointer; `~Context` ends a drag without calling `finished`; a quick touch swipe on a table header pans the body 1:1, without a fling (Task 5).
+- In `NoSelection` mode an item view drags the pressed row; a touch long press on an unselected row selects it first; while drops are enabled, an item view's own `DropHandler` is not asked; a drag start aborts when user code changes the rows meanwhile; the painted drop indicator can lag the rows until the next Move (the position a drop reports is always read again at the release) (Task 6).
+
+Residuals (parked during 2b-2):
+- A `DropHandler` on an item view with drops disabled whose `over` accepted and then refuses at a later Move gets no `leave` (`handlerTarget_` is reset at each `dragOver`), so a host-drawn indicator can stay until the drag ends. Call the handler's `leave` when an accepting over turns into a refusal. → small. Done in the final-review wave (I3).
+- Two long comment lines to reflow (`widget.hpp`, the `setDragSource` comment; `drag_drop.hpp`, "Starting"). → small. Done in the final-review wave (M11).
+
+Final review (fixed in the final-review wave): an active drag's `DraggedItems` keys follow model changes in the source view (a reset cancels the drag); one global desktop space for cross-window drags (`windowScale`); the `DropHandler` leave above; `TableView` forwards `setSelection`, `clearSelection`, `scrollToIndex`; Escape cancels a header column drag or resize and a grid marquee (on Escape a window asks the widgets holding its pointers `Widget::cancelPointerGesture()` before focus routing); Android Back and gamepad B cancel a drag; a sorted table's default filter refuses own-row reorders; a row drag of a drag-enabled item view wins over a drag-source ancestor (the session skips the ancestor; a touch Down stays unconsumed so outer scroll areas still pan); without window positions an Up or Cancel reported by another window cancels the drag; header drags auto-scroll the body; one place for the auto-scroll constants and edge test (`ScrollArea::kAutoScrollFrame`, `kAutoScrollMaxStep`, `nearAutoScrollEdge`); `DragOptions::finished` takes a `DragResult` (action, window, desktop point).
+
+Accepted limits after the final review:
+- A tree drag's keys drop items removed from the model only while their rows are shown: an item removed while hidden under a collapsed parent stays in `DraggedItems::keys` (TreeModel has no "contains" query). Hosts check their own data at the drop. → 2c, if a tree model grows a membership query
+- A drag whose keys all leave goes on with an empty `DraggedItems::keys` (the drop sees none) rather than cancelling; the drag's text stays the snapshot from its start (documented on `DraggedItems`).
+- Without window positions (Wayland, embedded hosts) a release another window reports cancels the drag (`finished` gets Ignore, `window` that window); the drag never targets it. Re-dock on Wayland needs the OS drag path or a dedicated mode. → 2c
+- Non-modifier keys (shortcuts, the context-menu key) still act during a drag; a Menu opened mid-drag takes no part in it, and Escape cancels the drag first (the menu stays open until the next Escape).
+- `DragResult::window` is the window whose area holds the end point; with a capturing platform and no window positions, a release over another window reports null (outside the origin) or the origin.
+- Per-window modality: a Dialog in one window refuses drops behind it, while another window without a modal still takes drops (as for ordinary input).

@@ -93,6 +93,9 @@ public:
     static constexpr float kFlingMinSpeed = 120, kFlingStopSpeed = 10, kFlingMaxSpeed = 8000;
     static constexpr double kFlingTimeConstant = 0.325, kFlingFrame = 1.0 / 60,
                             kFlingSampleWindow = 0.1;
+    static constexpr float kAutoScrollMargin = 24, kAutoScrollMaxSpeed = 1200;
+    // The auto-scroll steps' timer period, and the most time one step integrates (seconds).
+    static constexpr double kAutoScrollFrame = 1.0 / 60, kAutoScrollMaxStep = 0.1;
 
     ScrollArea() : BoxLayout(true) {}
     ~ScrollArea() override;
@@ -100,6 +103,21 @@ public:
     // Whether a kinetic fling is running. stopFling ends it, keeping the offset.
     bool flinging() const { return flingActive_; }
     void stopFling();
+
+    // Scrolls toward a window point near the viewport's edge, for a drag held there (a marquee,
+    // drag and drop), called once per frame with the elapsed time. Along each scrolling axis,
+    // a point within kAutoScrollMargin of an edge (or past it) scrolls toward that edge by
+    // kAutoScrollMaxSpeed * dtSeconds * min(1, depth / kAutoScrollMargin), where depth is
+    // kAutoScrollMargin minus the point's distance inside that edge (kAutoScrollMargin past the
+    // edge). When both edges are that near (a viewport under twice the margin), the deeper one
+    // wins. Returns whether the offset changed (clamped to the content as of the last layout);
+    // a change is a user scroll: it stops a fling and drops pending setScrollOffset and
+    // scrollToChild requests. Non-finite input, a dt <= 0 or an area never laid out do nothing.
+    // Runs no user code (scrolled follows after the layout pass).
+    bool autoScroll(Vec2 windowPoint, float dtSeconds);
+    // Whether a window point is within kAutoScrollMargin of the viewport's edge, or past it,
+    // along an axis this area scrolls (where autoScroll would move, short of the content's end).
+    bool nearAutoScrollEdge(Vec2 windowPoint) const;
 
     // Auto (default): focusable when it overflows with nothing focusable inside (as of the last
     // arrange). Always / Never override.
@@ -176,6 +194,15 @@ protected:
     // applies (clamped there against the content it measures), as a setScrollOffset request
     // would, but placing nothing now. A scrollToChild request still wins inside the arrange.
     void setArrangeOffset(Vec2 offset);
+    // Called by every user scroll (wheel, keys, a touch pan, a thumb drag or track click, a
+    // reveal, autoScroll) as it drops this area's pending requests, before the offset moves: a
+    // subclass drops its own pending scroll requests (an item view's scrollToIndex). It must run
+    // no user code.
+    virtual void userScrolled() {}
+    // A scroll by input or a reveal: stops a fling, drops pending setScrollOffset and
+    // scrollToChild requests (userScrolled), then moves to v (clamped). Returns whether the
+    // offset changed. Runs no user code (scrolled follows after the layout pass).
+    bool userScroll(Vec2 v);
 
 private:
     struct Bar {
@@ -195,8 +222,6 @@ private:
     // them again and asking for layout), and asks for the scrolled signal. Returns whether it
     // changed.
     bool applyOffset(Vec2 v);
-    // A scroll by input or a reveal: drops pending setScrollOffset and scrollToChild requests.
-    bool userScroll(Vec2 v);
     // Lays the children out in the content box at the current offset; bounds stay the viewport.
     void placeChildren();
     // The offset that reveals r (window layout units) in the viewport.

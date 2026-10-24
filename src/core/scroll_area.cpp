@@ -159,10 +159,38 @@ bool ScrollArea::applyOffset(Vec2 v) {
     return true;
 }
 
+bool ScrollArea::autoScroll(Vec2 p, float dt) {
+    if (!arranged_ || !(dt > 0) || !std::isfinite(dt) || !std::isfinite(p.x) || !std::isfinite(p.y)) return false;
+    const Rect b = bounds();
+    // The signed step along one axis: negative toward the start edge.
+    auto step = [&](float pos, float start, float len) {
+        constexpr float m = kAutoScrollMargin;
+        const float toStart = std::clamp(m - (pos - start), 0.f, m);
+        const float toEnd = std::clamp(m - (start + len - pos), 0.f, m);
+        if (toStart == toEnd) return 0.f;
+        const float depth = std::max(toStart, toEnd);
+        const float d = kAutoScrollMaxSpeed * dt * std::min(1.f, depth / m);
+        return toStart > toEnd ? -d : d;
+    };
+    Vec2 next = offset_;
+    if (horizontal_) next.x += step(p.x, b.x, b.w);
+    if (vertical_) next.y += step(p.y, b.y, b.h);
+    if (clampOffset(next) == offset_) return false;
+    return userScroll(next);
+}
+
+bool ScrollArea::nearAutoScrollEdge(Vec2 p) const {
+    const Rect b = bounds();
+    constexpr float m = kAutoScrollMargin;
+    return (vertical_ && (p.y < b.y + m || p.y > b.y + b.h - m)) ||
+           (horizontal_ && (p.x < b.x + m || p.x > b.x + b.w - m));
+}
+
 bool ScrollArea::userScroll(Vec2 v) {
     stopFling();
     clearRequest();
     pendingOffset_.reset();
+    userScrolled();
     return applyOffset(v);
 }
 

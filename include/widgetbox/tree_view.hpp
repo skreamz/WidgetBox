@@ -49,6 +49,17 @@ namespace wb {
 // the row now at its index, as in a list); the ids of removed items that were not shown cannot
 // be known, so a model that reuses ids may find one remembered as expanded, and keys of unshown
 // items put in the selection with setSelection stay selected after an ancestor's removal.
+// A move (TreeModel::childMoved, emitted by TreeStore::move) keeps the moved item's expansion
+// and selection (its descendants' too) and the current row on the same item: with both places
+// shown the subtree's rows move (depths updated); with only the old place shown they leave the
+// rows (a current row inside moves to the new parent's row when it is shown, else as a
+// removal) and show again, expanded as they were, when their new parent expands; with only the
+// new place shown the subtree is read as for an insert (with its remembered expansion). Both
+// parents' arrows follow. Only childMoved keeps them: a host model that reports a move as a
+// removal then an insertion gets the removal's behaviour (the moved item's expansion and
+// selection are forgotten, a current row inside moves as for a removal), and so does a
+// childMoved arriving while the view is reading the inserted children of either parent (an
+// expanding handler moving an item then), which the view handles as a removal then an insertion.
 // If an expanding handler changes the model while the subtree of inserted children is read,
 // the parent's shown subtree is read again whole: the selection inside it is dropped and a
 // current row inside it moves to the parent (at the root: as a reset). itemChanged rebinds
@@ -63,6 +74,9 @@ namespace wb {
 // the arrow toggles once per press); with Alt it expands or collapses the whole subtree. A
 // double click elsewhere on a parent toggles it (setExpandOnDoubleClick, default true) and
 // emits activated; on a leaf it only emits activated.
+//
+// Drag and drop (ItemView's; drops on items are on by default): positions name a parent and a
+// child index under it; a drop into a dragged item's own subtree is refused.
 class TreeView : public ItemView {
 public:
     static constexpr float kBranchSize = 12;
@@ -158,6 +172,24 @@ public:
         activated.connect(std::move(fn));
         return *this;
     }
+    // ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    TreeView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
+    TreeView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
+    TreeView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
+    TreeView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        ItemView::setDropFilter(std::move(filter));
+        return *this;
+    }
+    // Connects fn to dragStarting.
+    TreeView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    TreeView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     ItemKey keyAt(std::size_t index) const override;
@@ -170,6 +202,12 @@ protected:
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;
     void itemDoubleClicked(std::size_t index) override;
     std::string itemText(std::size_t index) override;
+    // Parents and child indices (ItemView's drag and drop): the line is indented to the depth
+    // of the place.
+    std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const override;
+    // A drop of this tree's items (or of another TreeView's over the same model) into a
+    // dragged item or its subtree.
+    bool refusesDrop(const DragEvent& e, const DropPosition& position) const override;
 
 private:
     enum class Kids : std::uint8_t { Unknown, No, Yes };
@@ -221,11 +259,15 @@ private:
 
     void onInserted(ItemKey parent, std::size_t first, std::size_t n);
     void onRemoved(ItemKey parent, std::size_t first, std::size_t n);
+    void onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParent, std::size_t newIndex);
+    // Whether `parent`'s children are shown (the root, or a shown, expanded item not being read);
+    // its row in `row` (npos for the root).
+    bool childrenShown(ItemKey parent, std::size_t& row) const;
     void onChanged(ItemKey key);
     void onReset();
 
     std::shared_ptr<TreeModel> model_;
-    ScopedConnection inserted_, removed_, changed_, reset_;
+    ScopedConnection inserted_, removed_, moved_, changed_, reset_;
     std::vector<Row> rows_;
     std::unordered_set<ItemKey> expanded_;
     // key -> row, valid for rows below validBelow_ (entries of later rows may be stale).
@@ -237,6 +279,30 @@ private:
     std::unordered_set<ItemKey> vanished_;  // opening_ items the model removed meanwhile
     std::optional<ItemKey> announced_;     // the item whose expanding is being emitted
     std::uint64_t epoch_ = 0;              // bumped by every change of the rows or the model
+    // Drop lookups, memoised by ItemView::rowsGeneration (no user code): the parent and child
+    // index of the last row asked (a nearby row of the same parent is found from it), the
+    // top-level count, and the dragged rows' merged subtree spans, sorted (per drag: its data,
+    // keys and generation).
+    struct PlaceMemo {
+        std::uint64_t gen;
+        std::size_t row;
+        ItemKey parent;
+        std::size_t index;
+    };
+    mutable std::optional<PlaceMemo> placeMemo_;
+    mutable std::optional<std::pair<std::uint64_t, std::size_t>> topMemo_;
+    struct RefuseMemo {
+        const DragData* data;
+        std::vector<ItemKey> keys;
+        std::uint64_t gen;
+        std::vector<std::pair<std::size_t, std::size_t>> spans;  // [first row, subtree end)
+    };
+    mutable std::optional<RefuseMemo> refuseMemo_;
+    mutable std::size_t dropRowReads_ = 0;  // rows read by the drop lookups (tests)
+    friend struct TestAccess;
+    // The parent and child index of the shown row.
+    std::pair<ItemKey, std::size_t> parentAndIndex(std::size_t row) const;
+    std::size_t topLevelCount() const;
     float indent_ = 16;
     bool expandOnDoubleClick_ = true;
 };

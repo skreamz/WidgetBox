@@ -177,8 +177,41 @@ TreeRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-
 TreeRow:hover { background: alpha($primary, 20%) }
 TreeRow:checked { background: alpha($primary, 40%) }
 TreeRow.inactive:checked { background: alpha($text-muted, 20%) }
+TableBody { background: $surface; focus-ring: none }
+TableRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
+TableRow:hover { background: alpha($primary, 20%) }
+TableRow:checked { background: alpha($primary, 40%) }
+TableRow.inactive:checked { background: alpha($text-muted, 20%) }
 TreeRow::branch { color: $text-muted }
 TreeRow::branch:hover { color: $text }
+// Table headers: a bottom line under the sections, each with a 1-unit right separator; the
+// sorted column's title in the text colour.
+TableHeader { background: $surface; color: $text-muted; border-color: $border; border-width: 1 }
+TableHeader::section { color: $text-muted; border-color: $border; border-width: 1; padding: $item-pad-y $item-pad-x }
+TableHeader::section:hover { background: alpha($primary, 20%) }
+TableHeader::section:pressed { background: mix($press-tint, $press-amount) }
+TableHeader::section:checked { color: $text }
+TableHeader::sortArrow { color: $text-muted }
+// Thumbnail grids: rounded cells on the view's padding, the current cell's ring inside it;
+// cells snap between looks like rows (pooled: no transition).
+GridView { background: $surface; focus-ring: none; padding: 8 }
+GridView::marquee { background: alpha($primary, 20%); border-color: $primary; border-width: 1 }
+GridCell { background: transparent; color: $text; radius: $radius-md; padding: 6; focus-ring: 2 -2 $focus-ring }
+GridCell:hover { background: alpha($primary, 20%) }
+GridCell:checked { background: alpha($primary, 40%) }
+GridCell.inactive:checked { background: alpha($text-muted, 20%) }
+// Drag and drop: the preview follows the pointer on a raised card; muted while nothing accepts
+// the drag.
+DragPreview {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $item-pad-y $item-pad-x; shadow: $elevation-2;
+}
+DragPreview.refused { color: $text-muted }
+// Item views' drop indicator: a 2-unit line between rows or cells, an item's outline.
+ListView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
+TreeView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
+GridView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
+TableBody::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

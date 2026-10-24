@@ -15,6 +15,12 @@ std::string_view fontFamilyOf(const Widget& w);
 // context.
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o);
 
+// As above, with the font (family, else the theme's token family, and size) of `font`
+// instead of the widget's style (a part's style: a table header's sections).
+Size measureText(const Widget& w, const Style& font, std::string_view text, const TextOptions& o);
+void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
+               const TextOptions& o, Align h = Align::Start);
+
 // Shapes and draws `text` in `box`, vertically centred and aligned horizontally by `h` (Fill
 // draws like Start). When the run overflows `box`, the glyphs are clipped to `box`.
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "widgetbox/command.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
@@ -29,8 +30,11 @@ class ItemView;
 //
 // Without a delegate's content it paints its background, then in its content box (after the
 // view's leading inset, the tree indent) the icon (kIconSize square, tinted with
-// style().foreground when monochrome) and the elided text. With content (ItemDelegate::create)
-// it paints only its background and places the content in that box with arrangeCached. The
+// style().foreground when monochrome) and the elided text (a Tile item, itemLayout(): the icon
+// fitted in the top square of its content box and the text centred below). With content (ItemDelegate::create)
+// it paints only its background and places the content in that box with arrangeCached. With
+// cells (setCells: a table row's columns) it paints each text cell in its own box and places
+// each cell widget there with arrangeCached, instead of the text and icon. The
 // view's current row draws its focus ring (style().focusRing) while the view has focus and its
 // window shows focus (Window::focusVisible).
 //
@@ -58,6 +62,12 @@ public:
     // with the "branch" part's foreground at the view's branch rect (ItemView::branchRect).
     enum class Branch { Leaf, Collapsed, Expanded };
     Branch branch() const { return branch_; }
+    // How the item lays out its text and icon, set by the view: Row (the icon, then the text,
+    // left to right) or Tile (a grid's cell: the icon fitted, keeping its aspect, in the top
+    // square of the content box, as wide as the cell less its padding, and the text centred
+    // below it on one elided line).
+    enum class Layout { Row, Tile };
+    Layout itemLayout() const { return itemLayout_; }
 
     // Filled by the view from its model before the delegate's bind. They repaint; they do not
     // lay out (the row's size is the view's).
@@ -67,6 +77,26 @@ public:
     const std::optional<Icon>& icon() const { return icon_; }
     // The delegate's widget (null without a delegate).
     Widget* content() const { return content_; }
+
+    // One column of a row with cells (a table's). `x` is relative to the row's left edge and
+    // `w` is the cell's width, in layout units; the cell's box is the row's height. A text cell
+    // shows its icon and its text, elided and aligned by `align` inside the box less the row's
+    // padding, clipped to the box. A cell with a widget (a child of the row, made by a column's
+    // delegate) shows only the widget, arranged in that inner box; a widget destroyed by user
+    // code leaves the cell empty.
+    struct Cell {
+        std::string text;
+        std::optional<Icon> icon;
+        float x = 0, w = 0;
+        Align align = Align::Start;
+        Widget* widget = nullptr;
+    };
+    // Replaces the cells (empty: none). A row with cells paints them instead of text() and
+    // icon(). A row delegate's content() takes precedence: with it the cells are neither
+    // painted nor their widgets arranged. Repaints; widgets whose cells moved are arranged in
+    // their new boxes at once (no layout pass).
+    ViewItem& setCells(std::vector<Cell> cells);
+    std::span<const Cell> cells() const { return cells_; }
 
     std::string_view typeName() const override { return type_; }
     Role role() const override { return Role::ViewItem; }
@@ -88,6 +118,13 @@ private:
     bool ringShows() const;
     // The content box after the view's leading inset.
     Rect innerBox(Rect r) const;
+    // Cell i's box in window units for the row rect r, and that box less the padding.
+    Rect cellBox(Rect r, const Cell& c) const;
+    Rect cellInner(Rect r, const Cell& c) const;
+    // Arranges the cells' widgets for the row rect r.
+    void arrangeCells(Rect r);
+    // Paints the icon and text as a tile (Layout::Tile).
+    void paintTile(Painter& p);
 
     std::string type_;
     ItemView* view_ = nullptr;  // cleared by ~ItemView (the items outlive it on that path)
@@ -95,12 +132,15 @@ private:
     ItemKey key_ = 0;
     std::size_t depth_ = 0;
     Branch branch_ = Branch::Leaf;
+    Layout itemLayout_ = Layout::Row;
     bool current_ = false;
     bool stale_ = false;  // bound, but its row changed: bind again
     std::string text_;
     std::optional<Icon> icon_;
     Widget* content_ = nullptr;
     ScopedConnection contentGone_;
+    std::vector<Cell> cells_;
+    std::vector<ScopedConnection> cellGone_;  // clears a cell's widget when user code destroys it
 };
 
 // Custom row content. `create` runs once per pooled item, adds the content to it
@@ -113,9 +153,10 @@ struct ItemDelegate {
     std::function<void(ViewItem& item, Widget& content)> bind;
 };
 
-// The base of the virtualized data views (ListView, TreeView): a ScrollArea whose rows are
-// pooled ViewItem widgets. Only the rows in the viewport plus kOverscan on each side are
-// materialised; scrolling rebinds them to other rows. All rows have one height (rowHeight()).
+// The base of the virtualized data views (ListView, TreeView, TableBody, GridView): a
+// ScrollArea whose rows are pooled ViewItem widgets. Only the rows in the viewport plus
+// kOverscan on each side are materialised; scrolling rebinds them to other rows. All rows have
+// one height (rowHeight()), unless a subclass places its items otherwise (itemBox: a grid).
 //
 // Binding (user code: the model and the delegate) never runs in measure or arrange. arrange
 // places the items already bound to rows in range at their itemBox, puts the others outside
@@ -131,8 +172,9 @@ struct ItemDelegate {
 // capture keeps its row while it does (placed outside the viewport while that row is out of
 // range). Parked items beyond twice the rows needed are removed.
 //
-// Delegate content follows row order among the view's children (bound rows by index, then
-// the parked items), so Tab walks a delegate's fields row by row.
+// Delegate content (and any widgets rows hold: itemsHoldWidgets) follows row order among the
+// view's children (bound rows by index, then the parked items), so Tab walks a delegate's
+// fields row by row.
 //
 // Precision: rows are placed at index * rowHeight() in float layout units, exact for the 100000
 // rows the views are built for; past about 4 x 10^5 rows of 20 units (2^23 units) positions
@@ -170,11 +212,13 @@ struct ItemDelegate {
 //   it, ASCII case-insensitively, becomes current and selected; repeating one letter cycles
 //   through its matches (it reads the model's text per row: O(rows) per key at worst). Every
 //   keyboard move reveals the current row. Other keys go to ScrollArea.
-// - Model changes: list keys (keysAreIndices) shift with inserts and removes, as do the current
-//   row and the anchor; removed keys leave the selection (stable keys: the removed rows' keys a
-//   subclass passes). A removed current row moves to the row now at its index, else the last
-//   row (a tree's collapse moves it to the collapsed item). A reset clears the selection and the
-//   current row.
+// - Model changes: list keys (keysShiftWithRows) shift with inserts and removes, as do the
+//   current row and the anchor; removed keys leave the selection (stable keys: the removed rows'
+//   keys a subclass passes). A removed current row moves to the row now at its index, else the
+//   last row (a tree's collapse moves it to the collapsed item). A reset clears the selection and
+//   the current row. A reorder (itemsReordered: a sort, a tree move) keeps the selection and
+//   finds the current row, the anchor and a pending press again by their keys, so they stay on
+//   the same data; it emits currentChanged only when the current key changed.
 //
 // Signals, emitted from event handlers, the model's handlers or the setters (never from
 // layout): selectionChanged when selection() changed (a list's keys shifting by an insert or
@@ -186,6 +230,51 @@ struct ItemDelegate {
 // Looks: selected rows have the Checked state; every row has the tag "inactive" while focus is
 // neither on the view nor inside it ("" otherwise); the current row draws the focus ring while
 // the view has focus and focus is visible.
+//
+// Drag and drop (drag_drop.hpp; both off by default).
+// - Source (setDragEnabled): a mouse or pen primary press on a selected row (selected before
+//   the press or by it; any row in NoSelection mode) that moves more than kDragThreshold, or a
+//   touch press held kLongPressSeconds within kLongPressSlop and then moved past it (an
+//   unselected row is selected first, as a click would; a quicker swipe pans), drags the
+//   selected keys that have a row, in view order (in NoSelection mode the pressed row's). The
+//   data holds kItemsFormat (DraggedItems{this, keys}) and kTextFormat (their column-0 texts,
+//   one per line, itemText); the options' label is the first text plus " (+N)" for N more rows.
+//   dragStarting(keys, data, options) runs before the drag starts (user code: it may add
+//   formats, change the label, the allowed actions or set finished). If the rows change while
+//   the texts are read or in dragStarting, or a handler turns dragging off or removes the view,
+//   no drag starts and the press goes on as a plain press. The drag takes the pointer: the
+//   view forgets the press itself (no Cancel reaches it: the row holds the capture), so the
+//   release does not collapse the selection, a touch press is no tap, and a grid's marquee of
+//   that pointer ends. A press on a tree's branch arrow never drags. A press on a row of a
+//   drag-enabled view is the view's to drag: a drag-source ancestor does not take it (a touch
+//   Down stays unconsumed, so an enclosing ScrollArea still pans a quick swipe).
+//   While the drag runs the view keeps its DraggedItems keys on the same data: a list, grid or
+//   table shifts them with rows inserted or removed before them (a removed row's key leaves;
+//   a sort changes no key), a tree drops the keys of items removed from the model (not of
+//   rows a collapse hides; an item removed while hidden under a collapsed parent is not
+//   noticed), and a model reset cancels the drag. Targets see the keys as of their hook.
+// - Target (setDropEnabled): the view answers dragOver itself (its DropHandler is then not asked;
+//   with drops disabled the DropHandler answers, and hears leave and drop only when its over
+//   accepted). The position (dropIndicator) is read from the rows, by the pointer's height (a point
+//   beside a row is on it): the top quarter of a row is Between, before it; the bottom quarter
+//   Between, after it; the middle half OnItem when setDropOnItems(true) (default for TreeView and
+//   GridView), else the upper and lower halves split between before and after; past the last row
+//   Between at the end (index count()). A tree reports the parent and the child index (after an
+//   expanded parent's row: its first child; past the last row: the end of the top level) and
+//   refuses a drop of its own items (or those of another TreeView of the same model) into a dragged
+//   item's subtree, itself included; a grid uses the left and right quarters (halves) of a cell,
+//   and a place after the last cell is Between at the end; a table's index is a view index
+//   (keyOfIndex maps it to a model row). The drop filter (user code) answers the action for the
+//   event and position (Ignore refuses); the default accepts only this view's own items
+//   (DragEvent::source is this view and the data holds DraggedItems naming it) as a Move, except
+//   that a sorted table refuses its own items at Between positions (the sort would put them back).
+//   An accepted position shows as the indicator (part "dropIndicator": a line borderWidth thick in
+//   its background between rows or cells, the item's outline in its border colour on an item),
+//   drawn over the rows and cleared when the drag leaves, is cancelled or drops. The drop reads the
+//   position and the refusal again at the release (the rows may have changed since the last Move; a
+//   place that is gone or refused now refuses the drop, without asking the filter again) and emits
+//   dropped(event, position, action) from the drop hook; the host changes the model (a tree's host
+//   with TreeStore::move, which keeps expansion and selection through childMoved).
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;
@@ -229,10 +318,38 @@ public:
     Signal<std::optional<ItemKey>> currentChanged;
     Signal<ItemKey> activated;
 
+    // Drag and drop (see above). setDropEnabled(false) clears a shown indicator.
+    ItemView& setDragEnabled(bool on);
+    bool dragEnabled() const { return dragEnabled_; }
+    ItemView& setDropEnabled(bool on);
+    bool dropEnabled() const { return dropEnabled_; }
+    ItemView& setDropOnItems(bool on);
+    bool dropOnItems() const { return dropOnItems_; }
+    // Null restores the default filter.
+    ItemView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter);
+    // Where an accepted drag would drop now (none while no drag over this view is accepted).
+    std::optional<DropPosition> dropIndicator() const;
+    // Connects fn to dragStarting.
+    ItemView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    ItemView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
+
+    Signal<const std::vector<ItemKey>&, DragData&, DragOptions&> dragStarting;
+    Signal<const DragEvent&, const DropPosition&, DropAction> dropped;
+
     ~ItemView() override;
 
     // The rows, as of the model's last signal.
     std::size_t count() const { return count_; }
+    // The key of the row at a view index (none past count()). Runs no user code. Hosts map view
+    // indices to keys with it (a sorted table's drop index).
+    std::optional<ItemKey> keyOfIndex(std::size_t index) const;
     // A fixed row height (0, the default: derived from the row style). Non-finite or negative
     // values count as 0.
     ItemView& setRowHeight(float h);
@@ -247,7 +364,9 @@ public:
     Rect itemRect(std::size_t index) const;
     // The row under a window point inside the viewport, as of the last layout.
     std::optional<std::size_t> indexAt(Vec2 windowPoint) const;
-    // Reveals the row (the least scroll) at the next layout.
+    // Reveals the row (the least scroll) at the next layout. A reorder before then (a sort)
+    // reveals the same row's data at its new index; a user scroll before then (wheel, keys, a
+    // pan, ScrollArea::autoScroll) drops the request.
     ItemView& scrollToIndex(std::size_t index);
     // The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
@@ -259,10 +378,20 @@ public:
 protected:
     explicit ItemView(std::string_view itemType);
 
-    // True when a row's key is its index (lists): a Shift range is one add(first, last) and
-    // keys shift with inserts and removes. False (default): keys are stable ids, a range adds
-    // each row's key.
-    virtual bool keysAreIndices() const { return false; }
+    // True when a model insert or remove at view index i shifts the keys at and after i (lists,
+    // grids, an unsorted table): itemsInserted and itemsRemoved shift the selection's keys and
+    // the recorded current, anchor and press keys with the rows. False (default): keys are
+    // stable ids, or move independently of the rows (a sorted table books them with shiftKeys).
+    virtual bool keysShiftWithRows() const { return false; }
+    // True when rows a..b have the keys keyAt(a)..keyAt(b): a Shift range is one
+    // add(keyAt(a), keyAt(b)). False (default): each row's key is added (O(n log n)).
+    virtual bool contiguousKeys() const { return false; }
+    // Whether rows hold widgets (a row delegate's content, a table's cell widgets): bound rows
+    // are then kept in row order among the children after each bind, so Tab walks them row by
+    // row. Default: a row delegate is set. Runs no user code.
+    virtual bool itemsHoldWidgets() const { return static_cast<bool>(delegate_.create); }
+    // Whether a row delegate (setDelegate with a create) is set.
+    bool hasItemDelegate() const { return static_cast<bool>(delegate_.create); }
     // A subclass's keys, offered first (the view has focus, key-down): the tree's Left/Right.
     virtual bool handleItemKey(const KeyEvent& /*k*/) { return false; }
     // A double click or double tap on a row. Default: emits activated(keyAt(index)).
@@ -289,6 +418,13 @@ protected:
     virtual Rect branchRect(const ViewItem& /*item*/) const { return {}; }
     // Sets a row's expander (repaints on a change).
     static void setItemBranch(ViewItem& item, ViewItem::Branch b);
+    // Sets an item's layout (repaints on a change). Runs no user code.
+    static void setItemLayout(ViewItem& item, ViewItem::Layout layout);
+    // Moves a row's cells to new x and w (cell i takes xs[i], ws[i], for the cells both
+    // cover), keeping their content. Runs no user code: a subclass's placeContent calls it
+    // when its column geometry changed. Repaints and arranges the cells' widgets at once when
+    // anything moved; returns whether it did.
+    static bool setItemCellGeometry(ViewItem& item, std::span<const float> xs, std::span<const float> ws);
 
     // Bookkeeping for a model change, made by a subclass's model handlers after the model
     // changed: shifts the bound items, marks changed ones stale, and asks for a layout. Rows
@@ -302,6 +438,22 @@ protected:
                       std::optional<std::size_t> currentTo = std::nullopt);
     void itemsChanged(std::size_t first, std::size_t n);
     void itemsReset(std::size_t newCount);
+    // Books a shift of the keys themselves (keys that are model rows, shown in another order):
+    // delta > 0: keys >= first move up by delta (a model insert); delta < 0: keys in
+    // [first, first - delta) are dropped and later keys move down by -delta (a model remove).
+    // Applies to the selection and the recorded current, anchor, press and reveal keys. Books only: the
+    // following itemsInserted, itemsRemoved or itemsReordered announces (at most one
+    // selectionChanged and one currentChanged); a dropped current key moves the current row as
+    // a removal does (to the row now at its old index, clamped).
+    void shiftKeys(ItemKey first, std::int64_t delta);
+    // The rows were reordered (and their number is now newCount); the keys name the same data.
+    // The selection is kept (as shiftKeys left it); the current row, the anchor and the pending
+    // and touch presses and a pending scrollToIndex are found again by their keys (indexOfKey;
+    // a reveal whose key went keeps its index). Bound items past newCount are
+    // unbound, the others take their row's key and rebind in the next afterLayout(). Emits
+    // currentChanged only when the current key changed. O(bound items) plus the subclass's
+    // indexOfKey lookups.
+    void itemsReordered(std::size_t newCount);
 
     // The content size for a viewport. Default {viewport.w, count() * h}, where h is the row
     // height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
@@ -318,9 +470,56 @@ protected:
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }
+    // A user scroll (wheel, keys, a pan, autoScroll) drops a pending scrollToIndex.
+    void userScrolled() override { reveal_.reset(); }
     void afterLayout() override;
     void focusChanged(bool gained) override;
     void focusWithinChanged(bool inside) override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+
+    // Drag and drop. The view's drop hooks (see the class comment).
+    DropAction dragOver(const DragEvent& e) override;
+    void dragLeave() override;
+    bool drop(const DragEvent& e, DropAction action) override;
+    // A drop position and where its indicator goes, in window layout units at the current
+    // offset: the item's rect (OnItem), or a line: h == 0 a horizontal one at y from x to
+    // x + w, w == 0 a vertical one at x from y to y + h.
+    struct DropPlace {
+        DropPosition position;
+        Rect box;
+    };
+    // Which side of a row a point is on (Before, On: the middle, After), for rows stacked
+    // vertically; index count() is past the last row.
+    enum class DropSide { Before, On, After };
+    struct DropHit {
+        std::size_t index;
+        DropSide side;
+    };
+    // The row and side under a window point inside the viewport (none outside it), from the
+    // rows' itemBox and dropOnItems(). Runs no user code.
+    std::optional<DropHit> dropHitAt(Vec2 windowPoint) const;
+    // The drop place under a window point (none: not a place). Default: a list's (dropHitAt; a
+    // line across the content box). Runs no user code.
+    virtual std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const;
+    // Bumped by every bookkeeping change (the rows, their keys) and pool reset: a subclass
+    // memoises row reads by it. Runs no user code.
+    std::uint64_t rowsGeneration() const { return gen_; }
+    // Asked before the filter, and again (with dropPlaceAt) at the drop: true refuses the drop
+    // (a tree's own subtree). Default false. Runs no user code.
+    virtual bool refusesDrop(const DragEvent& /*e*/, const DropPosition& /*position*/) const { return false; }
+    // Whether a drop filter is set (setDropFilter); without one the default filter answers.
+    bool hasDropFilter() const { return static_cast<bool>(dropFilter_); }
+    // Called when a drag of this view's rows took pointer p, after the view forgot its presses
+    // of that pointer (a grid ends its marquee). Runs no user code.
+    virtual void itemDragStarted(const PointerEvent& /*p*/) {}
+    // A view with stable keys (keysShiftWithRows() false) reports the keys its model removed
+    // here, so an active drag of its rows drops them from its DraggedItems (row-number keys
+    // follow itemsInserted, itemsRemoved and shiftKeys on their own). Runs no user code.
+    void dragKeysRemoved(std::span<const ItemKey> removed);
+    // {"thumb", "dropIndicator"}. A subclass with more parts keeps "dropIndicator" among them.
+    std::span<const std::string_view> styleParts() const override;
+    // ScrollArea's scrollbars, then the drop indicator.
+    void paintOverChildren(Painter& p) override;
 
 private:
     friend class ViewItem;
@@ -350,9 +549,11 @@ private:
     // Selection and current-row helpers. The row looks of the bound items follow the books.
     void syncRow(ViewItem& item) const;
     void syncRows() const;
-    // Syncs the row looks, then, under a dispatch scope, emits selectionChanged when
-    // `selectionChanged_`, and currentChanged when current() differs from the value last announced
-    // (or `currentMoved`: the current row was removed).
+    // Records the keys of the current row, the anchor and the presses from their indices.
+    void recordKeys();
+    // Syncs the row looks and records the keys (recordKeys), then, under a dispatch scope, emits
+    // selectionChanged when `selectionChanged_`, and currentChanged when current() differs from
+    // the value last announced (or `currentMoved`: the current row was removed).
     void announce(bool selectionChanged_, bool currentMoved = false);
     // Whether user code removed the view (or took it out of its window) since `win`.
     bool gone(const Window* win) const;
@@ -374,6 +575,14 @@ private:
     ItemSelection selection_;
     std::size_t cur_ = npos;  // the current row's index
     std::size_t anchor_ = npos;
+    // Their keys, recorded whenever an index is set (every such change ends in announce), so a
+    // reorder finds them again.
+    ItemKey curKey_ = 0;
+    ItemKey anchorKey_ = 0;
+    // shiftKeys' books, consumed by the next itemsInserted, itemsRemoved or itemsReordered.
+    bool keysSelChanged_ = false;  // the selection's keys shifted
+    bool curKeyDropped_ = false;   // the current key was removed
+    bool anchorKeyDropped_ = false;
     std::optional<ItemKey> announcedCurrent_;  // the key currentChanged last reported
     bool focusWithin_ = false;
     // A plain press on a row of a multi-row selection, applied at its release.
@@ -381,6 +590,7 @@ private:
         PointerType type;
         std::uint64_t id;
         std::size_t index;
+        ItemKey key;
     };
     std::optional<PendingPress> pending_;
     // A touch Down on a row, a tap if it is released without a pan.
@@ -388,8 +598,42 @@ private:
         std::uint64_t id;
         std::size_t index;
         int clicks;  // counted on this row (countPress)
+        ItemKey key;
     };
     std::optional<TouchPress> touch_;
+    // A mouse or pen primary press on a selected row that may start a drag (setDragEnabled).
+    struct DragPress {
+        PointerType type;
+        std::uint64_t id;
+        Vec2 pos;
+        ItemKey key;
+    };
+    std::optional<DragPress> dragPress_;
+    // A touch press's start, for the long press that drags (setDragEnabled).
+    struct TouchDrag {
+        std::uint64_t id;
+        Vec2 pos;
+        double time;
+    };
+    std::optional<TouchDrag> touchDrag_;
+    bool dragEnabled_ = false, dropEnabled_ = false, dropOnItems_ = false;
+    std::function<DropAction(const DragEvent&, const DropPosition&)> dropFilter_;
+    // The shown indicator; its box relative to the content box's top-left.
+    std::optional<DropPlace> indicator_;
+    // The last dragOver made this view the target through its DropHandler (drops disabled):
+    // only then do dragLeave and drop go to the handler.
+    bool handlerTarget_ = false;
+    void setIndicator(std::optional<DropPlace> place);
+    // The keys a drag from row `pressed` carries, in view order. Runs no user code.
+    std::vector<ItemKey> draggedKeys(std::size_t pressed) const;
+    // Starts a drag of the selection from row `index` for pointer p (user code: itemText,
+    // dragStarting). True when the drag started.
+    bool beginItemDrag(const PointerEvent& p, std::size_t index);
+    // The DraggedItems of an active drag of this view's rows (Widget::sourceDragData), or null.
+    DraggedItems* activeDraggedItems();
+    // Shifts the keys of an active drag of this view's rows as shiftKeys shifts the selection:
+    // keys at or after `first` move by delta, and a negative delta drops [first, first - delta).
+    void dragKeysShifted(ItemKey first, std::int64_t delta);
     // The row of the last primary press on a row and its click count on that row.
     struct LastPress {
         ItemKey key;
@@ -409,7 +653,15 @@ private:
     float rh_ = 0;  // the row height of the last measure or arrange
     ItemDelegate delegate_;
     std::pair<std::size_t, std::size_t> range_{0, 0};  // the last placeContent's wantedRange
-    std::optional<std::size_t> reveal_;  // scrollToIndex's request
+    // scrollToIndex's request: the row's index and, when it had a row then, its key, which a
+    // reorder follows (itemsReordered) and shiftKeys shifts.
+    struct Reveal {
+        std::size_t index;
+        std::optional<ItemKey> key;
+    };
+    std::optional<Reveal> reveal_;
+    // Records the reveal's key from its index (inserts and removes keep the index).
+    void recordRevealKey();
     std::uint64_t gen_ = 0;  // bumped by every bookkeeping change and pool reset
     bool binding_ = false;
 };

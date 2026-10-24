@@ -119,7 +119,7 @@ bar.addMenu("&File").addCommand(save);
 
 ### Layer 2b-1: virtualized views
 
-Layer 2b-1 adds the data views' virtualization core with a list and a tree that stay smooth at 100 000 rows. Like 2a, it all lives in `widgetbox::core`. The table, the thumbnail grid and drag and drop come in Layer 2b-2.
+Layer 2b-1 adds the data views' virtualization core with a list and a tree that stay smooth at 100 000 rows. Like 2a, it all lives in `widgetbox::core`. The table, the thumbnail grid and drag and drop came in Layer 2b-2 (below).
 
 - **Models** (`<widgetbox/item_model.hpp>`): abstract `ListModel` and `TreeModel` classes that a host derives from. They are held by `std::shared_ptr`, so a view keeps its model alive and several views can share one. They emit incremental change signals (rows inserted, removed or changed, and reset). Two models are ready-made: `StringListModel`, and `TreeStore` (stable ids). An `ItemKey` names a row: the row index in a list (it shifts on insert and remove), the model's id in a tree. `ItemSelection` (`<widgetbox/item_selection.hpp>`) stores keys as ranges, so selecting 100 000 rows is cheap.
 - **ListView** and **TreeView** (`<widgetbox/list_view.hpp>`, `<widgetbox/tree_view.hpp>`, on `ItemView` in `<widgetbox/item_view.hpp>`):
@@ -144,11 +144,40 @@ list.setModel(names).setSelectionMode(wb::SelectionMode::Multi);
 list.onActivated([&](wb::ItemKey row) { std::printf("open %s\n", names->at(row).c_str()); });
 ```
 
-The `widgetbox_data_views` example shows a tree of 2000 files and a list of 100 000 rows, with a context menu bound to commands. Known limits:
+The `widgetbox_data_views` example (an asset browser, see Layer 2b-2) keeps a list of 100 000 rows with a context menu bound to commands. Known limits:
 
 - Rows have one height per view; variable row heights are out of scope.
 - Offsets are floats in layout units, so a list beyond about 400 000 rows of 20 units loses sub-unit row placement.
 - A tree `reset` keeps the remembered expansion, because its ids are stable; `setModel` forgets it.
+
+### Layer 2b-2: tables, thumbnail grids, drag and drop
+
+Layer 2b-2 completes the data views and adds one drag-and-drop framework, again all in `widgetbox::core`.
+
+- **TableView** (`<widgetbox/table_view.hpp>`): a sticky `TableHeader` above a virtualized `TableBody` (siblings, so the header never scrolls away), showing a `ListModel`'s columns. Columns are `TableColumn` descriptions (title, width, minimum width, alignment, the model column, an optional `less` comparator and an optional per-cell `ItemDelegate`). Drag a section's edge to resize it (a double click fits it), drag a section to move the column, click it to sort. Sorting is a view-side permutation: keys stay model rows, so the selection and current row follow their data, and rows inserted while sorted land in sorted position. Without a comparator a column sorts by `naturalLess` ("file2" before "file10"). The last column stretches to the viewport by default; wider columns scroll horizontally with the header in step. `body()` gives the rest of the `ItemView` API.
+- **GridView** (`<widgetbox/grid_view.hpp>`): a virtualized thumbnail grid of a `ListModel`'s column 0 (icon above, text below), flowing `setCellSize` cells `setCellSpacing` apart into as many columns as fit, with 2D keyboard navigation and marquee (rubber-band) selection in `Multi` mode. A resize keeps the first visible row at the top. Icons with `monochrome = false` draw in their own colours, so `Context::createTexture` thumbnails work as they are.
+- **Drag and drop** (`<widgetbox/drag_drop.hpp>`): one session per Context. `widget.setDragSource(prepare)` makes any widget a source (a mouse or pen press that moves 4 units; on touch a long press, so a quick swipe still pans), `widget.setDropHandler({over, leave, drop})` makes any widget a target, and subclasses use the protected `dragOver`, `dragLeave`, `drop` and `startDrag`. A `DragData` carries text by format, in-app values (`std::any`) and files. The proposed action is Move, Copy with Ctrl, Link with Ctrl+Shift; on Apple, Option copies and Option+Cmd links. A preview follows the pointer and the cursor shows `NotAllowed` where nothing accepts; Escape (Back on Android, B on a gamepad) cancels; scroll areas auto-scroll near their edges (`ScrollArea::autoScroll`). The source's `DragOptions::finished` gets a `DragResult`: the action taken, the window the drag ended over (null outside every window) and, where the platform reports window positions, that point on the desktop.
+- **Item views as sources and targets**: `setDragEnabled(true)` drags a view's selected rows (`kItemsFormat`, a `DraggedItems` value, plus their texts), and `setDropEnabled(true)` shows a drop indicator between rows or on an item and emits `dropped` with a `DropPosition` (a tree's parent and child index); the host changes the model. A tree host moves items with `TreeStore::move`, which keeps their expansion and selection. While a drag runs, the source view keeps its `DraggedItems` keys on the same data when the model changes (rows inserted or removed above shift them, removed rows leave; a model reset cancels the drag). A sorted table refuses reorders of its own rows by default (the sort would put them back); drops on its rows and a host's own filter still work.
+- **Between windows and from the OS**: where the platform reports window positions (`PlatformBackend::windowOrigin`, `windowScale` and `windowAt`, in one global desktop space; implemented by the SDL3 backend except on Wayland), a drag crosses into another window of the same Context, also between displays of different scales. Files and text dropped from other apps arrive as `OsDropEvent`s and run the same session (`DragEvent::fromOs`). Dragging out to other apps is not in Layer 2.
+
+```cpp
+auto& table = root.add<wb::TableView>();
+table.setModel(model).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true);
+table.addColumn({.title = "Name", .width = 220});
+table.addColumn({.title = "Size", .align = wb::Align::End, .less = bySize});
+field.setDropHandler({
+    .over = [](const wb::DragEvent& e) { return e.data.has(wb::kTextFormat) ? wb::DropAction::Copy : wb::DropAction::Ignore; },
+    .drop = [&](const wb::DragEvent& e, wb::DropAction) { field.setText(std::string(*e.data.text(wb::kTextFormat))); return true; },
+});
+```
+
+The `widgetbox_data_views` example is an asset browser built only from these blocks: a folder tree (folders reorder by drag, assets dropped on a folder move into it, and the status line counts the current folder's assets), a grid or table of 100 000 assets with colour thumbnails, and an inspector field that takes asset drags and files from the OS.
+
+Release notes (source changes for code written against Layer 2b-1):
+
+- `wb::Event` gained `OsDropEvent`. Code that `std::visit`s an `Event` exhaustively must handle it; widgets never receive it (the drag session does).
+- `ItemView::keysAreIndices()` became two protected hooks: `keysShiftWithRows()` (a model insert or remove shifts the keys after it) and `contiguousKeys()` (the Shift-range fast path). A subclass that overrode `keysAreIndices` overrides both; one whose keys move independently of its rows books shifts with `shiftKeys(first, delta)` and announces a reorder with `itemsReordered(count)`. The new public `keyOfIndex(index)` maps a view index to its key (a sorted table's drop index).
+- `TreeStore::move` emits `TreeModel::childMoved` once, after the move, instead of `childrenRemoved` followed by `childrenInserted`. Handlers that watched the pair for moves connect to `childMoved`; a `TreeView` keeps a moved item's expansion and selection. A host model that still emits remove plus insert works as before (the view forgets the item's expansion and selection).
 
 ## Theming
 

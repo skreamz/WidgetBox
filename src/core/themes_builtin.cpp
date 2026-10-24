@@ -217,7 +217,8 @@ void addRules(Theme& t) {
     // looks (no transition), so a recycled row never fades from another row's selection.
     Color inactive = p.textMuted;
     inactive.a = 0x33;
-    for (const auto& [view, row] : {std::pair{"ListView", "ListRow"}, std::pair{"TreeView", "TreeRow"}}) {
+    for (const auto& [view, row] : {std::pair{"ListView", "ListRow"}, std::pair{"TreeView", "TreeRow"},
+                                    std::pair{"TableBody", "TableRow"}}) {
         t.rule({view}, {.background = p.surface, .focusRing = FocusRing{}});
         t.rule({row}, {.background = Color{0, 0, 0, 0},
                        .foreground = p.text,
@@ -229,6 +230,42 @@ void addRules(Theme& t) {
     }
     t.rule({"TreeRow", "", 0, "branch"}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", Hovered, "branch"}, {.foreground = p.text});
+    // Table headers (2b-2): a bottom line under the sections, each with a 1-unit right
+    // separator; the sorted column's title in the text colour.
+    t.rule({"TableHeader"}, {.background = p.surface, .foreground = p.textMuted, .border = p.border, .borderWidth = 1.f});
+    t.rule({"TableHeader", "", 0, "section"}, {.foreground = p.textMuted,
+                                              .border = p.border,
+                                              .borderWidth = 1.f,
+                                              .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY}});
+    t.rule({"TableHeader", "", Hovered, "section"}, {.background = highlight});
+    t.rule({"TableHeader", "", Pressed, "section"}, {.backgroundMix = pressMix});
+    t.rule({"TableHeader", "", Checked, "section"}, {.foreground = p.text});
+    t.rule({"TableHeader", "", 0, "sortArrow"}, {.foreground = p.textMuted});
+    // Thumbnail grids (2b-2): rounded cells on the view's padding, the current cell's ring
+    // inside it; cells snap between looks like rows (pooled: no transition).
+    t.rule({"GridView"}, {.background = p.surface, .padding = Insets::all(8), .focusRing = FocusRing{}});
+    t.rule({"GridView", "", 0, "marquee"}, {.background = highlight, .border = p.primary, .borderWidth = 1.f});
+    t.rule({"GridCell"}, {.background = Color{0, 0, 0, 0},
+                          .foreground = p.text,
+                          .radius = k.radiusMd,
+                          .padding = Insets::all(6),
+                          .focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
+    t.rule({"GridCell", "", Hovered}, {.background = highlight});
+    t.rule({"GridCell", "", Checked}, {.background = selection});
+    t.rule({"GridCell", "inactive", Checked}, {.background = inactive});
+    // Drag and drop (2b-2): the preview follows the pointer on a raised card; muted while
+    // nothing accepts the drag.
+    t.rule({"DragPreview"}, {.background = p.surfaceRaised,
+                             .foreground = p.text,
+                             .border = p.border,
+                             .borderWidth = 1.f,
+                             .radius = k.radiusSm,
+                             .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                             .shadow = k.elevation2});
+    t.rule({"DragPreview", "refused"}, {.foreground = p.textMuted});
+    // Item views' drop indicator: a 2-unit line between rows or cells, an item's outline.
+    for (const char* view : {"ListView", "TreeView", "GridView", "TableBody"})
+        t.rule({view, "", 0, "dropIndicator"}, {.background = p.primary, .border = p.primary, .borderWidth = 2.f});
 }
 
 }  // namespace

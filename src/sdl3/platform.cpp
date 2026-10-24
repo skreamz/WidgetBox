@@ -28,6 +28,7 @@ SDL_SystemCursor systemCursor(PlatformBackend::Cursor c) {
     case PlatformBackend::Cursor::ResizeH: return SDL_SYSTEM_CURSOR_EW_RESIZE;
     case PlatformBackend::Cursor::ResizeV: return SDL_SYSTEM_CURSOR_NS_RESIZE;
     case PlatformBackend::Cursor::Move: return SDL_SYSTEM_CURSOR_MOVE;
+    case PlatformBackend::Cursor::NotAllowed: return SDL_SYSTEM_CURSOR_NOT_ALLOWED;
   }
   return SDL_SYSTEM_CURSOR_DEFAULT;
 }
@@ -393,6 +394,54 @@ std::string Platform::clipboardText() {
   std::string s(t);
   SDL_free(t);
   return s;
+}
+
+namespace {
+
+// Wayland gives clients no global window positions (2c's degraded Wayland mode).
+bool positionsKnown() {
+  const char* d = SDL_GetCurrentVideoDriver();
+  return !(d && std::strcmp(d, "wayland") == 0);
+}
+
+// A hidden or minimized window is no drag destination.
+bool onScreen(SDL_Window* w) { return (SDL_GetWindowFlags(w) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0; }
+
+}  // namespace
+
+// The global desktop space is SDL's global window coordinates (backend.hpp): positions and
+// sizes as SDL reports them, never scaled per window.
+std::optional<Vec2> Platform::windowOrigin(WindowId id) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || !positionsKnown() || !onScreen(it->second.window)) return std::nullopt;
+  int x = 0, y = 0;
+  if (!SDL_GetWindowPosition(it->second.window, &x, &y)) return std::nullopt;
+  return Vec2{static_cast<float>(x), static_cast<float>(y)};
+}
+
+float Platform::windowScale(WindowId id) {
+  auto it = windows_.find(id);
+  if (it == windows_.end()) return 1.0f;
+  return detail::desktopScale(it->second.factor);
+}
+
+// Cross-window drags also rely on SDL's mouse auto-capture (SDL_HINT_MOUSE_AUTO_CAPTURE, on by
+// default and never changed here): the held button's Moves and Up keep arriving at the window
+// the press began in, with coordinates outside it, which the drag session maps through these.
+std::optional<WindowId> Platform::windowAt(Vec2 p) {
+  if (!positionsKnown()) return std::nullopt;
+  std::optional<WindowId> found;
+  SDL_Window* const focus = SDL_GetKeyboardFocus();
+  for (const auto& [id, e] : windows_) {
+    if (!onScreen(e.window)) continue;
+    int x = 0, y = 0, w = 0, h = 0;
+    if (!SDL_GetWindowPosition(e.window, &x, &y) || !SDL_GetWindowSize(e.window, &w, &h)) continue;
+    const Rect r{static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h)};
+    if (!r.contains(p)) continue;
+    if (e.window == focus) return id;  // the keyboard-focused one wins where windows overlap
+    if (!found) found = id;
+  }
+  return found;
 }
 
 void Platform::setCursor(Cursor c) {

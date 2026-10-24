@@ -25,7 +25,7 @@ struct Scope {
 
 }  // namespace
 
-TreeView::TreeView() : ItemView("TreeRow") {}
+TreeView::TreeView() : ItemView("TreeRow") { ItemView::setDropOnItems(true); }
 
 // ---- Model ----
 
@@ -33,6 +33,7 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
     // Disconnected before the old model may go with the last reference.
     inserted_.disconnect();
     removed_.disconnect();
+    moved_.disconnect();
     changed_.disconnect();
     reset_.disconnect();
     model_ = std::move(model);
@@ -41,6 +42,9 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
             [this](ItemKey p, std::size_t f, std::size_t n) { onInserted(p, f, n); });
         removed_ = model_->childrenRemoved.connect(
             [this](ItemKey p, std::size_t f, std::size_t n) { onRemoved(p, f, n); });
+        moved_ = model_->childMoved.connect([this](ItemKey op, std::size_t oi, ItemKey np, std::size_t ni) {
+            onMoved(op, oi, np, ni);
+        });
         changed_ = model_->itemChanged.connect([this](ItemKey k) { onChanged(k); });
         reset_ = model_->reset.connect([this] { onReset(); });
     }
@@ -161,6 +165,86 @@ void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
     if (b > a) spliceOut(a, b, std::nullopt, true);
 }
 
+bool TreeView::childrenShown(ItemKey parent, std::size_t& row) const {
+    row = npos;
+    if (parent == kRootItem) return true;
+    const auto r = indexOfKey(parent);
+    if (!r) return false;
+    row = *r;
+    return expanded_.contains(parent) && !opening_.contains(parent);
+}
+
+void TreeView::onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParent, std::size_t newIndex) {
+    if (!model_) return;
+    const Scope scope(*this);
+    if (announced_ != oldParent || announced_ != newParent) changed();
+    if (inserting_.contains(oldParent) || inserting_.contains(newParent)) {
+        // A parent being read is read again whole by its reader: handled as remove and insert.
+        onRemoved(oldParent, oldIndex, 1);
+        if (!lost(Watch{window(), model_.get()})) onInserted(newParent, newIndex, 1);
+        return;
+    }
+    std::size_t oldRow = npos, newRow = npos;
+    const bool oldShown = childrenShown(oldParent, oldRow);
+    const bool newShown = childrenShown(newParent, newRow);
+    // The moved subtree's rows [a, b), when the old place is shown.
+    std::size_t a = npos, b = npos;
+    if (oldShown) {
+        const std::uint32_t depth = oldRow == npos ? 0 : rows_[oldRow].depth + 1;
+        const std::size_t end = oldRow == npos ? rows_.size() : subtreeEnd(oldRow);
+        const std::size_t at = childRow(oldRow, depth, oldIndex);
+        if (at < end && rows_[at].depth == depth) {
+            a = at;
+            b = subtreeEnd(at);
+        }
+    }
+    // The old parent's arrow (computed on the rows before the move): a shown parent losing its
+    // only shown child has none left; a collapsed one is read again at its next bind.
+    if (oldRow != npos) {
+        if (!oldShown) rows_[oldRow].kids = Kids::Unknown;
+        else if (a == oldRow + 1 && b == subtreeEnd(oldRow) && newParent != oldParent) rows_[oldRow].kids = Kids::No;
+        refreshBranch(oldRow);
+    }
+    if (newRow != npos) {
+        rows_[newRow].kids = Kids::Yes;
+        refreshBranch(newRow);
+    }
+    if (a == npos) {
+        // The old place is not shown: the item shows as an insertion where it lands.
+        if (newShown) onInserted(newParent, newIndex, 1);
+        return;
+    }
+    const std::size_t n = b - a;
+    if (!newShown) {
+        // Only the old place is shown: the rows leave, nothing is forgotten (expansion and
+        // selection stay for when the item shows again). A current row inside moves to the new
+        // parent's row when it is shown.
+        std::optional<std::size_t> currentTo;
+        if (newRow != npos) currentTo = newRow < a ? newRow : newRow - n;
+        for (std::size_t i = a; i < b; ++i) rowOf_.erase(rows_[i].key);
+        rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(a), rows_.begin() + static_cast<std::ptrdiff_t>(b));
+        validBelow_ = std::min(validBelow_, a);
+        changed();
+        itemsRemoved(a, n, {}, currentTo);  // may run user code (the signals)
+        return;
+    }
+    // Both places shown: the subtree's rows move, with their depths, and ItemView finds the
+    // current row, the anchor and the presses again by key.
+    std::vector<Row> moving(rows_.begin() + static_cast<std::ptrdiff_t>(a), rows_.begin() + static_cast<std::ptrdiff_t>(b));
+    rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(a), rows_.begin() + static_cast<std::ptrdiff_t>(b));
+    validBelow_ = std::min(validBelow_, a);
+    // The new parent's row is outside the moved subtree (move refuses a move into it).
+    const std::size_t prow = newRow == npos ? npos : newRow < a ? newRow : newRow - n;
+    const std::uint32_t depth = prow == npos ? 0 : rows_[prow].depth + 1;
+    const std::int64_t shift = static_cast<std::int64_t>(depth) - static_cast<std::int64_t>(moving.front().depth);
+    for (Row& r : moving) r.depth = static_cast<std::uint32_t>(static_cast<std::int64_t>(r.depth) + shift);
+    const std::size_t at = childRow(prow, depth, newIndex);
+    rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(at), moving.begin(), moving.end());
+    validBelow_ = std::min(validBelow_, std::min(a, at));
+    changed();
+    itemsReordered(rows_.size());  // may run user code (the signals)
+}
+
 void TreeView::onChanged(ItemKey key) {
     const auto r = indexOfKey(key);
     if (!r) return;
@@ -231,6 +315,7 @@ void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std:
     rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(first), rows_.begin() + static_cast<std::ptrdiff_t>(last));
     validBelow_ = std::min(validBelow_, first);
     changed();
+    if (forget) dragKeysRemoved(keys);  // gone from the model (a collapse keeps them)
     itemsRemoved(first, last - first, keys, currentTo);  // may run user code (the signals)
 }
 
@@ -586,6 +671,158 @@ void TreeView::itemDoubleClicked(std::size_t index) {
     }
     const Scope scope(*this);
     activated.emit(key);
+}
+
+// ---- Drag and drop (no user code) ----
+
+std::pair<ItemKey, std::size_t> TreeView::parentAndIndex(std::size_t row) const {
+    const std::uint64_t gen = rowsGeneration();
+    const std::uint32_t d = rows_[row].depth;
+    if (placeMemo_ && placeMemo_->gen == gen && placeMemo_->row < rows_.size() &&
+        rows_[placeMemo_->row].depth == d) {
+        // From the memoised row: the same parent while no row between them is shallower.
+        const PlaceMemo m = *placeMemo_;
+        const std::size_t lo = std::min(row, m.row), hi = std::max(row, m.row);
+        std::size_t siblings = 0;
+        bool same = true;
+        for (std::size_t j = lo + 1; j <= hi; ++j) {
+            ++dropRowReads_;
+            if (rows_[j].depth < d) {
+                same = false;
+                break;
+            }
+            if (rows_[j].depth == d) ++siblings;
+        }
+        if (same) {
+            const std::size_t index = row >= m.row ? m.index + siblings : m.index - siblings;
+            placeMemo_ = PlaceMemo{gen, row, m.parent, index};
+            return {m.parent, index};
+        }
+    }
+    ItemKey parent = kRootItem;
+    std::size_t index = 0;
+    for (std::size_t j = row; j-- > 0;) {
+        ++dropRowReads_;
+        if (rows_[j].depth == d) ++index;
+        else if (rows_[j].depth < d) {
+            parent = rows_[j].key;
+            break;
+        }
+    }
+    placeMemo_ = PlaceMemo{gen, row, parent, index};
+    return {parent, index};
+}
+
+std::size_t TreeView::topLevelCount() const {
+    const std::uint64_t gen = rowsGeneration();
+    if (topMemo_ && topMemo_->first == gen) return topMemo_->second;
+    std::size_t top = 0;
+    for (const Row& r : rows_) {
+        ++dropRowReads_;
+        if (r.depth == 0) ++top;
+    }
+    topMemo_ = std::pair{gen, top};
+    return top;
+}
+
+std::optional<ItemView::DropPlace> TreeView::dropPlaceAt(Vec2 p) const {
+    const std::optional<DropHit> hit = dropHitAt(p);
+    if (!hit) return std::nullopt;
+    const std::size_t n = rows_.size();
+    const float indent = effectiveIndent();
+    // A line on the top edge of row i (i == n: below the last row), indented to `depth`.
+    auto line = [&](std::size_t i, std::uint32_t depth) {
+        Rect r;
+        if (n == 0) {
+            r = itemRect(0);
+            r.h = 0;
+        } else if (i < n) {
+            r = itemRect(i);
+        } else {
+            r = itemRect(n - 1);
+            r.y += r.h;
+        }
+        const float in = std::min(r.w, static_cast<float>(depth) * indent);
+        return Rect{r.x + in, r.y, r.w - in, 0};
+    };
+    DropPlace place;
+    if (hit->index >= n) {
+        place.position.index = topLevelCount();
+        place.box = line(n, 0);
+        return place;
+    }
+    const std::size_t row = hit->index;
+    const std::uint32_t d = rows_[row].depth;
+    const auto [parent, index] = parentAndIndex(row);
+    place.position.parent = parent;
+    switch (hit->side) {
+    case DropSide::Before:
+        place.position.index = index;
+        place.box = line(row, d);
+        break;
+    case DropSide::After:
+        if (row + 1 < n && rows_[row + 1].depth > d) {
+            // After an expanded parent's row: its first child.
+            place.position.parent = rows_[row].key;
+            place.position.index = 0;
+            place.box = line(row + 1, d + 1);
+        } else {
+            place.position.index = index + 1;
+            place.box = line(row + 1, d);
+        }
+        break;
+    case DropSide::On:
+        place.position.kind = DropPosition::Kind::OnItem;
+        place.position.index = index;
+        place.position.item = rows_[row].key;
+        place.box = itemRect(row);
+        break;
+    }
+    return place;
+}
+
+bool TreeView::refusesDrop(const DragEvent& e, const DropPosition& position) const {
+    const auto* items = e.data.value<DraggedItems>(kItemsFormat);
+    if (!items || items->keys.empty() || !e.source) return false;
+    // The keys are this model's ids when they come from this tree or another over its model.
+    bool mine = items->view == this && e.source == this;
+    if (!mine)
+        if (const auto* t = dynamic_cast<const TreeView*>(e.source))
+            mine = items->view == t && model_ && t->model_ == model_;
+    if (!mine) return false;
+    const ItemKey target = position.kind == DropPosition::Kind::OnItem ? position.item : position.parent;
+    if (target == kRootItem) return false;
+    const std::optional<std::size_t> t = indexOfKey(target);
+    if (!t) return false;
+    // The dragged rows' subtrees, once per drag and row generation: a shown target is inside
+    // one exactly when its row is.
+    const std::uint64_t gen = rowsGeneration();
+    if (!refuseMemo_ || refuseMemo_->data != &e.data || refuseMemo_->gen != gen || refuseMemo_->keys != items->keys) {
+        RefuseMemo m{&e.data, items->keys, gen, {}};
+        m.spans.reserve(items->keys.size());
+        for (ItemKey k : items->keys) {
+            const std::optional<std::size_t> r = indexOfKey(k);
+            if (!r) continue;
+            const std::size_t end = subtreeEnd(*r);
+            dropRowReads_ += end - *r;
+            m.spans.emplace_back(*r, end);
+        }
+        std::sort(m.spans.begin(), m.spans.end());
+        std::vector<std::pair<std::size_t, std::size_t>> merged;
+        for (const auto& sp : m.spans) {
+            if (!merged.empty() && sp.first <= merged.back().second)
+                merged.back().second = std::max(merged.back().second, sp.second);
+            else merged.push_back(sp);
+        }
+        m.spans = std::move(merged);
+        refuseMemo_ = std::move(m);
+    }
+    const auto& spans = refuseMemo_->spans;
+    auto it = std::upper_bound(spans.begin(), spans.end(), *t,
+                               [](std::size_t row, const std::pair<std::size_t, std::size_t>& sp) { return row < sp.first; });
+    if (it == spans.begin()) return false;
+    --it;
+    return *t < it->second;
 }
 
 }  // namespace wb
