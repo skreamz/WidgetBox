@@ -86,6 +86,8 @@ void addRules(Theme& t) {
     t.rule({"ScrollArea", "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
     thumb.a = 0xB3;
     t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
+    // Inset, so a ScrollArea filling the window still shows its focus ring.
+    t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
     // Hover is inserted before focus, so a hovered focused field shows the focus border.
     t.rule({"TextField"}, {.background = p.background,

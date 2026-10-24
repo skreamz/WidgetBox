@@ -46,12 +46,22 @@ namespace wb {
 //   widget here: the least scroll that brings its rect inside the viewport, aligning its top
 //   (left) edge when it is larger than the viewport.
 //
+// - Keyboard scrolling (setKeyboardScroll): under Auto a ScrollArea is focusable, so a Tab stop
+//   and focused by a mouse or pen press that reaches it, when at its last arrange a scrolling
+//   axis overflowed and no descendant was focusable. While it is itself the focused widget, the
+//   arrows and the gamepad D-pad scroll by kLineStep along the scrolling axes, consumed only when
+//   the offset changed. Arrows bubbling from a focused descendant are left to spatial
+//   navigation. A ScrollArea that stops qualifying keeps focus until focus moves elsewhere.
+//
 // Hover follows content moved by any scroll at the next update (as for any layout change).
 //
 // Cost: once laid out, a scroll by input, a reveal or scrollToChild moves the children by the
 // offset change (Widget::translateChildren) without measuring or arranging them, and the window
 // is not laid out again. An open popup anchored inside makes it lay out instead, so the popup
 // follows its anchor.
+// When a ScrollArea is a keyboard-focusable viewport.
+enum class KeyboardScroll { Auto, Always, Never };
+
 class ScrollArea : public BoxLayout {
 public:
     static constexpr float kWheelStep = 48;
@@ -60,8 +70,15 @@ public:
     static constexpr float kBarInset = 2;
     static constexpr float kMinThumb = 24;
     static constexpr float kPageMargin = 16;
+    static constexpr float kLineStep = 40;
 
     ScrollArea() : BoxLayout(true) {}
+
+    // Auto (default): focusable when it overflows with nothing focusable inside (as of the last
+    // arrange). Always / Never override.
+    ScrollArea& setKeyboardScroll(KeyboardScroll mode);
+    KeyboardScroll keyboardScroll() const { return keyboardScroll_; }
+    bool focusable() const override;
 
     // Which axes scroll (default: vertical only).
     ScrollArea& setDirections(bool horizontal, bool vertical);
@@ -141,6 +158,9 @@ private:
     bool contains(const Widget& w) const;
     bool handlePointer(const PointerEvent& p);
     bool handleKey(const KeyEvent& k);
+    // Arrows and the D-pad while this widget is the focused one.
+    bool lineScroll(Key key);
+    static bool hasFocusableDescendant(const Widget& w);
     // The PageUp/PageDown and track-click step along an axis.
     float pageAmount(int axis) const;
     // Drops a touch track (a pan by a nested ScrollArea ended).
@@ -152,6 +172,8 @@ private:
     Vec2 emitted_{};      // the offset scrolled last reported
     Size content_{};
     bool arranged_ = false;
+    KeyboardScroll keyboardScroll_ = KeyboardScroll::Auto;
+    bool autoFocusable_ = false;  // computed in arrange
     std::optional<Vec2> pendingOffset_;  // setScrollOffset's request, unclamped
     Widget* request_ = nullptr;  // scrollToChild's pending descendant
     ScopedConnection requestGone_;

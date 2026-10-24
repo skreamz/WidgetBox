@@ -69,6 +69,8 @@ ProgressBar::fill { background: $primary; radius: 3 }
 // alpha() replaces the alpha: 50% is 0x80 and 70% is 0xB3.
 ScrollArea::thumb { background: alpha($text-muted, 50%); radius: 3 }
 ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
+// Inset, so a ScrollArea filling the window still shows its focus ring.
+ScrollArea { focus-ring: 2 -2 $focus-ring }
 Label { background: transparent; color: $text }
 
 // Hover comes before focus, so a hovered focused field shows the focus border.

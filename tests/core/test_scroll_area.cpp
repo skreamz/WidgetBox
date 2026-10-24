@@ -802,3 +802,138 @@ TEST_CASE("onScrolled connects a handler and chains") {
     wheel(f.ctx, f.win, {50, 50}, {0, -1});
     CHECK(seen == std::vector<float>{wb::ScrollArea::kWheelStep});
 }
+
+namespace {
+
+// An ancestor that records the keys that bubble up to it.
+struct KeyCatcher : wb::Column {
+    int keys = 0;
+    bool handleEvent(const wb::Event& e) override {
+        if (std::get_if<wb::KeyEvent>(&e)) ++keys;
+        return false;
+    }
+};
+
+// A 300 x 200 window with a ScrollArea of `n` Labels 40 high, `buttons` of them Buttons.
+struct LabelFixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    KeyCatcher& catcher = win.root().add<KeyCatcher>();
+    wb::ScrollArea& sa = catcher.add<wb::ScrollArea>();
+    std::vector<wb::Widget*> items;
+
+    explicit LabelFixture(int n = 20, int buttonAt = -1) {
+        sa.layout().preferred = wb::Size{300, 200};
+        for (int i = 0; i < n; ++i) {
+            wb::Widget* w;
+            if (i == buttonAt) w = &sa.add<wb::Button>("b");
+            else w = &sa.add<wb::Label>("l" + std::to_string(i));
+            w->layout().preferred.h = 40;
+            items.push_back(w);
+        }
+        ctx.update(0);
+    }
+};
+
+void pad(wb::Context& c, wb::Window& w, wb::GamepadButton b) {
+    c.queueEvent(w.id(), wb::GamepadEvent{b, true});
+    c.update(0);
+}
+
+}  // namespace
+
+TEST_CASE("an overflowing scroll area of labels is a Tab stop") {
+    LabelFixture f;
+    REQUIRE(f.sa.scrollOffset().y == 0);
+    CHECK(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.sa.hasFocus());
+}
+
+TEST_CASE("a scroll area with a focusable child is not a Tab stop") {
+    LabelFixture f(20, 3);
+    CHECK_FALSE(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(f.sa.hasFocus());
+    CHECK(f.items[3]->hasFocus());
+}
+
+TEST_CASE("a scroll area with nothing to scroll is not a Tab stop") {
+    LabelFixture f(2);
+    CHECK_FALSE(f.sa.focusable());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(f.sa.hasFocus());
+}
+
+TEST_CASE("clicking a scroll area of labels focuses it and PageDown scrolls it") {
+    LabelFixture f;
+    ptr(f.ctx, f.win, PointerAction::Down, {50, 50});
+    ptr(f.ctx, f.win, PointerAction::Up, {50, 50});
+    CHECK(f.sa.hasFocus());
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(f.sa.scrollOffset().y > 0);
+}
+
+TEST_CASE("arrows scroll a focused scroll area by a line and stop being consumed at the end") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sa.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.sa.scrollOffset().y == wb::ScrollArea::kLineStep);
+    CHECK(f.catcher.keys == 0);  // consumed here
+    key(f.ctx, f.win, wb::Key::Up);
+    CHECK(f.sa.scrollOffset().y == 0);
+    key(f.ctx, f.win, wb::Key::Up);  // at the start: not consumed
+    CHECK(f.catcher.keys == 1);
+    key(f.ctx, f.win, wb::Key::End);
+    const int before = f.catcher.keys;
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.catcher.keys == before + 1);
+}
+
+TEST_CASE("arrows from a focused child still move focus") {
+    LabelFixture f(20, -1);
+    auto& a = f.sa.add<wb::Button>("a");
+    auto& b = f.sa.add<wb::Button>("b");
+    a.layout().preferred.h = 40;
+    b.layout().preferred.h = 40;
+    f.ctx.update(0);
+    a.focus();
+    REQUIRE(a.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(b.hasFocus());
+}
+
+TEST_CASE("Always and Never override the automatic rule") {
+    LabelFixture few(2);
+    few.sa.setKeyboardScroll(wb::KeyboardScroll::Always);
+    CHECK(few.sa.keyboardScroll() == wb::KeyboardScroll::Always);
+    CHECK(few.sa.focusable());
+    LabelFixture many(20);
+    many.sa.setKeyboardScroll(wb::KeyboardScroll::Never);
+    CHECK_FALSE(many.sa.focusable());
+    key(many.ctx, many.win, wb::Key::Tab);
+    CHECK_FALSE(many.sa.hasFocus());
+}
+
+TEST_CASE("the D-pad scrolls a focused scroll area") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sa.hasFocus());
+    pad(f.ctx, f.win, wb::GamepadButton::DPadDown);
+    CHECK(f.sa.scrollOffset().y == wb::ScrollArea::kLineStep);
+    pad(f.ctx, f.win, wb::GamepadButton::DPadUp);
+    CHECK(f.sa.scrollOffset().y == 0);
+}
+
+TEST_CASE("a focused scroll area that stops overflowing keeps focus and scrolls nothing") {
+    LabelFixture f;
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sa.hasFocus());
+    for (std::size_t i = 2; i < f.items.size(); ++i) f.items[i]->setVisible(false);
+    f.ctx.update(0);
+    CHECK_FALSE(f.sa.focusable());
+    CHECK(f.sa.hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.sa.scrollOffset().y == 0);
+}

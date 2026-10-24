@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 
+#include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -45,6 +46,28 @@ ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
     applyOffset(*pendingOffset_);  // clamped against the last layout until the next one
     invalidateLayout();            // which applies the request against the content it finds
     return *this;
+}
+
+ScrollArea& ScrollArea::setKeyboardScroll(KeyboardScroll mode) {
+    keyboardScroll_ = mode;
+    return *this;
+}
+
+bool ScrollArea::focusable() const {
+    switch (keyboardScroll_) {
+    case KeyboardScroll::Always: return true;
+    case KeyboardScroll::Never: return false;
+    case KeyboardScroll::Auto: break;
+    }
+    return autoFocusable_;
+}
+
+bool ScrollArea::hasFocusableDescendant(const Widget& w) {
+    for (const auto& c : w.children()) {
+        if (!c->visible() || !c->enabled()) continue;
+        if (c->focusable() || hasFocusableDescendant(*c)) return true;
+    }
+    return false;
 }
 
 std::span<const std::string_view> ScrollArea::styleParts() const { return kParts; }
@@ -112,6 +135,10 @@ void ScrollArea::arrange(Rect r) {
     offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
     pendingOffset_.reset();
     placeChildren();
+    {
+        const bool overflows = (horizontal_ && content_.w > r.w) || (vertical_ && content_.h > r.h);
+        autoFocusable_ = overflows && !hasFocusableDescendant(*this);
+    }
     // A scrollToChild request: revealed with the children already placed, then placed again,
     // all inside this arrange.
     if (request_) {
@@ -203,6 +230,16 @@ void ScrollArea::paintOverChildren(Painter& p) {
 bool ScrollArea::handleEvent(const Event& e) {
     if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
     if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
+    if (auto* g = std::get_if<GamepadEvent>(&e)) {
+        if (!g->down) return false;
+        switch (g->button) {
+        case GamepadButton::DPadUp: return lineScroll(Key::Up);
+        case GamepadButton::DPadDown: return lineScroll(Key::Down);
+        case GamepadButton::DPadLeft: return lineScroll(Key::Left);
+        case GamepadButton::DPadRight: return lineScroll(Key::Right);
+        default: return false;
+        }
+    }
     if (auto* s = std::get_if<ScrollEvent>(&e)) {
         if (!std::isfinite(s->delta.x) || !std::isfinite(s->delta.y)) return false;
         Vec2 next = offset_;
@@ -214,8 +251,22 @@ bool ScrollArea::handleEvent(const Event& e) {
     return false;
 }
 
+bool ScrollArea::lineScroll(Key key) {
+    if (!hasFocus()) return false;  // from a focused descendant: spatial navigation's
+    Vec2 next = offset_;
+    switch (key) {
+    case Key::Up: if (!vertical_) return false; next.y -= kLineStep; break;
+    case Key::Down: if (!vertical_) return false; next.y += kLineStep; break;
+    case Key::Left: if (!horizontal_) return false; next.x -= kLineStep; break;
+    case Key::Right: if (!horizontal_) return false; next.x += kLineStep; break;
+    default: return false;
+    }
+    return userScroll(next);
+}
+
 bool ScrollArea::handleKey(const KeyEvent& k) {
     if (!k.down) return false;
+    if (lineScroll(k.key)) return true;
     const int axis = vertical_ ? 1 : horizontal_ ? 0 : -1;
     if (axis < 0) return false;
     const float page = pageAmount(axis);
@@ -259,6 +310,16 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             return false;  // the bars do not take touch
         }
         if (p.button != 0) return false;
+        const bool onBar = [&] {
+            Bar b0;
+            return (bar(1, b0) && b0.track.contains(p.pos)) || (bar(0, b0) && b0.track.contains(p.pos));
+        }();
+        // A Down that bubbled here unconsumed focuses the viewport (unless focus is already inside).
+        if (!onBar && !touch && focusable()) {
+            Window* w = window();
+            Widget* f = w ? w->focusedWidget() : nullptr;
+            if (!f || !contains(*f)) focus();
+        }
         for (int axis : {1, 0}) {
             Bar b;
             if (!bar(axis, b) || !b.track.contains(p.pos)) continue;
