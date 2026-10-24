@@ -1217,9 +1217,9 @@ TEST_CASE("a cross-window drag maps through one desktop space with each window's
     REQUIRE(f.results.size() == 1);
     CHECK(f.results[0].action == DropAction::Move);
     CHECK(f.results[0].window == &f.win2);
-    REQUIRE(f.results[0].screenPos);
-    CHECK(f.results[0].screenPos->x == doctest::Approx(1950));
-    CHECK(f.results[0].screenPos->y == doctest::Approx(30));
+    REQUIRE(f.results[0].desktopPos);
+    CHECK(f.results[0].desktopPos->x == doctest::Approx(1950));
+    CHECK(f.results[0].desktopPos->y == doctest::Approx(30));
 }
 
 TEST_CASE("a cross-window drag reported by a scaled window maps back to the origin's units") {
@@ -1255,7 +1255,7 @@ TEST_CASE("finished learns the window the drag ended over, or none outside every
         REQUIRE(f.results.size() == 1);
         CHECK(f.results[0].action == DropAction::Move);
         CHECK(f.results[0].window == &f.win);
-        CHECK_FALSE(f.results[0].screenPos);
+        CHECK_FALSE(f.results[0].desktopPos);
     }
     SUBCASE("released outside the window (a capturing platform reports it to the origin)") {
         f.dragToB();
@@ -1283,8 +1283,8 @@ TEST_CASE("with window positions a release outside every window has its desktop 
     REQUIRE(f.results.size() == 1);
     CHECK(f.results[0].action == DropAction::Ignore);
     CHECK(f.results[0].window == nullptr);
-    REQUIRE(f.results[0].screenPos);
-    CHECK(f.results[0].screenPos->x == doctest::Approx(450));
+    REQUIRE(f.results[0].desktopPos);
+    CHECK(f.results[0].desktopPos->x == doctest::Approx(450));
 }
 
 TEST_CASE("without window positions a release reported by another window ends the drag") {

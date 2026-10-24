@@ -395,6 +395,11 @@ protected:
     // carries current while the drag is in flight (an item view's keys when its rows shift).
     // Targets see the changes from their next hook on.
     DragData* sourceDragData();
+    // Escape (key-down, not a repeat) while this widget holds a pointer of its window: the
+    // window asks each holder, before routing the key by focus, to cancel its pointer gesture
+    // (a column drag, a resize, a marquee). True consumes the Escape. Default false. May run
+    // user code; the key event itself is never sent to a widget without focus.
+    virtual bool cancelPointerGesture() { return false; }
     // Named style parts (for example {"indicator"}), each with its own Style resolved as
     // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
     // widget's life (a style first resolved in a base constructor, before the derived list

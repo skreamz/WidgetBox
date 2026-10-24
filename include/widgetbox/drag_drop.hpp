@@ -30,13 +30,13 @@
 //   (modifier keys arrive as Key::Unknown with their mods) asks the target again at the last
 //   position.
 // - Ending. The release asks the targets again at its position, then calls the target's
-//   drop(event, action); `finished` runs with that action when drop returns true, and with
-//   Ignore when the drop is refused, released over no target, or cancelled (Escape or Back
-//   key-down or gamepad B in any window, a pointer Cancel, Context::cancelDrag, the window
-//   closing); its DragResult also names the window the drag ended over and the desktop point. A cancel gives the
+//   drop(event, action); `finished` runs with that action when drop returns true, and with Ignore
+//   when the drop is refused, released over no target, or cancelled (Escape or Back key-down or
+//   gamepad B in any window, a pointer Cancel, Context::cancelDrag, the window closing); its
+//   DragResult also names the window the drag ended over and the desktop point. A cancel gives the
 //   target dragLeave(); a drop does not. `finished` runs only while the source lives, after the
-//   session has ended (so dragActive() is false there). A destroyed target is forgotten (no
-//   leave); a destroyed source reads as null in DragEvent::source.
+//   session has ended (so dragActive() is false there). A destroyed target is forgotten (no leave);
+//   a destroyed source reads as null in DragEvent::source.
 // - Feedback. A DragPreview (an overlay child, typeName "DragPreview", never hit-test visible)
 //   shows the options' icon and label 12 right of and 16 below the pointer, tagged "refused"
 //   while nothing accepts. With neither a label nor an icon there is no preview (only the
@@ -48,14 +48,14 @@
 //
 // - Between windows. When the platform reports window positions (PlatformBackend::windowOrigin,
 //   windowScale and windowAt), a pointer over another window of the same Context hit-tests that
-//   window: a window-local position p maps to the desktop point origin + p * scale (the
-//   window's own scale, times Context::userScale) and back with the other window's, the targets
-//   there are asked with its local positions, the preview moves into its overlay and the drop
-//   runs there. The window the drag started in keeps the pointer's capture. Without positions
-//   (Wayland, embedded hosts) a drag stays in its window; an Up or Cancel of its pointer that
-//   another window reports (a platform that does not capture the pointer) cancels it. Closing the window the drag
-//   started in cancels it; closing only the window under the pointer forgets its target (no
-//   leave: it dies with the window) and the drag goes on from its own window.
+//   window: a window-local position p maps to the desktop point origin + p * scale (the window's
+//   own scale, times Context::userScale) and back with the other window's, the targets there are
+//   asked with its local positions, the preview moves into its overlay and the drop runs there. The
+//   window the drag started in keeps the pointer's capture. Without positions (Wayland, embedded
+//   hosts) a drag stays in its window; an Up or Cancel of its pointer that another window reports
+//   (a platform that does not capture the pointer) cancels it. Closing the window the drag started
+//   in cancels it; closing only the window under the pointer forgets its target (no leave: it dies
+//   with the window) and the drag goes on from its own window.
 // - From the OS. OsDropEvents (event.hpp) run the same session with no source and no pointer
 //   capture: Begin starts it (DragEvent::fromOs true, source null, allowed and proposed Copy, the
 //   data empty: the OS names the files only at the drop), each Move asks the targets (a target
@@ -168,7 +168,7 @@ struct DragEvent {
 struct DragResult {
     DropAction action = DropAction::Ignore;
     Window* window = nullptr;
-    std::optional<Vec2> screenPos{};
+    std::optional<Vec2> desktopPos{};
 };
 
 // Filled by a drag source's prepare (or given to startDrag).
@@ -196,7 +196,9 @@ inline constexpr std::string_view kItemsFormat = "widgetbox/items";
 // (never dereferenced: compare it with a view's address; the view may be gone by the time a
 // target reads it, which DragEvent::source tells), and the dragged keys in view order. While
 // the drag runs the source view keeps the keys on the same data as its model changes (a
-// removed item's key leaves; a reset cancels the drag): ItemView, "Source".
+// removed item's key leaves; a reset cancels the drag): ItemView, "Source". The keys can
+// therefore become empty (every dragged item removed); hosts must handle an empty list. The
+// drag's kTextFormat texts are a snapshot from the drag's start and are not updated.
 struct DraggedItems {
     const Widget* view;
     std::vector<ItemKey> keys;

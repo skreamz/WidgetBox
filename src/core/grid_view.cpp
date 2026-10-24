@@ -241,17 +241,19 @@ bool GridView::handleItemKey(const KeyEvent& k) {
 
 // ---- Input ----
 
+bool GridView::cancelPointerGesture() {
+    if (!marquee_) return false;
+    // Cancels the marquee: the selection goes back to what the press found.
+    ItemSelection before = std::move(marquee_->before);
+    endMarquee();
+    if (before != selection()) ItemView::setSelection(std::move(before));  // user code
+    return true;
+}
+
 bool GridView::handleEvent(const Event& e) {
     if (auto* p = std::get_if<PointerEvent>(&e)) {
         if (p->type != PointerType::Touch && handleMarquee(*p)) return true;
         return ItemView::handleEvent(e);
-    }
-    if (auto* k = std::get_if<KeyEvent>(&e); k && marquee_ && k->down && !k->repeat && k->key == Key::Escape) {
-        // Cancels the marquee: the selection goes back to what the press found.
-        ItemSelection before = std::move(marquee_->before);
-        endMarquee();
-        if (before != selection()) ItemView::setSelection(std::move(before));  // user code
-        return true;
     }
     if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasFocus() && count() > 0) {
         Key k = Key::Unknown;

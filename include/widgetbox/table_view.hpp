@@ -80,10 +80,10 @@ struct TableColumn {
 // moves the column to where the section's centre is among the other visible sections' centres
 // (moveColumn, columnMoved); a Cancel drops it. Held within ScrollArea::kAutoScrollMargin of
 // the body's left or right edge (or past it), the drag scrolls the body horizontally (a 1/60 s
-// timer, ScrollArea::autoScroll) and the section stays under the pointer. Escape (which the
-// window offers the header while it holds the pointer, whatever has focus) ends a press or a
-// column drag with no sort or move, and a resize back at the width it started from (no
-// columnResized); the rest of the gesture is then ignored. Touch drags only after a long press: at the
+// timer, ScrollArea::autoScroll) and the section stays under the pointer. Escape ends a press
+// or a column drag with no sort or move, and a resize back at the width it started from (no
+// columnResized), whatever has focus (the window asks the header's cancelPointerGesture while
+// it holds the pointer); the rest of the gesture is then ignored. Touch drags only after a long press: at the
 // first Move past kLongPressSlop from the Down, a finger held kLongPressSeconds
 // (Context::time() since the Down) drags, a quicker one is a swipe that neither drags nor sorts
 // but pans the body horizontally, following the finger from the Down as a touch pan in the body
@@ -139,6 +139,7 @@ private:
     // Escape during a press, a column drag or a resize: the press ends with no sort or move, a
     // resize restores the width it started from (no columnResized). Runs no user code.
     void cancelGesture();
+    bool cancelPointerGesture() override;
     // A column drag held within ScrollArea::kAutoScrollMargin of the body's left or right edge
     // (or past it) scrolls the body horizontally from a 1/60 s Context timer.
     void armAutoScroll();

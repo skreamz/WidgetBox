@@ -245,36 +245,36 @@ struct ItemDelegate {
 //   no drag starts and the press goes on as a plain press. The drag takes the pointer: the
 //   view forgets the press itself (no Cancel reaches it: the row holds the capture), so the
 //   release does not collapse the selection, a touch press is no tap, and a grid's marquee of
-//   that pointer ends. A press on a tree's branch arrow never drags. A touch Down on a row of a
-//   drag-enabled view is consumed, so a drag-source ancestor leaves the gesture to the view.
+//   that pointer ends. A press on a tree's branch arrow never drags. A press on a row of a
+//   drag-enabled view is the view's to drag: a drag-source ancestor does not take it (a touch
+//   Down stays unconsumed, so an enclosing ScrollArea still pans a quick swipe).
 //   While the drag runs the view keeps its DraggedItems keys on the same data: a list, grid or
 //   table shifts them with rows inserted or removed before them (a removed row's key leaves;
 //   a sort changes no key), a tree drops the keys of items removed from the model (not of
 //   rows a collapse hides; an item removed while hidden under a collapsed parent is not
 //   noticed), and a model reset cancels the drag. Targets see the keys as of their hook.
-// - Target (setDropEnabled): the view answers dragOver itself (its DropHandler is then not
-//   asked; with drops disabled the DropHandler answers, and hears leave and drop only when its
-//   over accepted). The position (dropIndicator) is read from the rows, by the pointer's height
-//   (a point beside a row is on it): the top quarter of a row is
-//   Between, before it; the bottom quarter Between, after it; the middle half OnItem when
-//   setDropOnItems(true) (default for TreeView and GridView), else the upper and lower halves
-//   split between before and after; past the last row Between at the end (index count()). A
-//   tree reports the parent and the child index (after an expanded parent's row: its first
-//   child; past the last row: the end of the top level) and refuses a drop of its own items
-//   (or those of another TreeView of the same model) into a dragged item's subtree, itself
-//   included; a grid uses the left and right quarters (halves) of a cell, and a place after the
-//   last cell is Between at the end; a table's index is a view index (keyOfIndex maps it to a
-//   model row). The drop filter (user code) answers the action for the event and position
-//   (Ignore refuses); the default accepts only this view's own items (DragEvent::source is this
-//   view and the data holds DraggedItems naming it) as a Move, except that a sorted table
-//   refuses its own items at Between positions (the sort would put them back). An accepted position shows as the
-//   indicator (part "dropIndicator": a line borderWidth thick in its background between rows or
-//   cells, the item's outline in its border colour on an item), drawn over the rows and cleared
-//   when the drag leaves, is cancelled or drops. The drop reads the position and the refusal
-//   again at the release (the rows may have changed since the last Move; a place that is gone
-//   or refused now refuses the drop, without asking the filter again) and emits
-//   dropped(event, position, action) from the drop hook; the host changes the model (a tree's
-//   host with TreeStore::move, which keeps expansion and selection through childMoved).
+// - Target (setDropEnabled): the view answers dragOver itself (its DropHandler is then not asked;
+//   with drops disabled the DropHandler answers, and hears leave and drop only when its over
+//   accepted). The position (dropIndicator) is read from the rows, by the pointer's height (a point
+//   beside a row is on it): the top quarter of a row is Between, before it; the bottom quarter
+//   Between, after it; the middle half OnItem when setDropOnItems(true) (default for TreeView and
+//   GridView), else the upper and lower halves split between before and after; past the last row
+//   Between at the end (index count()). A tree reports the parent and the child index (after an
+//   expanded parent's row: its first child; past the last row: the end of the top level) and
+//   refuses a drop of its own items (or those of another TreeView of the same model) into a dragged
+//   item's subtree, itself included; a grid uses the left and right quarters (halves) of a cell,
+//   and a place after the last cell is Between at the end; a table's index is a view index
+//   (keyOfIndex maps it to a model row). The drop filter (user code) answers the action for the
+//   event and position (Ignore refuses); the default accepts only this view's own items
+//   (DragEvent::source is this view and the data holds DraggedItems naming it) as a Move, except
+//   that a sorted table refuses its own items at Between positions (the sort would put them back).
+//   An accepted position shows as the indicator (part "dropIndicator": a line borderWidth thick in
+//   its background between rows or cells, the item's outline in its border colour on an item),
+//   drawn over the rows and cleared when the drag leaves, is cancelled or drops. The drop reads the
+//   position and the refusal again at the release (the rows may have changed since the last Move; a
+//   place that is gone or refused now refuses the drop, without asking the filter again) and emits
+//   dropped(event, position, action) from the drop hook; the host changes the model (a tree's host
+//   with TreeStore::move, which keeps expansion and selection through childMoved).
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;

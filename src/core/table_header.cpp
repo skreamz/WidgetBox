@@ -171,6 +171,12 @@ void TableHeader::cancelGesture() {
     refreshCursor();
 }
 
+bool TableHeader::cancelPointerGesture() {
+    if (!press_ && !resize_) return false;
+    cancelGesture();
+    return true;
+}
+
 void TableHeader::armAutoScroll() {
     if (static_cast<std::uint64_t>(timer_) != 0 || !press_ || !press_->dragging) return;
     TableBody& body = *table_->body_;
@@ -237,12 +243,6 @@ void TableHeader::afterLayout() {
 }
 
 bool TableHeader::handleEvent(const Event& e) {
-    // Escape reaches the header while it holds a pointer (Window offers it to the capturer).
-    if (auto* k = std::get_if<KeyEvent>(&e)) {
-        if (!k->down || k->repeat || k->key != Key::Escape || (!press_ && !resize_)) return false;
-        cancelGesture();
-        return true;
-    }
     auto* p = std::get_if<PointerEvent>(&e);
     if (!p) return false;
     const bool resizing = resize_ && resize_->type == p->type && resize_->id == p->pointerId;

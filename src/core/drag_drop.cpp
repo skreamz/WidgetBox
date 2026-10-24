@@ -13,6 +13,7 @@
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_view.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scroll_area.hpp"
 
@@ -278,6 +279,10 @@ void Context::dragPressed(Window& w, Widget& capturer, const Widget* consumer, c
         if (x->isDragSource()) source = x;
     // A descendant of the source consumed the Down: the gesture is its own.
     if (source && consumer && consumer != source && detail::within(consumer, *source)) source = nullptr;
+    // A drag-enabled item view between the capturer and the source, pressed on a row, drags
+    // the row itself (a touch Down it leaves unconsumed, so enclosing scroll areas still pan).
+    for (const Widget* x = &capturer; source && x && x != source; x = x->parent_)
+        if (auto* v = dynamic_cast<const ItemView*>(x); v && v->dragEnabled() && v->indexAt(e.pos)) source = nullptr;
     if (!source) {
         if (dragPress_ && dragPress_->window == &w && dragPress_->type == e.type && dragPress_->id == e.pointerId)
             dragPress_.reset();
@@ -681,7 +686,7 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
             std::find(windowPtrs_.begin(), windowPtrs_.end(), w) != windowPtrs_.end()) {
             const Size ls = w->layoutSize();
             if (spot.pos.x >= 0 && spot.pos.y >= 0 && spot.pos.x < ls.w && spot.pos.y < ls.h) r.window = w;
-            r.screenPos = dragDesktop(*w, spot.pos);
+            r.desktopPos = dragDesktop(*w, spot.pos);
         }
         try {
             finished(r);

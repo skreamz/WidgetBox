@@ -56,7 +56,8 @@ class Context;
 // marquee, and keeps scrolling while the pointer is held still there, until the content's end.
 // The release, a Cancel or the loss of the pointer capture (hiding, disabling, removal) end it,
 // keeping the selection as it is, and cancel the timer; Escape (key-down, not a repeat, while
-// the view has focus) cancels it, restoring the selection the press found. One marquee at a
+// the view holds the marquee's pointer, Widget::cancelPointerGesture) cancels it, restoring
+// the selection the press found. One marquee at a
 // time: while one runs, other pointers' presses on empty space do not start one (they act as
 // in any item view). Touch never draws a marquee: it pans, as in any item view.
 class GridView : public ItemView {
@@ -188,6 +189,8 @@ private:
     // The content box's top-left in window units at the current offset.
     Vec2 contentOrigin() const;
     bool handleMarquee(const PointerEvent& p);
+    // Escape while the marquee's pointer is held: cancels it (user code: selectionChanged).
+    bool cancelPointerGesture() override;
     // Selects base plus the cells the marquee touches (user code: selectionChanged).
     void applyMarquee();
     void endMarquee();

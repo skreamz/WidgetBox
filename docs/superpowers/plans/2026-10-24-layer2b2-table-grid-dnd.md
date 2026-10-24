@@ -436,7 +436,12 @@ Preflight (written before 2b-1 was implemented; reconciled with the merged 2b-1 
 - Final review M6: without window positions, an Up or Cancel of the drag's pointer reported by another window of the Context cancels the drag (`finished` Ignore); an Up in the origin drops as before.
 - Final review M7: a header column drag held near the body's left or right edge auto-scrolls it horizontally (1/60 s timer), with the drag's travel including the scroll.
 - Final review M8: `ScrollArea::kAutoScrollFrame`, `kAutoScrollMaxStep` and the public `nearAutoScrollEdge` serve the grid's marquee, the drag session and the header.
-- Final review M9: `DragOptions::finished` takes `const DragResult&` (`action`, `window` the drag ended over or null, `screenPos` in the desktop space when known); callers, tests and README updated.
+- Final review M9: `DragOptions::finished` takes `const DragResult&` (`action`, `window` the drag ended over or null, `desktopPos` in the desktop space when known); callers, tests and README updated.
 - Final review M10: tests for a drag over a window with a modal Dialog (behind refused, inside accepted) and for a Menu open during a drag (the drag goes on and drops; Escape cancels the drag first and the menu stays until the next Escape); the model change mid-drag is I1's.
 - Final review M11: the long comment lines in `widget.hpp` and `drag_drop.hpp` are reflowed.
 - Task 8 minors: the notes residual carries "→ small" (and is now done); the example's status line counts the tree's current folder's assets and the smoke drops an asset on the current folder and checks the count; README says "on Apple, Option copies and Option+Cmd links".
+- Re-review ruling 1 (M5 regression): the touch Down of a drag-enabled item view stays unconsumed (an enclosing ScrollArea pans a quick swipe); instead `Context::dragPressed` drops an ancestor drag source when a drag-enabled ItemView between the capturer and it was pressed on a row; new outer-ScrollArea test.
+- Re-review ruling 2 (M2 narrowed): protected `virtual bool Widget::cancelPointerGesture()` (default false, may run user code) is asked of the capture holders on an Escape key-down before focus routing; no key event goes to an unfocused widget. TableHeader and GridView's marquee cancel through it.
+- Re-review ruling 3: the README's "2b-2 pre-release" release note is removed.
+- Re-review ruling 4: `DragResult::screenPos` is `desktopPos`.
+- Re-review ruling 5: `DraggedItems` documents that its keys can become empty and that the drag's text is a snapshot from its start.

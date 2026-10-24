@@ -156,10 +156,10 @@ public:
     void popModal(Widget& w);
     Widget* modal() const { return modals_.empty() ? nullptr : modals_.back(); }
 
-    // Keys: an Escape key-down (not a repeat) is offered first, before focus routing and without
-    // bubbling, to each enabled widget holding a pointer of this window other than the focused
-    // one, so a widget without focus can cancel its pointer gesture (TableHeader); true from its
-    // handleEvent consumes it. An active drag sees keys before that (drag_drop.hpp).
+    // Keys: on an Escape key-down (not a repeat), before focus routing, each widget holding a
+    // pointer of this window is asked Widget::cancelPointerGesture() (a table header's column
+    // drag or resize, a grid's marquee); true consumes the Escape. No key event goes to a widget
+    // without focus. An active drag sees keys before that (drag_drop.hpp).
     //
     // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
     // focused widget and its ancestors all returned false. Runs inside the event's dispatch

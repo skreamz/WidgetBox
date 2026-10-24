@@ -375,17 +375,16 @@ void Window::routeKeyboard(const Event& e) {
     if ((std::holds_alternative<KeyEvent>(e) || std::holds_alternative<GamepadEvent>(e)) && ctx_->dragActive() &&
         ctx_->dragKey(e))
         return;
-    // Escape during a pointer gesture: each widget holding a pointer of this window (other than
-    // the focused one, which hears it below) is offered it first, without bubbling, so a gesture
-    // of a widget that has no focus (a table header's column drag or resize) can be cancelled.
+    // Escape during a pointer gesture: each widget holding a pointer of this window may cancel
+    // its gesture (Widget::cancelPointerGesture), focused or not, before focus routing.
     if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && !k->repeat && k->key == Key::Escape) {
         std::vector<Widget*> holders;
         for (const PointerCapture& c : captures_)
-            if (c.widget && c.widget != focused_) holders.push_back(c.widget);
+            if (c.widget) holders.push_back(c.widget);
         for (Widget* h : holders) {
             const bool holds = std::any_of(captures_.begin(), captures_.end(),
                                            [h](const PointerCapture& c) { return c.widget == h; });
-            if (holds && h->window_ == this && !ctx_->removalPending(*h) && h->enabled() && h->handleEvent(e)) return;
+            if (holds && h->window_ == this && !ctx_->removalPending(*h) && h->cancelPointerGesture()) return;
         }
     }
     if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();

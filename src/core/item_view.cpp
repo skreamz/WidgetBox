@@ -1206,9 +1206,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             } else {
                 lastPress_.reset();
             }
-            // A row that may drag consumes the Down, so a drag-source ancestor leaves the gesture
-            // to this view (its Moves still reach the view: it pans as before).
-            return used || touchDrag_.has_value();
+            return used;  // unconsumed: an enclosing ScrollArea may still pan
         }
         const std::optional<std::size_t> hit = indexAt(p.pos);
         if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type)) {

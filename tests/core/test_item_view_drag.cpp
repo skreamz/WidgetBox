@@ -1051,3 +1051,40 @@ TEST_CASE("a touch long press on a drag-enabled view's row drags the row, not a 
     CHECK(list.scrollOffset().y == doctest::Approx(30));
     f.ptr(A::Up, p + wb::Vec2{0, -30}, PointerType::Touch, 2);
 }
+
+TEST_CASE("a drag-enabled list inside an outer scroll area: a quick swipe pans the outer area, a long press drags the row") {
+    Base f({400, 300});
+    auto& outer = f.win.root().add<wb::ScrollArea>();  // vertical
+    auto& list = outer.add<wb::ListView>();
+    list.layout().preferred.h = 200;  // the list shows all its rows: it cannot scroll itself
+    list.setModel(rows(10)).setRowHeight(20).setSelectionMode(SelectionMode::Multi).setDragEnabled(true);
+    auto& filler = outer.add<wb::Panel>();
+    filler.layout().preferred.h = 600;
+    f.ctx.update(0);
+    list.setSelection(range(3, 3));
+    REQUIRE(list.scrollOffset().y == 0);
+    const wb::Rect r = list.itemRect(3);
+    const wb::Vec2 p{r.x + 50, r.y + r.h * 0.5f};
+    // A quick swipe up pans the outer area.
+    f.ptr(A::Down, p, PointerType::Touch, 1);
+    f.ptr(A::Move, p + wb::Vec2{0, -30}, PointerType::Touch, 1);
+    f.ptr(A::Move, p + wb::Vec2{0, -60}, PointerType::Touch, 1);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(outer.scrollOffset().y > 20);
+    f.ptr(A::Up, p + wb::Vec2{0, -60}, PointerType::Touch, 1);
+    f.ctx.update(5);  // any fling ends
+    outer.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    // A long press then a move drags the row.
+    Keys started;
+    list.onDragStarting([&](const std::vector<ItemKey>& keys, wb::DragData&, wb::DragOptions&) { started = keys; });
+    const wb::Rect r2 = list.itemRect(3);
+    const wb::Vec2 q{r2.x + 50, r2.y + r2.h * 0.5f};
+    f.ptr(A::Down, q, PointerType::Touch, 2);
+    f.ctx.update(0.6);
+    f.ptr(A::Move, q + wb::Vec2{0, 20}, PointerType::Touch, 2);
+    REQUIRE(f.ctx.dragActive());
+    CHECK(started == Keys{3});
+    CHECK(outer.scrollOffset().y == 0);
+    f.ptr(A::Up, q + wb::Vec2{0, 20}, PointerType::Touch, 2);
+}
