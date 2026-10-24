@@ -2,11 +2,13 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
 #include "menu_detail.hpp"
+#include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
@@ -31,6 +33,7 @@ void Widget::focus() {
     for (const Widget* w = this; w; w = w->parent_)
         if (w->dying_) return;
     if (context()->removalPending(*this)) return;
+    if (!window_->inModalRegion(*this)) return;  // refused while a modal holds the window
     window_->setFocus(this);
 }
 
@@ -122,9 +125,74 @@ void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
 
 std::vector<Widget*> Window::focusOrder() const {
     std::vector<Widget*> list;
+    if (Widget* m = modal()) {
+        // The modal region only: the modal's subtree (when it shows), then the overlay children
+        // stacked above it.
+        if (overlayPtr_->visible_ && effectivelyVisible(m->parent_) && m->enabled())
+            collectFocusable(*m, list);
+        if (!overlayPtr_->visible_) return list;
+        for (auto& c : overlayPtr_->children_)
+            if (!detail::within(m, *c) && inModalRegion(*c)) collectFocusable(*c, list);
+        return list;
+    }
     collectFocusable(*rootPtr_, list);
     collectFocusable(*overlayPtr_, list);
     return list;
+}
+
+// The overlay child that holds w (w itself when it is one), or null outside the overlay.
+namespace {
+const Widget* overlayChildOf(const Widget* w, const Widget& overlay) {
+    for (; w; w = w->parent())
+        if (w->parent() == &overlay) return w;
+    return nullptr;
+}
+}  // namespace
+
+bool Window::inModalRegion(const Widget& w) const {
+    const Widget* m = modal();
+    if (!m || detail::within(&w, *m)) return true;
+    const Widget* top = overlayChildOf(&w, *overlayPtr_);
+    if (!top) return false;
+    const Widget* mtop = overlayChildOf(m, *overlayPtr_);
+    if (!mtop) return true;  // a modal in the root leaves the overlay above it
+    return overlayPtr_->indexOf(*top) > overlayPtr_->indexOf(*mtop);
+}
+
+bool Window::onModalStack(const Widget& w) const {
+    return std::find(modals_.begin(), modals_.end(), &w) != modals_.end();
+}
+
+void Window::pushModal(Widget& w) {
+    if (w.window_ != this) throw std::logic_error("wb::Window::pushModal: the widget must be in this window");
+    Context::DispatchGuard guard(*ctx_);  // closed and blurred handlers: removals wait
+    std::erase(modals_, &w);
+    modals_.push_back(&w);
+    hideTooltip();
+    closePopupsFor(w, false);
+    // A closed handler may have popped, moved or pushed another modal: the region now is
+    // whatever modal() is.
+    Widget* m = modal();
+    if (!m) return;
+    if (hover_ && !inModalRegion(*hover_)) setHover(nullptr, {});
+    hoverDirty_ = true;
+    std::vector<std::pair<Widget*, PointerKey>> dropped;
+    for (auto& c : captures_) {
+        if (!c.widget || inModalRegion(*c.widget)) continue;
+        Widget* lost = std::exchange(c.widget, nullptr);  // ignored until the pointer's next Down
+        refreshPressed(*lost);
+        dropped.emplace_back(lost, c.pointer);
+    }
+    for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
+    if (focused_ && !inModalRegion(*focused_)) setFocus(nullptr);
+    ctx_->requestRedraw();
+}
+
+void Window::popModal(Widget& w) {
+    if (!onModalStack(w)) return;
+    std::erase(modals_, &w);
+    hoverDirty_ = true;
+    ctx_->requestRedraw();
 }
 
 bool Window::navigateTab(bool backwards) {
@@ -266,6 +334,9 @@ void Window::routeKeyboard(const Event& e) {
         }
     }
     if (focused_ && dispatch(focused_, e)) return;
+    // With nothing focused, a modal still hears the keys (a Dialog's Escape).
+    if (!focused_ && std::holds_alternative<KeyEvent>(e))
+        if (Widget* m = modal(); m && !ctx_->removalPending(*m) && dispatch(m, e)) return;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return;
         // The context-menu keys, declined by the focused widget, open its nearest context menu
@@ -332,15 +403,19 @@ bool Window::routeShortcut(const KeyEvent& k) {
     // through a popup's anchor (as theme() does).
     // A focused widget awaiting a deferred removal (or inside one) feeds no widget scope, as
     // it gets no activation.
+    // While a modal is set, the chain stops at the first widget outside the modal region, and
+    // window and application bindings are skipped.
     std::vector<const Widget*> chain;
     const Widget* start = focused_ && !ctx_->removalPending(*focused_) ? focused_ : nullptr;
+    const bool modal = !modals_.empty();
     for (const Widget* w = start; w;) {
+        if (modal && !inModalRegion(*w)) break;
         chain.push_back(w);
         const Widget* source = w->themeSource();
         w = source ? source : w->parent();
     }
     const bool textInput = focused_ && focused_->acceptsTextInput();
-    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers());
+    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers(), modal);
 }
 
 }  // namespace wb

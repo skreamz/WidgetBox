@@ -137,6 +137,9 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     for (Popup* p : oldWin->popups_)
         if (involved(p)) toClose.push_back(p);
     for (Popup* p : toClose) p->close();  // removals are deferred, so every p is alive
+    // A modal in the subtree leaves the old window's modal stack.
+    for (Widget* m : std::vector<Widget*>(oldWin->modals_))
+        if (within(m, *this)) oldWin->popModal(*m);
     oldWin->onSubtreeUnavailable(*this);
 
     // The handlers were user code: the move must still apply, and must leave nothing of the old

@@ -413,6 +413,15 @@ Window::Dismiss Window::popupDismissedAt(Vec2 pos, PointerType type) const {
     return {root, false};
 }
 
+void Window::closePopupsFor(const Widget& keep, bool inside) {
+    Context::DispatchGuard guard(*ctx_);  // closed handlers: removals wait, every entry stays alive
+    std::vector<Popup*> open;
+    for (auto it = popups_.rbegin(); it != popups_.rend(); ++it)
+        if ((*it)->isOpen() && themeChainReaches(**it, keep) == inside) open.push_back(*it);
+    // Topmost first. close() is a no-op on one an earlier close() (its owner's) closed already.
+    for (Popup* p : open) p->close();
+}
+
 bool Window::refusesPopup(const Widget& w) const {
     if (tearingDown_) return true;
     for (const Widget* x = &w; x; x = x->parent_)

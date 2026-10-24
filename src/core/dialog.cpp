@@ -1,0 +1,297 @@
+// Dialog: a modal scrim with a centred card, and showMessage.
+#include "widgetbox/dialog.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "layout_detail.hpp"
+#include "tree_detail.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/text_cache.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr float kMinCardWidth = 320;
+constexpr float kCardFraction = 0.9f;  // of the dialog's bounds, on each axis
+constexpr float kSpacing = 8;          // between the card's children, and between buttons
+constexpr float kInf = std::numeric_limits<float>::infinity();
+constexpr std::string_view kButtonRowTag = "dialog-buttons";
+
+float clean(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
+Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
+
+bool drawsShadow(const Style& s) {
+    return s.shadow && s.shadow->color.a > 0 && std::isfinite(s.shadow->blur) && std::isfinite(s.shadow->offset.x) &&
+           std::isfinite(s.shadow->offset.y);
+}
+
+// Controls that use Enter themselves (builtInKey activates them): the dialog leaves it to them.
+bool usesEnter(Role r) {
+    return r == Role::Button || r == Role::Checkbox || r == Role::Radio || r == Role::Dropdown ||
+           r == Role::ToolButton;
+}
+
+bool showsWithin(const Widget& w, const Widget& top) {
+    for (const Widget* x = &w; x; x = x->parent()) {
+        if (!x->visible()) return false;
+        if (x == &top) return true;
+    }
+    return false;
+}
+
+// The first enabled, visible Button tagged "primary" under w, in child order.
+Button* findDefault(const Widget& w, const Widget& top) {
+    for (const auto& c : w.children()) {
+        if (auto* b = dynamic_cast<Button*>(c.get());
+            b && b->tag() == "primary" && b->enabled() && showsWithin(*b, top))
+            return b;
+        if (Button* b = findDefault(*c, top)) return b;
+    }
+    return nullptr;
+}
+
+// Focuses the first descendant of w (child order) that takes focus.
+bool focusFirst(Widget& w) {
+    for (const auto& c : w.children()) {
+        if (!c->visible() || !c->enabled()) continue;
+        if (c->focusable()) {
+            c->focus();
+            if (c->hasFocus()) return true;
+        }
+        if (focusFirst(*c)) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+Dialog::Dialog(std::string title) : title_(std::move(title)) {
+    setVisible(false);
+    layout().anchors = {0, 0, 1, 1};
+}
+
+Dialog::~Dialog() = default;
+
+std::span<const std::string_view> Dialog::styleParts() const {
+    static constexpr std::string_view kParts[] = {"card", "title"};
+    return kParts;
+}
+
+Dialog& Dialog::setTitle(std::string t) {
+    if (t == title_) return *this;
+    title_ = std::move(t);
+    setLabel(title_);
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+bool Dialog::isOpen() const {
+    const Window* w = window();
+    return w && w->onModalStack(*this);
+}
+
+Rect Dialog::cardRect() const {
+    const Rect b = bounds();
+    return {b.x + card_.x, b.y + card_.y, card_.w, card_.h};
+}
+
+Button& Dialog::addButton(std::string text, int result, bool isDefault) {
+    Row* row = nullptr;
+    if (const auto kids = children(); !kids.empty())
+        if (auto* r = dynamic_cast<Row*>(kids.back().get()); r && r->tag() == kButtonRowTag) row = r;
+    if (!row) {
+        row = &add<Row>();
+        row->setTag(std::string(kButtonRowTag));
+        row->setSpacing(kSpacing);
+        row->layout().crossAlign = Align::End;
+    }
+    Button& b = row->add<Button>(std::move(text));
+    if (isDefault) b.setTag("primary");
+    b.onClick([this, result] { close(result); });
+    return b;
+}
+
+void Dialog::setReturnFocus(Widget* w) {
+    if (w == returnFocus_) return;
+    returnFocus_ = w;
+    returnGone_.disconnect();
+    if (w) {
+        returnGone_ = w->destroyed.connect([this] {
+            returnFocus_ = nullptr;
+            returnGone_.disconnect();
+        });
+    }
+}
+
+Dialog& Dialog::open() {
+    Window* win = window();
+    if (!win || parent() != &win->overlay())
+        throw std::logic_error("wb::Dialog: the dialog must be a child of its window's overlay");
+    if (isOpen() || win->refusesPopup(*this) || removalPendingFor(*this) || !win->overlay().visible()) return *this;
+    Context::DispatchGuard guard(*context());  // handlers below: removals wait
+    const std::uint64_t gen = ++generation_;
+    auto stillOurs = [&] {
+        return generation_ == gen && !isOpen() && window() == win && parent() == &win->overlay() &&
+               !removalPendingFor(*this) && win->overlay().visible();
+    };
+    // Popups below close first: focus returns from them, so the right widget is recorded.
+    win->closePopupsFor(*this, false);
+    if (!stillOurs()) return *this;
+    Widget* f = win->focusedWidget();
+    setReturnFocus(f && !detail::within(f, *this) ? f : nullptr);
+    moveTo(win->overlay());  // raise above the other overlay children
+    setVisible(true);
+    invalidateLayout();
+    win->pushModal(*this);  // drops focus, hover and captures outside the dialog
+    if (generation_ != gen || !isOpen()) return *this;
+    if (Button* b = findDefault(*this, *this)) b->focus();
+    if (generation_ != gen || !isOpen()) return *this;
+    if (!detail::within(win->focusedWidget(), *this) && !focusFirst(*this)) focus();
+    return *this;
+}
+
+void Dialog::close(int result) {
+    if (!isOpen()) return;
+    Window* win = window();
+    Context::DispatchGuard guard(*context());
+    const std::uint64_t gen = generation_;
+    // Popups opened from inside the dialog close with it.
+    win->closePopupsFor(*this, true);
+    if (!isOpen() || generation_ != gen) return;  // a closed handler closed or re-opened it
+    Widget* f = win->focusedWidget();
+    const bool focusInside = !f || Window::themeChainReaches(*f, *this);
+    win->popModal(*this);
+    setVisible(false);  // clears focus inside (blurred fires)
+    if (generation_ != gen || isOpen()) return;  // a blurred handler re-opened it
+    Widget* target = returnFocus_;
+    setReturnFocus(nullptr);
+    if (focusInside && target) target->focus();  // refused when it can no longer take focus
+    finished.emit(result);
+}
+
+bool Dialog::handleEvent(const Event& e) {
+    if (auto* k = std::get_if<KeyEvent>(&e)) {
+        if (!k->down || k->mods.ctrl || k->mods.alt || k->mods.super) return false;
+        if (k->key == Key::Escape || k->key == Key::Back) {
+            if (!escapeRejects_ || k->mods.shift) return false;
+            if (!k->repeat) reject();
+            return true;
+        }
+        if (k->key == Key::Enter && !k->mods.shift) {
+            const Window* win = window();
+            const Widget* f = win ? win->focusedWidget() : nullptr;
+            if (!f || !(f == this || (detail::within(f, *this) && !usesEnter(f->role())))) return false;
+            Button* b = findDefault(*this, *this);
+            if (!b) return false;
+            if (!k->repeat) b->clicked.emit();
+            return true;
+        }
+        return false;
+    }
+    // The scrim and the card swallow pointer and wheel input: nothing bubbles past the dialog.
+    return std::holds_alternative<PointerEvent>(e) || std::holds_alternative<ScrollEvent>(e);
+}
+
+void Dialog::windowChanged(Window* /*old*/) {
+    // Moved to another window: it left the old window's modal stack, so it arrives hidden.
+    if (!isOpen() && visible()) setVisible(false);
+}
+
+Size Dialog::titleSize() const {
+    if (title_.empty()) return {0, 0};
+    const Style& t = partStyle(1);
+    const Insets pad = cleanInsets(t.padding);
+    Size text{0, 0};
+    if (Context* ctx = context()) {
+        const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
+        const std::string_view family =
+            t.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{t.fontFamily};
+        text = ctx->textCache().measure(ctx->fonts(), title_, family, t.fontSize, scale, {});
+    }
+    return {text.w + pad.left + pad.right, text.h + pad.top + pad.bottom};
+}
+
+// The dialog fills the overlay through its anchors; the card is sized in arrange.
+Size Dialog::measure(Size /*available*/) { return {0, 0}; }
+
+void Dialog::arrange(Rect r) {
+    Widget::arrange(r);
+    const Rect b = bounds();
+    const Insets pad = cleanInsets(partStyle(0).padding);
+    const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
+    const float maxW = clean(b.w * kCardFraction), maxH = clean(b.h * kCardFraction);
+    const float minW = std::min(kMinCardWidth, maxW);  // the 90 % cap wins
+    const Size title = titleSize();
+    const float roomW = std::max(0.f, maxW - padW);
+    Size content = detail::measureBoxChildren(*this, true, {roomW, kInf}, kSpacing);
+    const float w = std::clamp(std::max(content.w, title.w) + padW, minW, std::max(minW, maxW));
+    const float innerW = std::max(0.f, w - padW);
+    // Heights are measured at the width the children get.
+    if (innerW != roomW) content = detail::measureBoxChildren(*this, true, {innerW, kInf}, kSpacing);
+    const float h = std::min(title.h + content.h + padH, maxH);
+    card_ = {(b.w - w) * 0.5f, (b.h - h) * 0.5f, w, h};
+    titleH_ = title.h;
+    const Rect card = cardRect();
+    detail::arrangeBoxChildren(*this, true,
+                               {card.x + pad.left, card.y + pad.top + title.h, innerW,
+                                std::max(0.f, h - padH - title.h)},
+                               kSpacing);
+}
+
+void Dialog::paint(Painter& p) {
+    const Style& s = style();
+    const Rect r = bounds();
+    if (s.skin) p.nineSlice(s.skin->texture, r, s.skin->slice, s.skin->textureSize, s.skin->region);
+    else if (s.background.a > 0) p.fillRect(r, s.background);  // the scrim
+
+    const Style& c = partStyle(0);
+    const Rect card = cardRect();
+    if (drawsShadow(c)) p.shadow(card, c.radius, c.shadow->blur, c.shadow->offset, c.shadow->color);
+    if (c.skin) p.nineSlice(c.skin->texture, card, c.skin->slice, c.skin->textureSize, c.skin->region);
+    else if (c.background.a > 0) p.fillRoundedRect(card, c.radius, c.background);
+    if (c.borderWidth > 0 && c.border.a > 0) p.strokeRoundedRect(card, c.radius, c.borderWidth, c.border);
+
+    Context* ctx = context();
+    const Style& t = partStyle(1);
+    if (title_.empty() || !ctx || t.foreground.a == 0) return;
+    const Insets cp = cleanInsets(c.padding), tp = cleanInsets(t.padding);
+    const Rect box{card.x + cp.left + tp.left, card.y + cp.top + tp.top,
+                   std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
+                   std::max(0.f, titleH_ - tp.top - tp.bottom)};
+    const std::string_view family =
+        t.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{t.fontFamily};
+    const std::shared_ptr<const GlyphRun> run = ctx->textCache().shape(ctx->fonts(), title_, family, t.fontSize,
+                                                                       p.scale(), {});
+    constexpr float kEps = 1e-3f;
+    const bool overflow = run->size.w > box.w + kEps || run->size.h > box.h + kEps;
+    if (overflow) p.pushClip(box.intersect(card));
+    p.glyphRun(*run, {box.x, box.y + (box.h - run->size.h) * 0.5f}, t.foreground);
+    if (overflow) p.popClip();
+}
+
+Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<std::pair<std::string, int>> buttons,
+                    std::function<void(int)> done) {
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    d.add<Label>(std::move(text)).setWrap(true);
+    for (std::size_t i = 0; i < buttons.size(); ++i)
+        d.addButton(std::move(buttons[i].first), buttons[i].second, i + 1 == buttons.size());
+    d.onFinished([&d, done = std::move(done)](int r) {
+        d.remove();  // deferred: close() runs in a dispatch scope
+        if (done) done(r);
+    });
+    d.open();
+    return d;
+}
+
+}  // namespace wb

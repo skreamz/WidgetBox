@@ -126,6 +126,30 @@ public:
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
 
+    // The modal stack (Dialog uses it). While a modal is set, input is limited to the modal
+    // region: the topmost modal's subtree plus the overlay children stacked after the overlay
+    // child that holds it (popups opened from inside it, toasts). A modal outside the overlay
+    // (in the root) leaves the whole overlay in its region.
+    // - Pointer and wheel events hit only widgets of the region; elsewhere they reach nothing
+    //   (and hover nothing).
+    // - Tab order, spatial navigation and Widget::focus() are limited to the region; a focus()
+    //   outside it is a no-op.
+    // - Key bindings: application- and window-scoped bindings do not fire (so neither do a
+    //   MenuBar's F10 and Alt mnemonics); widget-scoped ones fire only for scope widgets inside
+    //   the region. Context menus can only open from inside it (the router finds nothing else).
+    // - A key event with nothing focused goes to the modal (and bubbles from it) before built-in
+    //   handling and bindings.
+    // pushModal(w) puts w on top (moving it there if it is already on the stack), closes every
+    // open popup not anchored (in turn) inside w (their `closed` handlers run), hides the
+    // tooltip, then drops focus, hover and pointer captures outside the new region (blurred
+    // fires; the dropped captures ignore the rest of their gesture). Throws std::logic_error
+    // unless w is in this window. popModal(w) takes w off the stack (a no-op when it is not on
+    // it) and moves no focus. Hiding or removing a modal, or moving it to another window, also
+    // takes it off the stack (no user code runs for that). modal() is the topmost, or null.
+    void pushModal(Widget& w);
+    void popModal(Widget& w);
+    Widget* modal() const { return modals_.empty() ? nullptr : modals_.back(); }
+
     // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
     // focused widget and its ancestors all returned false. Runs inside the event's dispatch
     // scope, so removals requested by a handler are deferred.
@@ -135,6 +159,7 @@ private:
     friend class Context;
     friend class Widget;
     friend class Popup;
+    friend class Dialog;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -168,6 +193,12 @@ private:
     bool openContextMenu(Widget& target, std::optional<Vec2> point);
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
+    // Whether w is in the topmost modal's region (true when there is no modal).
+    bool inModalRegion(const Widget& w) const;
+    bool onModalStack(const Widget& w) const;
+    // Closes (Popup::close) every open popup whose theme chain does not reach `keep`, topmost
+    // first; or, with `inside`, every one whose chain does reach it. Handlers run.
+    void closePopupsFor(const Widget& keep, bool inside);
     // Whether theme() starting at `from` would pass through `target`.
     static bool themeChainReaches(const Widget& from, const Widget& target);
 
@@ -283,6 +314,7 @@ private:
     // Popups the overlay's arrange found anchorless or with an empty anchor; closed by
     // Context::layoutWindows after its arrange loop. Purged like popups_.
     std::vector<Popup*> autoClose_;
+    std::vector<Widget*> modals_;  // the modal stack, topmost last
     // Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).
     // A destroyed widget's entry is erased by onSubtreeUnavailable's silent (destructor) path.
     std::vector<Widget*> afterLayout_;

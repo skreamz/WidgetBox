@@ -142,6 +142,13 @@ ToolButton:disabled { color: $text-muted }
 Splitter::handle { background: transparent; border-color: $border; border-width: 1; transition: $transition }
 Splitter::handle:hover { background: alpha($primary, 40%) }
 Splitter::handle:pressed { background: $primary }
+// Dialogs: the scrim over the window, a raised card and its title.
+Dialog { background: $scrim }
+Dialog::card {
+  background: $surface; border-color: $border; border-width: 1; radius: $radius-lg;
+  padding: $panel-pad; shadow: $elevation-2;
+}
+Dialog::title { color: $text; padding: 0 0 8 0; font-size: 16 }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

@@ -244,9 +244,10 @@ private:
     void erase(const detail::BindingEntry* e);
     void groupChecked(Command& c);
     // Window::routeShortcut: `chain` is the focused widget and its scope ancestors, innermost
-    // first (empty with nothing focused).
+    // first (empty with nothing focused). `widgetScopesOnly` (a modal is set) skips window and
+    // application bindings.
     bool route(const Window& win, std::span<const Widget* const> chain, bool textInput,
-               const KeyEvent& k, bool apple);
+               const KeyEvent& k, bool apple, bool widgetScopesOnly = false);
 
     std::vector<std::shared_ptr<Command>> commands_;
     std::vector<std::shared_ptr<detail::BindingEntry>> entries_;

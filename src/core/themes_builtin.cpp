@@ -187,6 +187,15 @@ void addRules(Theme& t) {
     handleHover.a = 0x66;
     t.rule({"Splitter", "", Hovered, "handle"}, {.background = handleHover});
     t.rule({"Splitter", "", Pressed, "handle"}, {.background = p.primary});
+    // Dialogs: the scrim over the window, a raised card and its title.
+    t.rule({"Dialog"}, {.background = p.scrim});
+    t.rule({"Dialog", "", 0, "card"}, {.background = p.surface,
+                                      .border = p.border,
+                                      .borderWidth = 1.f,
+                                      .radius = k.radiusLg,
+                                      .padding = Insets::all(k.panelPad),
+                                      .shadow = k.elevation2});
+    t.rule({"Dialog", "", 0, "title"}, {.foreground = p.text, .padding = Insets{0, 0, 0, 8}, .fontSize = 16.f});
 }
 
 }  // namespace

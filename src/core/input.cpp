@@ -73,9 +73,12 @@ void Window::routeEvent(const Event& e) {
 }
 
 // The overlay first: it is not hit-test visible, so where no popup is, the root is tested.
+// While a modal is set, a hit outside its region is no hit.
 Widget* Window::hitTest(Vec2 p, PointerType type) const {
-    if (Widget* hit = hitTest(*overlayPtr_, p, type)) return hit;
-    return hitTest(*rootPtr_, p, type);
+    Widget* hit = hitTest(*overlayPtr_, p, type);
+    if (!hit) hit = hitTest(*rootPtr_, p, type);
+    if (hit && !modals_.empty() && !inModalRegion(*hit)) return nullptr;
+    return hit;
 }
 
 // The topmost widget containing p: children last-to-first, then the widget itself.
@@ -215,6 +218,8 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         return true;
     });
     for (Popup* p : purged) p->openChanged();  // no user code
+    // A hidden or destroyed modal leaves the modal stack (no user code; focus is handled below).
+    if (std::erase_if(modals_, gone)) hoverDirty_ = true;
     std::erase_if(autoClose_, gone);
     // Hiding an owner closes every open popup it owns, in turn, wherever it is anchored: after
     // the next layout, as an auto-close (no user code runs here).

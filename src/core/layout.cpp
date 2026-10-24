@@ -173,41 +173,52 @@ std::vector<BoxItem> resolveBox(Widget& self, bool vertical, Size inner, float g
 
 }  // namespace
 
-Size BoxLayout::measure(Size available) {
-    Insets pad = cleanInsets(padding_);
-    auto items = resolveBox(*this, vertical_,
-                            {availInner(available.w, pad.left + pad.right), availInner(available.h, pad.top + pad.bottom)},
-                            clean(spacing_));
+namespace detail {
+
+Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing) {
+    const float gap = clean(spacing);
+    auto items = resolveBox(self, vertical, {availOf(inner.w), availOf(inner.h)}, gap);
     float main = 0, cross = 0;
     for (auto& it : items) {
         main += it.pref + it.lead + it.trail;
         cross = std::max(cross, it.cross + it.crossLead + it.crossTrail);
     }
-    if (!items.empty()) main += clean(spacing_) * static_cast<float>(items.size() - 1);
-    float pm = vertical_ ? pad.top + pad.bottom : pad.left + pad.right;
-    float pc = vertical_ ? pad.left + pad.right : pad.top + pad.bottom;
-    return vertical_ ? Size{cross + pc, main + pm} : Size{main + pm, cross + pc};
+    if (!items.empty()) main += gap * static_cast<float>(items.size() - 1);
+    return vertical ? Size{cross, main} : Size{main, cross};
+}
+
+void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing) {
+    const float gap = clean(spacing);
+    auto items = resolveBox(self, vertical, {inner.w, inner.h}, gap);
+    if (items.empty()) return;
+    float innerCross = vertical ? inner.w : inner.h;
+
+    float pos = vertical ? inner.y : inner.x;
+    for (auto& it : items) {
+        float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
+        Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, paramsOf(*it.w).crossAlign);
+        float crossPos = (vertical ? inner.x : inner.y) + it.crossLead + c.offset;
+        pos += it.lead;
+        Rect out = vertical ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+        it.w->arrangeCached(out);
+        pos += it.size + it.trail + gap;
+    }
+}
+
+}  // namespace detail
+
+Size BoxLayout::measure(Size available) {
+    Insets pad = cleanInsets(padding_);
+    const Size content = detail::measureBoxChildren(
+        *this, vertical_,
+        {availInner(available.w, pad.left + pad.right), availInner(available.h, pad.top + pad.bottom)}, spacing_);
+    return {content.w + pad.left + pad.right, content.h + pad.top + pad.bottom};
 }
 
 void BoxLayout::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
-    Rect inner = r.inset(cleanInsets(padding_));
-    float gap = clean(spacing_);
-    auto items = resolveBox(*this, vertical_, {inner.w, inner.h}, gap);
-    if (items.empty()) return;
-    float innerCross = vertical_ ? inner.w : inner.h;
-
-    float pos = vertical_ ? inner.y : inner.x;
-    for (auto& it : items) {
-        float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
-        Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, paramsOf(*it.w).crossAlign);
-        float crossPos = (vertical_ ? inner.x : inner.y) + it.crossLead + c.offset;
-        pos += it.lead;
-        Rect out = vertical_ ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
-        it.w->arrangeCached(out);
-        pos += it.size + it.trail + gap;
-    }
+    detail::arrangeBoxChildren(*this, vertical_, r.inset(cleanInsets(padding_)), spacing_);
 }
 
 namespace {
