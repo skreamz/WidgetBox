@@ -83,13 +83,19 @@ TEST_CASE("layout is re-run by resize, dpi change, add, remove and visibility") 
     ctx.update(0); CHECK(c.n == 1);
     w.resize({50, 60}); ctx.update(0); CHECK(c.n == 2); CHECK(c.bounds().w == 50);
     w.setDpiScale(2); ctx.update(0); CHECK(c.n == 3);
-    w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 4);
-    c.setVisible(false); c.setVisible(true); ctx.update(0); CHECK(c.n == 5);
-    auto& other = w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 6);
-    other.remove(); ctx.update(0); CHECK(c.n == 7);
+    // A sibling added or removed is laid out; c keeps its rect and is not arranged again.
+    auto& added = w.root().add<Counting>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 3);
+    CHECK(added.n == 1); CHECK(added.bounds().w == 50);
+    c.setVisible(false); c.setVisible(true); ctx.update(0); CHECK(c.n == 4);
+    auto& other = w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(other.bounds().h == 60);
+    other.remove(); ctx.update(0); CHECK(c.n == 4);
     // removal deferred from a posted job is laid out in the same update
-    auto& o2 = w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 8);
-    ctx.post([&] { o2.remove(); }); ctx.update(0); CHECK(c.n == 9);
+    auto& col = w.root().add<wb::Column>();
+    auto& o2 = col.add<Fixed>(wb::Size{1,5});
+    auto& after = col.add<Fixed>(wb::Size{1,5});
+    ctx.update(0); CHECK(after.bounds().y == 5);
+    ctx.post([&] { o2.remove(); }); ctx.update(0); CHECK(after.bounds().y == 0);
+    CHECK(c.n == 4);
 }
 TEST_CASE("max size caps stretch and overflow goes to other stretchers") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{300,50}});
@@ -354,4 +360,37 @@ TEST_CASE("a Grid row honours a preferred height alone and measures the other ax
     CHECK(b.bounds().y == 40);
     CHECK(b.bounds().h == 25);
     CHECK(c.bounds().y == 65);
+}
+
+TEST_CASE("Grid row weights share the leftover height") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& g = w.root().add<wb::Grid>(); g.setSpacing({0, 0});
+    CHECK(&g.setRows({0, 1}) == &g);
+    auto& a = g.add<Fixed>(wb::Size{10,10});
+    auto& b = g.add<Fixed>(wb::Size{10,10}); b.layout().gridRow = 1;
+    ctx.update(0);
+    CHECK(a.bounds().h == 10);
+    CHECK(b.bounds().y == 10);
+    CHECK(b.bounds().h == 90);
+
+    // Weights split the leftover by weight, after spacing.
+    g.setRows({1, 3}); g.setSpacing({0, 20});
+    ctx.update(0);
+    CHECK(a.bounds().h == doctest::Approx(20));
+    CHECK(b.bounds().y == doctest::Approx(40));
+    CHECK(b.bounds().h == doctest::Approx(60));
+}
+
+TEST_CASE("Grid rows without weights size to content") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100,100}});
+    auto& g = w.root().add<wb::Grid>();
+    auto& a = g.add<Fixed>(wb::Size{10,10});
+    auto& b = g.add<Fixed>(wb::Size{10,15}); b.layout().gridRow = 1;
+    ctx.update(0);
+    CHECK(a.bounds().h == 10);
+    CHECK(b.bounds().y == 10);
+    CHECK(b.bounds().h == 15);
+    g.setRows({0, 0});
+    ctx.update(0);
+    CHECK(b.bounds().h == 15);
 }

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -149,6 +151,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         if (p->isOpen() && involved(p)) return false;
 
     reparent(newParent, index);
+    invalidateLayoutTree();  // its caches were taken in the old window
     std::erase_if(oldWin->afterLayout_, [&](Widget* x) {
         if (!within(x, *this)) return false;
         auto& to = newWin->afterLayout_;
@@ -244,11 +247,10 @@ bool Widget::holdsCapture(const PointerEvent& e) const {
 }
 
 namespace {
-void shiftTree(Widget& w, Vec2 d, void (*set)(Widget&, Rect)) {
+void shiftTree(Widget& w, Vec2 d, void (*shift)(Widget&, Vec2)) {
     for (const auto& c : w.children()) {
-        const Rect b = c->bounds();
-        set(*c, {b.x + d.x, b.y + d.y, b.w, b.h});
-        shiftTree(*c, d, set);
+        shift(*c, d);
+        shiftTree(*c, d, shift);
     }
 }
 }  // namespace
@@ -261,7 +263,12 @@ bool Widget::translateChildren(Vec2 delta) {
         for (const Widget* x = p->anchor(); x; x = x->parent_)
             if (x == this) return false;
     }
-    shiftTree(*this, delta, [](Widget& w, Rect r) { w.bounds_ = r; });
+    // The arranged rects move with the bounds, so the next layout pass finds the children where
+    // their parent now places them and does not arrange them again.
+    shiftTree(*this, delta, [](Widget& w, Vec2 d) {
+        w.bounds_ = {w.bounds_.x + d.x, w.bounds_.y + d.y, w.bounds_.w, w.bounds_.h};
+        w.arrangedRect_ = {w.arrangedRect_.x + d.x, w.arrangedRect_.y + d.y, w.arrangedRect_.w, w.arrangedRect_.h};
+    });
     window_->hoverDirty_ = true;
     if (Context* c = context()) c->requestRedraw();
     return true;
@@ -309,7 +316,7 @@ std::uint8_t Widget::state() const {
 void Widget::setTheme(std::shared_ptr<const Theme> t) {
     theme_ = std::move(t);
     snapStyleTree(*this);
-    invalidateLayout();
+    invalidateLayoutTree();
 }
 
 void Widget::setTag(std::string t) {
@@ -449,12 +456,69 @@ bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
     return animating;
 }
 
+// Every ancestor, with no early stop: a hidden child may be stale under a fresh parent.
 void Widget::invalidateLayout() {
+    for (Widget* w = this; w; w = w->parent_) w->measureStale_ = w->arrangeStale_ = true;
     if (window_) {
         window_->layoutDirty_ = true;
         window_->hoverDirty_ = true;
     }
     if (auto* c = context()) c->requestRedraw();
+}
+
+void Widget::invalidateLayoutTree() {
+    auto mark = [](auto& self, Widget& w) -> void {
+        w.measureStale_ = w.arrangeStale_ = true;
+        for (auto& c : w.children_) self(self, *c);
+    };
+    mark(mark, *this);
+    invalidateLayout();
+}
+
+void Widget::syncLayoutEpoch() {
+    const std::uint64_t epoch = window_ ? window_->layoutEpoch() : 0;
+    if (epoch == layoutEpoch_) return;
+    layoutEpoch_ = epoch;
+    measureStale_ = arrangeStale_ = true;
+}
+
+namespace {
+// NaN is +inf, so equal keys compare equal.
+float keyOf(float v) { return std::isnan(v) ? std::numeric_limits<float>::infinity() : v; }
+}  // namespace
+
+Size Widget::measureCached(Size available) {
+    const Size key{keyOf(available.w), keyOf(available.h)};
+    syncLayoutEpoch();
+    if (measureStale_) {
+        measureEntries_ = 0;
+        measureStale_ = false;  // before measure(): an invalidation from inside it sticks
+    }
+    for (std::uint8_t i = 0; i < measureEntries_; ++i) {
+        const MeasureEntry e = measureCache_[i];
+        if (e.available.w != key.w || e.available.h != key.h) continue;
+        if (i != 0) {
+            measureCache_[i] = measureCache_[0];
+            measureCache_[0] = e;
+        }
+        return e.result;
+    }
+    const Size result = measure(key);
+    if (measureStale_) return result;  // invalidated while measuring: do not keep it
+    measureCache_[1] = measureCache_[0];
+    measureCache_[0] = {key, result};
+    measureEntries_ = static_cast<std::uint8_t>(std::min<int>(measureEntries_ + 1, 2));
+    return result;
+}
+
+void Widget::arrangeCached(Rect r) {
+    syncLayoutEpoch();
+    if (!arrangeStale_ && r.x == arrangedRect_.x && r.y == arrangedRect_.y && r.w == arrangedRect_.w &&
+        r.h == arrangedRect_.h)
+        return;
+    arrangeStale_ = false;  // before arrange(): an invalidation from inside it sticks
+    arrangedRect_ = r;
+    arrange(r);
 }
 
 void Widget::invalidatePaint() {

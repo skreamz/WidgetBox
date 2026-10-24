@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -203,8 +204,20 @@ public:
     // Includes Disabled when the widget is effectively disabled.
     std::uint8_t state() const;
 
+    // Marks this widget and every ancestor for measuring and arranging again, and its window
+    // for a layout pass on the next update.
     void invalidateLayout();
     void invalidatePaint();
+
+    // measure(available) through a cache of the last two available sizes (compared exactly;
+    // NaN counts as +inf). A miss after invalidateLayout() on this widget or a descendant, or
+    // when the window's layoutEpoch() changed (theme, scale or font changes). Layout containers
+    // measure their children with it; a container that calls measure() directly still works,
+    // uncached.
+    Size measureCached(Size available);
+    // arrange(r), unless r equals the rect of the last arrangeCached and nothing in the subtree
+    // was invalidated since (and the window's layoutEpoch() is the same).
+    void arrangeCached(Rect r);
 
     // Mutable access invalidates layout, so edits apply on the next update().
     LayoutParams& layout() { invalidateLayout(); return layout_; }
@@ -234,6 +247,8 @@ public:
     // further out.
     virtual Rect inkBounds() const;
 
+    // Layout containers call it through measureCached, so it must have no side effect that
+    // paint relies on: state that paint reads is recorded again in arrange().
     virtual Size measure(Size /*available*/) { return {0, 0}; }
     // Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
     // arranged subtree by shifting every bounds() without calling arrange again, so an override
@@ -346,6 +361,10 @@ private:
     // After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled.
     void releaseIfUnavailable();
     static void runWindowChanged(Widget& top, Window* old);
+    // invalidateLayout() for this widget and every descendant (their caches are all stale).
+    void invalidateLayoutTree();
+    // Clears both caches when the window's layout epoch differs from the one they were taken in.
+    void syncLayoutEpoch();
     void setWindow(Window* w);
     void removeNow();
     void setState(std::uint8_t s) { state_ = s; }
@@ -382,6 +401,17 @@ private:
     std::string tooltip_;
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
+
+    // Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
+    struct MeasureEntry {
+        Size available;
+        Size result;
+    };
+    std::array<MeasureEntry, 2> measureCache_{};
+    std::uint8_t measureEntries_ = 0;
+    bool measureStale_ = true, arrangeStale_ = true;
+    Rect arrangedRect_{};
+    std::uint64_t layoutEpoch_ = 0;  // the window's layoutEpoch() the caches were taken in
 
     // Lazily resolved (hence mutable) so style() is valid before the first update().
     struct StyleTrack {

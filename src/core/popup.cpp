@@ -55,31 +55,42 @@ public:
     }
     std::string_view typeName() const override { return "Tooltip"; }
     Role role() const override { return Role::Tooltip; }
+    // measure() keeps no state (its result may come from Widget::measureCached): arrange()
+    // records the wrap width that paint uses, from the width it is given.
     Size measure(Size available) override {
         const Insets pad = style().padding;
         const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
-        wrapWidth_ = Window::kTooltipMaxWidth;
-        if (std::isfinite(available.w)) wrapWidth_ = std::clamp(available.w - padW, 0.f, wrapWidth_);
-        const Size t = measureText(*this, text_, options());
+        const Size t = measureText(*this, text_, options(wrapWidthFor(available.w)));
         return {t.w + padW, t.h + padH};
     }
-    void arrange(Rect r) override { Widget::arrange(r); }
+    void arrange(Rect r) override {
+        Widget::arrange(r);
+        wrapWidth_ = wrapWidthFor(r.w);
+    }
 
 protected:
     void paintContent(Painter& p) override {
-        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, options(), Align::Start,
-                  bounds());
+        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, options(wrapWidth_),
+                  Align::Start, bounds());
     }
 
 private:
-    // The width measure() wrapped at, so painting breaks the lines the same way.
-    TextOptions options() const {
+    // The text width for a border-box width w: at most kTooltipMaxWidth.
+    float wrapWidthFor(float w) const {
+        const Insets pad = style().padding;
+        float wrap = Window::kTooltipMaxWidth;
+        if (std::isfinite(w)) wrap = std::clamp(w - pad.left - pad.right, 0.f, wrap);
+        return wrap;
+    }
+    static TextOptions options(float wrapWidth) {
         TextOptions o;
-        o.maxWidth = wrapWidth_;
+        o.maxWidth = wrapWidth;
         o.wrap = true;
         return o;
     }
     std::string text_;
+    // The width arrange() was given, less the padding, so painting breaks the lines as the
+    // measure at that width did.
     float wrapWidth_ = Window::kTooltipMaxWidth;
 };
 

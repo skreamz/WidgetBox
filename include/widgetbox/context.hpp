@@ -84,6 +84,11 @@ public:
     float dpiScale() const { return dpi_; }
     // Ignores invalid values (see the scale range above) and is a no-op when unchanged.
     void setDpiScale(float s);
+    // Changes (to a value no other window of the Context has had) whenever every widget of the
+    // window must measure and arrange again: Context::setTheme, setUserScale, setFontProvider,
+    // setDpiScale, and a change of the provider's fontsGeneration() seen by Context::update.
+    // Widget::measureCached and arrangeCached miss when it differs from their entries'.
+    std::uint64_t layoutEpoch() const { return layoutEpoch_; }
     Context& context() { return *ctx_; }
     // True for a detached window that has no OS window of its own (no platform, or one without
     // multi-window support): the layer above should float it inside the host window.
@@ -129,6 +134,9 @@ private:
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
     void teardown() noexcept;
+    // A fresh layoutEpoch() from the Context's counter; marks layout and hover dirty and
+    // requests a redraw.
+    void bumpLayoutEpoch();
 
     // Popups (popup.cpp).
     // Puts p last among the overlay's children and on top of the popup stack.
@@ -230,6 +238,7 @@ private:
     Size size_;
     float dpi_;
     bool layoutDirty_ = true;
+    std::uint64_t layoutEpoch_ = 0;
     bool clearBackground_ = false;
     bool fallbackFloating_ = false;
     bool detached_ = false;
@@ -544,6 +553,12 @@ private:
     std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;
     std::unique_ptr<FontProvider> fonts_ = std::make_unique<MonoTestFont>();
+    // The provider and fontsGeneration() the windows were last laid out with (layoutWindows
+    // bumps every window's layout epoch when either changes).
+    const FontProvider* layoutFonts_ = nullptr;
+    std::uint64_t layoutFontsGeneration_ = 0;
+    // Window layout epochs are drawn from here, so no two windows ever share one.
+    std::uint64_t nextLayoutEpoch_ = 1;
     std::uint32_t nextId_ = 1;
     RendererBackend* renderer_ = nullptr;
     PlatformBackend* platform_ = nullptr;
