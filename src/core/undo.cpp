@@ -37,7 +37,7 @@ private:
 
 class UndoStack::Macro final : public UndoCommand {
 public:
-    explicit Macro(std::string label) : label_(std::move(label)) {}
+    Macro(std::string label, std::uint64_t id) : id(id), label_(std::move(label)) {}
     void redo() override {
         std::size_t i = 0;
         try {
@@ -68,6 +68,7 @@ public:
     std::string label() const override { return label_; }
 
     std::vector<std::unique_ptr<UndoCommand>> children;
+    const std::uint64_t id;
 
 private:
     std::string label_;
@@ -240,7 +241,7 @@ void UndoStack::setClean() {
 void UndoStack::beginMacro(std::string label) {
     Guard g(*this);
     const bool wasClean = isClean();
-    macros_.push_back(std::make_unique<Macro>(std::move(label)));
+    macros_.push_back(std::make_unique<Macro>(std::move(label), nextMacroId_++));
     g.release();
     finish(wasClean, true);
 }
@@ -261,11 +262,15 @@ void UndoStack::endMacro() {
 
 UndoStack::MacroGuard UndoStack::macro(std::string label) {
     beginMacro(std::move(label));
-    return MacroGuard(*this);
+    return MacroGuard(*this, macros_.size(), macros_.back()->id);
 }
 
+UndoStack::MacroGuard::MacroGuard(UndoStack& s, std::size_t depth, std::uint64_t id)
+    : s_(&s), alive_(s.alive_), depth_(depth), id_(id) {}
+
 UndoStack::MacroGuard::~MacroGuard() {
-    if (!s_) return;
+    if (!s_ || alive_.expired()) return;
+    if (s_->macros_.size() != depth_ || s_->macros_.back()->id != id_) return;
     try {
         s_->endMacro();
     } catch (...) {

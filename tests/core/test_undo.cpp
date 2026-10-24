@@ -552,12 +552,12 @@ TEST_CASE("setLimit dropping the redo tail drops a clean state in it") {
     s.undo();
     s.undo();
     s.undo();  // index 0, everything is redo tail
-    s.setLimit(2);  // drops the tail's end, including the clean state
+    s.setLimit(2);  // drops the tail's end, which held the clean state
     CHECK(s.count() == 2);
     s.redo();
     s.redo();
     CHECK_FALSE(s.isClean());
-    pushAdd(s, value, 4);  // evicts the front: a stale clean index would now match
+    pushAdd(s, value, 4);  // the stack is full again: still no clean state
     CHECK_FALSE(s.isClean());
     s.undo();
     CHECK_FALSE(s.isClean());
@@ -636,5 +636,93 @@ TEST_CASE("an empty macro keeps the redo tail") {
     s.beginMacro("nothing");
     s.endMacro();
     CHECK(s.canRedo());
+    CHECK(s.count() == 1);
+}
+
+TEST_CASE("a MacroGuard that outlives its stack does nothing") {
+    auto s = std::make_unique<wb::UndoStack>();
+    int value = 0;
+    {
+        auto g = s->macro("m");
+        pushAdd(*s, value, 1);
+        s.reset();
+    }  // the guard is destroyed after the stack
+    CHECK(value == 1);
+}
+
+TEST_CASE("a manual endMacro inside a guard's scope leaves the destructor idle") {
+    wb::UndoStack s;
+    int value = 0;
+    s.beginMacro("outer");
+    {
+        auto g = s.macro("inner");
+        pushAdd(s, value, 1);
+        s.endMacro();  // closes inner by hand
+        CHECK(s.inMacro());
+    }
+    CHECK(s.inMacro());  // the guard did not close the outer macro
+    pushAdd(s, value, 2);
+    s.endMacro();
+    CHECK_FALSE(s.inMacro());
+    CHECK(s.count() == 1);
+    {
+        auto g = s.macro("again");
+        s.endMacro();
+        s.beginMacro("other");  // a different macro at the same depth
+        {
+            auto g2 = s.macro("nested");
+        }
+    }
+    CHECK(s.inMacro());  // g saw that "again" is gone and left "other" open
+    s.endMacro();
+}
+
+TEST_CASE("a MacroGuard destroyed inside an undo handler cannot close the macro") {
+    struct Evil : wb::UndoCommand {
+        explicit Evil(wb::UndoStack& s) : s_(s) {}
+        void redo() override {}
+        void undo() override {
+            // beginMacro throws here, so there is nothing to guard
+            try { auto g = s_.macro("x"); } catch (const std::logic_error&) { ++caught; }
+        }
+        wb::UndoStack& s_;
+        int caught = 0;
+    };
+    wb::UndoStack s;
+    auto e = std::make_unique<Evil>(s);
+    auto* raw = e.get();
+    s.push(std::move(e));
+    s.undo();
+    CHECK(raw->caught == 1);
+    CHECK_FALSE(s.inMacro());
+}
+
+TEST_CASE("a moved-from MacroGuard is inert") {
+    wb::UndoStack s;
+    int value = 0;
+    {
+        auto g2 = [&] {
+            auto g1 = s.macro("m");
+            pushAdd(s, value, 1);
+            auto moved = std::move(g1);
+            return moved;
+        }();
+        CHECK(s.inMacro());  // g1's destruction closed nothing
+    }
+    CHECK_FALSE(s.inMacro());
+    CHECK(s.count() == 1);
+}
+
+TEST_CASE("a throwing endMacro during unwinding is swallowed") {
+    wb::UndoStack s;
+    int value = 0;
+    s.changed.connect([&] { if (!s.inMacro()) throw std::runtime_error("handler"); });
+    try {
+        auto g = s.macro("m");
+        pushAdd(s, value, 1);
+        throw std::logic_error("original");
+    } catch (const std::logic_error&) {
+    }
+    CHECK_FALSE(s.inMacro());
     CHECK(s.count() == 1);
 }

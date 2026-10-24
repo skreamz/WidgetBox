@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -99,11 +100,17 @@ public:
     void endMacro();
     bool inMacro() const { return !macros_.empty(); }
 
-    // Ends the macro it opened when destroyed, also while an exception unwinds. An error from
-    // endMacro() or a `changed` handler in the destructor is swallowed.
+    // Ends the macro it opened when destroyed, also while an exception unwinds. The destructor
+    // does nothing when the stack is gone, when that macro was already ended by hand (it never
+    // closes an outer macro, nor a different macro begun at the same depth), when it is not the
+    // innermost open macro, or when it runs inside a command's redo()/undo() (endMacro would
+    // throw there; the error is swallowed and the macro stays open). An error from endMacro()
+    // or a `changed` handler in the destructor is swallowed.
     class [[nodiscard]] MacroGuard {
     public:
-        MacroGuard(MacroGuard&& o) noexcept : s_(std::exchange(o.s_, nullptr)) {}
+        MacroGuard(MacroGuard&& o) noexcept
+            : s_(std::exchange(o.s_, nullptr)), alive_(std::move(o.alive_)), depth_(o.depth_),
+              id_(o.id_) {}
         MacroGuard(const MacroGuard&) = delete;
         MacroGuard& operator=(const MacroGuard&) = delete;
         MacroGuard& operator=(MacroGuard&&) = delete;
@@ -111,8 +118,11 @@ public:
 
     private:
         friend class UndoStack;
-        explicit MacroGuard(UndoStack& s) : s_(&s) {}
+        MacroGuard(UndoStack& s, std::size_t depth, std::uint64_t id);
         UndoStack* s_;
+        std::weak_ptr<bool> alive_;
+        std::size_t depth_;
+        std::uint64_t id_;
     };
     // beginMacro(label) and a guard that calls endMacro().
     [[nodiscard]] MacroGuard macro(std::string label);
@@ -137,6 +147,7 @@ private:
     std::size_t limit_ = 0;
     std::optional<std::size_t> clean_{0};  // nullopt: unreachable
     int busy_ = 0;
+    std::uint64_t nextMacroId_ = 1;
     Signal<> destroyed_;  // emitted first thing in the destructor (bindings reset their commands)
     std::shared_ptr<bool> alive_;  // weak link for bindings
 };
