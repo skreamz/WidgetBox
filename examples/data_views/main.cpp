@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL_stdinc.h>
@@ -107,7 +108,8 @@ int main() try {
     // Commands: the list's context menu and its shortcuts share them. Enabled while the list
     // has a selection.
     wb::CommandRegistry& reg = ctx.commands();
-    wb::Command& copyCmd = reg.add("list.copy-name", "&Copy Name", wb::Shortcut::parse("Primary+C"));
+    wb::Command& copyCmd =
+        reg.add("list.copy-name", "&Copy Name", wb::Shortcut::parse("Primary+C"));
     wb::Command& deleteCmd = reg.add("list.delete", "&Delete", wb::Shortcut::parse("Delete"));
     copyCmd.setScope(wb::ShortcutScope::of(list));
     deleteCmd.setScope(wb::ShortcutScope::of(list));
@@ -121,9 +123,12 @@ int main() try {
     // Copy Name: the selected rows' names, one per line, to the clipboard.
     copyCmd.onTriggered([&] {
         std::string text;
+        bool first = true;  // not text.empty(): an empty first name still gets its line
         for (const wb::ItemSelection::Range& r : list.selection().ranges())
-            for (wb::ItemKey k = r.first; k <= r.last && k < rows->rowCount(); ++k)
-                text += (text.empty() ? "" : "\n") + rows->at(k);
+            for (wb::ItemKey k = r.first; k <= r.last && k < rows->rowCount(); ++k) {
+                if (!std::exchange(first, false)) text += '\n';
+                text += rows->at(k);
+            }
         if (wb::PlatformBackend* p = ctx.platform()) p->setClipboardText(text);
     });
     // Delete: the selected rows leave the model, last range first so the earlier rows keep
@@ -169,8 +174,9 @@ int main() try {
         };
         // Queued positions are platform logical units: layout units times the UI zoom.
         const float s = ctx.userScale();
-        auto pointer = [&](wb::PointerAction a, wb::Vec2 p, wb::PointerType type = wb::PointerType::Mouse,
-                           int clicks = 0, wb::Modifiers mods = {}, double dt = 0) {
+        auto pointer = [&](wb::PointerAction a, wb::Vec2 p,
+                           wb::PointerType type = wb::PointerType::Mouse, int clicks = 0,
+                           wb::Modifiers mods = {}, double dt = 0) {
             wb::PointerEvent e{a, type, {p.x * s, p.y * s}, 0};
             e.pointerId = type == wb::PointerType::Touch ? 1 : 0;
             e.clicks = clicks;
@@ -193,10 +199,12 @@ int main() try {
         ctx.update(0);
 
         // The tree: a click on the first row ("Project") makes it current, Right expands it,
-        // and a double click on its first child activates it.
+        // and a double click on its first child ("Module 1", a folder) expands and activates
+        // it.
         check(tree.count() == 1, "the tree does not show one top-level row");
         click(centreOf(tree.itemRect(0)));
-        check(tree.hasFocus() && tree.currentIndex() == 0u, "a click on the tree's first row did not make it current");
+        check(tree.hasFocus() && tree.currentIndex() == 0u,
+              "a click on the tree's first row did not make it current");
         sendKey(wb::Key::Right);
         const std::optional<wb::ItemKey> project = tree.current();
         check(project && tree.isExpanded(*project) && tree.count() == 1u + kModules,
@@ -208,18 +216,25 @@ int main() try {
         pointer(wb::PointerAction::Down, child, wb::PointerType::Mouse, 2);
         pointer(wb::PointerAction::Up, child);
         check(lastActivated == "Module 1", "a double click on a tree child did not activate it");
+        const std::optional<wb::ItemKey> module1 = tree.current();
+        check(module1 && store->text(*module1, 0) == "Module 1" && tree.isExpanded(*module1) &&
+                  tree.count() == 1u + kModules + kPackages,
+              "a double click on a tree folder did not expand it");
 
         // The list: a click on row 3 and a Shift-click on row 6 select rows 3 to 6.
         click(centreOf(list.itemRect(3)));
         click(centreOf(list.itemRect(6)), {.shift = true});
-        check(list.hasFocus() && list.selection().count() == 4 && list.isSelected(3) && list.isSelected(6),
+        check(list.hasFocus() && list.selection().count() == 4 && list.isSelected(3) &&
+                  list.isSelected(6),
               "a click and a Shift-click did not select four list rows");
-        check(status.text().starts_with("4 selected"), "the status line does not show the selection count");
+        check(status.text().starts_with("4 selected"),
+              "the status line does not show the selection count");
 
         // Ten wheel notches scroll the list.
         const wb::Vec2 listCentre = centreOf(list.bounds());
         for (int i = 0; i < 10; ++i) {
-            ctx.queueEvent(win.id(), wb::ScrollEvent{{listCentre.x * s, listCentre.y * s}, {0, -1}});
+            const wb::Vec2 at{listCentre.x * s, listCentre.y * s};
+            ctx.queueEvent(win.id(), wb::ScrollEvent{at, {0, -1}});
             ctx.update(0);
         }
         check(list.scrollOffset().y >= 10 * wb::ScrollArea::kWheelStep - 1,
@@ -230,8 +245,8 @@ int main() try {
         const std::size_t last = kListRows - 1;
         const wb::Rect lb = list.bounds();
         const wb::Rect lastRect = list.itemRect(last);
-        check(list.currentIndex() == last && list.itemAt(last) != nullptr && lastRect.y >= lb.y - 0.5f &&
-                  lastRect.y + lastRect.h <= lb.y + lb.h + 0.5f,
+        check(list.currentIndex() == last && list.itemAt(last) != nullptr &&
+                  lastRect.y >= lb.y - 0.5f && lastRect.y + lastRect.h <= lb.y + lb.h + 0.5f,
               "Primary+End did not make the last row current and shown");
         check(list.selection().count() == 4, "Primary+End changed the selection");
 
@@ -241,7 +256,8 @@ int main() try {
         check(listMenu.isOpen(), "the Menu key did not open the list's context menu");
         if (listMenu.isOpen()) click(centreOf(deleteItem.bounds()));
         check(!listMenu.isOpen(), "clicking Delete did not close the context menu");
-        check(rows->rowCount() == kListRows - 4 && list.count() == kListRows - 4 && rows->at(3) == "Item 000008",
+        check(rows->rowCount() == kListRows - 4 && list.count() == kListRows - 4 &&
+                  rows->at(3) == "Item 000008",
               "Delete did not remove the four selected rows");
         check(list.selection().empty() && status.text().starts_with("0 selected"),
               "the deleted rows stayed selected");
@@ -266,6 +282,7 @@ int main() try {
 
     return app.run();
 } catch (const std::exception& e) {
-    std::fprintf(stderr, "data_views: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
+    std::fprintf(stderr, "data_views: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",
+                 e.what());
     return 1;
 }

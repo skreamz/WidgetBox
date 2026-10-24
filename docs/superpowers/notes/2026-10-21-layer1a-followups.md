@@ -173,7 +173,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small
 
 ## Layer 2a-1 follow-up dispositions
-Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones. 2b-1 Task 10 updated the two 2b rows in place and added, last, the "From Layer 2a" items 2b-1 closed.
+Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones. 2b-1 Task 10 updated the two 2b rows in place and added the "From Layer 2a" items 2b-1 closed; the 2b-1 final fix wave added, last, its design-scope row.
 
 | Item (source) | Where |
 |---|---|
@@ -214,6 +214,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | One throwing `finished` handler skips the other lost dialogs (From Layer 2a) | Done in 2b-1 Task 1: each dialog's handler runs in its own try, errors go through `Context::deferError` |
 | The Menu key and Shift+F10 in virtualized views (From Layer 2a) | Done in 2b-1 Task 8: an item view opens its context menu at the current row (`Widget::showContextMenuAt`); with no current row it declines and the window's fallback opens it below the view |
 | Uneven fluent `onX` signal helpers (From Layer 2a) | Done in 2b-1 Task 1: every public widget `Signal` has an `onName` helper returning the declaring class, re-declared by built-in subclasses (Toast, Splitter, Menu swept) |
+| Virtualization core, tree view (design 2b scope) | Done in 2b-1 Tasks 5-9 (`ItemView`, `ListView`, `TreeView`; models, selection, the second layout round) |
 
 ### 2a-1 final-review residuals (→ 2d, when the inspector adopts UndoStack)
 - A command removed from its registry while bound by an UndoBinding keeps its rewritten "Undo …" label; rebinding that removed command can stack the prefix. Restore the base label in the `removed` handler.
@@ -256,9 +257,13 @@ Accepted behaviours (documented, not defects):
 - A no-op user scroll (the wheel at an edge) still stops a fling. Harmless.
 
 Residuals (parked during 2b-1):
-- `Context::setDoubleClickInterval(0)` still counts Downs at the same instant (the prune keeps entries with `now - time > interval`). Use `>=` if 0 should disable counting. → small
+- `Context::setDoubleClickInterval(0)` still counts Downs at the same instant (the prune keeps entries with `now - time > interval`). Use `>=` if 0 should disable counting. → done in the 2b-1 final fix wave (`>=`; 0 turns the window's counting off)
 - Click-count test gaps: pen keying, a mouse then a touch at the same spot (expects 1), touch and pen `mods` in the SDL3 translation, and mixed platform and window counting across a button change. → small
 - `TreeStore::move`: a `bad_alloc` while attaching leaves the item live but without a parent. Only on allocation failure. → small
 - ItemView: a bind pass interrupted by user code defers the delegate rows' reorder (Tab order) by one pass, and a reorder in round 2 costs one more cached relayout. → small
 - TreeView: each model insert or remove costs O(the parent's shown subtree + the later rows), so streaming n children one at a time into a large expanded node is O(n x rows). Batch inserts (documented in tree_view.hpp). An incremental row index would fix it. → if a host needs it (2c/2d file browsers)
 - Two wording nits in Task 3 (the `KeyboardScroll` header comment and a scroll test comment). → small
+
+From the 2b-1 final review (structural, for 2b-2):
+- ItemView cannot be told "rows reordered, keys unchanged", and `keysAreIndices` ties two properties together (keys shift with rows; contiguous rows are contiguous keys). A sorted TableBody whose keys are model rows would either shift keys by view index or never shift them, and a re-sort can only be an `itemsReset`, which drops the selection and the current row. Split the flag (`keysShiftWithRows()` with a protected `shiftKeys(first, delta)`, and `contiguousKeys()` for the Shift-range fast path) and add a protected `itemsReordered()` that keeps the selection and re-derives the current row, anchor and presses from their keys. → 2b-2 (plan)
+- A model move (`TreeStore::move`, or any remove plus insert) collapses, deselects and moves the current row off the moved item in TreeView, because `TreeModel` has no move signal and the removal forgets the subtree's expansion and selection. Add `TreeModel::childMoved` (old parent and index, new parent and index), emitted by `TreeStore::move`, and have TreeView splice the shown subtree without forgetting, keeping its selection and current key (sharing the `itemsReordered` primitive above). Tree drag and drop depends on it. → 2b-2 (plan)
