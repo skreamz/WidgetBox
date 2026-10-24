@@ -121,7 +121,8 @@ bool TreeStore::move(ItemKey item, ItemKey newParent, std::size_t index) {
     const std::size_t oldIndex = indexOf(item);
     // The only allocation, before anything changes: the insertion below cannot throw.
     std::vector<ItemKey>& to = nodes_.at(newParent).children;
-    to.reserve(to.size() + 1);
+    // Grown geometrically, so appending moves into one parent stay amortised O(1).
+    if (to.size() == to.capacity()) to.reserve(std::max<std::size_t>(4, to.size() * 2));
     detach(item);
     attach(item, newParent, index);
     const std::size_t newIndex = indexOf(item);

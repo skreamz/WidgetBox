@@ -850,6 +850,54 @@ TEST_CASE("moving a hidden item under an expanded parent shows its subtree") {
     CHECK(f.currents.empty());
 }
 
+TEST_CASE("a move to a parent above the item's old place shifts its depth and keeps its state") {
+    Fixture f;
+    const ItemKey B1 = f.store->add(f.B, "B1");
+    const ItemKey B1a = f.store->add(B1, "B1a");
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    f.tree.expand(f.B);
+    f.tree.expand(B1);
+    REQUIRE(f.rows() == Rows{"A", "A1", "A2", "A3", "A3a", "B", "B1", "B1a"});
+    ItemSelection s;
+    s.add(B1a, B1a);
+    f.tree.setSelection(s);
+    REQUIRE(f.tree.setCurrent(B1a));
+    f.selections = 0;
+    f.currents.clear();
+    // B1 (depth 1, row 6) under A3 (depth 1, row 3) at its first child: depth 2, before A3a.
+    REQUIRE(f.store->move(B1, f.A3, 0));
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "B1", "B1a", "A3a", "B"});
+    CHECK(f.tree.itemAt(4)->depth() == 2);
+    CHECK(f.tree.itemAt(5)->depth() == 3);
+    CHECK(f.tree.itemAt(6)->depth() == 2);
+    CHECK(f.tree.isExpanded(B1));
+    CHECK(f.tree.current() == B1a);
+    CHECK(f.tree.currentIndex() == std::size_t{5});
+    CHECK(f.tree.itemAt(5)->selected());
+    CHECK(f.selections == 0);
+    CHECK(f.currents.empty());
+    CHECK(f.tree.itemAt(7)->branch() == ViewItem::Branch::Leaf);  // B lost its only child
+}
+
+TEST_CASE("a Shift range after a tree move starts at the anchor's item") {
+    Fixture f;
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    REQUIRE(f.rows() == Rows{"A", "A1", "A2", "A3", "B"});
+    f.in.click(f.rowAt(1));  // A1: current and anchor
+    REQUIRE(f.tree.current() == f.A1);
+    REQUIRE(f.store->move(f.A1, f.A, 2));  // A, A2, A3, A1, B
+    REQUIRE(f.rows() == Rows{"A", "A2", "A3", "A1", "B"});
+    f.in.click(f.rowAt(4), wb::Modifiers{.shift = true});  // B
+    // From A1 (row 3) to B (row 4), not from row 1 (A2).
+    std::vector<ItemSelection::Range> want{{f.A1, f.A1}, {f.B, f.B}};
+    CHECK(f.ranges() == want);
+    CHECK_FALSE(f.tree.isSelected(f.A2));
+    CHECK_FALSE(f.tree.isSelected(f.A3));
+}
+
 namespace {
 
 // A host tree model that reports a move as a removal then an insertion (no childMoved).

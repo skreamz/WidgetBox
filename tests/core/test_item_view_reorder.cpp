@@ -106,6 +106,18 @@ struct Fixture {
     }
 };
 
+// A ListView counting its keyAt calls (ListView's keys are indices: contiguousKeys()).
+class CountingList : public wb::ListView {
+public:
+    mutable std::size_t keyAtCalls = 0;
+
+protected:
+    ItemKey keyAt(std::size_t index) const override {
+        ++keyAtCalls;
+        return ListView::keyAt(index);
+    }
+};
+
 ItemSelection keysSelection(ItemKey a, ItemKey b) {
     ItemSelection s;
     s.add(a, b);
@@ -257,7 +269,7 @@ TEST_CASE("ListView behaves as before with the split flags") {
     wb::Context ctx;
     ctx.setAppleModifiers(false);
     wb::Window& win = ctx.createWindow({.size{300, 200}});
-    wb::ListView& list = win.root().add<wb::ListView>();
+    CountingList& list = win.root().add<CountingList>();
     std::vector<std::string> rows(100000, "r");
     auto model = std::make_shared<wb::StringListModel>(std::move(rows));
     list.setRowHeight(20);
@@ -273,8 +285,38 @@ TEST_CASE("ListView behaves as before with the split flags") {
     // A Shift range of 100000 rows is one range.
     REQUIRE(list.setCurrent(0));
     list.focus();
+    ctx.update(0);
+    list.keyAtCalls = 0;
     ctx.queueEvent(win.id(), wb::KeyEvent{Key::End, true, false, {.shift = true}});
     ctx.update(0);
+    // contiguousKeys(): one add(keyAt(a), keyAt(b)), not a key per row (that would be 100001
+    // calls). The rest are the books and the rows bound around the revealed end.
+    CHECK(list.keyAtCalls < 200);
     REQUIRE(list.selection().ranges().size() == 1);
     CHECK(list.selection().ranges().front() == ItemSelection::Range{0, 100000});
+}
+
+TEST_CASE("a touch press survives itemsReordered and taps its row at release") {
+    Fixture f(iota(10, 10));
+    auto touch = [&](PointerAction a, std::size_t row) {
+        wb::PointerEvent e{a, PointerType::Touch, {50, static_cast<float>(row) * 20 + 10}, 0, 7};
+        e.clicks = a == PointerAction::Down ? 1 : 0;
+        f.ctx.queueEvent(f.win.id(), e);
+        f.ctx.update(0);
+    };
+    touch(PointerAction::Down, 3);  // key 13
+    f.reverse();                    // key 13 now at row 6
+    f.ctx.update(0);
+    touch(PointerAction::Up, 6);  // released on its row: a tap
+    CHECK(f.view.current() == ItemKey{13});
+    CHECK(f.view.currentIndex() == std::size_t{6});
+    CHECK(f.ranges() == Ranges{{13, 13}});
+    // Released on the row the press was on before the reorder (now key 16): not a tap.
+    f.view.clearSelection();
+    touch(PointerAction::Down, 2);  // key 17 (reversed order)
+    f.reverse();                    // key 17 now at row 7
+    f.ctx.update(0);
+    touch(PointerAction::Up, 2);
+    CHECK(f.view.selection().empty());
+    CHECK(f.view.current() == ItemKey{13});
 }

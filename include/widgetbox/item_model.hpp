@@ -91,6 +91,11 @@ public:
 // handler that throws leaves the change made (move(): the item at its new place). add() leaves
 // the store unchanged if it throws before its signal; move() allocates before it changes
 // anything, so an allocation failure leaves the item where it was.
+// Handler order: handlers run in connection order, and a handler that mutates the store emits
+// the nested signals before later handlers see the first one. A view (TreeView) keeps its rows
+// in step with the signals in the order it receives them, so connect the views to the store
+// before any handler that mutates it from a signal; otherwise a view may get the nested signal
+// (a childrenRemoved at the new place) while its rows still show the old one.
 //
 // Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
 // item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something

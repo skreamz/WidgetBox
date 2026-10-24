@@ -377,9 +377,8 @@ private:
     // Records the keys of the current row, the anchor and the presses from their indices.
     void recordKeys();
     // Syncs the row looks and records the keys (recordKeys), then, under a dispatch scope, emits
-    // selectionChanged when
-    // `selectionChanged_`, and currentChanged when current() differs from the value last announced
-    // (or `currentMoved`: the current row was removed).
+    // selectionChanged when `selectionChanged_`, and currentChanged when current() differs from
+    // the value last announced (or `currentMoved`: the current row was removed).
     void announce(bool selectionChanged_, bool currentMoved = false);
     // Whether user code removed the view (or took it out of its window) since `win`.
     bool gone(const Window* win) const;

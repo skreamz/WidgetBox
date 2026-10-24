@@ -55,8 +55,11 @@ namespace wb {
 // rows (a current row inside moves to the new parent's row when it is shown, else as a
 // removal) and show again, expanded as they were, when their new parent expands; with only the
 // new place shown the subtree is read as for an insert (with its remembered expansion). Both
-// parents' arrows follow. A model that reports a move as a removal then an insertion gets the
-// removal's behaviour instead (the moved item's expansion and selection are forgotten).
+// parents' arrows follow. Only childMoved keeps them: a host model that reports a move as a
+// removal then an insertion gets the removal's behaviour (the moved item's expansion and
+// selection are forgotten, a current row inside moves as for a removal), and so does a
+// childMoved arriving while the view is reading the inserted children of either parent (an
+// expanding handler moving an item then), which the view handles as a removal then an insertion.
 // If an expanding handler changes the model while the subtree of inserted children is read,
 // the parent's shown subtree is read again whole: the selection inside it is dropped and a
 // current row inside it moves to the parent (at the root: as a reset). itemChanged rebinds
