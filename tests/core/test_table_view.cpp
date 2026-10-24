@@ -652,3 +652,21 @@ TEST_CASE("a row delegate takes precedence over the column delegates") {
     // The content fills the row; the cells place nothing.
     CHECK(row->content()->bounds().w > 300);
 }
+
+TEST_CASE("TableView forwards setSelection, clearSelection and scrollToIndex fluently") {
+    Fixture f;
+    wb::ItemSelection s;
+    s.add(5, 7);
+    int selections = 0;
+    f.table.setSelectionMode(wb::SelectionMode::Multi).onSelectionChanged([&] { ++selections; });
+    TableView& same = f.table.setSelection(s);
+    CHECK(&same == &f.table);
+    CHECK(f.table.selection().count() == 3);
+    CHECK(f.table.selection().contains(6));
+    CHECK(&f.table.scrollToIndex(5000) == &f.table);
+    f.ctx.update(0);
+    CHECK(f.table.body().scrollOffset().y > 0);
+    CHECK(f.table.body().itemAt(5000) != nullptr);
+    CHECK(&f.table.clearSelection() == &f.table);
+    CHECK(f.table.selection().count() == 0);
+}

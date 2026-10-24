@@ -340,6 +340,10 @@ TEST_CASE("a sorted table's drop index maps to a model row with keyOfIndex") {
     table.setColumns({col}).setModel(model);
     table.setSelectionMode(SelectionMode::Multi).setDragEnabled(true).setDropEnabled(true);
     table.setSort(0, wb::SortOrder::Ascending);  // Apple 1, banana 3, fig 2, pear 0
+    // A host filter (the default refuses own-row reorders of a sorted table).
+    table.setDropFilter([&](const wb::DragEvent& e, const DropPosition&) {
+        return e.source == &table.body() ? DropAction::Move : DropAction::Ignore;
+    });
     f.ctx.update(0);
     std::optional<ItemKey> target;
     table.onDropped([&](const wb::DragEvent&, const DropPosition& p, DropAction) {
@@ -409,7 +413,7 @@ TEST_CASE("the default filter accepts only this view's items as a move") {
     int droppedOnTwo = 0;
     two.onDropped([&](const wb::DragEvent&, const DropPosition&, DropAction) { ++droppedOnTwo; });
     one.onDragStarting([&](const std::vector<ItemKey>&, wb::DragData&, wb::DragOptions& o) {
-        o.finished = [&](DropAction r) { finished.push_back(r); };
+        o.finished = [&](const wb::DragResult& r) { finished.push_back(r.action); };
     });
     one.setSelection(range(1, 1));
     const wb::Rect r1 = one.itemRect(1);
@@ -597,7 +601,7 @@ TEST_CASE("removing the source view's rows in dropped is safe") {
     });
     std::vector<DropAction> finished;
     from.onDragStarting([&](const std::vector<ItemKey>&, wb::DragData&, wb::DragOptions& o) {
-        o.finished = [&](DropAction r) { finished.push_back(r); };
+        o.finished = [&](const wb::DragResult& r) { finished.push_back(r.action); };
     });
     to.onDropped([&](const wb::DragEvent& e, const DropPosition& p, DropAction) {
         const auto keys = e.data.value<wb::DraggedItems>(wb::kItemsFormat)->keys;
@@ -785,7 +789,7 @@ TEST_CASE("removing the target view mid-drag or in dropped is safe") {
     from.setModel(rows(10)).setRowHeight(20).setDragEnabled(true);
     std::vector<DropAction> finished;
     from.onDragStarting([&](const std::vector<ItemKey>&, wb::DragData&, wb::DragOptions& o) {
-        o.finished = [&](DropAction r) { finished.push_back(r); };
+        o.finished = [&](const wb::DragResult& r) { finished.push_back(r.action); };
     });
     auto addTarget = [&] {
         auto& to = place(canvas.add<wb::ListView>(), 200, 0, 400, 300);
@@ -831,4 +835,219 @@ TEST_CASE("removing the target view mid-drag or in dropped is safe") {
     CHECK(dropped == 1);
     CHECK(finished == std::vector<DropAction>{DropAction::Ignore, DropAction::Copy});
     CHECK(canvas.children().size() == 1);
+}
+
+TEST_CASE("a view's DropHandler whose over accepted and then refuses hears leave once") {
+    Base f;
+    auto& canvas = f.win.root().add<wb::Canvas>();
+    auto& list = place(canvas.add<wb::ListView>(), 0, 0, 200, 300);
+    list.setModel(rows(10)).setRowHeight(20).setDragEnabled(true);
+    int leaves = 0, drops = 0;
+    DropAction answer = DropAction::Move;
+    list.setDropHandler({.over = [&](const wb::DragEvent&) { return answer; },
+                         .leave = [&] { ++leaves; },
+                         .drop = [&](const wb::DragEvent&, DropAction) { ++drops; return true; }});
+    f.ctx.update(0);
+    list.setSelection(range(0, 0));
+    auto at = [&](std::size_t row) {
+        const wb::Rect r = list.itemRect(row);
+        return wb::Vec2{r.x + 50, r.y + r.h * 0.5f};
+    };
+    f.ptr(A::Down, at(0));
+    f.ptr(A::Move, at(0) + wb::Vec2{0, 6});
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, at(4));  // accepted: the handler is the target
+    CHECK(leaves == 0);
+    answer = DropAction::Ignore;
+    f.ptr(A::Move, at(5));  // the same view refuses now: leave, as a plain widget's handler gets
+    CHECK(leaves == 1);
+    f.ptr(A::Move, at(6));  // still refusing: no second leave
+    CHECK(leaves == 1);
+    answer = DropAction::Move;
+    f.ptr(A::Move, at(4));
+    f.ptr(A::Up, at(4));
+    CHECK(drops == 1);
+    CHECK(leaves == 1);
+}
+
+TEST_CASE("rows inserted or removed mid-drag keep the dragged keys on the same data") {
+    ListFixture f;
+    f.list.setSelection(range(2, 4));
+    std::vector<Keys> seen;  // the keys the drop saw
+    std::vector<std::string> texts;
+    f.list.onDropped([&](const wb::DragEvent& e, const DropPosition&, DropAction) {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        REQUIRE(items);
+        seen.push_back(items->keys);
+        for (ItemKey k : items->keys) texts.push_back(f.model->text(static_cast<std::size_t>(k), 0));
+    });
+    f.startOn(3);
+    REQUIRE(f.ctx.dragActive());
+    f.model->insert(0, "new 0");  // above the dragged rows: their keys shift
+    f.model->insert(0, "new 1");
+    f.model->remove(5);           // Row 3, now at 5: dropped from the drag
+    f.model->insert(11, "below");  // after them: no shift
+    f.ctx.update(0);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(9, 0.1f));
+    f.ptr(A::Up, f.at(9, 0.1f));
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0] == Keys{4, 5});
+    CHECK(texts == std::vector<std::string>{"Row 2", "Row 4"});
+}
+
+TEST_CASE("a sorted table's dragged keys follow model rows inserted mid-drag") {
+    Base f;
+    auto& table = f.win.root().add<wb::TableView>();
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"pear", "Apple", "fig", "banana"});
+    wb::TableColumn col;
+    col.title = "Name";
+    table.setColumns({col}).setModel(model);
+    table.setSelectionMode(SelectionMode::Multi).setDragEnabled(true).setDropEnabled(true);
+    table.setSort(0, wb::SortOrder::Ascending);  // Apple 1, banana 3, fig 2, pear 0
+    table.setDropFilter([](const wb::DragEvent&, const DropPosition&) { return DropAction::Move; });
+    f.ctx.update(0);
+    std::vector<std::string> texts;
+    table.onDropped([&](const wb::DragEvent& e, const DropPosition&, DropAction) {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        REQUIRE(items);
+        for (ItemKey k : items->keys) texts.push_back(model->text(static_cast<std::size_t>(k), 0));
+    });
+    wb::ItemSelection s;
+    s.add(0, 0);
+    s.add(3, 3);
+    table.body().setSelection(s);
+    auto at = [&](std::size_t row, float frac) {
+        const wb::Rect r = table.body().itemRect(row);
+        return wb::Vec2{r.x + 40, r.y + r.h * frac};
+    };
+    f.ptr(A::Down, at(1, 0.5f));  // banana
+    f.ptr(A::Move, at(1, 0.5f) + wb::Vec2{0, 6});
+    REQUIRE(f.ctx.dragActive());
+    model->insert(0, "cherry");  // model rows 0.. shift; the view re-sorts
+    model->remove(2);            // Apple (model row 2 now): not dragged
+    f.ctx.update(0);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, at(0, 0.1f));
+    f.ptr(A::Up, at(0, 0.1f));
+    CHECK(texts == std::vector<std::string>{"banana", "pear"});
+}
+
+TEST_CASE("a tree drag drops the keys of removed items and keeps collapsed ones") {
+    TreeFixture f;
+    wb::ItemSelection s;
+    s.add(f.a1, f.a1);
+    s.add(f.b, f.b);
+    s.add(f.c, f.c);
+    f.tree.setSelection(s);
+    std::optional<Keys> seen;
+    f.tree.onDropped([&](const wb::DragEvent& e, const DropPosition&, DropAction) {
+        if (const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat)) seen = items->keys;
+    });
+    f.startOn(3);  // b
+    REQUIRE(f.ctx.dragActive());
+    f.tree.collapse(f.a);  // a1's row goes, the item stays
+    f.store->remove(f.b);
+    f.ctx.update(0);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(0, 0.1f));
+    f.ptr(A::Up, f.at(0, 0.1f));
+    CHECK(seen == std::optional<Keys>{Keys{f.a1, f.c}});
+}
+
+TEST_CASE("a model reset of the source view cancels its drag") {
+    ListFixture f;
+    f.list.setSelection(range(2, 4));
+    std::vector<DropAction> finished;
+    f.list.onDragStarting([&](const std::vector<ItemKey>&, wb::DragData&, wb::DragOptions& o) {
+        o.finished = [&](const wb::DragResult& r) { finished.push_back(r.action); };
+    });
+    int drops = 0;
+    f.list.onDropped([&](const wb::DragEvent&, const DropPosition&, DropAction) { ++drops; });
+    f.startOn(3);
+    REQUIRE(f.ctx.dragActive());
+    f.model->setRows({"x", "y", "z", "w", "v", "u"});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(finished == std::vector<DropAction>{DropAction::Ignore});
+    CHECK(preview(f.win) == nullptr);
+    f.ptr(A::Move, f.at(1, 0.1f));
+    f.ptr(A::Up, f.at(1, 0.1f));
+    CHECK(drops == 0);
+}
+
+TEST_CASE("a sorted table's default filter refuses reorders of its own rows but not drops on them") {
+    Base f;
+    auto& table = f.win.root().add<wb::TableView>();
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"pear", "Apple", "fig", "banana"});
+    wb::TableColumn col;
+    col.title = "Name";
+    table.setColumns({col}).setModel(model);
+    table.setSelectionMode(SelectionMode::Single).setDragEnabled(true).setDropEnabled(true);
+    std::vector<DropPosition> drops;
+    table.onDropped([&](const wb::DragEvent&, const DropPosition& p, DropAction) { drops.push_back(p); });
+    f.ctx.update(0);
+    auto at = [&](std::size_t row, float frac) {
+        const wb::Rect r = table.body().itemRect(row);
+        return wb::Vec2{r.x + 40, r.y + r.h * frac};
+    };
+    auto drag = [&](std::size_t from, std::size_t to, float frac) {
+        table.body().setSelection(range(table.body().keyOfIndex(from).value(), table.body().keyOfIndex(from).value()));
+        f.ptr(A::Down, at(from, 0.5f));
+        f.ptr(A::Move, at(from, 0.5f) + wb::Vec2{0, 6});
+        REQUIRE(f.ctx.dragActive());
+        f.ptr(A::Move, at(to, frac));
+        const std::optional<DropPosition> shown = table.body().dropIndicator();
+        f.ptr(A::Up, at(to, frac));
+        return shown;
+    };
+    // Unsorted: a reorder is offered.
+    CHECK(drag(0, 2, 0.1f).has_value());
+    REQUIRE(drops.size() == 1);
+    table.setSort(0, wb::SortOrder::Ascending);
+    f.ctx.update(0);
+    // Sorted: the line between rows is refused, nothing is dropped.
+    CHECK_FALSE(drag(0, 2, 0.1f).has_value());
+    CHECK(drops.size() == 1);
+    // OnItem positions still reach the default filter.
+    table.setDropOnItems(true);
+    const auto on = drag(0, 2, 0.5f);
+    CHECK(same(on, Kind::OnItem, wb::kRootItem, 2, table.body().keyOfIndex(2).value()));
+    CHECK(drops.size() == 2);
+    // A host filter decides for itself.
+    table.setDropOnItems(false).setDropFilter([](const wb::DragEvent&, const DropPosition&) { return DropAction::Move; });
+    CHECK(drag(0, 2, 0.1f).has_value());
+    CHECK(drops.size() == 3);
+}
+
+TEST_CASE("a touch long press on a drag-enabled view's row drags the row, not a drag-source ancestor") {
+    Base f;
+    auto& panel = f.win.root().add<wb::Panel>();
+    auto& list = panel.add<wb::ListView>();
+    list.setModel(rows(30)).setRowHeight(20).setSelectionMode(SelectionMode::Multi).setDragEnabled(true);
+    int panelDrags = 0;
+    panel.setDragSource([&](wb::DragData& d, wb::DragOptions&) {
+        ++panelDrags;
+        d.setText(std::string(wb::kTextFormat), "panel");
+        return true;
+    });
+    f.ctx.update(0);
+    list.setSelection(range(3, 3));
+    const wb::Rect r = list.itemRect(3);
+    const wb::Vec2 p{r.x + 50, r.y + r.h * 0.5f};
+    Keys started;
+    list.onDragStarting([&](const std::vector<ItemKey>& keys, wb::DragData&, wb::DragOptions&) { started = keys; });
+    f.ptr(A::Down, p, PointerType::Touch, 1);
+    f.ctx.update(0.6);
+    f.ptr(A::Move, p + wb::Vec2{0, 20}, PointerType::Touch, 1);
+    REQUIRE(f.ctx.dragActive());
+    CHECK(panelDrags == 0);
+    CHECK(started == Keys{3});
+    f.ptr(A::Up, p + wb::Vec2{0, 20}, PointerType::Touch, 1);
+    // A quick swipe still pans the list.
+    f.ptr(A::Down, p, PointerType::Touch, 2);
+    f.ptr(A::Move, p + wb::Vec2{0, -30}, PointerType::Touch, 2);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(panelDrags == 0);
+    CHECK(list.scrollOffset().y == doctest::Approx(30));
+    f.ptr(A::Up, p + wb::Vec2{0, -30}, PointerType::Touch, 2);
 }

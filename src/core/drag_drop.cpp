@@ -209,9 +209,14 @@ struct Context::DragSession {
     bool ending = false;  // inside endDrag: cancelDrag is a no-op
 };
 
-namespace {
+DragData* Widget::sourceDragData() {
+    Context* c = context();
+    if (!c || !c->drag_) return nullptr;
+    Context::DragSession& s = *c->drag_;
+    return !s.fromOs && !s.ending && s.source == this ? &s.data : nullptr;
+}
 
-constexpr double kAutoScrollFrame = 1.0 / 60, kMaxAutoScrollStep = 0.1;
+namespace {
 
 bool sameMods(Modifiers a, Modifiers b) {
     return a.shift == b.shift && a.ctrl == b.ctrl && a.alt == b.alt && a.super == b.super;
@@ -230,19 +235,27 @@ DropAction propose(std::uint8_t allowed, Modifiers m, bool apple) {
     return DropAction::Ignore;
 }
 
-// Whether p lies within the auto-scroll margin of a's viewport edge, along an axis it scrolls.
-bool nearScrollEdge(const ScrollArea& a, Vec2 p) {
-    const Rect b = a.bounds();
-    if (!b.contains(p)) return false;
-    constexpr float m = ScrollArea::kAutoScrollMargin;
-    return (a.scrollsVertically() && (p.y < b.y + m || p.y > b.y + b.h - m)) ||
-           (a.scrollsHorizontally() && (p.x < b.x + m || p.x > b.x + b.w - m));
-}
+// Whether p lies inside a and within its auto-scroll margin (ScrollArea::nearAutoScrollEdge).
+bool nearScrollEdge(const ScrollArea& a, Vec2 p) { return a.bounds().contains(p) && a.nearAutoScrollEdge(p); }
 
-// The platform's window origin; a throw reads as nullopt.
-std::optional<Vec2> windowOriginOf(PlatformBackend& p, WindowId id) {
+// A window's place in the platform's global desktop space (backend.hpp): its content's
+// origin, and that space's units per layout unit (the window's scale times the user scale).
+struct Placement {
+    Vec2 origin;
+    float k;
+    Vec2 toDesktop(Vec2 local) const { return {origin.x + local.x * k, origin.y + local.y * k}; }
+    Vec2 toLocal(Vec2 desktop) const { return {(desktop.x - origin.x) / k, (desktop.y - origin.y) / k}; }
+};
+
+// nullopt when the platform cannot tell; a throw, a non-finite origin or a scale that is not
+// finite and positive read as nullopt too.
+std::optional<Placement> placementOf(PlatformBackend& p, WindowId id, float userScale) {
     try {
-        return p.windowOrigin(id);
+        const std::optional<Vec2> o = p.windowOrigin(id);
+        if (!o || !std::isfinite(o->x) || !std::isfinite(o->y)) return std::nullopt;
+        const float k = p.windowScale(id) * userScale;
+        if (!std::isfinite(k) || !(k > 0)) return std::nullopt;
+        return Placement{*o, k};
     } catch (...) {
         return std::nullopt;
     }
@@ -360,35 +373,42 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     return true;
 }
 
-bool Context::dragOwns(const Window& w, PointerType type, std::uint64_t id) const {
-    if (!drag_ || drag_->fromOs || drag_->type != type || drag_->id != id) return false;
+bool Context::dragOwns(const Window& w, const PointerEvent& e) const {
+    if (!drag_ || drag_->fromOs || drag_->type != e.type || drag_->id != e.pointerId) return false;
     // Platforms that capture the held pointer (SDL's mouse auto-capture, on by default) report it
     // to the origin window, also outside it; dragLocate maps that into the window under it.
     if (drag_->origin == &w) return true;
-    // A platform that does not capture the pointer may report it to the window under it.
-    return platform_ && windowOriginOf(*platform_, w.id()).has_value() &&
-           std::find(windowPtrs_.begin(), windowPtrs_.end(), &w) != windowPtrs_.end();
+    if (std::find(windowPtrs_.begin(), windowPtrs_.end(), &w) == windowPtrs_.end()) return false;
+    // A platform that does not capture the pointer may report it to the window under it: with
+    // window positions every event, without them its end (dragPointer cancels the drag there).
+    if (e.action == PointerAction::Up || e.action == PointerAction::Cancel) return true;
+    return platform_ && placementOf(*platform_, w.id(), userScale_).has_value();
+}
+
+std::optional<Vec2> Context::dragDesktop(const Window& w, Vec2 pos) const {
+    if (!platform_) return std::nullopt;
+    const std::optional<Placement> a = placementOf(*platform_, w.id(), userScale_);
+    if (!a) return std::nullopt;
+    return a->toDesktop(pos);
 }
 
 Context::DragSpot Context::dragLocate(Window& from, Vec2 pos) const {
     const DragSpot here{&from, pos};
     if (!platform_ || (drag_ && drag_->fromOs)) return here;
-    const auto o = windowOriginOf(*platform_, from.id());
-    if (!o) return here;
-    const float k = userScale_;
-    const Vec2 screen{o->x + pos.x * k, o->y + pos.y * k};
+    const std::optional<Vec2> desktop = dragDesktop(from, pos);
+    if (!desktop) return here;
     std::optional<WindowId> id;
     try {
-        id = platform_->windowAt(screen);
+        id = platform_->windowAt(*desktop);
     } catch (...) {
         return here;
     }
     if (!id || *id == from.id()) return here;
     const auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [&](Window* x) { return x->id() == *id; });
     if (it == windowPtrs_.end() || (*it)->tearingDown_) return here;
-    const auto o2 = windowOriginOf(*platform_, *id);
-    if (!o2) return here;
-    return {*it, {(screen.x - o2->x) / k, (screen.y - o2->y) / k}};
+    const std::optional<Placement> b = placementOf(*platform_, *id, userScale_);
+    if (!b) return here;
+    return {*it, b->toLocal(*desktop)};
 }
 
 void Context::dragShowPreview(DragSession& s) {
@@ -474,12 +494,18 @@ void Context::dragPointer(Window& from, const PointerEvent& e) {
     auto trackOrigin = [&] {
         if (&from == s->origin) {
             s->originPos = e.pos;
-        } else if (platform_) {
-            const auto a = windowOriginOf(*platform_, from.id());
-            const auto b = windowOriginOf(*platform_, s->origin->id());
-            if (a && b) s->originPos = e.pos + (*a - *b) * (1.0f / userScale_);
+        } else if (const std::optional<Vec2> d = dragDesktop(from, e.pos)) {
+            if (const auto b = placementOf(*platform_, s->origin->id(), userScale_)) s->originPos = b->toLocal(*d);
         }
     };
+    // Without window positions another window's events can only end the drag (dragOwns): an
+    // Up or Cancel there cancels it (the origin cannot tell where that release is).
+    if (&from != s->origin && !dragDesktop(from, e.pos)) {
+        const std::uint32_t bit = std::uint32_t{1} << (e.button < 0 ? 0 : e.button > 31 ? 31 : e.button);
+        if (e.action == PointerAction::Cancel || (e.action == PointerAction::Up && (s->buttons & bit)))
+            endDrag(false, true, {&from, e.pos}, e.mods);
+        return;
+    }
     switch (e.action) {
     case PointerAction::Move: {
         trackOrigin();
@@ -510,14 +536,14 @@ void Context::dragStartAutoScroll(DragSession& s) {
         if (auto* a = dynamic_cast<ScrollArea*>(x)) near = nearScrollEdge(*a, s.pos);
     if (!near) return;
     s.lastStep = time_;
-    s.timer = addTimer(kAutoScrollFrame, [this] { dragAutoScrollStep(); });
+    s.timer = addTimer(ScrollArea::kAutoScrollFrame, [this] { dragAutoScrollStep(); });
 }
 
 void Context::dragAutoScrollStep() {
     const std::shared_ptr<DragSession> s = drag_;
     if (!s) return;
     s->timer = TimerId::Invalid;  // fired
-    const double dt = std::clamp(time_ - s->lastStep, 0.0, kMaxAutoScrollStep);
+    const double dt = std::clamp(time_ - s->lastStep, 0.0, ScrollArea::kAutoScrollMaxStep);
     s->lastStep = time_;
     bool moved = false;
     for (Widget* x = s->current->hitTest(s->pos, s->type); x && !moved; x = x->parent_)
@@ -526,18 +552,25 @@ void Context::dragAutoScrollStep() {
     if (!moved) return;  // at the content's end, or the pointer left the edge: the steps stop
     dragRetarget({s->current, s->pos}, s->mods);  // the content moved under the pointer
     if (drag_ != s || s->timer != TimerId::Invalid) return;
-    s->timer = addTimer(kAutoScrollFrame, [this] { dragAutoScrollStep(); });
+    s->timer = addTimer(ScrollArea::kAutoScrollFrame, [this] { dragAutoScrollStep(); });
 }
 
-bool Context::dragKey(const KeyEvent& k) {
+bool Context::dragKey(const Event& e) {
     const std::shared_ptr<DragSession> s = drag_;
     // The OS owns an OS drag: its keys are not the app's to read.
     if (!s || s->ending || s->fromOs) return false;
-    if (k.down && !k.repeat && k.key == Key::Escape) {
+    if (auto* g = std::get_if<GamepadEvent>(&e)) {
+        if (!g->down || g->button != GamepadButton::B) return false;
         cancelDrag();
         return true;
     }
-    if (!sameMods(k.mods, s->mods)) dragRetarget({s->current, s->pos}, k.mods);
+    auto* k = std::get_if<KeyEvent>(&e);
+    if (!k) return false;
+    if (k->down && !k->repeat && (k->key == Key::Escape || k->key == Key::Back)) {
+        cancelDrag();
+        return true;
+    }
+    if (!sameMods(k->mods, s->mods)) dragRetarget({s->current, s->pos}, k->mods);
     return false;
 }
 
@@ -641,8 +674,17 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     s->sourceGone.disconnect();
     auto finished = std::move(s->options.finished);
     if (src && finished) {
+        // Where it ended: the window whose area holds the spot (a capturing platform reports a
+        // release outside every window to the origin, outside its area), and the desktop point.
+        DragResult r{result, nullptr, std::nullopt};
+        if (Window* const w = spot.window; w && !w->tearingDown_ &&
+            std::find(windowPtrs_.begin(), windowPtrs_.end(), w) != windowPtrs_.end()) {
+            const Size ls = w->layoutSize();
+            if (spot.pos.x >= 0 && spot.pos.y >= 0 && spot.pos.x < ls.w && spot.pos.y < ls.h) r.window = w;
+            r.screenPos = dragDesktop(*w, spot.pos);
+        }
         try {
-            finished(result);
+            finished(r);
         } catch (...) {
             if (!err) err = std::current_exception();
         }

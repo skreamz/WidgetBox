@@ -315,6 +315,7 @@ void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std:
     rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(first), rows_.begin() + static_cast<std::ptrdiff_t>(last));
     validBelow_ = std::min(validBelow_, first);
     changed();
+    if (forget) dragKeysRemoved(keys);  // gone from the model (a collapse keeps them)
     itemsRemoved(first, last - first, keys, currentTo);  // may run user code (the signals)
 }
 

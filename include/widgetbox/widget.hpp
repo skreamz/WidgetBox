@@ -227,8 +227,8 @@ public:
 
     // Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
     // drag source: a press on it (or on a descendant, unless a nearer one is a source too, or a
-    // descendant between the two consumed the Down) that moves past the drag threshold (a long press for touch) calls prepare(data, options), whose
-    // true starts the drag. setDropHandler gives the default drop hooks (dragOver, dragLeave,
+    // descendant between the two consumed the Down) that moves past the drag threshold (a long
+    // press for touch) calls prepare(data, options), whose true starts the drag. setDropHandler gives the default drop hooks (dragOver, dragLeave,
     // drop) their callbacks, so a plain widget accepts drops without subclassing. A null prepare
     // and a handler with all three callbacks empty clear them. Both are kept in one block
     // allocated on first use. Returns Widget&.
@@ -390,6 +390,11 @@ protected:
     // the pointer. Returns false, starting nothing, otherwise, or while a drag is active.
     bool startDrag(const PointerEvent& e, DragData data, DragOptions options);
     bool startDrag(const PointerEvent& e, DragData data);
+    // The data of the drag this widget is the source of, while that drag runs and until its
+    // drop begins (null otherwise, and for every other widget), so a source can keep what it
+    // carries current while the drag is in flight (an item view's keys when its rows shift).
+    // Targets see the changes from their next hook on.
+    DragData* sourceDragData();
     // Named style parts (for example {"indicator"}), each with its own Style resolved as
     // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
     // widget's life (a style first resolved in a base constructor, before the derived list

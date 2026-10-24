@@ -192,6 +192,10 @@ std::optional<std::size_t> TableBody::indexOfKey(ItemKey key) const {
     return inverse_[static_cast<std::size_t>(key)];
 }
 
+bool TableBody::refusesDrop(const DragEvent& e, const DropPosition& position) const {
+    return sorted_ && !hasDropFilter() && position.kind == DropPosition::Kind::Between && e.source == this;
+}
+
 std::string TableBody::itemText(std::size_t index) {
     const std::shared_ptr<ListModel> m = model_;
     if (!m || table_->visible_.empty() || index >= count()) return {};

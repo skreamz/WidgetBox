@@ -389,7 +389,7 @@ void Window::routePointer(const PointerEvent& in) {
                    e.action == PointerAction::Up))
         hoverPos_ = HoverPos{key, e.pos};
     // A drag session owns its pointer until the drag ends (drag_drop.hpp).
-    if (ctx_->dragOwns(*this, e.type, e.pointerId)) {
+    if (ctx_->dragOwns(*this, e)) {
         ctx_->dragPointer(*this, e);
         return;
     }

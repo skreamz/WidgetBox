@@ -670,3 +670,82 @@ TEST_CASE("removing the table from a sortChanged handler is safe") {
     f.pointer(PointerAction::Move, {50, 10});
     CHECK(f.win.root().children().empty());
 }
+
+TEST_CASE("Escape cancels a header column drag or resize, with focus elsewhere") {
+    Fixture f;
+    std::vector<std::pair<std::size_t, std::size_t>> moves;
+    int sorts = 0, resizes = 0;
+    f.table.onColumnMoved([&](std::size_t a, std::size_t b) { moves.emplace_back(a, b); });
+    f.table.onSortChanged([&](std::size_t, SortOrder) { ++sorts; });
+    f.table.onColumnResized([&](std::size_t) { ++resizes; });
+    // The body has focus (a click on a row); the header never takes it.
+    const wb::Rect row = f.table.body().itemRect(1);
+    f.pointer(PointerAction::Down, {row.x + 10, row.y + row.h * 0.5f});
+    f.pointer(PointerAction::Up, {row.x + 10, row.y + row.h * 0.5f});
+    REQUIRE(f.table.body().hasFocus());
+    auto escape = [&] {
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Escape, true, false, {}});
+        f.ctx.update(0);
+    };
+    const float y = f.headerY();
+    // A column drag: Escape, then the release moves nothing and sorts nothing.
+    f.pointer(PointerAction::Down, {50, y});
+    f.pointer(PointerAction::Move, {120, y});
+    f.pointer(PointerAction::Move, {190, y});
+    escape();
+    f.pointer(PointerAction::Move, {200, y});
+    f.pointer(PointerAction::Up, {200, y});
+    CHECK(moves.empty());
+    CHECK(sorts == 0);
+    CHECK(f.table.column(0).title == "Row");
+    // A resize: Escape restores the width it started from, with no columnResized.
+    const float e0 = f.table.header().sectionRect(0).x + f.table.header().sectionRect(0).w;
+    f.pointer(PointerAction::Down, {e0, y});
+    f.pointer(PointerAction::Move, {e0 + 50, y});
+    CHECK(f.table.column(0).width == doctest::Approx(150));
+    escape();
+    CHECK(f.table.column(0).width == doctest::Approx(100));
+    f.pointer(PointerAction::Move, {e0 + 80, y});
+    f.pointer(PointerAction::Up, {e0 + 80, y});
+    f.ctx.update(0);
+    CHECK(f.table.column(0).width == doctest::Approx(100));
+    CHECK(resizes == 0);
+    // Escape with no gesture is not the header's: the body hears it as before (no crash, no
+    // change), and a later drag works.
+    escape();
+    f.pointer(PointerAction::Down, {50, y});
+    f.pointer(PointerAction::Move, {120, y});
+    f.pointer(PointerAction::Move, {190, y});
+    f.pointer(PointerAction::Up, {190, y});
+    CHECK(moves == std::vector<std::pair<std::size_t, std::size_t>>{{0, 1}});
+}
+
+TEST_CASE("dragging a header section near the edge auto-scrolls the body horizontally") {
+    Fixture f;
+    f.table.setColumns({col("A", 300), col("B", 300), col("C", 300)});
+    f.ctx.update(0);
+    std::vector<std::pair<std::size_t, std::size_t>> moves;
+    f.table.onColumnMoved([&](std::size_t a, std::size_t b) { moves.emplace_back(a, b); });
+    const float y = f.headerY();
+    const float right = f.table.header().bounds().x + f.table.header().bounds().w;
+    f.pointer(PointerAction::Down, {50, y});
+    f.pointer(PointerAction::Move, {100, y});
+    f.pointer(PointerAction::Move, {right - 10, y});  // held near the right edge
+    CHECK(f.table.body().scrollOffset().x == 0);
+    for (int i = 0; i < 40; ++i) f.ctx.update(1.0 / 60);
+    const float scrolled = f.table.body().scrollOffset().x;
+    CHECK(scrolled > 200);
+    // The header follows the body.
+    CHECK(f.table.header().sectionRect(1).x == doctest::Approx(f.table.header().bounds().x + 300 - scrolled));
+    f.pointer(PointerAction::Up, {right - 10, y});
+    // Carried past C's centre by the scroll (without it, only past B's).
+    CHECK(moves == std::vector<std::pair<std::size_t, std::size_t>>{{0, 2}});
+    // Away from the edges nothing scrolls.
+    f.table.body().setScrollOffset({0, 0});
+    f.ctx.update(0);
+    f.pointer(PointerAction::Down, {50, y});
+    f.pointer(PointerAction::Move, {150, y});
+    for (int i = 0; i < 10; ++i) f.ctx.update(1.0 / 60);
+    CHECK(f.table.body().scrollOffset().x == 0);
+    f.pointer(PointerAction::Up, {150, y});
+}

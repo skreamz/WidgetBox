@@ -409,13 +409,20 @@ bool onScreen(SDL_Window* w) { return (SDL_GetWindowFlags(w) & (SDL_WINDOW_HIDDE
 
 }  // namespace
 
+// The global desktop space is SDL's global window coordinates (backend.hpp): positions and
+// sizes as SDL reports them, never scaled per window.
 std::optional<Vec2> Platform::windowOrigin(WindowId id) {
   auto it = windows_.find(id);
   if (it == windows_.end() || !positionsKnown() || !onScreen(it->second.window)) return std::nullopt;
   int x = 0, y = 0;
   if (!SDL_GetWindowPosition(it->second.window, &x, &y)) return std::nullopt;
-  const Rect r = detail::screenLogicalRect(x, y, 0, 0, it->second.factor);
-  return Vec2{r.x, r.y};
+  return Vec2{static_cast<float>(x), static_cast<float>(y)};
+}
+
+float Platform::windowScale(WindowId id) {
+  auto it = windows_.find(id);
+  if (it == windows_.end()) return 1.0f;
+  return detail::desktopScale(it->second.factor);
 }
 
 // Cross-window drags also rely on SDL's mouse auto-capture (SDL_HINT_MOUSE_AUTO_CAPTURE, on by
@@ -429,7 +436,8 @@ std::optional<WindowId> Platform::windowAt(Vec2 p) {
     if (!onScreen(e.window)) continue;
     int x = 0, y = 0, w = 0, h = 0;
     if (!SDL_GetWindowPosition(e.window, &x, &y) || !SDL_GetWindowSize(e.window, &w, &h)) continue;
-    if (!detail::screenLogicalRect(x, y, w, h, e.factor).contains(p)) continue;
+    const Rect r{static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h)};
+    if (!r.contains(p)) continue;
     if (e.window == focus) return id;  // the keyboard-focused one wins where windows overlap
     if (!found) found = id;
   }

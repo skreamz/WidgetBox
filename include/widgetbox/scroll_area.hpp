@@ -94,6 +94,8 @@ public:
     static constexpr double kFlingTimeConstant = 0.325, kFlingFrame = 1.0 / 60,
                             kFlingSampleWindow = 0.1;
     static constexpr float kAutoScrollMargin = 24, kAutoScrollMaxSpeed = 1200;
+    // The auto-scroll steps' timer period, and the most time one step integrates (seconds).
+    static constexpr double kAutoScrollFrame = 1.0 / 60, kAutoScrollMaxStep = 0.1;
 
     ScrollArea() : BoxLayout(true) {}
     ~ScrollArea() override;
@@ -113,6 +115,9 @@ public:
     // scrollToChild requests. Non-finite input, a dt <= 0 or an area never laid out do nothing.
     // Runs no user code (scrolled follows after the layout pass).
     bool autoScroll(Vec2 windowPoint, float dtSeconds);
+    // Whether a window point is within kAutoScrollMargin of the viewport's edge, or past it,
+    // along an axis this area scrolls (where autoScroll would move, short of the content's end).
+    bool nearAutoScrollEdge(Vec2 windowPoint) const;
 
     // Auto (default): focusable when it overflows with nothing focusable inside (as of the last
     // arrange). Always / Never override.

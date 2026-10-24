@@ -78,7 +78,12 @@ struct TableColumn {
 // Sorting). A mouse or pen press that then moves more than kDragThreshold (drag_drop.hpp)
 // horizontally drags the section: it follows the pointer (drawn last, Pressed) and the release
 // moves the column to where the section's centre is among the other visible sections' centres
-// (moveColumn, columnMoved); a Cancel drops it. Touch drags only after a long press: at the
+// (moveColumn, columnMoved); a Cancel drops it. Held within ScrollArea::kAutoScrollMargin of
+// the body's left or right edge (or past it), the drag scrolls the body horizontally (a 1/60 s
+// timer, ScrollArea::autoScroll) and the section stays under the pointer. Escape (which the
+// window offers the header while it holds the pointer, whatever has focus) ends a press or a
+// column drag with no sort or move, and a resize back at the width it started from (no
+// columnResized); the rest of the gesture is then ignored. Touch drags only after a long press: at the
 // first Move past kLongPressSlop from the Down, a finger held kLongPressSeconds
 // (Context::time() since the Down) drags, a quicker one is a swipe that neither drags nor sorts
 // but pans the body horizontally, following the finger from the Down as a touch pan in the body
@@ -94,6 +99,7 @@ public:
         friend class TableView;
     };
     TableHeader(Passkey, TableView& table);
+    ~TableHeader() override;
 
     // Column `displayIndex`'s section (an index into the columns, which are in display order)
     // in window units, after the body's horizontal scroll, as of the last layout. Empty for a
@@ -127,6 +133,17 @@ private:
     // Where a section dragged by dx lands: the display index for moveColumn (`from` when it
     // stays).
     std::size_t dropIndex(std::size_t from, float dx) const;
+    // A column drag's travel: the pointer's from the press plus the body's horizontal scroll
+    // since then (the sections move with it).
+    float dragTravel(float pointerX) const;
+    // Escape during a press, a column drag or a resize: the press ends with no sort or move, a
+    // resize restores the width it started from (no columnResized). Runs no user code.
+    void cancelGesture();
+    // A column drag held within ScrollArea::kAutoScrollMargin of the body's left or right edge
+    // (or past it) scrolls the body horizontally from a 1/60 s Context timer.
+    void armAutoScroll();
+    void stopAutoScroll();
+    void autoScrollStep();
 
     TableView* table_;
     struct Resize {
@@ -148,9 +165,14 @@ private:
         bool dragging = false;
         bool swiped = false;  // a quick touch swipe: neither a drag nor a click; it pans the body
         float panX0 = 0;      // the body's horizontal offset when the swipe started
+        float scrollX0 = 0;   // the body's horizontal offset at the press (a drag's travel)
+        float lastX = 0;      // the pointer's last x (the auto-scroll's point)
     };
     std::optional<Press> press_;
     std::optional<std::uint64_t> emitPending_;  // columnResized in afterLayout (a dropped capture), by id
+    Context* timerCtx_ = nullptr;
+    TimerId timer_{};
+    double lastStep_ = 0;
     std::size_t hoverSection_ = npos, hoverEdge_ = npos;
     struct SectionCache {
         const Theme* theme = nullptr;
@@ -250,6 +272,10 @@ protected:
     void placeContent(Rect contentBox) override;
     // True with a row delegate or a column delegate: Tab walks the cell widgets row by row.
     bool itemsHoldWidgets() const override;
+    // While sorted and with no drop filter set, the default filter's own-row reorders (Between
+    // positions of this table's own items) are refused: the sort would put the rows back.
+    // OnItem positions, and every position a filter answers, are not refused.
+    bool refusesDrop(const DragEvent& e, const DropPosition& position) const override;
 
 private:
     friend class TableView;
@@ -380,6 +406,10 @@ public:
 
     // The body's selection API, returning this type for fluent chains.
     TableView& setSelectionMode(SelectionMode mode) { body_->setSelectionMode(mode); return *this; }
+    TableView& setSelection(ItemSelection s) { body_->setSelection(std::move(s)); return *this; }
+    TableView& clearSelection() { body_->clearSelection(); return *this; }
+    // A view index (a sorted table's row order).
+    TableView& scrollToIndex(std::size_t index) { body_->scrollToIndex(index); return *this; }
     const ItemSelection& selection() const { return body_->selection(); }
     std::optional<ItemKey> current() const { return body_->current(); }
     TableView& onSelectionChanged(std::function<void()> fn) {

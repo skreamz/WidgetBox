@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -787,18 +788,21 @@ TEST_CASE("windowOrigin follows SDL_GetWindowPosition and windowAt finds that wi
     CHECK_FALSE(oa.has_value());
     CHECK_FALSE(p.windowAt({float(ax) + 5, float(ay) + 5}).has_value());
   } else {
-    // Screen logical units are SDL coordinates times the window's factor (1 here: the offscreen
-    // driver has no display scale; the factor is tested on detail::screenLogicalRect below).
+    // The desktop space is SDL's global window coordinates as they are; windowScale is SDL
+    // coordinates per platform logical unit (1 / the window's factor; 1 here: the offscreen
+    // driver has no display scale; detail::desktopScale is tested below).
     const float fa = sdl3::toLogicalFactor(SDL_GetWindowPixelDensity(sa), SDL_GetWindowDisplayScale(sa));
     const float fb = sdl3::toLogicalFactor(SDL_GetWindowPixelDensity(sb), SDL_GetWindowDisplayScale(sb));
     REQUIRE(oa.has_value());
     REQUIRE(ob.has_value());
     CHECK(ax == 30);  // the windows sit where they were created, apart
     CHECK(bx == 400);
-    CHECK(oa->x == float(ax) * fa);
-    CHECK(oa->y == float(ay) * fa);
-    CHECK(ob->x == float(bx) * fb);
-    CHECK(ob->y == float(by) * fb);
+    CHECK(oa->x == float(ax));
+    CHECK(oa->y == float(ay));
+    CHECK(ob->x == float(bx));
+    CHECK(ob->y == float(by));
+    CHECK(p.windowScale(a.id()) == doctest::Approx(1.0f / fa));
+    CHECK(p.windowScale(b.id()) == doctest::Approx(1.0f / fb));
     CHECK(p.windowAt({oa->x + 5, oa->y + 5}) == std::optional<WindowId>{a.id()});
     CHECK(p.windowAt({ob->x + 199, ob->y + 99}) == std::optional<WindowId>{b.id()});
     CHECK_FALSE(p.windowAt({ob->x + 200, ob->y + 5}).has_value());  // just past B
@@ -819,17 +823,17 @@ TEST_CASE("windowOrigin follows SDL_GetWindowPosition and windowAt finds that wi
   SDL_DestroyWindow(sb);
 }
 
-TEST_CASE("screen logical rects scale SDL coordinates by the window's factor") {
-  const Rect r = sdl3::detail::screenLogicalRect(100, 40, 200, 150, 1.5f);
-  CHECK(r.x == doctest::Approx(150.0f));
-  CHECK(r.y == doctest::Approx(60.0f));
-  CHECK(r.w == doctest::Approx(300.0f));
-  CHECK(r.h == doctest::Approx(225.0f));
+TEST_CASE("the desktop scale is SDL coordinates per platform logical unit") {
+  CHECK(sdl3::detail::desktopScale(1.5f) == doctest::Approx(1.0f / 1.5f));  // Windows at 150%: pixels
+  CHECK(sdl3::detail::desktopScale(1.0f) == 1.0f);
+  CHECK(sdl3::detail::desktopScale(0.0f) == 1.0f);
+  CHECK(sdl3::detail::desktopScale(std::numeric_limits<float>::quiet_NaN()) == 1.0f);
 }
 
 TEST_CASE("an unknown window has no origin") {
   sdl3::test::SdlVideo v;
   sdl3::Platform p;
   CHECK_FALSE(p.windowOrigin(WindowId{9999}).has_value());
+  CHECK(p.windowScale(WindowId{9999}) == 1.0f);
   CHECK_FALSE(p.windowAt({0, 0}).has_value());  // no windows mapped
 }

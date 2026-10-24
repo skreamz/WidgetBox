@@ -11,12 +11,13 @@
 //   options); true starts the drag. A press whose Down a widget strictly between the press
 //   target and the source consumed (a Slider, a TextField inside a draggable card) never
 //   starts one: that widget keeps its gesture. One press is remembered per Context: a second
-//   pointer's press on a source replaces the first one's. Touch needs a long press: at the first Move past
-//   kLongPressSlop from the Down, a finger held kLongPressSeconds (Context::time() since the
-//   Down; no timer) drags, while a quicker one is left alone, so a ScrollArea pans it. A widget
-//   may instead call startDrag from its handleEvent. Either way the capturer of the pointer gets
-//   PointerAction::Cancel (never a click; not the widget that called startDrag itself), the
-//   session owns the pointer until the drag ends, the hover is cleared and tooltips hide.
+//   pointer's press on a source replaces the first one's. Touch needs a long press: at the
+//   first Move past kLongPressSlop from the Down, a finger held kLongPressSeconds
+//   (Context::time() since the Down; no timer) drags, while a quicker one is left alone, so a
+//   ScrollArea pans it. A widget may instead call startDrag from its handleEvent. Either way
+//   the capturer of the pointer gets PointerAction::Cancel (never a click; not the widget that
+//   called startDrag itself), the session owns the pointer until the drag ends, the hover is
+//   cleared and tooltips hide.
 // - Targets. Every Move of the pointer hit-tests its window and asks the hit widget, then each
 //   ancestor, dragOver(event) until one answers an action the source allows: that widget is
 //   the target (disabled widgets and widgets awaiting removal are skipped). When the target
@@ -30,8 +31,9 @@
 //   position.
 // - Ending. The release asks the targets again at its position, then calls the target's
 //   drop(event, action); `finished` runs with that action when drop returns true, and with
-//   Ignore when the drop is refused, released over no target, or cancelled (Escape key-down in
-//   any window, a pointer Cancel, Context::cancelDrag, the window closing). A cancel gives the
+//   Ignore when the drop is refused, released over no target, or cancelled (Escape or Back
+//   key-down or gamepad B in any window, a pointer Cancel, Context::cancelDrag, the window
+//   closing); its DragResult also names the window the drag ended over and the desktop point. A cancel gives the
 //   target dragLeave(); a drop does not. `finished` runs only while the source lives, after the
 //   session has ended (so dragActive() is false there). A destroyed target is forgotten (no
 //   leave); a destroyed source reads as null in DragEvent::source.
@@ -44,11 +46,14 @@
 //   ScrollArea under it, a 1/60 s Context timer scrolls the innermost one that can still move
 //   (ScrollArea::autoScroll), then asks the targets again.
 //
-// - Between windows. When the platform reports window positions (PlatformBackend::windowOrigin
-//   and windowAt), a pointer over another window of the same Context hit-tests that window: the
-//   targets there are asked with its local positions, the preview moves into its overlay and the
-//   drop runs there. The window the drag started in keeps the pointer's capture. Without
-//   positions (Wayland, embedded hosts) a drag stays in its window. Closing the window the drag
+// - Between windows. When the platform reports window positions (PlatformBackend::windowOrigin,
+//   windowScale and windowAt), a pointer over another window of the same Context hit-tests that
+//   window: a window-local position p maps to the desktop point origin + p * scale (the
+//   window's own scale, times Context::userScale) and back with the other window's, the targets
+//   there are asked with its local positions, the preview moves into its overlay and the drop
+//   runs there. The window the drag started in keeps the pointer's capture. Without positions
+//   (Wayland, embedded hosts) a drag stays in its window; an Up or Cancel of its pointer that
+//   another window reports (a platform that does not capture the pointer) cancels it. Closing the window the drag
 //   started in cancels it; closing only the window under the pointer forgets its target (no
 //   leave: it dies with the window) and the drag goes on from its own window.
 // - From the OS. OsDropEvents (event.hpp) run the same session with no source and no pointer
@@ -85,6 +90,7 @@
 namespace wb {
 
 class Widget;
+class Window;
 
 // A set of drop actions is a std::uint8_t of these bits. Ignore (0) is "no action".
 enum class DropAction : std::uint8_t { Ignore = 0, Copy = 1, Move = 2, Link = 4 };
@@ -154,13 +160,23 @@ struct DragEvent {
     bool fromOs = false;
 };
 
-// Filled by a drag source's prepare (or given to startDrag). finished gets the action the drop
-// took, or Ignore.
+// How a drag ended, for its source's finished: the action the drop took (Ignore when cancelled,
+// refused or released over nothing); the window the drag ended over (the release, or the last
+// position for a cancel), null when that was outside every window of the Context; and that
+// point in the platform's global desktop space (PlatformBackend::windowOrigin) when the
+// platform reports window positions.
+struct DragResult {
+    DropAction action = DropAction::Ignore;
+    Window* window = nullptr;
+    std::optional<Vec2> screenPos{};
+};
+
+// Filled by a drag source's prepare (or given to startDrag).
 struct DragOptions {
     std::uint8_t allowed = DropAction::Copy | DropAction::Move;
     std::string label{};
     std::optional<Icon> icon{};
-    std::function<void(DropAction)> finished{};
+    std::function<void(const DragResult&)> finished{};
 };
 
 // A widget's drop hooks without subclassing (Widget::setDropHandler): over answers the action it
@@ -178,7 +194,9 @@ inline constexpr std::string_view kItemsFormat = "widgetbox/items";
 
 // The rows an item view drags (ItemView::setDragEnabled): the source view, as an identity only
 // (never dereferenced: compare it with a view's address; the view may be gone by the time a
-// target reads it, which DragEvent::source tells), and the dragged keys in view order.
+// target reads it, which DragEvent::source tells), and the dragged keys in view order. While
+// the drag runs the source view keeps the keys on the same data as its model changes (a
+// removed item's key leaves; a reset cancels the drag): ItemView, "Source".
 struct DraggedItems {
     const Widget* view;
     std::vector<ItemKey> keys;

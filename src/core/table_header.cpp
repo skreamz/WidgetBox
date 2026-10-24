@@ -24,6 +24,8 @@ float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
 TableHeader::TableHeader(Passkey, TableView& table) : table_(&table) {}
 
+TableHeader::~TableHeader() { stopAutoScroll(); }
+
 std::span<const std::string_view> TableHeader::styleParts() const { return kHeaderParts; }
 
 const Style& TableHeader::sectionStyle(std::uint8_t state) const {
@@ -148,8 +150,70 @@ std::size_t TableHeader::dropIndex(std::size_t from, float dx) const {
     return passed;
 }
 
+float TableHeader::dragTravel(float pointerX) const {
+    if (!press_) return 0;
+    return pointerX - press_->start.x + (table_->body_->scrollOffset().x - press_->scrollX0);
+}
+
+void TableHeader::cancelGesture() {
+    stopAutoScroll();
+    if (press_) {
+        press_.reset();
+        invalidatePaint();
+    }
+    if (!resize_) return;
+    const Resize r = *resize_;
+    resize_.reset();
+    const std::size_t index = table_->indexOfId(r.column);
+    if (index != npos && table_->columns_[index].width != r.stored0 && table_->storeWidth(index, r.stored0))
+        table_->widthsChanged();
+    invalidatePaint();
+    refreshCursor();
+}
+
+void TableHeader::armAutoScroll() {
+    if (static_cast<std::uint64_t>(timer_) != 0 || !press_ || !press_->dragging) return;
+    TableBody& body = *table_->body_;
+    const Rect bb = body.bounds();
+    if (!body.scrollsHorizontally()) return;
+    const float x = press_->lastX;
+    constexpr float m = ScrollArea::kAutoScrollMargin;
+    if (!(x < bb.x + m || x > bb.x + bb.w - m)) return;
+    Context* ctx = context();
+    if (!ctx) return;
+    timerCtx_ = ctx;
+    lastStep_ = ctx->time();
+    timer_ = ctx->addTimer(ScrollArea::kAutoScrollFrame, [this] { autoScrollStep(); });
+}
+
+void TableHeader::stopAutoScroll() {
+    if (timerCtx_ && static_cast<std::uint64_t>(timer_) != 0) timerCtx_->cancelTimer(timer_);
+    timer_ = TimerId{};
+}
+
+void TableHeader::autoScrollStep() {
+    timer_ = TimerId{};  // fired
+    Context* const ctx = timerCtx_;
+    if (!ctx || !press_ || !press_->dragging || !window() || removalPendingFor(*this)) return;
+    const double now = ctx->time();
+    const double dt = std::clamp(now - lastStep_, 0.0, ScrollArea::kAutoScrollMaxStep);
+    lastStep_ = now;
+    // Only the horizontal axis: the point sits at the body's vertical centre.
+    TableBody& body = *table_->body_;
+    const Rect bb = body.bounds();
+    const Vec2 q{press_->lastX, bb.y + bb.h * 0.5f};
+    // At the content's end (or once the pointer left the edges) the steps stop; the next Move
+    // near an edge starts them again.
+    if (!body.autoScroll(q, static_cast<float>(dt))) return;
+    const float dx = dragTravel(press_->lastX);
+    if (std::isfinite(dx)) press_->dx = dx;
+    invalidatePaint();
+    armAutoScroll();
+}
+
 void TableHeader::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (press_ && press_->type == type && press_->id == pointerId) {
+        stopAutoScroll();
         press_.reset();  // a dropped capture neither sorts nor moves
         invalidatePaint();
     }
@@ -173,6 +237,12 @@ void TableHeader::afterLayout() {
 }
 
 bool TableHeader::handleEvent(const Event& e) {
+    // Escape reaches the header while it holds a pointer (Window offers it to the capturer).
+    if (auto* k = std::get_if<KeyEvent>(&e)) {
+        if (!k->down || k->repeat || k->key != Key::Escape || (!press_ && !resize_)) return false;
+        cancelGesture();
+        return true;
+    }
     auto* p = std::get_if<PointerEvent>(&e);
     if (!p) return false;
     const bool resizing = resize_ && resize_->type == p->type && resize_->id == p->pointerId;
@@ -209,6 +279,8 @@ bool TableHeader::handleEvent(const Event& e) {
         // A press on a section (sorting and column dragging start here).
         capturePointer(*p);
         press_ = Press{table_->ids_[section], p->type, p->pointerId, p->pos, context() ? context()->time() : 0.0};
+        press_->scrollX0 = table_->body_->scrollOffset().x;
+        press_->lastX = p->pos.x;
         invalidatePaint();
         return true;
     }
@@ -240,11 +312,13 @@ bool TableHeader::handleEvent(const Event& e) {
                 }
             }
             if (pr.dragging) {
-                const float dx = p->pos.x - pr.start.x;
+                pr.lastX = p->pos.x;
+                const float dx = dragTravel(p->pos.x);
                 if (std::isfinite(dx) && dx != pr.dx) {
                     pr.dx = dx;
                     invalidatePaint();
                 }
+                armAutoScroll();
             }
             return true;
         }
@@ -274,6 +348,8 @@ bool TableHeader::handleEvent(const Event& e) {
             return true;
         }
         if (pressing) {
+            stopAutoScroll();
+            const float travel = dragTravel(p->pos.x);
             const Press pr = *press_;
             press_.reset();
             invalidatePaint();
@@ -281,7 +357,7 @@ bool TableHeader::handleEvent(const Event& e) {
             const std::size_t index = table_->indexOfId(pr.column);
             if (index == npos) return true;
             if (pr.dragging) {
-                const float dx = p->pos.x - pr.start.x;
+                const float dx = travel;
                 const std::size_t to = dropIndex(index, std::isfinite(dx) ? dx : pr.dx);
                 if (to != index) table_->moveColumn(index, to);  // user code: columnMoved
             } else if (sectionAt(p->pos) == index) {

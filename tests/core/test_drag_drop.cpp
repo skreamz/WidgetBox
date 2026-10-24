@@ -11,8 +11,10 @@
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
@@ -54,6 +56,7 @@ struct Fixture {
     bool acceptDrop = true;
     std::function<void()> onDrop;
     std::vector<DropAction> finished;
+    std::vector<wb::DragResult> results;  // what finished got
     std::vector<DropAction> overs;  // the proposals B saw
     std::vector<std::string> overTexts;
     std::vector<const wb::Widget*> overSources;
@@ -68,7 +71,10 @@ struct Fixture {
             d.setText(str(wb::kTextFormat), "hello");
             o.allowed = allowed;
             o.label = "hello";
-            o.finished = [this](DropAction r) { finished.push_back(r); };
+            o.finished = [this](const wb::DragResult& r) {
+                finished.push_back(r.action);
+                results.push_back(r);
+            };
             return true;
         });
         b.setDropHandler({.over = [this](const wb::DragEvent& e) {
@@ -447,7 +453,7 @@ TEST_CASE("touch drags start after a long press and a quick swipe pans instead")
     std::vector<DropAction> fin;
     content.setDragSource([&](wb::DragData& d, wb::DragOptions& o) {
         d.setText(str(wb::kTextFormat), "touch");
-        o.finished = [&](DropAction r) { fin.push_back(r); };
+        o.finished = [&](const wb::DragResult& r) { fin.push_back(r.action); };
         return true;
     });
     f.ctx.update(0);
@@ -1179,4 +1185,219 @@ TEST_CASE("an OS drag near a scroll area edge auto-scrolls it") {
     CHECK_FALSE(f.ctx.dragActive());
     for (int i = 0; i < 5; ++i) f.ctx.update(1.0 / 60);
     CHECK(area.scrollOffset().y == down);
+}
+
+// ---- Final review (Layer 2b-2) ----
+
+TEST_CASE("a cross-window drag maps through one desktop space with each window's own scale") {
+    // Window 1 on a 100 % display at desktop (0, 0); window 2 on a 150 % display at desktop
+    // (1920, 0), where the desktop space counts pixels (SDL on Windows): 1.5 desktop units per
+    // logical unit of window 2.
+    TwoWindows f;
+    f.plat.origins = {{f.win.id(), {0, 0}}, {f.win2.id(), {1920, 0}}};
+    f.plat.sizes = {{f.win.id(), {400, 300}}, {f.win2.id(), {600, 450}}};
+    f.plat.scales = {{f.win.id(), 1.0f}, {f.win2.id(), 1.5f}};
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    REQUIRE(f.ctx.dragActive());
+    // Window 1's local (1950, 30) is desktop (1950, 30): window 2's local (20, 20), on C.
+    f.ptr(A::Move, {1950, 30});
+    REQUIRE_FALSE(f.rec.overs.empty());
+    CHECK(f.rec.overs.back().pos.x == doctest::Approx(20));
+    CHECK(f.rec.overs.back().pos.y == doctest::Approx(20));
+    REQUIRE(preview(f.win2) != nullptr);
+    // Desktop (1920 + 150 * 1.5, 30) is window 2's local (150, 20): past C, nothing there.
+    f.ptr(A::Move, {1920 + 225, 30});
+    CHECK(f.rec.leaves == 1);
+    f.ptr(A::Move, {1950, 30});
+    f.ptr(A::Up, {1950, 30});
+    REQUIRE(f.rec.drops.size() == 1);
+    CHECK(f.rec.drops[0].pos.x == doctest::Approx(20));
+    CHECK(f.rec.drops[0].pos.y == doctest::Approx(20));
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].action == DropAction::Move);
+    CHECK(f.results[0].window == &f.win2);
+    REQUIRE(f.results[0].screenPos);
+    CHECK(f.results[0].screenPos->x == doctest::Approx(1950));
+    CHECK(f.results[0].screenPos->y == doctest::Approx(30));
+}
+
+TEST_CASE("a cross-window drag reported by a scaled window maps back to the origin's units") {
+    // The pointer reported by window 2 (a platform that does not capture it), scaled 2 desktop
+    // units per logical unit; window 1 at scale 1. Coming back over window 1 lands on B.
+    TwoWindows f;
+    f.plat.origins = {{f.win.id(), {0, 0}}, {f.win2.id(), {1000, 0}}};
+    f.plat.sizes = {{f.win.id(), {400, 300}}, {f.win2.id(), {800, 600}}};
+    f.plat.scales = {{f.win2.id(), 2.0f}};
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    auto ptr2 = [&](A act, wb::Vec2 p) {
+        f.ctx.queueEvent(f.win2.id(), wb::PointerEvent{act, PointerType::Mouse, p, 0, 0, 0, {}});
+        f.ctx.update(0);
+    };
+    ptr2(A::Move, {20, 20});
+    REQUIRE(f.rec.overs.size() == 1);
+    CHECK(f.rec.overs[0].pos.x == doctest::Approx(20));
+    // Window 2's local (-375, 15) is desktop (250, 30): window 1's (250, 30), over B.
+    ptr2(A::Move, {-375, 15});
+    REQUIRE_FALSE(f.overs.empty());
+    ptr2(A::Up, {-375, 15});
+    CHECK(f.drops == Actions{DropAction::Move});
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].window == &f.win);
+}
+
+TEST_CASE("finished learns the window the drag ended over, or none outside every window") {
+    Fixture f;
+    SUBCASE("dropped on B: its window; no desktop point without window positions") {
+        f.dragToB();
+        f.ptr(A::Up, {250, 30});
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].action == DropAction::Move);
+        CHECK(f.results[0].window == &f.win);
+        CHECK_FALSE(f.results[0].screenPos);
+    }
+    SUBCASE("released outside the window (a capturing platform reports it to the origin)") {
+        f.dragToB();
+        f.ptr(A::Move, {450, 30});
+        f.ptr(A::Up, {450, 30});
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].action == DropAction::Ignore);
+        CHECK(f.results[0].window == nullptr);
+    }
+    SUBCASE("cancelled with Escape over the window: that window") {
+        f.dragToB();
+        f.key(wb::Key::Escape);
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].action == DropAction::Ignore);
+        CHECK(f.results[0].window == &f.win);
+    }
+}
+
+TEST_CASE("with window positions a release outside every window has its desktop point") {
+    TwoWindows f;
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, {450, 30});  // between the windows
+    f.ptr(A::Up, {450, 30});
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].action == DropAction::Ignore);
+    CHECK(f.results[0].window == nullptr);
+    REQUIRE(f.results[0].screenPos);
+    CHECK(f.results[0].screenPos->x == doctest::Approx(450));
+}
+
+TEST_CASE("without window positions a release reported by another window ends the drag") {
+    TwoWindows f(false);
+    auto ptr2 = [&](A act, wb::Vec2 p) {
+        f.ctx.queueEvent(f.win2.id(), wb::PointerEvent{act, PointerType::Mouse, p, 0, 0, 0, {}});
+        f.ctx.update(0);
+    };
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    REQUIRE(f.ctx.dragActive());
+    SUBCASE("an Up") {
+        ptr2(A::Move, {20, 30});  // not the session's without positions: an ordinary hover Move
+        CHECK(f.ctx.dragActive());
+        CHECK(f.rec.overs.empty());
+        ptr2(A::Up, {20, 30});
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(f.rec.drops.empty());
+        CHECK(f.finished == Actions{DropAction::Ignore});
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].window == &f.win2);
+    }
+    SUBCASE("a Cancel") {
+        ptr2(A::Cancel, {20, 30});
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(f.finished == Actions{DropAction::Ignore});
+    }
+    CHECK(preview(f.win) == nullptr);
+    // Window 1's dropped capture is gone: a new press there drags again.
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    CHECK(f.ctx.dragActive());
+    f.ptr(A::Move, {250, 30});
+    f.ptr(A::Up, {250, 30});
+    CHECK(f.drops == Actions{DropAction::Move});
+}
+
+TEST_CASE("Android Back and gamepad B cancel a drag like Escape") {
+    Fixture f;
+    auto& menu = f.win.overlay().add<wb::Menu>();
+    menu.addAction("Item", [] {});
+    f.dragToB();
+    REQUIRE(f.ctx.dragActive());
+    menu.openAt(f.canvas, {300, 200});
+    f.ctx.update(0);
+    REQUIRE(menu.isOpen());
+    SUBCASE("Back") {
+        f.key(wb::Key::Back);
+    }
+    SUBCASE("gamepad B") {
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::B, true});
+        f.ctx.update(0);
+    }
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.finished == Actions{DropAction::Ignore});
+    CHECK(f.leaves == 1);
+    CHECK(menu.isOpen());  // consumed by the drag: the popup stays
+    f.key(wb::Key::Back);
+    CHECK_FALSE(menu.isOpen());
+}
+
+TEST_CASE("a drag over a window with an open modal Dialog reaches only targets inside it") {
+    TwoWindows f;
+    auto& dialog = f.win2.overlay().add<wb::Dialog>("Drop");
+    auto& inside = dialog.add<wb::Button>("inside");
+    Recorder in;
+    in.attach(inside);
+    dialog.open();
+    f.ctx.update(0);
+    REQUIRE(f.win2.modal() == &dialog);
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, {520, 30});  // window 2's C, behind the dialog's scrim: refused
+    CHECK(f.rec.overs.empty());
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    const wb::Rect r = inside.bounds();
+    const wb::Vec2 p{500 + r.x + r.w * 0.5f, r.y + r.h * 0.5f};
+    f.ptr(A::Move, p);
+    REQUIRE(in.overs.size() == 1);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    f.ptr(A::Up, p);
+    CHECK(in.drops.size() == 1);
+    CHECK(f.rec.drops.empty());
+    CHECK(f.finished == Actions{DropAction::Move});
+    CHECK(dialog.isOpen());
+}
+
+TEST_CASE("a drag goes on while a Menu is open; Escape cancels the drag first and the menu stays") {
+    Fixture f;
+    auto& menu = f.win.overlay().add<wb::Menu>();
+    menu.addAction("Item", [] {});
+    f.dragToB();
+    REQUIRE(f.ctx.dragActive());
+    // A menu opened mid-drag (from code, or the context-menu key) takes no part in the drag.
+    menu.openAt(f.canvas, {300, 200});
+    f.ctx.update(0);
+    REQUIRE(menu.isOpen());
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, {260, 30});  // B is still the target
+    CHECK(f.overs.size() >= 2);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    SUBCASE("the drop works") {
+        f.ptr(A::Up, {260, 30});
+        CHECK(f.drops == Actions{DropAction::Move});
+        CHECK(menu.isOpen());
+    }
+    SUBCASE("Escape cancels the drag, not the menu; the next Escape closes the menu") {
+        f.key(wb::Key::Escape);
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(f.finished == Actions{DropAction::Ignore});
+        CHECK(menu.isOpen());
+        f.key(wb::Key::Escape);
+        CHECK_FALSE(menu.isOpen());
+    }
 }

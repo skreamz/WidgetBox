@@ -179,6 +179,13 @@ bool ScrollArea::autoScroll(Vec2 p, float dt) {
     return userScroll(next);
 }
 
+bool ScrollArea::nearAutoScrollEdge(Vec2 p) const {
+    const Rect b = bounds();
+    constexpr float m = kAutoScrollMargin;
+    return (vertical_ && (p.y < b.y + m || p.y > b.y + b.h - m)) ||
+           (horizontal_ && (p.x < b.x + m || p.x > b.x + b.w - m));
+}
+
 bool ScrollArea::userScroll(Vec2 v) {
     stopFling();
     clearRequest();

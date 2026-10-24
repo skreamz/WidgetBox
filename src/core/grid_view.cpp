@@ -13,8 +13,6 @@ namespace wb {
 namespace {
 
 constexpr std::array<std::string_view, 3> kParts{"thumb", "marquee", "dropIndicator"};
-constexpr double kAutoScrollFrame = 1.0 / 60;
-constexpr double kMaxAutoScrollStep = 0.1;  // seconds one auto-scroll step integrates at most
 constexpr std::size_t kMaxColumns = std::size_t{1} << 20;
 
 float finitePositiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
@@ -302,7 +300,7 @@ bool GridView::handleMarquee(const PointerEvent& p) {
         Window* const win = window();
         applyMarquee();  // user code
         if (window() != win || removalPendingFor(*this) || !marquee_) return true;
-        if (nearEdge(p.pos)) armAutoScroll();
+        if (nearAutoScrollEdge(p.pos)) armAutoScroll();
         else stopAutoScroll();
         return true;
     }
@@ -438,13 +436,6 @@ std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
 
 // ---- Auto-scroll ----
 
-bool GridView::nearEdge(Vec2 p) const {
-    const Rect b = bounds();
-    constexpr float m = kAutoScrollMargin;
-    return (scrollsVertically() && (p.y < b.y + m || p.y > b.y + b.h - m)) ||
-           (scrollsHorizontally() && (p.x < b.x + m || p.x > b.x + b.w - m));
-}
-
 void GridView::armAutoScroll() {
     if (static_cast<std::uint64_t>(timer_) != 0) return;  // already running
     Context* ctx = context();
@@ -468,11 +459,11 @@ void GridView::autoScrollStep() {
         return;
     }
     const double now = ctx->time();
-    const double dt = std::clamp(now - lastStep_, 0.0, kMaxAutoScrollStep);
+    const double dt = std::clamp(now - lastStep_, 0.0, kAutoScrollMaxStep);
     lastStep_ = now;
     // At the content's end (or once the pointer left the edges) the steps stop; the next Move
     // near an edge starts them again.
-    if (!nearEdge(marquee_->pos) || !autoScroll(marquee_->pos, static_cast<float>(dt))) return;
+    if (!nearAutoScrollEdge(marquee_->pos) || !autoScroll(marquee_->pos, static_cast<float>(dt))) return;
     invalidatePaint();
     Window* const win = window();
     applyMarquee();  // user code

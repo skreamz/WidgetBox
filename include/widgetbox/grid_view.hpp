@@ -191,8 +191,6 @@ private:
     // Selects base plus the cells the marquee touches (user code: selectionChanged).
     void applyMarquee();
     void endMarquee();
-    // Whether the auto-scroll would move toward p (p near or past a scrolling edge).
-    bool nearEdge(Vec2 p) const;
     void armAutoScroll();
     void stopAutoScroll();
     void autoScrollStep();

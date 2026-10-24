@@ -111,10 +111,12 @@ struct FakePlatform : PlatformBackend {
     };
     std::vector<TextArea> textAreas;  // every setTextInputArea call, in order
     std::vector<WindowId> clearedCompositions;  // every clearComposition call, in order
-    // Window positions (screen logical units) and sizes: windowOrigin answers from origins,
-    // windowAt with the first window (by id) whose origin-and-size rect holds the point.
+    // Window positions in one desktop space and sizes in desktop units: windowOrigin answers
+    // from origins, windowScale from scales (desktop units per platform logical unit; 1 when
+    // absent), windowAt with the first window (by id) whose origin-and-size rect holds the point.
     std::map<WindowId, Vec2> origins;
     std::map<WindowId, Size> sizes;
+    std::map<WindowId, float> scales;
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
@@ -138,6 +140,10 @@ struct FakePlatform : PlatformBackend {
         auto it = origins.find(id);
         if (it == origins.end()) return std::nullopt;
         return it->second;
+    }
+    float windowScale(WindowId id) override {
+        auto it = scales.find(id);
+        return it == scales.end() ? 1.0f : it->second;
     }
     std::optional<WindowId> windowAt(Vec2 p) override {
         for (const auto& [id, o] : origins) {

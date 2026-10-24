@@ -156,6 +156,11 @@ public:
     void popModal(Widget& w);
     Widget* modal() const { return modals_.empty() ? nullptr : modals_.back(); }
 
+    // Keys: an Escape key-down (not a repeat) is offered first, before focus routing and without
+    // bubbling, to each enabled widget holding a pointer of this window other than the focused
+    // one, so a widget without focus can cancel its pointer gesture (TableHeader); true from its
+    // handleEvent consumes it. An active drag sees keys before that (drag_drop.hpp).
+    //
     // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
     // focused widget and its ancestors all returned false. Runs inside the event's dispatch
     // scope, so removals requested by a handler are deferred.
@@ -668,16 +673,20 @@ private:
         Window* window;
         Vec2 pos;
     };
-    // Whether the session owns this window's pointer: the origin window's, or with window
-    // positions (PlatformBackend::windowOrigin) any window's.
-    bool dragOwns(const Window& w, PointerType type, std::uint64_t id) const;
+    // Whether the session owns this pointer event of window w: the origin window's, with window
+    // positions (PlatformBackend::windowOrigin) any window's, and without them still the Up and
+    // Cancel another window of this Context reports (they end the drag).
+    bool dragOwns(const Window& w, const PointerEvent& e) const;
+    // A position of window w (layout units) in the platform's global desktop space, or nullopt
+    // when the platform reports no position for w. No user code.
+    std::optional<Vec2> dragDesktop(const Window& w, Vec2 pos) const;
     // A pointer event of the session's pointer, routed by window `from`.
     void dragPointer(Window& from, const PointerEvent& e);
     // An OsDropEvent of window w (pos in layout units): starts, moves, fills or ends an OS drag.
     void dragOs(Window& w, const OsDropEvent& e);
-    // A key event of any window: Escape cancels (returns true: consumed); a modifier change
-    // asks the target again.
-    bool dragKey(const KeyEvent& k);
+    // A key or gamepad event of any window: Escape, Back (key-down, no repeat) and gamepad B
+    // cancel (returns true: consumed); a modifier change asks the target again.
+    bool dragKey(const Event& e);
     // Starts the session (Widget::startDrag, or a drag source's press). `caller` gets no Cancel.
     bool beginDrag(Window& w, Widget& source, const Widget* caller, const PointerEvent& e, DragData data,
                    DragOptions options);

@@ -242,10 +242,16 @@ struct ItemDelegate {
 //   dragStarting(keys, data, options) runs before the drag starts (user code: it may add
 //   formats, change the label, the allowed actions or set finished). If the rows change while
 //   the texts are read or in dragStarting, or a handler turns dragging off or removes the view,
-//   no drag starts and the press goes on as a plain press. The drag takes the
-//   pointer: the view forgets the press itself (no Cancel reaches it: the row holds the
-//   capture), so the release does not collapse the selection, a touch press is no tap, and a
-//   grid's marquee of that pointer ends. A press on a tree's branch arrow never drags.
+//   no drag starts and the press goes on as a plain press. The drag takes the pointer: the
+//   view forgets the press itself (no Cancel reaches it: the row holds the capture), so the
+//   release does not collapse the selection, a touch press is no tap, and a grid's marquee of
+//   that pointer ends. A press on a tree's branch arrow never drags. A touch Down on a row of a
+//   drag-enabled view is consumed, so a drag-source ancestor leaves the gesture to the view.
+//   While the drag runs the view keeps its DraggedItems keys on the same data: a list, grid or
+//   table shifts them with rows inserted or removed before them (a removed row's key leaves;
+//   a sort changes no key), a tree drops the keys of items removed from the model (not of
+//   rows a collapse hides; an item removed while hidden under a collapsed parent is not
+//   noticed), and a model reset cancels the drag. Targets see the keys as of their hook.
 // - Target (setDropEnabled): the view answers dragOver itself (its DropHandler is then not
 //   asked; with drops disabled the DropHandler answers, and hears leave and drop only when its
 //   over accepted). The position (dropIndicator) is read from the rows, by the pointer's height
@@ -260,14 +266,15 @@ struct ItemDelegate {
 //   last cell is Between at the end; a table's index is a view index (keyOfIndex maps it to a
 //   model row). The drop filter (user code) answers the action for the event and position
 //   (Ignore refuses); the default accepts only this view's own items (DragEvent::source is this
-//   view and the data holds DraggedItems naming it) as a Move. An accepted position shows as the
+//   view and the data holds DraggedItems naming it) as a Move, except that a sorted table
+//   refuses its own items at Between positions (the sort would put them back). An accepted position shows as the
 //   indicator (part "dropIndicator": a line borderWidth thick in its background between rows or
 //   cells, the item's outline in its border colour on an item), drawn over the rows and cleared
 //   when the drag leaves, is cancelled or drops. The drop reads the position and the refusal
 //   again at the release (the rows may have changed since the last Move; a place that is gone
 //   or refused now refuses the drop, without asking the filter again) and emits
-//   dropped(event, position, action) from the drop hook; the host changes the model (a tree's host with TreeStore::move,
-//   which keeps expansion and selection through childMoved).
+//   dropped(event, position, action) from the drop hook; the host changes the model (a tree's
+//   host with TreeStore::move, which keeps expansion and selection through childMoved).
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;
@@ -500,9 +507,15 @@ protected:
     // Asked before the filter, and again (with dropPlaceAt) at the drop: true refuses the drop
     // (a tree's own subtree). Default false. Runs no user code.
     virtual bool refusesDrop(const DragEvent& /*e*/, const DropPosition& /*position*/) const { return false; }
+    // Whether a drop filter is set (setDropFilter); without one the default filter answers.
+    bool hasDropFilter() const { return static_cast<bool>(dropFilter_); }
     // Called when a drag of this view's rows took pointer p, after the view forgot its presses
     // of that pointer (a grid ends its marquee). Runs no user code.
     virtual void itemDragStarted(const PointerEvent& /*p*/) {}
+    // A view with stable keys (keysShiftWithRows() false) reports the keys its model removed
+    // here, so an active drag of its rows drops them from its DraggedItems (row-number keys
+    // follow itemsInserted, itemsRemoved and shiftKeys on their own). Runs no user code.
+    void dragKeysRemoved(std::span<const ItemKey> removed);
     // {"thumb", "dropIndicator"}. A subclass with more parts keeps "dropIndicator" among them.
     std::span<const std::string_view> styleParts() const override;
     // ScrollArea's scrollbars, then the drop indicator.
@@ -616,6 +629,11 @@ private:
     // Starts a drag of the selection from row `index` for pointer p (user code: itemText,
     // dragStarting). True when the drag started.
     bool beginItemDrag(const PointerEvent& p, std::size_t index);
+    // The DraggedItems of an active drag of this view's rows (Widget::sourceDragData), or null.
+    DraggedItems* activeDraggedItems();
+    // Shifts the keys of an active drag of this view's rows as shiftKeys shifts the selection:
+    // keys at or after `first` move by delta, and a negative delta drops [first, first - delta).
+    void dragKeysShifted(ItemKey first, std::int64_t delta);
     // The row of the last primary press on a row and its click count on that row.
     struct LastPress {
         ItemKey key;

@@ -677,6 +677,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     if (pending_) shift(pending_->index);
     if (touch_) shift(touch_->index);
     dragPress_.reset();  // its row may hold other data now: the press drags nothing
+    if (keysShiftWithRows()) dragKeysShifted(first, static_cast<std::int64_t>(n));
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
     if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
@@ -777,6 +778,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     fix(pending_);
     fix(touch_);
     dragPress_.reset();
+    if (keysShiftWithRows()) dragKeysShifted(first, -static_cast<std::int64_t>(n));
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -816,7 +818,12 @@ void ItemView::itemsReset(std::size_t newCount) {
     recordRevealKey();
     ++gen_;
     invalidateLayout();
+    // Every key may name other data now: a drag of these rows is cancelled (user code).
+    const bool dragging = activeDraggedItems() != nullptr;
+    Window* const win = window();
     announce(selChanged);
+    if (dragging && !gone(win))
+        if (Context* c = context(); c && activeDraggedItems()) c->cancelDrag();
 }
 
 void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
@@ -849,6 +856,7 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     if (lastPress_ && !shift(lastPress_->key)) lastPress_.reset();
     // A dropped reveal key leaves the reveal on its index.
     if (reveal_ && reveal_->key && !shift(*reveal_->key)) reveal_->key.reset();
+    dragKeysShifted(first, delta);
 }
 
 void ItemView::itemsReordered(std::size_t newCount) {
@@ -1198,7 +1206,9 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             } else {
                 lastPress_.reset();
             }
-            return used;
+            // A row that may drag consumes the Down, so a drag-source ancestor leaves the gesture
+            // to this view (its Moves still reach the view: it pans as before).
+            return used || touchDrag_.has_value();
         }
         const std::optional<std::size_t> hit = indexAt(p.pos);
         if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type)) {
@@ -1552,9 +1562,12 @@ std::optional<ItemView::DropPlace> ItemView::dropPlaceAt(Vec2 p) const {
 DropAction ItemView::dragOver(const DragEvent& e) {
     if (!dropEnabled_) {
         setIndicator(std::nullopt);
-        handlerTarget_ = false;
+        const bool was = handlerTarget_;
         const DropAction a = Widget::dragOver(e);  // the DropHandler's over
         handlerTarget_ = allowsAction(e.allowed, a);
+        // An over that accepted and now refuses hears leave here: the session's dragLeave that
+        // follows finds the flag down and does not repeat it.
+        if (was && !handlerTarget_) Widget::dragLeave();
         return a;
     }
     handlerTarget_ = false;
@@ -1685,6 +1698,41 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     if (p.type == PointerType::Touch && touchDrag_ && touchDrag_->id == p.pointerId) touchDrag_.reset();
     itemDragStarted(p);
     return true;
+}
+
+DraggedItems* ItemView::activeDraggedItems() {
+    DragData* d = sourceDragData();
+    if (!d) return nullptr;
+    // The session's own (non-const) data: the const accessor's value may be written.
+    auto* items = const_cast<DraggedItems*>(d->value<DraggedItems>(kItemsFormat));
+    return items && items->view == this ? items : nullptr;
+}
+
+void ItemView::dragKeysShifted(ItemKey first, std::int64_t delta) {
+    DraggedItems* items = delta != 0 ? activeDraggedItems() : nullptr;
+    if (!items) return;
+    constexpr ItemKey kMax = std::numeric_limits<ItemKey>::max();
+    const std::uint64_t n = delta > 0 ? static_cast<std::uint64_t>(delta)
+                                      : static_cast<std::uint64_t>(-(delta + 1)) + 1;
+    std::erase_if(items->keys, [&](ItemKey& k) {
+        if (k < first) return false;
+        if (delta > 0) {
+            if (kMax - k < n) return true;
+            k += n;
+            return false;
+        }
+        if (k - first < n) return true;
+        k -= n;
+        return false;
+    });
+}
+
+void ItemView::dragKeysRemoved(std::span<const ItemKey> removed) {
+    DraggedItems* items = removed.empty() ? nullptr : activeDraggedItems();
+    if (!items) return;
+    std::vector<ItemKey> gone(removed.begin(), removed.end());
+    std::sort(gone.begin(), gone.end());
+    std::erase_if(items->keys, [&](ItemKey k) { return std::binary_search(gone.begin(), gone.end(), k); });
 }
 
 }  // namespace wb

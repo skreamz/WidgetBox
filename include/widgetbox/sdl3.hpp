@@ -477,15 +477,18 @@ public:
     void setClipboardText(std::string_view text) override;
     std::string clipboardText() override;
     void setCursor(Cursor c) override;
-    // Window positions for drags between windows (backend.hpp): windowOrigin is
-    // SDL_GetWindowPosition times the window's cached factor (the units setWindowRect takes);
-    // windowAt is the mapped window, neither hidden nor minimized, whose position and size hold
-    // the point, preferring the keyboard-focused one where several do (SDL cannot tell the
-    // stacking order). A hidden or minimized window has no origin either.
-    // On Wayland (SDL_GetCurrentVideoDriver() is "wayland") both return nullopt: clients get no
-    // global positions, so drags stay in their window. Unknown ids return nullopt.
+    // Window positions for drags between windows (backend.hpp), in SDL's global window
+    // coordinates: windowOrigin is SDL_GetWindowPosition as it is; windowScale is SDL
+    // coordinates per platform logical unit (1 / the window's cached factor), so windows on
+    // displays of different scales map through one space; windowAt is the mapped window,
+    // neither hidden nor minimized, whose SDL position and size hold the point, preferring the
+    // keyboard-focused one where several do (SDL cannot tell the stacking order). A hidden or
+    // minimized window has no origin either. On Wayland (SDL_GetCurrentVideoDriver() is
+    // "wayland") windowOrigin and windowAt return nullopt: clients get no global positions, so
+    // drags stay in their window. Unknown ids return nullopt (windowScale: 1).
     std::optional<Vec2> windowOrigin(WindowId id) override;
-    std::optional<WindowId> windowAt(Vec2 screenLogical) override;
+    float windowScale(WindowId id) override;
+    std::optional<WindowId> windowAt(Vec2 desktop) override;
 
 private:
     struct Entry {
