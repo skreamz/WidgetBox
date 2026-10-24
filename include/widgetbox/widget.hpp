@@ -25,6 +25,7 @@ namespace wb {
 class Context;
 class Window;
 class Painter;
+class Menu;
 
 enum class Role {
     Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
@@ -190,6 +191,17 @@ public:
     // with a one-line forwarding overload.
     Widget& setTooltip(std::string text);
     const std::string& tooltip() const { return tooltip_; }
+
+    // The Menu shown for a context click on this widget or a descendant (null: none, and clears).
+    // A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's
+    // nearest ancestor-or-self whose context menu is in the same window shows it with its
+    // top-left at the pointer (Menu::showAt, the hit widget as target). The Menu key or
+    // Shift+F10, when the focused widget and its ancestors decline it, shows the focused widget's
+    // nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings. A
+    // menu in another window, or one the widget is inside, is skipped. Destroying the menu
+    // clears it. Returns Widget&.
+    Widget& setContextMenu(Menu* m);
+    Menu* contextMenu() const { return contextMenu_; }
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
@@ -405,6 +417,8 @@ private:
     std::string tag_;
     std::string label_;
     std::string tooltip_;
+    Menu* contextMenu_ = nullptr;
+    ScopedConnection contextMenuGone_;  // contextMenu_->destroyed: forget it
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
 

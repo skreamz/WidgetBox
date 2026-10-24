@@ -19,6 +19,7 @@
 namespace wb {
 
 class Menu;
+class MenuBar;
 class ScrollArea;
 
 // One entry of a Menu: a Command, a plain action, or a submenu. Built only by Menu (addCommand,
@@ -181,7 +182,12 @@ protected:
 
 private:
     friend class MenuItem;
+    friend class MenuBar;
     enum class FocusOnOpen { Keep, Self, FirstItem };
+
+    // Where closing returns focus (MenuBar: the focus from before its titles took it, or that of
+    // the bar menu it switched from). Null falls back to the anchor.
+    void setReturnFocus(Widget* w);
 
     ScrollArea& list();
     // Records `it` as built by this menu (owner_, the icon column).
@@ -231,6 +237,132 @@ private:
     TimerId hoverTimer_ = TimerId::Invalid;
     mutable bool iconsKnown_ = false, hasIcons_ = false;  // hasIcons() cache (iconsChanged)
     ScopedConnection closedConn_;  // cancels the hover timer
+};
+
+// One title of a MenuBar, opening its menu. Built only by MenuBar::addMenu (MenuBarItem::Passkey).
+// typeName "MenuBarItem", Role::MenuItem. The title text is markup ('&' marks the mnemonic, "&&"
+// is a literal '&'); the mnemonic is underlined (1 unit, the foreground colour) while the bar
+// mnemonicsShown(). Checked while its menu is open.
+//
+// Titles are focusable only while the bar has the keyboard (F10, below): a click on a title
+// leaves focus where it was, so the menu returns it there. Destroying the title removes its
+// menu (deferred while dispatching).
+class MenuBarItem : public Widget {
+public:
+    // Only MenuBar can make one, so only MenuBar can build titles.
+    class Passkey {
+        Passkey() = default;
+        friend class MenuBar;
+    };
+
+    MenuBarItem(Passkey, std::string text, Menu& menu);
+    ~MenuBarItem() override;
+
+    // The title without the '&' marks.
+    const std::string& text() const { return text_; }
+    // The menu it opens; null once that menu is destroyed.
+    Menu* menu() const { return menu_; }
+    // The mnemonic character as written in the title (0 for none).
+    char32_t mnemonic() const { return mnemonic_; }
+
+    Size measure(Size available) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override;
+    std::string_view typeName() const override { return "MenuBarItem"; }
+    Role role() const override { return Role::MenuItem; }
+
+protected:
+    void paintContent(Painter& p) override;
+    void focusChanged(bool gained) override;
+
+private:
+    friend class MenuBar;
+    // The MenuBar it is a direct child of (null when moved elsewhere).
+    MenuBar* bar() const;
+
+    std::string text_;
+    std::size_t mnemonicAt_ = std::string::npos;
+    std::size_t mnemonicLen_ = 0;
+    char32_t mnemonic_ = 0;
+    Menu* menu_ = nullptr;
+    ScopedConnection menuGone_, closedConn_, outConn_;
+};
+
+// A row of titles (spacing 0) opening menus below them, the in-window menu bar (macOS too).
+// typeName "MenuBar", Role::MenuBar. Put it in a window first, then call addMenu.
+//
+// Mouse: a click (press) on a title opens its menu, a press on the open title closes it. While a
+// menu of the bar is open, hovering another title switches to its menu, and a press anywhere
+// on the bar is delivered as usual (the menus pass it through, Popup::setPassThrough): on
+// another title it switches menus, elsewhere on the bar it closes the open menu once the
+// widget under the pointer declined it. Focus stays where it was and returns there on close.
+//
+// Keys: Left and Right in an open menu (Menu::navigateOut, also from a submenu) open the
+// previous or next title's menu, wrapping, from the keyboard. F10 (a window-scoped
+// KeyBinding::Fallback binding) focuses the first title and shows the mnemonics (not with
+// Context::appleModifiers()); there Left and Right move between titles (wrapping), Down, Enter
+// and Space (and the D-pad and A) open the focused title's menu on its first item, a letter or
+// digit opens the title with that mnemonic, and Escape or F10 returns focus to where it was
+// before F10 (focus stays on the title when there was none). Alt plus a title's mnemonic
+// (window-scoped Fallback bindings, one per letter or digit) opens that title's menu from the
+// keyboard; in Apple modifier mode the handlers decline (checked when they fire), so the key
+// passes on. Being Fallback bindings, an application or window binding of the same key (an
+// Alt+F command) wins. While focus is inside an open Menu no binding fires, so Alt+mnemonic
+// does not switch menus then (use Left and Right).
+//
+// The menus are created in the window's overlay and belong to their titles: removing a title
+// (or the bar) removes its menu and its submenus. Moving the bar to another window (moveTo)
+// moves its menus (closed by the move) and their submenus into the new overlay and rebinds the
+// keys there.
+class MenuBar : public Widget {
+public:
+    MenuBar();
+    ~MenuBar() override;
+
+    // Appends a title (markup, as MenuItem) and returns its new, empty menu, created in this
+    // window's overlay. Throws std::logic_error outside a window
+    // ("wb::MenuBar: add the bar to a window before adding menus").
+    Menu& addMenu(std::string text);
+    // Whether the titles underline their mnemonics: the bar has the keyboard (F10), not in Apple
+    // modifier mode.
+    bool mnemonicsShown() const;
+
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+    std::string_view typeName() const override { return "MenuBar"; }
+    Role role() const override { return Role::MenuBar; }
+
+protected:
+    void windowChanged(Window* old) override;
+
+private:
+    friend class MenuBarItem;
+    // The visible, enabled titles that have a menu, in order.
+    std::vector<MenuBarItem*> titles() const;
+    // The title whose menu is open, or null.
+    MenuBarItem* openTitle() const;
+    // Opens t's menu (from the keyboard: on its first item), switching from another open menu
+    // of the bar; focus will return where it was before the bar or that menu took it.
+    void openMenu(MenuBarItem& t, bool fromKeyboard);
+    // The title `step` places from `from` among titles(), wrapping (null when there is none).
+    MenuBarItem* stepFrom(const MenuBarItem* from, int step) const;
+    // F10: focuses the first title, remembering the focus (F10 on a title leaves instead).
+    bool enterKeyboard();
+    // Focuses t (titles are focusable only during this call or while they have focus).
+    void focusTitle(MenuBarItem& t);
+    // Escape or F10 on a title: focus goes back to where it was before F10, if anywhere.
+    void leaveKeyboard();
+    // Alt plus c, or a plain c on a focused title: opens the first title with that mnemonic.
+    bool mnemonicKey(char32_t c);
+    // A title's menu emitted navigateOut.
+    void navigateOut(MenuBarItem& from, int dir);
+    void rebind();
+
+    std::vector<KeyBinding> bindings_;
+    bool focusing_ = false;            // inside focusTitle
+    Widget* savedFocus_ = nullptr;     // the focus from before F10
+    ScopedConnection savedGone_;
 };
 
 }  // namespace wb

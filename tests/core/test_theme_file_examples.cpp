@@ -133,7 +133,7 @@ const Triples kBuiltinTriples = {
     {"TextField", "", ""}, {"TextField", "", "selection"}, {"TextField", "", "placeholder"},
     {"Popup", "", ""}, {"DropdownItem", "", ""}, {"Tooltip", "", ""}, {"Separator", "", ""},
     {"Menu", "", ""}, {"MenuItem", "", ""}, {"MenuItem", "", "check"}, {"MenuItem", "", "shortcut"},
-    {"MenuItem", "", "arrow"},
+    {"MenuItem", "", "arrow"}, {"MenuBar", "", ""}, {"MenuBarItem", "", ""},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

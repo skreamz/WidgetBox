@@ -158,6 +158,15 @@ void addRules(Theme& t) {
     t.rule({"MenuItem", "", 0, "check"}, {.foreground = p.text});
     t.rule({"MenuItem", "", 0, "shortcut"}, {.foreground = p.textMuted});
     t.rule({"MenuItem", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"MenuBar"}, {.background = p.surface, .padding = Insets{4, 2, 4, 2}});
+    t.rule({"MenuBarItem"}, {.background = Color{0, 0, 0, 0},
+                             .foreground = p.text,
+                             .radius = k.radiusSm,
+                             .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                             .transitionSeconds = k.transitionSeconds});
+    t.rule({"MenuBarItem", "", Hovered}, {.background = highlight});
+    t.rule({"MenuBarItem", "", Checked}, {.background = highlight});
+    t.rule({"MenuBarItem", "", Focused}, {.background = highlight});
 }
 
 }  // namespace

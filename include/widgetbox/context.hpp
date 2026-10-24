@@ -159,6 +159,10 @@ private:
         bool route = false;
     };
     Dismiss popupDismissedAt(Vec2 pos, PointerType type) const;
+    // Shows the context menu (Widget::setContextMenu) of `target` or its nearest ancestor whose
+    // menu is in this window and can be anchored at `target`: at `point` (a context click), or
+    // below `target` from the keyboard (no point). Returns whether one was shown.
+    bool openContextMenu(Widget& target, std::optional<Vec2> point);
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
     // Whether theme() starting at `from` would pass through `target`.

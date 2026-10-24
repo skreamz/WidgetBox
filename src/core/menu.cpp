@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "menu_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/context.hpp"
@@ -28,23 +29,6 @@ constexpr float kShortcutGap = 24;
 constexpr float kArrowWidth = 12;
 constexpr float kSeparatorMargin = 4;
 
-char32_t lowerAscii(char32_t c) { return c >= U'A' && c <= U'Z' ? c - U'A' + U'a' : c; }
-
-// The character a letter or digit key types (lower case), else 0.
-char32_t keyChar(Key k) {
-    static constexpr std::pair<Key, char32_t> kKeys[] = {
-        {Key::A, U'a'}, {Key::B, U'b'}, {Key::C, U'c'}, {Key::D, U'd'}, {Key::E, U'e'}, {Key::F, U'f'},
-        {Key::G, U'g'}, {Key::H, U'h'}, {Key::I, U'i'}, {Key::J, U'j'}, {Key::K, U'k'}, {Key::L, U'l'},
-        {Key::M, U'm'}, {Key::N, U'n'}, {Key::O, U'o'}, {Key::P, U'p'}, {Key::Q, U'q'}, {Key::R, U'r'},
-        {Key::S, U's'}, {Key::T, U't'}, {Key::U, U'u'}, {Key::V, U'v'}, {Key::W, U'w'}, {Key::X, U'x'},
-        {Key::Y, U'y'}, {Key::Z, U'z'}, {Key::Num0, U'0'}, {Key::Num1, U'1'}, {Key::Num2, U'2'},
-        {Key::Num3, U'3'}, {Key::Num4, U'4'}, {Key::Num5, U'5'}, {Key::Num6, U'6'}, {Key::Num7, U'7'},
-        {Key::Num8, U'8'}, {Key::Num9, U'9'}};
-    for (const auto& [key, c] : kKeys)
-        if (key == k) return c;
-    return 0;
-}
-
 // Whether w is `chain` or inside a popup that `chain` owns (in turn).
 bool inChainOf(const Widget* w, const Popup& chain) {
     for (; w; w = w->parent())
@@ -57,6 +41,63 @@ bool inChainOf(const Widget* w, const Popup& chain) {
 }
 
 }  // namespace
+
+namespace detail {
+
+MenuMarkup parseMenuMarkup(std::string_view markup) {
+    MenuMarkup out;
+    out.plain.reserve(markup.size());
+    // As Command::plainLabel(): "&&" is '&', a lone trailing '&' is dropped.
+    for (std::size_t i = 0; i < markup.size(); ++i) {
+        if (markup[i] != '&') {
+            out.plain += markup[i];
+            continue;
+        }
+        if (++i >= markup.size()) break;  // the character after '&'
+        if (markup[i] == '&') {
+            out.plain += '&';
+            continue;
+        }
+        std::size_t end = i;
+        const char32_t c = decodeUtf8(markup, end);
+        if (out.mnemonicAt == std::string::npos) {
+            out.mnemonicAt = out.plain.size();
+            out.mnemonicLen = end - i;
+            out.mnemonic = c;
+        }
+        out.plain.append(markup, i, end - i);
+        i = end - 1;
+    }
+    return out;
+}
+
+char32_t lowerAscii(char32_t c) { return c >= U'A' && c <= U'Z' ? c - U'A' + U'a' : c; }
+
+namespace {
+constexpr std::pair<Key, char32_t> kKeyChars[] = {
+    {Key::A, U'a'}, {Key::B, U'b'}, {Key::C, U'c'}, {Key::D, U'd'}, {Key::E, U'e'}, {Key::F, U'f'},
+    {Key::G, U'g'}, {Key::H, U'h'}, {Key::I, U'i'}, {Key::J, U'j'}, {Key::K, U'k'}, {Key::L, U'l'},
+    {Key::M, U'm'}, {Key::N, U'n'}, {Key::O, U'o'}, {Key::P, U'p'}, {Key::Q, U'q'}, {Key::R, U'r'},
+    {Key::S, U's'}, {Key::T, U't'}, {Key::U, U'u'}, {Key::V, U'v'}, {Key::W, U'w'}, {Key::X, U'x'},
+    {Key::Y, U'y'}, {Key::Z, U'z'}, {Key::Num0, U'0'}, {Key::Num1, U'1'}, {Key::Num2, U'2'},
+    {Key::Num3, U'3'}, {Key::Num4, U'4'}, {Key::Num5, U'5'}, {Key::Num6, U'6'}, {Key::Num7, U'7'},
+    {Key::Num8, U'8'}, {Key::Num9, U'9'}};
+}  // namespace
+
+char32_t keyChar(Key k) {
+    for (const auto& [key, c] : kKeyChars)
+        if (key == k) return c;
+    return 0;
+}
+
+Key keyForChar(char32_t c) {
+    c = lowerAscii(c);
+    for (const auto& [key, ch] : kKeyChars)
+        if (ch == c) return key;
+    return Key::Unknown;
+}
+
+}  // namespace detail
 
 // MenuItem.
 
@@ -88,34 +129,12 @@ MenuItem::~MenuItem() {
 }
 
 void MenuItem::setMarkup(const std::string& markup) {
-    std::string plain;
-    plain.reserve(markup.size());
-    mnemonicAt_ = std::string::npos;
-    mnemonicLen_ = 0;
-    mnemonic_ = 0;
-    // As Command::plainLabel(): "&&" is '&', a lone trailing '&' is dropped.
-    for (std::size_t i = 0; i < markup.size(); ++i) {
-        if (markup[i] != '&') {
-            plain += markup[i];
-            continue;
-        }
-        if (++i >= markup.size()) break;  // the character after '&'
-        if (markup[i] == '&') {
-            plain += '&';
-            continue;
-        }
-        std::size_t end = i;
-        const char32_t c = detail::decodeUtf8(markup, end);
-        if (mnemonicAt_ == std::string::npos) {
-            mnemonicAt_ = plain.size();
-            mnemonicLen_ = end - i;
-            mnemonic_ = c;
-        }
-        plain.append(markup, i, end - i);
-        i = end - 1;
-    }
-    if (plain != text_) {
-        text_ = std::move(plain);
+    detail::MenuMarkup m = detail::parseMenuMarkup(markup);
+    mnemonicAt_ = m.mnemonicAt;
+    mnemonicLen_ = m.mnemonicLen;
+    mnemonic_ = m.mnemonic;
+    if (m.plain != text_) {
+        text_ = std::move(m.plain);
         invalidateLayout();
     }
     invalidatePaint();
@@ -391,15 +410,7 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
     // The chain root remembers where focus was, unless it is already inside the chain.
     if (Window* win = window(); win && !owner()) {
         Widget* f = win->focusedWidget();
-        if (!inChainOf(f, *this)) {
-            returnFocus_ = f;
-            returnGone_.disconnect();
-            if (f)
-                returnGone_ = f->destroyed.connect([this] {
-                    returnFocus_ = nullptr;
-                    returnGone_.disconnect();
-                });
-        }
+        if (!inChainOf(f, *this)) setReturnFocus(f);
     }
     // Each opening starts scrolled to the top (applied at the next layout).
     if (list_) list_->setScrollOffset({0, 0});
@@ -611,11 +622,11 @@ void Menu::cancelHoverTimer() {
 
 bool Menu::mnemonicKey(const KeyEvent& k) {
     if (k.mods.ctrl || k.mods.super) return false;
-    const char32_t ch = keyChar(k.key);
+    const char32_t ch = detail::keyChar(k.key);
     if (!ch) return false;
     std::vector<MenuItem*> matches;
     for (MenuItem* it : enabledItems())
-        if (it->mnemonic_ && lowerAscii(it->mnemonic_) == ch) matches.push_back(it);
+        if (it->mnemonic_ && detail::lowerAscii(it->mnemonic_) == ch) matches.push_back(it);
     if (matches.empty()) return false;
     if (matches.size() == 1) {
         if (!k.repeat) activateItem(*matches.front(), true);
@@ -677,6 +688,16 @@ bool Menu::handleEvent(const Event& e) {
     case Key::PageDown: navigate(nullptr, 0, 0, 1); return true;
     default: return mnemonicKey(*k);
     }
+}
+
+void Menu::setReturnFocus(Widget* w) {
+    returnFocus_ = w;
+    returnGone_.disconnect();
+    if (w)
+        returnGone_ = w->destroyed.connect([this] {
+            returnFocus_ = nullptr;
+            returnGone_.disconnect();
+        });
 }
 
 Widget* Menu::focusReturnTarget() const { return returnFocus_ ? returnFocus_ : anchor(); }

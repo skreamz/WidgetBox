@@ -49,7 +49,9 @@ enum class Placement { Below, Above, Right, Left };
 // Closing: close(), or a light dismiss of a dismissible() popup (the default). A pointer Down
 // outside the chain of the topmost open dismissible popup closes that chain's root, and so the
 // chain below it, and neither the Down nor the rest of that gesture (Moves, the Up) is delivered
-// to anything (as with native menus). The root is the outermost open dismissible popup reached
+// to anything (as with native menus), except that a secondary-button (button 2) mouse or pen
+// Down that closed a Menu chain is then routed as usual, so it can open the next context menu
+// at once (Widget::setContextMenu). The root is the outermost open dismissible popup reached
 // through owner(): a closed owner is skipped, and a non-dismissible open owner ends the chain,
 // so light dismiss never closes a non-dismissible popup. A Down counts as inside the chain when
 // it is inside any open popup of the chain, inside a hit-test visible open popup stacked above

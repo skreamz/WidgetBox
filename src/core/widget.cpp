@@ -12,6 +12,7 @@
 
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
 namespace wb {
@@ -216,6 +217,18 @@ void Widget::setHitTestVisible(bool v) {
     if (hitTestVisible_ == v) return;
     hitTestVisible_ = v;
     if (window_) window_->hoverDirty_ = true;
+}
+
+Widget& Widget::setContextMenu(Menu* m) {
+    if (m == contextMenu_) return *this;
+    contextMenuGone_.disconnect();
+    contextMenu_ = m;
+    if (m)
+        contextMenuGone_ = m->destroyed.connect([this] {
+            contextMenu_ = nullptr;
+            contextMenuGone_.disconnect();
+        });
+    return *this;
 }
 
 Widget& Widget::setTooltip(std::string text) {

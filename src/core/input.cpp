@@ -9,6 +9,7 @@
 
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
 namespace wb {
@@ -232,6 +233,22 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     }
 }
 
+bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
+    if (target.window_ != this || ctx_->removalPending(target)) return false;
+    for (Widget* w = &target; w; w = w->parent_) {
+        Menu* m = w->contextMenu();
+        // Only a menu of this window's overlay that Popup::open accepts with target as anchor
+        // (target is not inside it, nor inside a popup anchored in it).
+        if (!m || m->window_ != this || m->parent_ != overlayPtr_ || ctx_->removalPending(*m) ||
+            themeChainReaches(target, *m))
+            continue;
+        if (point) m->showAt(target, *point, false);
+        else m->showBelow(target, true);
+        return true;
+    }
+    return false;
+}
+
 void Window::routePointer(const PointerEvent& e) {
     struct Routing {
         int& depth;
@@ -266,7 +283,10 @@ void Window::routePointer(const PointerEvent& e) {
         }
         // Light dismiss: a press outside the topmost dismissible popup's chain closes the chain.
         if (const Dismiss d = popupDismissedAt(e.pos, e.type); d.root) {
-            if (!d.route) {
+            // A context click that dismisses a menu chain goes on, so it can open the next
+            // context menu at once.
+            const bool route = d.route || (e.button == 2 && !touch && dynamic_cast<Menu*>(d.root));
+            if (!route) {
                 // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
                 captures_.push_back({key, nullptr, bit, false});
                 d.root->close();
@@ -291,6 +311,10 @@ void Window::routePointer(const PointerEvent& e) {
             if (wasActive && focused_ == target && target->acceptsTextInput()) reassertTextInput();
         }
         dispatch(target, e);
+        // A context click: after the Down, the nearest context menu opens at the pointer (unless
+        // a handler moved the target away or removed it).
+        if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
+            openContextMenu(*target, e.pos);
         return;
     }
     case PointerAction::Move: {

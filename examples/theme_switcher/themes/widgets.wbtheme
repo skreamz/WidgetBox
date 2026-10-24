@@ -120,6 +120,14 @@ MenuItem:disabled { color: $text-muted }
 MenuItem::check { color: $text }
 MenuItem::shortcut { color: $text-muted }
 MenuItem::arrow { color: $text-muted }
+MenuBar { background: $surface; padding: 2 4 }
+MenuBarItem {
+  background: transparent; color: $text; radius: $radius-sm; padding: $item-pad-y $item-pad-x;
+  transition: $transition;
+}
+MenuBarItem:hover { background: alpha($primary, 20%) }
+MenuBarItem:checked { background: alpha($primary, 20%) }
+MenuBarItem:focus { background: alpha($primary, 20%) }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }
