@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -31,12 +32,34 @@ enum class Placement { Below, Above, Right, Left };
 // swapped. align() positions it along the anchor's edge: Start (left or top edges line up),
 // Center or End; Fill behaves as Start. A popup never leaves its window.
 //
+// Opening at a point: openAt() puts the popup's top-left at a point (window layout units)
+// instead of next to the anchor. When it does not fit to the right of (below) the point and there
+// is more room on the other side, it flips so its right (bottom) edge is at the point; then it is
+// clamped into the overlay rect. The point stays fixed while the popup is open, even when the
+// anchor moves; the anchor still supplies the theme, focus return and auto-close. gap(), align()
+// and matchAnchorWidth() do not apply there.
+//
+// Chains: setOwner() makes this popup part of its owner's chain (a submenu of a menu). Closing a
+// popup first closes every open popup it owns, in turn (also through a closed owner between
+// them), deepest first, each emitting `closed`, dismissible or not. Only the popup close() was
+// called on returns focus. Destroying the owner closes the popups it owns and clears their
+// owner(). Hiding an open owner (setVisible(false)) closes every open popup it owns, in turn,
+// right after the next layout pass, as an auto-close (an open() before then cancels it).
+//
 // Closing: close(), or a light dismiss of a dismissible() popup (the default). A pointer Down
-// outside the topmost open dismissible popup closes it, and neither it nor the rest of that
-// gesture (Moves, the Up) is delivered to anything (as with native menus). A Down inside a
-// hit-test visible open popup stacked above it counts as inside. A key-down of Escape or Back
-// (not a repeat), or a gamepad-down of B, closes the topmost open dismissible popup and is
-// consumed before the focused widget sees it.
+// outside the chain of the topmost open dismissible popup closes that chain's root, and so the
+// chain below it, and neither the Down nor the rest of that gesture (Moves, the Up) is delivered
+// to anything (as with native menus), except that a secondary-button (button 2) mouse or pen
+// Down that closed a Menu chain is then routed as usual, so it can open the next context menu
+// at once (Widget::setContextMenu). The root is the outermost open dismissible popup reached
+// through owner(): a closed owner is skipped, and a non-dismissible open owner ends the chain,
+// so light dismiss never closes a non-dismissible popup. A Down counts as inside the chain when
+// it is inside any open popup of the chain, inside a hit-test visible open popup stacked above
+// the topmost dismissible one, or when the topmost widget under the pointer is a chain member's
+// passThrough() widget or inside it; a Down on a pass-through widget is delivered as usual. A
+// key-down of Escape or Back (not a repeat), or a gamepad-down of B, closes only the topmost
+// open dismissible popup (and the popups it owns) and is consumed before the focused widget
+// sees it.
 // It also closes by itself when its anchor is destroyed (at once) or when the anchor's
 // visibleBounds() is empty at layout (hidden, clipped or scrolled away, or past the window
 // edge): then it closes right after that layout pass, never in the middle of it.
@@ -65,12 +88,17 @@ public:
     // - the anchor is the popup or inside it, or inside another popup anchored (in turn) inside
     //   this one, since the theme lookup would never end.
     Popup& open(Widget& anchor, Placement p = Placement::Below);
-    // A no-op unless open. Records whether focus is inside the popup, hides it, emits `closed`,
-    // then focuses the anchor when focus was inside. If a blurred handler re-opens the popup
-    // while it is being hidden, close() stops there and does not emit `closed` (when the handler
-    // also closes it again, that inner close() emits it, once). Runs in a dispatch scope, so a
-    // `closed` handler may remove the popup or its anchor (the removal waits for close() to
-    // return).
+    // Like open(), with the same refusals and throws, but places the popup's top-left at
+    // `windowPoint` (window layout units), flipping and clamping as described above. A later
+    // open() goes back to placing the popup next to its anchor.
+    Popup& openAt(Widget& anchor, Vec2 windowPoint);
+    // A no-op unless open. Records whether focus is inside the popup or a popup it owns, closes
+    // the open popups it owns (deepest first, moving no focus), hides it, emits `closed`, then
+    // focuses focusReturnTarget() (by default the anchor) when focus was inside. If a handler
+    // re-opens the popup while its owned popups close or while it is being hidden, close() stops
+    // there and does not emit `closed` (when the handler also closes it again, that inner close()
+    // emits it, once). Runs in a dispatch scope, so a `closed` handler may remove the popup or its
+    // anchor (the removal waits for close() to return).
     void close();
     bool isOpen() const { return open_ && visible(); }
     // The anchor of the last open(), until that anchor is destroyed (then null). Closing keeps it.
@@ -87,8 +115,22 @@ public:
     // When true, the popup is exactly as wide as its anchor (still clamped into the window).
     Popup& setMatchAnchorWidth(bool m);
     bool matchAnchorWidth() const { return matchAnchorWidth_; }
-    // The placement asked for by the last open() (before any flip).
+    // The placement asked for by the last open() (before any flip). openAt() leaves it as it was
+    // after the last open().
     Placement placement() const { return placement_; }
+
+    // Makes this popup part of `owner`'s chain (null clears). Throws std::logic_error when
+    // `owner` is this popup or owned by it (in turn), or is in another window
+    // ("wb::Popup: an owner must not be owned by this popup",
+    // "wb::Popup: the owner must be in the popup's window"). The link is cleared when the owner
+    // is destroyed.
+    Popup& setOwner(Popup* owner);
+    Popup* owner() const { return owner_; }
+    // A widget (usually outside every popup, such as a menu bar) where a pointer Down neither
+    // dismisses this popup's chain nor is consumed: it is delivered as usual. Null clears; the
+    // link is cleared when the widget is destroyed.
+    Popup& setPassThrough(Widget* w);
+    Widget* passThrough() const { return passThrough_; }
 
     // Connects fn to closed.
     Popup& onClosed(std::function<void()> fn) {
@@ -105,12 +147,25 @@ public:
 
 protected:
     const Widget* themeSource() const override { return anchor_; }
+    // Where close() sends focus when focus was inside the popup (or a popup it owns). Null
+    // leaves focus nowhere. Default: the anchor.
+    virtual Widget* focusReturnTarget() const { return anchor_; }
+    // Called right after isOpen() may have changed: when open() or openAt() opens it, when it
+    // closes, and when it leaves the popup stack by hiding or removal (not on the destructor
+    // path). It must run no user code and must not throw.
+    virtual void openChanged() {}
 
 private:
     friend class detail::Overlay;
     friend class Window;  // the purge in onSubtreeUnavailable closes it
     // Called by the overlay's arrange with the overlay rect.
     void place(Rect area);
+    // close(): only the popup close() was called on returns focus, not those in its cascade.
+    void closeChain(bool returnFocus);
+    // open() and openAt(): `point` is the openAt() point, or empty for open().
+    Popup& openWith(Widget& anchor, Placement p, std::optional<Vec2> point);
+    // Places the popup at point_, flipped and clamped into `area`.
+    void placeAtPoint(Rect area);
 
     Widget* anchor_ = nullptr;
     Placement placement_ = Placement::Below;
@@ -121,6 +176,11 @@ private:
     bool open_ = false;
     std::uint64_t openGeneration_ = 0;  // counts open() calls (close() detects a nested re-open)
     ScopedConnection anchorGone_;  // anchor_->destroyed: close and forget the anchor
+    std::optional<Vec2> point_;    // set by openAt(), cleared by open()
+    Popup* owner_ = nullptr;
+    ScopedConnection ownerGone_;   // owner_->destroyed: close and forget the owner
+    Widget* passThrough_ = nullptr;
+    ScopedConnection passGone_;    // passThrough_->destroyed: forget it
 };
 
 }  // namespace wb

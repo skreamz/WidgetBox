@@ -25,10 +25,13 @@ namespace wb {
 class Context;
 class Window;
 class Painter;
+class Menu;
 
 enum class Role {
     Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
-    Dropdown, ScrollArea, Separator, Popup, Tooltip
+    Dropdown, ScrollArea, Separator, Popup, Tooltip,
+    // The editor chrome (Layer 2a-2).
+    Menu, MenuItem, MenuBar, Toolbar, ToolButton, Splitter, Dialog, Toast
 };
 
 enum WidgetState : std::uint8_t {
@@ -126,14 +129,17 @@ public:
     // - To another window of the same Context, it first closes (Popup::close) every open popup
     //   of the old window that lies in the subtree or is anchored in it, then runs the old
     //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
+    //   A modal in the subtree leaves the old window's modal stack; an open Dialog is rejected
+    //   there (focus returns in the old window, then finished(Rejected) runs; its handlers may
+    //   moveTo or re-open the dialog, which is not a nested move).
     //   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
     //   every widget of the subtree, top-down, in a dispatch scope. An event being bubbled
     //   (a move from handleEvent) stops: it belongs to the old window.
     // Returns false, changing nothing, when this widget, newParent or an ancestor of either is
     // dying or awaiting a deferred removal; and when a handler run by a cross-window move
     // (closed, blurred) changed the tree so that the move no longer applies (this widget's
-    // parent or window changed, or a refusal below now holds), or left focus, a capture or an
-    // open popup in the subtree. Throws std::logic_error for a widget with no parent (a window
+    // parent or window changed, or a refusal below now holds), or left focus, a capture, an
+    // open popup or a modal in the subtree. Throws std::logic_error for a widget with no parent (a window
     // root, an overlay, a detached top), a newParent that is this widget or inside it, a widget
     // or newParent that is not in a window of the same Context, and for a moveTo of a widget
     // that is already being moved (from a handler the move runs).
@@ -148,8 +154,8 @@ public:
     Context* context() const;
 
     Rect bounds() const { return bounds_; }  // layout units, window-relative
-    // The part of bounds() that can show: the bounds intersected with every ancestor whose
-    // clipsChildren() is true and, in a window, with the window's rect ({0, 0, layoutSize()}).
+    // The part of bounds() that can show: the bounds intersected with the childClipRect() of
+    // every ancestor whose clipsChildren() is true and, in a window, with the window's rect ({0, 0, layoutSize()}).
     // Empty when nothing shows (clipped away, past the window edge, or the widget or an
     // ancestor is hidden). Pointer inside tests (hover while captured, a click's release) and
     // popup auto-close use it.
@@ -188,6 +194,20 @@ public:
     // with a one-line forwarding overload.
     Widget& setTooltip(std::string text);
     const std::string& tooltip() const { return tooltip_; }
+
+    // The Menu shown for a context click on this widget or a descendant (null: none, and clears).
+    // A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's
+    // nearest ancestor-or-self whose context menu is in the same window shows it with its
+    // top-left at the pointer (Menu::showAt, the hit widget as target). The Menu key or
+    // Shift+F10, when the focused widget and its ancestors decline it, shows the focused widget's
+    // nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings; with
+    // nothing focused those keys open nothing. A right press while another button of the same
+    // pointer holds its capture (mid-drag) is delivered to the capturer and opens nothing. Every
+    // open Menu chain of the window (a menu bar's menu, another context menu) closes before the
+    // menu opens, unless the target is inside it. A menu in another window, or one the widget
+    // is inside, is skipped. Destroying the menu clears it. Returns Widget&.
+    Widget& setContextMenu(Menu* m);
+    Menu* contextMenu() const { return contextMenu_; }
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
@@ -304,11 +324,19 @@ protected:
     // next update.
     void requestAfterLayout();
     virtual void afterLayout() {}
+    // Sets the platform cursor to cursor() again when this widget is its window's mouse or pen
+    // hover. The window asks cursor() only when the hover changes: a widget whose cursor depends
+    // on where the pointer is over it (a Splitter's handles) calls this when its answer changes.
+    // Runs no user code; a throwing setCursor is swallowed.
+    void refreshCursor();
     // Called by the input router when a click completes (pointer Down, then Up inside this
     // widget, with the same pointer captured throughout).
     virtual void activate() {}
-    // Children are clipped to bounds() while painting.
+    // Children are clipped to childClipRect() while painting, hit-testing and in visibleBounds().
     virtual bool clipsChildren() const { return false; }
+    // Where a widget that clipsChildren() clips them: bounds() by default. It must lie within
+    // bounds() and is read only after arrange (a Toolbar keeps its trailing padding clear).
+    virtual Rect childClipRect() const { return bounds_; }
     // Where theme() continues after this widget (instead of its parent); null means the parent.
     // The chain must never lead back to this widget.
     virtual const Widget* themeSource() const { return nullptr; }
@@ -337,6 +365,34 @@ protected:
     // It is not called on the destructor path (a focused widget destroyed without teardown), so
     // the destructor must clean up too. It must run no user code and must not throw.
     virtual void focusChanged(bool /*gained*/) {}
+    // Called by the window when the hovered widget (see Hovered) enters this widget's subtree
+    // (true: it is now this widget or a descendant, and was not before) or leaves it (false).
+    // On a hover change, the old hovered widget and its ancestors that are not ancestors (or
+    // self) of the new one get false first; then the new hovered widget and its ancestors that
+    // were not ancestors of the old one get true; innermost first in both. Ancestors are
+    // parents, not a popup's anchor. O(depth) per hover change. A same-window moveTo that keeps
+    // the hover inside the moved subtree does not call it, so it can leave the "inside" state
+    // stale until the next hover change: the old ancestors that no longer hold the hovered widget
+    // got no false, and the new ones got no true. Like focusChanged it must run no user
+    // code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
+    // called on widgets that are being destroyed without teardown.
+    virtual void hoverWithinChanged(bool /*inside*/) {}
+    // Whether Tab and Shift+Tab pass over this focusable widget. It still takes focus by click,
+    // focus(), arrow keys and the D-pad (spatial navigation ignores it), and Tab moves on from
+    // it as usual while it has focus. A Toolbar's ToolButtons skip Tab except its current item,
+    // an unchecked Radio skips Tab while an enabled, visible sibling is checked, and menu bar
+    // titles always skip it. It must run no user code and must not throw.
+    virtual bool skipsTab() const { return false; }
+    // Called when the window drops a live pointer capture this widget holds because it (or an
+    // ancestor) was hidden, disabled, moved to another window or is being removed, or because
+    // Window::pushModal left it outside the new modal region: the pointer's rest of the gesture
+    // (its Moves, its release) is ignored, and no Cancel is delivered. holdsCapture() is already
+    // false for it. It must run no user code and must not throw (it runs inside setVisible,
+    // setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
+    virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
+    // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
+    // False outside a context.
+    bool removalPendingFor(const Widget& w) const;
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
     // Called after moveTo changed window() (old is the previous window), on every widget of the
@@ -400,6 +456,8 @@ private:
     std::string tag_;
     std::string label_;
     std::string tooltip_;
+    Menu* contextMenu_ = nullptr;
+    ScopedConnection contextMenuGone_;  // contextMenu_->destroyed: forget it
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
 

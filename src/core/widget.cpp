@@ -12,6 +12,8 @@
 
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
 namespace wb {
@@ -37,6 +39,11 @@ void Widget::teardown(std::unique_ptr<Widget> self) noexcept {
 }
 
 Context* Widget::context() const { return window_ ? &window_->context() : nullptr; }
+
+bool Widget::removalPendingFor(const Widget& w) const {
+    const Context* c = context();
+    return c && c->removalPending(w);
+}
 
 void Widget::attach(std::unique_ptr<Widget> child, std::size_t index) {
     child->parent_ = this;
@@ -131,7 +138,25 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     for (Popup* p : oldWin->popups_)
         if (involved(p)) toClose.push_back(p);
     for (Popup* p : toClose) p->close();  // removals are deferred, so every p is alive
+    // A modal in the subtree leaves the old window's modal stack. An open Dialog among them is
+    // rejected here, while still in the old window, as hiding it would: after the unavailable
+    // path, focus returns there and finished(Rejected) runs. Those handlers run outside the
+    // moving flag, so one may re-open or move the dialog; the checks below then refuse this move.
+    std::vector<Dialog*> lost;
+    for (Widget* m : std::vector<Widget*>(oldWin->modals_))
+        if (within(m, *this)) {
+            if (auto* d = dynamic_cast<Dialog*>(m)) lost.push_back(d);
+            oldWin->popModal(*m);
+        }
     oldWin->onSubtreeUnavailable(*this);
+    if (!lost.empty()) {
+        moving_ = false;
+        struct Again {
+            bool& f;
+            ~Again() { f = true; }
+        } again{moving_};
+        for (Dialog* d : lost) d->modalLost();  // removals are deferred, so every d is alive
+    }
 
     // The handlers were user code: the move must still apply, and must leave nothing of the old
     // window's per-widget state in the subtree.
@@ -149,6 +174,8 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         if (within(c.widget, *this)) return false;
     for (const Popup* p : oldWin->popups_)
         if (p->isOpen() && involved(p)) return false;
+    for (const Widget* m : oldWin->modals_)
+        if (within(m, *this)) return false;
 
     reparent(newParent, index);
     // Defensive (Decision P10): the caches were taken in the old window, and since layout epochs
@@ -185,6 +212,9 @@ void Widget::removeNow() {
     auto it = std::find_if(p->children_.begin(), p->children_.end(),
                            [this](const auto& u) { return u.get() == this; });
     if (it == p->children_.end()) return;
+    // The hover leaves while the subtree is still attached, so the ancestors that keep living get
+    // hoverWithinChanged(false) (teardown clears it again only after detaching). No user code.
+    if (window_ && within(window_->hover_, *this)) window_->setHover(nullptr, {});
     auto self = std::move(*it);
     p->children_.erase(it);
     parent_ = nullptr;
@@ -195,8 +225,9 @@ void Widget::removeNow() {
 void Widget::setVisible(bool v) {
     if (visible_ == v) return;
     visible_ = v;
-    if (!v) notifyUnavailable();
     invalidateLayout();
+    // Last: its handlers (blurred, a Dialog's finished) may remove this widget.
+    if (!v) notifyUnavailable();
 }
 
 void Widget::setEnabled(bool e) {
@@ -211,6 +242,18 @@ void Widget::setHitTestVisible(bool v) {
     if (hitTestVisible_ == v) return;
     hitTestVisible_ = v;
     if (window_) window_->hoverDirty_ = true;
+}
+
+Widget& Widget::setContextMenu(Menu* m) {
+    if (m == contextMenu_) return *this;
+    contextMenuGone_.disconnect();
+    contextMenu_ = m;
+    if (m)
+        contextMenuGone_ = m->destroyed.connect([this] {
+            contextMenu_ = nullptr;
+            contextMenuGone_.disconnect();
+        });
+    return *this;
 }
 
 Widget& Widget::setTooltip(std::string text) {
@@ -230,7 +273,7 @@ Rect Widget::visibleBounds() const {
     Rect r = bounds_;
     for (const Widget* w = this; w; w = w->parent_) {
         if (!w->visible_) return {r.x, r.y, 0, 0};
-        if (w != this && w->clipsChildren()) r = r.intersect(w->bounds_);
+        if (w != this && w->clipsChildren()) r = r.intersect(w->childClipRect());
     }
     if (window_) {
         const Size s = window_->layoutSize();
@@ -283,7 +326,7 @@ void Widget::scrollIntoView() {
     for (Widget* p = parent_; p; p = p->parent_) {
         Rect r{bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring};
         for (const Widget* q = parent_; q != p; q = q->parent_)
-            if (q->clipsChildren()) r = r.intersect(q->bounds_);
+            if (q->clipsChildren()) r = r.intersect(q->childClipRect());
         p->reveal(r);
     }
 }
@@ -292,6 +335,17 @@ void Widget::requestAfterLayout() {
     if (!window_ || dying_) return;
     auto& list = window_->afterLayout_;
     if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
+}
+
+void Widget::refreshCursor() {
+    if (!window_ || dying_) return;
+    Window& w = *window_;
+    if (w.hover_ != this || !w.hoverOwner_ || w.hoverOwner_->type == PointerType::Touch || !w.ctx_->platform_) return;
+    try {
+        w.ctx_->platform_->setCursor(cursor());
+    } catch (...) {
+        // Cosmetic: never propagates.
+    }
 }
 
 void Widget::notifyUnavailable() {

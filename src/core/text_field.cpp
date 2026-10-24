@@ -494,6 +494,15 @@ bool TextField::handleKey(const KeyEvent& k) {
     const std::size_t prev = i > 0 ? s[i - 1].byte : caret_;
     const std::size_t next = i + 1 < s.size() ? s[i + 1].byte : caret_;
     const bool selection = anchor_ != caret_;
+    // Alt without Ctrl or Super on a letter the field claims is left to routing (a menu bar
+    // mnemonic or an Alt binding); any text it types still arrives as a TextInputEvent.
+    const bool altOnly = k.mods.alt && !k.mods.ctrl && !k.mods.super;
+    switch (k.key) {
+    case Key::A: case Key::C: case Key::V: case Key::X: case Key::Z: case Key::Space:
+        if (altOnly) return false;
+        break;
+    default: break;
+    }
     switch (k.key) {
     case Key::Left:
         if (shortcut) moveCaret(wordLeft(caret_), shift);

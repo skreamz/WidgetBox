@@ -345,7 +345,7 @@ void CommandRegistry::groupChecked(Command& c) {
 }
 
 bool CommandRegistry::route(const Window& win, std::span<const Widget* const> chain, bool textInput,
-                            const KeyEvent& k, bool apple) {
+                            const KeyEvent& k, bool apple, bool widgetScopesOnly) {
     struct Candidate {
         std::shared_ptr<detail::BindingEntry> entry;
         int pass;   // 0 Normal, 1 Fallback
@@ -354,6 +354,7 @@ bool CommandRegistry::route(const Window& win, std::span<const Widget* const> ch
     std::vector<Candidate> found;
     for (const auto& e : entries_) {
         if (e->dead || !e->shortcut.matches(k, apple)) continue;
+        if (widgetScopesOnly && e->scope.kind != ShortcutScope::Kind::Widget) continue;
         if (textInput && !matchesInText(e->shortcut, apple)) continue;
         std::size_t level = 0;
         switch (e->scope.kind) {

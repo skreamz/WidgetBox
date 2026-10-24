@@ -97,6 +97,9 @@ public:
     bool isFallbackFloating() const { return fallbackFloating_; }
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    // Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
+    // another widget is focused). A no-op when nothing is focused.
+    void clearFocus();
     // Whether the focus ring should show (CSS :focus-visible). Initially false. Keyboard and
     // gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it, except a
     // key that a focused text-input widget consumes (typing a space, moving the caret); any
@@ -123,6 +126,32 @@ public:
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
 
+    // The modal stack (Dialog uses it). While a modal is set, input is limited to the modal
+    // region: the topmost modal's subtree plus the overlay children stacked after the overlay
+    // child that holds it (popups opened from inside it). A modal outside the overlay (in the
+    // root) leaves the whole overlay in its region. The toast stack (wb::notify) is in the region
+    // for pointer input only (hit-testing, hover, captures): nothing in it is a focus, Tab,
+    // key-binding or context-menu target while a modal is set.
+    // - Pointer and wheel events hit only widgets of the region; elsewhere they reach nothing
+    //   (and hover nothing).
+    // - Tab order, spatial navigation and Widget::focus() are limited to the region; a focus()
+    //   outside it is a no-op.
+    // - Key bindings: application- and window-scoped bindings do not fire (so neither do a
+    //   MenuBar's F10 and Alt mnemonics); widget-scoped ones fire only for scope widgets inside
+    //   the region. Context menus can only open from inside it (the router finds nothing else).
+    // - A key event with nothing focused goes to the modal (and bubbles from it) before built-in
+    //   handling and bindings.
+    // pushModal(w) puts w on top (moving it there if it is already on the stack), closes every
+    // open popup not anchored (in turn) inside w (their `closed` handlers run), hides the
+    // tooltip, then drops focus, hover and pointer captures outside the new region (blurred
+    // fires; the dropped captures ignore the rest of their gesture). Throws std::logic_error
+    // unless w is in this window. popModal(w) takes w off the stack (a no-op when it is not on
+    // it) and moves no focus. Hiding or removing a modal, or moving it to another window, also
+    // takes it off the stack (no user code runs for that). modal() is the topmost, or null.
+    void pushModal(Widget& w);
+    void popModal(Widget& w);
+    Widget* modal() const { return modals_.empty() ? nullptr : modals_.back(); }
+
     // Emitted for a Back key-down (not a repeat) that no widget handled: none is focused, or the
     // focused widget and its ancestors all returned false. Runs inside the event's dispatch
     // scope, so removals requested by a handler are deferred.
@@ -132,6 +161,7 @@ private:
     friend class Context;
     friend class Widget;
     friend class Popup;
+    friend class Dialog;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -147,11 +177,35 @@ private:
     void markAutoClose(Popup& p);
     // The topmost open dismissible popup on the stack, or null.
     Popup* topDismissiblePopup() const;
-    // The popup a pointer Down at pos light-dismisses: the topmost open dismissible popup, unless
-    // pos is inside it or inside a hit-test visible open popup stacked above it. Null otherwise.
-    Popup* popupDismissedAt(Vec2 pos) const;
+    // What a pointer Down at pos light-dismisses. `root` is the root of the topmost open
+    // dismissible popup's chain (see Popup), unless pos is inside an open popup of that chain,
+    // inside a hit-test visible open popup stacked above the topmost dismissible one, or the
+    // topmost widget there (hitTest(pos, type)) is inside a chain member's pass-through widget;
+    // null otherwise.
+    // `route`: whether the Down is still routed as usual after closing `root` (else it and the
+    // rest of its gesture are dropped).
+    struct Dismiss {
+        Popup* root = nullptr;
+        bool route = false;
+    };
+    Dismiss popupDismissedAt(Vec2 pos, PointerType type) const;
+    // Shows the context menu (Widget::setContextMenu) of `target` or its nearest ancestor whose
+    // menu is in this window and can be anchored at `target`: at `point` (a context click), or
+    // below `target` from the keyboard (no point). Returns whether one was shown.
+    bool openContextMenu(Widget& target, std::optional<Vec2> point);
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
+    // Whether w is in the topmost modal's region (true when there is no modal). With `pointer`
+    // (hit-testing, hover and captures), the toast stack counts as inside it; for focus, Tab,
+    // key-binding scopes and context menus it is outside, so nothing in it is a target there.
+    bool inModalRegion(const Widget& w, bool pointer = false) const;
+    bool onModalStack(const Widget& w) const;
+    // Focuses the first focusable descendant of w (not w itself) that Tab would stop at (skipsTab
+    // false) and that takes focus. False when none does.
+    bool focusFirstIn(Widget& w);
+    // Closes (Popup::close) every open popup whose theme chain does not reach `keep`, topmost
+    // first; or, with `inside`, every one whose chain does reach it. Handlers run.
+    void closePopupsFor(const Widget& keep, bool inside);
     // Whether theme() starting at `from` would pass through `target`.
     static bool themeChainReaches(const Widget& from, const Widget& target);
 
@@ -191,7 +245,9 @@ private:
     // Sets hover_ to w; k becomes the owner, or there is no owner when w is null. A change made
     // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none;
     // a throwing setCursor is swallowed (the destruction path and hover refresh call this).
-    void setHover(Widget* w, PointerKey k);
+    // Calls Widget::hoverWithinChanged on the chains that lose and gain the hover, except on the
+    // old chain's widgets inside `dying` (the silent destruction path).
+    void setHover(Widget* w, PointerKey k, const Widget* dying = nullptr);
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
     // Re-hit-tests hover at hoverPos_ after layout (Context::update), when hoverDirty_. Skipped
@@ -267,6 +323,7 @@ private:
     // Popups the overlay's arrange found anchorless or with an empty anchor; closed by
     // Context::layoutWindows after its arrange loop. Purged like popups_.
     std::vector<Popup*> autoClose_;
+    std::vector<Widget*> modals_;  // the modal stack, topmost last
     // Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).
     // A destroyed widget's entry is erased by onSubtreeUnavailable's silent (destructor) path.
     std::vector<Widget*> afterLayout_;

@@ -42,6 +42,9 @@ namespace wb {
 // - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
 // - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
 //   navigates). Gamepad input is not consumed either.
+// - A, C, V, X, Z and Space with Alt and neither Ctrl nor Super are not consumed either (a menu
+//   bar mnemonic or an Alt binding may use them); the text they type, if any, still arrives as
+//   a TextInputEvent. Plain, Shift and shortcut presses of them are consumed.
 // Undo keeps kUndoLimit steps; a run of consecutive typed insertions is one step. Any other edit,
 // a caret move or a click ends the run.
 //

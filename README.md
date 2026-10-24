@@ -41,7 +41,7 @@ int main() try {
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-Three runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first two are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
+Four runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme), `build/examples/widgetbox_editor_shell` (the Layer 2a editor chrome: a menu bar, a context menu, a toolbar, splitters, a confirmation dialog, toasts and undo, at the editor density) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first three are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
 ## Widgets
 
@@ -90,6 +90,32 @@ for (int i = 0; i < 100; ++i) list.add<wb::Label>("Row " + std::to_string(i));
 ### Popups and tooltips
 
 Popups, the Dropdown's list and tooltips live in each window's overlay (`Window::overlay()`), above the root. A `wb::Popup` opens next to an anchor (`popup.open(anchor, wb::Placement::Below)`), flips to the other side when it does not fit, and closes on `close()`, a press outside, Escape, Back or gamepad B. A tooltip is one call: `button.setTooltip("Saves the file")` shows it after the pointer rests on the widget. Popups and tooltips stay inside their window: they are clamped into it and never become OS windows of their own, so a popup near the edge of a small window is shortened or moved rather than drawn outside it.
+
+### Layer 2a: editor chrome and services
+
+Layer 2a adds the pieces an editor's frame needs. Every one of them lives in `widgetbox::core` (headers in `include/widgetbox/`, no new CMake target): core's input and focus routing calls into menus and the modal stack, so they cannot sit in a library above it. The `widgetbox::editor` target named in the design stays reserved; the Layer 2c/2d preflight decides what goes there (docking, inspectors, file dialogs).
+
+Services (2a-1):
+
+- **Commands** (`<widgetbox/command.hpp>`): `ctx.commands().add("file.save", "&Save", wb::Shortcut::parse("Primary+S"))` makes a `Command` with a label, a shortcut, enabled, checked and radio-group state and an icon, which menus, toolbars and key bindings share. `Primary` is Ctrl, or Cmd on Apple. Shortcuts and raw `bindKey` bindings are scoped to the application, a window or a widget subtree.
+- **Undo** (`<widgetbox/undo.hpp>`): `UndoStack` with merging, macros, a limit and a clean state; `bindUndoCommands(stack, undo, redo)` keeps two commands' enabled state and labels ("Undo New document") in step with it.
+- **Editor density**: `themes::editorDark()` and `themes::editorLight()` (smaller type, radii and padding; the density tokens are in the [theming guide](docs/guides/theming.md)).
+- **Layout and text performance**: a change re-measures only the changed widget's ancestors (`measureCached`/`arrangeCached`), and painting the same labels again reuses their shaped text (`TextCache`). `Widget::insert` and `moveTo` reparent widgets.
+
+Widgets (2a-2):
+
+- **Menu** and **MenuBar** (`<widgetbox/menu.hpp>`): menus of command items, plain actions, submenus, checkable and radio items and separators, with shortcuts shown, `&` mnemonics and full keyboard navigation. The bar opens its menus by click, F10 or Alt plus a title's mnemonic, and switches menus by hover or Left/Right. The mnemonics fire while a TextField has focus (the field does not consume Alt+A, C, V, X, Z or Space, nor other Alt letters), and are off in Apple modifier mode (`Context::appleModifiers()`, Cmd as Primary). On some platforms the letter may also arrive as typed text in the field: that is unchecked for SDL3 on Linux, pending a hardware check (see "From Layer 2a" in the [follow-up notes](docs/superpowers/notes/2026-10-21-layer1a-followups.md)); while a menu has focus Alt plus a mnemonic does not switch bar menus (Left and Right do). A context menu is `widget.setContextMenu(&menu)`: it opens on the right-button press, or the Menu key or Shift+F10 on the focused widget (with nothing focused those two keys do nothing), and its `aboutToOpen` target is the clicked (or focused) widget.
+- **Toolbar** and **ToolButton** (`<widgetbox/toolbar.hpp>`): buttons bound to commands (icon, text or both; the tooltip shows the shortcut), one Tab stop with arrow-key roving, clipped or wrapped when it runs out of room. A button clipped away entirely cannot be reached from the keyboard until the overflow menu (Layer 2c).
+- **Splitter** (`<widgetbox/splitter.hpp>`): horizontal or vertical panes with draggable handles, minimum sizes and stretch-weighted resizing; it remembers the desired proportions, so shrinking the window below the minimums and growing it back restores them. Keyboard resizing comes with docking (Layer 2c).
+- **Dialog** (`<widgetbox/dialog.hpp>`): a modal card over a scrim in the window's overlay, with a default button, Escape to reject, a focus trap and a `finished(result)` signal; `showMessage(window, title, text, buttons, done)` builds one in a call. While a modal is open, application- and window-scoped key bindings (with them F10 and the menu bar's Alt mnemonics) do not fire; widget-scoped bindings inside the dialog do. Enter in a TextField inside a dialog submits the field only (the field consumes it); with focus on the dialog itself Enter clicks the default button, and a focused button, checkbox, radio, dropdown or tool button activates as usual.
+- **Toasts** (`<widgetbox/toast.hpp>`): `notify(window, "Saved", {.kind = wb::ToastKind::Success})` stacks a timed notification at the bottom right, paused while hovered, with an optional action button. Toasts stay clickable above an open dialog but never take focus. A press on a toast while a menu is open closes the menu and is consumed, as a press anywhere outside the menu is.
+
+```cpp
+wb::Command& save = ctx.commands().add("file.save", "&Save", wb::Shortcut::parse("Primary+S"));
+save.onTriggered([&] { wb::notify(win, "Saved", {.kind = wb::ToastKind::Success}); });
+auto& bar = win.root().add<wb::Column>().add<wb::MenuBar>();
+bar.addMenu("&File").addCommand(save);
+```
 
 ## Theming
 

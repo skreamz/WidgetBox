@@ -2,15 +2,24 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
+#include "menu_detail.hpp"
+#include "toast_detail.hpp"
+#include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
 namespace wb {
 
 namespace {
+
+// See detail::routedKey. Per thread: Contexts on different threads route keys independently.
+thread_local const KeyEvent* gRoutedKey = nullptr;
 
 bool effectivelyVisible(const Widget* w) {
     for (; w; w = w->parent())
@@ -26,6 +35,7 @@ void Widget::focus() {
     for (const Widget* w = this; w; w = w->parent_)
         if (w->dying_) return;
     if (context()->removalPending(*this)) return;
+    if (!window_->inModalRegion(*this)) return;  // refused while a modal holds the window
     window_->setFocus(this);
 }
 
@@ -64,6 +74,8 @@ void Window::setFocus(Widget* w) {
     }
     syncTextInput(oldDying);
 }
+
+void Window::clearFocus() { setFocus(nullptr); }
 
 void Window::syncTextInput(bool silent) {
     const bool want = focused_ && focused_->acceptsTextInput();
@@ -115,13 +127,106 @@ void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
 
 std::vector<Widget*> Window::focusOrder() const {
     std::vector<Widget*> list;
+    if (Widget* m = modal()) {
+        // The modal region only: the modal's subtree (when it shows), then the overlay children
+        // stacked above it.
+        // The modal itself is never a navigation target (a Dialog takes focus only as open()'s
+        // fallback, or from a click on it).
+        if (overlayPtr_->visible_ && effectivelyVisible(m->parent_) && m->enabled()) {
+            collectFocusable(*m, list);
+            std::erase(list, m);
+        }
+        if (!overlayPtr_->visible_) return list;
+        for (auto& c : overlayPtr_->children_)
+            if (!detail::within(m, *c) && inModalRegion(*c)) collectFocusable(*c, list);
+        return list;
+    }
     collectFocusable(*rootPtr_, list);
     collectFocusable(*overlayPtr_, list);
     return list;
 }
 
+// The overlay child that holds w (w itself when it is one), or null outside the overlay.
+namespace {
+const Widget* overlayChildOf(const Widget* w, const Widget& overlay) {
+    for (; w; w = w->parent())
+        if (w->parent() == &overlay) return w;
+    return nullptr;
+}
+}  // namespace
+
+bool Window::inModalRegion(const Widget& w, bool pointer) const {
+    const Widget* m = modal();
+    if (!m || detail::within(&w, *m)) return true;
+    const Widget* top = overlayChildOf(&w, *overlayPtr_);
+    if (!top) return false;
+    // Toasts stay clickable above a modal, but nothing in them is a focus, Tab or key-binding
+    // target while it is up.
+    if (detail::isToastStack(*top)) return pointer;
+    // A popup is in the region only when it is anchored (in turn) inside the modal: one opened
+    // from code next to a widget outside it stays blocked.
+    if (dynamic_cast<const Popup*>(top)) return themeChainReaches(*top, *m);
+    const Widget* mtop = overlayChildOf(m, *overlayPtr_);
+    if (!mtop) return true;  // a modal in the root leaves the overlay above it
+    return overlayPtr_->indexOf(*top) > overlayPtr_->indexOf(*mtop);
+}
+
+bool Window::onModalStack(const Widget& w) const {
+    return std::find(modals_.begin(), modals_.end(), &w) != modals_.end();
+}
+
+bool Window::focusFirstIn(Widget& w) {
+    Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
+    std::vector<Widget*> list;
+    for (auto& c : w.children_) collectFocusable(*c, list);
+    for (Widget* x : list) {
+        if (x->skipsTab()) continue;
+        x->focus();
+        if (focused_ == x) return true;
+    }
+    return false;
+}
+
+void Window::pushModal(Widget& w) {
+    if (w.window_ != this) throw std::logic_error("wb::Window::pushModal: the widget must be in this window");
+    // Refused (a no-op) for a hidden widget (it would block everything), and for one that is
+    // being destroyed or awaits removal, as Popup::open refuses.
+    if (!effectivelyVisible(&w) || refusesPopup(w) || ctx_->removalPending(w)) return;
+    Context::DispatchGuard guard(*ctx_);  // closed and blurred handlers: removals wait
+    std::erase(modals_, &w);
+    modals_.push_back(&w);
+    hideTooltip();
+    closePopupsFor(w, false);
+    // A closed handler may have popped, moved or pushed another modal: the region now is
+    // whatever modal() is.
+    Widget* m = modal();
+    if (!m) return;
+    if (hover_ && !inModalRegion(*hover_, true)) setHover(nullptr, {});
+    hoverDirty_ = true;
+    std::vector<std::pair<Widget*, PointerKey>> dropped;
+    for (auto& c : captures_) {
+        if (!c.widget || inModalRegion(*c.widget, true)) continue;
+        Widget* lost = std::exchange(c.widget, nullptr);  // ignored until the pointer's next Down
+        refreshPressed(*lost);
+        dropped.emplace_back(lost, c.pointer);
+    }
+    for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
+    if (focused_ && !inModalRegion(*focused_)) setFocus(nullptr);
+    ctx_->requestRedraw();
+}
+
+void Window::popModal(Widget& w) {
+    if (!onModalStack(w)) return;
+    std::erase(modals_, &w);
+    hoverDirty_ = true;
+    ctx_->requestRedraw();
+}
+
 bool Window::navigateTab(bool backwards) {
+    // Tab passes over widgets that skip it (Widget::skipsTab), except the focused one, so Tab
+    // moves on from where focus is. Spatial navigation still uses the whole focusOrder().
     std::vector<Widget*> list = focusOrder();
+    std::erase_if(list, [this](const Widget* w) { return w != focused_ && w->skipsTab(); });
     if (list.empty()) return false;
     auto it = std::find(list.begin(), list.end(), focused_);
     std::size_t n = list.size(), i;
@@ -207,6 +312,13 @@ bool isPlainBuiltInKey(const KeyEvent& k) {
     }
 }
 
+// The Menu key (with no Ctrl, Alt or Super) or Shift+F10.
+bool isContextMenuKey(const KeyEvent& k) {
+    const Modifiers& m = k.mods;
+    if (m.ctrl || m.alt || m.super) return false;
+    return k.key == Key::Menu || (k.key == Key::F10 && m.shift);
+}
+
 // Escape or Back (key-down, not a repeat) and gamepad B (down) close the topmost popup.
 bool isPopupDismissInput(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e))
@@ -216,7 +328,16 @@ bool isPopupDismissInput(const Event& e) {
 }
 }  // namespace
 
+const KeyEvent* detail::routedKey() { return gRoutedKey; }
+
 void Window::routeKeyboard(const Event& e) {
+    struct RoutedKey {
+        const KeyEvent* prev;
+        explicit RoutedKey(const KeyEvent* k) : prev(std::exchange(gRoutedKey, k)) {}
+        ~RoutedKey() { gRoutedKey = prev; }
+        RoutedKey(const RoutedKey&) = delete;
+        RoutedKey& operator=(const RoutedKey&) = delete;
+    } routed{std::get_if<KeyEvent>(&e)};
     if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();
     // In a text-input widget, Space, Enter and the arrows edit or move the caret: they show the
     // focus ring only when they navigate (nothing consumed them).
@@ -229,9 +350,25 @@ void Window::routeKeyboard(const Event& e) {
             return;
         }
     }
+    // Focus left an open menu without going anywhere (its focused item was removed, hidden or
+    // disabled, maybe in this same batch): the topmost open Menu takes it back first, so the
+    // key navigates inside it and bindings stay suppressed.
+    if (!focused_ && (std::holds_alternative<KeyEvent>(e) || std::holds_alternative<GamepadEvent>(e))) {
+        for (auto it = popups_.rbegin(); it != popups_.rend(); ++it) {
+            if (!(*it)->isOpen()) continue;
+            if (auto* m = dynamic_cast<Menu*>(*it)) m->focus();
+            break;
+        }
+    }
     if (focused_ && dispatch(focused_, e)) return;
+    // With nothing focused, a modal still hears the keys and buttons (a Dialog's Escape, B).
+    if (!focused_ && (std::holds_alternative<KeyEvent>(e) || std::holds_alternative<GamepadEvent>(e)))
+        if (Widget* m = modal(); m && !ctx_->removalPending(*m) && dispatch(m, e)) return;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return;
+        // The context-menu keys, declined by the focused widget, open its nearest context menu
+        // before any binding sees them.
+        if (focused_ && isContextMenuKey(*k) && openContextMenu(*focused_, std::nullopt)) return;
         // Unmodified activation and navigation keys go to the built-in handling first; a
         // binding gets them only when it does not use them (CommandRegistry).
         if (isPlainBuiltInKey(*k)) {
@@ -286,19 +423,28 @@ bool Window::builtInKey(const KeyEvent& k) {
 }
 
 bool Window::routeShortcut(const KeyEvent& k) {
+    // No binding fires while focus is inside an open Menu (the menu owns the keyboard).
+    for (const Widget* w = focused_; w; w = w->parent())
+        if (auto* m = dynamic_cast<const Menu*>(w); m && m->isOpen()) return false;
     // The focused widget and the widgets it is inside, innermost first: parents, continuing
     // through a popup's anchor (as theme() does).
     // A focused widget awaiting a deferred removal (or inside one) feeds no widget scope, as
     // it gets no activation.
+    // While a modal is set, the chain stops at the first widget outside the modal region, and
+    // window and application bindings are skipped.
     std::vector<const Widget*> chain;
     const Widget* start = focused_ && !ctx_->removalPending(*focused_) ? focused_ : nullptr;
+    const bool modal = !modals_.empty();
+    // With nothing focused, the chain starts at the topmost modal, so its scoped bindings fire.
+    if (!focused_ && modal && !ctx_->removalPending(*modals_.back())) start = modals_.back();
     for (const Widget* w = start; w;) {
+        if (modal && !inModalRegion(*w)) break;
         chain.push_back(w);
         const Widget* source = w->themeSource();
         w = source ? source : w->parent();
     }
     const bool textInput = focused_ && focused_->acceptsTextInput();
-    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers());
+    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers(), modal);
 }
 
 }  // namespace wb

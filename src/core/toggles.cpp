@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <variant>
 #include <vector>
 
 #include "widget_text.hpp"
@@ -21,6 +22,10 @@ constexpr std::array<std::string_view, 1> kParts{"indicator"};
 Rect indicatorBox(Rect content) {
     return {content.x, content.y + (content.h - kIndicator) * 0.5f, kIndicator, kIndicator};
 }
+
+// A sibling radio that arrows may move to and that keeps the group's Tab stop: enabled and
+// visible (siblings share their ancestors, so the own flag decides).
+bool usableRadio(const Radio& r) { return r.visible() && r.enabled(); }
 }  // namespace
 
 namespace detail {
@@ -96,6 +101,53 @@ void Radio::activate() {
     for (Radio* other : others)
         if (!other->checked()) other->toggled.emit(false);
     if (checked()) toggled.emit(true);
+}
+
+Radio* Radio::stepSibling(int step) const {
+    if (!parent()) return nullptr;
+    std::vector<Radio*> group;
+    std::size_t self = 0;
+    for (const auto& c : parent()->children()) {
+        auto* r = dynamic_cast<Radio*>(c.get());
+        if (!r) continue;
+        if (r == this) self = group.size();
+        else if (!usableRadio(*r) || removalPendingFor(*r)) continue;
+        group.push_back(r);
+    }
+    const std::size_t n = group.size();
+    if (n < 2) return nullptr;
+    return group[step > 0 ? (self + 1) % n : (self + n - 1) % n];
+}
+
+bool Radio::handleEvent(const Event& e) {
+    auto* k = std::get_if<KeyEvent>(&e);
+    if (!k || !k->down || k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
+    int step = 0;
+    switch (k->key) {
+    case Key::Left: case Key::Up: step = -1; break;
+    case Key::Right: case Key::Down: step = 1; break;
+    default: return false;
+    }
+    Radio* next = stepSibling(step);
+    if (!next) return false;
+    // Focus handlers may remove radios: the removals wait for this scope.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    next->focus();
+    // Used only when focus landed there (a focus handler may have moved it on).
+    if (!next->hasFocus()) return false;
+    next->scrollIntoView();
+    if (!removalPendingFor(*next) && next->enabled()) next->activate();
+    return true;
+}
+
+// Tab enters a group at its checked radio only.
+bool Radio::skipsTab() const {
+    if (checked() || !parent()) return false;
+    for (const auto& c : parent()->children())
+        if (auto* r = dynamic_cast<Radio*>(c.get()); r && r != this && r->checked() && usableRadio(*r))
+            return true;
+    return false;
 }
 
 void Radio::paintIndicator(Painter& p, Rect box, const Style& part) {

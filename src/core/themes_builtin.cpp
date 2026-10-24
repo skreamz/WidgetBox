@@ -140,6 +140,77 @@ void addRules(Theme& t) {
                        .radius = k.radiusMd,
                        .padding = Insets::all(4),
                        .shadow = k.elevation2});
+    // Menus (2a-2): the Popup look, with highlighted items in the editor density's padding.
+    t.rule({"Menu"}, {.background = p.surfaceRaised,
+                      .border = p.border,
+                      .borderWidth = 1.f,
+                      .radius = k.radiusMd,
+                      .padding = Insets::all(4),
+                      .shadow = k.elevation2});
+    t.rule({"MenuItem"}, {.background = Color{0, 0, 0, 0},
+                          .foreground = p.text,
+                          .radius = k.radiusSm,
+                          .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                          .transitionSeconds = k.transitionSeconds});
+    t.rule({"MenuItem", "", Hovered}, {.background = highlight});
+    t.rule({"MenuItem", "", Focused}, {.background = highlight});
+    t.rule({"MenuItem", "", Disabled}, {.foreground = p.textMuted});
+    t.rule({"MenuItem", "", 0, "check"}, {.foreground = p.text});
+    t.rule({"MenuItem", "", 0, "shortcut"}, {.foreground = p.textMuted});
+    t.rule({"MenuItem", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"MenuBar"}, {.background = p.surface, .padding = Insets{4, 2, 4, 2}});
+    t.rule({"MenuBarItem"}, {.background = Color{0, 0, 0, 0},
+                             .foreground = p.text,
+                             .radius = k.radiusSm,
+                             .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                             .transitionSeconds = k.transitionSeconds});
+    t.rule({"MenuBarItem", "", Hovered}, {.background = highlight});
+    t.rule({"MenuBarItem", "", Checked}, {.background = highlight});
+    t.rule({"MenuBarItem", "", Focused}, {.background = highlight});
+    t.rule({"Toolbar"}, {.background = p.surface, .padding = Insets::all(2)});
+    t.rule({"ToolButton"}, {.background = Color{0, 0, 0, 0},
+                            .foreground = p.text,
+                            .radius = k.radiusSm,
+                            .padding = Insets::all(k.controlPadY),
+                            .transitionSeconds = k.transitionSeconds});
+    t.rule({"ToolButton", "", Hovered}, {.background = highlight});
+    t.rule({"ToolButton", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"ToolButton", "", Checked}, {.background = highlight, .foreground = p.primary});
+    t.rule({"ToolButton", "", Disabled}, {.foreground = p.textMuted});
+    // Splitter handles: a centred 1-unit line in the border colour; hover and drag fill the
+    // whole handle.
+    t.rule({"Splitter", "", 0, "handle"}, {.background = Color{0, 0, 0, 0},
+                                          .border = p.border,
+                                          .borderWidth = 1.f,
+                                          .transitionSeconds = k.transitionSeconds});
+    Color handleHover = p.primary;
+    handleHover.a = 0x66;
+    t.rule({"Splitter", "", Hovered, "handle"}, {.background = handleHover});
+    t.rule({"Splitter", "", Pressed, "handle"}, {.background = p.primary});
+    // Dialogs: the scrim over the window, a raised card and its title.
+    t.rule({"Dialog"}, {.background = p.scrim});
+    t.rule({"Dialog", "", 0, "card"}, {.background = p.surface,
+                                      .border = p.border,
+                                      .borderWidth = 1.f,
+                                      .radius = k.radiusLg,
+                                      .padding = Insets::all(k.panelPad),
+                                      .shadow = k.elevation2});
+    t.rule({"Dialog", "", 0, "title"}, {.foreground = p.text, .padding = Insets{0, 0, 0, 8}, .fontSize = 16.f});
+    // Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
+    // while the toast itself is hovered: anywhere over it except its action button).
+    t.rule({"Toast"}, {.background = p.surfaceRaised,
+                       .foreground = p.text,
+                       .border = p.border,
+                       .borderWidth = 1.f,
+                       .radius = k.radiusMd,
+                       .padding = Insets::all(k.panelPad),
+                       .shadow = k.elevation2});
+    t.rule({"Toast", "", 0, "accent"}, {.background = p.primary});
+    t.rule({"Toast", "success", 0, "accent"}, {.background = p.success});
+    t.rule({"Toast", "warning", 0, "accent"}, {.background = p.warning});
+    t.rule({"Toast", "error", 0, "accent"}, {.background = p.danger});
+    t.rule({"Toast", "", 0, "close"}, {.foreground = p.textMuted});
+    t.rule({"Toast", "", Hovered, "close"}, {.foreground = p.text});
 }
 
 }  // namespace

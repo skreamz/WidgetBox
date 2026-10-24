@@ -105,6 +105,63 @@ Popup {
   background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;
   padding: 4; shadow: $elevation-2;
 }
+// Menus.
+Menu {
+  background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;
+  padding: 4; shadow: $elevation-2;
+}
+MenuItem {
+  background: transparent; color: $text; radius: $radius-sm; padding: $item-pad-y $item-pad-x;
+  transition: $transition;
+}
+MenuItem:hover { background: alpha($primary, 20%) }
+MenuItem:focus { background: alpha($primary, 20%) }
+MenuItem:disabled { color: $text-muted }
+MenuItem::check { color: $text }
+MenuItem::shortcut { color: $text-muted }
+MenuItem::arrow { color: $text-muted }
+MenuBar { background: $surface; padding: 2 4 }
+MenuBarItem {
+  background: transparent; color: $text; radius: $radius-sm; padding: $item-pad-y $item-pad-x;
+  transition: $transition;
+}
+MenuBarItem:hover { background: alpha($primary, 20%) }
+MenuBarItem:checked { background: alpha($primary, 20%) }
+MenuBarItem:focus { background: alpha($primary, 20%) }
+// Toolbars.
+Toolbar { background: $surface; padding: 2 }
+ToolButton {
+  background: transparent; color: $text; radius: $radius-sm; padding: $control-pad-y;
+  transition: $transition;
+}
+ToolButton:hover { background: alpha($primary, 20%) }
+ToolButton:pressed { background: mix($press-tint, $press-amount) }
+ToolButton:checked { background: alpha($primary, 20%); color: $primary }
+ToolButton:disabled { color: $text-muted }
+// Splitter handles: a centred 1-unit line; hover and drag fill the whole handle.
+Splitter::handle { background: transparent; border-color: $border; border-width: 1; transition: $transition }
+Splitter::handle:hover { background: alpha($primary, 40%) }
+Splitter::handle:pressed { background: $primary }
+// Dialogs: the scrim over the window, a raised card and its title.
+Dialog { background: $scrim }
+Dialog::card {
+  background: $surface; border-color: $border; border-width: 1; radius: $radius-lg;
+  padding: $panel-pad; shadow: $elevation-2;
+}
+Dialog::title { color: $text; padding: 0 0 8 0; font-size: 16 }
+
+// Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
+// while the toast itself is hovered: anywhere over it except its action button).
+Toast {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-md; padding: $panel-pad; shadow: $elevation-2;
+}
+Toast::accent { background: $primary }
+Toast.success::accent { background: $success }
+Toast.warning::accent { background: $warning }
+Toast.error::accent { background: $danger }
+Toast::close { color: $text-muted }
+Toast::close:hover { color: $text }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

@@ -125,6 +125,7 @@ void Window::teardown() noexcept {
     Widget::teardown(std::move(overlay_));  // with anything the root's handlers added
     popups_.clear();
     autoClose_.clear();
+    modals_.clear();
     afterLayout_.clear();
     tooltip_ = nullptr;
     tooltipSource_ = nullptr;

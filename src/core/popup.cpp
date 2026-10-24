@@ -8,9 +8,11 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "layout_detail.hpp"
 #include "overlay.hpp"
+#include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -120,7 +122,13 @@ Popup& Popup::setMatchAnchorWidth(bool m) {
     return *this;
 }
 
-Popup& Popup::open(Widget& anchor, Placement p) {
+Popup& Popup::open(Widget& anchor, Placement p) { return openWith(anchor, p, std::nullopt); }
+
+Popup& Popup::openAt(Widget& anchor, Vec2 windowPoint) {
+    return openWith(anchor, placement_, windowPoint);
+}
+
+Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point) {
     Window* win = window();
     // During teardown (destroyed handlers) the popup stays closed, and nothing here may throw.
     if (win && (win->refusesPopup(anchor) || win->refusesPopup(*this))) return *this;
@@ -146,31 +154,104 @@ Popup& Popup::open(Widget& anchor, Placement p) {
         });
     }
     placement_ = p;
+    point_ = point;
     open_ = true;
+    // Opening again cancels an auto-close queued since the last layout (a hidden owner's).
+    std::erase(win->autoClose_, this);
     ++openGeneration_;
     win->raisePopup(*this);
     setVisible(true);
     invalidateLayout();  // also when it was already visible: the anchor or placement changed
+    openChanged();
     return *this;
 }
 
-void Popup::close() {
+namespace {
+// Whether p is q or owned by q (in turn).
+bool ownedBy(const Popup* p, const Popup& q) {
+    for (; p; p = p->owner())
+        if (p == &q) return true;
+    return false;
+}
+}  // namespace
+
+void Popup::close() { closeChain(true); }
+
+void Popup::closeChain(bool returnFocus) {
     if (!isOpen()) return;
     Window* win = window();
     // The handlers below may remove this popup or its anchor: keep both alive until we return.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    // Focus inside this popup or a popup of its chain below it returns to this one's target.
     bool focusInside = false;
     for (const Widget* f = win ? win->focusedWidget() : nullptr; f && !focusInside; f = f->parent())
-        focusInside = f == this;
+        if (auto* fp = dynamic_cast<const Popup*>(f)) focusInside = ownedBy(fp, *this);
+    // Every open popup this one owns, in turn (also through a closed or hidden owner between
+    // them), deepest first; ties topmost first. They return no focus: only this one does.
+    // Removals are deferred by the guard, so every entry stays alive.
+    if (win) {
+        std::vector<std::pair<int, Popup*>> owned;
+        for (auto it = win->popups_.rbegin(); it != win->popups_.rend(); ++it) {
+            int depth = 0;
+            for (const Popup* o = (*it)->owner_; o; o = o->owner_) {
+                ++depth;
+                if (o == this) {
+                    owned.emplace_back(depth, *it);
+                    break;
+                }
+            }
+        }
+        std::stable_sort(owned.begin(), owned.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        const std::uint64_t before = openGeneration_;
+        for (const auto& o : owned) o.second->closeChain(false);
+        // A closed handler closed this popup already, or re-opened it (the re-open stands).
+        if (!isOpen() || openGeneration_ != before) return;
+    }
     open_ = false;
     const std::uint64_t generation = openGeneration_;
     setVisible(false);  // purges the popup stack and clears focus inside (blurred fires)
+    openChanged();
     // A blurred handler re-opened it: it never closed, or the handler's own close() (of that
     // re-opening) already emitted closed.
     if (open_ || openGeneration_ != generation) return;
     closed.emit();
-    if (focusInside && anchor_ && !open_) anchor_->focus();
+    if (returnFocus && focusInside && !open_)
+        if (Widget* target = focusReturnTarget()) target->focus();
+}
+
+Popup& Popup::setOwner(Popup* owner) {
+    if (owner) {
+        if (ownedBy(owner, *this))
+            throw std::logic_error("wb::Popup: an owner must not be owned by this popup");
+        if (owner->window() != window())
+            throw std::logic_error("wb::Popup: the owner must be in the popup's window");
+    }
+    if (owner == owner_) return *this;
+    owner_ = owner;
+    ownerGone_.disconnect();
+    if (owner) {
+        ownerGone_ = owner->destroyed.connect([this] {
+            close();
+            owner_ = nullptr;
+            ownerGone_.disconnect();
+        });
+    }
+    return *this;
+}
+
+Popup& Popup::setPassThrough(Widget* w) {
+    if (w == passThrough_) return *this;
+    passThrough_ = w;
+    passGone_.disconnect();
+    if (w) {
+        passGone_ = w->destroyed.connect([this] {
+            passThrough_ = nullptr;
+            passGone_.disconnect();
+        });
+    }
+    return *this;
 }
 
 void Popup::place(Rect area) {
@@ -181,6 +262,10 @@ void Popup::place(Rect area) {
         return;
     }
     if (!anchor_) return;
+    if (point_) {
+        placeAtPoint(area);
+        return;
+    }
     const Rect a = anchor_->bounds();
     std::optional<float> fixedWidth;
     if (matchAnchorWidth_) fixedWidth = a.w;
@@ -214,6 +299,23 @@ void Popup::place(Rect area) {
     crossPos = std::clamp(crossPos, areaCross, std::max(areaCross, areaCross + areaCrossLen - crossLen));
 
     arrange(vertical ? Rect{crossPos, mainPos, crossLen, mainLen} : Rect{mainPos, crossPos, mainLen, crossLen});
+}
+
+void Popup::placeAtPoint(Rect area) {
+    const Size size = detail::preferredSize(*this, {area.w, area.h}, std::nullopt);
+    // One axis: start at p, or end at p when that does not fit and the other side has more room,
+    // then clamp into [lo, lo + len].
+    auto axis = [](float p, float extent, float lo, float len) {
+        extent = std::min(extent, len);
+        float pos = p;
+        const float after = lo + len - p, before = p - lo;
+        if (extent > after && before > after) pos = p - extent;
+        pos = std::clamp(pos, lo, std::max(lo, lo + len - extent));
+        return std::pair{pos, extent};
+    };
+    const auto [x, w] = axis(point_->x, size.w, area.x, area.w);
+    const auto [y, h] = axis(point_->y, size.h, area.y, area.h);
+    arrange({x, y, w, h});
 }
 
 // Window's tooltip.
@@ -279,15 +381,45 @@ Popup* Window::topDismissiblePopup() const {
     return nullptr;
 }
 
-Popup* Window::popupDismissedAt(Vec2 pos) const {
-    for (auto it = popups_.rbegin(); it != popups_.rend(); ++it) {
+Window::Dismiss Window::popupDismissedAt(Vec2 pos, PointerType type) const {
+    Popup* top = nullptr;
+    for (auto it = popups_.rbegin(); it != popups_.rend() && !top; ++it) {
         Popup* p = *it;
         if (!p->isOpen()) continue;
-        const bool inside = p->visibleBounds().contains(pos);
-        if (p->dismissible()) return inside ? nullptr : p;
-        if (inside && p->hitTestVisible()) return nullptr;  // a press on a popup above it
+        if (p->dismissible()) top = p;
+        else if (p->hitTestVisible() && p->visibleBounds().contains(pos)) return {};  // a popup above it
     }
-    return nullptr;
+    if (!top) return {};
+    // The chain's root: the outermost open dismissible popup of this window reached through
+    // owners. A closed owner between them does not break the chain; a non-dismissible open owner
+    // ends it (light dismiss never closes one).
+    auto rootOf = [this](Popup* p) {
+        Popup* root = p;
+        for (Popup* o = p->owner(); o && o->window() == this; o = o->owner()) {
+            if (!o->isOpen()) continue;
+            if (!o->dismissible()) break;
+            root = o;
+        }
+        return root;
+    };
+    Popup* root = rootOf(top);
+    // What is actually under the pointer, for the pass-through widgets.
+    const Widget* hit = hitTest(pos, type);
+    for (Popup* p : popups_) {
+        if (!p->isOpen() || rootOf(p) != root) continue;
+        if (p->visibleBounds().contains(pos)) return {};
+        if (const Widget* pass = p->passThrough(); pass && detail::within(hit, *pass)) return {};
+    }
+    return {root, false};
+}
+
+void Window::closePopupsFor(const Widget& keep, bool inside) {
+    Context::DispatchGuard guard(*ctx_);  // closed handlers: removals wait, every entry stays alive
+    std::vector<Popup*> open;
+    for (auto it = popups_.rbegin(); it != popups_.rend(); ++it)
+        if ((*it)->isOpen() && themeChainReaches(**it, keep) == inside) open.push_back(*it);
+    // Topmost first. close() is a no-op on one an earlier close() (its owner's) closed already.
+    for (Popup* p : open) p->close();
 }
 
 bool Window::refusesPopup(const Widget& w) const {

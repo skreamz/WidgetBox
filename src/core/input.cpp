@@ -5,9 +5,13 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "tree_detail.hpp"
+#include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
 namespace wb {
@@ -71,18 +75,23 @@ void Window::routeEvent(const Event& e) {
 }
 
 // The overlay first: it is not hit-test visible, so where no popup is, the root is tested.
+// While a modal is set, a hit outside its region is no hit.
 Widget* Window::hitTest(Vec2 p, PointerType type) const {
-    if (Widget* hit = hitTest(*overlayPtr_, p, type)) return hit;
-    return hitTest(*rootPtr_, p, type);
+    Widget* hit = hitTest(*overlayPtr_, p, type);
+    if (!hit) hit = hitTest(*rootPtr_, p, type);
+    if (hit && !modals_.empty() && !inModalRegion(*hit, true)) return nullptr;
+    return hit;
 }
 
 // The topmost widget containing p: children last-to-first, then the widget itself.
 Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
     if (!w.visible_) return nullptr;  // nothing under a hidden widget is hit
-    if (w.clipsChildren() && !w.bounds_.contains(p)) return nullptr;
+    const bool clips = w.clipsChildren();
+    if (clips && !w.bounds_.contains(p)) return nullptr;
     if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
-    for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
-        if (Widget* hit = hitTest(**it, p, type)) return hit;
+    if (!clips || w.childClipRect().contains(p))
+        for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
+            if (Widget* hit = hitTest(**it, p, type)) return hit;
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 
@@ -103,12 +112,43 @@ std::vector<Window::PointerCapture>::iterator Window::findCapture(PointerKey k) 
                         [&](const PointerCapture& c) { return c.pointer == k; });
 }
 
-void Window::setHover(Widget* w, PointerKey k) {
+void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     hoverOwner_ = w ? std::optional(k) : std::nullopt;
     if (hover_ == w) return;
+    Widget* const old = hover_;
     if (hover_) hover_->setStateFlag(Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(Hovered, true);
+    // hoverWithinChanged on the two ancestor-or-self chains below their nearest common ancestor,
+    // innermost first. No allocation: the destruction path reaches this.
+    {
+        auto depth = [](const Widget* x) {
+            std::size_t d = 0;
+            for (; x; x = x->parent_) ++d;
+            return d;
+        };
+        const Widget* a = old;
+        const Widget* b = w;
+        std::size_t da = depth(a), db = depth(b);
+        for (; da > db; --da) a = a->parent_;
+        for (; db > da; --db) b = b->parent_;
+        while (a != b) {
+            a = a->parent_;
+            b = b->parent_;
+        }
+        const Widget* const common = a;
+        // A subtree being destroyed without teardown (the silent path) may be partly destroyed:
+        // the old chain is skipped up to and including `dying`.
+        bool skip = dying && within(old, *dying);
+        for (Widget* x = old; x != common; x = x->parent_) {
+            if (skip) {
+                skip = x != dying;
+                continue;
+            }
+            x->hoverWithinChanged(false);
+        }
+        for (Widget* x = w; x != common; x = x->parent_) x->hoverWithinChanged(true);
+    }
     if (k.type != PointerType::Touch && ctx_->platform_) {
         try {
             ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
@@ -174,12 +214,19 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // A tooltip source going away hides the tooltip and cancels its timer.
     if (silent && within(tooltip_, w)) tooltip_ = nullptr;
     if (within(tooltipSource_, w)) hideTooltip();
-    if (within(hover_, w)) setHover(nullptr, {});  // clears the owner too
+    if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
+    // Toasts that stop showing pause their timers (after the hover above, which resumes them).
+    if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
+    std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
+        if (!silent) dropped.emplace_back(lost, c.pointer);
     }
+    // No user code: captureDropped may only record state (the silent path skips it, since the
+    // widget may be partly destroyed).
+    for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
     // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
     // disabled open popup can still be dismissed.
     auto gone = [&](const Widget* p) {
@@ -192,9 +239,11 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // A purged popup is closed (isOpen() means "on the stack") and hidden, so showing an
     // ancestor again does not bring it back. No user code runs: `closed` is not emitted. The
     // silent (destructor) path writes nothing, since the popup may be partly destroyed.
+    std::vector<Popup*> purged;  // non-silent only
     std::erase_if(popups_, [&](Popup* p) {
         if (!gone(p)) return false;
         if (!silent) {
+            purged.push_back(p);
             p->open_ = false;
             if (p->visible_) {
                 p->visible_ = false;
@@ -203,7 +252,28 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         }
         return true;
     });
+    for (Popup* p : purged) p->openChanged();  // no user code
+    // A hidden or destroyed modal leaves the modal stack (no user code here; focus is handled
+    // below). A Dialog that lost it this way is told at the end.
+    std::vector<Dialog*> lost;  // non-silent only
+    std::erase_if(modals_, [&](Widget* m) {
+        if (!gone(m)) return false;
+        if (!silent && !tearingDown_)
+            if (auto* d = dynamic_cast<Dialog*>(m)) lost.push_back(d);
+        hoverDirty_ = true;
+        return true;
+    });
     std::erase_if(autoClose_, gone);
+    // Hiding an owner closes every open popup it owns, in turn, wherever it is anchored: after
+    // the next layout, as an auto-close (no user code runs here).
+    if (!purged.empty()) {
+        for (Popup* p : popups_)
+            for (const Popup* o = p->owner_; o; o = o->owner_)
+                if (std::find(purged.begin(), purged.end(), o) != purged.end()) {
+                    markAutoClose(*p);
+                    break;
+                }
+    }
     // A destroyed widget's afterLayout() request goes with it. A hidden or disabled one keeps it.
     if (silent) std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
     if (within(focused_, w)) {
@@ -217,6 +287,51 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
             syncTextInput(true);
         }
     }
+    // Last: an open Dialog that was hidden or is being removed emits finished(Rejected) and
+    // returns focus (user code). The guard keeps every dialog alive until all have run.
+    if (!lost.empty()) {
+        Context::DispatchGuard guard(*ctx_);
+        for (Dialog* d : lost) d->modalLost();
+    }
+}
+
+bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
+    if (target.window_ != this || ctx_->removalPending(target)) return false;
+    for (Widget* w = &target; w; w = w->parent_) {
+        if (!modals_.empty() && !inModalRegion(*w)) break;  // nothing outside the modal region
+        Menu* m = w->contextMenu();
+        // Only a menu of this window's overlay that Popup::open accepts with target as anchor
+        // (target is not inside it, nor inside a popup anchored in it).
+        if (!m || m->window_ != this || m->parent_ != overlayPtr_ || ctx_->removalPending(*m) ||
+            themeChainReaches(target, *m))
+            continue;
+        // One menu at a time: every open Menu chain of this window closes first (focus returns
+        // from it, so the new menu records the right return target), except one holding target.
+        std::vector<Popup*> roots;
+        for (Popup* p : popups_) {
+            if (!p->isOpen() || !dynamic_cast<Menu*>(p)) continue;
+            Popup* root = p;
+            for (Popup* o = p->owner(); o; o = o->owner())
+                if (o->isOpen() && dynamic_cast<Menu*>(o)) root = o;
+            bool holdsTarget = false;
+            for (const Widget* x = &target; x && !holdsTarget; x = x->parent_)
+                if (auto* xp = dynamic_cast<const Popup*>(x))
+                    for (const Popup* o = xp; o && !holdsTarget; o = o->owner()) holdsTarget = o == root;
+            if (!holdsTarget && std::find(roots.begin(), roots.end(), root) == roots.end()) roots.push_back(root);
+        }
+        if (!roots.empty()) {
+            Context::DispatchGuard guard(*ctx_);  // closed handlers: removals wait
+            for (Popup* r : roots) r->close();
+            // A handler removed the target or the menu, or moved one of them away.
+            if (target.window_ != this || m->window_ != this || ctx_->removalPending(target) ||
+                ctx_->removalPending(*m))
+                return true;
+        }
+        if (point) m->showAt(target, *point, false);
+        else m->showBelow(target, true);
+        return true;
+    }
+    return false;
 }
 
 void Window::routePointer(const PointerEvent& e) {
@@ -251,19 +366,27 @@ void Window::routePointer(const PointerEvent& e) {
             captures_.erase(cap);
             if (old) refreshPressed(*old);
         }
-        // Light dismiss: a press outside the topmost dismissible popup only closes it.
-        if (Popup* dismissed = popupDismissedAt(e.pos)) {
-            // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
-            captures_.push_back({key, nullptr, bit, false});
-            dismissed->close();
-            return;
+        // Light dismiss: a press outside the topmost dismissible popup's chain closes the chain.
+        if (const Dismiss d = popupDismissedAt(e.pos, e.type); d.root) {
+            // A context click that dismisses a menu chain goes on, so it can open the next
+            // context menu at once.
+            const bool route = d.route || (e.button == 2 && !touch && dynamic_cast<Menu*>(d.root));
+            if (!route) {
+                // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
+                captures_.push_back({key, nullptr, bit, false});
+                d.root->close();
+                return;
+            }
+            d.root->close();  // then routed as usual (closed handlers may have changed the tree)
         }
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if ((target || !touch) && mayHover(key)) setHover(target, key);
         if (!target) return;
         captures_.push_back({key, target, bit, e.button == 0});
         refreshPressed(*target);
-        if (target->focusable()) {
+        // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
+        const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
+        if (target->focusable() && !keepFocus) {
             const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.
@@ -275,6 +398,10 @@ void Window::routePointer(const PointerEvent& e) {
             if (wasActive && focused_ == target && target->acceptsTextInput()) reassertTextInput();
         }
         dispatch(target, e);
+        // A context click: after the Down, the nearest context menu opens at the pointer (unless
+        // a handler moved the target away or removed it).
+        if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
+            openContextMenu(*target, e.pos);
         return;
     }
     case PointerAction::Move: {

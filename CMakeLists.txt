@@ -50,6 +50,12 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/focus.cpp
   src/core/popup.cpp
   src/core/dropdown.cpp
+  src/core/menu.cpp
+  src/core/menu_bar.cpp
+  src/core/splitter.cpp
+  src/core/toolbar.cpp
+  src/core/dialog.cpp
+  src/core/toast.cpp
   src/core/backend.cpp
 )
 
