@@ -241,6 +241,18 @@ void addRules(Theme& t) {
     t.rule({"TableHeader", "", Pressed, "section"}, {.backgroundMix = pressMix});
     t.rule({"TableHeader", "", Checked, "section"}, {.foreground = p.text});
     t.rule({"TableHeader", "", 0, "sortArrow"}, {.foreground = p.textMuted});
+    // Thumbnail grids (2b-2): rounded cells on the view's padding, the current cell's ring
+    // inside it; cells snap between looks like rows (pooled: no transition).
+    t.rule({"GridView"}, {.background = p.surface, .padding = Insets::all(8), .focusRing = FocusRing{}});
+    t.rule({"GridView", "", 0, "marquee"}, {.background = highlight, .border = p.primary, .borderWidth = 1.f});
+    t.rule({"GridCell"}, {.background = Color{0, 0, 0, 0},
+                          .foreground = p.text,
+                          .radius = k.radiusMd,
+                          .padding = Insets::all(6),
+                          .focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
+    t.rule({"GridCell", "", Hovered}, {.background = highlight});
+    t.rule({"GridCell", "", Checked}, {.background = selection});
+    t.rule({"GridCell", "inactive", Checked}, {.background = inactive});
 }
 
 }  // namespace

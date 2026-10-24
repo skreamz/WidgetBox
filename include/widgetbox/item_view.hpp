@@ -29,7 +29,8 @@ class ItemView;
 //
 // Without a delegate's content it paints its background, then in its content box (after the
 // view's leading inset, the tree indent) the icon (kIconSize square, tinted with
-// style().foreground when monochrome) and the elided text. With content (ItemDelegate::create)
+// style().foreground when monochrome) and the elided text (a Tile item, layout(): the icon
+// fitted in the top square of its content box and the text centred below). With content (ItemDelegate::create)
 // it paints only its background and places the content in that box with arrangeCached. With
 // cells (setCells: a table row's columns) it paints each text cell in its own box and places
 // each cell widget there with arrangeCached, instead of the text and icon. The
@@ -60,6 +61,13 @@ public:
     // with the "branch" part's foreground at the view's branch rect (ItemView::branchRect).
     enum class Branch { Leaf, Collapsed, Expanded };
     Branch branch() const { return branch_; }
+    // How the item lays out its text and icon, set by the view: Row (the icon, then the text,
+    // left to right) or Tile (a grid's cell: the icon fitted, keeping its aspect, in the top
+    // square of the content box, as wide as the cell less its padding, and the text centred
+    // below it on one elided line). Note: this hides Widget::layout() (the LayoutParams) on a
+    // ViewItem; the view sizes its items itself.
+    enum class Layout { Row, Tile };
+    Layout layout() const { return itemLayout_; }
 
     // Filled by the view from its model before the delegate's bind. They repaint; they do not
     // lay out (the row's size is the view's).
@@ -115,6 +123,8 @@ private:
     Rect cellInner(Rect r, const Cell& c) const;
     // Arranges the cells' widgets for the row rect r.
     void arrangeCells(Rect r);
+    // Paints the icon and text as a tile (Layout::Tile).
+    void paintTile(Painter& p);
 
     std::string type_;
     ItemView* view_ = nullptr;  // cleared by ~ItemView (the items outlive it on that path)
@@ -122,6 +132,7 @@ private:
     ItemKey key_ = 0;
     std::size_t depth_ = 0;
     Branch branch_ = Branch::Leaf;
+    Layout itemLayout_ = Layout::Row;
     bool current_ = false;
     bool stale_ = false;  // bound, but its row changed: bind again
     std::string text_;
@@ -142,9 +153,10 @@ struct ItemDelegate {
     std::function<void(ViewItem& item, Widget& content)> bind;
 };
 
-// The base of the virtualized data views (ListView, TreeView): a ScrollArea whose rows are
-// pooled ViewItem widgets. Only the rows in the viewport plus kOverscan on each side are
-// materialised; scrolling rebinds them to other rows. All rows have one height (rowHeight()).
+// The base of the virtualized data views (ListView, TreeView, TableBody, GridView): a
+// ScrollArea whose rows are pooled ViewItem widgets. Only the rows in the viewport plus
+// kOverscan on each side are materialised; scrolling rebinds them to other rows. All rows have
+// one height (rowHeight()), unless a subclass places its items otherwise (itemBox: a grid).
 //
 // Binding (user code: the model and the delegate) never runs in measure or arrange. arrange
 // places the items already bound to rows in range at their itemBox, puts the others outside
@@ -335,6 +347,8 @@ protected:
     virtual Rect branchRect(const ViewItem& /*item*/) const { return {}; }
     // Sets a row's expander (repaints on a change).
     static void setItemBranch(ViewItem& item, ViewItem::Branch b);
+    // Sets an item's layout (repaints on a change). Runs no user code.
+    static void setItemLayout(ViewItem& item, ViewItem::Layout layout);
     // Moves a row's cells to new x and w (cell i takes xs[i], ws[i], for the cells both
     // cover), keeping their content. Runs no user code: a subclass's placeContent calls it
     // when its column geometry changed. Repaints and arranges the cells' widgets at once when

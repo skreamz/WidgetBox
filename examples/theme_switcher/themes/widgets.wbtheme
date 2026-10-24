@@ -192,6 +192,14 @@ TableHeader::section:hover { background: alpha($primary, 20%) }
 TableHeader::section:pressed { background: mix($press-tint, $press-amount) }
 TableHeader::section:checked { color: $text }
 TableHeader::sortArrow { color: $text-muted }
+// Thumbnail grids: rounded cells on the view's padding, the current cell's ring inside it;
+// cells snap between looks like rows (pooled: no transition).
+GridView { background: $surface; focus-ring: none; padding: 8 }
+GridView::marquee { background: alpha($primary, 20%); border-color: $primary; border-width: 1 }
+GridCell { background: transparent; color: $text; radius: $radius-md; padding: 6; focus-ring: 2 -2 $focus-ring }
+GridCell:hover { background: alpha($primary, 20%) }
+GridCell:checked { background: alpha($primary, 40%) }
+GridCell.inactive:checked { background: alpha($text-muted, 20%) }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

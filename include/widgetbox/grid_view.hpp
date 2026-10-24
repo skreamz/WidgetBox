@@ -1,0 +1,182 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/item_selection.hpp"
+#include "widgetbox/item_view.hpp"
+#include "widgetbox/signal.hpp"
+
+namespace wb {
+
+class Context;
+
+// A virtualized thumbnail grid of a ListModel's column 0 (text and icon): cells of cellSize()
+// (default 96 x 112), spacing() apart (default 8), flowed row-major inside the view's padding
+// into max(1, floor((width - padding.left - padding.right + spacing) / (cell.w + spacing)))
+// columns. Keys are the cell indices (they shift on insert and remove, as a ListView's).
+// typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
+// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's)
+// and "marquee". The view keeps its model alive.
+//
+// Only the grid rows meeting the viewport are materialised, plus ItemView::kOverscan cells on
+// each side. A change of the column count (a resize, setCellSize, setSpacing, the padding)
+// keeps the first visible cell's grid row at the top (applied inside arrange, running no user
+// code).
+//
+// Keys (while the view has focus; ItemView's modifiers: Shift extends from the anchor, Primary
+// moves the current cell only, Multi): Left/Right move by one cell, Up/Down by a grid row,
+// PageUp/PageDown by the grid rows that fit whole in the viewport (at least one), all keeping
+// the column (a move into a partial last row that has no cell in that column goes to the last
+// cell; at the first or last row they stay); Home/End go to the first and last cell; the
+// gamepad D-pad moves as the arrows. Every other key as ItemView.
+//
+// Marquee (rubber-band) selection, in SelectionMode::Multi: a mouse or pen primary-button press
+// on empty space (no cell, not a scrollbar) and a drag draw a rectangle (part "marquee",
+// painted over the cells and after the scrollbars) from the press to the pointer. Its start
+// stays on the content, so it grows as the view scrolls. It selects the cells it touches: in
+// place of the selection at the press, or added to it when Primary was held at the press.
+// The press focuses the view and does not move the current cell; a plain press on empty space
+// without a drag clears the selection. While the pointer is within
+// ScrollArea::kAutoScrollMargin of the viewport's top or bottom edge (or past it), a 1/60 s
+// Context timer scrolls toward it (ScrollArea::autoScroll, integrating over the real elapsed
+// Context::time()), extending the marquee. The release or a Cancel ends it; so do the loss of
+// the pointer capture (hiding, disabling, removal), which also cancels the timer. Touch never
+// draws a marquee: it pans, as in any item view.
+class GridView : public ItemView {
+public:
+    GridView();
+    ~GridView() override;
+
+    // Shows `model` (null clears), reading its rowCount() once; its signals keep the view in
+    // step from then on.
+    GridView& setModel(std::shared_ptr<ListModel> model);
+    ListModel* model() const { return model_.get(); }
+
+    // The cell size (default {96, 112}); non-finite or smaller sizes count as 1. Keeps the
+    // current cell shown (scrollToIndex) and the first visible row at the top.
+    GridView& setCellSize(Size s);
+    Size cellSize() const { return cell_; }
+    // The space between cells, both ways (default 8); non-finite or negative values count as 0.
+    // Hides ScrollArea::setSpacing (the Column spacing, which a grid does not use).
+    GridView& setSpacing(float s);
+    float spacing() const { return gap_; }
+    // The column count as of the last layout (1 before it).
+    std::size_t columns() const { return cols_; }
+    // The marquee being dragged, in window layout units at the current offset (normalised: a
+    // non-negative size), or none.
+    std::optional<Rect> marquee() const;
+
+    std::string_view typeName() const override { return "GridView"; }
+    Role role() const override { return Role::GridView; }
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+
+    // Widget::setTooltip, returning this type for fluent chains.
+    GridView& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    // Connects fn to scrolled.
+    GridView& onScrolled(std::function<void(Vec2)> fn) {
+        scrolled.connect(std::move(fn));
+        return *this;
+    }
+    // ItemView's setters and helpers, returning this type for fluent chains. setRowHeight only
+    // sizes where parked cells wait; the grid's geometry is cellSize().
+    GridView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
+    GridView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
+    GridView& clearSelection() { ItemView::clearSelection(); return *this; }
+    GridView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
+    GridView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
+    GridView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    // ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    GridView& setKeyboardScroll(KeyboardScroll mode) {
+        ScrollArea::setKeyboardScroll(mode);
+        return *this;
+    }
+    GridView& setDirections(bool horizontal, bool vertical) {
+        ScrollArea::setDirections(horizontal, vertical);
+        return *this;
+    }
+    // Connects fn to selectionChanged.
+    GridView& onSelectionChanged(std::function<void()> fn) {
+        selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to currentChanged.
+    GridView& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to activated.
+    GridView& onActivated(std::function<void(ItemKey)> fn) {
+        activated.connect(std::move(fn));
+        return *this;
+    }
+
+protected:
+    ItemKey keyAt(std::size_t index) const override { return index; }
+    std::optional<std::size_t> indexOfKey(ItemKey key) const override;
+    void bindItem(ViewItem& item, std::size_t index) override;
+    bool keysShiftWithRows() const override { return true; }
+    bool contiguousKeys() const override { return true; }
+    std::string itemText(std::size_t index) override;
+    bool handleItemKey(const KeyEvent& k) override;
+
+    Size contentExtent(Size viewport) const override;
+    Rect itemBox(std::size_t index, Rect contentBox) const override;
+    // Whole grid rows: the cells of every grid row meeting the viewport.
+    std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const override;
+    Size measureContent(Size available) override;
+    std::span<const std::string_view> styleParts() const override;
+    // ScrollArea's scrollbars first, then the marquee.
+    void paintOverChildren(Painter& p) override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+
+private:
+    struct Marquee {
+        PointerType type;
+        std::uint64_t pointerId;
+        Vec2 start;  // content units (from the content box's top-left)
+        Vec2 pos;    // the pointer, window layout units
+        ItemSelection base;  // kept under the marquee (Primary at the press), else empty
+    };
+    // The column count for a content width.
+    std::size_t columnsFor(float width) const;
+    float stride() const { return cell_.h + gap_; }
+    // The content box's top-left in window units at the current offset.
+    Vec2 contentOrigin() const;
+    bool handleMarquee(const PointerEvent& p);
+    // Selects base plus the cells the marquee touches (user code: selectionChanged).
+    void applyMarquee();
+    void endMarquee();
+    // Whether the auto-scroll would move toward p (p near or past a scrolling edge).
+    bool nearEdge(Vec2 p) const;
+    void armAutoScroll();
+    void stopAutoScroll();
+    void autoScrollStep();
+
+    std::shared_ptr<ListModel> model_;
+    ScopedConnection inserted_, removed_, changed_, reset_;
+    Size cell_{96, 112};
+    float gap_ = 8;
+    Insets pad_{};  // the style's padding, as of the last measure or arrange
+    std::size_t cols_ = 1;
+    // The geometry of the last arrange, to keep the first visible row across a reflow.
+    bool laidOut_ = false;
+    std::size_t lastCols_ = 1;
+    float lastStride_ = 0, lastGap_ = 0, lastPadTop_ = 0;
+    std::optional<Marquee> marquee_;
+    Context* timerCtx_ = nullptr;
+    TimerId timer_{};
+    double lastStep_ = 0;
+};
+
+}  // namespace wb

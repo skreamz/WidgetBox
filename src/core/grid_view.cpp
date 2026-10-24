@@ -1,0 +1,403 @@
+// GridView: an ItemView of tiles flowed into columns, with 2D keys and marquee selection.
+#include "widgetbox/grid_view.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr std::array<std::string_view, 2> kParts{"thumb", "marquee"};
+constexpr double kAutoScrollFrame = 1.0 / 60;
+constexpr std::size_t kMaxColumns = std::size_t{1} << 20;
+
+float finitePositiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
+
+Insets cleanInsets(Insets i) {
+    return {finitePositiveOr0(i.left), finitePositiveOr0(i.top), finitePositiveOr0(i.right),
+            finitePositiveOr0(i.bottom)};
+}
+
+Rect spanning(Vec2 a, Vec2 b) {
+    return {std::min(a.x, b.x), std::min(a.y, b.y), std::abs(a.x - b.x), std::abs(a.y - b.y)};
+}
+
+bool primaryOf(const Context* c, const Modifiers& m) { return c && c->appleModifiers() ? m.super : m.ctrl; }
+
+}  // namespace
+
+GridView::GridView() : ItemView("GridCell") {}
+
+GridView::~GridView() { stopAutoScroll(); }
+
+GridView& GridView::setModel(std::shared_ptr<ListModel> model) {
+    // Disconnected before the old model may go with the last reference.
+    inserted_.disconnect();
+    removed_.disconnect();
+    changed_.disconnect();
+    reset_.disconnect();
+    model_ = std::move(model);
+    if (marquee_) marquee_->base.clear();
+    if (model_) {
+        // A marquee's base selection follows the keys as the selection does.
+        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) {
+            if (marquee_) marquee_->base.shiftInserted(f, n);
+            itemsInserted(f, n);
+        });
+        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) {
+            if (marquee_) marquee_->base.shiftRemoved(f, n);
+            itemsRemoved(f, n);
+        });
+        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { itemsChanged(f, n); });
+        reset_ = model_->reset.connect([this] {
+            if (marquee_) marquee_->base.clear();
+            itemsReset(model_ ? model_->rowCount() : 0);
+        });
+    }
+    itemsReset(model_ ? model_->rowCount() : 0);
+    return *this;
+}
+
+GridView& GridView::setCellSize(Size s) {
+    s = {std::isfinite(s.w) ? std::max(s.w, 1.f) : 1.f, std::isfinite(s.h) ? std::max(s.h, 1.f) : 1.f};
+    if (s == cell_) return *this;
+    cell_ = s;
+    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    invalidateLayout();
+    return *this;
+}
+
+GridView& GridView::setSpacing(float s) {
+    s = finitePositiveOr0(s);
+    if (s == gap_) return *this;
+    gap_ = s;
+    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    invalidateLayout();
+    return *this;
+}
+
+std::optional<std::size_t> GridView::indexOfKey(ItemKey key) const {
+    if (key >= count()) return std::nullopt;
+    return static_cast<std::size_t>(key);
+}
+
+void GridView::bindItem(ViewItem& item, std::size_t index) {
+    setItemLayout(item, ViewItem::Layout::Tile);
+    if (!model_) {
+        item.setText({});
+        item.setIcon(std::nullopt);
+        return;
+    }
+    // Held across the calls: a handler they run may replace the model.
+    const std::shared_ptr<ListModel> m = model_;
+    item.setText(m->text(index, 0));
+    item.setIcon(m->icon(index, 0));
+}
+
+std::string GridView::itemText(std::size_t index) {
+    const std::shared_ptr<ListModel> m = model_;
+    return m && index < m->rowCount() ? m->text(index, 0) : std::string();
+}
+
+std::span<const std::string_view> GridView::styleParts() const { return kParts; }
+
+// ---- Geometry (no user code) ----
+
+std::size_t GridView::columnsFor(float width) const {
+    const double avail = static_cast<double>(finitePositiveOr0(width)) - pad_.left - pad_.right + gap_;
+    const double n = std::floor(avail / (static_cast<double>(cell_.w) + gap_));
+    if (!(n >= 1)) return 1;
+    return n >= static_cast<double>(kMaxColumns) ? kMaxColumns : static_cast<std::size_t>(n);
+}
+
+Size GridView::contentExtent(Size viewport) const {
+    const float w = finitePositiveOr0(viewport.w);
+    const std::size_t cols = columnsFor(w);
+    const std::size_t rows = (count() + cols - 1) / cols;
+    const double h = static_cast<double>(pad_.top) + pad_.bottom +
+                     (rows > 0 ? static_cast<double>(rows) * stride() - gap_ : 0.0);
+    return {w, static_cast<float>(h)};
+}
+
+Rect GridView::itemBox(std::size_t index, Rect contentBox) const {
+    const std::size_t cols = columnsFor(contentBox.w);
+    const std::size_t row = index / cols, col = index % cols;
+    return {static_cast<float>(contentBox.x + pad_.left + static_cast<double>(col) * (cell_.w + gap_)),
+            static_cast<float>(contentBox.y + pad_.top + static_cast<double>(row) * stride()), cell_.w, cell_.h};
+}
+
+std::pair<std::size_t, std::size_t> GridView::visibleRange(Rect contentBox, Rect viewport) const {
+    const std::size_t n = count();
+    if (n == 0) return {0, 0};
+    const std::size_t cols = columnsFor(contentBox.w);
+    const double rows = static_cast<double>((n + cols - 1) / cols);
+    const double st = stride();
+    const double y0 = static_cast<double>(viewport.y) - contentBox.y - pad_.top;
+    const double y1 = y0 + viewport.h;
+    if (!std::isfinite(y0) || !std::isfinite(y1)) return {0, 0};
+    // The first row whose cells end below y0 (a row spans [r * st, r * st + cell.h)), and the
+    // rows starting above y1; at least one row, so a point query (indexAt) sees a whole row.
+    double first = std::clamp(std::floor((y0 + gap_) / st), 0.0, rows);
+    double last = std::clamp(std::ceil(y1 / st), 0.0, rows);
+    if (last <= first) last = std::min(first + 1, rows);
+    const auto a = static_cast<std::size_t>(first) * cols;
+    const auto b = std::min(n, static_cast<std::size_t>(last) * cols);
+    return {std::min(a, b), b};
+}
+
+Size GridView::measureContent(Size available) {
+    pad_ = cleanInsets(style().padding);
+    return ItemView::measureContent(available);
+}
+
+void GridView::arrange(Rect r) {
+    pad_ = cleanInsets(style().padding);
+    const std::size_t cols = columnsFor(r.w);
+    const float st = stride();
+    // A reflow keeps the first visible cell's grid row at the top, at the same fraction of a
+    // row (no user code: the offset is a request the arrange below applies, clamped).
+    if (laidOut_ && count() > 0 && lastStride_ > 0 &&
+        (cols != lastCols_ || st != lastStride_ || pad_.top != lastPadTop_)) {
+        Vec2 off = pendingScrollOffset();
+        const double rows = static_cast<double>((count() + lastCols_ - 1) / lastCols_);
+        const double row = std::clamp(std::floor((static_cast<double>(off.y) - lastPadTop_ + lastGap_) / lastStride_), 0.0,
+                                      std::max(0.0, rows - 1));
+        if (!(row == 0 && off.y <= lastPadTop_)) {
+            const std::size_t firstCell = std::min(static_cast<std::size_t>(row) * lastCols_, count() - 1);
+            const double frac = (off.y - (lastPadTop_ + row * lastStride_)) / lastStride_;
+            const double newRow = static_cast<double>(firstCell / cols);
+            off.y = static_cast<float>(pad_.top + newRow * st + frac * st);
+            setArrangeOffset(off);
+        }
+    }
+    laidOut_ = true;
+    lastCols_ = cols;
+    lastStride_ = st;
+    lastGap_ = gap_;
+    lastPadTop_ = pad_.top;
+    cols_ = cols;
+    ItemView::arrange(r);
+}
+
+Vec2 GridView::contentOrigin() const {
+    const Rect b = bounds();
+    const Vec2 off = scrollOffset();
+    return {b.x - off.x, b.y - off.y};
+}
+
+// ---- Keys ----
+
+bool GridView::handleItemKey(const KeyEvent& k) {
+    const Modifiers& m = k.mods;
+    const Context* ctx = context();
+    const bool apple = ctx && ctx->appleModifiers();
+    if (m.alt || (apple ? m.ctrl : m.super)) return false;  // a command modifier that is not Primary
+    const std::size_t n = count();
+    if (n == 0) return false;
+    const std::size_t cols = std::max<std::size_t>(cols_, 1);
+    const std::size_t last = n - 1, lastRow = last / cols;
+    const float rowsFit = std::floor((bounds().h - pad_.top - pad_.bottom + gap_) / stride());
+    const std::size_t page = rowsFit >= 1 ? static_cast<std::size_t>(rowsFit) : 1;
+    const std::optional<std::size_t> cur = currentIndex();
+    const std::size_t c = cur.value_or(0), row = c / cols, col = c % cols;
+    // Up or down by `rows` grid rows, keeping the column (clamped to the last cell).
+    auto byRows = [&](bool down, std::size_t rows) {
+        const std::size_t r = down ? std::min(row + std::min(rows, lastRow - row), lastRow) : row - std::min(row, rows);
+        return std::min(last, r * cols + col);
+    };
+    std::optional<std::size_t> to;
+    switch (k.key) {
+    case Key::Left: to = cur && c > 0 ? c - 1 : c; break;
+    case Key::Right: to = cur ? std::min(c + 1, last) : 0; break;
+    case Key::Up: to = cur ? byRows(false, 1) : 0; break;
+    case Key::Down: to = cur ? byRows(true, 1) : 0; break;
+    case Key::PageUp: to = cur ? byRows(false, page) : 0; break;
+    case Key::PageDown: to = cur ? byRows(true, page) : 0; break;
+    default: return false;
+    }
+    moveCurrent(*to, m.shift, primaryOf(ctx, m));
+    return true;
+}
+
+// ---- Input ----
+
+bool GridView::handleEvent(const Event& e) {
+    if (auto* p = std::get_if<PointerEvent>(&e)) {
+        if (p->type != PointerType::Touch && handleMarquee(*p)) return true;
+        return ItemView::handleEvent(e);
+    }
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasFocus() && count() > 0) {
+        Key k = Key::Unknown;
+        switch (g->button) {
+        case GamepadButton::DPadLeft: k = Key::Left; break;
+        case GamepadButton::DPadRight: k = Key::Right; break;
+        case GamepadButton::DPadUp: k = Key::Up; break;
+        case GamepadButton::DPadDown: k = Key::Down; break;
+        default: break;
+        }
+        if (k != Key::Unknown) return handleItemKey(KeyEvent{k, true, false, {}});
+    }
+    return ItemView::handleEvent(e);
+}
+
+bool GridView::handleMarquee(const PointerEvent& p) {
+    const bool mine = marquee_ && marquee_->type == p.type && marquee_->pointerId == p.pointerId;
+    switch (p.action) {
+    case PointerAction::Down: {
+        if (mine) return true;  // a chorded button joins the marquee's press
+        if (p.button != 0 || selectionMode() != SelectionMode::Multi || !bounds().contains(p.pos) ||
+            claimsPointerAt(p.pos, p.type) || indexAt(p.pos))
+            return false;
+        stopFling();
+        Window* const win = window();
+        if (!hasFocus()) {
+            focus();  // user code: focused and blurred handlers
+            if (window() != win || removalPendingFor(*this)) return true;
+        }
+        if (!capturePointer(p)) return false;
+        endMarquee();  // another pointer's
+        marquee_ = Marquee{p.type, p.pointerId, p.pos - contentOrigin(), p.pos,
+                           primaryOf(context(), p.mods) ? selection() : ItemSelection{}};
+        invalidatePaint();
+        applyMarquee();
+        return true;
+    }
+    case PointerAction::Move: {
+        if (!mine) return false;
+        if (!holdsCapture(p)) {
+            endMarquee();
+            return false;
+        }
+        marquee_->pos = p.pos;
+        invalidatePaint();
+        Window* const win = window();
+        applyMarquee();  // user code
+        if (window() != win || removalPendingFor(*this) || !marquee_) return true;
+        if (nearEdge(p.pos)) armAutoScroll();
+        else stopAutoScroll();
+        return true;
+    }
+    case PointerAction::Up:
+        if (!mine) return false;
+        if (p.button == 0) endMarquee();
+        return true;
+    case PointerAction::Cancel:
+        if (!mine) return false;
+        endMarquee();
+        return true;
+    case PointerAction::Leave: return false;
+    }
+    return false;
+}
+
+std::optional<Rect> GridView::marquee() const {
+    if (!marquee_) return std::nullopt;
+    return spanning(contentOrigin() + marquee_->start, marquee_->pos);
+}
+
+void GridView::applyMarquee() {
+    if (!marquee_) return;
+    ItemSelection next = marquee_->base;
+    const std::size_t n = count();
+    if (n > 0) {
+        // The marquee in content units.
+        const Rect r = spanning(marquee_->start, marquee_->pos - contentOrigin());
+        const std::size_t cols = columnsFor(contentSize().w);
+        const double lastRow = static_cast<double>((n - 1) / cols);
+        const double sx = static_cast<double>(cell_.w) + gap_, sy = stride();
+        // The columns and rows whose cells meet [r.x, r.x + r.w] x [r.y, r.y + r.h]: a cell
+        // spans [start, start + size).
+        const double c0 = std::max(0.0, std::floor((r.x - pad_.left - cell_.w) / sx) + 1);
+        const double c1 = std::min(static_cast<double>(cols - 1), std::floor((r.x + r.w - pad_.left) / sx));
+        const double r0 = std::max(0.0, std::floor((r.y - pad_.top - cell_.h) / sy) + 1);
+        const double r1 = std::min(lastRow, std::floor((r.y + r.h - pad_.top) / sy));
+        if (std::isfinite(c0) && std::isfinite(c1) && std::isfinite(r0) && std::isfinite(r1) && c0 <= c1 && r0 <= r1) {
+            const auto ca = static_cast<std::size_t>(c0), cb = static_cast<std::size_t>(c1);
+            const auto ra = static_cast<std::size_t>(r0), rb = static_cast<std::size_t>(r1);
+            if (ca == 0 && cb == cols - 1) {
+                next.add(ra * cols, std::min(n - 1, rb * cols + cb));  // whole rows: one range
+            } else {
+                for (std::size_t row = ra; row <= rb; ++row) {
+                    const std::size_t a = row * cols + ca;
+                    if (a >= n) break;
+                    next.add(a, std::min(n - 1, row * cols + cb));
+                }
+            }
+        }
+    }
+    if (next != selection()) ItemView::setSelection(std::move(next));  // user code
+}
+
+void GridView::paintOverChildren(Painter& p) {
+    ScrollArea::paintOverChildren(p);  // the scrollbars
+    const std::optional<Rect> r = marquee();
+    if (!r) return;
+    const Style& s = partStyle(1);
+    p.pushClip(bounds());
+    if (s.background.a > 0) p.fillRoundedRect(*r, s.radius, s.background);
+    if (s.border.a > 0 && s.borderWidth > 0) p.strokeRoundedRect(*r, s.radius, s.borderWidth, s.border);
+    p.popClip();
+}
+
+void GridView::endMarquee() {
+    if (!marquee_) return;
+    marquee_.reset();
+    stopAutoScroll();
+    invalidatePaint();
+}
+
+void GridView::captureDropped(PointerType type, std::uint64_t pointerId) {
+    ItemView::captureDropped(type, pointerId);
+    if (marquee_ && marquee_->type == type && marquee_->pointerId == pointerId) endMarquee();
+}
+
+// ---- Auto-scroll ----
+
+bool GridView::nearEdge(Vec2 p) const {
+    const Rect b = bounds();
+    constexpr float m = kAutoScrollMargin;
+    return (scrollsVertically() && (p.y < b.y + m || p.y > b.y + b.h - m)) ||
+           (scrollsHorizontally() && (p.x < b.x + m || p.x > b.x + b.w - m));
+}
+
+void GridView::armAutoScroll() {
+    if (static_cast<std::uint64_t>(timer_) != 0) return;  // already running
+    Context* ctx = context();
+    if (!ctx) return;
+    timerCtx_ = ctx;
+    lastStep_ = ctx->time();
+    timer_ = ctx->addTimer(kAutoScrollFrame, [this] { autoScrollStep(); });
+}
+
+void GridView::stopAutoScroll() {
+    if (timerCtx_ && static_cast<std::uint64_t>(timer_) != 0) timerCtx_->cancelTimer(timer_);
+    timer_ = TimerId{};
+}
+
+void GridView::autoScrollStep() {
+    timer_ = TimerId{};  // fired
+    Context* const ctx = timerCtx_;
+    const Rect vis = visibleBounds();
+    if (!marquee_ || !ctx || !window() || !enabled() || removalPendingFor(*this) || !(vis.w > 0) || !(vis.h > 0)) {
+        endMarquee();
+        return;
+    }
+    const double now = ctx->time();
+    const double dt = std::max(0.0, now - lastStep_);
+    lastStep_ = now;
+    // At the content's end (or once the pointer left the edges) the steps stop; the next Move
+    // near an edge starts them again.
+    if (!nearEdge(marquee_->pos) || !autoScroll(marquee_->pos, static_cast<float>(dt))) return;
+    invalidatePaint();
+    Window* const win = window();
+    applyMarquee();  // user code
+    if (window() != win || removalPendingFor(*this) || !marquee_ || static_cast<std::uint64_t>(timer_) != 0) return;
+    timer_ = ctx->addTimer(kAutoScrollFrame, [this] { autoScrollStep(); });
+}
+
+}  // namespace wb

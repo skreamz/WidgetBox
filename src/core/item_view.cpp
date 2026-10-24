@@ -234,6 +234,10 @@ void ViewItem::paintContent(Painter& p) {
         }
         return;
     }
+    if (itemLayout_ == Layout::Tile) {
+        paintTile(p);
+        return;
+    }
     const Rect box = innerBox(bounds());
     float x = box.x;
     if (icon_) {
@@ -249,6 +253,35 @@ void ViewItem::paintContent(Painter& p) {
     opts.maxWidth = w;
     opts.elide = true;
     detail::paintText(p, *this, text_, {x, box.y, w, box.h}, s.foreground, opts);
+}
+
+void ViewItem::paintTile(Painter& p) {
+    const Style& s = style();
+    const Rect b = bounds();
+    const Rect in = b.inset(s.padding);
+    if (!(in.w > 0)) return;
+    const float inH = std::max(0.f, in.h);
+    // The top square: as wide as the content box (as tall, at most, as the box).
+    const float side = std::min(in.w, inH);
+    if (icon_ && icon_->texture != TextureId::Invalid && side > 0) {
+        float w = side, h = side;
+        const Size n = icon_->size;
+        if (std::isfinite(n.w) && std::isfinite(n.h) && n.w > 0 && n.h > 0) {
+            const float k = std::min(side / n.w, side / n.h);  // Contain
+            w = n.w * k;
+            h = n.h * k;
+        }
+        const Rect dst{in.x + (in.w - w) * 0.5f, in.y + (side - h) * 0.5f, w, h};
+        p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
+    }
+    // The text on one line below the square, centred; it may run into the bottom padding.
+    const float top = in.y + side;
+    const Rect box{in.x, top, in.w, std::max(0.f, in.y + inH - top)};
+    const Rect clip{in.x, top, in.w, std::max(0.f, b.y + b.h - top)};
+    TextOptions opts;
+    opts.maxWidth = in.w;
+    opts.elide = true;
+    detail::paintText(p, *this, text_, box, s.foreground, opts, Align::Center, clip);
 }
 
 // ---- ItemView ----
@@ -663,6 +696,12 @@ bool ItemView::setItemCellGeometry(ViewItem& item, std::span<const float> xs, st
     item.invalidatePaint();
     item.arrangeCells(item.bounds());
     return true;
+}
+
+void ItemView::setItemLayout(ViewItem& item, ViewItem::Layout layout) {
+    if (item.itemLayout_ == layout) return;
+    item.itemLayout_ = layout;
+    item.invalidatePaint();
 }
 
 void ItemView::setItemBranch(ViewItem& item, ViewItem::Branch b) {

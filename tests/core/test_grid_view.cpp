@@ -1,0 +1,411 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/grid_view.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/theme.hpp"
+
+namespace {
+
+using wb::GridView;
+using wb::ItemView;
+using wb::PointerAction;
+using wb::PointerType;
+using wb::ViewItem;
+
+// Cells named "Cell <i>", optionally with a 32 x 16 icon; counts the text calls.
+struct CellModel : wb::ListModel {
+    std::size_t rows = 0;
+    bool icons = false;
+    mutable int textCalls = 0;
+    explicit CellModel(std::size_t n, bool withIcons = false) : rows(n), icons(withIcons) {}
+    std::size_t rowCount() const override { return rows; }
+    std::string text(std::size_t row, std::size_t) const override {
+        ++textCalls;
+        return "Cell " + std::to_string(row);
+    }
+    std::optional<wb::Icon> icon(std::size_t, std::size_t) const override {
+        if (!icons) return std::nullopt;
+        return wb::Icon{.texture = wb::TextureId{77}, .size = {32, 16}, .monochrome = false};
+    }
+};
+
+// A 400 x 300 window filled by a GridView (default 96 x 112 cells, spacing 8, padding 8: three
+// columns, a grid-row stride of 120).
+struct Fixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 300}});
+    GridView& grid = win.root().add<GridView>();
+    std::shared_ptr<CellModel> model;
+
+    explicit Fixture(std::size_t cells = 1000, bool icons = false)
+        : model(std::make_shared<CellModel>(cells, icons)) {
+        grid.setModel(model);
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, wb::Vec2 p, wb::Modifiers mods = {}, PointerType t = PointerType::Mouse) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, t, p, 0, 0, 0, mods});
+        ctx.update(0);
+    }
+    void key(wb::Key k, wb::Modifiers mods = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, mods});
+        ctx.update(0);
+    }
+    std::size_t bound() const {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < grid.count(); ++i)
+            if (grid.itemAt(i)) ++n;
+        return n;
+    }
+};
+
+std::vector<wb::ItemKey> keysOf(const wb::ItemSelection& s) {
+    std::vector<wb::ItemKey> out;
+    for (const auto& r : s.ranges())
+        for (wb::ItemKey k = r.first; k <= r.last; ++k) out.push_back(k);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("cells flow into as many columns as fit") {
+    Fixture f;
+    CHECK(f.grid.typeName() == "GridView");
+    CHECK(f.grid.role() == wb::Role::GridView);
+    CHECK(f.grid.cellSize() == wb::Size{96, 112});
+    CHECK(f.grid.columns() == 3);
+    const wb::Rect b = f.grid.bounds();
+    const wb::Rect r = f.grid.itemRect(4);
+    CHECK(r.x == doctest::Approx(b.x + 8 + 104));
+    CHECK(r.y == doctest::Approx(b.y + 8 + 120));
+    CHECK(r.w == doctest::Approx(96));
+    CHECK(r.h == doctest::Approx(112));
+    REQUIRE(f.grid.itemAt(4));
+    CHECK(f.grid.itemAt(4)->typeName() == "GridCell");
+    CHECK(f.grid.itemAt(4)->layout() == ViewItem::Layout::Tile);
+    CHECK(f.grid.itemAt(4)->bounds() == r);
+    // 334 grid rows of 120, less the last spacing, plus the padding.
+    CHECK(f.grid.contentSize().h == doctest::Approx(8 + 334 * 120 - 8 + 8));
+    CHECK(f.grid.indexAt({b.x + 8 + 104 + 10, b.y + 8 + 120 + 10}) == std::optional<std::size_t>{4});
+    CHECK_FALSE(f.grid.indexAt({b.x + 8 + 96 + 4, b.y + 20}));  // the spacing between columns
+}
+
+TEST_CASE("a narrower window reflows the cells and keeps the first visible row at the top") {
+    Fixture f;
+    f.grid.setScrollOffset({0, 8 + 10 * 120});  // cell 30 starts the first visible row
+    f.ctx.update(0);
+    REQUIRE(f.grid.itemRect(30).y == doctest::Approx(f.grid.bounds().y));
+    f.win.resize({300, 300});
+    f.ctx.update(0);
+    CHECK(f.grid.columns() == 2);
+    // Cell 30 is now in grid row 15, still at the top.
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(8 + 15 * 120));
+    CHECK(f.grid.itemRect(30).y == doctest::Approx(f.grid.bounds().y));
+    REQUIRE(f.grid.itemAt(30));
+    CHECK(f.grid.itemAt(30)->bounds().y == doctest::Approx(f.grid.bounds().y));
+    // And back.
+    f.win.resize({400, 300});
+    f.ctx.update(0);
+    CHECK(f.grid.columns() == 3);
+    CHECK(f.grid.itemRect(30).y == doctest::Approx(f.grid.bounds().y));
+}
+
+TEST_CASE("a 100000-cell grid materialises only visible cells") {
+    Fixture f(100000);
+    const std::size_t cols = f.grid.columns();
+    REQUIRE(cols == 3);
+    const auto rows = static_cast<std::size_t>(std::ceil(f.grid.viewportSize().h / 120.0)) + 1;
+    const std::size_t limit = rows * cols + 2 * ItemView::kOverscan;
+    CHECK(f.bound() > 0);
+    CHECK(f.bound() <= limit);
+    const int before = f.model->textCalls;
+    f.grid.setScrollOffset({0, 120});  // one grid row
+    f.ctx.update(0);
+    CHECK(f.model->textCalls - before <= static_cast<int>(cols));
+    CHECK(f.bound() <= limit);
+    f.grid.setScrollOffset({0, 120.0f * 50000});
+    f.ctx.update(0);
+    CHECK(f.bound() <= limit);
+    CHECK(f.grid.children().size() <= 2 * limit);
+}
+
+TEST_CASE("Left and Right move by one, Up and Down by a row") {
+    Fixture f(20);
+    f.grid.focus();
+    f.key(wb::Key::Right);  // no current cell: the first
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{0});
+    REQUIRE(f.grid.setCurrent(4));
+    f.key(wb::Key::Right);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{5});
+    CHECK(f.grid.isSelected(5));
+    f.key(wb::Key::Left);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{4});
+    f.key(wb::Key::Down);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{7});
+    f.key(wb::Key::Up);
+    f.key(wb::Key::Up);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{1});
+    f.key(wb::Key::Up);  // the first row: stays
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{1});
+    f.key(wb::Key::Left);
+    f.key(wb::Key::Left);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{0});
+    // Cell 16 is in the last full row; Down goes to the last cell of the partial row below.
+    REQUIRE(f.grid.setCurrent(16));
+    f.key(wb::Key::Down);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{19});
+    f.key(wb::Key::Down);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{19});
+    f.key(wb::Key::Right);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{19});
+    f.key(wb::Key::Home);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{0});
+    f.key(wb::Key::End);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{19});
+    // Shift extends from the anchor (Multi).
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    REQUIRE(f.grid.setCurrent(4));
+    f.key(wb::Key::Down, {.shift = true});
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{4, 5, 6, 7});
+}
+
+TEST_CASE("PageDown moves by the visible rows") {
+    Fixture f;
+    f.grid.focus();
+    REQUIRE(f.grid.setCurrent(1));
+    // (300 - 16 + 8) / 120: two whole grid rows fit.
+    f.key(wb::Key::PageDown);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{7});
+    f.key(wb::Key::PageDown);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{13});
+    const wb::Rect r = f.grid.itemRect(13);
+    const wb::Rect b = f.grid.bounds();
+    CHECK(r.y >= b.y - 0.01f);
+    CHECK(r.y + r.h <= b.y + b.h + 0.01f);
+    f.key(wb::Key::PageUp);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{7});
+    f.key(wb::Key::PageUp);
+    f.key(wb::Key::PageUp);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("setCellSize changes the columns and keeps the current cell visible") {
+    Fixture f;
+    REQUIRE(f.grid.setCurrent(50));
+    f.grid.scrollToIndex(50);
+    f.ctx.update(0);
+    f.grid.setCellSize({150, 150});
+    CHECK(f.grid.cellSize() == wb::Size{150, 150});
+    f.ctx.update(0);
+    CHECK(f.grid.columns() == 2);  // (400 - 16 + 8) / 158
+    const wb::Rect r = f.grid.itemRect(50);
+    const wb::Rect b = f.grid.bounds();
+    CHECK(r.w == doctest::Approx(150));
+    CHECK(r.y >= b.y - 0.01f);
+    CHECK(r.y + r.h <= b.y + b.h + 0.01f);
+    REQUIRE(f.grid.itemAt(50));
+    CHECK(f.grid.itemAt(50)->bounds() == r);
+    f.grid.setSpacing(0);
+    f.ctx.update(0);
+    CHECK(f.grid.columns() == 2);  // (400 - 16) / 150
+    CHECK(f.grid.itemRect(1).x == doctest::Approx(b.x + 8 + 150));
+}
+
+TEST_CASE("a cell shows its icon fitted in the top square and its text below") {
+    Fixture f(3, true);
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    // Cell 0 is at (8, 8), 96 x 112; padding 6: the square is (14, 14), 84 wide. A 32 x 16 icon
+    // fits as 84 x 42, centred vertically in the square.
+    const wb::Rect cell{8, 8, 96, 112};
+    float ix0 = 1e9f, iy0 = 1e9f, ix1 = -1e9f, iy1 = -1e9f;
+    float tx0 = 1e9f, ty0 = 1e9f, tx1 = -1e9f, ty1 = -1e9f;
+    for (const wb::DrawCmd& c : dl.commands) {
+        for (std::uint32_t i = 0; i < c.indexCount; ++i) {
+            const wb::Vec2 v = dl.vertices[dl.indices[c.indexOffset + i]].pos;
+            if (!(v.x >= cell.x && v.x <= cell.x + cell.w && v.y >= cell.y && v.y <= cell.y + cell.h)) continue;
+            if (c.texture == wb::TextureId{77}) {
+                ix0 = std::min(ix0, v.x), iy0 = std::min(iy0, v.y), ix1 = std::max(ix1, v.x), iy1 = std::max(iy1, v.y);
+            } else if (c.texture == wb::TextureId{1}) {
+                tx0 = std::min(tx0, v.x), ty0 = std::min(ty0, v.y), tx1 = std::max(tx1, v.x), ty1 = std::max(ty1, v.y);
+            }
+        }
+    }
+    CHECK(ix0 == doctest::Approx(14));
+    CHECK(ix1 == doctest::Approx(14 + 84));
+    CHECK(iy0 == doctest::Approx(14 + 21));
+    CHECK(iy1 == doctest::Approx(14 + 21 + 42));
+    // "Cell 0": 6 glyphs of 8.4, centred below the square.
+    REQUIRE(tx1 > tx0);
+    CHECK(ty0 >= 14 + 84 - 1);
+    CHECK((tx0 + tx1) / 2 == doctest::Approx(14 + 42).epsilon(0.02));
+    CHECK(tx1 - tx0 == doctest::Approx(6 * 0.6 * 14).epsilon(0.05));
+}
+
+TEST_CASE("a marquee over empty space selects the cells it touches") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.grid.setSelection([] {
+        wb::ItemSelection s;
+        s.add(20, 20);
+        return s;
+    }());
+    int changes = 0;
+    f.grid.onSelectionChanged([&] { ++changes; });
+    // Right of the third column (which ends at 312) is empty space.
+    f.ptr(PointerAction::Down, {350, 20});
+    CHECK(f.grid.hasFocus());
+    REQUIRE(f.grid.marquee());
+    CHECK(f.grid.selection().empty());  // a plain marquee replaces the selection
+    f.ptr(PointerAction::Move, {150, 200});
+    REQUIRE(f.grid.marquee());
+    CHECK(*f.grid.marquee() == wb::Rect{150, 20, 200, 180});
+    // Columns 1 and 2 (112..208, 216..312), grid rows 0 and 1 (8..120, 128..240).
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2, 4, 5});
+    f.ptr(PointerAction::Move, {150, 100});
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2});
+    const int before = changes;
+    f.ptr(PointerAction::Move, {151, 101});  // the same cells: no signal
+    CHECK(changes == before);
+    f.ptr(PointerAction::Up, {151, 101});
+    CHECK_FALSE(f.grid.marquee());
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2});
+    // A press on a cell selects it, as in any item view (no marquee).
+    f.ptr(PointerAction::Down, {50, 50});
+    CHECK_FALSE(f.grid.marquee());
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0});
+    f.ptr(PointerAction::Up, {50, 50});
+    // Touch pans instead.
+    f.ptr(PointerAction::Down, {350, 200}, {}, PointerType::Touch);
+    CHECK_FALSE(f.grid.marquee());
+    f.ptr(PointerAction::Move, {350, 100}, {}, PointerType::Touch);
+    CHECK_FALSE(f.grid.marquee());
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(100));
+    f.ptr(PointerAction::Up, {350, 100}, {}, PointerType::Touch);
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0});
+}
+
+TEST_CASE("Primary marquee adds to the selection") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.grid.setSelection([] {
+        wb::ItemSelection s;
+        s.add(0, 0);
+        s.add(9, 9);
+        return s;
+    }());
+    f.ptr(PointerAction::Down, {350, 20}, {.ctrl = true});
+    REQUIRE(f.grid.marquee());
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0, 9});
+    f.ptr(PointerAction::Move, {150, 100}, {.ctrl = true});
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0, 1, 2, 9});
+    f.ptr(PointerAction::Move, {350, 30}, {.ctrl = true});  // shrunk again: back to the base
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0, 9});
+    f.ptr(PointerAction::Up, {350, 30});
+    CHECK_FALSE(f.grid.marquee());
+}
+
+TEST_CASE("a marquee past the bottom edge auto-scrolls") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.ptr(PointerAction::Down, {350, 20});
+    f.ptr(PointerAction::Move, {150, 320});  // past the bottom edge: full speed
+    CHECK(f.grid.scrollOffset().y == 0);
+    for (int i = 0; i < 6; ++i) f.ctx.update(1.0 / 60);
+    // 1200 units/s for 0.1 s.
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(120).epsilon(0.01));
+    // The marquee kept its start on the content: it now reaches content y 440 (grid row 3).
+    REQUIRE(f.grid.marquee());
+    CHECK(f.grid.marquee()->y == doctest::Approx(20 - 120).epsilon(0.01));
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2, 4, 5, 7, 8, 10, 11});
+    // Back inside, away from the edges: the scrolling stops.
+    f.ptr(PointerAction::Move, {150, 150});
+    const float y = f.grid.scrollOffset().y;
+    for (int i = 0; i < 6; ++i) f.ctx.update(1.0 / 60);
+    CHECK(f.grid.scrollOffset().y == y);
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    // Near the top edge: back toward the start, slower (12 units inside: half speed).
+    f.ptr(PointerAction::Move, {150, 12});
+    for (int i = 0; i < 6; ++i) f.ctx.update(1.0 / 60);
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(y - 60).epsilon(0.01));
+    f.ptr(PointerAction::Up, {150, 12});
+    CHECK_FALSE(f.grid.marquee());
+    f.ctx.update(1.0 / 60);
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("hiding the grid during a marquee ends it and its auto-scroll") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.ptr(PointerAction::Down, {350, 20});
+    f.ptr(PointerAction::Move, {150, 320});
+    CHECK(f.ctx.timeUntilNextTimer());
+    f.grid.setVisible(false);
+    CHECK_FALSE(f.grid.marquee());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    for (int i = 0; i < 3; ++i) f.ctx.update(1.0 / 60);
+    CHECK(f.grid.scrollOffset().y == 0);
+}
+
+TEST_CASE("removing the grid during a marquee is safe") {
+    SUBCASE("from outside a handler") {
+        Fixture f;
+        f.grid.setSelectionMode(wb::SelectionMode::Multi);
+        f.ptr(PointerAction::Down, {350, 20});
+        f.ptr(PointerAction::Move, {150, 320});
+        CHECK(f.ctx.timeUntilNextTimer());
+        f.grid.remove();
+        CHECK(f.win.root().children().empty());
+        CHECK_FALSE(f.ctx.timeUntilNextTimer());
+        for (int i = 0; i < 3; ++i) f.ctx.update(1.0 / 60);
+        f.ptr(PointerAction::Move, {150, 330});
+        f.ptr(PointerAction::Up, {150, 330});
+        CHECK(f.win.root().children().empty());
+    }
+    SUBCASE("from a selectionChanged handler during an auto-scroll step") {
+        Fixture f;
+        f.grid.setSelectionMode(wb::SelectionMode::Multi);
+        f.ptr(PointerAction::Down, {350, 20});
+        f.ptr(PointerAction::Move, {150, 320});
+        GridView* g = &f.grid;
+        f.grid.onSelectionChanged([g] { g->remove(); });
+        for (int i = 0; i < 6; ++i) f.ctx.update(1.0 / 60);
+        CHECK(f.win.root().children().empty());
+        CHECK_FALSE(f.ctx.timeUntilNextTimer());
+        f.ptr(PointerAction::Up, {150, 330});
+        CHECK(f.win.root().children().empty());
+    }
+}
+
+TEST_CASE("GridView fluent helpers return the grid") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 300}});
+    int n = 0;
+    GridView& g = win.root()
+                      .add<GridView>()
+                      .setModel(std::make_shared<CellModel>(10))
+                      .setCellSize({64, 80})
+                      .setSpacing(4)
+                      .setSelectionMode(wb::SelectionMode::Multi)
+                      .setTooltip("grid")
+                      .onSelectionChanged([&] { ++n; })
+                      .onCurrentChanged([&](std::optional<wb::ItemKey>) { ++n; })
+                      .onActivated([&](wb::ItemKey) { ++n; })
+                      .onScrolled([&](wb::Vec2) { ++n; })
+                      .scrollToIndex(3)
+                      .setKeyboardScroll(wb::KeyboardScroll::Auto)
+                      .setDirections(false, true)
+                      .clearSelection();
+    CHECK(g.spacing() == 4);
+    CHECK(g.model()->rowCount() == 10);
+    ctx.update(0);
+    CHECK(g.columns() == 5);  // (400 - 16 + 4) / 68
+}

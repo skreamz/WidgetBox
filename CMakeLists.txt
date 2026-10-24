@@ -48,6 +48,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/list_view.cpp
   src/core/tree_view.cpp
   src/core/table_view.cpp
+  src/core/grid_view.cpp
   src/core/table_header.cpp
   src/core/text_field.cpp
   src/core/widgets.cpp

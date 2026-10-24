@@ -142,6 +142,7 @@ const Triples kBuiltinTriples = {
     {"TreeView", "", ""}, {"TreeRow", "", ""}, {"TreeRow", "inactive", ""}, {"TreeRow", "", "branch"},
     {"TableHeader", "", ""}, {"TableHeader", "", "section"}, {"TableHeader", "", "sortArrow"},
     {"TableBody", "", ""}, {"TableRow", "", ""}, {"TableRow", "inactive", ""},
+    {"GridView", "", ""}, {"GridView", "", "marquee"}, {"GridCell", "", ""}, {"GridCell", "inactive", ""},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

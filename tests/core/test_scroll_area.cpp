@@ -1398,3 +1398,38 @@ TEST_CASE("hover follows content that a scroll area places again on a wheel") {
     CHECK((bs[0]->state() & wb::Hovered) == 0);
     CHECK((bs[1]->state() & wb::Hovered) != 0);
 }
+
+TEST_CASE("autoScroll scrolls toward a point near the edge at a speed growing with depth") {
+    Fixture f;  // 200 x 100 viewport over 400 of content
+    f.ctx.update(0);
+    REQUIRE(f.sa.bounds() == wb::Rect{0, 0, 200, 100});
+    CHECK(wb::ScrollArea::kAutoScrollMargin == 24);
+    CHECK(wb::ScrollArea::kAutoScrollMaxSpeed == 1200);
+    // 12 units inside the bottom edge: half the margin, half speed.
+    CHECK(f.sa.autoScroll({100, 100 - 12}, 0.1f));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(60));
+    // Past the edge: full speed.
+    CHECK(f.sa.autoScroll({100, 150}, 0.1f));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(180));
+    // At the centre: nothing.
+    CHECK_FALSE(f.sa.autoScroll({100, 50}, 0.1f));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(180));
+    // Near the top edge: back toward the start.
+    CHECK(f.sa.autoScroll({100, 6}, 0.1f));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(180 - 90));
+    // Clamped at the content's end; at the end it reports no change.
+    CHECK(f.sa.autoScroll({100, 200}, 1.0f));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(300));
+    CHECK_FALSE(f.sa.autoScroll({100, 200}, 0.1f));
+    // A horizontal edge does not scroll a vertical-only area; bad input does nothing.
+    CHECK_FALSE(f.sa.autoScroll({199, 50}, 0.1f));
+    CHECK_FALSE(f.sa.autoScroll({100, 0}, 0.0f));
+    CHECK_FALSE(f.sa.autoScroll({100, 0}, std::numeric_limits<float>::quiet_NaN()));
+    CHECK_FALSE(f.sa.autoScroll({std::numeric_limits<float>::infinity(), 0}, 0.1f));
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(300));
+    // A user scroll: it replaces a pending setScrollOffset request.
+    f.sa.setScrollOffset({0, 10});
+    CHECK(f.sa.autoScroll({100, 0}, 0.1f));
+    f.ctx.update(0);
+    CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
+}

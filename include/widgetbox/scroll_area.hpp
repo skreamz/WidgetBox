@@ -93,6 +93,7 @@ public:
     static constexpr float kFlingMinSpeed = 120, kFlingStopSpeed = 10, kFlingMaxSpeed = 8000;
     static constexpr double kFlingTimeConstant = 0.325, kFlingFrame = 1.0 / 60,
                             kFlingSampleWindow = 0.1;
+    static constexpr float kAutoScrollMargin = 24, kAutoScrollMaxSpeed = 1200;
 
     ScrollArea() : BoxLayout(true) {}
     ~ScrollArea() override;
@@ -100,6 +101,18 @@ public:
     // Whether a kinetic fling is running. stopFling ends it, keeping the offset.
     bool flinging() const { return flingActive_; }
     void stopFling();
+
+    // Scrolls toward a window point near the viewport's edge, for a drag held there (a marquee,
+    // drag and drop), called once per frame with the elapsed time. Along each scrolling axis,
+    // a point within kAutoScrollMargin of an edge (or past it) scrolls toward that edge by
+    // kAutoScrollMaxSpeed * dtSeconds * min(1, depth / kAutoScrollMargin), where depth is
+    // kAutoScrollMargin minus the point's distance inside that edge (kAutoScrollMargin past the
+    // edge). When both edges are that near (a viewport under twice the margin), the deeper one
+    // wins. Returns whether the offset changed (clamped to the content as of the last layout);
+    // a change is a user scroll: it stops a fling and drops pending setScrollOffset and
+    // scrollToChild requests. Non-finite input, a dt <= 0 or an area never laid out do nothing.
+    // Runs no user code (scrolled follows after the layout pass).
+    bool autoScroll(Vec2 windowPoint, float dtSeconds);
 
     // Auto (default): focusable when it overflows with nothing focusable inside (as of the last
     // arrange). Always / Never override.
