@@ -291,7 +291,13 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // returns focus (user code). The guard keeps every dialog alive until all have run.
     if (!lost.empty()) {
         Context::DispatchGuard guard(*ctx_);
-        for (Dialog* d : lost) d->modalLost();
+        for (Dialog* d : lost) {
+            try {
+                d->modalLost();
+            } catch (...) {
+                ctx_->deferError(std::current_exception());  // rethrown by the next update()
+            }
+        }
     }
 }
 

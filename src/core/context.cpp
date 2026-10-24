@@ -455,10 +455,14 @@ void Context::flushDeferred() {
             try {
                 destroyWindowNow(*w);
             } catch (...) {
-                if (!deferredError_) deferredError_ = std::current_exception();
+                deferError(std::current_exception());
             }
         }
     }
+}
+
+void Context::deferError(std::exception_ptr e) {
+    if (!deferredError_) deferredError_ = std::move(e);
 }
 
 void Context::rethrowDeferred() {

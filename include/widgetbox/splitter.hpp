@@ -2,9 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/event.hpp"
@@ -88,10 +90,20 @@ public:
     // During a drag: the index of the handle that moved (handle i lies between visible panes i
     // and i + 1).
     Signal<std::size_t> handleMoved;
+    // Connects fn to handleMoved.
+    Splitter& onHandleMoved(std::function<void(std::size_t)> fn) {
+        handleMoved.connect(std::move(fn));
+        return *this;
+    }
     // Once the desired sizes were set: after the layout that applied setSizes (from afterLayout(),
     // even when sizes() did not change), and at the end of a drag that changed sizes() (see
     // Dragging). Not for a resize or a minimum, which leave the desired sizes' proportions.
     Signal<> sizesChanged;
+    // Connects fn to sizesChanged.
+    Splitter& onSizesChanged(std::function<void()> fn) {
+        sizesChanged.connect(std::move(fn));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;

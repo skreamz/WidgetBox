@@ -86,6 +86,11 @@ public:
     // Emitted by close(): by the timer, the close part, the action button, or a close() call.
     // Not emitted when the toast or its window is destroyed without closing.
     Signal<> closed;
+    // Connects fn to closed.
+    Toast& onClosed(std::function<void()> fn) {
+        closed.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     std::span<const std::string_view> styleParts() const override;

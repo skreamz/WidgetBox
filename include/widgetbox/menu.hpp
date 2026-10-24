@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/command.hpp"
@@ -174,6 +175,21 @@ public:
     Signal<Widget&, Vec2> aboutToOpen;
     // -1 (Left on the root) or +1 (Right on an item without a submenu), emitted by the chain root.
     Signal<int> navigateOut;
+    // Connects fn to aboutToOpen.
+    Menu& onAboutToOpen(std::function<void(Widget&, Vec2)> fn) {
+        aboutToOpen.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to navigateOut.
+    Menu& onNavigateOut(std::function<void(int)> fn) {
+        navigateOut.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to closed (inherited from Popup; returns the Menu).
+    Menu& onClosed(std::function<void()> fn) {
+        closed.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     Widget* focusReturnTarget() const override;

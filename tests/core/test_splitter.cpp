@@ -750,24 +750,38 @@ TEST_CASE("disabling or hiding a splitter mid-drag ends the drag at once") {
     }
 }
 
-TEST_CASE("a second pointer pressing a gap does not delay the end of a drag that lost its capture") {
-    Fixture f;
-    auto p = f.panes(2);
-    p[1]->setHitTestVisible(false);
-    f.sp.setSizes({100, 200});
-    f.ctx.update(0);
+TEST_CASE("a drag that lost its capture ends while another pointer stays pressed elsewhere") {
+    wb::test::FakePlatform plat;
+    wb::Context ctx;
+    ctx.setPlatform(&plat);
+    wb::Window& win = ctx.createWindow({.size = {406, 100}});
+    wb::Row& row = win.root().add<wb::Row>();
+    wb::Splitter& sp = row.add<wb::Splitter>(wb::Orientation::Horizontal);
+    sp.layout().stretch = 1;
+    auto& a = sp.add<Leaf>();
+    auto& b = sp.add<Leaf>();
+    a.setHitTestVisible(false);
+    b.setHitTestVisible(false);
+    Leaf& leaf = row.add<Leaf>();
+    leaf.size = {100, 100};
+    sp.setSizes({100, 200});
+    ctx.update(0);
+    REQUIRE(leaf.bounds().x >= sp.bounds().x + sp.bounds().w);
     int changed = 0;
-    f.sp.sizesChanged.connect([&] { ++changed; });
-    pointer(f.ctx, f.win, PointerAction::Down, {103, 50});
-    pointer(f.ctx, f.win, PointerAction::Move, {123, 50});
-    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, {250, 50}, 0, 7});
-    f.ctx.update(0);
-    f.sp.setEnabled(false);
-    f.sp.setEnabled(true);
-    f.ctx.update(0);
+    sp.sizesChanged.connect([&] { ++changed; });
+    pointer(ctx, win, PointerAction::Down, {103, 50});
+    pointer(ctx, win, PointerAction::Move, {123, 50});
+    const wb::Vec2 lp = leaf.bounds().center();
+    ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, lp, 0, 7});
+    ctx.update(0);
+    REQUIRE((leaf.state() & wb::Pressed) != 0);
+    sp.setEnabled(false);
+    sp.setEnabled(true);
+    ctx.update(0);
     CHECK(changed == 1);
-    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, {250, 50}, 0, 7});
-    f.ctx.update(0);
+    CHECK((leaf.state() & wb::Pressed) != 0);
+    ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, lp, 0, 7});
+    ctx.update(0);
     CHECK(changed == 1);
 }
 
@@ -885,4 +899,17 @@ TEST_CASE("a pane removed or hidden mid-drag before any move emits no sizesChang
         f.ctx.update(0);
         CHECK(changed == 0);
     }
+}
+
+TEST_CASE("the onX helpers connect and chain") {
+    Fixture f;
+    f.panes(2);
+    int sizes = 0;
+    std::size_t handle = 99;
+    CHECK(&f.sp.onSizesChanged([&] { ++sizes; }) == &f.sp);
+    CHECK(&f.sp.onHandleMoved([&](std::size_t i) { handle = i; }) == &f.sp);
+    f.sp.sizesChanged.emit();
+    f.sp.handleMoved.emit(3);
+    CHECK(sizes == 1);
+    CHECK(handle == 3);
 }

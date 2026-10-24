@@ -587,6 +587,8 @@ private:
     void forget(Widget& w);  // widget is being destroyed
     void flushDeferred();
     void rethrowDeferred();
+    // Stores e for rethrowDeferred() unless an error is already stored (the flushDeferred rule).
+    void deferError(std::exception_ptr e);
     void discardPreparedFrame();
     // fonts().beginFrame(), then paintWindow for every window (render() and prepareFrame()).
     std::vector<FrameOutput> paintFrame();

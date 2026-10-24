@@ -1115,3 +1115,24 @@ TEST_CASE("a dialog whose return target was destroyed closes safely") {
     f.below.focus();
     CHECK(f.below.hasFocus());
 }
+
+TEST_CASE("a throwing finished handler still lets every lost dialog finish") {
+    Fixture f;
+    // A Dialog must be a direct child of the overlay, so one hidden ancestor is the overlay.
+    wb::Dialog& d1 = f.dialog("one");
+    wb::Dialog& d2 = f.dialog("two");
+    d1.addButton("OK", wb::Dialog::Accepted, true);
+    d2.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> log;
+    d1.onFinished([&](int) {
+        log.push_back(1);
+        throw std::runtime_error("boom");
+    });
+    d2.onFinished([&](int) { log.push_back(2); });
+    d1.open();
+    d2.open();
+    f.win.overlay().setVisible(false);
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(log.size() == 2);
+    CHECK_NOTHROW(f.ctx.update(0));
+}
