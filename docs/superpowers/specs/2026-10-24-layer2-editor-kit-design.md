@@ -9,7 +9,7 @@ The user is building a game engine and its editor on WidgetBox. Layer 2 supplies
 - menus and toolbars
 - the data views (hierarchy, asset browser, tables)
 - an inspector that grows with the engine
-- a real script editor
+- a general text editor, with an optional code module for real script editing
 
 The same pieces must serve any desktop tool built later.
 
@@ -27,9 +27,20 @@ What they said:
 1. **Unity-like docking.** Panels with tabs, docked into a layout, split by dragging, re-ordered, and torn off into separate OS windows where the platform allows. This must work in embedded mode too, as Layer 1's multi-window design already does. Layouts can be saved and restored.
 2. **Building blocks, not applications.** WidgetBox ships general widgets and services; the user composes the editor from them. Nothing in Layer 2 knows about scenes, assets or a particular engine.
 3. **An inspector that grows.** It is adapter-based, as the overall design decided. The host supplies property descriptors (name, type, getter and setter, metadata such as range, category and tooltip). WidgetBox draws a fitting editor for each built-in type. The host can register a custom editor for its own types (curves, gradients, asset references) and replace any built-in one. A small optional helper registers C++ types by hand; WidgetBox owns no reflection system.
-4. **A VS Code-class script editor**, built from two layers:
-   - **The code editor widget:** large files, multiple cursors, selection, find and replace, line numbers, code folding, bracket matching, auto-indent, undo and redo, and pluggable syntax highlighting. Built-in highlighting covers Lua, Python, C++ and C#.
-   - **Language services:** a client for the Language Server Protocol (LSP) that draws completion lists, diagnostics (error and warning squiggles), hover info and signature help, and supports go-to-definition. It works with the standard servers (clangd, Pyright, lua-language-server, a C# server). The host can also add its own completion and diagnostic sources, for example engine API symbols, through the same interface.
+4. **A general multi-line text editor, plus an optional code module built only from it.** The user asked for this split ("as an optional module made from general pieces"), to match how Qt, GTK and wxWidgets keep code editing separate from their text widgets.
+   - **Core: `TextEdit`, a general multi-line text editor widget.** It has fast storage for large files, multiple cursors and selections, undo and redo, find and replace, and read-only mode, and it works for logs, consoles, notes and descriptions. Its public extension hooks are what any code editor needs:
+     - styled ranges: colour, weight and background per span
+     - decorations: underlines, squiggles and range highlights
+     - gutters: line numbers and margin icons or markers
+     - folding regions
+     - inline and cursor-anchored pop-ups: completion lists, hover cards, signature hints
+     - input hooks: auto-indent and bracket pairing as plug-ins
+   - **Optional module `widgetbox::code`.** A separate library that uses only those public hooks:
+     - pluggable syntax highlighters, with built-in Lua, Python, C++ and C#
+     - a client for the Language Server Protocol (LSP) that draws completion lists, diagnostics (error and warning squiggles), hover info and signature help, and supports go-to-definition. It works with the standard servers (clangd, Pyright, lua-language-server, a C# server).
+     - a language-service interface, so the host can add its own completion and diagnostic sources, such as engine API symbols
+
+     The toolkit is complete without it. If `widgetbox::code` can't be built from the public hooks alone, the hooks are incomplete.
 5. **Data views that scale.** A tree view, a list/table with sortable, resizable columns, and a thumbnail grid. All are virtualized, so 100k rows stay smooth. The asset browser is the user's composition of a tree plus a grid.
 6. **The rest of the editor kit:**
    - menu bar and context menus, with keyboard shortcuts and accelerators
@@ -48,14 +59,14 @@ What they said:
 - An engine-specific editor: no scene view, no hierarchy bound to an ECS, no asset pipeline.
 - A reflection system.
 - Hosting language servers. The user installs them; WidgetBox launches and talks to them.
-- Language intelligence on mobile. The code editor works there (editing, highlighting), but language servers need child processes, so they are desktop only.
+- Language intelligence on mobile. TextEdit and the highlighters work there (editing, highlighting), but language servers need child processes, so they are desktop only.
 - A full IDE: debugger UI, a git client and a terminal are out of scope. The building blocks should not prevent them.
 
 ## 4. Anti-goals: it fails if…
 
 - It looks or feels dated, or is hard to restyle. This carries over from the overall design, and editor density must still look modern.
 - Docking feels worse than Unity's: drop targets unclear, layouts that won't restore, or tearing off breaks focus or input.
-- Typing in the script editor lags on a 10k-line file, or completion stalls the UI thread.
+- Typing in TextEdit (with the code module's highlighting on) lags on a 10k-line file, or completion stalls the UI thread.
 - The kit forces an editor structure on the user instead of composing.
 - It breaks Layer 1 guarantees: lifetime safety, no user-written event loop, embedded mode, mobile running, or a consistent look everywhere.
 
@@ -99,12 +110,13 @@ These are my calls unless the user said otherwise.
     - colour picker
     - editable ComboBox
     - file dialogs, through a file-system adapter
-  - **2e — Code editor:**
+  - **2e — Text editor:** core `TextEdit`
     - text storage that scales (piece table)
-    - multi-cursor editing
-    - folding and find/replace
-    - the pluggable highlighter interface, with built-in Lua, Python, C++ and C# lexers
-  - **2f — Language services:**
+    - multi-cursor editing, undo and redo, find and replace
+    - the public extension hooks: styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins
+  - **2f — Code module (`widgetbox::code`, optional):**
+    - the highlighter interface, with built-in Lua, Python, C++ and C# lexers
+    - auto-indent and bracket pairing plug-ins
     - the language-service interface
     - an LSP client: JSON-RPC over a child process via SDL, on a background thread with results posted to the UI thread
     - completion, diagnostics, hover, signature help, go-to-definition
@@ -115,7 +127,7 @@ These are my calls unless the user said otherwise.
   - whole-document formatting through the language server's format request, which uses clang-format via clangd, and so on.
 
   There is no built-in formatter per language.
-- **Undo.** The code editor and TextField keep their own undo stacks. Layer 2 also ships a small general `UndoStack` building block (commands with do, undo and merge) for the host's editor-wide undo. Using it is optional.
+- **Undo.** TextEdit and TextField keep their own undo stacks. Layer 2 also ships a small general `UndoStack` building block (commands with do, undo and merge) for the host's editor-wide undo. Using it is optional.
 - **Commands and shortcuts.** A command registry (id, label, shortcut, enabled/checked state) that menus, toolbars and context menus all bind to. On Apple, Cmd stands in for Ctrl. Shortcuts are scoped to a window or a focused panel.
 - **File dialogs** are drawn by WidgetBox, as the overall design decided, so they look the same everywhere. File-system access goes through a `FileSystem` adapter: the SDL3 module gives a desktop implementation, and hosts can supply virtual or asset file systems.
 - **Drag and drop** is one framework for in-app drags: tabs, tree items, assets onto fields, and between OS windows of the same app. Dragging files in from the OS uses SDL's drop events. Dragging out to other apps is not in Layer 2.
@@ -151,7 +163,7 @@ These are my calls unless the user said otherwise.
 ## 8. Quality bar
 
 The overall design's bar, plus:
-- Docking, the data views and the code editor are tested for behaviour: drag paths, virtualization correctness and editing operations.
+- Docking, the data views, TextEdit and the code module are tested for behaviour: drag paths, virtualization correctness and editing operations.
 - They are checked under the memory and thread checkers.
 - Each sub-plan has a performance test: 100k-row tree and table scrolling, and typing in a 10k-line file, both within a frame budget on desktop.
 
