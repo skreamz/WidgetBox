@@ -19,17 +19,25 @@ namespace wb {
 // children; a hidden pane takes no space and drops its handle.
 //
 // Layout: each visible pane gets its main size (along the orientation) and the full cross size;
-// the handles, handleThickness() thick, sit between them. The main sizes always add up to the
-// room left after the handles (0 or more):
-// - A new pane starts at its preferred size; setSizes replaces every visible pane's size at the
-//   next layout (entry i for visible pane i; missing entries use the preferred size, extra ones
-//   are ignored, NaN and negative ones count as 0), scaled to fit (shared equally when all are 0).
-// - When the room changes (a resize, a pane shown, hidden, added or removed), the panes with
-//   layout().stretch > 0 absorb the change in proportion to their stretch. With none (or once
-//   they all reach their minimums), every pane scales in proportion to its size.
-// - No pane goes below its layout().minSize along the axis, unless the room is below the sum of
-//   the minimums: then every pane gets its minimum scaled down in proportion (0 with no room),
-//   never a negative size. maxSize is not applied.
+// the handles, handleThickness() thick, sit between them. Each pane has a desired size, kept
+// apart from the size it is laid out at:
+// - A new pane desires its preferred size. setSizes sets every visible pane's desired size at
+//   the next layout (entry i for visible pane i; missing entries use the preferred size, extra
+//   ones are ignored, NaN and negative ones count as 0), scaled to fit (shared equally when all
+//   are 0). A drag sets every visible pane's desired size to the size it is laid out at, with the
+//   two dragged panes at their new sizes.
+// - When the room changes (a resize, a pane shown, hidden, added or removed), the desired sizes
+//   change to fill it: the panes with layout().stretch > 0 absorb the change in proportion to
+//   their stretch (their desired size may go below their minimum, or below 0); with none, every
+//   pane scales in proportion to its desired size (with no room at all they are left as they
+//   were).
+// - The laid-out sizes are the desired sizes clamped to the minimums (layout().minSize along the
+//   axis): a pane below its minimum gets it, and the others give way in proportion to their
+//   size, none below its own minimum. When the room is below the sum of the minimums, every
+//   pane gets its minimum scaled down in proportion (0 with no room). No size is negative, and
+//   they add up to the room left after the handles. maxSize is not applied.
+// So shrinking the splitter below its minimums and growing it back gives the earlier sizes back.
+// A desired size is kept while its pane is hidden and forgotten when the pane is destroyed.
 // Its measure is the sum of the visible panes' preferred main sizes plus the handles, across the
 // largest preferred cross size.
 //
@@ -37,27 +45,34 @@ namespace wb {
 // handle thinner than 6), or a touch within 8 of the centre line (claimed over the panes), drags
 // that handle. It captures the pointer; the handle follows the pointer's travel from the press,
 // also outside the window. Only the two neighbouring panes change, each kept at its minimum or
-// more (when their two minimums do not fit in their sum, the handle does not move).
-// handleMoved(i) fires for each move that changed the sizes; sizesChanged fires when the drag
-// ends (release or cancel) with sizes different from where it began. A drag ends early, as if
-// released, when one of its two panes is removed or hidden or stops being next to the other;
-// a drag whose capture was dropped (the splitter hidden, disabled or moved to another window)
-// ends at the splitter's next layout, sizesChanged following that layout. Another pointer's
-// press on a handle during a drag is consumed without taking it over.
+// more (when their two minimums do not fit in their sum, the handle does not move). A handle
+// held at a minimum stays there until the pointer comes back to where the clamping began, also
+// when a layout moves the panes during the drag. handleMoved(i) fires for each move that
+// changed the sizes. A drag ends:
+// - on the release or a cancel, as it does when one of its two panes is removed or hidden or
+//   stops being next to the other (at the next event of its pointer); sizesChanged fires there
+//   when sizes() differs from where the drag began;
+// - at once when its capture is dropped (the splitter or an ancestor hidden or disabled, or
+//   moved to another window; Widget::captureDropped). sizesChanged then follows in afterLayout()
+//   after the next update.
+// Another pointer's press on a handle during a drag is consumed without taking it over.
 //
 // The cursor is ResizeH (ResizeV when vertical) over a handle and while dragging, Arrow
-// elsewhere on the splitter. The handle hovered or dragged last is painted with the animated
+// elsewhere on the splitter. The handle hovered or dragged is painted with the animated
 // "handle" part style (background over the whole handle, then a centred line borderWidth wide
-// in border); the others use the part's resting style for the splitter's state without Hovered
-// and Pressed. Keyboard resizing is deferred to Layer 2c.
+// in border); the others, and every handle while the pointer is elsewhere on the splitter, use
+// the part's resting style for the splitter's state without Hovered and Pressed (so a handle
+// does not fade out). Keyboard resizing is deferred to Layer 2c.
 class Splitter : public Widget {
 public:
     explicit Splitter(Orientation o = Orientation::Horizontal) : orientation_(o) {}
 
     Orientation orientation() const { return orientation_; }
-    // The visible panes' main sizes after the last layout (as a drag moves them).
+    // The visible panes' laid-out main sizes (clamped to their minimums), in child order, as of
+    // the last layout, or of the last drag move since then.
     std::vector<float> sizes() const { return sizes_; }
-    // Applied at the next layout, scaled to fit; sizesChanged follows that layout.
+    // Sets the visible panes' desired sizes at the next layout, scaled to fit; sizesChanged
+    // follows that layout (from afterLayout()).
     Splitter& setSizes(std::vector<float> sizes);
     // Default 6. Non-finite or negative values count as 0.
     Splitter& setHandleThickness(float t);
@@ -66,7 +81,9 @@ public:
     // During a drag: the index of the handle that moved (handle i lies between visible panes i
     // and i + 1).
     Signal<std::size_t> handleMoved;
-    // At the end of a drag that changed the sizes, and after a layout that applied setSizes.
+    // Once the desired sizes were set: after the layout that applied setSizes (from afterLayout(),
+    // even when sizes() did not change), and at the end of a drag that changed sizes() (see
+    // Dragging). Not for a resize or a minimum, which leave the desired sizes' proportions.
     Signal<> sizesChanged;
 
     Size measure(Size available) override;
@@ -81,12 +98,15 @@ protected:
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     std::span<const std::string_view> styleParts() const override;
     void afterLayout() override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
 
 private:
-    // A pane's remembered main size, kept while it is hidden. The pointer is only compared.
-    struct Want {
+    // A pane's desired main size. The pointer is only compared; the entry goes when the pane is
+    // destroyed.
+    struct Desired {
         const Widget* pane;
         float size;
+        ScopedConnection gone;
     };
     struct Drag {
         std::size_t handle = 0;
@@ -97,6 +117,7 @@ private:
         float start = 0;      // the pointer's main coordinate at the press (or the last rebase)
         float last = 0;       // the pointer's main coordinate at its last event
         float a0 = 0, b0 = 0; // the two panes' sizes then
+        float cur = 0;        // pane a's size now
         std::vector<float> begin;  // sizes() when the drag began
     };
 
@@ -110,14 +131,16 @@ private:
     // Ends the drag; emits sizesChanged when the sizes differ from where it began (user code).
     void endDrag();
     void setHover(std::size_t h);
-    float remembered(const Widget& pane) const;
-    void remember(const Widget& pane, float size);
+    Desired* desired(const Widget& pane);
+    void setDesired(Widget& pane, float size);
+    // Whether the handle painted with the animated part style shows its hover or drag now.
+    bool handleLit() const;
 
     Orientation orientation_;
     float thickness_ = 6;
     std::optional<std::vector<float>> pending_;  // setSizes, until the next layout
-    bool emitPending_ = false;                   // sizesChanged after the layout that applied it
-    std::vector<Want> want_;
+    bool emitPending_ = false;  // sizesChanged in afterLayout (setSizes applied, drag dropped)
+    std::vector<Desired> desired_;
     std::vector<float> sizes_;          // as of the last layout (and drag)
     std::vector<const Widget*> panes_;  // the visible panes of the last layout (compared only)
     std::vector<float> handles_;        // each handle's start, relative to bounds()

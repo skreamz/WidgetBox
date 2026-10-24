@@ -21,6 +21,8 @@ namespace {
 constexpr float kMouseHalf = 3;  // a handle thinner than 6 is still 6 wide for the mouse
 constexpr float kTouchHalf = 8;  // a touch within 8 of the centre line grabs the handle
 constexpr std::array<std::string_view, 1> kParts{"handle"};
+// A layout that moves a dragged pane by less than this (float remainders) does not rebase the drag.
+constexpr float kRebaseTolerance = 0.01f;
 
 float clean(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
@@ -84,19 +86,23 @@ Splitter& Splitter::setHandleThickness(float t) {
     return *this;
 }
 
-float Splitter::remembered(const Widget& pane) const {
-    for (const Want& w : want_)
-        if (w.pane == &pane) return w.size;
-    return -1;
+Splitter::Desired* Splitter::desired(const Widget& pane) {
+    for (Desired& d : desired_)
+        if (d.pane == &pane) return &d;
+    return nullptr;
 }
 
-void Splitter::remember(const Widget& pane, float size) {
-    for (Want& w : want_)
-        if (w.pane == &pane) {
-            w.size = size;
-            return;
-        }
-    want_.push_back({&pane, size});
+void Splitter::setDesired(Widget& pane, float size) {
+    if (Desired* d = desired(pane)) {
+        d->size = size;
+        return;
+    }
+    // Forgotten when the pane is destroyed (removed, or torn down with the window), so a new pane
+    // can never inherit it. Children are destroyed before this splitter is.
+    const Widget* key = &pane;
+    desired_.push_back({key, size, pane.destroyed.connect([this, key] {
+                            std::erase_if(desired_, [&](const Desired& d) { return d.pane == key; });
+                        })});
 }
 
 Size Splitter::measure(Size available) {
@@ -129,12 +135,7 @@ void Splitter::arrange(Rect r) {
     const std::size_t n = panes.size();
     const float room = std::max(0.f, (horizontal ? r.w : r.h) - thickness_ * static_cast<float>(n > 1 ? n - 1 : 0));
 
-    // Forget panes that are no longer children (compared, never dereferenced).
-    std::erase_if(want_, [&](const Want& w) {
-        return std::none_of(children().begin(), children().end(), [&](const auto& c) { return c.get() == w.pane; });
-    });
-
-    std::vector<float> s(n), mins(n), stretch(n);
+    std::vector<float> d(n), mins(n), stretch(n);
     auto preferred = [&](Widget& c) {
         const Size p = detail::preferredSize(c, avail);
         return horizontal ? p.w : p.h;
@@ -144,35 +145,44 @@ void Splitter::arrange(Rect r) {
         mins[i] = clean(horizontal ? lp.minSize.w : lp.minSize.h);
         stretch[i] = clean(lp.stretch);
     }
+
+    // The desired sizes, made to fill the room.
     if (pending_) {
         const std::vector<float>& want = *pending_;
-        for (std::size_t i = 0; i < n; ++i) s[i] = i < want.size() ? clean(want[i]) : clean(preferred(*panes[i]));
-        const float total = sum(s);
-        for (float& v : s) v = total > 0 ? v * room / total : room / static_cast<float>(n);
+        for (std::size_t i = 0; i < n; ++i) d[i] = i < want.size() ? clean(want[i]) : clean(preferred(*panes[i]));
+        const float total = sum(d);
+        for (float& v : d) v = total > 0 ? v * room / total : room / static_cast<float>(n);
         pending_.reset();
         emitPending_ = true;
         requestAfterLayout();  // sizesChanged runs user code: after the layout pass
-    } else {
+    } else if (n > 0) {
         for (std::size_t i = 0; i < n; ++i) {
-            const float w = remembered(*panes[i]);
-            s[i] = w >= 0 ? w : clean(preferred(*panes[i]));
+            const Desired* w = desired(*panes[i]);
+            d[i] = w ? w->size : clean(preferred(*panes[i]));
+        }
+        const float delta = room - sum(d);
+        const float weights = sum(stretch);
+        if (delta != 0 && weights > 0) {
+            // Unclamped: a resize that comes back restores them exactly.
+            for (std::size_t i = 0; i < n; ++i) d[i] += delta * stretch[i] / weights;
+        } else if (delta != 0 && room > 0) {
+            // In proportion; with no room the proportions are kept as they were.
+            for (float& v : d) v = std::max(0.f, v);
+            const float total = sum(d);
+            for (float& v : d) v = total > 0 ? v * room / total : room / static_cast<float>(n);
         }
     }
+    for (std::size_t i = 0; i < n; ++i) setDesired(*panes[i], d[i]);
 
+    // The laid-out sizes: the desired ones clamped to the minimums.
+    std::vector<float> s(n);
     const float minTotal = sum(mins);
     if (n > 0 && minTotal >= room) {
         // No room for the minimums: each gets its minimum scaled down (0 with no room).
         for (std::size_t i = 0; i < n; ++i) s[i] = minTotal > 0 ? mins[i] * room / minTotal : 0.f;
     } else if (n > 0) {
-        for (std::size_t i = 0; i < n; ++i) s[i] = std::max(s[i], mins[i]);
-        float delta = room - sum(s);
-        if (delta != 0) {
-            std::vector<char> stretchy(n), all(n, 1);
-            bool any = false;
-            for (std::size_t i = 0; i < n; ++i) any |= (stretchy[i] = stretch[i] > 0) != 0;
-            if (any) delta = spread(s, mins, &stretch, stretchy, delta);
-            if (delta != 0) delta = spread(s, mins, nullptr, all, delta);
-        }
+        for (std::size_t i = 0; i < n; ++i) s[i] = std::max(d[i], mins[i]);
+        if (const float delta = room - sum(s); delta != 0) spread(s, mins, nullptr, std::vector<char>(n, 1), delta);
         // Rounding: the largest pane takes the remainder.
         const float rest = room - sum(s);
         if (rest != 0) {
@@ -192,39 +202,50 @@ void Splitter::arrange(Rect r) {
         const Rect pr = horizontal ? Rect{r.x + at, r.y, s[i], r.h} : Rect{r.x, r.y + at, r.w, s[i]};
         panes[i]->arrangeCached(pr);
         at += s[i];
-        remember(*panes[i], s[i]);
     }
 
-    // A live drag whose panes the layout resized follows from the pointer's last position.
+    // A live drag whose panes this layout moved goes on from the pointer's last position, keeping
+    // how far the pointer is past the handle (a handle held at a minimum stays held). Changes
+    // below kRebaseTolerance (float remainders) leave the drag as it is.
     if (drag_) {
-        // (When other panes came or went, the two dragged ones may still be neighbours, at a new
-        // index: the drag goes on from there.)
         const bool samePanes = panes_.size() == n && sizes_.size() == n &&
                                std::equal(panes_.begin(), panes_.end(), panes.begin());
         for (std::size_t k = 0; k + 1 < n; ++k) {
             if (panes[k] != drag_->a || panes[k + 1] != drag_->b) continue;
             const std::size_t h = drag_->handle;
-            if (!samePanes || h != k || sizes_[h] != s[h] || sizes_[h + 1] != s[h + 1]) {
-                drag_->handle = k;
-                drag_->a0 = s[k];
+            const bool moved = !samePanes || h != k || std::abs(sizes_[h] - s[h]) > kRebaseTolerance ||
+                               std::abs(sizes_[h + 1] - s[h + 1]) > kRebaseTolerance;
+            drag_->handle = k;
+            if (moved) {
+                const float overshoot = drag_->a0 + (drag_->last - drag_->start) - drag_->cur;
+                drag_->a0 = drag_->cur = s[k];
                 drag_->b0 = s[k + 1];
-                drag_->start = drag_->last;
+                drag_->start = drag_->last - overshoot;
             }
             break;
         }
-        // A drag whose capture was dropped (hidden, disabled, moved away) ends after this layout.
-        if (!(state() & Pressed)) requestAfterLayout();
     }
     panes_.assign(panes.begin(), panes.end());
     sizes_ = std::move(s);
 }
 
 void Splitter::afterLayout() {
-    if (drag_ && !(state() & Pressed)) endDrag();
     if (emitPending_) {
         emitPending_ = false;
         sizesChanged.emit();
     }
+}
+
+void Splitter::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!drag_ || drag_->type != type || drag_->id != pointerId) return;
+    // No user code here: sizesChanged follows in afterLayout().
+    if (drag_->begin != sizes_) {
+        emitPending_ = true;
+        requestAfterLayout();
+    }
+    drag_.reset();
+    invalidatePaint();
+    refreshCursor();
 }
 
 Rect Splitter::handleRect(std::size_t i) const {
@@ -263,10 +284,11 @@ std::size_t Splitter::handleAt(Vec2 p, PointerType type) const {
 bool Splitter::claimsPointerAt(Vec2 p, PointerType type) const { return handleAt(p, type) != npos; }
 
 PlatformBackend::Cursor Splitter::cursor() const {
-    const bool over = drag_ || ((state() & Hovered) && hover_ != npos);
-    if (!over) return PlatformBackend::Cursor::Arrow;
+    if (!handleLit()) return PlatformBackend::Cursor::Arrow;
     return orientation_ == Orientation::Horizontal ? PlatformBackend::Cursor::ResizeH : PlatformBackend::Cursor::ResizeV;
 }
+
+bool Splitter::handleLit() const { return drag_ || ((state() & Hovered) && hover_ != npos); }
 
 void Splitter::setHover(std::size_t h) {
     if (h != npos) active_ = h;
@@ -318,8 +340,9 @@ bool Splitter::handleEvent(const Event& e) {
             first.pointerId = drag_->id;
             if (holdsCapture(first)) return true;
         }
-        // A drag whose capture was dropped and that no layout has ended yet ends now. Its
-        // sizesChanged handler may change the tree (removals wait): look for the handle again.
+        // Defensive: a drag of this pointer whose end was never seen ends first (a dropped
+        // capture ends it in captureDropped, a taken one with a Cancel). Its sizesChanged handler
+        // may change the tree (removals wait): look for the handle again.
         if (drag_) {
             endDrag();
             if (removalPendingFor(*this)) return true;
@@ -335,6 +358,7 @@ bool Splitter::handleEvent(const Event& e) {
         d.start = d.last = mainOf(p->pos);
         d.a0 = sizes_[h];
         d.b0 = sizes_[h + 1];
+        d.cur = d.a0;
         d.begin = sizes_;
         drag_ = std::move(d);
         setHover(h);
@@ -376,8 +400,11 @@ bool Splitter::handleEvent(const Event& e) {
         if (na == sizes_[h] && nb == sizes_[h + 1]) return true;
         sizes_[h] = na;
         sizes_[h + 1] = nb;
-        remember(*a, na);
-        remember(*b, nb);
+        drag_->cur = na;
+        // The drag sets every visible pane's desired size to what it shows now.
+        for (const auto& c : children())
+            for (std::size_t i = 0; i < panes_.size() && i < sizes_.size(); ++i)
+                if (panes_[i] == c.get()) setDesired(*c, sizes_[i]);
         invalidateLayout();
         invalidatePaint();
         handleMoved.emit(h);
@@ -400,7 +427,7 @@ void Splitter::paintContent(Painter& p) {
     const std::uint8_t restState = state() & static_cast<std::uint8_t>(~(Hovered | Pressed));
     const Style rest = theme().resolve(typeName(), tag(), restState, kParts[0]);
     for (std::size_t i = 0; i < handles_.size(); ++i) {
-        const Style& st = i == active_ ? partStyle(0) : rest;
+        const Style& st = i == active_ && handleLit() ? partStyle(0) : rest;
         const Rect hr = handleRect(i);
         if (st.background.a != 0) p.fillRoundedRect(hr, st.radius, st.background);
         const float lw = clean(st.borderWidth);

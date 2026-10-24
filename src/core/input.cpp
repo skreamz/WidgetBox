@@ -179,11 +179,16 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     if (silent && within(tooltip_, w)) tooltip_ = nullptr;
     if (within(tooltipSource_, w)) hideTooltip();
     if (within(hover_, w)) setHover(nullptr, {});  // clears the owner too
+    std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
+        if (!silent) dropped.emplace_back(lost, c.pointer);
     }
+    // No user code: captureDropped may only record state (the silent path skips it, since the
+    // widget may be partly destroyed).
+    for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
     // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
     // disabled open popup can still be dismissed.
     auto gone = [&](const Widget* p) {

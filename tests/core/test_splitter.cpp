@@ -589,3 +589,222 @@ TEST_CASE("setHandleThickness changes the gap and ignores bad values") {
     drag(f.ctx, f.win, {x + 2, 50}, {x + 22, 50});
     CHECK(near(f.sp.sizes()[0], x + 20));
 }
+
+// Fix round 1.
+
+TEST_CASE("shrinking a splitter below its minimums and growing it back restores the proportions") {
+    Fixture f;
+    auto p = f.panes(2);
+    p[0]->layout().minSize.w = 50;
+    p[1]->layout().minSize.w = 50;
+    f.sp.setSizes({100, 200});
+    f.ctx.update(0);
+    f.win.resize({56, 100});
+    f.ctx.update(0);
+    CHECK(f.sp.sizes() == std::vector<float>{25, 25});  // the minimums, scaled down
+    f.win.resize({3, 100});
+    f.ctx.update(0);
+    CHECK(f.sp.sizes() == std::vector<float>{0, 0});
+    f.win.resize({306, 100});
+    f.ctx.update(0);
+    auto s = f.sp.sizes();
+    REQUIRE(s.size() == 2);
+    CHECK(s[0] == doctest::Approx(100));
+    CHECK(s[1] == doctest::Approx(200));
+    // Partly clamped (a minimum holds one pane), then back.
+    p[0]->layout().minSize.w = 150;
+    f.ctx.update(0);
+    CHECK(f.sp.sizes() == std::vector<float>{150, 150});
+    p[0]->layout().minSize.w = 50;
+    f.ctx.update(0);
+    s = f.sp.sizes();
+    CHECK(s[0] == doctest::Approx(100));
+    CHECK(s[1] == doctest::Approx(200));
+    // With a stretch pane too.
+    p[1]->layout().stretch = 1;
+    f.win.resize({106, 100});
+    f.ctx.update(0);
+    CHECK(f.sp.sizes() == std::vector<float>{50, 50});
+    f.win.resize({306, 100});
+    f.ctx.update(0);
+    s = f.sp.sizes();
+    CHECK(s[0] == doctest::Approx(100));
+    CHECK(s[1] == doctest::Approx(200));
+}
+
+TEST_CASE("a drag held at a minimum keeps its overshoot when the layout moves the panes") {
+    Fixture f;
+    auto p = f.panes(2);
+    p[0]->layout().minSize.w = 50;
+    f.sp.setSizes({100, 200});
+    f.ctx.update(0);
+    pointer(f.ctx, f.win, PointerAction::Down, {103, 50});
+    pointer(f.ctx, f.win, PointerAction::Move, {0, 50});  // 53 past the minimum
+    CHECK(f.sp.sizes() == std::vector<float>{50, 250});
+    f.win.resize({206, 100});  // pane 1 shrinks, pane 0 stays at its minimum
+    f.ctx.update(0);
+    CHECK(f.sp.sizes() == std::vector<float>{50, 150});
+    // Coming back part of the way leaves the handle where it is.
+    pointer(f.ctx, f.win, PointerAction::Move, {40, 50});
+    CHECK(f.sp.sizes() == std::vector<float>{50, 150});
+    // It moves only once the pointer passes the point where the clamping began.
+    pointer(f.ctx, f.win, PointerAction::Move, {63, 50});
+    CHECK(f.sp.sizes() == std::vector<float>{60, 140});
+    pointer(f.ctx, f.win, PointerAction::Up, {63, 50});
+}
+
+TEST_CASE("a drag held at a minimum at fractional sizes does not move until the pointer returns") {
+    // Many fractional widths and minimums, so that the layout's float remainders vary.
+    int checked = 0;
+    for (int k = 0; k < 40; ++k) {
+        CAPTURE(k);
+        Fixture f(301.3f + 7.77f * static_cast<float>(k));
+        f.ctx.setUserScale(1.25f);
+        auto p = f.panes(3);
+        const float minA = 10.1f + 1.37f * static_cast<float>(k);
+        p[0]->layout().minSize.w = minA;
+        f.sp.setSizes({1.1f, 1.7f, 0.9f});
+        f.ctx.update(0);
+        const float a = f.sp.sizes()[0];
+        REQUIRE(a > minA + 5);
+        const float h = a + 3;  // the handle's centre, layout units
+        auto move = [&](float x) { pointer(f.ctx, f.win, PointerAction::Move, {x * 1.25f, 50}); };
+        pointer(f.ctx, f.win, PointerAction::Down, {h * 1.25f, 50});
+        move(h - (a - minA) - 40);  // 40 past the minimum
+        CHECK(f.sp.sizes()[0] == doctest::Approx(minA));
+        // Back in steps that stay 1 or more past the minimum, with a layout between each.
+        for (float back = 39; back >= 1; back -= 3.7f) {
+            f.sp.invalidateLayout();
+            f.ctx.update(0);
+            move(h - (a - minA) - back);
+            CHECK(f.sp.sizes()[0] == doctest::Approx(minA));
+            ++checked;
+        }
+        move(h - (a - minA) + 5);
+        CHECK(f.sp.sizes()[0] == doctest::Approx(minA + 5).epsilon(1e-4));
+        pointer(f.ctx, f.win, PointerAction::Up, {0, 50});
+    }
+    CHECK(checked > 0);
+}
+
+TEST_CASE("a pointer in the gap beside a non-hit-test-visible pane clears the handle hover and press styles") {
+    Fixture f;
+    auto p = f.panes(2);
+    p[1]->setHitTestVisible(false);
+    f.sp.setSizes({100, 200});
+    f.ctx.update(0);
+    const wb::Theme& th = f.ctx.theme();
+    const wb::Color hover = th.resolve("Splitter", "", wb::Hovered, "handle").background;
+    const wb::Color pressed = th.resolve("Splitter", "", wb::Hovered | wb::Pressed, "handle").background;
+    auto count = [&](wb::Color c) {
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        int n = 0;
+        for (const auto& v : dl.vertices) n += v.color == c.packABGR();
+        return n;
+    };
+    pointer(f.ctx, f.win, PointerAction::Move, {103, 50});
+    f.ctx.update(1);
+    CHECK(count(hover) > 0);
+    pointer(f.ctx, f.win, PointerAction::Move, {200, 50});  // the gap: still the splitter
+    f.ctx.update(1);
+    CHECK(count(hover) == 0);
+    pointer(f.ctx, f.win, PointerAction::Down, {200, 50});
+    f.ctx.update(1);
+    CHECK(count(pressed) == 0);
+    CHECK(count(hover) == 0);
+    pointer(f.ctx, f.win, PointerAction::Up, {200, 50});
+}
+
+TEST_CASE("disabling or hiding a splitter mid-drag ends the drag at once") {
+    for (bool disable : {true, false}) {
+        CAPTURE(disable);
+        Fixture f;
+        auto& col = f.win.root().add<wb::Column>();
+        f.sp.layout().stretch = 1;
+        f.panes(2);
+        CHECK(f.sp.moveTo(col));
+        f.sp.setSizes({100, 200});
+        f.ctx.update(0);
+        int changed = 0;
+        f.sp.sizesChanged.connect([&] { ++changed; });
+        pointer(f.ctx, f.win, PointerAction::Down, {103, 50});
+        pointer(f.ctx, f.win, PointerAction::Move, {123, 50});
+        CHECK(f.plat.cursor == Cursor::ResizeH);
+        // Through an ancestor.
+        if (disable) col.setEnabled(false);
+        else col.setVisible(false);
+        CHECK(f.plat.cursor == Cursor::Arrow);
+        CHECK(f.sp.cursor() == Cursor::Arrow);
+        CHECK(changed == 0);  // no user code inside setEnabled / setVisible
+        f.ctx.update(0);
+        CHECK(changed == 1);  // from afterLayout, with no relayout needed
+        CHECK(f.sp.sizes() == std::vector<float>{120, 180});
+        f.ctx.update(0);
+        CHECK(changed == 1);
+        if (disable) col.setEnabled(true);
+        else col.setVisible(true);
+        f.ctx.update(0);
+        drag(f.ctx, f.win, {123, 50}, {133, 50});
+        CHECK(f.sp.sizes() == std::vector<float>{130, 170});
+        CHECK(changed == 2);
+    }
+}
+
+TEST_CASE("a second pointer pressing a gap does not delay the end of a drag that lost its capture") {
+    Fixture f;
+    auto p = f.panes(2);
+    p[1]->setHitTestVisible(false);
+    f.sp.setSizes({100, 200});
+    f.ctx.update(0);
+    int changed = 0;
+    f.sp.sizesChanged.connect([&] { ++changed; });
+    pointer(f.ctx, f.win, PointerAction::Down, {103, 50});
+    pointer(f.ctx, f.win, PointerAction::Move, {123, 50});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, {250, 50}, 0, 7});
+    f.ctx.update(0);
+    f.sp.setEnabled(false);
+    f.sp.setEnabled(true);
+    f.ctx.update(0);
+    CHECK(changed == 1);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, {250, 50}, 0, 7});
+    f.ctx.update(0);
+    CHECK(changed == 1);
+}
+
+TEST_CASE("a second touch on a handle during a touch drag is ignored") {
+    Fixture f(312);
+    f.panes(3);
+    f.sp.setSizes({100, 100, 100});
+    f.ctx.update(0);
+    auto touch = [&](PointerAction a, wb::Vec2 pos, std::uint64_t id) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, PointerType::Touch, pos, 0, id});
+        f.ctx.update(0);
+    };
+    std::vector<std::size_t> moved;
+    f.sp.handleMoved.connect([&](std::size_t i) { moved.push_back(i); });
+    touch(PointerAction::Down, {103, 50}, 0);
+    touch(PointerAction::Move, {113, 50}, 0);
+    touch(PointerAction::Down, {209, 50}, 1);  // handle 1
+    touch(PointerAction::Move, {259, 50}, 1);
+    touch(PointerAction::Move, {123, 50}, 0);
+    touch(PointerAction::Up, {259, 50}, 1);
+    touch(PointerAction::Move, {133, 50}, 0);
+    touch(PointerAction::Up, {133, 50}, 0);
+    CHECK(f.sp.sizes() == std::vector<float>{130, 70, 100});
+    CHECK(moved == std::vector<std::size_t>{0, 0, 0});
+}
+
+TEST_CASE("a pane added after another was removed starts at its own preferred size") {
+    Fixture f;
+    auto p = f.panes(2);
+    p[1]->layout().stretch = 1;
+    f.sp.setSizes({100, 200});
+    f.ctx.update(0);
+    p[0]->remove();
+    f.ctx.update(0);
+    auto& fresh = f.sp.insert<Leaf>(0);
+    fresh.size = {40, 10};
+    f.ctx.update(0);
+    // The new pane keeps its preferred 40; the stretch pane gives way.
+    CHECK(f.sp.sizes() == std::vector<float>{40, 260});
+}

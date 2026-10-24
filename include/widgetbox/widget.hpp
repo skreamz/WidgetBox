@@ -368,6 +368,13 @@ protected:
     // an unchecked Radio skips Tab while an enabled, visible sibling is checked, and menu bar
     // titles always skip it. It must run no user code and must not throw.
     virtual bool skipsTab() const { return false; }
+    // Called when the window drops a live pointer capture this widget holds because it (or an
+    // ancestor) was hidden, disabled, moved to another window or is being removed: the pointer's
+    // rest of the gesture (its Moves, its release) is ignored, and no Cancel is delivered.
+    // holdsCapture() is already false for it. It must run no user code and must not throw (it
+    // runs inside setVisible, setEnabled and moveTo); a widget that owes a signal requests
+    // afterLayout().
+    virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
     // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
     // False outside a context.
     bool removalPendingFor(const Widget& w) const;
