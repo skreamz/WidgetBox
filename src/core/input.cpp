@@ -5,6 +5,7 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
@@ -192,9 +193,11 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // A purged popup is closed (isOpen() means "on the stack") and hidden, so showing an
     // ancestor again does not bring it back. No user code runs: `closed` is not emitted. The
     // silent (destructor) path writes nothing, since the popup may be partly destroyed.
+    std::vector<const Popup*> purged;  // non-silent only
     std::erase_if(popups_, [&](Popup* p) {
         if (!gone(p)) return false;
         if (!silent) {
+            purged.push_back(p);
             p->open_ = false;
             if (p->visible_) {
                 p->visible_ = false;
@@ -204,6 +207,16 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         return true;
     });
     std::erase_if(autoClose_, gone);
+    // Hiding an owner closes every open popup it owns, in turn, wherever it is anchored: after
+    // the next layout, as an auto-close (no user code runs here).
+    if (!purged.empty()) {
+        for (Popup* p : popups_)
+            for (const Popup* o = p->owner_; o; o = o->owner_)
+                if (std::find(purged.begin(), purged.end(), o) != purged.end()) {
+                    markAutoClose(*p);
+                    break;
+                }
+    }
     // A destroyed widget's afterLayout() request goes with it. A hidden or disabled one keeps it.
     if (silent) std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
     if (within(focused_, w)) {
@@ -252,7 +265,7 @@ void Window::routePointer(const PointerEvent& e) {
             if (old) refreshPressed(*old);
         }
         // Light dismiss: a press outside the topmost dismissible popup's chain closes the chain.
-        if (const Dismiss d = popupDismissedAt(e.pos); d.root) {
+        if (const Dismiss d = popupDismissedAt(e.pos, e.type); d.root) {
             if (!d.route) {
                 // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
                 captures_.push_back({key, nullptr, bit, false});

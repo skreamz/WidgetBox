@@ -12,6 +12,7 @@
 
 #include "layout_detail.hpp"
 #include "overlay.hpp"
+#include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -123,7 +124,9 @@ Popup& Popup::setMatchAnchorWidth(bool m) {
 
 Popup& Popup::open(Widget& anchor, Placement p) { return openWith(anchor, p, std::nullopt); }
 
-Popup& Popup::openAt(Widget& anchor, Vec2 windowPoint) { return openWith(anchor, placement_, windowPoint); }
+Popup& Popup::openAt(Widget& anchor, Vec2 windowPoint) {
+    return openWith(anchor, placement_, windowPoint);
+}
 
 Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point) {
     Window* win = window();
@@ -153,6 +156,8 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point) {
     placement_ = p;
     point_ = point;
     open_ = true;
+    // Opening again cancels an auto-close queued since the last layout (a hidden owner's).
+    std::erase(win->autoClose_, this);
     ++openGeneration_;
     win->raisePopup(*this);
     setVisible(true);
@@ -169,7 +174,9 @@ bool ownedBy(const Popup* p, const Popup& q) {
 }
 }  // namespace
 
-void Popup::close() {
+void Popup::close() { closeChain(true); }
+
+void Popup::closeChain(bool returnFocus) {
     if (!isOpen()) return;
     Window* win = window();
     // The handlers below may remove this popup or its anchor: keep both alive until we return.
@@ -179,15 +186,27 @@ void Popup::close() {
     bool focusInside = false;
     for (const Widget* f = win ? win->focusedWidget() : nullptr; f && !focusInside; f = f->parent())
         if (auto* fp = dynamic_cast<const Popup*>(f)) focusInside = ownedBy(fp, *this);
-    // The open popups this one owns, topmost first; each closes its own first (innermost first).
+    // Every open popup this one owns, in turn (also through a closed or hidden owner between
+    // them), deepest first; ties topmost first. They return no focus: only this one does.
     // Removals are deferred by the guard, so every entry stays alive.
     if (win) {
-        std::vector<Popup*> owned;
-        for (auto it = win->popups_.rbegin(); it != win->popups_.rend(); ++it)
-            if ((*it)->owner_ == this) owned.push_back(*it);
-        for (Popup* o : owned) o->close();
-        // A closed handler closed this popup already.
-        if (!isOpen()) return;
+        std::vector<std::pair<int, Popup*>> owned;
+        for (auto it = win->popups_.rbegin(); it != win->popups_.rend(); ++it) {
+            int depth = 0;
+            for (const Popup* o = (*it)->owner_; o; o = o->owner_) {
+                ++depth;
+                if (o == this) {
+                    owned.emplace_back(depth, *it);
+                    break;
+                }
+            }
+        }
+        std::stable_sort(owned.begin(), owned.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        const std::uint64_t before = openGeneration_;
+        for (const auto& o : owned) o.second->closeChain(false);
+        // A closed handler closed this popup already, or re-opened it (the re-open stands).
+        if (!isOpen() || openGeneration_ != before) return;
     }
     open_ = false;
     const std::uint64_t generation = openGeneration_;
@@ -196,16 +215,18 @@ void Popup::close() {
     // re-opening) already emitted closed.
     if (open_ || openGeneration_ != generation) return;
     closed.emit();
-    if (focusInside && !open_)
+    if (returnFocus && focusInside && !open_)
         if (Widget* target = focusReturnTarget()) target->focus();
 }
 
 Popup& Popup::setOwner(Popup* owner) {
-    if (owner == owner_) return *this;
     if (owner) {
-        if (ownedBy(owner, *this)) throw std::logic_error("wb::Popup: an owner must not be owned by this popup");
-        if (owner->window() != window()) throw std::logic_error("wb::Popup: the owner must be in the popup's window");
+        if (ownedBy(owner, *this))
+            throw std::logic_error("wb::Popup: an owner must not be owned by this popup");
+        if (owner->window() != window())
+            throw std::logic_error("wb::Popup: the owner must be in the popup's window");
     }
+    if (owner == owner_) return *this;
     owner_ = owner;
     ownerGone_.disconnect();
     if (owner) {
@@ -358,7 +379,7 @@ Popup* Window::topDismissiblePopup() const {
     return nullptr;
 }
 
-Window::Dismiss Window::popupDismissedAt(Vec2 pos) const {
+Window::Dismiss Window::popupDismissedAt(Vec2 pos, PointerType type) const {
     Popup* top = nullptr;
     for (auto it = popups_.rbegin(); it != popups_.rend() && !top; ++it) {
         Popup* p = *it;
@@ -367,16 +388,25 @@ Window::Dismiss Window::popupDismissedAt(Vec2 pos) const {
         else if (p->hitTestVisible() && p->visibleBounds().contains(pos)) return {};  // a popup above it
     }
     if (!top) return {};
-    // The chain's root: the outermost open popup of this window reached through owners.
+    // The chain's root: the outermost open dismissible popup of this window reached through
+    // owners. A closed owner between them does not break the chain; a non-dismissible open owner
+    // ends it (light dismiss never closes one).
     auto rootOf = [this](Popup* p) {
-        while (p->owner() && p->owner()->isOpen() && p->owner()->window() == this) p = p->owner();
-        return p;
+        Popup* root = p;
+        for (Popup* o = p->owner(); o && o->window() == this; o = o->owner()) {
+            if (!o->isOpen()) continue;
+            if (!o->dismissible()) break;
+            root = o;
+        }
+        return root;
     };
     Popup* root = rootOf(top);
+    // What is actually under the pointer, for the pass-through widgets.
+    const Widget* hit = hitTest(pos, type);
     for (Popup* p : popups_) {
         if (!p->isOpen() || rootOf(p) != root) continue;
         if (p->visibleBounds().contains(pos)) return {};
-        if (const Widget* pass = p->passThrough(); pass && pass->visibleBounds().contains(pos)) return {};
+        if (const Widget* pass = p->passThrough(); pass && detail::within(hit, *pass)) return {};
     }
     return {root, false};
 }

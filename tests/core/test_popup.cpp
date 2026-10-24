@@ -811,7 +811,7 @@ struct Chain {
     std::vector<std::string> log;
     int outsideClicks = 0, itemClicks = 0;
     Chain()
-        : anchor(place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30)),
+        : anchor(place(s.canvas.add<wb::Button>("anchor"), 10, 10, 50, 30)),
           outside(place(s.canvas.add<wb::Button>("out"), 150, 150, 190, 190)),
           root(s.w.overlay().add<wb::Popup>()),
           item(root.add<wb::Button>("item")),
@@ -968,7 +968,7 @@ TEST_CASE("closing an owner closes its owned popups") {
     CHECK_FALSE(c.owned.isOpen());
     CHECK_FALSE(c.root.isOpen());
     CHECK(c.log == std::vector<std::string>{"inner", "owned", "root"});
-    CHECK(c.s.w.focusedWidget() == nullptr);  // the root's anchor is not focusable
+    CHECK(c.anchor.hasFocus());
     // An owned popup closing leaves its owner open.
     c.log.clear();
     c.root.open(c.anchor);
@@ -1091,4 +1091,181 @@ TEST_CASE("close focuses focusReturnTarget, which defaults to the anchor") {
     inCustom.focus();
     custom.close();
     CHECK(s.w.focusedWidget() == nullptr);
+}
+
+// Fix round 1: hidden owners, cascades through closed owners, re-opens and focus during a
+// cascade, non-dismissible owners, covered pass-through widgets, points outside the window.
+
+TEST_CASE("openAt with a point outside the window clamps the popup into it") {
+    Setup s({200, 200});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    p.openAt(a, {500, -20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{140, 0, 60, 40});
+}
+
+TEST_CASE("setOwner with the same owner still checks the window") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& owner = w1.overlay().add<wb::Popup>();
+    auto& p = w1.overlay().add<wb::Popup>();
+    p.setOwner(&owner);
+    p.setOwner(&owner);
+    REQUIRE(owner.moveTo(w2.overlay()));
+    CHECK_THROWS_AS(p.setOwner(&owner), std::logic_error);
+}
+
+TEST_CASE("hiding an owner closes every popup it owns after the next layout") {
+    Chain c;
+    // Anchored outside the owner, so the anchor rule cannot close them.
+    c.owned.open(c.outside, wb::Placement::Above);
+    auto& inner = c.s.popup(20, 20);
+    inner.onClosed([&] { c.log.push_back("inner"); });
+    inner.setOwner(&c.owned);
+    inner.open(c.outside, wb::Placement::Left);
+    c.s.ctx.update(0);
+    REQUIRE(inner.isOpen());
+    c.root.setVisible(false);
+    CHECK_FALSE(c.root.isOpen());
+    CHECK(c.owned.isOpen());  // deferred to after layout
+    c.s.ctx.update(0);
+    CHECK_FALSE(c.owned.isOpen());
+    CHECK_FALSE(inner.isOpen());
+    CHECK(c.log == std::vector<std::string>{"inner", "owned"});
+
+    // An open() before the layout cancels the pending close.
+    c.log.clear();
+    c.root.open(c.anchor);
+    c.owned.open(c.outside, wb::Placement::Above);
+    c.s.ctx.update(0);
+    c.root.setVisible(false);
+    c.owned.open(c.outside, wb::Placement::Above);
+    c.s.ctx.update(0);
+    CHECK(c.owned.isOpen());
+    CHECK(c.log.empty());
+}
+
+TEST_CASE("a closed owner between them does not stop a cascade from the root") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& out = place(s.canvas.add<wb::Button>("out"), 150, 150, 190, 190);
+    std::vector<std::string> log;
+    auto& root = s.popup(40, 40);
+    auto& mid = s.popup(20, 20);
+    auto& leaf = s.popup(20, 20);
+    root.onClosed([&] { log.push_back("root"); });
+    mid.onClosed([&] { log.push_back("mid"); });
+    leaf.onClosed([&] { log.push_back("leaf"); });
+    mid.setOwner(&root);
+    leaf.setOwner(&mid);
+    root.open(a);
+    leaf.open(out, wb::Placement::Above);
+    s.ctx.update(0);
+    root.close();
+    CHECK_FALSE(leaf.isOpen());
+    CHECK(log == std::vector<std::string>{"leaf", "root"});
+    // A light dismiss reaches the root through the closed owner too.
+    log.clear();
+    root.open(a);
+    leaf.open(out, wb::Placement::Above);
+    s.ctx.update(0);
+    click(s.ctx, s.w, {190, 10});
+    CHECK_FALSE(root.isOpen());
+    CHECK_FALSE(leaf.isOpen());
+    CHECK(log == std::vector<std::string>{"leaf", "root"});
+}
+
+TEST_CASE("an owned popup's closed handler that re-opens the owner keeps it open") {
+    Chain c;
+    bool reopened = false;
+    c.owned.onClosed([&] {
+        if (!std::exchange(reopened, true)) c.root.open(c.outside, wb::Placement::Above);
+    });
+    c.root.close();
+    CHECK(reopened);
+    CHECK(c.root.isOpen());
+    CHECK(c.root.anchor() == &c.outside);
+    CHECK_FALSE(c.owned.isOpen());
+    CHECK(c.log == std::vector<std::string>{"owned"});
+}
+
+TEST_CASE("the close cascade moves focus only to the root's focus-return target") {
+    Chain c;
+    auto& deep = c.owned.add<wb::Button>("deep");
+    c.s.ctx.update(0);
+    std::vector<std::string> focusLog;
+    c.anchor.focused.connect([&] { focusLog.push_back("anchor"); });
+    c.item.focused.connect([&] { focusLog.push_back("item"); });
+    deep.focus();
+    REQUIRE(deep.hasFocus());
+    c.root.close();
+    CHECK(c.anchor.hasFocus());
+    CHECK(focusLog == std::vector<std::string>{"anchor"});
+    // Closing the owned popup alone returns focus to its own anchor, the item.
+    focusLog.clear();
+    c.root.open(c.anchor);
+    c.owned.open(c.item, wb::Placement::Right);
+    c.s.ctx.update(0);
+    deep.focus();
+    c.owned.close();
+    CHECK(c.item.hasFocus());
+    CHECK(focusLog == std::vector<std::string>{"item"});
+}
+
+TEST_CASE("light dismiss stops at a non-dismissible owner") {
+    SUBCASE("a non-dismissible root") {
+        Chain c;
+        c.root.setDismissible(false);
+        click(c.s.ctx, c.s.w, c.outside.bounds().center());
+        CHECK_FALSE(c.owned.isOpen());
+        CHECK(c.root.isOpen());
+        CHECK(c.log == std::vector<std::string>{"owned"});
+        CHECK(c.outsideClicks == 0);
+        // A non-dismissible popup still closes its owned popups when it is closed.
+        c.owned.open(c.item, wb::Placement::Right);
+        c.root.close();
+        CHECK(c.log == std::vector<std::string>{"owned", "owned", "root"});
+    }
+    SUBCASE("a non-dismissible middle") {
+        Chain c;
+        c.owned.setDismissible(false);
+        auto& leaf = c.s.popup(20, 20);
+        leaf.onClosed([&] { c.log.push_back("leaf"); });
+        leaf.setOwner(&c.owned);
+        leaf.open(*c.owned.children().front(), wb::Placement::Below);
+        c.s.ctx.update(0);
+        click(c.s.ctx, c.s.w, c.outside.bounds().center());
+        CHECK_FALSE(leaf.isOpen());
+        CHECK(c.owned.isOpen());
+        CHECK(c.root.isOpen());
+        CHECK(c.log == std::vector<std::string>{"leaf"});
+        // Escape closes the topmost dismissible popup, the root, and its chain with it.
+        key(c.s.ctx, c.s.w, wb::Key::Escape);
+        CHECK_FALSE(c.owned.isOpen());
+        CHECK_FALSE(c.root.isOpen());
+        CHECK(c.log == std::vector<std::string>{"leaf", "owned", "root"});
+    }
+}
+
+TEST_CASE("a Down on a widget covering part of the pass-through widget dismisses") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& bar = place(s.canvas.add<wb::Button>("bar"), 100, 150, 190, 190);
+    int barClicks = 0, coverClicks = 0;
+    bar.onClick([&] { ++barClicks; });
+    auto& cover = place(s.w.overlay().add<wb::Button>("cover"), 150, 150, 190, 190);
+    cover.onClick([&] { ++coverClicks; });
+    auto& p = s.popup(60, 60);
+    p.setPassThrough(&bar);
+    p.open(a);
+    s.ctx.update(0);
+    click(s.ctx, s.w, {120, 170});
+    CHECK(barClicks == 1);
+    CHECK(p.isOpen());
+    click(s.ctx, s.w, {170, 170});
+    CHECK_FALSE(p.isOpen());
+    CHECK(coverClicks == 0);
+    CHECK(barClicks == 1);
 }
