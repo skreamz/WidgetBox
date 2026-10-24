@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -28,6 +29,7 @@ using wb::PointerType;
 using wb::SelectionMode;
 using wb::ViewItem;
 using Ranges = std::vector<ItemSelection::Range>;
+using Currents = std::vector<std::optional<ItemKey>>;
 
 std::shared_ptr<wb::StringListModel> stringRows(std::size_t n) {
     std::vector<std::string> rows;
@@ -96,14 +98,15 @@ struct Fixture {
     std::shared_ptr<wb::StringListModel> model;
     Driver in{ctx, win};
     int selections = 0;
-    std::vector<ItemKey> currents, activations;
+    Currents currents;
+    std::vector<ItemKey> activations;
 
     explicit Fixture(std::size_t rows = 1000) : model(stringRows(rows)) {
         ctx.setAppleModifiers(false);
         list.setRowHeight(20);
         list.setModel(model);
         list.onSelectionChanged([this] { ++selections; })
-            .onCurrentChanged([this](ItemKey k) { currents.push_back(k); })
+            .onCurrentChanged([this](std::optional<ItemKey> k) { currents.push_back(k); })
             .onActivated([this](ItemKey k) { activations.push_back(k); });
         ctx.update(0);
     }
@@ -126,7 +129,7 @@ TEST_CASE("a click selects the row and makes it current") {
     CHECK(f.list.isSelected(2));
     CHECK_FALSE(f.list.isSelected(3));
     CHECK(f.selections == 1);
-    CHECK(f.currents == std::vector<ItemKey>{2});
+    CHECK(f.currents == Currents{2});
     CHECK(f.list.hasFocus());
     REQUIRE(f.list.itemAt(2));
     CHECK(f.list.itemAt(2)->selected());
@@ -190,7 +193,7 @@ TEST_CASE("in NoSelection mode clicks select nothing but move current") {
     CHECK(f.list.selection().empty());
     CHECK(f.list.current() == ItemKey{3});
     CHECK(f.selections == 0);
-    CHECK(f.currents == std::vector<ItemKey>{3});
+    CHECK(f.currents == Currents{3});
     f.in.click(row(4), kShift);
     f.in.click(row(5), kCtrl);
     CHECK(f.list.selection().empty());
@@ -213,7 +216,7 @@ TEST_CASE("setSelectionMode, setSelection and setCurrent keep the books") {
     CHECK(f.ranges() == Ranges{{1, 3}, {7, 7}});
     CHECK(f.selections == 1);
     CHECK(f.list.setCurrent(2));
-    CHECK(f.currents == std::vector<ItemKey>{2});
+    CHECK(f.currents == Currents{2});
     CHECK_FALSE(f.list.setCurrent(1000));
     CHECK(f.list.current() == ItemKey{2});
     // Single keeps one row: the current one when it is selected.
@@ -288,9 +291,15 @@ TEST_CASE("a touch tap selects on release and a pan selects nothing") {
     constexpr std::uint64_t finger = 7;
     f.in.pointer(PointerAction::Down, row(3), 0, {}, 1, PointerType::Touch, finger);
     CHECK(f.list.selection().empty());
+    CHECK_FALSE(f.list.hasFocus());
     f.in.pointer(PointerAction::Up, row(3), 0, {}, 0, PointerType::Touch, finger);
     CHECK(f.ranges() == Ranges{{3, 3}});
     CHECK(f.list.current() == ItemKey{3});
+    // The tap focuses the view, so the selection looks active (and no ring shows).
+    CHECK(f.list.hasFocus());
+    CHECK_FALSE(f.win.focusVisible());
+    REQUIRE(f.list.itemAt(3));
+    CHECK(f.list.itemAt(3)->tag().empty());
     // A pan: the content follows the finger, nothing is selected.
     f.in.pointer(PointerAction::Down, row(8), 0, {}, 1, PointerType::Touch, finger);
     f.in.pointer(PointerAction::Move, {50, 120}, 0, {}, 0, PointerType::Touch, finger);
@@ -342,7 +351,7 @@ TEST_CASE("Down and Up move the current row and select it") {
     f.in.key(Key::Up);
     CHECK(f.list.current() == ItemKey{1});
     CHECK(f.ranges() == Ranges{{1, 1}});
-    CHECK(f.currents == std::vector<ItemKey>{0, 1, 2, 1});
+    CHECK(f.currents == Currents{0, 1, 2, 1});
     f.in.key(Key::Space);
     CHECK(f.ranges() == Ranges{{1, 1}});
     f.list.clearSelection();
@@ -571,7 +580,7 @@ TEST_CASE("rows inserted above shift the selection and current") {
     CHECK(f.ranges() == Ranges{{6, 6}, {8, 8}});
     CHECK(f.list.current() == ItemKey{8});
     CHECK(f.selections == before + 1);
-    CHECK(f.currents == std::vector<ItemKey>{8});
+    CHECK(f.currents == Currents{8});
     // Below: nothing moves and nothing is emitted.
     f.model->insert(20, "later");
     CHECK(f.ranges() == Ranges{{6, 6}, {8, 8}});
@@ -596,7 +605,7 @@ TEST_CASE("rows removed under the current row move current to the next row") {
     f.model->remove(5);
     CHECK(f.list.current() == ItemKey{5});  // the row now at its index ("a6")
     CHECK(f.ranges() == Ranges{{5, 5}});
-    CHECK(f.currents == std::vector<ItemKey>{5});
+    CHECK(f.currents == Currents{5});
     f.ctx.update(0);
     REQUIRE(f.list.itemAt(5));
     CHECK(f.list.itemAt(5)->text() == "a6");
@@ -610,10 +619,12 @@ TEST_CASE("rows removed under the current row move current to the next row") {
     CHECK(f.list.setCurrent(996));
     f.model->remove(996);
     CHECK(f.list.current() == ItemKey{995});
-    // Every row: no current row.
+    // Every row: no current row, reported as nullopt.
+    f.currents.clear();
     f.model->remove(0, 1000);
     CHECK_FALSE(f.list.current());
     CHECK(f.list.selection().empty());
+    CHECK(f.currents == Currents{std::nullopt});
     // A reset clears the selection and the current row.
     f.model->setRows({"a", "b"});
     f.list.setCurrent(1);
@@ -622,9 +633,20 @@ TEST_CASE("rows removed under the current row move current to the next row") {
         s.add(0, 1);
         return s;
     }());
+    f.currents.clear();
     f.model->setRows({"c"});
     CHECK_FALSE(f.list.current());
     CHECK(f.list.selection().empty());
+    CHECK(f.currents == Currents{std::nullopt});
+    // Again with no current row: nothing to report.
+    f.model->setRows({"d"});
+    CHECK(f.currents.size() == 1);
+    // setModel(nullptr) clears it too.
+    f.list.setCurrent(0);
+    f.currents.clear();
+    f.list.setModel(nullptr);
+    CHECK_FALSE(f.list.current());
+    CHECK(f.currents == Currents{std::nullopt});
 }
 
 TEST_CASE("the current row shows the focus ring only while the view has focus and focus is visible") {
@@ -786,9 +808,102 @@ TEST_CASE("removing the view from an activated handler is safe") {
     SUBCASE("a model handler") {
         Fixture f;
         f.in.click(row(3));
-        f.list.onCurrentChanged([&](ItemKey) { f.list.remove(); });
+        f.list.onCurrentChanged([&](std::optional<ItemKey>) { f.list.remove(); });
         f.model->remove(3);
         f.ctx.update(0);
         CHECK(f.win.root().children().empty());
     }
+}
+
+TEST_CASE("the tap that stops a fling selects nothing") {
+    Fixture f;
+    constexpr std::uint64_t finger = 3;
+    auto touch = [&](PointerAction a, float y, double dt) {
+        wb::PointerEvent e{a, PointerType::Touch, {50, y}, 0, finger};
+        e.clicks = a == PointerAction::Down ? 1 : 0;
+        f.ctx.queueEvent(f.win.id(), e);
+        f.ctx.update(dt);
+    };
+    float y = 180;
+    touch(PointerAction::Down, y, 0.01);
+    for (int i = 0; i < 5; ++i) touch(PointerAction::Move, y -= 20, 0.01);
+    touch(PointerAction::Up, y, 0.01);
+    REQUIRE(f.list.flinging());
+    touch(PointerAction::Down, 50, 0.01);
+    CHECK_FALSE(f.list.flinging());
+    touch(PointerAction::Up, 50, 0.01);
+    CHECK(f.list.selection().empty());
+    CHECK_FALSE(f.list.current());
+    CHECK(f.selections == 0);
+    // The next tap selects.
+    touch(PointerAction::Down, 50, 0.01);
+    touch(PointerAction::Up, 50, 0.01);
+    CHECK(f.list.selection().count() == 1);
+}
+
+TEST_CASE("a right click in Single and NoSelection modes") {
+    Fixture f;
+    wb::Menu& cm = f.win.overlay().add<wb::Menu>();
+    cm.addAction("Open", [] {});
+    f.list.setContextMenu(&cm);
+    f.in.click(row(2));
+    f.in.click(row(4), {}, 2);  // Single: the unselected row becomes the selection
+    CHECK(cm.isOpen());
+    CHECK(f.ranges() == Ranges{{4, 4}});
+    CHECK(f.list.current() == ItemKey{4});
+    f.in.key(Key::Escape);
+    f.in.click(row(4), {}, 2);  // the selected row keeps it
+    CHECK(f.ranges() == Ranges{{4, 4}});
+    f.in.key(Key::Escape);
+    f.list.setSelectionMode(SelectionMode::NoSelection);
+    const int before = f.selections;
+    f.in.click(row(6), {}, 2);  // NoSelection: only the current row moves
+    CHECK(cm.isOpen());
+    CHECK(f.list.selection().empty());
+    CHECK(f.list.current() == ItemKey{6});
+    CHECK(f.selections == before);
+}
+
+TEST_CASE("Primary+Shift+arrow adds a range to the selection") {
+    Fixture f;
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.in.click(row(1));
+    f.in.click(row(5), kCtrl);  // anchor 5
+    f.in.key(Key::Down, {.shift = true, .ctrl = true});
+    f.in.key(Key::Down, {.shift = true, .ctrl = true});
+    CHECK(f.ranges() == Ranges{{1, 1}, {5, 7}});
+    CHECK(f.list.current() == ItemKey{7});
+    // Already covered: nothing changes and nothing is emitted.
+    const int before = f.selections;
+    f.in.key(Key::Up, {.shift = true, .ctrl = true});
+    CHECK(f.ranges() == Ranges{{1, 1}, {5, 7}});
+    CHECK(f.selections == before);
+}
+
+TEST_CASE("type-ahead keys within the timeout extend the prefix") {
+    Fixture f(0);
+    f.model->setRows({"bat", "bee", "bed", "cab"});
+    f.ctx.update(0);
+    f.list.focus();
+    f.in.key(Key::B);
+    CHECK(f.list.current() == ItemKey{0});
+    f.ctx.update(0.9);
+    f.in.key(Key::E);  // "be": still one prefix
+    CHECK(f.list.current() == ItemKey{1});
+    f.ctx.update(0.9);
+    f.in.key(Key::D);  // "bed"
+    CHECK(f.list.current() == ItemKey{2});
+    f.ctx.update(1.1);
+    f.in.key(Key::E);  // a new prefix "e": no row
+    CHECK(f.list.current() == ItemKey{2});
+}
+
+TEST_CASE("a Shift click with no anchor selects the clicked row") {
+    Fixture f;
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.in.click(row(4), kShift);
+    CHECK(f.ranges() == Ranges{{4, 4}});
+    CHECK(f.list.current() == ItemKey{4});
+    f.in.click(row(6), kShift);  // the click set the anchor
+    CHECK(f.ranges() == Ranges{{4, 6}});
 }

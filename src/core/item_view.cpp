@@ -642,7 +642,7 @@ void ItemView::syncRows() const {
 void ItemView::announce(bool selChanged, bool currentMoved) {
     syncRows();
     const std::optional<ItemKey> now = current();
-    const bool curChanged = now && (now != announcedCurrent_ || currentMoved);
+    const bool curChanged = now != announcedCurrent_ || (now && currentMoved);
     announcedCurrent_ = now;
     if (!selChanged && !curChanged) return;
     // Removals the handlers ask for wait until both signals ran.
@@ -656,24 +656,27 @@ void ItemView::announce(bool selChanged, bool currentMoved) {
     if (!curChanged) return;
     // A selectionChanged handler may have moved it (and announced it) already.
     const std::optional<ItemKey> after = current();
-    if (!after || (after != now && after == announcedCurrent_)) return;
+    if (after != now && after == announcedCurrent_) return;
     announcedCurrent_ = after;
-    currentChanged.emit(*after);
+    currentChanged.emit(after);
 }
 
 ItemView& ItemView::setSelectionMode(SelectionMode mode) {
-    const ItemSelection before = selection_;
     mode_ = mode;
+    bool changed = false;
+    const auto r = selection_.ranges();
     if (mode == SelectionMode::NoSelection) {
+        changed = !r.empty();
         selection_.clear();
-    } else if (mode == SelectionMode::Single && selection_.count() > 1) {
-        ItemKey keep = selection_.ranges().front().first;
+    } else if (mode == SelectionMode::Single && (r.size() > 1 || (r.size() == 1 && r[0].first != r[0].last))) {
+        ItemKey keep = r.front().first;
         if (const auto c = current(); c && selection_.contains(*c)) keep = *c;
         selection_.clear();
         selection_.add(keep, keep);
+        changed = true;
     }
     pending_.reset();
-    announce(selection_ != before);
+    announce(changed);
     return *this;
 }
 
@@ -721,23 +724,52 @@ bool ItemView::setCurrent(ItemKey key) {
     return true;
 }
 
-void ItemView::selectOnly(std::size_t index) {
-    const ItemKey k = keyAt(index);
-    selection_.clear();
-    selection_.add(k, k);
+bool ItemView::covers(ItemKey a, ItemKey b) const {
+    const auto r = selection_.ranges();
+    // The last range starting at or before a.
+    auto it = std::upper_bound(r.begin(), r.end(), a,
+                               [](ItemKey k, const ItemSelection::Range& x) { return k < x.first; });
+    if (it == r.begin()) return false;
+    --it;
+    return it->last >= b;
 }
 
-void ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
+bool ItemView::selectOnly(std::size_t index) {
+    const ItemKey k = keyAt(index);
+    const auto r = selection_.ranges();
+    if (r.size() == 1 && r[0].first == k && r[0].last == k) return false;
+    selection_.clear();
+    selection_.add(k, k);
+    return true;
+}
+
+bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
     if (a > b) std::swap(a, b);
-    if (!add) selection_.clear();
     if (keysAreIndices()) {
-        selection_.add(keyAt(a), keyAt(b));  // one range, O(log ranges)
-        return;
+        const ItemKey ka = keyAt(a), kb = keyAt(b);
+        if (add) {
+            if (covers(ka, kb)) return false;
+        } else {
+            const auto r = selection_.ranges();
+            if (r.size() == 1 && r[0].first == ka && r[0].last == kb) return false;
+            selection_.clear();
+        }
+        selection_.add(ka, kb);  // one range, O(log ranges)
+        return true;
     }
     std::vector<ItemKey> keys;
     keys.reserve(b - a + 1);
     for (std::size_t i = a; i <= b; ++i) keys.push_back(keyAt(i));
-    selection_.add(std::span<const ItemKey>(keys));  // sorted and merged, O(n log n)
+    if (add) {
+        const std::uint64_t n = selection_.count();
+        selection_.add(std::span<const ItemKey>(keys));  // sorted and merged, O(n log n)
+        return selection_.count() != n;
+    }
+    ItemSelection next;
+    next.add(std::span<const ItemKey>(keys));
+    if (next == selection_) return false;
+    selection_ = std::move(next);
+    return true;
 }
 
 bool ItemView::primaryHeld(const Modifiers& m) const {
@@ -749,46 +781,47 @@ bool ItemView::primaryHeld(const Modifiers& m) const {
 void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
     if (count_ == 0) return;
     index = std::min(index, count_ - 1);
-    const ItemSelection before = selection_;
+    bool changed = false;
     const bool multi = mode_ == SelectionMode::Multi;
     if (mode_ == SelectionMode::NoSelection) {
         anchor_ = index;
     } else if (multi && shift) {
         if (anchor_ >= count_) anchor_ = cur_ < count_ ? cur_ : index;
-        selectRows(anchor_, index, primary);
+        changed = selectRows(anchor_, index, primary);
     } else if (!(multi && primary)) {  // Primary moves the current row only (Multi)
-        selectOnly(index);
+        changed = selectOnly(index);
         anchor_ = index;
     }
     cur_ = index;
     scrollToIndex(index);
-    announce(selection_ != before);
+    announce(changed);
 }
 
 void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
-    const ItemSelection before = selection_;
+    bool changed = false;
     const bool primary = primaryHeld(e.mods);
     switch (mode_) {
     case SelectionMode::NoSelection: anchor_ = index; break;
     case SelectionMode::Single:
-        selectOnly(index);
+        changed = selectOnly(index);
         anchor_ = index;
         break;
     case SelectionMode::Multi:
         if (e.mods.shift) {
             if (anchor_ >= count_) anchor_ = index;
-            selectRows(anchor_, index, primary);
+            changed = selectRows(anchor_, index, primary);
         } else if (primary) {
             selection_.toggle(keyAt(index));
+            changed = true;
             anchor_ = index;
         } else {
-            selectOnly(index);
+            changed = selectOnly(index);
             anchor_ = index;
         }
         break;
     }
     cur_ = index;
-    announce(selection_ != before);
+    announce(changed);
 }
 
 void ItemView::itemDoubleClicked(std::size_t index) {
@@ -866,9 +899,11 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             return ScrollArea::handleEvent(e);  // the bars, the space below the rows
         stopFling();
         pending_.reset();
+        const std::uint64_t gen = gen_;
         if (!hasFocus()) {
             focus();  // user code: focused and blurred handlers
-            if (gone(win)) return true;
+            // A handler that changed the rows makes the hit row stale: the press selects nothing.
+            if (gone(win) || gen != gen_) return true;
         }
         const std::size_t index = *hit;
         if (index >= count_) return true;
@@ -880,9 +915,11 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             announce(changed);
             return true;  // the window opens the context menu after the Down
         }
-        if (handleItemPress(index, p) || gone(win) || index >= count_) return true;
+        if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
         const bool plain = !p.mods.shift && !primaryHeld(p.mods);
-        if (plain && mode_ == SelectionMode::Multi && isSelected(keyAt(index)) && selection_.count() > 1) {
+        const auto r = selection_.ranges();
+        const bool several = r.size() > 1 || (r.size() == 1 && r[0].first != r[0].last);
+        if (plain && mode_ == SelectionMode::Multi && several && isSelected(keyAt(index))) {
             // Kept until the release (a drag of the selection may start from here).
             pending_ = PendingPress{p.type, p.pointerId, index};
             cur_ = anchor_ = index;
@@ -904,7 +941,14 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             const std::optional<std::size_t> hit = indexAt(p.pos);
             if (!hit || *hit != t->index || t->index >= count_) return false;
             const std::size_t index = t->index;
-            if (handleItemPress(index, p) || gone(win) || index >= count_) return true;
+            // A tap focuses the view as a click does (no ring: pointer focus hides it), so the
+            // selection it makes looks active.
+            const std::uint64_t gen = gen_;
+            if (!hasFocus()) {
+                focus();  // user code
+                if (gone(win) || gen != gen_) return true;
+            }
+            if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
             pointerSelect(index, p);
             if (t->clicks == 2 && !gone(win) && index < count_) itemDoubleClicked(index);
             return true;
@@ -913,10 +957,9 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             const PendingPress press = *pending_;
             pending_.reset();
             if (captureWithin(p) && press.index < count_) {
-                const ItemSelection before = selection_;
-                selectOnly(press.index);
+                const bool changed = selectOnly(press.index);
                 anchor_ = press.index;
-                announce(selection_ != before);
+                announce(changed);
                 return true;
             }
         }
@@ -973,18 +1016,19 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     switch (k.key) {
     case Key::Space: {
         if (!has) return false;
-        const ItemSelection before = selection_;
+        bool changed = false;
         if (mode_ == SelectionMode::Multi && m.shift) {
             if (anchor_ >= count_) anchor_ = cur_;
-            selectRows(anchor_, cur_, primary);
+            changed = selectRows(anchor_, cur_, primary);
         } else if (mode_ == SelectionMode::Multi && primary) {
             selection_.toggle(keyAt(cur_));
+            changed = true;
             anchor_ = cur_;
         } else if (mode_ != SelectionMode::NoSelection) {
-            selectOnly(cur_);
+            changed = selectOnly(cur_);
             anchor_ = cur_;
         }
-        announce(selection_ != before);
+        announce(changed);
         return true;
     }
     case Key::Enter:
@@ -994,9 +1038,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     case Key::A:
         if (primary) {
             if (mode_ != SelectionMode::Multi || m.shift) return false;
-            const ItemSelection before = selection_;
-            selectRows(0, last, false);
-            announce(selection_ != before);
+            announce(selectRows(0, last, false));
             return true;
         }
         break;

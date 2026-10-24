@@ -500,10 +500,11 @@ TEST_CASE("focusWithinChanged follows focus into and out of a subtree") {
     b.remove();
     CHECK(log == "B- A- ");
     log.clear();
-    // A widget destroyed with focus inside, outside any teardown (its window goes).
+    // Destroying the window tears its widgets down while they are alive: the focus chain is
+    // told once, innermost first, before anything is destroyed.
     c1.focus();
     log.clear();
     ctx.destroyWindow(w);
     ctx.update(0);
-    CHECK(log.find("C+") == std::string::npos);
+    CHECK(log == "C- A- ");
 }

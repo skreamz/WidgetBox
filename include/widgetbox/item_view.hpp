@@ -35,7 +35,8 @@ class ItemView;
 // window shows focus (Window::focusVisible).
 //
 // The view sets the index, key, depth, the Checked state (selected rows) and the tag
-// ("inactive" while the view has no focus within it). Its measure is the content's plus the
+// ("inactive" while the view has no focus within it): the view owns the row's tag, so a tag a
+// delegate or host sets on a ViewItem is overwritten at the next focus change. Its measure is the content's plus the
 // padding and inset ({0, 0} without content): a view sizes its rows itself.
 class ViewItem : public Widget {
 public:
@@ -100,7 +101,8 @@ private:
 // Custom row content. `create` runs once per pooled item, adds the content to it
 // (item.add<T>(...)) and returns it; `bind` runs on every bind, after the item's text() and
 // icon() were filled from the model. Both are user code, run from the view's afterLayout() or
-// event handlers, never from a layout pass.
+// event handlers, never from a layout pass. The item's tag belongs to the view (see ViewItem):
+// tag the content, not the item.
 struct ItemDelegate {
     std::function<Widget&(ViewItem& item)> create;
     std::function<void(ViewItem& item, Widget& content)> bind;
@@ -166,9 +168,11 @@ struct ItemDelegate {
 //   row now at its index, else the last row. A reset clears the selection and the current row.
 //
 // Signals, emitted from event handlers, the model's handlers or the setters (never from
-// layout): selectionChanged when selection() changed; currentChanged(current) when current()
-// changed or the current row was removed (not when it clears: read current()); activated(key)
-// on a double click, a double tap, Enter or gamepad A.
+// layout): selectionChanged when selection() changed (a list's keys shifting by an insert or
+// remove above them included); currentChanged(current()) when current() changed or the current
+// row was removed, with std::nullopt when the current row goes away (a reset, the last row
+// removed, setModel(nullptr)); activated(key) on a double click, a double tap, Enter or
+// gamepad A.
 //
 // Looks: selected rows have the Checked state; every row has the tag "inactive" while focus is
 // neither on the view nor inside it ("" otherwise); the current row draws the focus ring while
@@ -202,7 +206,7 @@ public:
         return *this;
     }
     // Connects fn to currentChanged.
-    ItemView& onCurrentChanged(std::function<void(ItemKey)> fn) {
+    ItemView& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
         currentChanged.connect(std::move(fn));
         return *this;
     }
@@ -213,7 +217,7 @@ public:
     }
 
     Signal<> selectionChanged;
-    Signal<ItemKey> currentChanged;
+    Signal<std::optional<ItemKey>> currentChanged;
     Signal<ItemKey> activated;
 
     ~ItemView() override;
@@ -324,14 +328,17 @@ private:
     void syncRow(ViewItem& item) const;
     void syncRows() const;
     // Syncs the row looks, then, under a dispatch scope, emits selectionChanged when
-    // `selectionChanged_`, and currentChanged when current() differs from the key last announced
+    // `selectionChanged_`, and currentChanged when current() differs from the value last announced
     // (or `currentMoved`: the current row was removed).
     void announce(bool selectionChanged_, bool currentMoved = false);
     // Whether user code removed the view (or took it out of its window) since `win`.
     bool gone(const Window* win) const;
-    // The selection as `rows` [a, b] (in either order), replacing or added.
-    void selectRows(std::size_t a, std::size_t b, bool add);
-    void selectOnly(std::size_t index);
+    // The selection as `rows` [a, b] (in either order), replacing or added. Both return whether
+    // the selection changed, in O(log ranges) for a list (no copy of the selection).
+    bool selectRows(std::size_t a, std::size_t b, bool add);
+    bool selectOnly(std::size_t index);
+    // Whether one range of the selection holds every key in [a, b].
+    bool covers(ItemKey a, ItemKey b) const;
     // A keyboard move to `index`: current, then the selection by the modifiers; reveals it.
     void moveCurrent(std::size_t index, bool shift, bool primary);
     // Mouse, pen and touch selection on `index` (the selecting event).

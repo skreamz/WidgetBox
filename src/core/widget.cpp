@@ -231,7 +231,10 @@ void Widget::removeNow() {
     p->children_.erase(it);
     parent_ = nullptr;
     p->invalidateLayout();
+    [[maybe_unused]] Window* const win = window_;
     teardown(std::move(self));
+    // The teardown cleared the focus that was inside, consuming the flag set above.
+    assert(!win || !win->focusWithinGone_);
 }
 
 void Widget::setVisible(bool v) {

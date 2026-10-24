@@ -46,7 +46,7 @@ public:
         return *this;
     }
     // Connects fn to currentChanged.
-    ListView& onCurrentChanged(std::function<void(ItemKey)> fn) {
+    ListView& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
         currentChanged.connect(std::move(fn));
         return *this;
     }
