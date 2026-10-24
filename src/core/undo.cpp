@@ -1,0 +1,317 @@
+#include "widgetbox/undo.hpp"
+
+#include <exception>
+#include <stdexcept>
+#include <typeinfo>
+#include <utility>
+
+namespace wb {
+
+namespace {
+
+class LambdaCommand final : public UndoCommand {
+public:
+    LambdaCommand(std::string label, std::function<void()> redo, std::function<void()> undo,
+                  int mergeId)
+        : label_(std::move(label)), redo_(std::move(redo)), undo_(std::move(undo)),
+          mergeId_(mergeId) {}
+    void redo() override { if (redo_) redo_(); }
+    void undo() override { if (undo_) undo_(); }
+    std::string label() const override { return label_; }
+    int mergeId() const override { return mergeId_; }
+    bool mergeWith(const UndoCommand& next) override {
+        auto* o = dynamic_cast<const LambdaCommand*>(&next);
+        if (!o) return false;
+        redo_ = o->redo_;  // keep our undo, take the latest redo
+        label_ = o->label_;
+        return true;
+    }
+
+private:
+    std::string label_;
+    std::function<void()> redo_, undo_;
+    int mergeId_;
+};
+
+}  // namespace
+
+class UndoStack::Macro final : public UndoCommand {
+public:
+    explicit Macro(std::string label) : label_(std::move(label)) {}
+    void redo() override {
+        std::size_t i = 0;
+        try {
+            for (; i < children.size(); ++i) children[i]->redo();
+        } catch (...) {
+            // Revert the children that were applied, newest first.
+            for (std::size_t j = i; j-- > 0;) {
+                try { children[j]->undo(); } catch (...) {}
+            }
+            throw;
+        }
+    }
+    void undo() override {
+        std::size_t i = children.size();
+        try {
+            while (i > 0) {
+                children[i - 1]->undo();
+                --i;
+            }
+        } catch (...) {
+            // Children i..n-1 were reverted: apply them again, oldest first.
+            for (std::size_t j = i; j < children.size(); ++j) {
+                try { children[j]->redo(); } catch (...) {}
+            }
+            throw;
+        }
+    }
+    std::string label() const override { return label_; }
+
+    std::vector<std::unique_ptr<UndoCommand>> children;
+
+private:
+    std::string label_;
+};
+
+struct UndoStack::Guard {
+    explicit Guard(UndoStack& s) : s_(s) {
+        if (s.busy_ > 0)
+            throw std::logic_error("UndoStack: modified from inside an undo or redo handler");
+        ++s.busy_;
+    }
+    ~Guard() { release(); }
+    // Ends the guarded section early so signals are emitted with the stack usable.
+    void release() {
+        if (held_) --s_.busy_;
+        held_ = false;
+    }
+    UndoStack& s_;
+    bool held_ = true;
+};
+
+UndoStack::UndoStack() : alive_(std::make_shared<bool>(true)) {}
+
+UndoStack::~UndoStack() {
+    if (busy_ > 0) std::terminate();  // destroyed from inside a redo/undo
+}
+
+bool UndoStack::macroDirty() const {
+    for (const auto& m : macros_)
+        if (!m->children.empty()) return true;
+    return false;
+}
+
+bool UndoStack::isClean() const {
+    return clean_ && *clean_ == index_ && !macroDirty();
+}
+
+void UndoStack::finish(bool wasClean, bool didChange) {
+    if (didChange) changed.emit();
+    const bool now = isClean();
+    if (now != wasClean) cleanChanged.emit(now);
+}
+
+bool UndoStack::canUndo() const { return index_ > 0; }
+bool UndoStack::canRedo() const { return index_ < entries_.size(); }
+
+std::string UndoStack::undoLabel() const {
+    return index_ > 0 ? entries_[index_ - 1]->label() : std::string{};
+}
+std::string UndoStack::redoLabel() const {
+    return index_ < entries_.size() ? entries_[index_]->label() : std::string{};
+}
+
+void UndoStack::enforceLimit() {
+    if (limit_ == 0) return;
+    while (entries_.size() > limit_) {
+        if (index_ > 0) {
+            entries_.erase(entries_.begin());
+            --index_;
+            if (clean_) {
+                if (*clean_ == 0) clean_.reset();
+                else --*clean_;
+            }
+        } else {
+            entries_.pop_back();
+            if (clean_ && *clean_ > entries_.size()) clean_.reset();
+        }
+    }
+}
+
+// Adds an already applied command as a new entry (or merges it into the top one).
+void UndoStack::append(std::unique_ptr<UndoCommand> c) {
+    entries_.resize(index_);  // discard the redo tail
+    if (clean_ && *clean_ > index_) clean_.reset();
+    const int id = c->mergeId();
+    const bool cleanTop = clean_ && *clean_ == index_;
+    if (id != -1 && index_ > 0 && !cleanTop && entries_.back()->mergeId() == id &&
+        entries_.back()->mergeWith(*c))
+        return;
+    entries_.push_back(std::move(c));
+    ++index_;
+    enforceLimit();
+}
+
+void UndoStack::push(std::unique_ptr<UndoCommand> c) {
+    if (!c) return;
+    Guard g(*this);
+    const bool wasClean = isClean();
+    c->redo();  // a throw leaves the stack untouched
+    if (!macros_.empty()) {
+        macros_.back()->children.push_back(std::move(c));
+    } else {
+        append(std::move(c));
+    }
+    g.release();  // emit with the stack usable
+    finish(wasClean, true);
+}
+
+void UndoStack::push(std::string label, std::function<void()> redo, std::function<void()> undo,
+                     int mergeId) {
+    push(std::make_unique<LambdaCommand>(std::move(label), std::move(redo), std::move(undo),
+                                         mergeId));
+}
+
+void UndoStack::undo() {
+    Guard g(*this);
+    if (!macros_.empty()) throw std::logic_error("UndoStack::undo inside an open macro");
+    if (index_ == 0) return;
+    const bool wasClean = isClean();
+    entries_[index_ - 1]->undo();
+    --index_;
+    g.release();
+    finish(wasClean, true);
+}
+
+void UndoStack::redo() {
+    Guard g(*this);
+    if (!macros_.empty()) throw std::logic_error("UndoStack::redo inside an open macro");
+    if (index_ >= entries_.size()) return;
+    const bool wasClean = isClean();
+    entries_[index_]->redo();
+    ++index_;
+    g.release();
+    finish(wasClean, true);
+}
+
+void UndoStack::setLimit(std::size_t n) {
+    Guard g(*this);
+    limit_ = n;
+    const bool wasClean = isClean();
+    const std::size_t before = entries_.size();
+    enforceLimit();
+    if (entries_.size() != before) {
+        g.release();
+        finish(wasClean, true);
+    }
+}
+
+void UndoStack::clear() {
+    Guard g(*this);
+    if (!macros_.empty()) throw std::logic_error("UndoStack::clear inside an open macro");
+    const bool wasClean = isClean();
+    entries_.clear();
+    index_ = 0;
+    clean_ = 0;
+    g.release();
+    finish(wasClean, true);
+}
+
+void UndoStack::setClean() {
+    Guard g(*this);
+    if (!macros_.empty()) throw std::logic_error("UndoStack::setClean inside an open macro");
+    const bool wasClean = isClean();
+    clean_ = index_;
+    g.release();
+    finish(wasClean, false);
+}
+
+void UndoStack::beginMacro(std::string label) {
+    Guard g(*this);
+    const bool wasClean = isClean();
+    macros_.push_back(std::make_unique<Macro>(std::move(label)));
+    g.release();
+    finish(wasClean, true);
+}
+
+void UndoStack::endMacro() {
+    Guard g(*this);
+    if (macros_.empty()) throw std::logic_error("UndoStack::endMacro without beginMacro");
+    const bool wasClean = isClean();
+    auto m = std::move(macros_.back());
+    macros_.pop_back();
+    if (!m->children.empty()) {
+        if (!macros_.empty()) macros_.back()->children.push_back(std::move(m));
+        else append(std::move(m));
+    }
+    g.release();
+    finish(wasClean, true);
+}
+
+// ---- binding ----
+
+struct UndoBinding::State {
+    UndoStack* stack = nullptr;
+    std::weak_ptr<bool> alive;
+    std::weak_ptr<Command> undo, redo;
+    std::string undoPrefix, redoPrefix;
+
+    static std::string label(const std::string& prefix, const std::string& what) {
+        std::string out = prefix;
+        if (what.empty()) return out;
+        out += ' ';
+        for (char c : what) {
+            out += c;
+            if (c == '&') out += '&';
+        }
+        return out;
+    }
+    bool live() const { return !alive.expired(); }
+    void refresh() {
+        if (!live()) return;
+        const bool open = stack->inMacro();
+        if (auto c = undo.lock()) {
+            c->setEnabled(stack->canUndo() && !open);
+            c->setLabel(label(undoPrefix, stack->undoLabel()));
+        }
+        if (auto c = redo.lock()) {
+            c->setEnabled(stack->canRedo() && !open);
+            c->setLabel(label(redoPrefix, stack->redoLabel()));
+        }
+    }
+};
+
+UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo) {
+    UndoBinding b;
+    auto st = std::make_shared<UndoBinding::State>();
+    st->stack = &s;
+    st->alive = s.alive_;
+    st->undo = undo.weak_from_this();
+    st->redo = redo.weak_from_this();
+    st->undoPrefix = undo.label();
+    st->redoPrefix = redo.label();
+    b.state_ = st;
+    std::weak_ptr<UndoBinding::State> w = st;
+
+    b.conns_.emplace_back(s.changed.connect([w] {
+        if (auto p = w.lock()) p->refresh();
+    }));
+    b.conns_.emplace_back(undo.triggered.connect([w] {
+        auto p = w.lock();
+        if (p && p->live() && p->stack->canUndo() && !p->stack->inMacro()) p->stack->undo();
+    }));
+    b.conns_.emplace_back(redo.triggered.connect([w] {
+        auto p = w.lock();
+        if (p && p->live() && p->stack->canRedo() && !p->stack->inMacro()) p->stack->redo();
+    }));
+    b.conns_.emplace_back(undo.removed.connect([w] {
+        if (auto p = w.lock()) p->undo.reset();
+    }));
+    b.conns_.emplace_back(redo.removed.connect([w] {
+        if (auto p = w.lock()) p->redo.reset();
+    }));
+    st->refresh();
+    return b;
+}
+
+}  // namespace wb
