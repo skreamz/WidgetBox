@@ -1373,7 +1373,7 @@ TEST_CASE("a drag over a window with an open modal Dialog reaches only targets i
     CHECK(dialog.isOpen());
 }
 
-TEST_CASE("a drag goes on while a Menu is open; Escape cancels the drag first and the menu stays") {
+TEST_CASE("a drag goes on while a Menu is open, Escape cancels the drag first and the menu stays") {
     Fixture f;
     auto& menu = f.win.overlay().add<wb::Menu>();
     menu.addAction("Item", [] {});
