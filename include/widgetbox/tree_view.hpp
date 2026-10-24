@@ -1,0 +1,216 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/item_view.hpp"
+#include "widgetbox/signal.hpp"
+
+namespace wb {
+
+// A virtualized tree of a TreeModel's column 0 (text and icon): the shown items (the top-level
+// ones and the children of every shown, expanded item) flattened into rows, depth first. Keys
+// are the model's ids, so the selection survives rows moving. typeName "TreeView",
+// Role::TreeView, rows "TreeRow" (part "branch": the expander); a row's content starts at
+// (depth + 1) * indent() inside its padding, and its branch arrow is a 12-unit square at
+// depth * indent() there. The view keeps its model alive; a model may be shared by several views.
+//
+// Expansion is remembered per key, also for items not shown yet: they show expanded when their
+// parent expands. `expanding` is emitted before an item's children are read (so a lazy model
+// fills them in its handler), for every item whose children are read: an expanded item, its
+// remembered-expanded descendants restored with it, and those of children inserted under a
+// shown, expanded parent. `expanded` and `collapsed` follow a change of an item's state (for
+// every item a recursive call changed).
+//
+// Costs: expand() reads childCount and child once per child shown (and, depth first, those of
+// the restored descendants), never hasChildren or text; collapse() reads nothing and is
+// O(descendants) (plus a move of the later rows in memory). hasChildren is read when a row is
+// bound and cached until the item changes. A key-to-row map is rebuilt lazily, from the first
+// row a change moved, on the next lookup by key.
+//
+// Model changes: children inserted under a shown, expanded parent are spliced in place (with
+// their remembered expansion); under a collapsed one only its arrow updates. Removed shown
+// items leave the rows, the selection and the expansion set (a removed current row moves to
+// the row now at its index, as in a list); the ids of removed items that were not shown cannot
+// be known, so a model that reuses ids may find one remembered as expanded. itemChanged rebinds
+// its row. A reset rebuilds from the root (keeping the remembered expansion) and clears the
+// selection and the current row; setModel also forgets the expansion.
+//
+// Input (besides ItemView's): Right expands a collapsed parent, else moves to the first child;
+// Left collapses an expanded parent, else moves to the parent (D-pad left and right too). A
+// press on a branch arrow (a mouse or pen Down, a touch tap's release) toggles it without
+// changing the selection; with Alt it expands or collapses the whole subtree. A double click on
+// a parent toggles it (setExpandOnDoubleClick, default true) and emits activated.
+class TreeView : public ItemView {
+public:
+    static constexpr float kBranchSize = 12;
+
+    TreeView();
+
+    // Shows `model` (null clears), reading the top-level items; forgets the expansion.
+    TreeView& setModel(std::shared_ptr<TreeModel> model);
+    TreeModel* model() const { return model_.get(); }
+
+    // Expands the item (recursive: and every descendant with children). An item not shown is
+    // remembered (recursive reads its subtree). From an expanding handler, expanding the item
+    // being read is ignored.
+    void expand(ItemKey key, bool recursive = false);
+    // Collapses the item (recursive: and every expanded descendant, read from the model). The
+    // shown descendants leave the rows and the selection, and a current row among them moves to
+    // the item.
+    void collapse(ItemKey key, bool recursive = false);
+    void toggle(ItemKey key);
+    bool isExpanded(ItemKey key) const { return expanded_.contains(key); }
+
+    // The indent per level (default 16; non-finite or negative values count as 0).
+    TreeView& setIndent(float indent);
+    float indent() const { return indent_; }
+    TreeView& setExpandOnDoubleClick(bool on) {
+        expandOnDoubleClick_ = on;
+        return *this;
+    }
+    bool expandOnDoubleClick() const { return expandOnDoubleClick_; }
+    // A shown item's parent (kRootItem for a top-level item) and depth; none when not shown.
+    std::optional<ItemKey> parentOf(ItemKey key) const;
+    std::optional<std::size_t> depthOf(ItemKey key) const;
+
+    Signal<ItemKey> expanding, expanded, collapsed;
+
+    // Connects fn to expanding.
+    TreeView& onExpanding(std::function<void(ItemKey)> fn) {
+        expanding.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to expanded.
+    TreeView& onExpanded(std::function<void(ItemKey)> fn) {
+        expanded.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to collapsed.
+    TreeView& onCollapsed(std::function<void(ItemKey)> fn) {
+        collapsed.connect(std::move(fn));
+        return *this;
+    }
+
+    std::string_view typeName() const override { return "TreeView"; }
+    Role role() const override { return Role::TreeView; }
+    bool handleEvent(const Event& e) override;
+
+    // Widget::setTooltip, returning this type for fluent chains.
+    TreeView& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    // Connects fn to scrolled.
+    TreeView& onScrolled(std::function<void(Vec2)> fn) {
+        scrolled.connect(std::move(fn));
+        return *this;
+    }
+    // ItemView's setters and helpers, returning this type for fluent chains.
+    TreeView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
+    TreeView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
+    TreeView& clearSelection() { ItemView::clearSelection(); return *this; }
+    // Connects fn to selectionChanged.
+    TreeView& onSelectionChanged(std::function<void()> fn) {
+        selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to currentChanged.
+    TreeView& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to activated.
+    TreeView& onActivated(std::function<void(ItemKey)> fn) {
+        activated.connect(std::move(fn));
+        return *this;
+    }
+
+protected:
+    ItemKey keyAt(std::size_t index) const override;
+    std::optional<std::size_t> indexOfKey(ItemKey key) const override;
+    void bindItem(ViewItem& item, std::size_t index) override;
+    std::size_t depthAt(std::size_t index) const override;
+    float leadingInset(const ViewItem& item) const override;
+    Rect branchRect(const ViewItem& item) const override;
+    bool handleItemKey(const KeyEvent& k) override;
+    bool handleItemPress(std::size_t index, const PointerEvent& e) override;
+    void itemDoubleClicked(std::size_t index) override;
+    std::string itemText(std::size_t index) override;
+
+private:
+    enum class Kids : std::uint8_t { Unknown, No, Yes };
+    struct Row {
+        ItemKey key;
+        std::uint32_t depth;
+        Kids kids;  // hasChildren, read at bind (or known from a childCount) and cached
+    };
+    enum class Build { Done, Restart, Abort };
+    // A dispatch scope's view of whether user code removed the view or replaced the model.
+    struct Watch {
+        Window* win;
+        const TreeModel* model;
+    };
+
+    bool lost(const Watch& w) const;
+    // Emits expanding(key) with `key` as the announced item (its own children signals do not
+    // disturb a build). False when the view went or the model was replaced.
+    bool announce(ItemKey key, const Watch& w);
+    // Appends the rows of parent's children [first, last) (last npos: childCount, read after
+    // announcing the parent when `announceParent`) at `depth`, depth first with the children of
+    // every expanded child (recursive: every child with children, marked expanded and listed in
+    // `opened`). parentCount receives the parent's child count when it was read. Restart when
+    // user code changed the rows or the model elsewhere meanwhile, unless `finalTry` (then the
+    // read completes as it goes).
+    Build build(ItemKey parent, std::size_t first, std::size_t last, std::uint32_t depth, bool recursive,
+                bool announceParent, std::vector<Row>& out, std::vector<ItemKey>& opened, std::size_t* parentCount,
+                bool finalTry, const Watch& w);
+    // `announceExpanded` false: no expanded signal for `key` (a re-read of an expanded item).
+    void expandImpl(ItemKey key, bool recursive, const Watch& w, bool announceExpanded = true);
+    void collapseImpl(ItemKey key, bool recursive, const Watch& w);
+    // The end of row's subtree (the first later row at its depth or above).
+    std::size_t subtreeEnd(std::size_t row) const;
+    // The row where parent's child `childIndex` starts (its subtree's end past the last child).
+    std::size_t childRow(std::size_t parentRow, std::uint32_t childDepth, std::size_t childIndex) const;
+    // Inserts rows at `at` and tells ItemView.
+    void spliceIn(std::size_t at, std::vector<Row>&& rows);
+    // Removes rows [first, last), dropping their keys from the map (and, with `forget`, from
+    // the expansion set) and the selection. May run user code (ItemView's signals).
+    void spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget);
+    void refreshBranch(std::size_t row);
+    ViewItem::Branch branchOf(const Row& r) const;
+    void rebuild(bool keepExpansion);
+    void changed() { ++epoch_; }
+    // Right (expand, else to the first child) or Left (collapse, else to the parent) on the
+    // current row. False without a current row.
+    bool arrow(bool right);
+
+    void onInserted(ItemKey parent, std::size_t first, std::size_t n);
+    void onRemoved(ItemKey parent, std::size_t first, std::size_t n);
+    void onChanged(ItemKey key);
+    void onReset();
+
+    std::shared_ptr<TreeModel> model_;
+    ScopedConnection inserted_, removed_, changed_, reset_;
+    std::vector<Row> rows_;
+    std::unordered_set<ItemKey> expanded_;
+    // key -> row, valid for rows below validBelow_ (entries of later rows may be stale).
+    mutable std::unordered_map<ItemKey, std::size_t> rowOf_;
+    mutable std::size_t validBelow_ = 0;
+    std::unordered_set<ItemKey> opening_;  // items whose expand() is reading their children
+    // Parents whose inserted children's subtrees are being read (kRootItem included).
+    std::unordered_set<ItemKey> inserting_;
+    std::optional<ItemKey> announced_;     // the item whose expanding is being emitted
+    std::uint64_t epoch_ = 0;              // bumped by every change of the rows or the model
+    float indent_ = 16;
+    bool expandOnDoubleClick_ = true;
+};
+
+}  // namespace wb

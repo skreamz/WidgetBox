@@ -150,6 +150,21 @@ void ViewItem::paint(Painter& p) {
 }
 
 void ViewItem::paintContent(Painter& p) {
+    if (branch_ != Branch::Leaf && view_) {
+        // A chevron: pointing right while collapsed, down while expanded.
+        const Rect r = view_->branchRect(*this);
+        if (r.w > 0 && r.h > 0) {
+            const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
+            const Color c = partStyle(0).foreground;
+            if (branch_ == Branch::Collapsed) {
+                const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
+                p.strokePolyline(pts, 1.5f, c);
+            } else {
+                const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
+                p.strokePolyline(pts, 1.5f, c);
+            }
+        }
+    }
     if (content_) return;
     const Style& s = style();
     const Rect box = innerBox(bounds());
@@ -381,7 +396,10 @@ ViewItem& ItemView::createItem() {
 void ItemView::bindOne(ViewItem& item, std::size_t index) {
     item.index_ = index;
     item.key_ = keyAt(index);
-    item.depth_ = depthAt(index);
+    if (const std::size_t d = depthAt(index); d != item.depth_) {
+        item.depth_ = d;
+        item.invalidateLayout();  // the content moves with the leading inset
+    }
     item.stale_ = false;
     syncRow(item);  // the looks before the delegate's bind, which may read them
     if (!item.visible()) item.setVisible(true);
@@ -548,7 +566,16 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     announce(selChanged);
 }
 
-void ItemView::itemsRemoved(std::size_t first, std::size_t n) {
+void ItemView::setItemBranch(ViewItem& item, ViewItem::Branch b) {
+    if (item.branch_ == b) return;
+    item.branch_ = b;
+    item.invalidatePaint();
+}
+
+void ItemView::itemsRemoved(std::size_t first, std::size_t n) { itemsRemoved(first, n, {}, std::nullopt); }
+
+void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const ItemKey> removedKeys,
+                            std::optional<std::size_t> currentTo) {
     if (n == 0 || first >= count_) return;
     n = std::min(n, count_ - first);
     const std::size_t oldCount = count_;
@@ -567,14 +594,35 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n) {
         selChanged = selection_.ranges().back().last >= first;
         selection_.shiftRemoved(first, n);
     }
-    // A removed current row moves to the row now at its index, else the last row.
+    if (!keysAreIndices() && !selection_.empty() && !removedKeys.empty()) {
+        // Stable keys: the removed ones leave, as runs of consecutive keys (ids handed out in
+        // order are mostly consecutive), each O(log ranges) to test.
+        std::vector<ItemKey> keys(removedKeys.begin(), removedKeys.end());
+        std::sort(keys.begin(), keys.end());
+        for (std::size_t i = 0; i < keys.size();) {
+            std::size_t j = i;
+            while (j + 1 < keys.size() && keys[j + 1] - keys[j] <= 1) ++j;
+            const ItemKey a = keys[i], b = keys[j];
+            const auto r = selection_.ranges();
+            auto it = std::lower_bound(r.begin(), r.end(), a,
+                                       [](const ItemSelection::Range& x, ItemKey k) { return x.last < k; });
+            if (it != r.end() && it->first <= b) {
+                selection_.remove(a, b);
+                selChanged = true;
+            }
+            i = j + 1;
+        }
+    }
+    // A removed current row moves to `currentTo`, else the row now at its index, else the last
+    // row.
     bool moved = false;
     if (cur_ < oldCount && cur_ >= first) {
         if (cur_ >= first + n) {
             cur_ -= n;
         } else {
             moved = true;
-            cur_ = count_ == 0 ? npos : std::min(cur_, count_ - 1);
+            if (currentTo && *currentTo < count_) cur_ = *currentTo;
+            else cur_ = count_ == 0 ? npos : std::min(cur_, count_ - 1);
         }
     }
     if (anchor_ < oldCount && anchor_ >= first) anchor_ = anchor_ >= first + n ? anchor_ - n : cur_;

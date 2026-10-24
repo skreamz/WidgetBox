@@ -217,14 +217,18 @@ void addRules(Theme& t) {
     // looks (no transition), so a recycled row never fades from another row's selection.
     Color inactive = p.textMuted;
     inactive.a = 0x33;
-    t.rule({"ListView"}, {.background = p.surface, .focusRing = FocusRing{}});
-    t.rule({"ListRow"}, {.background = Color{0, 0, 0, 0},
-                         .foreground = p.text,
-                         .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
-                         .focusRing = FocusRing{p.focusRing, 1.f, -1.f}});
-    t.rule({"ListRow", "", Hovered}, {.background = highlight});
-    t.rule({"ListRow", "", Checked}, {.background = selection});
-    t.rule({"ListRow", "inactive", Checked}, {.background = inactive});
+    for (const auto& [view, row] : {std::pair{"ListView", "ListRow"}, std::pair{"TreeView", "TreeRow"}}) {
+        t.rule({view}, {.background = p.surface, .focusRing = FocusRing{}});
+        t.rule({row}, {.background = Color{0, 0, 0, 0},
+                       .foreground = p.text,
+                       .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                       .focusRing = FocusRing{p.focusRing, 1.f, -1.f}});
+        t.rule({row, "", Hovered}, {.background = highlight});
+        t.rule({row, "", Checked}, {.background = selection});
+        t.rule({row, "inactive", Checked}, {.background = inactive});
+    }
+    t.rule({"TreeRow", "", 0, "branch"}, {.foreground = p.textMuted});
+    t.rule({"TreeRow", "", Hovered, "branch"}, {.foreground = p.text});
 }
 
 }  // namespace

@@ -54,6 +54,10 @@ public:
     bool isCurrent() const { return current_; }
     // The nesting depth (0 outside a tree).
     std::size_t depth() const { return depth_; }
+    // A tree row's expander, set by the view: Leaf (no children, no arrow), Collapsed or Expanded. Drawn
+    // with the "branch" part's foreground at the view's branch rect (ItemView::branchRect).
+    enum class Branch { Leaf, Collapsed, Expanded };
+    Branch branch() const { return branch_; }
 
     // Filled by the view from its model before the delegate's bind. They repaint; they do not
     // lay out (the row's size is the view's).
@@ -90,6 +94,7 @@ private:
     std::size_t index_ = npos;
     ItemKey key_ = 0;
     std::size_t depth_ = 0;
+    Branch branch_ = Branch::Leaf;
     bool current_ = false;
     bool stale_ = false;  // bound, but its row changed: bind again
     std::string text_;
@@ -164,8 +169,10 @@ struct ItemDelegate {
 //   through its matches (it reads the model's text per row: O(rows) per key at worst). Every
 //   keyboard move reveals the current row. Other keys go to ScrollArea.
 // - Model changes: list keys (keysAreIndices) shift with inserts and removes, as do the current
-//   row and the anchor; removed keys leave the selection. A removed current row moves to the
-//   row now at its index, else the last row. A reset clears the selection and the current row.
+//   row and the anchor; removed keys leave the selection (stable keys: the removed rows' keys a
+//   subclass passes). A removed current row moves to the row now at its index, else the last
+//   row (a tree's collapse moves it to the collapsed item). A reset clears the selection and the
+//   current row.
 //
 // Signals, emitted from event handlers, the model's handlers or the setters (never from
 // layout): selectionChanged when selection() changed (a list's keys shifting by an insert or
@@ -274,12 +281,22 @@ protected:
     virtual std::size_t depthAt(std::size_t /*index*/) const { return 0; }
     // The space before a row's content inside its padding (a tree's indent; 0 by default).
     virtual float leadingInset(const ViewItem& /*item*/) const { return 0; }
+    // Where a row's expander is drawn, in window units (a tree's; empty by default). Runs no
+    // user code.
+    virtual Rect branchRect(const ViewItem& /*item*/) const { return {}; }
+    // Sets a row's expander (repaints on a change).
+    static void setItemBranch(ViewItem& item, ViewItem::Branch b);
 
     // Bookkeeping for a model change, made by a subclass's model handlers after the model
     // changed: shifts the bound items, marks changed ones stale, and asks for a layout. Rows
     // are bound again in the next afterLayout().
     void itemsInserted(std::size_t first, std::size_t n);
     void itemsRemoved(std::size_t first, std::size_t n);
+    // For stable-id keys (a tree): as above, and the removed rows' keys `removedKeys` leave the
+    // selection (one selectionChanged with the current-row move). A removed current row moves
+    // to `currentTo` when given (an index after the removal: a collapsed parent), else as above.
+    void itemsRemoved(std::size_t first, std::size_t n, std::span<const ItemKey> removedKeys,
+                      std::optional<std::size_t> currentTo = std::nullopt);
     void itemsChanged(std::size_t first, std::size_t n);
     void itemsReset(std::size_t newCount);
 
@@ -291,6 +308,9 @@ protected:
     virtual Rect itemBox(std::size_t index, Rect contentBox) const;
     // The rows that meet the viewport, half-open, before the overscan.
     virtual std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const;
+
+    // A keyboard move to `index`: current, then the selection by the modifiers; reveals it.
+    void moveCurrent(std::size_t index, bool shift, bool primary);
 
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
@@ -339,8 +359,6 @@ private:
     bool selectOnly(std::size_t index);
     // Whether one range of the selection holds every key in [a, b].
     bool covers(ItemKey a, ItemKey b) const;
-    // A keyboard move to `index`: current, then the selection by the modifiers; reveals it.
-    void moveCurrent(std::size_t index, bool shift, bool primary);
     // Mouse, pen and touch selection on `index` (the selecting event).
     void pointerSelect(std::size_t index, const PointerEvent& e);
     bool handleItemPointer(const Event& e, const PointerEvent& p);

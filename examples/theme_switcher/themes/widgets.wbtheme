@@ -172,6 +172,13 @@ ListRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-
 ListRow:hover { background: alpha($primary, 20%) }
 ListRow:checked { background: alpha($primary, 40%) }
 ListRow.inactive:checked { background: alpha($text-muted, 20%) }
+TreeView { background: $surface; focus-ring: none }
+TreeRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
+TreeRow:hover { background: alpha($primary, 20%) }
+TreeRow:checked { background: alpha($primary, 40%) }
+TreeRow.inactive:checked { background: alpha($text-muted, 20%) }
+TreeRow::branch { color: $text-muted }
+TreeRow::branch:hover { color: $text }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

@@ -46,6 +46,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/scroll_area.cpp
   src/core/item_view.cpp
   src/core/list_view.cpp
+  src/core/tree_view.cpp
   src/core/text_field.cpp
   src/core/widgets.cpp
   src/core/widget_text.cpp

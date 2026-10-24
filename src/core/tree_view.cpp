@@ -1,0 +1,579 @@
+// TreeView: an ItemView over a TreeModel's shown items, flattened depth first.
+#include "widgetbox/tree_view.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "widgetbox/context.hpp"
+
+namespace wb {
+
+namespace {
+
+// A build disturbed by user code (an expanding handler changing the model elsewhere) is read
+// again; after this many tries the last read is used.
+constexpr int kMaxBuilds = 4;
+
+// A dispatch scope for an entry point that may run user code, so a removal it asks for waits
+// until the entry point returned (the caller touches nothing after the scope ends).
+struct Scope {
+    std::optional<Context::DispatchGuard> guard;
+    explicit Scope(const Widget& w) {
+        if (Context* c = w.context()) guard.emplace(*c);
+    }
+};
+
+}  // namespace
+
+TreeView::TreeView() : ItemView("TreeRow") {}
+
+// ---- Model ----
+
+TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
+    // Disconnected before the old model may go with the last reference.
+    inserted_.disconnect();
+    removed_.disconnect();
+    changed_.disconnect();
+    reset_.disconnect();
+    model_ = std::move(model);
+    if (model_) {
+        inserted_ = model_->childrenInserted.connect(
+            [this](ItemKey p, std::size_t f, std::size_t n) { onInserted(p, f, n); });
+        removed_ = model_->childrenRemoved.connect(
+            [this](ItemKey p, std::size_t f, std::size_t n) { onRemoved(p, f, n); });
+        changed_ = model_->itemChanged.connect([this](ItemKey k) { onChanged(k); });
+        reset_ = model_->reset.connect([this] { onReset(); });
+    }
+    const Scope scope(*this);
+    rebuild(false);
+    return *this;
+}
+
+void TreeView::onReset() {
+    const Scope scope(*this);
+    rebuild(true);
+}
+
+void TreeView::rebuild(bool keepExpansion) {
+    if (!keepExpansion) expanded_.clear();
+    changed();
+    std::vector<Row> out;
+    if (model_) {
+        const Watch w{window(), model_.get()};
+        std::vector<ItemKey> opened;
+        for (int attempt = 0;; ++attempt) {
+            out.clear();
+            const Build b =
+                build(kRootItem, 0, npos, 0, false, false, out, opened, nullptr, attempt + 1 >= kMaxBuilds, w);
+            if (model_.get() != w.model) return;  // a handler replaced the model (and rebuilt)
+            if (b != Build::Restart || attempt + 1 >= kMaxBuilds) break;
+        }
+    }
+    rows_ = std::move(out);
+    rowOf_.clear();
+    validBelow_ = 0;
+    changed();
+    itemsReset(rows_.size());
+}
+
+void TreeView::onInserted(ItemKey parent, std::size_t first, std::size_t n) {
+    if (n == 0 || !model_) return;
+    const Scope scope(*this);
+    // The announced item's own children (a lazy model filling them) disturb no build.
+    if (announced_ != parent) changed();
+    // Under a parent whose inserted children are being read, the rows lack them: the reader
+    // reads the parent again whole.
+    if (inserting_.contains(parent)) return;
+    std::size_t prow = npos;
+    std::uint32_t depth = 0;
+    if (parent != kRootItem) {
+        const auto r = indexOfKey(parent);
+        if (!r) return;  // not shown
+        prow = *r;
+        depth = rows_[prow].depth + 1;
+        rows_[prow].kids = Kids::Yes;
+        if (!expanded_.contains(parent) || opening_.contains(parent)) {
+            refreshBranch(prow);  // collapsed: only the arrow
+            return;
+        }
+        refreshBranch(prow);
+    }
+    const Watch w{window(), model_.get()};
+    const std::shared_ptr<TreeModel> m = model_;
+    std::vector<Row> out;
+    std::vector<ItemKey> opened;
+    const std::uint64_t epoch = epoch_;
+    inserting_.insert(parent);
+    const Build b = build(parent, first, first + n, depth, false, false, out, opened, nullptr, false, w);
+    inserting_.erase(parent);
+    if (b == Build::Abort || lost(w)) return;
+    if (b == Build::Restart || epoch_ != epoch) {
+        // User code changed the rows while the new children's subtrees were read: the parent's
+        // shown subtree is read again whole.
+        if (parent == kRootItem) {
+            rebuild(true);
+            return;
+        }
+        const auto r = indexOfKey(parent);
+        if (!r || !expanded_.contains(parent)) return;
+        const std::size_t end = subtreeEnd(*r);
+        if (end > *r + 1) spliceOut(*r + 1, end, *r, false);
+        if (lost(w)) return;
+        expanded_.erase(parent);
+        expandImpl(parent, false, w, false);
+        return;
+    }
+    // Where child `first` starts: an append goes after the parent's subtree.
+    const std::size_t total = m->childCount(parent);
+    std::size_t at;
+    if (first + n >= total) at = parent == kRootItem ? rows_.size() : subtreeEnd(prow);
+    else at = childRow(prow, depth, first);
+    spliceIn(at, std::move(out));
+}
+
+void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
+    if (n == 0) return;
+    const Scope scope(*this);
+    if (announced_ != parent) changed();
+    if (inserting_.contains(parent)) return;  // read again whole by the inserter
+    std::size_t prow = npos;
+    std::uint32_t depth = 0;
+    if (parent != kRootItem) {
+        const auto r = indexOfKey(parent);
+        if (!r) return;  // not shown: the removed ids cannot be known
+        prow = *r;
+        depth = rows_[prow].depth + 1;
+        if (!expanded_.contains(parent) || opening_.contains(parent)) {
+            // Collapsed: whether it still has children is read at its next bind.
+            rows_[prow].kids = Kids::Unknown;
+            itemsChanged(prow, 1);
+            return;
+        }
+    }
+    const std::size_t end = parent == kRootItem ? rows_.size() : subtreeEnd(prow);
+    const std::size_t a = childRow(prow, depth, first);
+    std::size_t b = a;
+    for (std::size_t k = 0; k < n && b < end && rows_[b].depth == depth; ++k) b = subtreeEnd(b);
+    if (prow != npos && a == prow + 1 && b == end) {
+        rows_[prow].kids = Kids::No;  // no child left
+        refreshBranch(prow);
+    }
+    if (b > a) spliceOut(a, b, std::nullopt, true);
+}
+
+void TreeView::onChanged(ItemKey key) {
+    const auto r = indexOfKey(key);
+    if (!r) return;
+    rows_[*r].kids = Kids::Unknown;
+    itemsChanged(*r, 1);
+}
+
+// ---- Rows ----
+
+ItemKey TreeView::keyAt(std::size_t index) const { return index < rows_.size() ? rows_[index].key : kRootItem; }
+
+std::size_t TreeView::depthAt(std::size_t index) const { return index < rows_.size() ? rows_[index].depth : 0; }
+
+std::optional<std::size_t> TreeView::indexOfKey(ItemKey key) const {
+    auto valid = [&](std::size_t i) { return i < rows_.size() && rows_[i].key == key; };
+    if (auto it = rowOf_.find(key); it != rowOf_.end() && it->second < validBelow_ && valid(it->second))
+        return it->second;
+    if (validBelow_ < rows_.size()) {
+        // The rows from the first one a change moved are mapped again (once per batch).
+        for (std::size_t i = validBelow_; i < rows_.size(); ++i) rowOf_[rows_[i].key] = i;
+        validBelow_ = rows_.size();
+        if (auto it = rowOf_.find(key); it != rowOf_.end() && valid(it->second)) return it->second;
+    }
+    return std::nullopt;
+}
+
+std::size_t TreeView::subtreeEnd(std::size_t row) const {
+    const std::uint32_t d = rows_[row].depth;
+    std::size_t i = row + 1;
+    while (i < rows_.size() && rows_[i].depth > d) ++i;
+    return i;
+}
+
+std::size_t TreeView::childRow(std::size_t parentRow, std::uint32_t childDepth, std::size_t childIndex) const {
+    const std::size_t begin = parentRow == npos ? 0 : parentRow + 1;
+    const std::size_t end = parentRow == npos ? rows_.size() : subtreeEnd(parentRow);
+    std::size_t seen = 0;
+    for (std::size_t i = begin; i < end; ++i) {
+        if (rows_[i].depth != childDepth) continue;
+        if (seen == childIndex) return i;
+        ++seen;
+    }
+    return end;
+}
+
+void TreeView::spliceIn(std::size_t at, std::vector<Row>&& rows) {
+    if (rows.empty()) return;
+    at = std::min(at, rows_.size());
+    const std::size_t n = rows.size();
+    rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(at), rows.begin(), rows.end());
+    validBelow_ = std::min(validBelow_, at);
+    changed();
+    itemsInserted(at, n);
+}
+
+void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget) {
+    if (first >= last) return;
+    std::vector<ItemKey> keys;
+    keys.reserve(last - first);
+    for (std::size_t i = first; i < last; ++i) {
+        keys.push_back(rows_[i].key);
+        rowOf_.erase(rows_[i].key);
+        if (forget) expanded_.erase(rows_[i].key);
+    }
+    rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(first), rows_.begin() + static_cast<std::ptrdiff_t>(last));
+    validBelow_ = std::min(validBelow_, first);
+    changed();
+    itemsRemoved(first, last - first, keys, currentTo);  // may run user code (the signals)
+}
+
+ViewItem::Branch TreeView::branchOf(const Row& r) const {
+    if (r.kids != Kids::Yes) return ViewItem::Branch::Leaf;
+    return expanded_.contains(r.key) ? ViewItem::Branch::Expanded : ViewItem::Branch::Collapsed;
+}
+
+void TreeView::refreshBranch(std::size_t row) {
+    if (row >= rows_.size()) return;
+    ViewItem* it = itemAt(row);
+    if (!it) return;
+    if (rows_[row].kids == Kids::Unknown) itemsChanged(row, 1);  // read at the rebind
+    else setItemBranch(*it, branchOf(rows_[row]));
+}
+
+std::optional<ItemKey> TreeView::parentOf(ItemKey key) const {
+    const auto r = indexOfKey(key);
+    if (!r) return std::nullopt;
+    const std::uint32_t d = rows_[*r].depth;
+    if (d == 0) return kRootItem;
+    for (std::size_t i = *r; i-- > 0;)
+        if (rows_[i].depth == d - 1) return rows_[i].key;
+    return kRootItem;
+}
+
+std::optional<std::size_t> TreeView::depthOf(ItemKey key) const {
+    const auto r = indexOfKey(key);
+    if (!r) return std::nullopt;
+    return rows_[*r].depth;
+}
+
+// ---- Building ----
+
+bool TreeView::lost(const Watch& w) const {
+    return window() != w.win || removalPendingFor(*this) || model_.get() != w.model;
+}
+
+bool TreeView::announce(ItemKey key, const Watch& w) {
+    const std::optional<ItemKey> saved = announced_;
+    announced_ = key;
+    expanding.emit(key);  // user code (the view stays alive: removals are deferred)
+    announced_ = saved;
+    return !lost(w);
+}
+
+TreeView::Build TreeView::build(ItemKey parent, std::size_t first, std::size_t last, std::uint32_t depth,
+                                bool recursive, bool announceParent, std::vector<Row>& out,
+                                std::vector<ItemKey>& opened, std::size_t* parentCount, bool finalTry,
+                                const Watch& w) {
+    const std::shared_ptr<TreeModel> m = model_;
+    if (!m) return Build::Abort;
+    const std::uint64_t epoch = epoch_;
+    if (announceParent) {
+        if (!announce(parent, w)) return Build::Abort;
+        if (epoch_ != epoch && !finalTry) return Build::Restart;
+    }
+    if (last == npos) {
+        last = m->childCount(parent);
+        if (parentCount) *parentCount = last;
+    }
+    struct Frame {
+        ItemKey parent;
+        std::size_t next, end;
+        std::uint32_t depth;
+    };
+    std::vector<Frame> stack{{parent, first, last, depth}};
+    while (!stack.empty()) {
+        Frame& f = stack.back();
+        if (f.next >= f.end) {
+            stack.pop_back();
+            continue;
+        }
+        const ItemKey c = m->child(f.parent, f.next++);
+        const std::uint32_t d = f.depth;  // f dies with a push
+        out.push_back({c, d, Kids::Unknown});
+        const bool remembered = expanded_.contains(c);
+        if (!remembered && !recursive) continue;
+        if (!remembered && !m->hasChildren(c)) {
+            out.back().kids = Kids::No;
+            continue;
+        }
+        const std::size_t at = out.size() - 1;
+        if (!announce(c, w)) return Build::Abort;
+        if (epoch_ != epoch && !finalTry) return Build::Restart;
+        const std::size_t n = m->childCount(c);
+        out[at].kids = n > 0 ? Kids::Yes : Kids::No;
+        if (!remembered && n > 0) {
+            expanded_.insert(c);
+            opened.push_back(c);
+        }
+        if (n > 0) stack.push_back({c, 0, n, d + 1});
+    }
+    return Build::Done;
+}
+
+// ---- Expanding and collapsing ----
+
+void TreeView::expand(ItemKey key, bool recursive) {
+    if (!model_ || key == kRootItem) return;
+    const Scope scope(*this);
+    expandImpl(key, recursive, Watch{window(), model_.get()});
+}
+
+void TreeView::collapse(ItemKey key, bool recursive) {
+    if (!model_ || key == kRootItem) return;
+    const Scope scope(*this);
+    collapseImpl(key, recursive, Watch{window(), model_.get()});
+}
+
+void TreeView::toggle(ItemKey key) {
+    if (isExpanded(key)) collapse(key);
+    else expand(key);
+}
+
+void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, bool announceExpanded) {
+    if (opening_.contains(key)) return;  // from its own expanding handler
+    const bool was = expanded_.contains(key);
+    if (was && !recursive) return;
+    std::vector<ItemKey> opened;
+    if (!was && announceExpanded) opened.push_back(key);
+    if (!recursive && !indexOfKey(key)) {
+        // Not shown: remembered, read when it shows.
+        expanded_.insert(key);
+        changed();
+    } else {
+        opening_.insert(key);
+        std::vector<Row> out;
+        std::size_t count = 0;
+        Build b = Build::Done;
+        for (int attempt = 0;; ++attempt) {
+            out.clear();
+            const auto row = indexOfKey(key);
+            const std::uint32_t depth = row ? rows_[*row].depth + 1 : 0;
+            b = build(key, 0, npos, depth, recursive, true, out, opened, &count, attempt + 1 >= kMaxBuilds, w);
+            if (b != Build::Restart || attempt + 1 >= kMaxBuilds) break;
+        }
+        opening_.erase(key);
+        if (b == Build::Abort || lost(w)) return;
+        expanded_.insert(key);
+        changed();
+        if (const auto row = indexOfKey(key)) {
+            const std::size_t r = *row;
+            rows_[r].kids = count > 0 ? Kids::Yes : Kids::No;
+            refreshBranch(r);
+            const std::size_t end = subtreeEnd(r);
+            // The rows shown already (a recursive call on an expanded item) are a subsequence
+            // of the new ones: the others go in as runs, in order, each told to ItemView.
+            std::size_t old = r + 1;
+            std::vector<std::pair<std::size_t, std::size_t>> runs;  // (offset in out, length)
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                if (old < end && rows_[old].key == out[i].key) {
+                    ++old;
+                    continue;
+                }
+                if (!runs.empty() && runs.back().first + runs.back().second == i) ++runs.back().second;
+                else runs.emplace_back(i, 1);
+            }
+            if (old != end) {
+                // Not a subsequence (the model changed under a capped rebuild): replace them.
+                spliceOut(r + 1, end, r, false);
+                if (lost(w)) return;
+                if (const auto again = indexOfKey(key)) spliceIn(*again + 1, std::move(out));
+            } else {
+                for (const auto& [offset, length] : runs) {
+                    const auto from = out.begin() + static_cast<std::ptrdiff_t>(offset);
+                    spliceIn(r + 1 + offset, std::vector<Row>(from, from + static_cast<std::ptrdiff_t>(length)));
+                }
+            }
+        }
+    }
+    for (const ItemKey k : opened) {
+        expanded.emit(k);
+        if (lost(w)) return;
+    }
+}
+
+void TreeView::collapseImpl(ItemKey key, bool recursive, const Watch& w) {
+    std::vector<ItemKey> closed;
+    const bool was = expanded_.erase(key) > 0;
+    if (was) closed.push_back(key);
+    const auto row = indexOfKey(key);
+    if (recursive && !expanded_.empty()) {
+        // The shown descendants first (no model reads), then the hidden ones from the model.
+        if (row && was)
+            for (std::size_t i = *row + 1, end = subtreeEnd(*row); i < end; ++i)
+                if (expanded_.erase(rows_[i].key) > 0) closed.push_back(rows_[i].key);
+        const std::shared_ptr<TreeModel> m = model_;
+        std::vector<ItemKey> stack{key};
+        while (!stack.empty() && !expanded_.empty()) {
+            const ItemKey k = stack.back();
+            stack.pop_back();
+            const std::size_t n = m->childCount(k);
+            for (std::size_t i = 0; i < n && !expanded_.empty(); ++i) {
+                const ItemKey c = m->child(k, i);
+                if (expanded_.erase(c) > 0) closed.push_back(c);
+                stack.push_back(c);
+            }
+        }
+    }
+    if (closed.empty()) return;
+    changed();
+    if (row) {
+        refreshBranch(*row);
+        if (was) {
+            const std::size_t end = subtreeEnd(*row);
+            if (end > *row + 1) spliceOut(*row + 1, end, *row, false);
+            if (lost(w)) return;
+        }
+    }
+    for (const ItemKey k : closed) {
+        collapsed.emit(k);
+        if (lost(w)) return;
+    }
+}
+
+TreeView& TreeView::setIndent(float indent) {
+    indent = std::isfinite(indent) && indent > 0 ? indent : 0.f;
+    if (indent == indent_) return *this;
+    indent_ = indent;
+    for (const auto& c : children()) c->invalidateLayout();  // the rows' content moves
+    invalidateLayout();
+    return *this;
+}
+
+// ---- Rows and their looks ----
+
+void TreeView::bindItem(ViewItem& item, std::size_t index) {
+    if (!model_ || index >= rows_.size()) {
+        item.setText({});
+        item.setIcon(std::nullopt);
+        setItemBranch(item, ViewItem::Branch::Leaf);
+        return;
+    }
+    // Held across the calls: a handler they run may replace the model.
+    const std::shared_ptr<TreeModel> m = model_;
+    const ItemKey key = rows_[index].key;
+    const std::uint64_t epoch = epoch_;
+    item.setText(m->text(key, 0));
+    item.setIcon(m->icon(key, 0));
+    auto same = [&] { return epoch_ == epoch && model_ == m && index < rows_.size() && rows_[index].key == key; };
+    if (!same()) return;  // ItemView binds the row again
+    if (rows_[index].kids == Kids::Unknown) {
+        const bool has = m->hasChildren(key);
+        if (!same()) return;
+        rows_[index].kids = has ? Kids::Yes : Kids::No;
+    }
+    setItemBranch(item, branchOf(rows_[index]));
+}
+
+std::string TreeView::itemText(std::size_t index) {
+    const std::shared_ptr<TreeModel> m = model_;
+    return m && index < rows_.size() ? m->text(rows_[index].key, 0) : std::string();
+}
+
+float TreeView::leadingInset(const ViewItem& item) const {
+    return static_cast<float>(item.depth() + 1) * indent_;
+}
+
+Rect TreeView::branchRect(const ViewItem& item) const {
+    const Rect b = item.bounds().inset(item.style().padding);
+    const float x = b.x + static_cast<float>(item.depth()) * indent_;
+    return {x, b.y + (b.h - kBranchSize) * 0.5f, kBranchSize, kBranchSize};
+}
+
+// ---- Input ----
+
+bool TreeView::arrow(bool right) {
+    const auto cur = currentIndex();
+    if (!cur || *cur >= rows_.size()) return false;
+    const std::size_t i = *cur;
+    const ItemKey key = rows_[i].key;
+    const std::uint32_t d = rows_[i].depth;
+    const bool open = expanded_.contains(key);
+    if (right) {
+        if (open) {
+            if (i + 1 < rows_.size() && rows_[i + 1].depth == d + 1) moveCurrent(i + 1, false, false);
+            return true;
+        }
+        if (rows_[i].kids == Kids::Unknown) {
+            // An unbound current row (setCurrent off screen): read it now.
+            const std::shared_ptr<TreeModel> m = model_;
+            const Watch w{window(), m.get()};
+            const bool has = m && m->hasChildren(key);
+            if (lost(w) || i >= rows_.size() || rows_[i].key != key) return true;
+            rows_[i].kids = has ? Kids::Yes : Kids::No;
+        }
+        if (rows_[i].kids == Kids::Yes) expand(key);
+        return true;
+    }
+    if (open && subtreeEnd(i) > i + 1) {
+        collapse(key);
+        return true;
+    }
+    if (d > 0)
+        for (std::size_t j = i; j-- > 0;)
+            if (rows_[j].depth == d - 1) {
+                moveCurrent(j, false, false);
+                break;
+            }
+    return true;
+}
+
+bool TreeView::handleItemKey(const KeyEvent& k) {
+    if (k.key != Key::Left && k.key != Key::Right) return false;
+    if (k.mods.ctrl || k.mods.alt || k.mods.super) return false;
+    return arrow(k.key == Key::Right);
+}
+
+bool TreeView::handleEvent(const Event& e) {
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasFocus() &&
+        (g->button == GamepadButton::DPadLeft || g->button == GamepadButton::DPadRight)) {
+        if (arrow(g->button == GamepadButton::DPadRight)) return true;
+    }
+    return ItemView::handleEvent(e);
+}
+
+bool TreeView::handleItemPress(std::size_t index, const PointerEvent& e) {
+    if (index >= rows_.size()) return false;
+    ViewItem* it = itemAt(index);
+    // The arrow shown is the target (its row is bound: it was just pressed).
+    if (!it || it->branch() == ViewItem::Branch::Leaf || !branchRect(*it).contains(e.pos)) return false;
+    const ItemKey key = rows_[index].key;
+    if (isExpanded(key)) collapse(key, e.mods.alt);
+    else expand(key, e.mods.alt);
+    return true;
+}
+
+void TreeView::itemDoubleClicked(std::size_t index) {
+    if (index >= rows_.size()) return;
+    const ItemKey key = rows_[index].key;
+    const Watch w{window(), model_.get()};
+    if (expandOnDoubleClick_) {
+        bool parent = isExpanded(key) || rows_[index].kids == Kids::Yes;
+        if (!parent && rows_[index].kids == Kids::Unknown && model_) {
+            const std::shared_ptr<TreeModel> m = model_;
+            parent = m->hasChildren(key);
+            if (lost(w)) return;
+        }
+        if (parent) {
+            toggle(key);
+            if (lost(w)) return;
+        }
+    }
+    const Scope scope(*this);
+    activated.emit(key);
+}
+
+}  // namespace wb

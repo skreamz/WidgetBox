@@ -139,6 +139,7 @@ const Triples kBuiltinTriples = {
     {"Toast", "", ""}, {"Toast", "", "accent"}, {"Toast", "", "close"}, {"Toast", "success", "accent"},
     {"Toast", "warning", "accent"}, {"Toast", "error", "accent"},
     {"ListView", "", ""}, {"ListRow", "", ""}, {"ListRow", "inactive", ""},
+    {"TreeView", "", ""}, {"TreeRow", "", ""}, {"TreeRow", "inactive", ""}, {"TreeRow", "", "branch"},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

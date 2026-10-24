@@ -29,6 +29,7 @@
 #include "widgetbox/theme_file.hpp"
 #include "widgetbox/toast.hpp"
 #include "widgetbox/toolbar.hpp"
+#include "widgetbox/tree_view.hpp"
 #include "widgetbox/undo.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
