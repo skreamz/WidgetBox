@@ -15,6 +15,7 @@
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
@@ -800,18 +801,20 @@ TEST_CASE("editorDark and editorLight are shared instances") {
 }
 
 TEST_CASE("a token change through a theme swap re-measures a Button") {
-    wb::Context ctx; auto& w = ctx.createWindow({});
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 400}});
     ctx.setTheme(wb::themes::dark());
-    auto& b = w.root().add<wb::Button>("OK");
+    auto& col = w.root().add<wb::Column>();
+    auto& b = col.add<wb::Button>("OK");
     ctx.update(0);
-    const float before = b.measure({}).h;
-    auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
-    ctx.setTheme(t);
-    wb::ThemeTokens k = t->tokens();
+    const float before = b.bounds().h;
+    REQUIRE(b.measureCached({}).h == doctest::Approx(before));
+    wb::ThemeTokens k = wb::themes::dark()->tokens();
     k.controlPadY = 1;
-    auto t2 = wb::themes::fromTokens(k);
-    ctx.setTheme(t2);
+    ctx.setTheme(wb::themes::fromTokens(k));
     ctx.update(0);
-    CHECK(b.measure({}).h == doctest::Approx(before - 10));
+    // Through layout: the Column measures the Button through measureCached, so a stale cache
+    // would keep the old height.
+    CHECK(b.bounds().h == doctest::Approx(before - 10));
+    CHECK(b.measureCached({}).h == doctest::Approx(before - 10));
     CHECK(b.style().padding.top == 1);
 }

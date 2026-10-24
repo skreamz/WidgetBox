@@ -47,7 +47,7 @@
   - `Popup::setPassThrough(Widget*)`: a Down inside that widget's visible bounds neither dismisses nor is consumed.
   - `Popup::openAt(anchor, point)`: the top-left at `point` (window layout units); flips left (right edge at `point.x`) or up (bottom edge at `point.y`) when it does not fit, then clamps. The point stays fixed while open; the anchor still supplies the theme, focus return and auto-close.
 - **Menus.**
-  - Items are `MenuItem`s, built by the Menu, never by user code (a passkey: `MenuItem` has a public constructor taking `MenuItem::Key`, whose own constructor is private with `Menu` as a friend, so `insert<MenuItem>(i, Key{}, ...)` works inside `Menu` and `attach` stays private). A command item follows its command's label, shortcut, enabled, checked, group and icon through `changed`; on `removed` it disables itself and keeps its last text. An action item has a label, a function and an optional shortcut shown (not bound).
+  - Items are `MenuItem`s, built by the Menu, never by user code (a passkey: `MenuItem` has a public constructor taking `MenuItem::Passkey`, whose own constructor is private with `Menu` as a friend, so `insert<MenuItem>(i, Passkey{}, ...)` works inside `Menu` and `attach` stays private). A command item follows its command's label, shortcut, enabled, checked, group and icon through `changed`; on `removed` it disables itself and keeps its last text. An action item has a label, a function and an optional shortcut shown (not bound).
   - Before a menu opens, every bound command's `update()` runs.
   - Activating an item closes the whole chain (focus returns to the chain root's anchor), then triggers the command or action, inside the same dispatch scope.
   - Columns: check 16, icon 16 + 6 (only when an item of that menu has an icon), the label, 24 of gap, the shortcut text right-aligned, the submenu arrow 12. Separators are `Separator` widgets (no new rule).
@@ -134,7 +134,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 **Interfaces:**
 - Consumes: Task 1 (`openAt`, `setOwner`); `Command`, `Shortcut::text`, `Context::appleModifiers()`, `Icon` (2a-1 Tasks 4-5); `ScrollArea`, `Separator`.
 - Produces (menu.hpp):
-  - `class MenuItem : public Widget`: `const std::string& text() const` (without `&` marks), `Command* command() const`, `Menu* submenu() const`, `std::string shortcutText() const`, `char32_t mnemonic() const` (0 for none). typeName `"MenuItem"`, `Role::MenuItem`, focusable, `styleParts()` `{"check", "shortcut", "arrow"}`. Not constructible by user code (a private constructor, Menu is a friend).
+  - `class MenuItem : public Widget`: `const std::string& text() const` (without `&` marks), `Command* command() const`, `Menu* submenu() const`, `std::string shortcutText() const`, `char32_t mnemonic() const` (0 for none). typeName `"MenuItem"`, `Role::MenuItem`, focusable, `styleParts()` `{"check", "shortcut", "arrow"}`. Constructed only by Menu through a passkey: a public constructor whose first parameter is `MenuItem::Passkey`, a type with a private constructor and `Menu` as a friend, so `insert<MenuItem>(i, Passkey{}, ...)` works inside `Menu` (C2).
   - `class Menu : public Popup`: typeName `"Menu"`, `Role::Menu`, focusable.
     - `MenuItem& addCommand(Command& c)`; `MenuItem& addAction(std::string text, std::function<void()> fn, std::optional<Shortcut> shown = std::nullopt)`; `Menu& addSubmenu(std::string text)` (throws `std::logic_error` outside a window); `Separator& addSeparator()`; `void clear()`.
     - `Menu& showBelow(Widget& anchor, bool fromKeyboard = false)`, `Menu& showAt(Widget& target, Vec2 windowPoint, bool fromKeyboard = false)`: emit `aboutToOpen(target, point)` (the anchor's bottom-left for `showBelow`), run the commands' `update()`, open, and with `fromKeyboard` focus the first enabled item and show mnemonics.
@@ -412,7 +412,7 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 Preflight rulings (`.superpowers/sdd/2026-10-24-layer2a-foundations/preflight.md`) applied to this plan. The P-rulings listed are those that reach 2a-2 through 2a-1's interfaces.
 
 - C1: Alt mnemonics and F10 are bound as `KeyBinding::Fallback`; Review Focus 5, Decisions and Task 3 updated; test "an application Alt+F command beats the File mnemonic" (Task 3).
-- C2: `MenuItem` passkey constructor (`MenuItem::Key`, private constructor, `Menu` friend) replaces the private constructor (Decisions, Task 2).
+- C2: `MenuItem` passkey constructor (`MenuItem::Passkey`, private constructor, `Menu` friend) replaces the private constructor (Decisions, Task 2).
 - C3: label markup now defined in 2a-1 Task 5; ToolButton tooltip uses `plainLabel()` (Decisions, Task 4).
 - C4: Dialog rule reads `palette.scrim` from 2a-1 Task 7; the custom `scrim` token is removed from the theme files, the Files lists and the Task 8 docs (Task 6, File Structure, Task 8).
 - C5: Splitter calls `requestAfterLayout()` in `arrange` and emits `sizesChanged` from `afterLayout()`; test added (Task 5).
@@ -420,3 +420,4 @@ Preflight rulings (`.superpowers/sdd/2026-10-24-layer2a-foundations/preflight.md
 - P2: MenuBar's `windowChanged` moves only closed menus (`moveTo` closes them first); test text updated (Decisions, Task 3).
 - P26: Task 8's notes update adds only 2a-2's disposition rows; 2a-1 Task 7 writes the 2a-1 table (Task 8).
 - P27: Global Constraints record that 2a-2's target (`widgetbox::core` or `widgetbox::editor`) is decided at 2a-2's preflight.
+- 2a-1 final review item 7: Task 2's MenuItem line now matches C2 (passkey constructor, constructible through `insert<T>`); the passkey is named `MenuItem::Passkey` throughout, so it does not hide `wb::Key` inside MenuItem (Decisions, Task 2, this log).

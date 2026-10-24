@@ -864,3 +864,18 @@ TEST_CASE("the density tokens are known names") {
     CHECK(k.palette.warning == wb::Color::fromHex(0xFFFF00FF));
     CHECK(k.palette.scrim == wb::Color::fromHex(0x00000080));
 }
+
+TEST_CASE("a density or palette token of the wrong type is an error") {
+    auto r = wb::parseTheme("@tokens { success: 5; }");
+    CHECK_FALSE(r.ok());
+    CHECK(hasErrorContaining(r, "token 'success' must be a colour"));
+    auto p = wb::parseTheme("@tokens { control-pad-y: #fff; }");
+    CHECK_FALSE(p.ok());
+    CHECK(hasErrorContaining(p, "token 'control-pad-y' must be a number"));
+}
+
+TEST_CASE("an unknown @base editor is an error") {
+    auto r = wb::parseTheme("@base editor;");
+    CHECK_FALSE(r.ok());
+    CHECK(hasErrorContaining(r, "editor-dark, editor-light or none after @base"));
+}

@@ -1,10 +1,11 @@
-// Theme switcher: dark and light themes loaded from hot-reloaded .wbtheme files, UI zoom, a
-// scoped theme on one panel, and every Layer 1 widget in both themes.
+// Theme switcher: four themes (dark and light, each at the default and the editor density)
+// loaded from hot-reloaded .wbtheme files, UI zoom, a scoped theme on one panel, and every
+// Layer 1 widget in both colour schemes.
 //
 // The themes live in themes/ next to this file (WB_THEME_DIR, or the WIDGETBOX_THEME_DIR
-// environment variable). Edit themes/dark.wbtheme, light.wbtheme or widgets.wbtheme while the
-// example runs: the change shows within half a second, and a mistake shows in the status line
-// while the last good look is kept.
+// environment variable). Edit themes/dark.wbtheme, light.wbtheme, editor_dark.wbtheme,
+// editor_light.wbtheme or widgets.wbtheme while the example runs: the change shows within half
+// a second, and a mistake shows in the status line while the last good look is kept.
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -79,7 +80,8 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     return panel;
 }
 
-// The first diagnostic of either file (dark first), or the all-clear.
+// The first diagnostic of the four files (in load order: dark, light, editor dark, editor
+// light), or the all-clear.
 std::string statusText(std::span<wb::ThemeFile* const> files) {
     for (const wb::ThemeFile* f : files)
         if (!f->diagnostics().empty()) return f->diagnostics().front().format();
@@ -94,7 +96,7 @@ int main() try {
     const std::string dir = themeDir();
 
     // App::loadTheme logs every diagnostic itself; this callback only refreshes the status line,
-    // which does not exist yet during the two initial parses.
+    // which does not exist yet during the four initial parses.
     wb::Label* status = nullptr;
     // dark, light, editor dark, editor light.
     std::array<wb::ThemeFile*, 4> files{};
