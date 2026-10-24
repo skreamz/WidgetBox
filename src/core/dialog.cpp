@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
@@ -140,6 +141,7 @@ Dialog& Dialog::open() {
     Widget* f = win->focusedWidget();
     setReturnFocus(f && !detail::within(f, *this) ? f : nullptr);
     moveTo(win->overlay());  // raise above the other overlay children
+    detail::raiseToasts(*win);  // toasts stay above the dialog
     setVisible(true);
     invalidateLayout();
     win->pushModal(*this);  // drops focus, hover and captures outside the dialog

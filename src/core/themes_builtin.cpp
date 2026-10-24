@@ -196,6 +196,21 @@ void addRules(Theme& t) {
                                       .padding = Insets::all(k.panelPad),
                                       .shadow = k.elevation2});
     t.rule({"Dialog", "", 0, "title"}, {.foreground = p.text, .padding = Insets{0, 0, 0, 8}, .fontSize = 16.f});
+    // Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
+    // while the pointer is anywhere over the toast).
+    t.rule({"Toast"}, {.background = p.surfaceRaised,
+                       .foreground = p.text,
+                       .border = p.border,
+                       .borderWidth = 1.f,
+                       .radius = k.radiusMd,
+                       .padding = Insets::all(k.panelPad),
+                       .shadow = k.elevation2});
+    t.rule({"Toast", "", 0, "accent"}, {.background = p.primary});
+    t.rule({"Toast", "success", 0, "accent"}, {.background = p.success});
+    t.rule({"Toast", "warning", 0, "accent"}, {.background = p.warning});
+    t.rule({"Toast", "error", 0, "accent"}, {.background = p.danger});
+    t.rule({"Toast", "", 0, "close"}, {.foreground = p.textMuted});
+    t.rule({"Toast", "", Hovered, "close"}, {.foreground = p.text});
 }
 
 }  // namespace

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "tree_detail.hpp"
+#include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/menu.hpp"
@@ -111,12 +112,43 @@ std::vector<Window::PointerCapture>::iterator Window::findCapture(PointerKey k) 
                         [&](const PointerCapture& c) { return c.pointer == k; });
 }
 
-void Window::setHover(Widget* w, PointerKey k) {
+void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     hoverOwner_ = w ? std::optional(k) : std::nullopt;
     if (hover_ == w) return;
+    Widget* const old = hover_;
     if (hover_) hover_->setStateFlag(Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(Hovered, true);
+    // hoverWithinChanged on the two ancestor-or-self chains below their nearest common ancestor,
+    // innermost first. No allocation: the destruction path reaches this.
+    {
+        auto depth = [](const Widget* x) {
+            std::size_t d = 0;
+            for (; x; x = x->parent_) ++d;
+            return d;
+        };
+        const Widget* a = old;
+        const Widget* b = w;
+        std::size_t da = depth(a), db = depth(b);
+        for (; da > db; --da) a = a->parent_;
+        for (; db > da; --db) b = b->parent_;
+        while (a != b) {
+            a = a->parent_;
+            b = b->parent_;
+        }
+        const Widget* const common = a;
+        // A subtree being destroyed without teardown (the silent path) may be partly destroyed:
+        // the old chain is skipped up to and including `dying`.
+        bool skip = dying && within(old, *dying);
+        for (Widget* x = old; x != common; x = x->parent_) {
+            if (skip) {
+                skip = x != dying;
+                continue;
+            }
+            x->hoverWithinChanged(false);
+        }
+        for (Widget* x = w; x != common; x = x->parent_) x->hoverWithinChanged(true);
+    }
     if (k.type != PointerType::Touch && ctx_->platform_) {
         try {
             ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
@@ -182,7 +214,9 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // A tooltip source going away hides the tooltip and cancels its timer.
     if (silent && within(tooltip_, w)) tooltip_ = nullptr;
     if (within(tooltipSource_, w)) hideTooltip();
-    if (within(hover_, w)) setHover(nullptr, {});  // clears the owner too
+    if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
+    // Toasts that stop showing pause their timers (after the hover above, which resumes them).
+    if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
     std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;

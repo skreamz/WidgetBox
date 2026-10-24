@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "menu_detail.hpp"
+#include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
@@ -158,6 +159,8 @@ bool Window::inModalRegion(const Widget& w) const {
     if (!m || detail::within(&w, *m)) return true;
     const Widget* top = overlayChildOf(&w, *overlayPtr_);
     if (!top) return false;
+    // Toasts stay clickable above a modal (they never take focus).
+    if (detail::isToastStack(*top)) return true;
     // A popup is in the region only when it is anchored (in turn) inside the modal: one opened
     // from code next to a widget outside it stays blocked.
     if (dynamic_cast<const Popup*>(top)) return themeChainReaches(*top, *m);

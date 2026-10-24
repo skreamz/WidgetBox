@@ -362,6 +362,16 @@ protected:
     // It is not called on the destructor path (a focused widget destroyed without teardown), so
     // the destructor must clean up too. It must run no user code and must not throw.
     virtual void focusChanged(bool /*gained*/) {}
+    // Called by the window when the hovered widget (see Hovered) enters this widget's subtree
+    // (true: it is now this widget or a descendant, and was not before) or leaves it (false).
+    // On a hover change, the old hovered widget and its ancestors that are not ancestors (or
+    // self) of the new one get false first; then the new hovered widget and its ancestors that
+    // were not ancestors of the old one get true; innermost first in both. Ancestors are
+    // parents, not a popup's anchor. O(depth) per hover change. A same-window moveTo that keeps
+    // the hover inside the moved subtree does not call it. Like focusChanged it must run no user
+    // code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
+    // called on widgets that are being destroyed without teardown.
+    virtual void hoverWithinChanged(bool /*inside*/) {}
     // Whether Tab and Shift+Tab pass over this focusable widget. It still takes focus by click,
     // focus(), arrow keys and the D-pad (spatial navigation ignores it), and Tab moves on from
     // it as usual while it has focus. A Toolbar's ToolButtons skip Tab except its current item,

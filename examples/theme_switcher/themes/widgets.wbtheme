@@ -150,6 +150,19 @@ Dialog::card {
 }
 Dialog::title { color: $text; padding: 0 0 8 0; font-size: 16 }
 
+// Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
+// while the pointer is anywhere over the toast).
+Toast {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-md; padding: $panel-pad; shadow: $elevation-2;
+}
+Toast::accent { background: $primary }
+Toast.success::accent { background: $success }
+Toast.warning::accent { background: $warning }
+Toast.error::accent { background: $danger }
+Toast::close { color: $text-muted }
+Toast::close:hover { color: $text }
+
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }
 Label.heading { font-size: 18 }

@@ -55,6 +55,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/splitter.cpp
   src/core/toolbar.cpp
   src/core/dialog.cpp
+  src/core/toast.cpp
   src/core/backend.cpp
 )
 

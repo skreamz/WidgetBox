@@ -241,7 +241,9 @@ private:
     // Sets hover_ to w; k becomes the owner, or there is no owner when w is null. A change made
     // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none;
     // a throwing setCursor is swallowed (the destruction path and hover refresh call this).
-    void setHover(Widget* w, PointerKey k);
+    // Calls Widget::hoverWithinChanged on the chains that lose and gain the hover, except on the
+    // old chain's widgets inside `dying` (the silent destruction path).
+    void setHover(Widget* w, PointerKey k, const Widget* dying = nullptr);
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
     // Re-hit-tests hover at hoverPos_ after layout (Context::update), when hoverDirty_. Skipped

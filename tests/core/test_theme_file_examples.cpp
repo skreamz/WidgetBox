@@ -136,6 +136,8 @@ const Triples kBuiltinTriples = {
     {"MenuItem", "", "arrow"}, {"MenuBar", "", ""}, {"MenuBarItem", "", ""},
     {"Toolbar", "", ""}, {"ToolButton", "", ""}, {"Splitter", "", "handle"},
     {"Dialog", "", ""}, {"Dialog", "", "card"}, {"Dialog", "", "title"},
+    {"Toast", "", ""}, {"Toast", "", "accent"}, {"Toast", "", "close"}, {"Toast", "success", "accent"},
+    {"Toast", "warning", "accent"}, {"Toast", "error", "accent"},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an
