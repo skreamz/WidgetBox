@@ -96,10 +96,12 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
     {
         const TableView& t = *table_;
         cols.reserve(t.visible_.size());
+        // A row delegate takes precedence: its content replaces the cells, so no cell widget
+        // is made (those columns read as text cells).
         for (std::size_t v = 0; v < t.visible_.size() && v < t.xs_.size(); ++v) {
             const TableColumn& c = t.columns_[t.visible_[v]];
             cols.push_back({t.ids_[t.visible_[v]], c.modelColumn, c.align, t.xs_[v], t.ws_[v],
-                            static_cast<bool>(c.delegate.create)});
+                            static_cast<bool>(c.delegate.create) && !hasItemDelegate()});
         }
     }
     // A column's current delegate, by id (empty when the column went).
@@ -108,13 +110,7 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
         return i == npos ? ItemDelegate{} : table_->columns_[i].delegate;
     };
     // This row's widget for a column, if it has one.
-    auto widgetOf = [this, &item](std::uint64_t id) -> Widget* {
-        auto found = cellWidgets_.find(&item);
-        if (found == cellWidgets_.end()) return nullptr;
-        for (const auto& cw : found->second.cells)
-            if (cw->column == id) return cw->widget;
-        return nullptr;
-    };
+    auto widgetOf = [this, &item](std::uint64_t id) { return cellWidget(item, id); };
     const std::shared_ptr<ListModel> m = model_;
     const ItemKey key = item.key();
     const bool hasRow = m && key < m->rowCount();
@@ -175,6 +171,20 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
         const ItemDelegate d = delegateOf(c.id);
         if (d.bind) d.bind(item, *w);  // user code
     }
+}
+
+Widget* TableBody::cellWidget(const ViewItem& item, std::uint64_t column) const {
+    const auto found = cellWidgets_.find(&item);
+    if (found == cellWidgets_.end()) return nullptr;
+    for (const auto& cw : found->second.cells)
+        if (cw->column == column) return cw->widget;
+    return nullptr;
+}
+
+bool TableBody::itemsHoldWidgets() const {
+    if (hasItemDelegate()) return true;
+    return std::any_of(table_->columns_.begin(), table_->columns_.end(),
+                       [](const TableColumn& c) { return static_cast<bool>(c.delegate.create); });
 }
 
 void TableBody::columnsRestructured() {
@@ -275,29 +285,35 @@ TableView& TableView::moveColumn(std::size_t from, std::size_t to) {
 
 TableView& TableView::fitColumn(std::size_t index) {
     if (index >= columns_.size()) return *this;
+    const std::uint64_t id = ids_[index];
+    const std::size_t modelColumn = columns_[index].modelColumn;
+    const bool delegated = static_cast<bool>(columns_[index].delegate.create);
     const Style& sec = header_->sectionStyle(0);
-    float w = detail::measureText(*header_, columns_[index].title, {}).w;
-    const auto vis = std::find(visible_.begin(), visible_.end(), index);
-    if (vis != visible_.end()) {
-        const auto v = static_cast<std::size_t>(vis - visible_.begin());
-        for (const auto& child : body_->children()) {
-            const auto* row = dynamic_cast<const ViewItem*>(child.get());
-            if (!row || row->index() == npos || !row->visible()) continue;
-            const auto cells = row->cells();
-            if (v >= cells.size()) continue;
-            const ViewItem::Cell& cell = cells[v];
-            float cw = 0;
-            if (cell.widget) {
-                if (cell.widget->visible()) cw = cell.widget->measureCached({kInf, kInf}).w;
-            } else {
-                cw = detail::measureText(*row, cell.text, {}).w;
-                if (cell.icon) cw += ItemView::kIconSize + kIconGap;
-            }
-            w = std::max(w, positiveOr0(cw));
+    float w = detail::measureText(*header_, sec, columns_[index].title, {}).w;
+    // The materialised rows, read by the column (not by cell position, which may be stale right
+    // after a move or a hide): the model's text and icon, or the row's widget for the column.
+    std::vector<std::pair<const ViewItem*, ItemKey>> rows;
+    for (const auto& child : body_->children()) {
+        const auto* row = dynamic_cast<const ViewItem*>(child.get());
+        if (row && row->index() < body_->count() && row->visible()) rows.emplace_back(row, row->key());
+    }
+    const std::shared_ptr<ListModel> m = body_->model_;
+    for (const auto& [row, key] : rows) {
+        float cw = 0;
+        if (delegated) {
+            if (Widget* cell = body_->cellWidget(*row, id); cell && cell->visible())
+                cw = cell->measureCached({kInf, kInf}).w;
+        } else if (m && key < m->rowCount()) {
+            const auto r = static_cast<std::size_t>(key);
+            cw = detail::measureText(*row, m->text(r, modelColumn), {}).w;  // user code
+            if (m->icon(r, modelColumn)) cw += ItemView::kIconSize + kIconGap;
         }
+        w = std::max(w, positiveOr0(cw));
     }
     w += positiveOr0(sec.padding.left) + positiveOr0(sec.padding.right);
-    return setColumnWidth(index, w);
+    // The model may have changed the columns meanwhile: the column is found again by id.
+    const std::size_t now = indexOfId(id);
+    return now == npos ? *this : setColumnWidth(now, w);
 }
 
 TableView& TableView::setStretchLastColumn(bool on) {

@@ -76,6 +76,19 @@ struct Fixture {
 
 bool near(float a, float b) { return std::abs(a - b) < 1e-3f; }
 
+TableColumn checkColumn() {
+    TableColumn c = col("Done", 60);
+    c.delegate.create = [](ViewItem& item) -> wb::Widget& { return item.add<wb::Checkbox>(""); };
+    return c;
+}
+
+// The row index of the focused widget (npos when it is not inside a row).
+std::size_t focusedRow(wb::Window& w) {
+    for (const wb::Widget* x = w.focusedWidget(); x; x = x->parent())
+        if (auto* row = dynamic_cast<const ViewItem*>(x)) return row->index();
+    return wb::Widget::npos;
+}
+
 }  // namespace
 
 TEST_CASE("the header is a sibling of the body and stays put when the body scrolls") {
@@ -429,6 +442,7 @@ TEST_CASE("removing the table while resizing a column is safe") {
         CHECK(f.plat.cursor == Cursor::ResizeH);
         f.table.remove();
         f.ctx.update(0);
+        CHECK(f.plat.cursor == Cursor::Arrow);  // restored before any pointer event
         f.pointer(PointerAction::Move, {200, y});
         f.pointer(PointerAction::Up, {200, y});
         CHECK(f.win.root().children().empty());
@@ -444,7 +458,180 @@ TEST_CASE("removing the table while resizing a column is safe") {
         f.pointer(PointerAction::Move, {f.edge(0) + 20, y});
         f.pointer(PointerAction::Up, {f.edge(0) + 20, y});
         CHECK(f.win.root().children().empty());
+        f.ctx.update(0);
+        CHECK(f.plat.cursor == Cursor::Arrow);  // restored before any further pointer event
         f.pointer(PointerAction::Move, {200, y});
         CHECK(f.plat.cursor == Cursor::Arrow);
     }
+}
+
+TEST_CASE("Tab walks the column delegates' widgets in row order after scrolling") {
+    Fixture f;
+    f.table.addColumn(checkColumn());
+    f.ctx.update(0);
+    const float rh = f.table.body().rowHeight();
+    for (float rows : {5.f, 11.f}) {
+        f.table.body().setScrollOffset({0, rh * rows});
+        f.ctx.update(0);
+        std::size_t first = wb::Widget::npos, last = 0;
+        for (const auto& c : f.table.body().children()) {
+            const auto* row = static_cast<const ViewItem*>(c.get());
+            if (row->index() == wb::Widget::npos) continue;
+            first = std::min(first, row->index());
+            last = std::max(last, row->index());
+        }
+        REQUIRE(first < last);
+        REQUIRE(f.table.body().itemAt(first)->cells()[3].widget);
+        f.table.body().itemAt(first)->cells()[3].widget->focus();
+        CHECK(focusedRow(f.win) == first);
+        for (std::size_t want = first + 1; want <= last; ++want) {
+            f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Tab, true, false, {}});
+            f.ctx.update(0);
+            CAPTURE(want);
+            CHECK(focusedRow(f.win) == want);
+        }
+        f.table.body().focus();
+    }
+}
+
+TEST_CASE("dragging a stretched last column's edge starts from its displayed width") {
+    Fixture f;
+    f.table.setStretchLastColumn(true);
+    f.ctx.update(0);
+    std::vector<std::size_t> resized;
+    f.table.onColumnResized([&](std::size_t c) { resized.push_back(c); });
+    const float y = f.headerY();
+    REQUIRE(f.edge(2) == 400);
+    SUBCASE("widening sets the width and the edge follows") {
+        f.pointer(PointerAction::Down, {398, y}, 1);
+        f.pointer(PointerAction::Move, {408, y});
+        CHECK(f.table.column(2).width == 190);
+        CHECK(f.edge(2) == 410);
+        f.pointer(PointerAction::Move, {448, y});
+        CHECK(f.table.column(2).width == 230);
+        CHECK(f.edge(2) == 450);
+        CHECK(f.table.header().sectionRect(2).w == 230);
+        f.pointer(PointerAction::Up, {448, y});
+        CHECK(resized == std::vector<std::size_t>{2});
+    }
+    SUBCASE("narrowing stores the smaller width and the edge stays at the viewport") {
+        f.pointer(PointerAction::Down, {398, y}, 1);
+        f.pointer(PointerAction::Move, {348, y});
+        CHECK(f.table.column(2).width == 130);
+        CHECK(f.edge(2) == 400);
+        CHECK(f.table.header().sectionRect(2).w == 180);
+        f.pointer(PointerAction::Up, {348, y});
+        CHECK(resized == std::vector<std::size_t>{2});
+        // Widening again from the pinned edge: the travel counts from the displayed width.
+        f.pointer(PointerAction::Down, {398, y}, 1);
+        f.pointer(PointerAction::Move, {418, y});
+        CHECK(f.table.column(2).width == 200);
+        CHECK(f.edge(2) == 420);
+        f.pointer(PointerAction::Up, {418, y});
+        CHECK(resized == std::vector<std::size_t>{2, 2});
+    }
+    SUBCASE("no move, no signal") {
+        f.pointer(PointerAction::Down, {398, y}, 1);
+        f.pointer(PointerAction::Up, {398, y});
+        CHECK(resized.empty());
+        CHECK(f.table.column(2).width == 80);
+    }
+}
+
+TEST_CASE("the edge zone reaches at most a third into a narrow section") {
+    Fixture f;
+    TableColumn narrow = col("N", 24);
+    narrow.minWidth = 8;
+    f.table.setColumns({col("Name", 100), narrow, col("Kind", 80)});
+    f.ctx.update(0);
+    const wb::Rect r = f.table.header().sectionRect(1);
+    REQUIRE(r.w == 24);
+    const float y = f.headerY();
+    // A touch at the middle presses the section: nothing resizes.
+    f.pointer(PointerAction::Down, {r.x + 12, y}, 1, PointerType::Touch);
+    f.pointer(PointerAction::Move, {r.x + 40, y}, 0, PointerType::Touch);
+    f.pointer(PointerAction::Up, {r.x + 40, y}, 0, PointerType::Touch);
+    CHECK(f.table.column(0).width == 100);
+    CHECK(f.table.column(1).width == 24);
+    // Within a third of its width from the right edge, a touch resizes it.
+    f.pointer(PointerAction::Down, {r.x + 24 - 7, y}, 1, PointerType::Touch);
+    f.pointer(PointerAction::Move, {r.x + 24 - 7 + 10, y}, 0, PointerType::Touch);
+    f.pointer(PointerAction::Up, {r.x + 24 - 7 + 10, y}, 0, PointerType::Touch);
+    CHECK(f.table.column(1).width == 34);
+    // The previous column's edge reaches only a third into this one from the left.
+    f.table.setColumnWidth(1, 24);
+    f.ctx.update(0);
+    f.pointer(PointerAction::Down, {r.x + 9, y}, 1, PointerType::Touch);
+    f.pointer(PointerAction::Move, {r.x + 29, y}, 0, PointerType::Touch);
+    f.pointer(PointerAction::Up, {r.x + 29, y}, 0, PointerType::Touch);
+    CHECK(f.table.column(0).width == 100);
+    // A wide section keeps the full touch zone.
+    f.pointer(PointerAction::Down, {f.edge(0) - 11, y}, 1, PointerType::Touch);
+    f.pointer(PointerAction::Move, {f.edge(0) + 9, y}, 0, PointerType::Touch);
+    f.pointer(PointerAction::Up, {f.edge(0) + 9, y}, 0, PointerType::Touch);
+    CHECK(f.table.column(0).width == 120);
+}
+
+TEST_CASE("fitColumn reads the column's own cells right after a move or a hide") {
+    Fixture f;
+    // Each model column's texts have their own length.
+    struct Lengths : wb::ListModel {
+        std::size_t rowCount() const override { return 1000; }
+        std::string text(std::size_t row, std::size_t c) const override {
+            return std::string(4 + 6 * c, 'x') + std::to_string(row % 10);
+        }
+    };
+    f.table.setModel(std::make_shared<Lengths>());
+    f.table.setColumns({col("A", 300), col("B", 300), col("C", 300)});
+    f.ctx.update(0);
+    auto fitted = [&](std::size_t modelColumn) {
+        const wb::Style sec = f.table.theme().resolve("TableHeader", "", 0, "section");
+        const ViewItem& row = *f.table.body().itemAt(0);
+        const float w = f.ctx.fonts().measure(std::string(5 + 6 * modelColumn, 'x'), "", row.style().fontSize, 1, {}).w;
+        return w + sec.padding.left + sec.padding.right;
+    };
+    f.table.moveColumn(0, 2);  // no update: the rows' cells are still in the old order
+    f.table.fitColumn(2);      // "A", model column 0
+    CHECK(near(f.table.column(2).width, fitted(0)));
+    f.table.setColumnVisible(0, false);  // "B" hidden, no update
+    f.table.fitColumn(1);                // "C", model column 2
+    CHECK(near(f.table.column(1).width, fitted(2)));
+    f.ctx.update(0);
+    f.table.setColumnWidth(1, 300);
+    f.table.fitColumn(1);
+    CHECK(near(f.table.column(1).width, fitted(2)));
+}
+
+TEST_CASE("the header uses the section style's font for its height, titles and fit") {
+    Fixture f;
+    auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+    th->rule({"TableHeader", "", 0, "section"}, {.fontSize = 30.f});
+    f.table.setTheme(th);
+    f.table.setColumns({col("Title", 100)});
+    f.ctx.update(0);
+    const wb::Style sec = f.table.theme().resolve("TableHeader", "", 0, "section");
+    REQUIRE(sec.fontSize == 30.f);
+    CHECK(near(f.table.header().bounds().h,
+               30.f * 1.2f + sec.padding.top + sec.padding.bottom + f.table.header().style().borderWidth));
+    f.table.setModel(std::make_shared<GridModel>(0));
+    f.table.fitColumn(0);
+    CHECK(near(f.table.column(0).width,
+               f.ctx.fonts().measure("Title", "", 30.f, 1, {}).w + sec.padding.left + sec.padding.right));
+}
+
+TEST_CASE("a row delegate takes precedence over the column delegates") {
+    Fixture f;
+    f.table.addColumn(checkColumn());
+    f.table.body().setDelegate(
+        {.create = [](ViewItem& item) -> wb::Widget& { return item.add<wb::Label>("row"); }, .bind = {}});
+    f.ctx.update(0);
+    const ViewItem* row = f.table.body().itemAt(0);
+    REQUIRE(row);
+    REQUIRE(row->content());
+    CHECK(row->content()->typeName() == "Label");
+    CHECK(row->children().size() == 1);  // no Checkbox
+    REQUIRE(row->cells().size() == 4);
+    CHECK(row->cells()[3].widget == nullptr);
+    // The content fills the row; the cells place nothing.
+    CHECK(row->content()->bounds().w > 300);
 }

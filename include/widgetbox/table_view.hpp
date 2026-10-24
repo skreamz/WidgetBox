@@ -50,12 +50,16 @@ struct TableColumn {
 // state is the header's Disabled bit plus Hovered (the pointer over that section), Pressed (the
 // section pressed) and Checked (the sorted column); it fills the section, draws a right
 // separator (border, borderWidth wide) and the title, elided and aligned like the column, inside
-// its padding. The resolved section styles are cached per theme generation.
+// its padding, in the section style's font (which also sets the header's height and the
+// title's width for fitColumn). The resolved section styles are cached per theme generation.
 //
 // Input (mouse, pen and touch, button 0): a press within kEdgeZone (kTouchEdgeZone for touch)
 // of a resizable section's right edge captures the pointer and resizes that column by the
-// pointer's travel, clamped at its min width, while it moves; columnResized follows the release
-// (or the Cancel) when the width changed, or afterLayout() when the capture was dropped. A
+// pointer's travel from its displayed width, clamped at its min width, while it moves (a
+// stretched last column: widening sets its width and the edge follows; narrowing stores the
+// smaller width while the edge stays at the viewport); columnResized follows the release (or
+// the Cancel) when the stored width changed, or afterLayout() when the capture was dropped.
+// Each side of an edge's zone reaches at most a third into its section. A
 // double click on an edge fits the column (TableView::fitColumn). A press elsewhere on a section
 // presses it until the release. The cursor is ResizeH over an edge and while resizing, Arrow
 // elsewhere.
@@ -104,8 +108,9 @@ private:
         std::uint64_t column = 0;  // the column's id (TableView::ids_)
         PointerType type = PointerType::Mouse;
         std::uint64_t id = 0;
-        float start = 0;   // the pointer's x at the press
-        float width0 = 0;  // the column's width then
+        float start = 0;    // the pointer's x at the press
+        float width0 = 0;   // the column's displayed width then (the drag starts from it)
+        float stored0 = 0;  // its stored width then (columnResized when it changed)
     };
     std::optional<Resize> resize_;
     struct Press {
@@ -150,7 +155,8 @@ public:
         return *this;
     }
     // ItemView's setters and helpers, returning this type for fluent chains. A row delegate
-    // (setDelegate) replaces the cells' drawing with its content.
+    // (setDelegate with a create) takes precedence over the cells: its content is drawn and
+    // placed instead, and the columns' delegates make no widgets while it is set.
     TableBody& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     TableBody& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     TableBody& clearSelection() { ItemView::clearSelection(); return *this; }
@@ -193,9 +199,13 @@ protected:
     std::string itemText(std::size_t index) override;
     Size contentExtent(Size viewport) const override;
     void placeContent(Rect contentBox) override;
+    // True with a row delegate or a column delegate: Tab walks the cell widgets row by row.
+    bool itemsHoldWidgets() const override;
 
 private:
     friend class TableView;
+    // The row's widget for a column id (null when it has none).
+    Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
     void setModel(std::shared_ptr<ListModel> model);
     // The columns changed which cells a row has (shown, hidden, moved, replaced): every bound
     // row binds again.
@@ -259,8 +269,9 @@ public:
     TableView& setColumnVisible(std::size_t index, bool visible);
     // Moves column `from` to display index `to` (clamped to the last); out of range: ignored.
     TableView& moveColumn(std::size_t from, std::size_t to);
-    // Sets the column's width to fit its title and the cells of the rows materialised now
-    // (their text, or their widget's measure), plus the section padding.
+    // Sets the column's width to fit its title and the column's cells in the rows materialised
+    // now (the model's text and icon for the row, or the row's widget's measure), plus the
+    // section padding. Reads the model (user code) for those rows.
     TableView& fitColumn(std::size_t index);
     TableView& setStretchLastColumn(bool on);
     bool stretchLastColumn() const { return stretch_; }

@@ -84,8 +84,9 @@ public:
         Widget* widget = nullptr;
     };
     // Replaces the cells (empty: none). A row with cells paints them instead of text() and
-    // icon() (a row delegate's content() still wins). Repaints; widgets whose cells moved are
-    // arranged in their new boxes at once (no layout pass).
+    // icon(). A row delegate's content() takes precedence: with it the cells are neither
+    // painted nor their widgets arranged. Repaints; widgets whose cells moved are arranged in
+    // their new boxes at once (no layout pass).
     ViewItem& setCells(std::vector<Cell> cells);
     std::span<const Cell> cells() const { return cells_; }
 
@@ -159,8 +160,9 @@ struct ItemDelegate {
 // capture keeps its row while it does (placed outside the viewport while that row is out of
 // range). Parked items beyond twice the rows needed are removed.
 //
-// Delegate content follows row order among the view's children (bound rows by index, then
-// the parked items), so Tab walks a delegate's fields row by row.
+// Delegate content (and any widgets rows hold: itemsHoldWidgets) follows row order among the
+// view's children (bound rows by index, then the parked items), so Tab walks a delegate's
+// fields row by row.
 //
 // Precision: rows are placed at index * rowHeight() in float layout units, exact for the 100000
 // rows the views are built for; past about 4 x 10^5 rows of 20 units (2^23 units) positions
@@ -300,6 +302,12 @@ protected:
     // True when rows a..b have the keys keyAt(a)..keyAt(b): a Shift range is one
     // add(keyAt(a), keyAt(b)). False (default): each row's key is added (O(n log n)).
     virtual bool contiguousKeys() const { return false; }
+    // Whether rows hold widgets (a row delegate's content, a table's cell widgets): bound rows
+    // are then kept in row order among the children after each bind, so Tab walks them row by
+    // row. Default: a row delegate is set. Runs no user code.
+    virtual bool itemsHoldWidgets() const { return static_cast<bool>(delegate_.create); }
+    // Whether a row delegate (setDelegate with a create) is set.
+    bool hasItemDelegate() const { return static_cast<bool>(delegate_.create); }
     // A subclass's keys, offered first (the view has focus, key-down): the tree's Left/Right.
     virtual bool handleItemKey(const KeyEvent& /*k*/) { return false; }
     // A double click or double tap on a row. Default: emits activated(keyAt(index)).

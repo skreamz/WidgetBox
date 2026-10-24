@@ -75,15 +75,21 @@ std::size_t TableHeader::edgeAt(Vec2 p, PointerType type) const {
     const Rect b = bounds();
     if (!b.contains(p)) return npos;
     const float zone = type == PointerType::Touch ? kTouchEdgeZone : kEdgeZone;
+    const std::vector<std::size_t>& vis = table_->visible_;
+    const std::vector<float>& ws = table_->ws_;
     std::size_t best = npos;
     float bestDist = std::numeric_limits<float>::infinity();
-    for (std::size_t i : table_->visible_) {
-        if (!table_->columns_[i].resizable) continue;
-        const Rect r = sectionRect(i);
-        const float d = std::abs(p.x - (r.x + r.w));
-        if (d <= zone && d < bestDist) {
-            best = i;
-            bestDist = d;
+    for (std::size_t v = 0; v < vis.size() && v < ws.size(); ++v) {
+        if (!table_->columns_[vis[v]].resizable) continue;
+        const Rect r = sectionRect(vis[v]);
+        const float d = p.x - (r.x + r.w);
+        // Each side of the edge reaches at most a third into its section, so a narrow section
+        // keeps a middle that presses (a touch zone is wide).
+        const float side = d <= 0 ? ws[v] : (v + 1 < ws.size() ? ws[v + 1] : zone * 3);
+        const float reach = std::min(zone, side / 3);
+        if (std::abs(d) <= reach && std::abs(d) < bestDist) {
+            best = vis[v];
+            bestDist = std::abs(d);
         }
     }
     return best;
@@ -115,7 +121,7 @@ void TableHeader::endResize() {
     invalidatePaint();
     refreshCursor();
     const std::size_t index = table_->indexOfId(r.column);
-    if (index != npos && table_->columns_[index].width != r.width0) table_->emitResized(index);  // last: user code
+    if (index != npos && table_->columns_[index].width != r.stored0) table_->emitResized(index);  // last: user code
 }
 
 void TableHeader::captureDropped(PointerType type, std::uint64_t pointerId) {
@@ -126,7 +132,7 @@ void TableHeader::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (!resize_ || resize_->type != type || resize_->id != pointerId) return;
     // No user code here: columnResized follows in afterLayout().
     const std::size_t index = table_->indexOfId(resize_->column);
-    if (index != npos && table_->columns_[index].width != resize_->width0) {
+    if (index != npos && table_->columns_[index].width != resize_->stored0) {
         emitPending_ = resize_->column;
         requestAfterLayout();
     }
@@ -165,7 +171,10 @@ bool TableHeader::handleEvent(const Event& e) {
                 return true;
             }
             capturePointer(*p);
-            resize_ = Resize{table_->ids_[edge], p->type, p->pointerId, p->pos.x, table_->columns_[edge].width};
+            // From the displayed width (a stretched last column is wider than its stored one),
+            // so the edge follows the pointer.
+            resize_ = Resize{table_->ids_[edge], p->type, p->pointerId, p->pos.x, sectionRect(edge).w,
+                             table_->columns_[edge].width};
             setHover(sectionAt(p->pos), edge);
             invalidatePaint();
             refreshCursor();
@@ -241,7 +250,7 @@ void TableHeader::paint(Painter& p) {
         TextOptions opts;
         opts.maxWidth = in.w;
         opts.elide = true;
-        detail::paintText(p, *this, t.columns_[i].title, in, ss.foreground, opts, t.columns_[i].align);
+        detail::paintText(p, *this, ss, t.columns_[i].title, in, ss.foreground, opts, t.columns_[i].align);
     }
     p.popClip();
     // The bottom line.

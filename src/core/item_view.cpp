@@ -120,6 +120,7 @@ Rect ViewItem::cellInner(Rect r, const Cell& c) const {
 }
 
 void ViewItem::arrangeCells(Rect r) {
+    if (content_) return;  // a row delegate's content takes precedence
     for (const Cell& c : cells_)
         if (c.widget && c.widget->visible()) c.widget->arrangeCached(cellInner(r, c));
 }
@@ -585,7 +586,7 @@ void ItemView::bindRows() {
             it->view_ = nullptr;
             it->remove();  // deferred: runs no user code now
         }
-        if (delegate_.create) orderItems();
+        if (itemsHoldWidgets()) orderItems();
     }
     // Shown in this update: placed at once, hover refreshed after the layout step.
     placeContent(contentBoxNow());
