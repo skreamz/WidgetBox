@@ -422,9 +422,10 @@ public:
     // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
     // propagates and the other due timers stay queued for the next update().
     // Layout runs in two rounds. Round 1, every window: layout if dirty, auto-close popups, then
-    // the afterLayout() hooks (Widget::requestAfterLayout). Round 2, only the windows (those the
-    // hooks created included) that are layout-dirty or have pending afterLayout() requests after
-    // those hooks: styles with no time passing (a state a hook set resolves now), layout if dirty
+    // the afterLayout() hooks (Widget::requestAfterLayout). Then, with no time passing, the
+    // styles of every window a hook ran in or that runs round 2 (a state a hook set resolves
+    // now, before the paint). Round 2, only the windows (those the hooks created included) that
+    // are layout-dirty or have pending afterLayout() requests after those hooks: layout if dirty
     // (only the invalidated paths, through the layout caches), auto-close, then the requests
     // made by round-1 hooks or round-2 arranges. Requests made by round-2 hooks wait for the next
     // update. So what an afterLayout() hook invalidates (rows a view binds) shows in the same

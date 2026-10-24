@@ -525,13 +525,14 @@ TEST_CASE("a fonts generation change made in afterLayout re-lays out in the same
 // Sets Checked from afterLayout and invalidates (as a view binding a selected row), and measures
 // its style's padding.
 struct CheckProbe : wb::Widget {
+    bool invalidates = true;
     void ask() { requestAfterLayout(); }
     wb::Size measure(wb::Size) override {
         return {20 + style().padding.left + style().padding.right, 10};
     }
     void afterLayout() override {
         setCheckedState(true);
-        invalidateLayout();
+        if (invalidates) invalidateLayout();
     }
 };
 
@@ -570,5 +571,21 @@ TEST_CASE("a transition started from afterLayout runs as one started on the next
     CHECK(probe.style().background.r == 100);
     CHECK(ctx.needsRedraw());
     ctx.update(0.6);
+    CHECK(probe.style().background.r == 200);
+}
+
+TEST_CASE("a state set from afterLayout without an invalidation is styled in the same update") {
+    wb::Context ctx;
+    auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    t->rule({"Widget"}, {.background = wb::Color{10, 0, 0, 255}});
+    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}});
+    ctx.setTheme(t);
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    auto& probe = win.root().add<CheckProbe>();
+    probe.invalidates = false;  // a recycled row whose size does not change
+    ctx.update(0);
+    CHECK(probe.style().background.r == 10);
+    probe.ask();
+    ctx.update(0);
     CHECK(probe.style().background.r == 200);
 }

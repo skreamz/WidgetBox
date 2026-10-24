@@ -359,12 +359,13 @@ void Context::setTheme(std::shared_ptr<const Theme> t) {
 // Two rounds. Round 1, every window: layout if dirty, then auto-close, then the afterLayout()
 // hooks. Round 2, the windows (a fresh list, so windows the hooks created count; windows whose
 // destruction they queued do not) that are layout-dirty or have pending afterLayout() requests
-// after round 1's hooks (a view that bound rows in afterLayout and invalidated itself): their
-// styles are brought up to date with no time passing (updateStyleTree with dt 0: a state set by
-// a hook, such as a bound row's Checked, resolves now and starts its transition as the next
-// frame would have, and a style that changes the layout invalidates it), then layout if dirty,
-// auto-close, then the requests made by round-1 hooks or round-2 arranges. Requests made by
-// round-2 hooks wait for the next update, which bounds the work per update.
+// after round 1's hooks (a view that bound rows in afterLayout and invalidated itself): layout
+// if dirty, auto-close, then the requests made by round-1 hooks or round-2 arranges. Requests
+// made by round-2 hooks wait for the next update, which bounds the work per update. Between the rounds,
+// every window a round-1 hook ran in or that runs round 2 has its styles brought up to date
+// with no time passing (updateStyleTree with dt 0: a state set by a hook, such as a bound row's
+// Checked, resolves now and starts its transition as the next frame would have, and a style
+// that changes the layout invalidates it, so round 2 lays it out).
 //
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again is laid
 // out in round 2 (or, in round 2, on the next update). The roots are arranged directly (their
@@ -384,7 +385,8 @@ void Context::layoutWindows() {
         layoutFontsGeneration_ = fonts_->fontsGeneration();
         for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
     };
-    auto round = [&](const std::vector<Window*>& ws) {
+    std::vector<Window*> hooked;  // windows in which a round-1 hook ran
+    auto round = [&](const std::vector<Window*>& ws, bool first) {
         for (Window* w : ws) {
             if (!w->layoutDirty_) continue;
             w->layoutDirty_ = false;
@@ -407,26 +409,33 @@ void Context::layoutWindows() {
         for (Window* w : ws) {
             std::vector<Widget*> due;
             due.swap(w->afterLayout_);
+            if (first && !due.empty()) hooked.push_back(w);
             for (Widget* x : due)
                 if (!x->dying_ && !removalPending(*x)) x->afterLayout();
         }
     };
     checkFonts();
-    round(std::vector<Window*>(windowPtrs_));  // a copy: a hook may create a window
+    round(std::vector<Window*>(windowPtrs_), true);  // a copy: a hook may create a window
     checkFonts();
-    std::vector<Window*> again;
-    for (Window* w : windowPtrs_)
-        if ((w->layoutDirty_ || !w->afterLayout_.empty()) &&
-            std::find(pendingWindows_.begin(), pendingWindows_.end(), w) == pendingWindows_.end())
-            again.push_back(w);
-    if (again.empty()) return;
+    auto alive = [&](Window* w) {
+        return std::find(pendingWindows_.begin(), pendingWindows_.end(), w) == pendingWindows_.end();
+    };
+    auto runsAgain = [&](Window* w) { return (w->layoutDirty_ || !w->afterLayout_.empty()) && alive(w); };
+    // Styles with no time passing, for every window a round-1 hook ran in (a hook that only set
+    // a state, such as a recycled row's Checked, is styled before the paint) and every window
+    // that runs round 2. A layout-affecting style invalidates, so it is checked before choosing
+    // the round-2 windows.
     bool animating = false;
-    for (Window* w : again) {
+    for (Window* w : windowPtrs_) {
+        if (!alive(w) || (!runsAgain(w) && std::find(hooked.begin(), hooked.end(), w) == hooked.end())) continue;
         animating |= Widget::updateStyleTree(*w->rootPtr_, 0.f);
         animating |= Widget::updateStyleTree(*w->overlayPtr_, 0.f);
     }
     if (animating) requestRedraw();
-    round(again);
+    std::vector<Window*> again;
+    for (Window* w : windowPtrs_)
+        if (runsAgain(w)) again.push_back(w);
+    if (!again.empty()) round(again, false);
 }
 
 void Context::setUserScale(float s) {
