@@ -930,3 +930,33 @@ TEST_CASE("the icon column follows items added, removed and changed") {
     CHECK(plain.bounds().w == doctest::Approx(w0));
     (void)pic2;
 }
+
+// Fix round 2: no update() between the removal or hide and the key.
+
+TEST_CASE("a key right after removing the focused item stays in the menu") {
+    Fixture f;
+    wb::MenuItem& one = f.m.addAction("one", [] {});
+    f.m.addAction("two", [] {});
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    REQUIRE(one.hasFocus());
+    one.remove();
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.m.isOpen());
+    auto its = itemsOf(f.m);
+    REQUIRE(its.size() == 1);
+    CHECK(its[0]->hasFocus());
+}
+
+TEST_CASE("a key right after hiding the focused item stays in the menu") {
+    Fixture f;
+    wb::MenuItem& one = f.m.addAction("one", [] {});
+    wb::MenuItem& two = f.m.addAction("two", [] {});
+    f.m.showBelow(f.a, true);
+    f.ctx.update(0);
+    REQUIRE(one.hasFocus());
+    one.setVisible(false);
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.m.isOpen());
+    CHECK(two.hasFocus());
+}

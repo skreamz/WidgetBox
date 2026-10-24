@@ -38,6 +38,11 @@ void Widget::teardown(std::unique_ptr<Widget> self) noexcept {
 
 Context* Widget::context() const { return window_ ? &window_->context() : nullptr; }
 
+bool Widget::removalPendingFor(const Widget& w) const {
+    const Context* c = context();
+    return c && c->removalPending(w);
+}
+
 void Widget::attach(std::unique_ptr<Widget> child, std::size_t index) {
     child->parent_ = this;
     child->setWindow(window_);

@@ -230,6 +230,16 @@ void Window::routeKeyboard(const Event& e) {
             return;
         }
     }
+    // Focus left an open menu without going anywhere (its focused item was removed, hidden or
+    // disabled, maybe in this same batch): the topmost open Menu takes it back first, so the
+    // key navigates inside it and bindings stay suppressed.
+    if (!focused_ && (std::holds_alternative<KeyEvent>(e) || std::holds_alternative<GamepadEvent>(e))) {
+        for (auto it = popups_.rbegin(); it != popups_.rend(); ++it) {
+            if (!(*it)->isOpen()) continue;
+            if (auto* m = dynamic_cast<Menu*>(*it)) m->focus();
+            break;
+        }
+    }
     if (focused_ && dispatch(focused_, e)) return;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return;

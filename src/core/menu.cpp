@@ -383,7 +383,7 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
     if (list_) {
         std::vector<std::weak_ptr<Command>> cmds;
         for (const auto& c : list_->children())
-            if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->command_ && !removalPending(*it))
+            if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->command_ && !removalPendingFor(*it))
                 cmds.push_back(it->command_->weak_from_this());
         for (const auto& w : cmds)
             if (auto c = w.lock()) c->update();
@@ -440,16 +440,11 @@ Menu* Menu::chainRoot() {
     return root;
 }
 
-bool Menu::removalPending(const Widget& w) const {
-    const Context* c = context();
-    return c && c->removalPending(w);
-}
-
 std::vector<MenuItem*> Menu::enabledItems() const {
     std::vector<MenuItem*> out;
     if (!list_) return out;
     for (const auto& c : list_->children())
-        if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->visible() && it->enabled() && !removalPending(*it))
+        if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->visible() && it->enabled() && !removalPendingFor(*it))
             out.push_back(it);
     return out;
 }
@@ -501,7 +496,7 @@ MenuItem* Menu::pageTarget(const MenuItem* from, int dir) const {
     // Every shown row counts: items (disabled ones too) and separators.
     std::vector<Widget*> rows;
     for (const auto& c : list_->children())
-        if (c->visible() && !removalPending(*c)) rows.push_back(c.get());
+        if (c->visible() && !removalPendingFor(*c)) rows.push_back(c.get());
     if (rows.empty()) return nullptr;
     const int n = static_cast<int>(rows.size());
     auto usable = [&](int k) -> MenuItem* {

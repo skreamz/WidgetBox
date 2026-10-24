@@ -339,6 +339,9 @@ protected:
     // It is not called on the destructor path (a focused widget destroyed without teardown), so
     // the destructor must clean up too. It must run no user code and must not throw.
     virtual void focusChanged(bool /*gained*/) {}
+    // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
+    // False outside a context.
+    bool removalPendingFor(const Widget& w) const;
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
     // Called after moveTo changed window() (old is the previous window), on every widget of the

@@ -190,7 +190,6 @@ private:
     void iconsChanged();
     // Asks afterLayout() to focus the menu if focus is then nowhere.
     void requestRefocus();
-    bool removalPending(const Widget& w) const;
     // Closes the open submenus of every item but `keep`.
     void closeOtherSubmenus(const MenuItem* keep);
     // The enabled item a page (the list's viewport height, every shown row counted) from `from`,

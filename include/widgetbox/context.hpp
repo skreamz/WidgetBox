@@ -27,7 +27,6 @@
 namespace wb {
 
 class Context;
-class Menu;
 class Popup;
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
@@ -523,7 +522,6 @@ public:
 private:
     friend class Widget;
     friend class Window;
-    friend class Menu;  // skips items awaiting a deferred removal (removalPending)
     friend struct TestAccess;
 
     struct Texture {
