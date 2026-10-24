@@ -1106,3 +1106,12 @@ TEST_CASE("modifiers reach the widget") {
     CHECK(p.mods[0].shift);
     CHECK_FALSE(p.mods[0].ctrl);
 }
+
+TEST_CASE("touch taps with different finger ids still count") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    tap(ctx, w, 0, {10, 10}, 0, wb::PointerType::Touch, 0, 1);
+    tap(ctx, w, 0.1, {14, 12}, 0, wb::PointerType::Touch, 0, 2);
+    CHECK(p.clicks == std::vector{1, 2});
+}

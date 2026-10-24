@@ -341,7 +341,8 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
 }
 
 int Window::countClick(const PointerEvent& e) {
-    const PointerKey key{e.type, e.pointerId};
+    // Touch ids are per finger (each tap is a new id), so all touch Downs share one record.
+    const PointerKey key{e.type, e.type == PointerType::Touch ? 0 : e.pointerId};
     const double now = ctx_->time();
     const double interval = ctx_->doubleClickInterval();
     // Forget Downs too old to continue (touch ids are per finger, so this keeps the list short).
