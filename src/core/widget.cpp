@@ -298,6 +298,14 @@ bool Widget::holdsCapture(const PointerEvent& e) const {
     return window_ && window_->capturedBy(*this, e);
 }
 
+bool Widget::captureWithin() const {
+    if (!window_) return false;
+    for (const Window::PointerCapture& c : window_->captures_)
+        for (const Widget* x = c.widget; x; x = x->parent_)
+            if (x == this) return true;
+    return false;
+}
+
 namespace {
 void shiftTree(Widget& w, Vec2 d, void (*shift)(Widget&, Vec2)) {
     for (const auto& c : w.children()) {

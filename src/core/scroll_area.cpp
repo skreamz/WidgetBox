@@ -104,6 +104,11 @@ ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
     return *this;
 }
 
+void ScrollArea::setArrangeOffset(Vec2 offset) {
+    auto clean = [](float v) { return std::isfinite(v) && v > 0 ? v : 0.f; };
+    pendingOffset_ = Vec2{clean(offset.x), clean(offset.y)};
+}
+
 ScrollArea& ScrollArea::setKeyboardScroll(KeyboardScroll mode) {
     keyboardScroll_ = mode;
     return *this;

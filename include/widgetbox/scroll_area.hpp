@@ -169,6 +169,13 @@ protected:
     // every offset change, whatever made it (wheel, keys, a fling, a thumb drag, a reveal,
     // setScrollOffset's layout), places the content again at once with placeContent.
     virtual bool translatesOnScroll() const { return true; }
+    // The offset the next arrange starts from: a pending setScrollOffset request, else
+    // scrollOffset().
+    Vec2 pendingScrollOffset() const { return pendingOffset_ ? *pendingOffset_ : offset_; }
+    // For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
+    // applies (clamped there against the content it measures), as a setScrollOffset request
+    // would, but placing nothing now. A scrollToChild request still wins inside the arrange.
+    void setArrangeOffset(Vec2 offset);
 
 private:
     struct Bar {

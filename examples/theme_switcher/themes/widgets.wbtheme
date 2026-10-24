@@ -165,6 +165,14 @@ Toast.error::accent { background: $danger }
 Toast::close { color: $text-muted }
 Toast::close:hover { color: $text }
 
+// Data views: the view draws no focus ring (its current row does); rows snap between looks (no
+// transition), so a recycled row never fades from another row's selection.
+ListView { background: $surface; focus-ring: none }
+ListRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
+ListRow:hover { background: alpha($primary, 20%) }
+ListRow:checked { background: alpha($primary, 40%) }
+ListRow.inactive:checked { background: alpha($text-muted, 20%) }
+
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }
 Label.heading { font-size: 18 }

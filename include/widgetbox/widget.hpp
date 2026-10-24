@@ -31,7 +31,9 @@ enum class Role {
     Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
     Dropdown, ScrollArea, Separator, Popup, Tooltip,
     // The editor chrome (Layer 2a-2).
-    Menu, MenuItem, MenuBar, Toolbar, ToolButton, Splitter, Dialog, Toast
+    Menu, MenuItem, MenuBar, Toolbar, ToolButton, Splitter, Dialog, Toast,
+    // The data views (Layer 2b).
+    ListView, TreeView, ViewItem
 };
 
 enum WidgetState : std::uint8_t {
@@ -391,6 +393,9 @@ protected:
     // false for it. It must run no user code and must not throw (it runs inside setVisible,
     // setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
     virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
+    // Whether a live pointer capture of this widget's window is held by this widget or a
+    // descendant. O(captures * depth). Runs no user code.
+    bool captureWithin() const;
     // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
     // False outside a context.
     bool removalPendingFor(const Widget& w) const;
