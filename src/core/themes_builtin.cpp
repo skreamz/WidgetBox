@@ -197,7 +197,7 @@ void addRules(Theme& t) {
                                       .shadow = k.elevation2});
     t.rule({"Dialog", "", 0, "title"}, {.foreground = p.text, .padding = Insets{0, 0, 0, 8}, .fontSize = 16.f});
     // Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
-    // while the pointer is anywhere over the toast).
+    // while the toast itself is hovered: anywhere over it except its action button).
     t.rule({"Toast"}, {.background = p.surfaceRaised,
                        .foreground = p.text,
                        .border = p.border,

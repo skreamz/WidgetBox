@@ -368,7 +368,9 @@ protected:
     // self) of the new one get false first; then the new hovered widget and its ancestors that
     // were not ancestors of the old one get true; innermost first in both. Ancestors are
     // parents, not a popup's anchor. O(depth) per hover change. A same-window moveTo that keeps
-    // the hover inside the moved subtree does not call it. Like focusChanged it must run no user
+    // the hover inside the moved subtree does not call it, so it can leave the "inside" state
+    // stale until the next hover change: the old ancestors that no longer hold the hovered widget
+    // got no false, and the new ones got no true. Like focusChanged it must run no user
     // code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
     // called on widgets that are being destroyed without teardown.
     virtual void hoverWithinChanged(bool /*inside*/) {}

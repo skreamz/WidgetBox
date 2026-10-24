@@ -10,6 +10,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/toast.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -430,5 +431,156 @@ TEST_CASE("a toast moved to another window keeps its timer") {
     f.ctx.update(0);
     CHECK(t.moveTo(other.root()));
     f.ctx.update(4.01);
+    CHECK(closed == 1);
+}
+
+TEST_CASE("under a modal the toast stack takes pointer input only") {
+    Fixture f;
+    wb::Toast& t = wb::notify(f.win, "Saved", {.seconds = 0});
+    wb::Button& inside = t.add<wb::Button>("focusable");  // not placed by the toast, but focusable
+    f.ctx.update(0);
+    inside.focus();
+    CHECK(inside.hasFocus());  // without a modal, nothing refuses it
+    wb::Dialog& d = f.win.overlay().add<wb::Dialog>("Title");
+    wb::Button& cancel = d.addButton("Cancel", wb::Dialog::Rejected);
+    wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+    d.open();
+    f.ctx.update(0);
+    CHECK(ok.hasFocus());
+    CHECK_FALSE(inside.hasFocus());
+    inside.focus();
+    CHECK_FALSE(inside.hasFocus());  // refused: outside the region for focus
+    CHECK(ok.hasFocus());
+    for (int i = 0; i < 6; ++i) {
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Tab, true, false, {}});
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Tab, false, false, {}});
+        f.ctx.update(0);
+        CHECK((f.win.focusedWidget() == &ok || f.win.focusedWidget() == &cancel));
+    }
+    // Pointer input still reaches the toast.
+    int closed = 0;
+    t.closed.connect([&] { ++closed; });
+    click(f.ctx, f.win, closeAt(t));
+    CHECK(closed == 1);
+}
+
+TEST_CASE("a touch on a toast pauses its timer while the finger is down") {
+    Fixture f;
+    wb::Toast& t = wb::notify(f.win, "Saved");
+    int closed = 0;
+    t.closed.connect([&] { ++closed; });
+    f.ctx.update(0);
+    f.ctx.update(3);
+    const wb::Vec2 at{t.bounds().x + 40, t.bounds().y + t.bounds().h * 0.5f};
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, at, 0, 7});
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    f.ctx.update(5);
+    CHECK(closed == 0);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, at, 0, 7});
+    f.ctx.update(0);  // the finger's hover ends: 1 s left
+    CHECK(closed == 0);
+    REQUIRE(f.ctx.timeUntilNextTimer().has_value());
+    CHECK(*f.ctx.timeUntilNextTimer() == doctest::Approx(1));
+    f.ctx.update(1.01);
+    CHECK(closed == 1);
+}
+
+TEST_CASE("hoverWithinChanged fires false when the hovered widget is hidden or removed") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 300}});
+    Probe& outer = win.root().add<Probe>();
+    Probe& leaf = outer.add<Probe>(true);
+    Probe& other = outer.add<Probe>(true);
+    ctx.update(0);
+    move(ctx, win, leaf.bounds().center());
+    CHECK(outer.calls == std::vector<bool>{true});
+    CHECK(leaf.calls == std::vector<bool>{true});
+    outer.calls.clear();
+    leaf.calls.clear();
+    leaf.setVisible(false);
+    CHECK(outer.calls == std::vector<bool>{false});
+    CHECK(leaf.calls == std::vector<bool>{false});
+    outer.calls.clear();
+    // `other` moves up into the hidden leaf's place: the resting pointer hovers it after layout.
+    ctx.update(0);
+    move(ctx, win, other.bounds().center());
+    CHECK(outer.calls == std::vector<bool>{true});
+    CHECK((other.state() & wb::Hovered) != 0);
+    outer.calls.clear();
+    other.remove();
+    CHECK(outer.calls == std::vector<bool>{false});
+    // A toast whose hovered action button is removed resumes its count.
+    Fixture f;
+    wb::Toast& t = wb::notify(f.win, "Deleted", {.actionText = "Undo", .action = [] {}});
+    f.ctx.update(0);
+    wb::Button* undo = actionOf(t);
+    REQUIRE(undo);
+    move(f.ctx, f.win, undo->bounds().center());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    undo->remove();
+    CHECK(f.ctx.timeUntilNextTimer().has_value());
+}
+
+TEST_CASE("toasts stay above nested dialogs and their close part works") {
+    Fixture f;
+    wb::Toast& t = wb::notify(f.win, "first", {.seconds = 0});
+    int closed = 0;
+    t.closed.connect([&] { ++closed; });
+    wb::Dialog& a = f.win.overlay().add<wb::Dialog>("A");
+    a.addButton("OK", wb::Dialog::Accepted, true);
+    a.open();
+    wb::Dialog& b = f.win.overlay().add<wb::Dialog>("B");
+    wb::Button& bOk = b.addButton("OK", wb::Dialog::Accepted, true);
+    b.open();
+    f.ctx.update(0);
+    wb::Widget* stack = stackOf(f.win);
+    REQUIRE(stack);
+    wb::Widget& ov = f.win.overlay();
+    CHECK(ov.indexOf(*stack) > ov.indexOf(b));
+    CHECK(ov.indexOf(b) > ov.indexOf(a));
+    CHECK(bOk.hasFocus());
+
+    b.close(wb::Dialog::Accepted);
+    f.ctx.update(0);
+    CHECK(a.isOpen());
+    CHECK(ov.indexOf(*stack) > ov.indexOf(a));
+    click(f.ctx, f.win, closeAt(t));
+    CHECK(closed == 1);
+    CHECK(a.isOpen());
+
+    // Posted under A, re-opened B: still above both.
+    wb::Toast& t2 = wb::notify(f.win, "second", {.seconds = 0});
+    int closed2 = 0;
+    t2.closed.connect([&] { ++closed2; });
+    b.open();
+    f.ctx.update(0);
+    CHECK(ov.indexOf(*stackOf(f.win)) > ov.indexOf(b));
+    click(f.ctx, f.win, closeAt(t2));
+    CHECK(closed2 == 1);
+    CHECK(b.isOpen());
+    CHECK(f.buttonClicks == 0);
+}
+
+TEST_CASE("a toast posted while a popup is open shows above it and the popup stays open") {
+    Fixture f;
+    wb::Popup& p = f.win.overlay().add<wb::Popup>();
+    p.add<wb::Button>("in popup").layout().preferred = wb::Size{80, 30};
+    p.open(f.button);
+    f.ctx.update(0);
+    REQUIRE(p.isOpen());
+    wb::Toast& t = wb::notify(f.win, "Saved", {.seconds = 0});
+    int closed = 0;
+    t.closed.connect([&] { ++closed; });
+    f.ctx.update(0);
+    CHECK(p.isOpen());
+    wb::Widget* stack = stackOf(f.win);
+    REQUIRE(stack);
+    CHECK(f.win.overlay().indexOf(*stack) > f.win.overlay().indexOf(p));
+    // A Down on the toast light-dismisses the popup and is consumed (the toast is not a popup).
+    click(f.ctx, f.win, closeAt(t));
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 0);
+    click(f.ctx, f.win, closeAt(t));
     CHECK(closed == 1);
 }

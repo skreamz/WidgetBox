@@ -62,7 +62,7 @@ The widgets and their parts:
 | `ScrollArea` | `thumb` | `thumb`: hover |
 | `Separator` | none | |
 | `Tooltip`, `Popup` | none | |
-| `Toast` (tags `info`, `success`, `warning`, `error`) | `accent`, `close` | `close`: hover (the toast's hover: the x lights while the pointer is anywhere over the toast) |
+| `Toast` (tags `info`, `success`, `warning`, `error`) | `accent`, `close` | `close`: hover (the toast's own hover: the x lights while the pointer is anywhere over the toast except its action button, not only over the x) |
 | `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |
 
 For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. `widgets.wbtheme` in the example spells out all the built-in rules.

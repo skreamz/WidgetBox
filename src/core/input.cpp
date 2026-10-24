@@ -79,7 +79,7 @@ void Window::routeEvent(const Event& e) {
 Widget* Window::hitTest(Vec2 p, PointerType type) const {
     Widget* hit = hitTest(*overlayPtr_, p, type);
     if (!hit) hit = hitTest(*rootPtr_, p, type);
-    if (hit && !modals_.empty() && !inModalRegion(*hit)) return nullptr;
+    if (hit && !modals_.empty() && !inModalRegion(*hit, true)) return nullptr;
     return hit;
 }
 

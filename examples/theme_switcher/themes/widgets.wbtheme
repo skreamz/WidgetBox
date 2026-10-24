@@ -151,7 +151,7 @@ Dialog::card {
 Dialog::title { color: $text; padding: 0 0 8 0; font-size: 16 }
 
 // Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
-// while the pointer is anywhere over the toast).
+// while the toast itself is hovered: anywhere over it except its action button).
 Toast {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
   radius: $radius-md; padding: $panel-pad; shadow: $elevation-2;

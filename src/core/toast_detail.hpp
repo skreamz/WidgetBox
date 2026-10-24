@@ -9,7 +9,7 @@ class Window;
 namespace wb::detail {
 
 // Whether w is a toast stack (the overlay child notify() creates). A modal leaves it in its
-// region, so toasts stay clickable above an open dialog.
+// region for pointer input only, so toasts stay clickable above an open dialog.
 bool isToastStack(const Widget& w);
 
 // Raises w's toast stack, when it has one, above the other overlay children. notify() calls it,

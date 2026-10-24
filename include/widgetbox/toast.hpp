@@ -34,7 +34,8 @@ struct ToastOptions {
 // overlay child (typeName "ToastStack") that fills the overlay inset by 16, is not hit-test
 // visible (input passes through it, except over a toast) and is raised above the other overlay
 // children on every notify, and again by Dialog::open, so toasts show above an open dialog and
-// stay clickable (a modal leaves the toast stack in its region).
+// stay clickable (a modal leaves the toast stack in its region for pointer input only: nothing in
+// it can take focus, be a Tab stop or a key-binding scope while the modal is up).
 //
 // Layout: toasts are 360 wide (the stack width, the window's width minus 32, when narrower),
 // placed from the bottom-right corner upward, newest at the bottom, 8 apart. At most 4 show; the
@@ -45,15 +46,15 @@ struct ToastOptions {
 // "error". The part "accent" is a 3-unit bar inside the left padding, full content height; the
 // part "close" is an x, 16 square, at the top right inside the padding (drawn in its
 // foreground), when closable. The text wraps between them. The parts are resolved with the
-// toast's own state, so `Toast::close:hover` applies while the pointer is anywhere over the toast
-// (not only over the x).
+// toast's own state, so `Toast::close:hover` applies while the toast itself is the hovered
+// widget: over the x, and also over its text, accent and padding (not only over the x), but not
+// while the pointer is over the action button (the button is then the hovered widget).
 //
-// Timer: the toast closes itself after ToastOptions::seconds, counted while it shows. A mouse or
-// pen hover over it (or its action button) pauses the count, which resumes with the time left
-// when the pointer leaves; hiding the toast (or an ancestor) in its stack pauses it too, until it
-// shows again.
-// A waiting toast starts counting when it is shown. Removing or destroying the toast, or its
-// window, cancels the count.
+// Timer: the toast closes itself after ToastOptions::seconds, counted while it shows. A mouse,
+// pen or touch hover over it or its action button (a finger hovers while it is down) pauses the
+// count, which resumes with the time left when the pointer leaves; hiding the toast (or an
+// ancestor) in its stack pauses it too, until it shows again. A waiting toast starts counting
+// when it is shown. Removing or destroying the toast, or its window, cancels the count.
 //
 // Input: a toast never takes focus, and neither does its action button (a non-focusable Button,
 // typeName "Button", tag "toast-action"), so they are no Tab stops; there is no keyboard access

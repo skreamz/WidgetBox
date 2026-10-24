@@ -194,6 +194,9 @@ void Widget::removeNow() {
     auto it = std::find_if(p->children_.begin(), p->children_.end(),
                            [this](const auto& u) { return u.get() == this; });
     if (it == p->children_.end()) return;
+    // The hover leaves while the subtree is still attached, so the ancestors that keep living get
+    // hoverWithinChanged(false) (teardown clears it again only after detaching). No user code.
+    if (window_ && within(window_->hover_, *this)) window_->setHover(nullptr, {});
     auto self = std::move(*it);
     p->children_.erase(it);
     parent_ = nullptr;

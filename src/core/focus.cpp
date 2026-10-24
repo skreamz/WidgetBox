@@ -154,13 +154,14 @@ const Widget* overlayChildOf(const Widget* w, const Widget& overlay) {
 }
 }  // namespace
 
-bool Window::inModalRegion(const Widget& w) const {
+bool Window::inModalRegion(const Widget& w, bool pointer) const {
     const Widget* m = modal();
     if (!m || detail::within(&w, *m)) return true;
     const Widget* top = overlayChildOf(&w, *overlayPtr_);
     if (!top) return false;
-    // Toasts stay clickable above a modal (they never take focus).
-    if (detail::isToastStack(*top)) return true;
+    // Toasts stay clickable above a modal, but nothing in them is a focus, Tab or key-binding
+    // target while it is up.
+    if (detail::isToastStack(*top)) return pointer;
     // A popup is in the region only when it is anchored (in turn) inside the modal: one opened
     // from code next to a widget outside it stays blocked.
     if (dynamic_cast<const Popup*>(top)) return themeChainReaches(*top, *m);
@@ -199,11 +200,11 @@ void Window::pushModal(Widget& w) {
     // whatever modal() is.
     Widget* m = modal();
     if (!m) return;
-    if (hover_ && !inModalRegion(*hover_)) setHover(nullptr, {});
+    if (hover_ && !inModalRegion(*hover_, true)) setHover(nullptr, {});
     hoverDirty_ = true;
     std::vector<std::pair<Widget*, PointerKey>> dropped;
     for (auto& c : captures_) {
-        if (!c.widget || inModalRegion(*c.widget)) continue;
+        if (!c.widget || inModalRegion(*c.widget, true)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // ignored until the pointer's next Down
         refreshPressed(*lost);
         dropped.emplace_back(lost, c.pointer);

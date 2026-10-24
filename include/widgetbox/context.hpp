@@ -128,8 +128,10 @@ public:
 
     // The modal stack (Dialog uses it). While a modal is set, input is limited to the modal
     // region: the topmost modal's subtree plus the overlay children stacked after the overlay
-    // child that holds it (popups opened from inside it, toasts). A modal outside the overlay
-    // (in the root) leaves the whole overlay in its region.
+    // child that holds it (popups opened from inside it). A modal outside the overlay (in the
+    // root) leaves the whole overlay in its region. The toast stack (wb::notify) is in the region
+    // for pointer input only (hit-testing, hover, captures): nothing in it is a focus, Tab,
+    // key-binding or context-menu target while a modal is set.
     // - Pointer and wheel events hit only widgets of the region; elsewhere they reach nothing
     //   (and hover nothing).
     // - Tab order, spatial navigation and Widget::focus() are limited to the region; a focus()
@@ -193,8 +195,10 @@ private:
     bool openContextMenu(Widget& target, std::optional<Vec2> point);
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
-    // Whether w is in the topmost modal's region (true when there is no modal).
-    bool inModalRegion(const Widget& w) const;
+    // Whether w is in the topmost modal's region (true when there is no modal). With `pointer`
+    // (hit-testing, hover and captures), the toast stack counts as inside it; for focus, Tab,
+    // key-binding scopes and context menus it is outside, so nothing in it is a target there.
+    bool inModalRegion(const Widget& w, bool pointer = false) const;
     bool onModalStack(const Widget& w) const;
     // Focuses the first focusable descendant of w (not w itself) that Tab would stop at (skipsTab
     // false) and that takes focus. False when none does.
