@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/item_model.hpp"
@@ -25,8 +26,9 @@ class Context;
 // into max(1, floor((width - padding.left - padding.right + spacing) / (cell.w + spacing)))
 // columns. Keys are the cell indices (they shift on insert and remove, as a ListView's).
 // typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
-// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's)
-// and "marquee". The view keeps its model alive.
+// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's),
+// "marquee" and "dropIndicator" (ItemView's). The view keeps its model alive. Drops on cells
+// are on by default (setDropOnItems).
 //
 // Only the grid rows meeting the viewport are materialised, plus ItemView::kOverscan cells on
 // each side. A change of the column count (a resize, setCellSize, setCellSpacing, the padding)
@@ -128,6 +130,24 @@ public:
         activated.connect(std::move(fn));
         return *this;
     }
+    // ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    GridView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
+    GridView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
+    GridView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
+    GridView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        ItemView::setDropFilter(std::move(filter));
+        return *this;
+    }
+    // Connects fn to dragStarting.
+    GridView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    GridView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     ItemKey keyAt(std::size_t index) const override { return index; }
@@ -144,9 +164,14 @@ protected:
     std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const override;
     Size measureContent(Size available) override;
     std::span<const std::string_view> styleParts() const override;
-    // ScrollArea's scrollbars first, then the marquee.
+    // ScrollArea's scrollbars and ItemView's drop indicator first, then the marquee.
     void paintOverChildren(Painter& p) override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    // Cells: the left and right quarters (halves without drops on items) before and after a
+    // cell, a line in the spacing between them; a place after the last cell is the end.
+    std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const override;
+    // Ends a marquee of the dragging pointer.
+    void itemDragStarted(const PointerEvent& p) override;
 
 private:
     struct Marquee {

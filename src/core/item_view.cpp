@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 #include "layout_detail.hpp"
@@ -18,6 +19,8 @@ namespace wb {
 namespace {
 
 constexpr std::array<std::string_view, 1> kItemParts{"branch"};
+constexpr std::array<std::string_view, 2> kViewParts{"thumb", "dropIndicator"};
+constexpr float kDefaultIndicatorWidth = 2;  // a line's thickness without a borderWidth
 constexpr float kIconGap = 6;  // between a row's icon and its text
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
@@ -673,6 +676,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     shift(anchor_);
     if (pending_) shift(pending_->index);
     if (touch_) shift(touch_->index);
+    dragPress_.reset();  // its row may hold other data now: the press drags nothing
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
     if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
@@ -772,6 +776,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     };
     fix(pending_);
     fix(touch_);
+    dragPress_.reset();
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -803,6 +808,8 @@ void ItemView::itemsReset(std::size_t newCount) {
     cur_ = anchor_ = npos;
     pending_.reset();
     touch_.reset();
+    touchDrag_.reset();
+    dragPress_.reset();
     lastPress_.reset();
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
@@ -1183,8 +1190,14 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             touch_.reset();
             const std::optional<std::size_t> i =
                 !wasFlinging && !used && p.button == 0 ? indexAt(p.pos) : std::nullopt;
-            if (i && *i < count_) touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks), keyAt(*i)};
-            else lastPress_.reset();
+            touchDrag_.reset();
+            if (i && *i < count_) {
+                touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks), keyAt(*i)};
+                if (dragEnabled_)
+                    if (const Context* c = context()) touchDrag_ = TouchDrag{p.pointerId, p.pos, c->time()};
+            } else {
+                lastPress_.reset();
+            }
             return used;
         }
         const std::optional<std::size_t> hit = indexAt(p.pos);
@@ -1194,6 +1207,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         }
         stopFling();
         pending_.reset();
+        dragPress_.reset();
         const std::uint64_t gen = gen_;
         if (!hasFocus()) {
             focus();  // user code: focused and blurred handlers
@@ -1224,11 +1238,18 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         } else {
             pointerSelect(index, p);
         }
+        // A press on a selected row may start a drag (any row's without a selection).
+        if (dragEnabled_ && p.button == 0 && !gone(win) && gen == gen_ && index < count_ &&
+            (mode_ == SelectionMode::NoSelection || isSelected(keyAt(index))))
+            dragPress_ = DragPress{p.type, p.pointerId, p.pos, keyAt(index)};
         // A handler that changed the rows makes `index` name another row: no activation (I1).
         if (clicks == 2 && !gone(win) && gen == gen_ && index < count_) itemDoubleClicked(index);
         return true;
     }
     case PointerAction::Up: {
+        if (touch && touchDrag_ && touchDrag_->id == p.pointerId) touchDrag_.reset();
+        if (!touch && dragPress_ && dragPress_->type == p.type && dragPress_->id == p.pointerId && p.button == 0)
+            dragPress_.reset();
         if (touch) {
             if (ScrollArea::handleEvent(e)) {  // a pan ended: nothing is selected
                 touch_.reset();
@@ -1265,9 +1286,44 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
     }
     case PointerAction::Cancel:
         if (pending_ && pending_->type == p.type && pending_->id == p.pointerId) pending_.reset();
+        if (dragPress_ && dragPress_->type == p.type && dragPress_->id == p.pointerId) dragPress_.reset();
         if (touch && touch_ && touch_->id == p.pointerId) touch_.reset();
+        if (touch && touchDrag_ && touchDrag_->id == p.pointerId) touchDrag_.reset();
         return ScrollArea::handleEvent(e);
     case PointerAction::Move:
+        if (!touch && dragPress_ && dragPress_->type == p.type && dragPress_->id == p.pointerId) {
+            const float dist = std::hypot(p.pos.x - dragPress_->pos.x, p.pos.y - dragPress_->pos.y);
+            if (dist > kDragThreshold) {
+                const ItemKey key = std::exchange(dragPress_, std::nullopt)->key;
+                const std::optional<std::size_t> i = indexOfKey(key);
+                if (dragEnabled_ && i && *i < count_ && captureWithin(p) && beginItemDrag(p, *i)) return true;
+            }
+        } else if (touch && touchDrag_ && touchDrag_->id == p.pointerId) {
+            // Judged at the first Move past the slop (no timer), before ScrollArea may pan.
+            const float dist = std::hypot(p.pos.x - touchDrag_->pos.x, p.pos.y - touchDrag_->pos.y);
+            if (dist > kLongPressSlop) {
+                const TouchDrag td = *std::exchange(touchDrag_, std::nullopt);
+                const Context* c = context();
+                if (dragEnabled_ && c && c->time() - td.time >= kLongPressSeconds && touch_ &&
+                    touch_->id == p.pointerId && touch_->index < count_ && captureWithin(p)) {
+                    const std::size_t index = touch_->index;
+                    const std::uint64_t gen = gen_;
+                    if (mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index))) {
+                        // The long-pressed row becomes the selection, as a tap would make it.
+                        if (!hasFocus()) {
+                            focus();  // user code
+                            if (gone(win) || gen != gen_) return true;
+                        }
+                        PointerEvent plain = p;
+                        plain.mods = {};
+                        pointerSelect(index, plain);  // user code
+                        if (gone(win) || gen != gen_ || index >= count_) return true;
+                    }
+                    if (beginItemDrag(p, index)) return true;
+                }
+            }
+        }
+        break;
     case PointerAction::Leave: break;
     }
     return ScrollArea::handleEvent(e);
@@ -1381,6 +1437,237 @@ bool ItemView::typeAhead(char c) {
             return true;
         }
     }
+    return true;
+}
+
+// ---- Drag and drop ----
+
+std::span<const std::string_view> ItemView::styleParts() const { return kViewParts; }
+
+ItemView& ItemView::setDragEnabled(bool on) {
+    dragEnabled_ = on;
+    if (!on) {
+        dragPress_.reset();
+        touchDrag_.reset();
+    }
+    return *this;
+}
+
+ItemView& ItemView::setDropEnabled(bool on) {
+    dropEnabled_ = on;
+    if (!on) setIndicator(std::nullopt);
+    return *this;
+}
+
+ItemView& ItemView::setDropOnItems(bool on) {
+    dropOnItems_ = on;
+    return *this;
+}
+
+ItemView& ItemView::setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+    dropFilter_ = std::move(filter);
+    return *this;
+}
+
+std::optional<DropPosition> ItemView::dropIndicator() const {
+    if (!indicator_) return std::nullopt;
+    return indicator_->position;
+}
+
+void ItemView::setIndicator(std::optional<DropPlace> place) {
+    if (place) {
+        const Rect cb = contentBoxNow();
+        place->box.x -= cb.x;
+        place->box.y -= cb.y;
+    }
+    auto samePlace = [](const DropPlace& a, const DropPlace& b) {
+        return a.position.kind == b.position.kind && a.position.parent == b.position.parent &&
+               a.position.index == b.position.index && a.position.item == b.position.item && a.box == b.box;
+    };
+    if (!place && !indicator_) return;
+    if (place && indicator_ && samePlace(*place, *indicator_)) return;
+    indicator_ = place;
+    invalidatePaint();
+}
+
+std::optional<ItemView::DropHit> ItemView::dropHitAt(Vec2 p) const {
+    if (!bounds().contains(p)) return std::nullopt;
+    if (count_ == 0) return DropHit{0, DropSide::Before};
+    const std::optional<std::size_t> i = indexAt(p);
+    if (!i || *i >= count_) {
+        // Past the last row (above the first one only while the content is shorter: never).
+        const Rect first = itemRect(0);
+        if (p.y < first.y) return DropHit{0, DropSide::Before};
+        return DropHit{count_, DropSide::Before};
+    }
+    const Rect box = itemRect(*i);
+    const float f = box.h > 0 ? (p.y - box.y) / box.h : 0.f;
+    DropSide side = f < 0.5f ? DropSide::Before : DropSide::After;
+    if (dropOnItems_) side = f < 0.25f ? DropSide::Before : f >= 0.75f ? DropSide::After : DropSide::On;
+    return DropHit{*i, side};
+}
+
+std::optional<ItemView::DropPlace> ItemView::dropPlaceAt(Vec2 p) const {
+    const std::optional<DropHit> hit = dropHitAt(p);
+    if (!hit) return std::nullopt;
+    const Rect cb = contentBoxNow();
+    // The line on the top edge of row i (i == count(): below the last row).
+    auto line = [&](std::size_t i) {
+        const float y = count_ == 0 ? cb.y : i < count_ ? itemRect(i).y : itemRect(count_ - 1).y + itemRect(count_ - 1).h;
+        return Rect{cb.x, y, cb.w, 0};
+    };
+    DropPlace place;
+    if (hit->index >= count_) {
+        place.position.index = count_;
+        place.box = line(count_);
+        return place;
+    }
+    switch (hit->side) {
+    case DropSide::Before:
+        place.position.index = hit->index;
+        place.box = line(hit->index);
+        break;
+    case DropSide::After:
+        place.position.index = hit->index + 1;
+        place.box = line(hit->index + 1);
+        break;
+    case DropSide::On:
+        place.position.kind = DropPosition::Kind::OnItem;
+        place.position.index = hit->index;
+        place.position.item = keyAt(hit->index);
+        place.box = itemRect(hit->index);
+        break;
+    }
+    return place;
+}
+
+DropAction ItemView::dragOver(const DragEvent& e) {
+    if (!dropEnabled_) {
+        setIndicator(std::nullopt);
+        return Widget::dragOver(e);
+    }
+    std::optional<DropPlace> place = dropPlaceAt(e.pos);
+    DropAction act = DropAction::Ignore;
+    if (place && !refusesDrop(e, place->position)) {
+        if (dropFilter_) {
+            auto filter = dropFilter_;  // a copy: the filter may replace it
+            act = filter(e, place->position);
+        } else {
+            // This view's own items only (P20: the source, not the value, says whose they are).
+            const auto* items = e.data.value<DraggedItems>(kItemsFormat);
+            if (e.source == this && items && items->view == this) act = DropAction::Move;
+        }
+    }
+    if (!dropEnabled_ || !allowsAction(e.allowed, act)) {
+        setIndicator(std::nullopt);
+        return DropAction::Ignore;
+    }
+    setIndicator(place);
+    return act;
+}
+
+void ItemView::dragLeave() {
+    setIndicator(std::nullopt);
+    if (!dropEnabled_) Widget::dragLeave();
+}
+
+bool ItemView::drop(const DragEvent& e, DropAction action) {
+    if (!dropEnabled_) {
+        setIndicator(std::nullopt);
+        return Widget::drop(e, action);
+    }
+    // The session asked dragOver at the release's position just before: the indicator is it.
+    const std::optional<DropPosition> at = dropIndicator();
+    setIndicator(std::nullopt);
+    if (!at) return false;
+    dropped.emit(e, *at, action);  // user code, inside the drop's dispatch scope
+    return true;
+}
+
+void ItemView::paintOverChildren(Painter& p) {
+    ScrollArea::paintOverChildren(p);
+    if (!indicator_) return;
+    const auto parts = styleParts();
+    std::size_t part = parts.size();
+    for (std::size_t i = 0; i < parts.size(); ++i)
+        if (parts[i] == "dropIndicator") part = i;
+    if (part == parts.size()) return;
+    const Style& s = partStyle(part);
+    const Rect cb = contentBoxNow();
+    Rect box = indicator_->box;
+    box.x += cb.x;
+    box.y += cb.y;
+    const float t = std::isfinite(s.borderWidth) && s.borderWidth > 0 ? s.borderWidth : kDefaultIndicatorWidth;
+    p.pushClip(bounds());
+    if (indicator_->position.kind == DropPosition::Kind::OnItem) {
+        if (s.border.a > 0) p.strokeRoundedRect(box, s.radius, t, s.border);
+    } else if (s.background.a > 0) {
+        const Rect r = box.h == 0 ? Rect{box.x, box.y - t * 0.5f, box.w, t} : Rect{box.x - t * 0.5f, box.y, t, box.h};
+        p.fillRoundedRect(r, s.radius, s.background);
+    }
+    p.popClip();
+}
+
+void ItemView::captureDropped(PointerType type, std::uint64_t pointerId) {
+    ScrollArea::captureDropped(type, pointerId);
+    if (dragPress_ && dragPress_->type == type && dragPress_->id == pointerId) dragPress_.reset();
+    if (type == PointerType::Touch && touchDrag_ && touchDrag_->id == pointerId) touchDrag_.reset();
+}
+
+std::vector<ItemKey> ItemView::draggedKeys(std::size_t pressed) const {
+    if (mode_ == SelectionMode::NoSelection) return {keyAt(pressed)};
+    // (view index, key) of every selected key that has a row.
+    std::vector<std::pair<std::size_t, ItemKey>> rows;
+    if (selection_.count() <= count_) {
+        for (const auto& r : selection_.ranges())
+            for (ItemKey k = r.first;; ++k) {
+                if (const std::optional<std::size_t> i = indexOfKey(k); i && *i < count_) rows.emplace_back(*i, k);
+                if (k == r.last) break;
+            }
+    } else {
+        for (std::size_t i = 0; i < count_; ++i)
+            if (const ItemKey k = keyAt(i); selection_.contains(k)) rows.emplace_back(i, k);
+    }
+    std::sort(rows.begin(), rows.end());
+    std::vector<ItemKey> keys;
+    keys.reserve(rows.size());
+    for (const auto& r : rows) keys.push_back(r.second);
+    return keys;
+}
+
+bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
+    std::vector<ItemKey> keys = draggedKeys(index);
+    if (keys.empty()) return false;
+    Window* const win = window();
+    // The indices first (no user code), then the texts (user code: the model).
+    std::vector<std::size_t> rows;
+    rows.reserve(keys.size());
+    for (ItemKey k : keys) rows.push_back(indexOfKey(k).value_or(npos));
+    std::string text, first;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        std::string t = rows[i] < count_ ? itemText(rows[i]) : std::string();
+        if (gone(win)) return false;
+        if (i == 0) first = t;
+        else text += '\n';
+        text += t;
+    }
+    DragData data;
+    data.setText(std::string(kTextFormat), std::move(text));
+    data.setValue(std::string(kItemsFormat), DraggedItems{this, keys});
+    DragOptions options;
+    options.label = keys.size() > 1 ? first + " (+" + std::to_string(keys.size() - 1) + ")" : first;
+    dragStarting.emit(keys, data, options);  // user code
+    if (gone(win) || !dragEnabled_) return false;
+    if (!startDrag(p, std::move(data), std::move(options))) return false;
+    // The drag owns the pointer. No Cancel reaches the view (its row holds the capture, and a
+    // Cancel does not bubble), so the presses of that pointer go here: the release must not
+    // collapse the selection, a touch press is no tap, and the next press is no double click.
+    lastPress_.reset();
+    if (pending_ && pending_->type == p.type && pending_->id == p.pointerId) pending_.reset();
+    if (p.type == PointerType::Touch && touch_ && touch_->id == p.pointerId) touch_.reset();
+    if (dragPress_ && dragPress_->type == p.type && dragPress_->id == p.pointerId) dragPress_.reset();
+    if (p.type == PointerType::Touch && touchDrag_ && touchDrag_->id == p.pointerId) touchDrag_.reset();
+    itemDragStarted(p);
     return true;
 }
 

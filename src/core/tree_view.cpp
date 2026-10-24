@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 #include "widgetbox/context.hpp"
 
@@ -25,7 +26,7 @@ struct Scope {
 
 }  // namespace
 
-TreeView::TreeView() : ItemView("TreeRow") {}
+TreeView::TreeView() : ItemView("TreeRow") { ItemView::setDropOnItems(true); }
 
 // ---- Model ----
 
@@ -670,6 +671,101 @@ void TreeView::itemDoubleClicked(std::size_t index) {
     }
     const Scope scope(*this);
     activated.emit(key);
+}
+
+// ---- Drag and drop (no user code) ----
+
+std::optional<ItemView::DropPlace> TreeView::dropPlaceAt(Vec2 p) const {
+    const std::optional<DropHit> hit = dropHitAt(p);
+    if (!hit) return std::nullopt;
+    const std::size_t n = rows_.size();
+    const float indent = effectiveIndent();
+    // A line on the top edge of row i (i == n: below the last row), indented to `depth`.
+    auto line = [&](std::size_t i, std::uint32_t depth) {
+        Rect r;
+        if (n == 0) {
+            r = itemRect(0);
+            r.h = 0;
+        } else if (i < n) {
+            r = itemRect(i);
+        } else {
+            r = itemRect(n - 1);
+            r.y += r.h;
+        }
+        const float in = std::min(r.w, static_cast<float>(depth) * indent);
+        return Rect{r.x + in, r.y, r.w - in, 0};
+    };
+    DropPlace place;
+    if (hit->index >= n) {
+        std::size_t top = 0;
+        for (const Row& r : rows_)
+            if (r.depth == 0) ++top;
+        place.position.index = top;
+        place.box = line(n, 0);
+        return place;
+    }
+    const std::size_t row = hit->index;
+    const std::uint32_t d = rows_[row].depth;
+    // The parent and the child index under it.
+    ItemKey parent = kRootItem;
+    std::size_t index = 0;
+    for (std::size_t j = row; j-- > 0;) {
+        if (rows_[j].depth == d) ++index;
+        else if (rows_[j].depth < d) {
+            parent = rows_[j].key;
+            break;
+        }
+    }
+    place.position.parent = parent;
+    switch (hit->side) {
+    case DropSide::Before:
+        place.position.index = index;
+        place.box = line(row, d);
+        break;
+    case DropSide::After:
+        if (row + 1 < n && rows_[row + 1].depth > d) {
+            // After an expanded parent's row: its first child.
+            place.position.parent = rows_[row].key;
+            place.position.index = 0;
+            place.box = line(row + 1, d + 1);
+        } else {
+            place.position.index = index + 1;
+            place.box = line(row + 1, d);
+        }
+        break;
+    case DropSide::On:
+        place.position.kind = DropPosition::Kind::OnItem;
+        place.position.index = index;
+        place.position.item = rows_[row].key;
+        place.box = itemRect(row);
+        break;
+    }
+    return place;
+}
+
+bool TreeView::refusesDrop(const DragEvent& e, const DropPosition& position) const {
+    const auto* items = e.data.value<DraggedItems>(kItemsFormat);
+    if (!items || items->keys.empty() || !e.source) return false;
+    // The keys are this model's ids when they come from this tree or another over its model.
+    bool mine = items->view == this && e.source == this;
+    if (!mine)
+        if (const auto* t = dynamic_cast<const TreeView*>(e.source))
+            mine = items->view == t && model_ && t->model_ == model_;
+    if (!mine) return false;
+    const ItemKey target = position.kind == DropPosition::Kind::OnItem ? position.item : position.parent;
+    if (target == kRootItem) return false;
+    const std::unordered_set<ItemKey> dragged(items->keys.begin(), items->keys.end());
+    if (dragged.contains(target)) return true;
+    const std::optional<std::size_t> r = indexOfKey(target);
+    if (!r) return false;
+    // The target's shown ancestors, nearest first.
+    std::uint32_t d = rows_[*r].depth;
+    for (std::size_t j = *r; j-- > 0 && d > 0;) {
+        if (rows_[j].depth >= d) continue;
+        d = rows_[j].depth;
+        if (dragged.contains(rows_[j].key)) return true;
+    }
+    return false;
 }
 
 }  // namespace wb

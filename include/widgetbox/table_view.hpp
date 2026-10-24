@@ -216,6 +216,24 @@ public:
         activated.connect(std::move(fn));
         return *this;
     }
+    // ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    TableBody& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
+    TableBody& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
+    TableBody& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
+    TableBody& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        ItemView::setDropFilter(std::move(filter));
+        return *this;
+    }
+    // Connects fn to dragStarting.
+    TableBody& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    TableBody& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     // Model rows in view order: the sort permutation (identity while unsorted).
@@ -372,6 +390,22 @@ public:
     }
     TableView& onActivated(std::function<void(ItemKey)> fn) {
         body_->activated.connect(std::move(fn));
+        return *this;
+    }
+    // The body's drag and drop setters and helpers (ItemView), returning this type.
+    TableView& setDragEnabled(bool on) { body_->setDragEnabled(on); return *this; }
+    TableView& setDropEnabled(bool on) { body_->setDropEnabled(on); return *this; }
+    TableView& setDropOnItems(bool on) { body_->setDropOnItems(on); return *this; }
+    TableView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        body_->setDropFilter(std::move(filter));
+        return *this;
+    }
+    TableView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        body_->dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    TableView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        body_->dropped.connect(std::move(fn));
         return *this;
     }
 

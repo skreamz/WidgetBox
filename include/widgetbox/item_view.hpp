@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "widgetbox/command.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
@@ -229,6 +230,38 @@ struct ItemDelegate {
 // Looks: selected rows have the Checked state; every row has the tag "inactive" while focus is
 // neither on the view nor inside it ("" otherwise); the current row draws the focus ring while
 // the view has focus and focus is visible.
+//
+// Drag and drop (drag_drop.hpp; both off by default).
+// - Source (setDragEnabled): a mouse or pen primary press on a selected row (selected before
+//   the press or by it; any row in NoSelection mode) that moves more than kDragThreshold, or a
+//   touch press held kLongPressSeconds within kLongPressSlop and then moved past it (an
+//   unselected row is selected first, as a click would; a quicker swipe pans), drags the
+//   selected keys that have a row, in view order (in NoSelection mode the pressed row's). The
+//   data holds kItemsFormat (DraggedItems{this, keys}) and kTextFormat (their column-0 texts,
+//   one per line, itemText); the options' label is the first text plus " (+N)" for N more rows.
+//   dragStarting(keys, data, options) runs before the drag starts (user code: it may add
+//   formats, change the label, the allowed actions or set finished). The drag takes the
+//   pointer: the view forgets the press itself (no Cancel reaches it: the row holds the
+//   capture), so the release does not collapse the selection, a touch press is no tap, and a
+//   grid's marquee of that pointer ends. A press on a tree's branch arrow never drags.
+// - Target (setDropEnabled): the view answers dragOver itself (its DropHandler is then not
+//   asked). The position (dropIndicator) is read from the rows: the top quarter of a row is
+//   Between, before it; the bottom quarter Between, after it; the middle half OnItem when
+//   setDropOnItems(true) (default for TreeView and GridView), else the upper and lower halves
+//   split between before and after; past the last row Between at the end (index count()). A
+//   tree reports the parent and the child index (after an expanded parent's row: its first
+//   child; past the last row: the end of the top level) and refuses a drop of its own items
+//   (or those of another TreeView of the same model) into a dragged item's subtree, itself
+//   included; a grid uses the left and right quarters (halves) of a cell, and a place after the
+//   last cell is Between at the end; a table's index is a view index (keyOfIndex maps it to a
+//   model row). The drop filter (user code) answers the action for the event and position
+//   (Ignore refuses); the default accepts only this view's own items (DragEvent::source is this
+//   view and the data holds DraggedItems naming it) as a Move. An accepted position shows as the
+//   indicator (part "dropIndicator": a line borderWidth thick in its background between rows or
+//   cells, the item's outline in its border colour on an item), drawn over the rows and cleared
+//   when the drag leaves, is cancelled or drops. The drop emits dropped(event, position,
+//   action) from the drop hook; the host changes the model (a tree's host with TreeStore::move,
+//   which keeps expansion and selection through childMoved).
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;
@@ -271,6 +304,31 @@ public:
     Signal<> selectionChanged;
     Signal<std::optional<ItemKey>> currentChanged;
     Signal<ItemKey> activated;
+
+    // Drag and drop (see above). setDropEnabled(false) clears a shown indicator.
+    ItemView& setDragEnabled(bool on);
+    bool dragEnabled() const { return dragEnabled_; }
+    ItemView& setDropEnabled(bool on);
+    bool dropEnabled() const { return dropEnabled_; }
+    ItemView& setDropOnItems(bool on);
+    bool dropOnItems() const { return dropOnItems_; }
+    // Null restores the default filter.
+    ItemView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter);
+    // Where an accepted drag would drop now (none while no drag over this view is accepted).
+    std::optional<DropPosition> dropIndicator() const;
+    // Connects fn to dragStarting.
+    ItemView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    ItemView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
+
+    Signal<const std::vector<ItemKey>&, DragData&, DragOptions&> dragStarting;
+    Signal<const DragEvent&, const DropPosition&, DropAction> dropped;
 
     ~ItemView() override;
 
@@ -404,6 +462,41 @@ protected:
     void afterLayout() override;
     void focusChanged(bool gained) override;
     void focusWithinChanged(bool inside) override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+
+    // Drag and drop. The view's drop hooks (see the class comment).
+    DropAction dragOver(const DragEvent& e) override;
+    void dragLeave() override;
+    bool drop(const DragEvent& e, DropAction action) override;
+    // A drop position and where its indicator goes, in window layout units at the current
+    // offset: the item's rect (OnItem), or a line: h == 0 a horizontal one at y from x to
+    // x + w, w == 0 a vertical one at x from y to y + h.
+    struct DropPlace {
+        DropPosition position;
+        Rect box;
+    };
+    // Which side of a row a point is on (Before, On: the middle, After), for rows stacked
+    // vertically; index count() is past the last row.
+    enum class DropSide { Before, On, After };
+    struct DropHit {
+        std::size_t index;
+        DropSide side;
+    };
+    // The row and side under a window point inside the viewport (none outside it), from the
+    // rows' itemBox and dropOnItems(). Runs no user code.
+    std::optional<DropHit> dropHitAt(Vec2 windowPoint) const;
+    // The drop place under a window point (none: not a place). Default: a list's (dropHitAt; a
+    // line across the content box). Runs no user code.
+    virtual std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const;
+    // Asked before the filter: true refuses the drop (a tree's own subtree). Default false.
+    virtual bool refusesDrop(const DragEvent& /*e*/, const DropPosition& /*position*/) const { return false; }
+    // Called when a drag of this view's rows took pointer p, after the view forgot its presses
+    // of that pointer (a grid ends its marquee). Runs no user code.
+    virtual void itemDragStarted(const PointerEvent& /*p*/) {}
+    // {"thumb", "dropIndicator"}. A subclass with more parts keeps "dropIndicator" among them.
+    std::span<const std::string_view> styleParts() const override;
+    // ScrollArea's scrollbars, then the drop indicator.
+    void paintOverChildren(Painter& p) override;
 
 private:
     friend class ViewItem;
@@ -485,6 +578,31 @@ private:
         ItemKey key;
     };
     std::optional<TouchPress> touch_;
+    // A mouse or pen primary press on a selected row that may start a drag (setDragEnabled).
+    struct DragPress {
+        PointerType type;
+        std::uint64_t id;
+        Vec2 pos;
+        ItemKey key;
+    };
+    std::optional<DragPress> dragPress_;
+    // A touch press's start, for the long press that drags (setDragEnabled).
+    struct TouchDrag {
+        std::uint64_t id;
+        Vec2 pos;
+        double time;
+    };
+    std::optional<TouchDrag> touchDrag_;
+    bool dragEnabled_ = false, dropEnabled_ = false, dropOnItems_ = false;
+    std::function<DropAction(const DragEvent&, const DropPosition&)> dropFilter_;
+    // The shown indicator; its box relative to the content box's top-left.
+    std::optional<DropPlace> indicator_;
+    void setIndicator(std::optional<DropPlace> place);
+    // The keys a drag from row `pressed` carries, in view order. Runs no user code.
+    std::vector<ItemKey> draggedKeys(std::size_t pressed) const;
+    // Starts a drag of the selection from row `index` for pointer p (user code: itemText,
+    // dragStarting). True when the drag started.
+    bool beginItemDrag(const PointerEvent& p, std::size_t index);
     // The row of the last primary press on a row and its click count on that row.
     struct LastPress {
         ItemKey key;

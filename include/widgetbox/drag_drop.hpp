@@ -48,6 +48,7 @@
 // it requests are deferred. Every hook may call Context::cancelDrag (a no-op once the drag is
 // ending, inside drop).
 #include <any>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -60,6 +61,7 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/item_model.hpp"
 
 namespace wb {
 
@@ -149,6 +151,30 @@ struct DropHandler {
     std::function<DropAction(const DragEvent&)> over{};
     std::function<void()> leave{};
     std::function<bool(const DragEvent&, DropAction)> drop{};
+};
+
+// The format an item view's drag carries its rows in (a DraggedItems value).
+inline constexpr std::string_view kItemsFormat = "widgetbox/items";
+
+// The rows an item view drags (ItemView::setDragEnabled): the source view, as an identity only
+// (never dereferenced: compare it with a view's address; the view may be gone by the time a
+// target reads it, which DragEvent::source tells), and the dragged keys in view order.
+struct DraggedItems {
+    const Widget* view;
+    std::vector<ItemKey> keys;
+};
+
+// Where a drop lands in an item view (ItemView::setDropEnabled). Between: before the row at
+// `index` (index == the row count: at the end); for a list, grid or table `index` is a view
+// index (a sorted table's host maps it with ItemView::keyOfIndex), for a tree it is a child
+// index under `parent`. OnItem: onto `item` (its row at `index` for a list, grid or table; for
+// a tree, `parent` and `index` place `item` among its siblings).
+struct DropPosition {
+    enum class Kind { Between, OnItem };
+    Kind kind = Kind::Between;
+    ItemKey parent = kRootItem;
+    std::size_t index = 0;
+    ItemKey item = kRootItem;
 };
 
 // The press travel (layout units) that starts a mouse or pen drag; a touch drag's long press:

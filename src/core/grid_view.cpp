@@ -12,7 +12,7 @@ namespace wb {
 
 namespace {
 
-constexpr std::array<std::string_view, 2> kParts{"thumb", "marquee"};
+constexpr std::array<std::string_view, 3> kParts{"thumb", "marquee", "dropIndicator"};
 constexpr double kAutoScrollFrame = 1.0 / 60;
 constexpr double kMaxAutoScrollStep = 0.1;  // seconds one auto-scroll step integrates at most
 constexpr std::size_t kMaxColumns = std::size_t{1} << 20;
@@ -32,7 +32,7 @@ bool primaryOf(const Context* c, const Modifiers& m) { return c && c->appleModif
 
 }  // namespace
 
-GridView::GridView() : ItemView("GridCell") {}
+GridView::GridView() : ItemView("GridCell") { ItemView::setDropOnItems(true); }
 
 GridView::~GridView() { stopAutoScroll(); }
 
@@ -358,7 +358,7 @@ void GridView::applyMarquee() {
 }
 
 void GridView::paintOverChildren(Painter& p) {
-    ScrollArea::paintOverChildren(p);  // the scrollbars
+    ItemView::paintOverChildren(p);  // the scrollbars and the drop indicator
     const std::optional<Rect> r = marquee();
     if (!r) return;
     const Style& s = partStyle(1);
@@ -378,6 +378,62 @@ void GridView::endMarquee() {
 void GridView::captureDropped(PointerType type, std::uint64_t pointerId) {
     ItemView::captureDropped(type, pointerId);
     if (marquee_ && marquee_->type == type && marquee_->pointerId == pointerId) endMarquee();
+}
+
+void GridView::itemDragStarted(const PointerEvent& p) {
+    if (marquee_ && marquee_->type == p.type && marquee_->pointerId == p.pointerId) endMarquee();
+}
+
+// ---- Drop positions (no user code) ----
+
+std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
+    if (!bounds().contains(p)) return std::nullopt;
+    const std::size_t n = count();
+    const Vec2 o = contentOrigin();
+    const std::size_t cols = columnsFor(contentSize().w);
+    const Rect cb{o.x, o.y, contentSize().w, contentSize().h};
+    // A vertical line in the spacing before cell i's left edge, or after its right edge.
+    auto lineAt = [&](std::size_t i, bool after) {
+        const Rect b = itemBox(i, cb);
+        return Rect{after ? b.x + b.w + gap_ * 0.5f : b.x - gap_ * 0.5f, b.y, 0, b.h};
+    };
+    DropPlace place;
+    if (n == 0) {
+        place.box = {o.x + pad_.left, o.y + pad_.top, 0, cell_.h};
+        return place;
+    }
+    const double sx = static_cast<double>(cell_.w) + gap_;
+    const double lx = static_cast<double>(p.x) - o.x - pad_.left, ly = static_cast<double>(p.y) - o.y - pad_.top;
+    const double row = std::max(0.0, std::floor(ly / stride()));
+    const double col = std::clamp(std::floor(lx / sx), 0.0, static_cast<double>(cols - 1));
+    const double at = row * static_cast<double>(cols) + col;
+    if (!std::isfinite(at) || at >= static_cast<double>(n)) {
+        place.position.index = n;  // after the last cell
+        place.box = lineAt(n - 1, true);
+        return place;
+    }
+    const auto i = static_cast<std::size_t>(at);
+    const double x = lx - col * sx;  // inside the cell (the spacing after it: past cell.w)
+    const double w = cell_.w;
+    DropSide side = x < w * 0.5 ? DropSide::Before : DropSide::After;
+    if (dropOnItems()) side = x < w * 0.25 ? DropSide::Before : x >= w * 0.75 ? DropSide::After : DropSide::On;
+    switch (side) {
+    case DropSide::Before:
+        place.position.index = i;
+        place.box = lineAt(i, false);
+        break;
+    case DropSide::After:
+        place.position.index = i + 1;
+        place.box = lineAt(i, true);
+        break;
+    case DropSide::On:
+        place.position.kind = DropPosition::Kind::OnItem;
+        place.position.index = i;
+        place.position.item = keyAt(i);
+        place.box = itemBox(i, cb);
+        break;
+    }
+    return place;
 }
 
 // ---- Auto-scroll ----

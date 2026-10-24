@@ -1,0 +1,607 @@
+#include <doctest/doctest.h>
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
+#include "widgetbox/grid_view.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
+#include "widgetbox/table_view.hpp"
+#include "widgetbox/tree_view.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using A = wb::PointerAction;
+using wb::DropAction;
+using wb::DropPosition;
+using wb::ItemKey;
+using wb::PointerType;
+using wb::SelectionMode;
+using Kind = wb::DropPosition::Kind;
+using Keys = std::vector<ItemKey>;
+
+std::shared_ptr<wb::StringListModel> rows(std::size_t n) {
+    std::vector<std::string> v;
+    for (std::size_t i = 0; i < n; ++i) v.push_back("Row " + std::to_string(i));
+    return std::make_shared<wb::StringListModel>(std::move(v));
+}
+
+wb::ItemSelection range(ItemKey a, ItemKey b) {
+    wb::ItemSelection s;
+    s.add(a, b);
+    return s;
+}
+
+template <class T>
+T& place(T& w, float x0, float y0, float x1, float y1) {
+    w.layout().offsets = {x0, y0, x1, y1};
+    return w;
+}
+
+// The window's DragPreview, or null.
+wb::Widget* preview(wb::Window& w) {
+    for (const auto& c : w.overlay().children())
+        if (c->typeName() == "DragPreview") return c.get();
+    return nullptr;
+}
+
+std::vector<ItemKey> keysOf(const wb::ItemSelection& s) {
+    std::vector<ItemKey> out;
+    for (const auto& r : s.ranges())
+        for (ItemKey k = r.first; k <= r.last; ++k) out.push_back(k);
+    return out;
+}
+
+bool same(const std::optional<DropPosition>& p, Kind kind, ItemKey parent, std::size_t index,
+          ItemKey item = wb::kRootItem) {
+    return p && p->kind == kind && p->parent == parent && p->index == index && p->item == item;
+}
+
+std::string describe(const std::optional<DropPosition>& p) {
+    if (!p) return "none";
+    return std::string(p->kind == Kind::Between ? "Between" : "OnItem") + " parent " + std::to_string(p->parent) +
+           " index " + std::to_string(p->index) + " item " + std::to_string(p->item);
+}
+
+// A window driver; views are placed by the tests.
+struct Base {
+    wb::test::FakePlatform plat;
+    wb::Context ctx;
+    wb::Window& win;
+    explicit Base(wb::Size size = {400, 300}) : win(ctx.createWindow({.size = size})) { ctx.setPlatform(&plat); }
+    ~Base() { ctx.setPlatform(nullptr); }
+    void ptr(A act, wb::Vec2 p, PointerType t = PointerType::Mouse, std::uint64_t id = 0, wb::Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{act, t, p, 0, id, 0, m});
+        ctx.update(0);
+    }
+    void key(wb::Key k) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, {}});
+        ctx.update(0);
+    }
+};
+
+// A 400 x 300 window filled by a ListView of 20-unit rows "Row 0", "Row 1", ...
+struct ListFixture : Base {
+    wb::ListView& list;
+    std::shared_ptr<wb::StringListModel> model;
+    explicit ListFixture(std::size_t n = 10) : list(win.root().add<wb::ListView>()), model(rows(n)) {
+        list.setModel(model)
+            .setRowHeight(20)
+            .setSelectionMode(SelectionMode::Multi)
+            .setDragEnabled(true)
+            .setDropEnabled(true);
+        ctx.update(0);
+    }
+    wb::Vec2 at(std::size_t row, float frac = 0.5f) const {
+        const wb::Rect r = list.itemRect(row);
+        return {r.x + 50, r.y + r.h * frac};
+    }
+    // Presses row `row` and moves past the drag threshold.
+    void startOn(std::size_t row) {
+        ptr(A::Down, at(row));
+        ptr(A::Move, at(row) + wb::Vec2{0, 6});
+    }
+};
+
+}  // namespace
+
+TEST_CASE("dragging selected rows carries their keys and text") {
+    ListFixture f;
+    f.list.setSelection(range(2, 4));
+    Keys started;
+    std::optional<std::string> text;
+    std::optional<wb::DraggedItems> items;
+    std::string label;
+    f.list.onDragStarting([&](const std::vector<ItemKey>& keys, wb::DragData& d, wb::DragOptions& o) {
+        started = keys;
+        if (auto t = d.text(wb::kTextFormat)) text = std::string(*t);
+        if (auto* v = d.value<wb::DraggedItems>(wb::kItemsFormat)) items = *v;
+        label = o.label;
+    });
+    std::vector<std::pair<DropPosition, DropAction>> drops;
+    f.list.onDropped([&](const wb::DragEvent&, const DropPosition& p, DropAction a) { drops.emplace_back(p, a); });
+    f.startOn(3);
+    REQUIRE(f.ctx.dragActive());
+    CHECK(started == Keys{2, 3, 4});
+    CHECK(text == std::optional<std::string>{"Row 2\nRow 3\nRow 4"});
+    REQUIRE(items);
+    CHECK(items->view == &f.list);
+    CHECK(items->keys == Keys{2, 3, 4});
+    CHECK(label == "Row 2 (+2)");
+    REQUIRE(preview(f.win));
+    CHECK(preview(f.win)->label() == "Row 2 (+2)");
+    f.ptr(A::Move, f.at(8, 0.1f));
+    f.ptr(A::Up, f.at(8, 0.1f));
+    CHECK_FALSE(f.ctx.dragActive());
+    REQUIRE(drops.size() == 1);
+    CHECK(drops[0].second == DropAction::Move);
+    CHECK(same(drops[0].first, Kind::Between, wb::kRootItem, 8));
+    // The pending press (a plain press on a row of the selection) was cleared by the drag: the
+    // selection is still rows 2-4.
+    CHECK(keysOf(f.list.selection()) == Keys{2, 3, 4});
+    // The drag forgot the press: a click where it started is a single click (the window counts
+    // it as a second one), so nothing is activated, and it collapses the selection on release.
+    int activated = 0;
+    f.list.onActivated([&](ItemKey) { ++activated; });
+    f.ptr(A::Down, f.at(3));
+    f.ptr(A::Up, f.at(3));
+    CHECK(activated == 0);
+    CHECK(keysOf(f.list.selection()) == Keys{3});
+}
+
+TEST_CASE("dropping between rows reports the insertion index") {
+    ListFixture f;  // 10 rows of 20: 100 units of space below them
+    f.list.setSelection(range(0, 0));
+    f.startOn(0);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(5, 0.1f));
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 5));
+    f.ptr(A::Move, f.at(5, 0.9f));
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 6));
+    f.ptr(A::Move, f.at(5, 0.4f));  // the upper half, without drops on items
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 5));
+    f.ptr(A::Move, f.at(5, 0.6f));
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 6));
+    f.ptr(A::Move, {50, 280});  // below the last row
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 10));
+    f.list.setDropOnItems(true);
+    f.ptr(A::Move, f.at(5, 0.5f));
+    INFO(describe(f.list.dropIndicator()));
+    CHECK(same(f.list.dropIndicator(), Kind::OnItem, wb::kRootItem, 5, 5));
+    f.ptr(A::Move, f.at(5, 0.2f));
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 5));
+    f.ptr(A::Move, f.at(5, 0.8f));
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 6));
+    f.ptr(A::Up, f.at(5, 0.8f));
+    CHECK_FALSE(f.list.dropIndicator());
+}
+
+namespace {
+
+// A tree: a (expanded: a1, a2), b, c. Rows: a 0, a1 1, a2 2, b 3, c 4.
+struct TreeFixture : Base {
+    wb::TreeView& tree;
+    std::shared_ptr<wb::TreeStore> store = std::make_shared<wb::TreeStore>();
+    ItemKey a, a1, a2, b, c;
+    TreeFixture() : tree(win.root().add<wb::TreeView>()) {
+        a = store->add(wb::kRootItem, "a");
+        a1 = store->add(a, "a1");
+        a2 = store->add(a, "a2");
+        b = store->add(wb::kRootItem, "b");
+        c = store->add(wb::kRootItem, "c");
+        tree.setModel(store)
+            .setRowHeight(20)
+            .setSelectionMode(SelectionMode::Multi)
+            .setDragEnabled(true)
+            .setDropEnabled(true);
+        tree.expand(a);
+        ctx.update(0);
+    }
+    wb::Vec2 at(std::size_t row, float frac = 0.5f) const {
+        const wb::Rect r = tree.itemRect(row);
+        return {r.x + 100, r.y + r.h * frac};
+    }
+    void startOn(std::size_t row) {
+        ptr(A::Down, at(row));
+        ptr(A::Move, at(row) + wb::Vec2{0, 6});
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a tree reports the parent and child index, and OnItem in the middle") {
+    TreeFixture f;
+    CHECK(f.tree.dropOnItems());  // a tree's default
+    f.tree.setSelection(range(f.c, f.c));
+    f.startOn(4);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(0, 0.9f));  // after an expanded parent's row: its first child
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, f.a, 0));
+    f.ptr(A::Move, f.at(0, 0.1f));
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, wb::kRootItem, 0));
+    f.ptr(A::Move, f.at(2, 0.1f));
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, f.a, 1));
+    f.ptr(A::Move, f.at(2, 0.9f));
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, f.a, 2));
+    f.ptr(A::Move, f.at(3, 0.5f));
+    INFO(describe(f.tree.dropIndicator()));
+    CHECK(same(f.tree.dropIndicator(), Kind::OnItem, wb::kRootItem, 1, f.b));
+    f.ptr(A::Move, f.at(3, 0.9f));
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, wb::kRootItem, 2));
+    f.ptr(A::Move, {100, 280});  // below the rows: the end of the top level
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, wb::kRootItem, 3));
+    f.key(wb::Key::Escape);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK_FALSE(f.tree.dropIndicator());
+}
+
+TEST_CASE("a tree refuses a drop into a dragged item's own subtree") {
+    TreeFixture f;
+    f.tree.setSelection(range(f.a, f.a));
+    int dropped = 0;
+    f.tree.onDropped([&](const wb::DragEvent&, const DropPosition&, DropAction) { ++dropped; });
+    f.startOn(0);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(1, 0.5f));  // onto a1, inside a
+    CHECK_FALSE(f.tree.dropIndicator());
+    REQUIRE(preview(f.win));
+    CHECK(preview(f.win)->tag() == "refused");
+    f.ptr(A::Move, f.at(2, 0.1f));  // between a1 and a2
+    CHECK_FALSE(f.tree.dropIndicator());
+    f.ptr(A::Move, f.at(0, 0.5f));  // onto a itself
+    CHECK_FALSE(f.tree.dropIndicator());
+    f.ptr(A::Move, f.at(0, 0.9f));  // a's first child
+    CHECK_FALSE(f.tree.dropIndicator());
+    f.ptr(A::Move, f.at(3, 0.1f));  // before b: allowed
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, wb::kRootItem, 1));
+    CHECK(preview(f.win)->tag().empty());
+    f.ptr(A::Move, f.at(1, 0.5f));
+    f.ptr(A::Up, f.at(1, 0.5f));
+    CHECK(dropped == 0);
+}
+
+TEST_CASE("a tree drop applied with TreeStore::move keeps the moved items selected, expanded and current") {
+    TreeFixture f;
+    f.tree.setSelection(range(f.a, f.a));
+    f.tree.setCurrent(f.a);
+    f.tree.onDropped([&](const wb::DragEvent& e, const DropPosition& p, DropAction act) {
+        CHECK(act == DropAction::Move);
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        REQUIRE(items);
+        std::size_t index = p.index;
+        for (ItemKey k : items->keys) {
+            // The index counts after the item left: an item before the place shifts it down.
+            if (f.store->parentOf(k) == p.parent && f.store->indexOf(k) < index) --index;
+            CHECK(f.store->move(k, p.parent, index));
+            ++index;
+        }
+    });
+    f.startOn(0);
+    f.ptr(A::Move, f.at(4, 0.9f));  // after c
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, wb::kRootItem, 3));
+    f.ptr(A::Up, f.at(4, 0.9f));
+    CHECK(f.store->indexOf(f.a) == 2);
+    CHECK(f.tree.isExpanded(f.a));
+    CHECK(keysOf(f.tree.selection()) == Keys{f.a});
+    CHECK(f.tree.current() == std::optional<ItemKey>{f.a});
+    CHECK(f.tree.count() == 5);
+    CHECK(f.tree.keyOfIndex(2) == std::optional<ItemKey>{f.a});
+    CHECK(f.tree.keyOfIndex(3) == std::optional<ItemKey>{f.a1});
+}
+
+TEST_CASE("a grid reports the index before or after a cell and OnItem in the middle") {
+    Base f;
+    auto& grid = f.win.root().add<wb::GridView>();
+    grid.setModel(rows(5)).setSelectionMode(SelectionMode::Multi).setDragEnabled(true).setDropEnabled(true);
+    f.ctx.update(0);
+    CHECK(grid.dropOnItems());  // a grid's default
+    REQUIRE(grid.columns() == 3);
+    grid.setSelection(range(0, 1));
+    const wb::Rect c0 = grid.itemRect(0);
+    f.ptr(A::Down, {c0.x + 48, c0.y + 50});
+    f.ptr(A::Move, {c0.x + 48, c0.y + 60});
+    REQUIRE(f.ctx.dragActive());
+    CHECK_FALSE(grid.marquee());
+    const wb::Rect r = grid.itemRect(4);
+    f.ptr(A::Move, {r.x + 10, r.y + 50});
+    CHECK(same(grid.dropIndicator(), Kind::Between, wb::kRootItem, 4));
+    f.ptr(A::Move, {r.x + 86, r.y + 50});
+    CHECK(same(grid.dropIndicator(), Kind::Between, wb::kRootItem, 5));
+    f.ptr(A::Move, {r.x + 48, r.y + 50});
+    CHECK(same(grid.dropIndicator(), Kind::OnItem, wb::kRootItem, 4, 4));
+    f.ptr(A::Move, {r.x + 104 + 48, r.y + 50});  // the empty place after the last cell
+    CHECK(same(grid.dropIndicator(), Kind::Between, wb::kRootItem, 5));
+    grid.setDropOnItems(false);
+    f.ptr(A::Move, {r.x + 40, r.y + 50});
+    CHECK(same(grid.dropIndicator(), Kind::Between, wb::kRootItem, 4));
+    f.ptr(A::Move, {r.x + 56, r.y + 50});
+    CHECK(same(grid.dropIndicator(), Kind::Between, wb::kRootItem, 5));
+    f.ptr(A::Up, {r.x + 56, r.y + 50});
+    // The press's selection is kept (no marquee, no pending press).
+    CHECK(keysOf(grid.selection()) == Keys{0, 1});
+    CHECK_FALSE(grid.marquee());
+}
+
+TEST_CASE("a sorted table's drop index maps to a model row with keyOfIndex") {
+    Base f;
+    auto& table = f.win.root().add<wb::TableView>();
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"pear", "Apple", "fig", "banana"});
+    wb::TableColumn col;
+    col.title = "Name";
+    table.setColumns({col}).setModel(model);
+    table.setSelectionMode(SelectionMode::Multi).setDragEnabled(true).setDropEnabled(true);
+    table.setSort(0, wb::SortOrder::Ascending);  // Apple 1, banana 3, fig 2, pear 0
+    f.ctx.update(0);
+    std::optional<ItemKey> target;
+    table.onDropped([&](const wb::DragEvent&, const DropPosition& p, DropAction) {
+        target = table.body().keyOfIndex(p.index);
+    });
+    std::string text;
+    table.onDragStarting([&](const std::vector<ItemKey>& keys, wb::DragData& d, wb::DragOptions&) {
+        CHECK(keys == Keys{3, 0});  // view order: banana, pear
+        text = std::string(d.text(wb::kTextFormat).value_or(""));
+    });
+    wb::ItemSelection s;
+    s.add(0, 0);
+    s.add(3, 3);
+    table.body().setSelection(s);
+    auto at = [&](std::size_t row, float frac) {
+        const wb::Rect r = table.body().itemRect(row);
+        return wb::Vec2{r.x + 40, r.y + r.h * frac};
+    };
+    f.ptr(A::Down, at(1, 0.5f));
+    f.ptr(A::Move, at(1, 0.5f) + wb::Vec2{0, 6});
+    REQUIRE(f.ctx.dragActive());
+    CHECK(text == "banana\npear");
+    f.ptr(A::Move, at(2, 0.1f));
+    CHECK(same(table.body().dropIndicator(), Kind::Between, wb::kRootItem, 2));
+    f.ptr(A::Up, at(2, 0.1f));
+    CHECK(target == std::optional<ItemKey>{2});  // fig
+}
+
+TEST_CASE("the drop indicator follows the position and clears on leave") {
+    Base f;
+    auto& canvas = f.win.root().add<wb::Canvas>();
+    auto& list = place(canvas.add<wb::ListView>(), 0, 0, 200, 300);
+    place(canvas.add<wb::Panel>(), 200, 0, 400, 300);
+    list.setModel(rows(10)).setRowHeight(20).setDragEnabled(true).setDropEnabled(true);
+    f.ctx.update(0);
+    list.setSelection(range(0, 0));
+    auto at = [&](std::size_t row, float frac) {
+        const wb::Rect r = list.itemRect(row);
+        return wb::Vec2{r.x + 50, r.y + r.h * frac};
+    };
+    CHECK_FALSE(list.dropIndicator());
+    f.ptr(A::Down, at(0, 0.5f));
+    f.ptr(A::Move, at(0, 0.5f) + wb::Vec2{0, 6});
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, at(3, 0.1f));
+    CHECK(same(list.dropIndicator(), Kind::Between, wb::kRootItem, 3));
+    f.ptr(A::Move, at(6, 0.9f));
+    CHECK(same(list.dropIndicator(), Kind::Between, wb::kRootItem, 7));
+    f.ptr(A::Move, {300, 100});  // over the panel: the list is left
+    CHECK_FALSE(list.dropIndicator());
+    f.ptr(A::Move, at(2, 0.1f));
+    CHECK(same(list.dropIndicator(), Kind::Between, wb::kRootItem, 2));
+    f.key(wb::Key::Escape);  // a cancel leaves it too
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK_FALSE(list.dropIndicator());
+}
+
+TEST_CASE("the default filter accepts only this view's items as a move") {
+    Base f;
+    auto& canvas = f.win.root().add<wb::Canvas>();
+    auto& one = place(canvas.add<wb::ListView>(), 0, 0, 150, 300);
+    auto& two = place(canvas.add<wb::ListView>(), 150, 0, 300, 300);
+    auto& source = place(canvas.add<wb::Panel>(), 300, 0, 400, 300);
+    for (wb::ListView* v : {&one, &two}) v->setModel(rows(10)).setRowHeight(20).setDragEnabled(true).setDropEnabled(true);
+    f.ctx.update(0);
+    std::vector<DropAction> finished;
+    int droppedOnTwo = 0;
+    two.onDropped([&](const wb::DragEvent&, const DropPosition&, DropAction) { ++droppedOnTwo; });
+    one.onDragStarting([&](const std::vector<ItemKey>&, wb::DragData&, wb::DragOptions& o) {
+        o.finished = [&](DropAction r) { finished.push_back(r); };
+    });
+    one.setSelection(range(1, 1));
+    const wb::Rect r1 = one.itemRect(1);
+    f.ptr(A::Down, {r1.x + 20, r1.y + 10});
+    f.ptr(A::Move, {r1.x + 20, r1.y + 16});
+    REQUIRE(f.ctx.dragActive());
+    CHECK(same(one.dropIndicator(), Kind::Between, wb::kRootItem, 2));  // its own: accepted
+    const wb::Rect r2 = two.itemRect(4);
+    f.ptr(A::Move, {r2.x + 20, r2.y + 2});
+    CHECK_FALSE(two.dropIndicator());
+    CHECK(preview(f.win)->tag() == "refused");
+    f.ptr(A::Up, {r2.x + 20, r2.y + 2});
+    CHECK(droppedOnTwo == 0);
+    CHECK(finished == std::vector<DropAction>{DropAction::Ignore});
+
+    // A kItemsFormat value naming `two` from another source, then from a destroyed source (P20).
+    source.setDragSource([&](wb::DragData& d, wb::DragOptions& o) {
+        d.setValue(std::string(wb::kItemsFormat), wb::DraggedItems{&two, {1}});
+        o.label = "x";
+        return true;
+    });
+    f.ptr(A::Down, {350, 100});
+    f.ptr(A::Move, {350, 110});
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, {r2.x + 20, r2.y + 2});
+    CHECK_FALSE(two.dropIndicator());
+    source.remove();
+    f.ctx.update(0);
+    f.ptr(A::Move, {r2.x + 20, r2.y + 4});
+    CHECK_FALSE(two.dropIndicator());
+    f.ptr(A::Up, {r2.x + 20, r2.y + 4});
+    CHECK(droppedOnTwo == 0);
+}
+
+TEST_CASE("dragStarting may add formats and change the label") {
+    ListFixture f;
+    f.list.setSelection(range(1, 1));
+    f.list.onDragStarting([&](const std::vector<ItemKey>& keys, wb::DragData& d, wb::DragOptions& o) {
+        d.setText("app/rows", std::to_string(keys.size()));
+        o.label = "One row";
+        o.allowed = DropAction::Copy | DropAction::Move;
+    });
+    std::string seen;
+    f.list.setDropFilter([&](const wb::DragEvent& e, const DropPosition&) {
+        seen = std::string(e.data.text("app/rows").value_or(""));
+        return e.source == &f.list ? DropAction::Move : DropAction::Ignore;
+    });
+    f.startOn(1);
+    REQUIRE(f.ctx.dragActive());
+    REQUIRE(preview(f.win));
+    CHECK(preview(f.win)->label() == "One row");
+    f.ptr(A::Move, f.at(5));
+    CHECK(seen == "1");
+    f.ptr(A::Up, f.at(5));
+}
+
+TEST_CASE("a filter lets a list drop onto a tree and dropped fires there") {
+    Base f;
+    auto& canvas = f.win.root().add<wb::Canvas>();
+    auto& list = place(canvas.add<wb::ListView>(), 0, 0, 200, 300);
+    auto& tree = place(canvas.add<wb::TreeView>(), 200, 0, 400, 300);
+    auto store = std::make_shared<wb::TreeStore>();
+    const ItemKey folder = store->add(wb::kRootItem, "folder");
+    store->add(wb::kRootItem, "other");
+    auto model = rows(10);
+    list.setModel(model).setRowHeight(20).setSelectionMode(SelectionMode::Multi).setDragEnabled(true);
+    tree.setModel(store).setRowHeight(20).setDropEnabled(true);
+    tree.setDropFilter([&](const wb::DragEvent& e, const DropPosition& p) {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        if (!items || items->view != &list || e.source != &list || p.kind != Kind::OnItem) return DropAction::Ignore;
+        return DropAction::Copy;
+    });
+    std::vector<std::pair<DropPosition, DropAction>> drops;
+    tree.onDropped([&](const wb::DragEvent& e, const DropPosition& p, DropAction act) {
+        drops.emplace_back(p, act);
+        for (ItemKey k : e.data.value<wb::DraggedItems>(wb::kItemsFormat)->keys) store->add(p.item, model->at(k));
+    });
+    f.ctx.update(0);
+    list.setSelection(range(3, 4));
+    const wb::Rect r = list.itemRect(3);
+    f.ptr(A::Down, {r.x + 20, r.y + 10});
+    f.ptr(A::Move, {r.x + 20, r.y + 16});
+    REQUIRE(f.ctx.dragActive());
+    const wb::Rect t = tree.itemRect(0);
+    f.ptr(A::Move, {t.x + 60, t.y + 2});  // the top quarter: Between, refused by the filter
+    CHECK_FALSE(tree.dropIndicator());
+    f.ptr(A::Move, {t.x + 60, t.y + 10});
+    CHECK(same(tree.dropIndicator(), Kind::OnItem, wb::kRootItem, 0, folder));
+    f.ptr(A::Up, {t.x + 60, t.y + 10});
+    REQUIRE(drops.size() == 1);
+    CHECK(drops[0].second == DropAction::Copy);
+    CHECK(store->childCount(folder) == 2);
+    CHECK(store->text(store->child(folder, 1), 0) == "Row 4");
+    CHECK(list.count() == 10);
+}
+
+TEST_CASE("a touch long press on a row starts a drag of the selection") {
+    ListFixture f(100);
+    f.list.setSelection(range(2, 4));
+    Keys started;
+    f.list.onDragStarting([&](const std::vector<ItemKey>& keys, wb::DragData&, wb::DragOptions&) { started = keys; });
+    int drops = 0;
+    f.list.onDropped([&](const wb::DragEvent&, const DropPosition&, DropAction) { ++drops; });
+    // A quick swipe pans and drags nothing.
+    f.ptr(A::Down, f.at(5), PointerType::Touch, 1);
+    f.ptr(A::Move, f.at(5) + wb::Vec2{0, -30}, PointerType::Touch, 1);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.list.scrollOffset().y == doctest::Approx(30));
+    f.ptr(A::Up, f.at(5) + wb::Vec2{0, -30}, PointerType::Touch, 1);
+    f.ctx.update(5);  // any fling ends
+    f.list.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    CHECK(keysOf(f.list.selection()) == Keys{2, 3, 4});
+    // A long press then a move drags the selection.
+    f.ptr(A::Down, f.at(3), PointerType::Touch, 2);
+    f.ctx.update(0.6);
+    f.ptr(A::Move, f.at(3) + wb::Vec2{0, 20}, PointerType::Touch, 2);
+    REQUIRE(f.ctx.dragActive());
+    CHECK(started == Keys{2, 3, 4});
+    CHECK(f.list.scrollOffset().y == 0);
+    f.ptr(A::Move, f.at(8, 0.1f), PointerType::Touch, 2);
+    f.ptr(A::Up, f.at(8, 0.1f), PointerType::Touch, 2);
+    CHECK(drops == 1);
+    CHECK(keysOf(f.list.selection()) == Keys{2, 3, 4});  // no tap selected the pressed row
+    // A long press on an unselected row selects it and drags it.
+    f.ptr(A::Down, f.at(7), PointerType::Touch, 3);
+    f.ctx.update(0.6);
+    f.ptr(A::Move, f.at(7) + wb::Vec2{0, 20}, PointerType::Touch, 3);
+    REQUIRE(f.ctx.dragActive());
+    CHECK(started == Keys{7});
+    CHECK(keysOf(f.list.selection()) == Keys{7});
+    f.ptr(A::Up, f.at(7) + wb::Vec2{0, 20}, PointerType::Touch, 3);
+}
+
+TEST_CASE("a drag near the bottom edge auto-scrolls the list") {
+    ListFixture f(100);
+    f.list.setSelection(range(0, 0));
+    f.startOn(0);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, {50, 295});
+    for (int i = 0; i < 10; ++i) f.ctx.update(1.0 / 60);
+    CHECK(f.list.scrollOffset().y > 50);
+    // The indicator follows the rows under the pointer.
+    const auto ind = f.list.dropIndicator();
+    REQUIRE(ind);
+    CHECK(ind->index > 15);
+    f.ptr(A::Up, {50, 295});
+    CHECK_FALSE(f.list.dropIndicator());
+}
+
+TEST_CASE("removing the source view's rows in dropped is safe") {
+    Base f;
+    auto& canvas = f.win.root().add<wb::Canvas>();
+    auto& from = place(canvas.add<wb::ListView>(), 0, 0, 200, 300);
+    auto& to = place(canvas.add<wb::ListView>(), 200, 0, 400, 300);
+    auto source = rows(10), dest = rows(3);
+    from.setModel(source).setRowHeight(20).setSelectionMode(SelectionMode::Multi).setDragEnabled(true);
+    to.setModel(dest).setRowHeight(20).setDropEnabled(true);
+    to.setDropFilter([&](const wb::DragEvent& e, const DropPosition&) {
+        return e.source == &from ? DropAction::Move : DropAction::Ignore;
+    });
+    std::vector<DropAction> finished;
+    from.onDragStarting([&](const std::vector<ItemKey>&, wb::DragData&, wb::DragOptions& o) {
+        o.finished = [&](DropAction r) { finished.push_back(r); };
+    });
+    to.onDropped([&](const wb::DragEvent& e, const DropPosition& p, DropAction) {
+        const auto keys = e.data.value<wb::DraggedItems>(wb::kItemsFormat)->keys;
+        std::size_t at = p.index;
+        for (ItemKey k : keys) dest->insert(at++, source->at(k));
+        // The source's rows go (last first), with their bound items.
+        for (auto it = keys.rbegin(); it != keys.rend(); ++it) source->remove(*it);
+    });
+    f.ctx.update(0);
+    from.setSelection(range(2, 6));
+    const wb::Rect r = from.itemRect(4);
+    f.ptr(A::Down, {r.x + 20, r.y + 10});
+    f.ptr(A::Move, {r.x + 20, r.y + 16});
+    REQUIRE(f.ctx.dragActive());
+    const wb::Rect t = to.itemRect(1);
+    f.ptr(A::Move, {t.x + 20, t.y + 2});
+    f.ptr(A::Up, {t.x + 20, t.y + 2});
+    f.ctx.update(0);
+    CHECK(from.count() == 5);
+    CHECK(to.count() == 8);
+    CHECK(finished == std::vector<DropAction>{DropAction::Move});
+    CHECK(from.selection().empty());
+    CHECK(dest->at(1) == "Row 2");
+    // The source still works.
+    from.setSelection(range(0, 0));
+    f.ptr(A::Down, {r.x + 20, from.itemRect(0).y + 10});
+    f.ptr(A::Move, {r.x + 20, from.itemRect(0).y + 16});
+    CHECK(f.ctx.dragActive());
+    f.key(wb::Key::Escape);
+    CHECK(finished.size() == 2);
+}

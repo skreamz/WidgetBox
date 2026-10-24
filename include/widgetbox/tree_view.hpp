@@ -74,6 +74,9 @@ namespace wb {
 // the arrow toggles once per press); with Alt it expands or collapses the whole subtree. A
 // double click elsewhere on a parent toggles it (setExpandOnDoubleClick, default true) and
 // emits activated; on a leaf it only emits activated.
+//
+// Drag and drop (ItemView's; drops on items are on by default): positions name a parent and a
+// child index under it; a drop into a dragged item's own subtree is refused.
 class TreeView : public ItemView {
 public:
     static constexpr float kBranchSize = 12;
@@ -169,6 +172,24 @@ public:
         activated.connect(std::move(fn));
         return *this;
     }
+    // ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    TreeView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
+    TreeView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
+    TreeView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
+    TreeView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter) {
+        ItemView::setDropFilter(std::move(filter));
+        return *this;
+    }
+    // Connects fn to dragStarting.
+    TreeView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to dropped.
+    TreeView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
+        dropped.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     ItemKey keyAt(std::size_t index) const override;
@@ -181,6 +202,12 @@ protected:
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;
     void itemDoubleClicked(std::size_t index) override;
     std::string itemText(std::size_t index) override;
+    // Parents and child indices (ItemView's drag and drop): the line is indented to the depth
+    // of the place.
+    std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const override;
+    // A drop of this tree's items (or of another TreeView's over the same model) into a
+    // dragged item or its subtree.
+    bool refusesDrop(const DragEvent& e, const DropPosition& position) const override;
 
 private:
     enum class Kids : std::uint8_t { Unknown, No, Yes };

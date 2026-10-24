@@ -207,6 +207,11 @@ DragPreview {
   radius: $radius-sm; padding: $item-pad-y $item-pad-x; shadow: $elevation-2;
 }
 DragPreview.refused { color: $text-muted }
+// Item views' drop indicator: a 2-unit line between rows or cells, an item's outline.
+ListView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
+TreeView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
+GridView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
+TableBody::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }
