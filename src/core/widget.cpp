@@ -248,7 +248,7 @@ Rect Widget::visibleBounds() const {
     Rect r = bounds_;
     for (const Widget* w = this; w; w = w->parent_) {
         if (!w->visible_) return {r.x, r.y, 0, 0};
-        if (w != this && w->clipsChildren()) r = r.intersect(w->bounds_);
+        if (w != this && w->clipsChildren()) r = r.intersect(w->childClipRect());
     }
     if (window_) {
         const Size s = window_->layoutSize();
@@ -301,7 +301,7 @@ void Widget::scrollIntoView() {
     for (Widget* p = parent_; p; p = p->parent_) {
         Rect r{bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring};
         for (const Widget* q = parent_; q != p; q = q->parent_)
-            if (q->clipsChildren()) r = r.intersect(q->bounds_);
+            if (q->clipsChildren()) r = r.intersect(q->childClipRect());
         p->reveal(r);
     }
 }

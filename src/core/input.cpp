@@ -81,10 +81,12 @@ Widget* Window::hitTest(Vec2 p, PointerType type) const {
 // The topmost widget containing p: children last-to-first, then the widget itself.
 Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
     if (!w.visible_) return nullptr;  // nothing under a hidden widget is hit
-    if (w.clipsChildren() && !w.bounds_.contains(p)) return nullptr;
+    const bool clips = w.clipsChildren();
+    if (clips && !w.bounds_.contains(p)) return nullptr;
     if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
-    for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
-        if (Widget* hit = hitTest(**it, p, type)) return hit;
+    if (!clips || w.childClipRect().contains(p))
+        for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
+            if (Widget* hit = hitTest(**it, p, type)) return hit;
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 

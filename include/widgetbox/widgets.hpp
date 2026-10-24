@@ -153,7 +153,8 @@ protected:
 //
 // Keys: Left/Up and Right/Down (no modifiers) move focus to the previous or next enabled,
 // visible Radio sibling, wrapping, and check it (as a click would, emitting toggled); with no
-// other such sibling they are not used, so spatial navigation moves on. Tab enters a group at
+// other such sibling, or when focus does not land there (a focus handler moved it on), they
+// check nothing and are not used, so spatial navigation moves on. Tab enters a group at
 // its checked radio and then leaves the group: an unchecked Radio skips Tab while an enabled,
 // visible sibling is checked (with none checked, Tab visits every radio).
 class Radio : public detail::Toggle {

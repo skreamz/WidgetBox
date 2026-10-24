@@ -73,8 +73,9 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
 void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
     bool clipped = w.clipsChildren();
     if (clipped) {
-        p.pushClip(w.bounds());
-        clip = clip.intersect(w.bounds());
+        const Rect c = w.childClipRect();
+        p.pushClip(c);
+        clip = clip.intersect(c);
     }
     for (auto& c : w.children_) paintTree(*c, p, clip);
     if (clipped) p.popClip();

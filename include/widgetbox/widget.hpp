@@ -151,8 +151,8 @@ public:
     Context* context() const;
 
     Rect bounds() const { return bounds_; }  // layout units, window-relative
-    // The part of bounds() that can show: the bounds intersected with every ancestor whose
-    // clipsChildren() is true and, in a window, with the window's rect ({0, 0, layoutSize()}).
+    // The part of bounds() that can show: the bounds intersected with the childClipRect() of
+    // every ancestor whose clipsChildren() is true and, in a window, with the window's rect ({0, 0, layoutSize()}).
     // Empty when nothing shows (clipped away, past the window edge, or the widget or an
     // ancestor is hidden). Pointer inside tests (hover while captured, a click's release) and
     // popup auto-close use it.
@@ -324,8 +324,11 @@ protected:
     // Called by the input router when a click completes (pointer Down, then Up inside this
     // widget, with the same pointer captured throughout).
     virtual void activate() {}
-    // Children are clipped to bounds() while painting.
+    // Children are clipped to childClipRect() while painting, hit-testing and in visibleBounds().
     virtual bool clipsChildren() const { return false; }
+    // Where a widget that clipsChildren() clips them: bounds() by default. It must lie within
+    // bounds() and is read only after arrange (a Toolbar keeps its trailing padding clear).
+    virtual Rect childClipRect() const { return bounds_; }
     // Where theme() continues after this widget (instead of its parent); null means the parent.
     // The chain must never lead back to this widget.
     virtual const Widget* themeSource() const { return nullptr; }

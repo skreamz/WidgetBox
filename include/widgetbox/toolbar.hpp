@@ -89,7 +89,8 @@ private:
 //
 // Layout: the visible children in order, each at its preferred size along the orientation and
 // stretched across the line, `spacing` apart (default 2), inside the style's padding. Items past
-// the end are clipped (the toolbar clips its children); setWrap(true) flows them onto further
+// the end are clipped at the start of the trailing padding (they are neither drawn nor hit
+// there, nor outside the toolbar); setWrap(true) flows them onto further
 // rows (columns when vertical) instead, `spacing` apart. With wrap, the measured size needs a
 // finite available width (height when vertical) to wrap: in a Row, give the toolbar a preferred
 // width or a stretch.
@@ -97,8 +98,11 @@ private:
 // Keyboard: the toolbar is one Tab stop. Of its ToolButtons only the current one (the one
 // focused last, else the first enabled one) takes Tab; other focusable children stay Tab stops.
 // Left/Right (Up/Down when vertical), with no modifiers, bubbled to the toolbar move focus to
-// the previous or next focusable child, wrapping, and are used. With no other focusable child
-// they are not used (spatial navigation moves on).
+// the previous or next focusable child, wrapping, and are used. Children clipped away entirely
+// (an empty visibleBounds()) are skipped, so until the overflow menu (Layer 2c) a fully clipped
+// button cannot be reached from the keyboard; a partly visible one can. With no other such
+// child, or when focus does not land on the target (a focus handler moved it on), the arrow is
+// not used (spatial navigation moves on).
 class Toolbar : public Widget {
 public:
     explicit Toolbar(Orientation o = Orientation::Horizontal) : orientation_(o) {}
@@ -122,6 +126,9 @@ public:
 
 protected:
     bool clipsChildren() const override { return true; }
+    // The bounds with the trailing padding along the orientation cut off, so a clipped item
+    // does not draw over it. The other sides keep the padding for the items' focus rings.
+    Rect childClipRect() const override;
 
 private:
     friend class ToolButton;

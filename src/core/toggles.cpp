@@ -134,7 +134,9 @@ bool Radio::handleEvent(const Event& e) {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     next->focus();
-    if (next->hasFocus()) next->scrollIntoView();
+    // Used only when focus landed there (a focus handler may have moved it on).
+    if (!next->hasFocus()) return false;
+    next->scrollIntoView();
     if (!removalPendingFor(*next) && next->enabled()) next->activate();
     return true;
 }

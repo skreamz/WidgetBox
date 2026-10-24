@@ -314,6 +314,11 @@ TEST_CASE("a toolbar clips items past its end, and setWrap flows them onto a sec
     CHECK(t[3]->bounds().y == doctest::Approx(t[0]->bounds().y));
     CHECK(t[3]->visibleBounds().w < 28);
     CHECK(t[4]->visibleBounds().w == doctest::Approx(0));
+    // Clipped at the start of the trailing padding, not at the toolbar's edge.
+    CHECK(t[3]->visibleBounds().x + t[3]->visibleBounds().w == doctest::Approx(f.bar.bounds().x + 100 - 2));
+    // The first button keeps its full bounds (the leading padding stays room for its ring).
+    CHECK(t[0]->visibleBounds().w == doctest::Approx(28));
+    CHECK(t[0]->visibleBounds().h == doctest::Approx(28));
     f.bar.setWrap(true);
     f.ctx.update(0);
     CHECK(t[2]->bounds().y == doctest::Approx(t[0]->bounds().y));
@@ -364,4 +369,123 @@ TEST_CASE("menu bar titles are not Tab stops") {
     REQUIRE(titles[0]->hasFocus());
     key(ctx, win, wb::Key::Tab);
     CHECK(after.hasFocus());
+}
+
+namespace {
+
+// Five 28-wide icon buttons in a 100-wide toolbar: the fourth partly shows, the fifth not at all.
+struct Clipped : Fixture {
+    std::vector<wb::ToolButton*> t;
+    std::vector<int> fired = std::vector<int>(5, 0);
+    Clipped() {
+        bar.layout().crossAlign = wb::Align::Start;
+        bar.layout().preferred.w = 100;
+        const char* ids[] = {"a", "b", "c", "d", "e"};
+        for (int i = 0; i < 5; ++i) {
+            wb::Command& c = command(ids[i], ids[i]).setIcon(icon16());
+            c.onTriggered([this, i] { ++fired[static_cast<std::size_t>(i)]; });
+            t.push_back(&bar.addCommand(c));
+        }
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("arrow keys skip fully clipped toolbar buttons but reach partly visible ones") {
+    Clipped f;
+    REQUIRE(f.t[3]->visibleBounds().w > 0);
+    REQUIRE(f.t[4]->visibleBounds().empty());
+    f.t[2]->focus();
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.t[3]->hasFocus());  // partly visible
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.t[0]->hasFocus());  // the fully clipped fifth is skipped, wrapping
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(f.t[3]->hasFocus());
+}
+
+TEST_CASE("clicking a clipped toolbar button's hidden part does not activate it") {
+    Clipped f;
+    const wb::Rect b3 = f.t[3]->bounds();
+    const float y = b3.y + b3.h * 0.5f;
+    const float barRight = f.bar.bounds().x + f.bar.bounds().w;
+    // Outside the toolbar, inside the button's bounds.
+    REQUIRE(b3.x + b3.w > barRight + 5);
+    click(f.ctx, f.win, {barRight + 5, y});
+    // In the toolbar's trailing padding, inside the button's bounds.
+    click(f.ctx, f.win, {barRight - 1, y});
+    // The fully clipped button, inside the toolbar's height.
+    click(f.ctx, f.win, f.t[4]->bounds().center());
+    CHECK(f.fired == std::vector<int>{0, 0, 0, 0, 0});
+    // Its visible part still works.
+    click(f.ctx, f.win, {b3.x + 2, y});
+    CHECK(f.fired == std::vector<int>{0, 0, 0, 1, 0});
+}
+
+TEST_CASE("hiding or removing the focused toolbar button, then Tab") {
+    Fixture f;
+    auto t = f.three();
+    t[1]->focus();  // the current item
+    t[1]->setVisible(false);
+    f.ctx.update(0);
+    CHECK_FALSE(t[1]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.before.hasFocus());  // focus was nowhere: Tab starts at the first stop
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(t[0]->hasFocus());  // the hidden current item hands the stop to the first one
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.after.hasFocus());
+    // Shown again, it is no longer current (t[0] took focus since).
+    t[1]->setVisible(true);
+    f.ctx.update(0);
+    f.before.focus();
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(t[0]->hasFocus());
+    // Removing the focused current item.
+    key(f.ctx, f.win, wb::Key::Right);
+    key(f.ctx, f.win, wb::Key::Right);
+    REQUIRE(t[2]->hasFocus());
+    t[2]->remove();
+    f.ctx.update(0);
+    REQUIRE(f.bar.children().size() == 2);
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.before.hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(t[0]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.after.hasFocus());
+}
+
+TEST_CASE("arrow keys move across the rows of a wrapped toolbar") {
+    Clipped f;
+    f.bar.setWrap(true);
+    f.ctx.update(0);
+    REQUIRE(f.t[3]->bounds().y > f.t[2]->bounds().y);
+    f.t[2]->focus();
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.t[3]->hasFocus());  // first of the second row
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.t[4]->hasFocus());  // no longer clipped
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.t[0]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(f.t[4]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Left);
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(f.t[2]->hasFocus());  // back to the first row
+}
+
+TEST_CASE("a toolbar arrow whose target refuses focus is not used") {
+    Fixture f;
+    auto t = f.three();
+    // b's focus handler sends focus on to `before` at once.
+    t[1]->focused.connect([&] { f.before.focus(); });
+    t[0]->focus();
+    key(f.ctx, f.win, wb::Key::Right);
+    // Unused by the toolbar, Right went on to spatial navigation, which moves right of
+    // `before` (down and to the right, to c). Had the toolbar used it, focus would stay on
+    // `before`.
+    CHECK_FALSE(f.before.hasFocus());
+    CHECK(t[2]->hasFocus());
 }

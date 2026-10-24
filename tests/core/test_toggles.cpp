@@ -370,3 +370,21 @@ TEST_CASE("arrows skip disabled radios") {
     pressKey(g.ctx, g.w, wb::Key::Tab);
     CHECK(g.a.hasFocus());
 }
+
+TEST_CASE("a radio arrow whose target refuses focus checks nothing and is not used") {
+    RadioGroup g;
+    int bound = 0;
+    auto kb = g.ctx.commands().bindKey(*wb::Shortcut::parse("Right"), wb::ShortcutScope::application(), [&] {
+        ++bound;
+        return true;
+    });
+    // b's focus handler sends focus on to `before` at once.
+    g.b.focused.connect([&] { g.before.focus(); });
+    g.a.setChecked(true);
+    g.a.focus();
+    pressKey(g.ctx, g.w, wb::Key::Right);
+    CHECK(g.before.hasFocus());
+    CHECK(g.a.checked());
+    CHECK_FALSE(g.b.checked());
+    CHECK(bound == 1);  // not used: spatial navigation found nothing, so the binding fired
+}

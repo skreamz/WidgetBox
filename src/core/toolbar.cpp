@@ -299,7 +299,8 @@ bool Toolbar::handleEvent(const Event& e) {
     std::size_t at = 0;
     bool fromIsItem = false;
     for (const auto& c : children()) {
-        const bool usable = c->visible() && c->enabled() && c->focusable() && !removalPendingFor(*c);
+        const bool usable = c->visible() && c->enabled() && c->focusable() && !removalPendingFor(*c) &&
+                            !c->visibleBounds().empty();
         if (c.get() == from) {
             at = items.size();
             fromIsItem = usable;
@@ -316,8 +317,16 @@ bool Toolbar::handleEvent(const Event& e) {
     std::optional<Context::DispatchGuard> guard;
     if (Context* ctx = context()) guard.emplace(*ctx);
     target->focus();
-    if (target->hasFocus()) target->scrollIntoView();
+    if (!target->hasFocus()) return false;
+    target->scrollIntoView();
     return true;
+}
+
+Rect Toolbar::childClipRect() const {
+    const Rect b = bounds();
+    const Insets pad = style().padding;
+    if (orientation_ == Orientation::Horizontal) return {b.x, b.y, std::max(0.f, b.w - std::max(0.f, pad.right)), b.h};
+    return {b.x, b.y, b.w, std::max(0.f, b.h - std::max(0.f, pad.bottom))};
 }
 
 }  // namespace wb
