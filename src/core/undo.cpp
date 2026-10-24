@@ -77,7 +77,7 @@ private:
 struct UndoStack::Guard {
     explicit Guard(UndoStack& s) : s_(s) {
         if (s.busy_ > 0)
-            throw std::logic_error("UndoStack: modified from inside an undo or redo handler");
+            throw std::logic_error("wb::UndoStack: modified from inside an undo or redo handler");
         ++s.busy_;
     }
     ~Guard() { release(); }
@@ -186,7 +186,8 @@ void UndoStack::push(std::string label, std::function<void()> redo, std::functio
 
 void UndoStack::undo() {
     Guard g(*this);
-    if (!macros_.empty()) throw std::logic_error("UndoStack::undo inside an open macro");
+    if (!macros_.empty())
+        throw std::logic_error("wb::UndoStack::undo: called inside an open macro");
     if (index_ == 0) return;
     const bool wasClean = isClean();
     entries_[index_ - 1]->undo();
@@ -197,7 +198,8 @@ void UndoStack::undo() {
 
 void UndoStack::redo() {
     Guard g(*this);
-    if (!macros_.empty()) throw std::logic_error("UndoStack::redo inside an open macro");
+    if (!macros_.empty())
+        throw std::logic_error("wb::UndoStack::redo: called inside an open macro");
     if (index_ >= entries_.size()) return;
     const bool wasClean = isClean();
     entries_[index_]->redo();
@@ -220,7 +222,8 @@ void UndoStack::setLimit(std::size_t n) {
 
 void UndoStack::clear() {
     Guard g(*this);
-    if (!macros_.empty()) throw std::logic_error("UndoStack::clear inside an open macro");
+    if (!macros_.empty())
+        throw std::logic_error("wb::UndoStack::clear: called inside an open macro");
     const bool wasClean = isClean();
     entries_.clear();
     index_ = 0;
@@ -231,7 +234,8 @@ void UndoStack::clear() {
 
 void UndoStack::setClean() {
     Guard g(*this);
-    if (!macros_.empty()) throw std::logic_error("UndoStack::setClean inside an open macro");
+    if (!macros_.empty())
+        throw std::logic_error("wb::UndoStack::setClean: called inside an open macro");
     const bool wasClean = isClean();
     clean_ = index_;
     g.release();
@@ -248,7 +252,8 @@ void UndoStack::beginMacro(std::string label) {
 
 void UndoStack::endMacro() {
     Guard g(*this);
-    if (macros_.empty()) throw std::logic_error("UndoStack::endMacro without beginMacro");
+    if (macros_.empty())
+        throw std::logic_error("wb::UndoStack::endMacro: no macro is open");
     const bool wasClean = isClean();
     auto m = std::move(macros_.back());
     macros_.pop_back();
@@ -279,11 +284,54 @@ UndoStack::MacroGuard::~MacroGuard() {
 
 // ---- binding ----
 
+namespace detail {
+struct UndoBindingAccess {
+    static std::weak_ptr<void>& owner(Command& c) { return c.undoOwner_; }
+};
+}  // namespace detail
+
+// Each command remembers the binding that owns it (Command::undoOwner_). Only the owner reacts
+// to the stack and to the command's trigger; a newer binding takes ownership and an older one
+// goes inert. The owner's prefixes are the labels captured by the first binding of the pair.
 struct UndoBinding::State {
+    using Access = detail::UndoBindingAccess;
+
     UndoStack* stack = nullptr;
     std::weak_ptr<bool> alive;
     std::weak_ptr<Command> undo, redo;
     std::string undoPrefix, redoPrefix;
+    std::weak_ptr<State> self;  // compared by owner, so it still identifies this in ~State
+
+    State() = default;
+    State(const State&) = delete;
+    State& operator=(const State&) = delete;
+    // The active binding leaves its commands disabled with their bind-time labels. A handler
+    // of the commands' `changed` that throws here is swallowed (this runs in destructors).
+    ~State() {
+        try {
+            release(undo.lock(), undoPrefix);
+            release(redo.lock(), redoPrefix);
+        } catch (...) {
+        }
+    }
+
+    bool owns(Command& c) const {
+        const std::weak_ptr<void>& o = Access::owner(c);
+        return !o.owner_before(self) && !self.owner_before(o);
+    }
+    void release(const std::shared_ptr<Command>& c, const std::string& prefix) {
+        if (!c || !owns(*c)) return;
+        Access::owner(*c).reset();
+        c->setEnabled(false).setLabel(prefix);
+    }
+    // The bind-time label: carried forward from the binding that owns c, else c's label.
+    static std::string baseLabel(Command& c) {
+        if (auto o = std::static_pointer_cast<State>(Access::owner(c).lock())) {
+            if (o->undo.lock().get() == &c) return o->undoPrefix;
+            if (o->redo.lock().get() == &c) return o->redoPrefix;
+        }
+        return c.label();
+    }
 
     static std::string label(const std::string& prefix, const std::string& what) {
         std::string out = prefix;
@@ -296,14 +344,19 @@ struct UndoBinding::State {
         return out;
     }
     bool live() const { return !alive.expired(); }
+    // c when this binding still owns it, else null.
+    std::shared_ptr<Command> owned(const std::weak_ptr<Command>& w) const {
+        auto c = w.lock();
+        return c && owns(*c) ? c : nullptr;
+    }
     void refresh() {
         if (!live()) return;
         const bool open = stack->inMacro();
-        if (auto c = undo.lock()) {
+        if (auto c = owned(undo)) {
             c->setEnabled(stack->canUndo() && !open);
             c->setLabel(label(undoPrefix, stack->undoLabel()));
         }
-        if (auto c = redo.lock()) {
+        if (auto c = owned(redo)) {
             c->setEnabled(stack->canRedo() && !open);
             c->setLabel(label(redoPrefix, stack->redoLabel()));
         }
@@ -311,14 +364,19 @@ struct UndoBinding::State {
 };
 
 UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo) {
+    using Access = detail::UndoBindingAccess;
     UndoBinding b;
     auto st = std::make_shared<UndoBinding::State>();
+    st->self = st;
     st->stack = &s;
     st->alive = s.alive_;
     st->undo = undo.weak_from_this();
     st->redo = redo.weak_from_this();
-    st->undoPrefix = undo.label();
-    st->redoPrefix = redo.label();
+    st->undoPrefix = UndoBinding::State::baseLabel(undo);
+    st->redoPrefix = UndoBinding::State::baseLabel(redo);
+    // Take ownership: an earlier binding of these commands goes inert.
+    Access::owner(undo) = st;
+    Access::owner(redo) = st;
     b.state_ = st;
     std::weak_ptr<UndoBinding::State> w = st;
 
@@ -327,24 +385,32 @@ UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo) {
     }));
     b.conns_.emplace_back(undo.triggered.connect([w] {
         auto p = w.lock();
-        if (p && p->live() && p->stack->canUndo() && !p->stack->inMacro()) p->stack->undo();
+        if (!p || !p->owned(p->undo)) return;
+        if (p->live() && p->stack->canUndo() && !p->stack->inMacro()) p->stack->undo();
     }));
     b.conns_.emplace_back(redo.triggered.connect([w] {
         auto p = w.lock();
-        if (p && p->live() && p->stack->canRedo() && !p->stack->inMacro()) p->stack->redo();
+        if (!p || !p->owned(p->redo)) return;
+        if (p->live() && p->stack->canRedo() && !p->stack->inMacro()) p->stack->redo();
     }));
     // The stack is going away: leave the commands disabled with their original labels.
     b.conns_.emplace_back(s.destroyed_.connect([w] {
         auto p = w.lock();
         if (!p) return;
-        if (auto c = p->undo.lock()) c->setEnabled(false).setLabel(p->undoPrefix);
-        if (auto c = p->redo.lock()) c->setEnabled(false).setLabel(p->redoPrefix);
+        if (auto c = p->owned(p->undo)) c->setEnabled(false).setLabel(p->undoPrefix);
+        if (auto c = p->owned(p->redo)) c->setEnabled(false).setLabel(p->redoPrefix);
     }));
     b.conns_.emplace_back(undo.removed.connect([w] {
-        if (auto p = w.lock()) p->undo.reset();
+        auto p = w.lock();
+        if (!p) return;
+        if (auto c = p->owned(p->undo)) Access::owner(*c).reset();
+        p->undo.reset();
     }));
     b.conns_.emplace_back(redo.removed.connect([w] {
-        if (auto p = w.lock()) p->redo.reset();
+        auto p = w.lock();
+        if (!p) return;
+        if (auto c = p->owned(p->redo)) Access::owner(*c).reset();
+        p->redo.reset();
     }));
     st->refresh();
     return b;

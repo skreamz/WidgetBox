@@ -726,3 +726,125 @@ TEST_CASE("a throwing endMacro during unwinding is swallowed") {
     CHECK_FALSE(s.inMacro());
     CHECK(s.count() == 1);
 }
+
+TEST_CASE("rebinding Undo and Redo to a second stack keeps the bind-time prefix") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    wb::UndoStack a, b;
+    int value = 0;
+    pushAdd(a, value, 1, "Typing");
+    pushAdd(b, value, 2, "Delete");
+    auto bind = wb::bindUndoCommands(a, undo, redo);
+    REQUIRE(undo.label() == "Undo Typing");
+    bind = wb::bindUndoCommands(b, undo, redo);  // switch documents
+    CHECK(undo.label() == "Undo Delete");
+    CHECK(redo.label() == "Redo");
+    b.undo();
+    CHECK(undo.label() == "Undo");
+    CHECK(redo.label() == "Redo Delete");
+    // A third binding still carries the first one's prefix forward.
+    auto third = wb::bindUndoCommands(a, undo, redo);
+    CHECK(undo.label() == "Undo Typing");
+    CHECK(redo.label() == "Redo");
+}
+
+TEST_CASE("destroying the active binding restores the labels and disables both commands") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "&Undo");
+    auto& redo = ctx.commands().add("redo", "&Redo");
+    wb::UndoStack s;
+    int value = 0;
+    pushAdd(s, value, 1, "Move");
+    pushAdd(s, value, 2, "Other");
+    s.undo();
+    {
+        auto b = wb::bindUndoCommands(s, undo, redo);
+        REQUIRE(undo.enabled());
+        REQUIRE(redo.enabled());
+        REQUIRE(undo.label() == "&Undo Move");
+    }
+    CHECK_FALSE(undo.enabled());
+    CHECK_FALSE(redo.enabled());
+    CHECK(undo.label() == "&Undo");
+    CHECK(redo.label() == "&Redo");
+    // A new binding reads the restored labels.
+    auto b2 = wb::bindUndoCommands(s, undo, redo);
+    CHECK(undo.label() == "&Undo Move");
+    CHECK(redo.label() == "&Redo Other");
+}
+
+TEST_CASE("with two bindings alive, Ctrl+Z undoes only the newest stack") {
+    wb::Context ctx;
+    ctx.setAppleModifiers(false);
+    auto& win = ctx.createWindow({.size{200, 200}});
+    auto& undo = ctx.commands().add("undo", "Undo", wb::Shortcut::parse("Primary+Z"));
+    auto& redo = ctx.commands().add("redo", "Redo", wb::Shortcut::parse("Primary+Shift+Z"));
+    wb::UndoStack a, b;
+    int va = 0, vb = 0;
+    pushAdd(a, va, 1);
+    pushAdd(b, vb, 1);
+    auto older = wb::bindUndoCommands(a, undo, redo);
+    auto newer = wb::bindUndoCommands(b, undo, redo);
+    ctx.update(0);
+    ctx.queueEvent(win.id(), wb::KeyEvent{wb::Key::Z, true, false, {.ctrl = true}});
+    ctx.queueEvent(win.id(), wb::KeyEvent{wb::Key::Z, false, false, {.ctrl = true}});
+    ctx.update(0);
+    CHECK(va == 1);
+    CHECK(vb == 0);
+    CHECK(a.canUndo());
+    CHECK_FALSE(b.canUndo());
+    // The inert binding no longer follows its stack either.
+    a.undo();
+    CHECK_FALSE(undo.enabled());
+    CHECK(redo.label() == "Redo Add");
+    CHECK(undo.label() == "Undo");
+}
+
+TEST_CASE("destroying an inert binding changes nothing") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    wb::UndoStack a, b;
+    int value = 0;
+    pushAdd(a, value, 1, "Typing");
+    pushAdd(b, value, 2, "Delete");
+    auto older = std::make_unique<wb::UndoBinding>(wb::bindUndoCommands(a, undo, redo));
+    auto newer = wb::bindUndoCommands(b, undo, redo);
+    REQUIRE(undo.label() == "Undo Delete");
+    older.reset();
+    CHECK(undo.enabled());
+    CHECK(undo.label() == "Undo Delete");
+    CHECK(redo.label() == "Redo");
+    CHECK(undo.trigger());
+    CHECK(value == 1);  // b's Delete undone
+    CHECK(redo.label() == "Redo Delete");
+}
+
+TEST_CASE("destroying the active binding while an older one lives leaves the commands base and disabled") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    wb::UndoStack a, b;
+    int value = 0;
+    pushAdd(a, value, 1, "Typing");
+    pushAdd(b, value, 2, "Delete");
+    auto older = wb::bindUndoCommands(a, undo, redo);
+    {
+        auto newer = wb::bindUndoCommands(b, undo, redo);
+        REQUIRE(undo.label() == "Undo Delete");
+    }
+    CHECK_FALSE(undo.enabled());
+    CHECK_FALSE(redo.enabled());
+    CHECK(undo.label() == "Undo");
+    CHECK(redo.label() == "Redo");
+    // The older binding stays inert: its stack's changes and the commands' triggers are ignored.
+    pushAdd(a, value, 4, "More");
+    CHECK_FALSE(undo.enabled());
+    CHECK(undo.label() == "Undo");
+    undo.setEnabled(true);
+    CHECK(undo.trigger());
+    CHECK(value == 7);
+    CHECK(a.count() == 2);
+    CHECK(a.index() == 2);
+}

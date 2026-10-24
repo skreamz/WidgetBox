@@ -24,6 +24,7 @@ class CommandRegistry;
 
 namespace detail {
 struct BindingEntry;
+struct UndoBindingAccess;
 }
 
 // An image for a command (menus, toolbars). A monochrome icon is drawn tinted with the
@@ -43,8 +44,9 @@ struct Icon {
 //   continues through a Popup's anchor (as Widget::theme() does), so a panel's shortcut still
 //   works while a dropdown list opened from it has focus.
 // Binding to a widget that is not in a window, or that is being destroyed (bindKey,
-// Command::setScope), throws std::logic_error. When a scope widget or window is destroyed, its bindings become inert (they
-// never fire again) and a command's scope() keeps its kind with the pointer reading null.
+// Command::setScope), throws std::logic_error. When a scope widget or window is destroyed, its
+// bindings become inert (they never fire again) and a command's scope() keeps its kind with the
+// pointer reading null.
 struct ShortcutScope {
     enum class Kind { Application, Window, Widget };
     Kind kind = Kind::Application;
@@ -156,6 +158,7 @@ public:
 
 private:
     friend class CommandRegistry;
+    friend struct detail::UndoBindingAccess;
     void rebind();
     void watchScope();
 
@@ -169,25 +172,37 @@ private:
     CommandRegistry* registry_;  // null once removed or the registry is gone
     KeyBinding binding_;         // the shortcut's binding, when there is one
     ScopedConnection scopeGone_; // the scope widget's (or window root's) destroyed
+    std::weak_ptr<void> undoOwner_;  // the UndoBinding that drives it (bindUndoCommands)
 };
 
 // The Context's commands and raw key bindings (Context::commands()).
 //
 // Routing (Window, for every key-down that the focused widget and its ancestors declined, or
-// with nothing focused; before Tab and arrow navigation): widget scopes are skipped while the
-// focused widget or an ancestor awaits a deferred removal (as activation is). Bindings whose shortcut matches the
-// event (Shortcut::matches with Context::appleModifiers()) are tried widget-scoped from the
-// focused widget outward (innermost first), then window-scoped, then application-scoped; within
-// one level the most recently registered first. Fallback bindings come after every Normal
-// binding, in the same order among themselves. A command binding first runs the command's
-// update() and is skipped when the command is then disabled (or was removed or re-bound by the
-// updater). A raw handler returning true consumes the key; returning false tries the next
-// binding, then built-in navigation. A key repeat that reaches an enabled command is consumed,
-// and triggers it only when autoRepeat() is set. Raw handlers are also called for repeats.
+// with nothing focused): widget scopes are skipped while the focused widget or an ancestor
+// awaits a deferred removal (as activation is). Bindings whose shortcut matches the event
+// (Shortcut::matches with Context::appleModifiers()) are tried widget-scoped from the focused
+// widget outward (innermost first), then window-scoped, then application-scoped; within one
+// level the most recently registered first. Fallback bindings come after every Normal binding,
+// in the same order among themselves. A command binding first runs the command's update() and
+// is skipped when the command is then disabled (or was removed or re-bound by the updater). A
+// raw handler returning true consumes the key; returning false tries the next binding, then
+// built-in navigation. A key repeat that reaches an enabled command is consumed, and triggers
+// it only when autoRepeat() is set. Raw handlers are also called for repeats.
+//
+// Built-in keys first: Space, Enter, Tab, Shift+Tab, the arrows and Escape with no other
+// modifier go to the built-in focus handling before any binding, and reach bindings only when
+// it does not use them. Space and Enter are used whenever an enabled widget has focus (it is
+// activated; a repeat is used without activating again), Tab and Shift+Tab whenever the window
+// has a focusable widget, an arrow when spatial navigation finds a widget to move to, and
+// Escape when it closes a popup. So an application-level Space command (play/pause) fires only
+// while nothing is focused, and a plain Left binding only where navigation cannot move left.
+// Bindings with Ctrl, Alt, Super or (other than Shift+Tab) Shift come before built-in handling.
 //
 // Text input wins: while the focused widget accepts text input, a binding whose modifiers
 // (Primary resolved) include none of Ctrl, Alt or Super is not matched, except on F1-F12.
-// Ctrl+Alt without Super counts as none (AltGr types text).
+// Ctrl+Alt without Super counts as none (AltGr types text). With appleModifiers() on, Option
+// (Alt), with or without Shift, and neither Cmd nor Ctrl also counts as none: Option types
+// characters on macOS (Option+E starts an accent).
 class CommandRegistry {
 public:
     CommandRegistry(const CommandRegistry&) = delete;
@@ -195,7 +210,8 @@ public:
     ~CommandRegistry();
 
     // Throws std::logic_error when id is already registered.
-    Command& add(std::string id, std::string label, std::optional<Shortcut> shortcut = std::nullopt);
+    Command& add(std::string id, std::string label,
+                 std::optional<Shortcut> shortcut = std::nullopt);
     Command* find(std::string_view id) const;
     // Unregisters the command and its shortcut, then emits its `removed`. The command is
     // destroyed afterwards, unless a trigger() or shortcut routing on it is still running (it
@@ -204,8 +220,8 @@ public:
     // In add order.
     std::vector<Command*> commands() const;
     // Throws std::logic_error for a Widget scope whose widget is not in a window or is being
-    // destroyed (from a destroyed handler). A Window or
-    // Widget scope with a null pointer gives an inert binding (it never fires).
+    // destroyed (from a destroyed handler). A Window or Widget scope with a null pointer gives
+    // an inert binding (it never fires).
     [[nodiscard]] KeyBinding bindKey(Shortcut s, ShortcutScope scope, std::function<bool()> handler,
                                      KeyBinding::Priority p = KeyBinding::Normal);
     // The commands whose shortcut() equals s, in add order.

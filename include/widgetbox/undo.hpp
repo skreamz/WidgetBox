@@ -155,6 +155,11 @@ private:
 // Keeps two commands in step with a stack. Move-only RAII: destroying it disconnects
 // everything. A command removed from its registry is dropped (the binding then ignores it);
 // a binding that outlives its stack, or whose commands are gone, does nothing.
+//
+// The most recent binding of a command owns it. Binding the same commands again (to switch
+// documents, say) makes the earlier binding inert: it stops reacting to its stack and to the
+// commands, and destroying it changes nothing. Destroying the active binding disables both
+// commands and restores their bind-time labels; an older binding still alive stays inert.
 class UndoBinding {
 public:
     UndoBinding() = default;
@@ -173,9 +178,10 @@ private:
 
 // Undo/Redo are enabled only while canUndo()/canRedo() and not inMacro(). Their labels are
 // prefix + " " + undoLabel() (just the prefix when that is empty) with '&' escaped as "&&",
-// the prefix being the command's label when bound ("Undo"/"Redo" by convention). Triggering a
-// command calls the stack's undo()/redo(). The stack must outlive the binding or be destroyed
-// first (then the binding does nothing).
+// the prefix being the command's label when first bound ("Undo"/"Redo" by convention). A
+// rebinding carries that prefix forward from the binding it replaces, so prefixes never
+// stack. Triggering a command calls the stack's undo()/redo(). The stack must outlive the
+// binding or be destroyed first (then the binding does nothing).
 [[nodiscard]] UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo);
 
 }  // namespace wb
