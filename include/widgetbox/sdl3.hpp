@@ -479,8 +479,9 @@ public:
     void setCursor(Cursor c) override;
     // Window positions for drags between windows (backend.hpp): windowOrigin is
     // SDL_GetWindowPosition times the window's cached factor (the units setWindowRect takes);
-    // windowAt is the mapped, not minimized window whose position and size hold the point,
-    // preferring the keyboard-focused one where several do (SDL cannot tell the stacking order).
+    // windowAt is the mapped window, neither hidden nor minimized, whose position and size hold
+    // the point, preferring the keyboard-focused one where several do (SDL cannot tell the
+    // stacking order). A hidden or minimized window has no origin either.
     // On Wayland (SDL_GetCurrentVideoDriver() is "wayland") both return nullopt: clients get no
     // global positions, so drags stay in their window. Unknown ids return nullopt.
     std::optional<Vec2> windowOrigin(WindowId id) override;

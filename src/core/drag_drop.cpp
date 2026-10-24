@@ -362,6 +362,8 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
 
 bool Context::dragOwns(const Window& w, PointerType type, std::uint64_t id) const {
     if (!drag_ || drag_->fromOs || drag_->type != type || drag_->id != id) return false;
+    // Platforms that capture the held pointer (SDL's mouse auto-capture, on by default) report it
+    // to the origin window, also outside it; dragLocate maps that into the window under it.
     if (drag_->origin == &w) return true;
     // A platform that does not capture the pointer may report it to the window under it.
     return platform_ && windowOriginOf(*platform_, w.id()).has_value() &&
@@ -482,14 +484,7 @@ void Context::dragPointer(Window& from, const PointerEvent& e) {
     case PointerAction::Move: {
         trackOrigin();
         dragRetarget(dragLocate(from, e.pos), e.mods);
-        if (drag_ != s || s->timer != TimerId::Invalid) return;
-        // Auto-scroll while the pointer rests near a ScrollArea's edge.
-        bool near = false;
-        for (Widget* x = s->current->hitTest(s->pos, s->type); x && !near; x = x->parent_)
-            if (auto* a = dynamic_cast<ScrollArea*>(x)) near = nearScrollEdge(*a, s->pos);
-        if (!near) return;
-        s->lastStep = time_;
-        s->timer = addTimer(kAutoScrollFrame, [this] { dragAutoScrollStep(); });
+        if (drag_ == s) dragStartAutoScroll(*s);
         return;
     }
     case PointerAction::Up: {
@@ -504,6 +499,18 @@ void Context::dragPointer(Window& from, const PointerEvent& e) {
     case PointerAction::Down:  // another button of the same pointer: ignored
     case PointerAction::Leave: return;
     }
+}
+
+// Starts the auto-scroll steps while the pointer rests near a ScrollArea's edge (pointer and OS
+// drags alike).
+void Context::dragStartAutoScroll(DragSession& s) {
+    if (s.timer != TimerId::Invalid) return;
+    bool near = false;
+    for (Widget* x = s.current->hitTest(s.pos, s.type); x && !near; x = x->parent_)
+        if (auto* a = dynamic_cast<ScrollArea*>(x)) near = nearScrollEdge(*a, s.pos);
+    if (!near) return;
+    s.lastStep = time_;
+    s.timer = addTimer(kAutoScrollFrame, [this] { dragAutoScrollStep(); });
 }
 
 void Context::dragAutoScrollStep() {
@@ -674,6 +681,7 @@ void Context::dragOs(Window& w, const OsDropEvent& e) {
     case OsDropAction::Move:
         cur->osPlaced = true;
         dragRetarget({&w, e.pos}, cur->mods);
+        if (drag_ == cur) dragStartAutoScroll(*cur);
         return;
     case OsDropAction::File:
     case OsDropAction::Text:

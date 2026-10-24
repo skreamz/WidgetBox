@@ -744,20 +744,42 @@ TEST_CASE("windowOrigin follows SDL_GetWindowPosition and windowAt finds that wi
   Context ctx;
   sdl3::Platform p;
   ctx.setPlatform(&p);
-  // Hidden (openWindow) windows: the offscreen driver ignores SDL_SetWindowPosition on a shown one.
+  // The offscreen driver has no SetWindowPosition of its own, and showing a window it placed
+  // while hidden re-centres it. So A and B are shown host windows created at their positions
+  // (attachWindow); C is an openWindow window, placed and left hidden: never a drag destination.
+  auto hostAt = [](const char* title, int x, int y) {
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 200);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 100);
+    SDL_Window* w = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    return w;
+  };
   Window& a = ctx.createWindow({.title = "A", .size{200, 100}});
   Window& b = ctx.createWindow({.title = "B", .size{200, 100}});
-  SDL_Window* sa = p.openWindow(a);
-  SDL_Window* sb = p.openWindow(b);
+  Window& c = ctx.createWindow({.title = "C", .size{200, 100}});
+  SDL_Window* sa = hostAt("A", 30, 40);
+  SDL_Window* sb = hostAt("B", 400, 40);
   REQUIRE(sa != nullptr);
   REQUIRE(sb != nullptr);
-  SDL_SetWindowPosition(sa, 30, 40);
-  SDL_SetWindowPosition(sb, 400, 40);
+  p.attachWindow(a, sa);
+  p.attachWindow(b, sb);
+  SDL_Window* sc = p.openWindow(c);
+  REQUIRE(sc != nullptr);
+  SDL_SetWindowPosition(sc, 30, 600);
   SDL_SyncWindow(sa);
   SDL_SyncWindow(sb);
-  int ax = 0, ay = 0, bx = 0, by = 0;
+  SDL_SyncWindow(sc);
+  REQUIRE((SDL_GetWindowFlags(sa) & SDL_WINDOW_HIDDEN) == 0);
+  REQUIRE((SDL_GetWindowFlags(sb) & SDL_WINDOW_HIDDEN) == 0);
+  REQUIRE((SDL_GetWindowFlags(sc) & SDL_WINDOW_HIDDEN) != 0);
+  int ax = 0, ay = 0, bx = 0, by = 0, cx = 0, cy = 0;
   SDL_GetWindowPosition(sa, &ax, &ay);
   SDL_GetWindowPosition(sb, &bx, &by);
+  SDL_GetWindowPosition(sc, &cx, &cy);
   const bool wayland = std::string(SDL_GetCurrentVideoDriver()) == "wayland";
   const auto oa = p.windowOrigin(a.id());
   const auto ob = p.windowOrigin(b.id());
@@ -765,18 +787,44 @@ TEST_CASE("windowOrigin follows SDL_GetWindowPosition and windowAt finds that wi
     CHECK_FALSE(oa.has_value());
     CHECK_FALSE(p.windowAt({float(ax) + 5, float(ay) + 5}).has_value());
   } else {
+    // Screen logical units are SDL coordinates times the window's factor (1 here: the offscreen
+    // driver has no display scale; the factor is tested on detail::screenLogicalRect below).
+    const float fa = sdl3::toLogicalFactor(SDL_GetWindowPixelDensity(sa), SDL_GetWindowDisplayScale(sa));
+    const float fb = sdl3::toLogicalFactor(SDL_GetWindowPixelDensity(sb), SDL_GetWindowDisplayScale(sb));
     REQUIRE(oa.has_value());
     REQUIRE(ob.has_value());
-    CHECK(oa->x == float(ax));
-    CHECK(oa->y == float(ay));
-    CHECK(ob->x == float(bx));
-    CHECK(ob->y == float(by));
-    CHECK(p.windowAt({float(ax) + 5, float(ay) + 5}) == std::optional<WindowId>{a.id()});
-    CHECK(p.windowAt({float(bx) + 199, float(by) + 99}) == std::optional<WindowId>{b.id()});
-    CHECK_FALSE(p.windowAt({float(bx) + 200, float(by) + 5}).has_value());  // just past B
+    CHECK(ax == 30);  // the windows sit where they were created, apart
+    CHECK(bx == 400);
+    CHECK(oa->x == float(ax) * fa);
+    CHECK(oa->y == float(ay) * fa);
+    CHECK(ob->x == float(bx) * fb);
+    CHECK(ob->y == float(by) * fb);
+    CHECK(p.windowAt({oa->x + 5, oa->y + 5}) == std::optional<WindowId>{a.id()});
+    CHECK(p.windowAt({ob->x + 199, ob->y + 99}) == std::optional<WindowId>{b.id()});
+    CHECK_FALSE(p.windowAt({ob->x + 200, ob->y + 5}).has_value());  // just past B
     CHECK_FALSE(p.windowAt({-10000, -10000}).has_value());
+    // The hidden window: no origin, never found, even where its rect is.
+    CHECK_FALSE(p.windowOrigin(c.id()).has_value());
+    CHECK_FALSE(p.windowAt({float(cx) + 5, float(cy) + 5}).has_value());
+    // Hiding a window takes it out; minimized windows are skipped the same way.
+    SDL_HideWindow(sa);
+    SDL_SyncWindow(sa);
+    CHECK_FALSE(p.windowAt({oa->x + 5, oa->y + 5}).has_value());
+    CHECK_FALSE(p.windowOrigin(a.id()).has_value());
   }
   ctx.setPlatform(nullptr);
+  p.detachWindow(a.id());
+  p.detachWindow(b.id());
+  SDL_DestroyWindow(sa);
+  SDL_DestroyWindow(sb);
+}
+
+TEST_CASE("screen logical rects scale SDL coordinates by the window's factor") {
+  const Rect r = sdl3::detail::screenLogicalRect(100, 40, 200, 150, 1.5f);
+  CHECK(r.x == doctest::Approx(150.0f));
+  CHECK(r.y == doctest::Approx(60.0f));
+  CHECK(r.w == doctest::Approx(300.0f));
+  CHECK(r.h == doctest::Approx(225.0f));
 }
 
 TEST_CASE("an unknown window has no origin") {

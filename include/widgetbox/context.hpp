@@ -698,6 +698,7 @@ private:
     void endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers mods);
     // Ends it with no user code (~Context).
     void dropDragSilently();
+    void dragStartAutoScroll(DragSession& s);
     void dragAutoScrollStep();
     // Whether x may be asked as a drop target: alive in window w, enabled, not awaiting removal
     // and, with `shown`, not under a hidden ancestor.

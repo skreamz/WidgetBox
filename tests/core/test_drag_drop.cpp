@@ -1160,3 +1160,23 @@ TEST_CASE("an OsDropEvent never reaches the focused widget") {
     CHECK(field.text().empty());
     CHECK(f.rec.drops.size() == 1);
 }
+
+TEST_CASE("an OS drag near a scroll area edge auto-scrolls it") {
+    OsFixture f;
+    auto& area = place(f.canvas.add<wb::ScrollArea>(), 10, 100, 390, 290);
+    auto& content = area.add<wb::Panel>();
+    content.layout().preferred = wb::Size{100, 2000};
+    f.ctx.update(0);
+    f.os(OA::Begin);
+    f.os(OA::Move, {200, 200});  // the middle: no scroll
+    for (int i = 0; i < 5; ++i) f.ctx.update(1.0 / 60);
+    CHECK(area.scrollOffset().y == 0);
+    f.os(OA::Move, {200, 285});  // 5 from the bottom edge
+    for (int i = 0; i < 10; ++i) f.ctx.update(1.0 / 60);
+    const float down = area.scrollOffset().y;
+    CHECK(down > 50);
+    f.os(OA::Complete, {200, 285});  // left without dropping: the steps stop
+    CHECK_FALSE(f.ctx.dragActive());
+    for (int i = 0; i < 5; ++i) f.ctx.update(1.0 / 60);
+    CHECK(area.scrollOffset().y == down);
+}

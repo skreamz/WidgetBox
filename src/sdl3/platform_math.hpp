@@ -31,6 +31,13 @@ inline SdlTextInputArea sdlTextInputArea(Rect logical, float cursorOffset, float
             static_cast<int>(std::lround(conv(cursorOffset)))};
 }
 
+// A window's rect in screen logical units (PlatformBackend::windowOrigin/windowAt): its SDL
+// position and size times the window's factor, the units setWindowRect takes.
+inline Rect screenLogicalRect(int x, int y, int w, int h, float factor) {
+  return Rect{static_cast<float>(x) * factor, static_cast<float>(y) * factor, static_cast<float>(w) * factor,
+              static_cast<float>(h) * factor};
+}
+
 // Platform-logical size of a window that is pw x ph physical pixels at `dpiScale`.
 inline Size logicalFromPixels(int pw, int ph, float dpiScale) {
   return Size{static_cast<float>(pw) / dpiScale, static_cast<float>(ph) / dpiScale};

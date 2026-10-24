@@ -404,29 +404,32 @@ bool positionsKnown() {
   return !(d && std::strcmp(d, "wayland") == 0);
 }
 
+// A hidden or minimized window is no drag destination.
+bool onScreen(SDL_Window* w) { return (SDL_GetWindowFlags(w) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0; }
+
 }  // namespace
 
 std::optional<Vec2> Platform::windowOrigin(WindowId id) {
   auto it = windows_.find(id);
-  if (it == windows_.end() || !positionsKnown()) return std::nullopt;
+  if (it == windows_.end() || !positionsKnown() || !onScreen(it->second.window)) return std::nullopt;
   int x = 0, y = 0;
   if (!SDL_GetWindowPosition(it->second.window, &x, &y)) return std::nullopt;
-  const float f = it->second.factor;
-  return Vec2{static_cast<float>(x) * f, static_cast<float>(y) * f};
+  const Rect r = detail::screenLogicalRect(x, y, 0, 0, it->second.factor);
+  return Vec2{r.x, r.y};
 }
 
+// Cross-window drags also rely on SDL's mouse auto-capture (SDL_HINT_MOUSE_AUTO_CAPTURE, on by
+// default and never changed here): the held button's Moves and Up keep arriving at the window
+// the press began in, with coordinates outside it, which the drag session maps through these.
 std::optional<WindowId> Platform::windowAt(Vec2 p) {
   if (!positionsKnown()) return std::nullopt;
   std::optional<WindowId> found;
   SDL_Window* const focus = SDL_GetKeyboardFocus();
   for (const auto& [id, e] : windows_) {
-    if (SDL_GetWindowFlags(e.window) & SDL_WINDOW_MINIMIZED) continue;
+    if (!onScreen(e.window)) continue;
     int x = 0, y = 0, w = 0, h = 0;
     if (!SDL_GetWindowPosition(e.window, &x, &y) || !SDL_GetWindowSize(e.window, &w, &h)) continue;
-    const float f = e.factor;
-    const Rect r{static_cast<float>(x) * f, static_cast<float>(y) * f, static_cast<float>(w) * f,
-                 static_cast<float>(h) * f};
-    if (!r.contains(p)) continue;
+    if (!detail::screenLogicalRect(x, y, w, h, e.factor).contains(p)) continue;
     if (e.window == focus) return id;  // the keyboard-focused one wins where windows overlap
     if (!found) found = id;
   }
