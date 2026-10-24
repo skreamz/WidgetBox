@@ -216,6 +216,13 @@ float ItemView::rowHeight() const {
 }
 
 ItemView& ItemView::setDelegate(ItemDelegate d) {
+    // Content that holds focus goes with its item: the view takes focus first, so the keyboard
+    // stays in the list (as when a focused row is parked). User code: focused and blurred.
+    for (ViewItem* it : pool_)
+        if (focusWithin(*it)) {
+            focus();
+            break;
+        }
     delegate_ = std::move(d);
     // Every item goes (its content is the old delegate's); the next layout builds new ones.
     pool_.clear();
@@ -663,6 +670,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     cur_ = anchor_ = npos;
     pending_.reset();
     touch_.reset();
+    lastPress_.reset();
     typed_.clear();
     ++gen_;
     invalidateLayout();
@@ -938,13 +946,17 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             const bool wasFlinging = flinging();
             const bool used = ScrollArea::handleEvent(e);
             touch_.reset();
-            if (!wasFlinging && !used && p.button == 0)
-                if (const auto i = indexAt(p.pos)) touch_ = TouchPress{p.pointerId, *i, p.clicks};
+            const std::optional<std::size_t> i =
+                !wasFlinging && !used && p.button == 0 ? indexAt(p.pos) : std::nullopt;
+            if (i && *i < count_) touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks)};
+            else lastPress_.reset();
             return used;
         }
         const std::optional<std::size_t> hit = indexAt(p.pos);
-        if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type))
+        if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type)) {
+            lastPress_.reset();
             return ScrollArea::handleEvent(e);  // the bars, the space below the rows
+        }
         stopFling();
         pending_.reset();
         const std::uint64_t gen = gen_;
@@ -956,6 +968,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         const std::size_t index = *hit;
         if (index >= count_) return true;
         if (p.button == 2) {
+            lastPress_.reset();
             // A context click: an unselected row becomes the selection, a selected one keeps it.
             const bool changed = mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index));
             if (changed) selectOnly(index);
@@ -963,6 +976,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             announce(changed);
             return true;  // the window opens the context menu after the Down
         }
+        const int clicks = countPress(index, p.clicks);
         if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
         const bool plain = !p.mods.shift && !primaryHeld(p.mods);
         const auto r = selection_.ranges();
@@ -975,7 +989,8 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         } else {
             pointerSelect(index, p);
         }
-        if (p.button == 0 && p.clicks == 2 && !gone(win) && index < count_) itemDoubleClicked(index);
+        // A handler that changed the rows makes `index` name another row: no activation (I1).
+        if (clicks == 2 && !gone(win) && gen == gen_ && index < count_) itemDoubleClicked(index);
         return true;
     }
     case PointerAction::Up: {
@@ -998,7 +1013,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             }
             if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
             pointerSelect(index, p);
-            if (t->clicks == 2 && !gone(win) && index < count_) itemDoubleClicked(index);
+            if (t->clicks == 2 && !gone(win) && gen == gen_ && index < count_) itemDoubleClicked(index);
             return true;
         }
         if (pending_ && pending_->type == p.type && pending_->id == p.pointerId && p.button == 0) {
@@ -1021,6 +1036,17 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
     case PointerAction::Leave: break;
     }
     return ScrollArea::handleEvent(e);
+}
+
+int ItemView::countPress(std::size_t index, int clicks) {
+    // A press continues the platform's or the window's count only on the row of the previous
+    // press, so two quick presses on neighbouring rows are two single clicks.
+    const ItemKey key = keyAt(index);
+    const int n = clicks >= 2 && lastPress_ && lastPress_->key == key
+                      ? std::min(clicks, lastPress_->clicks + 1)
+                      : 1;
+    lastPress_ = LastPress{key, n};
+    return n;
 }
 
 bool ItemView::handleKeyDown(const KeyEvent& k) {

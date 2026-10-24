@@ -508,3 +508,48 @@ TEST_CASE("focusWithinChanged follows focus into and out of a subtree") {
     ctx.update(0);
     CHECK(log == "C- A- ");
 }
+
+TEST_CASE("a same-window move of a subtree holding focus tells both chains") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{300, 300}});
+    std::string log;
+    // root > R > { A > A2, B > B2 }; the moved column holds a focused button.
+    auto& r = w.root().add<WithinProbe>("R", log);
+    auto& a = r.add<WithinProbe>("A", log);
+    auto& a2 = a.add<WithinProbe>("A2", log);
+    auto& b = r.add<WithinProbe>("B", log);
+    auto& b2 = b.add<WithinProbe>("B2", log);
+    auto& moved = a2.add<WithinProbe>("M", log);
+    auto& btn = moved.add<wb::Button>("x");
+    ctx.update(0);
+    btn.focus();
+    CHECK(log == "M+ A2+ A+ R+ ");
+    log.clear();
+    // Old chain up to the common ancestor R gets false, then the new chain true, innermost
+    // first; the moved subtree and R keep theirs.
+    REQUIRE(moved.moveTo(b2, 0));
+    CHECK(btn.hasFocus());
+    CHECK(log == "A2- A- B2+ B+ ");
+    log.clear();
+    w.clearFocus();
+    CHECK(log == "M- B2- B- R- ");
+    log.clear();
+    // Within one parent nothing changes; to an ancestor of the old parent only the old chain
+    // below it changes.
+    btn.focus();
+    log.clear();
+    auto& sib = b2.add<WithinProbe>("S", log);
+    REQUIRE(moved.moveTo(b2, 1));
+    CHECK(log.empty());
+    REQUIRE(moved.moveTo(r, 0));
+    CHECK(log == "B2- B- ");
+    log.clear();
+    REQUIRE(moved.moveTo(sib, 0));
+    CHECK(log == "S+ B2+ B+ ");
+    log.clear();
+    // A move that does not hold focus tells nothing.
+    w.clearFocus();
+    log.clear();
+    REQUIRE(moved.moveTo(a2, 0));
+    CHECK(log.empty());
+}

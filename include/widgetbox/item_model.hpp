@@ -100,7 +100,7 @@ public:
     // Moves the item (with its subtree) under newParent at index (clamped, counted after the
     // item left its old place). False when newParent is the item or inside it, or either key is
     // unknown. Emits childrenRemoved, then childrenInserted. While the first is emitted the item
-    // is detached; do not mutate the store from that handler.
+    // is detached (see Re-entrancy above).
     bool move(ItemKey item, ItemKey newParent, std::size_t index);
     void setText(ItemKey item, std::string text);
     void setIcon(ItemKey item, std::optional<Icon> icon);

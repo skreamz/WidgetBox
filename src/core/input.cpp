@@ -347,7 +347,9 @@ int Window::countClick(const PointerEvent& e) {
     const double now = ctx_->time();
     const double interval = ctx_->doubleClickInterval();
     // Forget Downs too old to continue (touch ids are per finger, so this keeps the list short).
-    std::erase_if(lastDowns_, [&](const LastDown& d) { return now - d.time > interval; });
+    // A Down exactly one interval old is forgotten too, so an interval of 0 turns counting off
+    // even for Downs queued in one update (they share a time()).
+    std::erase_if(lastDowns_, [&](const LastDown& d) { return now - d.time >= interval; });
     auto it = std::find_if(lastDowns_.begin(), lastDowns_.end(),
                            [&](const LastDown& d) { return d.key == key; });
     int count = 1;

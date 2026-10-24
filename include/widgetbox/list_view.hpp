@@ -40,6 +40,18 @@ public:
     ListView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     ListView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     ListView& clearSelection() { ItemView::clearSelection(); return *this; }
+    ListView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
+    ListView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
+    ListView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    // ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    ListView& setKeyboardScroll(KeyboardScroll mode) {
+        ScrollArea::setKeyboardScroll(mode);
+        return *this;
+    }
+    ListView& setDirections(bool horizontal, bool vertical) {
+        ScrollArea::setDirections(horizontal, vertical);
+        return *this;
+    }
     // Connects fn to selectionChanged.
     ListView& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));

@@ -1060,6 +1060,19 @@ TEST_CASE("after the interval the count restarts") {
     CHECK(p.clicks == std::vector{1, 2});
 }
 
+TEST_CASE("a zero double-click interval turns counting off") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.setDoubleClickInterval(0);
+    ctx.update(0);
+    // Two Downs at the same time() (queued in one update) still count one each.
+    tap(ctx, w, 0, {10, 10});
+    tap(ctx, w, 0, {10, 10});
+    tap(ctx, w, 0, {10, 10}, 0, wb::PointerType::Touch);
+    tap(ctx, w, 0, {10, 10}, 0, wb::PointerType::Touch);
+    CHECK(p.clicks == std::vector{1, 1, 1, 1});
+}
+
 TEST_CASE("the default double-click interval is half a second") {
     wb::Context ctx;
     CHECK(ctx.doubleClickInterval() == 0.5);

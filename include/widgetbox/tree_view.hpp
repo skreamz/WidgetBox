@@ -131,6 +131,18 @@ public:
     TreeView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     TreeView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     TreeView& clearSelection() { ItemView::clearSelection(); return *this; }
+    TreeView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
+    TreeView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
+    TreeView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    // ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    TreeView& setKeyboardScroll(KeyboardScroll mode) {
+        ScrollArea::setKeyboardScroll(mode);
+        return *this;
+    }
+    TreeView& setDirections(bool horizontal, bool vertical) {
+        ScrollArea::setDirections(horizontal, vertical);
+        return *this;
+    }
     // Connects fn to selectionChanged.
     TreeView& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));

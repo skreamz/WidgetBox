@@ -444,8 +444,9 @@ public:
     // The sum of the finite, positive dt values passed to update().
     double time() const { return time_; }
 
-    // The longest gap between two Downs that count as a double click (default 0.5 s). A NaN or
-    // negative value is ignored.
+    // The gap two Downs must stay under to count as a double click (default 0.5 s). 0 turns the
+    // window's counting off (every Down without a platform count counts 1). A NaN or negative
+    // value is ignored.
     double doubleClickInterval() const { return doubleClickInterval_; }
     void setDoubleClickInterval(double seconds) {
         if (seconds >= 0) doubleClickInterval_ = seconds;  // false for NaN

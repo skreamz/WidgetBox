@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -336,6 +337,63 @@ TEST_CASE("a double click activates the row") {
     f.in.pointer(PointerAction::Down, row(6), 0, {}, 0);
     f.in.pointer(PointerAction::Up, row(6));
     CHECK(f.activations == std::vector<ItemKey>{4, 6});
+}
+
+TEST_CASE("a double click whose selection handler changes the rows activates nothing") {
+    Fixture f;
+    f.list.setSelectionMode(SelectionMode::Multi);
+    bool armed = false;
+    f.list.onSelectionChanged([&] {
+        if (std::exchange(armed, false)) f.model->remove(0);  // the rows shift up
+    });
+    // Mouse: the second press toggles row 2 off, and the handler moves "a3" to index 2.
+    f.in.pointer(PointerAction::Down, row(2), 0, kCtrl, 1);
+    f.in.pointer(PointerAction::Up, row(2), 0, kCtrl);
+    armed = true;
+    f.in.pointer(PointerAction::Down, row(2), 0, kCtrl, 2);
+    f.in.pointer(PointerAction::Up, row(2), 0, kCtrl);
+    CHECK_FALSE(armed);
+    CHECK(f.activations.empty());
+    // Touch: the same on the second tap's release.
+    constexpr std::uint64_t finger = 3;
+    f.in.pointer(PointerAction::Down, row(5), 0, kCtrl, 1, PointerType::Touch, finger);
+    f.in.pointer(PointerAction::Up, row(5), 0, kCtrl, 0, PointerType::Touch, finger);
+    armed = true;
+    f.in.pointer(PointerAction::Down, row(5), 0, kCtrl, 2, PointerType::Touch, finger);
+    f.in.pointer(PointerAction::Up, row(5), 0, kCtrl, 0, PointerType::Touch, finger);
+    CHECK_FALSE(armed);
+    CHECK(f.activations.empty());
+    // With the rows left alone the same presses activate.
+    f.in.pointer(PointerAction::Down, row(7), 0, kCtrl, 1);
+    f.in.pointer(PointerAction::Up, row(7), 0, kCtrl);
+    f.in.pointer(PointerAction::Down, row(7), 0, kCtrl, 2);
+    f.in.pointer(PointerAction::Up, row(7), 0, kCtrl);
+    CHECK(f.activations == std::vector<ItemKey>{7});
+}
+
+TEST_CASE("presses on two rows are not a double click") {
+    Fixture f;
+    // Two quick taps either side of the edge between rows 1 and 2: the window counts them as a
+    // double tap (4 units apart, inside the touch slop), but they hit two rows.
+    constexpr std::uint64_t finger = 3;
+    f.in.pointer(PointerAction::Down, {50, 38}, 0, {}, 0, PointerType::Touch, finger);
+    f.in.pointer(PointerAction::Up, {50, 38}, 0, {}, 0, PointerType::Touch, finger);
+    CHECK(f.ranges() == Ranges{{1, 1}});
+    f.in.pointer(PointerAction::Down, {50, 42}, 0, {}, 0, PointerType::Touch, finger);
+    f.in.pointer(PointerAction::Up, {50, 42}, 0, {}, 0, PointerType::Touch, finger);
+    CHECK(f.activations.empty());
+    CHECK(f.ranges() == Ranges{{2, 2}});  // a single tap on row 2
+    // A third tap on row 2 is the double tap.
+    f.in.pointer(PointerAction::Down, {50, 44}, 0, {}, 0, PointerType::Touch, finger);
+    f.in.pointer(PointerAction::Up, {50, 44}, 0, {}, 0, PointerType::Touch, finger);
+    CHECK(f.activations == std::vector<ItemKey>{2});
+    // Mouse: a platform count of 2 on another row is a single click.
+    f.in.click(row(5));
+    f.in.click(row(6), {}, 0, 2);
+    CHECK(f.activations == std::vector<ItemKey>{2});
+    CHECK(f.ranges() == Ranges{{6, 6}});
+    f.in.click(row(6), {}, 0, 2);
+    CHECK(f.activations == std::vector<ItemKey>{2, 6});
 }
 
 TEST_CASE("Down and Up move the current row and select it") {

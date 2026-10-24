@@ -719,3 +719,22 @@ TEST_CASE("a parent's row paints its branch arrow and a leaf's none") {
     CHECK(arrowVertices(0, 20) > 0);   // A: expanded
     CHECK(arrowVertices(20, 40) == 0); // A1: a leaf
 }
+
+TEST_CASE("ItemView and ScrollArea setters chain as TreeView") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{300, 200}});
+    auto store = std::make_shared<wb::TreeStore>();
+    store->add(wb::kRootItem, "a");
+    TreeView& tree = w.root()
+                         .add<TreeView>()
+                         .setRowHeight(24)
+                         .setDelegate({})
+                         .scrollToIndex(0)
+                         .setKeyboardScroll(wb::KeyboardScroll::Never)
+                         .setDirections(false, true)
+                         .setModel(store);
+    ctx.update(0);
+    CHECK(tree.rowHeight() == 24);
+    CHECK(tree.count() == 1);
+    CHECK(tree.focusable());
+}

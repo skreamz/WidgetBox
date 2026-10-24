@@ -125,9 +125,38 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     moving_ = true;
     Window* const oldWin = window_;
     Widget* const oldParent = parent_;
-    if (newParent.window_ == oldWin) {
-        reparent(newParent, index);
+    // A same-window move keeps focus inside the subtree: the old parent's chain below the
+    // nearest common ancestor loses it and the new parent's chain gains it, innermost first
+    // (focusWithinChanged runs no user code).
+    auto moveWithin = [this, index](Widget& to) {
+        Window* const win = window_;
+        const bool holds = win && !win->focusWithinGone_ && within(win->focused_, *this);
+        const Widget* common = nullptr;
+        if (holds) {
+            auto depth = [](const Widget* x) {
+                std::size_t d = 0;
+                for (; x; x = x->parent_) ++d;
+                return d;
+            };
+            const Widget* x = parent_;
+            const Widget* y = &to;
+            std::size_t dx = depth(x), dy = depth(y);
+            for (; dx > dy; --dx) x = x->parent_;
+            for (; dy > dx; --dy) y = y->parent_;
+            while (x != y) {
+                x = x->parent_;
+                y = y->parent_;
+            }
+            common = x;
+            for (Widget* z = parent_; z != common; z = z->parent_) z->focusWithinChanged(false);
+        }
+        reparent(to, index);
+        if (holds)
+            for (Widget* z = &to; z != common; z = z->parent_) z->focusWithinChanged(true);
         releaseIfUnavailable();
+    };
+    if (newParent.window_ == oldWin) {
+        moveWithin(newParent);
         return true;
     }
 
@@ -169,8 +198,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     if (parent_ != oldParent || window_ != oldWin || moveRefusal(newParent, refused)) return false;
     Window* const newWin = newParent.window_;
     if (newWin == oldWin) {  // a handler moved newParent into this window
-        reparent(newParent, index);
-        releaseIfUnavailable();
+        moveWithin(newParent);
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||

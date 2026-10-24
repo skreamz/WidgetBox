@@ -135,12 +135,14 @@ struct ItemDelegate {
 // the parked items), so Tab walks a delegate's fields row by row.
 //
 // Precision: rows are placed at index * rowHeight() in float layout units, exact for the 100000
-// rows the views are built for; past about 10^6 rows of 20 units positions lose sub-unit
-// precision (variable and very large row counts are out of scope).
+// rows the views are built for; past about 4 x 10^5 rows of 20 units (2^23 units) positions
+// lose sub-unit precision (variable and very large row counts are out of scope).
 //
 // Model changes (the protected items* calls, made by a subclass's model handlers) keep books
 // and ask for a layout; rows rebind in the next afterLayout(). The view is a single focusable
-// widget (one Tab stop) whatever its rows hold.
+// widget (one Tab stop) whatever its rows hold. Item views are always focusable, so
+// ScrollArea::setKeyboardScroll has no effect on them (the view's keys move the current row
+// and reveal it).
 //
 // Selection and the current row (SelectionMode, default Single). selection() holds keys; the
 // current row is one row (or none) that the keyboard moves, and the anchor is where a Shift
@@ -237,7 +239,8 @@ public:
     // The effective row height: the fixed one, else the row style's font line height (at least
     // kIconSize) plus its vertical padding.
     float rowHeight() const;
-    // Replaces the delegate: the pooled items are removed and created again.
+    // Replaces the delegate: the pooled items are removed and created again. When a row's
+    // content holds focus, the view takes it first (its focused and blurred handlers run).
     ItemView& setDelegate(ItemDelegate d);
 
     // Window layout units at the current offset, as of the last layout.
@@ -384,9 +387,18 @@ private:
     struct TouchPress {
         std::uint64_t id;
         std::size_t index;
-        int clicks;
+        int clicks;  // counted on this row (countPress)
     };
     std::optional<TouchPress> touch_;
+    // The row of the last primary press on a row and its click count on that row.
+    struct LastPress {
+        ItemKey key;
+        int clicks;
+    };
+    std::optional<LastPress> lastPress_;
+    // The click count of a primary press on `index` given the window's count `clicks`: 1 unless
+    // the previous press hit the same row, then the window's count capped at that press's + 1.
+    int countPress(std::size_t index, int clicks);
     std::string typed_;
     double typedAt_ = 0;
 

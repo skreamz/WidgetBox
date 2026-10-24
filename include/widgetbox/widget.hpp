@@ -125,7 +125,8 @@ public:
     // other children); the same parent reorders. Immediate, also while dispatching.
     // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
     //   afterLayout requests are kept, and an event being bubbled continues along the new
-    //   ancestors. Under a hidden or disabled new parent (or ancestor), the subtree is released
+    //   ancestors. Focus kept inside updates focusWithinChanged on the old and new ancestor
+    //   chains. Under a hidden or disabled new parent (or ancestor), the subtree is released
     //   as setVisible(false) / setEnabled(false) would: focus (blurred fires), hover and
     //   captures drop.
     // - To another window of the same Context, it first closes (Popup::close) every open popup
@@ -385,9 +386,11 @@ protected:
     // change, the old focused widget and its ancestors that are not ancestors (or self) of the
     // new one get false first, then the new one and its ancestors that were not ancestors of the
     // old one get true; innermost first in both, O(depth). Removing a subtree that holds focus
-    // tells the whole old chain (innermost first) before the subtree is detached. As with
-    // hoverWithinChanged, a same-window moveTo that keeps focus inside the moved subtree does
-    // not call it, and it is not called on widgets being destroyed without teardown. It must
+    // tells the whole old chain (innermost first) before the subtree is detached. A same-window
+    // moveTo of a subtree that holds focus gives false to the old parent and its ancestors below
+    // the nearest common ancestor of the old and new parents (before the move), then true to the
+    // new parent and its ancestors below it (after), innermost first; the moved subtree is not
+    // told. It is not called on widgets being destroyed without teardown. It must
     // run no user code and must not throw (it runs inside focus changes, setVisible, setEnabled
     // and teardown).
     virtual void focusWithinChanged(bool /*inside*/) {}

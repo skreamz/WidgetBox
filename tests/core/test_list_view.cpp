@@ -381,6 +381,24 @@ TEST_CASE("a focused delegate content is not recycled while focused") {
     CHECK(field->hasFocus());
 }
 
+TEST_CASE("setDelegate hands focus held by a row's content to the view") {
+    Fixture f(100);
+    f.list.setDelegate({.create = [](ViewItem& item) -> wb::Widget& { return item.add<wb::TextField>(); },
+                        .bind = [](ViewItem& item, wb::Widget& content) {
+                            static_cast<wb::TextField&>(content).setText(item.text());
+                        }});
+    f.ctx.update(0);
+    REQUIRE(f.list.itemAt(2));
+    f.list.itemAt(2)->content()->focus();
+    REQUIRE(f.list.itemAt(2)->content()->hasFocus());
+    f.list.setDelegate({});
+    CHECK(f.list.hasFocus());
+    f.ctx.update(0);
+    CHECK(f.list.hasFocus());
+    REQUIRE(f.list.itemAt(2));
+    CHECK(f.list.itemAt(2)->content() == nullptr);
+}
+
 TEST_CASE("hover follows the row under a resting mouse after a wheel scroll") {
     Fixture f;
     f.ctx.update(0);
@@ -804,4 +822,23 @@ TEST_CASE("layout runs no model or delegate code") {
     CHECK(m->textCalls > t0);
     CHECK(m->duringArrange == 0);
     CHECK(delegateDuringArrange == 0);
+}
+
+TEST_CASE("ItemView and ScrollArea setters chain as ListView") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{300, 200}});
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"a", "b", "c"});
+    ListView& list = w.root()
+                         .add<ListView>()
+                         .setRowHeight(24)
+                         .setDelegate({})
+                         .scrollToIndex(2)
+                         .setKeyboardScroll(wb::KeyboardScroll::Never)
+                         .setDirections(false, true)
+                         .setModel(model);
+    ctx.update(0);
+    CHECK(list.rowHeight() == 24);
+    CHECK(list.count() == 3);
+    // Item views are always focusable: KeyboardScroll::Never does not change that.
+    CHECK(list.focusable());
 }
