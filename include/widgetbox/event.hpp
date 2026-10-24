@@ -45,7 +45,6 @@ enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home
                  Comma, Period, Slash, Grave,
                  Menu /* the context-menu key */ };
 
-
 struct KeyEvent {
     Key key;
     bool down;
