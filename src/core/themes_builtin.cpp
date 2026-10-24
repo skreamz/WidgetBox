@@ -217,7 +217,8 @@ void addRules(Theme& t) {
     // looks (no transition), so a recycled row never fades from another row's selection.
     Color inactive = p.textMuted;
     inactive.a = 0x33;
-    for (const auto& [view, row] : {std::pair{"ListView", "ListRow"}, std::pair{"TreeView", "TreeRow"}}) {
+    for (const auto& [view, row] : {std::pair{"ListView", "ListRow"}, std::pair{"TreeView", "TreeRow"},
+                                    std::pair{"TableBody", "TableRow"}}) {
         t.rule({view}, {.background = p.surface, .focusRing = FocusRing{}});
         t.rule({row}, {.background = Color{0, 0, 0, 0},
                        .foreground = p.text,
@@ -229,6 +230,17 @@ void addRules(Theme& t) {
     }
     t.rule({"TreeRow", "", 0, "branch"}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", Hovered, "branch"}, {.foreground = p.text});
+    // Table headers (2b-2): a bottom line under the sections, each with a 1-unit right
+    // separator; the sorted column's title in the text colour.
+    t.rule({"TableHeader"}, {.background = p.surface, .foreground = p.textMuted, .border = p.border, .borderWidth = 1.f});
+    t.rule({"TableHeader", "", 0, "section"}, {.foreground = p.textMuted,
+                                              .border = p.border,
+                                              .borderWidth = 1.f,
+                                              .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY}});
+    t.rule({"TableHeader", "", Hovered, "section"}, {.background = highlight});
+    t.rule({"TableHeader", "", Pressed, "section"}, {.backgroundMix = pressMix});
+    t.rule({"TableHeader", "", Checked, "section"}, {.foreground = p.text});
+    t.rule({"TableHeader", "", 0, "sortArrow"}, {.foreground = p.textMuted});
 }
 
 }  // namespace

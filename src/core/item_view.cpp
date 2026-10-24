@@ -86,6 +86,44 @@ ViewItem& ViewItem::setIcon(std::optional<Icon> icon) {
     return *this;
 }
 
+ViewItem& ViewItem::setCells(std::vector<Cell> cells) {
+    auto same = [](const Cell& a, const Cell& b) {
+        return a.text == b.text && a.icon == b.icon && a.x == b.x && a.w == b.w && a.align == b.align &&
+               a.widget == b.widget;
+    };
+    if (cells.size() == cells_.size() && std::equal(cells.begin(), cells.end(), cells_.begin(), same)) return *this;
+    std::vector<ScopedConnection> gone;
+    gone.reserve(cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        if (!cells[i].widget) {
+            gone.emplace_back();
+            continue;
+        }
+        gone.push_back(cells[i].widget->destroyed.connect([this, i] {
+            if (i < cells_.size()) cells_[i].widget = nullptr;
+        }));
+    }
+    cells_ = std::move(cells);
+    cellGone_ = std::move(gone);
+    invalidatePaint();
+    arrangeCells(bounds());
+    return *this;
+}
+
+Rect ViewItem::cellBox(Rect r, const Cell& c) const {
+    return {r.x + finiteOr0(c.x), r.y, positiveOr0(c.w), r.h};
+}
+
+Rect ViewItem::cellInner(Rect r, const Cell& c) const {
+    const Rect b = cellBox(r, c).inset(style().padding);
+    return {b.x, b.y, std::max(0.f, b.w), std::max(0.f, b.h)};
+}
+
+void ViewItem::arrangeCells(Rect r) {
+    for (const Cell& c : cells_)
+        if (c.widget && c.widget->visible()) c.widget->arrangeCached(cellInner(r, c));
+}
+
 std::span<const std::string_view> ViewItem::styleParts() const { return kItemParts; }
 
 void ViewItem::focusWithinChanged(bool inside) {
@@ -121,6 +159,7 @@ Size ViewItem::measure(Size available) {
 void ViewItem::arrange(Rect r) {
     Widget::arrange(r);
     if (content_ && content_->visible()) content_->arrangeCached(innerBox(r));
+    arrangeCells(r);
 }
 
 bool ViewItem::ringShows() const {
@@ -167,6 +206,33 @@ void ViewItem::paintContent(Painter& p) {
     }
     if (content_) return;
     const Style& s = style();
+    if (!cells_.empty()) {
+        const Rect b = bounds();
+        for (const Cell& c : cells_) {
+            if (c.widget) continue;
+            const Rect clip = cellBox(b, c);
+            if (!(clip.w > 0) || !(clip.h > 0)) continue;
+            const Rect in = cellInner(b, c);
+            float x = in.x, w = in.w;
+            p.pushClip(clip);
+            if (c.icon) {
+                const float size = ItemView::kIconSize;
+                if (c.icon->texture != TextureId::Invalid) {
+                    const Rect dst{x, in.y + (in.h - size) * 0.5f, size, size};
+                    p.image(c.icon->texture, dst, c.icon->uv,
+                            c.icon->monochrome ? s.foreground : Color{255, 255, 255, 255});
+                }
+                x += size + kIconGap;
+                w = std::max(0.f, in.x + in.w - x);
+            }
+            TextOptions opts;
+            opts.maxWidth = w;
+            opts.elide = true;
+            detail::paintText(p, *this, c.text, {x, in.y, w, in.h}, s.foreground, opts, c.align);
+            p.popClip();
+        }
+        return;
+    }
     const Rect box = innerBox(bounds());
     float x = box.x;
     if (icon_) {
@@ -574,6 +640,22 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     ++gen_;
     invalidateLayout();
     announce(selChanged, curDropped);
+}
+
+bool ItemView::setItemCellGeometry(ViewItem& item, std::span<const float> xs, std::span<const float> ws) {
+    bool changed = false;
+    const std::size_t n = std::min({item.cells_.size(), xs.size(), ws.size()});
+    for (std::size_t i = 0; i < n; ++i) {
+        ViewItem::Cell& c = item.cells_[i];
+        if (c.x == xs[i] && c.w == ws[i]) continue;
+        c.x = xs[i];
+        c.w = ws[i];
+        changed = true;
+    }
+    if (!changed) return false;
+    item.invalidatePaint();
+    item.arrangeCells(item.bounds());
+    return true;
 }
 
 void ItemView::setItemBranch(ViewItem& item, ViewItem::Branch b) {

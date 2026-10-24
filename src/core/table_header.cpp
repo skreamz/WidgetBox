@@ -1,0 +1,252 @@
+// TableHeader: a TableView's sticky header (sections, resize edges).
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+
+#include "widget_text.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/table_view.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr std::array<std::string_view, 2> kHeaderParts{"section", "sortArrow"};
+
+float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
+
+}  // namespace
+
+TableHeader::TableHeader(Passkey, TableView& table) : table_(&table) {}
+
+std::span<const std::string_view> TableHeader::styleParts() const { return kHeaderParts; }
+
+const Style& TableHeader::sectionStyle(std::uint8_t state) const {
+    const Theme& th = theme();
+    if (cache_.theme != &th || cache_.generation != th.generation() || cache_.tag != tag()) {
+        cache_.theme = &th;
+        cache_.generation = th.generation();
+        cache_.tag = tag();
+        for (auto& s : cache_.styles) s.reset();
+    }
+    std::optional<Style>& slot = cache_.styles[state & 31u];
+    if (!slot) slot = th.resolve(typeName(), tag(), state, kHeaderParts[0]);
+    return *slot;
+}
+
+Size TableHeader::measure(Size) {
+    const Style& sec = sectionStyle(0);
+    const Theme& th = theme();
+    float line = 0;
+    if (Context* ctx = context()) {
+        const std::string_view family =
+            sec.fontFamily.empty() ? std::string_view{th.tokens().fontFamily} : std::string_view{sec.fontFamily};
+        const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
+        line = positiveOr0(ctx->fonts().metrics(family, sec.fontSize, scale).lineHeight);
+    }
+    const float h = line + positiveOr0(sec.padding.top) + positiveOr0(sec.padding.bottom) +
+                    positiveOr0(style().borderWidth);
+    return {table_->naturalWidth(), h};
+}
+
+Rect TableHeader::sectionRect(std::size_t displayIndex) const {
+    const TableView& t = *table_;
+    const auto it = std::find(t.visible_.begin(), t.visible_.end(), displayIndex);
+    if (it == t.visible_.end()) return {};
+    const auto v = static_cast<std::size_t>(it - t.visible_.begin());
+    if (v >= t.xs_.size()) return {};
+    const Rect b = bounds();
+    return {b.x + t.xs_[v] - t.body_->scrollOffset().x, b.y, t.ws_[v], b.h};
+}
+
+std::size_t TableHeader::sectionAt(Vec2 p) const {
+    const Rect b = bounds();
+    if (!b.contains(p)) return npos;
+    for (std::size_t i : table_->visible_) {
+        const Rect r = sectionRect(i);
+        if (p.x >= r.x && p.x < r.x + r.w) return i;
+    }
+    return npos;
+}
+
+std::size_t TableHeader::edgeAt(Vec2 p, PointerType type) const {
+    const Rect b = bounds();
+    if (!b.contains(p)) return npos;
+    const float zone = type == PointerType::Touch ? kTouchEdgeZone : kEdgeZone;
+    std::size_t best = npos;
+    float bestDist = std::numeric_limits<float>::infinity();
+    for (std::size_t i : table_->visible_) {
+        if (!table_->columns_[i].resizable) continue;
+        const Rect r = sectionRect(i);
+        const float d = std::abs(p.x - (r.x + r.w));
+        if (d <= zone && d < bestDist) {
+            best = i;
+            bestDist = d;
+        }
+    }
+    return best;
+}
+
+PlatformBackend::Cursor TableHeader::cursor() const {
+    if (resize_ || ((state() & Hovered) && hoverEdge_ != npos)) return PlatformBackend::Cursor::ResizeH;
+    return PlatformBackend::Cursor::Arrow;
+}
+
+void TableHeader::setHover(std::size_t section, std::size_t edge) {
+    if (section == hoverSection_ && edge == hoverEdge_) return;
+    hoverSection_ = section;
+    hoverEdge_ = edge;
+    invalidatePaint();
+    refreshCursor();
+}
+
+void TableHeader::hoverWithinChanged(bool inside) {
+    if (inside) return;
+    hoverSection_ = hoverEdge_ = npos;
+    invalidatePaint();
+}
+
+void TableHeader::endResize() {
+    if (!resize_) return;
+    const Resize r = *resize_;
+    resize_.reset();
+    invalidatePaint();
+    refreshCursor();
+    const std::size_t index = table_->indexOfId(r.column);
+    if (index != npos && table_->columns_[index].width != r.width0) table_->emitResized(index);  // last: user code
+}
+
+void TableHeader::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (press_ && press_->type == type && press_->id == pointerId) {
+        press_.reset();
+        invalidatePaint();
+    }
+    if (!resize_ || resize_->type != type || resize_->id != pointerId) return;
+    // No user code here: columnResized follows in afterLayout().
+    const std::size_t index = table_->indexOfId(resize_->column);
+    if (index != npos && table_->columns_[index].width != resize_->width0) {
+        emitPending_ = resize_->column;
+        requestAfterLayout();
+    }
+    resize_.reset();
+    invalidatePaint();
+    refreshCursor();
+}
+
+void TableHeader::afterLayout() {
+    if (!emitPending_) return;
+    const std::size_t index = table_->indexOfId(*emitPending_);
+    emitPending_.reset();
+    if (index != npos) table_->emitResized(index);
+}
+
+bool TableHeader::handleEvent(const Event& e) {
+    auto* p = std::get_if<PointerEvent>(&e);
+    if (!p) return false;
+    const bool resizing = resize_ && resize_->type == p->type && resize_->id == p->pointerId;
+    const bool pressing = press_ && press_->type == p->type && press_->id == p->pointerId;
+    switch (p->action) {
+    case PointerAction::Down: {
+        if (p->button != 0) return false;
+        // Another pointer never takes over a resize or a press.
+        if ((resize_ && !resizing) || (press_ && !pressing)) return true;
+        // Defensive: a gesture of this pointer whose end was never seen ends first.
+        press_.reset();
+        if (resize_) {
+            endResize();
+            if (removalPendingFor(*this)) return true;
+        }
+        const std::size_t edge = edgeAt(p->pos, p->type);
+        if (edge != npos) {
+            if (p->clicks == 2) {
+                table_->fitColumn(edge);  // user code: columnResized
+                return true;
+            }
+            capturePointer(*p);
+            resize_ = Resize{table_->ids_[edge], p->type, p->pointerId, p->pos.x, table_->columns_[edge].width};
+            setHover(sectionAt(p->pos), edge);
+            invalidatePaint();
+            refreshCursor();
+            return true;
+        }
+        const std::size_t section = sectionAt(p->pos);
+        if (section == npos) return false;
+        // A press on a section (sorting and column dragging start here).
+        capturePointer(*p);
+        press_ = Press{table_->ids_[section], p->type, p->pointerId};
+        invalidatePaint();
+        return true;
+    }
+    case PointerAction::Move: {
+        if (!resizing) {
+            if (!resize_ && !press_) setHover(sectionAt(p->pos), edgeAt(p->pos, p->type));
+            return pressing;
+        }
+        if (!holdsCapture(*p)) {
+            endResize();
+            return false;
+        }
+        const std::size_t index = table_->indexOfId(resize_->column);
+        if (index == npos) {
+            endResize();
+            return true;
+        }
+        const float w = resize_->width0 + (p->pos.x - resize_->start);
+        if (std::isfinite(w) && table_->storeWidth(index, w)) table_->widthsChanged();
+        return true;
+    }
+    case PointerAction::Up:
+    case PointerAction::Cancel:
+        if (resizing) {
+            endResize();
+            if (p->action == PointerAction::Up && !removalPendingFor(*this))
+                setHover(sectionAt(p->pos), edgeAt(p->pos, p->type));
+            return true;
+        }
+        if (pressing) {
+            press_.reset();
+            invalidatePaint();
+            return true;
+        }
+        return false;
+    case PointerAction::Leave:
+        setHover(npos, npos);
+        return false;
+    }
+    return false;
+}
+
+void TableHeader::paint(Painter& p) {
+    const Style& s = style();
+    const Rect b = bounds();
+    if (s.background.a > 0) p.fillRect(b, s.background);
+    const TableView& t = *table_;
+    const std::uint8_t base = state() & Disabled;
+    const bool hovered = (state() & Hovered) != 0 && !resize_;
+    p.pushClip(b);
+    for (std::size_t i : t.visible_) {
+        const Rect r = sectionRect(i);
+        if (!(r.w > 0) || r.x >= b.x + b.w || r.x + r.w <= b.x) continue;
+        std::uint8_t st = base;
+        if (hovered && i == hoverSection_) st |= Hovered;
+        if (press_ && t.indexOfId(press_->column) == i) st |= Pressed;
+        const Style& ss = sectionStyle(st);
+        if (ss.background.a > 0) p.fillRect(r, ss.background);
+        const float bw = positiveOr0(ss.borderWidth);
+        if (bw > 0 && ss.border.a > 0) p.fillRect({r.x + r.w - bw, r.y, bw, r.h}, ss.border);
+        const Rect in = r.inset(ss.padding);
+        if (!(in.w > 0) || !(in.h > 0)) continue;
+        TextOptions opts;
+        opts.maxWidth = in.w;
+        opts.elide = true;
+        detail::paintText(p, *this, t.columns_[i].title, in, ss.foreground, opts, t.columns_[i].align);
+    }
+    p.popClip();
+    // The bottom line.
+    const float lw = positiveOr0(s.borderWidth);
+    if (lw > 0 && s.border.a > 0) p.fillRect({b.x, b.y + b.h - lw, b.w, lw}, s.border);
+}
+
+}  // namespace wb

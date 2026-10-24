@@ -33,7 +33,7 @@ enum class Role {
     // The editor chrome (Layer 2a-2).
     Menu, MenuItem, MenuBar, Toolbar, ToolButton, Splitter, Dialog, Toast,
     // The data views (Layer 2b).
-    ListView, TreeView, ViewItem
+    ListView, TreeView, ViewItem, TableView, TableHeader, GridView
 };
 
 enum WidgetState : std::uint8_t {

@@ -30,7 +30,9 @@ class ItemView;
 // Without a delegate's content it paints its background, then in its content box (after the
 // view's leading inset, the tree indent) the icon (kIconSize square, tinted with
 // style().foreground when monochrome) and the elided text. With content (ItemDelegate::create)
-// it paints only its background and places the content in that box with arrangeCached. The
+// it paints only its background and places the content in that box with arrangeCached. With
+// cells (setCells: a table row's columns) it paints each text cell in its own box and places
+// each cell widget there with arrangeCached, instead of the text and icon. The
 // view's current row draws its focus ring (style().focusRing) while the view has focus and its
 // window shows focus (Window::focusVisible).
 //
@@ -68,6 +70,25 @@ public:
     // The delegate's widget (null without a delegate).
     Widget* content() const { return content_; }
 
+    // One column of a row with cells (a table's). `x` is relative to the row's left edge and
+    // `w` is the cell's width, in layout units; the cell's box is the row's height. A text cell
+    // shows its icon and its text, elided and aligned by `align` inside the box less the row's
+    // padding, clipped to the box. A cell with a widget (a child of the row, made by a column's
+    // delegate) shows only the widget, arranged in that inner box; a widget destroyed by user
+    // code leaves the cell empty.
+    struct Cell {
+        std::string text;
+        std::optional<Icon> icon;
+        float x = 0, w = 0;
+        Align align = Align::Start;
+        Widget* widget = nullptr;
+    };
+    // Replaces the cells (empty: none). A row with cells paints them instead of text() and
+    // icon() (a row delegate's content() still wins). Repaints; widgets whose cells moved are
+    // arranged in their new boxes at once (no layout pass).
+    ViewItem& setCells(std::vector<Cell> cells);
+    std::span<const Cell> cells() const { return cells_; }
+
     std::string_view typeName() const override { return type_; }
     Role role() const override { return Role::ViewItem; }
     Size measure(Size available) override;
@@ -88,6 +109,11 @@ private:
     bool ringShows() const;
     // The content box after the view's leading inset.
     Rect innerBox(Rect r) const;
+    // Cell i's box in window units for the row rect r, and that box less the padding.
+    Rect cellBox(Rect r, const Cell& c) const;
+    Rect cellInner(Rect r, const Cell& c) const;
+    // Arranges the cells' widgets for the row rect r.
+    void arrangeCells(Rect r);
 
     std::string type_;
     ItemView* view_ = nullptr;  // cleared by ~ItemView (the items outlive it on that path)
@@ -101,6 +127,8 @@ private:
     std::optional<Icon> icon_;
     Widget* content_ = nullptr;
     ScopedConnection contentGone_;
+    std::vector<Cell> cells_;
+    std::vector<ScopedConnection> cellGone_;  // clears a cell's widget when user code destroys it
 };
 
 // Custom row content. `create` runs once per pooled item, adds the content to it
@@ -298,6 +326,11 @@ protected:
     virtual Rect branchRect(const ViewItem& /*item*/) const { return {}; }
     // Sets a row's expander (repaints on a change).
     static void setItemBranch(ViewItem& item, ViewItem::Branch b);
+    // Moves a row's cells to new x and w (cell i takes xs[i], ws[i], for the cells both
+    // cover), keeping their content. Runs no user code: a subclass's placeContent calls it
+    // when its column geometry changed. Repaints and arranges the cells' widgets at once when
+    // anything moved; returns whether it did.
+    static bool setItemCellGeometry(ViewItem& item, std::span<const float> xs, std::span<const float> ws);
 
     // Bookkeeping for a model change, made by a subclass's model handlers after the model
     // changed: shifts the bound items, marks changed ones stale, and asks for a layout. Rows
