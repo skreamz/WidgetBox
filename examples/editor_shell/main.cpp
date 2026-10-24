@@ -7,7 +7,10 @@
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state.
 // - A horizontal splitter of three panels (the side panels keep their width, the centre one
 //   stretches), the centre one holding a text field (with a context menu) above a vertical
-//   splitter. With the text field focused, Alt+V still opens the View menu.
+//   splitter. The text field does not consume Alt+V, so the View menu's mnemonic works with it
+//   focused (not in Apple modifier mode, where menu mnemonics are off). Whether the platform
+//   also types the "v" into the field is unchecked for SDL3 on Linux (see the "From Layer 2a"
+//   section of docs/superpowers/notes/2026-10-21-layer1a-followups.md).
 // - Save posts a success toast; Quit asks for confirmation in a modal dialog (showMessage).
 //
 // New adds a document to the left panel's list through the undo stack, so Undo and Redo (from
@@ -23,7 +26,10 @@
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/command.hpp>
+#include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
+#include <widgetbox/event.hpp>
+#include <widgetbox/geometry.hpp>
 #include <widgetbox/menu.hpp>
 #include <widgetbox/splitter.hpp>
 #include <widgetbox/text_field.hpp>
@@ -110,7 +116,7 @@ int main() try {
     auto& toolbar = page.add<wb::Toolbar>();
     toolbar.addCommand(newCmd);
     toolbar.addCommand(openCmd);
-    toolbar.addCommand(saveCmd);
+    wb::ToolButton& saveButton = toolbar.addCommand(saveCmd);
     toolbar.addSeparator();
     toolbar.addCommand(undoCmd);
     toolbar.addCommand(redoCmd);
@@ -135,7 +141,7 @@ int main() try {
     centre.setSpacing(6);
     centre.add<wb::Label>("Editor (right-click the field for its context menu)");
     auto& field = centre.add<wb::TextField>();
-    field.setPlaceholder("Type here; Alt+V still opens the View menu");
+    field.setPlaceholder("Type here; Alt+V opens the View menu (not on Apple)");
 
     auto& inner = centre.add<wb::Splitter>(wb::Orientation::Vertical);
     inner.layout().stretch = 1;
@@ -206,35 +212,93 @@ int main() try {
                         });
     });
 
-    // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the commands once before its
-    // headless frames: New twice, Undo, Redo, the toolbar toggle, a theme, Save (a toast), the
-    // text field's context menu, then Quit (the confirmation dialog stays open for the frames).
+    // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless
+    // frames, through queued input events where the wiring matters: Alt+V with the text field
+    // focused, a right press on the field, a drag of the first splitter handle and a click on the
+    // Save tool button. Then New twice, Undo, Redo, the toolbar toggle and a theme through the
+    // commands, and Quit (the confirmation dialog stays open for the frames). A failed check
+    // returns 1.
     if (const char* smoke = SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS"); smoke && *smoke) {
-        auto check = [](bool ok, const char* what) {
-            if (!ok) std::fprintf(stderr, "editor_shell smoke: %s\n", what);
-            return ok;
+        bool ok = true;
+        auto check = [&ok](bool pass, const char* what) {
+            if (!pass) std::fprintf(stderr, "editor_shell smoke: %s\n", what);
+            ok = ok && pass;
+        };
+        // Queued positions are platform logical units: layout units times the UI zoom.
+        auto pointer = [&](wb::PointerAction a, wb::Vec2 p, int button) {
+            ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Mouse,
+                                                     {p.x * ctx.userScale(), p.y * ctx.userScale()},
+                                                     button});
+            ctx.update(0);
+        };
+        auto press = [&](wb::Vec2 p, int button) {
+            pointer(wb::PointerAction::Down, p, button);
+            pointer(wb::PointerAction::Up, p, button);
+        };
+        auto sendKey = [&](wb::Key k, wb::Modifiers m) {
+            ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+            ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, m});
+            ctx.update(0);
+        };
+        auto centreOf = [](const wb::Widget& w) {
+            const wb::Rect b = w.bounds();
+            return wb::Vec2{b.x + b.w / 2, b.y + b.h / 2};
         };
         ctx.update(0);
+
+        // Alt+V with the text field focused opens View from the keyboard (mnemonics are off in
+        // Apple modifier mode, so there it must not open); Escape closes it and focus returns.
+        field.focus();
+        sendKey(wb::Key::V, {.alt = true});
+        if (ctx.appleModifiers())
+            check(!viewMenu.isOpen(), "Alt+V opened the View menu in Apple modifier mode");
+        else
+            check(viewMenu.isOpen(), "Alt+V with the text field focused did not open the View menu");
+        sendKey(wb::Key::Escape, {});
+        check(!viewMenu.isOpen() && field.hasFocus(), "Escape did not close View back to the field");
+
+        // A right press on the field opens its context menu.
+        press(centreOf(field), 2);
+        check(fieldMenu.isOpen(), "a right press on the text field did not open its context menu");
+        sendKey(wb::Key::Escape, {});
+        check(!fieldMenu.isOpen(), "Escape did not close the context menu");
+
+        // Dragging the first handle 40 to the right widens the left pane.
+        const float before = split.sizes().at(0);
+        const wb::Rect lb = left.bounds();
+        const wb::Vec2 handle{lb.x + lb.w + split.handleThickness() / 2, lb.y + lb.h / 2};
+        pointer(wb::PointerAction::Down, handle, 0);
+        pointer(wb::PointerAction::Move, {handle.x + 40, handle.y}, 0);
+        pointer(wb::PointerAction::Up, {handle.x + 40, handle.y}, 0);
+        check(split.sizes().at(0) > before + 30, "dragging the splitter handle did not resize the panes");
+
+        // Commands: New twice, Undo, Redo.
         newCmd.trigger();
         newCmd.trigger();
         undoCmd.trigger();
-        bool ok = check(docs.size() == 1, "Undo did not remove the second document");
+        check(docs.size() == 1, "Undo did not remove the second document");
         redoCmd.trigger();
-        ok &= check(docs.size() == 2 && undoCmd.enabled() && !redoCmd.enabled(),
-                    "Redo did not restore the document");
-        toolbarCmd.trigger();
-        ok &= check(!toolbar.visible(), "Show Toolbar did not hide the toolbar");
-        toolbarCmd.trigger();
-        themeCmds[1]->trigger();
-        ok &= check(&ctx.theme() == wb::themes::light().get(), "the Light theme was not applied");
-        themeCmds[2]->trigger();
-        ok &= check(!themeCmds[1]->checked(), "the theme radio group did not uncheck Light");
-        saveCmd.trigger();
-        ok &= check(history.isClean(), "Save did not mark the history clean");
+        check(docs.size() == 2 && undoCmd.enabled() && !redoCmd.enabled(),
+              "Redo did not restore the document");
+
+        // A click on the Save tool button saves (a toast) and marks the history clean.
         ctx.update(0);
-        fieldMenu.showBelow(field, true);
-        ok &= check(fieldMenu.isOpen(), "the text field's context menu did not open");
-        fieldMenu.close();
+        press(centreOf(saveButton), 0);
+        check(history.isClean(), "clicking the Save tool button did not save");
+
+        toolbarCmd.trigger();
+        check(!toolbar.visible(), "Show Toolbar did not hide the toolbar");
+        toolbarCmd.trigger();
+        wb::Command* light = reg.find("view.theme.light");
+        wb::Command* editorDark = reg.find("view.theme.editor-dark");
+        check(light && editorDark, "the theme commands are missing");
+        if (light && editorDark) {
+            light->trigger();
+            check(&ctx.theme() == wb::themes::light().get(), "the Light theme was not applied");
+            editorDark->trigger();
+            check(!light->checked() && &ctx.theme() == wb::themes::editorDark().get(),
+                  "the theme radio group did not switch back to Editor Dark");
+        }
         quitCmd.trigger();
         if (!ok) return 1;
     }

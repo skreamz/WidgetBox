@@ -216,6 +216,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 - `~State` in undo.cpp releases Undo and Redo in one try block; a throwing `changed` handler on Undo skips the Redo release (stale label). Release each in its own try.
 
 ## From Layer 2a
+
 - Mnemonic underlines (MenuItem, MenuBarItem) are drawn 1 unit thick, 1 unit below the baseline (the font ascent): `FontMetrics` has no underline position or thickness. Take them from the font's underline metrics. → Layer 3 (text)
 - The cursor reverts to Arrow while a captured drag (a Splitter handle) leaves the widget's bounds, because the cursor follows the hovered widget. The capturing widget should own the cursor for the whole drag. → 2c (docking drags need it too)
 - A keyboard-reachable overflow menu for the Toolbar: today a button clipped away entirely is skipped by the arrow keys and Tab. → 2c
