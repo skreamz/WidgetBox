@@ -31,8 +31,9 @@ class ScrollArea;
 //
 // A command item follows its command's label, shortcut, enabled, checked, group and icon. When
 // the command is removed, the item disables itself, keeps its last text and command() reads
-// null. The label markup is Command's: '&' marks the mnemonic, "&&" is a literal '&'. The
-// mnemonic is underlined (1 unit, the foreground colour) while its menu mnemonicsShown().
+// null. A focused item that becomes disabled moves focus to its open Menu. The label markup is
+// Command's: '&' marks the mnemonic, "&&" is a literal '&'. The mnemonic is underlined (1 unit,
+// the foreground colour) while its menu mnemonicsShown().
 //
 // Keys: Up/Down (and the D-pad) move focus to the previous or next enabled item, wrapping;
 // Home/End to the first or last; PageUp/PageDown by a viewport of items. They are handled here,
@@ -84,6 +85,7 @@ private:
     // Reads the command's state (label, shortcut, enabled, checked, icon).
     void syncCommand();
     void commandRemoved();
+    void setEnabledInMenu(bool on);
 
     std::string text_;
     std::size_t mnemonicAt_ = std::string::npos;  // byte offset of the mnemonic in text_

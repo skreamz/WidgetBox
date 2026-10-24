@@ -524,6 +524,7 @@ TEST_CASE("removing a command while its item is shown is safe") {
     REQUIRE(it.hasFocus());
     CHECK(f.ctx.commands().remove("gone"));
     CHECK_FALSE(it.enabled());
+    CHECK(f.m.hasFocus());  // focus stays in the menu, so the keys still work
     CHECK(it.command() == nullptr);
     CHECK(it.text() == "Gone");
     f.ctx.update(0);

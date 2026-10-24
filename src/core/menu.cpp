@@ -146,7 +146,7 @@ void MenuItem::syncCommand() {
         shown_ = c->shortcut();
         invalidateLayout();
     }
-    setEnabled(c->enabled());
+    setEnabledInMenu(c->enabled());
     setCheckedState(c->checkable() && c->checked());
     radio_ = !c->group().empty();
     if (icon_ != c->icon()) {
@@ -163,7 +163,15 @@ void MenuItem::commandRemoved() {
     command_ = nullptr;
     changedConn_.disconnect();
     removedConn_.disconnect();
-    setEnabled(false);
+    setEnabledInMenu(false);
+}
+
+// A focused item that gets disabled hands focus to its open menu, so the keys still reach it.
+void MenuItem::setEnabledInMenu(bool on) {
+    const bool hadFocus = hasFocus();
+    setEnabled(on);
+    if (hadFocus && !hasFocus())
+        if (Menu* m = menu(); m && m->isOpen()) m->focus();
 }
 
 std::string MenuItem::shortcutText() const {
