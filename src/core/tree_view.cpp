@@ -223,7 +223,10 @@ void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std:
     for (std::size_t i = first; i < last; ++i) {
         keys.push_back(rows_[i].key);
         rowOf_.erase(rows_[i].key);
-        if (forget) expanded_.erase(rows_[i].key);
+        if (forget) {
+            expanded_.erase(rows_[i].key);
+            if (opening_.contains(rows_[i].key)) vanished_.insert(rows_[i].key);
+        }
     }
     rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(first), rows_.begin() + static_cast<std::ptrdiff_t>(last));
     validBelow_ = std::min(validBelow_, first);
@@ -363,10 +366,16 @@ void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, bool anno
             const auto row = indexOfKey(key);
             const std::uint32_t depth = row ? rows_[*row].depth + 1 : 0;
             b = build(key, 0, npos, depth, recursive, true, out, opened, &count, attempt + 1 >= kMaxBuilds, w);
-            if (b != Build::Restart || attempt + 1 >= kMaxBuilds) break;
+            if (b != Build::Restart || attempt + 1 >= kMaxBuilds || vanished_.contains(key)) break;
         }
         opening_.erase(key);
+        const bool removed = vanished_.erase(key) > 0;
         if (b == Build::Abort || lost(w)) return;
+        if (removed) {
+            // An expanding handler removed the item: nothing is expanded, nothing announced.
+            for (const ItemKey k : opened) expanded_.erase(k);
+            return;
+        }
         expanded_.insert(key);
         changed();
         if (const auto row = indexOfKey(key)) {
@@ -484,12 +493,12 @@ std::string TreeView::itemText(std::size_t index) {
 }
 
 float TreeView::leadingInset(const ViewItem& item) const {
-    return static_cast<float>(item.depth() + 1) * indent_;
+    return static_cast<float>(item.depth() + 1) * effectiveIndent();
 }
 
 Rect TreeView::branchRect(const ViewItem& item) const {
     const Rect b = item.bounds().inset(item.style().padding);
-    const float x = b.x + static_cast<float>(item.depth()) * indent_;
+    const float x = b.x + static_cast<float>(item.depth()) * effectiveIndent();
     return {x, b.y + (b.h - kBranchSize) * 0.5f, kBranchSize, kBranchSize};
 }
 
@@ -504,7 +513,9 @@ bool TreeView::arrow(bool right) {
     const bool open = expanded_.contains(key);
     if (right) {
         if (open) {
-            if (i + 1 < rows_.size() && rows_[i + 1].depth == d + 1) moveCurrent(i + 1, false, false);
+            // To the first child; an expanded item without children declines (the key bubbles).
+            if (i + 1 >= rows_.size() || rows_[i + 1].depth != d + 1) return false;
+            moveCurrent(i + 1, false, false);
             return true;
         }
         if (rows_[i].kids == Kids::Unknown) {
@@ -515,19 +526,20 @@ bool TreeView::arrow(bool right) {
             if (lost(w) || i >= rows_.size() || rows_[i].key != key) return true;
             rows_[i].kids = has ? Kids::Yes : Kids::No;
         }
-        if (rows_[i].kids == Kids::Yes) expand(key);
+        if (rows_[i].kids != Kids::Yes) return false;  // a leaf: the key bubbles
+        expand(key);
         return true;
     }
     if (open && subtreeEnd(i) > i + 1) {
         collapse(key);
         return true;
     }
-    if (d > 0)
-        for (std::size_t j = i; j-- > 0;)
-            if (rows_[j].depth == d - 1) {
-                moveCurrent(j, false, false);
-                break;
-            }
+    if (d == 0) return false;  // a collapsed top-level row: the key bubbles
+    for (std::size_t j = i; j-- > 0;)
+        if (rows_[j].depth == d - 1) {
+            moveCurrent(j, false, false);
+            break;
+        }
     return true;
 }
 

@@ -22,35 +22,47 @@ namespace wb {
 // ones and the children of every shown, expanded item) flattened into rows, depth first. Keys
 // are the model's ids, so the selection survives rows moving. typeName "TreeView",
 // Role::TreeView, rows "TreeRow" (part "branch": the expander); a row's content starts at
-// (depth + 1) * indent() inside its padding, and its branch arrow is a 12-unit square at
-// depth * indent() there. The view keeps its model alive; a model may be shared by several views.
+// (depth + 1) * indent inside its padding, and its branch arrow is a 12-unit square at
+// depth * indent there (indent: the effective one, at least kBranchSize). The view keeps its model alive; a model may be shared by several views.
 //
 // Expansion is remembered per key, also for items not shown yet: they show expanded when their
 // parent expands. `expanding` is emitted before an item's children are read (so a lazy model
 // fills them in its handler), for every item whose children are read: an expanded item, its
 // remembered-expanded descendants restored with it, and those of children inserted under a
-// shown, expanded parent. `expanded` and `collapsed` follow a change of an item's state (for
-// every item a recursive call changed).
+// shown, expanded parent. A handler that changes the model elsewhere (outside the item being
+// read) makes the view read again, so it may see expanding again for the same items (at most
+// 4 reads). `expanded` and `collapsed` follow a change of an item's state (for every item a
+// recursive call changed); an item an expanding handler removes is neither expanded nor
+// announced.
 //
 // Costs: expand() reads childCount and child once per child shown (and, depth first, those of
 // the restored descendants), never hasChildren or text; collapse() reads nothing and is
 // O(descendants) (plus a move of the later rows in memory). hasChildren is read when a row is
 // bound and cached until the item changes. A key-to-row map is rebuilt lazily, from the first
-// row a change moved, on the next lookup by key.
+// row a change moved, on the next lookup by key. Each model insert or remove costs O(the
+// parent's shown subtree + the later rows) (no model calls besides the new children's): batch
+// inserts (one signal for n children) when populating a large expanded item.
 //
 // Model changes: children inserted under a shown, expanded parent are spliced in place (with
 // their remembered expansion); under a collapsed one only its arrow updates. Removed shown
 // items leave the rows, the selection and the expansion set (a removed current row moves to
 // the row now at its index, as in a list); the ids of removed items that were not shown cannot
-// be known, so a model that reuses ids may find one remembered as expanded. itemChanged rebinds
+// be known, so a model that reuses ids may find one remembered as expanded, and keys of unshown
+// items put in the selection with setSelection stay selected after an ancestor's removal.
+// If an expanding handler changes the model while the subtree of inserted children is read,
+// the parent's shown subtree is read again whole: the selection inside it is dropped and a
+// current row inside it moves to the parent (at the root: as a reset). itemChanged rebinds
 // its row. A reset rebuilds from the root (keeping the remembered expansion) and clears the
 // selection and the current row; setModel also forgets the expansion.
 //
 // Input (besides ItemView's): Right expands a collapsed parent, else moves to the first child;
-// Left collapses an expanded parent, else moves to the parent (D-pad left and right too). A
-// press on a branch arrow (a mouse or pen Down, a touch tap's release) toggles it without
-// changing the selection; with Alt it expands or collapses the whole subtree. A double click on
-// a parent toggles it (setExpandOnDoubleClick, default true) and emits activated.
+// Left collapses an expanded parent, else moves to the parent (D-pad left and right too). They
+// are declined when they would do nothing (Right on a leaf, Left on a collapsed top-level row),
+// so they bubble (spatial navigation). A press on a branch arrow (a mouse or pen Down, a touch
+// tap's release) toggles it without changing the selection or activating (a double click on
+// the arrow toggles once per press); with Alt it expands or collapses the whole subtree. A
+// double click elsewhere on a parent toggles it (setExpandOnDoubleClick, default true) and
+// emits activated; on a leaf it only emits activated.
 class TreeView : public ItemView {
 public:
     static constexpr float kBranchSize = 12;
@@ -72,7 +84,9 @@ public:
     void toggle(ItemKey key);
     bool isExpanded(ItemKey key) const { return expanded_.contains(key); }
 
-    // The indent per level (default 16; non-finite or negative values count as 0).
+    // The indent per level (default 16; non-finite or negative values count as 0). The
+    // effective indent is at least kBranchSize, so the branch arrow never overlaps the content
+    // (indent() returns the value set).
     TreeView& setIndent(float indent);
     float indent() const { return indent_; }
     TreeView& setExpandOnDoubleClick(bool on) {
@@ -188,6 +202,7 @@ private:
     ViewItem::Branch branchOf(const Row& r) const;
     void rebuild(bool keepExpansion);
     void changed() { ++epoch_; }
+    float effectiveIndent() const { return indent_ > kBranchSize ? indent_ : kBranchSize; }
     // Right (expand, else to the first child) or Left (collapse, else to the parent) on the
     // current row. False without a current row.
     bool arrow(bool right);
@@ -207,6 +222,7 @@ private:
     std::unordered_set<ItemKey> opening_;  // items whose expand() is reading their children
     // Parents whose inserted children's subtrees are being read (kRootItem included).
     std::unordered_set<ItemKey> inserting_;
+    std::unordered_set<ItemKey> vanished_;  // opening_ items the model removed meanwhile
     std::optional<ItemKey> announced_;     // the item whose expanding is being emitted
     std::uint64_t epoch_ = 0;              // bumped by every change of the rows or the model
     float indent_ = 16;
