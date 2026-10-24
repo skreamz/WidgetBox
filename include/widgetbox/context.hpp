@@ -286,6 +286,11 @@ private:
     // it used the key (see CommandRegistry for when plain keys come here before bindings).
     bool builtInKey(const KeyEvent& k);
     void setFocus(Widget* w);  // w is null or focusable, visible and enabled
+    // Calls Widget::focusWithinChanged on the ancestor-or-self chains below the nearest common
+    // ancestor of old and now: false on old's (except the widgets inside `dying`, the silent
+    // destruction path), then true on now's, innermost first. When focusWithinGone_ is set the
+    // old chain was already told (Widget::removeNow) and is skipped. No user code, no throw.
+    void focusWithinMoved(Widget* old, Widget* now, const Widget* dying = nullptr) noexcept;
     // Both return false when there was nothing to move focus to.
     bool navigateTab(bool backwards);
     // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
@@ -370,6 +375,9 @@ private:
     int pointerRouting_ = 0;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
+    // focused_'s ancestors already got focusWithinChanged(false) (a removal detaching the
+    // subtree that holds focus); the next focusWithinMoved skips the old chain.
+    bool focusWithinGone_ = false;
     bool focusVisible_ = false;
     // Whether text input is on for this window: the focused widget accepted text input at the
     // last sync. Kept with or without a platform; setPlatform sends it to a new one.

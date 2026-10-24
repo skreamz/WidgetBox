@@ -221,6 +221,12 @@ void Widget::removeNow() {
     // The hover leaves while the subtree is still attached, so the ancestors that keep living get
     // hoverWithinChanged(false) (teardown clears it again only after detaching). No user code.
     if (window_ && within(window_->hover_, *this)) window_->setHover(nullptr, {});
+    // Likewise focus-within: the whole chain is told now, innermost first, while it is still
+    // one chain; the focus itself is cleared by the teardown (blurred runs there).
+    if (window_ && !window_->focusWithinGone_ && within(window_->focused_, *this)) {
+        window_->focusWithinMoved(window_->focused_, nullptr);
+        window_->focusWithinGone_ = true;
+    }
     auto self = std::move(*it);
     p->children_.erase(it);
     parent_ = nullptr;
@@ -296,6 +302,17 @@ bool Widget::capturePointer(const PointerEvent& e) {
 
 bool Widget::holdsCapture(const PointerEvent& e) const {
     return window_ && window_->capturedBy(*this, e);
+}
+
+bool Widget::captureWithin(const PointerEvent& e) const {
+    if (!window_) return false;
+    const Window::PointerKey key{e.type, e.pointerId};
+    for (const Window::PointerCapture& c : window_->captures_) {
+        if (!(c.pointer == key)) continue;
+        for (const Widget* x = c.widget; x; x = x->parent_)
+            if (x == this) return true;
+    }
+    return false;
 }
 
 bool Widget::captureWithin() const {

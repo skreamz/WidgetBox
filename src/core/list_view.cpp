@@ -39,4 +39,9 @@ void ListView::bindItem(ViewItem& item, std::size_t index) {
     item.setIcon(m->icon(index, 0));
 }
 
+std::string ListView::itemText(std::size_t index) {
+    const std::shared_ptr<ListModel> m = model_;
+    return m && index < m->rowCount() ? m->text(index, 0) : std::string();
+}
+
 }  // namespace wb

@@ -280,6 +280,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         if (!silent) {
             setFocus(nullptr);
         } else {  // the widget is being destroyed: no user code may run
+            focusWithinMoved(focused_, nullptr, &w);
             focused_->setStateFlag(Focused, false);
             focused_ = nullptr;
             focusAnnounced_ = false;

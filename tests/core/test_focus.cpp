@@ -441,3 +441,69 @@ TEST_CASE("clicking a button focuses it without a ring, Tab shows it, pointer Do
     ctx.update(1.0);
     CHECK(ringExtent(ctx.paintWindow(w), ring).count == 0);
 }
+
+namespace {
+// A column that logs its focusWithinChanged calls as "<name>+" and "<name>-".
+struct WithinProbe : wb::Column {
+    std::string name;
+    std::string* log = nullptr;
+    WithinProbe(std::string n, std::string& l) : name(std::move(n)), log(&l) {}
+
+protected:
+    void focusWithinChanged(bool inside) override { *log += name + (inside ? "+ " : "- "); }
+};
+}  // namespace
+
+TEST_CASE("focusWithinChanged follows focus into and out of a subtree") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{300, 300}});
+    std::string log;
+    auto& a = w.root().add<WithinProbe>("A", log);
+    auto& b = a.add<WithinProbe>("B", log);
+    auto& c = a.add<WithinProbe>("C", log);
+    auto& b1 = b.add<wb::Button>("b1");
+    auto& c1 = c.add<wb::Button>("c1");
+    auto& d = w.root().add<WithinProbe>("D", log);
+    auto& d1 = d.add<wb::Button>("d1");
+    ctx.update(0);
+    b1.focus();  // innermost first
+    CHECK(log == "B+ A+ ");
+    log.clear();
+    c1.focus();  // A keeps it
+    CHECK(log == "B- C+ ");
+    log.clear();
+    c1.focus();
+    CHECK(log.empty());
+    w.clearFocus();
+    CHECK(log == "C- A- ");
+    log.clear();
+    // The probe itself focused counts as inside (ancestor-or-self).
+    struct FocusableProbe : WithinProbe {
+        using WithinProbe::WithinProbe;
+        bool focusable() const override { return true; }
+    };
+    auto& e = d.add<FocusableProbe>("E", log);
+    ctx.update(0);
+    e.focus();
+    CHECK(log == "E+ D+ ");
+    log.clear();
+    d1.focus();
+    CHECK(log == "E- ");
+    log.clear();
+    // Hiding the focused widget's subtree.
+    d.setVisible(false);
+    CHECK(log == "D- ");
+    log.clear();
+    // Removing a subtree that holds focus: the ancestors that stay get false (once).
+    b1.focus();
+    log.clear();
+    b.remove();
+    CHECK(log == "B- A- ");
+    log.clear();
+    // A widget destroyed with focus inside, outside any teardown (its window goes).
+    c1.focus();
+    log.clear();
+    ctx.destroyWindow(w);
+    ctx.update(0);
+    CHECK(log.find("C+") == std::string::npos);
+}

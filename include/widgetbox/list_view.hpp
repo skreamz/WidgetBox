@@ -36,11 +36,32 @@ public:
         scrolled.connect(std::move(fn));
         return *this;
     }
+    // ItemView's setters and helpers, returning this type for fluent chains.
+    ListView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
+    ListView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
+    ListView& clearSelection() { ItemView::clearSelection(); return *this; }
+    // Connects fn to selectionChanged.
+    ListView& onSelectionChanged(std::function<void()> fn) {
+        selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to currentChanged.
+    ListView& onCurrentChanged(std::function<void(ItemKey)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to activated.
+    ListView& onActivated(std::function<void(ItemKey)> fn) {
+        activated.connect(std::move(fn));
+        return *this;
+    }
 
 protected:
     ItemKey keyAt(std::size_t index) const override { return index; }
     std::optional<std::size_t> indexOfKey(ItemKey key) const override;
     void bindItem(ViewItem& item, std::size_t index) override;
+    bool keysAreIndices() const override { return true; }
+    std::string itemText(std::size_t index) override;
 
 private:
     std::shared_ptr<ListModel> model_;

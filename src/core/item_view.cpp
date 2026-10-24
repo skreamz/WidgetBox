@@ -26,6 +26,36 @@ float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
 Rect outset(Rect r, float by) { return {r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by}; }
 
+constexpr std::size_t kMaxTyped = 64;  // the type-ahead prefix stops growing here
+constexpr std::string_view kInactive = "inactive";
+
+// The lowercase ASCII character a letter or digit key types (0 for other keys).
+char typeAheadChar(Key k) {
+    switch (k) {
+    case Key::A: return 'a'; case Key::B: return 'b'; case Key::C: return 'c'; case Key::D: return 'd';
+    case Key::E: return 'e'; case Key::F: return 'f'; case Key::G: return 'g'; case Key::H: return 'h';
+    case Key::I: return 'i'; case Key::J: return 'j'; case Key::K: return 'k'; case Key::L: return 'l';
+    case Key::M: return 'm'; case Key::N: return 'n'; case Key::O: return 'o'; case Key::P: return 'p';
+    case Key::Q: return 'q'; case Key::R: return 'r'; case Key::S: return 's'; case Key::T: return 't';
+    case Key::U: return 'u'; case Key::V: return 'v'; case Key::W: return 'w'; case Key::X: return 'x';
+    case Key::Y: return 'y'; case Key::Z: return 'z';
+    case Key::Num0: return '0'; case Key::Num1: return '1'; case Key::Num2: return '2'; case Key::Num3: return '3';
+    case Key::Num4: return '4'; case Key::Num5: return '5'; case Key::Num6: return '6'; case Key::Num7: return '7';
+    case Key::Num8: return '8'; case Key::Num9: return '9';
+    default: return 0;
+    }
+}
+
+char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+// Whether text starts with prefix (lowercase ASCII), ASCII case-insensitively.
+bool startsWithFolded(std::string_view text, std::string_view prefix) {
+    if (text.size() < prefix.size()) return false;
+    for (std::size_t i = 0; i < prefix.size(); ++i)
+        if (lowerAscii(text[i]) != prefix[i]) return false;
+    return true;
+}
+
 Rect unite(Rect a, Rect b) {
     const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
     const float x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);
@@ -57,6 +87,20 @@ ViewItem& ViewItem::setIcon(std::optional<Icon> icon) {
 }
 
 std::span<const std::string_view> ViewItem::styleParts() const { return kItemParts; }
+
+void ViewItem::focusWithinChanged(bool inside) {
+    if (inside || !view_) return;
+    // A row kept for focus (its content changed, or it scrolled out of range) is bound or
+    // parked by the next afterLayout().
+    const auto [first, last] = view_->range_;
+    if (stale_ || index_ == npos || index_ < first || index_ >= last) {
+        try {
+            view_->requestAfterLayout();
+        } catch (...) {
+            // Out of memory: the row rebinds at the next layout instead (it must not throw).
+        }
+    }
+}
 
 Rect ViewItem::innerBox(Rect r) const {
     const Rect b = r.inset(style().padding);
@@ -322,6 +366,7 @@ ViewItem& ItemView::createItem() {
     ViewItem& it = add<ViewItem>(ViewItem::Passkey{}, itemType_);
     it.view_ = this;
     pool_.push_back(&it);
+    if (!focusWithin_) it.setTag(std::string(kInactive));
     if (delegate_.create) {
         Widget& c = delegate_.create(it);  // user code
         if (c.parent() != &it)
@@ -338,6 +383,7 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     item.key_ = keyAt(index);
     item.depth_ = depthAt(index);
     item.stale_ = false;
+    syncRow(item);  // the looks before the delegate's bind, which may read them
     if (!item.visible()) item.setVisible(true);
     const std::uint64_t gen = gen_;
     bindItem(item, index);  // user code
@@ -477,19 +523,35 @@ void ItemView::forget(ViewItem& item) { std::erase(pool_, &item); }
 void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     if (n == 0) return;
     first = std::min(first, count_);
+    const std::size_t oldCount = count_;
     count_ += n;
     for (ViewItem* it : pool_) {
         if (it->index_ == npos || it->index_ < first) continue;
         it->index_ += n;
         it->key_ = keyAt(it->index_);
     }
+    // List keys shift with their rows; so do the current row, the anchor and pending presses.
+    bool selChanged = false;
+    if (keysAreIndices() && !selection_.empty()) {
+        selChanged = selection_.ranges().back().last >= first;
+        selection_.shiftInserted(first, n);
+    }
+    auto shift = [&](std::size_t& i) {
+        if (i < oldCount && i >= first) i += n;
+    };
+    shift(cur_);
+    shift(anchor_);
+    if (pending_) shift(pending_->index);
+    if (touch_) shift(touch_->index);
     ++gen_;
     invalidateLayout();
+    announce(selChanged);
 }
 
 void ItemView::itemsRemoved(std::size_t first, std::size_t n) {
     if (n == 0 || first >= count_) return;
     n = std::min(n, count_ - first);
+    const std::size_t oldCount = count_;
     count_ -= n;
     for (ViewItem* it : pool_) {
         if (it->index_ == npos || it->index_ < first) continue;
@@ -500,8 +562,32 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n) {
             it->key_ = keyAt(it->index_);
         }
     }
+    bool selChanged = false;
+    if (keysAreIndices() && !selection_.empty()) {
+        selChanged = selection_.ranges().back().last >= first;
+        selection_.shiftRemoved(first, n);
+    }
+    // A removed current row moves to the row now at its index, else the last row.
+    bool moved = false;
+    if (cur_ < oldCount && cur_ >= first) {
+        if (cur_ >= first + n) {
+            cur_ -= n;
+        } else {
+            moved = true;
+            cur_ = count_ == 0 ? npos : std::min(cur_, count_ - 1);
+        }
+    }
+    if (anchor_ < oldCount && anchor_ >= first) anchor_ = anchor_ >= first + n ? anchor_ - n : cur_;
+    auto fix = [&](auto& press) {
+        if (!press || press->index < first) return;
+        if (press->index < first + n) press.reset();
+        else press->index -= n;
+    };
+    fix(pending_);
+    fix(touch_);
     ++gen_;
     invalidateLayout();
+    announce(selChanged, moved);
 }
 
 void ItemView::itemsChanged(std::size_t first, std::size_t n) {
@@ -523,8 +609,428 @@ void ItemView::itemsReset(std::size_t newCount) {
         if (it->index_ >= newCount) unbind(*it);
         else it->stale_ = true;
     }
+    // Every row may be another: no selection, no current row.
+    const bool selChanged = !selection_.empty();
+    selection_.clear();
+    cur_ = anchor_ = npos;
+    pending_.reset();
+    touch_.reset();
+    typed_.clear();
     ++gen_;
     invalidateLayout();
+    announce(selChanged);
+}
+
+// ---- Selection and the current row ----
+
+bool ItemView::gone(const Window* win) const { return window() != win || removalPendingFor(*this); }
+
+void ItemView::syncRow(ViewItem& item) const {
+    const bool row = item.index_ < count_;
+    item.setCheckedState(row && isSelected(item.key_));
+    const bool cur = row && item.index_ == cur_;
+    if (cur != item.current_) {
+        item.current_ = cur;
+        item.invalidatePaint();
+    }
+}
+
+void ItemView::syncRows() const {
+    for (ViewItem* it : pool_) syncRow(*it);
+}
+
+void ItemView::announce(bool selChanged, bool currentMoved) {
+    syncRows();
+    const std::optional<ItemKey> now = current();
+    const bool curChanged = now && (now != announcedCurrent_ || currentMoved);
+    announcedCurrent_ = now;
+    if (!selChanged && !curChanged) return;
+    // Removals the handlers ask for wait until both signals ran.
+    Window* const win = window();
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    if (selChanged) {
+        selectionChanged.emit();
+        if (gone(win)) return;
+    }
+    if (!curChanged) return;
+    // A selectionChanged handler may have moved it (and announced it) already.
+    const std::optional<ItemKey> after = current();
+    if (!after || (after != now && after == announcedCurrent_)) return;
+    announcedCurrent_ = after;
+    currentChanged.emit(*after);
+}
+
+ItemView& ItemView::setSelectionMode(SelectionMode mode) {
+    const ItemSelection before = selection_;
+    mode_ = mode;
+    if (mode == SelectionMode::NoSelection) {
+        selection_.clear();
+    } else if (mode == SelectionMode::Single && selection_.count() > 1) {
+        ItemKey keep = selection_.ranges().front().first;
+        if (const auto c = current(); c && selection_.contains(*c)) keep = *c;
+        selection_.clear();
+        selection_.add(keep, keep);
+    }
+    pending_.reset();
+    announce(selection_ != before);
+    return *this;
+}
+
+ItemView& ItemView::setSelection(ItemSelection s) {
+    if (mode_ == SelectionMode::NoSelection) s.clear();
+    if (mode_ == SelectionMode::Single && s.count() > 1) {
+        const ItemKey keep = s.ranges().front().first;
+        s.clear();
+        s.add(keep, keep);
+    }
+    pending_.reset();
+    const bool changed = s != selection_;
+    selection_ = std::move(s);
+    announce(changed);
+    return *this;
+}
+
+ItemView& ItemView::clearSelection() {
+    const bool changed = !selection_.empty();
+    selection_.clear();
+    pending_.reset();
+    announce(changed);
+    return *this;
+}
+
+bool ItemView::isSelected(ItemKey key) const {
+    return mode_ != SelectionMode::NoSelection && selection_.contains(key);
+}
+
+std::optional<ItemKey> ItemView::current() const {
+    if (cur_ >= count_) return std::nullopt;
+    return keyAt(cur_);
+}
+
+std::optional<std::size_t> ItemView::currentIndex() const {
+    if (cur_ >= count_) return std::nullopt;
+    return cur_;
+}
+
+bool ItemView::setCurrent(ItemKey key) {
+    const std::optional<std::size_t> index = indexOfKey(key);
+    if (!index || *index >= count_) return false;
+    cur_ = anchor_ = *index;
+    announce(false);
+    return true;
+}
+
+void ItemView::selectOnly(std::size_t index) {
+    const ItemKey k = keyAt(index);
+    selection_.clear();
+    selection_.add(k, k);
+}
+
+void ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
+    if (a > b) std::swap(a, b);
+    if (!add) selection_.clear();
+    if (keysAreIndices()) {
+        selection_.add(keyAt(a), keyAt(b));  // one range, O(log ranges)
+        return;
+    }
+    std::vector<ItemKey> keys;
+    keys.reserve(b - a + 1);
+    for (std::size_t i = a; i <= b; ++i) keys.push_back(keyAt(i));
+    selection_.add(std::span<const ItemKey>(keys));  // sorted and merged, O(n log n)
+}
+
+bool ItemView::primaryHeld(const Modifiers& m) const {
+    const Context* c = context();
+    // Shortcut's Primary: Cmd (super) with Apple modifiers, else Ctrl.
+    return c && c->appleModifiers() ? m.super : m.ctrl;
+}
+
+void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
+    if (count_ == 0) return;
+    index = std::min(index, count_ - 1);
+    const ItemSelection before = selection_;
+    const bool multi = mode_ == SelectionMode::Multi;
+    if (mode_ == SelectionMode::NoSelection) {
+        anchor_ = index;
+    } else if (multi && shift) {
+        if (anchor_ >= count_) anchor_ = cur_ < count_ ? cur_ : index;
+        selectRows(anchor_, index, primary);
+    } else if (!(multi && primary)) {  // Primary moves the current row only (Multi)
+        selectOnly(index);
+        anchor_ = index;
+    }
+    cur_ = index;
+    scrollToIndex(index);
+    announce(selection_ != before);
+}
+
+void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
+    const ItemSelection before = selection_;
+    const bool primary = primaryHeld(e.mods);
+    switch (mode_) {
+    case SelectionMode::NoSelection: anchor_ = index; break;
+    case SelectionMode::Single:
+        selectOnly(index);
+        anchor_ = index;
+        break;
+    case SelectionMode::Multi:
+        if (e.mods.shift) {
+            if (anchor_ >= count_) anchor_ = index;
+            selectRows(anchor_, index, primary);
+        } else if (primary) {
+            selection_.toggle(keyAt(index));
+            anchor_ = index;
+        } else {
+            selectOnly(index);
+            anchor_ = index;
+        }
+        break;
+    }
+    cur_ = index;
+    announce(selection_ != before);
+}
+
+void ItemView::itemDoubleClicked(std::size_t index) {
+    if (index < count_) activated.emit(keyAt(index));
+}
+
+void ItemView::activateCurrent() {
+    if (cur_ >= count_) return;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    activated.emit(keyAt(cur_));
+}
+
+void ItemView::focusChanged(bool gained) {
+    ScrollArea::focusChanged(gained);
+    typed_.clear();
+}
+
+void ItemView::focusWithinChanged(bool inside) {
+    ScrollArea::focusWithinChanged(inside);
+    focusWithin_ = inside;
+    try {
+        for (ViewItem* it : pool_) it->setTag(inside ? std::string() : std::string(kInactive));
+    } catch (...) {
+        // Out of memory while restyling: cosmetic, and this hook must not throw.
+    }
+}
+
+// ---- Input ----
+
+bool ItemView::handleEvent(const Event& e) {
+    if (auto* p = std::get_if<PointerEvent>(&e)) return handleItemPointer(e, *p);
+    if (auto* k = std::get_if<KeyEvent>(&e)) {
+        // Only while the view itself has focus: keys bubbling from a delegate's field are the
+        // field's, then ScrollArea's.
+        if (k->down && hasFocus() && handleKeyDown(*k)) return true;
+        return ScrollArea::handleEvent(e);
+    }
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasFocus() && count_ > 0) {
+        const bool has = cur_ < count_;
+        switch (g->button) {
+        case GamepadButton::A:
+            if (!has) break;
+            activateCurrent();
+            return true;
+        case GamepadButton::DPadUp:
+            moveCurrent(has && cur_ > 0 ? cur_ - 1 : 0, false, false);
+            return true;
+        case GamepadButton::DPadDown:
+            moveCurrent(has ? cur_ + 1 : 0, false, false);
+            return true;
+        default: break;
+        }
+    }
+    return ScrollArea::handleEvent(e);
+}
+
+bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
+    const bool touch = p.type == PointerType::Touch;
+    Window* const win = window();
+    switch (p.action) {
+    case PointerAction::Down: {
+        if (touch) {
+            // ScrollArea first (it tracks the pan, and a Down stops a fling); the tap that stops
+            // a fling selects nothing (P7).
+            const bool wasFlinging = flinging();
+            const bool used = ScrollArea::handleEvent(e);
+            touch_.reset();
+            if (!wasFlinging && !used && p.button == 0)
+                if (const auto i = indexAt(p.pos)) touch_ = TouchPress{p.pointerId, *i, p.clicks};
+            return used;
+        }
+        const std::optional<std::size_t> hit = indexAt(p.pos);
+        if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type))
+            return ScrollArea::handleEvent(e);  // the bars, the space below the rows
+        stopFling();
+        pending_.reset();
+        if (!hasFocus()) {
+            focus();  // user code: focused and blurred handlers
+            if (gone(win)) return true;
+        }
+        const std::size_t index = *hit;
+        if (index >= count_) return true;
+        if (p.button == 2) {
+            // A context click: an unselected row becomes the selection, a selected one keeps it.
+            const bool changed = mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index));
+            if (changed) selectOnly(index);
+            cur_ = anchor_ = index;
+            announce(changed);
+            return true;  // the window opens the context menu after the Down
+        }
+        if (handleItemPress(index, p) || gone(win) || index >= count_) return true;
+        const bool plain = !p.mods.shift && !primaryHeld(p.mods);
+        if (plain && mode_ == SelectionMode::Multi && isSelected(keyAt(index)) && selection_.count() > 1) {
+            // Kept until the release (a drag of the selection may start from here).
+            pending_ = PendingPress{p.type, p.pointerId, index};
+            cur_ = anchor_ = index;
+            announce(false);
+        } else {
+            pointerSelect(index, p);
+        }
+        if (p.button == 0 && p.clicks == 2 && !gone(win) && index < count_) itemDoubleClicked(index);
+        return true;
+    }
+    case PointerAction::Up: {
+        if (touch) {
+            if (ScrollArea::handleEvent(e)) {  // a pan ended: nothing is selected
+                touch_.reset();
+                return true;
+            }
+            const std::optional<TouchPress> t = std::exchange(touch_, std::nullopt);
+            if (!t || t->id != p.pointerId || !captureWithin(p)) return false;
+            const std::optional<std::size_t> hit = indexAt(p.pos);
+            if (!hit || *hit != t->index || t->index >= count_) return false;
+            const std::size_t index = t->index;
+            if (handleItemPress(index, p) || gone(win) || index >= count_) return true;
+            pointerSelect(index, p);
+            if (t->clicks == 2 && !gone(win) && index < count_) itemDoubleClicked(index);
+            return true;
+        }
+        if (pending_ && pending_->type == p.type && pending_->id == p.pointerId && p.button == 0) {
+            const PendingPress press = *pending_;
+            pending_.reset();
+            if (captureWithin(p) && press.index < count_) {
+                const ItemSelection before = selection_;
+                selectOnly(press.index);
+                anchor_ = press.index;
+                announce(selection_ != before);
+                return true;
+            }
+        }
+        return ScrollArea::handleEvent(e);
+    }
+    case PointerAction::Cancel:
+        if (pending_ && pending_->type == p.type && pending_->id == p.pointerId) pending_.reset();
+        if (touch && touch_ && touch_->id == p.pointerId) touch_.reset();
+        return ScrollArea::handleEvent(e);
+    case PointerAction::Move:
+    case PointerAction::Leave: break;
+    }
+    return ScrollArea::handleEvent(e);
+}
+
+bool ItemView::handleKeyDown(const KeyEvent& k) {
+    if (handleItemKey(k)) return true;
+    const Modifiers& m = k.mods;
+    const Context* ctx = context();
+    const bool apple = ctx && ctx->appleModifiers();
+    const bool primary = primaryHeld(m);
+    // A command modifier that is not Primary (Alt, and Ctrl on Apple or Super elsewhere).
+    const bool other = m.alt || (apple ? m.ctrl : m.super);
+    const bool anyCommand = m.ctrl || m.alt || m.super;
+    const bool has = cur_ < count_;
+
+    // The context-menu keys, at the current row (the window's fallback has none).
+    if (!anyCommand && (k.key == Key::Menu || (k.key == Key::F10 && m.shift))) {
+        if (!has) return false;
+        const Rect r = itemRect(cur_);
+        const Rect b = bounds();
+        const Vec2 at{std::clamp(r.x, b.x, b.x + std::max(0.f, b.w)),
+                      std::clamp(r.y + r.h, b.y, b.y + std::max(0.f, b.h))};
+        return showContextMenuAt(at);
+    }
+    if (count_ == 0 || other) return false;
+    const std::size_t last = count_ - 1;
+    const float rows = rh_ > 0 ? std::floor(bounds().h / rh_) : 0.f;
+    const std::size_t page = rows > 1 ? static_cast<std::size_t>(rows) - 1 : 1;
+    std::optional<std::size_t> to;
+    switch (k.key) {
+    case Key::Up: to = has && cur_ > 0 ? cur_ - 1 : 0; break;
+    case Key::Down: to = has ? std::min(cur_ + 1, last) : 0; break;
+    case Key::Home: to = 0; break;
+    case Key::End: to = last; break;
+    case Key::PageUp: to = has ? cur_ - std::min(cur_, page) : 0; break;
+    case Key::PageDown: to = has ? cur_ + std::min(last - cur_, page) : 0; break;
+    default: break;
+    }
+    if (to) {
+        moveCurrent(*to, m.shift, primary);
+        return true;
+    }
+    switch (k.key) {
+    case Key::Space: {
+        if (!has) return false;
+        const ItemSelection before = selection_;
+        if (mode_ == SelectionMode::Multi && m.shift) {
+            if (anchor_ >= count_) anchor_ = cur_;
+            selectRows(anchor_, cur_, primary);
+        } else if (mode_ == SelectionMode::Multi && primary) {
+            selection_.toggle(keyAt(cur_));
+            anchor_ = cur_;
+        } else if (mode_ != SelectionMode::NoSelection) {
+            selectOnly(cur_);
+            anchor_ = cur_;
+        }
+        announce(selection_ != before);
+        return true;
+    }
+    case Key::Enter:
+        if (!has || primary) return false;
+        if (!k.repeat) activateCurrent();
+        return true;
+    case Key::A:
+        if (primary) {
+            if (mode_ != SelectionMode::Multi || m.shift) return false;
+            const ItemSelection before = selection_;
+            selectRows(0, last, false);
+            announce(selection_ != before);
+            return true;
+        }
+        break;
+    default: break;
+    }
+    if (anyCommand) return false;
+    if (const char c = typeAheadChar(k.key)) return typeAhead(c);
+    return false;
+}
+
+bool ItemView::typeAhead(char c) {
+    const Context* ctx = context();
+    const double now = ctx ? ctx->time() : 0;
+    if (now - typedAt_ > kTypeAheadSeconds) typed_.clear();
+    typedAt_ = now;
+    if (typed_.size() < kMaxTyped) typed_ += c;
+    // One letter repeated cycles through its matches, from the row after the current one; a
+    // longer prefix may match the current row itself.
+    const bool cycle = std::all_of(typed_.begin(), typed_.end(), [&](char x) { return x == typed_[0]; });
+    const std::string prefix = cycle ? typed_.substr(0, 1) : typed_;
+    const bool has = cur_ < count_;
+    const std::size_t start = has ? (cycle ? cur_ + 1 : cur_) : 0;
+    Window* const win = window();
+    const std::uint64_t gen = gen_;
+    for (std::size_t n = 0; n < count_; ++n) {
+        const std::size_t i = (start + n) % count_;
+        const std::string text = itemText(i);  // user code
+        if (gone(win) || gen != gen_) return true;
+        if (startsWithFolded(text, prefix)) {
+            moveCurrent(i, false, false);
+            return true;
+        }
+    }
+    return true;
 }
 
 }  // namespace wb

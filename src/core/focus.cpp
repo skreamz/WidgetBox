@@ -51,6 +51,7 @@ void Window::setFocus(Widget* w) {
     // The internal hooks: no user code, so both run before either signal.
     if (old) old->focusChanged(false);
     if (w) w->focusChanged(true);
+    focusWithinMoved(old, w);
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.
@@ -76,6 +77,36 @@ void Window::setFocus(Widget* w) {
 }
 
 void Window::clearFocus() { setFocus(nullptr); }
+
+void Window::focusWithinMoved(Widget* old, Widget* now, const Widget* dying) noexcept {
+    // The old chain was told before its subtree was detached (Widget::removeNow).
+    if (std::exchange(focusWithinGone_, false)) old = nullptr;
+    // As Window::setHover: no allocation, the destruction path reaches this.
+    auto depth = [](const Widget* x) {
+        std::size_t d = 0;
+        for (; x; x = x->parent_) ++d;
+        return d;
+    };
+    const Widget* a = old;
+    const Widget* b = now;
+    std::size_t da = depth(a), db = depth(b);
+    for (; da > db; --da) a = a->parent_;
+    for (; db > da; --db) b = b->parent_;
+    while (a != b) {
+        a = a->parent_;
+        b = b->parent_;
+    }
+    const Widget* const common = a;
+    bool skip = dying && detail::within(old, *dying);
+    for (Widget* x = old; x != common; x = x->parent_) {
+        if (skip) {
+            skip = x != dying;
+            continue;
+        }
+        x->focusWithinChanged(false);
+    }
+    for (Widget* x = now; x != common; x = x->parent_) x->focusWithinChanged(true);
+}
 
 void Window::syncTextInput(bool silent) {
     const bool want = focused_ && focused_->acceptsTextInput();

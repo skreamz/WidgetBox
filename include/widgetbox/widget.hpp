@@ -380,6 +380,17 @@ protected:
     // code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
     // called on widgets that are being destroyed without teardown.
     virtual void hoverWithinChanged(bool /*inside*/) {}
+    // Called by the window when the focused widget enters this widget's subtree (true: it is
+    // now this widget or a descendant, and was not before) or leaves it (false). On a focus
+    // change, the old focused widget and its ancestors that are not ancestors (or self) of the
+    // new one get false first, then the new one and its ancestors that were not ancestors of the
+    // old one get true; innermost first in both, O(depth). Removing a subtree that holds focus
+    // tells the whole old chain (innermost first) before the subtree is detached. As with
+    // hoverWithinChanged, a same-window moveTo that keeps focus inside the moved subtree does
+    // not call it, and it is not called on widgets being destroyed without teardown. It must
+    // run no user code and must not throw (it runs inside focus changes, setVisible, setEnabled
+    // and teardown).
+    virtual void focusWithinChanged(bool /*inside*/) {}
     // Whether Tab and Shift+Tab pass over this focusable widget. It still takes focus by click,
     // focus(), arrow keys and the D-pad (spatial navigation ignores it), and Tab moves on from
     // it as usual while it has focus. A Toolbar's ToolButtons skip Tab except its current item,
@@ -396,6 +407,9 @@ protected:
     // Whether a live pointer capture of this widget's window is held by this widget or a
     // descendant. O(captures * depth). Runs no user code.
     bool captureWithin() const;
+    // Whether e's pointer is captured by this widget or a descendant right now (live, not
+    // dropped). Runs no user code.
+    bool captureWithin(const PointerEvent& e) const;
     // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
     // False outside a context.
     bool removalPendingFor(const Widget& w) const;

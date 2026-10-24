@@ -13,6 +13,7 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/item_model.hpp"
+#include "widgetbox/item_selection.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
@@ -72,6 +73,9 @@ public:
 protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
+    // Focus leaving a row that kept its old content for focus (stale, or out of range) asks
+    // the view to bind or park it.
+    void focusWithinChanged(bool inside) override;
 
 private:
     friend class ItemView;
@@ -127,13 +131,90 @@ struct ItemDelegate {
 // rows the views are built for; past about 10^6 rows of 20 units positions lose sub-unit
 // precision (variable and very large row counts are out of scope).
 //
-// Model changes (the protected items* calls, made by a subclass's model handlers) only keep
-// books and ask for a layout; rows rebind in the next afterLayout(). The view is a single
-// focusable widget (one Tab stop) whatever its rows hold.
+// Model changes (the protected items* calls, made by a subclass's model handlers) keep books
+// and ask for a layout; rows rebind in the next afterLayout(). The view is a single focusable
+// widget (one Tab stop) whatever its rows hold.
+//
+// Selection and the current row (SelectionMode, default Single). selection() holds keys; the
+// current row is one row (or none) that the keyboard moves, and the anchor is where a Shift
+// range starts (the last row a plain or Primary click, a plain key move or setCurrent made
+// current). Primary is Ctrl, or Cmd with Context::appleModifiers().
+// - Mouse and pen: a Down on a row focuses the view and selects. Plain: that row only, except
+//   that a plain Down on a row of a multi-row selection keeps the selection until the release
+//   (then that row only). Primary toggles the row (Multi). Shift selects the range from the
+//   anchor (Multi; with Primary it is added). In Single mode every click selects its row only;
+//   in NoSelection mode clicks only move the current row. A secondary-button Down selects an
+//   unselected row (that row only) and keeps a selection holding it; the context menu opens
+//   after it (Widget::setContextMenu). A primary Down with clicks == 2 activates the row.
+// - Touch: a tap selects on its release, as a plain click; a pan (ScrollArea) selects nothing,
+//   and neither does the tap that stops a fling. A tap whose Down had clicks == 2 activates.
+// - Keys, while the view itself has focus: Up/Down (and the D-pad) move the current row (from
+//   no current row: the first), Home/End, PageUp/PageDown by max(1, floor(viewport / row
+//   height) - 1) rows; plain moves select the row, Shift extends from the anchor (Multi),
+//   Primary moves the current row only (Multi). Up/Down are consumed whenever the view has rows.
+//   Space selects the current row, Primary+Space toggles it (Multi), Primary+A selects every
+//   row (Multi). Enter and gamepad A emit activated for the current row. The Menu key and
+//   Shift+F10 open the context menu at the current row's bottom-left (clamped into the
+//   viewport); with no current row the view declines them (the window opens the menu below
+//   the view). Letters and digits without Ctrl, Alt or Super are type-ahead: keys typed within
+//   kTypeAheadSeconds form a prefix and the next row (wrapping) whose column-0 text starts with
+//   it, ASCII case-insensitively, becomes current and selected; repeating one letter cycles
+//   through its matches (it reads the model's text per row: O(rows) per key at worst). Every
+//   keyboard move reveals the current row. Other keys go to ScrollArea.
+// - Model changes: list keys (keysAreIndices) shift with inserts and removes, as do the current
+//   row and the anchor; removed keys leave the selection. A removed current row moves to the
+//   row now at its index, else the last row. A reset clears the selection and the current row.
+//
+// Signals, emitted from event handlers, the model's handlers or the setters (never from
+// layout): selectionChanged when selection() changed; currentChanged(current) when current()
+// changed or the current row was removed (not when it clears: read current()); activated(key)
+// on a double click, a double tap, Enter or gamepad A.
+//
+// Looks: selected rows have the Checked state; every row has the tag "inactive" while focus is
+// neither on the view nor inside it ("" otherwise); the current row draws the focus ring while
+// the view has focus and focus is visible.
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;
     static constexpr float kIconSize = 16;
+    static constexpr double kTypeAheadSeconds = 1.0;
+
+    // NoSelection clears the selection; Single keeps one key (the current row's when it is
+    // selected, else the first).
+    ItemView& setSelectionMode(SelectionMode mode);
+    SelectionMode selectionMode() const { return mode_; }
+    const ItemSelection& selection() const { return selection_; }
+    // Replaces the selection (ignored in NoSelection mode; Single keeps its first key). Keys
+    // are not checked against the model.
+    ItemView& setSelection(ItemSelection s);
+    ItemView& clearSelection();
+    bool isSelected(ItemKey key) const;
+    // The current row's key and index (none while there is no current row).
+    std::optional<ItemKey> current() const;
+    std::optional<std::size_t> currentIndex() const;
+    // Makes the row current and the anchor (no selection change, no scroll: see scrollToIndex).
+    // False when the key has no row.
+    bool setCurrent(ItemKey key);
+
+    // Connects fn to selectionChanged.
+    ItemView& onSelectionChanged(std::function<void()> fn) {
+        selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to currentChanged.
+    ItemView& onCurrentChanged(std::function<void(ItemKey)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to activated.
+    ItemView& onActivated(std::function<void(ItemKey)> fn) {
+        activated.connect(std::move(fn));
+        return *this;
+    }
+
+    Signal<> selectionChanged;
+    Signal<ItemKey> currentChanged;
+    Signal<ItemKey> activated;
 
     ~ItemView() override;
 
@@ -159,9 +240,26 @@ public:
 
     bool focusable() const override { return true; }
     void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
 
 protected:
     explicit ItemView(std::string_view itemType);
+
+    // True when a row's key is its index (lists): a Shift range is one add(first, last) and
+    // keys shift with inserts and removes. False (default): keys are stable ids, a range adds
+    // each row's key.
+    virtual bool keysAreIndices() const { return false; }
+    // A subclass's keys, offered first (the view has focus, key-down): the tree's Left/Right.
+    virtual bool handleItemKey(const KeyEvent& /*k*/) { return false; }
+    // A double click or double tap on a row. Default: emits activated(keyAt(index)).
+    virtual void itemDoubleClicked(std::size_t index);
+    // Called on the selecting event (a primary-button mouse or pen Down on a row, a touch
+    // tap's release),
+    // after the view took focus and before the selection changes. True skips the selection and
+    // the double-click activation (a tree's branch arrow). Default false.
+    virtual bool handleItemPress(std::size_t /*index*/, const PointerEvent& /*e*/) { return false; }
+    // The row's column-0 text, for type-ahead (user code: the model). Default "".
+    virtual std::string itemText(std::size_t /*index*/) { return {}; }
 
     virtual ItemKey keyAt(std::size_t index) const = 0;
     virtual std::optional<std::size_t> indexOfKey(ItemKey key) const = 0;
@@ -194,6 +292,8 @@ protected:
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }
     void afterLayout() override;
+    void focusChanged(bool gained) override;
+    void focusWithinChanged(bool inside) override;
 
 private:
     friend class ViewItem;
@@ -219,6 +319,51 @@ private:
     // Whether user code removed this view or changed the books since `gen`.
     bool interrupted(std::uint64_t gen) const;
     void forget(ViewItem& item);  // from ~ViewItem
+
+    // Selection and current-row helpers. The row looks of the bound items follow the books.
+    void syncRow(ViewItem& item) const;
+    void syncRows() const;
+    // Syncs the row looks, then, under a dispatch scope, emits selectionChanged when
+    // `selectionChanged_`, and currentChanged when current() differs from the key last announced
+    // (or `currentMoved`: the current row was removed).
+    void announce(bool selectionChanged_, bool currentMoved = false);
+    // Whether user code removed the view (or took it out of its window) since `win`.
+    bool gone(const Window* win) const;
+    // The selection as `rows` [a, b] (in either order), replacing or added.
+    void selectRows(std::size_t a, std::size_t b, bool add);
+    void selectOnly(std::size_t index);
+    // A keyboard move to `index`: current, then the selection by the modifiers; reveals it.
+    void moveCurrent(std::size_t index, bool shift, bool primary);
+    // Mouse, pen and touch selection on `index` (the selecting event).
+    void pointerSelect(std::size_t index, const PointerEvent& e);
+    bool handleItemPointer(const Event& e, const PointerEvent& p);
+    bool handleKeyDown(const KeyEvent& k);
+    bool typeAhead(char c);
+    bool primaryHeld(const Modifiers& m) const;
+    void activateCurrent();
+
+    SelectionMode mode_ = SelectionMode::Single;
+    ItemSelection selection_;
+    std::size_t cur_ = npos;  // the current row's index
+    std::size_t anchor_ = npos;
+    std::optional<ItemKey> announcedCurrent_;  // the key currentChanged last reported
+    bool focusWithin_ = false;
+    // A plain press on a row of a multi-row selection, applied at its release.
+    struct PendingPress {
+        PointerType type;
+        std::uint64_t id;
+        std::size_t index;
+    };
+    std::optional<PendingPress> pending_;
+    // A touch Down on a row, a tap if it is released without a pan.
+    struct TouchPress {
+        std::uint64_t id;
+        std::size_t index;
+        int clicks;
+    };
+    std::optional<TouchPress> touch_;
+    std::string typed_;
+    double typedAt_ = 0;
 
     std::string itemType_;
     std::vector<ViewItem*> pool_;  // every item, bound or parked
