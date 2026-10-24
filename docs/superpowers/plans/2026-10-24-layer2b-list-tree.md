@@ -301,7 +301,7 @@ The core test glob picks up new test files. New core sources go into `WIDGETBOX_
 - Produces (item_view.hpp, `ItemView`):
   - `ItemView& setSelectionMode(SelectionMode)`, `SelectionMode selectionMode() const`, `const ItemSelection& selection() const`, `ItemView& setSelection(ItemSelection)`, `ItemView& clearSelection()`, `bool isSelected(ItemKey) const`.
   - `std::optional<ItemKey> current() const`, `bool setCurrent(ItemKey)` (false when the key has no row), `std::optional<std::size_t> currentIndex() const`.
-  - `Signal<> selectionChanged; Signal<ItemKey> currentChanged; Signal<ItemKey> activated;` with `onSelectionChanged`, `onCurrentChanged`, `onActivated` (ListView re-declares them).
+  - `Signal<> selectionChanged; Signal<std::optional<ItemKey>> currentChanged; Signal<ItemKey> activated;` with `onSelectionChanged`, `onCurrentChanged`, `onActivated` (ListView re-declares them).
   - `static constexpr double kTypeAheadSeconds = 1.0;`
   - Protected: `virtual bool keysAreIndices() const` (true for lists: a Shift range is one `add(first, last)`), `virtual bool handleItemKey(const KeyEvent&)` (subclass keys first: the tree's Left/Right, the grid's 2D moves), `virtual void itemDoubleClicked(std::size_t index)` (default emits `activated`), `virtual bool handleItemPress(std::size_t index, const PointerEvent& e)` (default false; called on the selecting event, a mouse or pen Down or a touch tap's Up, before selection; true skips selection and double-click activation: the tree's branch arrow, P16).
   - Produces (widget.hpp, protected): `virtual void focusWithinChanged(bool inside)`, called by the window's focus change on the old focus's ancestors that lose it and the new focus's ancestors that gain it (innermost first, O(depth)), under `hoverWithinChanged`'s rules (no user code, no throw). The view uses it for the `inactive` tag (P14).
@@ -444,3 +444,4 @@ Preflight rulings (`.superpowers/sdd/2026-10-24-layer2b-list-tree/preflight.md`)
 - P21: `ItemView::afterLayout` chains to `ScrollArea::afterLayout` (Task 7).
 
 - Controller ruling (Task 6): `SelectionMode::None` renamed `NoSelection` — X11 defines a `None` macro and the project convention (draw.hpp `Invalid`, widgets.hpp) is to avoid the name rather than push_macro it.
+- Controller ruling (Task 8): `currentChanged` is `Signal<std::optional<ItemKey>>`, emitting nullopt when the current row goes from some to none (reset, last row removed, model cleared); TreeView and 2b-2 TableView forward it as such.

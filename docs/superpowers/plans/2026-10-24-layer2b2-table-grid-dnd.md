@@ -330,3 +330,4 @@ README.md, docs/guides/theming.md, docs/superpowers/notes/2026-10-21-layer1a-fol
 None yet. Preflight rulings (`.superpowers/sdd/2026-10-24-layer2b2-table-grid-dnd/preflight.md`) and final-review fixes are recorded here as they are applied, in the 2a plans' form ("P1: what changed (where)").
 
 - Controller ruling (2b-1 Task 6): enumerators named `None` collide with the X11 `None` macro (tests/core/test_hostile_macros.cpp); renamed `SortOrder::Unsorted` and `DropAction::Ignore`, following draw.hpp's `Invalid`.
+- Controller ruling (2b-1 Task 8): forwarded `onCurrentChanged` takes `std::optional<ItemKey>` (nullopt when there is no current row).
