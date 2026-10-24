@@ -183,6 +183,7 @@ bool ScrollArea::userScroll(Vec2 v) {
     stopFling();
     clearRequest();
     pendingOffset_.reset();
+    userScrolled();
     return applyOffset(v);
 }
 

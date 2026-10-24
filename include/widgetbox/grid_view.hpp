@@ -50,12 +50,13 @@ class Context;
 // without a drag clears the selection. While the pointer is within
 // ScrollArea::kAutoScrollMargin of the viewport's top or bottom edge (or past it), a 1/60 s
 // Context timer scrolls toward it (ScrollArea::autoScroll, integrating over the real elapsed
-// Context::time()), extending the marquee, and keeps scrolling while the pointer is held still
-// there, until the content's end. The release or a Cancel ends it, keeping the selection;
-// Escape (key-down, not a repeat, while the view has focus) cancels it, restoring the
-// selection the press found; so do the loss of
-// the pointer capture (hiding, disabling, removal), which also cancels the timer. Touch never
-// draws a marquee: it pans, as in any item view.
+// Context::time(), at most 0.1 s per step, so a stalled frame does not jump), extending the
+// marquee, and keeps scrolling while the pointer is held still there, until the content's end.
+// The release, a Cancel or the loss of the pointer capture (hiding, disabling, removal) end it,
+// keeping the selection as it is, and cancel the timer; Escape (key-down, not a repeat, while
+// the view has focus) cancels it, restoring the selection the press found. One marquee at a
+// time: while one runs, other pointers' presses on empty space do not start one (they act as
+// in any item view). Touch never draws a marquee: it pans, as in any item view.
 class GridView : public ItemView {
 public:
     GridView();
@@ -75,7 +76,9 @@ public:
     // has no effect on a grid.)
     GridView& setCellSpacing(float s);
     float cellSpacing() const { return gap_; }
-    // The column count as of the last layout (1 before it).
+    // The column count as of the last layout (1 before it): from the viewport's width, the same
+    // width the cells are placed in (the scrollbars are drawn over the content, never beside it,
+    // and with horizontal scrolling the content stays as wide as the viewport).
     std::size_t columns() const { return cols_; }
     // The marquee being dragged, in window layout units at the current offset (normalised: a
     // non-negative size), or none.
@@ -175,6 +178,7 @@ private:
     float gap_ = 8;
     Insets pad_{};  // the style's padding, as of the last measure or arrange
     std::size_t cols_ = 1;
+    float width_ = 0;  // the viewport width of the last arrange, for a measure along an infinite width
     // The geometry of the last arrange, to keep the first visible row across a reflow.
     bool laidOut_ = false;
     std::size_t lastCols_ = 1;

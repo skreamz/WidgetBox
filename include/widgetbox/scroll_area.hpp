@@ -189,6 +189,11 @@ protected:
     // applies (clamped there against the content it measures), as a setScrollOffset request
     // would, but placing nothing now. A scrollToChild request still wins inside the arrange.
     void setArrangeOffset(Vec2 offset);
+    // Called by every user scroll (wheel, keys, a touch pan, a thumb drag or track click, a
+    // reveal, autoScroll) as it drops this area's pending requests, before the offset moves: a
+    // subclass drops its own pending scroll requests (an item view's scrollToIndex). It must run
+    // no user code.
+    virtual void userScrolled() {}
 
 private:
     struct Bar {

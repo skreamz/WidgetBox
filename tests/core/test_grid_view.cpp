@@ -460,3 +460,133 @@ TEST_CASE("GridView fluent helpers return the grid") {
     ctx.update(0);
     CHECK(g.columns() == 5);  // (400 - 16 + 4) / 68
 }
+
+TEST_CASE("the columns follow the viewport width when the grid also scrolls horizontally") {
+    Fixture f;
+    f.grid.setDirections(true, true);
+    f.ctx.update(0);
+    CHECK(f.grid.columns() == 3);
+    CHECK(f.grid.contentSize().w == doctest::Approx(400));
+    CHECK(f.grid.contentSize().h == doctest::Approx(8 + 334 * 120 - 8 + 8));
+    const wb::Rect r = f.grid.itemRect(4);
+    CHECK(r.x == doctest::Approx(8 + 104));
+    CHECK(r.y == doctest::Approx(8 + 120));
+    // The measure (an infinite width) agrees with the arrange.
+    CHECK(f.grid.measure({400, 300}).h == doctest::Approx(300));
+    f.win.resize({300, 300});
+    f.ctx.update(0);
+    CHECK(f.grid.columns() == 2);
+    CHECK(f.grid.contentSize().h == doctest::Approx(8 + 500 * 120 - 8 + 8));
+    CHECK(f.grid.scrollOffset().x == 0);
+}
+
+TEST_CASE("a user scroll drops a pending scrollToIndex") {
+    SUBCASE("autoScroll") {
+        Fixture f;
+        f.grid.scrollToIndex(600);
+        CHECK(f.grid.autoScroll({200, 299}, 0.1f));  // past the bottom margin: +120 * (23 / 24)
+        f.ctx.update(0);
+        CHECK(f.grid.scrollOffset().y == doctest::Approx(115));
+    }
+    SUBCASE("the wheel") {
+        Fixture f;
+        f.grid.scrollToIndex(600);
+        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{200, 150}, {0, -1}});
+        f.ctx.update(0);
+        CHECK(f.grid.scrollOffset().y == doctest::Approx(wb::ScrollArea::kWheelStep));
+    }
+    SUBCASE("without one the reveal applies") {
+        Fixture f;
+        f.grid.scrollToIndex(600);
+        f.ctx.update(0);
+        CHECK(f.grid.scrollOffset().y > 1000);
+    }
+}
+
+TEST_CASE("an auto-scroll step integrates at most 0.1 s after a stalled frame") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.ptr(PointerAction::Down, {350, 20});
+    f.ptr(PointerAction::Move, {150, 320});  // past the edge: 1200 units/s
+    f.ctx.update(2.0);
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(120));
+    f.ctx.update(1.0 / 60);
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(140));
+    f.ptr(PointerAction::Up, {150, 320});
+}
+
+TEST_CASE("a second pointer does not start or end a running marquee") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.ptr(PointerAction::Down, {350, 20});
+    f.ptr(PointerAction::Move, {150, 100});
+    REQUIRE(f.grid.marquee());
+    const wb::Rect r = *f.grid.marquee();
+    // A pen pressing empty space elsewhere.
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Pen, {350, 250}, 0, 7});
+    f.ctx.update(0);
+    REQUIRE(f.grid.marquee());
+    CHECK(*f.grid.marquee() == r);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Pen, {350, 250}, 0, 7});
+    f.ctx.update(0);
+    // The mouse still drives it.
+    f.ptr(PointerAction::Move, {150, 200});
+    REQUIRE(f.grid.marquee());
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2, 4, 5});
+    f.ptr(PointerAction::Up, {150, 200});
+    CHECK_FALSE(f.grid.marquee());
+}
+
+TEST_CASE("PageDown into a partial last row keeps the column or goes to the last cell") {
+    Fixture f(20);  // the last grid row holds 18 and 19
+    f.grid.focus();
+    REQUIRE(f.grid.setCurrent(12));
+    f.key(wb::Key::PageDown);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{18});
+    REQUIRE(f.grid.setCurrent(13));
+    f.key(wb::Key::PageDown);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{19});
+    REQUIRE(f.grid.setCurrent(14));
+    f.key(wb::Key::PageDown);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{19});
+}
+
+TEST_CASE("setCellSize without a current cell keeps the first visible row at the top") {
+    Fixture f;
+    f.grid.setScrollOffset({0, 8 + 10 * 120});  // cell 30 starts the first visible row
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.grid.currentIndex());
+    f.grid.setCellSize({150, 150});
+    f.ctx.update(0);
+    CHECK(f.grid.columns() == 2);
+    CHECK(f.grid.scrollOffset().y == doctest::Approx(8 + 15 * 158));
+    CHECK(f.grid.itemRect(30).y == doctest::Approx(f.grid.bounds().y));
+}
+
+TEST_CASE("a pointer Cancel ends a marquee and keeps its selection") {
+    Fixture f;
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.ptr(PointerAction::Down, {350, 20});
+    f.ptr(PointerAction::Move, {150, 320});
+    CHECK(f.ctx.timeUntilNextTimer());
+    f.ptr(PointerAction::Cancel, {150, 320});
+    CHECK_FALSE(f.grid.marquee());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{1, 2, 4, 5, 7, 8});
+}
+
+TEST_CASE("a press on empty space in Single mode draws no marquee") {
+    Fixture f;
+    REQUIRE(f.grid.selectionMode() == wb::SelectionMode::Single);
+    f.grid.setSelection([] {
+        wb::ItemSelection s;
+        s.add(5, 5);
+        return s;
+    }());
+    f.ptr(PointerAction::Down, {350, 20});
+    CHECK_FALSE(f.grid.marquee());
+    f.ptr(PointerAction::Move, {150, 200});
+    CHECK_FALSE(f.grid.marquee());
+    f.ptr(PointerAction::Up, {150, 200});
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{5});
+}

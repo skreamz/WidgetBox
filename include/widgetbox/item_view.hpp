@@ -294,7 +294,8 @@ public:
     // The row under a window point inside the viewport, as of the last layout.
     std::optional<std::size_t> indexAt(Vec2 windowPoint) const;
     // Reveals the row (the least scroll) at the next layout. A reorder before then (a sort)
-    // reveals the same row's data at its new index.
+    // reveals the same row's data at its new index; a user scroll before then (wheel, keys, a
+    // pan, ScrollArea::autoScroll) drops the request.
     ItemView& scrollToIndex(std::size_t index);
     // The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
@@ -398,6 +399,8 @@ protected:
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }
+    // A user scroll (wheel, keys, a pan, autoScroll) drops a pending scrollToIndex.
+    void userScrolled() override { reveal_.reset(); }
     void afterLayout() override;
     void focusChanged(bool gained) override;
     void focusWithinChanged(bool inside) override;

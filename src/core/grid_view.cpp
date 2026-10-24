@@ -14,6 +14,7 @@ namespace {
 
 constexpr std::array<std::string_view, 2> kParts{"thumb", "marquee"};
 constexpr double kAutoScrollFrame = 1.0 / 60;
+constexpr double kMaxAutoScrollStep = 0.1;  // seconds one auto-scroll step integrates at most
 constexpr std::size_t kMaxColumns = std::size_t{1} << 20;
 
 float finitePositiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
@@ -164,11 +165,15 @@ std::pair<std::size_t, std::size_t> GridView::visibleRange(Rect contentBox, Rect
 
 Size GridView::measureContent(Size available) {
     pad_ = cleanInsets(style().padding);
+    // Columns come from the viewport's width: with horizontal scrolling the measure is asked
+    // along an infinite width, so the last arrange's viewport width (else the bounds') is used.
+    if (!std::isfinite(available.w)) available.w = width_ > 0 ? width_ : finitePositiveOr0(bounds().w);
     return ItemView::measureContent(available);
 }
 
 void GridView::arrange(Rect r) {
     pad_ = cleanInsets(style().padding);
+    width_ = finitePositiveOr0(r.w);
     const std::size_t cols = columnsFor(r.w);
     const float st = stride();
     // A reflow keeps the first visible cell's grid row at the top, at the same fraction of a
@@ -269,6 +274,7 @@ bool GridView::handleMarquee(const PointerEvent& p) {
     switch (p.action) {
     case PointerAction::Down: {
         if (mine) return true;  // a chorded button joins the marquee's press
+        if (marquee_) return false;  // one marquee at a time: another pointer presses as usual
         if (p.button != 0 || selectionMode() != SelectionMode::Multi || !bounds().contains(p.pos) ||
             claimsPointerAt(p.pos, p.type) || indexAt(p.pos))
             return false;
@@ -279,7 +285,6 @@ bool GridView::handleMarquee(const PointerEvent& p) {
             if (window() != win || removalPendingFor(*this)) return true;
         }
         if (!capturePointer(p)) return false;
-        endMarquee();  // another pointer's
         marquee_ = Marquee{p.type, p.pointerId, p.pos - contentOrigin(), p.pos,
                            primaryOf(context(), p.mods) ? selection() : ItemSelection{}, selection()};
         invalidatePaint();
@@ -407,7 +412,7 @@ void GridView::autoScrollStep() {
         return;
     }
     const double now = ctx->time();
-    const double dt = std::max(0.0, now - lastStep_);
+    const double dt = std::clamp(now - lastStep_, 0.0, kMaxAutoScrollStep);
     lastStep_ = now;
     // At the content's end (or once the pointer left the edges) the steps stop; the next Move
     // near an edge starts them again.
