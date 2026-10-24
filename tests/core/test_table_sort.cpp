@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -254,8 +255,24 @@ TEST_CASE("rows inserted while sorted land in sorted position") {
     f.table.body().setSelection(one(3));  // file2
     f.table.body().setCurrent(3);
     f.ctx.update(0);
+    int selChanged = 0, curChanged = 0;
+    f.table.onSelectionChanged([&] { ++selChanged; });
+    f.table.onCurrentChanged([&](std::optional<wb::ItemKey>) { ++curChanged; });
+    // Rows after the selected key: it does not shift, so no signal, though its index moves.
+    f.model->insert(5, {"aaa"});
+    f.ctx.update(0);
+    CHECK(f.table.body().currentIndex() == std::optional<std::size_t>{3});  // aaa Apple banana file2
+    CHECK(selChanged == 0);
+    CHECK(curChanged == 0);
+    f.model->erase(5, 1);
+    f.ctx.update(0);
+    CHECK(selChanged == 0);
+    CHECK(curChanged == 0);
+    // Rows before it: the selected and current key shift, announced once each.
     f.model->insert(0, {"aardvark", "file3"});
     f.ctx.update(0);
+    CHECK(selChanged == 1);
+    CHECK(curChanged == 1);
     CHECK(f.table.body().count() == 7);
     CHECK(f.sortedByName());
     CHECK(f.order() == std::vector<wb::ItemKey>{0, 3, 6, 5, 1, 4, 2});
@@ -271,24 +288,40 @@ TEST_CASE("rows inserted while sorted land in sorted position") {
 
 TEST_CASE("rows removed while sorted leave the order intact") {
     Fixture f;
-    f.table.setSort(1, SortOrder::Descending);
-    f.table.body().setSelection(one(4));  // banana
-    f.table.body().setCurrent(4);
+    f.table.setSort(1, SortOrder::Descending);  // pear file10 file2 banana Apple
+    f.table.body().setSelection(one(1));         // Apple
+    f.table.body().setCurrent(1);
     f.ctx.update(0);
-    f.model->erase(0, 2);  // pear, Apple
+    int selChanged = 0, curChanged = 0;
+    f.table.onSelectionChanged([&] { ++selChanged; });
+    f.table.onCurrentChanged([&](std::optional<wb::ItemKey>) { ++curChanged; });
+    // Rows after the selected key: no shift, no signal.
+    f.model->erase(3, 2);  // file2, banana
     f.ctx.update(0);
-    CHECK(f.table.body().count() == 3);
-    CHECK(f.order() == std::vector<wb::ItemKey>{0, 1, 2});  // file10 file2 banana
-    CHECK(f.table.body().isSelected(2));
-    CHECK(f.table.current() == std::optional<wb::ItemKey>{2});
+    CHECK(f.order() == std::vector<wb::ItemKey>{0, 2, 1});  // pear file10 Apple
+    CHECK(f.table.body().currentIndex() == std::optional<std::size_t>{2});
+    CHECK(selChanged == 0);
+    CHECK(curChanged == 0);
+    // A row before it: the key shifts, announced once each.
+    f.model->erase(0, 1);  // pear
+    f.ctx.update(0);
+    CHECK(selChanged == 1);
+    CHECK(curChanged == 1);
+    CHECK(f.table.body().count() == 2);
+    CHECK(f.order() == std::vector<wb::ItemKey>{1, 0});  // file10 Apple
+    CHECK(f.table.body().isSelected(0));
+    CHECK_FALSE(f.table.body().isSelected(1));
+    CHECK(f.table.current() == std::optional<wb::ItemKey>{0});
     // A changed row moves to its sorted place.
-    f.model->names[2] = "zebra";
-    f.model->rowsChanged.emit(2, 1);
+    f.model->names[0] = "zebra";
+    f.model->rowsChanged.emit(0, 1);
     f.ctx.update(0);
-    CHECK(f.order() == std::vector<wb::ItemKey>{2, 0, 1});
+    CHECK(f.order() == std::vector<wb::ItemKey>{0, 1});
     CHECK(f.table.body().currentIndex() == std::optional<std::size_t>{0});
     REQUIRE(f.table.body().itemAt(0));
     CHECK(f.table.body().itemAt(0)->cells()[1].text == "zebra");
+    CHECK(selChanged == 1);
+    CHECK(curChanged == 1);
 }
 
 TEST_CASE("SortOrder Unsorted restores model order") {
@@ -311,6 +344,141 @@ TEST_CASE("SortOrder Unsorted restores model order") {
     // Out of range: ignored.
     f.table.setSort(7, SortOrder::Ascending);
     CHECK_FALSE(f.table.sortColumn());
+    CHECK(sorts.size() == 2);
+    // Unsorted names the column that was sorted, whatever column is passed (even out of range).
+    f.table.setSort(1, SortOrder::Descending);
+    f.table.setSort(0, SortOrder::Unsorted);
+    CHECK(f.order() == std::vector<wb::ItemKey>{0, 1, 2, 3, 4});
+    f.table.setSort(1, SortOrder::Ascending);
+    f.table.setSort(9, SortOrder::Unsorted);
+    CHECK_FALSE(f.table.sortColumn());
+    CHECK(sorts == std::vector<std::pair<std::size_t, SortOrder>>{
+                       {1, SortOrder::Ascending}, {1, SortOrder::Unsorted}, {1, SortOrder::Descending},
+                       {1, SortOrder::Unsorted}, {1, SortOrder::Ascending}, {1, SortOrder::Unsorted}});
+}
+
+TEST_CASE("setColumns drops a sort and announces the column that was sorted") {
+    Fixture f;
+    std::vector<std::pair<std::size_t, SortOrder>> sorts;
+    f.table.onSortChanged([&](std::size_t c, SortOrder o) { sorts.emplace_back(c, o); });
+    f.table.setColumns({col("Row", 100), col("Name", 120)});  // nothing sorted: no signal
+    CHECK(sorts.empty());
+    f.table.setSort(1, SortOrder::Descending);
+    f.table.moveColumn(1, 0);  // the sorted column is now at 0
+    f.table.setColumns({col("Row", 100), col("Name", 120)});
+    CHECK_FALSE(f.table.sortColumn());
+    CHECK(f.table.sortOrder() == SortOrder::Unsorted);
+    CHECK(f.order() == std::vector<wb::ItemKey>{0, 1, 2, 3, 4});
+    CHECK(sorts == std::vector<std::pair<std::size_t, SortOrder>>{{1, SortOrder::Descending}, {0, SortOrder::Unsorted}});
+}
+
+TEST_CASE("ties keep model order in both directions") {
+    SUBCASE("natural order") {
+        Fixture f({"b", "a", "b", "a", "b"});
+        f.table.setSort(1, SortOrder::Ascending);
+        CHECK(f.order() == std::vector<wb::ItemKey>{1, 3, 0, 2, 4});
+        f.table.setSort(1, SortOrder::Descending);
+        CHECK(f.order() == std::vector<wb::ItemKey>{0, 2, 4, 1, 3});
+    }
+    SUBCASE("a comparator") {
+        Fixture f;
+        auto cols = std::vector<TableColumn>{col("Row", 100), col("Name", 120)};
+        cols[1].less = [](std::size_t a, std::size_t b) { return a % 2 < b % 2; };
+        f.table.setColumns(cols);
+        f.table.setSort(1, SortOrder::Ascending);
+        CHECK(f.order() == std::vector<wb::ItemKey>{0, 2, 4, 1, 3});
+        f.table.setSort(1, SortOrder::Descending);
+        CHECK(f.order() == std::vector<wb::ItemKey>{1, 3, 0, 2, 4});
+    }
+}
+
+TEST_CASE("a model change from inside the sort's user code discards the stale result") {
+    SUBCASE("from text") {
+        Fixture f;
+        std::vector<std::pair<std::size_t, SortOrder>> sorts;
+        f.table.onSortChanged([&](std::size_t c, SortOrder o) { sorts.emplace_back(c, o); });
+        // A model whose first column-1 read during the sort inserts a row before the others.
+        struct Reentrant : NamesModel {
+            mutable std::function<void()> onRead;
+            using NamesModel::NamesModel;
+            std::string text(std::size_t row, std::size_t column) const override {
+                if (column == 1 && onRead) std::exchange(onRead, nullptr)();
+                return NamesModel::text(row, column);
+            }
+        };
+        auto m = std::make_shared<Reentrant>(fruit());
+        f.table.setModel(m);
+        f.ctx.update(0);
+        m->onRead = [raw = m.get()] { raw->insert(0, {"aardvark"}); };
+        f.table.setSort(1, SortOrder::Ascending);
+        f.ctx.update(0);
+        CHECK(f.table.body().count() == 6);
+        CHECK(f.order() == std::vector<wb::ItemKey>{0, 2, 5, 4, 3, 1});  // aardvark Apple banana file2 file10 pear
+        REQUIRE(f.table.body().itemAt(0));
+        CHECK(f.table.body().itemAt(0)->cells()[1].text == "aardvark");
+        CHECK(sorts == std::vector<std::pair<std::size_t, SortOrder>>{{1, SortOrder::Ascending}});
+    }
+    SUBCASE("from a comparator") {
+        Fixture f;
+        bool armed = true;
+        NamesModel* model = f.model.get();
+        auto cols = std::vector<TableColumn>{col("Row", 100), col("Name", 120)};
+        cols[1].less = [&armed, model](std::size_t a, std::size_t b) {
+            if (armed) {
+                armed = false;
+                model->erase(0, 2);  // pear, Apple
+            }
+            return a > b;
+        };
+        f.table.setColumns(cols);
+        f.table.setSort(1, SortOrder::Ascending);
+        f.ctx.update(0);
+        CHECK(f.table.body().count() == 3);
+        CHECK(f.order() == std::vector<wb::ItemKey>{2, 1, 0});
+        REQUIRE(f.table.body().itemAt(0));
+        CHECK(f.table.body().itemAt(0)->cells()[1].text == "banana");
+    }
+}
+
+TEST_CASE("a sort changed by the sort's own user code announces only that change") {
+    Fixture f;
+    std::vector<std::pair<std::size_t, SortOrder>> sorts;
+    f.table.onSortChanged([&](std::size_t c, SortOrder o) { sorts.emplace_back(c, o); });
+    TableView* t = &f.table;
+    bool armed = true;
+    auto cols = std::vector<TableColumn>{col("Row", 100), col("Name", 120)};
+    cols[1].less = [&armed, t](std::size_t a, std::size_t b) {
+        if (armed) {
+            armed = false;
+            t->setSort(1, SortOrder::Unsorted);
+        }
+        return a > b;
+    };
+    f.table.setColumns(cols);
+    f.table.setSort(1, SortOrder::Ascending);
+    f.ctx.update(0);
+    CHECK_FALSE(f.table.sortColumn());
+    CHECK(f.order() == std::vector<wb::ItemKey>{0, 1, 2, 3, 4});
+    CHECK(sorts == std::vector<std::pair<std::size_t, SortOrder>>{{1, SortOrder::Unsorted}});
+}
+
+TEST_CASE("removing the table from the model's text during a top-level setSort is safe") {
+    Fixture f;
+    struct Remover : NamesModel {
+        mutable TableView* table = nullptr;
+        using NamesModel::NamesModel;
+        std::string text(std::size_t row, std::size_t column) const override {
+            if (column == 1 && table) std::exchange(table, nullptr)->remove();
+            return NamesModel::text(row, column);
+        }
+    };
+    auto m = std::make_shared<Remover>(fruit());
+    f.table.setModel(m);
+    f.ctx.update(0);
+    m->table = &f.table;
+    f.table.setSort(1, SortOrder::Ascending);  // not inside a dispatch
+    f.ctx.update(0);
+    CHECK(f.win.root().children().empty());
 }
 
 TEST_CASE("an unsortable column ignores clicks") {
@@ -373,6 +541,36 @@ TEST_CASE("dragging a section past its neighbour moves the column") {
     f.clickSection(0);
     CHECK(sorts == 1);
     CHECK(moves.size() == 2);
+}
+
+TEST_CASE("a drag past no visible section moves nothing, hidden columns aside") {
+    Fixture f;
+    auto cols = std::vector<TableColumn>{col("Row", 100), col("Hidden", 50), col("Name", 120)};
+    cols[1].visible = false;
+    f.table.setColumns(cols);
+    f.ctx.update(0);
+    std::vector<std::pair<std::size_t, std::size_t>> moves;
+    f.table.onColumnMoved([&](std::size_t a, std::size_t b) { moves.emplace_back(a, b); });
+    const float y = f.headerY();
+    // Right by 10: Name's centre (160) not passed.
+    f.pointer(PointerAction::Down, {50, y});
+    f.pointer(PointerAction::Move, {60, y});
+    f.pointer(PointerAction::Up, {60, y});
+    CHECK(moves.empty());
+    // Name left by 10: Row's centre (50) not passed.
+    f.pointer(PointerAction::Down, {160, y});
+    f.pointer(PointerAction::Move, {150, y});
+    f.pointer(PointerAction::Up, {150, y});
+    CHECK(moves.empty());
+    CHECK(f.table.column(0).title == "Row");
+    CHECK(f.table.column(2).title == "Name");
+    // Past Name: Row lands after it.
+    f.pointer(PointerAction::Down, {50, y});
+    f.pointer(PointerAction::Move, {200, y});
+    f.pointer(PointerAction::Up, {200, y});
+    CHECK(moves == std::vector<std::pair<std::size_t, std::size_t>>{{0, 2}});
+    CHECK(f.table.column(2).title == "Row");
+    CHECK(f.table.header().sectionRect(2).x > f.table.header().sectionRect(1).x);
 }
 
 TEST_CASE("a quick touch swipe on the header never drags a column and a tap still sorts") {

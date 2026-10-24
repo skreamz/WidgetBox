@@ -125,6 +125,10 @@ void TableBody::modelReset() {
 }
 
 void TableBody::sortRows() {
+    // Removals user code below asks for wait until the permutation is applied (function scope:
+    // a top-level call flushes them only after the last use of this).
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     const std::uint64_t gen = ++modelGen_;
     const std::size_t n = rows_;
     const TableView& t = *table_;
@@ -141,9 +145,6 @@ void TableBody::sortRows() {
     std::vector<std::size_t> order(n);
     for (std::size_t i = 0; i < n; ++i) order[i] = i;
     {
-        // Removals user code asks for wait until the sort is applied.
-        std::optional<Context::DispatchGuard> guard;
-        if (Context* c = context()) guard.emplace(*c);
         if (less) {
             if (descending)
                 std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return less(b, a); });
@@ -361,7 +362,8 @@ void TableView::normalize(TableColumn& c, std::size_t index) const {
 
 TableView& TableView::setColumns(std::vector<TableColumn> columns) {
     body_->dropCellWidgets();
-    // The sorted column goes with the others: model order, no signal.
+    // The sorted column goes with the others: model order, announced last.
+    const std::size_t wasSorted = sortOrder_ != SortOrder::Unsorted ? indexOfId(sortId_) : npos;
     if (sortOrder_ != SortOrder::Unsorted) {
         sortId_ = 0;
         sortOrder_ = SortOrder::Unsorted;
@@ -374,6 +376,11 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
         ids_.push_back(nextId_++);
     }
     structureChanged();
+    if (wasSorted != npos) {
+        std::optional<Context::DispatchGuard> guard;
+        if (Context* c = context()) guard.emplace(*c);
+        sortChanged.emit(wasSorted, SortOrder::Unsorted);
+    }
     return *this;
 }
 
@@ -461,24 +468,39 @@ TableView& TableView::fitColumn(std::size_t index) {
 }
 
 TableView& TableView::setSort(std::size_t column, SortOrder order) {
-    if (column >= columns_.size()) return *this;
     if (order == SortOrder::Unsorted) {
-        if (sortOrder_ == SortOrder::Unsorted) return *this;
-        sortId_ = 0;
-        sortOrder_ = SortOrder::Unsorted;
-        body_->unsortRows();
-    } else {
-        if (sortOrder_ == order && sortId_ == ids_[column]) return *this;
-        sortId_ = ids_[column];
-        sortOrder_ = order;
-        body_->sorted_ = true;
-        body_->sortRows();  // user code: the model or the comparator
+        dropSort();
+        return *this;
     }
-    header_->invalidatePaint();
+    if (column >= columns_.size()) return *this;
+    if (sortOrder_ == order && sortId_ == ids_[column]) return *this;
+    // Removals user code asks for (the model, the comparator, the handlers) wait until the end.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    sortChanged.emit(column, order);
+    const std::uint64_t id = ids_[column];
+    sortId_ = id;
+    sortOrder_ = order;
+    body_->sorted_ = true;
+    body_->sortRows();  // user code: the model or the comparator
+    header_->invalidatePaint();
+    // User code inside the sort that changed the sort itself announced its own change.
+    if (sortId_ != id || sortOrder_ != order) return *this;
+    const std::size_t now = indexOfId(id);  // the column may have moved meanwhile
+    if (now != npos) sortChanged.emit(now, order);
     return *this;
+}
+
+void TableView::dropSort() {
+    if (sortOrder_ == SortOrder::Unsorted) return;
+    const std::size_t was = indexOfId(sortId_);
+    sortId_ = 0;
+    sortOrder_ = SortOrder::Unsorted;
+    body_->unsortRows();
+    header_->invalidatePaint();
+    if (was == npos) return;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    sortChanged.emit(was, SortOrder::Unsorted);
 }
 
 std::optional<std::size_t> TableView::sortColumn() const {

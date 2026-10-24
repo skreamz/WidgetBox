@@ -127,22 +127,24 @@ void TableHeader::endResize() {
 }
 
 std::size_t TableHeader::dropIndex(std::size_t from, float dx) const {
-    const TableView& t = *table_;
+    const std::vector<std::size_t>& vis = table_->visible_;
     const Rect r = sectionRect(from);
-    if (!(r.w > 0) || !std::isfinite(dx)) return from;
+    const auto at = std::find(vis.begin(), vis.end(), from);
+    if (!(r.w > 0) || !std::isfinite(dx) || at == vis.end()) return from;
     const float centre = r.x + r.w * 0.5f + dx;
-    // The other visible sections whose centres the dragged one passed.
-    std::size_t before = npos, after = npos;  // the first section right of the centre, the last left
-    for (std::size_t i : t.visible_) {
-        if (i == from) continue;
+    auto mid = [&](std::size_t i) {
         const Rect o = sectionRect(i);
-        if (o.x + o.w * 0.5f < centre) after = i;
-        else if (before == npos) before = i;
-    }
-    // Before `before`, else after `after` (moveColumn's `to` counts after `from` left).
-    if (before != npos) return before > from ? before - 1 : before;
-    if (after != npos) return after > from ? after : after + 1;
-    return from;
+        return o.x + o.w * 0.5f;
+    };
+    // The last visible section whose centre the dragged one passed, on either side; hidden
+    // columns never count, so a drag that passed no visible section moves nothing.
+    std::size_t passed = from;
+    for (auto it = at + 1; it != vis.end() && mid(*it) < centre; ++it) passed = *it;
+    if (passed == from)
+        for (auto it = std::make_reverse_iterator(at); it != vis.rend() && mid(*it) > centre; ++it) passed = *it;
+    // moveColumn(from, passed) lands right after a section passed rightwards, right before one
+    // passed leftwards.
+    return passed;
 }
 
 void TableHeader::captureDropped(PointerType type, std::uint64_t pointerId) {

@@ -298,13 +298,15 @@ private:
 // neither selectionChanged nor currentChanged and keeps the scroll offset. While sorted, every
 // model change sorts again in full (O(n log n)): inserted rows land in sorted position, and a
 // reset keeps the sort column (the new rows are sorted). The sort follows its column through
-// moves and hides; setColumns drops it (model order, no signal). Sorting runs in handlers and
-// setSort, never in layout.
+// moves and hides; setColumns drops it (model order; sortChanged(the old index, Unsorted)).
+// Sorting runs in handlers and setSort, never in layout.
 //
 // Signals, emitted from handlers and setters (never from layout): columnResized(column) when a
 // column's width changed by setColumnWidth, fitColumn, or a header resize (once, at its
 // release); columnMoved(from, to) by moveColumn or a header section drag (at its release);
-// sortChanged(column, order) by setSort or a header click, after the rows were sorted. The
+// sortChanged(column, order) by setSort, setColumns or a header click, after the rows were
+// sorted, with the sorted column's display index as it is then (Unsorted: the column that was
+// sorted). The
 // selection API is the body's (body() gives the rest of ItemView).
 class TableView : public Widget {
 public:
@@ -336,7 +338,11 @@ public:
     bool stretchLastColumn() const { return stretch_; }
 
     // Sorts by column `column` (a display index) in `order`; Unsorted restores model order.
-    // Out of range, or no change: ignored. Emits sortChanged(column, order) after sorting.
+    // Out of range, or no change: ignored. Emits sortChanged(column, order) after sorting (the
+    // column's index then); when user code run by the sort (the model's text, the comparator)
+    // changed the sort itself, that change is the one announced and this call emits nothing.
+    // Unsorted (any column, even out of range) drops a sort and emits sortChanged(the column
+    // that was sorted, Unsorted); nothing when there was no sort.
     TableView& setSort(std::size_t column, SortOrder order);
     // The sorted column's display index (none while unsorted).
     std::optional<std::size_t> sortColumn() const;
@@ -413,6 +419,8 @@ private:
     void normalize(TableColumn& c, std::size_t index) const;
     // A header click on a section: sorts by it when it is sortable and sorting is enabled.
     void clickSort(std::size_t index);
+    // Back to model order; emits sortChanged(the column that was sorted, Unsorted).
+    void dropSort();
 
     std::vector<TableColumn> columns_;
     std::vector<std::uint64_t> ids_;  // a column's identity, for its delegate widgets
