@@ -87,13 +87,14 @@ TEST_CASE("layout is re-run by resize, dpi change, add, remove and visibility") 
     auto& added = w.root().add<Counting>(wb::Size{1,1}); ctx.update(0); CHECK(c.n == 3);
     CHECK(added.n == 1); CHECK(added.bounds().w == 50);
     c.setVisible(false); c.setVisible(true); ctx.update(0); CHECK(c.n == 4);
-    auto& other = w.root().add<Fixed>(wb::Size{1,1}); ctx.update(0); CHECK(other.bounds().h == 60);
-    other.remove(); ctx.update(0); CHECK(c.n == 4);
-    // removal deferred from a posted job is laid out in the same update
     auto& col = w.root().add<wb::Column>();
+    auto& other = col.add<Fixed>(wb::Size{1,5});
     auto& o2 = col.add<Fixed>(wb::Size{1,5});
     auto& after = col.add<Fixed>(wb::Size{1,5});
-    ctx.update(0); CHECK(after.bounds().y == 5);
+    ctx.update(0); CHECK(other.bounds().h == 5); CHECK(o2.bounds().y == 5); CHECK(after.bounds().y == 10);
+    // An immediate removal re-arranges the parent: the siblings after it move up.
+    other.remove(); ctx.update(0); CHECK(o2.bounds().y == 0); CHECK(after.bounds().y == 5);
+    // removal deferred from a posted job is laid out in the same update
     ctx.post([&] { o2.remove(); }); ctx.update(0); CHECK(after.bounds().y == 0);
     CHECK(c.n == 4);
 }

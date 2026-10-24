@@ -151,7 +151,10 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         if (p->isOpen() && involved(p)) return false;
 
     reparent(newParent, index);
-    invalidateLayoutTree();  // its caches were taken in the old window
+    // Defensive (Decision P10): the caches were taken in the old window, and since layout epochs
+    // are unique per Context the moved subtree already misses them; this keeps it so if that
+    // ever changes.
+    invalidateLayoutTree();
     std::erase_if(oldWin->afterLayout_, [&](Widget* x) {
         if (!within(x, *this)) return false;
         auto& to = newWin->afterLayout_;
@@ -382,10 +385,11 @@ float smoothstep(float t) {
     return t * t * (3.f - 2.f * t);
 }
 
+// Every Style field a built-in measure() reads (Separator measures its borderWidth).
 bool sameLayout(const Style& a, const Style& b) {
     return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
            a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
-           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily;
+           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth;
 }
 }  // namespace
 

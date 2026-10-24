@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -339,4 +341,21 @@ TEST_CASE("a container that calls arrange directly still lays out its children")
     ctx.update(0);
     CHECK(leaf.bounds().h == 30);
     CHECK(next.bounds().y == 30);
+}
+
+TEST_CASE("a state change to a Separator's border width relayouts it") {
+    wb::Context ctx;
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"Separator", "", wb::Hovered}, {.borderWidth = 5.f, .transitionSeconds = 0.f});
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& sep = col.add<wb::Separator>();
+    auto& below = col.add<Leaf>();
+    ctx.update(0);
+    REQUIRE(sep.bounds().h != 5);
+    wb::test::setState(sep, wb::Hovered);
+    ctx.update(0);
+    CHECK(sep.bounds().h == 5);
+    CHECK(below.bounds().y == 5);
 }

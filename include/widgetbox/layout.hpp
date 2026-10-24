@@ -43,7 +43,8 @@ public:
 
 // Columns split the width by stretch weight (weight 0 = size to content; columns past the list
 // weigh 1). Rows size to content by default; rows given a weight > 0 by setRows share the height
-// left after the content rows and spacing, by weight (rows past the list weigh 0).
+// left after the content rows and spacing, by weight (rows past the list weigh 0). As with
+// setColumns, a list longer than the rows in use adds empty rows, each adding row spacing.
 class Grid : public Widget {
 public:
     Grid() { setHitTestVisible(false); }
