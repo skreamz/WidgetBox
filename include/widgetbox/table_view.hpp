@@ -38,14 +38,16 @@ bool naturalLess(std::string_view a, std::string_view b);
 // orders two model rows for sorting (empty: the cells' texts). A `delegate` makes each row's
 // cell a widget: its `create` adds the widget to the row (item.add<T>(...)) and returns it, its
 // `bind` reads item.index() and item.key() and fills it (user code, run as ItemDelegate's).
+// Every field has a default, so designated initializers may name only some
+// (`{.title = "Name", .width = 200}`).
 struct TableColumn {
     std::string title;
     float width = 120, minWidth = 32;
     bool resizable = true, sortable = true, visible = true;
     Align align = Align::Start;
     std::size_t modelColumn = static_cast<std::size_t>(-1);
-    std::function<bool(std::size_t, std::size_t)> less;
-    ItemDelegate delegate;
+    std::function<bool(std::size_t, std::size_t)> less{};
+    ItemDelegate delegate{};
 };
 
 // The sticky header of a TableView: one section per visible column, drawn by the header itself

@@ -60,8 +60,12 @@ The widgets and their parts:
 | `Dropdown` | `arrow`, `placeholder` | hover, pressed, disabled |
 | `DropdownItem` (the rows of the open list) | none | hover, focus, checked |
 | `ScrollArea` | `thumb` | `thumb`: hover. Its focus ring (`focus-ring: 2 -2 $focus-ring` in the built-in rules) is inset and shows while a keyboard-scrollable area has focus (section 4) |
-| `ListView`, `TreeView` (the view; the built-in rules give it no ring, `focus-ring: none`: its current row draws one) | none | |
-| `ListRow`, `TreeRow` (the rows of a list and a tree; tag `inactive` while focus is outside the view) | `TreeRow` only: `branch` (the expander arrow, drawn in the part's foreground) | hover, checked (a selected row); `.inactive:checked` (the selection of an unfocused view); `branch`: hover. The current row draws the row's `focus-ring` while the view has focus |
+| `ListView`, `TreeView`, `TableBody` (the view; `TableBody` is a table's rows, under its `TableHeader`; the built-in rules give it no ring, `focus-ring: none`: its current row draws one) | `dropIndicator` (where a drag would drop: between rows a line `border-width` thick in its background, on an item the item's outline in its border colour; built-in: `$primary`, 2) | |
+| `ListRow`, `TreeRow`, `TableRow` (the rows of a list, a tree and a table; tag `inactive` while focus is outside the view. A table row draws each cell's text and icon in the row's foreground and font) | `TreeRow` only: `branch` (the expander arrow, drawn in the part's foreground) | hover, checked (a selected row); `.inactive:checked` (the selection of an unfocused view); `branch`: hover. The current row draws the row's `focus-ring` while the view has focus |
+| `TableHeader` (a table's sticky header; its own style fills it and draws a bottom line `border-width` thick in its border colour. A `TableView` itself draws nothing) | `section` (each column: its background, a right separator `border-width` wide in its border colour and the title, elided and aligned like the column, in its foreground and font inside its padding; that font also sets the header's height), `sortArrow` (the sorted column's chevron, in its foreground) | `section`: hover (the section under the pointer), pressed (the pressed or dragged section), checked (the sorted column) |
+| `GridView` (a thumbnail grid; its padding is the margin around the cells; no ring, its current cell draws one) | `marquee` (the rubber band: its background, and its border colour `border-width` wide), `dropIndicator` (as for the views above: a line between cells, a cell's outline on it) | |
+| `GridCell` (a grid's cells: the icon fitted in the top square, the text centred below, inside its padding; tag `inactive` while focus is outside the grid) | none | hover, checked (a selected cell); `.inactive:checked`. The current cell draws the cell's `focus-ring` while the grid has focus |
+| `DragPreview` (the card that follows the pointer during a drag, in the overlay; tag `refused` while nothing accepts the drag, muted in the built-in rules) | none | |
 | `Separator` | none | |
 | `Tooltip`, `Popup` | none | |
 | `Menu` (a popup: the raised box around the items) | none | |
@@ -81,7 +85,7 @@ The data view rows are pooled: a view rebinds the same row widget to other rows 
 
 - The view owns a row's tag (`inactive`, or none): a tag set on a row by other code is overwritten at the next focus change.
 - Rows have one height per view, derived from the row style's font and padding unless `setRowHeight` fixes it.
-- Rows take no `transition`: the built-in rules give them none, so a recycled row never fades from another row's look. Give `ListRow` or `TreeRow` a transition only if you accept that fade.
+- Rows take no `transition`: the built-in rules give them none, so a recycled row never fades from another row's look. Give `ListRow`, `TreeRow`, `TableRow` or `GridCell` a transition only if you accept that fade.
 
 ## 3. Relative mixes, and why state rules tint tagged widgets
 

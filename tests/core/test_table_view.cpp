@@ -91,6 +91,23 @@ std::size_t focusedRow(wb::Window& w) {
 
 }  // namespace
 
+// Compiled with -Werror: Clang's -Wmissing-designated-field-initializers fails this file if a
+// TableColumn field loses its default member initializer.
+TEST_CASE("a TableColumn takes designated initializers naming only some fields") {
+    const TableColumn c{.title = "Size", .width = 90, .align = wb::Align::End, .modelColumn = 2};
+    CHECK(c.title == "Size");
+    CHECK(c.width == 90);
+    CHECK(c.minWidth == 32);
+    CHECK(c.align == wb::Align::End);
+    CHECK(c.modelColumn == 2u);
+    CHECK(c.resizable);
+    CHECK(c.sortable);
+    CHECK(c.visible);
+    CHECK_FALSE(c.less);
+    CHECK_FALSE(c.delegate.create);
+    CHECK_FALSE(c.delegate.bind);
+}
+
 TEST_CASE("the header is a sibling of the body and stays put when the body scrolls") {
     Fixture f;
     CHECK(f.table.typeName() == "TableView");
