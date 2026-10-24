@@ -204,8 +204,9 @@ void Widget::removeNow() {
 void Widget::setVisible(bool v) {
     if (visible_ == v) return;
     visible_ = v;
-    if (!v) notifyUnavailable();
     invalidateLayout();
+    // Last: its handlers (blurred, a Dialog's finished) may remove this widget.
+    if (!v) notifyUnavailable();
 }
 
 void Widget::setEnabled(bool e) {

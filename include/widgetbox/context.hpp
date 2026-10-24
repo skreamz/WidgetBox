@@ -196,6 +196,9 @@ private:
     // Whether w is in the topmost modal's region (true when there is no modal).
     bool inModalRegion(const Widget& w) const;
     bool onModalStack(const Widget& w) const;
+    // Focuses the first focusable descendant of w (not w itself) that Tab would stop at (skipsTab
+    // false) and that takes focus. False when none does.
+    bool focusFirstIn(Widget& w);
     // Closes (Popup::close) every open popup whose theme chain does not reach `keep`, topmost
     // first; or, with `inside`, every one whose chain does reach it. Handlers run.
     void closePopupsFor(const Widget& keep, bool inside);

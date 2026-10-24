@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "widgetbox/command.hpp"
@@ -392,6 +393,7 @@ TEST_CASE("nested dialogs: the inner one is modal over the outer") {
     std::vector<int> results;
     outer.onFinished([&](int r) { results.push_back(r); });
     inner.onFinished([&](int r) { results.push_back(r); });
+    f.below.focus();
     outer.open();
     f.ctx.update(0);
     inner.open();
@@ -422,8 +424,7 @@ TEST_CASE("nested dialogs: the inner one is modal over the outer") {
         inner.close(7);
         CHECK(f.win.modal() == nullptr);
         CHECK(results == std::vector<int>{5, 7});
-        f.below.focus();
-        CHECK(f.below.hasFocus());
+        CHECK(f.below.hasFocus());  // the outermost dialog's saved target
     }
 }
 
@@ -500,6 +501,7 @@ TEST_CASE("removing an open dialog releases the modal") {
         CHECK_FALSE(d.isOpen());
     }
     f.ctx.update(0);
+    CHECK(finished == 1);  // hiding or removing an open dialog rejects it, once
     CHECK(f.win.modal() == nullptr);
     click(f.ctx, f.win, f.belowAt());
     CHECK(f.belowClicks == 1);
@@ -619,4 +621,369 @@ TEST_CASE("dialog type, role and parts") {
     d.setTitle("U");
     CHECK(d.title() == "U");
     CHECK_FALSE(d.visible());
+}
+
+// Fix round 1.
+
+namespace {
+
+// Records the wheel events and pointer Downs it gets (and consumes them).
+struct Sink : wb::Widget {
+    int wheels = 0, downs = 0;
+    wb::Size measure(wb::Size) override { return {60, 30}; }
+    bool handleEvent(const wb::Event& e) override {
+        if (std::holds_alternative<wb::ScrollEvent>(e)) return ++wheels, true;
+        if (auto* p = std::get_if<wb::PointerEvent>(&e); p && p->action == PointerAction::Down) return ++downs, true;
+        return false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("hiding or removing an open dialog rejects it once and returns focus") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    d.onFinished([&](int r) { results.push_back(r); });
+    f.below.focus();
+    d.open();
+    REQUIRE_FALSE(f.below.hasFocus());
+
+    SUBCASE("hidden") {
+        d.setVisible(false);
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(f.below.hasFocus());
+        d.setVisible(true);
+        d.setVisible(false);
+        CHECK(results.size() == 1);
+    }
+    SUBCASE("removed") {
+        d.remove();
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(f.below.hasFocus());
+    }
+    SUBCASE("removed while dispatching") {
+        f.ctx.post([&] { d.remove(); });
+        f.ctx.update(0);
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(f.below.hasFocus());
+    }
+    CHECK(f.win.modal() == nullptr);
+}
+
+TEST_CASE("showMessage survives being hidden or removed while open") {
+    Fixture f;
+    const std::size_t before = f.win.overlay().children().size();
+    int got = -1;
+    wb::Dialog& d = wb::showMessage(f.win, "T", "text", {{"OK", 1}}, [&](int r) { got = r; });
+
+    SUBCASE("removed: its handler's remove() on the dying dialog is harmless") {
+        d.remove();
+    }
+    SUBCASE("hidden: its handler removes it") {
+        d.setVisible(false);
+    }
+    SUBCASE("hidden while dispatching") {
+        f.ctx.post([&] { d.setVisible(false); });
+    }
+    f.ctx.update(0);
+    CHECK(got == wb::Dialog::Rejected);
+    CHECK(f.win.overlay().children().size() == before);
+    CHECK(f.win.modal() == nullptr);
+}
+
+TEST_CASE("the arrows never move focus onto the dialog itself") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    wb::Button& cancel = d.addButton("Cancel", wb::Dialog::Rejected);
+    wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    d.onFinished([&](int r) { results.push_back(r); });
+    d.open();
+    f.ctx.update(0);
+    for (wb::Button* from : {&cancel, &ok})
+        for (wb::Key k : {wb::Key::Left, wb::Key::Right, wb::Key::Up, wb::Key::Down}) {
+            from->focus();
+            key(f.ctx, f.win, k);
+            CHECK_FALSE(d.hasFocus());
+            CHECK((cancel.hasFocus() || ok.hasFocus()));
+        }
+    cancel.focus();
+    key(f.ctx, f.win, wb::Key::Left);
+    REQUIRE(cancel.hasFocus());
+    key(f.ctx, f.win, wb::Key::Enter);
+    CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+
+    SUBCASE("nor does Tab from the dialog itself land on it") {
+        d.open();
+        d.focus();
+        key(f.ctx, f.win, wb::Key::Tab);
+        CHECK_FALSE(d.hasFocus());
+        CHECK(cancel.hasFocus());
+    }
+}
+
+TEST_CASE("a popup opened from code with an anchor outside the dialog is blocked") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+    d.open();
+    f.ctx.update(0);
+    wb::Popup& p = f.win.overlay().add<wb::Popup>();
+    wb::Button& inPopup = p.add<wb::Button>("in popup");
+    int clicks = 0;
+    inPopup.onClick([&] { ++clicks; });
+    p.open(f.below);
+    f.ctx.update(0);
+    REQUIRE(p.isOpen());
+    REQUIRE_FALSE(d.cardRect().contains(inPopup.bounds().center()));
+    click(f.ctx, f.win, inPopup.bounds().center());
+    CHECK(clicks == 0);
+    inPopup.focus();
+    CHECK_FALSE(inPopup.hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(inPopup.hasFocus());
+    CHECK(ok.hasFocus());
+}
+
+TEST_CASE("a click on the scrim or the card keeps focus already inside the dialog") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    wb::TextField& tf = d.add<wb::TextField>("name");
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    d.open();
+    f.ctx.update(0);
+    tf.focus();
+    click(f.ctx, f.win, {5, 5});  // the scrim
+    CHECK(tf.hasFocus());
+    const wb::Rect card = d.cardRect();
+    click(f.ctx, f.win, {card.x + 2, card.y + 2});  // the card's padding
+    CHECK(tf.hasFocus());
+    f.win.clearFocus();
+    click(f.ctx, f.win, {5, 5});
+    CHECK(d.hasFocus());
+}
+
+TEST_CASE("nested dialogs closed out of order fall back to the next modal or the outermost target") {
+    Fixture f;
+    wb::Dialog& outer = f.dialog("Outer");
+    wb::TextField& field = outer.add<wb::TextField>("field");
+    wb::Button& outerOk = outer.addButton("Outer", 5, true);
+    wb::Dialog& inner = f.dialog("Inner");
+    inner.addButton("Inner", 7, true);
+    f.below.focus();
+    outer.open();
+    f.ctx.update(0);
+
+    SUBCASE("the inner target is gone: focus goes to the outer dialog's first tab stop") {
+        field.focus();
+        inner.open();
+        field.remove();
+        inner.close(7);
+        CHECK(outerOk.hasFocus());
+    }
+    SUBCASE("the inner target is hidden: the same") {
+        field.focus();
+        inner.open();
+        field.setVisible(false);
+        inner.close(7);
+        CHECK(outerOk.hasFocus());
+    }
+    SUBCASE("out of order: the outermost saved target") {
+        inner.open();
+        outer.close(5);
+        inner.close(7);
+        CHECK(f.below.hasFocus());
+    }
+    SUBCASE("out of order, the outermost saved target destroyed") {
+        inner.open();
+        outer.close(5);
+        f.below.remove();
+        inner.close(7);
+        CHECK(f.win.focusedWidget() == nullptr);
+        CHECK(f.win.modal() == nullptr);
+    }
+}
+
+TEST_CASE("gamepad B rejects the dialog") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    d.onFinished([&](int r) { results.push_back(r); });
+    d.open();
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::B, true});
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::B, false});
+    f.ctx.update(0);
+    CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+
+    SUBCASE("also with nothing focused") {
+        d.open();
+        f.win.clearFocus();
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::B, true});
+        f.ctx.update(0);
+        CHECK(results.size() == 2);
+    }
+}
+
+TEST_CASE("dialog-scoped bindings fire with nothing focused") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    int inside = 0;
+    wb::KeyBinding b = f.ctx.commands().bindKey(wb::Shortcut{.key = wb::Key::J, .ctrl = true},
+                                                wb::ShortcutScope::of(d), [&] { return ++inside, true; });
+    d.open();
+    f.win.clearFocus();
+    key(f.ctx, f.win, wb::Key::J, kCtrl);
+    CHECK(inside == 1);
+}
+
+TEST_CASE("open's first focusable descendant respects skipsTab") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    wb::Column& group = d.add<wb::Column>();
+    group.add<wb::Radio>("a");
+    wb::Radio& b = group.add<wb::Radio>("b");
+    b.setChecked(true);
+    d.addButton("Close", wb::Dialog::Rejected);
+    d.open();
+    CHECK(b.hasFocus());
+}
+
+TEST_CASE("pushModal refuses hidden and dying widgets") {
+    Fixture f;
+    wb::Column& hidden = f.col.add<wb::Column>();
+    hidden.setVisible(false);
+    f.win.pushModal(hidden);
+    CHECK(f.win.modal() == nullptr);
+    wb::Column& doomed = f.col.add<wb::Column>();
+    bool pushedPending = true;
+    f.below.onClick([&] {
+        doomed.remove();
+        f.win.pushModal(doomed);
+        pushedPending = f.win.modal() != nullptr;
+    });
+    f.ctx.update(0);
+    click(f.ctx, f.win, f.belowAt());
+    CHECK_FALSE(pushedPending);
+    CHECK(f.win.modal() == nullptr);
+    bool pushedDying = true;
+    wb::Column& dying = f.col.add<wb::Column>();
+    wb::Widget& child = dying.add<wb::Widget>();
+    child.destroyed.connect([&] {
+        f.win.pushModal(dying);
+        pushedDying = f.win.modal() != nullptr;
+    });
+    dying.remove();
+    CHECK_FALSE(pushedDying);
+    CHECK(f.win.modal() == nullptr);
+}
+
+TEST_CASE("the context-menu key opens no menu from outside a modal in the root") {
+    Fixture f;
+    wb::Menu& m = f.win.overlay().add<wb::Menu>();
+    m.addAction("Cut", [] {});
+    f.col.setContextMenu(&m);
+    wb::Column& panel = f.col.add<wb::Column>();
+    wb::Button& in = panel.add<wb::Button>("in");
+    f.ctx.update(0);
+    f.win.pushModal(panel);
+    in.focus();
+    REQUIRE(in.hasFocus());
+    key(f.ctx, f.win, wb::Key::Menu);
+    CHECK_FALSE(m.isOpen());
+    press(f.ctx, f.win, in.bounds().center(), 2);
+    CHECK_FALSE(m.isOpen());
+    f.win.popModal(panel);
+    in.focus();
+    key(f.ctx, f.win, wb::Key::Menu);
+    CHECK(m.isOpen());
+}
+
+TEST_CASE("showMessage removes a dialog it could not open") {
+    Fixture f;
+    const std::size_t before = f.win.overlay().children().size();
+    f.win.overlay().setVisible(false);
+    wb::showMessage(f.win, "T", "text");
+    CHECK(f.win.modal() == nullptr);
+    f.ctx.update(0);
+    CHECK(f.win.overlay().children().size() == before);
+}
+
+TEST_CASE("a dialog button outliving its dialog is safe to click") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+    REQUIRE(ok.moveTo(f.col));
+    d.remove();
+    f.ctx.update(0);
+    click(f.ctx, f.win, ok.bounds().center());
+    CHECK(f.win.modal() == nullptr);
+}
+
+TEST_CASE("wheel and touch input do not reach under the dialog") {
+    Fixture f;
+    Sink& sink = f.col.add<Sink>();
+    sink.layout().crossAlign = wb::Align::Start;
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    f.ctx.update(0);
+    const wb::Vec2 at = sink.bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{at, {0, 1}});
+    f.ctx.update(0);
+    REQUIRE(sink.wheels == 1);
+    d.open();
+    f.ctx.update(0);
+    REQUIRE_FALSE(d.cardRect().contains(at));
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{at, {0, 1}});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, at, 0, 3});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, at, 0, 3});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, f.belowAt(), 0, 4});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, f.belowAt(), 0, 4});
+    f.ctx.update(0);
+    CHECK(sink.wheels == 1);
+    CHECK(sink.downs == 0);
+    CHECK(f.belowClicks == 0);
+}
+
+TEST_CASE("pushing a modal drops the hover beneath it") {
+    Fixture f;
+    move(f.ctx, f.win, f.belowAt());
+    REQUIRE(hovered(f.below));
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    d.open();
+    CHECK_FALSE(hovered(f.below));
+    f.ctx.update(0);
+    CHECK_FALSE(hovered(f.below));
+    d.accept();
+    f.ctx.update(0);
+    CHECK(hovered(f.below));  // the hover refresh finds it again
+}
+
+TEST_CASE("removing a dialog from the middle of the stack") {
+    Fixture f;
+    wb::Dialog& a = f.dialog("A");
+    a.addButton("A", 1, true);
+    wb::Dialog& b = f.dialog("B");
+    b.addButton("B", 2, true);
+    wb::Dialog& c = f.dialog("C");
+    wb::Button& cOk = c.addButton("C", 3, true);
+    std::vector<int> results;
+    b.onFinished([&](int r) { results.push_back(r); });
+    a.open();
+    b.open();
+    c.open();
+    b.remove();
+    CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+    CHECK(f.win.modal() == &c);
+    CHECK(cOk.hasFocus());
+    c.close(3);
+    CHECK(f.win.modal() == &a);
+    CHECK(a.isOpen());
+    a.close(1);
+    CHECK(f.win.modal() == nullptr);
 }

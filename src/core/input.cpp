@@ -9,6 +9,7 @@
 
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -218,8 +219,16 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         return true;
     });
     for (Popup* p : purged) p->openChanged();  // no user code
-    // A hidden or destroyed modal leaves the modal stack (no user code; focus is handled below).
-    if (std::erase_if(modals_, gone)) hoverDirty_ = true;
+    // A hidden or destroyed modal leaves the modal stack (no user code here; focus is handled
+    // below). A Dialog that lost it this way is told at the end.
+    std::vector<Dialog*> lost;  // non-silent only
+    std::erase_if(modals_, [&](Widget* m) {
+        if (!gone(m)) return false;
+        if (!silent && !tearingDown_)
+            if (auto* d = dynamic_cast<Dialog*>(m)) lost.push_back(d);
+        hoverDirty_ = true;
+        return true;
+    });
     std::erase_if(autoClose_, gone);
     // Hiding an owner closes every open popup it owns, in turn, wherever it is anchored: after
     // the next layout, as an auto-close (no user code runs here).
@@ -244,11 +253,18 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
             syncTextInput(true);
         }
     }
+    // Last: an open Dialog that was hidden or is being removed emits finished(Rejected) and
+    // returns focus (user code). The guard keeps every dialog alive until all have run.
+    if (!lost.empty()) {
+        Context::DispatchGuard guard(*ctx_);
+        for (Dialog* d : lost) d->modalLost();
+    }
 }
 
 bool Window::openContextMenu(Widget& target, std::optional<Vec2> point) {
     if (target.window_ != this || ctx_->removalPending(target)) return false;
     for (Widget* w = &target; w; w = w->parent_) {
+        if (!modals_.empty() && !inModalRegion(*w)) break;  // nothing outside the modal region
         Menu* m = w->contextMenu();
         // Only a menu of this window's overlay that Popup::open accepts with target as anchor
         // (target is not inside it, nor inside a popup anchored in it).
@@ -334,7 +350,9 @@ void Window::routePointer(const PointerEvent& e) {
         if (!target) return;
         captures_.push_back({key, target, bit, e.button == 0});
         refreshPressed(*target);
-        if (target->focusable()) {
+        // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
+        const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
+        if (target->focusable() && !keepFocus) {
             const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.

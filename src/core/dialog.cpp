@@ -60,19 +60,6 @@ Button* findDefault(const Widget& w, const Widget& top) {
     return nullptr;
 }
 
-// Focuses the first descendant of w (child order) that takes focus.
-bool focusFirst(Widget& w) {
-    for (const auto& c : w.children()) {
-        if (!c->visible() || !c->enabled()) continue;
-        if (c->focusable()) {
-            c->focus();
-            if (c->hasFocus()) return true;
-        }
-        if (focusFirst(*c)) return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 Dialog::Dialog(std::string title) : title_(std::move(title)) {
@@ -118,7 +105,9 @@ Button& Dialog::addButton(std::string text, int result, bool isDefault) {
     }
     Button& b = row->add<Button>(std::move(text));
     if (isDefault) b.setTag("primary");
-    b.onClick([this, result] { close(result); });
+    b.onClick([alive = std::weak_ptr<Dialog*>(alive_), result] {
+        if (const auto d = alive.lock()) (*d)->close(result);
+    });
     return b;
 }
 
@@ -155,9 +144,10 @@ Dialog& Dialog::open() {
     invalidateLayout();
     win->pushModal(*this);  // drops focus, hover and captures outside the dialog
     if (generation_ != gen || !isOpen()) return *this;
+    open_ = true;
     if (Button* b = findDefault(*this, *this)) b->focus();
     if (generation_ != gen || !isOpen()) return *this;
-    if (!detail::within(win->focusedWidget(), *this) && !focusFirst(*this)) focus();
+    if (!detail::within(win->focusedWidget(), *this) && !win->focusFirstIn(*this)) focus();
     return *this;
 }
 
@@ -171,13 +161,44 @@ void Dialog::close(int result) {
     if (!isOpen() || generation_ != gen) return;  // a closed handler closed or re-opened it
     Widget* f = win->focusedWidget();
     const bool focusInside = !f || Window::themeChainReaches(*f, *this);
+    open_ = false;
     win->popModal(*this);
     setVisible(false);  // clears focus inside (blurred fires)
     if (generation_ != gen || isOpen()) return;  // a blurred handler re-opened it
+    returnFocus(*win, focusInside);
+    finished.emit(result);
+}
+
+void Dialog::returnFocus(Window& win, bool focusInside) {
     Widget* target = returnFocus_;
     setReturnFocus(nullptr);
-    if (focusInside && target) target->focus();  // refused when it can no longer take focus
-    finished.emit(result);
+    // Closed out of order: a dialog above that would return into this one returns where this
+    // one would have.
+    for (Widget* m : std::vector<Widget*>(win.modals_))
+        if (auto* d = dynamic_cast<Dialog*>(m); d && d != this && detail::within(d->returnFocus_, *this))
+            d->setReturnFocus(target);
+    if (!focusInside) return;
+    Widget* m = win.modal();
+    if (!m) {
+        if (target) target->focus();  // refused when it can no longer take focus
+        return;
+    }
+    if (target && detail::within(target, *m)) target->focus();
+    // Not there (no target inside it, or refused): the modal's first Tab stop, else the modal.
+    const Widget* now = win.focusedWidget();
+    if (win.modal() == m && !(now && Window::themeChainReaches(*now, *m)))
+        if (!win.focusFirstIn(*m)) m->focus();
+}
+
+void Dialog::modalLost() {
+    if (!open_) return;
+    open_ = false;
+    Window* win = window();
+    if (!win) return;
+    Context::DispatchGuard guard(*context());
+    const Widget* f = win->focusedWidget();
+    returnFocus(*win, !f || Window::themeChainReaches(*f, *this));
+    finished.emit(Rejected);
 }
 
 bool Dialog::handleEvent(const Event& e) {
@@ -199,13 +220,23 @@ bool Dialog::handleEvent(const Event& e) {
         }
         return false;
     }
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && g->button == GamepadButton::B) {
+        if (!escapeRejects_) return false;
+        reject();
+        return true;
+    }
     // The scrim and the card swallow pointer and wheel input: nothing bubbles past the dialog.
     return std::holds_alternative<PointerEvent>(e) || std::holds_alternative<ScrollEvent>(e);
 }
 
-void Dialog::windowChanged(Window* /*old*/) {
-    // Moved to another window: it left the old window's modal stack, so it arrives hidden.
+void Dialog::windowChanged(Window* old) {
+    // Moved to another window: it left the old window's modal stack, so it arrives hidden, and
+    // an open one is rejected (focus returns in the old window).
     if (!isOpen() && visible()) setVisible(false);
+    if (!open_) return;
+    open_ = false;
+    if (old) returnFocus(*old, true);
+    finished.emit(Rejected);
 }
 
 Size Dialog::titleSize() const {
@@ -287,10 +318,15 @@ Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<
     for (std::size_t i = 0; i < buttons.size(); ++i)
         d.addButton(std::move(buttons[i].first), buttons[i].second, i + 1 == buttons.size());
     d.onFinished([&d, done = std::move(done)](int r) {
-        d.remove();  // deferred: close() runs in a dispatch scope
+        d.remove();  // deferred (close() runs in a dispatch scope); a no-op while being removed
         if (done) done(r);
     });
     d.open();
+    // Not opened: nothing would ever remove it.
+    if (!d.isOpen())
+        w.context().post([alive = std::weak_ptr<Dialog*>(d.alive_)] {
+            if (const auto p = alive.lock()) (*p)->remove();
+        });
     return d;
 }
 

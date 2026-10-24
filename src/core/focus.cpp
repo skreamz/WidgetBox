@@ -128,8 +128,12 @@ std::vector<Widget*> Window::focusOrder() const {
     if (Widget* m = modal()) {
         // The modal region only: the modal's subtree (when it shows), then the overlay children
         // stacked above it.
-        if (overlayPtr_->visible_ && effectivelyVisible(m->parent_) && m->enabled())
+        // The modal itself is never a navigation target (a Dialog takes focus only as open()'s
+        // fallback, or from a click on it).
+        if (overlayPtr_->visible_ && effectivelyVisible(m->parent_) && m->enabled()) {
             collectFocusable(*m, list);
+            std::erase(list, m);
+        }
         if (!overlayPtr_->visible_) return list;
         for (auto& c : overlayPtr_->children_)
             if (!detail::within(m, *c) && inModalRegion(*c)) collectFocusable(*c, list);
@@ -154,6 +158,9 @@ bool Window::inModalRegion(const Widget& w) const {
     if (!m || detail::within(&w, *m)) return true;
     const Widget* top = overlayChildOf(&w, *overlayPtr_);
     if (!top) return false;
+    // A popup is in the region only when it is anchored (in turn) inside the modal: one opened
+    // from code next to a widget outside it stays blocked.
+    if (dynamic_cast<const Popup*>(top)) return themeChainReaches(*top, *m);
     const Widget* mtop = overlayChildOf(m, *overlayPtr_);
     if (!mtop) return true;  // a modal in the root leaves the overlay above it
     return overlayPtr_->indexOf(*top) > overlayPtr_->indexOf(*mtop);
@@ -163,8 +170,23 @@ bool Window::onModalStack(const Widget& w) const {
     return std::find(modals_.begin(), modals_.end(), &w) != modals_.end();
 }
 
+bool Window::focusFirstIn(Widget& w) {
+    Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
+    std::vector<Widget*> list;
+    for (auto& c : w.children_) collectFocusable(*c, list);
+    for (Widget* x : list) {
+        if (x->skipsTab()) continue;
+        x->focus();
+        if (focused_ == x) return true;
+    }
+    return false;
+}
+
 void Window::pushModal(Widget& w) {
     if (w.window_ != this) throw std::logic_error("wb::Window::pushModal: the widget must be in this window");
+    // Refused (a no-op) for a hidden widget (it would block everything), and for one that is
+    // being destroyed or awaits removal, as Popup::open refuses.
+    if (!effectivelyVisible(&w) || refusesPopup(w) || ctx_->removalPending(w)) return;
     Context::DispatchGuard guard(*ctx_);  // closed and blurred handlers: removals wait
     std::erase(modals_, &w);
     modals_.push_back(&w);
@@ -334,8 +356,8 @@ void Window::routeKeyboard(const Event& e) {
         }
     }
     if (focused_ && dispatch(focused_, e)) return;
-    // With nothing focused, a modal still hears the keys (a Dialog's Escape).
-    if (!focused_ && std::holds_alternative<KeyEvent>(e))
+    // With nothing focused, a modal still hears the keys and buttons (a Dialog's Escape, B).
+    if (!focused_ && (std::holds_alternative<KeyEvent>(e) || std::holds_alternative<GamepadEvent>(e)))
         if (Widget* m = modal(); m && !ctx_->removalPending(*m) && dispatch(m, e)) return;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return;
@@ -408,6 +430,8 @@ bool Window::routeShortcut(const KeyEvent& k) {
     std::vector<const Widget*> chain;
     const Widget* start = focused_ && !ctx_->removalPending(*focused_) ? focused_ : nullptr;
     const bool modal = !modals_.empty();
+    // With nothing focused, the chain starts at the topmost modal, so its scoped bindings fire.
+    if (!focused_ && modal && !ctx_->removalPending(*modals_.back())) start = modals_.back();
     for (const Widget* w = start; w;) {
         if (modal && !inModalRegion(*w)) break;
         chain.push_back(w);
