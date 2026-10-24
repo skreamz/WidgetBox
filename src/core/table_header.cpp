@@ -14,6 +14,8 @@ namespace wb {
 namespace {
 
 constexpr std::array<std::string_view, 2> kHeaderParts{"section", "sortArrow"};
+// The sort chevron: width, height, stroke and its gap before the title.
+constexpr float kArrowW = 8, kArrowH = 4, kArrowStroke = 1.5f, kArrowGap = 4;
 
 float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
@@ -124,9 +126,28 @@ void TableHeader::endResize() {
     if (index != npos && table_->columns_[index].width != r.stored0) table_->emitResized(index);  // last: user code
 }
 
+std::size_t TableHeader::dropIndex(std::size_t from, float dx) const {
+    const TableView& t = *table_;
+    const Rect r = sectionRect(from);
+    if (!(r.w > 0) || !std::isfinite(dx)) return from;
+    const float centre = r.x + r.w * 0.5f + dx;
+    // The other visible sections whose centres the dragged one passed.
+    std::size_t before = npos, after = npos;  // the first section right of the centre, the last left
+    for (std::size_t i : t.visible_) {
+        if (i == from) continue;
+        const Rect o = sectionRect(i);
+        if (o.x + o.w * 0.5f < centre) after = i;
+        else if (before == npos) before = i;
+    }
+    // Before `before`, else after `after` (moveColumn's `to` counts after `from` left).
+    if (before != npos) return before > from ? before - 1 : before;
+    if (after != npos) return after > from ? after : after + 1;
+    return from;
+}
+
 void TableHeader::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (press_ && press_->type == type && press_->id == pointerId) {
-        press_.reset();
+        press_.reset();  // a dropped capture neither sorts nor moves
         invalidatePaint();
     }
     if (!resize_ || resize_->type != type || resize_->id != pointerId) return;
@@ -184,14 +205,43 @@ bool TableHeader::handleEvent(const Event& e) {
         if (section == npos) return false;
         // A press on a section (sorting and column dragging start here).
         capturePointer(*p);
-        press_ = Press{table_->ids_[section], p->type, p->pointerId};
+        press_ = Press{table_->ids_[section], p->type, p->pointerId, p->pos, context() ? context()->time() : 0.0};
         invalidatePaint();
         return true;
     }
     case PointerAction::Move: {
+        if (pressing) {
+            Press& pr = *press_;
+            if (pr.swiped) return true;
+            if (!pr.dragging) {
+                if (pr.type == PointerType::Touch) {
+                    // A long press drags; a quicker move past the slop is a swipe.
+                    const float d = std::hypot(p->pos.x - pr.start.x, p->pos.y - pr.start.y);
+                    if (!(d > kLongPressSlop)) return true;
+                    const double held = (context() ? context()->time() : 0.0) - pr.time;
+                    if (held >= kLongPressSeconds) {
+                        pr.dragging = true;
+                    } else {
+                        pr.swiped = true;
+                        invalidatePaint();
+                        return true;
+                    }
+                } else if (std::abs(p->pos.x - pr.start.x) > kDragThreshold) {
+                    pr.dragging = true;
+                }
+            }
+            if (pr.dragging) {
+                const float dx = p->pos.x - pr.start.x;
+                if (std::isfinite(dx) && dx != pr.dx) {
+                    pr.dx = dx;
+                    invalidatePaint();
+                }
+            }
+            return true;
+        }
         if (!resizing) {
             if (!resize_ && !press_) setHover(sectionAt(p->pos), edgeAt(p->pos, p->type));
-            return pressing;
+            return false;
         }
         if (!holdsCapture(*p)) {
             endResize();
@@ -215,8 +265,19 @@ bool TableHeader::handleEvent(const Event& e) {
             return true;
         }
         if (pressing) {
+            const Press pr = *press_;
             press_.reset();
             invalidatePaint();
+            if (p->action == PointerAction::Cancel || pr.swiped) return true;
+            const std::size_t index = table_->indexOfId(pr.column);
+            if (index == npos) return true;
+            if (pr.dragging) {
+                const float dx = p->pos.x - pr.start.x;
+                const std::size_t to = dropIndex(index, std::isfinite(dx) ? dx : pr.dx);
+                if (to != index) table_->moveColumn(index, to);  // user code: columnMoved
+            } else if (sectionAt(p->pos) == index) {
+                table_->clickSort(index);  // user code: sortChanged
+            }
             return true;
         }
         return false;
@@ -234,23 +295,44 @@ void TableHeader::paint(Painter& p) {
     const TableView& t = *table_;
     const std::uint8_t base = state() & Disabled;
     const bool hovered = (state() & Hovered) != 0 && !resize_;
-    p.pushClip(b);
-    for (std::size_t i : t.visible_) {
-        const Rect r = sectionRect(i);
-        if (!(r.w > 0) || r.x >= b.x + b.w || r.x + r.w <= b.x) continue;
+    const std::size_t pressed = press_ && !press_->swiped ? t.indexOfId(press_->column) : npos;
+    const bool dragging = pressed != npos && press_->dragging;
+    const std::size_t sorted = t.sortColumn().value_or(npos);
+    auto section = [&](std::size_t i, Rect r) {
+        if (!(r.w > 0) || r.x >= b.x + b.w || r.x + r.w <= b.x) return;
         std::uint8_t st = base;
-        if (hovered && i == hoverSection_) st |= Hovered;
-        if (press_ && t.indexOfId(press_->column) == i) st |= Pressed;
+        if (hovered && !dragging && i == hoverSection_) st |= Hovered;
+        if (i == pressed) st |= Pressed;
+        if (i == sorted) st |= Checked;
         const Style& ss = sectionStyle(st);
         if (ss.background.a > 0) p.fillRect(r, ss.background);
         const float bw = positiveOr0(ss.borderWidth);
         if (bw > 0 && ss.border.a > 0) p.fillRect({r.x + r.w - bw, r.y, bw, r.h}, ss.border);
-        const Rect in = r.inset(ss.padding);
-        if (!(in.w > 0) || !(in.h > 0)) continue;
+        Rect in = r.inset(ss.padding);
+        if (!(in.w > 0) || !(in.h > 0)) return;
+        if (i == sorted && in.w > kArrowW) {
+            // The chevron at the right, up for ascending; the title keeps clear of it.
+            const float cx = in.x + in.w - kArrowW * 0.5f, cy = in.y + in.h * 0.5f;
+            const float hy = t.sortOrder_ == SortOrder::Ascending ? kArrowH * 0.5f : -kArrowH * 0.5f;
+            const std::array<Vec2, 3> pts{Vec2{cx - kArrowW * 0.5f, cy + hy}, Vec2{cx, cy - hy},
+                                          Vec2{cx + kArrowW * 0.5f, cy + hy}};
+            p.strokePolyline(pts, kArrowStroke, partStyle(1).foreground);
+            in.w = std::max(0.f, in.w - kArrowW - kArrowGap);
+            if (!(in.w > 0)) return;
+        }
         TextOptions opts;
         opts.maxWidth = in.w;
         opts.elide = true;
         detail::paintText(p, *this, ss, t.columns_[i].title, in, ss.foreground, opts, t.columns_[i].align);
+    };
+    p.pushClip(b);
+    for (std::size_t i : t.visible_)
+        if (!(dragging && i == pressed)) section(i, sectionRect(i));
+    if (dragging) {
+        // The dragged section follows the pointer, over the others.
+        Rect r = sectionRect(pressed);
+        r.x += press_->dx;
+        section(pressed, r);
     }
     p.popClip();
     // The bottom line.

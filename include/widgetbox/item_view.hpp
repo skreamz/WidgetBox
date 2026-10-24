@@ -282,7 +282,8 @@ public:
     Rect itemRect(std::size_t index) const;
     // The row under a window point inside the viewport, as of the last layout.
     std::optional<std::size_t> indexAt(Vec2 windowPoint) const;
-    // Reveals the row (the least scroll) at the next layout.
+    // Reveals the row (the least scroll) at the next layout. A reorder before then (a sort)
+    // reveals the same row's data at its new index.
     ItemView& scrollToIndex(std::size_t index);
     // The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
@@ -355,14 +356,15 @@ protected:
     // Books a shift of the keys themselves (keys that are model rows, shown in another order):
     // delta > 0: keys >= first move up by delta (a model insert); delta < 0: keys in
     // [first, first - delta) are dropped and later keys move down by -delta (a model remove).
-    // Applies to the selection and the recorded current, anchor and press keys. Books only: the
+    // Applies to the selection and the recorded current, anchor, press and reveal keys. Books only: the
     // following itemsInserted, itemsRemoved or itemsReordered announces (at most one
     // selectionChanged and one currentChanged); a dropped current key moves the current row as
     // a removal does (to the row now at its old index, clamped).
     void shiftKeys(ItemKey first, std::int64_t delta);
     // The rows were reordered (and their number is now newCount); the keys name the same data.
     // The selection is kept (as shiftKeys left it); the current row, the anchor and the pending
-    // and touch presses are found again by their keys (indexOfKey). Bound items past newCount are
+    // and touch presses and a pending scrollToIndex are found again by their keys (indexOfKey;
+    // a reveal whose key went keeps its index). Bound items past newCount are
     // unbound, the others take their row's key and rebind in the next afterLayout(). Emits
     // currentChanged only when the current key changed. O(bound items) plus the subclass's
     // indexOfKey lookups.
@@ -486,7 +488,15 @@ private:
     float rh_ = 0;  // the row height of the last measure or arrange
     ItemDelegate delegate_;
     std::pair<std::size_t, std::size_t> range_{0, 0};  // the last placeContent's wantedRange
-    std::optional<std::size_t> reveal_;  // scrollToIndex's request
+    // scrollToIndex's request: the row's index and, when it had a row then, its key, which a
+    // reorder follows (itemsReordered) and shiftKeys shifts.
+    struct Reveal {
+        std::size_t index;
+        std::optional<ItemKey> key;
+    };
+    std::optional<Reveal> reveal_;
+    // Records the reveal's key from its index (inserts and removes keep the index).
+    void recordRevealKey();
     std::uint64_t gen_ = 0;  // bumped by every bookkeeping change and pool reset
     bool binding_ = false;
 };

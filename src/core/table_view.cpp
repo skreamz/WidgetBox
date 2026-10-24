@@ -18,7 +18,39 @@ constexpr float kIconGap = 6;  // ViewItem's, between a cell's icon and its text
 
 float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+char foldAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
 }  // namespace
+
+bool naturalLess(std::string_view a, std::string_view b) {
+    std::size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (isDigit(a[i]) && isDigit(b[j])) {
+            // Two digit runs, by value: leading zeros stripped, the longer run larger, then bytes.
+            std::size_t ie = i, je = j;
+            while (ie < a.size() && isDigit(a[ie])) ++ie;
+            while (je < b.size() && isDigit(b[je])) ++je;
+            std::size_t iz = i, jz = j;
+            while (iz + 1 < ie && a[iz] == '0') ++iz;
+            while (jz + 1 < je && b[jz] == '0') ++jz;
+            const std::string_view ra = a.substr(iz, ie - iz), rb = b.substr(jz, je - jz);
+            if (ra.size() != rb.size()) return ra.size() < rb.size();
+            if (const int c = ra.compare(rb); c != 0) return c < 0;
+            i = ie;
+            j = je;
+            continue;
+        }
+        // A digit against a non-digit compares as characters: every digit orders the same way
+        // against a given non-digit, so a run reads as one token.
+        const char ca = foldAscii(a[i]), cb = foldAscii(b[j]);
+        if (ca != cb) return static_cast<unsigned char>(ca) < static_cast<unsigned char>(cb);
+        ++i;
+        ++j;
+    }
+    if (i < a.size() || j < b.size()) return j < b.size();
+    return a < b;  // equal naturally: by bytes
+}
 
 // ---- TableBody ----
 
@@ -34,21 +66,127 @@ void TableBody::setModel(std::shared_ptr<ListModel> model) {
     reset_.disconnect();
     model_ = std::move(model);
     if (model_) {
-        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) { itemsInserted(f, n); });
-        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) { itemsRemoved(f, n); });
-        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { itemsChanged(f, n); });
-        reset_ = model_->reset.connect([this] { itemsReset(model_ ? model_->rowCount() : 0); });
+        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) { modelInserted(f, n); });
+        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) { modelRemoved(f, n); });
+        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { modelChanged(f, n); });
+        reset_ = model_->reset.connect([this] { modelReset(); });
     }
-    itemsReset(model_ ? model_->rowCount() : 0);
+    modelReset();
+}
+
+void TableBody::modelInserted(std::size_t first, std::size_t n) {
+    ++modelGen_;
+    if (n == 0) return;
+    first = std::min(first, rows_);
+    rows_ += n;
+    if (!sorted_) {
+        itemsInserted(first, n);
+        return;
+    }
+    shiftKeys(static_cast<ItemKey>(first), static_cast<std::int64_t>(n));
+    sortRows();
+}
+
+void TableBody::modelRemoved(std::size_t first, std::size_t n) {
+    ++modelGen_;
+    if (n == 0 || first >= rows_) return;
+    n = std::min(n, rows_ - first);
+    rows_ -= n;
+    if (!sorted_) {
+        itemsRemoved(first, n);
+        return;
+    }
+    shiftKeys(static_cast<ItemKey>(first), -static_cast<std::int64_t>(n));
+    sortRows();
+}
+
+void TableBody::modelChanged(std::size_t first, std::size_t n) {
+    ++modelGen_;
+    if (!sorted_) {
+        itemsChanged(first, n);
+        return;
+    }
+    sortRows();
+}
+
+void TableBody::modelReset() {
+    ++modelGen_;
+    rows_ = model_ ? model_->rowCount() : 0;
+    // Every row may be another: reset as unsorted, then sort the new rows by the same column.
+    const bool wasSorted = sorted_;
+    sorted_ = false;
+    order_.clear();
+    inverse_.clear();
+    itemsReset(rows_);
+    if (wasSorted) {
+        sorted_ = true;
+        sortRows();
+    }
+}
+
+void TableBody::sortRows() {
+    const std::uint64_t gen = ++modelGen_;
+    const std::size_t n = rows_;
+    const TableView& t = *table_;
+    const std::size_t column = t.indexOfId(t.sortId_);
+    if (column == npos || t.sortOrder_ == SortOrder::Unsorted) {
+        unsortRows();
+        return;
+    }
+    // Copies: user code below may change the columns or the model.
+    const std::function<bool(std::size_t, std::size_t)> less = t.columns_[column].less;
+    const std::size_t modelColumn = t.columns_[column].modelColumn;
+    const bool descending = t.sortOrder_ == SortOrder::Descending;
+    const std::shared_ptr<ListModel> m = model_;
+    std::vector<std::size_t> order(n);
+    for (std::size_t i = 0; i < n; ++i) order[i] = i;
+    {
+        // Removals user code asks for wait until the sort is applied.
+        std::optional<Context::DispatchGuard> guard;
+        if (Context* c = context()) guard.emplace(*c);
+        if (less) {
+            if (descending)
+                std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return less(b, a); });
+            else
+                std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return less(a, b); });
+        } else {
+            // One text read per row.
+            std::vector<std::string> texts(n);
+            if (m)
+                for (std::size_t i = 0; i < n && modelGen_ == gen; ++i) texts[i] = m->text(i, modelColumn);
+            if (descending)
+                std::stable_sort(order.begin(), order.end(),
+                                 [&](std::size_t a, std::size_t b) { return naturalLess(texts[b], texts[a]); });
+            else
+                std::stable_sort(order.begin(), order.end(),
+                                 [&](std::size_t a, std::size_t b) { return naturalLess(texts[a], texts[b]); });
+        }
+        // A model change (or another sort) inside the user code above sorted again already.
+        if (modelGen_ != gen || !sorted_) return;
+    }
+    std::vector<std::size_t> inverse(n);
+    for (std::size_t v = 0; v < n; ++v) inverse[order[v]] = v;
+    order_ = std::move(order);
+    inverse_ = std::move(inverse);
+    itemsReordered(n);
+}
+
+void TableBody::unsortRows() {
+    ++modelGen_;
+    sorted_ = false;
+    order_.clear();
+    inverse_.clear();
+    itemsReordered(rows_);
 }
 
 ItemKey TableBody::keyAt(std::size_t index) const {
+    if (!sorted_) return static_cast<ItemKey>(index);
     return index < order_.size() ? static_cast<ItemKey>(order_[index]) : static_cast<ItemKey>(index);
 }
 
 std::optional<std::size_t> TableBody::indexOfKey(ItemKey key) const {
     if (key >= count()) return std::nullopt;
-    if (inverse_.empty()) return static_cast<std::size_t>(key);
+    if (!sorted_) return static_cast<std::size_t>(key);
     if (key >= inverse_.size()) return std::nullopt;
     return inverse_[static_cast<std::size_t>(key)];
 }
@@ -223,6 +361,12 @@ void TableView::normalize(TableColumn& c, std::size_t index) const {
 
 TableView& TableView::setColumns(std::vector<TableColumn> columns) {
     body_->dropCellWidgets();
+    // The sorted column goes with the others: model order, no signal.
+    if (sortOrder_ != SortOrder::Unsorted) {
+        sortId_ = 0;
+        sortOrder_ = SortOrder::Unsorted;
+        body_->unsortRows();
+    }
     columns_ = std::move(columns);
     ids_.clear();
     for (std::size_t i = 0; i < columns_.size(); ++i) {
@@ -314,6 +458,44 @@ TableView& TableView::fitColumn(std::size_t index) {
     // The model may have changed the columns meanwhile: the column is found again by id.
     const std::size_t now = indexOfId(id);
     return now == npos ? *this : setColumnWidth(now, w);
+}
+
+TableView& TableView::setSort(std::size_t column, SortOrder order) {
+    if (column >= columns_.size()) return *this;
+    if (order == SortOrder::Unsorted) {
+        if (sortOrder_ == SortOrder::Unsorted) return *this;
+        sortId_ = 0;
+        sortOrder_ = SortOrder::Unsorted;
+        body_->unsortRows();
+    } else {
+        if (sortOrder_ == order && sortId_ == ids_[column]) return *this;
+        sortId_ = ids_[column];
+        sortOrder_ = order;
+        body_->sorted_ = true;
+        body_->sortRows();  // user code: the model or the comparator
+    }
+    header_->invalidatePaint();
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    sortChanged.emit(column, order);
+    return *this;
+}
+
+std::optional<std::size_t> TableView::sortColumn() const {
+    if (sortOrder_ == SortOrder::Unsorted) return std::nullopt;
+    const std::size_t i = indexOfId(sortId_);
+    return i == npos ? std::nullopt : std::optional<std::size_t>{i};
+}
+
+TableView& TableView::setSortingEnabled(bool on) {
+    sortingEnabled_ = on;
+    return *this;
+}
+
+void TableView::clickSort(std::size_t index) {
+    if (!sortingEnabled_ || index >= columns_.size() || !columns_[index].sortable) return;
+    const bool again = sortOrder_ != SortOrder::Unsorted && sortId_ == ids_[index];
+    setSort(index, again && sortOrder_ == SortOrder::Ascending ? SortOrder::Descending : SortOrder::Ascending);
 }
 
 TableView& TableView::setStretchLastColumn(bool on) {

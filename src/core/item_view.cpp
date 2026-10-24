@@ -332,9 +332,14 @@ std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
 
 ItemView& ItemView::scrollToIndex(std::size_t index) {
     stopFling();
-    reveal_ = index;
+    reveal_ = Reveal{index, std::nullopt};
+    recordRevealKey();
     invalidateLayout();
     return *this;
+}
+
+void ItemView::recordRevealKey() {
+    if (reveal_) reveal_->key = reveal_->index < count_ ? std::optional<ItemKey>{keyAt(reveal_->index)} : std::nullopt;
 }
 
 ViewItem* ItemView::boundAt(std::size_t index) const {
@@ -395,7 +400,7 @@ Size ItemView::measureContent(Size available) {
 
 void ItemView::arrange(Rect r) {
     if (reveal_) {
-        const std::size_t index = *reveal_;
+        const std::size_t index = reveal_->index;
         reveal_.reset();
         if (index < count_) {
             const Rect v{finiteOr0(r.x), finiteOr0(r.y), positiveOr0(r.w), positiveOr0(r.h)};
@@ -638,6 +643,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
     if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
+    recordRevealKey();
     ++gen_;
     invalidateLayout();
     announce(selChanged, curDropped);
@@ -727,6 +733,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     };
     fix(pending_);
     fix(touch_);
+    recordRevealKey();
     ++gen_;
     invalidateLayout();
     announce(selChanged, moved);
@@ -760,6 +767,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     lastPress_.reset();
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
+    recordRevealKey();
     ++gen_;
     invalidateLayout();
     announce(selChanged);
@@ -793,6 +801,8 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     if (pending_ && !shift(pending_->key)) pending_.reset();
     if (touch_ && !shift(touch_->key)) touch_.reset();
     if (lastPress_ && !shift(lastPress_->key)) lastPress_.reset();
+    // A dropped reveal key leaves the reveal on its index.
+    if (reveal_ && reveal_->key && !shift(*reveal_->key)) reveal_->key.reset();
 }
 
 void ItemView::itemsReordered(std::size_t newCount) {
@@ -841,6 +851,10 @@ void ItemView::itemsReordered(std::size_t newCount) {
     };
     refind(pending_);
     refind(touch_);
+    // A pending reveal follows its key (else it keeps its index).
+    if (reveal_ && reveal_->key)
+        if (const std::optional<std::size_t> i = find(*reveal_->key)) reveal_->index = *i;
+    recordRevealKey();
     ++gen_;
     invalidateLayout();
     announce(std::exchange(keysSelChanged_, false), moved);
