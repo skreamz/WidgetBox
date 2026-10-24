@@ -251,12 +251,15 @@ void Window::routePointer(const PointerEvent& e) {
             captures_.erase(cap);
             if (old) refreshPressed(*old);
         }
-        // Light dismiss: a press outside the topmost dismissible popup only closes it.
-        if (Popup* dismissed = popupDismissedAt(e.pos)) {
-            // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
-            captures_.push_back({key, nullptr, bit, false});
-            dismissed->close();
-            return;
+        // Light dismiss: a press outside the topmost dismissible popup's chain closes the chain.
+        if (const Dismiss d = popupDismissedAt(e.pos); d.root) {
+            if (!d.route) {
+                // A dropped capture: the rest of this gesture (Moves, the Up) is ignored too.
+                captures_.push_back({key, nullptr, bit, false});
+                d.root->close();
+                return;
+            }
+            d.root->close();  // then routed as usual (closed handlers may have changed the tree)
         }
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if ((target || !touch) && mayHover(key)) setHover(target, key);

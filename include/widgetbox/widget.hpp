@@ -28,7 +28,9 @@ class Painter;
 
 enum class Role {
     Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
-    Dropdown, ScrollArea, Separator, Popup, Tooltip
+    Dropdown, ScrollArea, Separator, Popup, Tooltip,
+    // The editor chrome (Layer 2a-2).
+    Menu, MenuItem, MenuBar, Toolbar, ToolButton, Splitter, Dialog, Toast
 };
 
 enum WidgetState : std::uint8_t {

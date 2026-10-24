@@ -147,9 +147,17 @@ private:
     void markAutoClose(Popup& p);
     // The topmost open dismissible popup on the stack, or null.
     Popup* topDismissiblePopup() const;
-    // The popup a pointer Down at pos light-dismisses: the topmost open dismissible popup, unless
-    // pos is inside it or inside a hit-test visible open popup stacked above it. Null otherwise.
-    Popup* popupDismissedAt(Vec2 pos) const;
+    // What a pointer Down at pos light-dismisses. `root` is the root of the topmost open
+    // dismissible popup's chain (the outermost open popup reached through owner()), unless pos is
+    // inside an open popup of that chain, inside a hit-test visible open popup stacked above the
+    // topmost dismissible one, or inside a chain member's pass-through widget; null otherwise.
+    // `route`: whether the Down is still routed as usual after closing `root` (else it and the
+    // rest of its gesture are dropped).
+    struct Dismiss {
+        Popup* root = nullptr;
+        bool route = false;
+    };
+    Dismiss popupDismissedAt(Vec2 pos) const;
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
     // Whether theme() starting at `from` would pass through `target`.

@@ -795,3 +795,300 @@ TEST_CASE("onClosed connects a handler and chains") {
     p.close();
     CHECK(closed == 1);
 }
+
+// Layer 2a-2: opening at a point, owner chains, pass-through widgets, focus return.
+
+namespace {
+
+// A root popup holding a button, and a popup owned by it, opened to the right of that button.
+struct Chain {
+    Setup s;
+    wb::Widget& anchor;
+    wb::Button& outside;
+    wb::Popup& root;
+    wb::Button& item;
+    wb::Popup& owned;
+    std::vector<std::string> log;
+    int outsideClicks = 0, itemClicks = 0;
+    Chain()
+        : anchor(place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30)),
+          outside(place(s.canvas.add<wb::Button>("out"), 150, 150, 190, 190)),
+          root(s.w.overlay().add<wb::Popup>()),
+          item(root.add<wb::Button>("item")),
+          owned(s.popup(40, 40)) {
+        item.layout().preferred = wb::Size{60, 30};
+        outside.onClick([this] { ++outsideClicks; });
+        item.onClick([this] { ++itemClicks; });
+        root.onClosed([this] { log.push_back("root"); });
+        owned.onClosed([this] { log.push_back("owned"); });
+        owned.setOwner(&root);
+        root.open(anchor);
+        s.ctx.update(0);
+        owned.open(item, wb::Placement::Right);
+        s.ctx.update(0);
+    }
+};
+
+// A popup that returns focus to a chosen widget instead of its anchor.
+class ReturnsTo : public wb::Popup {
+public:
+    wb::Widget* target = nullptr;
+
+protected:
+    wb::Widget* focusReturnTarget() const override { return target; }
+};
+
+}  // namespace
+
+TEST_CASE("Role has values for the editor chrome") {
+    const wb::Role roles[] = {wb::Role::Menu,     wb::Role::MenuItem,   wb::Role::MenuBar, wb::Role::Toolbar,
+                              wb::Role::ToolButton, wb::Role::Splitter, wb::Role::Dialog,  wb::Role::Toast};
+    for (wb::Role r : roles) CHECK(static_cast<int>(r) > static_cast<int>(wb::Role::Tooltip));
+}
+
+TEST_CASE("openAt places the popup's top-left at the point") {
+    Setup s({400, 300});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    wb::Popup& same = p.openAt(a, {50, 60});
+    CHECK(&same == &p);
+    s.ctx.update(0);
+    CHECK(p.isOpen());
+    CHECK(p.anchor() == &a);
+    CHECK(p.bounds().x == 50);
+    CHECK(p.bounds().y == 60);
+    CHECK(p.bounds().w == 60);
+    CHECK(p.bounds().h == 40);
+}
+
+TEST_CASE("openAt flips left and up at the window's right and bottom edges") {
+    Setup s({200, 200});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    p.openAt(a, {190, 190});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{130, 150, 60, 40});
+    // A popup larger than the window is clamped into it.
+    auto& big = s.popup(300, 300);
+    big.openAt(a, {20, 20});
+    s.ctx.update(0);
+    CHECK(big.bounds() == wb::Rect{0, 0, 200, 200});
+}
+
+TEST_CASE("openAt keeps the point when the anchor moves") {
+    Setup s({400, 300});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    p.openAt(a, {100, 120});
+    s.ctx.update(0);
+    REQUIRE(p.bounds() == wb::Rect{100, 120, 60, 40});
+    place(a, 200, 200, 260, 230);
+    a.invalidateLayout();
+    s.ctx.update(0);
+    CHECK(p.isOpen());
+    CHECK(p.bounds() == wb::Rect{100, 120, 60, 40});
+    // open() forgets the point: the popup goes below its anchor again.
+    p.open(a);
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{200, 234, 60, 40});
+}
+
+TEST_CASE("openAt refuses and throws as open does") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& other = w2.root().add<wb::Widget>();
+    auto& p = w1.overlay().add<wb::Popup>();
+    CHECK_THROWS_WITH_AS(p.openAt(other, {10, 10}), "wb::Popup: the anchor must be in the popup's window",
+                         std::logic_error);
+    CHECK_THROWS_AS(p.openAt(p, {10, 10}), std::logic_error);
+    auto& inRoot = w1.root().add<wb::Popup>();
+    CHECK_THROWS_AS(inRoot.openAt(w1.root(), {10, 10}), std::logic_error);
+    CHECK_FALSE(p.isOpen());
+    w1.overlay().setVisible(false);
+    p.openAt(w1.root(), {10, 10});
+    CHECK_FALSE(p.isOpen());
+}
+
+TEST_CASE("a Down inside an owned popup's chain does not dismiss it") {
+    Chain c;
+    CHECK(c.owned.owner() == &c.root);
+    CHECK(c.root.owner() == nullptr);
+    REQUIRE(c.root.isOpen());
+    REQUIRE(c.owned.isOpen());
+    // In the root, below the owned popup.
+    REQUIRE_FALSE(c.owned.bounds().contains(c.item.bounds().center()));
+    click(c.s.ctx, c.s.w, c.item.bounds().center());
+    CHECK(c.itemClicks == 1);
+    CHECK(c.root.isOpen());
+    CHECK(c.owned.isOpen());
+    // In the owned popup.
+    click(c.s.ctx, c.s.w, c.owned.bounds().center());
+    CHECK(c.root.isOpen());
+    CHECK(c.owned.isOpen());
+    CHECK(c.log.empty());
+}
+
+TEST_CASE("a Down outside the chain closes the whole chain, innermost first") {
+    Chain c;
+    click(c.s.ctx, c.s.w, c.outside.bounds().center());
+    CHECK(c.outsideClicks == 0);
+    CHECK_FALSE(c.root.isOpen());
+    CHECK_FALSE(c.owned.isOpen());
+    CHECK(c.log == std::vector<std::string>{"owned", "root"});
+}
+
+TEST_CASE("Escape closes only the topmost popup of a chain") {
+    Chain c;
+    key(c.s.ctx, c.s.w, wb::Key::Escape);
+    CHECK_FALSE(c.owned.isOpen());
+    CHECK(c.root.isOpen());
+    CHECK(c.log == std::vector<std::string>{"owned"});
+    key(c.s.ctx, c.s.w, wb::Key::Escape);
+    CHECK_FALSE(c.root.isOpen());
+    CHECK(c.log == std::vector<std::string>{"owned", "root"});
+}
+
+TEST_CASE("closing an owner closes its owned popups") {
+    Chain c;
+    auto& inner = c.s.w.overlay().add<wb::Popup>();
+    auto& innerItem = c.owned.children().front();
+    block(inner, 20, 20);
+    inner.onClosed([&] { c.log.push_back("inner"); });
+    inner.setOwner(&c.owned);
+    inner.open(*innerItem, wb::Placement::Right);
+    c.s.ctx.update(0);
+    // Focus in the innermost popup returns along the chain to the root's anchor.
+    auto& focusable = inner.add<wb::Button>("f");
+    c.s.ctx.update(0);
+    focusable.focus();
+    REQUIRE(focusable.hasFocus());
+    c.root.close();
+    CHECK_FALSE(inner.isOpen());
+    CHECK_FALSE(c.owned.isOpen());
+    CHECK_FALSE(c.root.isOpen());
+    CHECK(c.log == std::vector<std::string>{"inner", "owned", "root"});
+    CHECK(c.s.w.focusedWidget() == nullptr);  // the root's anchor is not focusable
+    // An owned popup closing leaves its owner open.
+    c.log.clear();
+    c.root.open(c.anchor);
+    c.owned.open(c.item, wb::Placement::Right);
+    c.owned.close();
+    CHECK(c.root.isOpen());
+    CHECK(c.log == std::vector<std::string>{"owned"});
+}
+
+TEST_CASE("destroying an owner closes its owned popup") {
+    Chain c;
+    // Anchored outside the owner, so only the owner link closes it.
+    c.owned.open(c.outside, wb::Placement::Above);
+    c.s.ctx.update(0);
+    REQUIRE(c.owned.isOpen());
+    c.root.remove();
+    c.s.ctx.update(0);
+    CHECK_FALSE(c.owned.isOpen());
+    CHECK(c.owned.owner() == nullptr);
+    CHECK(c.log == std::vector<std::string>{"owned"});
+    // A later click on the old root's place is an ordinary click.
+    click(c.s.ctx, c.s.w, c.outside.bounds().center());
+    CHECK(c.outsideClicks == 1);
+}
+
+TEST_CASE("a Down inside the pass-through widget is delivered and does not dismiss") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& bar = place(s.canvas.add<wb::Button>("bar"), 100, 150, 190, 190);
+    int clicks = 0;
+    bar.onClick([&] { ++clicks; });
+    auto& p = s.popup(60, 60);
+    CHECK(p.passThrough() == nullptr);
+    wb::Popup& same = p.setPassThrough(&bar);
+    CHECK(&same == &p);
+    CHECK(p.passThrough() == &bar);
+    p.open(a);
+    s.ctx.update(0);
+    click(s.ctx, s.w, bar.bounds().center());
+    CHECK(clicks == 1);
+    CHECK(p.isOpen());
+    // A pass-through widget of the owner counts for an owned popup's chain too.
+    auto& owned = s.popup(20, 20);
+    owned.setOwner(&p);
+    owned.open(*p.children().front(), wb::Placement::Right);
+    s.ctx.update(0);
+    click(s.ctx, s.w, bar.bounds().center());
+    CHECK(clicks == 2);
+    CHECK(owned.isOpen());
+    CHECK(p.isOpen());
+    // A hidden pass-through widget does not.
+    bar.setVisible(false);
+    s.ctx.update(0);
+    click(s.ctx, s.w, {150, 170});
+    CHECK_FALSE(p.isOpen());
+    CHECK_FALSE(owned.isOpen());
+    // Destroying it clears the link.
+    bar.remove();
+    s.ctx.update(0);
+    CHECK(p.passThrough() == nullptr);
+    p.setPassThrough(nullptr);
+    CHECK(p.passThrough() == nullptr);
+}
+
+TEST_CASE("an owner cycle throws logic_error") {
+    Setup s;
+    auto& a = s.popup();
+    auto& b = s.popup();
+    auto& c = s.popup();
+    CHECK_THROWS_AS(a.setOwner(&a), std::logic_error);
+    b.setOwner(&a);
+    c.setOwner(&b);
+    CHECK_THROWS_AS(a.setOwner(&c), std::logic_error);
+    CHECK_THROWS_AS(a.setOwner(&b), std::logic_error);
+    CHECK(a.owner() == nullptr);
+    CHECK(c.owner() == &b);
+    // Clearing breaks the chain, after which the other direction is allowed.
+    b.setOwner(nullptr);
+    CHECK(b.owner() == nullptr);
+    a.setOwner(&c);
+    CHECK(a.owner() == &c);
+}
+
+TEST_CASE("an owner in another window throws logic_error") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& p1 = w1.overlay().add<wb::Popup>();
+    auto& p2 = w2.overlay().add<wb::Popup>();
+    CHECK_THROWS_AS(p1.setOwner(&p2), std::logic_error);
+    CHECK(p1.owner() == nullptr);
+}
+
+TEST_CASE("close focuses focusReturnTarget, which defaults to the anchor") {
+    Setup s;
+    auto& a = place(s.canvas.add<wb::Button>("a"), 10, 10, 50, 30);
+    auto& other = place(s.canvas.add<wb::Button>("o"), 100, 150, 190, 190);
+    auto& plain = s.w.overlay().add<wb::Popup>();
+    auto& inPlain = plain.add<wb::Button>("x");
+    plain.open(a);
+    s.ctx.update(0);
+    inPlain.focus();
+    plain.close();
+    CHECK(a.hasFocus());
+
+    auto& custom = s.w.overlay().add<ReturnsTo>();
+    custom.target = &other;
+    auto& inCustom = custom.add<wb::Button>("y");
+    custom.open(a);
+    s.ctx.update(0);
+    inCustom.focus();
+    REQUIRE(inCustom.hasFocus());
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK_FALSE(custom.isOpen());
+    CHECK(other.hasFocus());
+    // A null target leaves focus nowhere.
+    custom.target = nullptr;
+    custom.open(a);
+    s.ctx.update(0);
+    inCustom.focus();
+    custom.close();
+    CHECK(s.w.focusedWidget() == nullptr);
+}
