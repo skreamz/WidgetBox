@@ -59,6 +59,12 @@ Vec2 stripPoint(const DockStack& s) {
     return {r.x + r.w - 10, r.y + r.h * 0.5f};
 }
 
+// The same, clear of the touch resize zone at the frame's right edge.
+Vec2 touchStripPoint(const DockStack& s) {
+    const Rect r = s.bar().stripRect();
+    return {r.x + r.w - 40, r.y + r.h * 0.5f};
+}
+
 wb::detail::DockDropOverlay* dropOverlay(wb::Window& w) {
     for (const auto& c : w.overlay().children())
         if (auto* o = dynamic_cast<wb::detail::DockDropOverlay*>(c.get())) return o;
@@ -748,4 +754,231 @@ TEST_CASE("removing a frame widget removes its panels from the layout") {
     REQUIRE(f.space.floatPanel(again, {100, 100, 300, 200}));
     f.ctx.update(0);
     CHECK(f.space.frames().size() == 1);
+}
+
+namespace {
+
+std::vector<wb::detail::DockDropOverlay*> dropOverlays(wb::Window& w) {
+    std::vector<wb::detail::DockDropOverlay*> out;
+    for (const auto& c : w.overlay().children())
+        if (auto* o = dynamic_cast<wb::detail::DockDropOverlay*>(c.get())) out.push_back(o);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("an edge dragged past the window stops at the window's edge and the opposite edge stays") {
+    Fixture f;
+    DockFrame& fr = f.floatAt(f.console, {300, 200, 320, 240});
+    auto drag = [&](Vec2 from, Vec2 to) {
+        f.ptr(PointerAction::Down, from);
+        f.ptr(PointerAction::Move, to);
+        f.ptr(PointerAction::Up, to);
+    };
+    auto reset = [&] {
+        fr.setFrameRect({300, 200, 320, 240});
+        f.ctx.update(0);
+        REQUIRE(fr.frameRect() == Rect{300, 200, 320, 240});
+    };
+    drag({450, 202}, {450, -200});
+    CHECK(fr.frameRect() == Rect{300, 0, 320, 440});
+    reset();
+    drag({302, 320}, {-500, 320});
+    CHECK(fr.frameRect() == Rect{0, 200, 620, 240});
+    reset();
+    drag({618, 320}, {5000, 320});
+    CHECK(fr.frameRect() == Rect{300, 200, 700, 240});
+    reset();
+    drag({450, 438}, {450, 5000});
+    CHECK(fr.frameRect() == Rect{300, 200, 320, 500});
+    reset();
+    drag({302, 202}, {-400, -400});  // the top-left corner
+    CHECK(fr.frameRect() == Rect{0, 0, 620, 440});
+    CHECK(f.space.dockLayout().floats[0].rect == Rect{0, 0, 620, 440});
+}
+
+TEST_CASE("Escape after the window shrank during a frame move clamps the restored rect") {
+    Fixture f;
+    DockFrame& fr = f.floatAt(f.console, {600, 400, 320, 240});
+    const Vec2 p = stripPoint(stackOf(f.console));
+    f.ptr(PointerAction::Down, p);
+    f.ptr(PointerAction::Move, {p.x - 100, p.y - 100});
+    f.win.resize({500, 300});
+    f.ctx.update(0);
+    f.key(wb::Key::Escape);
+    f.ctx.update(0);
+    const Rect want{500 - DockFrame::kKeepVisible, 300 - DockFrame::kKeepVisible, 320, 240};
+    CHECK(fr.frameRect() == want);
+    CHECK(fr.bounds() == want);
+    CHECK(f.space.dockLayout().floats[0].rect == want);
+    f.ptr(PointerAction::Up, {p.x - 100, p.y - 100});
+    CHECK(fr.frameRect() == want);
+}
+
+TEST_CASE("a frame's edge cursor resets when the pointer leaves") {
+    Fixture f;
+    DockFrame& fr = f.floatAt(f.console, {300, 200, 320, 240});
+    f.ptr(PointerAction::Move, {618, 438});
+    REQUIRE(f.plat.cursor == Cursor::ResizeNWSE);
+    REQUIRE(fr.cursor() == Cursor::ResizeNWSE);
+    f.ptr(PointerAction::Leave, {618, 438});
+    CHECK(fr.cursor() == Cursor::Arrow);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+}
+
+TEST_CASE("two frames moved at once each keep their own markers") {
+    Fixture f;
+    DockFrame& a = f.floatAt(f.console, {100, 100, 300, 200});
+    DockFrame& b = f.floatAt(f.inspector, {500, 400, 300, 200});
+    const Vec2 pa = touchStripPoint(stackOf(f.console));
+    const Vec2 pb = touchStripPoint(stackOf(f.inspector));
+    f.ptr(PointerAction::Down, pa, PointerType::Touch, 1);
+    f.ptr(PointerAction::Down, pb, PointerType::Touch, 2);
+    CHECK(dropOverlays(f.win).size() == 2);
+    f.ptr(PointerAction::Move, {250, 300}, PointerType::Touch, 1);  // over the scene stack
+    f.ptr(PointerAction::Move, {700, 10}, PointerType::Touch, 2);   // over the header: no area
+    auto overlays = dropOverlays(f.win);
+    REQUIRE(overlays.size() == 2);
+    wb::detail::DockDropOverlay* oa = nullptr;
+    for (auto* o : overlays)
+        if (o->area() == &f.space) oa = o;
+    REQUIRE(oa != nullptr);
+    CHECK(oa->markers().size() == 9);
+    // b's move ends first: a's overlay stays and keeps its markers.
+    f.ptr(PointerAction::Up, {700, 10}, PointerType::Touch, 2);
+    f.ctx.update(0);
+    REQUIRE(dropOverlays(f.win).size() == 1);
+    CHECK(dropOverlays(f.win)[0] == oa);
+    f.ptr(PointerAction::Move, {260, 310}, PointerType::Touch, 1);
+    CHECK(oa->area() == &f.space);
+    CHECK(oa->markers().size() == 9);
+    // Every overlay sits after the frames.
+    CHECK(overlayIndex(f.win, *oa) > overlayIndex(f.win, a));
+    CHECK(overlayIndex(f.win, *oa) > overlayIndex(f.win, b));
+    f.ptr(PointerAction::Up, {260, 310}, PointerType::Touch, 1);
+    f.ctx.update(0);
+    CHECK(dropOverlays(f.win).empty());
+    CHECK(f.console.isFloating());
+    CHECK(f.inspector.isFloating());
+}
+
+TEST_CASE("a dock drag during a frame move keeps both overlays apart") {
+    Fixture f;
+    DockPanel& game = f.space.addPanel("game", "Game", {"scene", DockSide::Right});
+    f.ctx.update(0);
+    f.floatAt(f.console, {100, 100, 300, 200});
+    const Vec2 pa = touchStripPoint(stackOf(f.console));
+    f.ptr(PointerAction::Down, pa, PointerType::Touch, 1);
+    f.ptr(PointerAction::Move, {250, 400}, PointerType::Touch, 1);
+    REQUIRE(dropOverlays(f.win).size() == 1);
+    wb::detail::DockDropOverlay* frameOverlay = dropOverlays(f.win)[0];
+    REQUIRE(frameOverlay->forMove());
+    CHECK_FALSE(frameOverlay->markers().empty());
+    // A mouse dock drag of game onto the scene's centre zone.
+    f.startDrag(game);
+    const Vec2 c = centre(content(stackOf(f.scene)));
+    f.ptr(PointerAction::Move, {c.x + 30, c.y + 30});
+    CHECK(dropOverlays(f.win).size() == 2);
+    CHECK(wb::detail::DockDropOverlay::of(f.win) != frameOverlay);
+    f.dropAt({c.x + 30, c.y + 30});
+    f.ctx.update(0);
+    CHECK(&stackOf(game) == &stackOf(f.scene));
+    // The drag's overlay went; the frame move's stays with its markers.
+    REQUIRE(dropOverlays(f.win).size() == 1);
+    CHECK(dropOverlays(f.win)[0] == frameOverlay);
+    f.ptr(PointerAction::Move, {260, 410}, PointerType::Touch, 1);
+    CHECK_FALSE(frameOverlay->markers().empty());
+    f.ptr(PointerAction::Up, {260, 410}, PointerType::Touch, 1);
+    f.ctx.update(0);
+    CHECK(dropOverlays(f.win).empty());
+    CHECK(f.console.isFloating());
+}
+
+TEST_CASE("a moving frame shows markers only for the dock area actually under the pointer") {
+    Fixture f;
+    f.floatAt(f.console, {600, 100, 300, 200});
+    DockFrame& b = f.floatAt(f.inspector, {100, 300, 300, 200});
+    auto& cover = f.win.overlay().add<wb::Button>("Cover");
+    cover.layout().offsets = {600, 400, 700, 500};
+    f.ctx.update(0);
+    REQUIRE(cover.bounds() == Rect{600, 400, 100, 100});
+    const Vec2 p = stripPoint(stackOf(f.console));
+    f.ptr(PointerAction::Down, p);
+    // Over b (which covers part of the scene stack): b's area, not the main one.
+    f.ptr(PointerAction::Move, {200, 420});
+    auto* o = dropOverlay(f.win);
+    REQUIRE(o != nullptr);
+    CHECK(o->area() == &b.area());
+    // Over the scene stack itself.
+    f.ptr(PointerAction::Move, {500, 200});
+    CHECK(o->area() == &f.space);
+    // Over the widget covering the main area: nothing.
+    f.ptr(PointerAction::Move, {650, 450});
+    CHECK(o->area() == nullptr);
+    CHECK(o->markers().empty());
+    f.ptr(PointerAction::Up, {650, 450});
+    f.ctx.update(0);
+    CHECK(f.console.isFloating());
+    CHECK(dropOverlay(f.win) == nullptr);
+}
+
+TEST_CASE("a whole stack released over no target floats at the stack's size") {
+    Fixture f;
+    f.space.addPanel("game", "Game", {"scene", DockSide::Center});
+    f.ctx.update(0);
+    DockStack& s = stackOf(f.scene);
+    const Rect was = s.bounds();
+    const Vec2 q = stripPoint(s);
+    f.ctx.update(1);
+    f.ptr(PointerAction::Down, q);
+    f.ptr(PointerAction::Move, {q.x, q.y + 40});
+    REQUIRE(f.ctx.dragActive());
+    f.dropAt({500, 10});
+    REQUIRE(f.space.frames().size() == 1);
+    const Rect r = f.space.frames()[0]->frameRect();
+    CHECK(r.w == doctest::Approx(was.w));
+    CHECK(r.h == doctest::Approx(was.h));
+    CHECK(r.x == doctest::Approx(480));
+    CHECK(f.scene.isFloating());
+    CHECK(f.space.panel("game")->isFloating());
+}
+
+TEST_CASE("Float in the tab menu uses the panel's remembered floating size") {
+    Fixture f;
+    REQUIRE(f.space.floatPanel(f.console, {300, 200, 350, 260}));
+    f.ctx.update(0);
+    REQUIRE(f.space.dockBack(f.console));
+    f.ctx.update(0);
+    DockStack& st = stackOf(f.console);
+    const Rect was = st.bounds();
+    const Vec2 c = centre(st.bar().tabRect(st.indexOfPage(f.console)));
+    f.ptr(PointerAction::Down, c, PointerType::Mouse, 0, 2);
+    f.ptr(PointerAction::Up, c, PointerType::Mouse, 0, 2);
+    wb::Menu* menu = st.bar().contextMenu();
+    REQUIRE(menu != nullptr);
+    REQUIRE(menu->isOpen());
+    std::vector<wb::MenuItem*> items;
+    collectItems(*menu, items);
+    REQUIRE(items.size() == 4);
+    const Vec2 fc = centre(items[1]->bounds());
+    f.ptr(PointerAction::Down, fc);
+    f.ptr(PointerAction::Up, fc);
+    f.ctx.update(0);
+    REQUIRE(frameOf(f.console) != nullptr);
+    CHECK(frameOf(f.console)->frameRect() == Rect{was.x, was.y, 350, 260});
+}
+
+TEST_CASE("a shrinking or inset window clamps frames on every side") {
+    Fixture f;
+    DockFrame& tl = f.floatAt(f.console, {-268, 0, 300, 200});
+    DockFrame& br = f.floatAt(f.inspector, {960, 660, 320, 240});
+    REQUIRE(tl.frameRect() == Rect{-268, 0, 300, 200});
+    REQUIRE(br.frameRect() == Rect{960, 660, 320, 240});
+    f.win.resize({800, 500});
+    f.win.setSafeInsets({50, 40, 0, 0});
+    f.ctx.update(0);
+    CHECK(tl.frameRect() == Rect{50 - 300 + DockFrame::kKeepVisible, 40, 300, 200});
+    CHECK(br.frameRect() == Rect{800 - DockFrame::kKeepVisible, 500 - DockFrame::kKeepVisible, 320, 240});
+    CHECK(tl.bounds() == tl.frameRect());
+    CHECK(br.bounds() == br.frameRect());
 }

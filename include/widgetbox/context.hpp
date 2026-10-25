@@ -30,6 +30,7 @@ class Context;
 class Popup;
 namespace detail {
 struct DragEndHook;
+struct DockHitTest;
 }
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
@@ -175,6 +176,7 @@ private:
     friend class Popup;
     friend class Dialog;
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
+    friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -253,8 +255,9 @@ private:
     // The timer's callback: shows the tooltip when the hover is still tooltipSource_.
     void showTooltip();
     // `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
-    Widget* hitTest(Vec2 p, PointerType type) const;
-    static Widget* hitTest(Widget& w, Vec2 p, PointerType type);
+    // `skip`: a subtree treated as absent (a moving DockFrame looking under itself).
+    Widget* hitTest(Vec2 p, PointerType type, const Widget* skip = nullptr) const;
+    static Widget* hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip = nullptr);
     // Offers e to target, then to each ancestor until one returns true.
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);

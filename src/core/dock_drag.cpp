@@ -73,7 +73,7 @@ void DockStack::tabDragStarting(std::size_t index, DragData& data, DragOptions& 
     // The bar prefilled the label and icon from the tab: the panel's title and icon. A release
     // over no target floats the panel (finished runs only while the bar, and so this stack, lives).
     options.finished = [this, ids](const DragResult& r) {
-        if (space_) space_->dockDragFinished(ids, ids.front(), r);
+        if (space_) space_->dockDragFinished(ids, ids.front(), r, std::nullopt);
     };
     space_->dockDragStarted(std::move(ids));
 }
@@ -98,7 +98,8 @@ bool DockStack::prepareStackDrag(DragData& data, DragOptions& options) {
     }
     const std::string current = holds(ids, n->current) ? n->current : ids.front();
     options.finished = [this, ids, current](const DragResult& r) {
-        if (space_) space_->dockDragFinished(ids, current, r);
+        // A whole stack floats at the stack's size (P25).
+        if (space_) space_->dockDragFinished(ids, current, r, Size{bounds().w, bounds().h});
     };
     space_->dockDragStarted(std::move(ids));
     return true;
@@ -373,7 +374,8 @@ DockDropOverlay* DockDropOverlay::of(Window& w, DockSpace* space) {
     const auto& kids = layer.children();
     for (std::size_t i = 0; i < kids.size(); ++i) {
         // removalPendingFor: o (or an ancestor) awaits a deferred removal: it is going.
-        if (auto* o = dynamic_cast<DockDropOverlay*>(kids[i].get()); o && !o->ended_ && !o->removalPendingFor(*o))
+        if (auto* o = dynamic_cast<DockDropOverlay*>(kids[i].get());
+            o && !o->forMove_ && !o->ended_ && !o->removalPendingFor(*o))
             return o;
         if (kids[i]->typeName() == "DockFrame") at = i + 1;
     }
@@ -436,28 +438,32 @@ void DockDropOverlay::clear(const DockArea* area) {
     requestAfterLayout();  // it stays while its drag runs (afterLayout decides)
 }
 
-void DockDropOverlay::hold(Widget& holder) {
-    if (&holder == holder_) return;
-    holderGone_.disconnect();
-    holder_ = &holder;
-    holderGone_ = holder.destroyed.connect([this] {
-        holder_ = nullptr;
-        clear();
-        requestAfterLayout();
+DockDropOverlay& DockDropOverlay::createForMove(Window& w, Widget& frame) {
+    Widget& layer = w.overlay();
+    std::size_t at = 0;
+    const auto& kids = layer.children();
+    for (std::size_t i = 0; i < kids.size(); ++i)
+        if (kids[i]->typeName() == "DockFrame") at = i + 1;
+    auto& o = layer.insert<DockDropOverlay>(at);
+    o.forMove_ = true;
+    o.mover_ = &frame;
+    o.moverGone_ = frame.destroyed.connect([raw = &o] {
+        raw->mover_ = nullptr;
+        raw->clear();
+        raw->requestAfterLayout();  // removed there
     });
-}
-
-void DockDropOverlay::release(const Widget* holder) {
-    if (holder != holder_) return;
-    holderGone_.disconnect();
-    holder_ = nullptr;
-    clear();
-    requestAfterLayout();  // removed there unless a drag uses it
+    return o;
 }
 
 void DockDropOverlay::afterLayout() {
+    if (forMove_) {
+        if (mover_) return;  // its frame removes it at the move's end
+        clear();
+        remove();
+        return;
+    }
     Context* c = context();
-    if (!ended_ && (holder_ || (c && c->dragActive()))) return;
+    if (!ended_ && c && c->dragActive()) return;
     clear();
     remove();
 }

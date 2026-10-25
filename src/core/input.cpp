@@ -82,22 +82,22 @@ void Window::routeEvent(const Event& e) {
 
 // The overlay first: it is not hit-test visible, so where no popup is, the root is tested.
 // While a modal is set, a hit outside its region is no hit.
-Widget* Window::hitTest(Vec2 p, PointerType type) const {
-    Widget* hit = hitTest(*overlayPtr_, p, type);
-    if (!hit) hit = hitTest(*rootPtr_, p, type);
+Widget* Window::hitTest(Vec2 p, PointerType type, const Widget* skip) const {
+    Widget* hit = hitTest(*overlayPtr_, p, type, skip);
+    if (!hit) hit = hitTest(*rootPtr_, p, type, skip);
     if (hit && !modals_.empty() && !inModalRegion(*hit, true)) return nullptr;
     return hit;
 }
 
 // The topmost widget containing p: children last-to-first, then the widget itself.
-Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
-    if (!w.visible_) return nullptr;  // nothing under a hidden widget is hit
+Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip) {
+    if (!w.visible_ || &w == skip) return nullptr;  // nothing under a hidden widget is hit
     const bool clips = w.clipsChildren();
     if (clips && !w.bounds_.contains(p)) return nullptr;
     if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
     if (!clips || w.childClipRect().contains(p))
         for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
-            if (Widget* hit = hitTest(**it, p, type)) return hit;
+            if (Widget* hit = hitTest(**it, p, type, skip)) return hit;
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 

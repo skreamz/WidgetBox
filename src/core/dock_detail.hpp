@@ -35,6 +35,12 @@ struct DragEndHook {
     static Signal<>& of(Context& c) { return c.dragEnded_; }
 };
 
+// The topmost widget at a window point with `skip`'s subtree treated as absent (Window's own
+// hit-test, modal region included): the dock area under a moving DockFrame. No user code.
+struct DockHitTest {
+    static Widget* at(Window& w, Vec2 p, PointerType type, const Widget* skip) { return w.hitTest(p, type, skip); }
+};
+
 // input.cpp's Down path (P24): raises the DockFrame holding `target` (if any) among its window's
 // frames, before the press is dispatched, since a Down a child consumes never reaches the frame.
 // No user code.
@@ -44,7 +50,7 @@ void raiseDockFrameOf(Widget& target);
 // markers (part "marker", the one in use "markerHot"), painted over the window's content. A child
 // of the window's overlay, filling it, never hit-test visible, typeName "DockDropOverlay".
 //
-// One per window per drag (P21) or frame move: created at the first dock dragOver of an area of its DockSpace
+// One per window per drag (P21): created at the first dock dragOver of an area of its DockSpace
 // in that window (accepted or not), placed after the floating frames and before every other
 // overlay child; emptied (no preview, no markers) while no area of the window accepts the drag
 // (DockArea::dragLeave, a refused position, the drop); removed from its own afterLayout() at the
@@ -72,11 +78,12 @@ public:
               std::optional<std::size_t> hot, TabBar* bar, std::optional<std::size_t> insert);
     // Empties it when `area` (null: any) is the one shown. No user code.
     void clear(const DockArea* area = nullptr);
-    // A frame being moved shows its markers here: the overlay stays while `holder` lives and holds
-    // it, even with no drag running. release (by that holder only) empties it; it is then removed
-    // at its afterLayout unless a drag uses it. No user code.
-    void hold(Widget& holder);
-    void release(const Widget* holder);
+    // A frame move's own overlay (its markers): created at the move's start after the frames,
+    // owned by that move alone (never returned by of(), never ended by a drag, one per moving
+    // frame), removed by the frame at the move's end, or from its afterLayout once the frame is
+    // gone. No user code.
+    static DockDropOverlay& createForMove(Window& w, Widget& frame);
+    bool forMove() const { return forMove_; }
 
     // The window's overlay for the running dock drag; with `space`, created (after the frames)
     // when there is none, for a drag of that space (removed when the space is destroyed).
@@ -100,8 +107,9 @@ private:
     std::vector<DockSide> sides_;
     std::optional<std::size_t> hot_;
     ScopedConnection dragEnd_, spaceGone_;
-    Widget* holder_ = nullptr;  // a moving DockFrame (hold)
-    ScopedConnection holderGone_;
+    Widget* mover_ = nullptr;  // the moving DockFrame owning it (createForMove)
+    ScopedConnection moverGone_;
+    bool forMove_ = false;
     bool ended_ = false;  // its drag ended: never reused, removed at afterLayout
 };
 

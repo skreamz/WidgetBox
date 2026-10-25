@@ -296,6 +296,7 @@ private:
 
 namespace detail {
 void raiseDockFrameOf(Widget& target);
+class DockDropOverlay;
 }
 
 // A floating dock area inside the window: a child of the window's overlay holding a floating
@@ -354,6 +355,7 @@ protected:
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     bool cancelPointerGesture() override;
     void afterLayout() override;
+    void hoverWithinChanged(bool inside) override;
 
 private:
     friend class DockSpace;
@@ -388,7 +390,8 @@ private:
     Rect seen_{};  // the content rect at its last arrange
     int hoverEdges_ = 0;
     std::optional<Gesture> gesture_;
-    bool feedback_ = false;  // a move's markers show in the window's drop overlay
+    detail::DockDropOverlay* moveOverlay_ = nullptr;  // a move's own drop overlay (its markers)
+    ScopedConnection moveOverlayGone_;
     std::optional<DockDropSpot> movedSpot_;  // the marker under the moving pointer
 };
 
@@ -418,7 +421,9 @@ class DockParking;
 // rest of the widgets (a frame is kept while it shows the same float or most of its panels). The
 // frames and the tab menu are removed with the DockSpace and follow it to another window. A panel
 // remembers where it was last docked in the main area (dockBack) and its last floating size (a new
-// float of it, Float in the tab menu).
+// float of it, Float in the tab menu). Both are kept by panel id, also after the panel is removed:
+// a panel added later with the same id (the same panel, re-created) docks back and floats as it
+// did, like a placeholder keeping its place.
 //
 // layoutChanged (at most once per update: a change made from its handler is reported at the next
 // update) and activePanelChanged fire from afterLayout() after the change. Changes that handlers
@@ -574,8 +579,9 @@ private:
     // A dock drop (DockArea::drop): moves the panels to the spot. False when the model refuses.
     bool dropPanels(const DockDragData& data, const DockDropSpot& spot);
     // A dock drag of these panels ended (DragOptions::finished): a release over no target floats
-    // them (P22's pos).
-    void dockDragFinished(const std::vector<std::string>& ids, std::string_view current, const DragResult& r);
+    // them (P22's pos), at `size` when given (a whole stack's), else floatRectAt's.
+    void dockDragFinished(const std::vector<std::string>& ids, std::string_view current, const DragResult& r,
+                          std::optional<Size> size);
     // Floats the panels (in tab order, `current` current) at `rect` before the clamp.
     bool floatPanels(const std::vector<std::string>& ids, std::string_view current, Rect rect);
     // The rect a float of these panels gets with its top-left at `at`.

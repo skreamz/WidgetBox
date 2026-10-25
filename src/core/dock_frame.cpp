@@ -200,6 +200,12 @@ bool DockFrame::handleEvent(const Event& e) {
         }
         if (!capturePointer(*pe)) return false;
         gesture_ = Gesture{pe->type, pe->pointerId, edges, pe->pos, rect_};
+        // A move shows its markers in its own drop overlay, for the move's whole length.
+        if (edges == 0)
+            if (Window* w = window()) {
+                moveOverlay_ = &detail::DockDropOverlay::createForMove(*w, *this);
+                moveOverlayGone_ = moveOverlay_->destroyed.connect([this] { moveOverlay_ = nullptr; });
+            }
         refreshCursor();
         return true;
     }
@@ -226,12 +232,27 @@ bool DockFrame::handleEvent(const Event& e) {
             moveFeedback(pe->pos);
             return true;
         }
+        // A dragged edge stops at the window's edge (where it started, when it started outside)
+        // and where the frame would leave the window's reach or go below its minimum; the
+        // opposite edge never moves.
         const Rect s = g.startRect;
         float x0 = s.x, y0 = s.y, x1 = s.x + s.w, y1 = s.y + s.h;
-        if (g.edges & kLeft) x0 = std::min(s.x + d.x, x1 - mn.w);
-        if (g.edges & kRight) x1 = std::max(x1 + d.x, x0 + mn.w);
-        if (g.edges & kTop) y0 = std::min(s.y + d.y, y1 - mn.h);
-        if (g.edges & kBottom) y1 = std::max(y1 + d.y, y0 + mn.h);
+        if (g.edges & kLeft) {
+            x0 = std::max(s.x + d.x, std::min(s.x, c.x));
+            x0 = std::min(x0, std::min(x1 - mn.w, c.x + c.w - kKeepVisible));
+        }
+        if (g.edges & kRight) {
+            x1 = std::min(x1 + d.x, std::max(s.x + s.w, c.x + c.w));
+            x1 = std::max(x1, std::max(x0 + mn.w, c.x + kKeepVisible));
+        }
+        if (g.edges & kTop) {
+            y0 = std::max(s.y + d.y, std::min(s.y, c.y));
+            y0 = std::min(y0, std::min(y1 - mn.h, c.y + c.h - kKeepVisible));
+        }
+        if (g.edges & kBottom) {
+            y1 = std::min(y1 + d.y, std::max(s.y + s.h, c.y + c.h));
+            y1 = std::max(y1, y0 + mn.h);
+        }
         place(clampRect({x0, y0, x1 - x0, y1 - y0}, c, mn));
         return true;
     }
@@ -272,29 +293,28 @@ void DockFrame::endGesture(bool restore) {
     gesture_.reset();
     endFeedback();
     refreshCursor();
+    requestAfterLayout();  // the clamp, against the window as it is now
+}
+
+void DockFrame::hoverWithinChanged(bool inside) {
+    if (!inside) hoverEdges_ = 0;  // the pointer left (or the window lost it)
 }
 
 void DockFrame::moveFeedback(Vec2 p) {
     movedSpot_.reset();
     Window* w = window();
-    if (!w || !space_ || !gesture_) return;
+    detail::DockDropOverlay* o = moveOverlay_;
+    if (!w || !space_ || !gesture_ || !o) return;
     const std::size_t fi = space_->floatIndexOf(*this);
-    if (fi == kNpos) {
-        endFeedback();
-        return;
-    }
-    // The area under the pointer: the frames above the main area (topmost first), this one
-    // skipped.
+    // The dock area of this space actually under the pointer (this frame skipped): nothing when
+    // another frame, another space's area, a dialog or a popup covers the point.
     DockArea* a = nullptr;
-    for (auto it = space_->frames_.rbegin(); it != space_->frames_.rend() && !a; ++it)
-        if (*it != this && (*it)->visible() && (*it)->frameRect().contains(p)) a = &(*it)->area();
-    if (!a && space_->visible() && space_->visibleBounds().contains(p)) a = space_;
-    detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, space_);
-    if (!o) return;
-    if (!feedback_) {
-        o->hold(*this);
-        feedback_ = true;
-    }
+    if (fi != kNpos)
+        for (Widget* x = detail::DockHitTest::at(*w, p, gesture_->type, this); x && !a; x = x->parent())
+            if (auto* da = dynamic_cast<DockArea*>(x)) {
+                if (da->space() != space_) break;
+                a = da;
+            }
     if (!a) {
         o->clear();
         return;
@@ -313,9 +333,11 @@ void DockFrame::moveFeedback(Vec2 p) {
 
 void DockFrame::endFeedback() {
     movedSpot_.reset();
-    if (!std::exchange(feedback_, false)) return;
-    if (Window* w = window())
-        if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w)) o->release(this);
+    moveOverlayGone_.disconnect();
+    if (detail::DockDropOverlay* o = std::exchange(moveOverlay_, nullptr)) {
+        o->clear();
+        o->remove();
+    }
 }
 
 void DockFrame::raise() {
@@ -455,7 +477,7 @@ bool DockSpace::floatPanel(DockPanel& p, Rect windowRect) {
 }
 
 void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::string_view current,
-                                 const DragResult& r) {
+                                 const DragResult& r, std::optional<Size> size) {
     // Only a release over no target (not a drop, not a cancel; a release another window reports
     // without positions is a cancel).
     if (r.action != DropAction::Ignore || r.cancelled || !floatingAllowed_ || ids.empty()) return;
@@ -467,7 +489,12 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
     if (!w) return;
     // Over a dock area (this space's or another's) that refused it, a release changes nothing.
     if (r.window && (dockAreaAt(r.window->overlay(), r.pos) || dockAreaAt(r.window->root(), r.pos))) return;
-    floatPanels(ids, current, floatRectAt(ids, r.pos));
+    Rect rect = floatRectAt(ids, r.pos);
+    if (size) {
+        rect.w = size->w;
+        rect.h = size->h;
+    }
+    floatPanels(ids, current, rect);
 }
 
 void DockSpace::recordDocked() {
