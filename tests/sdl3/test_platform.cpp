@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -837,4 +838,192 @@ TEST_CASE("an unknown window has no origin") {
   CHECK_FALSE(p.windowOrigin(WindowId{9999}).has_value());
   CHECK(p.windowScale(WindowId{9999}) == 1.0f);
   CHECK_FALSE(p.windowAt({0, 0}).has_value());  // no windows mapped
+}
+
+namespace {
+bool waylandDriver() {
+  const char* d = SDL_GetCurrentVideoDriver();
+  return d && std::string(d) == "wayland";
+}
+}  // namespace
+
+TEST_CASE("capabilities under the offscreen driver") {
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  const PlatformCapabilities c = p.capabilities();
+  REQUIRE(p.supportsMultipleWindows());  // a desktop platform
+  CHECK(c.raiseWindows);
+  // Every non-Wayland desktop driver, offscreen included, reports the rest (offscreen's shown
+  // windows ignore moves, a driver quirk: Global Constraints).
+  const bool full = !waylandDriver();
+  CHECK(c.windowPositions == full);
+  CHECK(c.moveWindows == full);
+  CHECK(c.previewWindows == full);
+  CHECK(c.globalPointer == full);
+  CHECK(c.pointerCapture == full);
+  CHECK(c.displays == full);
+}
+
+TEST_CASE("createWindow honours desktopPos") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  REQUIRE_FALSE(p.createHidden);  // offscreen keeps the position only of a window created shown
+  Window& w = ctx.createWindow({.title = "At", .size{200, 100}, .detached = true, .desktopPos = Vec2{70.4f, 90.6f}});
+  SDL_Window* s = p.sdlWindow(w.id());
+  REQUIRE(s != nullptr);
+  SDL_SyncWindow(s);
+  int x = 0, y = 0;
+  SDL_GetWindowPosition(s, &x, &y);
+  if (!waylandDriver()) {
+    CHECK(x == 70);
+    CHECK(y == 91);
+    CHECK(p.windowOrigin(w.id()) == std::optional<Vec2>{Vec2{70, 91}});
+  }
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("moveWindow places the window at a desktop point") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  // The offscreen driver ignores moves of a shown window, so the move is checked on a hidden one,
+  // as the setScreenRect test does; the platform path is the same.
+  p.createHidden = true;
+  Window& w = ctx.createWindow({.title = "M", .size{200, 100}, .detached = true});
+  SDL_Window* s = p.sdlWindow(w.id());
+  REQUIRE(s != nullptr);
+  REQUIRE((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) != 0);
+  if (!waylandDriver()) {
+    const bool moved = p.moveWindow(w.id(), {120.4f, 33.6f});
+    SDL_SyncWindow(s);
+    int x = 0, y = 0;
+    SDL_GetWindowPosition(s, &x, &y);
+    CHECK(x == 120);
+    CHECK(y == 34);
+    // SDL's answer is passed on: the offscreen driver has no SetWindowPosition of its own, so
+    // SDL records the position (a hidden window takes it) and answers unsupported.
+    CHECK(moved == (std::string(SDL_GetCurrentVideoDriver()) != "offscreen"));
+  } else {
+    CHECK_FALSE(p.moveWindow(w.id(), {120, 34}));
+  }
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a preview window is shown at once under createHidden") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  p.createHidden = true;
+  Window& normal = ctx.createWindow({.title = "N", .size{200, 100}, .detached = true});
+  Window& ghost = ctx.createWindow({.title = "G", .size{120, 80}, .detached = true, .kind = WindowKind::Preview});
+  CHECK(p.isPendingShow(normal.id()));
+  CHECK_FALSE(p.isPendingShow(ghost.id()));
+  SDL_Window* s = p.sdlWindow(ghost.id());
+  REQUIRE(s != nullptr);
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_HIDDEN) == 0);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a preview window is borderless, always on top, a utility and not focusable") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  Window& normal = ctx.createWindow({.title = "N", .size{200, 100}, .detached = true});
+  Window& ghost = ctx.createWindow({.title = "G", .size{120, 80}, .detached = true, .kind = WindowKind::Preview});
+  const SDL_WindowFlags f = SDL_GetWindowFlags(p.sdlWindow(ghost.id()));
+  CHECK((f & SDL_WINDOW_BORDERLESS) != 0);
+  CHECK((f & SDL_WINDOW_ALWAYS_ON_TOP) != 0);
+  CHECK((f & SDL_WINDOW_UTILITY) != 0);
+  CHECK((f & SDL_WINDOW_NOT_FOCUSABLE) != 0);
+  // A Normal window keeps the ordinary flags.
+  const SDL_WindowFlags n = SDL_GetWindowFlags(p.sdlWindow(normal.id()));
+  CHECK((n & (SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_UTILITY | SDL_WINDOW_NOT_FOCUSABLE)) == 0);
+  CHECK((n & SDL_WINDOW_RESIZABLE) != 0);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("windowAt prefers the most recently raised of overlapping windows and skips preview windows") {
+  sdl3::test::SdlVideo v;
+  if (waylandDriver()) return;  // no positions on Wayland
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  // Created shown at their positions (offscreen keeps those): A, then B over it.
+  Window& a = ctx.createWindow({.title = "A", .size{200, 100}, .detached = true, .desktopPos = Vec2{100, 100}});
+  Window& b = ctx.createWindow({.title = "B", .size{200, 100}, .detached = true, .desktopPos = Vec2{150, 120}});
+  SDL_SyncWindow(p.sdlWindow(a.id()));
+  SDL_SyncWindow(p.sdlWindow(b.id()));
+  REQUIRE(p.windowOrigin(a.id()) == std::optional<Vec2>{Vec2{100, 100}});
+  REQUIRE(p.windowOrigin(b.id()) == std::optional<Vec2>{Vec2{150, 120}});
+  const Vec2 overlap{200, 150}, onlyA{110, 110}, onlyB{320, 210};
+  CHECK(p.windowAt(overlap) == std::optional<WindowId>{b.id()});  // created last
+  p.raiseWindow(a.id());
+  CHECK(p.windowAt(overlap) == std::optional<WindowId>{a.id()});
+  CHECK(p.windowAt(onlyB) == std::optional<WindowId>{b.id()});
+  p.raiseWindow(b.id());
+  CHECK(p.windowAt(overlap) == std::optional<WindowId>{b.id()});
+  CHECK(p.windowAt(onlyA) == std::optional<WindowId>{a.id()});
+  // SDL_EVENT_WINDOW_FOCUS_GAINED and _SHOWN raise it too (the user clicked or showed it).
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+  e.window.windowID = SDL_GetWindowID(p.sdlWindow(a.id()));
+  p.processEvent(ctx, e);
+  CHECK(p.windowAt(overlap) == std::optional<WindowId>{a.id()});
+  e.type = SDL_EVENT_WINDOW_SHOWN;
+  e.window.windowID = SDL_GetWindowID(p.sdlWindow(b.id()));
+  p.processEvent(ctx, e);
+  CHECK(p.windowAt(overlap) == std::optional<WindowId>{b.id()});
+  // A Preview window on top of both is skipped, also where it alone covers the point.
+  Window& ghost = ctx.createWindow({.title = "G", .size{300, 200}, .detached = true, .kind = WindowKind::Preview,
+                                    .desktopPos = Vec2{90, 90}});
+  SDL_SyncWindow(p.sdlWindow(ghost.id()));
+  REQUIRE(p.windowOrigin(ghost.id()).has_value());
+  p.raiseWindow(ghost.id());
+  CHECK(p.windowAt(overlap) == std::optional<WindowId>{b.id()});
+  CHECK(p.windowAt(onlyA) == std::optional<WindowId>{a.id()});
+  CHECK_FALSE(p.windowAt({95, 95}).has_value());  // only the ghost is there
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("displays answers the usable bounds of every display") {
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  if (waylandDriver()) {
+    CHECK(p.displays().empty());
+    return;
+  }
+  int n = 0;
+  SDL_DisplayID* ids = SDL_GetDisplays(&n);
+  SDL_free(ids);
+  const std::vector<Rect> ds = p.displays();
+  REQUIRE_FALSE(ds.empty());
+  CHECK(ds.size() == static_cast<std::size_t>(n));
+  for (const Rect& r : ds) {
+    CHECK(r.w > 0);
+    CHECK(r.h > 0);
+  }
+}
+
+TEST_CASE("an unknown window id is ignored by every new call") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  Window& w = ctx.createWindow({.title = "W", .size{200, 100}, .detached = true, .desktopPos = Vec2{40, 50}});
+  const WindowId unknown{9999};
+  CHECK_FALSE(p.moveWindow(unknown, {10, 10}));
+  p.raiseWindow(unknown);
+  CHECK_FALSE(p.setPointerCapture(unknown, true));
+  CHECK_FALSE(p.setPointerCapture(unknown, false));
+  // A known window without mouse focus is not captured either (offscreen gives none).
+  if (SDL_GetMouseFocus() != p.sdlWindow(w.id())) CHECK_FALSE(p.setPointerCapture(w.id(), true));
+  // Nothing changed for the known window.
+  if (!waylandDriver()) CHECK(p.windowAt({45, 55}) == std::optional<WindowId>{w.id()});
+  ctx.setPlatform(nullptr);
 }

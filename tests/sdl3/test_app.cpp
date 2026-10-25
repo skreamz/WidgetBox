@@ -298,6 +298,55 @@ TEST_CASE("closing a detached window destroys it") {
   CHECK(hasWindow(app.context(), app.window().id()));
 }
 
+TEST_CASE("closing a detached window with a close handler runs it instead of destroying the window") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  Window& tool = app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true});
+  const WindowId id = tool.id();
+  int calls = 0;
+  bool dispatching = false;
+  tool.setCloseHandler([&] {
+    ++calls;
+    dispatching = app.context().dispatching();
+  });
+  SDL_Window* s = app.platform().sdlWindow(id);
+  REQUIRE(s != nullptr);
+  pushCloseRequest(s);
+  CHECK(app.iterate(false));
+  CHECK(calls == 1);
+  CHECK(dispatching);
+  CHECK(hasWindow(app.context(), id));  // the handler decides: it kept the window
+  CHECK(app.platform().sdlWindow(id) == s);
+  // A handler that destroys its own window.
+  tool.setCloseHandler([&] { app.context().destroyWindow(tool); });
+  pushCloseRequest(s);
+  CHECK(app.iterate(false));
+  CHECK_FALSE(hasWindow(app.context(), id));
+  CHECK(app.platform().sdlWindow(id) == nullptr);
+  CHECK(hasWindow(app.context(), app.window().id()));
+}
+
+TEST_CASE("without a handler it is destroyed as before") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  Window& tool = app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true});
+  const WindowId id = tool.id();
+  tool.setCloseHandler([] {});
+  tool.setCloseHandler(nullptr);  // cleared: the App's default applies again
+  SDL_Window* s = app.platform().sdlWindow(id);
+  REQUIRE(s != nullptr);
+  pushCloseRequest(s);
+  CHECK(app.iterate(false));
+  CHECK_FALSE(hasWindow(app.context(), id));
+  CHECK(app.platform().sdlWindow(id) == nullptr);
+  // The main window still quits, with or without a handler on it.
+  app.window().setCloseHandler([] {});
+  pushCloseRequest(app.platform().sdlWindow(app.window().id()));
+  CHECK_FALSE(app.iterate(false));
+}
+
 TEST_CASE("destroying an App with detached windows tears down cleanly") {
   // Run under ASan: ~App clears the platform callbacks before the renderer goes away, and
   // ~Platform then destroys the detached SDL windows.

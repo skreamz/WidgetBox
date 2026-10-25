@@ -90,6 +90,21 @@ A host that renders continuously (as the example does) does not need to wait, bu
 - `onWindowDestroying(id, sdlWindow)`: called before `SDL_DestroyWindow` whenever a mapped window is forgotten (`detachWindow`, `destroyWindow`, `syncWindows`, a replaced mapping, a rollback, `~Platform`). Wait for the GPU (`SDL_WaitForGPUIdle`, so no frame in flight still uses its swapchain) and release the claim.
 - `onCloseRequested(id)`: the user clicked a window's close button. The example stops its loop for the main window and calls `ctx.destroyWindow(w)` for the others.
 
+A window may have a close handler (`Window::setCloseHandler`) that decides what closing it means: it may destroy the window, hide it, move its content elsewhere or keep it open. The dock's torn-off OS windows set one. A host routes its close events through `w.requestClose()`: it runs the handler inside a dispatch scope, so removals and window destruction the handler asks for happen when it returns, and it returns true. It returns false, and does nothing, when the window has no handler; then the host applies its own default. `wb::App` does this for detached windows:
+
+```cpp
+platform.onCloseRequested = [&](wb::WindowId id) {
+  if (id == mainId) { running = false; return; }
+  for (wb::Window* w : ctx.windows())
+    if (w->id() == id) {
+      if (!w->requestClose()) ctx.destroyWindow(*w);  // no handler: close it
+      return;
+    }
+};
+```
+
+Do not touch `w` after `requestClose()` returns true: the handler may have destroyed it. An exception from the handler propagates out of `requestClose()` (and so out of `processEvent`) after its dispatch scope has ended.
+
 Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); `onWindowDestroying` releases only what the record says it holds, so a window that was never claimed is never released.
 
 `onWindowDestroying` is not called for a host window you destroy without `detachWindow` first: `processEvent` drops it on `SDL_EVENT_WINDOW_DESTROYED`, when the handle is already gone. So call `platform.detachWindow(id)` before `SDL_DestroyWindow` on a window you attached.

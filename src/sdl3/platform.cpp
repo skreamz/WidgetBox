@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -122,11 +123,31 @@ Platform::~Platform() {
     if (cur) SDL_DestroyCursor(cur);
 }
 
-SDL_Window* Platform::makeWindow(const std::string& title, Size logical, bool shown, float& factor) {
+SDL_Window* Platform::makeWindow(const WindowDesc& desc, bool shown, float& factor) {
   const float scale = primaryContentScale();
-  SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-  if (!shown) flags |= SDL_WINDOW_HIDDEN;
-  SDL_Window* s = SDL_CreateWindow(title.c_str(), detail::sdlCoord(logical.w, 1.0f / scale), detail::sdlCoord(logical.h, 1.0f / scale), flags);
+  const Size logical = desc.size;
+  const bool preview = desc.kind == WindowKind::Preview;
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  if (!props) return nullptr;
+  SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title.c_str());
+  SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, detail::sdlCoord(logical.w, 1.0f / scale));
+  SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, detail::sdlCoord(logical.h, 1.0f / scale));
+  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !preview);
+  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
+  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, !shown);
+  if (desc.desktopPos) {
+    // SDL's global window coordinates, as windowOrigin answers them.
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, std::lround(desc.desktopPos->x));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, std::lround(desc.desktopPos->y));
+  }
+  if (preview) {
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_ALWAYS_ON_TOP_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+  }
+  SDL_Window* s = SDL_CreateWindowWithProperties(props);
+  SDL_DestroyProperties(props);
   if (!s) return nullptr;
   // The pixel density is only known once the window exists: correct the size if the first guess
   // (density 1) was off, so that coords x factor = the requested logical size.
@@ -140,21 +161,22 @@ SDL_Window* Platform::makeWindow(const std::string& title, Size logical, bool sh
 
 SDL_Window* Platform::openWindow(Window& w) {
   float factor = 1.0f;
-  SDL_Window* s = makeWindow(w.title(), w.size(), false, factor);
+  SDL_Window* s = makeWindow(WindowDesc{.title = w.title(), .size = w.size()}, false, factor);
   if (!s) return nullptr;
   if (windows_.count(w.id())) detachWindow(w.id());
-  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false});
+  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false, WindowKind::Normal, 0});
   return s;
 }
 
 void Platform::attachWindow(Window& w, SDL_Window* host) {
   if (!host) return;
   if (windows_.count(w.id())) detachWindow(w.id());
-  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false});
+  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false, WindowKind::Normal, 0});
 }
 
 void Platform::map(WindowId id, const Entry& e) {
-  windows_[id] = e;
+  Entry& mapped = windows_[id] = e;
+  raise(mapped);  // a new window is on top
   bySdlId_[e.sdlId] = id;
 }
 
@@ -316,6 +338,12 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
     case SDL_EVENT_DISPLAY_ORIENTATION:
     case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED: syncWindows(ctx); return true;
     case SDL_EVENT_WINDOW_EXPOSED: ctx.requestRedraw(); return true;
+    case SDL_EVENT_WINDOW_SHOWN:
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      // The stacking order windowAt follows; then handled as any other event.
+      if (auto id = windowId(e.window.windowID))
+        if (auto it = windows_.find(*id); it != windows_.end()) raise(it->second);
+      break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);
       return true;
@@ -342,12 +370,42 @@ bool Platform::supportsMultipleWindows() const {
   return !(p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0));
 }
 
+namespace {
+
+// Wayland gives clients no global window positions (2c's degraded Wayland mode).
+bool positionsKnown() {
+  const char* d = SDL_GetCurrentVideoDriver();
+  return !(d && std::strcmp(d, "wayland") == 0);
+}
+
+// A hidden or minimized window is no drag destination.
+bool onScreen(SDL_Window* w) { return (SDL_GetWindowFlags(w) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0; }
+
+}  // namespace
+
+PlatformCapabilities Platform::capabilities() const {
+  if (!supportsMultipleWindows()) return {};  // phones
+  PlatformCapabilities c;
+  c.raiseWindows = true;
+  if (positionsKnown()) {
+    c.windowPositions = true;
+    c.moveWindows = true;
+    c.previewWindows = true;
+    c.globalPointer = true;
+    c.pointerCapture = true;
+    c.displays = true;
+  }
+  return c;
+}
+
 void Platform::createWindow(WindowId id, const WindowDesc& desc) {
   float factor = 1.0f;
-  SDL_Window* s = makeWindow(desc.title, desc.size, !createHidden, factor);
+  // A Preview window follows the pointer from its first Move: never pending.
+  const bool hidden = createHidden && desc.kind != WindowKind::Preview;
+  SDL_Window* s = makeWindow(desc, !hidden, factor);
   if (!s) throw std::runtime_error(SDL_GetError());
   if (windows_.count(id)) detachWindow(id);
-  map(id, Entry{s, SDL_GetWindowID(s), true, factor, createHidden});
+  map(id, Entry{s, SDL_GetWindowID(s), true, factor, hidden, desc.kind, 0});
   try {
     if (onWindowCreated) onWindowCreated(id, s);
   } catch (...) {
@@ -398,19 +456,6 @@ std::string Platform::clipboardText() {
   return s;
 }
 
-namespace {
-
-// Wayland gives clients no global window positions (2c's degraded Wayland mode).
-bool positionsKnown() {
-  const char* d = SDL_GetCurrentVideoDriver();
-  return !(d && std::strcmp(d, "wayland") == 0);
-}
-
-// A hidden or minimized window is no drag destination.
-bool onScreen(SDL_Window* w) { return (SDL_GetWindowFlags(w) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0; }
-
-}  // namespace
-
 // The global desktop space is SDL's global window coordinates (backend.hpp): positions and
 // sizes as SDL reports them, never scaled per window.
 std::optional<Vec2> Platform::windowOrigin(WindowId id) {
@@ -433,17 +478,62 @@ float Platform::windowScale(WindowId id) {
 std::optional<WindowId> Platform::windowAt(Vec2 p) {
   if (!positionsKnown()) return std::nullopt;
   std::optional<WindowId> found;
-  SDL_Window* const focus = SDL_GetKeyboardFocus();
+  std::uint64_t foundSeq = 0;
   for (const auto& [id, e] : windows_) {
-    if (!onScreen(e.window)) continue;
+    if (e.kind == WindowKind::Preview || !onScreen(e.window)) continue;
+    if (found && e.raiseSeq < foundSeq) continue;
     int x = 0, y = 0, w = 0, h = 0;
     if (!SDL_GetWindowPosition(e.window, &x, &y) || !SDL_GetWindowSize(e.window, &w, &h)) continue;
     const Rect r{static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h)};
     if (!r.contains(p)) continue;
-    if (e.window == focus) return id;  // the keyboard-focused one wins where windows overlap
-    if (!found) found = id;
+    found = id;  // the most recently raised wins where windows overlap
+    foundSeq = e.raiseSeq;
   }
   return found;
+}
+
+bool Platform::moveWindow(WindowId id, Vec2 d) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || !capabilities().moveWindows) return false;
+  if (!std::isfinite(d.x) || !std::isfinite(d.y)) return false;
+  return SDL_SetWindowPosition(it->second.window, static_cast<int>(std::lround(d.x)), static_cast<int>(std::lround(d.y)));
+}
+
+void Platform::raiseWindow(WindowId id) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || it->second.kind == WindowKind::Preview || !capabilities().raiseWindows) return;
+  raise(it->second);
+  SDL_RaiseWindow(it->second.window);
+}
+
+std::optional<Vec2> Platform::globalPointerPos() {
+  if (!capabilities().globalPointer) return std::nullopt;
+  float x = 0, y = 0;
+  SDL_GetGlobalMouseState(&x, &y);
+  if (!std::isfinite(x) || !std::isfinite(y)) return std::nullopt;
+  return Vec2{x, y};
+}
+
+bool Platform::setPointerCapture(WindowId id, bool on) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || !capabilities().pointerCapture) return false;
+  if (on && SDL_GetMouseFocus() != it->second.window) return false;
+  return SDL_CaptureMouse(on);
+}
+
+std::vector<Rect> Platform::displays() {
+  std::vector<Rect> out;
+  if (!capabilities().displays) return out;
+  int n = 0;
+  SDL_DisplayID* ids = SDL_GetDisplays(&n);
+  if (!ids) return out;
+  for (int i = 0; i < n; ++i) {
+    SDL_Rect r{};
+    if (!SDL_GetDisplayUsableBounds(ids[i], &r) || r.w <= 0 || r.h <= 0) continue;
+    out.push_back({static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)});
+  }
+  SDL_free(ids);
+  return out;
 }
 
 void Platform::setCursor(Cursor c) {

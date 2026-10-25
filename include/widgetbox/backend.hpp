@@ -164,10 +164,10 @@ public:
     // its pointer events carry) lies at origin + p * scale, and a desktop point d lies at
     // (d - origin) / scale in it. windowAt: the window under a desktop point (the one the user
     // sees on top: the topmost by the platform's stacking order where windows overlap; never a
-    // WindowKind::Preview window). windowOrigin and windowAt
-    // return nullopt for an unknown id or when the platform cannot tell; drags then stay in
-    // their window. A throw is treated as nullopt, and so is a windowScale that is not finite
-    // and positive. The defaults return nullopt, 1 and nullopt.
+    // WindowKind::Preview window). windowOrigin and windowAt return nullopt for an unknown id or
+    // when the platform cannot tell; drags then stay in their window. A throw is treated as
+    // nullopt, and so is a windowScale that is not finite and positive. The defaults return
+    // nullopt, 1 and nullopt.
     virtual std::optional<Vec2> windowOrigin(WindowId) { return std::nullopt; }
     virtual float windowScale(WindowId) { return 1.0f; }
     virtual std::optional<WindowId> windowAt(Vec2 /*desktop*/) { return std::nullopt; }

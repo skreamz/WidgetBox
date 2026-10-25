@@ -436,6 +436,8 @@ public:
     // request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
     // gamepad (a failed open is ignored); everything translateEvent maps is queued with
     // ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
+    // SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
+    // raised (see windowAt) and are otherwise handled as before.
     // Lifecycle (while manageLifecycle is true): DID_ENTER_BACKGROUND suspends and
     // WILL_ENTER_FOREGROUND resumes the context. An SDL event watch also records those two
     // events (it must not touch the Context) and pushes the wake event, and the next
@@ -466,9 +468,19 @@ public:
     bool showPendingWindows();
 
     bool supportsMultipleWindows() const override;
-    // Creates an owned window (shown, or hidden when createHidden is set) and fires
-    // onWindowCreated. The size is desc.size converted with the real display scale; desc.dpiScale
-    // is ignored (syncWindows applies the display's). Throws std::runtime_error with
+    // What this platform offers (backend.hpp). On the desktop (not Android or iOS): raiseWindows,
+    // and, unless the video driver is Wayland, windowPositions (from the same check as
+    // windowOrigin), moveWindows, previewWindows, globalPointer, pointerCapture and displays.
+    // moveWindows is reported on every non-Wayland desktop driver, offscreen included, whose
+    // shown windows ignore moves. On Wayland only raiseWindows; on phones none.
+    PlatformCapabilities capabilities() const override;
+    // Creates an owned window (shown, or hidden when createHidden is set) with
+    // SDL_CreateWindowWithProperties and fires onWindowCreated. The size is desc.size converted
+    // with the real display scale; desc.dpiScale is ignored (syncWindows applies the display's).
+    // desc.desktopPos, when set, is the window's position in SDL's global window coordinates
+    // (as windowOrigin), rounded; Wayland ignores it. A WindowKind::Preview window is borderless,
+    // always on top, a utility window, not focusable and not resizable, and is shown at once
+    // without activation: never pending under createHidden. Throws std::runtime_error with
     // SDL_GetError() if SDL cannot create the window, so Context rolls back or floats the window.
     void createWindow(WindowId id, const WindowDesc& desc) override;
     void destroyWindow(WindowId id) override;
@@ -481,14 +493,35 @@ public:
     // coordinates: windowOrigin is SDL_GetWindowPosition as it is; windowScale is SDL
     // coordinates per platform logical unit (1 / the window's cached factor), so windows on
     // displays of different scales map through one space; windowAt is the mapped window,
-    // neither hidden nor minimized, whose SDL position and size hold the point, preferring the
-    // keyboard-focused one where several do (SDL cannot tell the stacking order). A hidden or
-    // minimized window has no origin either. On Wayland (SDL_GetCurrentVideoDriver() is
+    // neither hidden nor minimized nor a Preview window, whose SDL position and size hold the
+    // point, the most recently raised where several do. SDL cannot read the stacking order, so
+    // the Platform keeps a raise sequence per window, bumped when the window is mapped
+    // (createWindow, openWindow, attachWindow), by raiseWindow, and by processEvent for its
+    // SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED. That matches what the user sees
+    // whenever WidgetBox or the user raised the window last; a window another app raised
+    // without a focus change is not seen. A hidden or minimized window has no origin either. On Wayland (SDL_GetCurrentVideoDriver() is
     // "wayland") windowOrigin and windowAt return nullopt: clients get no global positions, so
     // drags stay in their window. Unknown ids return nullopt (windowScale: 1).
     std::optional<Vec2> windowOrigin(WindowId id) override;
     float windowScale(WindowId id) override;
     std::optional<WindowId> windowAt(Vec2 desktop) override;
+    // The optional calls (backend.hpp). Each answers as unsupported (false, nothing done, nullopt
+    // or empty) for an unknown id, without its capability, or when SDL fails.
+    // moveWindow: SDL_SetWindowPosition at the rounded desktop point (SDL's global window
+    // coordinates); returns SDL's answer. The offscreen driver has no move of its own: SDL
+    // answers false there, though a hidden window takes the position (a shown one keeps its).
+    bool moveWindow(WindowId id, Vec2 desktopTopLeft) override;
+    // SDL_RaiseWindow, and the window becomes the most recently raised for windowAt. A Preview
+    // window is left alone: it is always on top already and must not be activated.
+    void raiseWindow(WindowId id) override;
+    // SDL_GetGlobalMouseState, in SDL's global window coordinates.
+    std::optional<Vec2> globalPointerPos() override;
+    // SDL_CaptureMouse(on). Capturing needs the window to have mouse focus (SDL_GetMouseFocus):
+    // otherwise false and nothing is done. Releasing (off) always asks SDL. Returns SDL's result.
+    bool setPointerCapture(WindowId id, bool on) override;
+    // SDL_GetDisplays, each with SDL_GetDisplayUsableBounds; a display whose bounds SDL cannot
+    // read is left out.
+    std::vector<Rect> displays() override;
 
 private:
     struct Entry {
@@ -497,6 +530,8 @@ private:
         bool owned = false;
         float factor = 1.0f;
         bool pendingShow = false;
+        WindowKind kind = WindowKind::Normal;
+        std::uint64_t raiseSeq = 0;  // see windowAt: higher means raised more recently
     };
     static constexpr int kBackground = 1, kForeground = 2;
     struct WakeState {
@@ -510,12 +545,14 @@ private:
     static void applyLifecycle(Context& ctx, int state);
     std::optional<WindowInfo> lookupWindow(Context& ctx, SDL_WindowID id) const;
 
-    SDL_Window* makeWindow(const std::string& title, Size logical, bool shown, float& factor);
+    SDL_Window* makeWindow(const WindowDesc& desc, bool shown, float& factor);
     void map(WindowId id, const Entry& e);
+    void raise(Entry& e) { e.raiseSeq = ++raiseCounter_; }
     void forget(std::map<WindowId, Entry>::iterator it, bool swallow = false);
 
     std::map<WindowId, Entry> windows_;
     std::map<SDL_WindowID, WindowId> bySdlId_;
+    std::uint64_t raiseCounter_ = 0;
     std::map<Cursor, SDL_Cursor*> cursors_;
     std::map<SDL_JoystickID, SDL_Gamepad*> gamepads_;
     std::shared_ptr<WakeState> wake_;

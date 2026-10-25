@@ -3,6 +3,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -779,6 +780,81 @@ TEST_CASE("a window without a close handler reports false") {
     w.setCloseHandler(nullptr);
     CHECK_FALSE(w.requestClose());
     CHECK(ctx.windows().size() == 1);
+}
+TEST_CASE("a close handler that destroys its own window is safe") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.detached = true});
+    const wb::WindowId id = w.id();
+    bool presentDuringHandler = false;
+    // Heap-owning capture: the handler's state must outlive the destruction it requests.
+    const std::string tag(64, 'x');
+    w.setCloseHandler([&ctx, &w, &presentDuringHandler, tag] {
+        ctx.destroyWindow(w);
+        presentDuringHandler = ctx.windows().size() == 1;  // deferred until the handler returns
+        CHECK(tag.size() == 64);
+    });
+    CHECK(w.requestClose());
+    CHECK(presentDuringHandler);
+    CHECK(ctx.windows().empty());
+    CHECK(std::find(p.destroyed.begin(), p.destroyed.end(), id) != p.destroyed.end());
+    CHECK_FALSE(ctx.dispatching());
+    ctx.setPlatform(nullptr);
+}
+TEST_CASE("a close handler may replace or clear itself while it runs") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.detached = true});
+    std::vector<std::string> log;
+    SUBCASE("replace") {
+        const std::string first(64, 'a');
+        w.setCloseHandler([&w, &log, first] {
+            w.setCloseHandler([&log] { log.push_back("second"); });
+            log.push_back(first.substr(0, 5));  // the running handler's captures are still alive
+        });
+        CHECK(w.requestClose());
+        CHECK(w.requestClose());
+        CHECK(log == std::vector<std::string>{"aaaaa", "second"});
+    }
+    SUBCASE("clear") {
+        const std::string first(64, 'b');
+        w.setCloseHandler([&w, &log, first] {
+            w.setCloseHandler(nullptr);
+            log.push_back(first.substr(0, 5));
+        });
+        CHECK(w.requestClose());
+        CHECK_FALSE(w.requestClose());  // no handler any more
+        CHECK(log == std::vector<std::string>{"bbbbb"});
+    }
+    CHECK(ctx.windows().size() == 1);
+}
+TEST_CASE("an exception from a close handler propagates after its scope ends") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.detached = true});
+    SUBCASE("the window stays and the handler is kept") {
+        auto& child = w.root().add<wb::Label>("x");
+        int calls = 0;
+        w.setCloseHandler([&] {
+            if (++calls == 1) child.remove();
+            throw std::runtime_error("close failed");
+        });
+        CHECK_THROWS_AS(w.requestClose(), std::runtime_error);
+        CHECK_FALSE(ctx.dispatching());
+        CHECK(w.root().children().empty());  // the removal it requested still happened
+        CHECK(ctx.windows().size() == 1);
+        CHECK_THROWS_AS(w.requestClose(), std::runtime_error);
+        CHECK(calls == 2);
+    }
+    SUBCASE("a handler that destroys its window and then throws") {
+        const wb::WindowId id = w.id();
+        w.setCloseHandler([&] {
+            ctx.destroyWindow(w);
+            throw std::runtime_error("close failed");
+        });
+        CHECK_THROWS_AS(w.requestClose(), std::runtime_error);
+        CHECK_FALSE(ctx.dispatching());
+        CHECK(ctx.windows().empty());
+        CHECK(std::find(p.destroyed.begin(), p.destroyed.end(), id) != p.destroyed.end());
+    }
+    ctx.setPlatform(nullptr);
 }
 TEST_CASE("a Preview window takes no focus") {
     wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
