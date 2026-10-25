@@ -143,6 +143,8 @@ void TreeStore::setIcon(ItemKey item, std::optional<Icon> icon) {
     itemChanged.emit(item);
 }
 
+std::optional<bool> TreeStore::hasItem(ItemKey key) const { return key == kRootItem || contains(key); }
+
 bool TreeStore::contains(ItemKey item) const { return item != kRootItem && nodes_.contains(item); }
 
 ItemKey TreeStore::parentOf(ItemKey item) const {

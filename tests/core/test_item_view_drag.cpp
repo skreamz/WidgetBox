@@ -955,6 +955,30 @@ TEST_CASE("a tree drag drops the keys of removed items and keeps collapsed ones"
     CHECK(seen == std::optional<Keys>{Keys{f.a1, f.c}});
 }
 
+TEST_CASE("a tree drag drops keys of items removed while hidden") {
+    TreeFixture f;
+    const ItemKey x = f.store->add(f.a2, "x");
+    const ItemKey y = f.store->add(f.a2, "y");
+    f.tree.expand(f.a2);
+    f.ctx.update(0);  // rows: a a1 a2 x y b c
+    wb::ItemSelection s;
+    s.add(x, y);
+    f.tree.setSelection(s);
+    std::optional<Keys> seen;
+    f.tree.onDropped([&](const wb::DragEvent& e, const DropPosition&, DropAction) {
+        if (const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat)) seen = items->keys;
+    });
+    f.startOn(3);  // x
+    REQUIRE(f.ctx.dragActive());
+    f.tree.collapse(f.a);
+    f.store->remove(y);  // its parent is hidden: no row to report it
+    f.ctx.update(0);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(0, 0.1f));
+    f.ptr(A::Up, f.at(0, 0.1f));
+    CHECK(seen == std::optional<Keys>{Keys{x}});
+}
+
 TEST_CASE("a model reset of the source view cancels its drag") {
     ListFixture f;
     f.list.setSelection(range(2, 4));

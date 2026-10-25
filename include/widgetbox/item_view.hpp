@@ -537,6 +537,8 @@ protected:
     // here, so an active drag of its rows drops them from its DraggedItems (row-number keys
     // follow itemsInserted, itemsRemoved and shiftKeys on their own). Runs no user code.
     void dragKeysRemoved(std::span<const ItemKey> removed);
+    // The keys of an active drag of this view's rows (empty without one), in drag order.
+    std::vector<ItemKey> draggedKeys();
     // {"thumb", "dropIndicator"}. A subclass with more parts keeps "dropIndicator" among them.
     std::span<const std::string_view> styleParts() const override;
     // ScrollArea's scrollbars, then the drop indicator.

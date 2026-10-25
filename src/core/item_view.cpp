@@ -1778,6 +1778,11 @@ void ItemView::dragKeysShifted(ItemKey first, std::int64_t delta) {
     });
 }
 
+std::vector<ItemKey> ItemView::draggedKeys() {
+    const DraggedItems* items = activeDraggedItems();
+    return items ? items->keys : std::vector<ItemKey>{};
+}
+
 void ItemView::dragKeysRemoved(std::span<const ItemKey> removed) {
     DraggedItems* items = removed.empty() ? nullptr : activeDraggedItems();
     if (!items) return;

@@ -198,6 +198,7 @@ protected:
     std::size_t depthAt(std::size_t index) const override;
     float leadingInset(const ViewItem& item) const override;
     Rect branchRect(const ViewItem& item) const override;
+    void afterLayout() override;
     bool handleItemKey(const KeyEvent& k) override;
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;
     void itemDoubleClicked(std::size_t index) override;
@@ -265,8 +266,14 @@ private:
     bool childrenShown(ItemKey parent, std::size_t& row) const;
     void onChanged(ItemKey key);
     void onReset();
+    // Asks for the pruning at the next afterLayout (no user code).
+    void requestPrune();
+    // Drops the keys the model no longer has (hasItem) from the expansion set, the selection and
+    // a running drag. User code (selectionChanged).
+    void prune();
 
     std::shared_ptr<TreeModel> model_;
+    bool pruneDue_ = false;
     ScopedConnection inserted_, removed_, moved_, changed_, reset_;
     std::vector<Row> rows_;
     std::unordered_set<ItemKey> expanded_;

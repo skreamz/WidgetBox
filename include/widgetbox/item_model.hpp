@@ -68,6 +68,14 @@ public:
     virtual bool hasChildren(ItemKey item) const { return childCount(item) > 0; }
     virtual std::string text(ItemKey item, std::size_t column) const;
     virtual std::optional<Icon> icon(ItemKey item, std::size_t column) const;
+    // Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
+    // model that answers lets a TreeView drop the keys of removed items it never showed from its
+    // expansion set and selection, and a running drag drop them. Cheap, no side effects (it may
+    // be asked for every remembered key after a removal).
+    virtual std::optional<bool> hasItem(ItemKey key) const {
+        (void)key;
+        return std::nullopt;
+    }
 
     Signal<ItemKey, std::size_t, std::size_t> childrenInserted;  // parent, first, count
     Signal<ItemKey, std::size_t, std::size_t> childrenRemoved;   // parent, first, count
@@ -123,6 +131,8 @@ public:
     ItemKey child(ItemKey parent, std::size_t index) const override;
     std::string text(ItemKey item, std::size_t column) const override;
     std::optional<Icon> icon(ItemKey item, std::size_t column) const override;
+    // contains(key) or kRootItem.
+    std::optional<bool> hasItem(ItemKey key) const override;
 
 private:
     struct Node {
