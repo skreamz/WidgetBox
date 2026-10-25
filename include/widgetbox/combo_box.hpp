@@ -33,7 +33,8 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 // to choose from, filtered by the text. It is a TextField in every other respect (editing, IME,
 // undo, clipboard); its parts are "selection", "placeholder" and "arrow" (a 10 x 6 chevron
 // stroked 1.5 wide in that part's foreground, built-in textMuted, centred in kArrowWidth of
-// room the text box leaves on its right: TextField::reservedInsets).
+// room the text box leaves on its right: TextField::reservedInsets). The cursor is Arrow while a
+// mouse or pen is over that room, IBeam elsewhere.
 //
 // The list: a Popup in the window's overlay below the field, as wide as it, holding a ListView
 // (typeName "ComboList", rows "ListRow") of at most kMaxVisibleRows rows' height (it scrolls
@@ -47,9 +48,11 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 //   currentIndex()'s row, else row 0; Alt+Down, F4 and the arrow close an open list. While it
 //   is open, Down with no highlight highlights row 0 and Up with none the last row; otherwise
 //   Up and Down move the highlight by one row (clamped), scrolled into view. Alt+Up closes it.
+//   With Shift (or Ctrl or Super) Up and Down are left to the field, which bubbles them.
 // - Enter on a highlighted row, a click on a row (released over it) or a tap on one chooses
 //   it: the text becomes the item, the list closes, and itemChosen(index) then
-//   committed(text) are emitted.
+//   committed(item text) are emitted (the item's text even when an itemChosen handler set
+//   another one).
 // - Escape closes the list (the window closes the topmost dismissible popup first, consumed);
 //   with the list closed it bubbles (a dialog closes). Keys that belong to an IME composition
 //   are left to it.
@@ -57,7 +60,9 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 // Committing: Enter with no highlight (the list closes; `submitted` follows), Tab-away and blur
 // commit the typed text: `committed` is emitted only when the text differs from the last commit.
 // Blur commits (and closes the list) from afterLayout() in the same update (focus changes run
-// no user code). Text set from code (setText, setCurrentIndex) emits nothing and is the new
+// no user code). A focused ComboBox removed from its window (not destroyed) does not commit:
+// there is no window, and so no afterLayout(), to commit from; the typed text stays in the
+// field. Text set from code (setText, setCurrentIndex) emits nothing and is the new
 // baseline. With setCustomTextAllowed(false), committing text that is not an item (exact,
 // case-sensitive) reverts the text to the last commit and emits nothing.
 //
@@ -130,6 +135,8 @@ public:
     }
 
     bool handleEvent(const Event& e) override;
+    // Arrow while a mouse or pen hovers the arrow part, else IBeam.
+    PlatformBackend::Cursor cursor() const override;
     std::string_view typeName() const override { return "ComboBox"; }
     Role role() const override { return Role::Dropdown; }
 
@@ -192,6 +199,7 @@ private:
     bool filtered_ = false;
     bool blurOwed_ = false;  // a blur's commit and close, from afterLayout()
     std::optional<ArrowPress> arrowPress_;
+    bool arrowHover_ = false;  // a mouse or pen is over the arrow part (cursor())
     // The list, in the overlay; nulled by popupGone_ when it is destroyed.
     Popup* popup_ = nullptr;
     ScopedConnection popupGone_;

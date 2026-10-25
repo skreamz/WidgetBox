@@ -265,9 +265,10 @@ void ComboBox::chooseRow(std::size_t row) {
     if (Context* c = context()) guard.emplace(*c);
     TextField::setText(items_[static_cast<std::size_t>(index)]);
     baseline_ = text();
+    // Read before itemChosen's handlers run: they may set another text.
+    const std::string chosen = baseline_;
     close();
     itemChosen.emit(index);
-    const std::string chosen = baseline_;
     committed.emit(chosen);
 }
 
@@ -296,6 +297,15 @@ bool ComboBox::onArrow(Vec2 windowPoint) const {
 bool ComboBox::handleEvent(const Event& e) {
     if (auto* p = std::get_if<PointerEvent>(&e)) {
         const bool touch = p->type == PointerType::Touch;
+        // The cursor is an arrow over the arrow part (mouse and pen hover).
+        if (!touch && (p->action == PointerAction::Move || p->action == PointerAction::Down ||
+                       p->action == PointerAction::Leave)) {
+            const bool over = p->action != PointerAction::Leave && onArrow(p->pos);
+            if (over != arrowHover_) {
+                arrowHover_ = over;
+                refreshCursor();
+            }
+        }
         if (arrowPress_ && arrowPress_->type == p->type && arrowPress_->id == p->pointerId) {
             switch (p->action) {
             case PointerAction::Up: {
@@ -329,12 +339,18 @@ bool ComboBox::handleEvent(const Event& e) {
     return used;
 }
 
+PlatformBackend::Cursor ComboBox::cursor() const {
+    // The pointer may have moved on to another widget since the last Move here (no event says so).
+    const bool over = arrowHover_ && (state() & Hovered) != 0;
+    return over ? PlatformBackend::Cursor::Arrow : TextField::cursor();
+}
+
 bool ComboBox::handleKey(const KeyEvent& k) {
     const bool alt = k.mods.alt && !k.mods.ctrl && !k.mods.super;
-    const bool plain = !k.mods.alt && !k.mods.ctrl && !k.mods.super;
+    const bool plain = !k.mods.alt && !k.mods.ctrl && !k.mods.super && !k.mods.shift;
     switch (k.key) {
     case Key::F4:
-        if (!plain || k.mods.shift) return false;
+        if (!plain) return false;
         toggle();
         return true;
     case Key::Down:

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -522,4 +523,112 @@ TEST_CASE("keys that belong to an IME composition are left to it") {
     f.type("e");
     CHECK(f.cb.isOpen());
     CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 4});
+}
+
+TEST_CASE("the cursor is an arrow over the arrow part and an I-beam over the text") {
+    Fixture f;
+    f.ptr(PointerAction::Move, {f.cb.bounds().x + 12, f.cb.bounds().center().y});
+    CHECK(f.platform.cursor == wb::PlatformBackend::Cursor::IBeam);
+    f.ptr(PointerAction::Move, f.arrowPoint());
+    CHECK(f.platform.cursor == wb::PlatformBackend::Cursor::Arrow);
+    CHECK(f.cb.cursor() == wb::PlatformBackend::Cursor::Arrow);
+    f.ptr(PointerAction::Move, {f.cb.bounds().x + 12, f.cb.bounds().center().y});
+    CHECK(f.platform.cursor == wb::PlatformBackend::Cursor::IBeam);
+    f.ptr(PointerAction::Move, f.arrowPoint());
+    f.ptr(PointerAction::Move, {f.cb.bounds().center().x, f.other.bounds().center().y});  // Leave
+    CHECK(f.cb.cursor() == wb::PlatformBackend::Cursor::IBeam);
+}
+
+TEST_CASE("Shift+Up and Shift+Down are left to the field and bubble") {
+    // TextField consumes neither (it has no line to move to), so they reach the parent; the list
+    // neither opens nor moves.
+    Fixture f;
+    f.focusField();
+    f.cb.setText("Enemy");
+    bool open = false;
+    SUBCASE("list closed") {}
+    SUBCASE("list open") {
+        f.cb.open();
+        REQUIRE(f.cb.isOpen());
+        open = true;
+    }
+    const auto before = f.cb.highlighted();
+    f.key(Key::Up, {.shift = true});
+    f.key(Key::Down, {.shift = true});
+    CHECK(f.cb.isOpen() == open);
+    CHECK(f.cb.highlighted() == before);
+    CHECK(f.col.keys == std::vector<Key>{Key::Up, Key::Down});
+    CHECK(f.cb.text() == "Enemy");
+}
+
+TEST_CASE("committed reports the chosen text even when an itemChosen handler changes it") {
+    Fixture f;
+    f.cb.onItemChosen([&](int) { f.cb.setText("changed"); });
+    f.focusField();
+    f.key(Key::Down);
+    f.key(Key::Down);
+    f.key(Key::Enter);
+    CHECK(f.log == std::vector<std::string>{"chosen:1", "commit:Enemy"});
+    CHECK(f.cb.text() == "changed");
+}
+
+TEST_CASE("destroying the window with the list open is safe") {
+    auto ctx = std::make_unique<wb::Context>();
+    auto& w = ctx->createWindow({.size = {300, 300}});
+    auto& cb = w.root().add<wb::Column>().add<ComboBox>(kItems);
+    int commits = 0;
+    cb.onCommit([&](const std::string&) { ++commits; });
+    ctx->update(0);
+    cb.focus();
+    cb.open();
+    ctx->update(0);
+    REQUIRE(cb.isOpen());
+    bool listGone = false;
+    popups(w).at(0)->destroyed.connect([&] { listGone = true; });
+    SUBCASE("destroyWindow") {
+        ctx->destroyWindow(w);
+        CHECK(listGone);
+        ctx->update(1);
+    }
+    SUBCASE("~Context") {
+        ctx.reset();
+        CHECK(listGone);
+    }
+    CHECK(commits == 0);
+}
+
+TEST_CASE("a committed handler may remove the ComboBox") {
+    Fixture f;
+    f.cb.onCommit([&](const std::string&) { f.cb.remove(); });
+    f.focusField();
+    f.type("e");
+    REQUIRE(f.cb.isOpen());
+    SUBCASE("Enter") { f.key(Key::Enter); }
+    SUBCASE("blur") { f.key(Key::Tab); }
+    SUBCASE("choice") {
+        f.key(Key::Down);
+        f.key(Key::Enter);
+    }
+    CHECK(f.col.children().size() == 1);
+    CHECK(popups(f.win).empty());
+    f.ctx.update(1);
+    f.key(Key::Escape);
+}
+
+TEST_CASE("an itemChosen handler may replace the items and re-open the list") {
+    Fixture f;
+    f.cb.onItemChosen([&](int) {
+        f.cb.setItems({"x", "y"});
+        f.cb.open();
+    });
+    f.focusField();
+    f.key(Key::Down);
+    f.key(Key::Enter);
+    CHECK(f.cb.text() == "Default");
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{0, 1});
+    CHECK(f.log == std::vector<std::string>{"chosen:0", "commit:Default"});
+    f.key(Key::Down);
+    f.key(Key::Enter);
+    CHECK(f.cb.text() == "y");
 }
