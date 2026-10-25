@@ -70,10 +70,16 @@ void DockStack::tabDragStarting(std::size_t index, DragData& data, DragOptions& 
     std::vector<std::string> ids{p->id()};
     data.setValue(std::string(kDockPanelFormat), DockDragData{space_, ids, false});
     options.allowed = static_cast<std::uint8_t>(DropAction::Move);
-    // The bar prefilled the label and icon from the tab: the panel's title and icon. A release
-    // over no target floats the panel (finished runs only while the bar, and so this stack, lives).
-    options.finished = [this, ids](const DragResult& r) {
-        if (space_) space_->dockDragFinished(ids, ids.front(), r, std::nullopt);
+    // The bar prefilled the label and icon from the tab: the panel's title and icon. Outside
+    // every window the preview is the size the panel would float at.
+    const Rect at = space_->floatRectAt(ids, {});
+    options.previewSize = Size{at.w, at.h};
+    // A release over no target floats the panel. finished runs while the bar lives, which may
+    // have left this stack (a host moving it out): it holds the space's handle, never `this`.
+    std::optional<WindowId> origin;
+    if (const Window* w = window()) origin = w->id();
+    options.finished = [alive = space_->alive_, ids, origin](const DragResult& r) {
+        if (DockSpace* sp = *alive) sp->dockDragFinished(ids, ids.front(), r, std::nullopt, origin);
     };
     space_->dockDragStarted(std::move(ids));
 }
@@ -97,9 +103,13 @@ bool DockStack::prepareStackDrag(DragData& data, DragOptions& options) {
         options.icon = cur->icon();
     }
     const std::string current = holds(ids, n->current) ? n->current : ids.front();
-    options.finished = [this, ids, current](const DragResult& r) {
-        // A whole stack floats at the stack's size (P25).
-        if (space_) space_->dockDragFinished(ids, current, r, Size{bounds().w, bounds().h});
+    // A whole stack floats at the stack's size (P25), taken now: the stack may be gone at the end.
+    const Size size{bounds().w, bounds().h};
+    options.previewSize = size;
+    std::optional<WindowId> origin;
+    if (const Window* w = window()) origin = w->id();
+    options.finished = [alive = space_->alive_, ids, current, size, origin](const DragResult& r) {
+        if (DockSpace* sp = *alive) sp->dockDragFinished(ids, current, r, size, origin);
     };
     space_->dockDragStarted(std::move(ids));
     return true;
@@ -140,6 +150,10 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
     // Every dragged panel must still be in a tree (a removed or closed one refuses the drag).
     for (const auto& id : data.panels)
         if (!findDockPanel(l, id)) return out;
+    // An OS window takes only detachable panels (tear-off is opt-in per panel).
+    if (floating_ && sp->osFloatOf(*this))
+        for (const auto& id : data.panels)
+            if (const DockPanel* q = sp->panel(id); q && !q->detachable()) return out;
     const auto own = findDockPanel(l, data.panels.front());
     const DockNodeId ownStack = own->stack;
     std::string current = data.panels.front();

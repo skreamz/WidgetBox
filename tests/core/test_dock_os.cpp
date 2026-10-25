@@ -1,0 +1,630 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "dock_detail.hpp"
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/dock.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/menu.hpp"
+#include "widgetbox/tab_bar.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using wb::DockDragData;
+using wb::DockFrame;
+using wb::DockPanel;
+using wb::DockSide;
+using wb::DockSpace;
+using wb::DockStack;
+using wb::FloatClose;
+using wb::PointerAction;
+using wb::PointerType;
+using wb::Rect;
+using wb::Size;
+using wb::Vec2;
+using Cursor = wb::PlatformBackend::Cursor;
+using Strings = std::vector<std::string>;
+
+DockStack& stackOf(const DockPanel& p) {
+    auto* s = dynamic_cast<DockStack*>(p.parent());
+    REQUIRE(s != nullptr);
+    return *s;
+}
+
+Vec2 centre(Rect r) { return {r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
+
+Rect content(const DockStack& s) {
+    const Rect b = s.bounds();
+    const Rect bar = s.bar().bounds();
+    const float top = bar.y + bar.h;
+    return {b.x, top, b.w, b.y + b.h - top};
+}
+
+// A point in a stack's empty tab-strip area (right of its tabs).
+Vec2 stripPoint(const DockStack& s) {
+    const Rect r = s.bar().stripRect();
+    return {r.x + r.w - 10, r.y + r.h * 0.5f};
+}
+
+void collectItems(const wb::Widget& w, std::vector<wb::MenuItem*>& out) {
+    if (auto* it = dynamic_cast<wb::MenuItem*>(const_cast<wb::Widget*>(&w))) out.push_back(it);
+    for (const auto& c : w.children()) collectItems(*c, out);
+}
+
+bool holds(const std::vector<wb::WindowId>& v, wb::WindowId id) {
+    return std::find(v.begin(), v.end(), id) != v.end();
+}
+
+bool alive(const wb::Context& ctx, const wb::Window* w) {
+    const auto ws = ctx.windows();
+    return std::find(ws.begin(), ws.end(), w) != ws.end();
+}
+
+bool previewLeft(const wb::Context& ctx) {
+    for (const wb::Window* w : ctx.windows())
+        if (w->kind() == wb::WindowKind::Preview) return true;
+    return false;
+}
+
+// A 1000 x 700 main window at desktop (0, 0): a Column of a 40-unit Label header and the
+// DockSpace, which holds scene | inspector (Right 0.25) and console below scene (Bottom 0.3).
+// The inspector is detachable, the console is not. The platform has multiple windows, window
+// positions (unless `positions` is false), moves, preview windows and raising.
+struct Fixture {
+    wb::test::FakePlatform plat;
+    wb::Context ctx;
+    wb::Window& win;
+    wb::Column& col;
+    wb::Label& header;
+    DockSpace& space;
+    DockPanel& scene;
+    DockPanel& inspector;
+    DockPanel& console;
+    bool positions;
+
+    explicit Fixture(bool withPositions = true)
+        : win(ctx.createWindow({.size = {1000, 700}})), col(win.root().add<wb::Column>()),
+          header(col.add<wb::Label>("Header")), space(col.add<DockSpace>()), scene(space.addPanel("scene", "Scene")),
+          inspector(space.addPanel("inspector", "Inspector", {"scene", DockSide::Right, 0.25f})),
+          console(space.addPanel("console", "Console", {"scene", DockSide::Bottom, 0.3f})),
+          positions(withPositions) {
+        header.layout().preferred = wb::Size{1000, 40};
+        space.layout().stretch = 1;
+        inspector.setDetachable(true);
+        plat.caps.windowPositions = withPositions;
+        plat.caps.moveWindows = withPositions;
+        plat.caps.previewWindows = true;
+        plat.caps.raiseWindows = true;
+        if (withPositions) {
+            plat.origins[win.id()] = {0, 0};
+            plat.sizes[win.id()] = {1000, 700};
+        }
+        ctx.setPlatform(&plat);
+        ctx.update(0);
+    }
+    ~Fixture() { ctx.setPlatform(nullptr); }
+
+    void ptrIn(wb::Window& w, PointerAction a, Vec2 p, int button = 0) {
+        ctx.queueEvent(w.id(), wb::PointerEvent{a, PointerType::Mouse, p, button, 0});
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, Vec2 p, int button = 0) { ptrIn(win, a, p, button); }
+    void key(wb::Key k) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, {}});
+        ctx.update(0);
+    }
+    // Starts a dock drag of p's tab, in the window p is in.
+    void startDrag(DockPanel& p) {
+        ctx.update(1);  // a press after an earlier one is not a double click
+        DockStack& s = stackOf(p);
+        wb::Window* w = s.window();
+        REQUIRE(w != nullptr);
+        const std::size_t i = s.indexOfPage(p);
+        REQUIRE(i != wb::Widget::npos);
+        const Vec2 c = centre(s.bar().tabRect(i));
+        ptrIn(*w, PointerAction::Down, c);
+        ptrIn(*w, PointerAction::Move, {c.x, c.y + 40});
+        REQUIRE(ctx.dragActive());
+    }
+    // Moves and releases the running drag at p, reported by window w.
+    void dropIn(wb::Window& w, Vec2 p) {
+        ptrIn(w, PointerAction::Move, p);
+        ptrIn(w, PointerAction::Up, p);
+    }
+    void dropAt(Vec2 p) { dropIn(win, p); }
+    // The OS window p was torn off into, with its position recorded on the platform (its
+    // desktopPos, as a real platform would report it).
+    wb::Window& osWindowOf(DockPanel& p) {
+        wb::Window* w = p.window();
+        REQUIRE(w != nullptr);
+        REQUIRE(w != &win);
+        if (positions) {
+            const auto it = std::find(plat.created.begin(), plat.created.end(), w->id());
+            REQUIRE(it != plat.created.end());
+            const wb::WindowDesc& d = plat.createdDescs[static_cast<std::size_t>(it - plat.created.begin())];
+            REQUIRE(d.desktopPos.has_value());
+            plat.origins[w->id()] = *d.desktopPos;
+            plat.sizes[w->id()] = d.size;
+        }
+        ctx.update(0);
+        return *w;
+    }
+    // Tears p off by a drag released at the main window's point `at`.
+    wb::Window& tearOff(DockPanel& p, Vec2 at = {1200, 300}) {
+        startDrag(p);
+        dropAt(at);
+        REQUIRE_FALSE(ctx.dragActive());
+        return osWindowOf(p);
+    }
+    DockPanel& addHierarchy() {
+        DockPanel& h = space.addPanel("hierarchy", "Hierarchy", {"scene", DockSide::Left, 0.2f});
+        h.setDetachable(true);
+        ctx.update(0);
+        return h;
+    }
+    bool inMainTree(const DockPanel& p) const {
+        const auto loc = wb::findDockPanel(space.dockLayout(), p.id());
+        return loc && loc->floatIndex < 0;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a detachable panel released outside the window tears off into an OS window at the release point") {
+    Fixture f;
+    f.startDrag(f.inspector);
+    f.dropAt({1200, 300});
+    CHECK_FALSE(f.ctx.dragActive());
+    REQUIRE_FALSE(f.plat.createdDescs.empty());
+    const wb::WindowDesc& d = f.plat.createdDescs.back();
+    CHECK(d.detached);
+    CHECK(d.kind == wb::WindowKind::Normal);
+    REQUIRE(d.desktopPos.has_value());
+    CHECK(*d.desktopPos == Vec2{1180, 288});
+    CHECK(d.title == "Inspector");
+    CHECK(d.size == Size{320, 240});
+    wb::Window* w = f.inspector.window();
+    REQUIRE(w != nullptr);
+    CHECK(w != &f.win);
+    CHECK(w->id() == f.plat.created.back());
+    CHECK(f.inspector.isFloating());
+    for (const DockStack* s : f.space.stacks()) CHECK(s->indexOfPage(f.inspector) == wb::Widget::npos);
+    CHECK(f.space.frames().empty());
+    CHECK(f.space.floatWindows() == std::vector<wb::Window*>{w});
+    REQUIRE(f.space.dockLayout().floats.size() == 1);
+    CHECK(f.space.dockLayout().floats[0].osWindow);
+    CHECK(f.space.dockLayout().floats[0].desktopPos == std::optional<Vec2>{Vec2{1180, 288}});
+    // The window's root holds a floating DockArea of the space, filling it.
+    auto* area = dynamic_cast<wb::DockArea*>(stackOf(f.inspector).parent());
+    REQUIRE(area != nullptr);
+    CHECK(area->isFloating());
+    CHECK(area->space() == &f.space);
+    CHECK(area->osWindow() == w);
+    CHECK(f.space.osWindow() == nullptr);
+    CHECK(area->parent() == &w->root());
+    f.ctx.update(0);
+    CHECK(area->bounds() == Rect{0, 0, 320, 240});
+    // The ghost window of the drag is gone.
+    CHECK_FALSE(previewLeft(f.ctx));
+}
+
+TEST_CASE("a detachable panel released over no target inside the window also gets an OS window") {
+    Fixture f;
+    f.startDrag(f.inspector);
+    f.dropAt({500, 10});
+    wb::Window* w = f.inspector.window();
+    REQUIRE(w != nullptr);
+    CHECK(w != &f.win);
+    CHECK(f.space.frames().empty());
+    const wb::WindowDesc& d = f.plat.createdDescs.back();
+    CHECK(d.detached);
+    CHECK(d.desktopPos == std::optional<Vec2>{Vec2{480, -2}});
+}
+
+TEST_CASE("a non-detachable panel released outside the window floats in a frame at the nearest edge") {
+    Fixture f;
+    const std::size_t created = f.plat.created.size();
+    f.startDrag(f.console);
+    f.dropAt({1200, 300});
+    REQUIRE(f.space.frames().size() == 1);
+    CHECK(f.space.frames()[0]->frameRect() == Rect{968, 288, 320, 240});
+    CHECK(f.console.window() == &f.win);
+    CHECK_FALSE(f.space.dockLayout().floats[0].osWindow);
+    CHECK(f.space.floatWindows().empty());
+    // Only the drag's ghost was created, and it is gone.
+    for (std::size_t i = created; i < f.plat.createdDescs.size(); ++i)
+        CHECK(f.plat.createdDescs[i].kind == wb::WindowKind::Preview);
+    CHECK_FALSE(previewLeft(f.ctx));
+}
+
+TEST_CASE("a detachable panel released outside the window without multiple windows floats in a frame at the nearest edge") {
+    Fixture f;
+    f.plat.multi = false;
+    f.startDrag(f.inspector);
+    f.dropAt({1200, 300});
+    REQUIRE(f.space.frames().size() == 1);
+    CHECK(f.space.frames()[0]->frameRect() == Rect{968, 288, 320, 240});
+    CHECK(f.inspector.window() == &f.win);
+    CHECK_FALSE(f.space.dockLayout().floats[0].osWindow);
+    CHECK(f.ctx.windows().size() == 1);
+}
+
+TEST_CASE("a non-detachable panel dragged out of an OS float lands in a frame at the mapped point") {
+    Fixture f;
+    wb::Window& fw = f.tearOff(f.inspector);  // at desktop (1180, 288), 320 x 240
+    REQUIRE(f.space.dockPanel(f.console, f.inspector, DockSide::Center));
+    f.ctx.update(0);
+    REQUIRE(f.console.window() == &fw);
+    f.startDrag(f.console);
+    // Float-local (420, 212) is desktop (1600, 500): outside every window.
+    f.dropIn(fw, {420, 212});
+    CHECK_FALSE(f.ctx.dragActive());
+    REQUIRE(f.space.frames().size() == 1);
+    // From the desktop point through the main window's origin (not the float-local point):
+    // (1580, 488) clamped to the window's reach.
+    CHECK(f.space.frames()[0]->frameRect() == Rect{968, 488, 320, 240});
+    CHECK(f.console.window() == &f.win);
+    CHECK(f.inspector.window() == &fw);
+}
+
+TEST_CASE("a failed OS window floats the panel in a frame") {
+    Fixture f;
+    f.plat.throwOnCreate = true;
+    f.startDrag(f.inspector);
+    CHECK_NOTHROW(f.dropAt({1200, 300}));
+    CHECK_FALSE(f.ctx.dragActive());
+    REQUIRE(f.space.frames().size() == 1);
+    CHECK(f.space.frames()[0]->frameRect() == Rect{968, 288, 320, 240});
+    CHECK(f.inspector.window() == &f.win);
+    CHECK(f.inspector.isFloating());
+    REQUIRE(f.space.dockLayout().floats.size() == 1);
+    CHECK_FALSE(f.space.dockLayout().floats[0].osWindow);
+    CHECK(f.ctx.windows().size() == 1);
+    SUBCASE("and so does floatPanel") {
+        REQUIRE(f.space.dockBack(f.inspector));
+        CHECK_NOTHROW(f.space.floatPanel(f.inspector, {100, 100, 300, 200}));
+        f.ctx.update(0);
+        CHECK(f.inspector.window() == &f.win);
+        CHECK(f.space.frames().size() == 1);
+    }
+}
+
+TEST_CASE("an OS float's tab menu opens in its window") {
+    Fixture f;
+    wb::Window& fw = f.tearOff(f.inspector);
+    wb::Menu* mainMenu = stackOf(f.scene).bar().contextMenu();
+    REQUIRE(mainMenu != nullptr);
+    DockStack& s = stackOf(f.inspector);
+    wb::Menu* menu = s.bar().contextMenu();
+    REQUIRE(menu != nullptr);
+    CHECK(menu != mainMenu);
+    CHECK(menu->window() == &fw);
+    const Vec2 c = centre(s.bar().tabRect(0));
+    f.ptrIn(fw, PointerAction::Down, c, 2);
+    f.ptrIn(fw, PointerAction::Up, c, 2);
+    REQUIRE(menu->isOpen());
+    CHECK_FALSE(mainMenu->isOpen());
+    std::vector<wb::MenuItem*> items;
+    collectItems(*menu, items);
+    Strings texts;
+    for (wb::MenuItem* it : items) texts.push_back(it->text());
+    REQUIRE(texts == Strings{"Maximize", "Float", "Dock Back", "Close"});
+    CHECK(items[2]->enabled());
+    // Dock Back from it: the panel returns to the main window and the float window goes.
+    const Vec2 dc = centre(items[2]->bounds());
+    f.ptrIn(fw, PointerAction::Down, dc);
+    f.ptrIn(fw, PointerAction::Up, dc);
+    f.ctx.update(0);
+    CHECK_FALSE(f.inspector.isFloating());
+    CHECK(f.inspector.window() == &f.win);
+    CHECK_FALSE(alive(f.ctx, &fw));
+}
+
+TEST_CASE("an OS float refuses a non-detachable panel") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);  // desktop (1180, 288)
+    auto* area = dynamic_cast<wb::DockArea*>(stackOf(f.inspector).parent());
+    REQUIRE(area != nullptr);
+    const Vec2 local = centre(content(stackOf(f.inspector)));
+    CHECK_FALSE(area->dropSpotAt(local, DockDragData{&f.space, {"console"}, false}).has_value());
+    CHECK_FALSE(area->dropSpotAt(local, DockDragData{&f.space, {"hierarchy", "console"}, true}).has_value());
+    CHECK(area->dropSpotAt(local, DockDragData{&f.space, {h.id()}, false}).has_value());
+    // A drag of the console over it shows NotAllowed and drops nothing.
+    f.startDrag(f.console);
+    f.ptr(PointerAction::Move, centre(content(stackOf(f.scene))));
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    const Vec2 over{1180 + local.x, 288 + local.y};
+    f.ptr(PointerAction::Move, over);
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    f.ptr(PointerAction::Up, over);
+    f.ctx.update(0);
+    CHECK(f.console.window() == &f.win);
+    CHECK(f.inspector.window() == &fw);
+    CHECK(stackOf(f.inspector).pageCount() == 1);
+}
+
+TEST_CASE("tearing off keeps focus on the panel's focused widget in the new window and raises it") {
+    Fixture f;
+    // The second of two fields holds focus (not the panel's first focusable widget).
+    f.inspector.add<wb::TextField>();
+    auto& field = f.inspector.add<wb::TextField>();
+    field.focus();
+    f.ctx.update(0);
+    REQUIRE(field.hasFocus());
+    REQUIRE(f.space.floatPanel(f.inspector, {600, 100, 300, 200}));
+    f.ctx.update(0);
+    wb::Window* w = f.inspector.window();
+    REQUIRE(w != nullptr);
+    REQUIRE(w != &f.win);
+    // floatPanel's rect through the main window's origin.
+    CHECK(f.plat.createdDescs.back().desktopPos == std::optional<Vec2>{Vec2{600, 100}});
+    CHECK(f.plat.createdDescs.back().size == Size{300, 200});
+    CHECK(w->focusedWidget() == &field);
+    CHECK(field.hasFocus());
+    CHECK(holds(f.plat.raised, w->id()));
+    REQUIRE_FALSE(f.plat.textInput.empty());
+    CHECK(f.plat.textInput.back() == std::pair<wb::WindowId, bool>{w->id(), true});
+    // activate() raises the float's window again.
+    f.plat.raised.clear();
+    f.inspector.activate();
+    CHECK(f.plat.raised == std::vector<wb::WindowId>{w->id()});
+}
+
+TEST_CASE("the OS window's title follows its current panel") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);
+    REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
+    f.ctx.update(0);
+    DockStack& s = stackOf(f.inspector);
+    REQUIRE(&stackOf(h) == &s);
+    s.setCurrent(s.indexOfPage(f.inspector));
+    f.ctx.update(0);
+    CHECK(fw.title() == "Inspector");
+    s.setCurrent(s.indexOfPage(h));
+    f.ctx.update(0);
+    CHECK(fw.title() == "Hierarchy");
+    REQUIRE_FALSE(f.plat.titles.empty());
+    CHECK(f.plat.titles.back() == std::pair<wb::WindowId, std::string>{fw.id(), "Hierarchy"});
+    h.setTitle("Outline");
+    f.ctx.update(0);
+    CHECK(f.plat.titles.back() == std::pair<wb::WindowId, std::string>{fw.id(), "Outline"});
+}
+
+TEST_CASE("a dock drag outside every window shows a window-sized ghost") {
+    Fixture f;
+    f.startDrag(f.inspector);
+    f.ptr(PointerAction::Move, {1200, 300});
+    std::optional<Size> ghost;
+    for (const wb::WindowDesc& d : f.plat.createdDescs)
+        if (d.kind == wb::WindowKind::Preview) ghost = d.size;
+    REQUIRE(ghost.has_value());
+    CHECK(*ghost == Size{320, 240});
+    f.ptr(PointerAction::Up, {1200, 300});
+    CHECK(f.plat.createdDescs.back().kind == wb::WindowKind::Normal);
+    CHECK(f.plat.createdDescs.back().size == *ghost);
+    CHECK_FALSE(previewLeft(f.ctx));
+    SUBCASE("a whole stack's ghost is the stack's size") {
+        wb::Window& fw = f.osWindowOf(f.inspector);
+        (void)fw;
+        DockStack& s = stackOf(f.scene);
+        const Rect was = s.bounds();
+        const Vec2 q = stripPoint(s);
+        f.ctx.update(1);
+        f.ptr(PointerAction::Down, q);
+        f.ptr(PointerAction::Move, {q.x, q.y + 40});
+        REQUIRE(f.ctx.dragActive());
+        f.ptr(PointerAction::Move, {1200, 650});
+        CHECK(f.plat.createdDescs.back().kind == wb::WindowKind::Preview);
+        CHECK(f.plat.createdDescs.back().size == Size{was.w, was.h});
+        f.key(wb::Key::Escape);
+    }
+}
+
+TEST_CASE("closing an OS float closes its panels, and with DockBack returns them") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);
+    REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
+    f.ctx.update(0);
+    REQUIRE(h.window() == &fw);
+    const wb::WindowId id = fw.id();
+    int closedI = 0, closedH = 0;
+    f.inspector.onClosed([&] { ++closedI; });
+    h.onClosed([&] { ++closedH; });
+    SUBCASE("ClosePanels") {
+        CHECK(f.space.floatCloseAction() == FloatClose::ClosePanels);
+        CHECK(fw.requestClose());
+        f.ctx.update(0);
+        CHECK(closedI == 1);
+        CHECK(closedH == 1);
+        CHECK_FALSE(f.inspector.isOpen());
+        CHECK_FALSE(h.isOpen());
+        CHECK(holds(f.plat.destroyed, id));
+        CHECK(f.ctx.windows().size() == 1);
+        CHECK(f.space.floatWindows().empty());
+        CHECK(f.space.dockLayout().floats.empty());
+        // Shown again, they dock in the main window.
+        REQUIRE(f.space.showPanel(f.inspector));
+        f.ctx.update(0);
+        CHECK(f.inspector.window() == &f.win);
+    }
+    SUBCASE("DockBack") {
+        CHECK(&f.space.setFloatCloseAction(FloatClose::DockBack) == &f.space);
+        CHECK(f.space.floatCloseAction() == FloatClose::DockBack);
+        CHECK(fw.requestClose());
+        f.ctx.update(0);
+        CHECK(closedI == 0);
+        CHECK(closedH == 0);
+        CHECK(f.inMainTree(f.inspector));
+        CHECK(f.inMainTree(h));
+        CHECK(f.inspector.window() == &f.win);
+        CHECK(h.window() == &f.win);
+        CHECK(holds(f.plat.destroyed, id));
+        CHECK(f.ctx.windows().size() == 1);
+    }
+}
+
+TEST_CASE("a panel that refuses to close keeps its OS window open") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);
+    REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
+    f.ctx.update(0);
+    f.inspector.setCanClose([] { return false; });
+    CHECK(fw.requestClose());
+    f.ctx.update(0);
+    CHECK(alive(f.ctx, &fw));
+    CHECK_FALSE(holds(f.plat.destroyed, fw.id()));
+    CHECK(f.inspector.isFloating());
+    CHECK(f.inspector.window() == &fw);
+    CHECK_FALSE(h.isOpen());  // the other panel closed
+}
+
+TEST_CASE("removing the DockSpace destroys its OS windows") {
+    Fixture f;
+    wb::Window& fw = f.tearOff(f.inspector);
+    const wb::WindowId id = fw.id();
+    f.space.remove();
+    f.ctx.update(0);
+    CHECK(holds(f.plat.destroyed, id));
+    REQUIRE(f.ctx.windows().size() == 1);
+    CHECK(f.ctx.windows()[0] == &f.win);
+}
+
+TEST_CASE("without window positions a release outside the window still tears off and the platform places the window") {
+    Fixture f(false);
+    f.startDrag(f.inspector);
+    f.dropAt({1200, 300});
+    wb::Window* w = f.inspector.window();
+    REQUIRE(w != nullptr);
+    CHECK(w != &f.win);
+    const wb::WindowDesc& d = f.plat.createdDescs.back();
+    CHECK(d.detached);
+    CHECK_FALSE(d.desktopPos.has_value());
+    CHECK(d.size == Size{320, 240});
+    CHECK(f.inspector.isFloating());
+    REQUIRE(f.space.dockLayout().floats.size() == 1);
+    CHECK(f.space.dockLayout().floats[0].osWindow);
+    CHECK_FALSE(f.space.dockLayout().floats[0].desktopPos.has_value());
+}
+
+TEST_CASE("closing the OS window from its own handler while a drag is over it is safe") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);
+    int finished = 0;
+    auto counting = [&](DockPanel& p) {
+        stackOf(p).bar().onDragStarting([&finished](std::size_t, wb::DragData&, wb::DragOptions& o) {
+            auto inner = std::move(o.finished);
+            o.finished = [&finished, inner](const wb::DragResult& r) {
+                ++finished;
+                if (inner) inner(r);
+            };
+        });
+    };
+    SUBCASE("a drag from the main window") {
+        counting(h);
+        f.startDrag(h);
+        const Vec2 over{1180 + 100, 288 + 120};
+        f.ptr(PointerAction::Move, over);
+        REQUIRE(fw.overlay().children().size() >= 1);
+        CHECK(fw.requestClose());
+        f.ctx.update(0);
+        CHECK_FALSE(alive(f.ctx, &fw));
+        CHECK(f.ctx.dragActive());
+        // Released on the scene's content: docked there.
+        f.dropAt(centre(content(stackOf(f.scene))));
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(finished == 1);
+        CHECK(&stackOf(h) == &stackOf(f.scene));
+        CHECK_FALSE(f.inspector.isOpen());
+    }
+    SUBCASE("a drag from the float itself") {
+        REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
+        f.ctx.update(0);
+        counting(h);
+        f.startDrag(h);
+        f.ptrIn(fw, PointerAction::Move, {500, 300});
+        CHECK(fw.requestClose());
+        f.ctx.update(0);
+        CHECK_FALSE(alive(f.ctx, &fw));
+        f.ptr(PointerAction::Up, {500, 300});
+        f.ctx.update(0);
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(finished <= 1);
+        CHECK_FALSE(h.isOpen());
+    }
+    CHECK_FALSE(previewLeft(f.ctx));
+    CHECK(f.ctx.windows().size() == 1);
+}
+
+TEST_CASE("destroying the Context with OS floats open is safe") {
+    wb::test::FakePlatform plat;
+    plat.caps.windowPositions = plat.caps.moveWindows = plat.caps.raiseWindows = true;
+    auto ctx = std::make_unique<wb::Context>();
+    wb::Window& win = ctx->createWindow({.size = {1000, 700}});
+    plat.origins[win.id()] = {0, 0};
+    plat.sizes[win.id()] = {1000, 700};
+    auto& space = win.root().add<DockSpace>();
+    space.addPanel("scene", "Scene");
+    DockPanel& a = space.addPanel("a", "A", {"scene", DockSide::Right, 0.3f});
+    DockPanel& b = space.addPanel("b", "B", {"scene", DockSide::Left, 0.3f});
+    a.setDetachable(true);
+    b.setDetachable(true);
+    ctx->setPlatform(&plat);
+    ctx->update(0);
+    REQUIRE(space.floatPanel(a, {100, 100, 300, 200}));
+    REQUIRE(space.floatPanel(b, {500, 100, 300, 200}));
+    ctx->update(0);
+    REQUIRE(space.floatWindows().size() == 2);
+    int closed = 0;
+    a.onClosed([&] { ++closed; });
+    const auto created = plat.created.size(), destroyed = plat.destroyed.size(), raised = plat.raised.size(),
+               titles = plat.titles.size(), inputs = plat.textInput.size();
+    ctx.reset();
+    CHECK(plat.created.size() == created);
+    CHECK(plat.destroyed.size() == destroyed);
+    CHECK(plat.raised.size() == raised);
+    CHECK(plat.titles.size() == titles);
+    CHECK(plat.textInput.size() == inputs);
+    CHECK(closed == 0);
+}
+
+TEST_CASE("destroying a stack during its dock drag is safe") {
+    Fixture f;
+    f.space.addPanel("game", "Game", {"console", DockSide::Center});
+    f.ctx.update(0);
+    DockStack& s = stackOf(f.console);
+    wb::TabBar& bar = s.bar();
+    SUBCASE("a tab's drag") { f.startDrag(f.console); }
+    SUBCASE("a whole stack's drag") {
+        const Vec2 q = stripPoint(s);
+        f.ctx.update(1);
+        f.ptr(PointerAction::Down, q);
+        f.ptr(PointerAction::Move, {q.x, q.y + 40});
+        REQUIRE(f.ctx.dragActive());
+    }
+    // The host moves the bar (the drag's source) out, then the stack goes.
+    REQUIRE(bar.moveTo(f.win.overlay()));
+    s.remove();
+    f.ctx.update(0);
+    f.ptr(PointerAction::Move, {500, 10});
+    f.ptr(PointerAction::Up, {500, 10});
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.space.frames().empty());
+    CHECK(f.space.floatWindows().empty());
+    CHECK(f.space.panel("console") == nullptr);  // died with its stack
+}
