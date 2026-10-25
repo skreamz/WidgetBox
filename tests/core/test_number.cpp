@@ -5,11 +5,14 @@
 #include <bit>
 #include <clocale>
 #include <cmath>
+#include <cstdio>
+#include <random>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "number_detail.hpp"
 
@@ -176,4 +179,79 @@ TEST_CASE("formatDecimal output parses back to the value it shows") {
         REQUIRE(back.has_value());
         CHECK(std::abs(*back - v) <= std::max(1e-9, std::abs(v) * 1e-15));
     }
+}
+
+namespace {
+
+// The expected fixed form of |v| < 1e15 at d decimals (no trimming): the exact decimal expansion
+// of the double (snprintf, in the test only: the library never calls it), rounded half away from
+// zero at d decimals.
+std::string exactFixed(double v, int d) {
+    std::vector<char> buf(1200);
+    std::snprintf(buf.data(), buf.size(), "%.1100f", std::abs(v));
+    const std::string s(buf.data());
+    const std::size_t dot = s.find('.');
+    std::string kept = s.substr(0, dot) + s.substr(dot + 1, static_cast<std::size_t>(d));
+    if (s[dot + 1 + static_cast<std::size_t>(d)] >= '5') {
+        int i = static_cast<int>(kept.size()) - 1;
+        for (; i >= 0 && kept[static_cast<std::size_t>(i)] == '9'; --i) kept[static_cast<std::size_t>(i)] = '0';
+        if (i < 0) kept.insert(0, "1");
+        else ++kept[static_cast<std::size_t>(i)];
+    }
+    while (kept.size() < static_cast<std::size_t>(d) + 1) kept.insert(0, "0");
+    std::string out = kept.substr(0, kept.size() - static_cast<std::size_t>(d));
+    if (d > 0) out += "." + kept.substr(kept.size() - static_cast<std::size_t>(d));
+    const bool zero = out.find_first_not_of("0.") == std::string::npos;
+    return (v < 0 && !zero ? "-" : "") + out;
+}
+
+// The decimals formatDecimal uses: maxDecimals lowered until |v| * 10^d < 2^53.
+int usedDecimals(double v, int maxDecimals) {
+    int d = maxDecimals;
+    while (d > 0 && !(std::abs(v) * wb::detail::kPow10d[d] < 9007199254740992.0)) --d;
+    return d;
+}
+
+}  // namespace
+
+TEST_CASE("formatDecimal rounds the exact value half away from zero") {
+    CHECK(formatDecimal(-4812856051.8828125, 6) == "-4812856051.882813");
+    CHECK(formatDecimal(18522662.681152344, 8) == "18522662.68115234");
+    CHECK(formatDecimal(0.125, 2) == "0.13");
+    CHECK(formatDecimal(2.5, 0) == "3");
+    CHECK(formatDecimal(-2.5, 0) == "-3");
+    CHECK(formatDecimal(1.005, 2) == "1");  // the double is 1.00499999999999989...
+    std::mt19937_64 rng(12345);
+    int checked = 0, misrounded = 0;
+    for (int it = 0; it < 200000; ++it) {
+        double v;
+        if (it % 3 == 0) {
+            v = std::ldexp(static_cast<double>(rng() % 1000000000000ULL), -static_cast<int>(rng() % 40));
+        } else {
+            v = std::bit_cast<double>(static_cast<std::uint64_t>(rng()));
+            if (!std::isfinite(v) || !(std::abs(v) < 1e15)) v = std::ldexp(static_cast<double>(rng() % (1ULL << 53)), -static_cast<int>(rng() % 60));
+        }
+        if (!(std::abs(v) < 1e15)) continue;  // the exponent form
+        if (rng() % 2) v = -v;
+        const int d = static_cast<int>(rng() % 10);
+        const std::string want = exactFixed(v, usedDecimals(v, d));
+        const std::string got = formatDecimal(v, d, false);
+        ++checked;
+        if (got != want) {
+            if (++misrounded <= 5) MESSAGE(v, " at ", d, ": got ", got, ", want ", want);
+        }
+    }
+    CHECK(checked > 150000);
+    CHECK(misrounded == 0);
+}
+
+TEST_CASE("a long fraction cannot beat the exponent saturation") {
+    // 20 000 001 fraction digits and an exponent of 99 999 999: the true value is 1e79999998.
+    const std::string huge = "0." + std::string(20000000, '0') + "1e99999999";
+    CHECK_FALSE(parseDecimal(huge).has_value());
+    // A fraction the exponent exactly cancels.
+    const std::string one = "0." + std::string(1999999, '0') + "1e2000000";
+    CHECK(parseDecimal(one) == 1.0);
+    CHECK(parseDecimal("1e999999999999999999999999") == std::nullopt);
+    CHECK(parseDecimal("1e-999999999999999999999999") == 0.0);
 }

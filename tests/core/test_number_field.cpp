@@ -373,7 +373,7 @@ TEST_CASE("a mixed field shows the dash placeholder and setValue clears mixed") 
     f.nf.setMixed(true);
     CHECK(f.nf.mixed());
     CHECK(f.nf.text().empty());
-    CHECK(f.nf.placeholder() == "—");
+    CHECK(f.nf.placeholder() == "\u2014");
     f.nf.setValue(3);
     CHECK_FALSE(f.nf.mixed());
     CHECK(f.nf.text() == "3");
@@ -416,7 +416,7 @@ TEST_CASE("a mixed field commits a typed value equal to its value and an empty e
     g.key(Key::Enter);
     CHECK(g.nf.mixed());
     CHECK(g.nf.text().empty());
-    CHECK(g.nf.placeholder() == "—");
+    CHECK(g.nf.placeholder() == "\u2014");
     g.type("abc");
     g.key(Key::Enter);
     CHECK(g.nf.mixed());
@@ -507,6 +507,7 @@ TEST_CASE("a DragLabel scrubs its target and a click focuses it") {
     f.ptr(PointerAction::Up, f.labelAt(8));
     CHECK(f.rec.ended == std::vector<bool>{true});
     CHECK_FALSE(f.nf.hasFocus());
+    CHECK(f.label.style().foreground == f.label.theme().tokens().palette.text);  // released
     f.ctx.update(1);
     f.click(f.labelAt());
     CHECK(f.nf.hasFocus());
@@ -690,4 +691,151 @@ TEST_CASE("a DragLabel whose target was destroyed does nothing") {
     CHECK(f.label.target() == &again);
     f.ctx.update(0);
     CHECK(f.label.cursor() == wb::PlatformBackend::Cursor::ResizeH);
+}
+
+TEST_CASE("a second pointer's press during a scrub is ignored and the first pointer's release ends it") {
+    Fixture f;
+    f.nf.setRange(0, 100).setValue(50);
+    f.ptr(PointerAction::Down, f.at());
+    f.ptr(PointerAction::Move, f.at(40));
+    REQUIRE(f.rec.begun == 1);
+    // A touch tap (id 7) on the field during the mouse scrub.
+    f.ptr(PointerAction::Down, f.at(10), {}, PointerType::Touch, 7);
+    f.ptr(PointerAction::Up, f.at(10), {}, PointerType::Touch, 7);
+    CHECK_FALSE(f.nf.hasFocus());
+    CHECK(f.nf.editing());
+    f.ptr(PointerAction::Move, f.at(44));
+    CHECK(f.nf.value() == 61);  // the mouse still scrubs
+    f.ptr(PointerAction::Up, f.at(44));
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK_FALSE(f.nf.editing());
+
+    // The same through the DragLabel, with a pen as the second pointer.
+    f.ctx.update(1);
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(20));
+    REQUIRE(f.rec.begun == 2);
+    f.ptr(PointerAction::Down, f.labelAt(), {}, PointerType::Pen, 3);
+    f.ptr(PointerAction::Move, f.labelAt(60), {}, PointerType::Pen, 3);
+    f.ptr(PointerAction::Up, f.labelAt(60), {}, PointerType::Pen, 3);
+    CHECK(f.nf.editing());
+    CHECK_FALSE(f.nf.hasFocus());
+    f.ptr(PointerAction::Up, f.labelAt(20));
+    CHECK(f.rec.begun == 2);
+    CHECK(f.rec.ended == std::vector<bool>{true, true});
+    CHECK_FALSE(f.nf.editing());
+}
+
+TEST_CASE("a throwing handler in a typed or key session leaves it open until Escape, a release or blur") {
+    Fixture f;
+    f.nf.setValue(1);
+    int throwValue = 0, throwBegun = 0;
+    f.nf.onValueChanged([&](double) {
+        if (throwValue > 0 && throwValue-- == 1) throw std::runtime_error("setter failed");
+    });
+    f.nf.onEditBegun([&] {
+        if (throwBegun > 0 && throwBegun-- == 1) throw std::runtime_error("begin failed");
+    });
+    auto throws = [&](Key k) {
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{k, true, false, {}});
+        CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    };
+    f.click(f.at());
+    REQUIRE(f.nf.hasFocus());
+
+    // Escape ends it, uncommitted: the value before the session comes back.
+    f.type("7");
+    throwValue = 1;
+    throws(Key::Enter);
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended.empty());
+    CHECK(f.nf.editing());
+    CHECK(f.nf.value() == 7);  // the value as set
+    f.key(Key::Escape);
+    CHECK(f.rec.ended == std::vector<bool>{false});
+    CHECK(f.nf.value() == 1);
+    CHECK(f.rec.values == std::vector<double>{7, 1});
+    CHECK_FALSE(f.nf.editing());
+    CHECK(f.col.keys.empty());  // consumed
+
+    // A new key session first ends the open one, committed.
+    throwValue = 1;
+    throws(Key::Up);
+    CHECK(f.rec.begun == 2);
+    CHECK(f.nf.value() == 2);
+    f.key(Key::Up);
+    CHECK(f.rec.begun == 3);
+    CHECK(f.rec.ended == std::vector<bool>{false, true, true});
+    CHECK(f.nf.value() == 3);
+
+    // A release ends it, committed.
+    throwBegun = 1;
+    throws(Key::Up);
+    CHECK(f.rec.begun == 4);
+    CHECK(f.nf.value() == 3);  // editBegun threw before the value was set
+    CHECK(f.nf.editing());
+    f.click(f.at());
+    CHECK(f.rec.ended == std::vector<bool>{false, true, true, true});
+    CHECK_FALSE(f.nf.editing());
+
+    // Blur ends it, committed, from afterLayout().
+    throwValue = 1;
+    throws(Key::Down);
+    CHECK(f.nf.editing());
+    f.click(f.other.bounds().center());
+    CHECK_FALSE(f.nf.hasFocus());
+    CHECK(f.rec.ended.size() == 5);
+    CHECK(f.rec.ended.back());
+    CHECK_FALSE(f.nf.editing());
+    CHECK(f.rec.begun == 5);
+}
+
+TEST_CASE("a throwing editEnded from afterLayout does not lose the blur commit") {
+    Fixture f;
+    f.nf.setValue(1);
+    int throwValue = 0, throwEnded = 0;
+    f.nf.onValueChanged([&](double) {
+        if (throwValue > 0 && throwValue-- == 1) throw std::runtime_error("setter failed");
+    });
+    f.nf.onEditEnded([&](bool) {
+        if (throwEnded > 0 && throwEnded-- == 1) throw std::runtime_error("end failed");
+    });
+    f.click(f.at());
+    f.type("7");
+    throwValue = 1;
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Enter, true, false, {}});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    REQUIRE(f.nf.editing());
+    f.nf.selectAll();
+    f.type("9");
+    // Blur: the open session's end and the entry's commit are both owed to afterLayout().
+    throwEnded = 1;
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, f.other.bounds().center(), 0, 0});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    f.ctx.update(0);
+    CHECK(f.nf.value() == 9);
+    CHECK(f.rec.begun == 2);
+    CHECK(f.rec.ended == std::vector<bool>{true, true});
+    CHECK_FALSE(f.nf.editing());
+}
+
+TEST_CASE("the maximum is reachable when it is off the step grid") {
+    Fixture f;
+    f.nf.setRange(0, 1).setStep(0.3);
+    f.nf.setValue(1);
+    CHECK(f.nf.value() == 1);
+    f.nf.setValue(0.95);
+    CHECK(f.nf.value() == doctest::Approx(0.9));
+    f.nf.setValue(-5);
+    CHECK(f.nf.value() == 0);
+    f.nf.setValue(0.9);
+    f.click(f.at());
+    f.key(Key::Up);
+    CHECK(f.nf.value() == 1);
+    // An integer field's bound off the integers gives the nearest integer inside.
+    f.nf.setStep(0).setRange(0, 9.5).setInteger(true);
+    f.nf.setValue(100);
+    CHECK(f.nf.value() == 9);
 }

@@ -22,7 +22,7 @@ constexpr std::array<std::string_view, 4> kParts{"selection", "placeholder", "pr
 constexpr std::size_t kPrefixPart = 2;
 constexpr std::size_t kFillPart = 3;
 constexpr double kIntegerLimit = 9007199254740992.0;  // 2^53
-constexpr std::string_view kMixedPlaceholder = "—";
+constexpr std::string_view kMixedPlaceholder = "\u2014";
 
 double multiplier(Modifiers m) { return m.shift ? 10.0 : (m.alt ? 0.1 : 1.0); }
 
@@ -51,11 +51,19 @@ bool NumberField::rangeFinite() const { return std::isfinite(min_) && std::isfin
 double NumberField::normalize(double v) const {
     if (std::isnan(v)) return value_;
     const double lo = minimum(), hi = maximum();
-    if (integer_) v = std::round(v);
-    if (step_ > 0 && std::isfinite(v)) {
-        const double base = std::isfinite(lo) ? lo : 0.0;
-        const double snapped = base + std::round((v - base) / step_) * step_;
-        if (std::isfinite(snapped)) v = integer_ ? std::round(snapped) : snapped;
+    if (v >= hi) {
+        // At or past a bound, the bound itself (also off the step grid; for an integer field the
+        // nearest integer inside).
+        v = integer_ ? std::floor(hi) : hi;
+    } else if (v <= lo) {
+        v = integer_ ? std::ceil(lo) : lo;
+    } else {
+        if (integer_) v = std::round(v);
+        if (step_ > 0) {
+            const double base = std::isfinite(lo) ? lo : 0.0;
+            const double snapped = base + std::round((v - base) / step_) * step_;
+            if (std::isfinite(snapped)) v = integer_ ? std::round(snapped) : snapped;
+        }
     }
     v = std::clamp(v, lo, hi);
     if (!std::isfinite(v)) v = v > 0 ? std::numeric_limits<double>::max() : std::numeric_limits<double>::lowest();
@@ -158,12 +166,19 @@ NumberField& NumberField::setPlaceholder(std::string text) {
 
 // --- Sessions ---------------------------------------------------------------------------------
 
+bool NumberField::keySessionStranded() const { return keySession_ && !inSession_; }
+
 void NumberField::runSession(double v) {
+    if (keySessionStranded()) endKeySession(true);
+    keyStart_ = value_;
     keySession_ = true;
-    struct Close {
-        bool& open;
-        ~Close() { open = false; }
-    } close{keySession_};
+    inSession_ = true;
+    // A throwing handler leaves the session open (keySession_ stays true): the next Escape,
+    // release, blur or session ends it, once.
+    struct Leave {
+        bool& emitting;
+        ~Leave() { emitting = false; }
+    } leave{inSession_};
     editBegun.emit();
     value_ = v;
     if (mixed_) {
@@ -174,6 +189,17 @@ void NumberField::runSession(double v) {
     valueChanged.emit(value_);
     keySession_ = false;
     editEnded.emit(true);
+}
+
+void NumberField::endKeySession(bool commit) {
+    if (!keySessionStranded()) return;
+    if (!commit && value_ != keyStart_) {
+        value_ = keyStart_;
+        showValue();
+        valueChanged.emit(value_);  // a throw leaves it open: a retry only ends it
+    }
+    keySession_ = false;
+    editEnded.emit(commit);
 }
 
 void NumberField::commitEntry() {
@@ -207,6 +233,7 @@ void NumberField::beginScrub() {
         endOwed_ = false;
         editEnded.emit(true);
     }
+    if (keySessionStranded()) endKeySession(true);
     scrubStart_ = value_;
     scrubOffset_ = 0;
     double speed = 0;
@@ -254,6 +281,13 @@ void NumberField::deferEnd() {
 
 void NumberField::afterLayout() {
     TextField::afterLayout();
+    // A throwing handler below must not strand what is still owed: ask again.
+    struct Again {
+        NumberField& f;
+        ~Again() {
+            if (f.endOwed_ || f.commitOwed_) f.requestAfterLayout();
+        }
+    } again{*this};
     if (endOwed_) {
         endOwed_ = false;
         editEnded.emit(true);
@@ -266,7 +300,12 @@ void NumberField::afterLayout() {
 
 bool NumberField::handleEvent(const Event& e) {
     if (auto* p = std::get_if<PointerEvent>(&e)) {
+        // A key session a throwing handler left open ends at the next release, committed.
+        if (p->action == PointerAction::Up && keySessionStranded()) endKeySession(true);
         if (press_ && press_->type == p->type && press_->id == p->pointerId) return handlePress(*p);
+        // The first pointer owns the press: another pointer's Down neither replaces it nor
+        // reaches the text field.
+        if (press_) return p->action == PointerAction::Down && p->type != PointerType::Touch;
         if (p->action == PointerAction::Down && p->button == 0 && !hasFocus()) {
             press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
             return p->type != PointerType::Touch;  // a touch Down is never consumed
@@ -284,6 +323,10 @@ bool NumberField::handleKey(const KeyEvent& k) {
         if (!k.repeat) commitEntry();
         return false;  // TextField emits submitted with the text now shown
     case Key::Escape:
+        if (keySessionStranded()) {  // a key session a throwing handler left open: cancel it
+            endKeySession(false);
+            return true;
+        }
         if (text() == shown_) return false;  // bubbles (a dialog closes)
         showValue();
         return true;
@@ -364,6 +407,11 @@ void NumberField::captureDropped(PointerType type, std::uint64_t pointerId) {
 void NumberField::focusChanged(bool gained) {
     TextField::focusChanged(gained);
     refreshCursor();
+    if (!gained && keySessionStranded()) {  // no user code here: editEnded(true) in afterLayout()
+        keySession_ = false;
+        endOwed_ = true;
+        requestAfterLayout();
+    }
     if (!gained && text() != shown_) {  // no user code here: the commit runs in afterLayout()
         commitOwed_ = true;
         requestAfterLayout();
@@ -444,7 +492,9 @@ bool DragLabel::handleEvent(const Event& e) {
     auto* p = std::get_if<PointerEvent>(&e);
     if (!p) return Label::handleEvent(e);
     const bool touch = p->type == PointerType::Touch;
-    if (!press_ || press_->type != p->type || press_->id != p->pointerId) {
+    if (press_ && (press_->type != p->type || press_->id != p->pointerId))  // the first pointer owns it
+        return p->action == PointerAction::Down && !touch;
+    if (!press_) {
         if (p->action != PointerAction::Down || p->button != 0 || !target_ || !target_->enabled()) return false;
         press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
         return !touch;  // a touch Down is never consumed

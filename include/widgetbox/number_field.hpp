@@ -25,8 +25,9 @@ namespace wb {
 // Value: a double, always finite and inside [minimum(), maximum()] (default unbounded).
 // setInteger(true) rounds every value to an integer (halves away from zero) and clamps the range
 // to +-2^53. setStep(s) (default 0: none) snaps values to minimum + k * s when the minimum is
-// finite, else to k * s. Every value is rounded, then snapped, then clamped (a maximum off the
-// grid stays reachable). setDecimals(n) (default 3, clamped to [0, 9]; 0 for an integer field)
+// finite, else to k * s. A value at or past a bound becomes that bound (so a maximum off the
+// step grid is reachable; for an integer field the nearest integer inside it); any other value
+// is rounded, then snapped, then clamped. setDecimals(n) (default 3, clamped to [0, 9]; 0 for an integer field)
 // is how many decimals the text shows, trailing zeros trimmed (values of 1e15 and more show as
 // m.mmmmme+N). setValue, setRange, setStep, setInteger and setDecimals emit nothing.
 //
@@ -42,8 +43,13 @@ namespace wb {
 // Edit sessions: every gesture is reported as editBegun, any number of valueChanged, then
 // editEnded(committed), so an inspector makes one undo entry of it. Every signal is emitted after
 // the field's state is updated; editing() is true while a session is open. An exception from a
-// handler propagates. A scrub stays open after one (the value as set), and the next release,
-// Escape or endScrub ends it, once; a typed or key session is closed by the exception.
+// handler propagates and leaves the session open (the value as set); it ends once, later:
+// - a scrub at its release (committed), Escape (restored, uncommitted) or endScrub;
+// - a typed or key session at the next Escape (the value before it restored, valueChanged,
+//   editEnded(false); consumed), pointer release on the field, blur (from afterLayout()), new
+//   session or scrub (each committed).
+// While a press (the field's own, or a DragLabel's) scrubs or may scrub, it owns the gesture:
+// another pointer's Down is ignored and does not replace it.
 //
 // Scrubbing (while the field is not focused):
 // - A mouse or pen press does not focus it (focusOnPress() is false) and the cursor is ResizeH.
@@ -206,6 +212,11 @@ private:
     // Opens a session that sets the value to v (already normalized): editBegun, valueChanged,
     // editEnded(true). Clears mixed.
     void runSession(double v);
+    // A key session a throwing handler left open (not one that is emitting right now).
+    bool keySessionStranded() const;
+    // Ends a stranded key session: editEnded(commit), restoring the value before it first when
+    // not committed (valueChanged).
+    void endKeySession(bool commit);
     // Evaluates the typed entry and applies it (Enter, blur).
     void commitEntry();
     // Up/Down/PageUp/PageDown.
@@ -234,7 +245,9 @@ private:
     double scrubStart_ = 0;
     double scrubOffset_ = 0;  // accumulated dx * speed * mult
     double scrubSpeed_ = 0;
-    bool keySession_ = false;  // a typed or key session is emitting
+    bool keySession_ = false;  // a typed or key session is open
+    bool inSession_ = false;   // runSession is emitting
+    double keyStart_ = 0;      // the value before the key session
     bool endOwed_ = false;     // editEnded(true), from afterLayout()
     bool commitOwed_ = false;  // a blur's commit, from afterLayout()
     std::optional<Press> press_;

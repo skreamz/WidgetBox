@@ -125,6 +125,49 @@ inline DD pow10(int n) {
 
 inline bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
+// Where parseDecimal's exponent saturates (10^15).
+inline constexpr long long kExponentLimit = 1000000000000000LL;
+
+// The 128-bit product of two 64-bit integers, as {high, low} words (portable: no __int128,
+// which 32-bit targets lack).
+struct U128 {
+    std::uint64_t hi = 0, lo = 0;
+};
+
+inline U128 mul64(std::uint64_t a, std::uint64_t b) {
+    const std::uint64_t a0 = a & 0xFFFFFFFFu, a1 = a >> 32, b0 = b & 0xFFFFFFFFu, b1 = b >> 32;
+    const std::uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    const std::uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
+    return {p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32), (mid << 32) | (p00 & 0xFFFFFFFFu)};
+}
+
+// round(a * 10^d) for finite a >= 0 and 0 <= d <= 22, computed exactly from the double's
+// mantissa and exponent (a = m * 2^e, 10^d = 5^d * 2^d) and rounded half away from zero. The
+// result must be below 2^63.
+inline std::uint64_t scaledRound(double a, int d) {
+    if (a == 0) return 0;
+    int exp = 0;
+    const double fr = std::frexp(a, &exp);  // a = fr * 2^exp, fr in [0.5, 1)
+    const auto m = static_cast<std::uint64_t>(std::ldexp(fr, 53));  // exact
+    std::uint64_t five = 1;
+    for (int k = 0; k < d; ++k) five *= 5;  // 5^22 < 2^52
+    const U128 p = mul64(m, five);          // < 2^105
+    const int shift = exp - 53 + d;         // a * 10^d = p * 2^shift
+    if (shift >= 0) return p.lo << shift;   // small enough by the caller's bound
+    const int k = -shift;
+    if (k >= 106) return 0;  // p / 2^k < 0.5
+    std::uint64_t q = 0;
+    bool half = false;
+    if (k < 64) {
+        q = (p.lo >> k) | (p.hi << (64 - k));
+        half = ((p.lo >> (k - 1)) & 1) != 0;
+    } else {
+        q = p.hi >> (k - 64);
+        half = k == 64 ? (p.lo >> 63) != 0 : ((p.hi >> (k - 65)) & 1) != 0;
+    }
+    return q + (half ? 1 : 0);
+}
+
 // The value of [-] digits(intDigits fracDigits) * 10^(exp10 - fracDigits.size()); nullopt when
 // it is not finite. Leading zeros are skipped, the first 19 significant digits form the
 // mantissa and the rest only scale it (a relative error below 1e-18).
@@ -132,7 +175,12 @@ inline std::optional<double> decimalToDouble(bool negative, std::string_view int
                                              long long exp10) {
     std::uint64_t m = 0;
     int kept = 0;
-    long long scale = exp10 - static_cast<long long>(fracDigits.size());
+    // |exp10| <= kExponentLimit and a fraction is shorter than kExponentLimit digits in any
+    // memory, so the scale below stays far inside long long.
+    const long long fracLength = static_cast<std::uint64_t>(fracDigits.size()) > static_cast<std::uint64_t>(kExponentLimit)
+                                     ? kExponentLimit
+                                     : static_cast<long long>(fracDigits.size());
+    long long scale = exp10 - fracLength;
     for (std::string_view part : {intDigits, fracDigits}) {
         for (char c : part) {
             const auto d = static_cast<std::uint64_t>(c - '0');
@@ -212,8 +260,10 @@ inline std::optional<double> parseDecimal(std::string_view s) {
         bool expNegative = false;
         if (i < s.size() && (s[i] == '+' || s[i] == '-')) expNegative = s[i++] == '-';
         const std::size_t expStart = i;
+        // Saturates at kExponentLimit, far past any double and any fraction a string can hold,
+        // so a long fraction cannot bring a saturated exponent back into range.
         for (; i < s.size() && num::isDigit(s[i]); ++i)
-            if (exp10 < 1000000) exp10 = exp10 * 10 + (s[i] - '0');  // saturates: far past any double
+            exp10 = exp10 <= (num::kExponentLimit - 9) / 10 ? exp10 * 10 + (s[i] - '0') : num::kExponentLimit;
         if (i == expStart) return std::nullopt;
         if (expNegative) exp10 = -exp10;
     }
@@ -221,11 +271,13 @@ inline std::optional<double> parseDecimal(std::string_view s) {
     return num::decimalToDouble(negative, intDigits, fracDigits, exp10);
 }
 
-// v as text. When |v| < 1e15: fixed notation from round(|v| * 10^d) split into integer and
-// fraction digits, where d starts at maxDecimals (clamped to [0, 22]) and is lowered until
-// |v| * 10^d < 2^53, so the scaled value is an exact integer in a double (so 123456789.125 with 9
-// decimals keeps 7 of them); trailing fraction zeros, and then the point, are trimmed when
-// trimZeros. Otherwise `m.mmmmme+N` with 6 significant digits from the same integer method (the
+// v as text. When |v| < 1e15: fixed notation with d decimals, where d starts at maxDecimals
+// (clamped to [0, 22]) and is lowered until |v| * 10^d (as a double product) < 2^53, so no more
+// than about 16 significant digits show (123456789.125 with 9 decimals keeps 7 of them). The
+// digits are the exact decimal value of the double correctly rounded at d decimals, ties away
+// from zero (0.125 with 2 decimals is "0.13"; 1.005 is the double 1.00499999999999989..., so
+// "1" at 2 decimals), computed in integers from its mantissa and exponent. Trailing fraction
+// zeros, and then the point, are trimmed when trimZeros. Otherwise `m.mmmmme+N` with 6 significant digits from the same integer method (the
 // mantissa's trailing zeros trimmed when trimZeros: "1e+20"). -0, and a value that rounds to
 // zero, print "0". Callers keep values finite; NaN prints "nan" and the infinities "inf" and
 // "-inf".
@@ -238,7 +290,7 @@ inline std::string formatDecimal(double v, int maxDecimals, bool trimZeros = tru
     if (a < 1e15) {
         int d = std::clamp(maxDecimals, 0, 22);
         while (d > 0 && !(a * kPow10d[d] < kTwo53)) --d;
-        const auto n = static_cast<std::uint64_t>(std::round(a * kPow10d[d]));
+        const std::uint64_t n = num::scaledRound(a, d);
         std::string digits = std::to_string(n);
         if (digits.size() < static_cast<std::size_t>(d) + 1)
             digits.insert(0, static_cast<std::size_t>(d) + 1 - digits.size(), '0');
