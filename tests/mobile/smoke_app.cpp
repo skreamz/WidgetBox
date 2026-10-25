@@ -3,25 +3,39 @@
 // on iOS, stderr on the desktop). The marker texts are an interface: keep them in step with
 // tools/mobile/android_smoke.sh and tools/mobile/ios_smoke.sh.
 //
+// Docking: a DockSpace holds panels A and B tabbed. Once laid out (and again whenever the numbers
+// change) the app logs "dock-ready <tabX> <tabY> <dropX> <dropY>": tab B's centre and a point in
+// the stack's right side zone, in the screen's physical pixels. The Android script long-presses
+// tab B and drags it there; the app logs "dock=split" (from layoutChanged) once B's stack sits
+// right of A's.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/dock.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/main.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
+
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 // A literal format, so SDL_LogInfo's printf checking still applies.
 #define WB_SMOKE_LOG(...) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE " __VA_ARGS__)
@@ -62,6 +76,47 @@ public:
     }
 };
 
+// Where the window's pixels start on the screen. On Android the SDL surface sits below the
+// status bar (SDL reports no safe insets for it), while `input` injects screen pixels, so this
+// asks the view (SDLActivity.mSurface.getLocationOnScreen). Elsewhere, and on any failure, 0, 0.
+struct ScreenOffset {
+    int x = 0, y = 0;
+};
+ScreenOffset windowOnScreen() {
+    ScreenOffset o;
+#ifdef __ANDROID__
+    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());  // a local reference
+    if (!env || !activity) return o;
+    jclass cls = env->GetObjectClass(activity);
+    jfieldID field = env->GetStaticFieldID(cls, "mSurface", "Lorg/libsdl/app/SDLSurface;");
+    jobject surface = field ? env->GetStaticObjectField(cls, field) : nullptr;
+    if (surface && !env->ExceptionCheck()) {
+        jclass viewCls = env->GetObjectClass(surface);
+        jmethodID where = env->GetMethodID(viewCls, "getLocationOnScreen", "([I)V");
+        jintArray xy = where ? env->NewIntArray(2) : nullptr;
+        if (xy) {
+            env->CallVoidMethod(surface, where, xy);
+            jint v[2] = {0, 0};
+            if (!env->ExceptionCheck()) {
+                env->GetIntArrayRegion(xy, 0, 2, v);
+                o = {v[0], v[1]};
+            }
+            env->DeleteLocalRef(xy);
+        }
+        env->DeleteLocalRef(viewCls);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        o = {};
+    }
+    if (surface) env->DeleteLocalRef(surface);
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+#endif
+    return o;
+}
+
 struct Flags {
     bool continuous = false;
     std::uint64_t exitAfter = 0;  // 0: never
@@ -91,9 +146,28 @@ int runSmoke(const Flags& flags) {
     auto& page = app.window().root().add<wb::Column>();
     page.setSpacing(8).setPadding(wb::Insets::all(16));
     page.add<wb::Label>("WidgetBox smoke");
-    // The button, the list and the probe share the spare height 2:1:2, so the scripts' tap at 35%
-    // of the screen hits the button, their swipe between 55% and 45% the list, and their tap at
-    // 80% the probe.
+    // The dock space, the button, the list and the probe share the spare height 1:2:1:2, so the
+    // scripts' tap at 35% of the screen hits the button, their swipe between 55% and 45% the list
+    // (it starts there), and their tap at 80% the probe.
+    auto& space = page.add<wb::DockSpace>();
+    space.layout().preferred.h = 0;
+    space.layout().stretch = 1;
+    wb::DockPanel& panelA = space.addPanel("a", "Panel A");
+    panelA.add<wb::Label>("A");
+    wb::DockPanel& panelB = space.addPanel("b", "Panel B", {"a", wb::DockSide::Center});
+    panelB.add<wb::Label>("B");
+    panelA.activate();
+    auto stackOf = [](const wb::DockPanel& p) { return dynamic_cast<wb::DockStack*>(p.parent()); };
+    bool loggedSplit = false;
+    space.onLayoutChanged([&] {
+        const wb::DockStack* sa = stackOf(panelA);
+        const wb::DockStack* sb = stackOf(panelB);
+        if (loggedSplit || !sa || !sb || sa == sb) return;
+        if (sb->bounds().x >= sa->bounds().x + sa->bounds().w - 1) {
+            loggedSplit = true;
+            WB_SMOKE_LOG("dock=split");
+        }
+    });
     auto& tap = page.add<wb::Button>("Tap");
     tap.layout().stretch = 2;
     tap.onClick([] { WB_SMOKE_LOG("tap"); });
@@ -142,7 +216,9 @@ int runSmoke(const Flags& flags) {
     });
 
     bool loggedFrame1 = false, loggedFrame10 = false;
-    std::string lastGeometry;
+    std::string lastGeometry, lastDock;
+    // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
+    std::optional<ScreenOffset> screenAt;
     while (app.iterate(true)) {
         const std::uint64_t frames = app.frameCount();
         if (frames >= 1 && !loggedFrame1) {
@@ -169,7 +245,35 @@ int runSmoke(const Flags& flags) {
                           static_cast<double>(s.bottom));
             if (lastGeometry != geometry) {
                 lastGeometry = geometry;
+                screenAt.reset();
                 WB_SMOKE_LOG("%s", geometry);
+            }
+
+            // The dock points in the screen's physical pixels: layout units times the UI zoom
+            // (platform logical units), times the window's pixels per logical unit, plus where the
+            // window starts on the screen. Logged while A and B share a stack.
+            int pw = 0, ph = 0;
+            SDL_GetWindowSizeInPixels(app.platform().sdlWindow(w.id()), &pw, &ph);
+            const wb::DockStack* sb = stackOf(panelB);
+            if (!loggedSplit && sb && pw > 0 && w.size().w > 0 && stackOf(panelA) == sb) {
+                const double k = static_cast<double>(app.context().userScale()) * pw /
+                                 static_cast<double>(w.size().w);
+                const wb::Rect tab = sb->bar().tabRect(sb->indexOfPage(panelB));
+                const wb::Rect bar = sb->bar().bounds();
+                const wb::Rect b = sb->bounds();
+                const double tabX = tab.x + tab.w / 2.0, tabY = tab.y + tab.h / 2.0;
+                const double top = bar.y + bar.h;
+                const double dropX = b.x + b.w * 0.9, dropY = top + (b.y + b.h - top) / 2.0;
+                if (!screenAt) screenAt = windowOnScreen();
+                const ScreenOffset at = *screenAt;
+                char dock[96];
+                std::snprintf(dock, sizeof dock, "dock-ready %ld %ld %ld %ld",
+                              std::lround(tabX * k) + at.x, std::lround(tabY * k) + at.y,
+                              std::lround(dropX * k) + at.x, std::lround(dropY * k) + at.y);
+                if (lastDock != dock && !tab.empty()) {
+                    lastDock = dock;
+                    WB_SMOKE_LOG("%s", dock);
+                }
             }
         }
 

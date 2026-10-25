@@ -42,6 +42,20 @@
 //   while nothing accepts. With neither a label nor an icon there is no preview (only the
 //   cursor). A mouse or pen drag shows Cursor::Arrow over a target and
 //   Cursor::NotAllowed elsewhere; at the end the hovered widget's cursor returns.
+//   Outside every window (window positions known for the window reporting the pointer, the
+//   point outside its area and outside every other window: PlatformBackend::windowAt) on a
+//   platform with multiple windows, PlatformCapabilities::previewWindows and moveWindows, the
+//   preview leaves the overlay for a WindowKind::Preview window of DragOptions::previewSize
+//   (layout units, times Context::userScale; default: the overlay preview's measured size),
+//   whose top-left is the pointer's desktop point plus 12 right and 16 down in that window's
+//   desktop units, moved with PlatformBackend::moveWindow on each Move (its answer is not
+//   read: a false one does not hide the window). Its DragPreview fills the window and is
+//   tagged "window" (never "refused": outside every window nothing accepts). Re-entering a
+//   window destroys it and the overlay preview returns; so does the drag's end (also through
+//   ~Context, which makes no platform call). A Preview window that fails to be created (a
+//   throwing createWindow) means no OS preview for the rest of that drag (a throwing
+//   capabilities() or moveWindow reads as unsupported); one left on a platform without these
+//   capabilities by Context::setPlatform is destroyed. Sticky and OS drags never show one.
 // - Auto-scroll. While the pointer rests within ScrollArea::kAutoScrollMargin of the edge of a
 //   ScrollArea under it, a 1/60 s Context timer scrolls the innermost one that can still move
 //   (ScrollArea::autoScroll), then asks the targets again.
@@ -51,11 +65,39 @@
 //   window: a window-local position p maps to the desktop point origin + p * scale (the window's
 //   own scale, times Context::userScale) and back with the other window's, the targets there are
 //   asked with its local positions, the preview moves into its overlay and the drop runs there. The
-//   window the drag started in keeps the pointer's capture. Without positions (Wayland, embedded
+//   window the drag started in keeps the pointer's capture: with
+//   PlatformCapabilities::pointerCapture a mouse or pen drag also calls
+//   PlatformBackend::setPointerCapture(origin, true) when it starts and (origin, false) when it
+//   ends (only after a true answer; a throw reads as false), so it keeps its pointer outside the
+//   window where the host turned the platform's own capture off. The cursor is per Context (one
+//   mouse): a live mouse or pen capture in any window owns it, and hover in another window
+//   does not set it. Without positions (Wayland, embedded
 //   hosts) a drag stays in its window; an Up or Cancel of its pointer that another window reports
 //   (a platform that does not capture the pointer) cancels it. Closing the window the drag started
 //   in cancels it; closing only the window under the pointer forgets its target (no leave: it dies
 //   with the window) and the drag goes on from its own window.
+// - Sticky drags (Context::startStickyDrag; the dock's pick mode where window positions are
+//   unknown). The drag starts with no pointer held, no capture and no Cancel sent to anyone;
+//   until the first Move there is no target and no preview. Mouse and pen Moves in any window
+//   of the Context are its positions in that window (local: no desktop space is needed, the
+//   pointer is inside it), except those of a pointer whose press a window still holds (that
+//   press finishes as usual). The next button-0 Down of a mouse or pen, or a touch Down (a
+//   tap), drops where it is, and that Down and its Up are consumed in whichever window reports
+//   them, never reaching a widget; another button's Down cancels (also consumed with its Up),
+//   as do Escape, Back, gamepad B, a mouse or pen Cancel, Context::cancelDrag, the source's
+//   destruction (from a Context timer, so by the end of the next update(); the target gets
+//   dragLeave and `finished` does not run, as the source is gone) and its window's destruction.
+//   Closing only the window it is over forgets the target there (no leave) and the drag waits
+//   for its next Move. Core sees no app focus change: the app losing focus (the user switched
+//   to another app, so the click never comes) is the platform's to report by cancelling.
+//   wb::sdl3::Platform::processEvent does so on SDL_EVENT_WINDOW_FOCUS_LOST, after the events
+//   already queued; other hosts call Context::cancelDrag on focus loss while dragSticky(). A
+//   Leave of the window it is over clears the target, the preview and its auto-scroll until
+//   the next Move. A press while the source is gone (before its cancel runs) cancels instead
+//   of dropping. While it runs hover and tooltips are suppressed and the cursor follows the
+//   rule above (Arrow over a target, NotAllowed elsewhere), given back at its end (also after
+//   a touch tap). Only the dropping button's release is swallowed: another mouse button
+//   pressed meanwhile is the widgets'. It never shows an OS preview window.
 // - From the OS. OsDropEvents (event.hpp) run the same session with no source and no pointer
 //   capture: Begin starts it (DragEvent::fromOs true, source null, allowed and proposed Copy, the
 //   data empty: the OS names the files only at the drop), each Move asks the targets (a target
@@ -183,6 +225,9 @@ struct DragOptions {
     std::string label{};
     std::optional<Icon> icon{};
     std::function<void(const DragResult&)> finished{};
+    // The size, in layout units, of the preview window shown outside every window ("Feedback"):
+    // empty for the overlay preview's measured size. A dock drag sets the panel's floating size.
+    std::optional<Size> previewSize{};
 };
 
 // A widget's drop hooks without subclassing (Widget::setDropHandler): over answers the action it

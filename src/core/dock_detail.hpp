@@ -1,5 +1,6 @@
 #pragma once
 // Internal docking helpers (not installed): the drop overlay of a dock drag.
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -34,6 +35,44 @@ namespace wb::detail {
 struct DragEndHook {
     static Signal<>& of(Context& c) { return c.dragEnded_; }
 };
+
+// Context::setPlatform's internal notification (Context::platformChanged_), before the platform
+// changes (the old one still current, its windows still there): each DockSpace reads its OS
+// floats' windows into its layout (where the user moved and resized them) and reconciles at its
+// next afterLayout, so its OS floats follow the new platform (frames without multiple windows,
+// OS windows with). Slots must run no user code.
+struct PlatformChangeHook {
+    static Signal<>& of(Context& c) { return c.platformChanged_; }
+};
+
+// Context::destroyWindow's internal notification (Context::windowGoing_) for each window it
+// destroys (not during ~Context): the window is out of the Context's list but whole, before its
+// platform window and its widgets go. A DockSpace parks the panels of its OS float in it as
+// closed, so they survive. Slots may move widgets (a cross-window moveTo runs the blurred and
+// popup handlers of the leaving window); errors are deferred.
+struct WindowGoingHook {
+    static Signal<Window&>& of(Context& c) { return c.windowGoing_; }
+};
+
+// A window's content origin in the desktop space (nullopt: unknown; a throw or a non-finite
+// answer reads as unknown) and its desktop units per platform logical unit (1 when unusable).
+inline std::optional<Vec2> originOf(PlatformBackend& p, WindowId id) {
+    try {
+        const std::optional<Vec2> o = p.windowOrigin(id);
+        if (o && std::isfinite(o->x) && std::isfinite(o->y)) return o;
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
+inline float scaleOf(PlatformBackend& p, WindowId id) {
+    try {
+        const float k = p.windowScale(id);
+        if (std::isfinite(k) && k > 0) return k;
+    } catch (...) {
+    }
+    return 1;
+}
 
 // The topmost widget at a window point with `skip`'s subtree treated as absent (Window's own
 // hit-test, modal region included): the dock area under a moving DockFrame. No user code.

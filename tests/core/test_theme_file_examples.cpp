@@ -143,7 +143,7 @@ const Triples kBuiltinTriples = {
     {"TableHeader", "", ""}, {"TableHeader", "", "section"}, {"TableHeader", "", "sortArrow"},
     {"TableBody", "", ""}, {"TableRow", "", ""}, {"TableRow", "inactive", ""},
     {"GridView", "", ""}, {"GridView", "", "marquee"}, {"GridCell", "", ""}, {"GridCell", "inactive", ""},
-    {"DragPreview", "", ""}, {"DragPreview", "refused", ""},
+    {"DragPreview", "", ""}, {"DragPreview", "refused", ""}, {"DragPreview", "window", ""},
     {"ListView", "", "dropIndicator"}, {"TreeView", "", "dropIndicator"}, {"GridView", "", "dropIndicator"},
     {"TableBody", "", "dropIndicator"},
     {"TabBar", "", ""}, {"TabBar", "", "tab"}, {"TabBar", "", "close"}, {"TabBar", "", "indicator"},

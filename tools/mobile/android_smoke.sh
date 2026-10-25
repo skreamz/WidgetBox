@@ -14,8 +14,9 @@
 #   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, a swipe over
-#           its list, keyboard, Back to close the keyboard and a tap to bring it back, text, HOME
-#           and resume, rotation and Back, waiting for its "WB_SMOKE ..." markers.
+#           its list, a long-press dock drag of a tab (to the pixel points the app logs), keyboard,
+#           Back to close the keyboard and a tap to bring it back, text, HOME and resume, rotation
+#           and Back, waiting for its "WB_SMOKE ..." markers.
 #
 # The system Back (the second Back, which the app does not handle) either finishes the activity
 # (the app logs "quit code=0" and its process exits) or moves the task to the background (Android
@@ -331,6 +332,28 @@ wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 # 2a. Swipe up over the list (between the button and the probe): it scrolls past one row.
 adbx shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 45 / 100)) 300
 wait_for 'WB_SMOKE list-scrolled' "$MARKER_TIMEOUT"
+
+# 2b. Dock: long-press tab B and drag it into the right side zone of its stack, at the physical
+#     pixel points the app logs ("dock-ready <tabX> <tabY> <dropX> <dropY>", the newest line); the
+#     app logs "dock=split" once B's stack sits right of A's. A touch drag needs a long press
+#     (kLongPressSeconds within kLongPressSlop, judged at the first Move past the slop), so a
+#     plain "input swipe" (it moves at once) would scroll the tab strip instead. The press, a 1 s
+#     hold, the moves and the release are injected with "input motionevent" ("input draganddrop"
+#     holds only the system long-press timeout, 400 ms by default, under kLongPressSeconds, so it
+#     never docks on the API 33 image).
+wait_for 'WB_SMOKE dock-ready [0-9]+ [0-9]+ [0-9]+ [0-9]+' "$MARKER_TIMEOUT"
+dock_points() {
+    logs | tr -d '\r' | sed -n 's/.*WB_SMOKE dock-ready \([0-9]* [0-9]* [0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1
+}
+read -r TX TY DX DY <<<"$(dock_points)"
+[[ -n ${DY:-} ]] || die "cannot parse the dock-ready line"
+say "dock drag from $TX,$TY to $DX,$DY px"
+moves=
+for i in 1 2 3 4 5 6 7 8; do
+    moves+="input motionevent MOVE $((TX + (DX - TX) * i / 8)) $((TY + (DY - TY) * i / 8)); "
+done
+adbx shell "input motionevent DOWN $TX $TY; sleep 1; ${moves}input motionevent UP $DX $DY"
+wait_for 'WB_SMOKE dock=split' "$MARKER_TIMEOUT"
 
 # 3. Tap the text probe: the keyboard shows.
 adbx shell input tap $((W / 2)) $((H * 80 / 100))

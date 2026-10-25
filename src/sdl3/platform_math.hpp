@@ -2,16 +2,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/geometry.hpp"
 
 namespace wb::sdl3::detail {
 
+// v rounded to the nearest int, clamped to int's range first so a huge (or infinite) value
+// never overflows lround or the cast; NaN is 0.
+inline int roundToInt(double v) {
+  if (std::isnan(v)) return 0;
+  constexpr double lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
+  return static_cast<int>(std::llround(std::clamp(v, lo, hi)));
+}
+
 // SDL window coordinate for a platform-logical length: logical / factor, rounded, at least 1.
 // `factor` is toLogicalFactor(pixelDensity, displayScale).
 inline int sdlCoord(float logical, float factor) {
-  return std::max(1, static_cast<int>(std::lround(logical / factor)));
+  return std::max(1, roundToInt(static_cast<double>(logical) / static_cast<double>(factor)));
 }
 
 // A text input area in SDL window coordinates (SDL_SetTextInputArea's rect and cursor).

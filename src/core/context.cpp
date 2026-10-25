@@ -35,7 +35,7 @@ public:
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
     : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
-      detached_(desc.detached), title_(desc.title), overlay_(detail::makeOverlay()),
+      detached_(desc.detached), title_(desc.title), kind_(desc.kind), overlay_(detail::makeOverlay()),
       root_(std::make_unique<RootWidget>()) {
     layoutEpoch_ = ctx.nextLayoutEpoch_++;
     overlayPtr_ = overlay_.get();
@@ -180,6 +180,23 @@ Context::~Context() {
     }
 }
 
+Window& Window::setCloseHandler(std::function<void()> handler) {
+    closeHandler_ = std::move(handler);
+    return *this;
+}
+
+bool Window::requestClose() {
+    if (!closeHandler_) return false;
+    Context& ctx = *ctx_;  // the handler may destroy this window (when its scope ends)
+    {
+        Context::DispatchGuard guard(ctx);
+        const auto handler = closeHandler_;  // the handler may replace itself
+        handler();
+    }
+    ctx.rethrowDeferred();
+    return true;
+}
+
 Window& Context::createWindow(WindowDesc desc) {
     auto id = static_cast<WindowId>(nextId_++);
     auto owned = std::unique_ptr<Window>(new Window(*this, id, desc));
@@ -229,9 +246,11 @@ void Context::destroyWindowNow(Window& w) {
     windows_.erase(it);
     std::erase(windowPtrs_, &w);
     std::erase(pendingWindows_, &w);
+    if (cursorWindow_ == &w) cursorWindow_ = nullptr;
     discardPreparedFrame();  // its outputs point at this window's DrawList
     requestRedraw();
     DispatchGuard guard(*this);
+    ++windowsGoing_;  // the hooks below may not swap the platform this window was created on
     // A drag in this window is cancelled (its hooks run while the window is still whole, but
     // unregistered, so they cannot destroy it again).
     try {
@@ -239,6 +258,16 @@ void Context::destroyWindowNow(Window& w) {
     } catch (...) {
         deferError(std::current_exception());  // rethrown by the next update()
     }
+    // Internal slots (detail::WindowGoingHook): a DockSpace parks the panels of its OS float here
+    // while the window is still whole.
+    if (!tearingDown_) {
+        try {
+            windowGoing_.emit(w);
+        } catch (...) {
+            deferError(std::current_exception());  // rethrown by the next update()
+        }
+    }
+    --windowsGoing_;
     if (owned->platformWindow_ && platform_) {
         try {
             platform_->destroyWindow(owned->id());

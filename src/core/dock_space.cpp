@@ -3,6 +3,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <unordered_set>
 
@@ -341,7 +342,9 @@ DockSpace::DockSpace() {
 
 DockSpace::~DockSpace() {
     // Nothing may call back into this space: its panels, stacks, frames and their areas forget it
-    // (a frame's panels die with the frame, after this).
+    // (a frame's panels die with the frame, after this). End-of-drag callbacks hold alive_.
+    *alive_ = nullptr;
+    carryFocusGone_.disconnect();
     for (auto& [id, e] : registry_) {
         e.gone.disconnect();
         if (e.panel) e.panel->space_ = nullptr;
@@ -364,6 +367,9 @@ DockSpace::~DockSpace() {
     tabMenuOpen_.disconnect();
     tabMenuGone_.disconnect();
     if (Menu* m = std::exchange(tabMenu_, nullptr)) m->remove();
+    // Its OS windows go (their panels with them; under ~Context no platform call is made).
+    std::vector<std::unique_ptr<OsFloat>> os = std::exchange(osFloats_, {});
+    for (auto& o : os) dropOsFloat(*o);
 }
 
 Widget& DockSpace::parkingWidget() { return *parking_; }
@@ -501,6 +507,7 @@ void DockSpace::panelInfoChanged(DockPanel& p) {
     if (!s || s->space_ != this) return;
     const std::size_t i = s->indexOfPage(p);
     if (i != npos) s->setPageInfo(i, p.tabInfo());
+    requestAfterLayout();  // an OS window's title follows (refreshOsTitles)
 }
 
 void DockSpace::stackFocused(DockStack& s) {
@@ -605,6 +612,7 @@ void DockSpace::activatePanel(DockPanel& p) {
     if (s && s->space_ == this && !focusInside(p)) focusFirstIn(p);
     if (panel(p.id()) != &p) return;  // a focus handler unregistered it
     if (DockFrame* f = frameOfPanel(p)) raiseFrame(*f);
+    if (const OsFloat* o = osFloatOfPanel(p)) raiseOsWindow(*o);
 }
 
 void DockSpace::changed() {
@@ -659,19 +667,25 @@ bool DockSpace::closePanel(DockPanel& p) {
     if (panel(p.id()) != &p) return false;
     const auto at = findDockPanel(layout_, p.id());
     if (!at) return false;
+    parkClosed(p.id());
+    changed();
+    p.closed.emit();
+    return true;
+}
+
+void DockSpace::parkClosed(const std::string& id) {
+    const auto at = findDockPanel(layout_, id);
+    if (!at) return;
     Place place;
     place.stack = at->stack;
     place.index = at->index;
     if (const DockNode* n = findDockNode(layout_, at->stack))
-        for (const auto& id : n->panels)
-            if (id != p.id()) place.neighbours.push_back(id);
-    removeDockPanel(layout_, p.id());
-    layout_.closed.push_back(p.id());
+        for (const auto& o : n->panels)
+            if (o != id) place.neighbours.push_back(o);
+    removeDockPanel(layout_, id);
+    layout_.closed.push_back(id);
     normalizeDock(layout_);
-    places_[p.id()] = std::move(place);
-    changed();
-    p.closed.emit();
-    return true;
+    places_[id] = std::move(place);
 }
 
 bool DockSpace::showPanel(DockPanel& p) {
@@ -734,6 +748,7 @@ void DockSpace::reconcile() {
     if (Context* c = context()) guard.emplace(*c);
     reconciling_ = true;
     needsReconcile_ = false;
+    hookPlatform();
 
     // 0. The snapshot it builds from. Handlers it runs (focus, blur) may change the layout and
     // the registry: those changes only mark the space for another reconcile at afterLayout, and
@@ -852,6 +867,8 @@ void DockSpace::reconcile() {
     };
     stray(*this, parking_);
     for (const DockFrame* f : frames_) stray(f->area(), nullptr);
+    for (const auto& o : osFloats_)
+        if (o->area) stray(*o->area, nullptr);
     std::unordered_set<const Widget*> deadSet(dead.begin(), dead.end());
     for (Widget* w : dead) {
         bool inDead = false;
@@ -909,6 +926,17 @@ void DockSpace::reconcile() {
             }
         }
     }
+    // 8. A widget that held focus in panels floated into an OS window is focused there (user
+    // code), and each OS window's title follows its panel.
+    if (Widget* f = std::exchange(carryFocus_, nullptr)) {
+        carryFocusGone_.disconnect();
+        if (Window* fw = f->window()) {
+            if (std::exchange(carryRaise_, false) && fw->id() != carryFrom_) raiseWindowOf(*fw);
+            if (fw->focusedWidget() != f) f->focus();
+        }
+    }
+    carryRaise_ = false;
+    refreshOsTitles();
     reconciling_ = false;
     if (needsReconcile_ || framesOwed_) requestAfterLayout();
 }
@@ -923,14 +951,89 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
     }
     framesOwed_ = false;
     Widget& layer = w->overlay();
+    std::vector<std::optional<Built>> trees(floats.size());
+    for (std::size_t i = 0; i < floats.size(); ++i) trees[i] = prune(floats[i].root);
+    // OS floats first: an osWindow float shows in its own window while the platform has multiple
+    // windows; which window shows which float follows the frames' rule below. A window that
+    // cannot be created makes it a frame (the model's float too).
+    std::vector<std::unique_ptr<OsFloat>> oldOs = std::exchange(osFloats_, {});
+    std::vector<std::unique_ptr<OsFloat>> chosenOs(floats.size());
+    auto shown = [&](const DockArea& a, const DockNode& root) {
+        std::vector<std::string> ids;
+        panelsIn(root, ids);
+        std::size_t n = 0;
+        for (const DockStack* st : a.stacks())
+            for (std::size_t k = 0; k < st->pageCount(); ++k)
+                if (const DockPanel* p = st->panelAt(k); p && std::find(ids.begin(), ids.end(), p->id()) != ids.end())
+                    ++n;
+        return n;
+    };
+    const bool multi = multipleWindows();
+    std::vector<bool> os(floats.size(), false);
+    for (std::size_t i = 0; i < floats.size(); ++i)
+        os[i] = trees[i] && floats[i].osWindow && multi &&
+                std::find(osFailed_.begin(), osFailed_.end(), floats[i].root.id) == osFailed_.end();
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        if (!os[i]) continue;
+        for (auto& o : oldOs)
+            if (o && o->window && o->area && o->root == floats[i].root.id) {
+                chosenOs[i] = std::move(o);
+                break;
+            }
+    }
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        if (!os[i] || chosenOs[i]) continue;
+        std::unique_ptr<OsFloat>* best = nullptr;
+        std::size_t bestN = 0;
+        for (auto& o : oldOs) {
+            if (!o || !o->window || !o->area) continue;
+            if (const std::size_t n = shown(*o->area, floats[i].root); n > bestN) {
+                bestN = n;
+                best = &o;
+            }
+        }
+        if (best) chosenOs[i] = std::move(*best);
+    }
+    // Tear-off is opt-in per panel: a float with no window yet that holds a panel that is not
+    // detachable (a restored text, a panel changed since) is a frame, keeping osWindow for the
+    // next save. A window it already has stays (a panel docked into it by dockPanel).
+    for (std::size_t i = 0; i < floats.size(); ++i)
+        if (os[i] && !chosenOs[i] && !allDetachable(floats[i].root)) os[i] = false;
+    for (auto& o : oldOs)
+        if (o) dropOsFloat(*o);  // its window goes once its panels moved on (deferred)
+    oldOs.clear();
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        if (!os[i]) continue;
+        if (!chosenOs[i]) chosenOs[i] = createOsFloat(floats[i]);
+        if (!chosenOs[i]) {
+            os[i] = false;
+            const DockNodeId root = floats[i].root.id;
+            if (std::find(freshOs_.begin(), freshOs_.end(), root) == freshOs_.end()) {
+                // A restored (or re-homed) OS float: a frame for this session, its osWindow and
+                // desktop point kept for the next save.
+                osFailed_.push_back(root);
+                continue;
+            }
+            for (DockFloatState& fl : layout_.floats)  // a fresh tear-off: the frame is its float
+                if (fl.root.id == root) {
+                    fl.osWindow = false;
+                    fl.desktopPos.reset();
+                    dirty_ = true;
+                }
+            continue;
+        }
+        OsFloat& o = *chosenOs[i];
+        o.root = floats[i].root.id;
+        build(*trees[i], *o.area, 0, live);
+        osFloats_.push_back(std::move(chosenOs[i]));
+    }
+    freshOs_.clear();
     // Which frame shows which float: the one that showed the same root, else the one showing
     // the most of its panels; the others go.
     std::vector<DockFrame*> old = frames_;
-    std::vector<std::optional<Built>> trees(floats.size());
     std::vector<DockFrame*> chosen(floats.size(), nullptr);
-    for (std::size_t i = 0; i < floats.size(); ++i) trees[i] = prune(floats[i].root);
     for (std::size_t i = 0; i < floats.size(); ++i) {
-        if (!trees[i]) continue;
+        if (!trees[i] || os[i]) continue;
         for (DockFrame*& f : old)
             if (f && f->root_ == floats[i].root.id) {
                 chosen[i] = std::exchange(f, nullptr);
@@ -938,7 +1041,7 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
             }
     }
     for (std::size_t i = 0; i < floats.size(); ++i) {
-        if (!trees[i] || chosen[i]) continue;
+        if (!trees[i] || os[i] || chosen[i]) continue;
         std::vector<std::string> ids;
         panelsIn(floats[i].root, ids);
         DockFrame** best = nullptr;
@@ -961,7 +1064,7 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
         if (f) dead.push_back(f);
     frames_.clear();
     for (std::size_t i = 0; i < floats.size(); ++i) {
-        if (!trees[i]) continue;
+        if (!trees[i] || os[i]) continue;
         DockFrame* f = chosen[i];
         if (!f) {
             const std::size_t last = lastFrameIndex(layer);
@@ -1111,10 +1214,12 @@ void DockSpace::afterLayout() {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     if (needsReconcile_ || (framesOwed_ && window())) reconcile();
+    fitKeptOsFloats();  // a restore run during a reconcile
     refreshMinimums();
     refreshActiveTags();
     recordDocked();
     refreshTabMenu();
+    refreshOsTitles();
     // The frames' minimums may have changed: each clamps itself after this layout.
     for (DockFrame* f : frames_) f->requestAfterLayout();
     Window* const win = window();
@@ -1128,6 +1233,19 @@ void DockSpace::afterLayout() {
             dragging_.clear();
             c->cancelDrag();  // user code (leave hooks, finished)
             if (window() != win || removalPendingFor(*this)) return;
+        }
+    }
+    // The closed owed by panels parked when their OS float window was destroyed directly.
+    for (std::vector<std::string> due = std::exchange(owedClosed_, {}); !due.empty();) {
+        const std::string id = due.front();
+        due.erase(due.begin());
+        DockPanel* p = panel(id);
+        if (!p || !isClosed(layout_, id)) continue;  // re-opened or gone meanwhile
+        p->closed.emit();  // user code
+        if (window() != win || removalPendingFor(*this)) {
+            owedClosed_.insert(owedClosed_.begin(), due.begin(), due.end());
+            requestAfterLayout();
+            return;
         }
     }
     if (std::exchange(holdEmit_, false)) {
@@ -1175,6 +1293,8 @@ std::string DockSpace::saveLayout() const {
         const std::function<std::string()> save = p->save_;  // it may replace itself
         l.panelState[id] = save();
     }
+    // OS floats where they are now: the user moves and resizes them through the OS (F23).
+    if (Context* c = context(); c && c->platform()) readOsFloats(l, *c->platform(), true);
     return serializeDockLayout(l);
 }
 
@@ -1236,10 +1356,15 @@ bool DockSpace::restoreLayout(std::string_view text, std::vector<DockParseError>
     // Registered panels the text does not name are closed (in registration order).
     for (const auto& id : order_)
         if (panel(id) && !findDockPanel(l, id) && !isClosed(l, id)) l.closed.push_back(id);
-    // Floats are clamped into the window (the frames clamp again once their minimum is known).
+    // Floats shown as frames are clamped into the window (the frames clamp again once their
+    // minimum is known); OS floats are moved onto a display that exists.
+    const bool multi = multipleWindows();
+    auto inWindow = [&](const DockFloatState& f) { return !f.osWindow || !multi || !allDetachable(f.root); };
     if (Window* w = window())
         for (auto& f : l.floats)
-            f.rect = DockFrame::clampRect(f.rect, w->contentRect(), {DockFrame::kKeepVisible, DockFrame::kKeepVisible});
+            if (inWindow(f))
+                f.rect = DockFrame::clampRect(f.rect, w->contentRect(), {DockFrame::kKeepVisible, DockFrame::kKeepVisible});
+    placeRestoredFloats(l);
     carryIds(l);
 
     // What the handlers below get: the states to restore and the panels opened or closed.
@@ -1262,11 +1387,18 @@ bool DockSpace::restoreLayout(std::string_view text, std::vector<DockParseError>
     if (Context* c = context()) guard.emplace(*c);
     const std::uint64_t mine = ++restores_;
     layout_ = std::move(l);
+    osFailed_.clear();  // a restore tries its OS windows again
     pendingState_ = std::move(pending);
     // A closed panel keeps its remembered place while it stays closed: carried ids still name
     // the same stack, fresh ones name nothing (showPanel then falls back).
     std::erase_if(places_, [this](const auto& e) { return !isClosed(layout_, e.first); });
+    // The OS windows there now: one the restore keeps (its float's first panel matches) goes to
+    // the restored point and size, after the reconcile that keeps it (during one: at afterLayout).
+    for (const auto& o : osFloats_)
+        if (o->window && std::find(keptOsFloats_.begin(), keptOsFloats_.end(), o->window->id()) == keptOsFloats_.end())
+            keptOsFloats_.push_back(o->window->id());
     changed();
+    if (!reconciling_) fitKeptOsFloats();
     // The frames grow to their content's minimum now, so the frames' own clamp at afterLayout
     // changes nothing and layoutChanged fires once.
     if (Window* w = window(); w && !reconciling_)

@@ -1,10 +1,11 @@
-// Editor shell: the Layer 2a editor chrome around a Layer 2c-1 dock space in one window, at the
-// editor density (themes::editorDark()).
+// Editor shell: the Layer 2a editor chrome around a Layer 2c dock space, at the editor density
+// (themes::editorDark()).
 //
 // - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open,
 //   Save on Primary+S, a Recent submenu, Quit), Edit (Undo and Redo, bound to an UndoStack), View
 //   (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout and a radio group of four
-//   themes) and Window (a checkable item per panel: checked shows it, unchecked closes it).
+//   themes) and Window (a checkable item per panel: checked shows it, unchecked closes it; and
+//   Dock To... for the active panel: move into any window and click a dock target).
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
 //   sits in a narrow panel, so the commands that do not fit go to its overflow menu (the chevron
 //   at its end, also reached with the arrow keys).
@@ -13,7 +14,15 @@
 //   Hierarchy and Inspector can be closed from their tabs (or the Window menu), Scene cannot.
 //   Drag a tab onto a stack (its tab bar, its centre or one of its sides, or the markers) to
 //   re-dock it, off every target to float it in a frame (drag the frame by its empty tab strip,
-//   resize it by its edges), double-click a tab to maximise it, right-click a tab for its menu.
+//   resize it by its edges), double-click a tab to maximise it, right-click a tab for its menu
+//   (Maximize, Float, Dock Back, Dock To..., Close).
+// - Inspector, Console and Project are detachable: dropped off every target (outside the window
+//   too) they tear off into their own OS window where the platform has more than one (a
+//   window-sized ghost follows the pointer outside the windows), and their tabs drag back into
+//   any window's stacks. Closing such a window closes its panels (Window brings them back). On
+//   Wayland the compositor places the window, and a tab dragged out of it continues as the pick
+//   mode of Dock To....
+//   Phones and hosts without extra windows float them in frames instead.
 // - The Inspector holds a text field (with a context menu). The text field does not consume
 //   Alt+V, so the View menu's mnemonic works with it focused (not in Apple modifier mode, where
 //   menu mnemonics are off). Whether the platform also types the "v" into the field is unchecked
@@ -21,8 +30,9 @@
 //   docs/superpowers/notes/2026-10-21-layer1a-followups.md).
 // - Save posts a success toast; Quit asks for confirmation in a modal dialog (showMessage).
 // - Save Layout writes DockSpace::saveLayout()'s text to layout.wbdock in
-//   SDL_GetPrefPath("WidgetBox", "editor_shell"); Load Layout restores it from there; Reset Layout
-//   restores the layout the example started with.
+//   SDL_GetPrefPath("WidgetBox", "editor_shell") (OS windows with their desktop positions); Load
+//   Layout restores it from there (an OS window saved on a display that is gone comes back on the
+//   nearest one); Reset Layout restores the layout the example started with.
 //
 // New adds an object to the Hierarchy through the undo stack, so Undo and Redo (from the menu,
 // the toolbar or Primary+Z / Primary+Shift+Z while the text field is not focused; the text field
@@ -201,6 +211,7 @@ int main() try {
     wb::DockPanel& inspector =
         space.addPanel("inspector", "Inspector", {"", wb::DockSide::Right, 0.25f});
     inspector.layout().minSize.w = 140;
+    inspector.setDetachable(true);
     auto& inspectorBody = inspector.add<wb::Column>();
     inspectorBody.setSpacing(6).setPadding({6, 6, 6, 6});
     inspectorBody.add<wb::Label>("Name (right-click for its context menu)");
@@ -211,10 +222,12 @@ int main() try {
 
     wb::DockPanel& project =
         space.addPanel("project", "Project", {"scene", wb::DockSide::Bottom, 0.3f});
+    project.setDetachable(true);
     project.add<wb::Label>("Assets");
 
     wb::DockPanel& console =
         space.addPanel("console", "Console", {"project", wb::DockSide::Center});
+    console.setDetachable(true);
     auto& log = console.add<wb::Label>("Ready");
     log.setWrap(true);
     scene.activate();
@@ -255,6 +268,13 @@ int main() try {
         });
         p->onClosed(syncWindowMenu).onOpened(syncWindowMenu);
     }
+    // Dock To... for the active panel: the pick mode (move into any window, click a target).
+    wb::Command& dockToCmd = reg.add("window.dock-to", "&Dock To...");
+    dockToCmd.onTriggered([&space] {
+        if (wb::DockPanel* p = space.activePanel()) space.beginDockTo(*p);
+    });
+    windowMenu.addSeparator();
+    windowMenu.addCommand(dockToCmd);
     space.onLayoutChanged([&] {
         syncWindowMenu();
         const wb::DockPanel* m = space.maximized();
@@ -354,9 +374,11 @@ int main() try {
     // commands. Then docking by real input: Console's tab onto the Scene stack's centre,
     // Inspector onto the Project stack's left zone, Game floated over the menu bar, its frame
     // moved by its strip and Game docked back onto the Scene stack's bar, a tab double-clicked
-    // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; the
-    // toolbar's overflow menu from the keyboard. Last Quit (the confirmation dialog stays open
-    // for the frames). A failed check returns 1.
+    // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; OS
+    // windows (Inspector torn off, dragged back from its window, torn off again, the layout saved,
+    // its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the layout stays
+    // in memory); the toolbar's overflow menu from the keyboard. Last Quit (the confirmation dialog
+    // stays open for the frames). A failed check returns 1.
     //
     // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
     // Command::trigger() rather than menu input: a menu item and its command share one path, and
@@ -627,6 +649,180 @@ int main() try {
         ctx.update(0);
         check(!saved.empty() && space.saveLayout() == saved,
               "Load Layout did not restore the saved layout");
+
+        // OS windows (offscreen knows window positions; a window shows after its first frame,
+        // and offscreen re-centres a window when it shows, so positions are read back with
+        // windowOrigin rather than assumed). Inspector is torn off into an OS window by a drag
+        // out of the main window, dragged back onto the Scene stack from that window, torn off
+        // again, the layout saved, the window closed (its panel closes), the layout loaded (the
+        // window is back), Dock To... clicked onto the Project stack, and Escape pressed in the
+        // middle of a tear-off drag.
+        {
+            wb::PlatformBackend* plat = ctx.platform();
+            // Frames until every window shows (at most a few).
+            auto showWindows = [&] {
+                for (int i = 0; i < 4; ++i) app.iterate(false);
+                ctx.update(0);
+            };
+            // How many windows other than the main one are open (preview windows included).
+            auto otherWindows = [&] {
+                std::size_t n = 0;
+                for (wb::Window* w : ctx.windows())
+                    if (w != &win) ++n;
+                return n;
+            };
+            auto previewShown = [&] {
+                for (wb::Window* w : ctx.windows())
+                    if (w->kind() == wb::WindowKind::Preview) return true;
+                return false;
+            };
+            // Window w's layout point p in the desktop space, and back.
+            auto toDesktop = [&](const wb::Window& w, wb::Vec2 p) -> std::optional<wb::Vec2> {
+                const std::optional<wb::Vec2> o = plat->windowOrigin(w.id());
+                if (!o) return std::nullopt;
+                const float k = ctx.userScale() * plat->windowScale(w.id());
+                return wb::Vec2{o->x + p.x * k, o->y + p.y * k};
+            };
+            // Queues a mouse event in window w at the desktop point d.
+            auto pointerAt = [&](wb::Window& w, wb::PointerAction a, wb::Vec2 d) {
+                const wb::Vec2 o = plat->windowOrigin(w.id()).value_or(wb::Vec2{});
+                const float s = plat->windowScale(w.id());
+                wb::PointerEvent e{a, wb::PointerType::Mouse, {(d.x - o.x) / s, (d.y - o.y) / s},
+                                   0};
+                e.clicks = a == wb::PointerAction::Down ? 1 : 0;
+                ctx.queueEvent(w.id(), e);
+                ctx.update(0);
+            };
+            auto overlayHas = [](wb::Window& w, std::string_view type) {
+                for (const auto& c : w.overlay().children())
+                    if (c->typeName() == type) return true;
+                return false;
+            };
+            // A point right of the main window, outside every window.
+            const wb::Vec2 outside{win.size().w / ctx.userScale() + 300, 200};
+            // Inspector's tab dragged out of the main window: an OS window takes it.
+            auto tearOff = [&] {
+                if (!startTabDrag(inspector)) return false;
+                pointer(wb::PointerAction::Move, outside, 0);
+                check(previewShown(),
+                      "a tear-off drag outside the window showed no preview window");
+                pointer(wb::PointerAction::Up, outside, 0);
+                ctx.update(0);
+                return true;
+            };
+            showWindows();
+            check(plat->windowOrigin(win.id()).has_value(),
+                  "the main window reports no position under offscreen");
+
+            if (tearOff()) {
+                check(space.floatWindows().size() == 1 && otherWindows() == 1 &&
+                          inspector.window() == space.floatWindows().front() &&
+                          inspector.window() != &win,
+                      "dragging Inspector out of the main window did not tear it off");
+            } else {
+                check(false, "dragging Inspector's tab did not start a dock drag");
+            }
+            showWindows();
+
+            // Its tab, from its window, onto the Scene stack: re-docked, the window gone.
+            wb::Window* fw = space.floatWindows().empty() ? nullptr : space.floatWindows().front();
+            const std::optional<wb::Vec2> fo = fw ? plat->windowOrigin(fw->id()) : std::nullopt;
+            check(fo.has_value(), "the torn-off window reports no position once shown");
+            if (fw && fo && stackOf(inspector) && stackOf(scene)) {
+                // A point of the Scene stack's content that the float window does not cover.
+                const float fs = plat->windowScale(fw->id());
+                const wb::Rect fr{fo->x, fo->y, fw->size().w * fs, fw->size().h * fs};
+                const wb::Rect sc = content(*stackOf(scene));
+                std::optional<wb::Vec2> target;
+                for (float fy : {0.5f, 0.2f, 0.8f})
+                    for (float fx : {0.5f, 0.2f, 0.8f}) {
+                        const auto d = toDesktop(win, {sc.x + sc.w * fx, sc.y + sc.h * fy});
+                        if (!target && d && !fr.contains(*d)) target = d;
+                    }
+                check(target.has_value(), "the torn-off window covers the whole Scene stack");
+                wb::DockStack& is = *stackOf(inspector);
+                const auto tab =
+                    toDesktop(*fw, centre(is.bar().tabRect(is.indexOfPage(inspector))));
+                if (target && tab) {
+                    pointerAt(*fw, wb::PointerAction::Down, *tab);
+                    pointerAt(*fw, wb::PointerAction::Move, {tab->x, tab->y + 40});
+                    check(ctx.dragActive(),
+                          "dragging Inspector's tab in its window started no drag");
+                    pointerAt(*fw, wb::PointerAction::Move, *target);
+                    check(overlayHas(win, "DockDropOverlay"),
+                          "dragging Inspector over the Scene stack showed no drop preview there");
+                    pointerAt(*fw, wb::PointerAction::Up, *target);
+                    ctx.update(0);
+                    ctx.update(0);
+                    check(inspector.window() == &win && space.floatWindows().empty() &&
+                              otherWindows() == 0,
+                          "dropping Inspector on the Scene stack from its window did not dock it");
+                }
+            }
+            ctx.update(0);
+
+            // Torn off again; Save Layout; closing its window closes Inspector (ClosePanels);
+            // Load Layout brings the window back with Inspector.
+            if (tearOff()) {
+                showWindows();
+                saveLayoutCmd.trigger();
+                check(savedLayout.find(" os") != std::string::npos,
+                      "Save Layout did not write the OS window");
+                wb::Window* w =
+                    space.floatWindows().empty() ? nullptr : space.floatWindows().front();
+                check(w && w->requestClose(), "the torn-off window has no close handler");
+                ctx.update(0);
+                ctx.update(0);
+                check(!inspector.isOpen() && space.floatWindows().empty() && otherWindows() == 0,
+                      "closing the torn-off window did not close Inspector");
+                loadLayoutCmd.trigger();
+                ctx.update(0);
+                check(inspector.isOpen() && space.floatWindows().size() == 1 &&
+                          inspector.window() == space.floatWindows().front(),
+                      "Load Layout did not bring back Inspector's OS window");
+            } else {
+                check(false, "dragging Inspector's tab did not start a second tear-off");
+            }
+            ctx.update(0);
+
+            // Window > Dock To... for the active panel, then a click on the Project stack.
+            inspector.activate();
+            ctx.update(0);
+            wb::Command* dockTo = reg.find("window.dock-to");
+            check(dockTo != nullptr, "the Window menu has no Dock To...");
+            if (dockTo && stackOf(project)) {
+                dockTo->trigger();
+                check(ctx.dragSticky(), "Dock To... did not start the pick mode");
+                const wb::Vec2 c = centre(content(*stackOf(project)));
+                pointer(wb::PointerAction::Move, c, 0);
+                press(c, 0);
+                ctx.update(0);
+                ctx.update(0);
+                check(!ctx.dragActive() && inspector.window() == &win &&
+                          stackOf(inspector) == stackOf(project) && space.floatWindows().empty() &&
+                          otherWindows() == 0,
+                      "Dock To... and a click on the Project stack did not dock Inspector there");
+            }
+            ctx.update(0);
+
+            // Escape in the middle of a tear-off drag: no window is left but the main one.
+            {
+                const std::string before = space.saveLayout();
+                if (startTabDrag(inspector)) {
+                    pointer(wb::PointerAction::Move, outside, 0);
+                    sendKey(wb::Key::Escape, {});
+                    pointer(wb::PointerAction::Up, outside, 0);
+                    ctx.update(0);
+                    ctx.update(0);
+                    check(!ctx.dragActive() && otherWindows() == 0 &&
+                              space.saveLayout() == before,
+                          "Escape in the middle of a tear-off drag left a window or changed the "
+                          "layout");
+                } else {
+                    check(false, "dragging Inspector's tab did not start a third dock drag");
+                }
+            }
+        }
 
         // The toolbar's overflow menu from the keyboard: focus its button, Enter opens the
         // menu on its first item (Undo), Enter triggers it.

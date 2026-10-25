@@ -217,14 +217,19 @@ int main() try {
 #endif
   bool running = true;
   // It captures the Context, which is destroyed before the Platform. That is safe: only
-  // processEvent calls onCloseRequested, never ~Platform.
+  // processEvent calls onCloseRequested, never ~Platform. A detached window's close goes through
+  // its close handler (Window::requestClose; a dock's OS float closes its panels), and a window
+  // without one is destroyed. Nothing touches w after requestClose() returned true.
   platform.onCloseRequested = [&running, mainId = main.id(), &ctx](wb::WindowId id) {
     if (id == mainId) {
       running = false;
       return;
     }
     for (wb::Window* w : ctx.windows())
-      if (w->id() == id) return ctx.destroyWindow(*w);
+      if (w->id() == id) {
+        if (!w->requestClose()) ctx.destroyWindow(*w);
+        return;
+      }
   };
 
   // 3. The host scene: a texture the host renders and WidgetBox samples.

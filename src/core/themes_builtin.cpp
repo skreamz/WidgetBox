@@ -273,6 +273,9 @@ void addRules(Theme& t) {
                              .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
                              .shadow = k.elevation2});
     t.rule({"DragPreview", "refused"}, {.foreground = p.textMuted});
+    // In a preview window outside every window (2c-2): opaque (the window clears to the theme
+    // background) and outlined in the primary colour.
+    t.rule({"DragPreview", "window"}, {.background = p.surface, .border = p.primary, .borderWidth = 2.f, .radius = k.radiusMd});
     // Item views' drop indicator: a 2-unit line between rows or cells, an item's outline.
     for (const char* view : {"ListView", "TreeView", "GridView", "TableBody"})
         t.rule({view, "", 0, "dropIndicator"}, {.background = p.primary, .border = p.primary, .borderWidth = 2.f});

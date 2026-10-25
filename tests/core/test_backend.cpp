@@ -3,11 +3,13 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
 
+#include "dock_detail.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -356,6 +358,28 @@ TEST_CASE("setPlatform moves detached windows to the new platform") {
     ctx.destroyWindow(w);
     CHECK(b.destroyed.size() == 1); CHECK(a.destroyed.size() == 1);
 }
+TEST_CASE("setPlatform from a handler while a window is destroyed is refused") {
+    wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
+    ctx.createWindow({});
+    auto& det = ctx.createWindow({.detached = true});
+    const auto id = det.id();
+    bool threw = false;
+    wb::ScopedConnection c = wb::detail::WindowGoingHook::of(ctx).connect([&](wb::Window&) {
+        try {
+            ctx.setPlatform(&b);
+        } catch (const std::logic_error&) {
+            threw = true;
+        }
+    });
+    ctx.destroyWindow(det);
+    CHECK(threw);
+    CHECK(ctx.platform() == &a);
+    CHECK(a.destroyed == std::vector{id});  // the platform that created it destroys it
+    CHECK(b.destroyed.empty());
+    c.disconnect();
+    ctx.setPlatform(&b);  // allowed again afterwards
+    CHECK(ctx.platform() == &b);
+}
 TEST_CASE("setPlatform to a single-window platform floats detached windows, and back again") {
     wb::Context ctx; wb::test::FakePlatform a, single, c; single.multi = false;
     ctx.setPlatform(&a);
@@ -694,4 +718,201 @@ TEST_CASE("prepareFrame rethrows a stored deferred-flush error while suspended")
     CHECK_THROWS_AS(ctx.prepareFrame(), std::runtime_error);
     CHECK_FALSE(ctx.framePrepared());
     CHECK_NOTHROW(ctx.prepareFrame());
+}
+
+namespace {
+// Implements only the required calls: every optional capability keeps its default.
+struct MinimalPlatform : wb::PlatformBackend {
+    bool supportsMultipleWindows() const override { return true; }
+    void createWindow(wb::WindowId, const wb::WindowDesc&) override {}
+    void destroyWindow(wb::WindowId) override {}
+    void setWindowRect(wb::WindowId, wb::Rect) override {}
+    void setWindowTitle(wb::WindowId, std::string_view) override {}
+    void setClipboardText(std::string_view) override {}
+    std::string clipboardText() override { return {}; }
+    void setCursor(Cursor) override {}
+};
+}  // namespace
+
+TEST_CASE("the capability defaults are all off and the optional calls answer nothing") {
+    MinimalPlatform p;
+    const wb::PlatformCapabilities caps = p.capabilities();
+    CHECK_FALSE(caps.windowPositions);
+    CHECK_FALSE(caps.moveWindows);
+    CHECK_FALSE(caps.raiseWindows);
+    CHECK_FALSE(caps.previewWindows);
+    CHECK_FALSE(caps.globalPointer);
+    CHECK_FALSE(caps.pointerCapture);
+    CHECK_FALSE(caps.displays);
+    const auto id = wb::WindowId{1};
+    CHECK_FALSE(p.moveWindow(id, {10, 20}));
+    CHECK_NOTHROW(p.raiseWindow(id));
+    CHECK_FALSE(p.globalPointerPos());
+    CHECK_FALSE(p.setPointerCapture(id, true));
+    CHECK_FALSE(p.setPointerCapture(id, false));
+    CHECK(p.displays().empty());
+    CHECK_FALSE(p.windowOrigin(id));
+    CHECK_FALSE(p.windowAt({0, 0}));
+    // A WindowDesc defaults to a Normal window the platform places.
+    const wb::WindowDesc d{};
+    CHECK(d.kind == wb::WindowKind::Normal);
+    CHECK_FALSE(d.desktopPos);
+}
+TEST_CASE("WindowDesc kind and desktopPos reach createWindow") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& ghost = ctx.createWindow({.title = "g", .size{200, 100}, .detached = true,
+                                    .kind = wb::WindowKind::Preview, .desktopPos = wb::Vec2{30, 40}});
+    auto& normal = ctx.createWindow({.detached = true});
+    CHECK(ghost.kind() == wb::WindowKind::Preview);
+    CHECK(normal.kind() == wb::WindowKind::Normal);
+    CHECK(ctx.createWindow({}).kind() == wb::WindowKind::Normal);
+    REQUIRE(p.createdDescs.size() == 2);
+    CHECK(p.createdDescs[0].kind == wb::WindowKind::Preview);
+    REQUIRE(p.createdDescs[0].desktopPos);
+    CHECK(p.createdDescs[0].desktopPos->x == 30);
+    CHECK(p.createdDescs[0].desktopPos->y == 40);
+    CHECK(p.createdDescs[1].kind == wb::WindowKind::Normal);
+    CHECK_FALSE(p.createdDescs[1].desktopPos);
+}
+TEST_CASE("requestClose runs the close handler in a dispatch scope and reports it") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.detached = true});
+    auto& child = w.root().add<wb::Label>("x");
+    bool childDuringHandler = false;
+    int calls = 0;
+    w.setCloseHandler([&] {
+        ++calls;
+        CHECK(ctx.dispatching());
+        child.remove();
+        // Deferred: still a child while the handler runs.
+        childDuringHandler = w.root().children().size() == 1;
+    });
+    CHECK(w.requestClose());
+    CHECK(calls == 1);
+    CHECK(childDuringHandler);
+    CHECK(w.root().children().empty());
+    CHECK_FALSE(ctx.dispatching());
+    CHECK(ctx.windows().size() == 1);  // the handler decides what closing means
+}
+TEST_CASE("a window without a close handler reports false") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.detached = true});
+    CHECK_FALSE(w.requestClose());
+    w.setCloseHandler([] {});
+    CHECK(w.requestClose());
+    w.setCloseHandler(nullptr);
+    CHECK_FALSE(w.requestClose());
+    CHECK(ctx.windows().size() == 1);
+}
+TEST_CASE("a close handler that destroys its own window is safe") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.detached = true});
+    const wb::WindowId id = w.id();
+    bool presentDuringHandler = false;
+    // Heap-owning capture: the handler's state must outlive the destruction it requests.
+    const std::string tag(64, 'x');
+    w.setCloseHandler([&ctx, &w, &presentDuringHandler, tag] {
+        ctx.destroyWindow(w);
+        presentDuringHandler = ctx.windows().size() == 1;  // deferred until the handler returns
+        CHECK(tag.size() == 64);
+    });
+    CHECK(w.requestClose());
+    CHECK(presentDuringHandler);
+    CHECK(ctx.windows().empty());
+    CHECK(std::find(p.destroyed.begin(), p.destroyed.end(), id) != p.destroyed.end());
+    CHECK_FALSE(ctx.dispatching());
+    ctx.setPlatform(nullptr);
+}
+TEST_CASE("a close handler may replace or clear itself while it runs") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.detached = true});
+    std::vector<std::string> log;
+    SUBCASE("replace") {
+        const std::string first(64, 'a');
+        w.setCloseHandler([&w, &log, first] {
+            w.setCloseHandler([&log] { log.push_back("second"); });
+            log.push_back(first.substr(0, 5));  // the running handler's captures are still alive
+        });
+        CHECK(w.requestClose());
+        CHECK(w.requestClose());
+        CHECK(log == std::vector<std::string>{"aaaaa", "second"});
+    }
+    SUBCASE("clear") {
+        const std::string first(64, 'b');
+        w.setCloseHandler([&w, &log, first] {
+            w.setCloseHandler(nullptr);
+            log.push_back(first.substr(0, 5));
+        });
+        CHECK(w.requestClose());
+        CHECK_FALSE(w.requestClose());  // no handler any more
+        CHECK(log == std::vector<std::string>{"bbbbb"});
+    }
+    CHECK(ctx.windows().size() == 1);
+}
+TEST_CASE("an exception from a close handler propagates after its scope ends") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& w = ctx.createWindow({.detached = true});
+    SUBCASE("the window stays and the handler is kept") {
+        auto& child = w.root().add<wb::Label>("x");
+        int calls = 0;
+        w.setCloseHandler([&] {
+            if (++calls == 1) child.remove();
+            throw std::runtime_error("close failed");
+        });
+        CHECK_THROWS_AS(w.requestClose(), std::runtime_error);
+        CHECK_FALSE(ctx.dispatching());
+        CHECK(w.root().children().empty());  // the removal it requested still happened
+        CHECK(ctx.windows().size() == 1);
+        CHECK_THROWS_AS(w.requestClose(), std::runtime_error);
+        CHECK(calls == 2);
+    }
+    SUBCASE("a handler that destroys its window and then throws") {
+        const wb::WindowId id = w.id();
+        w.setCloseHandler([&] {
+            ctx.destroyWindow(w);
+            throw std::runtime_error("close failed");
+        });
+        CHECK_THROWS_AS(w.requestClose(), std::runtime_error);
+        CHECK_FALSE(ctx.dispatching());
+        CHECK(ctx.windows().empty());
+        CHECK(std::find(p.destroyed.begin(), p.destroyed.end(), id) != p.destroyed.end());
+    }
+    ctx.setPlatform(nullptr);
+}
+TEST_CASE("a Preview window takes no focus") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& ghost = ctx.createWindow({.detached = true, .kind = wb::WindowKind::Preview});
+    auto& b = ghost.root().add<wb::Button>("b");
+    ctx.update(0);
+    b.focus();
+    CHECK(ghost.focusedWidget() == nullptr);
+    CHECK_FALSE(b.hasFocus());
+    CHECK(p.textInput.empty());
+    // The same widget in a Normal window takes it.
+    auto& normal = ctx.createWindow({.detached = true});
+    auto& b2 = normal.root().add<wb::Button>("b2");
+    ctx.update(0);
+    b2.focus();
+    CHECK(normal.focusedWidget() == &b2);
+}
+TEST_CASE("setPlatform re-homes a window with its kind") {
+    wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
+    auto& ghost = ctx.createWindow({.detached = true, .kind = wb::WindowKind::Preview, .desktopPos = wb::Vec2{5, 6}});
+    SUBCASE("on a platform with preview windows") {
+        b.caps.previewWindows = true;
+        ctx.setPlatform(&b);
+        REQUIRE(b.createdDescs.size() == 1);
+        CHECK(b.created.back() == ghost.id());
+        CHECK(b.createdDescs.back().kind == wb::WindowKind::Preview);
+        CHECK_FALSE(b.createdDescs.back().desktopPos);  // the new platform places it
+        CHECK(ghost.kind() == wb::WindowKind::Preview);
+        CHECK_FALSE(ghost.isFallbackFloating());
+    }
+    SUBCASE("not on a platform without them") {
+        ctx.setPlatform(&b);
+        CHECK(b.createdDescs.empty());  // it would show as an ordinary window
+        CHECK(ghost.kind() == wb::WindowKind::Preview);
+        CHECK(ghost.isFallbackFloating());
+    }
+    ctx.setPlatform(nullptr);
 }

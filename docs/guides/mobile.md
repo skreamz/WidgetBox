@@ -199,7 +199,14 @@ A widget that takes text returns true from `Widget::acceptsTextInput()`. When fo
 - **Composition.** An input method's text in progress (the preedit, for example Japanese kana before conversion) arrives as `TextEditingEvent`s; the committed text still arrives as a `TextInputEvent`. TextField draws the preedit inline, underlined, and never puts it in `text()`. `wb::App` asks SDL for this (`SDL_HINT_IME_IMPLEMENTED_UI=composition`, so the OS draws only the candidate list); an embedded host sets that hint itself before `SDL_Init`, or the OS draws the composition. The App's `SDL_SetHint` replaces a value the host set earlier with `SDL_SetHint`; the `SDL_IME_IMPLEMENTED_UI` environment variable still wins. How much the hint does depends on the platform: Windows honours it fully, on X11 and Wayland it depends on the IME framework, and on Android and iOS the soft keyboard decides whether it reports a composition at all (many keyboards commit word by word instead). While composing, TextField leaves the keys to the input method, and moving focus away or pressing in the field drops the composition.
 - Scrolling the focused field above the keyboard is Layer 4.
 
-## 8. Running the smoke tests locally
+## 8. Docking on phones
+
+A `DockSpace` works on phones as on the desktop, with two differences.
+
+- **No OS windows.** Android and iOS report `supportsMultipleWindows()` false and no platform capabilities, so a panel floated by a tab drag released over no target, by `floatPanel` or by the tab menu's Float shows in a `DockFrame` inside the main window, even when it is `setDetachable(true)`. A layout saved on the desktop with OS windows (`float ... os desktop=...`) restores here as frames at their `x, y`, clamped into the window, and keeps `os` and `desktop`, so it saves back unchanged and opens as OS windows again on the desktop. "Dock Back" and "Dock To..." in the tab menu work as on the desktop (Dock To: tap the target).
+- **Touch.** A tab drags after a long press: hold it `kLongPressSeconds` (0.5 s) without moving more than `kLongPressSlop` (8 units), then move. A quicker swipe scrolls the tab strip, and a tap selects the tab. While a touch drag runs, the drop markers are `DockSpace::kTouchMarkerSize` (44 units), and a frame's edges resize within `DockFrame::kTouchResizeZone` (12 units).
+
+## 9. Running the smoke tests locally
 
 Two scripts run the apps on a device the script owns and stop it afterwards. CI runs them through `tools/ci/run.cmake` (jobs `android` and `ios`).
 
@@ -213,7 +220,7 @@ tools/mobile/android_smoke.sh build-ci-android/widgetbox_mobile_smoke.apk org.wi
 ```
 
 - `hello` checks the first frame and that the process is still alive 5 s later. `WB_SMOKE_SCREENSHOT=<path>` also saves a screenshot.
-- `smoke` drives the smoke app through tap, a swipe over its 10 000-row list (`list-scrolled` once it passes one row), keyboard (including Back to close it and a tap to bring it back), text, HOME and resume, rotation, and both Backs.
+- `smoke` drives the smoke app through tap, a swipe over its 10 000-row list (`list-scrolled` once it passes one row), a long-press dock drag, keyboard (including Back to close it and a tap to bring it back), text, HOME and resume, rotation, and both Backs. For the dock drag the app logs `dock-ready <tabX> <tabY> <dropX> <dropY>` (tab B's centre and the right side zone of its stack, in screen pixels: on Android the app's surface starts below the status bar, so the app adds the surface's position on the screen); the script injects a long-press drag between them through its `adbx` helper with `input motionevent` (the press, a 1 s hold, the moves and the release) and waits for `dock=split`. Neither `input swipe` nor `input draganddrop` can do it: a swipe moves at once, so the tab strip scrolls instead, and `input draganddrop` holds only the system long-press timeout (400 ms by default, shorter than `kLongPressSeconds`), so it never docks on the API 33 image.
 - `ANDROID_SDK_ROOT` defaults to `$HOME/Android/Sdk` and must contain `platform-tools`, `emulator`, `cmdline-tools/latest` and the image `system-images;android-33;google_apis;x86_64`.
 
 **Emulator isolation (a hard rule for anything you add here).** Developers usually have their own emulators and phones attached. The smoke runs must never touch them:
@@ -236,9 +243,9 @@ tools/mobile/ios_smoke.sh <path>/widgetbox_mobile_smoke.app org.widgetbox.mobile
 ```
 
 - The script creates its own simulator device `widgetbox-test` (the newest iOS runtime and the newest iPhone) and deletes that device, by UDID, on exit. It never shuts down, erases or deletes another simulator.
-- `smoke` checks frames, then backgrounds the app by launching Settings (`lifecycle=DidEnterBackground suspended=1`), then relaunches it and checks the first frame after resume.
+- `smoke` checks frames and `dock-ready`, then backgrounds the app by launching Settings (`lifecycle=DidEnterBackground suspended=1`), then relaunches it and checks the first frame after resume.
 
-## 9. Manual iOS checklist
+## 10. Manual iOS checklist
 
 simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator or a device before a release. Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
 
@@ -246,9 +253,10 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 2. **Swipe:** swipe up over the list below the button. It scrolls, keeps scrolling briefly after a fast swipe (a fling), and `WB_SMOKE list-scrolled` appears. A tap on the list while it flings stops it without selecting a row.
 3. **Keyboard:** tap the text field below the list. The keyboard appears (`keyboard=1`). Close it with the keyboard's own dismiss key, if it has one (`keyboard=0`), then tap the text field again (`keyboard=1`). Type `hello` (`text=hello`). Focus moves to the button and the keyboard closes (`keyboard=0`).
 4. **Rotation:** rotate to landscape. The layout follows, and a `size=` line with width greater than height appears with new `safe=` insets. Rotate back.
-5. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
+5. **Docking:** long-press the "Panel B" tab at the top, then drag it into the right part of its stack and release. A drop preview shows the right half, and `WB_SMOKE dock=split` appears.
+6. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
 
-## 10. What Layer 4 adds
+## 11. What Layer 4 adds
 
 Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 

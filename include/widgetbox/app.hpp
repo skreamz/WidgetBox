@@ -76,9 +76,11 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 // if no iterate() follows. Elsewhere (Linux) nothing changes: there is no modal loop and data1 is
 // never 1.
 //
-// Closing the main window calls quit(0); closing a detached window destroys it. Creating a
-// detached window throws std::runtime_error (and Context rolls it back) if the renderer cannot
-// claim it.
+// Closing the main window calls quit(0) (its close handler, if any, is not run). Closing a
+// detached window calls Window::requestClose(): its close handler decides what closing means
+// (and an exception from it propagates out of iterate()); a window without a handler is
+// destroyed. Creating a detached window throws std::runtime_error (and Context rolls it back)
+// if the renderer cannot claim it.
 //
 // Environment (smoke tests): WIDGETBOX_APP_HEADLESS=1 forces headless;
 // WIDGETBOX_APP_SMOKE_ITERATIONS=N makes run() call iterate(false) N times and return 0.

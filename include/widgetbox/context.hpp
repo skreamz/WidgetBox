@@ -30,6 +30,8 @@ class Context;
 class Popup;
 namespace detail {
 struct DragEndHook;
+struct PlatformChangeHook;
+struct WindowGoingHook;
 struct DockHitTest;
 }
 
@@ -99,6 +101,20 @@ public:
     // True for a detached window that has no OS window of its own (no platform, or one without
     // multi-window support): the layer above should float it inside the host window.
     bool isFallbackFloating() const { return fallbackFloating_; }
+    // WindowDesc::kind. A Preview window takes no focus (Widget::focus() in it is a no-op, focus
+    // navigation finds nothing) and is never a drop target. Context::setPlatform re-homes a
+    // window with its kind.
+    WindowKind kind() const { return kind_; }
+    // What closing the window means (its OS close button, the host's close event). The handler
+    // decides: it may destroy the window, hide it, dock its content back, or keep it open.
+    // Replaces any earlier handler; an empty function removes it.
+    Window& setCloseHandler(std::function<void()> handler);
+    // Runs the close handler inside a dispatch scope (removals and window destruction it
+    // requests happen when it returns) and returns true; returns false when there is none, and
+    // then does nothing. wb::App calls it for a detached window's close request and destroys the
+    // window only when it returns false; embedded hosts call it from their own close events. An
+    // exception from the handler propagates.
+    bool requestClose();
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
     // Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
@@ -274,6 +290,7 @@ private:
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
     // The widget holding the newest live mouse or pen capture (it owns the cursor), else null.
+    // Context-wide (one mouse): this window's first, else any other window's.
     Widget* cursorCapturer() const;
     // Sets the platform cursor to the owner's cursor(): cursorCapturer(), else the mouse or pen
     // hover's (Arrow with none, or when a touch owns the hover). Nothing while a drag session
@@ -353,6 +370,8 @@ private:
     bool detached_ = false;
     std::string title_;
     bool platformWindow_ = false;  // created through PlatformBackend::createWindow
+    WindowKind kind_ = WindowKind::Normal;
+    std::function<void()> closeHandler_;
     bool tearingDown_ = false;
     DrawList drawList_;
     // Created before the root. Both raw pointers stay valid while destroyed handlers run during
@@ -440,7 +459,9 @@ public:
 
     Window& createWindow(WindowDesc desc);
     // Deferred while dispatching. If the platform's destroyWindow throws, the window is still
-    // removed and torn down (its destroyed handlers run), then the exception propagates.
+    // removed and torn down (its destroyed handlers run), then the exception propagates. A
+    // DockSpace's OS float window destroyed this way keeps its panels: the DockSpace parks them
+    // as closed first (dock.hpp, FloatClose); its close button goes through Window::requestClose.
     void destroyWindow(Window& w);
     std::span<Window* const> windows() const { return windowPtrs_; }
 
@@ -547,8 +568,10 @@ public:
     // during ~Context, which never calls either backend.
     // setPlatform with a different platform re-homes every detached window as createWindow
     // would under the new one: its OS window is destroyed on the old platform, then re-created on
-    // the new one (with the window's current title and size) if it supports multiple windows,
-    // and otherwise the window floats (isFallbackFloating). Exceptions from either backend are
+    // the new one (with the window's current title, size and kind, and no desktopPos: the new
+    // platform places it) if it supports multiple windows (and, for a Preview window,
+    // PlatformCapabilities::previewWindows), and otherwise the window floats (isFallbackFloating;
+    // a running drag destroys its Preview window then). Exceptions from either backend are
     // swallowed: a throwing destroyWindow on the old platform is ignored and the window is
     // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
     // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
@@ -559,6 +582,9 @@ public:
     // ended with the old platform's input method. The same platform is a no-op.
     // The old platform must still be alive when setPlatform is called: it is called for each
     // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
+    // Throws std::logic_error when called from a handler that runs while a window is being
+    // destroyed (its blurred, popup-closed or drag hooks): that window's OS window belongs to the
+    // platform it was created on.
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
     // The attached platform, or null (headless). Widgets reach the clipboard through it.
@@ -631,6 +657,14 @@ public:
     // without a drag, and while one is ending (inside a drop hook). ~Context drops a drag
     // without either call (its source and target die with the windows).
     void cancelDrag();
+    // Starts a sticky (click-to-drop) drag of `data` from `source` with no pointer held: the
+    // drop happens at the next primary press or touch tap (drag_drop.hpp, "Sticky drags").
+    // False, starting nothing, while a drag runs, while tearing down, or when the source is in
+    // no window (or is being destroyed or removed). No target is asked before the first Move or
+    // the dropping press.
+    bool startStickyDrag(Widget& source, DragData data, DragOptions options);
+    // Whether the running drag is a sticky one.
+    bool dragSticky() const;
 
     // Deferred-flush errors: when the outermost DispatchGuard closes, deferred window
     // destructions run, and an exception from one (a throwing PlatformBackend::destroyWindow)
@@ -656,6 +690,8 @@ private:
     friend class Window;
     friend struct TestAccess;
     friend struct detail::DragEndHook;
+    friend struct detail::PlatformChangeHook;
+    friend struct detail::WindowGoingHook;
 
     struct Texture {
         TextureDesc desc;
@@ -745,8 +781,26 @@ private:
     void dragForget(const Widget& w);
     // Called when window w is being destroyed: a drag that started in it is cancelled (user
     // code; silently during ~Context); a drag only over it goes back to its own window with no
-    // target; a press in it is forgotten.
+    // target (a sticky drag: no target and no preview until its next Move); a press in it is
+    // forgotten; the drag's preview window is forgotten.
     void dragWindowGone(Window& w);
+    // The sticky drag's share of a pointer event of window w (the session's Moves, its dropping
+    // or cancelling Down, the Leave of its window): see dragOwns. User code.
+    void dragStickyPointer(Window& from, const PointerEvent& e);
+    // Whether this Up or Cancel ends a press a sticky drag consumed (its dropping or cancelling
+    // Down): it is swallowed, in any window. A Down of that pointer forgets the record. No user
+    // code.
+    bool dragSwallows(const PointerEvent& e);
+    // Shows, moves or removes the preview window for the session's position (drag_drop.hpp,
+    // "Feedback"), and puts the overlay preview back when there is none. No user code.
+    void dragPlaceGhost(DragSession& s);
+    // Destroys the preview window, if any (deferred inside a dispatch scope). No user code.
+    void dragDropGhost(DragSession& s);
+    // setPlatform: the old platform's pointer capture is released there, and a preview window
+    // the new platform cannot show goes. No user code.
+    void dragPlatformChanged(PlatformBackend* old);
+    // Releases the platform pointer capture the session took. No user code.
+    void dragReleaseCapture(DragSession& s);
 
     // Declared before windows_ so it outlives widget destructors.
     CommandRegistry commands_;
@@ -758,6 +812,14 @@ private:
     // Context's teardown, after its cleanup and before the source's finished. Its slots are
     // internal and run no user code.
     Signal<> dragEnded_;
+    // Internal (detail::PlatformChangeHook): emitted by setPlatform before it changes anything
+    // (the old platform still current, its windows still there). Its slots are internal and run
+    // no user code.
+    Signal<> platformChanged_;
+    // Internal (detail::WindowGoingHook): emitted by destroyWindowNow for a window it destroys,
+    // after the window left the Context's list and its drag ended, before the platform window and
+    // the window's widgets go; never during ~Context.
+    Signal<Window&> windowGoing_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
     // Guarded by postMutex_. post() copies the pointer under the lock and calls it after.
@@ -776,11 +838,22 @@ private:
     int dispatchDepth_ = 0;
     bool flushing_ = false;
     bool tearingDown_ = false;
+    int windowsGoing_ = 0;  // destroyWindowNow calls running their hooks (setPlatform refuses)
     std::exception_ptr deferredError_;  // the first error from a deferred flush, not yet rethrown
     // The drag session (shared: user code holds it alive while a hook runs, even when the hook
     // ends the drag) and the press that may start one.
     std::shared_ptr<DragSession> drag_;
     std::shared_ptr<DragPress> dragPress_;
+    // The pointer whose press a sticky drag consumed: its Up (or Cancel) is swallowed.
+    struct DragSwallow {
+        PointerType type;
+        std::uint64_t id;
+        int button;  // a mouse or pen's dropping button (0 for touch)
+    };
+    std::optional<DragSwallow> dragSwallow_;
+    // The window that last set the platform cursor (compared, never dereferenced): a mouse Move
+    // in another window applies that window's cursor even when its hover did not change.
+    const Window* cursorWindow_ = nullptr;
     // The frame prepareFrame() painted: outputs for preparedIds_, in that order.
     bool framePrepared_ = false;
     std::vector<FrameOutput> prepared_;

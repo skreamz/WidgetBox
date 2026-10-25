@@ -232,9 +232,11 @@ struct App::Impl {
         requestQuit(0);
         return;
       }
+      // A detached window: its close handler decides (Window::requestClose); without one it is
+      // destroyed. An exception from the handler propagates out of iterate().
       for (Window* w : ctx->windows()) {
         if (w->id() == id) {
-          ctx->destroyWindow(*w);
+          if (!w->requestClose()) ctx->destroyWindow(*w);
           return;
         }
       }

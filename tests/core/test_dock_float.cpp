@@ -510,7 +510,7 @@ TEST_CASE("dock back goes beside a remembered neighbour when its stack is gone")
     CHECK(&stackOf(game) == &stackOf(f.console));
 }
 
-TEST_CASE("the tab menu offers Maximize, Float, Dock Back and Close") {
+TEST_CASE("the tab menu offers Maximize, Float, Dock Back, Dock To and Close") {
     Fixture f;
     DockStack& s = stackOf(f.scene);
     wb::Menu* menu = s.bar().contextMenu();
@@ -534,11 +534,12 @@ TEST_CASE("the tab menu offers Maximize, Float, Dock Back and Close") {
     };
     f.scene.setClosable(false);
     openOn(f.scene);
-    REQUIRE(texts() == Strings{"Maximize", "Float", "Dock Back", "Close"});
+    REQUIRE(texts() == Strings{"Maximize", "Float", "Dock Back", "Dock To...", "Close"});
     CHECK(items()[0]->enabled());
     CHECK(items()[1]->enabled());
     CHECK_FALSE(items()[2]->enabled());  // docked
-    CHECK_FALSE(items()[3]->enabled());  // not closable
+    CHECK(items()[3]->enabled());        // Dock To: on every platform
+    CHECK_FALSE(items()[4]->enabled());  // not closable
     // Maximize from the menu, then the label reads Restore.
     const Vec2 mc = centre(items()[0]->bounds());
     f.ptr(PointerAction::Down, mc);
@@ -552,7 +553,7 @@ TEST_CASE("the tab menu offers Maximize, Float, Dock Back and Close") {
     // Float on console: it floats at its stack's rect.
     const Rect was = stackOf(f.console).bounds();
     openOn(f.console);
-    CHECK(items()[3]->enabled());
+    CHECK(items()[4]->enabled());
     const Vec2 fc = centre(items()[1]->bounds());
     f.ptr(PointerAction::Down, fc);
     f.ptr(PointerAction::Up, fc);
@@ -960,7 +961,7 @@ TEST_CASE("Float in the tab menu uses the panel's remembered floating size") {
     REQUIRE(menu->isOpen());
     std::vector<wb::MenuItem*> items;
     collectItems(*menu, items);
-    REQUIRE(items.size() == 4);
+    REQUIRE(items.size() == 5);
     const Vec2 fc = centre(items[1]->bounds());
     f.ptr(PointerAction::Down, fc);
     f.ptr(PointerAction::Up, fc);

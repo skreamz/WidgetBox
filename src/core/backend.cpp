@@ -1,6 +1,7 @@
 // Context: renderer/platform attachment, texture registry, multi-window render and lifecycle.
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
 #include <utility>
 
 #include "widgetbox/context.hpp"
@@ -35,7 +36,13 @@ void Context::setRenderer(RendererBackend* r) {
 
 void Context::setPlatform(PlatformBackend* p) {
     if (p == platform_) return;
+    if (windowsGoing_ > 0)
+        throw std::logic_error("Context::setPlatform: called while a window is being destroyed");
     PlatformBackend* old = platform_;
+    // Internal slots, while the old platform is still current and its windows still exist: each
+    // DockSpace reads its OS floats' windows into its layout and reconciles at its next
+    // afterLayout (no user code).
+    platformChanged_.emit();
     // Active text input moves with the platform: stopped on the old one before its windows go,
     // started on the new one after they are re-homed. Backend exceptions are swallowed.
     if (old) {
@@ -47,8 +54,16 @@ void Context::setPlatform(PlatformBackend* p) {
     platform_ = p;
     // The new platform has no caret rectangle yet: the next update() sends it.
     for (Window* w : windowPtrs_) w->sentArea_.reset();
-    // Re-home every detached window as createWindow would have under p. Backend exceptions are
-    // swallowed: the window just floats.
+    // Re-home every detached window as createWindow would have under p, with its kind (no
+    // desktopPos: p places it). Backend exceptions are swallowed: the window just floats. A
+    // Preview window is not re-created on a platform without previewWindows (it would show as an
+    // ordinary window): it floats until the drag session destroys it (dragPlatformChanged).
+    bool previews = false;
+    if (p) try {
+            previews = p->capabilities().previewWindows;
+        } catch (...) {
+            // Unsupported.
+        }
     for (Window* w : windowPtrs_) {
         if (!w->detached_) continue;
         if (w->platformWindow_ && old) {
@@ -56,9 +71,10 @@ void Context::setPlatform(PlatformBackend* p) {
         }
         w->platformWindow_ = false;
         w->fallbackFloating_ = true;
-        if (p && p->supportsMultipleWindows()) {
+        if (p && p->supportsMultipleWindows() && (w->kind_ != WindowKind::Preview || previews)) {
             try {
-                p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true});
+                p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true,
+                                                  .kind = w->kind_});
                 w->platformWindow_ = true;
                 w->fallbackFloating_ = false;
             } catch (...) {}
@@ -70,6 +86,8 @@ void Context::setPlatform(PlatformBackend* p) {
             try { p->setTextInput(w->id_, true); } catch (...) {}
         }
     }
+    // A drag's preview window the new platform cannot show goes (its capture stays the old one's).
+    dragPlatformChanged(old);
     // A composition in progress died with the old platform's text input: tell each focused
     // text-input widget (an empty TextEditingEvent ends a composition), or it would keep
     // waiting for the input method. Handlers run in a dispatch scope; their removals wait.
