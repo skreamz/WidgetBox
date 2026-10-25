@@ -125,6 +125,8 @@ private:
     void arrangeCells(Rect r);
     // Paints the icon and text as a tile (Layout::Tile).
     void paintTile(Painter& p);
+    // ItemView::tooltipAt: the elided text under p (window units) and its box, as painted.
+    std::optional<TooltipSpot> elidedTextAt(Vec2 p) const;
 
     std::string type_;
     ItemView* view_ = nullptr;  // cleared by ~ItemView (the items outlive it on that path)
@@ -374,6 +376,11 @@ public:
     bool focusable() const override { return true; }
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
+    // The full text of the materialised row under the point (a table row: of the text cell under
+    // it) when that text is drawn elided, anchored at the row (the cell) clipped to the
+    // viewport; nullopt where the text fits, for a row with a delegate's content and for a
+    // cell holding a widget.
+    std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const override;
 
 protected:
     explicit ItemView(std::string_view itemType);

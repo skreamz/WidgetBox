@@ -11,6 +11,7 @@
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
@@ -669,4 +670,51 @@ TEST_CASE("TableView forwards setSelection, clearSelection and scrollToIndex flu
     CHECK(f.table.body().itemAt(5000) != nullptr);
     CHECK(&f.table.clearSelection() == &f.table);
     CHECK(f.table.selection().count() == 0);
+}
+
+namespace {
+// The window's tooltip while it shows, else null.
+wb::Popup* shownTooltip(wb::Window& w) {
+    for (auto& c : w.overlay().children())
+        if (c->typeName() == "Tooltip")
+            if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->isOpen()) return p;
+    return nullptr;
+}
+
+// Row 0: a long name in column 0 and short texts after it.
+struct LongNameModel : wb::ListModel {
+    std::size_t rowCount() const override { return 3; }
+    std::string text(std::size_t row, std::size_t col) const override {
+        if (row == 0 && col == 0) return "A very long file name that cannot fit.txt";
+        return "r" + std::to_string(row) + "c" + std::to_string(col);
+    }
+};
+}  // namespace
+
+TEST_CASE("an elided cell shows its full text as a tooltip and a cell that fits shows none") {
+    Fixture f;
+    f.table.setModel(std::make_shared<LongNameModel>());
+    f.ctx.update(0);
+    const ViewItem* row = f.table.body().itemAt(0);
+    REQUIRE(row);
+    const wb::Rect rr = row->bounds();
+    const wb::Vec2 inName{rr.x + 50, rr.y + rr.h * 0.5f}, inSize{rr.x + 160, rr.y + rr.h * 0.5f};
+    // The body answers per cell (window units).
+    const auto spot = f.table.body().tooltipAt(inName);
+    REQUIRE(spot);
+    CHECK(spot->text == "A very long file name that cannot fit.txt");
+    CHECK(spot->anchor == wb::Rect{rr.x, rr.y, 100, rr.h});
+    CHECK_FALSE(f.table.body().tooltipAt(inSize));
+    // Through the window: the elided cell shows its text below the cell, centred.
+    f.pointer(PointerAction::Move, inName);
+    f.ctx.update(wb::Window::kTooltipDelay);
+    wb::Popup* t = shownTooltip(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "A very long file name that cannot fit.txt");
+    CHECK(t->bounds().y == doctest::Approx(rr.y + rr.h + 4));
+    // The cell beside it fits: no tooltip.
+    f.pointer(PointerAction::Move, inSize);
+    CHECK_FALSE(shownTooltip(f.win));
+    f.ctx.update(1);
+    CHECK_FALSE(shownTooltip(f.win));
 }

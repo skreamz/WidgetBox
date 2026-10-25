@@ -129,6 +129,7 @@ void Window::teardown() noexcept {
     afterLayout_.clear();
     tooltip_ = nullptr;
     tooltipSource_ = nullptr;
+    tooltipSpot_.reset();
 }
 
 void Window::setDpiScale(float s) {

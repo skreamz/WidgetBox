@@ -92,7 +92,6 @@ void TabBar::insertTab(std::size_t index, TabInfo info) {
     else if (*current_ >= index) ++*current_;
     hoverTab_.reset();
     hoverClose_ = false;
-    syncTooltip();
     revealPending_ = true;
     layoutTabs();
     invalidateLayout();
@@ -113,7 +112,6 @@ void TabBar::removeTab(std::size_t index) {
     }
     hoverTab_.reset();
     hoverClose_ = false;
-    syncTooltip();
     revealPending_ = true;
     layoutTabs();
     invalidateLayout();
@@ -122,7 +120,6 @@ void TabBar::removeTab(std::size_t index) {
 void TabBar::setTab(std::size_t index, TabInfo info) {
     if (index >= tabs_.size()) return;
     tabs_[index].info = std::move(info);
-    syncTooltip();
     layoutTabs();
     invalidateLayout();
 }
@@ -153,7 +150,6 @@ void TabBar::moveTab(std::size_t from, std::size_t to) {
     if (current_) current_ = indexOfId(cur);
     hoverTab_.reset();
     hoverClose_ = false;
-    syncTooltip();
     revealPending_ = true;
     layoutTabs();
     invalidateLayout();
@@ -177,17 +173,11 @@ TabBar& TabBar::setInsertIndicator(std::optional<std::size_t> index) {
     return *this;
 }
 
-TabBar& TabBar::setTooltip(std::string text) {
-    userTooltip_ = std::move(text);
-    syncTooltip();
-    return *this;
-}
-
-void TabBar::syncTooltip() {
-    std::string text = userTooltip_;
-    if (hoverTab_ && *hoverTab_ < tabs_.size() && !tabs_[*hoverTab_].info.tooltip.empty())
-        text = tabs_[*hoverTab_].info.tooltip;
-    Widget::setTooltip(std::move(text));
+std::optional<TooltipSpot> TabBar::tooltipAt(Vec2 p) const {
+    const std::optional<std::size_t> t = tabAt(p);
+    if (!t || tabs_[*t].info.tooltip.empty()) return std::nullopt;
+    // A tab scrolled partly out of the strip opens its tooltip below the part that shows.
+    return TooltipSpot{tabs_[*t].info.tooltip, tabRect(*t).intersect(stripRect())};
 }
 
 // Geometry.
@@ -354,12 +344,10 @@ std::size_t TabBar::slotFor(std::size_t from, float dx) const {
 
 void TabBar::setHover(std::optional<std::size_t> tab, bool close, bool overflow) {
     if (tab == hoverTab_ && close == hoverClose_ && overflow == hoverOverflow_) return;
-    const bool tabChanged = tab != hoverTab_;
     hoverTab_ = tab;
     hoverClose_ = close;
     hoverOverflow_ = overflow;
     invalidatePaint();
-    if (tabChanged) syncTooltip();
 }
 
 void TabBar::hoverWithinChanged(bool inside) {

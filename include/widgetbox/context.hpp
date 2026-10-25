@@ -140,9 +140,13 @@ public:
     // ancestor's) is not empty, a Context timer starts; if the hover has not changed when it
     // fires kTooltipDelay seconds later (and that pointer is not pressed), the text shows in a
     // tooltip popup (typeName "Tooltip", in the overlay) below the hovered widget, centred, and
-    // wrapped at kTooltipMaxWidth. The tooltip is never hit-test visible and never dismisses
-    // anything. Any hover change, pointer Down (of any pointer), scroll or key-down hides it and
-    // cancels a pending timer, and so does destroying the window. Touch never shows tooltips.
+    // wrapped at kTooltipMaxWidth. Per-position tooltips (Widget::tooltipAt: a tab, an elided
+    // cell) are asked on every hover change and every Move over the same hovered widget; a
+    // spot's answer wins over tooltip(), shows below the spot's anchor rect, centred
+    // (Popup::openNear), and a different answer hides the tooltip and restarts the timer. The
+    // tooltip is never hit-test visible and never dismisses anything. Any hover change, pointer
+    // Down (of any pointer), scroll or key-down hides it and cancels a pending timer, and so does
+    // destroying the window. Touch never shows tooltips.
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
     // Click counting for pointers the platform does not count: the slop (layout units) between
@@ -265,9 +269,20 @@ private:
     // Hides the tooltip (without emitting closed) and cancels the pending timer. Runs no user
     // code, so the destruction path may call it.
     void hideTooltip();
-    // Called on every hover change: hides, then starts the timer when `hovered` is set, the
-    // pointer k is a mouse or pen, and `hovered` or an ancestor has a tooltip.
+    // Called on every hover change: hides, records the answer for `hovered` at the pointer
+    // (tooltipSpot_, from hoverPos_ when it is k's, else the centre of `hovered`), then starts
+    // the timer when `hovered` is set, the pointer k is a mouse or pen, and that answer is a
+    // non-empty spot, or there is none and `hovered` or an ancestor has a tooltip().
     void hoverChangedForTooltip(Widget* hovered, PointerKey k);
+    // Called on a mouse or pen Move that left the hover on `hovered`: asks again at `p`; an
+    // answer that differs from tooltipSpot_ hides and starts again as above, the same one
+    // changes nothing.
+    void hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p);
+    // The answer for `hovered` at p: the first tooltipAt answer of it and its ancestors
+    // (innermost first; an empty text becomes TooltipSpot{} and ends the walk), else nullopt.
+    static std::optional<TooltipSpot> tooltipSpotFor(const Widget& hovered, Vec2 p);
+    // Starts the timer for `hovered` when tooltipSpot_ (or the tooltip() chain) has a text.
+    void startTooltip(Widget& hovered);
     // The timer's callback: shows the tooltip when the hover is still tooltipSource_.
     void showTooltip();
     // `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
@@ -411,6 +426,10 @@ private:
     // unavailable); and the pending timer (cancelled by every hide and by teardown).
     Popup* tooltip_ = nullptr;
     Widget* tooltipSource_ = nullptr;
+    // The tooltipAt answer for the hovered widget at the pointer (nullopt: none, so the
+    // tooltip() chain applies; an empty text: no tooltip there). Kept when the tooltip hides
+    // (a key-down), so the same spot does not show it again; replaced on every hover change.
+    std::optional<TooltipSpot> tooltipSpot_;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
     // A mouse or pen whose drag was cancelled (Escape) while its button was held, or whose live

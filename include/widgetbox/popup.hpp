@@ -92,6 +92,13 @@ public:
     // `windowPoint` (window layout units), flipping and clamping as described above. A later
     // open() goes back to placing the popup next to its anchor.
     Popup& openAt(Widget& anchor, Vec2 windowPoint);
+    // Like open(), with the same refusals, throws, raise, auto-close (when the anchor's
+    // visibleBounds() is empty), flip and clamp, but placed against `windowRect` (window layout
+    // units) instead of the anchor's bounds: gap(), align() and matchAnchorWidth() apply to the
+    // rect. The rect stays fixed while the popup is open, even when the anchor moves (as
+    // openAt()'s point); the anchor still supplies the theme, focus return and auto-close. A
+    // later open() or openAt() drops it. The tooltip uses it for Widget::tooltipAt spots.
+    Popup& openNear(Widget& anchor, Rect windowRect, Placement p = Placement::Below);
     // A no-op unless open. Records whether focus is inside the popup or a popup it owns, closes
     // the open popups it owns (deepest first, moving no focus), hides it, emits `closed`, then
     // focuses focusReturnTarget() (by default the anchor) when focus was inside. If a handler
@@ -115,8 +122,8 @@ public:
     // When true, the popup is exactly as wide as its anchor (still clamped into the window).
     Popup& setMatchAnchorWidth(bool m);
     bool matchAnchorWidth() const { return matchAnchorWidth_; }
-    // The placement asked for by the last open() (before any flip). openAt() leaves it as it was
-    // after the last open().
+    // The placement asked for by the last open() or openNear() (before any flip). openAt() leaves
+    // it as it was.
     Placement placement() const { return placement_; }
 
     // Makes this popup part of `owner`'s chain (null clears). Throws std::logic_error when
@@ -162,8 +169,9 @@ private:
     void place(Rect area);
     // close(): only the popup close() was called on returns focus, not those in its cascade.
     void closeChain(bool returnFocus);
-    // open() and openAt(): `point` is the openAt() point, or empty for open().
-    Popup& openWith(Widget& anchor, Placement p, std::optional<Vec2> point);
+    // open(), openAt() and openNear(): `point` is the openAt() point and `rect` the openNear()
+    // rect (at most one is set; neither for open()).
+    Popup& openWith(Widget& anchor, Placement p, std::optional<Vec2> point, std::optional<Rect> rect);
     // Places the popup at point_, flipped and clamped into `area`.
     void placeAtPoint(Rect area);
 
@@ -176,7 +184,8 @@ private:
     bool open_ = false;
     std::uint64_t openGeneration_ = 0;  // counts open() calls (close() detects a nested re-open)
     ScopedConnection anchorGone_;  // anchor_->destroyed: close and forget the anchor
-    std::optional<Vec2> point_;    // set by openAt(), cleared by open()
+    std::optional<Vec2> point_;    // set by openAt(), cleared by open() and openNear()
+    std::optional<Rect> nearRect_; // set by openNear(), cleared by open() and openAt()
     Popup* owner_ = nullptr;
     ScopedConnection ownerGone_;   // owner_->destroyed: close and forget the owner
     Widget* passThrough_ = nullptr;
