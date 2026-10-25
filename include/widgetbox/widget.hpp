@@ -141,9 +141,9 @@ public:
     // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
     //   afterLayout requests are kept, and an event being bubbled continues along the new
     //   ancestors. Focus and hover kept inside update focusWithinChanged and hoverWithinChanged
-    //   on the old and new ancestor chains. Under a hidden or disabled new parent (or ancestor), the subtree is released
-    //   as setVisible(false) / setEnabled(false) would: focus (blurred fires), hover and
-    //   captures drop.
+    //   on the old and new ancestor chains. Under a hidden or disabled new parent (or
+    //   ancestor), the subtree is released as setVisible(false) / setEnabled(false) would:
+    //   focus (blurred fires), hover and captures drop.
     // - To another window of the same Context, it first closes (Popup::close) every open popup
     //   of the old window that lies in the subtree or is anchored in it, then runs the old
     //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).

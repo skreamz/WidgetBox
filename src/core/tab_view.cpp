@@ -33,6 +33,14 @@ TabView::TabView() {
     bar_->tabMoved.connect([this](std::size_t from, std::size_t to) { reorderPage(from, to); });
 }
 
+TabBar& TabView::spareBar() const {
+    if (!spare_) {
+        spare_ = std::make_unique<TabBar>();
+        spare_->setVisible(false);
+    }
+    return *spare_;
+}
+
 void TabView::reorderPage(std::size_t from, std::size_t to) {
     if (from >= pages_.size() || to >= pages_.size() || from == to) return;
     Widget* page = pages_[from];

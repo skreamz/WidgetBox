@@ -402,6 +402,23 @@ bool DockSpace::place(DockPanel& p, const DockPlacement& where) {
     return dockPanelAt(layout_, p.id(), layout_.main.id, where.side, kNpos, where.fraction);
 }
 
+DockNodeId DockSpace::maximizedStack() const {
+    if (layout_.maximized.empty()) return 0;
+    const auto loc = findDockPanel(layout_, layout_.maximized);
+    return loc && loc->floatIndex < 0 ? loc->stack : 0;
+}
+
+void DockSpace::unmaximizeFor(const std::vector<std::string>& ids, DockNodeId maxStack) {
+    if (layout_.maximized.empty()) return;
+    for (const auto& id : ids) {
+        const auto loc = findDockPanel(layout_, id);
+        if (loc && loc->floatIndex < 0 && loc->stack != maxStack) {
+            layout_.maximized.clear();  // a dock un-maximises (Unity), so the panels show
+            return;
+        }
+    }
+}
+
 bool DockSpace::placeDefault(DockPanel& p) {
     if (const auto it = defaults_.find(p.id()); it != defaults_.end()) {
         const DockPlacement where = it->second;
@@ -428,6 +445,7 @@ void DockSpace::registerPanel(DockPanel& p, DockPlacement where) {
     order_.push_back(id);
     // A placeholder keeps its place (in a tree or closed).
     if (!findDockPanel(layout_, id) && !isClosed(layout_, id)) {
+        const DockNodeId maxStack = maximizedStack();
         // A new tab does not take over its stack: the stack's current stays.
         std::unordered_map<DockNodeId, std::string> currents;
         forEachStack(layout_, [&](const DockNode& n) { currents[n.id] = n.current; });
@@ -441,6 +459,7 @@ void DockSpace::registerPanel(DockPanel& p, DockPlacement where) {
                 std::find(n->panels.begin(), n->panels.end(), it->second) != n->panels.end())
                 n->current = it->second;
         }
+        unmaximizeFor({id}, maxStack);
     }
     changed();
     if (p.restore_) deliverPending(p);
@@ -599,7 +618,9 @@ bool DockSpace::dockPanel(DockPanel& p, DockPanel& relativeTo, DockSide side, fl
     const auto loc = findDockPanel(layout_, relativeTo.id());
     if (!loc) return false;
     const bool wasClosed = isClosed(layout_, p.id());
+    const DockNodeId maxStack = maximizedStack();
     if (!dockPanelAt(layout_, p.id(), loc->stack, side, kNpos, fraction)) return false;
+    unmaximizeFor({p.id()}, maxStack);
     places_.erase(p.id());
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
@@ -612,7 +633,9 @@ bool DockSpace::dockPanelAtEdge(DockPanel& p, DockSide side, float fraction) {
     if (panel(p.id()) != &p) return false;
     if (side == DockSide::Center && layout_.main.kind != DockNode::Kind::Tabs) return false;
     const bool wasClosed = isClosed(layout_, p.id());
+    const DockNodeId maxStack = maximizedStack();
     if (!dockPanelAt(layout_, p.id(), layout_.main.id, side, kNpos, fraction)) return false;
+    unmaximizeFor({p.id()}, maxStack);
     places_.erase(p.id());
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
@@ -660,6 +683,7 @@ bool DockSpace::showPanel(DockPanel& p) {
         }
         return true;
     }
+    const DockNodeId maxStack = maximizedStack();
     bool done = false;
     if (const auto it = places_.find(p.id()); it != places_.end()) {
         const Place& pl = it->second;
@@ -672,6 +696,7 @@ bool DockSpace::showPanel(DockPanel& p) {
     }
     if (!done) done = placeDefault(p);
     if (!done) return false;
+    unmaximizeFor({p.id()}, maxStack);
     places_.erase(p.id());
     changed();
     p.opened.emit();
@@ -719,6 +744,17 @@ void DockSpace::reconcile() {
         }
     snap_ = &snap;
     snapPanels_ = &snapPanels;
+    // The panel holding focus and its stack: when this rebuild parks it, focus moves on (step 7).
+    Window* const focusWin = window();
+    std::string focusId;
+    DockNodeId focusStack = 0;
+    for (const auto& id : snapOrder)
+        if (DockPanel* p = snapPanels.at(id); focusInside(*p)) {
+            focusId = id;
+            if (const auto* s = dynamic_cast<const DockStack*>(p->parent()); s && s->space_ == this)
+                focusStack = s->node_;
+            break;
+        }
 
     // 1. The tree to build.
     auto registered = [this](const std::string& id) { return snapPanel(id) != nullptr; };
@@ -821,12 +857,24 @@ void DockSpace::reconcile() {
         w->remove();
     }
 
-    // 6. The active stack follows its panel; minimums and tags.
+    // 6. The active stack follows its panel; else (its stack is gone) the maximised panel's, else
+    // the first shown stack, so a shown panel is always active. Minimums and tags.
+    auto shownStackOf = [this](const DockPanel* p) -> DockNodeId {
+        const auto* s = p ? dynamic_cast<const DockStack*>(p->parent()) : nullptr;
+        return s && s->space_ == this && stacks_.count(s->node_) ? s->node_ : 0;
+    };
     if (!stacks_.count(activeStack_)) {
         activeStack_ = 0;
         if (panel(activeId_))
             if (const auto loc = findDockPanel(layout_, activeId_); loc && stacks_.count(loc->stack))
                 activeStack_ = loc->stack;
+        if (activeStack_ == 0) activeStack_ = shownStackOf(maximized());
+        if (activeStack_ == 0)
+            for (DockStack* s : stacks())
+                if (s->currentPanel() && stacks_.count(s->node_)) {
+                    activeStack_ = s->node_;
+                    break;
+                }
     }
     snap_ = nullptr;
     snapPanels_ = nullptr;
@@ -834,6 +882,29 @@ void DockSpace::reconcile() {
     refreshActiveTags();
     recordDocked();
     refreshTabMenu();
+
+    // 7. Focus that left with a parked panel (closed, hidden by a maximise) moves to the current
+    // panel of the stack it left, else to the maximised panel, else to the active stack's (user
+    // code: focus handlers; their docking changes wait for afterLayout).
+    if (!focusId.empty() && focusWin && window() == focusWin) {
+        const Widget* now = focusWin->focusedWidget();
+        DockPanel* const was = panel(focusId);
+        const bool lost =
+            !now || (parking_ && focusInside(*parking_)) || (was && !shownStackOf(was) && focusInside(*was));
+        if (lost) {
+            DockPanel* to = nullptr;
+            if (const auto it = stacks_.find(focusStack); it != stacks_.end()) to = it->second->currentPanel();
+            if (!shownStackOf(to)) to = maximized();
+            if (!shownStackOf(to)) to = activePanel();
+            if (const DockNodeId st = shownStackOf(to)) {
+                activeStack_ = st;
+                activeId_ = to->id();
+                refreshActiveTags();
+                DockStack* s = stacks_.at(st);  // removals wait for this reconcile's guard
+                if (!focusFirstIn(*to)) s->bar().focus();
+            }
+        }
+    }
     reconciling_ = false;
     if (needsReconcile_ || framesOwed_) requestAfterLayout();
 }

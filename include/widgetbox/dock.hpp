@@ -42,12 +42,12 @@ struct DockDragData {
     bool wholeStack = false;
 };
 
-// Where a dock drag would land (DockArea::dropSpotAt): the layout node `target` and the side (Center:
-// into that stack before tab `tabIndex`, counted among the stack's tabs before the move as
+// Where a dock drag would land (DockArea::dropSpotAt): the layout node `target` and the side
+// (Center: into that stack before tab `tabIndex`, counted among the stack's tabs before the move as
 // dockPanelsAt counts them; npos: at the end), the share `fraction` the panels take on a side,
-// whether it is the area's edge (the whole area's root as target) and whether a marker gave it,
-// and the preview rectangle in window units (the target's rect cut to the fraction on that side;
-// the stack's content for Center).
+// whether it is the area's edge (the whole area's root as target) and whether a marker gave it, and
+// the preview rectangle in window units (the target's rect cut to the fraction on that side; the
+// stack's content for Center).
 struct DockDropSpot {
     DockNodeId target = 0;
     DockSide side = DockSide::Center;
@@ -108,7 +108,8 @@ public:
     // restore held for this id while no restorer could take it (a placeholder, or a panel with
     // no restorer then) is delivered once: here when `restore` is set, or at addPanel when the
     // panel already has a restorer.
-    DockPanel& setStateSaver(std::function<std::string()> save, std::function<void(std::string_view)> restore);
+    DockPanel& setStateSaver(std::function<std::string()> save,
+                             std::function<void(std::string_view)> restore);
     const std::function<std::string()>& stateSaver() const { return save_; }
     const std::function<void(std::string_view)>& stateRestorer() const { return restore_; }
 
@@ -226,28 +227,28 @@ private:
     bool stripPress_ = false;  // the last primary press was on the empty tab-strip area
 };
 
-// A widget tree of dock stacks and splitters. typeName "DockArea", Role::DockArea. Its child is
-// the top node's widget (a DockStack or a Splitter tagged "dock"); a DockSpace also has its
-// hidden parking child. The visible children fill its bounds.
+// A widget tree of dock stacks and splitters. typeName "DockArea", Role::DockArea. Its child is the
+// top node's widget (a DockStack or a Splitter tagged "dock"); a DockSpace also has its hidden
+// parking child. The visible children fill its bounds.
 //
-// Every area is a drop target for dock drags (kDockPanelFormat) of its own DockSpace, as Move.
-// Hit order at a drag position (DockSpace's constants): a marker under the pointer; else a
-// stack's tab bar tabs the panels in at TabBar::insertionIndexAt (bars win over the edge zone);
-// else the area edge (within kEdgeZone of its bounds) docks across the whole area at
-// kEdgeFraction; else a stack's content: the
-// nearest edge whose distance, as a share of the content's width or height, is below kSideZone
-// (ties: Left, Right, Top, Bottom) splits it at kSplitFraction, otherwise Center. The markers
-// (kMarkerSize, kTouchMarkerSize for touch, kMarkerGap apart) are five around the hovered stack's
-// content centre (Center and the four sides) and four at the area's edge midpoints, inset by the
-// gap; a marker or zone whose result the layout refuses is skipped (a refused marker is not
-// shown). Refused: the dragged panel's own single-panel stack, Center on the content of its own
-// multi-panel stack (its tab bar still reorders), a whole stack onto itself, a drag of another
-// DockSpace. A drop overlay in the window's overlay (one per window per drag, from the drag's
-// first dock dragOver there to its end, after the floating frames and before every other overlay
-// child) shows the preview rectangle and the markers (the one in use "markerHot") while an area
-// accepts, and the tab bar under the pointer shows its insert caret; refused, the overlay is
-// empty and the drag shows NotAllowed. A drop that would change nothing (a tab on its own slot)
-// is taken but changes nothing and emits no layoutChanged.
+// Every area is a drop target for dock drags (kDockPanelFormat) of its own DockSpace, as Move. Hit
+// order at a drag position (DockSpace's constants): a marker under the pointer; else a stack's tab
+// bar tabs the panels in at TabBar::insertionIndexAt (bars win over the edge zone); else the area
+// edge (within kEdgeZone of its bounds) docks across the whole area at kEdgeFraction; else a
+// stack's content: the nearest edge whose distance, as a share of the content's width or height, is
+// below kSideZone (ties: Left, Right, Top, Bottom) splits it at kSplitFraction, otherwise Center.
+// The markers (kMarkerSize, kTouchMarkerSize for touch, kMarkerGap apart) are five around the
+// hovered stack's content centre (Center and the four sides) and four at the area's edge midpoints,
+// inset by the gap; a marker or zone whose result the layout refuses is skipped (a refused marker
+// is not shown). Refused: the dragged panel's own single-panel stack, Center on the content of its
+// own multi-panel stack (its tab bar still reorders), a whole stack onto itself, a drag of another
+// DockSpace. A drop overlay in the window's overlay (one per window per drag, from the drag's first
+// dock dragOver there to its end, after the floating frames and before every other overlay child)
+// shows the preview rectangle and the markers (the one in use "markerHot") while an area accepts,
+// and the tab bar under the pointer shows its insert caret; refused, the overlay is empty and the
+// drag shows NotAllowed. A drop that would change nothing (a tab on its own slot) is taken but
+// changes nothing and emits no layoutChanged. A drop that puts panels anywhere but the maximised
+// panel's stack ends the maximise (DockSpace).
 class DockArea : public Widget {
 public:
     // The DockSpace this area belongs to (set by the DockSpace, not an ancestor walk).
@@ -265,6 +266,12 @@ public:
     // user code. `type` sizes the markers.
     std::optional<DockDropSpot> dropSpotAt(Vec2 windowPoint, const DockDragData& data,
                                            PointerType type = PointerType::Mouse) const;
+
+    // Widget::setTooltip, returning this type.
+    DockArea& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
 
     std::string_view typeName() const override { return "DockArea"; }
     Role role() const override { return Role::DockArea; }
@@ -308,12 +315,12 @@ class DockDropOverlay;
 // and the area fills it inside the border.
 //
 // Its rect (frameRect(), window layout units) is the float's rect in the layout. It is kept so that
-// its tab strip stays reachable: with c the window's contentRect() and w its width, y in
-// [c.y, c.y + c.h - kKeepVisible] and x in [c.x - w + kKeepVisible, c.x + c.w - kKeepVisible]
-// (also when the window shrinks: the clamp runs from its afterLayout(), never from arrange), and its
-// size never goes below its content's minimum (the stacks' minimums, the splitters' handles, the
-// border). It is placed like a Canvas child of the overlay (top-left anchors, offsets spanning its
-// rect minus contentRect()'s origin).
+// its tab strip stays reachable: with c the window's contentRect() and w its width, y in [c.y, c.y
+// + c.h - kKeepVisible] and x in [c.x - w + kKeepVisible, c.x + c.w - kKeepVisible] (also when the
+// window shrinks: the clamp runs from its afterLayout(), never from arrange), and its size never
+// goes below its content's minimum (the stacks' minimums, the splitters' handles, the border). It
+// is placed like a Canvas child of the overlay (top-left anchors, offsets spanning its rect minus
+// contentRect()'s origin).
 //
 // Pointer: a press anywhere in it raises it above the other frames (popups, dialogs and toasts stay
 // above every frame), also when a widget inside consumes the press. Dragging the empty tab-strip
@@ -357,6 +364,10 @@ public:
 protected:
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     bool cancelPointerGesture() override;
+    // A dropped capture (a dialog opening, the frame hidden or disabled) ends a move or resize
+    // where it is, without docking and without user code: the move's markers go, the cursor
+    // resets, and the rect is clamped and recorded at afterLayout (layoutChanged).
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
     void afterLayout() override;
     void hoverWithinChanged(bool inside) override;
 
@@ -430,9 +441,17 @@ class DockParking;
 //
 // layoutChanged (at most once per update: a change made from its handler is reported at the next
 // update) and activePanelChanged fire from afterLayout() after the change. Changes that handlers
-// run by a rebuild (focus, blur) make are applied by another rebuild at afterLayout. Closing parks a panel (hidden) and emits its `closed`; showPanel puts it back
-// where it was (in its stack at its index; if that stack is gone, into the stack of a former
-// neighbour; else at the default placement) and emits `opened`.
+// run by a rebuild (focus, blur) make are applied by another rebuild at afterLayout.
+//
+// Closing parks a panel (hidden) and emits its `closed`; showPanel puts it back where it was (in
+// its stack at its index; if that stack is gone, into the stack of a former neighbour; else at the
+// default placement) and emits `opened`. When a rebuild parks the panel holding focus (closed, or
+// hidden by a maximise), focus moves into the current panel of the stack it left, else into the
+// maximised panel, else into the active stack's current panel (its first focusable widget, else
+// that stack's tab bar), and while any panel shows in the main area one of them is active
+// (activePanel() is not null). Docking panels anywhere but the maximised panel's stack (a drop, a
+// frame docked on a marker, dockPanel, dockPanelAtEdge, dockBack, showPanel, a new panel's
+// placement) ends the maximise first, so they show; a drop into that stack keeps it.
 class DockSpace : public DockArea {
 public:
     DockSpace();
@@ -445,7 +464,8 @@ public:
     template <class T = DockPanel, class... A>
     T& addPanel(std::string id, std::string title, DockPlacement where = {}, A&&... args) {
         static_assert(std::is_base_of_v<DockPanel, T>, "addPanel: T must derive from DockPanel");
-        if (panel(id)) throw std::logic_error("wb::DockSpace::addPanel: the id is already registered");
+        if (panel(id))
+            throw std::logic_error("wb::DockSpace::addPanel: the id is already registered");
         T& p = parkingWidget().add<T>(std::move(id), std::move(title), std::forward<A>(args)...);
         registerPanel(p, std::move(where));
         return p;
@@ -540,7 +560,8 @@ public:
     // Dock drops (DockArea): the area edge's zone and the share a panel docked there takes, a
     // stack's side zones (a share of its content's width or height) and the share a side split
     // gives, and the markers' size (touch: kTouchMarkerSize) and gap.
-    static constexpr float kEdgeZone = 16, kSideZone = 0.25f, kSplitFraction = 0.5f, kEdgeFraction = 0.25f;
+    static constexpr float kEdgeZone = 16, kSideZone = 0.25f, kSplitFraction = 0.5f,
+                           kEdgeFraction = 0.25f;
     static constexpr float kMarkerSize = 32, kTouchMarkerSize = 44, kMarkerGap = 8;
 
     std::string_view typeName() const override { return "DockSpace"; }
@@ -593,6 +614,11 @@ private:
     // The stack a Center placement with no target goes to: the active stack, else the first.
     DockNodeId defaultStack() const;
     bool place(DockPanel& p, const DockPlacement& where);
+    // The main-tree stack of the maximised panel (0: none is maximised).
+    DockNodeId maximizedStack() const;
+    // After a docking change: when one of `ids` now sits in the main tree outside `maxStack` (the
+    // maximised panel's stack before the change), the maximise ends, so the panels show.
+    void unmaximizeFor(const std::vector<std::string>& ids, DockNodeId maxStack);
     // place() at p's default placement (setDefaultPlacement), else at the default.
     bool placeDefault(DockPanel& p);
     // restoreLayout: gives the parsed layout's nodes the ids of the live nodes they match (P26).
@@ -616,8 +642,8 @@ private:
     bool dropPanels(const DockDragData& data, const DockDropSpot& spot);
     // A dock drag of these panels ended (DragOptions::finished): a release over no target floats
     // them (P22's pos), at `size` when given (a whole stack's), else floatRectAt's.
-    void dockDragFinished(const std::vector<std::string>& ids, std::string_view current, const DragResult& r,
-                          std::optional<Size> size);
+    void dockDragFinished(const std::vector<std::string>& ids, std::string_view current,
+                          const DragResult& r, std::optional<Size> size);
     // Floats the panels (in tab order, `current` current) at `rect` before the clamp.
     bool floatPanels(const std::vector<std::string>& ids, std::string_view current, Rect rect);
     // The rect a float of these panels gets with its top-left at `at`.
@@ -634,8 +660,8 @@ private:
     // Records where each panel of the main tree is (dockBack's places).
     void recordDocked();
     // Frames for the floats (part of the reconcile).
-    void buildFrames(const std::function<std::optional<Built>(const DockNode&)>& prune, std::vector<Widget*>& live,
-                     std::vector<Widget*>& dead);
+    void buildFrames(const std::function<std::optional<Built>(const DockNode&)>& prune,
+                     std::vector<Widget*>& live, std::vector<Widget*>& dead);
     // The tab menu: created in the window's overlay and set on every stack's bar.
     void refreshTabMenu();
     void fillTabMenu(Widget& target, Vec2 point);
@@ -669,7 +695,8 @@ private:
     bool floatingAllowed_ = true;
     std::map<std::string, DockPlacement, std::less<>> defaults_;  // default placements by id
     std::uint64_t restores_ = 0;  // restoreLayout calls that changed the layout
-    std::map<std::string, std::string, std::less<>> pendingState_;  // restored states not yet delivered
+    // Restored states not yet delivered.
+    std::map<std::string, std::string, std::less<>> pendingState_;
     Menu* tabMenu_ = nullptr;
     ScopedConnection tabMenuGone_, tabMenuOpen_;
     std::function<void(Menu&, DockPanel&)> tabMenuBuilder_;

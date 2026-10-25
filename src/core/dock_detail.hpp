@@ -83,6 +83,9 @@ public:
     // frame), removed by the frame at the move's end, or from its afterLayout once the frame is
     // gone. No user code.
     static DockDropOverlay& createForMove(Window& w, Widget& frame);
+    // A move overlay whose frame's move ended without removing it inline (a dropped capture):
+    // emptied now, removed from its afterLayout. No user code.
+    void releaseMover();
     bool forMove() const { return forMove_; }
 
     // The window's overlay for the running dock drag; with `space`, created (after the frames)

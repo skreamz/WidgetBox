@@ -333,8 +333,10 @@ bool DockSpace::dropPanels(const DockDragData& data, const DockDropSpot& spot) {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     DockLayout before = layout_;
+    const DockNodeId maxStack = maximizedStack();
     if (!dockPanelsAt(layout_, data.panels, spot.target, spot.side, spot.tabIndex, spot.fraction, current))
         return false;
+    unmaximizeFor(data.panels, maxStack);
     if (serializeDockLayout(layout_) == serializeDockLayout(before)) {
         // Nothing moved (a tab dropped on its own slot): the old layout (its node ids) stays and
         // no layoutChanged follows; the drop is still taken.
@@ -453,6 +455,13 @@ DockDropOverlay& DockDropOverlay::createForMove(Window& w, Widget& frame) {
         raw->requestAfterLayout();  // removed there
     });
     return o;
+}
+
+void DockDropOverlay::releaseMover() {
+    moverGone_.disconnect();
+    mover_ = nullptr;
+    clear();
+    requestAfterLayout();  // removed there
 }
 
 void DockDropOverlay::afterLayout() {

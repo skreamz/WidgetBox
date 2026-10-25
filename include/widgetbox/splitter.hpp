@@ -67,28 +67,29 @@ namespace wb {
 //   afterLayout() after the next update.
 // Another pointer's press on a handle during a drag is consumed without taking it over.
 //
-// The cursor is ResizeH (ResizeV when vertical) over a handle and while dragging, Arrow
-// elsewhere on the splitter; a drag keeps ResizeH (ResizeV) wherever the pointer goes, since the
-// capturing widget owns the cursor (Widget::cursor). The handle hovered or dragged is painted with the animated
-// "handle" part style (background over the whole handle, then a centred line borderWidth wide
-// in border); the others use the part's resting style for the splitter's state without Hovered,
-// Pressed and Focused. The handle last hovered or dragged keeps the animated style after the
-// pointer leaves it, so it fades out over the part's transition (moving straight from one
+// The cursor is ResizeH (ResizeV when vertical) over a handle and while dragging, Arrow elsewhere
+// on the splitter; a drag keeps ResizeH (ResizeV) wherever the pointer goes, since the capturing
+// widget owns the cursor (Widget::cursor). The handle hovered or dragged is painted with the
+// animated "handle" part style (background over the whole handle, then a centred line borderWidth
+// wide in border); the others use the part's resting style for the splitter's state without
+// Hovered, Pressed and Focused. The handle last hovered or dragged keeps the animated style after
+// the pointer leaves it, so it fades out over the part's transition (moving straight from one
 // handle to another, or to the splitter's own area, snaps the first back; while the splitter is
 // focused there is no fade, and its current handle stays lit).
 //
-// Keyboard: a Splitter is focusable while it has a handle and a tab stop (or focus); it skips Tab unless setTabStop(true);
-// a pointer press on a handle makes it the current handle without taking focus (so resizing
-// never blurs the widget being typed in), and focusHandle(i) focuses the splitter with handle
-// i current. While focused, Left/Right (Up/Down when vertical) move the current handle by
-// kKeyStep, PageUp/PageDown (PageDown grows the pane before the handle) by kKeyPageStep and
-// Home/End to the limits (pane before the handle at its minimum, pane after it at its
-// minimum), within the two panes' minimums; with a tab stop, Tab (Shift+Tab) moves to the
-// next (previous) handle before leaving, and Shift+Tab into the splitter starts at the last
-// handle. An arrow key that cannot move the handle is not consumed (spatial navigation goes
-// on). The current handle follows its pane when panes are hidden, shown, added or removed. Each key that changed the sizes emits handleMoved then sizesChanged
-// (a key at a limit is consumed and emits nothing); keys are ignored during a drag. The
-// current handle of a focused splitter is painted with the part's Focused state.
+// Keyboard: a Splitter is focusable while it has a handle and a tab stop (or focus); it skips Tab
+// unless setTabStop(true); a pointer press on a handle makes it the current handle without taking
+// focus (so resizing never blurs the widget being typed in), and focusHandle(i) focuses the
+// splitter with handle i current. While focused, Left/Right (Up/Down when vertical) move the
+// current handle by kKeyStep, PageUp/PageDown (PageDown grows the pane before the handle) by
+// kKeyPageStep and Home/End to the limits (pane before the handle at its minimum, pane after it at
+// its minimum), within the two panes' minimums; with a tab stop, Tab (Shift+Tab) moves to the next
+// (previous) handle before leaving, and Shift+Tab into the splitter starts at the last handle. An
+// arrow key that cannot move the handle is not consumed (spatial navigation goes on). The current
+// handle follows its pane when panes are hidden, shown, added or removed. Each key that changed the
+// sizes emits handleMoved then sizesChanged (a key at a limit is consumed and emits nothing); keys
+// are ignored during a drag. The current handle of a focused splitter is painted with the part's
+// Focused state.
 class Splitter : public Widget {
 public:
     explicit Splitter(Orientation o = Orientation::Horizontal) : orientation_(o) {}

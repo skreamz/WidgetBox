@@ -287,6 +287,19 @@ bool DockFrame::cancelPointerGesture() {
     return true;
 }
 
+void DockFrame::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!gesture_ || gesture_->type != type || gesture_->id != pointerId) return;
+    // Runs inside pushModal, setVisible or moveTo: nothing is removed here (the overlay goes at
+    // its afterLayout) and no user code runs (the layout records the rect at afterLayout).
+    gesture_.reset();
+    movedSpot_.reset();
+    moveOverlayGone_.disconnect();
+    if (detail::DockDropOverlay* o = std::exchange(moveOverlay_, nullptr)) o->releaseMover();
+    hoverEdges_ = 0;
+    refreshCursor();
+    requestAfterLayout();  // the clamp and frameRectChanged
+}
+
 void DockFrame::endGesture(bool restore) {
     if (!gesture_) return;
     if (restore) place(gesture_->startRect);
@@ -411,7 +424,11 @@ bool DockSpace::dockFrameAt(DockFrame& f, const DockDropSpot& spot) {
     if (const DockNode* s = firstStack(layout_.floats[i].root)) current = s->current;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    std::vector<std::string> ids;
+    panelsIn(layout_.floats[i].root, ids);
+    const DockNodeId maxStack = maximizedStack();
     if (!dockFloatAt(layout_, i, spot.target, spot.side, spot.fraction)) return false;
+    unmaximizeFor(ids, maxStack);
     if (const auto loc = findDockPanel(layout_, current); loc && panel(current)) {
         activeStack_ = loc->stack;
         activeId_ = current;
@@ -520,6 +537,7 @@ bool DockSpace::dockBack(DockPanel& p) {
     const auto loc = findDockPanel(layout_, p.id());
     if (!loc || loc->floatIndex < 0) return false;
     const std::string id = p.id();
+    const DockNodeId maxStack = maximizedStack();
     bool done = false;
     if (const auto it = docked_.find(id); it != docked_.end()) {
         const Place& pl = it->second;
@@ -535,6 +553,7 @@ bool DockSpace::dockBack(DockPanel& p) {
         done = dockPanelAt(layout_, id, s ? s->id : layout_.main.id, DockSide::Center);
     }
     if (!done) return false;
+    unmaximizeFor({id}, maxStack);
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     if (const auto nl = findDockPanel(layout_, id)) {

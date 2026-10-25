@@ -113,7 +113,8 @@ public:
     Rect tabRect(std::size_t index) const;
     // The tab under a window point inside the strip, if any.
     std::optional<std::size_t> tabAt(Vec2 windowPoint) const;
-    // Where a tab dropped at windowPoint would go: the number of tabs whose midpoint lies left of it.
+    // Where a tab dropped at windowPoint would go: the number of tabs whose midpoint lies left
+    // of it.
     std::size_t insertionIndexAt(Vec2 windowPoint) const;
     // The part of the bar the tabs show in (the bounds less the overflow chevron).
     Rect stripRect() const;
@@ -191,7 +192,8 @@ private:
         bool decided = false;      // touch: past the slop (long press, swipe) already judged
         bool outAsked = false;     // dragStarting already emitted for this press
         float scroll0 = 0;         // the strip's scroll at the press (or the swipe's start)
-        float dx = 0;              // the reorder's travel (pointer x plus the scroll since the press)
+        float dx = 0;              // the reorder's travel (pointer x plus the scroll since
+                                   // the press)
         std::size_t slot = 0;      // where the dragged tab would land
         float lastX = 0;           // the pointer's last x (the auto-scroll's point)
     };
@@ -289,7 +291,9 @@ private:
 // The view owns its bar's tabs: change pages through addPage, adoptPage, movePage, setPageInfo,
 // setCurrent and Widget::remove or moveTo of a page, never by adding, removing or moving the
 // bar's tabs directly (bar().moveTab, addTab, removeTab), which would put the tabs and the pages
-// out of step. Removing or moving the bar itself leaves the view without tabs.
+// out of step. Removing or moving the bar itself leaves the view without tabs: bar() then returns
+// a hidden, empty TabBar outside the tree (it shows nothing and gets no events), current() is
+// nullopt and the page calls change no tabs.
 class TabView : public Widget {
 public:
     TabView();
@@ -305,7 +309,9 @@ public:
     // keeps its address, children and state). False, changing nothing, when moveTo refuses, when
     // `page` is the bar or already a page of this view; moveTo's exceptions propagate.
     bool adoptPage(Widget& page, TabInfo info, std::size_t index = npos);
-    Widget* page(std::size_t index) const { return index < pages_.size() ? pages_[index] : nullptr; }
+    Widget* page(std::size_t index) const {
+        return index < pages_.size() ? pages_[index] : nullptr;
+    }
     std::size_t pageCount() const { return pages_.size(); }
     // npos when `w` is not a page of this view.
     std::size_t indexOfPage(const Widget& w) const;
@@ -316,8 +322,9 @@ public:
     // Moves page `from` (and its tab) to index `to` (clamped); the current page stays current.
     // Emits nothing (TabBar::moveTab's counterpart).
     void movePage(std::size_t from, std::size_t to);
-    TabBar& bar() { return *bar_; }
-    const TabBar& bar() const { return *bar_; }
+    // The bar (see above for a view whose bar was removed or moved).
+    TabBar& bar() { return bar_ ? *bar_ : spareBar(); }
+    const TabBar& bar() const { return bar_ ? *bar_ : spareBar(); }
 
     // Widget::setTooltip, returning this type for fluent chains.
     TabView& setTooltip(std::string text) {
@@ -355,7 +362,11 @@ private:
     // A user switch to page `index`: shows it, emits currentChanged. fromBar: a bar gesture.
     void userSwitch(std::size_t index, bool fromBar);
 
+    // The hidden, empty bar bar() returns once bar_ is gone (created then).
+    TabBar& spareBar() const;
+
     TabBar* bar_ = nullptr;
+    mutable std::unique_ptr<TabBar> spare_;
     std::vector<Widget*> pages_;
     bool emitPending_ = false;
 };

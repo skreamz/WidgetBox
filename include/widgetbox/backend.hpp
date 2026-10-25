@@ -80,7 +80,9 @@ public:
     // NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW (the diagonal
     // resize cursors of a DockFrame's corners) were appended in Layer 2c-1: exhaustive switches
     // on Cursor must handle them.
-    enum class Cursor { Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW };
+    enum class Cursor {
+        Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW
+    };
 
     virtual ~PlatformBackend() = default;
     virtual bool supportsMultipleWindows() const = 0;

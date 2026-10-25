@@ -693,3 +693,69 @@ TEST_CASE("a tab dropped on its own slot changes nothing and emits no layoutChan
         f.ctx.update(1);  // the next press is no double click
     }
 }
+
+TEST_CASE("a dock drop while a panel is maximised shows where the panel lands") {
+    Fixture f;
+    // Console tabbed with scene, inspector to the right, scene maximised.
+    REQUIRE(f.space.dockPanel(f.console, f.scene, DockSide::Center));
+    f.ctx.update(0);
+    f.space.setMaximized(&f.scene);
+    f.ctx.update(0);
+    REQUIRE(f.space.maximized() == &f.scene);
+    int changes = 0;
+    f.space.onLayoutChanged([&] { ++changes; });
+    std::optional<Vec2> at;
+    SUBCASE("the area edge's zone") { at = Vec2{8, 200}; }
+    SUBCASE("the area edge's marker") { at = Vec2{DockSpace::kMarkerGap + 4, 350}; }
+    SUBCASE("a side marker of the maximised stack") {
+        const Vec2 c = centre(content(stackOf(f.scene)));
+        at = Vec2{c.x - (DockSpace::kMarkerSize + DockSpace::kMarkerGap), c.y};
+    }
+    REQUIRE(at);
+    f.startDrag(f.console);
+    const auto spot = f.space.dropSpotAt(*at, f.data({"console"}));
+    REQUIRE(spot);
+    CHECK(spot->side == DockSide::Left);
+    f.dropAt(*at);
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.space.maximized() == nullptr);
+    CHECK(f.space.dockLayout().maximized.empty());
+    DockStack& cs = stackOf(f.console);
+    CHECK(cs.visible());
+    CHECK(f.console.visibleBounds().w > 0);
+    CHECK(f.inspector.visibleBounds().w > 0);
+    CHECK(changes == 1);
+}
+
+TEST_CASE("a tab reordered in the maximised stack keeps the maximise") {
+    Fixture f;
+    REQUIRE(f.space.dockPanel(f.console, f.scene, DockSide::Center));
+    f.ctx.update(0);
+    f.space.setMaximized(&f.scene);
+    f.ctx.update(0);
+    DockStack& s = stackOf(f.scene);
+    REQUIRE(s.indexOfPage(f.console) == 1);
+    f.startDrag(f.console);
+    const Rect bar = s.bar().bounds();
+    f.dropAt({s.bar().tabRect(0).x + 4, bar.y + bar.h * 0.5f});
+    f.ctx.update(0);
+    CHECK(stackOf(f.scene).indexOfPage(f.console) == 0);
+    CHECK(f.space.maximized() == &f.scene);
+}
+
+TEST_CASE("docking a panel beside or at the edge while one is maximised shows it") {
+    Fixture f;
+    REQUIRE(f.space.dockPanel(f.console, f.scene, DockSide::Center));
+    f.ctx.update(0);
+    f.space.setMaximized(&f.scene);
+    f.ctx.update(0);
+    int changes = 0;
+    f.space.onLayoutChanged([&] { ++changes; });
+    SUBCASE("dockPanel to a side") { REQUIRE(f.space.dockPanel(f.console, f.scene, DockSide::Bottom)); }
+    SUBCASE("dockPanelAtEdge") { REQUIRE(f.space.dockPanelAtEdge(f.console, DockSide::Top)); }
+    f.ctx.update(0);
+    CHECK(f.space.maximized() == nullptr);
+    CHECK(f.console.visibleBounds().w > 0);
+    CHECK(changes == 1);
+}

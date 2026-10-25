@@ -796,3 +796,27 @@ TEST_CASE("the hover follows the pointer after a press released over another tab
     up(f.ctx, f.win, c1);
     CHECK(f.bar.tooltip() == "second");
 }
+
+TEST_CASE("a TabView whose bar was removed or moved has no tabs and bar() stays usable") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    wb::Column& col = win.root().add<wb::Column>();
+    auto& view = col.add<wb::TabView>();
+    view.addPage<wb::Label>({.text = "One"}, "one");
+    view.addPage<wb::Label>({.text = "Two"}, "two");
+    ctx.update(0);
+    REQUIRE(view.bar().count() == 2);
+    SUBCASE("removed") { view.bar().remove(); }
+    SUBCASE("moved") { REQUIRE(view.bar().moveTo(col)); }
+    ctx.update(0);
+    const wb::TabBar& bar = view.bar();
+    CHECK(bar.count() == 0);
+    CHECK_FALSE(bar.visible());
+    CHECK(bar.parent() == nullptr);
+    CHECK_FALSE(view.current());
+    view.setCurrent(1);
+    view.setPageInfo(0, {.text = "x"});
+    view.movePage(0, 1);
+    CHECK(view.bar().count() == 0);
+    ctx.update(0);
+}

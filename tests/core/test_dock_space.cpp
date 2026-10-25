@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -694,4 +695,121 @@ TEST_CASE("a blur handler that changes the layout during a rebuild is applied sa
     }
     CHECK_FALSE(once);  // the handler ran
     CHECK(consistent(f.space));
+}
+
+TEST_CASE("closing the focused panel moves focus to its stack's new current panel") {
+    Fixture f;
+    DockPanel& scene = f.space.addPanel("scene", "Scene");
+    DockPanel& console = f.space.addPanel("console", "Console", {"scene", DockSide::Center});
+    DockPanel& inspector = f.space.addPanel("inspector", "Inspector", {"scene", DockSide::Right});
+    auto& sceneField = scene.add<wb::TextField>();
+    auto& consoleField = console.add<wb::TextField>();
+    inspector.add<wb::TextField>();
+    f.ctx.update(0);
+    console.activate();
+    f.ctx.update(0);
+    REQUIRE(consoleField.hasFocus());
+    f.actives.clear();
+    SUBCASE("closePanel") { REQUIRE(f.space.closePanel(console)); }
+    SUBCASE("the tab's close request") {
+        DockStack* s = stackOfPanel(console);
+        REQUIRE(s);
+        s->bar().closeRequested.emit(s->indexOfPage(console));
+    }
+    f.ctx.update(0);
+    REQUIRE_FALSE(console.isOpen());
+    CHECK(sceneField.hasFocus());
+    CHECK(f.space.activePanel() == &scene);
+    for (DockPanel* p : f.actives) CHECK(p != nullptr);
+}
+
+TEST_CASE("closing the focused panel alone in its stack focuses the panel of a shown stack") {
+    Fixture f;
+    DockPanel& scene = f.space.addPanel("scene", "Scene");
+    DockPanel& console = f.space.addPanel("console", "Console", {"scene", DockSide::Bottom});
+    auto& sceneField = scene.add<wb::TextField>();
+    auto& consoleField = console.add<wb::TextField>();
+    f.ctx.update(0);
+    console.activate();
+    f.ctx.update(0);
+    REQUIRE(consoleField.hasFocus());
+    f.actives.clear();
+    REQUIRE(console.close());
+    f.ctx.update(0);
+    CHECK(sceneField.hasFocus());
+    CHECK(f.space.activePanel() == &scene);
+    for (DockPanel* p : f.actives) CHECK(p != nullptr);
+    CHECK(stackOfPanel(scene)->bar().tag() == "active");
+}
+
+TEST_CASE("maximising another panel while focus is in a hidden panel focuses the maximised one") {
+    Fixture f;
+    DockPanel& scene = f.space.addPanel("scene", "Scene");
+    DockPanel& console = f.space.addPanel("console", "Console", {"scene", DockSide::Bottom});
+    auto& sceneField = scene.add<wb::TextField>();
+    auto& consoleField = console.add<wb::TextField>();
+    f.ctx.update(0);
+    console.activate();
+    f.ctx.update(0);
+    REQUIRE(consoleField.hasFocus());
+    f.actives.clear();
+    f.space.setMaximized(&scene);
+    f.ctx.update(0);
+    CHECK(sceneField.hasFocus());
+    CHECK(f.space.activePanel() == &scene);
+    for (DockPanel* p : f.actives) CHECK(p != nullptr);
+    CHECK(stackOfPanel(scene)->bar().tag() == "active");
+    // Restoring keeps focus where it is.
+    f.space.setMaximized(nullptr);
+    f.ctx.update(0);
+    CHECK(sceneField.hasFocus());
+    CHECK(f.space.activePanel() == &scene);
+}
+
+TEST_CASE("the active panel is never null while a shown panel exists") {
+    Fixture f;
+    DockPanel& scene = f.space.addPanel("scene", "Scene");
+    DockPanel& console = f.space.addPanel("console", "Console", {"scene", DockSide::Bottom});
+    f.ctx.update(0);
+    console.activate();  // nothing focusable inside: the stack is active all the same
+    f.ctx.update(0);
+    REQUIRE(f.space.activePanel() == &console);
+    f.actives.clear();
+    SUBCASE("closing it") { REQUIRE(console.close()); }
+    SUBCASE("maximising another") { f.space.setMaximized(&scene); }
+    f.ctx.update(0);
+    CHECK(f.space.activePanel() == &scene);
+    for (DockPanel* p : f.actives) CHECK(p != nullptr);
+}
+
+TEST_CASE("a DockStack whose bar was removed keeps its DockSpace working") {
+    Fixture f;
+    DockPanel& a = f.space.addPanel("a", "A");
+    DockPanel& b = f.space.addPanel("b", "B", {"a", DockSide::Right});
+    f.ctx.update(0);
+    DockStack* s = stackOfPanel(a);
+    REQUIRE(s);
+    s->bar().remove();
+    f.ctx.update(0);
+    CHECK(s->bar().count() == 0);
+    CHECK_FALSE(s->bar().visible());
+    REQUIRE(f.space.dockPanel(b, a, DockSide::Bottom));
+    f.ctx.update(0);
+    CHECK(f.space.saveLayout().find("b") != std::string::npos);
+    f.space.setMaximized(&b);
+    f.ctx.update(0);
+    f.space.setMaximized(nullptr);
+    f.ctx.update(0);
+}
+
+TEST_CASE("every dock widget's setTooltip returns its own type") {
+    static_assert(std::is_same_v<decltype(std::declval<wb::DockArea&>().setTooltip("")), wb::DockArea&>);
+    static_assert(std::is_same_v<decltype(std::declval<DockSpace&>().setTooltip("")), DockSpace&>);
+    static_assert(std::is_same_v<decltype(std::declval<DockStack&>().setTooltip("")), DockStack&>);
+    static_assert(std::is_same_v<decltype(std::declval<DockPanel&>().setTooltip("")), DockPanel&>);
+    static_assert(std::is_same_v<decltype(std::declval<wb::DockFrame&>().setTooltip("")), wb::DockFrame&>);
+    Fixture f;
+    wb::DockArea& area = f.space;
+    CHECK(area.setTooltip("Tools").stacks().size() == 1);
+    CHECK(f.space.tooltip() == "Tools");
 }

@@ -104,7 +104,8 @@ std::string serializeDockLayout(const DockLayout& layout);
 // `errors` with its line (at most 100 errors and 100 warnings per parse, capped apart, so a
 // refused parse always reports an error). The result has fresh node ids and is
 // normalised.
-std::optional<DockLayout> parseDockLayout(std::string_view text, std::vector<DockParseError>* errors = nullptr);
+std::optional<DockLayout> parseDockLayout(std::string_view text,
+                                          std::vector<DockParseError>* errors = nullptr);
 
 // Normalises in place: empty stacks are removed (the main root may stay an empty stack), splits
 // with no children are removed and those with one are replaced by it, a split child with its
@@ -146,16 +147,16 @@ bool removeDockPanel(DockLayout& layout, std::string_view id);
 // first taken out of wherever they are (trees or `closed`); an id not yet in the layout is
 // added. Refused: no ids, an empty or repeated id, an unknown target, Center on a split, a target
 // (stack or split) holding only moved panels (its own stack), a result deeper than kMaxDockDepth.
-bool dockPanelsAt(DockLayout& layout, std::span<const std::string> ids, DockNodeId target, DockSide side,
-                  std::size_t tabIndex = static_cast<std::size_t>(-1), float fraction = 0.5f,
-                  std::string_view current = {});
+bool dockPanelsAt(DockLayout& layout, std::span<const std::string> ids, DockNodeId target,
+                  DockSide side, std::size_t tabIndex = static_cast<std::size_t>(-1),
+                  float fraction = 0.5f, std::string_view current = {});
 bool dockPanelAt(DockLayout& layout, std::string_view id, DockNodeId target, DockSide side,
                  std::size_t tabIndex = static_cast<std::size_t>(-1), float fraction = 0.5f);
 
 // Moves the panels into one stack in a new float (the front one) at `rect`. Refused: no ids, an
 // empty or repeated id.
-bool floatDockPanels(DockLayout& layout, std::span<const std::string> ids, Rect rect, bool osWindow = false,
-                     std::string_view current = {});
+bool floatDockPanels(DockLayout& layout, std::span<const std::string> ids, Rect rect,
+                     bool osWindow = false, std::string_view current = {});
 bool floatDockPanel(DockLayout& layout, std::string_view id, Rect rect, bool osWindow = false);
 
 // Docks float `floatIndex` at `target` and removes it: Center merges every panel of the float

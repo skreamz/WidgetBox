@@ -8,6 +8,7 @@
 #include "dock_detail.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/dock.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
@@ -981,4 +982,84 @@ TEST_CASE("a shrinking or inset window clamps frames on every side") {
     CHECK(br.frameRect() == Rect{800 - DockFrame::kKeepVisible, 500 - DockFrame::kKeepVisible, 320, 240});
     CHECK(tl.bounds() == tl.frameRect());
     CHECK(br.bounds() == br.frameRect());
+}
+
+TEST_CASE("a frame dropped on a marker while a panel is maximised shows where it lands") {
+    Fixture f;
+    DockFrame& fr = f.floatAt(f.console, {650, 450, 300, 200});
+    f.space.setMaximized(&f.scene);
+    f.ctx.update(0);
+    REQUIRE(f.space.maximized() == &f.scene);
+    f.changes = 0;
+    DockStack& scene = stackOf(f.scene);
+    const Vec2 c = centre(content(scene));
+    const float step = DockSpace::kMarkerSize + DockSpace::kMarkerGap;
+    std::optional<Vec2> at;
+    SUBCASE("a side marker of the maximised stack") { at = Vec2{c.x - step, c.y}; }
+    SUBCASE("the area edge's marker") { at = Vec2{DockSpace::kMarkerGap + 4, c.y}; }
+    REQUIRE(at);
+    const Vec2 p = stripPoint(stackOf(f.console));
+    f.ptr(PointerAction::Down, p);
+    f.ptr(PointerAction::Move, *at);
+    auto* o = dropOverlay(f.win);
+    REQUIRE(o != nullptr);
+    REQUIRE(o->hot());
+    CHECK(overlayIndex(f.win, *o) > overlayIndex(f.win, fr));
+    f.ptr(PointerAction::Up, *at);
+    f.ctx.update(0);
+    CHECK_FALSE(f.console.isFloating());
+    CHECK(f.space.maximized() == nullptr);
+    CHECK(f.space.dockLayout().maximized.empty());
+    CHECK(f.console.visibleBounds().w > 0);
+    CHECK(f.inspector.visibleBounds().w > 0);
+    CHECK(f.changes == 1);
+}
+
+TEST_CASE("a dialog opening during a frame move or resize ends the gesture") {
+    Fixture f;
+    DockFrame& fr = f.floatAt(f.console, {300, 200, 320, 240});
+    f.changes = 0;
+    Vec2 p{};
+    bool isMove = false;
+    SUBCASE("a move") {
+        p = stripPoint(stackOf(f.console));
+        isMove = true;
+    }
+    SUBCASE("a resize") { p = {300 + 320 - 2, 200 + 120}; }
+    f.ptr(PointerAction::Down, p);
+    f.ptr(PointerAction::Move, {p.x + 40, p.y + 40});
+    const Rect moved = fr.frameRect();
+    REQUIRE(moved != Rect{300, 200, 320, 240});
+    if (isMove) REQUIRE(dropOverlay(f.win) != nullptr);
+    wb::Dialog& d = f.win.overlay().add<wb::Dialog>("Prompt");
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    d.open();
+    f.ctx.update(0);
+    // No lingering move overlay, the frame keeps where it was dragged, and the layout says so.
+    CHECK(dropOverlay(f.win) == nullptr);
+    CHECK(fr.frameRect() == moved);
+    CHECK(f.space.dockLayout().floats[0].rect == fr.frameRect());
+    const auto saved = wb::parseDockLayout(f.space.saveLayout());
+    REQUIRE(saved);
+    REQUIRE(saved->floats.size() == 1);
+    CHECK(saved->floats[0].rect == fr.frameRect());
+    CHECK(f.changes == 1);
+    CHECK(fr.cursor() == Cursor::Arrow);
+    d.accept();
+    f.ctx.update(0);
+    // A move without a press afterwards does not move the frame.
+    const Vec2 inside = centre(content(stackOf(f.console)));
+    f.ptr(PointerAction::Move, inside);
+    f.ptr(PointerAction::Move, {inside.x + 30, inside.y + 30});
+    CHECK(fr.frameRect() == moved);
+    f.ptr(PointerAction::Up, {inside.x + 30, inside.y + 30});
+    CHECK(fr.frameRect() == moved);
+    // A new press on the strip moves it again.
+    f.ctx.update(1);
+    const Vec2 q = stripPoint(stackOf(f.console));
+    f.ptr(PointerAction::Down, q);
+    f.ptr(PointerAction::Move, {q.x - 20, q.y});
+    f.ptr(PointerAction::Up, {q.x - 20, q.y});
+    CHECK(fr.frameRect().x == doctest::Approx(moved.x - 20));
+    CHECK(f.space.dockLayout().floats[0].rect == fr.frameRect());
 }
