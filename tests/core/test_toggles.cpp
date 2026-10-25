@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -387,4 +389,65 @@ TEST_CASE("a radio arrow whose target refuses focus checks nothing and is not us
     CHECK(g.a.checked());
     CHECK_FALSE(g.b.checked());
     CHECK(bound == 1);  // not used: spatial navigation found nothing, so the binding fired
+}
+
+TEST_CASE("an indeterminate checkbox draws the mixed part and a click checks it") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& cb = w.root().add<wb::Row>().add<PartCheckbox>("Mixed");
+    std::vector<bool> seen;
+    cb.onToggle([&](bool v) { seen.push_back(v); });
+    CHECK(!cb.indeterminate());
+    CHECK(&cb.setIndeterminate(true) == &cb);
+    CHECK(cb.indeterminate());
+    CHECK(!cb.checked());
+    ctx.update(1.f);
+    const auto& p = cb.theme().tokens().palette;
+    CHECK(cb.partStyle(1).background == p.primary);
+    CHECK(cb.partStyle(1).foreground == p.onPrimary);
+    // The mixed part's background fills the 16 x 16 box and an 8 x 2 dash in its foreground is
+    // centred in it.
+    const wb::DrawList& dl = ctx.paintWindow(w);
+    const std::uint32_t bg = p.primary.packABGR(), fg = p.onPrimary.packABGR();
+    float bx0 = 1e9f, bx1 = -1e9f, fx0 = 1e9f, fx1 = -1e9f, fy0 = 1e9f, fy1 = -1e9f;
+    for (const auto& v : dl.vertices) {
+        if (v.color == bg) { bx0 = std::min(bx0, v.pos.x); bx1 = std::max(bx1, v.pos.x); }
+        if (v.color == fg) {
+            fx0 = std::min(fx0, v.pos.x); fx1 = std::max(fx1, v.pos.x);
+            fy0 = std::min(fy0, v.pos.y); fy1 = std::max(fy1, v.pos.y);
+        }
+    }
+    const float s = ctx.userScale() * w.dpiScale();
+    const wb::Rect content = cb.bounds().inset(cb.style().padding);
+    CHECK(bx1 - bx0 == doctest::Approx(16 * s).epsilon(0.1));  // inside the anti-aliasing fringe
+    CHECK(fx1 - fx0 == doctest::Approx(8 * s).epsilon(0.05));
+    CHECK(fy1 - fy0 == doctest::Approx(2 * s).epsilon(0.05));
+    CHECK((fx0 + fx1) * 0.5f == doctest::Approx((content.x + 8) * s).epsilon(0.01));
+    CHECK((fy0 + fy1) * 0.5f == doctest::Approx((content.y + content.h * 0.5f) * s).epsilon(0.01));
+    click(ctx, w, centre(cb));
+    CHECK(!cb.indeterminate());
+    CHECK(cb.checked());
+    CHECK(seen == std::vector<bool>{true});
+    // An indeterminate box that was checked also checks (it does not flip to unchecked).
+    cb.setIndeterminate(true);
+    click(ctx, w, centre(cb));
+    CHECK(!cb.indeterminate());
+    CHECK(cb.checked());
+    CHECK(seen == std::vector<bool>{true, true});
+}
+
+TEST_CASE("setChecked clears indeterminate") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& cb = w.root().add<wb::Row>().add<wb::Checkbox>("Mixed");
+    int signals = 0;
+    cb.onToggle([&](bool) { ++signals; });
+    cb.setIndeterminate(true);
+    cb.setChecked(false);
+    CHECK(!cb.indeterminate());
+    CHECK(!cb.checked());
+    cb.setIndeterminate(true);
+    cb.setChecked(true);
+    CHECK(!cb.indeterminate());
+    CHECK(cb.checked());
+    CHECK(signals == 0);
+    ctx.update(0);
 }

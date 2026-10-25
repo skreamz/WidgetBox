@@ -17,6 +17,7 @@ namespace wb {
 namespace {
 
 constexpr float kCaretWidth = 1;  // layout units (at least 1 px when painted)
+constexpr std::string_view kBullet = "\u2022";  // a password field's mask, one per caret stop
 constexpr std::array<std::string_view, 2> kParts{"selection", "placeholder"};
 
 // CR, LF and tab become spaces, the other control characters (Cc: U+0000..U+001F and
@@ -90,6 +91,17 @@ TextField& TextField::setText(std::string text) {
     return *this;
 }
 
+TextField& TextField::setPassword(bool on) {
+    if (on == password_) return *this;
+    password_ = on;
+    // The stops keep their bytes (they come from the real text); only their x change.
+    cache_.valid = false;
+    displayCache_.valid = false;
+    ensureCaretVisible();
+    invalidatePaint();
+    return *this;
+}
+
 TextField& TextField::setPlaceholder(std::string text) {
     placeholder_ = std::move(text);
     invalidatePaint();
@@ -126,6 +138,26 @@ float TextField::lineHeight() const {
     return ctx->fonts().metrics(detail::fontFamilyOf(*this), style().fontSize, scale()).lineHeight;
 }
 
+Rect TextField::contentBox() const { return bounds().inset(style().padding).inset(reservedInsets()); }
+
+void TextField::computeStops(std::vector<CaretStop>& out, std::string_view shown) const {
+    Context* ctx = context();
+    const std::string_view family = detail::fontFamilyOf(*this);
+    const float size = style().fontSize, sc = scale();
+    out = ctx ? ctx->fonts().caretStops(shown, family, size, sc) : codePointStops(shown);
+    // A provider that breaks the contract (no stop at 0 or at the end) falls back to code points.
+    if (out.empty() || out.front().byte != 0 || out.back().byte != shown.size()) out = codePointStops(shown);
+    if (!password_) return;
+    // One bullet per cluster: stop i of the text is at the x of the masked string's stop before
+    // bullet i (its byte kBullet.size() * i).
+    std::string masked;
+    masked.reserve(kBullet.size() * (out.size() - 1));
+    for (std::size_t i = 1; i < out.size(); ++i) masked += kBullet;
+    std::vector<CaretStop> ms = ctx ? ctx->fonts().caretStops(masked, family, size, sc) : codePointStops(masked);
+    if (ms.empty() || ms.front().byte != 0 || ms.back().byte != masked.size()) ms = codePointStops(masked);
+    for (std::size_t i = 0; i < out.size(); ++i) out[i].x = xAtOrBefore(ms, kBullet.size() * i);
+}
+
 const std::vector<CaretStop>& TextField::stops() const {
     Context* ctx = context();
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
@@ -133,17 +165,15 @@ const std::vector<CaretStop>& TextField::stops() const {
     const float size = style().fontSize, sc = scale();
     StopCache& c = cache_;
     if (c.valid && c.provider == provider && c.textRevision == textRevision_ && c.family == family &&
-        c.size == size && c.scale == sc)
+        c.size == size && c.scale == sc && c.password == password_)
         return c.stops;
-    c.stops = ctx ? ctx->fonts().caretStops(text_, family, size, sc) : codePointStops(text_);
-    // A provider that breaks the contract (no stop at 0 or at the end) falls back to code points.
-    if (c.stops.empty() || c.stops.front().byte != 0 || c.stops.back().byte != text_.size())
-        c.stops = codePointStops(text_);
+    computeStops(c.stops, text_);
     c.provider = provider;
     c.textRevision = textRevision_;
     c.family.assign(family);
     c.size = size;
     c.scale = sc;
+    c.password = password_;
     c.valid = true;
     return c.stops;
 }
@@ -166,18 +196,26 @@ const std::vector<CaretStop>& TextField::displayStops() const {
     std::string shown = displayText();
     DisplayCache& c = displayCache_;
     if (c.valid && c.provider == provider && c.text == shown && c.family == family && c.size == size &&
-        c.scale == sc)
+        c.scale == sc && c.password == password_)
         return c.stops;
-    c.stops = ctx ? ctx->fonts().caretStops(shown, family, size, sc) : codePointStops(shown);
-    if (c.stops.empty() || c.stops.front().byte != 0 || c.stops.back().byte != shown.size())
-        c.stops = codePointStops(shown);
+    computeStops(c.stops, shown);
     c.provider = provider;
     c.text = std::move(shown);
     c.family.assign(family);
     c.size = size;
     c.scale = sc;
+    c.password = password_;
     c.valid = true;
     return c.stops;
+}
+
+std::string TextField::paintedText() const {
+    if (!password_) return displayText();
+    std::string out;
+    const std::size_t n = displayStops().size() - 1;
+    out.reserve(kBullet.size() * n);
+    for (std::size_t i = 0; i < n; ++i) out += kBullet;
+    return out;
 }
 
 float TextField::caretDisplayX() const {
@@ -235,6 +273,7 @@ std::size_t TextField::stopAtX(float x) const {
 }
 
 std::size_t TextField::wordLeft(std::size_t byte) const {
+    if (password_) return 0;  // the words stay hidden
     const auto& s = stops();
     auto cls = [&](std::size_t i) {
         std::size_t at = s[i].byte;
@@ -250,6 +289,7 @@ std::size_t TextField::wordLeft(std::size_t byte) const {
 }
 
 std::size_t TextField::wordRight(std::size_t byte) const {
+    if (password_) return text_.size();
     const auto& s = stops();
     auto cls = [&](std::size_t i) {
         std::size_t at = s[i].byte;
@@ -267,6 +307,10 @@ std::size_t TextField::wordRight(std::size_t byte) const {
 
 // The run of one class around the cluster after `byte` (the one before it at the end).
 void TextField::selectWordAt(std::size_t byte) {
+    if (password_) {  // the words stay hidden: a double click selects all
+        selectAll();
+        return;
+    }
     const auto& s = stops();
     if (s.size() < 2) {
         setSelection(0, 0);
@@ -306,7 +350,8 @@ std::optional<TextInputArea> TextField::textInputArea() const {
 
 Size TextField::measure(Size) {
     const Insets pad = style().padding;
-    return {kMinContentWidth + pad.left + pad.right, lineHeight() + pad.top + pad.bottom};
+    const Insets r = reservedInsets();
+    return {kMinContentWidth + pad.left + pad.right + r.left + r.right, lineHeight() + pad.top + pad.bottom};
 }
 
 void TextField::arrange(Rect r) {
@@ -378,7 +423,7 @@ void TextField::redo() {
 }
 
 void TextField::copy() {
-    if (anchor_ == caret_) return;
+    if (anchor_ == caret_ || password_) return;
     if (Context* c = context(); c && c->platform()) c->platform()->setClipboardText(selectedText());
 }
 
@@ -554,8 +599,9 @@ bool TextField::handleKey(const KeyEvent& k) {
         if (shortcut) copy();
         return true;
     case Key::X:
-        // Without a platform there is no clipboard: cutting would only delete.
-        if (shortcut && selection && context() && context()->platform()) {
+        // Without a platform there is no clipboard: cutting would only delete. A password field
+        // copies nothing, so it cuts nothing.
+        if (shortcut && selection && !password_ && context() && context()->platform()) {
             copy();
             replaceSelection({}, EditKind::Other);
         }
@@ -671,7 +717,7 @@ void TextField::paintContent(Painter& p) {
         const Color sel = partStyle(0).background;
         if (sel.a > 0) p.fillRect({origin.x + std::min(x0, x1), origin.y, std::abs(x1 - x0), lh}, sel);
     }
-    const std::string display = displayText();
+    const std::string display = paintedText();
     const bool empty = display.empty();
     const std::string& shown = empty ? placeholder_ : display;
     const Color col = empty ? partStyle(1).foreground : style().foreground;

@@ -124,7 +124,7 @@ const Triples kBuiltinTriples = {
     {"Button", "", ""}, {"Button", "primary", ""}, {"Button", "danger", ""},
     {"Panel", "", ""}, {"Panel", "frame", ""},
     {"Label", "", ""},
-    {"Checkbox", "", ""}, {"Checkbox", "", "indicator"},
+    {"Checkbox", "", ""}, {"Checkbox", "", "indicator"}, {"Checkbox", "", "mixed"},
     {"Radio", "", ""}, {"Radio", "", "indicator"},
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
     {"ProgressBar", "", ""}, {"ProgressBar", "", "fill"},

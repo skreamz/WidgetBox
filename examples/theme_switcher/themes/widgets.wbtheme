@@ -44,6 +44,10 @@ Checkbox::indicator:pressed { background: mix($press-tint, $press-amount) }
 // Disabled: no hover border, and a checked box drops the primary fill.
 Checkbox::indicator:disabled { border-color: $border }
 Checkbox::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
+// An indeterminate Checkbox's box: the primary fill with an on-primary dash.
+Checkbox::mixed {
+  background: $primary; color: $on-primary; border-color: $primary; border-width: 1; radius: $radius-sm;
+}
 
 Radio { background: transparent; color: $text; radius: $radius-sm; padding: 2 0 }
 Radio:disabled { color: $text-muted }

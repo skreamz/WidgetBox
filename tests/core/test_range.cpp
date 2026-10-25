@@ -1,7 +1,11 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "test_support.hpp"
@@ -278,4 +282,174 @@ TEST_CASE("Slider inkBounds covers the thumb shadow") {
     CHECK(ink.x == doctest::Approx(b.x - 4.5f));
     CHECK(ink.x + ink.w == doctest::Approx(b.x + b.w + 4.5f));
     CHECK(ink.y + ink.h == doctest::Approx(b.y + b.h * 0.5f + 8 + 1 + 4.5f));
+}
+
+namespace {
+// A Row that records the keys bubbling to it and consumes none.
+struct KeySinkRow : wb::Row {
+    std::vector<wb::Key> keys;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down) keys.push_back(k->key);
+        return false;
+    }
+};
+
+struct SliderOnly : wb::Slider {
+    using wb::Slider::Slider;
+    void paint(wb::Painter& p) override { paintContent(p); }  // no focus ring
+};
+}  // namespace
+
+TEST_CASE("an indeterminate progress bar sweeps and stops its timer when hidden") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& panel = w.root().add<wb::Column>();
+    auto& b = panel.add<BarOnly>();
+    b.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(!b.indeterminate());
+    CHECK(!ctx.timeUntilNextTimer());
+    CHECK(wb::ProgressBar::kSweepSeconds == 1.2);
+    CHECK(&b.setIndeterminate(true) == &b);
+    CHECK(b.indeterminate());
+    REQUIRE(ctx.timeUntilNextTimer());
+    CHECK(*ctx.timeUntilNextTimer() == doctest::Approx(1.0 / 60));
+    // The fill's left and right edges (the value is ignored while indeterminate).
+    auto fillSpan = [&] {
+        const auto dl = ctx.paintWindow(w);
+        float lo = 1e9f, hi = -1e9f;
+        for (const auto& v : dl.vertices) { lo = std::min(lo, v.pos.x); hi = std::max(hi, v.pos.x); }
+        return std::pair{lo, hi};
+    };
+    ctx.update(0.3);
+    const auto a = fillSpan();
+    ctx.update(0.3);
+    const auto c = fillSpan();
+    CHECK(a.first != doctest::Approx(c.first));
+    // At most 0.3 of the track's 160 wide, inside the track (give or take the 1-unit
+    // anti-aliasing fringe of the rounded fill).
+    CHECK(c.second - c.first <= 48 + 1.1f);
+    CHECK(c.first >= b.bounds().x - 0.6f);
+    CHECK(c.second <= b.bounds().x + b.bounds().w + 0.6f);
+    REQUIRE(ctx.timeUntilNextTimer());  // it keeps repeating
+    // Hidden (here through its parent): the timer stops at its next tick and stays stopped.
+    panel.setVisible(false);
+    ctx.update(0.02);
+    CHECK(!ctx.timeUntilNextTimer());
+    ctx.update(1);
+    CHECK(!ctx.timeUntilNextTimer());
+    // Shown again: the timer runs after the next update and the sweep resumes.
+    panel.setVisible(true);
+    ctx.update(0);
+    REQUIRE(ctx.timeUntilNextTimer());
+    const auto d = fillSpan();
+    ctx.update(0.3);
+    CHECK(fillSpan().first != doctest::Approx(d.first));
+    // Turning it off cancels the timer and draws the value again.
+    b.setIndeterminate(false);
+    CHECK(!ctx.timeUntilNextTimer());
+    b.setValue(0.25f);
+    const auto e = fillSpan();
+    CHECK(e.second - e.first == doctest::Approx(40).epsilon(0.05));
+    // Removal cancels it.
+    b.setIndeterminate(true);
+    REQUIRE(ctx.timeUntilNextTimer());
+    b.remove();
+    CHECK(!ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("an indeterminate progress bar hidden itself restarts when shown") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& b = w.root().add<wb::Column>().add<wb::ProgressBar>();
+    b.setIndeterminate(true);  // before the first layout
+    ctx.update(0);
+    REQUIRE(ctx.timeUntilNextTimer());
+    b.setVisible(false);
+    ctx.update(0.02);
+    CHECK(!ctx.timeUntilNextTimer());
+    b.setVisible(true);
+    ctx.update(0);
+    CHECK(ctx.timeUntilNextTimer());
+    // Made indeterminate while hidden: nothing runs until it is shown.
+    b.setIndeterminate(false);
+    b.setVisible(false);
+    b.setIndeterminate(true);
+    CHECK(!ctx.timeUntilNextTimer());
+    ctx.update(0);
+    CHECK(!ctx.timeUntilNextTimer());
+    b.setVisible(true);
+    ctx.update(0);
+    CHECK(ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("an indeterminate progress bar moved to another window keeps sweeping") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size{400, 100}});
+    auto& w2 = ctx.createWindow({.size{400, 100}});
+    auto& b = w1.root().add<wb::Column>().add<wb::ProgressBar>();
+    auto& dest = w2.root().add<wb::Column>();
+    ctx.update(0);
+    b.setIndeterminate(true);
+    REQUIRE(ctx.timeUntilNextTimer());
+    REQUIRE(b.moveTo(dest));
+    ctx.update(0.02);
+    CHECK(ctx.timeUntilNextTimer());
+    ctx.update(0.02);
+    CHECK(ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("a vertical slider measures 20 by 160 and steps with Up and Down") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 300}});
+    auto& row = w.root().add<KeySinkRow>();
+    auto& s = row.add<SliderOnly>(0, 1, 0.5f);
+    CHECK(s.orientation() == wb::Orientation::Horizontal);
+    CHECK(&s.setOrientation(wb::Orientation::Vertical) == &s);
+    CHECK(s.orientation() == wb::Orientation::Vertical);
+    s.setStep(0.1f);
+    s.layout().crossAlign = wb::Align::Start;
+    std::vector<float> seen;
+    s.onChange([&](float v) { seen.push_back(v); });
+    ctx.update(0);
+    CHECK(s.measure({400, 300}).w == doctest::Approx(20));
+    CHECK(s.measure({400, 300}).h == doctest::Approx(160));
+    CHECK(s.bounds().w == doctest::Approx(20));
+    CHECK(s.bounds().h == doctest::Approx(160));
+    s.focus();
+    REQUIRE(s.hasFocus());
+    key(ctx, w, wb::Key::Up);
+    CHECK(s.value() == doctest::Approx(0.6f));
+    key(ctx, w, wb::Key::Down);
+    CHECK(s.value() == doctest::Approx(0.5f));
+    key(ctx, w, wb::Key::Left);
+    key(ctx, w, wb::Key::Right);
+    CHECK(s.value() == doctest::Approx(0.5f));
+    CHECK(row.keys == std::vector<wb::Key>{wb::Key::Left, wb::Key::Right});
+    ctx.queueEvent(w.id(), wb::GamepadEvent{wb::GamepadButton::DPadUp, true});
+    ctx.update(0);
+    CHECK(s.value() == doctest::Approx(0.6f));
+    ctx.queueEvent(w.id(), wb::GamepadEvent{wb::GamepadButton::DPadDown, true});
+    ctx.update(0);
+    CHECK(s.value() == doctest::Approx(0.5f));
+    // The minimum is at the bottom: a press at the top sets the maximum, a drag to the bottom
+    // the minimum, and the middle is half way.
+    const float x = s.bounds().x + 10;
+    ptr(ctx, w, wb::PointerAction::Down, {x, s.bounds().y + 1});
+    CHECK(s.value() == doctest::Approx(1));
+    ptr(ctx, w, wb::PointerAction::Move, {x + 100, s.bounds().y + s.bounds().h + 50});
+    CHECK(s.value() == doctest::Approx(0));
+    ptr(ctx, w, wb::PointerAction::Move, {x, s.bounds().y + s.bounds().h * 0.5f});
+    CHECK(s.value() == doctest::Approx(0.5f));
+    ptr(ctx, w, wb::PointerAction::Up, {x, s.bounds().y + s.bounds().h * 0.5f});
+    CHECK(seen == std::vector<float>{0.6f, 0.5f, 0.6f, 0.5f, 1.f, 0.f, 0.5f});
+    // It paints along the y axis: the track spans its 160 height (give or take the
+    // anti-aliasing fringe) in a column about 20 wide (the thumb's shadow spreads a little).
+    const auto dl = ctx.paintWindow(w);
+    const float sc = ctx.userScale() * w.dpiScale();
+    float lo = 1e9f, hi = -1e9f, top = 1e9f, bottom = -1e9f;
+    for (const auto& v : dl.vertices) {
+        lo = std::min(lo, v.pos.x); hi = std::max(hi, v.pos.x);
+        top = std::min(top, v.pos.y); bottom = std::max(bottom, v.pos.y);
+    }
+    CHECK(hi - lo <= 30 * sc);
+    CHECK(top == doctest::Approx(s.bounds().y * sc).epsilon(0.01).scale(160));
+    CHECK(bottom == doctest::Approx((s.bounds().y + 160) * sc).epsilon(0.01));
 }

@@ -896,3 +896,158 @@ TEST_CASE("a tap on a second text field asks the platform for text input again")
     CHECK(f.platform.textInput.size() == 2);
     CHECK(f.platform.textInput.back().second);
 }
+
+namespace {
+// Reserves 20 on the left and 30 on the right inside the padding (a prefix and an arrow).
+struct ReservingField : wb::TextField {
+    using wb::TextField::TextField;
+
+protected:
+    wb::Insets reservedInsets() const override { return {20, 0, 30, 0}; }
+};
+
+// Records every string it shapes.
+struct RecordingFont : wb::MonoTestFont {
+    std::vector<std::string>* shaped = nullptr;
+    wb::GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
+                       const wb::TextOptions& opts) override {
+        if (shaped) shaped->emplace_back(utf8);
+        return MonoTestFont::shape(utf8, family, size, scale, opts);
+    }
+};
+
+const std::string kBullet = "\xE2\x80\xA2";  // U+2022
+}  // namespace
+
+TEST_CASE("reservedInsets narrows the text box") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::TextField& plain = col.add<wb::TextField>("abcdef");
+    ReservingField& tf = col.add<ReservingField>("abcdef");
+    plain.layout().crossAlign = wb::Align::Start;
+    tf.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(tf.measure({400, 200}).w == doctest::Approx(plain.measure({400, 200}).w + 50));
+    CHECK(tf.bounds().w == doctest::Approx(plain.bounds().w + 50));
+    const float y = tf.bounds().center().y;
+    auto click = [&](float x) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, {x, y}, 0, 0});
+        ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, {x, y}, 0, 0});
+        ctx.update(1);  // never a double click
+    };
+    // The caret starts at the end; a click 5 units inside the left border puts it at 0.
+    click(tf.bounds().x + 5);
+    REQUIRE(tf.hasFocus());
+    CHECK(tf.caret() == 0);
+    // Hit-testing measures from the reduced box: 2 cells past its left edge is stop 2.
+    click(tf.bounds().x + kContentX + 20 + kCell * 2 + 1);
+    CHECK(tf.caret() == 2);
+    const auto area = tf.textInputArea();
+    REQUIRE(area);
+    CHECK(area->rect.x == doctest::Approx(tf.bounds().x + kContentX + 20));
+    CHECK(area->rect.w == doctest::Approx(160));
+    const auto plainArea = plain.textInputArea();
+    REQUIRE(plainArea);
+    CHECK(area->rect.x == doctest::Approx(plainArea->rect.x + 20));
+}
+
+TEST_CASE("a password field shows bullets and copies nothing") {
+    Fixture f("abc");
+    std::vector<std::string> shaped;
+    auto font = std::make_unique<RecordingFont>();
+    font->shaped = &shaped;
+    f.ctx.setFontProvider(std::move(font));
+    CHECK(!f.tf.password());
+    f.tf.setPassword(true);
+    CHECK(f.tf.password());
+    f.ctx.update(0);
+    f.ctx.paintWindow(f.win);
+    CHECK(std::find(shaped.begin(), shaped.end(), kBullet + kBullet + kBullet) != shaped.end());
+    CHECK(std::find(shaped.begin(), shaped.end(), "abc") == shaped.end());
+    f.focusByClick();
+    f.tf.selectAll();
+    CHECK(f.tf.selectedText() == "abc");  // the real text
+    // Shortcut+C copies nothing; Shortcut+X removes nothing (consumed: next test case).
+    f.key(Key::C, ctrl());
+    CHECK(f.platform.clipboard.empty());
+    f.key(Key::X, ctrl());
+    CHECK(f.platform.clipboard.empty());
+    CHECK(f.tf.text() == "abc");
+    CHECK(f.changes.empty());
+    // Hit-testing uses the bullets (one cell each in the test font).
+    f.ctx.update(1);
+    f.click(kContentX + kCell * 2 + 1);
+    CHECK(f.tf.caret() == 2);
+}
+
+TEST_CASE("a password field consumes Shortcut+C and Shortcut+X") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    KeySink& sink = win.root().add<KeySink>();
+    wb::TextField& tf = sink.add<wb::TextField>("abc");
+    tf.setPassword(true);
+    ctx.update(0);
+    tf.focus();
+    tf.selectAll();
+    for (Key k : {Key::C, Key::X}) ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, ctrl()});
+    ctx.update(0);
+    CHECK(sink.keys.empty());
+    CHECK(platform.clipboard.empty());
+    CHECK(tf.text() == "abc");
+    // Undo is kept: typing then Shortcut+Z restores the text.
+    ctx.queueEvent(win.id(), wb::TextInputEvent{"d"});
+    ctx.update(0);
+    CHECK(tf.text() == "d");
+    ctx.queueEvent(win.id(), wb::KeyEvent{Key::Z, true, false, ctrl()});
+    ctx.update(0);
+    CHECK(tf.text() == "abc");
+}
+
+TEST_CASE("a password field masks the preedit too") {
+    Fixture f("ab");
+    std::vector<std::string> shaped;
+    auto font = std::make_unique<RecordingFont>();
+    font->shaped = &shaped;
+    f.ctx.setFontProvider(std::move(font));
+    f.tf.setPassword(true);
+    f.focusByClick();
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"xyz", -1, -1});
+    f.ctx.update(0);
+    shaped.clear();
+    f.ctx.paintWindow(f.win);
+    std::string five;
+    for (int i = 0; i < 5; ++i) five += kBullet;
+    CHECK(std::find(shaped.begin(), shaped.end(), five) != shaped.end());
+    for (const std::string& s : shaped) CHECK(s.find_first_of("abxyz") == std::string::npos);
+    // The caret rect sits after the five bullets.
+    const auto area = f.tf.textInputArea();
+    REQUIRE(area);
+    CHECK(area->cursorX == doctest::Approx(kCell * 5));
+}
+
+TEST_CASE("a password field's double click selects all") {
+    Fixture f("hello big world");
+    f.tf.setPassword(true);
+    f.ctx.update(0);
+    const float onBig = kContentX + kCell * 7 + 1;
+    f.click(onBig);
+    f.click(onBig + 2);
+    CHECK(f.tf.selectedText() == "hello big world");
+    // Word movement does not reveal the words either: it goes to the ends.
+    f.key(Key::Left, {});
+    f.key(Key::Right, ctrl());
+    CHECK(f.tf.caret() == f.tf.text().size());
+    f.key(Key::Left, ctrl());
+    CHECK(f.tf.caret() == 0);
+    // Turning it off restores the real text's word selection.
+    f.tf.setPassword(false);
+    f.ctx.update(1);
+    f.click(onBig);
+    f.click(onBig + 2);
+    CHECK(f.tf.selectedText() == "big");
+}
