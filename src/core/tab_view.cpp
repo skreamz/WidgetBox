@@ -26,11 +26,12 @@ bool focusFirstIn(Widget& w) {
 
 TabView::TabView() {
     bar_ = &add<TabBar>();
-    // The bar is a child: it dies before this view, so `this` outlives these slots.
-    bar_->currentChanged.connect([this](std::optional<std::size_t> i) {
+    // Dropped when the bar leaves this view (childDetached) or dies with it: a moved bar never
+    // reaches this view again.
+    barSwitched_ = bar_->currentChanged.connect([this](std::optional<std::size_t> i) {
         if (i) userSwitch(*i, true);
     });
-    bar_->tabMoved.connect([this](std::size_t from, std::size_t to) { reorderPage(from, to); });
+    barMoved_ = bar_->tabMoved.connect([this](std::size_t from, std::size_t to) { reorderPage(from, to); });
 }
 
 TabBar& TabView::spareBar() const {
@@ -42,7 +43,7 @@ TabBar& TabView::spareBar() const {
 }
 
 void TabView::reorderPage(std::size_t from, std::size_t to) {
-    if (from >= pages_.size() || to >= pages_.size() || from == to) return;
+    if (!bar_ || from >= pages_.size() || to >= pages_.size() || from == to) return;
     Widget* page = pages_[from];
     pages_.erase(pages_.begin() + static_cast<std::ptrdiff_t>(from));
     pages_.insert(pages_.begin() + static_cast<std::ptrdiff_t>(to), page);
@@ -153,7 +154,11 @@ void TabView::userSwitch(std::size_t index, bool fromBar) {
 
 void TabView::childDetached(Widget& child) {
     if (&child == bar_) {
-        bar_ = nullptr;  // a bar moved or removed by user code: the view has no tabs any more
+        // A bar moved or removed by user code: the view has no tabs any more, and the bar's
+        // gestures no longer reach it.
+        barSwitched_.disconnect();
+        barMoved_.disconnect();
+        bar_ = nullptr;
         return;
     }
     const std::size_t index = indexOfPage(child);

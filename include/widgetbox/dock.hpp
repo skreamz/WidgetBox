@@ -225,6 +225,7 @@ private:
     DockSpace* space_ = nullptr;
     DockNodeId node_ = 0;
     bool stripPress_ = false;  // the last primary press was on the empty tab-strip area
+    ScopedConnection barSlots_[5];  // the bar's slots, dropped when the bar leaves
 };
 
 // A widget tree of dock stacks and splitters. typeName "DockArea", Role::DockArea. Its child is the
@@ -450,8 +451,9 @@ class DockParking;
 // maximised panel, else into the active stack's current panel (its first focusable widget, else
 // that stack's tab bar), and while any panel shows in the main area one of them is active
 // (activePanel() is not null). Docking panels anywhere but the maximised panel's stack (a drop, a
-// frame docked on a marker, dockPanel, dockPanelAtEdge, dockBack, showPanel, a new panel's
-// placement) ends the maximise first, so they show; a drop into that stack keeps it.
+// frame docked on a marker, dockPanel, dockPanelAtEdge, dockBack, showPanel of a closed panel, a
+// new panel's placement) ends the maximise first, so they show; a drop into that stack keeps it.
+// showPanel of an open panel hidden by the maximise only makes it its stack's current tab.
 class DockSpace : public DockArea {
 public:
     DockSpace();

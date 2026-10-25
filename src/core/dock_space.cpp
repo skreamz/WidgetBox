@@ -216,20 +216,22 @@ DockStack::DockStack() {
     // Dock drags: a tab dragged off the bar carries its panel, a press-drag on the empty strip
     // area the whole stack (dock_drag.cpp).
     bar().setDragOutEnabled(true);
-    bar().onDragStarting([this](std::size_t i, DragData& d, DragOptions& o) { tabDragStarting(i, d, o); });
+    barSlots_[0] = bar().dragStarting.connect(
+        [this](std::size_t i, DragData& d, DragOptions& o) { tabDragStarting(i, d, o); });
     setDragSource([this](DragData& d, DragOptions& o) { return prepareStackDrag(d, o); });
-    // The bar is a child and currentChanged is this stack's: `this` outlives these slots.
-    bar().onCloseRequested([this](std::size_t i) {
+    // The bar's slots are dropped when the bar leaves this stack (childDetached) or dies with it,
+    // so a moved bar never reaches the stack again; currentChanged is this stack's own.
+    barSlots_[1] = bar().closeRequested.connect([this](std::size_t i) {
         if (space_) space_->tabCloseRequested(*this, i);
     });
-    bar().onTabDoubleClicked([this](std::size_t i) {
+    barSlots_[2] = bar().tabDoubleClicked.connect([this](std::size_t i) {
         if (space_) space_->tabDoubleClicked(*this, i);
     });
     // After TabView's own slots (connected in its constructor): the pages already follow.
-    bar().onCurrentChanged([this](std::optional<std::size_t>) {
+    barSlots_[3] = bar().currentChanged.connect([this](std::optional<std::size_t>) {
         if (space_) space_->stackUserSwitched(*this);
     });
-    bar().onTabMoved([this](std::size_t, std::size_t) {
+    barSlots_[4] = bar().tabMoved.connect([this](std::size_t, std::size_t) {
         if (space_) space_->stackReordered(*this);
     });
     currentChanged.connect([this](std::optional<std::size_t>) {
@@ -273,6 +275,8 @@ void DockStack::paintContent(Painter& p) {
 }
 
 void DockStack::childDetached(Widget& child) {
+    if (&child == &bar())
+        for (ScopedConnection& c : barSlots_) c.disconnect();  // the bar left (moved or removed)
     TabView::childDetached(child);
     if (space_) space_->panelDetached(child);
 }

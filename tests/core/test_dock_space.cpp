@@ -813,3 +813,40 @@ TEST_CASE("every dock widget's setTooltip returns its own type") {
     CHECK(area.setTooltip("Tools").stacks().size() == 1);
     CHECK(f.space.tooltip() == "Tools");
 }
+
+TEST_CASE("a DockStack's moved bar no longer drives the stack, also after the stack is gone") {
+    Fixture f;
+    DockPanel& a = f.space.addPanel("a", "A");
+    DockPanel& b = f.space.addPanel("b", "B", {"a", DockSide::Right});
+    DockPanel& c = f.space.addPanel("c", "C", {"a", DockSide::Center});
+    f.ctx.update(0);
+    DockStack* s = stackOfPanel(a);
+    REQUIRE(s);
+    wb::TabBar& bar = s->bar();
+    REQUIRE(bar.moveTo(f.win.overlay()));
+    f.ctx.update(0);
+    REQUIRE(bar.count() == 2);
+    const std::string before = f.space.saveLayout();
+    // While the stack lives: the moved bar's gestures change nothing.
+    bar.tabMoved.emit(0, 1);
+    bar.currentChanged.emit(std::optional<std::size_t>{1});
+    bar.closeRequested.emit(0);
+    bar.tabDoubleClicked.emit(0);
+    f.ctx.update(0);
+    CHECK(f.space.saveLayout() == before);
+    CHECK(a.isOpen());
+    CHECK(f.space.maximized() == nullptr);
+    // The stack goes (its panels docked elsewhere), then the moved bar emits: nothing happens.
+    REQUIRE(f.space.dockPanel(a, b, DockSide::Center));
+    REQUIRE(f.space.dockPanel(c, b, DockSide::Center));
+    f.ctx.update(0);
+    bar.tabMoved.emit(0, 1);
+    bar.currentChanged.emit(std::optional<std::size_t>{1});
+    bar.closeRequested.emit(0);
+    bar.tabDoubleClicked.emit(0);
+    f.ctx.update(0);
+    CHECK(a.isOpen());
+    CHECK(c.isOpen());
+    bar.remove();
+    f.ctx.update(0);
+}

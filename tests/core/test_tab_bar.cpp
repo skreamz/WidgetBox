@@ -820,3 +820,37 @@ TEST_CASE("a TabView whose bar was removed or moved has no tabs and bar() stays 
     CHECK(view.bar().count() == 0);
     ctx.update(0);
 }
+
+TEST_CASE("a TabView's moved bar no longer drives the view, also after the view is gone") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    wb::Column& col = win.root().add<wb::Column>();
+    auto& view = col.add<wb::TabView>();
+    wb::Widget& one = view.addPage<wb::Label>({.text = "One"}, "one");
+    view.addPage<wb::Label>({.text = "Two"}, "two");
+    int changed = 0;
+    view.onCurrentChanged([&](std::optional<std::size_t>) { ++changed; });
+    ctx.update(0);
+    wb::TabBar& bar = view.bar();
+    REQUIRE(bar.moveTo(col));
+    ctx.update(0);
+    REQUIRE(bar.count() == 2);
+    // While the view lives: a reorder or a switch on the moved bar leaves its pages alone.
+    bar.tabMoved.emit(0, 1);
+    CHECK(view.page(0) == &one);
+    bar.currentChanged.emit(std::optional<std::size_t>{1});
+    ctx.update(0);
+    CHECK(changed == 0);
+    CHECK_FALSE(view.current());
+    // The view removed, then a click on the moved bar's tab: nothing happens.
+    view.remove();
+    ctx.update(0);
+    const wb::Rect r = bar.tabRect(0);
+    const wb::Vec2 c{r.x + r.w / 2, r.y + r.h / 2};
+    ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, c, 0, 0});
+    ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, c, 0, 0});
+    ctx.update(0);
+    bar.currentChanged.emit(std::optional<std::size_t>{1});
+    bar.tabMoved.emit(0, 1);
+    CHECK(bar.count() == 2);
+}

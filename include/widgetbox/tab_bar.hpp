@@ -293,7 +293,7 @@ private:
 // bar's tabs directly (bar().moveTab, addTab, removeTab), which would put the tabs and the pages
 // out of step. Removing or moving the bar itself leaves the view without tabs: bar() then returns
 // a hidden, empty TabBar outside the tree (it shows nothing and gets no events), current() is
-// nullopt and the page calls change no tabs.
+// nullopt, the page calls change no tabs, and the old bar's gestures no longer reach the view.
 class TabView : public Widget {
 public:
     TabView();
@@ -366,6 +366,7 @@ private:
     TabBar& spareBar() const;
 
     TabBar* bar_ = nullptr;
+    ScopedConnection barSwitched_, barMoved_;  // the bar's slots, dropped when it leaves
     mutable std::unique_ptr<TabBar> spare_;
     std::vector<Widget*> pages_;
     bool emitPending_ = false;

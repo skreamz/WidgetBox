@@ -323,6 +323,7 @@ Accepted residuals from the 2c-1 per-task reviews:
 - A state restorer delivered at `addPanel` or `setStateSaver` (a pending restored state) that removes the DockSpace destroys the panel before the call returns its reference: the documented hazard class of user code removing its own container from a handler (dock.hpp, `setStateSaver`). Task 9.
 - `DockPanel` derives from `BoxLayout` without `setSpacing` or `setPadding` (Row, Column and Panel declare them): a panel's content wants a `Column` with spacing and padding inside it (the editor shell's Inspector does). → small, if hosts ask
 - A press on a tab selects it before a drag starts (mouse on the Down), so a dock drag of a background tab that is cancelled with Escape leaves that tab current (the layout's `current=` changed). As TabBar documents; the editor shell's Escape check drags the current tab. Task 10.
+- `Splitter` (from before 2c) does not re-declare `setTooltip` returning `Splitter&`, so `split.setTooltip(...)` cannot chain into Splitter calls; every class new in 2c-1 does (final review, M2 check). → small, with the next Splitter change
 
 Carried to 2c-2:
 - The cursor is per Context on desktop platforms (one mouse), so the capturer lookup that decides the cursor (cursor ownership, Task 1) must be Context-wide once a drag or a frame move spans OS windows, not per window.
