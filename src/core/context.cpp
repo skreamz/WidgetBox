@@ -246,6 +246,7 @@ void Context::destroyWindowNow(Window& w) {
     windows_.erase(it);
     std::erase(windowPtrs_, &w);
     std::erase(pendingWindows_, &w);
+    if (cursorWindow_ == &w) cursorWindow_ = nullptr;
     discardPreparedFrame();  // its outputs point at this window's DrawList
     requestRedraw();
     DispatchGuard guard(*this);

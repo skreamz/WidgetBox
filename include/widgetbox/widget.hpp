@@ -362,9 +362,10 @@ protected:
     // calls run after it; requests made by the second round's calls wait for the next update.
     void requestAfterLayout();
     virtual void afterLayout() {}
-    // Sets the platform cursor to cursor() again when this widget owns it: it holds its window's
-    // newest live mouse or pen capture (wherever the pointer is), or, with no such capture, it is
-    // the mouse or pen hover. The window asks cursor() only when the owner changes: a widget whose
+    // Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
+    // live mouse or pen capture (its window's, else another window's of the Context: one mouse;
+    // wherever the pointer is), or, with no such capture anywhere, it is its window's mouse or pen
+    // hover. The window asks cursor() only when the owner changes: a widget whose
     // cursor depends on where the pointer is over it (a Splitter's handles) calls this when its
     // answer changes. Nothing during a drag session. Runs no user code; a throwing setCursor is
     // swallowed.

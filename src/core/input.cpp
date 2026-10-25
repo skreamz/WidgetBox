@@ -159,6 +159,7 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     }
     // A live mouse or pen capture owns the cursor: its hover changes do not set it.
     if (k.type != PointerType::Touch && ctx_->platform_ && !cursorCapturer()) {
+        ctx_->cursorWindow_ = this;
         try {
             ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
         } catch (...) {
@@ -168,9 +169,18 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     hoverChangedForTooltip(w, k);
 }
 
+// One mouse per Context: a live capture in any of its windows owns the cursor (this window's
+// first), so a pointer the platform reports over another window does not take it.
 Widget* Window::cursorCapturer() const {
-    for (auto it = captures_.rbegin(); it != captures_.rend(); ++it)
-        if (it->widget && it->pointer.type != PointerType::Touch) return it->widget;
+    auto own = [](const Window& w) -> Widget* {
+        for (auto it = w.captures_.rbegin(); it != w.captures_.rend(); ++it)
+            if (it->widget && it->pointer.type != PointerType::Touch) return it->widget;
+        return nullptr;
+    };
+    if (Widget* c = own(*this)) return c;
+    for (const Window* w : ctx_->windowPtrs_)
+        if (w != this && !w->tearingDown_)
+            if (Widget* c = own(*w)) return c;
     return nullptr;
 }
 
@@ -179,6 +189,7 @@ void Window::applyCursor() {
     Widget* owner = cursorCapturer();
     // A finger's hover is not the mouse's: Arrow then.
     if (!owner && !(hoverOwner_ && hoverOwner_->type == PointerType::Touch)) owner = hover_;
+    ctx_->cursorWindow_ = this;
     try {
         ctx_->platform_->setCursor(owner ? owner->cursor() : PlatformBackend::Cursor::Arrow);
     } catch (...) {
@@ -203,6 +214,8 @@ void Window::refreshHover() {
     // and so does the refresh.
     if (findCapture(key) != captures_.end()) return;
     if (!mayHover(key)) return;
+    // A sticky drag holds no capture entry but suppresses hover (drag_drop.hpp).
+    if (ctx_->dragSticky() && key.type != PointerType::Touch) return;
     setHover(enabledOrNull(hitTest(hoverPos_->pos, key.type)), key);
 }
 
@@ -449,6 +462,8 @@ void Window::routePointer(const PointerEvent& in) {
     if (!touch && (e.action == PointerAction::Down || e.action == PointerAction::Move ||
                    e.action == PointerAction::Up))
         hoverPos_ = HoverPos{key, e.pos};
+    // The release of a press a sticky drag consumed (drag_drop.hpp) is the session's too.
+    if (ctx_->dragSwallows(e)) return;
     // A drag session owns its pointer until the drag ends (drag_drop.hpp).
     if (ctx_->dragOwns(*this, e)) {
         ctx_->dragPointer(*this, e);
@@ -539,7 +554,12 @@ void Window::routePointer(const PointerEvent& in) {
             return;
         }
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
-        if (!touch && mayHover(key)) setHover(target, key);
+        if (!touch && mayHover(key)) {
+            setHover(target, key);
+            // The mouse came from another window that set the cursor (one mouse per Context),
+            // over a hover that did not change: this window's cursor applies again.
+            if (ctx_->cursorWindow_ != this && !cursorCapturer()) applyCursor();
+        }
         if (target) dispatch(target, e);
         return;
     }

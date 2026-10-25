@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -72,14 +73,17 @@ void DragHooksDeleter::operator()(DragHooks* h) const noexcept { delete h; }
 
 // The drag's preview: the options' icon and label on a raised card, 12 right of and 16 below the
 // pointer, in the window's overlay. Never hit-test visible. Tagged "refused" while nothing
-// accepts the drag.
+// accepts the drag. In a preview window (`inWindow`) it fills the window's root instead, tagged
+// "window" for good (outside every window nothing accepts).
 class DragPreview final : public Widget {
 public:
     static constexpr float kOffsetX = 12, kOffsetY = 16, kIconGap = 6;
 
-    DragPreview(std::string text, std::optional<Icon> icon) : text_(std::move(text)), icon_(icon) {
+    DragPreview(std::string text, std::optional<Icon> icon, bool inWindow = false)
+        : text_(std::move(text)), icon_(icon), inWindow_(inWindow) {
         setHitTestVisible(false);
         setLabel(text_);
+        if (inWindow_) setTag("window");
     }
     std::string_view typeName() const override { return "DragPreview"; }
 
@@ -88,7 +92,9 @@ public:
         pointer_ = pointer;
         invalidateLayout();
     }
-    void setRefused(bool refused) { setTag(refused ? "refused" : ""); }
+    void setRefused(bool refused) {
+        if (!inWindow_) setTag(refused ? "refused" : "");
+    }
 
     Size measure(Size) override {
         const Insets pad = style().padding;
@@ -99,7 +105,11 @@ public:
     }
     // The overlay places it like a Canvas child (the measured size); the position is the
     // pointer's.
-    void arrange(Rect r) override { Widget::arrange({pointer_.x + kOffsetX, pointer_.y + kOffsetY, r.w, r.h}); }
+    // In a preview window the root gives it the whole window.
+    void arrange(Rect r) override {
+        if (inWindow_) Widget::arrange(r);
+        else Widget::arrange({pointer_.x + kOffsetX, pointer_.y + kOffsetY, r.w, r.h});
+    }
 
 protected:
     void paintContent(Painter& p) override {
@@ -118,6 +128,7 @@ protected:
 private:
     std::string text_;
     std::optional<Icon> icon_;
+    bool inWindow_ = false;
     Vec2 pointer_{};
 };
 
@@ -208,6 +219,15 @@ struct Context::DragSession {
     TimerId timer = TimerId::Invalid;  // auto-scroll
     double lastStep = 0;
     bool ending = false;  // inside endDrag: cancelDrag is a no-op
+    bool sticky = false;  // Context::startStickyDrag: no pointer held, the next press drops
+    bool placed = true;   // pos is the pointer's (a sticky drag: since its last Move)
+    bool captured = false;  // PlatformBackend::setPointerCapture(origin, true) answered true
+    // The preview window outside every window, and its DragPreview; ghostFailed: creating one
+    // failed, so this drag shows none.
+    Window* ghost = nullptr;
+    detail::DragPreview* ghostPreview = nullptr;
+    ScopedConnection ghostPreviewGone;
+    bool ghostFailed = false;
 };
 
 DragData* Widget::sourceDragData() {
@@ -259,6 +279,23 @@ std::optional<Placement> placementOf(PlatformBackend& p, WindowId id, float user
         return Placement{*o, k};
     } catch (...) {
         return std::nullopt;
+    }
+}
+
+// The platform's capabilities; a throw reads as none.
+PlatformCapabilities capabilitiesOf(const PlatformBackend& p) {
+    try {
+        return p.capabilities();
+    } catch (...) {
+        return {};
+    }
+}
+
+bool multipleWindows(const PlatformBackend& p) {
+    try {
+        return p.supportsMultipleWindows();
+    } catch (...) {
+        return false;
     }
 }
 
@@ -365,6 +402,14 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     cap->primary = false;
     w.refreshPressed(*old);
     drag_ = s;
+    // The platform keeps reporting the pointer to the origin outside it (released at the end).
+    if (platform_ && e.type != PointerType::Touch && capabilitiesOf(*platform_).pointerCapture) {
+        try {
+            s->captured = platform_->setPointerCapture(w.id(), true);
+        } catch (...) {
+            s->captured = false;
+        }
+    }
     w.hideTooltip();
     if (!w.hoverOwner_ || *w.hoverOwner_ == key) w.setHover(nullptr, key);
     dragShowPreview(*s);
@@ -378,9 +423,73 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     return true;
 }
 
+bool Context::startStickyDrag(Widget& source, DragData data, DragOptions options) {
+    Window* const w = source.window_;
+    if (drag_ || tearingDown_ || !w || w->tearingDown_ || w->kind_ == WindowKind::Preview || source.dying_ ||
+        removalPending(source) ||
+        std::find(windowPtrs_.begin(), windowPtrs_.end(), w) == windowPtrs_.end())
+        return false;
+    DispatchGuard guard(*this);
+    dragPress_.reset();
+    auto s = std::make_shared<DragSession>();
+    s->origin = s->current = w;
+    s->sticky = true;
+    s->placed = false;  // no target and no preview until the first Move
+    s->type = PointerType::Mouse;
+    s->source = &source;
+    // A sticky drag has no pointer held to end it: its source's destruction cancels it, at the
+    // next update() (no user code from inside a destruction).
+    s->sourceGone = source.destroyed.connect([this, weak = std::weak_ptr<DragSession>(s)] {
+        const std::shared_ptr<DragSession> d = weak.lock();
+        if (!d) return;
+        d->source = nullptr;
+        if (d->ending) return;
+        addTimer(0, [this, weak] {
+            const std::shared_ptr<DragSession> live = weak.lock();
+            if (live && drag_ == live && !live->source) cancelDrag();
+        });
+    });
+    s->data = std::move(data);
+    s->options = std::move(options);
+    // Until a Move, the last place the mouse was seen in the source's window (for a cancel's
+    // DragResult).
+    if (w->hoverPos_ && w->hoverPos_->key.type != PointerType::Touch) s->pos = w->hoverPos_->pos;
+    s->downPos = s->originPos = s->pos;
+    s->downTime = time_;
+    drag_ = s;
+    // Hover and tooltips are suppressed while it runs (a held press keeps its own hover).
+    for (Window* x : windowPtrs_) {
+        x->hideTooltip();
+        if (x->hoverOwner_ && x->hoverOwner_->type != PointerType::Touch && x->mayHover(*x->hoverOwner_))
+            x->setHover(nullptr, *x->hoverOwner_);
+    }
+    if (platform_) {
+        try {
+            platform_->setCursor(PlatformBackend::Cursor::NotAllowed);
+        } catch (...) {
+            // Cosmetic: never propagates.
+        }
+    }
+    return true;
+}
+
+bool Context::dragSticky() const { return drag_ && drag_->sticky; }
+
 bool Context::dragShowsCursor() const { return drag_ && !drag_->fromOs && drag_->type != PointerType::Touch; }
 
 bool Context::dragOwns(const Window& w, const PointerEvent& e) const {
+    if (drag_ && drag_->sticky) {
+        // Any window's mouse and pen events, and a touch's Down (a tap), except those of a
+        // pointer whose press the window still holds (it finishes as usual).
+        if (drag_->ending || w.tearingDown_ || w.kind_ == WindowKind::Preview ||
+            std::find(windowPtrs_.begin(), windowPtrs_.end(), &w) == windowPtrs_.end())
+            return false;
+        const Window::PointerKey key{e.type, e.pointerId};
+        if (std::any_of(w.captures_.begin(), w.captures_.end(),
+                        [&](const Window::PointerCapture& c) { return c.pointer == key; }))
+            return false;
+        return e.type != PointerType::Touch || e.action == PointerAction::Down;
+    }
     if (!drag_ || drag_->fromOs || drag_->type != e.type || drag_->id != e.pointerId) return false;
     // Platforms that capture the held pointer (SDL's mouse auto-capture, on by default) report it
     // to the origin window, also outside it; dragLocate maps that into the window under it.
@@ -422,6 +531,7 @@ Context::DragSpot Context::dragLocate(Window& from, Vec2 pos) const {
 
 void Context::dragShowPreview(DragSession& s) {
     if (s.options.label.empty() && !s.options.icon) return;  // the cursor alone shows the drag
+    if (s.preview || s.ghost || !s.placed) return;
     auto& preview = s.current->overlayPtr_->add<detail::DragPreview>(s.options.label, s.options.icon);
     s.preview = &preview;
     s.previewGone = preview.destroyed.connect([raw = &s] { raw->preview = nullptr; });
@@ -438,11 +548,113 @@ void Context::dragMoveTo(DragSession& s, DragSpot spot) {
             pv->remove();
         }
         s.current = spot.window;
-        s.pos = spot.pos;
         s.current->hideTooltip();
-        dragShowPreview(s);
     }
     s.pos = spot.pos;
+    s.placed = true;
+    dragPlaceGhost(s);
+}
+
+void Context::dragPlaceGhost(DragSession& s) {
+    // Where the preview window goes: outside every window (the spot outside its window's area,
+    // where dragLocate found no other window), with window positions, on a platform that can
+    // show and move one.
+    std::optional<Vec2> at;
+    float k = 1;
+    if (!s.sticky && !s.fromOs && !s.ghostFailed && s.placed && platform_ &&
+        (!s.options.label.empty() || s.options.icon)) {
+        const Size ls = s.current->layoutSize();
+        const bool inside = s.pos.x >= 0 && s.pos.y >= 0 && s.pos.x < ls.w && s.pos.y < ls.h;
+        if (!inside) {
+            const PlatformCapabilities caps = capabilitiesOf(*platform_);
+            if (caps.previewWindows && caps.moveWindows && multipleWindows(*platform_))
+                if (const auto pl = placementOf(*platform_, s.current->id(), userScale_)) {
+                    const Vec2 d = pl->toDesktop(s.pos);
+                    k = pl->k;
+                    at = Vec2{d.x + detail::DragPreview::kOffsetX * k, d.y + detail::DragPreview::kOffsetY * k};
+                }
+        }
+    }
+    if (!at) {
+        dragDropGhost(s);
+        dragShowPreview(s);  // the overlay preview returns
+        return;
+    }
+    if (s.ghost) {
+        // Its answer is not read: SDL's offscreen driver moves a window and answers false.
+        try {
+            platform_->moveWindow(s.ghost->id(), *at);
+        } catch (...) {
+            // Cosmetic: never propagates.
+        }
+        return;
+    }
+    // The window's size: the options', else the overlay preview's measured size.
+    Size size{0, 0};
+    if (s.options.previewSize) size = *s.options.previewSize;
+    else if (s.preview) size = s.preview->measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()});
+    size = {size.w * userScale_, size.h * userScale_};
+    if (!std::isfinite(size.w) || !std::isfinite(size.h) || !(size.w > 0) || !(size.h > 0)) return;
+    Window* g = nullptr;
+    try {
+        g = &createWindow(WindowDesc{.title = s.options.label,
+                                     .size = size,
+                                     .detached = true,
+                                     .kind = WindowKind::Preview,
+                                     .desktopPos = *at});
+    } catch (...) {
+        s.ghostFailed = true;  // no OS preview for the rest of this drag
+        return;
+    }
+    if (!g->platformWindow_) {  // floating in-window: not an OS preview
+        s.ghostFailed = true;
+        destroyWindow(*g);
+        return;
+    }
+    s.ghost = g;
+    auto& pv = g->root().add<detail::DragPreview>(s.options.label, s.options.icon, true);
+    s.ghostPreview = &pv;
+    s.ghostPreviewGone = pv.destroyed.connect([raw = &s] { raw->ghostPreview = nullptr; });
+    // The overlay preview gives way to the window.
+    if (detail::DragPreview* old = std::exchange(s.preview, nullptr)) {
+        s.previewGone.disconnect();
+        old->remove();
+    }
+}
+
+void Context::dragDropGhost(DragSession& s) {
+    s.ghostPreviewGone.disconnect();
+    s.ghostPreview = nullptr;
+    if (Window* g = std::exchange(s.ghost, nullptr)) destroyWindow(*g);  // deferred while dispatching
+}
+
+void Context::dragReleaseCapture(DragSession& s) {
+    if (!std::exchange(s.captured, false) || !platform_) return;
+    try {
+        platform_->setPointerCapture(s.origin->id(), false);
+    } catch (...) {
+        // Treated as unsupported: never propagates.
+    }
+}
+
+void Context::dragPlatformChanged(PlatformBackend* old) {
+    const std::shared_ptr<DragSession> s = drag_;
+    if (!s) return;
+    // The old platform's capture is released there; the new one is not asked.
+    if (std::exchange(s->captured, false) && old) {
+        try {
+            old->setPointerCapture(s->origin->id(), false);
+        } catch (...) {
+            // Treated as unsupported.
+        }
+    }
+    if (!s->ghost) return;
+    DispatchGuard guard(*this);
+    const bool keeps = platform_ && s->ghost->platformWindow_ && multipleWindows(*platform_) &&
+                       capabilitiesOf(*platform_).previewWindows && capabilitiesOf(*platform_).moveWindows;
+    if (keeps) return;
+    dragDropGhost(*s);
+    dragShowPreview(*s);
 }
 
 void Context::dragRetarget(DragSpot spot, Modifiers mods) {
@@ -485,6 +697,7 @@ void Context::dragRetarget(DragSpot spot, Modifiers mods) {
         s->preview->follow(pos);
         s->preview->setRefused(!s->target);
     }
+    if (s->ghostPreview) s->ghostPreview->setRefused(!s->target);  // keeps its "window" tag
     if (!s->fromOs && s->type != PointerType::Touch && platform_) {
         try {
             platform_->setCursor(s->target ? PlatformBackend::Cursor::Arrow : PlatformBackend::Cursor::NotAllowed);
@@ -497,6 +710,10 @@ void Context::dragRetarget(DragSpot spot, Modifiers mods) {
 void Context::dragPointer(Window& from, const PointerEvent& e) {
     const std::shared_ptr<DragSession> s = drag_;
     if (!s) return;
+    if (s->sticky) {
+        dragStickyPointer(from, e);
+        return;
+    }
     DispatchGuard guard(*this);
     // Where the pointer is in the origin window's coordinates (kept for when the window under
     // it closes).
@@ -534,6 +751,62 @@ void Context::dragPointer(Window& from, const PointerEvent& e) {
     case PointerAction::Down:  // another button of the same pointer: ignored
     case PointerAction::Leave: return;
     }
+}
+
+void Context::dragStickyPointer(Window& from, const PointerEvent& e) {
+    const std::shared_ptr<DragSession> s = drag_;
+    if (!s) return;
+    DispatchGuard guard(*this);
+    switch (e.action) {
+    case PointerAction::Move:
+        // A hover Move: the pointer is inside the window reporting it.
+        s->type = e.type;
+        s->id = e.pointerId;
+        if (&from == s->origin) s->originPos = e.pos;
+        dragRetarget({&from, e.pos}, e.mods);
+        if (drag_ == s) dragStartAutoScroll(*s);
+        return;
+    case PointerAction::Down: {
+        // The press drops (button 0, or a touch tap) or cancels (another button) where it is;
+        // it and its release are the session's (dragSwallows).
+        dragSwallow_ = DragSwallow{e.type, e.pointerId};
+        s->type = e.type;
+        s->id = e.pointerId;
+        if (&from == s->origin) s->originPos = e.pos;
+        const bool dropIt = e.button == 0 || e.type == PointerType::Touch;
+        endDrag(dropIt, false, {&from, e.pos}, e.mods);
+        return;
+    }
+    case PointerAction::Up: return;  // the release of a press from before the drag
+    case PointerAction::Cancel: endDrag(false, false, {s->current, s->pos}, e.mods); return;
+    case PointerAction::Leave: {
+        if (&from != s->current) return;
+        // Off the window it was over: no target and no preview until the next Move.
+        s->placed = false;
+        if (detail::DragPreview* pv = std::exchange(s->preview, nullptr)) {
+            s->previewGone.disconnect();
+            pv->remove();
+        }
+        s->action = DropAction::Ignore;
+        if (Widget* const t = std::exchange(s->target, nullptr)) {
+            s->targetGone.disconnect();
+            t->dragLeave();
+        }
+        return;
+    }
+    }
+}
+
+bool Context::dragSwallows(const PointerEvent& e) {
+    if (!dragSwallow_ || dragSwallow_->type != e.type || dragSwallow_->id != e.pointerId) return false;
+    switch (e.action) {
+    case PointerAction::Down: dragSwallow_.reset(); return false;  // its release was lost
+    case PointerAction::Up:
+    case PointerAction::Cancel: dragSwallow_.reset(); return true;
+    case PointerAction::Move: return e.type == PointerType::Touch;  // the tapping finger's
+    case PointerAction::Leave: return false;
+    }
+    return false;
 }
 
 // Starts the auto-scroll steps while the pointer rests near a ScrollArea's edge (pointer and OS
@@ -579,7 +852,10 @@ bool Context::dragKey(const Event& e) {
         cancelDrag();
         return true;
     }
-    if (!sameMods(k->mods, s->mods)) dragRetarget({s->current, s->pos}, k->mods);
+    if (!sameMods(k->mods, s->mods)) {
+        if (s->placed) dragRetarget({s->current, s->pos}, k->mods);
+        else s->mods = k->mods;
+    }
     return false;
 }
 
@@ -656,6 +932,8 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
         s->previewGone.disconnect();
         pv->remove();
     }
+    dragDropGhost(*s);
+    dragReleaseCapture(*s);
     // An OS drag has no capture, hover or cursor of ours to restore.
     const Window::PointerKey key{s->type, s->id};
     if (Window& o = *s->origin; !s->fromOs) {
@@ -667,7 +945,7 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     if (!s->fromOs && s->type != PointerType::Touch) {
         // The hover goes to what is under the pointer, in the window it is over.
         Window& w = *s->current;
-        if (w.mayHover(key)) {
+        if (s->placed && w.mayHover(key)) {
             Widget* h = w.hitTest(s->pos, s->type);
             w.setHover(h && h->enabled() ? h : nullptr, key);
         }
@@ -758,16 +1036,38 @@ void Context::dropDragSilently() {
     s->sourceGone.disconnect();
     s->targetGone.disconnect();
     s->previewGone.disconnect();
+    // No platform call (the 1c teardown rule): the preview window goes with the Context's
+    // windows, and the capture with the platform's.
+    s->ghostPreviewGone.disconnect();
+    s->ghost = nullptr;
+    s->ghostPreview = nullptr;
+    s->captured = false;
+    dragSwallow_.reset();
 }
 
 void Context::dragWindowGone(Window& w) {
     if (dragPress_ && dragPress_->window == &w) dragPress_.reset();
     const std::shared_ptr<DragSession> s = drag_;
+    if (s && s->ghost == &w) {  // its preview window, destroyed by someone else
+        s->ghostPreviewGone.disconnect();
+        s->ghostPreview = nullptr;
+        s->ghost = nullptr;
+    }
     if (!s || (s->origin != &w && s->current != &w)) return;
     if (tearingDown_) {
         dropDragSilently();
     } else if (s->origin == &w) {
         endDrag(false, true, {s->current, s->pos}, s->mods);
+    } else if (s->sticky) {
+        // The window under a sticky drag: its target and preview die with it, and nothing is
+        // targeted until the next Move.
+        s->targetGone.disconnect();
+        s->target = nullptr;
+        s->action = DropAction::Ignore;
+        if (std::exchange(s->preview, nullptr)) s->previewGone.disconnect();
+        s->current = s->origin;
+        s->pos = s->originPos;
+        s->placed = false;
     } else {
         // Only the window under the pointer closes: its target is forgotten (it dies with the
         // window, so it is not told) and the drag goes on from its own window.
@@ -788,6 +1088,7 @@ void Context::dragForget(const Widget& w) {
         s.action = DropAction::Ignore;
     }
     if (s.preview == &w) s.preview = nullptr;
+    if (s.ghostPreview == &w) s.ghostPreview = nullptr;
 }
 
 }  // namespace wb

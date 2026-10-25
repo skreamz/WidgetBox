@@ -1310,3 +1310,28 @@ TEST_CASE("a drag session's cursor still wins over the capturer's") {
     CHECK_FALSE(f.ctx.dragActive());
     CHECK(f.plat.cursor == Cursor::Hand);
 }
+
+TEST_CASE("a pointer capture owns the cursor across windows") {
+    // One mouse per Context: a press captured in window 1 owns the cursor while a platform that
+    // does not capture the pointer reports it over window 2.
+    CursorFixture f;
+    wb::Window& win2 = f.ctx.createWindow({.size{400, 200}});
+    auto& canvas2 = win2.root().add<wb::Canvas>();
+    auto& hand2 = place(canvas2.add<CursorBox>(), 200, 10, 300, 60);
+    hand2.cur = Cursor::Hand;
+    f.ctx.update(0);
+    f.ptr(A::Move, {50, 30});
+    f.ptr(A::Down, {50, 30});
+    REQUIRE(f.plat.cursor == Cursor::ResizeH);
+    pointer(f.ctx, win2, A::Move, {250, 30});
+    CHECK(f.plat.cursor == Cursor::ResizeH);  // window 2's hover does not set it
+    hand2.refresh();  // nor does its refreshCursor
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    f.box.cur = Cursor::ResizeV;
+    f.box.refresh();  // the capturer still sets it from window 1
+    CHECK(f.plat.cursor == Cursor::ResizeV);
+    f.ptr(A::Up, {50, 30});  // the capture ends: window 1's hover (the box)
+    CHECK(f.plat.cursor == Cursor::ResizeV);
+    pointer(f.ctx, win2, A::Move, {251, 30});
+    CHECK(f.plat.cursor == Cursor::Hand);
+}

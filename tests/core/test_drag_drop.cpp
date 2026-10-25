@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -53,6 +54,7 @@ struct Fixture {
     wb::Panel& a;
     wb::Panel& b;
     std::uint8_t allowed = DropAction::Copy | DropAction::Move;
+    std::optional<wb::Size> previewSize;  // DragOptions::previewSize of A's drags
     bool acceptDrop = true;
     std::function<void()> onDrop;
     std::vector<DropAction> finished;
@@ -71,6 +73,7 @@ struct Fixture {
             d.setText(str(wb::kTextFormat), "hello");
             o.allowed = allowed;
             o.label = "hello";
+            o.previewSize = previewSize;
             o.finished = [this](const wb::DragResult& r) {
                 finished.push_back(r.action);
                 results.push_back(r);
@@ -1522,4 +1525,545 @@ TEST_CASE("a preview window is never a drop target even under the pointer") {
         CHECK(f.finished == Actions{DropAction::Move});
     }
     f.ctx.setPlatform(nullptr);
+}
+
+// ---- Outside every window, pointer capture, sticky drags (Layer 2c-2) ----
+
+namespace {
+
+// The Context's Preview window (a drag's ghost), or null.
+wb::Window* ghostWindow(wb::Context& ctx) {
+    for (wb::Window* w : ctx.windows())
+        if (w->kind() == wb::WindowKind::Preview) return w;
+    return nullptr;
+}
+
+// The DragPreview filling a ghost window's root, or null.
+wb::Widget* ghostPreview(wb::Window& w) {
+    for (const auto& c : w.root().children())
+        if (c->typeName() == "DragPreview") return c.get();
+    return nullptr;
+}
+
+bool contains(const std::vector<wb::WindowId>& v, wb::WindowId id) {
+    return std::find(v.begin(), v.end(), id) != v.end();
+}
+
+// TwoWindows whose platform can show and move preview windows.
+struct GhostWindows : TwoWindows {
+    GhostWindows() {
+        plat.caps.previewWindows = true;
+        plat.caps.moveWindows = true;
+    }
+    // Presses A and drags it out of window 1 to the desktop point `out`, between the windows.
+    void dragOut(wb::Vec2 out = {450, 100}) {
+        ptr(A::Down, {50, 30});
+        ptr(A::Move, {60, 30});
+        ptr(A::Move, out);
+    }
+};
+
+// A Panel that records every pointer action its handleEvent is given (and consumes none).
+struct EventLog : wb::Panel {
+    std::vector<A> got;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* p = std::get_if<wb::PointerEvent>(&e)) got.push_back(p->action);
+        return wb::Panel::handleEvent(e);
+    }
+};
+
+// TwoWindows without window positions (the Wayland pick mode) and a recording target T at
+// (150,100)-(250,150) in window 2, whose events are logged.
+struct StickyWindows : TwoWindows {
+    EventLog& t;
+    Recorder trec;
+    StickyWindows() : TwoWindows(false), t(place(canvas2.add<EventLog>(), 150, 100, 250, 150)) {
+        trec.attach(t);
+        ctx.update(0);
+    }
+    void ptr2(A act, wb::Vec2 p, int button = 0, PointerType type = PointerType::Mouse, std::uint64_t id = 0) {
+        ctx.queueEvent(win2.id(), wb::PointerEvent{act, type, p, button, id, 0, {}});
+        ctx.update(0);
+    }
+    void ptr1(A act, wb::Vec2 p, int button = 0, PointerType type = PointerType::Mouse, std::uint64_t id = 0) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{act, type, p, button, id, 0, {}});
+        ctx.update(0);
+    }
+    // Starts a sticky drag of A's data, as the pick mode would.
+    bool startSticky() {
+        wb::DragData d;
+        d.setText(str(wb::kTextFormat), "picked");
+        wb::DragOptions o;
+        o.label = "picked";
+        o.finished = [this](const wb::DragResult& r) {
+            finished.push_back(r.action);
+            results.push_back(r);
+        };
+        return ctx.startStickyDrag(a, std::move(d), std::move(o));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a drag outside every window shows its preview in a preview window that follows the pointer") {
+    GhostWindows f;
+    f.previewSize = wb::Size{120, 80};
+    f.dragOut();
+    REQUIRE(f.ctx.dragActive());
+    REQUIRE(f.plat.previews.size() == 1);
+    const wb::WindowId g1 = f.plat.previews[0];
+    const wb::WindowDesc& d = f.plat.createdDescs.back();
+    CHECK(d.kind == wb::WindowKind::Preview);
+    CHECK(d.detached);
+    REQUIRE(d.desktopPos);
+    CHECK(d.desktopPos->x == doctest::Approx(462));  // the pointer plus 12 right, 16 down
+    CHECK(d.desktopPos->y == doctest::Approx(116));
+    CHECK(d.size.w == doctest::Approx(120));
+    CHECK(d.size.h == doctest::Approx(80));
+    wb::Window* ghost = ghostWindow(f.ctx);
+    REQUIRE(ghost != nullptr);
+    CHECK(ghost->id() == g1);
+    REQUIRE(ghostPreview(*ghost) != nullptr);
+    CHECK(preview(f.win) == nullptr);  // the overlay preview gives way to the window
+    CHECK(preview(f.win2) == nullptr);
+    f.ptr(A::Move, {455, 110});
+    REQUIRE(f.plat.moves.size() == 1);
+    CHECK(f.plat.moves[0].first == g1);
+    CHECK(f.plat.moves[0].second.x == doctest::Approx(467));
+    CHECK(f.plat.moves[0].second.y == doctest::Approx(126));
+    CHECK(f.plat.previews.size() == 1);  // moved, not re-created
+    f.ptr(A::Move, {250, 30});  // back inside window 1, over B
+    CHECK(contains(f.plat.destroyed, g1));
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    REQUIRE(preview(f.win) != nullptr);
+    CHECK(preview(f.win)->tag() != "refused");
+    f.ptr(A::Move, {450, 100});  // out again: a new preview window
+    REQUIRE(f.plat.previews.size() == 2);
+    const wb::WindowId g2 = f.plat.previews[1];
+    f.key(wb::Key::Escape);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(contains(f.plat.destroyed, g2));
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    CHECK(preview(f.win) == nullptr);
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled);
+}
+
+TEST_CASE("the preview window defaults to the in-window preview's size and scales with the user scale") {
+    GhostWindows f;
+    f.dragOut({450, 100});
+    REQUIRE(f.plat.previews.size() == 1);
+    wb::Window* ghost = ghostWindow(f.ctx);
+    REQUIRE(ghost != nullptr);
+    const wb::WindowDesc& d = f.plat.createdDescs.back();
+    CHECK(d.size.w > 0);
+    CHECK(d.size.h > 0);
+    f.ptr(A::Move, {250, 30});
+    REQUIRE(preview(f.win) != nullptr);
+    f.ctx.update(0);
+    CHECK(d.size.w == doctest::Approx(preview(f.win)->bounds().w));
+    CHECK(d.size.h == doctest::Approx(preview(f.win)->bounds().h));
+    f.ptr(A::Up, {250, 30});
+    // With a user scale the window's size is the layout size times it, and the offset is in
+    // desktop units of the pointer's window.
+    f.ctx.setUserScale(2);
+    f.previewSize = wb::Size{100, 50};
+    f.ctx.update(0);
+    f.ptr(A::Down, {100, 60});
+    f.ptr(A::Move, {120, 60});
+    f.ptr(A::Move, {450, 100});
+    REQUIRE(f.plat.previews.size() == 2);
+    const wb::WindowDesc& d2 = f.plat.createdDescs.back();
+    CHECK(d2.size.w == doctest::Approx(200));
+    CHECK(d2.size.h == doctest::Approx(100));
+    REQUIRE(d2.desktopPos);
+    CHECK(d2.desktopPos->x == doctest::Approx(450 + 24));
+    CHECK(d2.desktopPos->y == doctest::Approx(100 + 32));
+    f.ptr(A::Up, {450, 100});
+}
+
+TEST_CASE("without preview windows a drag outside shows no OS preview") {
+    TwoWindows f;
+    SUBCASE("no preview windows") { f.plat.caps.moveWindows = true; }
+    SUBCASE("no moves") { f.plat.caps.previewWindows = true; }
+    SUBCASE("no multiple windows") {
+        f.plat.caps.previewWindows = true;
+        f.plat.caps.moveWindows = true;
+        f.plat.multi = false;
+    }
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, {450, 100});
+    f.ptr(A::Move, {455, 100});
+    CHECK(f.plat.previews.empty());
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    CHECK(f.plat.moves.empty());
+    CHECK(preview(f.win) != nullptr);  // 2b-2: the overlay preview, outside the window's area
+    f.ptr(A::Up, {455, 100});
+    CHECK(f.finished == Actions{DropAction::Ignore});
+}
+
+TEST_CASE("a false moveWindow still keeps the preview window") {
+    // SDL's offscreen driver answers false for a move it applies anyway: not "no OS preview".
+    struct NoMoveAnswer : wb::test::FakePlatform {
+        bool moveWindow(wb::WindowId id, wb::Vec2 p) override {
+            FakePlatform::moveWindow(id, p);
+            return false;
+        }
+    };
+    NoMoveAnswer plat;  // outlives the Context
+    GhostWindows f;
+    plat.origins = f.plat.origins;
+    plat.sizes = f.plat.sizes;
+    plat.caps = f.plat.caps;
+    f.ctx.setPlatform(&plat);
+    f.dragOut();
+    REQUIRE(plat.previews.size() == 1);
+    f.ptr(A::Move, {455, 100});
+    f.ptr(A::Move, {460, 100});
+    CHECK(plat.moves.size() == 2);
+    CHECK(plat.previews.size() == 1);
+    CHECK(ghostWindow(f.ctx) != nullptr);
+    f.ptr(A::Up, {460, 100});
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    f.ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("the session captures the pointer when the platform can and releases it at the end") {
+    Fixture f;
+    SUBCASE("with pointer capture") {
+        f.plat.caps.pointerCapture = true;
+        f.dragToB();
+        CHECK(f.plat.captureCalls == std::vector<std::pair<wb::WindowId, bool>>{{f.win.id(), true}});
+        f.ptr(A::Up, {250, 30});
+        CHECK(f.plat.captureCalls ==
+              std::vector<std::pair<wb::WindowId, bool>>{{f.win.id(), true}, {f.win.id(), false}});
+        // Escape also releases it.
+        f.dragToB();
+        f.key(wb::Key::Escape);
+        CHECK(f.plat.captureCalls.size() == 4);
+        CHECK(f.plat.captureCalls.back() == std::pair<wb::WindowId, bool>{f.win.id(), false});
+    }
+    SUBCASE("without it: never asked") {
+        f.dragToB();
+        f.ptr(A::Up, {250, 30});
+        CHECK(f.plat.captureCalls.empty());
+    }
+    SUBCASE("a refused capture is not released") {
+        struct Refusing : wb::test::FakePlatform {
+            bool setPointerCapture(wb::WindowId id, bool on) override {
+                FakePlatform::setPointerCapture(id, on);
+                if (on) throw std::runtime_error("no capture");
+                return false;
+            }
+        };
+        Refusing plat;
+        plat.caps.pointerCapture = true;
+        f.ctx.setPlatform(&plat);
+        f.dragToB();
+        CHECK(f.ctx.dragActive());
+        f.ptr(A::Up, {250, 30});
+        CHECK(plat.captureCalls == std::vector<std::pair<wb::WindowId, bool>>{{f.win.id(), true}});
+        CHECK(f.finished == Actions{DropAction::Move});
+        f.ctx.setPlatform(&f.plat);
+    }
+}
+
+TEST_CASE("finished reports the desktop point for a release outside every window") {
+    GhostWindows f;
+    f.dragOut();
+    REQUIRE(ghostWindow(f.ctx) != nullptr);
+    f.ptr(A::Up, {450, 100});
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].window == nullptr);
+    REQUIRE(f.results[0].desktopPos);
+    CHECK(f.results[0].desktopPos->x == doctest::Approx(450));
+    CHECK(f.results[0].desktopPos->y == doctest::Approx(100));
+    CHECK_FALSE(f.results[0].cancelled);
+    CHECK(f.results[0].action == DropAction::Ignore);
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    CHECK(f.plat.destroyed.size() == 1);
+}
+
+TEST_CASE("a preview window keeps its window tag while nothing accepts") {
+    GhostWindows f;
+    f.dragOut();
+    wb::Window* ghost = ghostWindow(f.ctx);
+    REQUIRE(ghost != nullptr);
+    REQUIRE(ghostPreview(*ghost) != nullptr);
+    CHECK(ghostPreview(*ghost)->tag() == "window");
+    f.ptr(A::Move, {460, 120});
+    f.key(wb::Key::Unknown, true, {.ctrl = true});  // a modifier change asks again
+    REQUIRE(ghostWindow(f.ctx) == ghost);
+    CHECK(ghostPreview(*ghost)->tag() == "window");
+    CHECK_FALSE(ghostPreview(*ghost)->hitTestVisible());
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    f.ptr(A::Up, {460, 120});
+}
+
+TEST_CASE("a failed preview window leaves the drag running without an OS preview") {
+    GhostWindows f;
+    f.plat.throwOnCreate = true;
+    f.dragOut();
+    CHECK(f.ctx.dragActive());
+    CHECK(f.plat.previews.empty());
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    CHECK(preview(f.win) != nullptr);  // the overlay preview stays
+    // No second attempt for the rest of this drag.
+    f.plat.throwOnCreate = false;
+    f.ptr(A::Move, {455, 100});
+    f.ptr(A::Move, {250, 30});
+    f.ptr(A::Move, {450, 100});
+    CHECK(f.plat.previews.empty());
+    f.ptr(A::Up, {450, 100});
+    CHECK(f.finished == Actions{DropAction::Ignore});
+    CHECK_FALSE(f.ctx.dragActive());
+    // The next drag tries again.
+    f.dragOut();
+    CHECK(f.plat.previews.size() == 1);
+    f.ptr(A::Up, {450, 100});
+    CHECK(f.finished.size() == 2);
+}
+
+TEST_CASE("~Context with a preview window open makes no platform call") {
+    wb::test::FakePlatform plat;  // outlives the Context
+    plat.caps.previewWindows = true;
+    plat.caps.moveWindows = true;
+    plat.caps.pointerCapture = true;
+    std::vector<DropAction> finished;
+    {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{400, 300}});
+        auto& canvas = win.root().add<wb::Canvas>();
+        auto& src = place(canvas.add<wb::Panel>(), 10, 10, 110, 60);
+        src.setDragSource([&](wb::DragData& d, wb::DragOptions& o) {
+            d.setText(str(wb::kTextFormat), "x");
+            o.label = "x";
+            o.finished = [&](const wb::DragResult& r) { finished.push_back(r.action); };
+            return true;
+        });
+        plat.origins = {{win.id(), {0, 0}}};
+        plat.sizes = {{win.id(), {400, 300}}};
+        ctx.setPlatform(&plat);
+        ctx.update(0);
+        auto ptr = [&](A act, wb::Vec2 p) {
+            ctx.queueEvent(win.id(), wb::PointerEvent{act, PointerType::Mouse, p, 0, 0, 0, {}});
+            ctx.update(0);
+        };
+        ptr(A::Down, {50, 30});
+        ptr(A::Move, {60, 30});
+        ptr(A::Move, {450, 100});
+        REQUIRE(plat.previews.size() == 1);
+        REQUIRE(ghostWindow(ctx) != nullptr);
+        plat.destroyed.clear();
+        plat.captureCalls.clear();
+        plat.moves.clear();
+    }
+    CHECK(plat.destroyed.empty());
+    CHECK(plat.captureCalls.empty());
+    CHECK(plat.moves.empty());
+    CHECK(finished.empty());
+}
+
+TEST_CASE("a preview window re-homed onto a platform without preview windows is destroyed") {
+    wb::test::FakePlatform plain;  // outlives the Context: no capabilities
+    GhostWindows f;
+    plain.origins = f.plat.origins;
+    plain.sizes = f.plat.sizes;
+    f.dragOut();
+    REQUIRE(ghostWindow(f.ctx) != nullptr);
+    f.ctx.setPlatform(&plain);
+    f.ctx.update(0);
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    CHECK(f.ctx.dragActive());
+    f.ptr(A::Move, {455, 100});
+    CHECK(ghostWindow(f.ctx) == nullptr);
+    CHECK(preview(f.win) != nullptr);
+    f.ptr(A::Up, {455, 100});
+    CHECK(f.finished == Actions{DropAction::Ignore});
+    f.ctx.setPlatform(&f.plat);
+}
+
+TEST_CASE("a sticky drag follows hover moves in any window and drops on the next press") {
+    StickyWindows f;
+    wb::Panel loose;  // in no window
+    CHECK_FALSE(f.ctx.startStickyDrag(loose, {}, {}));
+    CHECK_FALSE(f.ctx.dragSticky());
+    f.ptr2(A::Move, {200, 120});  // hovering T before the pick starts
+    REQUIRE((f.t.state() & wb::Hovered) != 0);
+    f.t.got.clear();
+    REQUIRE(f.startSticky());
+    CHECK((f.t.state() & wb::Hovered) == 0);  // hover is cleared and suppressed
+    CHECK(f.ctx.dragActive());
+    CHECK(f.ctx.dragSticky());
+    CHECK_FALSE(f.startSticky());  // one drag at a time
+    CHECK(f.plat.captureCalls.empty());  // no pointer held: nothing captured
+    f.ptr1(A::Move, {250, 30});  // over B in window 1
+    REQUIRE_FALSE(f.overs.empty());
+    CHECK(preview(f.win) != nullptr);
+    f.ptr2(A::Move, {200, 120});  // over T in window 2, in its local units
+    CHECK(f.leaves == 1);
+    REQUIRE(f.trec.overs.size() == 1);
+    CHECK(f.trec.overs[0].pos == wb::Vec2{200, 120});
+    CHECK(f.trec.overs[0].text == std::optional<std::string>("picked"));
+    CHECK(preview(f.win) == nullptr);
+    REQUIRE(preview(f.win2) != nullptr);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    CHECK((f.t.state() & wb::Hovered) == 0);
+    f.ptr2(A::Down, {200, 120});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK_FALSE(f.ctx.dragSticky());
+    CHECK(f.trec.dropActions == Actions{DropAction::Move});
+    CHECK(f.finished == Actions{DropAction::Move});
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].window == &f.win2);
+    CHECK(f.results[0].pos == wb::Vec2{200, 120});
+    CHECK_FALSE(f.results[0].cancelled);
+    f.ptr2(A::Up, {200, 120});
+    CHECK(f.t.got.empty());  // neither the Down nor its Up reached it
+    CHECK(preview(f.win2) == nullptr);
+    // Afterwards the pointer is the widgets' again.
+    f.ptr2(A::Move, {201, 120});
+    CHECK(f.t.got == std::vector<A>{A::Move});
+    f.ptr2(A::Down, {201, 120});
+    f.ptr2(A::Up, {201, 120});
+    CHECK(f.t.got == std::vector<A>{A::Move, A::Down, A::Up});
+    CHECK(f.trec.dropActions.size() == 1);
+}
+
+TEST_CASE("a sticky drag dropped over nothing finishes with Ignore and a Leave clears its target") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    f.ptr2(A::Move, {200, 120});
+    REQUIRE(f.trec.overs.size() == 1);
+    REQUIRE(preview(f.win2) != nullptr);
+    f.ptr2(A::Leave, {});
+    CHECK(f.trec.leaves == 1);
+    CHECK(preview(f.win2) == nullptr);
+    CHECK(f.ctx.dragActive());
+    f.ptr2(A::Move, {300, 250});  // over nothing in window 2
+    CHECK(preview(f.win2) != nullptr);
+    CHECK(preview(f.win2)->tag() == "refused");
+    f.ptr2(A::Down, {300, 250});
+    f.ptr2(A::Up, {300, 250});
+    CHECK(f.finished == Actions{DropAction::Ignore});
+    REQUIRE(f.results.size() == 1);
+    CHECK_FALSE(f.results[0].cancelled);
+    CHECK(f.results[0].window == &f.win2);
+    CHECK(f.trec.drops.empty());
+}
+
+TEST_CASE("Escape and a secondary press cancel a sticky drag") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    f.ptr2(A::Move, {200, 120});
+    REQUIRE(f.trec.overs.size() == 1);
+    SUBCASE("Escape") { f.key(wb::Key::Escape); }
+    SUBCASE("Back") { f.key(wb::Key::Back); }
+    SUBCASE("gamepad B") {
+        f.ctx.queueEvent(f.win2.id(), wb::GamepadEvent{wb::GamepadButton::B, true});
+        f.ctx.update(0);
+    }
+    SUBCASE("a secondary press, swallowed with its release") {
+        f.ptr2(A::Down, {200, 120}, 2);
+        f.ptr2(A::Up, {200, 120}, 2);
+        CHECK(f.t.got.empty());
+    }
+    CHECK_FALSE(f.ctx.dragActive());
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled);
+    CHECK(f.results[0].action == DropAction::Ignore);
+    CHECK(f.trec.leaves == 1);
+    CHECK(f.trec.drops.empty());
+    CHECK(preview(f.win2) == nullptr);
+}
+
+TEST_CASE("a touch tap drops a sticky drag") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    f.ptr1(A::Down, {250, 30}, 0, PointerType::Touch, 7);  // on B, with no hover Move before
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.drops == Actions{DropAction::Move});
+    CHECK(f.finished == Actions{DropAction::Move});
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].window == &f.win);
+    f.ptr1(A::Up, {250, 30}, 0, PointerType::Touch, 7);
+    CHECK(f.drops.size() == 1);
+    // The next tap is the widgets' again (B is not a drag source: no drag starts).
+    f.ptr1(A::Down, {250, 30}, 0, PointerType::Touch, 8);
+    f.ptr1(A::Up, {250, 30}, 0, PointerType::Touch, 8);
+    CHECK_FALSE(f.ctx.dragActive());
+}
+
+TEST_CASE("a sticky drag leaves a press already held to its widget") {
+    // Started from a press handler: the press's own Moves and release finish as usual.
+    StickyWindows f;
+    RecButton& btn = place(f.canvas.add<RecButton>(), 10, 200, 110, 250);
+    f.ctx.update(0);
+    f.ptr1(A::Down, {50, 220});
+    REQUIRE(f.startSticky());
+    f.ptr1(A::Up, {50, 220});
+    CHECK(btn.got == std::vector<A>{A::Down, A::Up});
+    CHECK(f.ctx.dragActive());
+    f.ptr2(A::Move, {200, 120});
+    CHECK(f.trec.overs.size() == 1);
+    f.ptr2(A::Down, {200, 120});
+    f.ptr2(A::Up, {200, 120});
+    CHECK(f.finished == Actions{DropAction::Move});
+}
+
+TEST_CASE("a sticky drag ends when its window closes") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    f.ptr2(A::Move, {200, 120});
+    REQUIRE(f.trec.overs.size() == 1);
+    SUBCASE("the source's window: cancelled") {
+        f.ctx.destroyWindow(f.win);
+        CHECK_FALSE(f.ctx.dragActive());
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].cancelled);
+        CHECK(f.trec.leaves == 1);
+        f.ctx.update(0);
+        CHECK(preview(f.win2) == nullptr);
+        f.ptr2(A::Down, {200, 120});
+        f.ptr2(A::Up, {200, 120});
+        CHECK(f.t.got == std::vector<A>{A::Down, A::Up});
+    }
+    SUBCASE("the window under the pointer: the drag goes on with no target") {
+        f.ctx.destroyWindow(f.win2);
+        CHECK(f.ctx.dragActive());
+        CHECK(f.results.empty());
+        f.ptr1(A::Move, {250, 30});
+        CHECK_FALSE(f.overs.empty());
+        f.ptr1(A::Down, {250, 30});
+        f.ptr1(A::Up, {250, 30});
+        CHECK(f.drops == Actions{DropAction::Move});
+        CHECK(f.finished == Actions{DropAction::Move});
+    }
+    CHECK_FALSE(f.ctx.dragActive());
+}
+
+TEST_CASE("destroying the source of a sticky drag ends it safely") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    f.ptr2(A::Move, {200, 120});
+    REQUIRE(f.trec.overs.size() == 1);
+    SUBCASE("removed") { f.a.remove(); }
+    SUBCASE("removed from a hook, inside dispatch") {
+        f.trec.answer = [&](const wb::DragEvent& e) {
+            f.a.remove();
+            return e.proposed;
+        };
+        f.ptr2(A::Move, {205, 120});
+    }
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.finished.empty());  // finished runs only while the source lives
+    CHECK(f.trec.leaves == 1);
+    CHECK(f.trec.drops.empty());
+    CHECK(preview(f.win2) == nullptr);
+    f.ptr2(A::Down, {200, 120});
+    f.ptr2(A::Up, {200, 120});
+    CHECK(f.trec.drops.empty());
+    CHECK(f.t.got == std::vector<A>{A::Down, A::Up});
 }

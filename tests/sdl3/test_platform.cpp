@@ -1027,3 +1027,123 @@ TEST_CASE("an unknown window id is ignored by every new call") {
   if (!waylandDriver()) CHECK(p.windowAt({45, 55}) == std::optional<WindowId>{w.id()});
   ctx.setPlatform(nullptr);
 }
+
+TEST_CASE("huge coordinates are clamped to the int range before rounding") {
+  constexpr int lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
+  CHECK(sdl3::detail::roundToInt(70.4) == 70);
+  CHECK(sdl3::detail::roundToInt(-70.6) == -71);
+  CHECK(sdl3::detail::roundToInt(1e30) == hi);
+  CHECK(sdl3::detail::roundToInt(-1e30) == lo);
+  CHECK(sdl3::detail::roundToInt(std::numeric_limits<double>::infinity()) == hi);
+  CHECK(sdl3::detail::roundToInt(-std::numeric_limits<double>::infinity()) == lo);
+  CHECK(sdl3::detail::roundToInt(std::numeric_limits<double>::quiet_NaN()) == 0);
+  CHECK(sdl3::detail::sdlCoord(1e30f, 1.0f) == hi);
+  CHECK(sdl3::detail::sdlCoord(-1e30f, 1.0f) == 1);
+  // Through the platform: nothing overflows (UBSan/ASan builds would report it).
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  p.createHidden = true;
+  Window& w = ctx.createWindow({.title = "H", .size{200, 100}, .detached = true, .desktopPos = Vec2{1e30f, -1e30f}});
+  REQUIRE(p.sdlWindow(w.id()) != nullptr);
+  p.moveWindow(w.id(), {1e30f, -1e30f});
+  p.setWindowRect(w.id(), {1e30f, -1e30f, 200, 100});
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("globalPointerPos answers the pointer in the desktop space") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  if (waylandDriver()) {
+    CHECK_FALSE(p.globalPointerPos().has_value());
+    ctx.setPlatform(nullptr);
+    return;
+  }
+  Window& w = ctx.createWindow({.title = "P", .size{200, 100}, .detached = true, .desktopPos = Vec2{70, 90}});
+  SDL_Window* s = p.sdlWindow(w.id());
+  REQUIRE(s != nullptr);
+  SDL_SyncWindow(s);
+  SDL_WarpMouseInWindow(s, 10, 20);
+  SDL_PumpEvents();
+  const std::optional<Vec2> g = p.globalPointerPos();
+  REQUIRE(g.has_value());
+  CHECK(std::isfinite(g->x));
+  CHECK(std::isfinite(g->y));
+  float sx = 0, sy = 0;
+  SDL_GetGlobalMouseState(&sx, &sy);
+  CHECK(g->x == sx);
+  CHECK(g->y == sy);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("setPointerCapture asks SDL for a window with mouse focus and releases it") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  if (waylandDriver()) {
+    ctx.setPlatform(nullptr);
+    return;
+  }
+  Window& other = ctx.createWindow({.title = "O", .size{200, 100}, .detached = true});
+  Window& w = ctx.createWindow({.title = "C", .size{200, 100}, .detached = true});
+  SDL_Window* s = p.sdlWindow(w.id());
+  REQUIRE(s != nullptr);
+  SDL_WarpMouseInWindow(s, 10, 10);
+  SDL_PumpEvents();
+  if (SDL_GetMouseFocus() != s) {
+    MESSAGE("the video driver gives the window no mouse focus; only the refusal is checked");
+    CHECK_FALSE(p.setPointerCapture(w.id(), true));
+    ctx.setPlatform(nullptr);
+    return;
+  }
+  CHECK_FALSE(p.setPointerCapture(other.id(), true));  // not the window with mouse focus
+  // The window with focus reaches SDL, and the answer is SDL's: true exactly when the window is
+  // now capturing (the offscreen driver cannot capture and answers false).
+  const bool on = p.setPointerCapture(w.id(), true);
+  CHECK(on == ((SDL_GetWindowFlags(s) & SDL_WINDOW_MOUSE_CAPTURE) != 0));
+  p.setPointerCapture(w.id(), false);
+  CHECK((SDL_GetWindowFlags(s) & SDL_WINDOW_MOUSE_CAPTURE) == 0);
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("windowAt skips hidden and minimised windows") {
+  sdl3::test::SdlVideo v;
+  if (waylandDriver()) return;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  Window& a = ctx.createWindow({.title = "A", .size{200, 100}, .detached = true, .desktopPos = Vec2{100, 100}});
+  Window& b = ctx.createWindow({.title = "B", .size{200, 100}, .detached = true, .desktopPos = Vec2{150, 120}});
+  SDL_SyncWindow(p.sdlWindow(a.id()));
+  SDL_SyncWindow(p.sdlWindow(b.id()));
+  const Vec2 overlap{200, 150}, onlyB{320, 210};
+  REQUIRE(p.windowAt(overlap) == std::optional<WindowId>{b.id()});
+  SUBCASE("hidden") {
+    SDL_HideWindow(p.sdlWindow(b.id()));
+    SDL_SyncWindow(p.sdlWindow(b.id()));
+    REQUIRE((SDL_GetWindowFlags(p.sdlWindow(b.id())) & SDL_WINDOW_HIDDEN) != 0);
+    CHECK(p.windowAt(overlap) == std::optional<WindowId>{a.id()});
+    CHECK_FALSE(p.windowAt(onlyB).has_value());
+  }
+  SUBCASE("minimised") {
+    SDL_MinimizeWindow(p.sdlWindow(b.id()));
+    SDL_SyncWindow(p.sdlWindow(b.id()));
+    // The offscreen driver cannot minimise: checked where the driver can.
+    if ((SDL_GetWindowFlags(p.sdlWindow(b.id())) & SDL_WINDOW_MINIMIZED) != 0) {
+      CHECK(p.windowAt(overlap) == std::optional<WindowId>{a.id()});
+      CHECK_FALSE(p.windowAt(onlyB).has_value());
+    } else {
+      MESSAGE("the video driver cannot minimise; the hidden case covers the same check");
+    }
+  }
+  // A created-hidden window (wb::App's pending windows) is skipped too.
+  p.createHidden = true;
+  Window& c = ctx.createWindow({.title = "C", .size{400, 400}, .detached = true, .desktopPos = Vec2{0, 0}});
+  REQUIRE(p.isPendingShow(c.id()));
+  CHECK(p.windowAt({10, 10}) != std::optional<WindowId>{c.id()});
+  ctx.setPlatform(nullptr);
+}

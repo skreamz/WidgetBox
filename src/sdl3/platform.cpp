@@ -135,10 +135,10 @@ SDL_Window* Platform::makeWindow(const WindowDesc& desc, bool shown, float& fact
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !preview);
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, !shown);
-  if (desc.desktopPos) {
+  if (desc.desktopPos && std::isfinite(desc.desktopPos->x) && std::isfinite(desc.desktopPos->y)) {
     // SDL's global window coordinates, as windowOrigin answers them.
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, std::lround(desc.desktopPos->x));
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, std::lround(desc.desktopPos->y));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, detail::roundToInt(desc.desktopPos->x));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, detail::roundToInt(desc.desktopPos->y));
   }
   if (preview) {
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, true);
@@ -437,8 +437,8 @@ void Platform::setWindowRect(WindowId id, Rect r) {
   auto it = windows_.find(id);
   if (it == windows_.end()) return;
   const float f = it->second.factor;
-  SDL_SetWindowPosition(it->second.window, static_cast<int>(std::lround(r.x / f)),
-                        static_cast<int>(std::lround(r.y / f)));
+  SDL_SetWindowPosition(it->second.window, detail::roundToInt(static_cast<double>(r.x) / f),
+                        detail::roundToInt(static_cast<double>(r.y) / f));
   SDL_SetWindowSize(it->second.window, detail::sdlCoord(r.w, f), detail::sdlCoord(r.h, f));
 }
 
@@ -496,7 +496,7 @@ bool Platform::moveWindow(WindowId id, Vec2 d) {
   auto it = windows_.find(id);
   if (it == windows_.end() || !capabilities().moveWindows) return false;
   if (!std::isfinite(d.x) || !std::isfinite(d.y)) return false;
-  return SDL_SetWindowPosition(it->second.window, static_cast<int>(std::lround(d.x)), static_cast<int>(std::lround(d.y)));
+  return SDL_SetWindowPosition(it->second.window, detail::roundToInt(d.x), detail::roundToInt(d.y));
 }
 
 void Platform::raiseWindow(WindowId id) {

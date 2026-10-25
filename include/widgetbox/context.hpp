@@ -288,6 +288,7 @@ private:
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
     // The widget holding the newest live mouse or pen capture (it owns the cursor), else null.
+    // Context-wide (one mouse): this window's first, else any other window's.
     Widget* cursorCapturer() const;
     // Sets the platform cursor to the owner's cursor(): cursorCapturer(), else the mouse or pen
     // hover's (Arrow with none, or when a touch owns the hover). Nothing while a drag session
@@ -648,6 +649,13 @@ public:
     // without a drag, and while one is ending (inside a drop hook). ~Context drops a drag
     // without either call (its source and target die with the windows).
     void cancelDrag();
+    // Starts a sticky (click-to-drop) drag of `data` from `source` with no pointer held: the
+    // drop happens at the next primary press or touch tap (drag_drop.hpp, "Sticky drags").
+    // False, starting nothing, while a drag runs, while tearing down, or when the source is in
+    // no window (or is being destroyed or removed). No drop hook runs before the first Move.
+    bool startStickyDrag(Widget& source, DragData data, DragOptions options);
+    // Whether the running drag is a sticky one.
+    bool dragSticky() const;
 
     // Deferred-flush errors: when the outermost DispatchGuard closes, deferred window
     // destructions run, and an exception from one (a throwing PlatformBackend::destroyWindow)
@@ -762,8 +770,26 @@ private:
     void dragForget(const Widget& w);
     // Called when window w is being destroyed: a drag that started in it is cancelled (user
     // code; silently during ~Context); a drag only over it goes back to its own window with no
-    // target; a press in it is forgotten.
+    // target (a sticky drag: no target and no preview until its next Move); a press in it is
+    // forgotten; the drag's preview window is forgotten.
     void dragWindowGone(Window& w);
+    // The sticky drag's share of a pointer event of window w (the session's Moves, its dropping
+    // or cancelling Down, the Leave of its window): see dragOwns. User code.
+    void dragStickyPointer(Window& from, const PointerEvent& e);
+    // Whether this Up or Cancel ends a press a sticky drag consumed (its dropping or cancelling
+    // Down): it is swallowed, in any window. A Down of that pointer forgets the record. No user
+    // code.
+    bool dragSwallows(const PointerEvent& e);
+    // Shows, moves or removes the preview window for the session's position (drag_drop.hpp,
+    // "Feedback"), and puts the overlay preview back when there is none. No user code.
+    void dragPlaceGhost(DragSession& s);
+    // Destroys the preview window, if any (deferred inside a dispatch scope). No user code.
+    void dragDropGhost(DragSession& s);
+    // setPlatform: the old platform's pointer capture is released there, and a preview window
+    // the new platform cannot show goes. No user code.
+    void dragPlatformChanged(PlatformBackend* old);
+    // Releases the platform pointer capture the session took. No user code.
+    void dragReleaseCapture(DragSession& s);
 
     // Declared before windows_ so it outlives widget destructors.
     CommandRegistry commands_;
@@ -798,6 +824,15 @@ private:
     // ends the drag) and the press that may start one.
     std::shared_ptr<DragSession> drag_;
     std::shared_ptr<DragPress> dragPress_;
+    // The pointer whose press a sticky drag consumed: its Up (or Cancel) is swallowed.
+    struct DragSwallow {
+        PointerType type;
+        std::uint64_t id;
+    };
+    std::optional<DragSwallow> dragSwallow_;
+    // The window that last set the platform cursor (compared, never dereferenced): a mouse Move
+    // in another window applies that window's cursor even when its hover did not change.
+    const Window* cursorWindow_ = nullptr;
     // The frame prepareFrame() painted: outputs for preparedIds_, in that order.
     bool framePrepared_ = false;
     std::vector<FrameOutput> prepared_;
