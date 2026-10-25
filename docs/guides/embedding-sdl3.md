@@ -88,7 +88,7 @@ A host that renders continuously (as the example does) does not need to wait, bu
 
 - `onWindowCreated(id, sdlWindow)`: claim it (`SDL_ClaimWindowForGPUDevice(device, sdlWindow)`) and remember it. If it throws, `createWindow` destroys the new SDL window and rethrows, so Context rolls the window back.
 - `onWindowDestroying(id, sdlWindow)`: called before `SDL_DestroyWindow` whenever a mapped window is forgotten (`detachWindow`, `destroyWindow`, `syncWindows`, a replaced mapping, a rollback, `~Platform`). Wait for the GPU (`SDL_WaitForGPUIdle`, so no frame in flight still uses its swapchain) and release the claim.
-- `onCloseRequested(id)`: the user clicked a window's close button. The example stops its loop for the main window and calls `ctx.destroyWindow(w)` for the others.
+- `onCloseRequested(id)`: the user clicked a window's close button. The example stops its loop for the main window and routes the others through `w.requestClose()`, destroying a window that has no close handler (below).
 
 A window may have a close handler (`Window::setCloseHandler`) that decides what closing it means: it may destroy the window, hide it, move its content elsewhere or keep it open. The dock's torn-off OS windows set one. A host routes its close events through `w.requestClose()`: it runs the handler inside a dispatch scope, so removals and window destruction the handler asks for happen when it returns, and it returns true. It returns false, and does nothing, when the window has no handler; then the host applies its own default. `wb::App` does this for detached windows:
 
@@ -114,6 +114,24 @@ if (lostFocusToAnotherApp && ctx.dragSticky()) ctx.cancelDrag();
 Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); `onWindowDestroying` releases only what the record says it holds, so a window that was never claimed is never released.
 
 `onWindowDestroying` is not called for a host window you destroy without `detachWindow` first: `processEvent` drops it on `SDL_EVENT_WINDOW_DESTROYED`, when the handle is already gone. So call `platform.detachWindow(id)` before `SDL_DestroyWindow` on a window you attached.
+
+### Tear-off: what a platform adapter implements
+
+`wb::sdl3::Platform` provides everything below, so a host that embeds it gets the dock's full tear-off (on Wayland, which reports no window positions, the degraded mode of the second item). A host that writes its own `PlatformBackend` adapter gets as much as it implements; every member past the 2c-1 interface has a default (capabilities all off, calls answering `false`, `nullopt` or empty), so an adapter that implements none of them compiles and behaves as before. What each piece buys:
+
+- `supportsMultipleWindows()` true and `createWindow` honouring `WindowDesc::detached`: detachable panels (`DockPanel::setDetachable(true)`) float in their own OS windows. Without it they float in frames inside the main window, as on phones.
+- `windowOrigin`, `windowScale` and `windowAt` (the 2b-2 desktop space; `windowAt` answers the topmost window where windows overlap and never a `WindowKind::Preview` window): a tear-off opens where the pointer was released, tabs drag back across windows, and saved layouts record desktop positions. Positions are known for a window exactly when `windowOrigin` answers for it; `capabilities().windowPositions` documents this and gates nothing. Without them the platform places a torn-off window, and a tab dragged out of an OS float continues as the pick mode (`DockSpace::beginDockTo`, "Dock To..."), as on Wayland.
+- `capabilities()`, reporting what the adapter implements, plus the five optional calls it names:
+  - `moveWindows`: `moveWindow(id, desktopTopLeft)` and `WindowDesc::desktopPos` at creation (where a torn-off or restored window opens; a whole float dragged over nothing moves).
+  - `previewWindows` (with `moveWindows`): `createWindow` with `WindowKind::Preview` gives a borderless, always-on-top window that never takes focus, shown at once. The drag's ghost follows the pointer in it outside every window; without it the preview stays inside the windows.
+  - `raiseWindows`: `raiseWindow(id)`. A torn-off or re-docked window comes to the front, and a dock drag resting over a window for `DockSpace::kDockRaiseDelay` raises it.
+  - `pointerCapture`: `setPointerCapture(id, on)`, so a drag keeps the pointer outside its window where the host has no automatic capture.
+  - `displays`: `displays()`, the usable desktop rects. A restored window whose top strip meets no display moves onto the nearest one; without it windows restore as saved.
+  - `globalPointer`: `globalPointerPos()`, offered for hosts; the dock does not use it.
+- Close events routed through `w.requestClose()` (the `requestClose` paragraph above, in this section): closing an OS float window closes its panels (`DockSpace::setFloatCloseAction`).
+- Events routed through `Platform::processEvent`, or the host's own `cancelDrag` on focus loss (the sticky-drag paragraph above): the pick mode ends when the user switches to another app.
+
+A throwing capability call, or a throwing `createWindow` for a torn-off or Preview window, is treated as unsupported: the dock floats a frame instead, and the drag shows no OS preview.
 
 ## 6. Teardown and callback rules
 

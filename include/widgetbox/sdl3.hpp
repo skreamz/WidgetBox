@@ -505,9 +505,10 @@ public:
     // (createWindow, openWindow, attachWindow), by raiseWindow, and by processEvent for its
     // SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED. That matches what the user sees
     // whenever WidgetBox or the user raised the window last; a window another app raised
-    // without a focus change is not seen. A hidden or minimized window has no origin either. On Wayland (SDL_GetCurrentVideoDriver() is
-    // "wayland") windowOrigin and windowAt return nullopt: clients get no global positions, so
-    // drags stay in their window. Unknown ids return nullopt (windowScale: 1).
+    // without a focus change is not seen. A hidden or minimized window has no origin either. On
+    // Wayland (SDL_GetCurrentVideoDriver() is "wayland") windowOrigin and windowAt return
+    // nullopt: clients get no global positions, so drags stay in their window. Unknown ids return
+    // nullopt (windowScale: 1).
     std::optional<Vec2> windowOrigin(WindowId id) override;
     float windowScale(WindowId id) override;
     std::optional<WindowId> windowAt(Vec2 desktop) override;

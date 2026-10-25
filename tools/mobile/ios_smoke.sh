@@ -12,13 +12,14 @@
 # deleted.
 #
 #   hello   waits for "wb::App: first frame".
-#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): "WB_SMOKE frames=10", then
+#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): "WB_SMOKE frames=10" and
+#           "WB_SMOKE dock-ready" (its dock space laid out), then
 #           launches Settings (the app is suspended: "lifecycle=DidEnterBackground suspended=1"),
 #           then relaunches the app ("frame-after-resume"), then terminates it.
 #
-# Tap, keyboard, rotation and Back have no simctl driver: they are manual on iOS (see the mobile
-# guide). Environment: WB_SMOKE_WORKDIR (default: a new temporary directory; holds app.log,
-# stream.log and bootstatus.log).
+# Tap, keyboard, rotation, Back and the long-press dock drag have no simctl driver: they are
+# manual on iOS (see the mobile guide). Environment: WB_SMOKE_WORKDIR (default: a new temporary
+# directory; holds app.log, stream.log and bootstatus.log).
 set -euo pipefail
 
 usage() { echo "usage: $0 <app> <bundle-id> hello|smoke" >&2; exit 2; }
@@ -199,6 +200,8 @@ fi
 
 # --- smoke (the marker texts are those of tests/mobile/smoke_app.cpp) ----------------------------
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+# The dock space is laid out (simctl has no touch driver: the long-press dock is manual on iOS).
+wait_for 'WB_SMOKE dock-ready' "$MARKER_TIMEOUT"
 
 # Another app to the front: the app is backgrounded and suspended. From here on the launcher's
 # console is not required to stay attached.

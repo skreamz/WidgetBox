@@ -14,8 +14,9 @@
 #   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, a swipe over
-#           its list, keyboard, Back to close the keyboard and a tap to bring it back, text, HOME
-#           and resume, rotation and Back, waiting for its "WB_SMOKE ..." markers.
+#           its list, a long-press dock drag of a tab (to the pixel points the app logs), keyboard,
+#           Back to close the keyboard and a tap to bring it back, text, HOME and resume, rotation
+#           and Back, waiting for its "WB_SMOKE ..." markers.
 #
 # The system Back (the second Back, which the app does not handle) either finishes the activity
 # (the app logs "quit code=0" and its process exits) or moves the task to the background (Android
@@ -197,6 +198,20 @@ dump_app_log() {
 
 count() { logs | grep -cE -- "$1" || true; }
 
+# seen_within <regex> <seconds>: like wait_for, but a timeout only returns 1 (no failure).
+seen_within() {
+    local re=$1 end=$((SECONDS + $2))
+    while ((SECONDS < end)); do
+        require_alive
+        if logs | grep -E -- "$re" >/dev/null; then
+            say "saw /$re/: $(logs | grep -E -- "$re" | tail -n 1)"
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
 # wait_count <regex> <n> <seconds>: waits until the log holds at least n matching lines (for a
 # marker that an earlier step already logged).
 wait_count() {
@@ -331,6 +346,43 @@ wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 # 2a. Swipe up over the list (between the button and the probe): it scrolls past one row.
 adbx shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 45 / 100)) 300
 wait_for 'WB_SMOKE list-scrolled' "$MARKER_TIMEOUT"
+
+# 2b. Dock: long-press tab B and drag it into the right side zone of its stack, at the physical
+#     pixel points the app logs ("dock-ready <tabX> <tabY> <dropX> <dropY>", the newest line); the
+#     app logs "dock=split" once B's stack sits right of A's. A touch drag needs a long press
+#     (kLongPressSeconds within kLongPressSlop, judged at the first Move past the slop), so a
+#     plain "input swipe" (it moves at once) would scroll the tab strip instead. Where the image
+#     has "input draganddrop" (a press held for the system's long-press timeout, then the moves)
+#     that is tried first; when it does not dock within 20 s, or the image lacks it, the press,
+#     a 1 s hold, the moves and the release are injected with "input motionevent".
+wait_for 'WB_SMOKE dock-ready [0-9]+ [0-9]+ [0-9]+ [0-9]+' "$MARKER_TIMEOUT"
+dock_points() {
+    logs | tr -d '\r' | sed -n 's/.*WB_SMOKE dock-ready \([0-9]* [0-9]* [0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1
+}
+read -r TX TY DX DY <<<"$(dock_points)"
+[[ -n ${DY:-} ]] || die "cannot parse the dock-ready line"
+say "dock drag from $TX,$TY to $DX,$DY px"
+input_help=$(adbx shell input 2>&1 || true)
+docked=
+if grep -q draganddrop <<<"$input_help"; then
+    adbx shell input draganddrop "$TX" "$TY" "$DX" "$DY" 1500
+    if seen_within 'WB_SMOKE dock=split' 20; then
+        docked=1
+    else
+        say "input draganddrop did not dock; using input motionevent"
+        read -r TX TY DX DY <<<"$(dock_points)"
+    fi
+else
+    say "this image has no input draganddrop; using input motionevent"
+fi
+if [[ -z $docked ]]; then
+    moves=
+    for i in 1 2 3 4 5 6 7 8; do
+        moves+="input motionevent MOVE $((TX + (DX - TX) * i / 8)) $((TY + (DY - TY) * i / 8)); "
+    done
+    adbx shell "input motionevent DOWN $TX $TY; sleep 1; ${moves}input motionevent UP $DX $DY"
+    wait_for 'WB_SMOKE dock=split' "$MARKER_TIMEOUT"
+fi
 
 # 3. Tap the text probe: the keyboard shows.
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
