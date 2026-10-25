@@ -290,19 +290,16 @@ void ViewItem::paintTile(Painter& p) {
 std::optional<TooltipSpot> ViewItem::elidedTextAt(Vec2 p) const {
     if (content_) return std::nullopt;  // a delegate's content: nothing to tell
     const Rect b = bounds();
-    // Whether `text`, on one line, is wider than `w` (paintText elides it then).
-    auto elided = [this](const std::string& text, float w) {
-        return !text.empty() && detail::measureText(*this, text, TextOptions{}).w > w;
-    };
     if (!cells_.empty()) {
-        for (const Cell& c : cells_) {
+        for (std::size_t i = 0; i < cells_.size(); ++i) {
+            const Cell& c = cells_[i];
             const Rect box = cellBox(b, c);
             if (!box.contains(p)) continue;
             if (c.widget) return std::nullopt;
             const Rect in = cellInner(b, c);
             float w = in.w;
             if (c.icon) w = std::max(0.f, in.w - ItemView::kIconSize - kIconGap);
-            if (!elided(c.text, w)) return std::nullopt;
+            if (!textElided(i, c.text, w)) return std::nullopt;
             return TooltipSpot{c.text, box};
         }
         return std::nullopt;
@@ -315,8 +312,21 @@ std::optional<TooltipSpot> ViewItem::elidedTextAt(Vec2 p) const {
         w = box.w;
         if (icon_) w = std::max(0.f, box.w - ItemView::kIconSize - kIconGap);
     }
-    if (!elided(text_, w)) return std::nullopt;
+    if (!textElided(npos, text_, w)) return std::nullopt;
     return TooltipSpot{text_, b};
+}
+
+bool ViewItem::textElided(std::size_t cell, const std::string& text, float width) const {
+    if (text.empty()) return false;
+    const Style& s = style();
+    const std::uint64_t epoch = window() ? window()->layoutEpoch() : 0;
+    if (const ElideMemo* m = elideMemo_ ? &*elideMemo_ : nullptr;
+        m && m->cell == cell && m->width == width && m->fontSize == s.fontSize && m->epoch == epoch &&
+        m->family == s.fontFamily && m->text == text)
+        return m->elided;
+    const bool elided = detail::measureText(*this, text, TextOptions{}).w > width;
+    elideMemo_ = ElideMemo{cell, text, width, s.fontSize, s.fontFamily, epoch, elided};
+    return elided;
 }
 
 // ---- ItemView ----

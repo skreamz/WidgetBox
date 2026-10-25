@@ -350,17 +350,35 @@ void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
     tooltipSpot_.reset();
     if (!hovered || k.type == PointerType::Touch || tearingDown_) return;
     const Vec2 p = hoverPos_ && hoverPos_->key == k ? hoverPos_->pos : hovered->bounds().center();
-    tooltipSpot_ = tooltipSpotFor(*hovered, p);
+    std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
+    if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
+    tooltipSpot_ = std::move(*spot);
     startTooltip(*hovered);
 }
 
 void Window::hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p) {
     if (!hovered || hover_ != hovered || k.type == PointerType::Touch || tearingDown_) return;
-    std::optional<TooltipSpot> spot = tooltipSpotFor(*hovered, p);
-    if (spot == tooltipSpot_) return;
+    std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
+    if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
+    if (*spot == tooltipSpot_) return;
     hideTooltip();
-    tooltipSpot_ = std::move(spot);
+    tooltipSpot_ = std::move(*spot);
     startTooltip(*hovered);
+}
+
+std::optional<std::optional<TooltipSpot>> Window::askTooltipSpot(Widget& hovered, Vec2 p) {
+    std::optional<TooltipSpot> spot;
+    {
+        // tooltipAt must not change the tree, but a removal it requests waits for the guard
+        // (every caller is inside one already, so nothing is destroyed here), so the walk never
+        // reads a freed widget.
+        Context::DispatchGuard guard(*ctx_);
+        spot = tooltipSpotFor(hovered, p);
+        // Still hovered and staying: only then may the answer start a tooltip for it.
+        if (tearingDown_ || hover_ != &hovered || ctx_->removalPending(hovered)) return std::nullopt;
+    }
+    if (tearingDown_ || hover_ != &hovered) return std::nullopt;  // an outermost guard flushed
+    return spot;
 }
 
 std::optional<TooltipSpot> Window::tooltipSpotFor(const Widget& hovered, Vec2 p) {

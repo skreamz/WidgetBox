@@ -718,3 +718,22 @@ TEST_CASE("an elided cell shows its full text as a tooltip and a cell that fits 
     f.ctx.update(1);
     CHECK_FALSE(shownTooltip(f.win));
 }
+
+TEST_CASE("moving inside an elided cell measures its text once, not on every Move") {
+    Fixture f;
+    f.table.setModel(std::make_shared<LongNameModel>());
+    f.ctx.update(0);
+    const ViewItem* row = f.table.body().itemAt(0);
+    REQUIRE(row);
+    const wb::Rect rr = row->bounds();
+    f.pointer(PointerAction::Move, {rr.x + 20, rr.y + rr.h * 0.5f});
+    const auto lookups = [&] { return f.ctx.textCache().hits() + f.ctx.textCache().misses(); };
+    const auto before = lookups();
+    for (int i = 0; i < 20; ++i) f.pointer(PointerAction::Move, {rr.x + 21 + static_cast<float>(i), rr.y + rr.h * 0.5f});
+    CHECK(lookups() - before == 0);
+    // A new width (a column resize) measures again, and the answer follows it.
+    f.table.setColumnWidth(0, 1000);
+    f.ctx.update(0);
+    f.pointer(PointerAction::Move, {rr.x + 50, rr.y + rr.h * 0.5f});
+    CHECK_FALSE(f.table.body().tooltipAt({rr.x + 50, rr.y + rr.h * 0.5f}));
+}

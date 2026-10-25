@@ -615,3 +615,73 @@ TEST_CASE("an ancestor's tooltipAt answers for a hovered child") {
     CHECK(t->bounds().y == doctest::Approx(bottom(f.spot.leftHalf()) + 4));
     CHECK(t->bounds().center().x == doctest::Approx(f.spot.leftHalf().center().x));
 }
+
+namespace {
+
+// Removes itself from tooltipAt when `removeOnAsk` is set (breaking the documented contract),
+// answering a spot or nothing.
+struct RemovingSpot : wb::Canvas {
+    bool removeOnAsk = false;
+    bool answer = true;
+    mutable int asked = 0;
+    RemovingSpot() { setHitTestVisible(true); }
+    std::optional<wb::TooltipSpot> tooltipAt(wb::Vec2) const override {
+        ++asked;
+        if (removeOnAsk) const_cast<RemovingSpot*>(this)->remove();
+        if (!answer) return std::nullopt;
+        return wb::TooltipSpot{"spot", bounds()};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a tooltipAt that removes its widget on the hover refresh path is safe") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& outer = win.root().add<wb::Canvas>();
+    outer.setTooltip("outer");
+    auto& w = place(outer.add<RemovingSpot>(), 20, 20, 220, 50);
+    w.setVisible(false);
+    bool answer = true;
+    SUBCASE("answering a spot") { answer = true; }
+    SUBCASE("answering nothing") { answer = false; }
+    w.answer = answer;
+    w.removeOnAsk = true;
+    int destroyed = 0;
+    w.destroyed.connect([&] { ++destroyed; });
+    ctx.update(0);
+    ptr(ctx, win, PointerAction::Move, {100, 35});  // rests over the hidden widget
+    REQUIRE(destroyed == 0);
+    // Shown under the resting pointer: the hover refresh after layout asks it.
+    w.setVisible(true);
+    ctx.update(0);
+    CHECK(destroyed == 1);
+    ctx.update(1);
+    CHECK_FALSE(shown(win));
+    outer.setTooltip("changed");  // walks the tooltip source, which must not be the dead widget
+    ctx.update(1);
+}
+
+TEST_CASE("a tooltipAt that removes its widget on the Move path is safe") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& outer = win.root().add<wb::Canvas>();
+    outer.setTooltip("outer");
+    auto& w = place(outer.add<RemovingSpot>(), 20, 20, 220, 50);
+    bool answer = true;
+    SUBCASE("answering a spot") { answer = true; }
+    SUBCASE("answering nothing") { answer = false; }
+    w.answer = answer;
+    int destroyed = 0;
+    w.destroyed.connect([&] { ++destroyed; });
+    ctx.update(0);
+    ptr(ctx, win, PointerAction::Move, {100, 35});
+    REQUIRE(w.asked > 0);
+    w.removeOnAsk = true;
+    ptr(ctx, win, PointerAction::Move, {110, 35});  // the same hovered widget: asked again
+    CHECK(destroyed == 1);
+    ctx.update(1);
+    CHECK_FALSE(shown(win));
+    outer.setTooltip("changed");
+    ctx.update(1);
+}

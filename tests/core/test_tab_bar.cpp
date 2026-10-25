@@ -791,7 +791,7 @@ TEST_CASE("a touch long press with the drag-out declined reorders the tab") {
     CHECK(f.changed.empty());  // a long press selects nothing
 }
 
-TEST_CASE("the hover follows the pointer after a press released over another tab") {
+TEST_CASE("after a press released over another tab the next Move shows that tab's tooltip") {
     Fixture f;
     f.bar.addTab({.text = "First tab", .tooltip = "first"});
     f.bar.addTab({.text = "Second", .tooltip = "second"});

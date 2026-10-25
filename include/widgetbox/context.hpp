@@ -281,6 +281,10 @@ private:
     // The answer for `hovered` at p: the first tooltipAt answer of it and its ancestors
     // (innermost first; an empty text becomes TooltipSpot{} and ends the walk), else nullopt.
     static std::optional<TooltipSpot> tooltipSpotFor(const Widget& hovered, Vec2 p);
+    // tooltipSpotFor inside a Context::DispatchGuard (a removal a tooltipAt requests is
+    // deferred). The outer nullopt: the widget is no longer hovered, is being removed, or the
+    // window is tearing down, so the answer must not be used.
+    std::optional<std::optional<TooltipSpot>> askTooltipSpot(Widget& hovered, Vec2 p);
     // Starts the timer for `hovered` when tooltipSpot_ (or the tooltip() chain) has a text.
     void startTooltip(Widget& hovered);
     // The timer's callback: shows the tooltip when the hover is still tooltipSource_.

@@ -368,7 +368,12 @@ void Context::update(double dtSeconds) {
     }
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
-    for (Window* w : windowPtrs_) w->refreshHover();
+    {
+        // The refresh asks Widget::tooltipAt (user code): removals wait until every window's
+        // hover is refreshed.
+        DispatchGuard guard(*this);
+        for (Window* w : windowPtrs_) w->refreshHover();
+    }
     // Deferred errors first, so a throwing platform cannot hide them; if one is rethrown the
     // area goes out on the next update (sentArea_ is unchanged).
     rethrowDeferred();

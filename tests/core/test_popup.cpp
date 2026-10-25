@@ -1339,3 +1339,33 @@ TEST_CASE("openNear refuses and throws as open does") {
     p.openNear(w1.root(), {10, 10, 5, 5});
     CHECK_FALSE(p.isOpen());
 }
+
+TEST_CASE("openNear clamps the popup into the window for a rect at or past its edges") {
+    Setup s({400, 300});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    p.setAlign(wb::Align::Center);
+    // At the right edge: centred would end at 435, so it is clamped to the window's width.
+    p.openNear(a, {390, 100, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{340, 124, 60, 40});
+    // Partly past the left edge.
+    p.setAlign(wb::Align::Start);
+    p.openNear(a, {-20, 100, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{0, 124, 60, 40});
+    // Past the bottom edge: no room below, so it flips above the rect (266), then is clamped
+    // into the window (its bottom at 300).
+    p.openNear(a, {100, 310, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{100, 260, 60, 40});
+    // Partly past the bottom edge: above the rect, unclamped.
+    p.openNear(a, {100, 290, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{100, 290 - 4 - 40, 60, 40});
+    // Wholly past the right and bottom edges: still inside the window.
+    p.openNear(a, {500, 400, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{340, 260, 60, 40});
+    CHECK(p.isOpen());
+}

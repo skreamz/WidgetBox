@@ -127,6 +127,8 @@ private:
     void paintTile(Painter& p);
     // ItemView::tooltipAt: the elided text under p (window units) and its box, as painted.
     std::optional<TooltipSpot> elidedTextAt(Vec2 p) const;
+    // Whether `text` on one line is wider than `width` (paintText elides it then); memoised.
+    bool textElided(std::size_t cell, const std::string& text, float width) const;
 
     std::string type_;
     ItemView* view_ = nullptr;  // cleared by ~ItemView (the items outlive it on that path)
@@ -143,6 +145,18 @@ private:
     ScopedConnection contentGone_;
     std::vector<Cell> cells_;
     std::vector<ScopedConnection> cellGone_;  // clears a cell's widget when user code destroys it
+    // elidedTextAt's last measurement (pointer Moves inside one cell ask again and again): kept
+    // while the cell, text, width, font and the window's layoutEpoch() are the same.
+    struct ElideMemo {
+        std::size_t cell = npos;  // the cell's index, or npos for the row's text
+        std::string text;
+        float width = -1;
+        float fontSize = 0;
+        std::string family;
+        std::uint64_t epoch = 0;
+        bool elided = false;
+    };
+    mutable std::optional<ElideMemo> elideMemo_;
 };
 
 // Custom row content. `create` runs once per pooled item, adds the content to it
