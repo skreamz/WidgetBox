@@ -2067,3 +2067,80 @@ TEST_CASE("destroying the source of a sticky drag ends it safely") {
     CHECK(f.trec.drops.empty());
     CHECK(f.t.got == std::vector<A>{A::Down, A::Up});
 }
+
+TEST_CASE("a sticky drag that leaves its window stops auto-scrolling") {
+    StickyWindows f;
+    auto& area = place(f.canvas2.add<wb::ScrollArea>(), 10, 160, 390, 300);  // to the window's bottom edge
+    auto& content = area.add<wb::Panel>();
+    content.layout().preferred = wb::Size{100, 2000};
+    Recorder crec;
+    crec.attach(content);
+    f.ctx.update(0);
+    REQUIRE(f.startSticky());
+    f.ptr2(A::Move, {200, 296});  // 4 from the bottom edge
+    for (int i = 0; i < 5; ++i) f.ctx.update(1.0 / 60);
+    REQUIRE(area.scrollOffset().y > 0);
+    REQUIRE_FALSE(crec.overs.empty());
+    SUBCASE("a Leave") {
+        f.ptr2(A::Leave, {});
+        CHECK(crec.leaves == 1);
+    }
+    SUBCASE("the window under it closes") {
+        f.ctx.destroyWindow(f.win2);
+        CHECK(f.ctx.dragActive());
+        CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+        return;  // the area went with its window
+    }
+    const float held = area.scrollOffset().y;
+    const std::size_t asked = crec.overs.size();
+    for (int i = 0; i < 10; ++i) f.ctx.update(1.0 / 60);
+    CHECK(area.scrollOffset().y == held);
+    CHECK(crec.overs.size() == asked);  // the target does not come back
+    CHECK(preview(f.win2) == nullptr);
+    CHECK(f.ctx.dragActive());
+    f.ptr2(A::Move, {200, 200});  // back in, away from the edge: placed again
+    CHECK(preview(f.win2) != nullptr);
+    f.key(wb::Key::Escape);
+}
+
+TEST_CASE("a sticky drag dropped by a touch tap gives the mouse cursor back") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    REQUIRE(f.plat.cursor == Cursor::NotAllowed);
+    f.ptr1(A::Down, {250, 30}, 0, PointerType::Touch, 7);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.plat.cursor == Cursor::Arrow);  // no mouse hover: the default
+    f.ptr1(A::Up, {250, 30}, 0, PointerType::Touch, 7);
+}
+
+TEST_CASE("only the dropping button's release is swallowed after a sticky drop") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    f.ptr2(A::Move, {200, 120});
+    f.ptr2(A::Down, {200, 120}, 0);  // drops
+    REQUIRE(f.trec.dropActions.size() == 1);
+    f.ptr2(A::Down, {200, 120}, 1);  // a chorded press of another button: the widgets'
+    f.ptr2(A::Up, {200, 120}, 1);
+    f.ptr2(A::Up, {200, 120}, 0);  // the dropping press's release: swallowed
+    CHECK(f.t.got == std::vector<A>{A::Down, A::Up});
+}
+
+TEST_CASE("a sticky press after its source was destroyed cancels instead of dropping") {
+    StickyWindows f;
+    REQUIRE(f.startSticky());
+    f.ptr2(A::Move, {200, 120});
+    REQUIRE(f.trec.overs.size() == 1);
+    f.trec.answer = [&](const wb::DragEvent& e) {
+        f.a.remove();  // deferred: destroyed when this event's dispatch ends
+        return e.proposed;
+    };
+    // The Move that removes the source and the Down in one batch, before the cancel's timer.
+    f.ctx.queueEvent(f.win2.id(), wb::PointerEvent{A::Move, PointerType::Mouse, {205, 120}, 0, 0, 0, {}});
+    f.ctx.queueEvent(f.win2.id(), wb::PointerEvent{A::Down, PointerType::Mouse, {205, 120}, 0, 0, 0, {}});
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.trec.drops.empty());
+    CHECK(f.trec.leaves == 1);
+    f.ptr2(A::Up, {205, 120});
+    CHECK(f.t.got.empty());  // the press and its release were the session's
+}

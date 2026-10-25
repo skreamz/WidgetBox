@@ -10,6 +10,8 @@
 #include <thread>
 #include <vector>
 
+#include <widgetbox/drag_drop.hpp>
+#include <widgetbox/layout.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
@@ -1094,8 +1096,7 @@ TEST_CASE("setPointerCapture asks SDL for a window with mouse focus and releases
   REQUIRE(s != nullptr);
   SDL_WarpMouseInWindow(s, 10, 10);
   SDL_PumpEvents();
-  if (SDL_GetMouseFocus() != s) {
-    MESSAGE("the video driver gives the window no mouse focus; only the refusal is checked");
+  if (SDL_GetMouseFocus() != s) {  // the driver gave it no mouse focus: only the refusal
     CHECK_FALSE(p.setPointerCapture(w.id(), true));
     ctx.setPlatform(nullptr);
     return;
@@ -1136,14 +1137,116 @@ TEST_CASE("windowAt skips hidden and minimised windows") {
     if ((SDL_GetWindowFlags(p.sdlWindow(b.id())) & SDL_WINDOW_MINIMIZED) != 0) {
       CHECK(p.windowAt(overlap) == std::optional<WindowId>{a.id()});
       CHECK_FALSE(p.windowAt(onlyB).has_value());
-    } else {
-      MESSAGE("the video driver cannot minimise; the hidden case covers the same check");
-    }
+    }  // else: the driver cannot minimise (offscreen); the hidden case covers the same check
   }
   // A created-hidden window (wb::App's pending windows) is skipped too.
   p.createHidden = true;
   Window& c = ctx.createWindow({.title = "C", .size{400, 400}, .detached = true, .desktopPos = Vec2{0, 0}});
   REQUIRE(p.isPendingShow(c.id()));
   CHECK(p.windowAt({10, 10}) != std::optional<WindowId>{c.id()});
+  ctx.setPlatform(nullptr);
+}
+
+namespace {
+// A sticky drag in a shown detached window of `ctx` on `p`: a source panel and a target panel
+// that accepts Move, both filling halves of the window.
+struct StickySdl {
+  Context& ctx;
+  Window& win;
+  Canvas& canvas;
+  Panel& source;
+  Panel& target;
+  std::vector<DragResult> results;
+  int drops = 0;
+  explicit StickySdl(Context& c)
+      : ctx(c), win(c.createWindow({.title = "S", .size{200, 100}, .detached = true})),
+        canvas(win.root().add<Canvas>()), source(canvas.add<Panel>()), target(canvas.add<Panel>()) {
+    source.layout().offsets = {0, 0, 100, 100};
+    target.layout().offsets = {100, 0, 200, 100};
+    target.setDropHandler({.over = [](const DragEvent& e) { return e.proposed; },
+                           .drop = [this](const DragEvent&, DropAction) {
+                             ++drops;
+                             return true;
+                           }});
+    ctx.update(0);
+  }
+  bool start() {
+    DragOptions o;
+    o.label = "pick";
+    o.finished = [this](const DragResult& r) { results.push_back(r); };
+    return ctx.startStickyDrag(source, DragData{}, std::move(o));
+  }
+  void focusLost(sdl3::Platform& p) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    e.window.windowID = SDL_GetWindowID(p.sdlWindow(win.id()));
+    p.processEvent(ctx, e);
+  }
+};
+}  // namespace
+
+TEST_CASE("losing focus to another app cancels a sticky drag") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  StickySdl f(ctx);
+  REQUIRE(f.start());
+  SUBCASE("focus moves to another window of this platform: the drag goes on") {
+    Window& other = ctx.createWindow({.title = "O", .size{200, 100}, .detached = true});
+    SDL_RaiseWindow(p.sdlWindow(other.id()));
+    SDL_PumpEvents();
+    REQUIRE(SDL_GetKeyboardFocus() == p.sdlWindow(other.id()));
+    f.focusLost(p);
+    ctx.update(0);
+    CHECK(ctx.dragSticky());
+    CHECK(f.results.empty());
+    ctx.cancelDrag();
+  }
+  SUBCASE("focus moves to a window that is not this platform's (another app)") {
+    SDL_Window* foreign = SDL_CreateWindow("foreign", 100, 100, 0);
+    REQUIRE(foreign != nullptr);
+    SDL_RaiseWindow(foreign);
+    SDL_PumpEvents();
+    f.focusLost(p);
+    CHECK(ctx.dragSticky());  // not from inside processEvent: posted
+    ctx.update(0);
+    CHECK_FALSE(ctx.dragActive());
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled);
+    SDL_DestroyWindow(foreign);
+  }
+  SUBCASE("focus goes to no window") {
+    SDL_HideWindow(p.sdlWindow(f.win.id()));
+    SDL_PumpEvents();
+    REQUIRE(SDL_GetKeyboardFocus() == nullptr);
+    f.focusLost(p);
+    ctx.update(0);
+    CHECK_FALSE(ctx.dragActive());
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled);
+  }
+  SUBCASE("a dropping click already queued is handled first") {
+    SDL_Window* foreign = SDL_CreateWindow("foreign", 100, 100, 0);
+    REQUIRE(foreign != nullptr);
+    ctx.queueEvent(f.win.id(), PointerEvent{PointerAction::Move, PointerType::Mouse, {150, 50}, 0, 0, 0, {}});
+    ctx.queueEvent(f.win.id(), PointerEvent{PointerAction::Down, PointerType::Mouse, {150, 50}, 0, 0, 0, {}});
+    f.focusLost(p);
+    ctx.update(0);
+    CHECK_FALSE(ctx.dragActive());
+    CHECK(f.drops == 1);
+    REQUIRE(f.results.size() == 1);
+    CHECK_FALSE(f.results[0].cancelled);
+    CHECK(f.results[0].action == DropAction::Move);
+    SDL_DestroyWindow(foreign);
+  }
+  SUBCASE("without a sticky drag nothing is posted") {
+    ctx.cancelDrag();
+    f.results.clear();
+    f.focusLost(p);
+    ctx.update(0);
+    CHECK(f.results.empty());
+  }
   ctx.setPlatform(nullptr);
 }

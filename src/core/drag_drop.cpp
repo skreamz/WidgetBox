@@ -222,6 +222,7 @@ struct Context::DragSession {
     bool sticky = false;  // Context::startStickyDrag: no pointer held, the next press drops
     bool placed = true;   // pos is the pointer's (a sticky drag: since its last Move)
     bool captured = false;  // PlatformBackend::setPointerCapture(origin, true) answered true
+    bool cursorSet = false;  // the session set the platform cursor (given back at the end)
     // The preview window outside every window, and its DragPreview; ghostFailed: creating one
     // failed, so this drag shows none.
     Window* ghost = nullptr;
@@ -464,6 +465,7 @@ bool Context::startStickyDrag(Widget& source, DragData data, DragOptions options
             x->setHover(nullptr, *x->hoverOwner_);
     }
     if (platform_) {
+        s->cursorSet = true;
         try {
             platform_->setCursor(PlatformBackend::Cursor::NotAllowed);
         } catch (...) {
@@ -699,6 +701,7 @@ void Context::dragRetarget(DragSpot spot, Modifiers mods) {
     }
     if (s->ghostPreview) s->ghostPreview->setRefused(!s->target);  // keeps its "window" tag
     if (!s->fromOs && s->type != PointerType::Touch && platform_) {
+        s->cursorSet = true;
         try {
             platform_->setCursor(s->target ? PlatformBackend::Cursor::Arrow : PlatformBackend::Cursor::NotAllowed);
         } catch (...) {
@@ -769,11 +772,12 @@ void Context::dragStickyPointer(Window& from, const PointerEvent& e) {
     case PointerAction::Down: {
         // The press drops (button 0, or a touch tap) or cancels (another button) where it is;
         // it and its release are the session's (dragSwallows).
-        dragSwallow_ = DragSwallow{e.type, e.pointerId};
+        dragSwallow_ = DragSwallow{e.type, e.pointerId, e.type == PointerType::Touch ? 0 : e.button};
         s->type = e.type;
         s->id = e.pointerId;
         if (&from == s->origin) s->originPos = e.pos;
-        const bool dropIt = e.button == 0 || e.type == PointerType::Touch;
+        // The source is gone (its cancel's timer has not run yet): the press cancels.
+        const bool dropIt = s->source && (e.button == 0 || e.type == PointerType::Touch);
         endDrag(dropIt, false, {&from, e.pos}, e.mods);
         return;
     }
@@ -781,8 +785,10 @@ void Context::dragStickyPointer(Window& from, const PointerEvent& e) {
     case PointerAction::Cancel: endDrag(false, false, {s->current, s->pos}, e.mods); return;
     case PointerAction::Leave: {
         if (&from != s->current) return;
-        // Off the window it was over: no target and no preview until the next Move.
+        // Off the window it was over: no target, no preview and no auto-scroll until the next
+        // Move.
         s->placed = false;
+        if (s->timer != TimerId::Invalid) cancelTimer(std::exchange(s->timer, TimerId::Invalid));
         if (detail::DragPreview* pv = std::exchange(s->preview, nullptr)) {
             s->previewGone.disconnect();
             pv->remove();
@@ -799,9 +805,16 @@ void Context::dragStickyPointer(Window& from, const PointerEvent& e) {
 
 bool Context::dragSwallows(const PointerEvent& e) {
     if (!dragSwallow_ || dragSwallow_->type != e.type || dragSwallow_->id != e.pointerId) return false;
+    // A mouse or pen's other buttons are the widgets' (a chord while the dropping one is held).
+    const bool sameButton = e.type == PointerType::Touch || e.button == dragSwallow_->button;
     switch (e.action) {
-    case PointerAction::Down: dragSwallow_.reset(); return false;  // its release was lost
+    case PointerAction::Down:
+        if (sameButton) dragSwallow_.reset();  // its release was lost
+        return false;
     case PointerAction::Up:
+        if (!sameButton) return false;
+        dragSwallow_.reset();
+        return true;
     case PointerAction::Cancel: dragSwallow_.reset(); return true;
     case PointerAction::Move: return e.type == PointerType::Touch;  // the tapping finger's
     case PointerAction::Leave: return false;
@@ -825,6 +838,7 @@ void Context::dragAutoScrollStep() {
     const std::shared_ptr<DragSession> s = drag_;
     if (!s) return;
     s->timer = TimerId::Invalid;  // fired
+    if (!s->placed) return;  // a sticky drag that left its window: until its next Move
     const double dt = std::clamp(time_ - s->lastStep, 0.0, ScrollArea::kAutoScrollMaxStep);
     s->lastStep = time_;
     bool moved = false;
@@ -950,6 +964,8 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
             w.setHover(h && h->enabled() ? h : nullptr, key);
         }
         w.applyCursor();  // the hover's, or a capturer's (another pointer's)
+    } else if (s->cursorSet) {
+        s->current->applyCursor();  // a sticky drag dropped by a touch tap set the mouse's
     }
     dragEnded_.emit();  // internal slots only (detail::DragEndHook): no user code
     Widget* const src = s->source;
@@ -1065,6 +1081,7 @@ void Context::dragWindowGone(Window& w) {
         s->target = nullptr;
         s->action = DropAction::Ignore;
         if (std::exchange(s->preview, nullptr)) s->previewGone.disconnect();
+        if (s->timer != TimerId::Invalid) cancelTimer(std::exchange(s->timer, TimerId::Invalid));
         s->current = s->origin;
         s->pos = s->originPos;
         s->placed = false;

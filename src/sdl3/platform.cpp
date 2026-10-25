@@ -344,6 +344,15 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
       if (auto id = windowId(e.window.windowID))
         if (auto it = windows_.find(*id); it != windows_.end()) raise(it->second);
       break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+      // A sticky drag (the pick mode) whose app lost focus never gets its click: cancelled,
+      // after the events already queued (a dropping click there wins), unless the focus went
+      // to another of our windows. Then handled as any other event.
+      if (ctx.dragSticky())
+        ctx.post([this, &ctx, alive = std::weak_ptr<char>(alive_)] {
+          if (!alive.expired() && ctx.dragSticky() && !ownsKeyboardFocus()) ctx.cancelDrag();
+        });
+      break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);
       return true;
@@ -432,6 +441,11 @@ bool Platform::showPendingWindows() {
 }
 
 void Platform::destroyWindow(WindowId id) { detachWindow(id); }
+
+bool Platform::ownsKeyboardFocus() const {
+  SDL_Window* focus = SDL_GetKeyboardFocus();
+  return focus && windowId(SDL_GetWindowID(focus)).has_value();
+}
 
 void Platform::setWindowRect(WindowId id, Rect r) {
   auto it = windows_.find(id);

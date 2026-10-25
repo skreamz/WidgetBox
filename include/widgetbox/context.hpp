@@ -828,6 +828,7 @@ private:
     struct DragSwallow {
         PointerType type;
         std::uint64_t id;
+        int button;  // a mouse or pen's dropping button (0 for touch)
     };
     std::optional<DragSwallow> dragSwallow_;
     // The window that last set the platform cursor (compared, never dereferenced): a mouse Move

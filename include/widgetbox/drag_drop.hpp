@@ -88,10 +88,16 @@
 //   destruction (from a Context timer, so by the end of the next update(); the target gets
 //   dragLeave and `finished` does not run, as the source is gone) and its window's destruction.
 //   Closing only the window it is over forgets the target there (no leave) and the drag waits
-//   for its next Move. A Leave of the window it is over clears the target and the preview
-//   until the next Move. While it runs hover and tooltips are suppressed and the cursor
-//   follows the rule above (Arrow over a target, NotAllowed elsewhere). It never shows an OS
-//   preview window.
+//   for its next Move. Core sees no app focus change: the app losing focus (the user switched
+//   to another app, so the click never comes) is the platform's to report by cancelling.
+//   wb::sdl3::Platform::processEvent does so on SDL_EVENT_WINDOW_FOCUS_LOST, after the events
+//   already queued; other hosts call Context::cancelDrag on focus loss while dragSticky(). A
+//   Leave of the window it is over clears the target, the preview and its auto-scroll until
+//   the next Move. A press while the source is gone (before its cancel runs) cancels instead
+//   of dropping. While it runs hover and tooltips are suppressed and the cursor follows the
+//   rule above (Arrow over a target, NotAllowed elsewhere), given back at its end (also after
+//   a touch tap). Only the dropping button's release is swallowed: another mouse button
+//   pressed meanwhile is the widgets'. It never shows an OS preview window.
 // - From the OS. OsDropEvents (event.hpp) run the same session with no source and no pointer
 //   capture: Begin starts it (DragEvent::fromOs true, source null, allowed and proposed Copy, the
 //   data empty: the OS names the files only at the drop), each Move asks the targets (a target

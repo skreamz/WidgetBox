@@ -438,6 +438,12 @@ public:
     // ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
     // SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
     // raised (see windowAt) and are otherwise handled as before.
+    // SDL_EVENT_WINDOW_FOCUS_LOST during a sticky drag (Context::dragSticky, drag_drop.hpp) posts
+    // a job (Context::post) that cancels the drag if it is still sticky and the keyboard focus is
+    // in no window of this Platform: the app lost focus (the user switched to another app).
+    // Posted, not done here, so a dropping click already queued is routed first; focus moving
+    // to another window of this Platform does not cancel. Embedded hosts that do not call
+    // processEvent call Context::cancelDrag on focus loss while dragSticky() is true.
     // Lifecycle (while manageLifecycle is true): DID_ENTER_BACKGROUND suspends and
     // WILL_ENTER_FOREGROUND resumes the context. An SDL event watch also records those two
     // events (it must not touch the Context) and pushes the wake event, and the next
@@ -556,6 +562,10 @@ private:
     std::map<Cursor, SDL_Cursor*> cursors_;
     std::map<SDL_JoystickID, SDL_Gamepad*> gamepads_;
     std::shared_ptr<WakeState> wake_;
+    // Lives as long as the Platform: a posted job checks it before using the Platform.
+    std::shared_ptr<char> alive_ = std::make_shared<char>();
+    // Whether SDL's keyboard focus is a window this Platform maps.
+    bool ownsKeyboardFocus() const;
     // Latest lifecycle state seen by the event watch: 0 none, kBackground or kForeground.
     std::atomic<int> lifecycle_{0};
 };

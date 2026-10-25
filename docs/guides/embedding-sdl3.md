@@ -105,6 +105,12 @@ platform.onCloseRequested = [&](wb::WindowId id) {
 
 Do not touch `w` after `requestClose()` returns true: the handler may have destroyed it. An exception from the handler propagates out of `requestClose()` (and so out of `processEvent`) after its dispatch scope has ended.
 
+A sticky drag (`Context::startStickyDrag`, the dock's pick mode where window positions are unknown) drops on the user's next click, which never comes when the user switches to another app. `Platform::processEvent` handles this: on `SDL_EVENT_WINDOW_FOCUS_LOST` during `ctx.dragSticky()` it posts a job that calls `ctx.cancelDrag()` when the keyboard focus is in no window of this Platform. It is posted, so a dropping click already queued is routed first, and focus moving between your own windows does not cancel. A host that does not pass its events to `processEvent` does the same itself:
+
+```cpp
+if (lostFocusToAnotherApp && ctx.dragSticky()) ctx.cancelDrag();
+```
+
 Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); `onWindowDestroying` releases only what the record says it holds, so a window that was never claimed is never released.
 
 `onWindowDestroying` is not called for a host window you destroy without `detachWindow` first: `processEvent` drops it on `SDL_EVENT_WINDOW_DESTROYED`, when the handle is already gone. So call `platform.detachWindow(id)` before `SDL_DestroyWindow` on a window you attached.
