@@ -45,6 +45,7 @@ TabBar::TabBar() = default;
 
 // Runs inside Widget::teardown's dispatch scope, so the removal is deferred.
 TabBar::~TabBar() {
+    stopAutoScroll();
     life_.reset();
     menuFill_.disconnect();
     if (!menu_) return;
@@ -133,10 +134,9 @@ const TabInfo& TabBar::tab(std::size_t index) const {
 
 TabBar& TabBar::setCurrent(std::size_t index) {
     if (index >= tabs_.size()) return *this;
+    revealTab(index);  // the geometry is current: every change re-places the tabs
+    if (current_ == index) return *this;
     current_ = index;
-    revealTab(index);
-    revealPending_ = true;
-    invalidateLayout();
     invalidatePaint();
     return *this;
 }
@@ -297,10 +297,11 @@ void TabBar::revealTab(std::size_t index) {
     if (index >= xs_.size() || index >= ws_.size()) return;
     const float sw = stripRect().w;
     const float x = xs_[index], w = ws_[index];
+    const float before = scroll_;
     if (x < scroll_) scroll_ = x;
     else if (x + w > scroll_ + sw) scroll_ = x + w - sw;
     clampScroll();
-    invalidatePaint();
+    if (scroll_ != before) invalidatePaint();
 }
 
 Rect TabBar::tabRect(std::size_t index) const {
@@ -367,6 +368,7 @@ void TabBar::hoverWithinChanged(bool inside) {
 
 void TabBar::cancelPress() {
     if (!press_) return;
+    stopAutoScroll();
     press_.reset();
     placeTabs();
     invalidatePaint();
@@ -374,6 +376,7 @@ void TabBar::cancelPress() {
 
 void TabBar::cancelReorder() {
     if (!press_ || !press_->dragging) return;
+    stopAutoScroll();
     press_->dragging = false;
     press_->dx = 0;
     placeTabs();
@@ -393,8 +396,6 @@ void TabBar::captureDropped(PointerType type, std::uint64_t pointerId) {
 void TabBar::userSelect(std::size_t index) {
     if (index >= tabs_.size()) return;
     revealTab(index);
-    revealPending_ = true;
-    invalidateLayout();
     if (current_ == index) return;
     current_ = index;
     invalidatePaint();
@@ -422,6 +423,64 @@ bool TabBar::tryDragOut(const PointerEvent& p) {
     return true;
 }
 
+void TabBar::updateReorder() {
+    if (!press_ || !press_->dragging) return;
+    Press& pr = *press_;
+    const float dx = (pr.lastX - pr.start.x) + (scroll_ - pr.scroll0);
+    if (std::isfinite(dx)) pr.dx = dx;
+    const std::size_t slot = slotFor(indexOfId(pr.tab), pr.dx);
+    if (slot != pr.slot) {
+        pr.slot = slot;
+        placeTabs();
+    }
+    invalidatePaint();
+}
+
+// A reorder held within ScrollArea::kAutoScrollMargin of the strip's left or right edge (or past
+// it) scrolls an overflowing strip from a 1/60 s Context timer; the tab stays under the pointer.
+void TabBar::armAutoScroll() {
+    if (static_cast<std::uint64_t>(timer_) != 0 || !press_ || !press_->dragging || !overflowing_) return;
+    const Rect strip = stripRect();
+    constexpr float m = ScrollArea::kAutoScrollMargin;
+    const float x = press_->lastX;
+    if (!(x < strip.x + m || x > strip.x + strip.w - m)) return;
+    Context* ctx = context();
+    if (!ctx) return;
+    timerCtx_ = ctx;
+    lastStep_ = ctx->time();
+    timer_ = ctx->addTimer(ScrollArea::kAutoScrollFrame, [this] { autoScrollStep(); });
+}
+
+void TabBar::stopAutoScroll() {
+    if (timerCtx_ && static_cast<std::uint64_t>(timer_) != 0) timerCtx_->cancelTimer(timer_);
+    timer_ = TimerId{};
+}
+
+void TabBar::autoScrollStep() {
+    timer_ = TimerId{};  // fired
+    Context* const ctx = timerCtx_;
+    if (!ctx || !press_ || !press_->dragging || !window() || removalPendingFor(*this)) return;
+    const double now = ctx->time();
+    const float dt = static_cast<float>(std::clamp(now - lastStep_, 0.0, ScrollArea::kAutoScrollMaxStep));
+    lastStep_ = now;
+    // As ScrollArea::autoScroll, along the strip only.
+    const Rect strip = stripRect();
+    constexpr float m = ScrollArea::kAutoScrollMargin;
+    const float x = press_->lastX;
+    const float toStart = std::clamp(m - (x - strip.x), 0.f, m);
+    const float toEnd = std::clamp(m - (strip.x + strip.w - x), 0.f, m);
+    if (toStart == toEnd) return;
+    const float step = ScrollArea::kAutoScrollMaxSpeed * dt * std::min(1.f, std::max(toStart, toEnd) / m);
+    const float before = scroll_;
+    scroll_ += toStart > toEnd ? -step : step;
+    clampScroll();
+    // At the strip's end (or once the pointer left the edges) the steps stop; the next Move
+    // near an edge starts them again.
+    if (scroll_ == before) return;
+    updateReorder();
+    armAutoScroll();
+}
+
 bool TabBar::handlePointer(const PointerEvent& p) {
     const bool mine = press_ && press_->type == p.type && press_->id == p.pointerId;
     Window* const win = window();
@@ -430,7 +489,7 @@ bool TabBar::handlePointer(const PointerEvent& p) {
         if (press_ && !mine) return bounds().contains(p.pos);  // another pointer never takes over
         cancelPress();  // defensive: a press whose end was never seen
         if (p.button == 0 && overflowRect().contains(p.pos)) {
-            openOverflowMenu(false);
+            openOverflowMenu();
             return true;
         }
         const std::optional<std::size_t> t = tabAt(p.pos);
@@ -500,7 +559,9 @@ bool TabBar::handlePointer(const PointerEvent& p) {
         }
         if (dragOut_ && !press_->outAsked) {
             const Rect b = bounds();
-            const bool across = std::abs(p.pos.y - press_->start.y) > kDragOutDistance;
+            // Across: travel past the distance with the pointer off the bar (above or below it).
+            const bool across = std::abs(p.pos.y - press_->start.y) > kDragOutDistance &&
+                                (p.pos.y < b.y || p.pos.y >= b.y + b.h);
             const bool past = p.pos.x < b.x - kDragOutDistance || p.pos.x > b.x + b.w + kDragOutDistance;
             if ((across || past) && (tryDragOut(p) || !press_)) return true;
         }
@@ -511,14 +572,9 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             pr.slot = indexOfId(pr.tab);
         }
         if (pr.dragging) {
-            const float dx = (p.pos.x - pr.start.x) + (scroll_ - pr.scroll0);
-            if (std::isfinite(dx)) pr.dx = dx;
-            const std::size_t slot = slotFor(indexOfId(pr.tab), pr.dx);
-            if (slot != pr.slot) {
-                pr.slot = slot;
-                placeTabs();
-            }
-            invalidatePaint();
+            pr.lastX = p.pos.x;
+            updateReorder();
+            armAutoScroll();
         }
         return true;
     }
@@ -526,9 +582,17 @@ bool TabBar::handlePointer(const PointerEvent& p) {
     case PointerAction::Cancel: {
         if (!mine) return false;
         const Press pr = *press_;
+        stopAutoScroll();
         press_.reset();
         placeTabs();
         invalidatePaint();
+        // The hover follows the pointer again (a mouse or pen that left the pressed tab).
+        if (p.type != PointerType::Touch && p.action == PointerAction::Up && bounds().contains(p.pos)) {
+            const std::optional<std::size_t> t = tabAt(p.pos);
+            setHover(t, t && closeRect(*t).contains(p.pos), overflowRect().contains(p.pos));
+        } else {
+            setHover(std::nullopt, false, false);
+        }
         if (p.action == PointerAction::Cancel || pr.swiped) return true;
         const std::size_t index = indexOfId(pr.tab);
         if (index == npos) return true;
@@ -612,7 +676,7 @@ bool TabBar::handleEvent(const Event& e) {
 
 // The overflow menu (Dropdown's lifetime pattern).
 
-void TabBar::openOverflowMenu(bool fromKeyboard) {
+void TabBar::openOverflowMenu() {
     Window* win = window();
     if (!win || !overflowing_ || tabs_.empty() || removalPendingFor(*this)) return;
     // The handlers below (aboutToOpen, focus) may remove this bar: the removal waits.
@@ -627,7 +691,7 @@ void TabBar::openOverflowMenu(bool fromKeyboard) {
         menuFill_ = menu_->aboutToOpen.connect([this](Widget&, Vec2) { fillOverflowMenu(); });
     }
     const Rect o = overflowRect();
-    menu_->showAt(*this, {o.x + o.w, o.y + o.h}, fromKeyboard);
+    menu_->showAt(*this, {o.x + o.w, o.y + o.h});
 }
 
 void TabBar::fillOverflowMenu() {

@@ -571,3 +571,228 @@ TEST_CASE("removing the TabBar while its overflow menu is open is safe") {
     }
     f.ctx.update(0);
 }
+
+TEST_CASE("switching pages moves focus out of the outgoing page before it hides") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    auto& view = win.root().add<wb::Column>().add<wb::TabView>();
+    view.layout().stretch = 1;
+    auto& a = view.addPage<wb::Button>({.text = "A"}, "a");
+    auto& b = view.addPage<wb::Button>({.text = "B"}, "b");
+    view.addPage<wb::Label>({.text = "L"}, "no focusable widget");
+    ctx.update(0);
+    // A bar gesture (a click on a tab): focus goes to the bar.
+    a.focus();
+    REQUIRE(a.hasFocus());
+    click(ctx, win, centre(view.bar().tabRect(1)));
+    CHECK(view.currentPage() == &b);
+    CHECK(view.bar().hasFocus());
+    CHECK(win.focusedWidget() != nullptr);
+    // Programmatic: into the new page's first focusable widget.
+    b.focus();
+    view.setCurrent(0);
+    ctx.update(0);
+    CHECK(a.hasFocus());
+    CHECK_FALSE(b.visible());
+    // A new page with nothing focusable: the bar.
+    view.setCurrent(2);
+    ctx.update(0);
+    CHECK(view.bar().hasFocus());
+    // Focus outside the outgoing page stays where it is.
+    auto& outside = win.root().children().front()->add<wb::Button>("outside");
+    ctx.update(0);
+    outside.focus();
+    view.setCurrent(1);
+    ctx.update(0);
+    CHECK(outside.hasFocus());
+}
+
+TEST_CASE("movePage moves a page and its tab together and a bar reorder keeps the pages in step") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    auto& view = win.root().add<wb::Column>().add<wb::TabView>();
+    auto& p0 = view.addPage<wb::Label>({.text = "Zero"}, "zero");
+    auto& p1 = view.addPage<wb::Label>({.text = "One"}, "one");
+    auto& p2 = view.addPage<wb::Label>({.text = "Two"}, "two");
+    int fired = 0, moved = 0;
+    view.onCurrentChanged([&](std::optional<std::size_t>) { ++fired; });
+    view.bar().onTabMoved([&](std::size_t, std::size_t) { ++moved; });
+    view.setCurrent(1);
+    ctx.update(0);
+    view.movePage(0, 2);
+    CHECK(view.page(0) == &p1);
+    CHECK(view.page(1) == &p2);
+    CHECK(view.page(2) == &p0);
+    CHECK(view.bar().tab(0).text == "One");
+    CHECK(view.bar().tab(2).text == "Zero");
+    CHECK(view.indexOf(p1) == 1);
+    CHECK(view.indexOf(p0) == 3);
+    CHECK(view.current() == std::optional<std::size_t>{0});  // p1 stays current
+    CHECK(view.currentPage() == &p1);
+    view.movePage(2, 99);  // clamped: already last
+    CHECK(view.page(2) == &p0);
+    CHECK(fired == 0);
+    CHECK(moved == 0);
+    ctx.update(0);
+    // A user reorder on the bar: pages, tabs and children in step.
+    const wb::Rect r0 = view.bar().tabRect(0), r1 = view.bar().tabRect(1);
+    down(ctx, win, centre(r0));
+    move(ctx, win, {mid(r0) + 6, r0.y + 4});
+    move(ctx, win, {mid(r1) + 5, r0.y + 4});
+    up(ctx, win, {mid(r1) + 5, r0.y + 4});
+    CHECK(moved == 1);
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(view.indexOf(*view.page(i)) == i + 1);
+        CHECK(view.bar().tab(i).text == (view.page(i) == &p0 ? "Zero" : view.page(i) == &p1 ? "One" : "Two"));
+    }
+    CHECK(view.page(1) == &p1);
+    CHECK(view.currentPage() == &p1);
+}
+
+TEST_CASE("a drag-out needs the pointer off the bar") {
+    Fixture f;
+    f.three();
+    f.bar.setDragOutEnabled(true);
+    f.bar.onDragStarting([&](std::size_t i, wb::DragData&, wb::DragOptions&) { f.drags.push_back(i); });
+    const wb::Rect b = f.bar.bounds();
+    const wb::Vec2 s = centre(f.bar.tabRect(0));
+    REQUIRE(b.y + b.h - 1 - s.y > wb::TabBar::kDragOutDistance);
+    down(f.ctx, f.win, s);
+    move(f.ctx, f.win, {s.x, b.y + b.h - 1});  // past the distance, still on the bar
+    CHECK(f.drags.empty());
+    move(f.ctx, f.win, {s.x, b.y + b.h + 2});
+    CHECK(f.drags == std::vector<std::size_t>{0});
+    up(f.ctx, f.win, {s.x, b.y + b.h + 2});
+}
+
+TEST_CASE("a reorder held at the edge of an overflowing strip scrolls it") {
+    Fixture f;
+    f.many();
+    const wb::Rect strip = f.bar.stripRect();
+    const wb::Vec2 s = centre(f.bar.tabRect(1));
+    down(f.ctx, f.win, s);
+    move(f.ctx, f.win, {s.x + 6, s.y});
+    move(f.ctx, f.win, {strip.x + strip.w - 4, s.y});
+    const float before = f.bar.scrollOffset();
+    for (int i = 0; i < 20; ++i) f.ctx.update(0.05);
+    CHECK(f.bar.scrollOffset() > before + 100);
+    up(f.ctx, f.win, {strip.x + strip.w - 4, s.y});
+    REQUIRE(f.moved.size() == 1);
+    CHECK(f.moved[0].first == 1);
+    CHECK(f.moved[0].second > 6);  // past the tabs that showed at the press
+    CHECK(f.bar.tab(f.moved[0].second).text == "Tab number 1");
+    // Released: the timer stops.
+    const float after = f.bar.scrollOffset();
+    f.ctx.update(0.05);
+    CHECK(f.bar.scrollOffset() == doctest::Approx(after));
+}
+
+TEST_CASE("a page moved out of a TabView shows again") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    auto& col = win.root().add<wb::Column>();
+    auto& view = col.add<wb::TabView>();
+    view.addPage<wb::Label>({.text = "Zero"}, "zero");
+    auto& p1 = view.addPage<wb::Label>({.text = "One"}, "one");
+    ctx.update(0);
+    REQUIRE_FALSE(p1.visible());
+    REQUIRE(p1.moveTo(col));
+    CHECK(p1.visible());
+    CHECK(view.pageCount() == 1);
+    ctx.update(0);
+    CHECK(p1.visible());
+}
+
+TEST_CASE("a double click on a tab emits tabDoubleClicked, Cmd+W closes with Apple modifiers") {
+    Fixture f;
+    f.bar.addTab({.text = "First tab"});
+    f.bar.addTab({.text = "Closable", .closable = true});
+    f.ctx.update(0);
+    const wb::Vec2 c1 = centre(f.bar.tabRect(1));
+    click(f.ctx, f.win, c1);
+    CHECK(f.doubles.empty());
+    click(f.ctx, f.win, c1);
+    CHECK(f.doubles == std::vector<std::size_t>{1});
+    CHECK(f.changed == std::vector<std::optional<std::size_t>>{1});
+    f.ctx.setAppleModifiers(true);
+    f.bar.focus();
+    key(f.ctx, f.win, wb::Key::W, {.ctrl = true});
+    CHECK(f.closes.empty());
+    key(f.ctx, f.win, wb::Key::W, {.super = true});
+    CHECK(f.closes == std::vector<std::size_t>{1});
+}
+
+TEST_CASE("a drag-out that starts mid-reorder puts the tab back") {
+    Fixture f;
+    f.three();
+    f.bar.setDragOutEnabled(true);
+    f.bar.onDragStarting([&](std::size_t i, wb::DragData& data, wb::DragOptions&) {
+        f.drags.push_back(i);
+        data.setText("test/tab", "x");
+    });
+    const wb::Rect r0 = f.bar.tabRect(0), r1 = f.bar.tabRect(1);
+    const wb::Vec2 s = centre(r0);
+    const float past = mid(r1) - mid(r0) + 5;
+    down(f.ctx, f.win, s);
+    move(f.ctx, f.win, {s.x + past, s.y});
+    REQUIRE(f.bar.tabRect(1).x == doctest::Approx(r0.x));
+    move(f.ctx, f.win, {s.x + past, s.y + 40});
+    CHECK(f.drags == std::vector<std::size_t>{0});
+    CHECK(f.ctx.dragActive());
+    CHECK(f.bar.tabRect(0).x == doctest::Approx(r0.x));
+    CHECK(f.bar.tabRect(1).x == doctest::Approx(r1.x));
+    f.ctx.cancelDrag();
+    up(f.ctx, f.win, {s.x + past, s.y + 40});
+    CHECK(f.moved.empty());
+    CHECK(f.bar.tab(0).text == "First tab");
+}
+
+TEST_CASE("a pen selects on the press and reorders like a mouse") {
+    Fixture f;
+    f.three();
+    const wb::Rect r0 = f.bar.tabRect(0), r1 = f.bar.tabRect(1);
+    down(f.ctx, f.win, centre(r1), 0, PointerType::Pen, 3);
+    CHECK(f.bar.current() == std::optional<std::size_t>{1});
+    up(f.ctx, f.win, centre(r1), 0, PointerType::Pen, 3);
+    CHECK(f.changed == std::vector<std::optional<std::size_t>>{1});
+    const wb::Vec2 s = centre(r0);
+    const float past = mid(r1) - mid(r0) + 5;
+    down(f.ctx, f.win, s, 0, PointerType::Pen, 3);
+    move(f.ctx, f.win, {s.x + past, s.y}, PointerType::Pen, 3);
+    up(f.ctx, f.win, {s.x + past, s.y}, 0, PointerType::Pen, 3);
+    CHECK(f.moved == std::vector<std::pair<std::size_t, std::size_t>>{{0, 1}});
+}
+
+TEST_CASE("a touch long press with the drag-out declined reorders the tab") {
+    Fixture f;
+    f.three();
+    f.bar.setDragOutEnabled(true);
+    f.bar.onDragStarting([&](std::size_t i, wb::DragData&, wb::DragOptions&) { f.drags.push_back(i); });
+    const wb::Rect r0 = f.bar.tabRect(0), r1 = f.bar.tabRect(1);
+    const wb::Vec2 s = centre(r0);
+    const float past = mid(r1) - mid(r0) + 5;
+    down(f.ctx, f.win, s, 0, PointerType::Touch, 4);
+    f.ctx.update(0.6);
+    move(f.ctx, f.win, {s.x + past, s.y}, PointerType::Touch, 4);
+    CHECK(f.drags == std::vector<std::size_t>{0});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.bar.tabRect(1).x == doctest::Approx(r0.x));
+    up(f.ctx, f.win, {s.x + past, s.y}, 0, PointerType::Touch, 4);
+    CHECK(f.moved == std::vector<std::pair<std::size_t, std::size_t>>{{0, 1}});
+    CHECK(f.changed.empty());  // a long press selects nothing
+}
+
+TEST_CASE("the hover follows the pointer after a press released over another tab") {
+    Fixture f;
+    f.bar.addTab({.text = "First tab", .tooltip = "first"});
+    f.bar.addTab({.text = "Second", .tooltip = "second"});
+    f.ctx.update(0);
+    f.bar.setMovable(false);
+    const wb::Vec2 c0 = centre(f.bar.tabRect(0)), c1 = centre(f.bar.tabRect(1));
+    move(f.ctx, f.win, c0);
+    CHECK(f.bar.tooltip() == "first");
+    down(f.ctx, f.win, c0);
+    move(f.ctx, f.win, c1);
+    up(f.ctx, f.win, c1);
+    CHECK(f.bar.tooltip() == "second");
+}

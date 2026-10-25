@@ -28,23 +28,33 @@ TabView::TabView() {
     bar_ = &add<TabBar>();
     // The bar is a child: it dies before this view, so `this` outlives these slots.
     bar_->currentChanged.connect([this](std::optional<std::size_t> i) {
-        if (i) userSwitch(*i, false);
+        if (i) userSwitch(*i, true);
     });
-    bar_->tabMoved.connect([this](std::size_t from, std::size_t to) {
-        if (from >= pages_.size() || to >= pages_.size()) return;
-        Widget* page = pages_[from];
-        pages_.erase(pages_.begin() + static_cast<std::ptrdiff_t>(from));
-        pages_.insert(pages_.begin() + static_cast<std::ptrdiff_t>(to), page);
-        // pages_ is the tab order; the children follow it (a page awaiting removal stays put).
-        page->moveTo(*this, 1 + to);
-    });
+    bar_->tabMoved.connect([this](std::size_t from, std::size_t to) { reorderPage(from, to); });
+}
+
+void TabView::reorderPage(std::size_t from, std::size_t to) {
+    if (from >= pages_.size() || to >= pages_.size() || from == to) return;
+    Widget* page = pages_[from];
+    pages_.erase(pages_.begin() + static_cast<std::ptrdiff_t>(from));
+    pages_.insert(pages_.begin() + static_cast<std::ptrdiff_t>(to), page);
+    // pages_ is the tab order; the children follow it (a page awaiting removal stays put).
+    page->moveTo(*this, 1 + to);
+}
+
+void TabView::movePage(std::size_t from, std::size_t to) {
+    if (from >= pages_.size() || !bar_) return;
+    to = std::min(to, pages_.size() - 1);
+    if (from == to) return;
+    bar_->moveTab(from, to);  // emits nothing; the current tab follows its page
+    reorderPage(from, to);
 }
 
 void TabView::pageAdded(Widget& page, std::size_t index, TabInfo info) {
     index = std::min(index, pages_.size());
     pages_.insert(pages_.begin() + static_cast<std::ptrdiff_t>(index), &page);
     if (bar_) bar_->insertTab(index, std::move(info));
-    syncPages();
+    syncPages(false);
 }
 
 bool TabView::adoptPage(Widget& page, TabInfo info, std::size_t index) {
@@ -64,7 +74,7 @@ std::size_t TabView::indexOfPage(const Widget& w) const {
 TabView& TabView::setCurrent(std::size_t index) {
     if (index >= pages_.size() || !bar_) return *this;
     bar_->setCurrent(index);
-    syncPages();
+    syncPages(false);
     return *this;
 }
 
@@ -84,34 +94,46 @@ TabView& TabView::setPageInfo(std::size_t index, TabInfo info) {
     return *this;
 }
 
-void TabView::syncPages() {
-    // Hiding a page that holds focus runs blurred handlers: removals wait for this scope.
+void TabView::syncPages(bool focusBar) {
+    // Focus and blurred handlers run below: removals wait for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     Widget* const cur = currentPage();
-    if (cur && !cur->visible()) cur->setVisible(true);
-    const std::vector<Widget*> pages = pages_;
+    bool changed = false;
+    if (cur && !cur->visible()) {
+        cur->setVisible(true);
+        changed = true;
+    }
+    // Focus inside a page about to hide moves first, so it never drops out of the view.
+    if (Window* win = window(); win && win->focusedWidget()) {
+        bool inside = false;
+        for (const Widget* w = win->focusedWidget(); w && !inside; w = w->parent())
+            inside = w != cur && indexOfPage(*w) != npos;
+        if (inside) {
+            if (focusBar || !cur || !focusFirstIn(*cur)) {
+                if (bar_) bar_->focus();
+            }
+        }
+    }
+    const std::vector<Widget*> pages = pages_;  // a focus handler may change pages_
     for (Widget* p : pages)
-        if (p != cur && p->visible()) p->setVisible(false);
-    invalidateLayout();
+        if (p != currentPage() && indexOfPage(*p) != npos && p->visible()) {
+            p->setVisible(false);
+            changed = true;
+        }
+    if (changed) invalidateLayout();
 }
 
-void TabView::userSwitch(std::size_t index, bool moveFocus) {
+void TabView::userSwitch(std::size_t index, bool fromBar) {
     if (index >= pages_.size() || !bar_) return;
     // The handlers below may remove this view: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     Window* const win = window();
     bar_->setCurrent(index);
-    Widget* const page = pages_[index];
-    // Show the new page and move focus into it before hiding the old one, so focus never drops
-    // out of the view.
-    if (!page->visible()) page->setVisible(true);
-    if (moveFocus && !focusFirstIn(*page) && bar_) bar_->focus();
+    syncPages(fromBar);
     if (window() != win || removalPendingFor(*this)) return;
-    syncPages();
-    const std::optional<std::size_t> now = current();
-    currentChanged.emit(now);  // last: user code
+    currentChanged.emit(current());  // last: user code
 }
 
 void TabView::childDetached(Widget& child) {
@@ -125,12 +147,15 @@ void TabView::childDetached(Widget& child) {
     pages_.erase(pages_.begin() + static_cast<std::ptrdiff_t>(index));
     if (bar_) bar_->removeTab(index);  // runs no user code; selects the next tab, else the previous
     if (wasCurrent) emitPending_ = true;
+    // Hidden by this view while it was not current: a page moved elsewhere shows again (showing
+    // runs no user code).
+    if (!child.visible()) child.setVisible(true);
     invalidateLayout();
     requestAfterLayout();  // shows the new current page; currentChanged follows
 }
 
 void TabView::afterLayout() {
-    syncPages();
+    syncPages(false);
     if (!std::exchange(emitPending_, false)) return;
     currentChanged.emit(current());  // last: user code
 }
@@ -152,7 +177,7 @@ bool TabView::handleEvent(const Event& e) {
     const std::size_t n = pages_.size();
     const std::size_t cur = current().value_or(0);
     const std::size_t next = step > 0 ? (cur + 1) % n : (cur + n - 1) % n;
-    if (current() != next) userSwitch(next, true);
+    if (current() != next) userSwitch(next, false);
     return true;
 }
 

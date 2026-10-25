@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "widgetbox/command.hpp"
+#include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
@@ -61,8 +62,11 @@ struct TabInfo {
 // closeRequested (the bar removes nothing). A press on the strip's empty area is not consumed (it
 // bubbles). While movable, a horizontal press-drag past kDragThreshold moves the tab along the
 // bar (the others make room), and the release emits tabMoved(from, to); Escape during it puts the
-// tab back with no tabMoved. With drag-out enabled, a press that moves more than kDragOutDistance
-// across the bar (vertically from the press) or past either end of the bar emits
+// tab back with no tabMoved; held near the strip's left or right edge (within
+// ScrollArea::kAutoScrollMargin, or past it), the drag scrolls an overflowing strip (a 1/60 s
+// timer, at most ScrollArea::kAutoScrollMaxSpeed) and the tab stays under the pointer. With
+// drag-out enabled, a press that moves more than kDragOutDistance across the bar (vertically
+// from the press, with the pointer off the bar) or past either end of the bar emits
 // dragStarting(index, data, options) once per press (options prefilled with the tab's text and
 // icon); when data then holds a format the bar starts a drag of it (the reorder ends, the tab
 // returns to its place). Touch: a long press (kLongPressSeconds within kLongPressSlop, judged at
@@ -189,6 +193,7 @@ private:
         float scroll0 = 0;         // the strip's scroll at the press (or the swipe's start)
         float dx = 0;              // the reorder's travel (pointer x plus the scroll since the press)
         std::size_t slot = 0;      // where the dragged tab would land
+        float lastX = 0;           // the pointer's last x (the auto-scroll's point)
     };
 
     std::size_t indexOfId(std::uint64_t id) const;
@@ -218,7 +223,12 @@ private:
     bool gone(const Window* win) const;
     // Selects `index` as a user gesture: currentChanged when it changed (user code).
     void userSelect(std::size_t index);
-    void openOverflowMenu(bool fromKeyboard);
+    void openOverflowMenu();
+    // A reorder's travel (the pointer's plus the strip's scroll since the press) and slot.
+    void updateReorder();
+    void armAutoScroll();
+    void stopAutoScroll();
+    void autoScrollStep();
     void fillOverflowMenu();
     bool handleKey(const KeyEvent& k);
     bool handlePointer(const PointerEvent& p);
@@ -244,6 +254,9 @@ private:
     std::string userTooltip_;
     Menu* menu_ = nullptr;
     ScopedConnection menuGone_, menuFill_;
+    Context* timerCtx_ = nullptr;
+    TimerId timer_{};
+    double lastStep_ = 0;
     std::shared_ptr<int> life_ = std::make_shared<int>(0);  // the menu's actions check it
     struct StyleCache {
         const Theme* theme = nullptr;
@@ -266,7 +279,17 @@ private:
 // every platform, Apple included: they cycle the pages, wrapping, and move focus into the new
 // page, else to the bar), and when the current page leaves (moveTo elsewhere or removal): its tab
 // goes, the next tab (else the previous) becomes current, and currentChanged follows from
-// afterLayout(). A user reorder on the bar reorders the pages.
+// afterLayout(); a page moved out is made visible again. A user reorder on the bar reorders the
+// pages.
+//
+// Focus: when the current page changes while focus is inside the outgoing page, focus moves
+// before that page hides: to the bar after a bar gesture (a click, its keys, its overflow menu),
+// otherwise (Ctrl+Tab, setCurrent) into the new page's first focusable widget, else to the bar.
+//
+// The view owns its bar's tabs: change pages through addPage, adoptPage, movePage, setPageInfo,
+// setCurrent and Widget::remove or moveTo of a page, never by adding, removing or moving the
+// bar's tabs directly (bar().moveTab, addTab, removeTab), which would put the tabs and the pages
+// out of step. Removing or moving the bar itself leaves the view without tabs.
 class TabView : public Widget {
 public:
     TabView();
@@ -290,6 +313,9 @@ public:
     std::optional<std::size_t> current() const;
     Widget* currentPage() const;
     TabView& setPageInfo(std::size_t index, TabInfo info);
+    // Moves page `from` (and its tab) to index `to` (clamped); the current page stays current.
+    // Emits nothing (TabBar::moveTab's counterpart).
+    void movePage(std::size_t from, std::size_t to);
     TabBar& bar() { return *bar_; }
     const TabBar& bar() const { return *bar_; }
 
@@ -317,10 +343,14 @@ protected:
 
 private:
     void pageAdded(Widget& page, std::size_t index, TabInfo info);
-    // Shows the current page and hides the others (may run user code: blurred).
-    void syncPages();
-    // A user switch to page `index`: shows it, emits currentChanged.
-    void userSwitch(std::size_t index, bool moveFocus);
+    // Shows the current page and hides the others (may run user code: focus handlers). Focus inside
+    // an outgoing page moves first: to the bar when focusBar, else into the current page's first
+    // focusable widget, else to the bar.
+    void syncPages(bool focusBar);
+    // Reorders pages_ and the children (not the bar).
+    void reorderPage(std::size_t from, std::size_t to);
+    // A user switch to page `index`: shows it, emits currentChanged. fromBar: a bar gesture.
+    void userSwitch(std::size_t index, bool fromBar);
 
     TabBar* bar_ = nullptr;
     std::vector<Widget*> pages_;
