@@ -1,5 +1,5 @@
-// Toolbar and ToolButton: command buttons in a clipping or wrapping row, one Tab stop with
-// roving arrow keys.
+// Toolbar, ToolButton and ToolbarOverflow: command buttons in a row that hides what does not
+// fit behind an overflow menu, or wraps; one Tab stop with roving arrow keys.
 #include "widgetbox/toolbar.hpp"
 
 #include <algorithm>
@@ -15,6 +15,7 @@
 #include "layout_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -63,6 +64,7 @@ void ToolButton::commandRemoved() {
     changedConn_.disconnect();
     removedConn_.disconnect();
     setEnabled(false);
+    invalidateLayout();  // a toolbar's overflow button may no longer be needed
 }
 
 void ToolButton::refreshTooltip() {
@@ -168,6 +170,63 @@ bool ToolButton::skipsTab() const {
     return t && t->tabStop() != this;
 }
 
+// ToolbarOverflow.
+
+namespace {
+constexpr float kChevronSize = 16;  // the measured content (the toolbar makes it a square)
+}  // namespace
+
+ToolbarOverflow::ToolbarOverflow(Passkey) { Widget::setTooltip("More"); }
+
+Toolbar* ToolbarOverflow::toolbar() const { return dynamic_cast<Toolbar*>(parent()); }
+
+Size ToolbarOverflow::measure(Size) {
+    const Insets pad = style().padding;
+    return {kChevronSize + pad.left + pad.right, kChevronSize + pad.top + pad.bottom};
+}
+
+bool ToolbarOverflow::handleEvent(const Event& e) {
+    Toolbar* t = toolbar();
+    if (!t) return false;
+    if (auto* g = std::get_if<GamepadEvent>(&e)) {
+        if (!g->down || g->button != GamepadButton::A) return false;
+        t->openOverflowMenu(true);
+        return true;
+    }
+    auto* k = std::get_if<KeyEvent>(&e);
+    if (!k || !k->down || k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
+    const Key open = t->orientation() == Orientation::Horizontal ? Key::Down : Key::Right;
+    if (k->key != Key::Enter && k->key != Key::Space && k->key != open) return false;
+    if (!k->repeat) t->openOverflowMenu(true);
+    return true;
+}
+
+void ToolbarOverflow::activate() {
+    if (Toolbar* t = toolbar()) t->openOverflowMenu(false);
+}
+
+bool ToolbarOverflow::skipsTab() const {
+    const Toolbar* t = toolbar();
+    return t && t->tabStop() != this;
+}
+
+// Two arrowheads pointing along the toolbar (right, or down when vertical).
+void ToolbarOverflow::paintContent(Painter& p) {
+    const Toolbar* t = toolbar();
+    const bool vertical = t && t->orientation() == Orientation::Vertical;
+    const Vec2 c = bounds().center();
+    const Color col = style().foreground;
+    for (const float o : {-3.f, 3.f}) {
+        if (vertical) {
+            const Vec2 pts[] = {{c.x - 4, c.y + o - 2}, {c.x, c.y + o + 2}, {c.x + 4, c.y + o - 2}};
+            p.strokePolyline(pts, 1.5f, col);
+        } else {
+            const Vec2 pts[] = {{c.x + o - 2, c.y - 4}, {c.x + o + 2, c.y}, {c.x + o - 2, c.y + 4}};
+            p.strokePolyline(pts, 1.5f, col);
+        }
+    }
+}
+
 // Toolbar.
 
 struct Toolbar::Placed {
@@ -176,6 +235,14 @@ struct Toolbar::Placed {
     float main;       // the offset along the line from the inner start
     std::size_t line;
 };
+
+// Runs inside Widget::teardown's dispatch scope, so the removal is deferred.
+Toolbar::~Toolbar() {
+    menuFill_.disconnect();
+    if (!menu_) return;
+    menuGone_.disconnect();
+    std::exchange(menu_, nullptr)->remove();
+}
 
 ToolButton& Toolbar::addCommand(Command& c) { return add<ToolButton>(c); }
 
@@ -207,7 +274,7 @@ void Toolbar::flow(float innerMain, float cross, std::vector<Placed>& out, std::
     bool lineEmpty = true;
     lines.clear();
     for (const auto& c : children()) {
-        if (!c->visible()) continue;
+        if (!c->visible() || c.get() == overflow_) continue;  // the overflow button is placed apart
         const Size s = detail::preferredSize(*c, avail);
         const float m = horizontal ? s.w : s.h;
         const float x = horizontal ? s.h : s.w;
@@ -242,13 +309,16 @@ Size Toolbar::measure(Size available) {
     return {inner.w + pad.left + pad.right, inner.h + pad.top + pad.bottom};
 }
 
+// Runs no user code: the overflow button is created, shown, hidden and moved last by
+// afterLayout(), which this asks for when the need changed.
 void Toolbar::arrange(Rect r) {
     Widget::arrange(r);
     const Rect inner = r.inset(style().padding);
     const bool horizontal = orientation_ == Orientation::Horizontal;
+    const float innerMain = horizontal ? inner.w : inner.h;
     std::vector<Placed> placed;
     std::vector<float> lines;
-    flow(horizontal ? inner.w : inner.h, horizontal ? inner.h : inner.w, placed, lines);
+    flow(innerMain, horizontal ? inner.h : inner.w, placed, lines);
     // Where each line starts across the toolbar.
     std::vector<float> starts(lines.size());
     float at = 0;
@@ -256,24 +326,175 @@ void Toolbar::arrange(Rect r) {
         starts[i] = at;
         at += lines[i] + spacing_;
     }
+    // Without wrap, items past the end make room for the overflow button: a square of the
+    // line's cross size at the end of the line.
+    bool overflows = false;
+    if (!wrap_ && !placed.empty()) {
+        float end = 0;
+        for (const Placed& p : placed) end = std::max(end, p.main + (horizontal ? p.size.w : p.size.h));
+        overflows = end > innerMain;
+    }
+    const float square = lines.empty() ? 0.f : lines.front();
+    const Rect empty = horizontal ? Rect{inner.x + std::max(0.f, innerMain), inner.y, 0, 0}
+                                  : Rect{inner.x, inner.y + std::max(0.f, innerMain), 0, 0};
+    // The items hidden when the shown ones must end by `limit`: from the first one that does
+    // not, every later one.
+    auto hide = [&](float limit) {
+        overflowItems_.clear();
+        bool hiding = false;
+        for (const Placed& p : placed) {
+            hiding = hiding || p.main + (horizontal ? p.size.w : p.size.h) > limit;
+            if (hiding) overflowItems_.push_back(p.w);
+        }
+    };
+    // The button shows only when a hidden item gives its menu an entry; otherwise the items
+    // that do not fit are hidden without it.
+    bool needed = false;
+    if (overflows) {
+        hide(innerMain - square - spacing_);
+        needed = std::any_of(overflowItems_.begin(), overflowItems_.end(), [](Widget* w) {
+            auto* b = dynamic_cast<ToolButton*>(w);
+            return b && b->command();
+        });
+        if (!needed) hide(innerMain);
+    } else {
+        overflowItems_.clear();
+    }
     for (const Placed& p : placed) {
+        if (hiddenForRoom(*p.w)) {
+            p.w->arrangeCached(empty);
+            continue;
+        }
         const float m = horizontal ? p.size.w : p.size.h;
         const float x = lines[p.line];
         const Rect rc = horizontal ? Rect{inner.x + p.main, inner.y + starts[p.line], m, x}
                                    : Rect{inner.x + starts[p.line], inner.y + p.main, x, m};
         p.w->arrangeCached(rc);
     }
+    const bool shown = overflow_ && overflow_->visible();
+    if (shown) {
+        const float main = innerMain - square;
+        if (needed)
+            overflow_->arrangeCached(horizontal ? Rect{inner.x + main, inner.y, square, square}
+                                                : Rect{inner.x, inner.y + main, square, square});
+        else
+            overflow_->arrangeCached(empty);  // until afterLayout() hides it
+    }
+    const bool last = overflow_ && !children().empty() && children().back().get() == overflow_;
+    if (needed != shown || (needed && !last) || (needed && overflowFocusHidden())) requestAfterLayout();
+    overflowNeeded_ = needed;
 }
 
-const ToolButton* Toolbar::tabStop() const {
+void Toolbar::afterLayout() {
+    if (!overflowNeeded_) {
+        if (!overflow_ || !overflow_->visible()) return;
+        ToolbarOverflow* more = overflow_;
+        // A focused button hands focus to the last shown item (else the first item) before it
+        // hides, so a keyboard user keeps focus in the toolbar.
+        if (more->hasFocus()) {
+            Widget* target = nullptr;
+            Widget* first = nullptr;
+            for (const auto& c : children()) {
+                Widget* w = c.get();
+                if (w == more || !w->visible() || !w->enabled() || !w->focusable() || removalPendingFor(*w)) continue;
+                if (!first) first = w;
+                if (!hiddenForRoom(*w)) target = w;
+            }
+            if (!target) target = first;
+            if (target) target->focus();  // user code: `more` stays alive (dispatch scope)
+        }
+        if (overflow_ == more && more->visible() && !overflowNeeded_) more->setVisible(false);
+        return;
+    }
+    if (removalPendingFor(*this)) return;
+    if (!overflow_) {
+        overflow_ = &add<ToolbarOverflow>(ToolbarOverflow::Passkey{});
+        overflowGone_ = overflow_->destroyed.connect([this] {
+            overflow_ = nullptr;
+            overflowGone_.disconnect();
+        });
+    }
+    ToolbarOverflow* more = overflow_;
+    if (removalPendingFor(*more)) return;
+    if (children().back().get() != more) more->moveTo(*this);  // kept last: the arrows reach it last
+    if (!more->visible()) more->setVisible(true);
+    // A hidden item holding focus hands it to the button, so the keys do not go to an item
+    // that is not shown.
+    if (overflow_ == more && overflowFocusHidden()) more->focus();
+}
+
+bool Toolbar::overflowFocusHidden() const {
+    const Window* win = window();
+    const Widget* f = win ? win->focusedWidget() : nullptr;
+    while (f && f->parent() != this) f = f->parent();
+    return f && hiddenForRoom(*f);
+}
+
+bool Toolbar::hiddenForRoom(const Widget& w) const {
+    return std::find(overflowItems_.begin(), overflowItems_.end(), &w) != overflowItems_.end();
+}
+
+void Toolbar::openOverflowMenu(bool fromKeyboard) {
+    Window* win = window();
+    ToolbarOverflow* more = overflow_;
+    if (!win || !more || !more->visible() || removalPendingFor(*this)) return;
+    // Nothing to list (the hidden commands were removed since the layout): no empty menu.
+    bool any = false;
+    for (const auto& c : children())
+        if (auto* b = dynamic_cast<ToolButton*>(c.get()); b && b->command() && hiddenForRoom(*b)) any = true;
+    if (!any) return;
+    // The handlers below (aboutToOpen, focus) may remove this toolbar: the removal waits.
+    Context::DispatchGuard guard(*context());
+    if (!menu_) {
+        menu_ = &win->overlay().add<Menu>();
+        menuGone_ = menu_->destroyed.connect([this] {
+            menu_ = nullptr;
+            menuGone_.disconnect();
+            menuFill_.disconnect();
+        });
+        menuFill_ = menu_->aboutToOpen.connect([this](Widget&, Vec2) { fillOverflowMenu(); });
+    }
+    if (orientation_ == Orientation::Horizontal) {
+        menu_->showBelow(*more, fromKeyboard);
+    } else {
+        const Rect b = more->bounds();
+        menu_->showAt(*more, {b.x + b.w, b.y}, fromKeyboard);
+    }
+}
+
+// The hidden ToolButtons' commands, in order. Read through children(), so a stale entry of
+// overflowItems_ (removed since the last layout) is never dereferenced.
+void Toolbar::fillOverflowMenu() {
+    if (!menu_) return;
+    menu_->clear();
+    for (const auto& c : children()) {
+        auto* b = dynamic_cast<ToolButton*>(c.get());
+        if (b && b->command() && hiddenForRoom(*b) && !removalPendingFor(*b)) menu_->addCommand(*b->command());
+    }
+}
+
+// moveTo closed the menu (anchored on the button) before the move, so it moves closed.
+void Toolbar::windowChanged(Window* /*old*/) {
+    Window* win = window();
+    if (!menu_ || !win || menu_->window() == win) return;
+    if (!menu_->moveTo(win->overlay())) {  // the menu is being removed: forget it
+        menuGone_.disconnect();
+        menuFill_.disconnect();
+        std::exchange(menu_, nullptr)->remove();
+    }
+}
+
+const Widget* Toolbar::tabStop() const {
     const ToolButton* first = nullptr;
     for (const auto& c : children()) {
         auto* b = dynamic_cast<const ToolButton*>(c.get());
-        if (!b || !b->visible() || !b->enabled() || removalPendingFor(*b)) continue;
+        if (!b || !b->visible() || !b->enabled() || removalPendingFor(*b) || hiddenForRoom(*b)) continue;
         if (b->current_) return b;
         if (!first) first = b;
     }
-    return first;
+    if (first) return first;
+    if (overflow_ && overflow_->visible() && overflow_->enabled() && !removalPendingFor(*overflow_)) return overflow_;
+    return nullptr;
 }
 
 void Toolbar::makeCurrent(const ToolButton& b) {

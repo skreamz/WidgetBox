@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "tree_detail.hpp"
+#include "dock_detail.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -81,22 +82,22 @@ void Window::routeEvent(const Event& e) {
 
 // The overlay first: it is not hit-test visible, so where no popup is, the root is tested.
 // While a modal is set, a hit outside its region is no hit.
-Widget* Window::hitTest(Vec2 p, PointerType type) const {
-    Widget* hit = hitTest(*overlayPtr_, p, type);
-    if (!hit) hit = hitTest(*rootPtr_, p, type);
+Widget* Window::hitTest(Vec2 p, PointerType type, const Widget* skip) const {
+    Widget* hit = hitTest(*overlayPtr_, p, type, skip);
+    if (!hit) hit = hitTest(*rootPtr_, p, type, skip);
     if (hit && !modals_.empty() && !inModalRegion(*hit, true)) return nullptr;
     return hit;
 }
 
 // The topmost widget containing p: children last-to-first, then the widget itself.
-Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type) {
-    if (!w.visible_) return nullptr;  // nothing under a hidden widget is hit
+Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip) {
+    if (!w.visible_ || &w == skip) return nullptr;  // nothing under a hidden widget is hit
     const bool clips = w.clipsChildren();
     if (clips && !w.bounds_.contains(p)) return nullptr;
     if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
     if (!clips || w.childClipRect().contains(p))
         for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
-            if (Widget* hit = hitTest(**it, p, type)) return hit;
+            if (Widget* hit = hitTest(**it, p, type, skip)) return hit;
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
 }
 
@@ -156,7 +157,8 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
         }
         for (Widget* x = w; x != common; x = x->parent_) x->hoverWithinChanged(true);
     }
-    if (k.type != PointerType::Touch && ctx_->platform_) {
+    // A live mouse or pen capture owns the cursor: its hover changes do not set it.
+    if (k.type != PointerType::Touch && ctx_->platform_ && !cursorCapturer()) {
         try {
             ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
         } catch (...) {
@@ -164,6 +166,24 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
         }
     }
     hoverChangedForTooltip(w, k);
+}
+
+Widget* Window::cursorCapturer() const {
+    for (auto it = captures_.rbegin(); it != captures_.rend(); ++it)
+        if (it->widget && it->pointer.type != PointerType::Touch) return it->widget;
+    return nullptr;
+}
+
+void Window::applyCursor() {
+    if (!ctx_->platform_ || tearingDown_ || ctx_->dragShowsCursor()) return;
+    Widget* owner = cursorCapturer();
+    // A finger's hover is not the mouse's: Arrow then.
+    if (!owner && !(hoverOwner_ && hoverOwner_->type == PointerType::Touch)) owner = hover_;
+    try {
+        ctx_->platform_->setCursor(owner ? owner->cursor() : PlatformBackend::Cursor::Arrow);
+    } catch (...) {
+        // Cosmetic, and reached from the destruction path: never propagates.
+    }
 }
 
 bool Window::mayHover(PointerKey k) const {
@@ -187,21 +207,53 @@ void Window::refreshHover() {
 }
 
 bool Window::transferCapture(Widget& to, const PointerEvent& e) {
+    auto cap = findCapture({e.type, e.pointerId});
+    if (cap == captures_.end() || !cap->widget || !within(cap->widget, to)) return false;
+    return moveCapture(to, e);
+}
+
+bool Window::moveCapture(Widget& to, const PointerEvent& e) {
     const PointerKey key{e.type, e.pointerId};
     auto cap = findCapture(key);
-    if (cap == captures_.end() || !cap->widget || !within(cap->widget, to)) return false;
+    if (cap == captures_.end() || !cap->widget) return false;
     Context::DispatchGuard guard(*ctx_);  // the Cancel handler is user code
     Widget* old = std::exchange(cap->widget, &to);
     cap->primary = false;  // the gesture is no longer a click
     if (old != &to) refreshPressed(*old);
     refreshPressed(to);
     if (mayHover(key)) setHover(to.visibleBounds().contains(e.pos) ? &to : nullptr, key);
+    if (old != &to) applyCursor();  // the new capturer owns the cursor
     if (old != &to) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
         old->handleEvent(cancel);  // the old capturer only: no bubbling
     }
     return true;
+}
+
+void Window::handPressToMenu(const PointerEvent& e, const Popup* top, std::uint64_t generation) {
+    // The topmost open Menu, when it opened (or opened again) during the Down.
+    Menu* opened = nullptr;
+    for (auto it = popups_.rbegin(); it != popups_.rend() && !opened; ++it) {
+        if (!(*it)->isOpen()) continue;
+        auto* m = dynamic_cast<Menu*>(*it);
+        if (!m) return;  // another popup is above every menu
+        opened = m;
+    }
+    if (!opened || (opened == top && opened->openGeneration_ == generation)) return;
+    Menu* root = opened;
+    for (Popup* o = opened->owner(); o; o = o->owner())
+        if (auto* m = dynamic_cast<Menu*>(o); m && m->isOpen()) root = m;
+    auto cap = findCapture({e.type, e.pointerId});
+    if (cap == captures_.end() || !cap->widget || ctx_->removalPending(*root)) return;
+    // A press already inside the chain (on one of its items) keeps its own capture.
+    for (const Widget* x = cap->widget; x; x = x->parent_)
+        if (auto* p = dynamic_cast<const Popup*>(x)) {
+            for (const Popup* o = p; o; o = o->owner_)
+                if (o == root) return;
+            break;
+        }
+    if (moveCapture(*root, e)) root->pressTaken(e);
 }
 
 bool Window::capturedBy(const Widget& w, const PointerEvent& e) const {
@@ -225,15 +277,24 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).
     if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
     std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
+    bool droppedCursor = false;
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
+        if (c.pointer.type != PointerType::Touch) {
+            droppedCursor = true;
+            // The rest of the gesture is ignored; its release re-hovers, so the hover and the
+            // cursor catch up with where it ended.
+            if (!silent) rehoverOnRelease_ = c.pointer;
+        }
         if (!silent) dropped.emplace_back(lost, c.pointer);
     }
     // No user code: captureDropped may only record state (the silent path skips it, since the
     // widget may be partly destroyed).
     for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
+    // A dropped mouse or pen capture hands the cursor back to the hover (or another capturer).
+    if (droppedCursor) applyCursor();
     // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
     // disabled open popup can still be dismissed.
     auto gone = [&](const Widget* p) {
@@ -412,6 +473,7 @@ void Window::routePointer(const PointerEvent& in) {
             Widget* old = cap->widget;
             captures_.erase(cap);
             if (old) refreshPressed(*old);
+            if (old && !touch) applyCursor();  // the capture ended
         }
         // Light dismiss: a press outside the topmost dismissible popup's chain closes the chain.
         if (const Dismiss d = popupDismissedAt(e.pos, e.type); d.root) {
@@ -429,11 +491,14 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if ((target || !touch) && mayHover(key)) setHover(target, key);
         if (!target) return;
+        // A press in a floating dock frame raises it, also when a child consumes the Down (P24).
+        detail::raiseDockFrameOf(*target);
         captures_.push_back({key, target, bit, e.button == 0});
         refreshPressed(*target);
+        if (!touch) applyCursor();  // the capturer owns the cursor
         // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
         const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
-        if (target->focusable() && !keepFocus) {
+        if (target->focusable() && target->focusOnPress() && !keepFocus) {
             const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.
@@ -444,6 +509,11 @@ void Window::routePointer(const PointerEvent& in) {
             // active (Android Back), so a tap on any text field asks the platform again.
             if (wasActive && focused_ == target && target->acceptsTextInput()) reassertTextInput();
         }
+        // Press-drag-release: a menu this press opens takes its capture (handPressToMenu).
+        const Popup* topBefore = nullptr;
+        for (auto it = popups_.rbegin(); it != popups_.rend() && !topBefore; ++it)
+            if ((*it)->isOpen()) topBefore = *it;
+        const std::uint64_t generationBefore = topBefore ? topBefore->openGeneration_ : 0;
         Widget* const consumer = dispatchConsumer(target, e);
         // A press that may start a drag (a drag source's): judged at its Moves.
         if (e.button == 0) {
@@ -454,6 +524,7 @@ void Window::routePointer(const PointerEvent& in) {
         // a handler moved the target away or removed it).
         if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
             openContextMenu(*target, e.pos, false);
+        handPressToMenu(e, topBefore, generationBefore);
         return;
     }
     case PointerAction::Move: {
@@ -511,13 +582,15 @@ void Window::routePointer(const PointerEvent& in) {
         if (cap->buttons) return;  // other buttons are still held: the capture continues
         const bool click = cap->primary && cap->primaryInside;
         captures_.erase(cap);
+        if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();  // dropped by a handler: re-hovers below
         if (now) refreshPressed(*now);
         if (stillCaptured && e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
             c->activate();
         if (touch) {
             if (hoverOwner_ == key) setHover(nullptr, key);
-        } else if (mayHover(key)) {
-            setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
+        } else {
+            if (mayHover(key)) setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
+            applyCursor();  // the capture ended: the hover's (also when the hover did not change)
         }
         return;
     }

@@ -140,10 +140,19 @@ ToolButton:hover { background: alpha($primary, 20%) }
 ToolButton:pressed { background: mix($press-tint, $press-amount) }
 ToolButton:checked { background: alpha($primary, 20%); color: $primary }
 ToolButton:disabled { color: $text-muted }
+// The toolbar's overflow button looks like a ToolButton (no checked state).
+ToolbarOverflow {
+  background: transparent; color: $text; radius: $radius-sm; padding: $control-pad-y;
+  transition: $transition;
+}
+ToolbarOverflow:hover { background: alpha($primary, 20%) }
+ToolbarOverflow:pressed { background: mix($press-tint, $press-amount) }
+ToolbarOverflow:disabled { color: $text-muted }
 // Splitter handles: a centred 1-unit line; hover and drag fill the whole handle.
 Splitter::handle { background: transparent; border-color: $border; border-width: 1; transition: $transition }
 Splitter::handle:hover { background: alpha($primary, 40%) }
 Splitter::handle:pressed { background: $primary }
+Splitter::handle:focus { background: alpha($primary, 40%) }
 // Dialogs: the scrim over the window, a raised card and its title.
 Dialog { background: $scrim }
 Dialog::card {
@@ -212,6 +221,40 @@ ListView::dropIndicator { background: $primary; border-color: $primary; border-w
 TreeView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
 GridView::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
 TableBody::dropIndicator { background: $primary; border-color: $primary; border-width: 2 }
+// Tab bars: a bottom line under the tabs; the current tab on the surface with a 2-unit
+// indicator, primary on the active dock stack's bar (tag "active").
+TabBar { background: $background; border-color: $border; border-width: 1 }
+TabBar::tab { color: $text-muted; radius: $radius-sm; padding: $item-pad-y $item-pad-x; focus-ring: 2 -2 $focus-ring }
+TabBar::tab:hover { background: alpha($primary, 20%); color: $text }
+TabBar::tab:pressed { background: mix($press-tint, $press-amount) }
+TabBar::tab:checked { background: $surface; color: $text }
+TabBar::indicator { background: $text-muted }
+TabBar.active::indicator { background: $primary }
+TabBar::close { color: $text-muted; radius: $radius-sm }
+TabBar::close:hover { background: alpha($primary, 20%); color: $text }
+TabBar::overflow { color: $text-muted }
+TabBar::insert { background: $primary }
+TabView { background: $surface }
+// Docking: the areas on the background (DockSpace, the main one, has its own type); each
+// stack a bordered surface; an empty main area's "Drop panels here" muted; panels
+// transparent over their stack.
+DockArea { background: $background }
+DockSpace { background: $background }
+DockStack { background: $surface; border-color: $border; border-width: 1 }
+DockStack::empty { color: $text-muted }
+DockPanel { background: transparent }
+// A floating frame: a raised, bordered card over the window's content.
+DockFrame { background: $surface; border-color: $border; border-width: 1; radius: $radius-md; shadow: $elevation-2 }
+// A dock drag's feedback: the preview a translucent primary with a primary border, the markers
+// raised cards (the one in use primary).
+DockDropOverlay::preview { background: alpha($primary, 20%); border-color: $primary; border-width: 2; radius: $radius-sm }
+DockDropOverlay::marker {
+  background: $surface-raised; color: $text-muted; border-color: $border; border-width: 1;
+  radius: $radius-sm; shadow: $elevation-1;
+}
+DockDropOverlay::markerHot {
+  background: $primary; color: $on-primary; border-color: $primary; border-width: 1; radius: $radius-sm;
+}
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

@@ -241,8 +241,12 @@ void Window::pushModal(Widget& w) {
         Widget* lost = std::exchange(c.widget, nullptr);  // ignored until the pointer's next Down
         refreshPressed(*lost);
         dropped.emplace_back(lost, c.pointer);
+        if (c.pointer.type != PointerType::Touch) rehoverOnRelease_ = c.pointer;  // its release re-hovers
     }
     for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
+    if (std::any_of(dropped.begin(), dropped.end(),
+                    [](const auto& d) { return d.second.type != PointerType::Touch; }))
+        applyCursor();  // the dropped capturer's cursor gives way to the hover's
     if (focused_ && !inModalRegion(*focused_)) setFocus(nullptr);
     ctx_->requestRedraw();
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <span>
@@ -138,6 +139,17 @@ private:
 // Super is a mnemonic: one matching enabled item is activated (a submenu item opens), several
 // take focus in turn. The D-pad and A follow the arrows and Enter. While focus is inside an open
 // Menu, no key binding fires (so an Alt mnemonic does not switch menu bar menus then).
+//
+// Press-drag-release: when a pointer press opens a menu (a MenuBar title, a context click, or
+// any handler of the Down calling showBelow or showAt), the window hands that press's capture
+// to the chain's root Menu (the pressed widget gets PointerAction::Cancel; the Menu's Arrow
+// cursor shows). While the button is held, moving over the chain hovers its items (submenus
+// open on hover as usual) and, for a MenuBar's menu, moving over another title of the bar
+// switches menus, the new menu taking the press. Releasing over an enabled item activates it
+// (a submenu item opens its submenu), but only once the pointer has moved more than
+// kDragThreshold (drag_drop.hpp) since the press, so a plain click that opens a context menu
+// under the pointer activates nothing; leaving a MenuBar title always moves that far. Releasing
+// on the title, over a disabled item or a separator, or outside the chain leaves the menu open.
 class Menu : public Popup {
 public:
     static constexpr double kSubmenuDelay = 0.3;
@@ -203,7 +215,23 @@ private:
     friend class MenuItem;
     friend class MenuBar;
     friend class MenuBarItem;
+    friend class Window;  // hands a press to the menu it opened (pressTaken)
     enum class FocusOnOpen { Keep, Self, FirstItem };
+
+    // A press handed to this chain root (press-drag-release).
+    struct Press {
+        PointerType type;
+        std::uint64_t id;
+        int button;
+        Vec2 origin;       // where the press went down
+        bool moved = false;  // it has moved more than kDragThreshold since
+    };
+    // The window moved press e's capture to this menu. No user code.
+    void pressTaken(const PointerEvent& e);
+    // Moves the press `from` holds (e's pointer) to this menu, which just opened in its place.
+    void takePressFrom(Menu& from, const PointerEvent& e);
+    // A pointer event of the held press: hovers, switches bar menus, activates on release.
+    bool pressEvent(const PointerEvent& e);
 
     // Where closing returns focus (MenuBar: the focus from before its titles took it, or that of
     // the bar menu it switched from). Null falls back to the anchor.
@@ -258,6 +286,7 @@ private:
     mutable bool iconsKnown_ = false, hasIcons_ = false;  // hasIcons() cache (iconsChanged)
     ScopedConnection closedConn_;  // cancels the hover timer
     MenuBarItem* barTitle_ = nullptr;  // the MenuBar title opening it (cleared by ~MenuBarItem)
+    std::optional<Press> press_;       // the press this chain root holds, if any
 };
 
 // One title of a MenuBar, opening its menu. Built only by MenuBar::addMenu (MenuBarItem::Passkey).
@@ -320,7 +349,9 @@ private:
 // typeName "MenuBar", Role::MenuBar. Put it in a window first, then call addMenu.
 //
 // Mouse: a click (press) on a title opens its menu, a press on the open title closes it. While a
-// menu of the bar is open, hovering another title switches to its menu, and a press anywhere
+// menu of the bar is open, hovering another title switches to its menu. A press held after
+// opening a menu drags into it (Menu, press-drag-release): releasing over an item activates it,
+// releasing on the title leaves the menu open. While a menu is open, a press anywhere
 // on the bar is delivered as usual (the menus pass it through, Popup::setPassThrough): on
 // another title it switches menus, elsewhere on the bar it closes the open menu once the
 // widget under the pointer declined it. Focus stays where it was and returns there on close.
@@ -368,13 +399,15 @@ protected:
 
 private:
     friend class MenuBarItem;
+    friend class Menu;  // a held press switching titles (openMenu)
     // The visible, enabled titles that have a menu, in order.
     std::vector<MenuBarItem*> titles() const;
     // The title whose menu is open, or null.
     MenuBarItem* openTitle() const;
     // Opens t's menu (from the keyboard: on its first item), switching from another open menu
-    // of the bar; focus will return where it was before the bar or that menu took it.
-    void openMenu(MenuBarItem& t, bool fromKeyboard);
+    // of the bar; focus will return where it was before the bar or that menu took it. `press`:
+    // the switched-from menu holds that press (press-drag-release), which moves to the new one.
+    void openMenu(MenuBarItem& t, bool fromKeyboard, const PointerEvent* press = nullptr);
     // The title `step` places from `from` among titles(), wrapping (null when there is none).
     MenuBarItem* stepFrom(const MenuBarItem* from, int step) const;
     // F10: focuses the first title, remembering the focus (F10 on a title leaves instead).

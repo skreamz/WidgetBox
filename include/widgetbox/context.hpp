@@ -28,6 +28,10 @@ namespace wb {
 
 class Context;
 class Popup;
+namespace detail {
+struct DragEndHook;
+struct DockHitTest;
+}
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
 
@@ -171,6 +175,8 @@ private:
     friend class Widget;
     friend class Popup;
     friend class Dialog;
+    friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
+    friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -249,8 +255,9 @@ private:
     // The timer's callback: shows the tooltip when the hover is still tooltipSource_.
     void showTooltip();
     // `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
-    Widget* hitTest(Vec2 p, PointerType type) const;
-    static Widget* hitTest(Widget& w, Vec2 p, PointerType type);
+    // `skip`: a subtree treated as absent (a moving DockFrame looking under itself).
+    Widget* hitTest(Vec2 p, PointerType type, const Widget* skip = nullptr) const;
+    static Widget* hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip = nullptr);
     // Offers e to target, then to each ancestor until one returns true.
     // Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
@@ -258,13 +265,22 @@ private:
     static Widget* dispatchConsumer(Widget* target, const Event& e);
     std::vector<PointerCapture>::iterator findCapture(PointerKey k);
     // Sets hover_ to w; k becomes the owner, or there is no owner when w is null. A change made
-    // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none;
+    // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none,
+    // unless a mouse or pen holds a live capture (the capturer owns the cursor: applyCursor);
     // a throwing setCursor is swallowed (the destruction path and hover refresh call this).
     // Calls Widget::hoverWithinChanged on the chains that lose and gain the hover, except on the
     // old chain's widgets inside `dying` (the silent destruction path).
     void setHover(Widget* w, PointerKey k, const Widget* dying = nullptr);
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
+    // The widget holding the newest live mouse or pen capture (it owns the cursor), else null.
+    Widget* cursorCapturer() const;
+    // Sets the platform cursor to the owner's cursor(): cursorCapturer(), else the mouse or pen
+    // hover's (Arrow with none, or when a touch owns the hover). Nothing while a drag session
+    // shows its own cursor, without a platform or while tearing down. Called when
+    // a capture starts, ends or is dropped, and by Widget::refreshCursor. Runs no user code; a
+    // throwing setCursor is swallowed.
+    void applyCursor();
     // Re-hit-tests hover at hoverPos_ after layout (Context::update), when hoverDirty_. Skipped
     // while layout is still pending, with no stored position, while a touch owns hover (a
     // finger's hover lasts only while it is down, and touch positions are never stored, so the
@@ -273,6 +289,14 @@ private:
     void refreshHover();
     // Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
     bool transferCapture(Widget& to, const PointerEvent& e);
+    // Moves e's live capture to `to`, whichever widget holds it (transferCapture without the
+    // descendant rule): the old capturer gets PointerAction::Cancel, the release is no click.
+    // False, changing nothing, when e's pointer has no live capture.
+    bool moveCapture(Widget& to, const PointerEvent& e);
+    // Press-drag-release (Decisions): after a Down, when a Menu opened during it and the press
+    // is still captured outside that menu's chain, the capture moves to the chain's root Menu.
+    // `top` and `generation` are the topmost open popup and its open count before the Down.
+    void handPressToMenu(const PointerEvent& e, const Popup* top, std::uint64_t generation);
     // Whether e's pointer is currently captured by w itself (not dropped, not moved elsewhere).
     bool capturedBy(const Widget& w, const PointerEvent& e) const;
     void refreshPressed(Widget& w);
@@ -370,8 +394,9 @@ private:
     Widget* tooltipSource_ = nullptr;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
-    // A mouse or pen whose drag was cancelled (Escape) while its button was held: the release
-    // that ends its dropped capture re-hovers, so the cursor follows where it ended.
+    // A mouse or pen whose drag was cancelled (Escape) while its button was held, or whose live
+    // capture was dropped (onSubtreeUnavailable, pushModal): the release that ends its dropped
+    // capture re-hovers, so the hover and the cursor follow where it ended.
     std::optional<PointerKey> rehoverOnRelease_;
     struct LastDown {
         PointerKey key;
@@ -630,6 +655,7 @@ private:
     friend class Widget;
     friend class Window;
     friend struct TestAccess;
+    friend struct detail::DragEndHook;
 
     struct Texture {
         TextureDesc desc;
@@ -677,6 +703,9 @@ private:
     // positions (PlatformBackend::windowOrigin) any window's, and without them still the Up and
     // Cancel another window of this Context reports (they end the drag).
     bool dragOwns(const Window& w, const PointerEvent& e) const;
+    // Whether a drag session shows its own cursor (Arrow or NotAllowed): a mouse or pen drag of
+    // ours, not an OS drag. No user code.
+    bool dragShowsCursor() const;
     // A position of window w (layout units) in the platform's global desktop space, or nullopt
     // when the platform reports no position for w. No user code.
     std::optional<Vec2> dragDesktop(const Window& w, Vec2 pos) const;
@@ -725,6 +754,10 @@ private:
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;
     std::vector<Window*> windowPtrs_;
+    // Internal (detail::DragEndHook): emitted when a drag session ends by any path except the
+    // Context's teardown, after its cleanup and before the source's finished. Its slots are
+    // internal and run no user code.
+    Signal<> dragEnded_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
     // Guarded by postMutex_. post() copies the pointer under the lock and calls it after.

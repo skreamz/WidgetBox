@@ -173,7 +173,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - `normalisePath` treats empty segments (`x//..//..//y`) differently from the OS. Confinement is still sound because the same string is opened. → small
 
 ## Layer 2a-1 follow-up dispositions
-Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones. 2b-1 Task 10 updated the two 2b rows in place and added the "From Layer 2a" items 2b-1 closed; the 2b-1 final fix wave added, last, its design-scope row. 2b-2 Task 8 added 2b-2's design-scope row after it.
+Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the stage that takes it. 2a-2 Task 8 updated the two rows 2a-2 took over in place and added 2a-2's own rows after the 2a-1 ones. 2b-1 Task 10 updated the two 2b rows in place and added the "From Layer 2a" items 2b-1 closed; the 2b-1 final fix wave added, last, its design-scope row. 2b-2 Task 8 added 2b-2's design-scope row after it. 2c-1 Task 10 updated the 2c rows in place and added 2c-1's design-scope row last.
 
 | Item (source) | Where |
 |---|---|
@@ -187,7 +187,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | `FontSystem::addFont` does not request a relayout (1e-2 final review, small) | 2a-1 Task 2 (fonts generation bumps the layout epoch) |
 | Arrow-key selection inside a Radio group (1e-1 final review, "Layer 2") | Done in 2a-2 Task 4: arrows move and check within the group, Tab enters at the checked radio (an enabled, visible one) |
 | Keyboard scrolling of a ScrollArea with no focusable descendant (1e-1 final review, "Layer 2") | Done in 2b-1 Task 3: the focusable viewport (`ScrollArea::setKeyboardScroll`, `KeyboardScroll::Auto` by default). An area that overflows with no focusable descendant is a Tab stop; a mouse or pen press on it, its scrollbars included, focuses it; while focused, unmodified arrows and the D-pad scroll it (modified keys are left to shortcuts). Item views are always focusable |
-| Native popup windows (1e-1 Decisions, "Layer 2") | Decided in 2a-2: no. Menus, submenus, dialogs and toasts live in the window's overlay and are clamped into it (a menu taller than the window scrolls); revisit in 2c with the platform capabilities |
+| Native popup windows (1e-1 Decisions, "Layer 2") | Decided in 2a-2: no. Menus, submenus, dialogs and toasts live in the window's overlay and are clamped into it (a menu taller than the window scrolls). Revisited at the 2c-1 plan (Decisions): still no; 2c-2's only borderless OS window is the drag preview. Closed |
 | Editable ComboBox (spec section 7, 1e-1 finding 18) | 2d (as the design stages it) |
 | Password fields, indeterminate ProgressBar, vertical Slider (1e-1 out of scope, "Layer 2") | 2d: form and editing widgets |
 | Double-click timing from the platform (1e-1 out of scope, "Layer 2") | Done in 2b-1 Task 2: `PointerEvent::clicks` and `mods`, filled by SDL3 from the OS settings; where the platform does not count (touch, pen, hosts), the window counts within `Context::doubleClickInterval()` (touch keyed by pointer type, not finger id: each tap gets a new finger id) |
@@ -202,10 +202,10 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | Splitter (design 2a scope) | Done in 2a-2 Task 5 |
 | Modal dialog (design 2a scope) | Done in 2a-2 Task 6 (`Dialog`, the window's modal stack, `showMessage`) |
 | Notifications (design 2a scope) | Done in 2a-2 Task 7 (`notify`, `Toast`) |
-| Where 2a-2 lives (design section 6.1 puts editor widgets in `widgetbox::editor`) | Decided at the 2a-2 preflight: all of 2a-2 is in `widgetbox::core` (core routing calls Menu and the modal stack); `widgetbox::editor` stays reserved, decided at the 2c/2d preflight |
-| Press-drag-release menus (2a-2 out of scope) | 2c |
-| Toolbar overflow menu; until then a fully clipped ToolButton cannot be reached from the keyboard (2a-2 Task 4 ruling) | 2c |
-| Splitter keyboard resizing (2a-2 out of scope) | 2c (docking reuses splitters) |
+| Where 2a-2 lives (design section 6.1 puts editor widgets in `widgetbox::editor`) | Decided at the 2a-2 preflight: all of 2a-2 is in `widgetbox::core` (core routing calls Menu and the modal stack); `widgetbox::editor` stays reserved, decided at the 2c/2d preflight. Ruled in the 2c-1 plan (Decisions, "Packaging"): docking lives in `widgetbox::core` too (the dock drag runs through core's drag session and input routing and needs the core hook `Widget::childDetached`); the target stays reserved, now only for 2d's widgets, decided at the 2d preflight (default: core) |
+| Press-drag-release menus (2a-2 out of scope) | Done in 2c-1 Task 3 (a press on a MenuBar title or a context-menu press hands its capture to the opened Menu; releasing over an enabled item activates it) |
+| Toolbar overflow menu; until then a fully clipped ToolButton cannot be reached from the keyboard (2a-2 Task 4 ruling) | Done in 2c-1 Task 3 (`ToolbarOverflow`: the items that do not fit are hidden, the chevron's menu lists their commands; reached with the arrow keys, opened with Enter, Space, Down or a click) |
+| Splitter keyboard resizing (2a-2 out of scope) | Done in 2c-1 Task 2 (`focusHandle`, `setTabStop`, arrows by `kKeyStep`, PageUp/PageDown by `kKeyPageStep`, Home/End; the focused handle's `Splitter::handle:focus`) |
 | Touch long-press context menus (2a-2 out of scope) | Layer 4 |
 | Toast enter and exit animations (2a-2 out of scope) | Layer 3 |
 | Dialog dragging and resizing (2a-2 out of scope) | 2d (file dialogs) |
@@ -215,7 +215,8 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | The Menu key and Shift+F10 in virtualized views (From Layer 2a) | Done in 2b-1 Task 8: an item view opens its context menu at the current row (`Widget::showContextMenuAt`); with no current row it declines and the window's fallback opens it below the view |
 | Uneven fluent `onX` signal helpers (From Layer 2a) | Done in 2b-1 Task 1: every public widget `Signal` has an `onName` helper returning the declaring class, re-declared by built-in subclasses (Toast, Splitter, Menu swept) |
 | Virtualization core, tree view (design 2b scope) | Done in 2b-1 Tasks 5-9 (`ItemView`, `ListView`, `TreeView`; models, selection, the second layout round) |
-| Table, thumbnail grid, drag and drop (design 2b scope) | Done in 2b-2 Tasks 2-7 (`TableView` with a sticky header and sortable, resizable, movable columns; `GridView` with marquee selection; the drag session, item views as sources and targets, drags between windows, files and text from the OS). Dragging out to other apps is not in Layer 2 (design section 6); a borderless OS preview window outside every window → 2c |
+| Table, thumbnail grid, drag and drop (design 2b scope) | Done in 2b-2 Tasks 2-7 (`TableView` with a sticky header and sortable, resizable, movable columns; `GridView` with marquee selection; the drag session, item views as sources and targets, drags between windows, files and text from the OS). Dragging out to other apps is not in Layer 2 (design section 6); a borderless OS preview window outside every window → 2c-2 |
+| Dock spaces, tab stacks, splits, drop targets, floating, layouts as text (design 2c scope) | Done in 2c-1 Tasks 4-9 (`TabBar`, `TabView`; the `DockLayout` model and its text format; `DockSpace`, `DockArea`, `DockStack`, `DockPanel`; drag to dock with zones, markers and a preview; in-window `DockFrame` floats and dock back; `saveLayout`, `restoreLayout`, `setDefaultPlacement`), shown in the `widgetbox_editor_shell` example (Task 10). Tear-off into OS windows, re-docking across windows, the platform capabilities, the Wayland mode and multi-display restore → 2c-2 |
 
 ### 2a-1 final-review residuals (→ 2d, when the inspector adopts UndoStack)
 - A command removed from its registry while bound by an UndoBinding keeps its rewritten "Undo …" label; rebinding that removed command can stack the prefix. Restore the base label in the `removed` handler.
@@ -224,22 +225,22 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 ## From Layer 2a
 
 - Mnemonic underlines (MenuItem, MenuBarItem) are drawn 1 unit thick, 1 unit below the baseline (the font ascent): `FontMetrics` has no underline position or thickness. Take them from the font's underline metrics. → Layer 3 (text)
-- The cursor reverts to Arrow while a captured drag (a Splitter handle) leaves the widget's bounds, because the cursor follows the hovered widget. The capturing widget should own the cursor for the whole drag. → 2c (docking drags need it too)
-- A keyboard-reachable overflow menu for the Toolbar: today a button clipped away entirely is skipped by the arrow keys and Tab. → 2c
+- The cursor reverts to Arrow while a captured drag (a Splitter handle) leaves the widget's bounds, because the cursor follows the hovered widget. The capturing widget should own the cursor for the whole drag. → done in 2c-1 Task 1 (while a mouse or pen holds a live capture its window shows the capturer's cursor; `refreshCursor()` applies to the capturer)
+- A keyboard-reachable overflow menu for the Toolbar: today a button clipped away entirely is skipped by the arrow keys and Tab. → done in 2c-1 Task 3 (`ToolbarOverflow`)
 - Manual check on Linux hardware: whether SDL3 sends an `SDL_EVENT_TEXT_INPUT` for a plain Alt+letter. If it does, an Alt binding (a menu bar mnemonic) fired with a TextField focused would also type the letter. TextField lets Alt+letter through to the bindings, but the text event is separate. → manual check (no CI covers it)
-- The Splitter handle loses its hover fade-out: on un-hover it snaps to the resting style instead of animating out (cosmetic, documented in splitter.hpp). → 2c (when the handle styles are revisited for docking)
+- The Splitter handle loses its hover fade-out: on un-hover it snaps to the resting style instead of animating out (cosmetic, documented in splitter.hpp). → done in 2c-1 Task 2 (the last lit handle keeps the animated part style until its transition ends; moving straight from one handle to another still snaps the first, documented)
 - The Splitter "item 4" test (test_splitter.cpp, "a second pointer pressing a gap does not delay the end of a drag that lost its capture") does not discriminate: `setEnabled(false)` also drops the second pointer's capture, and nothing reads Pressed. Rewrite it with the second pointer in a separate capture that the disable does not drop, or delete it. → done in 2b-1 Task 1
 - One throwing `finished` handler skips the other dialogs lost in the same `onSubtreeUnavailable` (input.cpp, the `modalLost` loop). Route the error through Context's deferred-error mechanism (`rethrowDeferred`) so every dialog is told. → done in 2b-1 Task 1
 - With a Dropdown list open above a Menu, focus can stay null: the routing fallback looks only at the topmost open popup. Needs a non-menu popup opened above a menu, which nothing in 2a does. → 2d (if form widgets are ever embedded in menus)
-- hoverWithinChanged can go stale after a same-window moveTo that keeps the hover inside the moved subtree (documented in widget.hpp). 2c drag-to-dock reparents panels under the pointer: have `reparent` recompute the two chains. → 2c (preflight)
+- hoverWithinChanged can go stale after a same-window moveTo that keeps the hover inside the moved subtree (documented in widget.hpp). 2c drag-to-dock reparents panels under the pointer: have `reparent` recompute the two chains. → done in 2c-1 Task 1 (a same-window `moveTo` that keeps the hover inside gives false to the old chain below the common ancestor, then true to the new one)
 - childClipRect clips all of a widget's children alike, not one child at a time, so a 2b table's sticky header must be a sibling of a clipping viewport, not a child of it. → done in 2b-2 Task 2 (`TableView` = `TableHeader` + `TableBody`, siblings placed with `arrangeCached`)
 - The Menu key and Shift+F10 open the context menu below the focused widget; a virtualized view, where one focused widget stands for many rows, should handle those keys itself and `showAt` the row's rect. → done in 2b-1 Task 8
 - Fluent signal helpers are uneven: Popup has `onClosed` and Dialog `onFinished`, but Toast `closed`, Splitter `sizesChanged` / `handleMoved` and Menu `aboutToOpen` / `navigateOut` have no `onX` helper. Decide and sweep once. → done in 2b-1 Task 1
 
 ### 2a-2 final re-review residuals
-- (2c) A cross-window `moveTo` aborted after an open Dialog was rejected leaves it visible but closed in the old window; hide it on that abort path.
-- (2c) A Splitter drag or `setSizes` while a stretch pane is hidden saves the visible panes' sizes, so the re-shown stretch pane can land at its minimum. Revisit with docking's maximize/restore.
-- (any) test_menu_bar.cpp hand-declares `wb::detail::routedKey()`; include the internal header instead so the return type is checked.
+- (2c) A cross-window `moveTo` aborted after an open Dialog was rejected leaves it visible but closed in the old window; hide it on that abort path. → done in 2c-1 Task 1 (each such Dialog still closed is hidden; one a handler re-opened stays open)
+- (2c) A Splitter drag or `setSizes` while a stretch pane is hidden saves the visible panes' sizes, so the re-shown stretch pane can land at its minimum. Revisit with docking's maximize/restore. → done in 2c-1 Task 2 (a pane shown again gets its desired size back, the other visible panes giving way in proportion; docking's maximise hides no splitter pane)
+- (any) test_menu_bar.cpp hand-declares `wb::detail::routedKey()`; include the internal header instead so the return type is checked. → done in 2c-1 Task 1 (`menu_detail.hpp`; core tests get `src/core` as a private include directory)
 
 ## From Layer 2b-1
 
@@ -262,7 +263,7 @@ Residuals (parked during 2b-1):
 - Click-count test gaps: pen keying, a mouse then a touch at the same spot (expects 1), touch and pen `mods` in the SDL3 translation, and mixed platform and window counting across a button change. → small
 - `TreeStore::move`: a `bad_alloc` while attaching leaves the item live but without a parent. Only on allocation failure. → done in 2b-2 Task 1 (`move` allocates before it detaches, so a failure leaves the item where it was)
 - ItemView: a bind pass interrupted by user code defers the delegate rows' reorder (Tab order) by one pass, and a reorder in round 2 costs one more cached relayout. → small
-- TreeView: each model insert or remove costs O(the parent's shown subtree + the later rows), so streaming n children one at a time into a large expanded node is O(n x rows). Batch inserts (documented in tree_view.hpp). An incremental row index would fix it. → if a host needs it (2c/2d file browsers)
+- TreeView: each model insert or remove costs O(the parent's shown subtree + the later rows), so streaming n children one at a time into a large expanded node is O(n x rows). Batch inserts (documented in tree_view.hpp). An incremental row index would fix it. → not needed by docking (2c-1); stays open for 2d's file browsers, if a host needs it
 - Two wording nits in Task 3 (the `KeyboardScroll` header comment and a scroll test comment). → small
 
 From the 2b-1 final review (structural, for 2b-2):
@@ -301,9 +302,32 @@ Residuals (parked during 2b-2):
 Final review (fixed in the final-review wave): an active drag's `DraggedItems` keys follow model changes in the source view (a reset cancels the drag); one global desktop space for cross-window drags (`windowScale`); the `DropHandler` leave above; `TableView` forwards `setSelection`, `clearSelection`, `scrollToIndex`; Escape cancels a header column drag or resize and a grid marquee (on Escape a window asks the widgets holding its pointers `Widget::cancelPointerGesture()` before focus routing); Android Back and gamepad B cancel a drag; a sorted table's default filter refuses own-row reorders; a row drag of a drag-enabled item view wins over a drag-source ancestor (the session skips the ancestor; a touch Down stays unconsumed so outer scroll areas still pan); without window positions an Up or Cancel reported by another window cancels the drag; header drags auto-scroll the body; one place for the auto-scroll constants and edge test (`ScrollArea::kAutoScrollFrame`, `kAutoScrollMaxStep`, `nearAutoScrollEdge`); `DragOptions::finished` takes a `DragResult` (action, window, desktop point).
 
 Accepted limits after the final review:
-- A tree drag's keys drop items removed from the model only while their rows are shown: an item removed while hidden under a collapsed parent stays in `DraggedItems::keys` (TreeModel has no "contains" query). Hosts check their own data at the drop. → 2c, if a tree model grows a membership query
+- A tree drag's keys drop items removed from the model only while their rows are shown: an item removed while hidden under a collapsed parent stays in `DraggedItems::keys` (TreeModel has no "contains" query). Hosts check their own data at the drop. → not needed by docking (2c-1); stays open for 2d, if a tree model grows a membership query
 - A drag whose keys all leave goes on with an empty `DraggedItems::keys` (the drop sees none) rather than cancelling; the drag's text stays the snapshot from its start (documented on `DraggedItems`).
-- Without window positions (Wayland, embedded hosts) a release another window reports cancels the drag (`finished` gets Ignore, `window` that window); the drag never targets it. Re-dock on Wayland needs the OS drag path or a dedicated mode. → 2c
+- Without window positions (Wayland, embedded hosts) a release another window reports cancels the drag (`finished` gets Ignore, `window` that window); the drag never targets it. Re-dock on Wayland needs the OS drag path or a dedicated mode. → 2c-2 (the Wayland mode)
 - Non-modifier keys (shortcuts, the context-menu key) still act during a drag; a Menu opened mid-drag takes no part in it, and Escape cancels the drag first (the menu stays open until the next Escape).
 - `DragResult::window` is the window whose area holds the end point; with a capturing platform and no window positions, a release over another window reports null (outside the origin) or the origin.
 - Per-window modality: a Dialog in one window refuses drops behind it, while another window without a modal still takes drops (as for ordinary input).
+
+## From Layer 2c-1
+
+Accepted behaviours (documented, not defects), from Task 3 (press-drag-release, toolbar overflow):
+- The `kDragThreshold` rule (a release activates only after the pointer moved more than 4 units since the press) applies to every press handed to a Menu, MenuBar titles included, not only to context menus as Decisions state. With the built-in metrics a title is always more than 4 units from any item; a theme with no menu gap or padding and a press at a title's bottom edge may need a slightly longer move.
+- The handover is generic: any Menu opened from a pointer Down handler (not only MenuBar titles and context menus) takes the press. The pressed widget then gets `PointerAction::Cancel` instead of the Up and its click, so a host widget that opens a Menu on Down and expects its own click no longer gets it. Release-notes item. → in the README's 2c-1 release notes (final-review wave, M4)
+- `Toolbar::overflowItems()` entries may be stale between an item's removal and the next layout.
+
+Accepted residuals from the 2c-1 per-task reviews:
+- A Splitter without a tab stop (`setTabStop` off, the default) that was focused through `focusHandle` is not restored by `focus()`; `focusHandle` is the way back. Task 2.
+- The dock end-of-drag hook (`DockSpace::dragEnd_` on `detail::DragEndHook`, dock_drag.cpp) is connected once per Context, at the DockSpace's first dock drag, and kept (a ScopedConnection, gone with the DockSpace). Task 7.
+- A per-position `tooltipAt` hook (a widget answering a tooltip for the point under the pointer; TabBar follows the hovered tab through its own tooltip text instead) is deferred. → 2d
+- A state restorer delivered at `addPanel` or `setStateSaver` (a pending restored state) that removes the DockSpace destroys the panel before the call returns its reference: the documented hazard class of user code removing its own container from a handler (dock.hpp, `setStateSaver`). Task 9.
+- `DockPanel` derives from `BoxLayout` without `setSpacing` or `setPadding` (Row, Column and Panel declare them): a panel's content wants a `Column` with spacing and padding inside it (the editor shell's Inspector does). → small, if hosts ask
+- A press on a tab selects it before a drag starts (mouse on the Down), so a dock drag of a background tab that is cancelled with Escape leaves that tab current (the layout's `current=` changed). As TabBar documents; the editor shell's Escape check drags the current tab. Task 10.
+- `Splitter` (from before 2c) does not re-declare `setTooltip` returning `Splitter&`, so `split.setTooltip(...)` cannot chain into Splitter calls; every class new in 2c-1 does (final review, M2 check). → small, with the next Splitter change
+
+Carried to 2c-2:
+- The cursor is per Context on desktop platforms (one mouse), so the capturer lookup that decides the cursor (cursor ownership, Task 1) must be Context-wide once a drag or a frame move spans OS windows, not per window.
+- A dock drag released over another window of the Context should map its point through `DragResult::desktopPos` into that window; 2c-1 floats in the origin window at `pos` (the origin window's units), and a release reported by another window without known positions is cancelled.
+- DockStack's end-of-drag callbacks (a tab drag and a whole-stack drag) capture the stack. If a host moves the stack's bar out during a dock drag and the stack is destroyed before the drag ends, the callback reads the freed stack. No test reaches it, and hosts never touch a DockStack's internals. 2c-2 reworks these drag paths: capture the DockSpace and the panel ids instead.
+
+Task 10 (the docked editor shell): `examples/editor_shell` shows the DockSpace with Unity's default panels, a Window menu, Save, Load and Reset Layout (`SDL_GetPrefPath("WidgetBox", "editor_shell")` + `layout.wbdock`; the smoke run keeps the text in memory) and the toolbar in a narrow panel with its overflow menu. Its smoke run drives docking with queued real input. No library API was missing.

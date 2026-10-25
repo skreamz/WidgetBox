@@ -1,0 +1,821 @@
+// TabBar: a strip of tabs (reorder, drag-out, overflow, touch, keyboard).
+#include "widgetbox/tab_bar.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+#include "widget_text.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
+#include "widgetbox/menu.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/scroll_area.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr std::array<std::string_view, 5> kParts{"tab", "close", "indicator", "overflow", "insert"};
+constexpr float kCloseSize = 16;     // the close button's square
+constexpr float kGap = 4;            // between the icon, the text and the close button
+constexpr float kOverflowWidth = 24; // the chevron at the right of an overflowing strip
+constexpr float kIndicatorH = 2;     // the current tab's bar
+constexpr float kInsertW = 2;        // the insert caret
+constexpr float kStroke = 1.5f;
+
+float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
+
+Rect grow(Rect r, float by) { return {r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by}; }
+
+// A menu label showing `text` literally ('&' marks a mnemonic in menus).
+std::string menuLabel(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        out += c;
+        if (c == '&') out += '&';
+    }
+    return out;
+}
+
+}  // namespace
+
+TabBar::TabBar() = default;
+
+// Runs inside Widget::teardown's dispatch scope, so the removal is deferred.
+TabBar::~TabBar() {
+    stopAutoScroll();
+    life_.reset();
+    menuFill_.disconnect();
+    if (!menu_) return;
+    menuGone_.disconnect();
+    std::exchange(menu_, nullptr)->remove();
+}
+
+std::span<const std::string_view> TabBar::styleParts() const { return kParts; }
+
+bool TabBar::gone(const Window* win) const { return window() != win || removalPendingFor(*this); }
+
+std::size_t TabBar::indexOfId(std::uint64_t id) const {
+    for (std::size_t i = 0; i < tabs_.size(); ++i)
+        if (tabs_[i].id == id) return i;
+    return npos;
+}
+
+const Style& TabBar::tabPartStyle(std::size_t part, std::uint8_t state) const {
+    const Theme& th = theme();
+    if (cache_.theme != &th || cache_.generation != th.generation() || cache_.tag != tag()) {
+        cache_.theme = &th;
+        cache_.generation = th.generation();
+        cache_.tag = tag();
+        for (auto& row : cache_.styles)
+            for (auto& s : row) s.reset();
+    }
+    std::optional<Style>& slot = cache_.styles[part][state & 31u];
+    if (!slot) slot = th.resolve(typeName(), tag(), state, kParts[part]);
+    return *slot;
+}
+
+// Programmatic changes.
+
+std::size_t TabBar::addTab(TabInfo info) {
+    insertTab(tabs_.size(), std::move(info));
+    return tabs_.size() - 1;
+}
+
+void TabBar::insertTab(std::size_t index, TabInfo info) {
+    index = std::min(index, tabs_.size());
+    cancelReorder();
+    tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(index), Tab{std::move(info), nextId_++});
+    if (!current_) current_ = index;
+    else if (*current_ >= index) ++*current_;
+    hoverTab_.reset();
+    hoverClose_ = false;
+    syncTooltip();
+    revealPending_ = true;
+    layoutTabs();
+    invalidateLayout();
+}
+
+void TabBar::removeTab(std::size_t index) {
+    if (index >= tabs_.size()) return;
+    if (press_ && press_->tab == tabs_[index].id) cancelPress();
+    cancelReorder();
+    tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(index));
+    if (current_) {
+        if (*current_ == index) {
+            if (tabs_.empty()) current_.reset();
+            else if (index >= tabs_.size()) current_ = index - 1;
+        } else if (*current_ > index) {
+            --*current_;
+        }
+    }
+    hoverTab_.reset();
+    hoverClose_ = false;
+    syncTooltip();
+    revealPending_ = true;
+    layoutTabs();
+    invalidateLayout();
+}
+
+void TabBar::setTab(std::size_t index, TabInfo info) {
+    if (index >= tabs_.size()) return;
+    tabs_[index].info = std::move(info);
+    syncTooltip();
+    layoutTabs();
+    invalidateLayout();
+}
+
+const TabInfo& TabBar::tab(std::size_t index) const {
+    assert(index < tabs_.size());
+    return tabs_[index].info;
+}
+
+TabBar& TabBar::setCurrent(std::size_t index) {
+    if (index >= tabs_.size()) return *this;
+    revealTab(index);  // the geometry is current: every change re-places the tabs
+    if (current_ == index) return *this;
+    current_ = index;
+    invalidatePaint();
+    return *this;
+}
+
+void TabBar::moveTab(std::size_t from, std::size_t to) {
+    if (from >= tabs_.size()) return;
+    to = std::min(to, tabs_.size() - 1);
+    if (from == to) return;
+    cancelReorder();
+    const std::uint64_t cur = current_ ? tabs_[*current_].id : 0;
+    Tab moving = std::move(tabs_[from]);
+    tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(from));
+    tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(to), std::move(moving));
+    if (current_) current_ = indexOfId(cur);
+    hoverTab_.reset();
+    hoverClose_ = false;
+    syncTooltip();
+    revealPending_ = true;
+    layoutTabs();
+    invalidateLayout();
+}
+
+TabBar& TabBar::setMovable(bool on) {
+    movable_ = on;
+    if (!on) cancelReorder();
+    return *this;
+}
+
+TabBar& TabBar::setDragOutEnabled(bool on) {
+    dragOut_ = on;
+    return *this;
+}
+
+TabBar& TabBar::setInsertIndicator(std::optional<std::size_t> index) {
+    if (insert_ == index) return *this;
+    insert_ = index;
+    invalidatePaint();
+    return *this;
+}
+
+TabBar& TabBar::setTooltip(std::string text) {
+    userTooltip_ = std::move(text);
+    syncTooltip();
+    return *this;
+}
+
+void TabBar::syncTooltip() {
+    std::string text = userTooltip_;
+    if (hoverTab_ && *hoverTab_ < tabs_.size() && !tabs_[*hoverTab_].info.tooltip.empty())
+        text = tabs_[*hoverTab_].info.tooltip;
+    Widget::setTooltip(std::move(text));
+}
+
+// Geometry.
+
+float TabBar::tabHeight() const {
+    const Style& s = tabPartStyle(0, 0);
+    float line = 0;
+    if (Context* ctx = context()) {
+        const std::string_view family =
+            s.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{s.fontFamily};
+        const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
+        line = positiveOr0(ctx->fonts().metrics(family, s.fontSize, scale).lineHeight);
+    }
+    return line + positiveOr0(s.padding.top) + positiveOr0(s.padding.bottom);
+}
+
+float TabBar::naturalWidth(const Tab& t) const {
+    const Style& s = tabPartStyle(0, 0);
+    float w = positiveOr0(s.padding.left) + positiveOr0(s.padding.right);
+    const float text = t.info.text.empty() ? 0.f : positiveOr0(detail::measureText(*this, s, t.info.text, {}).w);
+    w += text;
+    if (t.info.icon) w += positiveOr0(t.info.icon->size.w) + (text > 0 ? kGap : 0.f);
+    if (t.info.closable) w += kGap + kCloseSize;
+    return std::clamp(w, kMinTabWidth, kMaxTabWidth);
+}
+
+Size TabBar::measure(Size) {
+    float w = 0;
+    for (const Tab& t : tabs_) w += naturalWidth(t);
+    return {w, tabHeight() + positiveOr0(style().borderWidth)};
+}
+
+void TabBar::arrange(Rect r) {
+    Widget::arrange(r);
+    if (r.w != laidOutWidth_) revealPending_ = true;
+    laidOutWidth_ = r.w;
+    layoutTabs();
+}
+
+void TabBar::layoutTabs() {
+    const std::size_t n = tabs_.size();
+    const float avail = positiveOr0(bounds().w);
+    ws_.resize(n);
+    float total = 0;
+    for (std::size_t i = 0; i < n; ++i) total += ws_[i] = naturalWidth(tabs_[i]);
+    overflowing_ = false;
+    if (total > avail && n > 0) {
+        const float minTotal = static_cast<float>(n) * kMinTabWidth;
+        if (minTotal <= avail) {
+            // Shrink each tab's part above the minimum in proportion.
+            const float shrinkable = total - minTotal, need = total - avail;
+            const float k = shrinkable > 0 ? std::min(1.f, need / shrinkable) : 0.f;
+            for (float& w : ws_) w -= (w - kMinTabWidth) * k;
+        } else {
+            std::fill(ws_.begin(), ws_.end(), kMinTabWidth);
+            overflowing_ = true;
+        }
+    }
+    placeTabs();
+    if (revealPending_ && current_) {
+        revealPending_ = false;
+        revealTab(*current_);
+    }
+    clampScroll();
+}
+
+void TabBar::placeTabs() {
+    const std::size_t n = std::min(tabs_.size(), ws_.size());
+    xs_.assign(n, 0.f);
+    const std::size_t from = press_ && press_->dragging ? indexOfId(press_->tab) : npos;
+    float x = 0;
+    std::size_t placed = 0;  // tabs placed so far, the dragged one excluded
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i == from) continue;
+        if (from < n && placed == press_->slot) {
+            xs_[from] = x;
+            x += ws_[from];
+        }
+        xs_[i] = x;
+        x += ws_[i];
+        ++placed;
+    }
+    if (from < n && placed <= press_->slot) xs_[from] = x;
+}
+
+float TabBar::contentWidth() const { return std::accumulate(ws_.begin(), ws_.end(), 0.f); }
+
+Rect TabBar::stripRect() const {
+    const Rect b = bounds();
+    return {b.x, b.y, overflowing_ ? std::max(0.f, b.w - kOverflowWidth) : b.w, b.h};
+}
+
+Rect TabBar::overflowRect() const {
+    if (!overflowing_) return {};
+    const Rect b = bounds();
+    const float w = std::min(kOverflowWidth, b.w);
+    return {b.x + b.w - w, b.y, w, std::max(0.f, b.h - positiveOr0(style().borderWidth))};
+}
+
+void TabBar::clampScroll() {
+    const float max = std::max(0.f, contentWidth() - stripRect().w);
+    if (!std::isfinite(scroll_)) scroll_ = 0;
+    scroll_ = std::clamp(scroll_, 0.f, max);
+}
+
+void TabBar::revealTab(std::size_t index) {
+    if (index >= xs_.size() || index >= ws_.size()) return;
+    const float sw = stripRect().w;
+    const float x = xs_[index], w = ws_[index];
+    const float before = scroll_;
+    if (x < scroll_) scroll_ = x;
+    else if (x + w > scroll_ + sw) scroll_ = x + w - sw;
+    clampScroll();
+    if (scroll_ != before) invalidatePaint();
+}
+
+Rect TabBar::tabRect(std::size_t index) const {
+    if (index >= tabs_.size() || index >= xs_.size() || index >= ws_.size()) return {};
+    const Rect b = bounds();
+    return {b.x + xs_[index] - scroll_, b.y, ws_[index], std::max(0.f, b.h - positiveOr0(style().borderWidth))};
+}
+
+Rect TabBar::closeRect(std::size_t index) const {
+    if (index >= tabs_.size() || !tabs_[index].info.closable) return {};
+    const Rect r = tabRect(index);
+    const Rect in = r.inset(tabPartStyle(0, 0).padding);
+    return {in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize};
+}
+
+std::optional<std::size_t> TabBar::tabAt(Vec2 p) const {
+    const Rect strip = stripRect();
+    if (!strip.contains(p)) return std::nullopt;
+    for (std::size_t i = 0; i < tabs_.size(); ++i)
+        if (tabRect(i).contains(p)) return i;
+    return std::nullopt;
+}
+
+std::size_t TabBar::insertionIndexAt(Vec2 p) const {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < tabs_.size(); ++i) {
+        const Rect r = tabRect(i);
+        if (r.x + r.w * 0.5f < p.x) ++n;
+    }
+    return n;
+}
+
+std::size_t TabBar::slotFor(std::size_t from, float dx) const {
+    // Against the tabs' places without the drag, so the slot does not flip back and forth.
+    const std::size_t n = std::min(tabs_.size(), ws_.size());
+    if (from >= n || !std::isfinite(dx)) return from;
+    float x = 0, centre = 0;
+    for (std::size_t i = 0; i < from; ++i) x += ws_[i];
+    centre = x + ws_[from] * 0.5f + dx;
+    std::size_t slot = 0;
+    float at = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i != from && at + ws_[i] * 0.5f < centre) ++slot;
+        at += ws_[i];
+    }
+    return slot;
+}
+
+// Pointer and keys.
+
+void TabBar::setHover(std::optional<std::size_t> tab, bool close, bool overflow) {
+    if (tab == hoverTab_ && close == hoverClose_ && overflow == hoverOverflow_) return;
+    const bool tabChanged = tab != hoverTab_;
+    hoverTab_ = tab;
+    hoverClose_ = close;
+    hoverOverflow_ = overflow;
+    invalidatePaint();
+    if (tabChanged) syncTooltip();
+}
+
+void TabBar::hoverWithinChanged(bool inside) {
+    if (!inside) setHover(std::nullopt, false, false);
+}
+
+void TabBar::cancelPress() {
+    if (!press_) return;
+    stopAutoScroll();
+    press_.reset();
+    placeTabs();
+    invalidatePaint();
+}
+
+void TabBar::cancelReorder() {
+    if (!press_ || !press_->dragging) return;
+    stopAutoScroll();
+    press_->dragging = false;
+    press_->dx = 0;
+    placeTabs();
+    invalidatePaint();
+}
+
+bool TabBar::cancelPointerGesture() {
+    if (!press_) return false;
+    cancelPress();
+    return true;
+}
+
+void TabBar::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (press_ && press_->type == type && press_->id == pointerId) cancelPress();
+}
+
+void TabBar::userSelect(std::size_t index) {
+    if (index >= tabs_.size()) return;
+    revealTab(index);
+    if (current_ == index) return;
+    current_ = index;
+    invalidatePaint();
+    currentChanged.emit(current_);  // last: user code
+}
+
+bool TabBar::tryDragOut(const PointerEvent& p) {
+    Press& pr = *press_;
+    pr.outAsked = true;
+    const std::size_t index = indexOfId(pr.tab);
+    if (index == npos) return false;
+    Window* const win = window();
+    const std::uint64_t pressed = pr.tab;
+    DragData data;
+    DragOptions options;
+    options.label = tabs_[index].info.text;
+    options.icon = tabs_[index].info.icon;
+    dragStarting.emit(index, data, options);  // user code
+    if (gone(win)) return true;
+    // A handler that removed the tab (or ended the press) leaves nothing to drag.
+    if (!press_ || press_->tab != pressed || press_->type != p.type || press_->id != p.pointerId) return true;
+    if (data.formats().empty()) return false;
+    cancelPress();  // the tab returns to its place; the drag owns the pointer from here
+    startDrag(p, std::move(data), std::move(options));
+    return true;
+}
+
+void TabBar::updateReorder() {
+    if (!press_ || !press_->dragging) return;
+    Press& pr = *press_;
+    const float dx = (pr.lastX - pr.start.x) + (scroll_ - pr.scroll0);
+    if (std::isfinite(dx)) pr.dx = dx;
+    const std::size_t slot = slotFor(indexOfId(pr.tab), pr.dx);
+    if (slot != pr.slot) {
+        pr.slot = slot;
+        placeTabs();
+    }
+    invalidatePaint();
+}
+
+// A reorder held within ScrollArea::kAutoScrollMargin of the strip's left or right edge (or past
+// it) scrolls an overflowing strip from a 1/60 s Context timer; the tab stays under the pointer.
+void TabBar::armAutoScroll() {
+    if (static_cast<std::uint64_t>(timer_) != 0 || !press_ || !press_->dragging || !overflowing_) return;
+    const Rect strip = stripRect();
+    constexpr float m = ScrollArea::kAutoScrollMargin;
+    const float x = press_->lastX;
+    if (!(x < strip.x + m || x > strip.x + strip.w - m)) return;
+    Context* ctx = context();
+    if (!ctx) return;
+    timerCtx_ = ctx;
+    lastStep_ = ctx->time();
+    timer_ = ctx->addTimer(ScrollArea::kAutoScrollFrame, [this] { autoScrollStep(); });
+}
+
+void TabBar::stopAutoScroll() {
+    if (timerCtx_ && static_cast<std::uint64_t>(timer_) != 0) timerCtx_->cancelTimer(timer_);
+    timer_ = TimerId{};
+}
+
+void TabBar::autoScrollStep() {
+    timer_ = TimerId{};  // fired
+    Context* const ctx = timerCtx_;
+    if (!ctx || !press_ || !press_->dragging || !window() || removalPendingFor(*this)) return;
+    const double now = ctx->time();
+    const float dt = static_cast<float>(std::clamp(now - lastStep_, 0.0, ScrollArea::kAutoScrollMaxStep));
+    lastStep_ = now;
+    // As ScrollArea::autoScroll, along the strip only.
+    const Rect strip = stripRect();
+    constexpr float m = ScrollArea::kAutoScrollMargin;
+    const float x = press_->lastX;
+    const float toStart = std::clamp(m - (x - strip.x), 0.f, m);
+    const float toEnd = std::clamp(m - (strip.x + strip.w - x), 0.f, m);
+    if (toStart == toEnd) return;
+    const float step = ScrollArea::kAutoScrollMaxSpeed * dt * std::min(1.f, std::max(toStart, toEnd) / m);
+    const float before = scroll_;
+    scroll_ += toStart > toEnd ? -step : step;
+    clampScroll();
+    // At the strip's end (or once the pointer left the edges) the steps stop; the next Move
+    // near an edge starts them again.
+    if (scroll_ == before) return;
+    updateReorder();
+    armAutoScroll();
+}
+
+bool TabBar::handlePointer(const PointerEvent& p) {
+    const bool mine = press_ && press_->type == p.type && press_->id == p.pointerId;
+    Window* const win = window();
+    switch (p.action) {
+    case PointerAction::Down: {
+        if (press_ && !mine) return bounds().contains(p.pos);  // another pointer never takes over
+        cancelPress();  // defensive: a press whose end was never seen
+        if (p.button == 0 && overflowRect().contains(p.pos)) {
+            openOverflowMenu();
+            return true;
+        }
+        const std::optional<std::size_t> t = tabAt(p.pos);
+        if (!t || (p.button != 0 && p.button != 1)) return false;
+        capturePointer(p);
+        Press pr;
+        pr.tab = tabs_[*t].id;
+        pr.type = p.type;
+        pr.id = p.pointerId;
+        pr.button = p.button;
+        pr.clicks = p.clicks;
+        pr.start = p.pos;
+        pr.time = context() ? context()->time() : 0.0;
+        pr.onClose = p.button == 0 && closeRect(*t).contains(p.pos);
+        pr.scroll0 = scroll_;
+        pr.slot = *t;
+        press_ = pr;
+        invalidatePaint();
+        if (p.button == 0 && !pr.onClose && p.type != PointerType::Touch) {
+            userSelect(*t);  // user code
+            if (gone(win)) return true;
+            if (p.clicks == 2) {
+                const std::size_t i = indexOfId(pr.tab);
+                if (i != npos) tabDoubleClicked.emit(i);  // user code
+            }
+        }
+        return true;
+    }
+    case PointerAction::Move: {
+        if (!mine) {
+            if (!press_) {
+                const std::optional<std::size_t> t = tabAt(p.pos);
+                setHover(t, t && closeRect(*t).contains(p.pos), overflowRect().contains(p.pos));
+            }
+            return false;
+        }
+        if (press_->button != 0 || press_->onClose) {
+            const std::size_t i = indexOfId(press_->tab);
+            setHover(hoverTab_, i != npos && closeRect(i).contains(p.pos), false);
+            return true;
+        }
+        if (press_->swiped) {
+            scroll_ = press_->scroll0 + (press_->start.x - p.pos.x);
+            clampScroll();
+            invalidatePaint();
+            return true;
+        }
+        if (p.type == PointerType::Touch && !press_->decided) {
+            // A long press drags; a quicker move past the slop is a swipe.
+            const float d = std::hypot(p.pos.x - press_->start.x, p.pos.y - press_->start.y);
+            if (!(d > kLongPressSlop)) return true;
+            press_->decided = true;
+            const double held = (context() ? context()->time() : 0.0) - press_->time;
+            if (!(held >= kLongPressSeconds)) {
+                press_->swiped = true;
+                press_->scroll0 = scroll_;
+                scroll_ = scroll_ + (press_->start.x - p.pos.x);
+                clampScroll();
+                invalidatePaint();
+                return true;
+            }
+            if (dragOut_ && !press_->outAsked && (tryDragOut(p) || !press_)) return true;
+            if (movable_) {
+                press_->dragging = true;
+                press_->slot = indexOfId(press_->tab);
+            }
+        }
+        if (dragOut_ && !press_->outAsked) {
+            const Rect b = bounds();
+            // Across: travel past the distance with the pointer off the bar (above or below it).
+            const bool across = std::abs(p.pos.y - press_->start.y) > kDragOutDistance &&
+                                (p.pos.y < b.y || p.pos.y >= b.y + b.h);
+            const bool past = p.pos.x < b.x - kDragOutDistance || p.pos.x > b.x + b.w + kDragOutDistance;
+            if ((across || past) && (tryDragOut(p) || !press_)) return true;
+        }
+        Press& pr = *press_;
+        if (!pr.dragging && movable_ && p.type != PointerType::Touch &&
+            std::abs(p.pos.x - pr.start.x) > kDragThreshold) {
+            pr.dragging = true;
+            pr.slot = indexOfId(pr.tab);
+        }
+        if (pr.dragging) {
+            pr.lastX = p.pos.x;
+            updateReorder();
+            armAutoScroll();
+        }
+        return true;
+    }
+    case PointerAction::Up:
+    case PointerAction::Cancel: {
+        if (!mine) return false;
+        const Press pr = *press_;
+        stopAutoScroll();
+        press_.reset();
+        placeTabs();
+        invalidatePaint();
+        // The hover follows the pointer again (a mouse or pen that left the pressed tab).
+        if (p.type != PointerType::Touch && p.action == PointerAction::Up && bounds().contains(p.pos)) {
+            const std::optional<std::size_t> t = tabAt(p.pos);
+            setHover(t, t && closeRect(*t).contains(p.pos), overflowRect().contains(p.pos));
+        } else {
+            setHover(std::nullopt, false, false);
+        }
+        if (p.action == PointerAction::Cancel || pr.swiped) return true;
+        const std::size_t index = indexOfId(pr.tab);
+        if (index == npos) return true;
+        if (pr.dragging) {
+            const std::size_t to = std::min(pr.slot, tabs_.size() - 1);
+            if (to != index) {
+                moveTab(index, to);
+                tabMoved.emit(index, to);  // last: user code
+            }
+            return true;
+        }
+        const bool closable = tabs_[index].info.closable;
+        if (pr.onClose) {
+            if (closable && closeRect(index).contains(p.pos)) closeRequested.emit(index);
+            return true;
+        }
+        const std::optional<std::size_t> under = tabAt(p.pos);
+        if (pr.button == 1) {
+            if (closable && under == index) closeRequested.emit(index);
+            return true;
+        }
+        if (pr.type == PointerType::Touch && under == index) {
+            userSelect(index);  // user code
+            if (gone(win) || pr.clicks != 2) return true;
+            if (const std::size_t i = indexOfId(pr.tab); i != npos) tabDoubleClicked.emit(i);
+        }
+        return true;
+    }
+    case PointerAction::Leave:
+        if (!press_) setHover(std::nullopt, false, false);
+        return false;
+    }
+    return false;
+}
+
+bool TabBar::handleKey(const KeyEvent& k) {
+    if (!k.down || tabs_.empty()) return false;
+    const Modifiers& m = k.mods;
+    const bool plain = !m.shift && !m.ctrl && !m.alt && !m.super;
+    const std::size_t n = tabs_.size();
+    const std::size_t cur = current_.value_or(0);
+    const Context* ctx = context();
+    const bool apple = ctx && ctx->appleModifiers();
+    const bool primaryOnly = !m.shift && !m.alt && (apple ? (m.super && !m.ctrl) : (m.ctrl && !m.super));
+    auto requestClose = [&] {
+        if (!current_ || !tabs_[*current_].info.closable) return false;
+        if (!k.repeat) closeRequested.emit(*current_);  // user code
+        return true;
+    };
+    if (k.key == Key::W && primaryOnly) return requestClose();
+    if (!plain) return false;
+    switch (k.key) {
+    case Key::Left: userSelect(current_ ? (cur + n - 1) % n : 0); return true;
+    case Key::Right: userSelect(current_ ? (cur + 1) % n : 0); return true;
+    case Key::Home: userSelect(0); return true;
+    case Key::End: userSelect(n - 1); return true;
+    case Key::Delete: return requestClose();
+    case Key::Menu: {
+        const Rect r = current_ ? tabRect(*current_) : bounds();
+        return showContextMenuAt({r.x, r.y + r.h});
+    }
+    default: return false;
+    }
+}
+
+bool TabBar::handleEvent(const Event& e) {
+    if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
+    if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
+    if (auto* s = std::get_if<ScrollEvent>(&e)) {
+        if (!overflowing_ || !std::isfinite(s->delta.x) || !std::isfinite(s->delta.y)) return false;
+        const float before = scroll_;
+        // A vertical wheel scrolls along the strip: down (negative) towards its end.
+        scroll_ += (s->delta.x - s->delta.y) * ScrollArea::kWheelStep;
+        clampScroll();
+        if (scroll_ == before) return false;
+        invalidatePaint();
+        return true;
+    }
+    return false;
+}
+
+// The overflow menu (Dropdown's lifetime pattern).
+
+void TabBar::openOverflowMenu() {
+    Window* win = window();
+    if (!win || !overflowing_ || tabs_.empty() || removalPendingFor(*this)) return;
+    // The handlers below (aboutToOpen, focus) may remove this bar: the removal waits.
+    Context::DispatchGuard guard(*context());
+    if (!menu_) {
+        menu_ = &win->overlay().add<Menu>();
+        menuGone_ = menu_->destroyed.connect([this] {
+            menu_ = nullptr;
+            menuGone_.disconnect();
+            menuFill_.disconnect();
+        });
+        menuFill_ = menu_->aboutToOpen.connect([this](Widget&, Vec2) { fillOverflowMenu(); });
+    }
+    const Rect o = overflowRect();
+    menu_->showAt(*this, {o.x + o.w, o.y + o.h});
+}
+
+void TabBar::fillOverflowMenu() {
+    if (!menu_) return;
+    menu_->clear();
+    const std::weak_ptr<int> life = life_;
+    for (const Tab& t : tabs_) {
+        const std::uint64_t id = t.id;
+        menu_->addAction(menuLabel(t.info.text), [this, life, id] {
+            if (life.expired() || removalPendingFor(*this)) return;
+            const std::size_t i = indexOfId(id);
+            if (i != npos) userSelect(i);
+        });
+    }
+}
+
+// moveTo closed the menu (anchored on this bar) before the move, so it moves closed.
+void TabBar::windowChanged(Window* /*old*/) {
+    Window* win = window();
+    if (!menu_ || !win || menu_->window() == win) return;
+    if (!menu_->moveTo(win->overlay())) {  // the menu is being removed: forget it
+        menuGone_.disconnect();
+        menuFill_.disconnect();
+        std::exchange(menu_, nullptr)->remove();
+    }
+}
+
+// Painting.
+
+void TabBar::paint(Painter& p) {
+    const Style& s = style();
+    const Rect b = bounds();
+    if (s.background.a > 0) p.fillRect(b, s.background);
+    const Rect strip = stripRect();
+    const std::uint8_t base = state() & Disabled;
+    const bool hovered = (state() & Hovered) != 0;
+    const std::size_t pressed = press_ && !press_->swiped && press_->button == 0 && !press_->onClose
+                                    ? indexOfId(press_->tab)
+                                    : npos;
+    const std::size_t dragged = press_ && press_->dragging ? pressed : npos;
+    const bool ring = hasFocus() && window() && window()->focusVisible();
+    const Style& indicator = partStyle(2);
+    auto drawTab = [&](std::size_t i, Rect r) {
+        if (!(r.w > 0) || r.x >= strip.x + strip.w || r.x + r.w <= strip.x) return;
+        std::uint8_t st = base;
+        if (hovered && dragged == npos && hoverTab_ == i) st |= Hovered;
+        if (i == pressed) st |= Pressed;
+        if (current_ == i) st |= Checked;
+        const Style& ts = tabPartStyle(0, st);
+        if (ts.background.a > 0) p.fillRoundedRect(r, ts.radius, ts.background);
+        if (current_ == i && indicator.background.a > 0)
+            p.fillRect({r.x, r.y + r.h - kIndicatorH, r.w, kIndicatorH}, indicator.background);
+        Rect in = r.inset(ts.padding);
+        const TabInfo& info = tabs_[i].info;
+        if (info.closable && in.w > kCloseSize) {
+            const Rect c{in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize};
+            const bool overClose = hovered && dragged == npos && hoverTab_ == i && hoverClose_;
+            const Style& cs = tabPartStyle(1, static_cast<std::uint8_t>(base | (overClose ? Hovered : 0)));
+            if (cs.background.a > 0) p.fillRoundedRect(c, cs.radius, cs.background);
+            const Vec2 m = c.center();
+            constexpr float h = 3.5f;
+            const Vec2 a[] = {{m.x - h, m.y - h}, {m.x + h, m.y + h}};
+            const Vec2 d[] = {{m.x - h, m.y + h}, {m.x + h, m.y - h}};
+            p.strokePolyline(a, kStroke, cs.foreground);
+            p.strokePolyline(d, kStroke, cs.foreground);
+            in.w = std::max(0.f, in.w - kCloseSize - kGap);
+        }
+        if (info.icon) {
+            const float iw = positiveOr0(info.icon->size.w), ih = positiveOr0(info.icon->size.h);
+            if (info.icon->texture != TextureId::Invalid && iw > 0 && ih > 0 && iw <= in.w) {
+                const Rect dst{in.x, in.y + (in.h - ih) * 0.5f, iw, ih};
+                p.image(info.icon->texture, dst, info.icon->uv,
+                        info.icon->monochrome ? ts.foreground : Color{255, 255, 255, 255});
+            }
+            const float used = std::min(in.w, iw + (info.text.empty() ? 0.f : kGap));
+            in.x += used;
+            in.w -= used;
+        }
+        if (!info.text.empty() && in.w > 0 && in.h > 0) {
+            TextOptions opts;
+            opts.maxWidth = in.w;
+            opts.elide = true;
+            detail::paintText(p, *this, ts, info.text, in, ts.foreground, opts);
+        }
+        const FocusRing& fr = ts.focusRing;
+        if (ring && current_ == i && fr.color.a > 0 && fr.width > 0 && std::isfinite(fr.width) &&
+            std::isfinite(fr.offset)) {
+            const float out = fr.offset + fr.width;
+            p.strokeRoundedRect(grow(r, out), std::max(0.f, ts.radius + out), fr.width, fr.color);
+        }
+    };
+    p.pushClip(strip);
+    for (std::size_t i = 0; i < tabs_.size(); ++i)
+        if (i != dragged) drawTab(i, tabRect(i));
+    if (dragged != npos && dragged < ws_.size()) {
+        // The dragged tab follows the pointer, over the others, kept inside the strip.
+        float x0 = 0;
+        for (std::size_t i = 0; i < dragged; ++i) x0 += ws_[i];
+        Rect r = tabRect(dragged);
+        const float x = b.x + x0 + press_->dx - scroll_;
+        r.x = std::clamp(x, strip.x, std::max(strip.x, strip.x + strip.w - r.w));
+        drawTab(dragged, r);
+    }
+    if (insert_) {
+        const std::size_t n = tabs_.size();
+        float x = strip.x;
+        if (*insert_ < n) x = tabRect(*insert_).x;
+        else if (n > 0) x = tabRect(n - 1).x + tabRect(n - 1).w;
+        x = std::clamp(x, strip.x + kInsertW * 0.5f, std::max(strip.x, strip.x + strip.w - kInsertW * 0.5f));
+        const Style& is = partStyle(4);
+        if (is.background.a > 0)
+            p.fillRect({x - kInsertW * 0.5f, b.y, kInsertW, std::max(0.f, b.h - positiveOr0(s.borderWidth))},
+                       is.background);
+    }
+    p.popClip();
+    if (overflowing_) {
+        // A chevron pointing down: the menu of every tab.
+        const Vec2 c = overflowRect().center();
+        const Vec2 pts[] = {{c.x - 4, c.y - 2}, {c.x, c.y + 2}, {c.x + 4, c.y - 2}};
+        p.strokePolyline(pts, kStroke, partStyle(3).foreground);
+    }
+    // The bottom line.
+    const float lw = positiveOr0(s.borderWidth);
+    if (lw > 0 && s.border.a > 0) p.fillRect({b.x, b.y + b.h - lw, b.w, lw}, s.border);
+}
+
+}  // namespace wb

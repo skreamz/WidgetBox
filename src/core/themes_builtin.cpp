@@ -179,6 +179,15 @@ void addRules(Theme& t) {
     t.rule({"ToolButton", "", Pressed}, {.backgroundMix = pressMix});
     t.rule({"ToolButton", "", Checked}, {.background = highlight, .foreground = p.primary});
     t.rule({"ToolButton", "", Disabled}, {.foreground = p.textMuted});
+    // The toolbar's overflow button looks like a ToolButton (no Checked state).
+    t.rule({"ToolbarOverflow"}, {.background = Color{0, 0, 0, 0},
+                                 .foreground = p.text,
+                                 .radius = k.radiusSm,
+                                 .padding = Insets::all(k.controlPadY),
+                                 .transitionSeconds = k.transitionSeconds});
+    t.rule({"ToolbarOverflow", "", Hovered}, {.background = highlight});
+    t.rule({"ToolbarOverflow", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"ToolbarOverflow", "", Disabled}, {.foreground = p.textMuted});
     // Splitter handles: a centred 1-unit line in the border colour; hover and drag fill the
     // whole handle.
     t.rule({"Splitter", "", 0, "handle"}, {.background = Color{0, 0, 0, 0},
@@ -189,6 +198,7 @@ void addRules(Theme& t) {
     handleHover.a = 0x66;
     t.rule({"Splitter", "", Hovered, "handle"}, {.background = handleHover});
     t.rule({"Splitter", "", Pressed, "handle"}, {.background = p.primary});
+    t.rule({"Splitter", "", Focused, "handle"}, {.background = handleHover});
     // Dialogs: the scrim over the window, a raised card and its title.
     t.rule({"Dialog"}, {.background = p.scrim});
     t.rule({"Dialog", "", 0, "card"}, {.background = p.surface,
@@ -266,6 +276,47 @@ void addRules(Theme& t) {
     // Item views' drop indicator: a 2-unit line between rows or cells, an item's outline.
     for (const char* view : {"ListView", "TreeView", "GridView", "TableBody"})
         t.rule({view, "", 0, "dropIndicator"}, {.background = p.primary, .border = p.primary, .borderWidth = 2.f});
+    // Tab bars (2c-1): a bottom line under the tabs (as TableHeader); the current tab on the
+    // surface with a 2-unit indicator, primary on the active dock stack's bar (tag "active").
+    t.rule({"TabBar"}, {.background = p.background, .border = p.border, .borderWidth = 1.f});
+    t.rule({"TabBar", "", 0, "tab"}, {.foreground = p.textMuted,
+                                     .radius = k.radiusSm,
+                                     .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                                     .focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
+    t.rule({"TabBar", "", Hovered, "tab"}, {.background = highlight, .foreground = p.text});
+    t.rule({"TabBar", "", Pressed, "tab"}, {.backgroundMix = pressMix});
+    t.rule({"TabBar", "", Checked, "tab"}, {.background = p.surface, .foreground = p.text});
+    t.rule({"TabBar", "", 0, "indicator"}, {.background = p.textMuted});
+    t.rule({"TabBar", "active", 0, "indicator"}, {.background = p.primary});
+    t.rule({"TabBar", "", 0, "close"}, {.foreground = p.textMuted, .radius = k.radiusSm});
+    t.rule({"TabBar", "", Hovered, "close"}, {.background = highlight, .foreground = p.text});
+    t.rule({"TabBar", "", 0, "overflow"}, {.foreground = p.textMuted});
+    t.rule({"TabBar", "", 0, "insert"}, {.background = p.primary});
+    t.rule({"TabView"}, {.background = p.surface});
+    // Docking (2c-1): the areas on the background (DockSpace, the main one, has its own type);
+    // each stack a bordered surface; an empty main area's "Drop panels here" muted; panels
+    // transparent over their stack.
+    t.rule({"DockArea"}, {.background = p.background});
+    t.rule({"DockSpace"}, {.background = p.background});
+    t.rule({"DockStack"}, {.background = p.surface, .border = p.border, .borderWidth = 1.f});
+    t.rule({"DockStack", "", 0, "empty"}, {.foreground = p.textMuted});
+    t.rule({"DockPanel"}, {.background = Color{0, 0, 0, 0}});
+    // A floating frame: a raised, bordered card over the window's content.
+    t.rule({"DockFrame"},
+           {.background = p.surface, .border = p.border, .borderWidth = 1.f, .radius = k.radiusMd, .shadow = k.elevation2});
+    // A dock drag's feedback: the preview a translucent primary with a primary border, the
+    // markers raised cards (the one in use primary).
+    t.rule({"DockDropOverlay", "", 0, "preview"},
+           {.background = highlight, .border = p.primary, .borderWidth = 2.f, .radius = k.radiusSm});
+    t.rule({"DockDropOverlay", "", 0, "marker"}, {.background = p.surfaceRaised,
+                                                  .foreground = p.textMuted,
+                                                  .border = p.border,
+                                                  .borderWidth = 1.f,
+                                                  .radius = k.radiusSm,
+                                                  .shadow = k.elevation1});
+    t.rule({"DockDropOverlay", "", 0, "markerHot"},
+           {.background = p.primary, .foreground = p.onPrimary, .border = p.primary, .borderWidth = 1.f,
+            .radius = k.radiusSm});
 }
 
 }  // namespace

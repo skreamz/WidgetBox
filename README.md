@@ -93,7 +93,7 @@ Popups, the Dropdown's list and tooltips live in each window's overlay (`Window:
 
 ### Layer 2a: editor chrome and services
 
-Layer 2a adds the pieces an editor's frame needs. Every one of them lives in `widgetbox::core` (headers in `include/widgetbox/`, no new CMake target): core's input and focus routing calls into menus and the modal stack, so they cannot sit in a library above it. The `widgetbox::editor` target named in the design stays reserved; the Layer 2c/2d preflight decides what goes there (docking, inspectors, file dialogs).
+Layer 2a adds the pieces an editor's frame needs. Every one of them lives in `widgetbox::core` (headers in `include/widgetbox/`, no new CMake target): core's input and focus routing calls into menus and the modal stack, so they cannot sit in a library above it. The `widgetbox::editor` target named in the design stays reserved: docking (Layer 2c-1) went into core too, and the Layer 2d preflight decides whether inspectors and file dialogs go there.
 
 Services (2a-1):
 
@@ -105,8 +105,8 @@ Services (2a-1):
 Widgets (2a-2):
 
 - **Menu** and **MenuBar** (`<widgetbox/menu.hpp>`): menus of command items, plain actions, submenus, checkable and radio items and separators, with shortcuts shown, `&` mnemonics and full keyboard navigation. The bar opens its menus by click, F10 or Alt plus a title's mnemonic, and switches menus by hover or Left/Right. The mnemonics fire while a TextField has focus (the field does not consume Alt+A, C, V, X, Z or Space, nor other Alt letters), and are off in Apple modifier mode (`Context::appleModifiers()`, Cmd as Primary). On some platforms the letter may also arrive as typed text in the field: that is unchecked for SDL3 on Linux, pending a hardware check (see "From Layer 2a" in the [follow-up notes](docs/superpowers/notes/2026-10-21-layer1a-followups.md)); while a menu has focus Alt plus a mnemonic does not switch bar menus (Left and Right do). A context menu is `widget.setContextMenu(&menu)`: it opens on the right-button press, or the Menu key or Shift+F10 on the focused widget (with nothing focused those two keys do nothing), and its `aboutToOpen` target is the clicked (or focused) widget.
-- **Toolbar** and **ToolButton** (`<widgetbox/toolbar.hpp>`): buttons bound to commands (icon, text or both; the tooltip shows the shortcut), one Tab stop with arrow-key roving, clipped or wrapped when it runs out of room. A button clipped away entirely cannot be reached from the keyboard until the overflow menu (Layer 2c).
-- **Splitter** (`<widgetbox/splitter.hpp>`): horizontal or vertical panes with draggable handles, minimum sizes and stretch-weighted resizing; it remembers the desired proportions, so shrinking the window below the minimums and growing it back restores them. Keyboard resizing comes with docking (Layer 2c).
+- **Toolbar** and **ToolButton** (`<widgetbox/toolbar.hpp>`): buttons bound to commands (icon, text or both; the tooltip shows the shortcut), one Tab stop with arrow-key roving, wrapped when it runs out of room, or (Layer 2c-1) with an overflow chevron at its end whose menu lists the tool buttons that do not fit.
+- **Splitter** (`<widgetbox/splitter.hpp>`): horizontal or vertical panes with draggable handles, minimum sizes and stretch-weighted resizing; it remembers the desired proportions, so shrinking the window below the minimums and growing it back restores them. Keyboard resizing came with docking (Layer 2c-1).
 - **Dialog** (`<widgetbox/dialog.hpp>`): a modal card over a scrim in the window's overlay, with a default button, Escape to reject, a focus trap and a `finished(result)` signal; `showMessage(window, title, text, buttons, done)` builds one in a call. While a modal is open, application- and window-scoped key bindings (with them F10 and the menu bar's Alt mnemonics) do not fire; widget-scoped bindings inside the dialog do. Enter in a TextField inside a dialog submits the field only (the field consumes it); with focus on the dialog itself Enter clicks the default button, and a focused button, checkbox, radio, dropdown or tool button activates as usual.
 - **Toasts** (`<widgetbox/toast.hpp>`): `notify(window, "Saved", {.kind = wb::ToastKind::Success})` stacks a timed notification at the bottom right, paused while hovered, with an optional action button. Toasts stay clickable above an open dialog but never take focus. A press on a toast while a menu is open closes the menu and is consumed, as a press anywhere outside the menu is.
 
@@ -178,6 +178,62 @@ Release notes (source changes for code written against Layer 2b-1):
 - `wb::Event` gained `OsDropEvent`. Code that `std::visit`s an `Event` exhaustively must handle it; widgets never receive it (the drag session does).
 - `ItemView::keysAreIndices()` became two protected hooks: `keysShiftWithRows()` (a model insert or remove shifts the keys after it) and `contiguousKeys()` (the Shift-range fast path). A subclass that overrode `keysAreIndices` overrides both; one whose keys move independently of its rows books shifts with `shiftKeys(first, delta)` and announces a reorder with `itemsReordered(count)`. The new public `keyOfIndex(index)` maps a view index to its key (a sorted table's drop index).
 - `TreeStore::move` emits `TreeModel::childMoved` once, after the move, instead of `childrenRemoved` followed by `childrenInserted`. Handlers that watched the pair for moves connect to `childMoved`; a `TreeView` keeps a moved item's expansion and selection. A host model that still emits remove plus insert works as before (the view forgets the item's expansion and selection).
+
+### Layer 2c-1: docking in a window
+
+Layer 2c-1 adds Unity-like docking inside one window, again all in `widgetbox::core` (the reserved `widgetbox::editor` target was ruled out for it: the dock drag runs through core's drag session and input routing). Tear-off into OS windows and re-docking across them follow in Layer 2c-2.
+
+- **TabBar** and **TabView** (`<widgetbox/tab_bar.hpp>`): general tabs, usable without docking. Tabs with an icon, a close button and a tooltip; reorder by dragging, drag-out (`dragStarting`), shrinking towards a minimum width, then a scrolling strip with an overflow menu listing every tab; a touch long press drags, a swipe scrolls. A `TabView` pairs a bar with pages; Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp cycle them (physical Ctrl on every platform).
+- **Dock layout model** (`<widgetbox/dock_layout.hpp>`): `DockLayout` is plain data (a main tree of horizontal and vertical splits with weights and tab stacks, floating areas, closed panels with their state, the maximised panel) with pure operations (`dockPanelsAt`, `floatDockPanels`, `normalizeDock`, ...) and a text format, `serializeDockLayout` and `parseDockLayout`.
+- **DockSpace, DockArea, DockStack, DockPanel, DockFrame** (`<widgetbox/dock.hpp>`): `space.addPanel("scene", "Scene", {"hierarchy", wb::DockSide::Right, 0.75f})` makes a `DockPanel` (a vertical box: add its content to it) docked beside another panel. The DockSpace rebuilds its stacks and `Splitter`s (tagged `dock`) from the model after every change, moving panels with `moveTo`, so their content, state and focus survive. Drag a tab (or a stack's empty tab-strip area, for the whole stack) onto a tab bar, a stack's centre or sides, the area's edge or the explicit markers, with a live preview; release it over no target to float it in a `DockFrame` (moved by its empty tab strip, resized by its edges and corners, docked back by dropping on a marker while it moves, or by "Dock Back"). Escape cancels a drag, a move or a resize. A double click on a tab maximises its panel; the tab menu offers Maximize/Restore, Float, Dock Back and Close (`setTabMenuBuilder` replaces it). Panels can be closed (`setCanClose` may refuse), shown again where they were (`showPanel`), made non-closable or non-floatable.
+- **Layouts as text**: `space.saveLayout()` returns the layout with each panel's `setStateSaver` output; `space.restoreLayout(text, &errors)` applies it, reusing the widgets of unchanged parts, or refuses it with line-numbered errors and changes nothing. Ids with no registered panel are kept as placeholders (a panel added later with that id lands there); `setDefaultPlacement` says where a closed panel with no remembered place goes back.
+- **Toolbar overflow** (`<widgetbox/toolbar.hpp>`): without wrap, a `ToolbarOverflow` chevron replaces the tool buttons that do not fit and opens a menu of their commands (Enter, Space, Down or a click).
+- **Press-drag-release menus**: a press on a menu bar title (or a right press opening a context menu) can be dragged into the menu and released on an item to activate it.
+- **Splitter keyboard**: `focusHandle(i)` (or `setTabStop(true)` and Tab) focuses a handle; the arrow keys move it by `kKeyStep`, PageUp and PageDown by `kKeyPageStep`, Home and End to the limits. A pane shown again gets its desired size back, and an un-hovered handle fades out.
+- **Cursor ownership**: while a mouse or pen press is captured, its window shows the capturer's cursor wherever the pointer goes (a splitter handle or frame edge dragged past its widget keeps its resize cursor).
+
+The layout format, one item per line with two spaces of indentation per level (`#` comments allowed):
+
+```text
+dock 1
+main
+  split horizontal 0.2000 0.8000
+    tabs current=hierarchy
+      panel hierarchy state="expanded=1"
+    split vertical 0.7000 0.3000
+      tabs current=scene
+        panel scene
+        panel game
+      tabs
+        panel project
+float x=600 y=120 w=320 h=240
+  tabs
+    panel console
+closed inspector
+maximized scene
+```
+
+Weights are written with four decimals, rects as integers in the window's layout units, ids bare (`[A-Za-z0-9_.:/-]`) or double-quoted. Unknown keys are ignored, an unknown line keyword skips its block with a warning, a higher version parses with a warning, and nesting is limited to `kMaxDockDepth` (64) levels.
+
+```cpp
+auto& space = root.add<wb::DockSpace>();
+wb::DockPanel& scene = space.addPanel("scene", "Scene");
+scene.setClosable(false);
+scene.add<wb::Label>("Scene view");
+space.addPanel("console", "Console", {"scene", wb::DockSide::Bottom, 0.3f}).add<wb::Label>("Ready");
+std::string saved = space.saveLayout();  // later: space.restoreLayout(saved);
+```
+
+The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
+
+Release notes (source changes for code written against Layer 2b-2):
+
+- `DragResult` gained `cancelled` (Escape, Back, gamepad B, a pointer Cancel, `cancelDrag`, the window closing) and `pos` (the end point, always set: in `window`'s layout units, or the origin window's when `window` is null), so a source tells a release over nothing from a cancel.
+- `PlatformBackend::Cursor` gained `ResizeNWSE` and `ResizeNESW` (appended); exhaustive switches on `Cursor` must handle them. A custom backend maps them to its diagonal resize cursors.
+- `Role` gained six roles: `TabBar`, `TabView`, `DockArea`, `DockStack`, `DockPanel` and `DockFrame` (appended); exhaustive switches on `Role` must handle them.
+- `Widget::childDetached(Widget& child)` is a new protected virtual, called on the old parent after a child left it by `moveTo` or removal (no user code); `Widget::focusOnPress()` lets a focusable widget keep focus where it is on a press.
+- The capturing widget owns the cursor while a mouse or pen press is captured; before, the hovered widget's cursor showed. A widget whose cursor depends on the pointer calls `refreshCursor()`, which now applies to the capturer even when it is not hovered.
+- Any `Menu` opened from a pointer Down handler now takes that press (press-drag-release), not only menu bar titles and context menus. The pressed widget then gets `PointerAction::Cancel` instead of its Up and click, so a widget that opens a Menu on Down and expected its own click afterwards must act on the Down (or open the menu on the click).
 
 ## Theming
 

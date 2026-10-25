@@ -35,7 +35,10 @@ namespace wb {
 //   were). While a pane is hidden, the visible panes fill the room this way without changing
 //   their desired sizes, so a pane shown again (a stretch pane, or every pane after a
 //   "maximize") comes back at its earlier size, and a resize meanwhile goes to the stretch panes
-//   then. setSizes and drags still set the desired sizes of the visible panes.
+//   then. setSizes and drags still set the desired sizes of the visible panes. A pane shown
+//   again gets its desired size back at once: the other visible panes give way in proportion to
+//   their stretch (when any has some) or to their desired sizes, so a drag or setSizes while it
+//   was hidden does not leave it at its minimum.
 // - The laid-out sizes are the desired sizes clamped to the minimums (layout().minSize along the
 //   axis): a pane below its minimum gets it, and the others give way in proportion to their
 //   size, none below its own minimum. When the room is below the sum of the minimums, every
@@ -64,14 +67,29 @@ namespace wb {
 //   afterLayout() after the next update.
 // Another pointer's press on a handle during a drag is consumed without taking it over.
 //
-// The cursor is ResizeH (ResizeV when vertical) over a handle and while dragging, Arrow
-// elsewhere on the splitter. Limitation: the cursor follows the hovered widget, so while a
-// captured drag is outside the splitter's bounds it reverts to Arrow until the pointer comes
-// back (the drag itself goes on; the capturing widget owning the cursor is deferred to 2c). The handle hovered or dragged is painted with the animated
-// "handle" part style (background over the whole handle, then a centred line borderWidth wide
-// in border); the others, and every handle while the pointer is elsewhere on the splitter, use
-// the part's resting style for the splitter's state without Hovered and Pressed (so a handle
-// does not fade out). Keyboard resizing is deferred to Layer 2c.
+// The cursor is ResizeH (ResizeV when vertical) over a handle and while dragging, Arrow elsewhere
+// on the splitter; a drag keeps ResizeH (ResizeV) wherever the pointer goes, since the capturing
+// widget owns the cursor (Widget::cursor). The handle hovered or dragged is painted with the
+// animated "handle" part style (background over the whole handle, then a centred line borderWidth
+// wide in border); the others use the part's resting style for the splitter's state without
+// Hovered, Pressed and Focused. The handle last hovered or dragged keeps the animated style after
+// the pointer leaves it, so it fades out over the part's transition (moving straight from one
+// handle to another, or to the splitter's own area, snaps the first back; while the splitter is
+// focused there is no fade, and its current handle stays lit).
+//
+// Keyboard: a Splitter is focusable while it has a handle and a tab stop (or focus); it skips Tab
+// unless setTabStop(true); a pointer press on a handle makes it the current handle without taking
+// focus (so resizing never blurs the widget being typed in), and focusHandle(i) focuses the
+// splitter with handle i current. While focused, Left/Right (Up/Down when vertical) move the
+// current handle by kKeyStep, PageUp/PageDown (PageDown grows the pane before the handle) by
+// kKeyPageStep and Home/End to the limits (pane before the handle at its minimum, pane after it at
+// its minimum), within the two panes' minimums; with a tab stop, Tab (Shift+Tab) moves to the next
+// (previous) handle before leaving, and Shift+Tab into the splitter starts at the last handle. An
+// arrow key that cannot move the handle is not consumed (spatial navigation goes on). The current
+// handle follows its pane when panes are hidden, shown, added or removed. Each key that changed the
+// sizes emits handleMoved then sizesChanged (a key at a limit is consumed and emits nothing); keys
+// are ignored during a drag. The current handle of a focused splitter is painted with the part's
+// Focused state.
 class Splitter : public Widget {
 public:
     explicit Splitter(Orientation o = Orientation::Horizontal) : orientation_(o) {}
@@ -86,6 +104,23 @@ public:
     // Default 6. Non-finite or negative values count as 0.
     Splitter& setHandleThickness(float t);
     float handleThickness() const { return thickness_; }
+
+    // Whether Tab stops here (default false). Without it the splitter is neither a Tab stop nor a
+    // target of the arrow keys' spatial navigation; it takes focus only from focusHandle (and
+    // keeps it, Tab leaving it at once). With it, Tab (Shift+Tab) steps through the handles.
+    Splitter& setTabStop(bool on) {
+        tabStop_ = on;
+        return *this;
+    }
+    bool tabStop() const { return tabStop_; }
+    // Focuses the splitter with that handle current. False (nothing changes) for a handle out of
+    // range (handles lie between visible panes, as of the last layout) or when focus was refused.
+    bool focusHandle(std::size_t handle);
+    // The handle the keys move: the last one pressed, focused or reached by Tab (0 at first);
+    // none while there is no handle.
+    std::optional<std::size_t> currentHandle() const;
+
+    static constexpr float kKeyStep = 8, kKeyPageStep = 64;
 
     // During a drag: the index of the handle that moved (handle i lies between visible panes i
     // and i + 1).
@@ -108,6 +143,8 @@ public:
     Size measure(Size available) override;
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
+    bool focusable() const override;
+    bool skipsTab() const override { return !tabStop_; }
     PlatformBackend::Cursor cursor() const override;
     std::string_view typeName() const override { return "Splitter"; }
     Role role() const override { return Role::Splitter; }
@@ -118,6 +155,8 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     void afterLayout() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    bool focusOnPress() const override { return false; }
+    void focusChanged(bool gained) override;
 
 private:
     // A pane's desired main size. The pointer is only compared; the entry goes when the pane is
@@ -157,6 +196,12 @@ private:
     void setDesired(Widget& pane, float size);
     // Whether the handle painted with the animated part style shows its hover or drag now.
     bool handleLit() const;
+    // Moves handle h so pane h is `want` main units, within both panes' minimums. False when
+    // nothing changed. Sets sizes_ and the desired sizes; emits nothing.
+    void setCurrent(std::size_t h);
+    bool moveHandle(std::size_t h, float want);
+    // A key; true when it is ours.
+    bool handleKey(const KeyEvent& k);
 
     Orientation orientation_;
     float thickness_ = 6;
@@ -169,6 +214,10 @@ private:
     std::optional<Drag> drag_;
     std::size_t hover_ = Widget::npos;   // the handle under the pointer, from its last event
     std::size_t active_ = Widget::npos;  // the handle hovered or dragged last (animated style)
+    std::size_t current_ = 0;            // the handle the keys move
+    bool tabStop_ = false;
+    bool focusing_ = false;  // inside focusHandle
+    const Widget* currentPane_ = nullptr;  // the pane before the current handle (compared only)
 };
 
 }  // namespace wb

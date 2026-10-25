@@ -378,6 +378,8 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     return true;
 }
 
+bool Context::dragShowsCursor() const { return drag_ && !drag_->fromOs && drag_->type != PointerType::Touch; }
+
 bool Context::dragOwns(const Window& w, const PointerEvent& e) const {
     if (!drag_ || drag_->fromOs || drag_->type != e.type || drag_->id != e.pointerId) return false;
     // Platforms that capture the held pointer (SDL's mouse auto-capture, on by default) report it
@@ -667,26 +669,23 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
             Widget* h = w.hitTest(s->pos, s->type);
             w.setHover(h && h->enabled() ? h : nullptr, key);
         }
-        if (platform_) {
-            try {
-                platform_->setCursor(w.hover_ ? w.hover_->cursor() : PlatformBackend::Cursor::Arrow);
-            } catch (...) {
-                // Cosmetic: never propagates.
-            }
-        }
+        w.applyCursor();  // the hover's, or a capturer's (another pointer's)
     }
+    dragEnded_.emit();  // internal slots only (detail::DragEndHook): no user code
     Widget* const src = s->source;
     s->sourceGone.disconnect();
     auto finished = std::move(s->options.finished);
     if (src && finished) {
         // Where it ended: the window whose area holds the spot (a capturing platform reports a
         // release outside every window to the origin, outside its area), and the desktop point.
-        DragResult r{result, nullptr, std::nullopt};
+        DragResult r{result, nullptr, std::nullopt, !dropIt, s->originPos};
         if (Window* const w = spot.window; w && !w->tearingDown_ &&
             std::find(windowPtrs_.begin(), windowPtrs_.end(), w) != windowPtrs_.end()) {
             const Size ls = w->layoutSize();
             if (spot.pos.x >= 0 && spot.pos.y >= 0 && spot.pos.x < ls.w && spot.pos.y < ls.h) r.window = w;
             r.desktopPos = dragDesktop(*w, spot.pos);
+            // pos: in the window's units when it holds the point, else the origin's (P22).
+            if (r.window || w == s->origin) r.pos = spot.pos;
         }
         try {
             finished(r);

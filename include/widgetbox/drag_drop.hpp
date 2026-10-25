@@ -162,13 +162,19 @@ struct DragEvent {
 
 // How a drag ended, for its source's finished: the action the drop took (Ignore when cancelled,
 // refused or released over nothing); the window the drag ended over (the release, or the last
-// position for a cancel), null when that was outside every window of the Context; and that
-// point in the platform's global desktop space (PlatformBackend::windowOrigin) when the
-// platform reports window positions.
+// position for a cancel), null when that was outside every window of the Context; that point in
+// the platform's global desktop space (PlatformBackend::windowOrigin) when the platform reports
+// window positions; whether it was cancelled (Escape, Back, gamepad B, a pointer Cancel,
+// Context::cancelDrag, the window closing; a release reported by another window without window
+// positions) rather than released; and the end point, always set: in `window`'s layout units
+// when `window` is set, otherwise in the units of the window the drag started in (possibly
+// outside its area). So a source tells "released over nothing" from "cancelled", and where.
 struct DragResult {
     DropAction action = DropAction::Ignore;
     Window* window = nullptr;
     std::optional<Vec2> desktopPos{};
+    bool cancelled = false;
+    Vec2 pos{};
 };
 
 // Filled by a drag source's prepare (or given to startDrag).

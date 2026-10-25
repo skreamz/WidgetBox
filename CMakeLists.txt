@@ -63,6 +63,12 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/menu_bar.cpp
   src/core/splitter.cpp
   src/core/toolbar.cpp
+  src/core/tab_bar.cpp
+  src/core/tab_view.cpp
+  src/core/dock_layout.cpp
+  src/core/dock_drag.cpp
+  src/core/dock_frame.cpp
+  src/core/dock_space.cpp
   src/core/dialog.cpp
   src/core/toast.cpp
   src/core/backend.cpp

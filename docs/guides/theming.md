@@ -74,7 +74,15 @@ The widgets and their parts:
 | `MenuBarItem` (a title of the bar) | none | hover, focus, checked (its menu is open) |
 | `Toolbar` | none | |
 | `ToolButton` | none | hover, pressed, checked (a checked checkable command), disabled |
-| `Splitter` | `handle` (between two panes: its background, then a centred line `border-width` wide in its border colour) | on the part: hover (the hovered handle), pressed (the dragged one) |
+| `ToolbarOverflow` (the chevron at the end of a toolbar whose tool buttons do not all fit; drawn in its foreground, its padding around it) | none | hover, pressed, disabled |
+| `Splitter` (tag `dock`: the splitters a `DockSpace` builds between its stacks, so `Splitter.dock::handle` styles only those; the built-in rules style both alike) | `handle` (between two panes: its background, then a centred line `border-width` wide in its border colour) | on the part: hover (the hovered handle), pressed (the dragged one), focus (`Splitter::handle:focus`: the current handle of a focused splitter, keyboard resizing) |
+| `TabBar` (its own style fills it and draws a bottom line `border-width` thick in its border colour, as `TableHeader`; tag `active` on the bar of a DockSpace's active stack) | `tab` (each tab: background, foreground, padding, radius, font; the current tab of a focused bar draws its `focus-ring`), `close` (a closable tab's close button), `indicator` (the 2-unit bar under the current tab, its background; `TabBar.active::indicator` for the active dock stack), `overflow` (the chevron at the right when the tabs do not fit, its foreground), `insert` (the 2-unit insertion caret of a reorder or a dock drag, its background) | `tab`: hover, pressed, checked (the current tab); `close`: hover |
+| `TabView` (behind its pages, under its bar) | none | |
+| `DockArea`, `DockSpace` (a dock area's background; `DockSpace` is the main area's type, so it needs its own rule) | none | |
+| `DockStack` (a dock tab stack: a `TabView` of panels, bordered) | `empty` (the "Drop panels here" text of an empty main area, its foreground) | |
+| `DockPanel` (a panel's box over its stack; transparent in the built-in rules) | none | |
+| `DockFrame` (a floating frame in the window's overlay: background, border, radius and shadow; its area fills it inside the border) | none | |
+| `DockDropOverlay` (a dock drag's feedback over the window; never hit) | `preview` (where the panels would land: background, border, radius), `marker` (the explicit drop targets: a card with its border, radius and shadow, the arrow or square in its foreground), `markerHot` (the marker in use) | |
 | `Dialog` (its own background is the scrim over the window; `$scrim` in the built-in rules) | `card`, `title` | |
 | `Toast` (tags `info`, `success`, `warning`, `error`) | `accent`, `close` | `close`: hover (the toast's own hover: the x lights while the pointer is anywhere over the toast except its action button, not only over the x) |
 | `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |

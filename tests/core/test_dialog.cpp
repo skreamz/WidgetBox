@@ -1163,3 +1163,69 @@ TEST_CASE("a throwing finished handler still lets every dialog lost by a cross-w
     CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
     CHECK_NOTHROW(f.ctx.update(0));
 }
+
+TEST_CASE("an aborted cross-window moveTo hides the rejected dialog") {
+    Fixture f;
+    wb::Window& w2 = f.ctx.createWindow({.size = {400, 300}});
+    wb::Column& holder = w2.root().add<wb::Column>();
+    wb::Dialog& d = f.dialog();
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    f.below.focus();
+    d.open();
+    f.ctx.update(0);
+    REQUIRE(f.win.modal() == &d);
+
+    SUBCASE("the move no longer applies: the dialog, still closed, is hidden") {
+        // Removing the new parent (deferred) makes a refusal hold; moving the dialog itself
+        // from here would be a nested move.
+        d.onFinished([&](int r) {
+            results.push_back(r);
+            holder.remove();
+        });
+        bool moved = true;
+        CHECK_NOTHROW(moved = d.moveTo(holder));
+        CHECK_FALSE(moved);
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});  // once
+        CHECK(d.window() == &f.win);
+        CHECK_FALSE(d.isOpen());
+        CHECK_FALSE(d.visible());
+        CHECK(f.win.modal() == nullptr);
+        CHECK(f.below.hasFocus());
+        f.ctx.update(0);
+        CHECK(results.size() == 1);
+        // It opens again as usual.
+        d.open();
+        CHECK(d.visible());
+        CHECK(f.win.modal() == &d);
+    }
+    SUBCASE("a finished handler that moves the new parent into the old window: it is hidden there") {
+        d.onFinished([&](int r) {
+            results.push_back(r);
+            CHECK(holder.moveTo(f.win.root()));
+        });
+        CHECK(d.moveTo(holder));
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(d.window() == &f.win);
+        CHECK(d.parent() == &holder);
+        CHECK_FALSE(d.isOpen());
+        CHECK_FALSE(d.visible());
+    }
+    SUBCASE("a finished handler that re-opens it: it stays open and visible") {
+        d.onFinished([&](int r) {
+            results.push_back(r);
+            if (results.size() == 1) {
+                holder.remove();
+                d.open();
+            }
+        });
+        bool moved = true;
+        CHECK_NOTHROW(moved = d.moveTo(holder));
+        CHECK_FALSE(moved);
+        CHECK(results == std::vector<int>{wb::Dialog::Rejected});
+        CHECK(d.window() == &f.win);
+        CHECK(d.isOpen());
+        CHECK(d.visible());
+        CHECK(f.win.modal() == &d);
+    }
+}

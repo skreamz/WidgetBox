@@ -134,7 +134,7 @@ const Triples kBuiltinTriples = {
     {"Popup", "", ""}, {"DropdownItem", "", ""}, {"Tooltip", "", ""}, {"Separator", "", ""},
     {"Menu", "", ""}, {"MenuItem", "", ""}, {"MenuItem", "", "check"}, {"MenuItem", "", "shortcut"},
     {"MenuItem", "", "arrow"}, {"MenuBar", "", ""}, {"MenuBarItem", "", ""},
-    {"Toolbar", "", ""}, {"ToolButton", "", ""}, {"Splitter", "", "handle"},
+    {"Toolbar", "", ""}, {"ToolButton", "", ""}, {"ToolbarOverflow", "", ""}, {"Splitter", "", "handle"},
     {"Dialog", "", ""}, {"Dialog", "", "card"}, {"Dialog", "", "title"},
     {"Toast", "", ""}, {"Toast", "", "accent"}, {"Toast", "", "close"}, {"Toast", "success", "accent"},
     {"Toast", "warning", "accent"}, {"Toast", "error", "accent"},
@@ -146,6 +146,12 @@ const Triples kBuiltinTriples = {
     {"DragPreview", "", ""}, {"DragPreview", "refused", ""},
     {"ListView", "", "dropIndicator"}, {"TreeView", "", "dropIndicator"}, {"GridView", "", "dropIndicator"},
     {"TableBody", "", "dropIndicator"},
+    {"TabBar", "", ""}, {"TabBar", "", "tab"}, {"TabBar", "", "close"}, {"TabBar", "", "indicator"},
+    {"TabBar", "active", "indicator"}, {"TabBar", "", "overflow"}, {"TabBar", "", "insert"},
+    {"TabView", "", ""},
+    {"DockArea", "", ""}, {"DockSpace", "", ""}, {"DockStack", "", ""}, {"DockStack", "", "empty"}, {"DockPanel", "", ""},
+    {"DockFrame", "", ""},
+    {"DockDropOverlay", "", "preview"}, {"DockDropOverlay", "", "marker"}, {"DockDropOverlay", "", "markerHot"},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

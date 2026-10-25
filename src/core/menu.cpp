@@ -14,6 +14,7 @@
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scroll_area.hpp"
 
@@ -295,6 +296,7 @@ void MenuItem::paintContent(Painter& p) {
 Menu::Menu() {
     list();
     closedConn_ = closed.connect([this] {
+        press_.reset();
         cancelHoverTimer();
         hoverItem_ = nullptr;
         hoverGone_.disconnect();
@@ -639,7 +641,61 @@ bool Menu::mnemonicKey(const KeyEvent& k) {
     return true;
 }
 
+void Menu::pressTaken(const PointerEvent& e) { press_ = Press{e.type, e.pointerId, e.button, e.pos}; }
+
+void Menu::takePressFrom(Menu& from, const PointerEvent& e) {
+    Window* win = window();
+    if (!from.press_ || !win || !isOpen()) return;
+    const Press p = *from.press_;
+    // `from` gets the Cancel, which forgets its press.
+    if (win->moveCapture(*this, e)) press_ = p;
+}
+
+bool Menu::pressEvent(const PointerEvent& e) {
+    if (e.action == PointerAction::Cancel) {
+        press_.reset();
+        return true;
+    }
+    if (!press_->moved) {
+        const Vec2 d = e.pos - press_->origin;
+        press_->moved = d.x * d.x + d.y * d.y > kDragThreshold * kDragThreshold;
+    }
+    if (e.action != PointerAction::Move && e.action != PointerAction::Up) return true;  // a chord, Leave
+    if (e.action == PointerAction::Up) {
+        if (e.button != press_->button) return true;
+        const bool moved = press_->moved;
+        press_.reset();
+        if (!moved) return true;  // a click: the menu stays open
+    }
+    Window* win = window();
+    if (!win || !isOpen()) return true;
+    Widget* hit = win->hitTest(e.pos, e.type);
+    auto* it = dynamic_cast<MenuItem*>(hit);
+    if (it && (!it->enabled() || !inChainOf(it, *this))) it = nullptr;
+    if (e.action == PointerAction::Up) {
+        // Over an enabled item of the chain; elsewhere (a title, a disabled item, a separator,
+        // outside) the menu stays open.
+        if (it)
+            if (Menu* m = it->menu()) m->activateItem(*it, false);
+        return true;
+    }
+    if (it) {
+        if (Menu* m = it->menu()) m->hoverItem(*it);
+        return true;
+    }
+    // Another title of this menu's bar: switch menus, the press moving along.
+    if (auto* t = dynamic_cast<MenuBarItem*>(hit); t && barTitle_ && t != barTitle_ && t->bar() &&
+                                                   t->bar() == barTitle_->bar() && t->enabled())
+        t->bar()->openMenu(*t, false, &e);
+    return true;
+}
+
 bool Menu::handleEvent(const Event& e) {
+    if (auto* p = std::get_if<PointerEvent>(&e); p && press_ && p->type == press_->type && p->pointerId == press_->id) {
+        // The press this menu holds (a Cancel arrives after the capture moved on).
+        if (holdsCapture(*p) || p->action == PointerAction::Cancel) return pressEvent(*p);
+        press_.reset();  // the capture was dropped (the menu was hidden): it is over
+    }
     if (!isOpen()) return Popup::handleEvent(e);
     MenuItem* cur = focusedItem();
     // Left, Right and activation, shared by the keys and the D-pad.

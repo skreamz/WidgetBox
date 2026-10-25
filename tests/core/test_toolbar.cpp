@@ -8,6 +8,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/toolbar.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -19,6 +20,11 @@ using wb::PointerType;
 void click(wb::Context& c, wb::Window& w, wb::Vec2 p) {
     c.queueEvent(w.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 0});
     c.queueEvent(w.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p, 0});
+    c.update(0);
+}
+
+void move(wb::Context& c, wb::Window& w, wb::Vec2 p) {
+    c.queueEvent(w.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, p});
     c.update(0);
 }
 
@@ -299,7 +305,7 @@ TEST_CASE("Up and Down move between the items of a vertical toolbar") {
     CHECK(t[1]->hasFocus());
 }
 
-TEST_CASE("a toolbar clips items past its end, and setWrap flows them onto a second row") {
+TEST_CASE("a toolbar hides the items past its end behind the overflow button, and setWrap flows them onto a second row") {
     Fixture f;
     f.bar.layout().crossAlign = wb::Align::Start;
     f.bar.layout().preferred.w = 100;
@@ -311,16 +317,24 @@ TEST_CASE("a toolbar clips items past its end, and setWrap flows them onto a sec
     CHECK(f.bar.bounds().h == doctest::Approx(28 + 4));
     CHECK(t[0]->bounds().x == doctest::Approx(f.bar.bounds().x + 2));
     CHECK(t[1]->bounds().x == doctest::Approx(t[0]->bounds().x + 28 + 2));
-    CHECK(t[3]->bounds().y == doctest::Approx(t[0]->bounds().y));
-    CHECK(t[3]->visibleBounds().w < 28);
-    CHECK(t[4]->visibleBounds().w == doctest::Approx(0));
-    // Clipped at the start of the trailing padding, not at the toolbar's edge.
-    CHECK(t[3]->visibleBounds().x + t[3]->visibleBounds().w == doctest::Approx(f.bar.bounds().x + 100 - 2));
+    // 96 inside the padding: two items (58), then the spacing and the 28-square button (88);
+    // a third would end at 88 + 30 > 96. The rest are hidden, not clipped.
+    CHECK(t[1]->visibleBounds().w == doctest::Approx(28));
+    for (int i = 2; i < 5; ++i) CHECK(t[static_cast<std::size_t>(i)]->visibleBounds().empty());
+    CHECK(f.bar.overflowItems() == std::vector<wb::Widget*>{t[2], t[3], t[4]});
+    wb::ToolbarOverflow* more = f.bar.overflowButton();
+    REQUIRE(more != nullptr);
+    CHECK(more->visibleBounds().w == doctest::Approx(28));
+    CHECK(more->visibleBounds().h == doctest::Approx(28));
+    // At the end of the line, before the trailing padding.
+    CHECK(more->bounds().x + 28 == doctest::Approx(f.bar.bounds().x + 100 - 2));
     // The first button keeps its full bounds (the leading padding stays room for its ring).
     CHECK(t[0]->visibleBounds().w == doctest::Approx(28));
     CHECK(t[0]->visibleBounds().h == doctest::Approx(28));
     f.bar.setWrap(true);
     f.ctx.update(0);
+    CHECK_FALSE(more->visible());
+    CHECK(f.bar.overflowItems().empty());
     CHECK(t[2]->bounds().y == doctest::Approx(t[0]->bounds().y));
     CHECK(t[3]->bounds().y == doctest::Approx(t[0]->bounds().y + 28 + 2));
     CHECK(t[3]->bounds().x == doctest::Approx(t[0]->bounds().x));
@@ -373,7 +387,7 @@ TEST_CASE("menu bar titles are not Tab stops") {
 
 namespace {
 
-// Five 28-wide icon buttons in a 100-wide toolbar: the fourth partly shows, the fifth not at all.
+// Five 28-wide icon buttons in a 100-wide toolbar: two show, three are in the overflow menu.
 struct Clipped : Fixture {
     std::vector<wb::ToolButton*> t;
     std::vector<int> fired = std::vector<int>(5, 0);
@@ -392,35 +406,31 @@ struct Clipped : Fixture {
 
 }  // namespace
 
-TEST_CASE("arrow keys skip fully clipped toolbar buttons but reach partly visible ones") {
+TEST_CASE("arrow keys skip the toolbar buttons hidden for lack of room") {
     Clipped f;
-    REQUIRE(f.t[3]->visibleBounds().w > 0);
-    REQUIRE(f.t[4]->visibleBounds().empty());
-    f.t[2]->focus();
+    REQUIRE(f.t[1]->visibleBounds().w > 0);
+    REQUIRE(f.t[2]->visibleBounds().empty());
+    REQUIRE(f.bar.overflowButton() != nullptr);
+    f.t[1]->focus();
     key(f.ctx, f.win, wb::Key::Right);
-    CHECK(f.t[3]->hasFocus());  // partly visible
+    CHECK(f.bar.overflowButton()->hasFocus());  // the hidden ones are skipped
     key(f.ctx, f.win, wb::Key::Right);
-    CHECK(f.t[0]->hasFocus());  // the fully clipped fifth is skipped, wrapping
+    CHECK(f.t[0]->hasFocus());  // wrapping
     key(f.ctx, f.win, wb::Key::Left);
-    CHECK(f.t[3]->hasFocus());
+    CHECK(f.bar.overflowButton()->hasFocus());
 }
 
-TEST_CASE("clicking a clipped toolbar button's hidden part does not activate it") {
+TEST_CASE("clicking where a hidden toolbar button lies does not activate it") {
     Clipped f;
-    const wb::Rect b3 = f.t[3]->bounds();
-    const float y = b3.y + b3.h * 0.5f;
-    const float barRight = f.bar.bounds().x + f.bar.bounds().w;
-    // Outside the toolbar, inside the button's bounds.
-    REQUIRE(b3.x + b3.w > barRight + 5);
-    click(f.ctx, f.win, {barRight + 5, y});
-    // In the toolbar's trailing padding, inside the button's bounds.
-    click(f.ctx, f.win, {barRight - 1, y});
-    // The fully clipped button, inside the toolbar's height.
-    click(f.ctx, f.win, f.t[4]->bounds().center());
+    const wb::Rect b1 = f.t[1]->bounds();
+    const float y = b1.y + b1.h * 0.5f;
+    // Between the last shown button and the overflow button, and past the toolbar.
+    click(f.ctx, f.win, {b1.x + b1.w + 4, y});
+    click(f.ctx, f.win, {f.bar.bounds().x + f.bar.bounds().w + 5, y});
+    for (int i = 2; i < 5; ++i) click(f.ctx, f.win, f.t[static_cast<std::size_t>(i)]->bounds().center());
     CHECK(f.fired == std::vector<int>{0, 0, 0, 0, 0});
-    // Its visible part still works.
-    click(f.ctx, f.win, {b3.x + 2, y});
-    CHECK(f.fired == std::vector<int>{0, 0, 0, 1, 0});
+    click(f.ctx, f.win, b1.center());
+    CHECK(f.fired == std::vector<int>{0, 1, 0, 0, 0});
 }
 
 TEST_CASE("hiding or removing the focused toolbar button, then Tab") {
@@ -488,4 +498,319 @@ TEST_CASE("a toolbar arrow whose target refuses focus is not used") {
     // `before`.
     CHECK_FALSE(f.before.hasFocus());
     CHECK(t[2]->hasFocus());
+}
+
+namespace {
+
+// A 140-wide toolbar (spacing 2, padding 2) of six 32-square ToolButtons bound to c0..c5.
+struct Overflowing : Fixture {
+    std::vector<wb::ToolButton*> t;
+    std::vector<wb::Command*> c;
+    std::vector<int> fired = std::vector<int>(6, 0);
+    Overflowing() {
+        bar.layout().crossAlign = wb::Align::Start;
+        bar.layout().preferred.w = 140;
+        bar.setSpacing(2);
+        for (int i = 0; i < 6; ++i) {
+            const std::string id = "c" + std::to_string(i);
+            wb::Command& cmd = command(id, "Command " + std::to_string(i));
+            cmd.onTriggered([this, i] { ++fired[static_cast<std::size_t>(i)]; });
+            c.push_back(&cmd);
+            wb::ToolButton& b = bar.addCommand(cmd);
+            b.layout().preferred = wb::Size{32, 32};
+            t.push_back(&b);
+        }
+        ctx.update(0);
+    }
+    std::vector<wb::MenuItem*> menuItems() const {
+        std::vector<wb::MenuItem*> out;
+        if (wb::Menu* m = bar.overflowMenu()) collect(*m, out);
+        return out;
+    }
+    static void collect(const wb::Widget& w, std::vector<wb::MenuItem*>& out) {
+        for (auto& ch : w.children()) {
+            if (auto* it = dynamic_cast<wb::MenuItem*>(ch.get())) out.push_back(it);
+            collect(*ch, out);
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a toolbar too narrow for its buttons shows an overflow button listing the hidden commands") {
+    Overflowing f;
+    REQUIRE(f.bar.style().padding.left == doctest::Approx(2));
+    wb::ToolbarOverflow* more = f.bar.overflowButton();
+    REQUIRE(more != nullptr);
+    CHECK(more->typeName() == "ToolbarOverflow");
+    CHECK(more->role() == wb::Role::ToolButton);
+    CHECK(more->focusable());
+    CHECK(more->tooltip() == "More");
+    CHECK(more->parent() == &f.bar);
+    CHECK(f.bar.children().back().get() == more);
+    // 136 inside the padding: 3 x 32 + 2 x 2, then the spacing and the 32-square button (134).
+    CHECK_FALSE(more->visibleBounds().empty());
+    CHECK(more->visibleBounds().w == doctest::Approx(32));
+    CHECK(more->visibleBounds().h == doctest::Approx(32));
+    for (int i = 0; i < 3; ++i) CHECK(f.t[static_cast<std::size_t>(i)]->visibleBounds().w == doctest::Approx(32));
+    CHECK(f.bar.overflowItems() == std::vector<wb::Widget*>{f.t[3], f.t[4], f.t[5]});
+    for (int i = 3; i < 6; ++i) {
+        CHECK(f.t[static_cast<std::size_t>(i)]->visible());  // not setVisible(false)
+        CHECK(f.t[static_cast<std::size_t>(i)]->visibleBounds().empty());  // none partly painted
+    }
+    CHECK(f.bar.overflowMenu() == nullptr);  // created on first open
+    click(f.ctx, f.win, more->bounds().center());
+    wb::Menu* menu = f.bar.overflowMenu();
+    REQUIRE(menu != nullptr);
+    CHECK(menu->parent() == &f.win.overlay());
+    REQUIRE(menu->isOpen());
+    auto items = f.menuItems();
+    REQUIRE(items.size() == 3);
+    CHECK(items[0]->text() == "Command 3");
+    CHECK(items[1]->text() == "Command 4");
+    CHECK(items[2]->text() == "Command 5");
+    CHECK(items[1]->command() == f.c[4]);
+    f.ctx.update(0);
+    click(f.ctx, f.win, items[1]->bounds().center());
+    CHECK(f.fired == std::vector<int>{0, 0, 0, 0, 1, 0});
+    CHECK_FALSE(menu->isOpen());
+    // Wider: everything fits and the button hides.
+    f.bar.layout().preferred.w = 300;
+    f.ctx.update(0);
+    CHECK_FALSE(more->visible());
+    CHECK(f.bar.overflowItems().empty());
+    CHECK(f.t[5]->visibleBounds().w == doctest::Approx(32));
+    // Narrower again: the same button comes back, still last.
+    f.bar.layout().preferred.w = 140;
+    f.ctx.update(0);
+    CHECK(f.bar.overflowButton() == more);
+    CHECK(more->visible());
+    CHECK(f.bar.overflowItems().size() == 3);
+}
+
+TEST_CASE("the overflow button is reached by the arrow keys and opens its menu with Enter or Down") {
+    Overflowing f;
+    wb::ToolbarOverflow* more = f.bar.overflowButton();
+    REQUIRE(more != nullptr);
+    f.t[2]->focus();
+    key(f.ctx, f.win, wb::Key::Right);
+    REQUIRE(more->hasFocus());
+    key(f.ctx, f.win, wb::Key::Enter);
+    f.ctx.update(0);
+    REQUIRE(f.bar.overflowMenu() != nullptr);
+    REQUIRE(f.bar.overflowMenu()->isOpen());
+    auto items = f.menuItems();
+    REQUIRE(items.size() == 3);
+    CHECK(items[0]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK_FALSE(f.bar.overflowMenu()->isOpen());
+    CHECK(more->hasFocus());  // focus returns to the button
+    key(f.ctx, f.win, wb::Key::Down);
+    REQUIRE(f.bar.overflowMenu()->isOpen());
+    CHECK(f.menuItems()[0]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    key(f.ctx, f.win, wb::Key::Space);
+    CHECK(f.bar.overflowMenu()->isOpen());
+    key(f.ctx, f.win, wb::Key::Escape);
+    // Left goes back to the last shown button; Right from the button wraps to the first.
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(f.t[2]->hasFocus());
+    key(f.ctx, f.win, wb::Key::Right);
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.t[0]->hasFocus());
+}
+
+TEST_CASE("no overflow button when everything fits or with wrap") {
+    Fixture f;
+    f.bar.layout().crossAlign = wb::Align::Start;
+    auto t = f.three();
+    CHECK(f.bar.overflowButton() == nullptr);
+    CHECK(f.bar.overflowItems().empty());
+    Overflowing g;
+    g.bar.setWrap(true);
+    g.ctx.update(0);
+    // Created by the narrow layout, hidden with wrap.
+    REQUIRE(g.bar.overflowButton() != nullptr);
+    CHECK_FALSE(g.bar.overflowButton()->visible());
+    CHECK(g.bar.overflowItems().empty());
+    for (auto* b : g.t) CHECK(b->visibleBounds().w == doctest::Approx(32));
+    // A toolbar that wraps from the start never creates one.
+    Fixture h;
+    h.bar.layout().crossAlign = wb::Align::Start;
+    h.bar.layout().preferred.w = 60;
+    h.bar.setWrap(true);
+    h.three();
+    CHECK(h.bar.overflowButton() == nullptr);
+}
+
+TEST_CASE("a hidden command's state follows into the overflow menu") {
+    Overflowing f;
+    f.c[4]->setEnabled(false);
+    click(f.ctx, f.win, f.bar.overflowButton()->bounds().center());
+    auto items = f.menuItems();
+    REQUIRE(items.size() == 3);
+    CHECK(items[0]->enabled());
+    CHECK_FALSE(items[1]->enabled());
+    f.ctx.update(0);
+    click(f.ctx, f.win, items[1]->bounds().center());
+    CHECK(f.fired == std::vector<int>{0, 0, 0, 0, 0, 0});
+    // Enabled while open: the item follows.
+    f.c[4]->setEnabled(true);
+    CHECK(items[1]->enabled());
+}
+
+TEST_CASE("removing the toolbar while its overflow menu is open is safe") {
+    Overflowing f;
+    click(f.ctx, f.win, f.bar.overflowButton()->bounds().center());
+    REQUIRE(f.bar.overflowMenu() != nullptr);
+    REQUIRE(f.bar.overflowMenu()->isOpen());
+    f.bar.remove();
+    f.ctx.update(0);
+    bool openMenu = false;
+    for (auto& ch : f.win.overlay().children())
+        if (auto* m = dynamic_cast<wb::Menu*>(ch.get()); m && m->isOpen()) openMenu = true;
+    CHECK_FALSE(openMenu);
+    bool anyMenu = false;
+    for (auto& ch : f.win.overlay().children())
+        if (dynamic_cast<wb::Menu*>(ch.get())) anyMenu = true;
+    CHECK_FALSE(anyMenu);  // the menu went with the toolbar
+    for (wb::Command* c : f.c) c->setEnabled(false);  // no dangling item connection
+    f.ctx.update(0);
+}
+
+TEST_CASE("the overflow button uses the ToolButton look of the built-in rules") {
+    Overflowing f;
+    f.ctx.setTheme(wb::themes::editorDark());
+    f.ctx.update(1);
+    const wb::ThemeTokens& k = f.ctx.theme().tokens();
+    wb::ToolbarOverflow* more = f.bar.overflowButton();
+    REQUIRE(more != nullptr);
+    CHECK(more->style().padding == wb::Insets::all(k.controlPadY));
+    CHECK(more->style().radius == k.radiusSm);
+    CHECK(more->style().foreground == k.palette.text);
+    CHECK(more->style().background.a == 0);
+    // Hovered: the ToolButton highlight.
+    move(f.ctx, f.win, more->bounds().center());
+    f.ctx.update(1);
+    wb::Color hl = k.palette.primary;
+    hl.a = 0x33;
+    CHECK(more->style().background == hl);
+    // Pressed: the press mix, as a pressed ToolButton.
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, f.t[0]->bounds().center(), 0});
+    f.ctx.update(1);
+    const wb::Color pressedTool = f.t[0]->style().background;
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, {390, 190}, 0});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, more->bounds().center(), 0});
+    f.ctx.update(1);
+    CHECK(more->style().background == pressedTool);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, {390, 190}, 0});
+    f.ctx.update(1);
+    // Disabled: the muted text.
+    more->setEnabled(false);
+    f.ctx.update(1);
+    CHECK(more->style().foreground == k.palette.textMuted);
+}
+
+TEST_CASE("the focused overflow button hands focus to the last item when everything fits again") {
+    Overflowing f;
+    wb::ToolbarOverflow* more = f.bar.overflowButton();
+    REQUIRE(more != nullptr);
+    more->focus();
+    REQUIRE(more->hasFocus());
+    f.bar.layout().preferred.w = 300;
+    f.ctx.update(0);
+    CHECK_FALSE(more->visible());
+    CHECK(f.t[5]->hasFocus());
+    // Narrower than one button and the overflow: the first item is the fallback.
+    f.bar.layout().preferred.w = 140;
+    f.ctx.update(0);
+    more->focus();
+    REQUIRE(more->hasFocus());
+    for (wb::Command* c : f.c) f.ctx.commands().remove(c->id());  // nothing left to list
+    f.bar.layout().preferred.w = 20;
+    f.ctx.update(0);
+    CHECK_FALSE(more->visible());
+    CHECK(f.t[0]->hasFocus() == false);  // disabled now: not a focus target
+}
+
+TEST_CASE("a hidden item holding focus hands it to the overflow button") {
+    Overflowing f;
+    f.t[1]->focus();
+    f.bar.layout().preferred.w = 70;  // 66 inside: one button, then the overflow
+    f.ctx.update(0);
+    REQUIRE(f.bar.overflowItems().size() == 5);
+    CHECK(f.t[1]->visibleBounds().empty());
+    CHECK(f.bar.overflowButton()->hasFocus());
+}
+
+TEST_CASE("no overflow button when no hidden item gives the menu an entry") {
+    Fixture f;
+    f.bar.layout().crossAlign = wb::Align::Start;
+    f.bar.layout().preferred.w = 140;
+    auto t = f.three();
+    auto& wide = f.bar.add<wb::Button>("wide");
+    wide.layout().preferred = wb::Size{80, 28};
+    f.ctx.update(0);
+    // 136 inside: the three icons end at 88; the 80-wide button does not fit.
+    CHECK(f.bar.overflowButton() == nullptr);
+    CHECK(f.bar.overflowItems() == std::vector<wb::Widget*>{&wide});
+    CHECK(wide.visibleBounds().empty());
+    CHECK(t[2]->visibleBounds().w == doctest::Approx(28));
+    // Hidden ToolButtons whose commands were removed list nothing either.
+    Overflowing g;
+    REQUIRE(g.bar.overflowButton() != nullptr);
+    REQUIRE(g.bar.overflowButton()->visible());
+    for (int i = 3; i < 6; ++i) g.ctx.commands().remove(g.c[static_cast<std::size_t>(i)]->id());
+    g.ctx.update(0);
+    CHECK_FALSE(g.bar.overflowButton()->visible());
+    click(g.ctx, g.win, g.bar.overflowButton()->bounds().center());
+    CHECK((g.bar.overflowMenu() == nullptr || !g.bar.overflowMenu()->isOpen()));
+}
+
+TEST_CASE("a vertical toolbar's overflow button opens its menu with Right, beside it") {
+    wb::Context ctx;
+    ctx.setAppleModifiers(false);
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& row = win.root().add<wb::Row>();
+    auto& bar = row.add<wb::Toolbar>(wb::Orientation::Vertical);
+    bar.layout().crossAlign = wb::Align::Start;
+    bar.layout().preferred = wb::Size{32, 100};
+    std::vector<wb::ToolButton*> t;
+    for (const char* id : {"a", "b", "c", "d", "e"})
+        t.push_back(&bar.addCommand(ctx.commands().add(id, id).setIcon(icon16())));
+    ctx.update(0);
+    wb::ToolbarOverflow* more = bar.overflowButton();
+    REQUIRE(more != nullptr);
+    REQUIRE(more->visible());
+    CHECK(more->bounds().h == doctest::Approx(more->bounds().w));
+    t[1]->focus();
+    key(ctx, win, wb::Key::Down);
+    REQUIRE(more->hasFocus());
+    key(ctx, win, wb::Key::Right);
+    ctx.update(0);
+    REQUIRE(bar.overflowMenu() != nullptr);
+    REQUIRE(bar.overflowMenu()->isOpen());
+    CHECK(bar.overflowMenu()->bounds().x >= more->bounds().x + more->bounds().w - 0.5f);
+    std::vector<wb::MenuItem*> items;
+    Overflowing::collect(*bar.overflowMenu(), items);
+    REQUIRE(items.size() == 3);
+    CHECK(items[0]->hasFocus());
+}
+
+TEST_CASE("a toolbar moved to another window takes its overflow menu along") {
+    Overflowing f;
+    click(f.ctx, f.win, f.bar.overflowButton()->bounds().center());
+    wb::Menu* menu = f.bar.overflowMenu();
+    REQUIRE(menu != nullptr);
+    key(f.ctx, f.win, wb::Key::Escape);
+    wb::Window& w2 = f.ctx.createWindow({.size = {400, 200}});
+    auto& col2 = w2.root().add<wb::Column>();
+    REQUIRE(f.bar.moveTo(col2));
+    f.ctx.update(0);
+    CHECK(f.bar.overflowMenu() == menu);
+    CHECK(menu->parent() == &w2.overlay());
+    REQUIRE(f.bar.overflowButton() != nullptr);
+    click(f.ctx, w2, f.bar.overflowButton()->bounds().center());
+    CHECK(menu->isOpen());
+    CHECK(f.menuItems().size() == 3);
 }

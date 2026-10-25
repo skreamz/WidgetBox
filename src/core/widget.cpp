@@ -85,6 +85,7 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     old->children_.erase(it);
     old->invalidateLayout();
     newParent.attach(std::move(self), index);
+    if (old != &newParent) old->childDetached(*this);  // no user code
 }
 
 void Widget::releaseIfUnavailable() {
@@ -125,14 +126,15 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     moving_ = true;
     Window* const oldWin = window_;
     Widget* const oldParent = parent_;
-    // A same-window move keeps focus inside the subtree: the old parent's chain below the
-    // nearest common ancestor loses it and the new parent's chain gains it, innermost first
-    // (focusWithinChanged runs no user code).
+    // A same-window move keeps focus and hover inside the subtree: the old parent's chain below
+    // the nearest common ancestor loses them and the new parent's chain gains them, innermost
+    // first (focusWithinChanged and hoverWithinChanged run no user code).
     auto moveWithin = [this, index](Widget& to) {
         Window* const win = window_;
-        const bool holds = win && !win->focusWithinGone_ && within(win->focused_, *this);
+        const bool holdsFocus = win && !win->focusWithinGone_ && within(win->focused_, *this);
+        const bool holdsHover = win && within(win->hover_, *this);
         const Widget* common = nullptr;
-        if (holds) {
+        if (holdsFocus || holdsHover) {
             auto depth = [](const Widget* x) {
                 std::size_t d = 0;
                 for (; x; x = x->parent_) ++d;
@@ -148,11 +150,17 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
                 y = y->parent_;
             }
             common = x;
-            for (Widget* z = parent_; z != common; z = z->parent_) z->focusWithinChanged(false);
+            for (Widget* z = parent_; z != common; z = z->parent_) {
+                if (holdsFocus) z->focusWithinChanged(false);
+                if (holdsHover) z->hoverWithinChanged(false);
+            }
         }
         reparent(to, index);
-        if (holds)
-            for (Widget* z = &to; z != common; z = z->parent_) z->focusWithinChanged(true);
+        if (holdsFocus || holdsHover)
+            for (Widget* z = &to; z != common; z = z->parent_) {
+                if (holdsFocus) z->focusWithinChanged(true);
+                if (holdsHover) z->hoverWithinChanged(true);
+            }
         releaseIfUnavailable();
     };
     if (newParent.window_ == oldWin) {
@@ -195,21 +203,41 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 
     // The handlers were user code: the move must still apply, and must leave nothing of the old
     // window's per-widget state in the subtree.
-    if (parent_ != oldParent || window_ != oldWin || moveRefusal(newParent, refused)) return false;
+    // When it does not (or it became a same-window move), a rejected Dialog that is still closed
+    // was rejected as if hidden, so it is hidden (no second finished: it is closed); one a
+    // handler re-opened stays. setVisible may run user code (blurred): outside the moving flag,
+    // its errors deferred, as above. The cross-window path hides it in Dialog::windowChanged.
+    auto hideLost = [&] {
+        moving_ = false;
+        for (Dialog* d : lost) {  // removals are deferred, so every d is alive
+            if (d->isOpen() || !d->visible()) continue;
+            try {
+                d->setVisible(false);
+            } catch (...) {
+                context()->deferError(std::current_exception());  // rethrown by the next update()
+            }
+        }
+    };
+    auto abort = [&] {
+        hideLost();
+        return false;
+    };
+    if (parent_ != oldParent || window_ != oldWin || moveRefusal(newParent, refused)) return abort();
     Window* const newWin = newParent.window_;
     if (newWin == oldWin) {  // a handler moved newParent into this window
         moveWithin(newParent);
+        hideLost();
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
         within(oldWin->tooltipSource_, *this))
-        return false;
+        return abort();
     for (const auto& c : oldWin->captures_)
-        if (within(c.widget, *this)) return false;
+        if (within(c.widget, *this)) return abort();
     for (const Popup* p : oldWin->popups_)
-        if (p->isOpen() && involved(p)) return false;
+        if (p->isOpen() && involved(p)) return abort();
     for (const Widget* m : oldWin->modals_)
-        if (within(m, *this)) return false;
+        if (within(m, *this)) return abort();
 
     reparent(newParent, index);
     // Defensive (Decision P10): the caches were taken in the old window, and since layout epochs
@@ -259,6 +287,10 @@ void Widget::removeNow() {
     p->children_.erase(it);
     parent_ = nullptr;
     p->invalidateLayout();
+    // A removal requested during the parent's own teardown is deferred past it, so the parent
+    // is never dying here (its children's teardown does not come through removeNow).
+    assert(!p->dying_ && "removeNow under a dying parent");
+    p->childDetached(*this);  // before the teardown; no user code
     [[maybe_unused]] Window* const win = window_;
     teardown(std::move(self));
     // The teardown cleared the focus that was inside, consuming the flag set above.
@@ -407,12 +439,13 @@ void Widget::requestAfterLayout() {
 void Widget::refreshCursor() {
     if (!window_ || dying_) return;
     Window& w = *window_;
-    if (w.hover_ != this || !w.hoverOwner_ || w.hoverOwner_->type == PointerType::Touch || !w.ctx_->platform_) return;
-    try {
-        w.ctx_->platform_->setCursor(cursor());
-    } catch (...) {
-        // Cosmetic: never propagates.
+    // The cursor's owner: the live mouse or pen capturer, else the mouse or pen hover.
+    if (const Widget* cap = w.cursorCapturer()) {
+        if (cap != this) return;
+    } else if (w.hover_ != this || !w.hoverOwner_ || w.hoverOwner_->type == PointerType::Touch) {
+        return;
     }
+    w.applyCursor();
 }
 
 void Widget::notifyUnavailable() {
