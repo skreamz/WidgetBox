@@ -68,12 +68,17 @@ void addRules(Theme& t) {
                                                             .foreground = p.textMuted,
                                                             .border = p.border});
         // An indeterminate Checkbox's box: the primary fill with an onPrimary dash.
-        if (type[0] == 'C')
+        if (type[0] == 'C') {
             t.rule({type, "", 0, "mixed"}, {.background = p.primary,
                                            .foreground = p.onPrimary,
                                            .border = p.primary,
                                            .borderWidth = 1.f,
                                            .radius = k.radiusSm});
+            // Disabled, it drops the primary fill as a checked box does.
+            t.rule({type, "", Disabled, "mixed"}, {.background = p.border,
+                                                  .foreground = p.textMuted,
+                                                  .border = p.border});
+        }
     }
     // Tracks use the border colour: surfaceRaised is white in the light theme, so a track on a
     // Panel (surface, also white) would not show.

@@ -1044,6 +1044,15 @@ TEST_CASE("a password field's double click selects all") {
     CHECK(f.tf.caret() == f.tf.text().size());
     f.key(Key::Left, ctrl());
     CHECK(f.tf.caret() == 0);
+    // Word deletion deletes to the ends.
+    f.tf.setSelection(9, 9);  // after "hello big"
+    f.key(Key::Delete, ctrl());
+    CHECK(f.tf.text() == "hello big");
+    f.tf.setSelection(5, 5);
+    f.key(Key::Backspace, ctrl());
+    CHECK(f.tf.text() == " big");
+    CHECK(f.tf.caret() == 0);
+    f.tf.setText("hello big world");
     // Turning it off restores the real text's word selection.
     f.tf.setPassword(false);
     f.ctx.update(1);

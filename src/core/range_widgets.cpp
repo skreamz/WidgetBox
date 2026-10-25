@@ -214,6 +214,7 @@ ProgressBar::~ProgressBar() { stopSweep(); }
 ProgressBar& ProgressBar::setIndeterminate(bool on) {
     if (on == indeterminate_) return *this;
     indeterminate_ = on;
+    if (!on) awaitingShow_ = false;
     invalidatePaint();
     syncSweep();
     return *this;
@@ -236,10 +237,16 @@ void ProgressBar::syncSweep() {
     Context* ctx = context();
     if (!indeterminate_ || !ctx || !sweepShown()) {
         stopSweep();
-        // Hidden in a window: check again after the next layout pass (a show lays out).
-        if (indeterminate_ && window()) requestAfterLayout();
+        // Hidden in a window: mark the layout stale once. Containers skip hidden children, so
+        // the stale mark lasts until the first arrange after the show, which requests
+        // afterLayout() and restarts the timer. Nothing runs per update meanwhile.
+        if (indeterminate_ && window() && !awaitingShow_) {
+            awaitingShow_ = true;
+            invalidateLayout();
+        }
         return;
     }
+    awaitingShow_ = false;
     if (sweepTimer_ != TimerId::Invalid) return;
     // Cancelled by stopSweep (turning it off, hiding at the next tick, the destructor), so
     // `this` is alive whenever it fires.

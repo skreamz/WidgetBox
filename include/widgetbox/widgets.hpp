@@ -347,10 +347,11 @@ private:
 // (its position follows Context::time()), clipped to the track. A repeating Context timer at
 // 1/60 s repaints it. The timer runs only while the bar is in a window and effectively visible
 // (it and every ancestor visible): it is started or stopped by setIndeterminate, windowChanged
-// and afterLayout() (requested by arrange and while the bar waits hidden), never by paint,
-// measure or arrange. A hide stops it at its next tick; while the bar stays hidden it checks
-// again after each layout pass (an afterLayout() request each update), and it starts again in
-// the first update after the bar shows. Turning it off and destroying the bar cancel it.
+// and afterLayout() (requested by arrange), never by paint, measure or arrange. A hide stops it
+// at its next tick (at most 1/60 s later), which invalidates the bar's layout once; containers
+// do not arrange hidden children, so the bar does no work while it stays hidden, and the first
+// arrange after it shows (in the first update) requests afterLayout(), which starts it again.
+// Turning it off and destroying the bar cancel it at once.
 class ProgressBar : public Widget {
 public:
     static constexpr double kSweepSeconds = 1.2;
@@ -379,13 +380,15 @@ protected:
 
 private:
     // Starts the sweep timer when it should run and does not, cancels it when it should not;
-    // while indeterminate but hidden in a window, asks for afterLayout() to check again.
+    // when indeterminate but hidden in a window, invalidates its layout once (awaitingShow_),
+    // so the first arrange after the show requests afterLayout().
     void syncSweep();
     void stopSweep();
     bool sweepShown() const;
 
     float value_ = 0;
     bool indeterminate_ = false;
+    bool awaitingShow_ = false;  // hidden while indeterminate; the layout was invalidated once
     TimerId sweepTimer_{};  // TimerId::Invalid
 };
 

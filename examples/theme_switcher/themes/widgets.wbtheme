@@ -48,6 +48,8 @@ Checkbox::indicator:checked:disabled { background: $border; color: $text-muted; 
 Checkbox::mixed {
   background: $primary; color: $on-primary; border-color: $primary; border-width: 1; radius: $radius-sm;
 }
+// Disabled, it drops the primary fill as a checked box does.
+Checkbox::mixed:disabled { background: $border; color: $text-muted; border-color: $border }
 
 Radio { background: transparent; color: $text; radius: $radius-sm; padding: 2 0 }
 Radio:disabled { color: $text-muted }

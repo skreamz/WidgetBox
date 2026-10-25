@@ -451,3 +451,32 @@ TEST_CASE("setChecked clears indeterminate") {
     CHECK(signals == 0);
     ctx.update(0);
 }
+
+TEST_CASE("Space checks a focused indeterminate checkbox") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& cb = w.root().add<wb::Row>().add<wb::Checkbox>("Mixed");
+    std::vector<bool> seen;
+    cb.onToggle([&](bool v) { seen.push_back(v); });
+    cb.setIndeterminate(true);
+    ctx.update(0);
+    cb.focus();
+    REQUIRE(cb.hasFocus());
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Space, true});
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Space, false});
+    ctx.update(0);
+    CHECK(!cb.indeterminate());
+    CHECK(cb.checked());
+    CHECK(seen == std::vector<bool>{true});
+}
+
+TEST_CASE("a disabled indeterminate checkbox drops the primary fill") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& cb = w.root().add<wb::Row>().add<PartCheckbox>("Mixed");
+    cb.setIndeterminate(true);
+    cb.setEnabled(false);
+    ctx.update(1.f);
+    const auto& p = cb.theme().tokens().palette;
+    CHECK(cb.partStyle(1).background == p.border);
+    CHECK(cb.partStyle(1).foreground == p.textMuted);
+    CHECK(cb.partStyle(1).border == p.border);
+}

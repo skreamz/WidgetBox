@@ -11,6 +11,7 @@
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/splitter.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -452,4 +453,58 @@ TEST_CASE("a vertical slider measures 20 by 160 and steps with Up and Down") {
     CHECK(hi - lo <= 30 * sc);
     CHECK(top == doctest::Approx(s.bounds().y * sc).epsilon(0.01).scale(160));
     CHECK(bottom == doctest::Approx((s.bounds().y + 160) * sc).epsilon(0.01));
+}
+
+namespace {
+// Counts its afterLayout() calls.
+struct CountingBar : wb::ProgressBar {
+    int afterLayouts = 0;
+    void afterLayout() override {
+        ++afterLayouts;
+        ProgressBar::afterLayout();
+    }
+};
+
+// Hides the bar's parent, runs 10 updates, then shows it: no afterLayout while hidden, and the
+// sweep restarts in the first update after the show.
+void checkHiddenSpell(wb::Context& ctx, wb::Widget& parent, CountingBar& bar) {
+    ctx.update(0);
+    REQUIRE(ctx.timeUntilNextTimer());
+    parent.setVisible(false);
+    ctx.update(0.02);  // the tick that finds it hidden
+    CHECK(!ctx.timeUntilNextTimer());
+    ctx.update(0);     // the one layout pass its hide asked for
+    bar.afterLayouts = 0;
+    for (int i = 0; i < 10; ++i) ctx.update(0.1);
+    CHECK(bar.afterLayouts == 0);
+    CHECK(!ctx.timeUntilNextTimer());
+    parent.setVisible(true);
+    ctx.update(0);
+    CHECK(ctx.timeUntilNextTimer());
+}
+}  // namespace
+
+TEST_CASE("a hidden indeterminate progress bar under a Column does no work per update") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& col = w.root().add<wb::Column>();
+    auto& panel = col.add<wb::Column>();
+    auto& bar = panel.add<CountingBar>();
+    bar.setIndeterminate(true);
+    checkHiddenSpell(ctx, panel, bar);
+    // A second spell behaves the same.
+    checkHiddenSpell(ctx, panel, bar);
+}
+
+TEST_CASE("a hidden indeterminate progress bar in a Splitter pane does no work per update") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& split = w.root().add<wb::Splitter>();
+    split.layout().stretch = 1;
+    split.add<wb::Label>("left");
+    auto& pane = split.add<wb::Column>();
+    auto& bar = pane.add<CountingBar>();
+    bar.setIndeterminate(true);
+    checkHiddenSpell(ctx, pane, bar);
+    // The bar hidden itself, too.
+    ctx.update(0);
+    checkHiddenSpell(ctx, bar, bar);
 }
