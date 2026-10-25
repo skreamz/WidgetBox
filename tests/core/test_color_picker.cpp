@@ -844,3 +844,88 @@ TEST_CASE("hiding a picker mid-drag keeps the colour and ends the session from a
     CHECK(f.rec.ended == std::vector<bool>{true});
     CHECK(f.rec.begun == 1);
 }
+
+TEST_CASE("Escape then an immediate re-open does not apply the cancelled entry") {
+    for (bool hex : {false, true}) {
+        CAPTURE(hex);
+        ButtonFixture f;
+        f.cb.focus();
+        f.ctx.update(0);
+        f.key(Key::Enter);
+        REQUIRE(f.cb.isOpen());
+        wb::TextField* field = hex ? hexField(*f.cb.picker()) : fields(*f.cb.picker())[1];
+        field->focus();
+        f.ctx.update(0);
+        field->selectAll();
+        f.type(hex ? "#00FF00" : "255");
+        // Escape and Enter (which re-opens: focus is back on the button) in one batch.
+        for (Key k : {Key::Escape, Key::Enter}) {
+            f.ctx.queueEvent(f.win.id(), wb::KeyEvent{k, true});
+            f.ctx.queueEvent(f.win.id(), wb::KeyEvent{k, false});
+        }
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(f.cb.isOpen());
+        CHECK(f.rec.silent());
+        CHECK(f.cb.color() == ColorF{1, 0, 0, 1});
+        CHECK(f.cb.picker()->color() == ColorF{1, 0, 0, 1});
+        f.cb.close(true);
+        CHECK(f.rec.silent());
+    }
+}
+
+TEST_CASE("a press outside and an immediate re-open commit the entry into the old session") {
+    for (bool hex : {false, true}) {
+        CAPTURE(hex);
+        ButtonFixture f;
+        f.openByClick();
+        wb::TextField* field = hex ? hexField(*f.cb.picker()) : fields(*f.cb.picker())[1];
+        field->focus();
+        f.ctx.update(0);
+        field->selectAll();
+        f.type(hex ? "#00FF00" : "255");
+        // A click outside, then a click on the button, in one batch.
+        for (wb::Vec2 p : {f.other.bounds().center(), f.cb.bounds().center()}) {
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p});
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p});
+        }
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(f.cb.isOpen());
+        CHECK(f.cb.color() == (hex ? ColorF{0, 1, 0, 1} : ColorF{1, 1, 0, 1}));
+        CHECK(f.rec.begun == 1);
+        CHECK(f.rec.ended == std::vector<bool>{true});
+        CHECK(f.cb.picker()->color() == f.cb.color());
+        f.cb.close(true);
+        CHECK(f.rec.begun == 1);
+        CHECK(f.rec.ended == std::vector<bool>{true});
+    }
+}
+
+TEST_CASE("the hue stays below 360") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    f.ctx.update(0);
+    const wb::Rect h = f.picker.hueRect();
+    f.ptr(PointerAction::Down, h.center());
+    f.ptr(PointerAction::Move, {h.x + h.w + 30, h.center().y});
+    f.ptr(PointerAction::Up, {h.x + h.w + 30, h.center().y});
+    CHECK(f.picker.hue() < 360);
+    CHECK(f.picker.hue() > 359.9f);
+    wb::Widget* strip = byType(f.picker, "ColorStrip", "hue");
+    strip->focus();
+    f.ctx.update(0);
+    f.key(Key::Right, {.shift = true});
+    CHECK(f.picker.hue() < 360);
+    // The H field cannot reach 360 either.
+    auto drops = all<wb::Dropdown>(f.picker);
+    drops[0]->focus();
+    f.ctx.update(0);
+    f.key(Key::Enter);
+    f.key(Key::Down);
+    f.key(Key::Enter);
+    REQUIRE(drops[0]->selected() == 1);
+    f.enter(*fields(f.picker)[0], "400");
+    CHECK(f.picker.hue() < 360);
+    CHECK(fields(f.picker)[0]->maximum() < 360);
+}

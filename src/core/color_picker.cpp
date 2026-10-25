@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "number_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/number_field.hpp"
@@ -32,6 +33,8 @@ constexpr float kMarker = 12;        // the area's ring
 constexpr float kThumbWidth = 6;     // a strip's thumb
 constexpr float kInkReach = 12;      // how far the marker, thumbs and their shadows reach out
 constexpr float kMaxIntensity = 10;  // stops
+// The largest hue: Hsv's h is in [0, 360).
+const float kMaxHue = std::nextafter(360.f, 0.f);
 constexpr float kSpacing = 8;
 
 float finite01(float v) { return std::isnan(v) ? 0.f : std::clamp(v, 0.f, 1.f); }
@@ -73,6 +76,12 @@ void paintChecker(Painter& p, Rect r, const Style& s) {
             p.fillRect({x, y, kChecker, kChecker}, s.foreground);
     p.popClip();
 }
+
+// The text a NumberField shows for its value (no field of the picker is mixed).
+std::string shownText(const NumberField& nf) { return detail::formatDecimal(nf.value(), nf.decimals()); }
+bool hasEntry(const NumberField& nf) { return nf.text() != shownText(nf); }
+// Drops a typed entry: the field shows its value again, so its blur has nothing to commit.
+void clearEntry(NumberField& nf) { nf.TextField::setText(shownText(nf)); }
 
 Color opaque(Color c) {
     c.a = 255;
@@ -324,7 +333,7 @@ protected:
         else return false;
         const float step = (alpha_ ? 0.01f : 1.f) * (k.mods.shift ? 10.f : 1.f);
         const float now = alpha_ ? picker().color_.a : picker().hsv_.h;
-        const float next = std::clamp(now + static_cast<float>(dir) * step, 0.f, alpha_ ? 1.f : 360.f);
+        const float next = std::clamp(now + static_cast<float>(dir) * step, 0.f, alpha_ ? 1.f : kMaxHue);
         ColorPicker& pk = picker();
         if (alpha_) {
             ColorPicker::State s = pk.current();
@@ -508,6 +517,15 @@ Rect ColorPicker::areaRect() const { return area_->bounds(); }
 Rect ColorPicker::hueRect() const { return hueStrip_->bounds(); }
 Rect ColorPicker::alphaRect() const { return alphaStrip_->visible() ? alphaStrip_->bounds() : Rect{}; }
 
+void ColorPicker::keepHue(Hsv& h) const {
+    if (h.v == 0) {  // black: no hue and no saturation
+        h.h = hsv_.h;
+        h.s = hsv_.s;
+    } else if (h.s == 0) {  // grey: no hue
+        h.h = hsv_.h;
+    }
+}
+
 ColorPicker::State ColorPicker::fromColor(ColorF c) const {
     State s;
     s.color = sanitize(c, hdr_ ? std::exp2(kMaxIntensity) : 1.f);
@@ -516,12 +534,7 @@ ColorPicker::State ColorPicker::fromColor(ColorF c) const {
     const float k = std::exp2(-s.intensity);
     const ColorF b{s.color.r * k, s.color.g * k, s.color.b * k, s.color.a};
     s.hsv = toHsv(b);
-    if (s.hsv.v == 0) {
-        s.hsv.h = hsv_.h;
-        s.hsv.s = hsv_.s;
-    } else if (s.hsv.s == 0) {
-        s.hsv.h = hsv_.h;
-    }
+    keepHue(s.hsv);
     return s;
 }
 
@@ -532,18 +545,13 @@ ColorPicker::State ColorPicker::fromBase(ColorF b) const {
     const float k = std::exp2(intensity_);
     s.color = {b.r * k, b.g * k, b.b * k, b.a};
     s.hsv = toHsv(b);
-    if (s.hsv.v == 0) {
-        s.hsv.h = hsv_.h;
-        s.hsv.s = hsv_.s;
-    } else if (s.hsv.s == 0) {
-        s.hsv.h = hsv_.h;
-    }
+    keepHue(s.hsv);
     return s;
 }
 
 ColorPicker::State ColorPicker::fromHsvState(Hsv h, float alpha) const {
     State s;
-    s.hsv = {std::clamp(std::isfinite(h.h) ? h.h : 0.f, 0.f, 360.f), finite01(h.s), finite01(h.v)};
+    s.hsv = {std::clamp(std::isfinite(h.h) ? h.h : 0.f, 0.f, kMaxHue), finite01(h.s), finite01(h.v)};
     s.intensity = intensity_;
     const ColorF b = fromHsv(s.hsv, alpha);
     const float k = std::exp2(intensity_);
@@ -624,8 +632,7 @@ void ColorPicker::channelChanged(int index, double v) {
         else h.v = f / 100;
         s = fromHsvState(h, color_.a);
     }
-    const Widget* source = index == 4 ? static_cast<const Widget*>(intensityField_)
-                                      : static_cast<const Widget*>(fields_[static_cast<std::size_t>(index)]);
+    const Widget* source = &channelField(index);
     const bool differs = !(s.color == color_);
     adopt(s, source);
     if (differs) colorChanged.emit(color_);
@@ -640,7 +647,7 @@ void ColorPicker::configureFields() {
         if (mode_ == 0) {
             nf.setInteger(true).setRange(0, 255);
         } else {
-            nf.setInteger(false).setDecimals(1).setRange(0, i == 0 ? 360 : 100);
+            nf.setInteger(false).setDecimals(1).setRange(0, i == 0 ? static_cast<double>(kMaxHue) : 100);
         }
     }
     fields_[3]->setInteger(false).setDecimals(1).setRange(0, 100);
@@ -700,12 +707,35 @@ void ColorPicker::commitHex() {
     edit(s, nullptr);
 }
 
+NumberField& ColorPicker::channelField(int index) const {
+    return index == 4 ? *intensityField_ : *fields_[static_cast<std::size_t>(index)];
+}
+
 void ColorPicker::flushEntries() {
-    Window* w = window();
-    Widget* f = w ? w->focusedWidget() : nullptr;
-    if (!f) return;
-    const bool ours = f == hex_ || f == intensityField_ || std::find(fields_.begin(), fields_.end(), f) != fields_.end();
-    if (ours) f->handleEvent(KeyEvent{Key::Enter, true});
+    std::optional<Context::DispatchGuard> guard;  // handlers may remove the picker: it waits
+    if (Context* c = context()) guard.emplace(*c);
+    if (hex_->text() != hexShown_) commitHex();
+    hexCommitOwed_ = false;
+    for (int i = 0; i < 5; ++i) {
+        NumberField& nf = channelField(i);
+        if (!hasEntry(nf)) continue;
+        // As the field's own commit would: evaluate, normalise through setValue (which keeps the
+        // entry text, P14), then show the value, so its blur has nothing left to commit.
+        const double before = nf.value();
+        if (const std::optional<double> v = detail::evaluateExpression(nf.text())) nf.setValue(*v);
+        clearEntry(nf);
+        if (nf.value() == before) continue;
+        editBegun.emit();
+        channelChanged(i, nf.value());
+        editEnded.emit(true);
+    }
+}
+
+void ColorPicker::discardEntries() {
+    hexCommitOwed_ = false;
+    showHex();
+    for (int i = 0; i < 5; ++i)
+        if (NumberField& nf = channelField(i); hasEntry(nf)) clearEntry(nf);
 }
 
 void ColorPicker::afterLayout() {
@@ -800,7 +830,9 @@ ColorButton::ColorButton(ColorF c) : color_(sanitize(c, std::exp2(kMaxIntensity)
 
 // Runs inside Widget::teardown's dispatch scope, so the removal is deferred. Nothing is emitted:
 // the popup's close on the anchor's destruction found no afterLayout() to request.
-ColorButton::~ColorButton() {
+ColorButton::~ColorButton() { forgetPopup(); }
+
+void ColorButton::forgetPopup() {
     if (!popup_) return;
     popup_->button = nullptr;
     pickerChanged_.disconnect();
@@ -860,7 +892,9 @@ void ColorButton::open() {
     if (isOpen() || !win || !enabled()) return;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    if (session_) {  // the popup went away and the owed end has not run yet: end it now
+    if (session_) {  // the popup went away and the owed end has not run yet: end it now, with
+        // the entries the close left pending (their blur commits have not run yet)
+        if (picker_) picker_->flushEntries();
         session_ = false;
         endOwed_ = false;
         endSession(true);
@@ -888,7 +922,12 @@ void ColorButton::close(bool commit) {
     }
     std::optional<Context::DispatchGuard> guard;  // handlers may remove this button: it waits
     if (Context* c = context()) guard.emplace(*c);
-    if (commit && picker_) picker_->flushEntries();
+    // Typed hex and channel entries: committed into the session, or dropped before the close's
+    // blur could commit them (into a session re-opened before that commit runs).
+    if (picker_) {
+        if (commit) picker_->flushEntries();
+        else picker_->discardEntries();
+    }
     if (!session_) return;  // a handler ended it
     session_ = false;
     if (isOpen()) popup_->close();
@@ -950,13 +989,7 @@ void ColorButton::endSession(bool commit) {
 void ColorButton::windowChanged(Window* /*old*/) {
     Window* win = window();
     if (!popup_ || !win || popup_->window() == win) return;
-    if (!popup_->moveTo(win->overlay())) {  // the popup is being removed: forget it
-        popup_->button = nullptr;
-        pickerChanged_.disconnect();
-        popupGone_.disconnect();
-        picker_ = nullptr;
-        std::exchange(popup_, nullptr)->remove();
-    }
+    if (!popup_->moveTo(win->overlay())) forgetPopup();  // the popup is being removed
 }
 
 Size ColorButton::measure(Size) {

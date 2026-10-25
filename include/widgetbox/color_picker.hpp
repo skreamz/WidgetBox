@@ -116,7 +116,8 @@ public:
     ColorF original() const { return original_; }
     ColorPicker& setSwatches(std::vector<ColorF> swatches);
     const std::vector<ColorF>& swatches() const { return swatches_; }
-    // The picker's hue in degrees, kept while the colour is grey.
+    // The picker's hue in degrees, in [0, 360) (the hue strip's right end and the H field's
+    // maximum are just below 360), kept while the colour is grey.
     float hue() const { return hsv_.h; }
     // Where the area and the strips are, in window layout units, as last arranged (an empty rect
     // for the hidden alpha strip): for tests and hosts' overlays.
@@ -198,8 +199,15 @@ private:
     void syncControls(const Widget* source);
     void showHex();
     void commitHex();
-    // Commits the focused hex or channel field's entry, as Enter would (ColorButton's commit).
+    // Commits every typed hex or channel entry, focused or not, as the field's Enter or blur
+    // would (ColorButton's commit, and a re-open before a close's blur commits ran).
     void flushEntries();
+    // Drops every typed hex or channel entry (ColorButton's cancel), so no blur commits it later.
+    void discardEntries();
+    // The channel field for channelChanged's index (4: intensity).
+    NumberField& channelField(int index) const;
+    // A grey keeps the picker's hue; black also keeps its saturation.
+    void keepHue(Hsv& h) const;
     void invalidateParts();
 
     ColorF color_{};
@@ -332,6 +340,8 @@ private:
     // The popup closed or went away other than through close(commit): no user code here; the
     // session ends committed from afterLayout().
     void popupDropped();
+    // Drops the popup without emitting: it is removed (deferred while dispatching).
+    void forgetPopup();
     void endSession(bool commit);
 
     ColorF color_{};
