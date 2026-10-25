@@ -137,10 +137,24 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
     std::string current = data.panels.front();
     if (data.wholeStack)
         if (const DockNode* n = findDockNode(l, ownStack); n && holds(data.panels, n->current)) current = n->current;
-    // A spot is accepted when the model would take it (a trial on a copy: no user code).
+    // A spot is accepted when the model would take it (a trial on a copy: no user code). Zones
+    // repeat the markers' spots: one trial per (target, side, tab index, fraction) per scan.
+    struct Trial {
+        DockNodeId target;
+        DockSide side;
+        std::size_t tabIndex;
+        float fraction;
+        bool ok;
+    };
+    std::vector<Trial> trials;
     auto accepts = [&](const DockDropSpot& s) {
+        for (const Trial& t : trials)
+            if (t.target == s.target && t.side == s.side && t.tabIndex == s.tabIndex && t.fraction == s.fraction)
+                return t.ok;
         DockLayout trial = l;
-        return dockPanelsAt(trial, data.panels, s.target, s.side, s.tabIndex, s.fraction, current);
+        const bool ok = dockPanelsAt(trial, data.panels, s.target, s.side, s.tabIndex, s.fraction, current);
+        trials.push_back({s.target, s.side, s.tabIndex, s.fraction, ok});
+        return ok;
     };
     const DockNodeId root = rootNode();
     DockStack* hovered = stackAt(p);
@@ -185,7 +199,27 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
             out.spot = spots[i];
             return out;
         }
-    // 2. The area's edge (when the area holds more than the dragged panels: the model decides).
+    // 2. A tab bar: Center at the pointer's insertion index (its own stack's bar reorders). Tab
+    // bars win over the area's edge zone, so the top row's bars are reachable all over.
+    const DockNodeId t = hovered ? hovered->node() : 0;
+    if (TabBar* bar = hovered ? &hovered->bar() : nullptr; bar && bar->visible() && bar->visibleBounds().contains(p)) {
+        const std::size_t at = bar->insertionIndexAt(p);
+        // The bar shows the registered panels; the model also counts placeholders.
+        std::size_t index = kNpos;
+        const DockNode* n = findDockNode(l, t);
+        if (const DockPanel* before = hovered->panelAt(at); before && n) {
+            const auto it = std::find(n->panels.begin(), n->panels.end(), before->id());
+            if (it != n->panels.end()) index = static_cast<std::size_t>(it - n->panels.begin());
+        }
+        const DockDropSpot s{t, DockSide::Center, index, DockSpace::kSplitFraction, false, false, cr};
+        if (accepts(s)) {
+            out.spot = s;
+            out.bar = bar;
+            out.insert = at;
+        }
+        return out;
+    }
+    // 3. The area's edge (when the area holds more than the dragged panels: the model decides).
     if (root != 0) {
         const auto [side, d] = nearestSide(p.x - a.x, a.x + a.w - p.x, p.y - a.y, a.y + a.h - p.y);
         if (d < DockSpace::kEdgeZone) {
@@ -198,26 +232,6 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
         }
     }
     if (!hovered) return out;
-    // 3. The tab bar: Center at the pointer's insertion index (its own stack's bar reorders).
-    const DockNodeId t = hovered->node();
-    TabBar& bar = hovered->bar();
-    if (bar.visible() && bar.visibleBounds().contains(p)) {
-        const std::size_t at = bar.insertionIndexAt(p);
-        // The bar shows the registered panels; the model also counts placeholders.
-        std::size_t index = kNpos;
-        const DockNode* n = findDockNode(l, t);
-        if (const DockPanel* before = hovered->panelAt(at); before && n) {
-            const auto it = std::find(n->panels.begin(), n->panels.end(), before->id());
-            if (it != n->panels.end()) index = static_cast<std::size_t>(it - n->panels.begin());
-        }
-        const DockDropSpot s{t, DockSide::Center, index, DockSpace::kSplitFraction, false, false, cr};
-        if (accepts(s)) {
-            out.spot = s;
-            out.bar = &bar;
-            out.insert = at;
-        }
-        return out;
-    }
     // 4. The content: a side zone, else Center.
     if (!(cr.w > 0) || !(cr.h > 0) || !cr.contains(p)) return out;
     const auto [side, d] = nearestSide((p.x - cr.x) / cr.w, (cr.x + cr.w - p.x) / cr.w, (p.y - cr.y) / cr.h,
@@ -239,7 +253,7 @@ std::optional<DockDropSpot> DockArea::dropSpotAt(Vec2 windowPoint, const DockDra
 
 void DockArea::hideDrop() {
     if (Window* w = window())
-        if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, false)) o->clear(this);
+        if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w)) o->clear(this);
 }
 
 DropAction DockArea::dragOver(const DragEvent& e) {
@@ -253,13 +267,19 @@ DropAction DockArea::dragOver(const DragEvent& e) {
     }
     if (std::exchange(handlerTarget_, false)) Widget::dragLeave();
     Window* const w = window();
-    DropScan scan;
-    if (w && allowsAction(e.allowed, DropAction::Move)) scan = scanDrop(e.pos, *data, e.pointerType);
-    if (!scan.spot) {
+    if (!w || !space_ || data->space != space_) {
         hideDrop();
         return DropAction::Ignore;
     }
-    detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, true);
+    // The window's overlay exists from the first dock dragOver there, accepted or not, until the
+    // drag ends (P21): refused positions only empty it.
+    detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, space_);
+    DropScan scan;
+    if (allowsAction(e.allowed, DropAction::Move)) scan = scanDrop(e.pos, *data, e.pointerType);
+    if (!scan.spot) {
+        o->clear(this);
+        return DropAction::Ignore;
+    }
     o->show(*this, scan.spot->preview, std::move(scan.markers), std::move(scan.sides), scan.hot, scan.bar,
             scan.insert);
     return DropAction::Move;
@@ -281,14 +301,16 @@ bool DockArea::drop(const DragEvent& e, DropAction action) {
 
 void DockArea::windowChanged(Window* old) {
     if (!old) return;
-    if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*old, false)) o->clear(this);
+    if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*old)) o->clear(this);
 }
 
 // ---- DockSpace: the drop.
 
 void DockSpace::dockDragStarted(std::vector<std::string> ids) {
     dragging_ = std::move(ids);
-    requestAfterLayout();  // forgets them once the drag ends
+    // Forgotten when that drag ends, by any path (no user code).
+    if (Context* c = context(); c && !dragEnd_.connected())
+        dragEnd_ = detail::DragEndHook::of(*c).connect([this] { dragging_.clear(); });
 }
 
 bool DockSpace::dropPanels(const DockDragData& data, const DockDropSpot& spot) {
@@ -300,8 +322,15 @@ bool DockSpace::dropPanels(const DockDragData& data, const DockDropSpot& spot) {
                 current = n->current;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    DockLayout before = layout_;
     if (!dockPanelsAt(layout_, data.panels, spot.target, spot.side, spot.tabIndex, spot.fraction, current))
         return false;
+    if (serializeDockLayout(layout_) == serializeDockLayout(before)) {
+        // Nothing moved (a tab dropped on its own slot): the old layout (its node ids) stays and
+        // no layoutChanged follows; the drop is still taken.
+        layout_ = std::move(before);
+        return true;
+    }
     for (const auto& id : data.panels) places_.erase(id);
     if (const auto loc = findDockPanel(layout_, current); loc && panel(current)) {
         activeStack_ = loc->stack;
@@ -329,16 +358,26 @@ DockDropOverlay::~DockDropOverlay() { setBar(nullptr, std::nullopt); }
 
 std::span<const std::string_view> DockDropOverlay::styleParts() const { return kOverlayParts; }
 
-DockDropOverlay* DockDropOverlay::of(Window& w, bool create) {
+DockDropOverlay* DockDropOverlay::of(Window& w, DockSpace* space) {
     Widget& layer = w.overlay();
     std::size_t at = 0;
     const auto& kids = layer.children();
     for (std::size_t i = 0; i < kids.size(); ++i) {
-        if (auto* o = dynamic_cast<DockDropOverlay*>(kids[i].get()); o && !o->removalPendingFor(*o)) return o;
+        // removalPendingFor: o (or an ancestor) awaits a deferred removal: it is going.
+        if (auto* o = dynamic_cast<DockDropOverlay*>(kids[i].get()); o && !o->ended_ && !o->removalPendingFor(*o))
+            return o;
         if (kids[i]->typeName() == "DockFrame") at = i + 1;
     }
-    if (!create) return nullptr;
-    return &layer.insert<DockDropOverlay>(at);
+    if (!space) return nullptr;
+    auto& o = layer.insert<DockDropOverlay>(at);
+    auto end = [raw = &o] {
+        raw->ended_ = true;
+        raw->clear();
+        raw->requestAfterLayout();
+    };
+    o.dragEnd_ = DragEndHook::of(w.context()).connect(end);
+    o.spaceGone_ = space->destroyed.connect(end);  // the DockSpace's teardown
+    return &o;
 }
 
 void DockDropOverlay::setBar(TabBar* bar, std::optional<std::size_t> insert) {
@@ -364,7 +403,6 @@ void DockDropOverlay::show(DockArea& area, Rect preview, std::vector<Rect> marke
             sides_.clear();
             hot_.reset();
             invalidatePaint();
-            requestAfterLayout();
         });
     }
     setBar(bar, insert);
@@ -373,12 +411,11 @@ void DockDropOverlay::show(DockArea& area, Rect preview, std::vector<Rect> marke
     markers_ = std::move(markers);
     sides_ = std::move(sides);
     hot_ = hot;
-    requestAfterLayout();  // goes once the drag ends without a leave reaching its area
 }
 
 void DockDropOverlay::clear(const DockArea* area) {
     if (area && area != area_) return;
-    if (!area_ && markers_.empty() && preview_ == Rect{}) return;
+    if (!area_ && !bar_ && markers_.empty() && preview_ == Rect{}) return;
     areaGone_.disconnect();
     area_ = nullptr;
     setBar(nullptr, std::nullopt);
@@ -387,14 +424,20 @@ void DockDropOverlay::clear(const DockArea* area) {
     sides_.clear();
     hot_.reset();
     invalidatePaint();
-    requestAfterLayout();
+    requestAfterLayout();  // it stays while its drag runs (afterLayout decides)
 }
 
 void DockDropOverlay::afterLayout() {
     Context* c = context();
-    if (area_ && c && c->dragActive() && area_->window() == window()) return;
+    if (!ended_ && c && c->dragActive()) return;
     clear();
     remove();
+}
+
+void DockDropOverlay::windowChanged(Window*) {
+    // Moved with a DockSpace's overlay children (not expected): it belongs to its old window's drag.
+    ended_ = true;
+    requestAfterLayout();
 }
 
 void DockDropOverlay::paintContent(Painter& p) {

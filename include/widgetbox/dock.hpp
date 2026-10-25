@@ -217,9 +217,10 @@ private:
 // hidden parking child. The visible children fill its bounds.
 //
 // Every area is a drop target for dock drags (kDockPanelFormat) of its own DockSpace, as Move.
-// Hit order at a drag position (DockSpace's constants): a marker under the pointer; else the area
-// edge (within kEdgeZone of its bounds) docks across the whole area at kEdgeFraction; else a
-// stack's tab bar tabs the panels in at TabBar::insertionIndexAt; else a stack's content: the
+// Hit order at a drag position (DockSpace's constants): a marker under the pointer; else a
+// stack's tab bar tabs the panels in at TabBar::insertionIndexAt (bars win over the edge zone);
+// else the area edge (within kEdgeZone of its bounds) docks across the whole area at
+// kEdgeFraction; else a stack's content: the
 // nearest edge whose distance, as a share of the content's width or height, is below kSideZone
 // (ties: Left, Right, Top, Bottom) splits it at kSplitFraction, otherwise Center. The markers
 // (kMarkerSize, kTouchMarkerSize for touch, kMarkerGap apart) are five around the hovered stack's
@@ -227,10 +228,12 @@ private:
 // gap; a marker or zone whose result the layout refuses is skipped (a refused marker is not
 // shown). Refused: the dragged panel's own single-panel stack, Center on the content of its own
 // multi-panel stack (its tab bar still reorders), a whole stack onto itself, a drag of another
-// DockSpace. While a dock drag targets an area, a drop overlay in its window's overlay (one per
-// window per drag, after the floating frames and before every other overlay child) shows the
-// preview rectangle and the markers (the one in use "markerHot"), and the tab bar under the
-// pointer shows its insert caret; refused, nothing shows and the drag shows NotAllowed.
+// DockSpace. A drop overlay in the window's overlay (one per window per drag, from the drag's
+// first dock dragOver there to its end, after the floating frames and before every other overlay
+// child) shows the preview rectangle and the markers (the one in use "markerHot") while an area
+// accepts, and the tab bar under the pointer shows its insert caret; refused, the overlay is
+// empty and the drag shows NotAllowed. A drop that would change nothing (a tab on its own slot)
+// is taken but changes nothing and emits no layoutChanged.
 class DockArea : public Widget {
 public:
     // The DockSpace this area belongs to (set by the DockSpace, not an ancestor walk).
@@ -443,9 +446,10 @@ private:
     bool reconciling_ = false;
     bool dirty_ = false;          // layoutChanged owed
     bool needsReconcile_ = false; // widgets owed (a panel left)
-    // The panels of the dock drag one of this space's stacks started (cleared once no drag
-    // runs); one leaving the layout cancels that drag at afterLayout.
+    // The panels of the dock drag one of this space's stacks started (cleared when that drag
+    // ends); one leaving the layout cancels that drag at afterLayout.
     std::vector<std::string> dragging_;
+    ScopedConnection dragEnd_;  // the drag session's end (detail::DragEndHook) clears dragging_
 };
 
 }  // namespace wb

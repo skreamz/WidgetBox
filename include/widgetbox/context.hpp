@@ -28,6 +28,9 @@ namespace wb {
 
 class Context;
 class Popup;
+namespace detail {
+struct DragEndHook;
+}
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
 
@@ -649,6 +652,7 @@ private:
     friend class Widget;
     friend class Window;
     friend struct TestAccess;
+    friend struct detail::DragEndHook;
 
     struct Texture {
         TextureDesc desc;
@@ -747,6 +751,10 @@ private:
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;
     std::vector<Window*> windowPtrs_;
+    // Internal (detail::DragEndHook): emitted when a drag session ends by any path except the
+    // Context's teardown, after its cleanup and before the source's finished. Its slots are
+    // internal and run no user code.
+    Signal<> dragEnded_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
     // Guarded by postMutex_. post() copies the pointer under the lock and calls it after.

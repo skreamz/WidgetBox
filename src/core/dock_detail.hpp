@@ -6,22 +6,32 @@
 #include <string_view>
 #include <vector>
 
+#include "widgetbox/context.hpp"
 #include "widgetbox/dock.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb::detail {
 
+// The drag session's internal end-of-drag notification (Context::dragEnded_): every path that
+// ends a drag (drop, release over nothing, cancel, the window closing), not the Context's
+// teardown. Slots must run no user code.
+struct DragEndHook {
+    static Signal<>& of(Context& c) { return c.dragEnded_; }
+};
+
 // The feedback of a dock drag in one window: the preview rectangle (part "preview") and the
 // markers (part "marker", the one in use "markerHot"), painted over the window's content. A child
 // of the window's overlay, filling it, never hit-test visible, typeName "DockDropOverlay".
 //
-// One per window per drag (P21): created at the first dragOver of a dock area in that window
-// (DockArea::showDrop), placed after the floating frames and before every other overlay child;
-// emptied when its area is left (DockArea::dragLeave, a refusal, the drop); it removes itself
-// from its own afterLayout() once no dock area of its window is the target or no drag runs.
-// Moving between areas of one window reuses it. The tab bar under the pointer shows its insert
-// caret through the overlay, which clears it when the feedback changes or goes.
+// One per window per drag (P21): created at the first dock dragOver of an area of its DockSpace
+// in that window (accepted or not), placed after the floating frames and before every other
+// overlay child; emptied (no preview, no markers) while no area of the window accepts the drag
+// (DockArea::dragLeave, a refused position, the drop); removed from its own afterLayout() at the
+// end of the drag (DragEndHook), when its window changes, or by the DockSpace's teardown. So a
+// drag creates and destroys nothing after it starts, whatever it crosses. The tab bar under the
+// pointer shows its insert caret through the overlay, which clears it when the feedback changes
+// or goes.
 class DockDropOverlay final : public Widget {
 public:
     DockDropOverlay();
@@ -40,16 +50,18 @@ public:
     // its insert caret at `insert`. No user code.
     void show(DockArea& area, Rect preview, std::vector<Rect> markers, std::vector<DockSide> sides,
               std::optional<std::size_t> hot, TabBar* bar, std::optional<std::size_t> insert);
-    // Empties it when `area` (null: any) is the one shown; it then goes at its afterLayout.
+    // Empties it when `area` (null: any) is the one shown. No user code.
     void clear(const DockArea* area = nullptr);
 
-    // The window's overlay for a dock drag; created (after the frames) when `create`.
-    static DockDropOverlay* of(Window& w, bool create);
+    // The window's overlay for the running dock drag; with `space`, created (after the frames)
+    // when there is none, for a drag of that space (removed when the space is destroyed).
+    static DockDropOverlay* of(Window& w, DockSpace* space = nullptr);
 
 protected:
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void afterLayout() override;
+    void windowChanged(Window* old) override;
 
 private:
     void setBar(TabBar* bar, std::optional<std::size_t> insert);
@@ -62,6 +74,8 @@ private:
     std::vector<Rect> markers_;
     std::vector<DockSide> sides_;
     std::optional<std::size_t> hot_;
+    ScopedConnection dragEnd_, spaceGone_;
+    bool ended_ = false;  // its drag ended: never reused, removed at afterLayout
 };
 
 }  // namespace wb::detail

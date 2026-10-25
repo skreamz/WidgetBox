@@ -671,6 +671,7 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
         }
         w.applyCursor();  // the hover's, or a capturer's (another pointer's)
     }
+    dragEnded_.emit();  // internal slots only (detail::DragEndHook): no user code
     Widget* const src = s->source;
     s->sourceGone.disconnect();
     auto finished = std::move(s->options.finished);

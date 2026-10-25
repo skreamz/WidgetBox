@@ -220,9 +220,10 @@ TEST_CASE("dropping on the tab bar inserts at the pointer's index") {
     DockStack& s = stackOf(f.scene);
     REQUIRE(s.pageCount() == 2);
     const Rect bar = s.bar().bounds();
-    REQUIRE(bar.h > DockSpace::kEdgeZone);
-    // Between the two tabs, below the area's edge zone.
-    const Vec2 p{s.bar().tabRect(1).x, bar.y + bar.h - 3};
+    // Between the two tabs, at the bar's middle: inside the area's top edge zone, where the bar
+    // wins.
+    const Vec2 p{s.bar().tabRect(1).x, bar.y + bar.h * 0.5f};
+    REQUIRE(p.y < DockSpace::kEdgeZone);
     f.startDrag(f.console);
     const auto spot = f.space.dropSpotAt(p, f.data({"console"}));
     REQUIRE(spot);
@@ -303,7 +304,10 @@ TEST_CASE("a marker under the pointer wins over the zone") {
 TEST_CASE("the preview shows where the panel will land and goes when the drag ends") {
     Fixture f;
     f.startDrag(f.console);
-    CHECK(dropOverlay(f.win) == nullptr);  // over its own single-panel stack: refused
+    // Over its own single-panel stack: refused, so the overlay (made at the drag's start) is empty.
+    REQUIRE(dropOverlay(f.win) != nullptr);
+    CHECK(dropOverlay(f.win)->preview() == Rect{});
+    CHECK(dropOverlay(f.win)->markers().empty());
     const Rect c = content(stackOf(f.scene));
     const Vec2 p{c.x + c.w * 0.1f, c.y + c.h * 0.5f + 60};  // scene's Left zone
     f.dragTo(p);
@@ -365,7 +369,7 @@ TEST_CASE("Center on its own multi-panel stack's content is refused but its tab 
     CHECK(f.plat.cursor == Cursor::NotAllowed);
     // Its tab bar: before the first tab.
     const Rect bar = s.bar().bounds();
-    const Vec2 p{s.bar().tabRect(0).x + s.bar().tabRect(0).w * 0.4f, bar.y + bar.h - 3};
+    const Vec2 p{s.bar().tabRect(0).x + s.bar().tabRect(0).w * 0.4f, bar.y + bar.h * 0.5f};
     const auto spot = f.space.dropSpotAt(p, f.data({"game"}));
     REQUIRE(spot);
     CHECK(spot->tabIndex == 0);
@@ -396,9 +400,14 @@ TEST_CASE("moving a dock drag from one area to another keeps one drop overlay") 
     CHECK(f.win.overlay().children().size() == kids);
     // Over its own stack (refused) and back: emptied, then shown again.
     f.dragTo(centreZone(stackOf(f.console)));
-    CHECK((dropOverlay(f.win) == nullptr || dropOverlay(f.win)->preview() == Rect{}));
+    CHECK(dropOverlay(f.win) == o);
+    CHECK(o->preview() == Rect{});
+    CHECK(o->markers().empty());
+    CHECK_FALSE(o->hot());
+    f.ctx.update(0);
+    CHECK(dropOverlay(f.win) == o);  // only emptied while the drag runs
     f.dragTo(centreZone(stackOf(f.scene)));
-    REQUIRE(dropOverlay(f.win) != nullptr);
+    REQUIRE(dropOverlay(f.win) == o);
     CHECK(dropOverlay(f.win)->preview() == content(stackOf(f.scene)));
     std::size_t n = 0;
     for (const auto& c : f.win.overlay().children()) n += c->typeName() == "DockDropOverlay";
@@ -485,8 +494,9 @@ TEST_CASE("a drag from another DockSpace is refused") {
     CHECK_FALSE(two.dropSpotAt(there, DockDragData{&one, {"a"}, false}));
     ev(PointerAction::Move, there);
     CHECK(plat.cursor == Cursor::NotAllowed);
-    CHECK(dropOverlay(win) == nullptr);
+    CHECK((dropOverlay(win) == nullptr || dropOverlay(win)->preview() == Rect{}));
     ev(PointerAction::Up, there);
+    CHECK(dropOverlay(win) == nullptr);
     CHECK(wb::serializeDockLayout(one.dockLayout()) == oneBefore);
     CHECK(wb::serializeDockLayout(two.dockLayout()) == twoBefore);
     ctx.setPlatform(nullptr);
@@ -551,10 +561,12 @@ TEST_CASE("removing the dragged panel during a dock drag cancels it safely") {
 
 TEST_CASE("a dock drag creates and destroys no widgets after its first Move") {
     Fixture f;
-    f.startDrag(f.console);
     const Rect sc = content(stackOf(f.scene));
     const Rect ic = content(stackOf(f.inspector));
-    f.dragTo(centreZone(stackOf(f.scene)));
+    const Rect oc = content(stackOf(f.console));
+    const Rect ib = stackOf(f.inspector).bounds();
+    // The first Move (off the tab) is over its own single-panel stack: refused.
+    f.startDrag(f.console);
     REQUIRE(dropOverlay(f.win) != nullptr);
     std::size_t before = 0;
     countWidgets(f.win.root(), before);
@@ -575,6 +587,8 @@ TEST_CASE("a dock drag creates and destroys no widgets after its first Move") {
         centre(sc),                          {sc.x + sc.w * 0.5f + 80, sc.y + sc.h * 0.9f},
         centreZone(stackOf(f.inspector)),    {ic.x + ic.w * 0.9f, ic.y + ic.h * 0.5f + 60},
         {8, 200},                            {500, 692},
+        centre(oc),                          {ib.x - 1, ib.y + ib.h * 0.5f},  // own stack, a handle
+        centreZone(stackOf(f.console)),
     };
     for (int i = 0; i < 20; ++i) f.dragTo(pts[static_cast<std::size_t>(i) % pts.size()]);
     std::size_t after = 0;
@@ -584,4 +598,98 @@ TEST_CASE("a dock drag creates and destroys no widgets after its first Move") {
     CHECK(after == before);
     CHECK(f.win.overlay().children().size() == overlayKids);
     f.key(wb::Key::Escape);
+    CHECK(dropOverlay(f.win) == nullptr);
+}
+
+TEST_CASE("removing the DockSpace during a dock drag is safe") {
+    Fixture f;
+    int finished = 0;
+    stackOf(f.console).bar().onDragStarting([&](std::size_t, wb::DragData&, wb::DragOptions& o) {
+        o.finished = [&](const wb::DragResult&) { ++finished; };
+    });
+    f.startDrag(f.console);
+    f.dragTo(centreZone(stackOf(f.scene)));
+    REQUIRE(dropOverlay(f.win) != nullptr);
+    f.space.remove();
+    f.ctx.update(0);
+    CHECK(dropOverlay(f.win) == nullptr);
+    f.ptr(PointerAction::Move, {400, 300});
+    CHECK(dropOverlay(f.win) == nullptr);
+    f.ptr(PointerAction::Up, {400, 300});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(finished == 0);
+    CHECK(f.win.overlay().children().empty());
+}
+
+TEST_CASE("closing the window during a dock drag is safe") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {1000, 700}});
+    DockSpace& space = win.root().add<DockSpace>();
+    DockPanel& a = space.addPanel("a", "A");
+    space.addPanel("b", "B", {"a", DockSide::Right});
+    wb::Window& other = ctx.createWindow({.size = {200, 200}});
+    ctx.update(0);
+    DockStack& s = stackOf(a);
+    const Vec2 c = centre(s.bar().tabRect(0));
+    auto ev = [&](PointerAction act, Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{act, PointerType::Mouse, p, 0, 0});
+        ctx.update(0);
+    };
+    ev(PointerAction::Down, c);
+    ev(PointerAction::Move, {c.x, c.y + 40});
+    ev(PointerAction::Move, {800, 400});
+    REQUIRE(ctx.dragActive());
+    REQUIRE(dropOverlay(win) != nullptr);
+    ctx.destroyWindow(win);
+    ctx.update(0);
+    CHECK_FALSE(ctx.dragActive());
+    CHECK(ctx.windows().size() == 1);
+    CHECK(ctx.windows().front() == &other);
+}
+
+TEST_CASE("a tab dragged forward along its own bar lands after the tab it passed") {
+    Fixture f;
+    DockPanel& game = f.space.addPanel("game", "Game", {"scene", DockSide::Center});
+    DockPanel& hier = f.space.addPanel("hier", "Hierarchy", {"scene", DockSide::Center});
+    f.ctx.update(0);
+    DockStack& s = stackOf(f.scene);
+    REQUIRE(s.pageCount() == 3);
+    const Rect bar = s.bar().bounds();
+    // Between game and hier: insertion index 2, counted before the move.
+    const Vec2 p{s.bar().tabRect(2).x, bar.y + bar.h * 0.5f};
+    f.startDrag(f.scene);
+    const auto spot = f.space.dropSpotAt(p, f.data({"scene"}));
+    REQUIRE(spot);
+    CHECK(spot->tabIndex == 2);
+    f.dropAt(p);
+    REQUIRE(s.pageCount() == 3);
+    CHECK(s.panelAt(0) == &game);
+    CHECK(s.panelAt(1) == &f.scene);
+    CHECK(s.panelAt(2) == &hier);
+    CHECK(s.currentPanel() == &f.scene);
+}
+
+TEST_CASE("a tab dropped on its own slot changes nothing and emits no layoutChanged") {
+    Fixture f;
+    f.space.addPanel("game", "Game", {"scene", DockSide::Center});
+    f.ctx.update(0);
+    int changes = 0;
+    f.space.onLayoutChanged([&] { ++changes; });
+    DockStack& s = stackOf(f.scene);
+    const std::string before = f.text();
+    const Rect bar = s.bar().bounds();
+    // Before scene (index 0) and right after it (index 1): both its own slot.
+    for (const float x : {s.bar().tabRect(0).x + 4, s.bar().tabRect(1).x}) {
+        f.startDrag(f.scene);
+        const Vec2 p{x, bar.y + bar.h * 0.5f};
+        f.dragTo(p);
+        CHECK(s.bar().insertIndicator().has_value());  // the caret still shows
+        f.dropAt(p);
+        f.ctx.update(0);
+        CHECK_FALSE(f.ctx.dragActive());
+        INFO(x);
+        CHECK(f.text() == before);
+        CHECK(changes == 0);
+        f.ctx.update(1);  // the next press is no double click
+    }
 }

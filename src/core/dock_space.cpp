@@ -315,7 +315,7 @@ DockSpace::DockSpace() {
 DockSpace::~DockSpace() {
     // The drop overlay showing one of this space's areas goes with it (no user code).
     if (Window* w = window())
-        if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, false);
+        if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w);
             o && o->area() && o->area()->space() == this) {
             o->clear();
             o->remove();
@@ -885,7 +885,7 @@ void DockSpace::afterLayout() {
     if (!dragging_.empty()) {
         Context* c = context();
         if (!c || !c->dragActive()) {
-            dragging_.clear();
+            dragging_.clear();  // not expected: the drag's end clears it (dockDragStarted)
         } else if (std::any_of(dragging_.begin(), dragging_.end(),
                                [this](const std::string& id) { return !findDockPanel(layout_, id); })) {
             // A dragged panel left the layout (removed, closed): its drag is cancelled.
