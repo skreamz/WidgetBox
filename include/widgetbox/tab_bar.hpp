@@ -1,0 +1,330 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/command.hpp"
+#include "widgetbox/drag_drop.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+class Menu;
+class TabView;
+
+// One tab of a TabBar: its text, an optional icon (drawn before the text, tinted with the tab's
+// foreground when monochrome), whether it shows a close button, and its tooltip.
+struct TabInfo {
+    std::string text;
+    std::optional<Icon> icon{};
+    bool closable = false;
+    std::string tooltip{};
+};
+
+// A strip of tabs. typeName "TabBar", Role::TabBar, focusable (one Tab stop; a pointer press
+// does not take focus, so clicking a tab leaves focus in the content), parts "tab", "close",
+// "indicator", "overflow" and "insert".
+//
+// Programmatic changes (addTab, insertTab, removeTab, setTab, moveTab, setCurrent) emit nothing;
+// user gestures emit. The first tab added becomes current; removing the current tab makes the
+// next one current (else the previous); a moved tab keeps being current.
+//
+// Layout: tabs left to right at their measured width (padding, icon, text, a close button when
+// closable) clamped to [kMinTabWidth, kMaxTabWidth]. When they do not fit they shrink towards
+// kMinTabWidth (texts elide); when even that does not fit, the strip scrolls (the wheel, a touch
+// swipe; the current tab is kept in view when it changes) and an overflow chevron (part
+// "overflow") at the right opens a Menu listing every tab (no check marks) whose items select.
+// The menu is created in the window's overlay on first open, removed by ~TabBar and moved by
+// windowChanged (Dropdown's pattern).
+//
+// Looks: the bar's own style fills its bounds and draws a bottom line (border, borderWidth thick),
+// as TableHeader does. Each tab is styled theme().resolve("TabBar", tag(), state, "tab"), where
+// state is the bar's Disabled bit plus Hovered (the pointer over that tab), Pressed (the tab
+// pressed) and Checked (the current tab); the current tab of a focused bar draws the tab style's
+// focus ring while focus is visible. The close button is resolved the same way with part "close"
+// (Hovered while the pointer is over it). The current tab has a 2-unit bar of the "indicator"
+// part's background at its bottom (tag the bar "active" for TabBar.active::indicator). The
+// insert indicator (setInsertIndicator) is a 2-unit caret of the "insert" part's background.
+//
+// Pointer: a press on a tab selects it (mouse and pen on the Down, touch on a tap); a double click
+// emits tabDoubleClicked; a middle click on a closable tab or a click on its close button emits
+// closeRequested (the bar removes nothing). A press on the strip's empty area is not consumed (it
+// bubbles). While movable, a horizontal press-drag past kDragThreshold moves the tab along the
+// bar (the others make room), and the release emits tabMoved(from, to); Escape during it puts the
+// tab back with no tabMoved. With drag-out enabled, a press that moves more than kDragOutDistance
+// across the bar (vertically from the press) or past either end of the bar emits
+// dragStarting(index, data, options) once per press (options prefilled with the tab's text and
+// icon); when data then holds a format the bar starts a drag of it (the reorder ends, the tab
+// returns to its place). Touch: a long press (kLongPressSeconds within kLongPressSlop, judged at
+// the first Move past the slop) starts that drag-out at once (or a reorder when drag-out is off
+// or declined); a quicker swipe scrolls the strip and selects nothing; a tap selects.
+//
+// Keys while focused: Left/Right (wrapping), Home and End select; Delete or Primary+W (Cmd+W with
+// Context::appleModifiers()) emits closeRequested for a closable current tab; the Menu key opens
+// the bar's context menu (Widget::setContextMenu) at the current tab (showContextMenuAt).
+//
+// Tooltips: the bar's tooltip follows the hovered tab's TabInfo::tooltip (else the one set with
+// setTooltip). As for any widget, a changed text shows from the next hover change of the window.
+class TabBar : public Widget {
+public:
+    static constexpr float kMinTabWidth = 64, kMaxTabWidth = 240, kDragOutDistance = 12;
+
+    TabBar();
+    ~TabBar() override;
+
+    // Returns the new tab's index.
+    std::size_t addTab(TabInfo info);
+    // At min(index, count()).
+    void insertTab(std::size_t index, TabInfo info);
+    // An out-of-range index is ignored.
+    void removeTab(std::size_t index);
+    void setTab(std::size_t index, TabInfo info);
+    // index must be < count().
+    const TabInfo& tab(std::size_t index) const;
+    std::size_t count() const { return tabs_.size(); }
+    // An out-of-range index is ignored. Keeps the tab in view.
+    TabBar& setCurrent(std::size_t index);
+    std::optional<std::size_t> current() const { return current_; }
+    // Moves a tab to index `to` (clamped); the current tab follows. Emits nothing.
+    void moveTab(std::size_t from, std::size_t to);
+    TabBar& setMovable(bool on);
+    bool movable() const { return movable_; }
+    TabBar& setDragOutEnabled(bool on);
+    bool dragOutEnabled() const { return dragOut_; }
+    // Draws the "insert" caret before tab `index` (count(): after the last; nullopt: none).
+    TabBar& setInsertIndicator(std::optional<std::size_t> index);
+    std::optional<std::size_t> insertIndicator() const { return insert_; }
+
+    // Tab `index` in window units, after the strip's scroll (empty when out of range).
+    Rect tabRect(std::size_t index) const;
+    // The tab under a window point inside the strip, if any.
+    std::optional<std::size_t> tabAt(Vec2 windowPoint) const;
+    // Where a tab dropped at windowPoint would go: the number of tabs whose midpoint lies left of it.
+    std::size_t insertionIndexAt(Vec2 windowPoint) const;
+    // The part of the bar the tabs show in (the bounds less the overflow chevron).
+    Rect stripRect() const;
+    // The strip's horizontal scroll (0 while the tabs fit).
+    float scrollOffset() const { return scroll_; }
+    // Whether the overflow chevron shows, as of the last layout.
+    bool overflowing() const { return overflowing_; }
+    // The overflow menu (null until first opened).
+    Menu* overflowMenu() const { return menu_; }
+
+    // Widget::setTooltip, returning this type for fluent chains.
+    TabBar& setTooltip(std::string text);
+
+    // The user selected a tab (pointer, keys, the overflow menu).
+    Signal<std::optional<std::size_t>> currentChanged;
+    // A user reorder: the tab now at `to` was at `from`.
+    Signal<std::size_t, std::size_t> tabMoved;
+    Signal<std::size_t> closeRequested, tabDoubleClicked;
+    // A drag-out gesture on tab `index`: fill data (and options) to start a drag.
+    Signal<std::size_t, DragData&, DragOptions&> dragStarting;
+
+    TabBar& onCurrentChanged(std::function<void(std::optional<std::size_t>)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+    TabBar& onTabMoved(std::function<void(std::size_t, std::size_t)> fn) {
+        tabMoved.connect(std::move(fn));
+        return *this;
+    }
+    TabBar& onCloseRequested(std::function<void(std::size_t)> fn) {
+        closeRequested.connect(std::move(fn));
+        return *this;
+    }
+    TabBar& onTabDoubleClicked(std::function<void(std::size_t)> fn) {
+        tabDoubleClicked.connect(std::move(fn));
+        return *this;
+    }
+    TabBar& onDragStarting(std::function<void(std::size_t, DragData&, DragOptions&)> fn) {
+        dragStarting.connect(std::move(fn));
+        return *this;
+    }
+
+    std::string_view typeName() const override { return "TabBar"; }
+    Role role() const override { return Role::TabBar; }
+    bool focusable() const override { return true; }
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    void paint(Painter& p) override;
+    bool handleEvent(const Event& e) override;
+
+protected:
+    std::span<const std::string_view> styleParts() const override;
+    bool focusOnPress() const override { return false; }
+    bool cancelPointerGesture() override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    void hoverWithinChanged(bool inside) override;
+    void windowChanged(Window* old) override;
+
+private:
+    struct Tab {
+        TabInfo info;
+        std::uint64_t id = 0;  // stable identity (overflow menu items)
+    };
+    struct Press {
+        std::uint64_t tab = 0;  // the pressed tab's id
+        PointerType type = PointerType::Mouse;
+        std::uint64_t id = 0;
+        int button = 0;
+        int clicks = 0;
+        Vec2 start;
+        double time = 0;
+        bool onClose = false;      // pressed on the tab's close button
+        bool dragging = false;     // a reorder runs
+        bool swiped = false;       // a touch swipe scrolling the strip
+        bool decided = false;      // touch: past the slop (long press, swipe) already judged
+        bool outAsked = false;     // dragStarting already emitted for this press
+        float scroll0 = 0;         // the strip's scroll at the press (or the swipe's start)
+        float dx = 0;              // the reorder's travel (pointer x plus the scroll since the press)
+        std::size_t slot = 0;      // where the dragged tab would land
+    };
+
+    std::size_t indexOfId(std::uint64_t id) const;
+    // A tab part's style ("tab" 0, "close" 1) for a state, cached per theme and generation.
+    const Style& tabPartStyle(std::size_t part, std::uint8_t state) const;
+    // A tab's measured width, clamped to [kMinTabWidth, kMaxTabWidth].
+    float naturalWidth(const Tab& t) const;
+    float tabHeight() const;
+    // Measures the tabs and places them in bounds() (runs no user code).
+    void layoutTabs();
+    // Recomputes xs_ from ws_ and the reorder's slot.
+    void placeTabs();
+    // Scrolls so that tab `index` shows (no user code).
+    void revealTab(std::size_t index);
+    void clampScroll();
+    float contentWidth() const;
+    Rect overflowRect() const;
+    Rect closeRect(std::size_t index) const;
+    // The landing index of the dragged tab for its current travel.
+    std::size_t slotFor(std::size_t from, float dx) const;
+    void setHover(std::optional<std::size_t> tab, bool close, bool overflow);
+    // Ends a reorder or press without signals.
+    void cancelPress();
+    // Ends a running reorder (the tab back in place); a plain press stays.
+    void cancelReorder();
+    // Whether this bar left `win` or awaits removal (after user code).
+    bool gone(const Window* win) const;
+    // Selects `index` as a user gesture: currentChanged when it changed (user code).
+    void userSelect(std::size_t index);
+    void openOverflowMenu(bool fromKeyboard);
+    void fillOverflowMenu();
+    bool handleKey(const KeyEvent& k);
+    bool handlePointer(const PointerEvent& p);
+    // dragStarting, then startDrag when the data holds a format. True when a drag started or the
+    // bar went away.
+    bool tryDragOut(const PointerEvent& p);
+    void syncTooltip();
+
+    std::vector<Tab> tabs_;
+    std::vector<float> ws_, xs_;  // per tab: width and x offset from bounds().x (before scroll)
+    std::optional<std::size_t> current_;
+    std::optional<std::size_t> insert_;
+    std::optional<Press> press_;
+    std::uint64_t nextId_ = 1;
+    float scroll_ = 0;
+    float laidOutWidth_ = -1;
+    bool overflowing_ = false;
+    bool revealPending_ = false;  // keep the current tab in view at the next layout
+    bool movable_ = true;
+    bool dragOut_ = false;
+    std::optional<std::size_t> hoverTab_;
+    bool hoverClose_ = false, hoverOverflow_ = false;
+    std::string userTooltip_;
+    Menu* menu_ = nullptr;
+    ScopedConnection menuGone_, menuFill_;
+    std::shared_ptr<int> life_ = std::make_shared<int>(0);  // the menu's actions check it
+    struct StyleCache {
+        const Theme* theme = nullptr;
+        std::uint64_t generation = 0;
+        std::string tag;
+        std::array<std::array<std::optional<Style>, 32>, 2> styles;
+    };
+    mutable StyleCache cache_;
+};
+
+// Pages under a TabBar. typeName "TabView", Role::TabView.
+//
+// The bar is child 0, the pages follow in tab order; only the current page is visible (the
+// others are hidden with setVisible). Children added other than through addPage or adoptPage are
+// neither pages nor laid out. The view measures as the bar above the largest page and lays the
+// current page out below the bar.
+//
+// Programmatic changes emit nothing. currentChanged fires for the bar's user gestures, for
+// Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp bubbled from inside (physical Ctrl on
+// every platform, Apple included: they cycle the pages, wrapping, and move focus into the new
+// page, else to the bar), and when the current page leaves (moveTo elsewhere or removal): its tab
+// goes, the next tab (else the previous) becomes current, and currentChanged follows from
+// afterLayout(). A user reorder on the bar reorders the pages.
+class TabView : public Widget {
+public:
+    TabView();
+
+    // A new page of type T, appended with its tab.
+    template <class T, class... A>
+    T& addPage(TabInfo info, A&&... args) {
+        T& page = insert<T>(1 + pages_.size(), std::forward<A>(args)...);
+        pageAdded(page, pages_.size(), std::move(info));
+        return page;
+    }
+    // Moves an existing widget in as a page at min(index, pageCount()) (Widget::moveTo, so it
+    // keeps its address, children and state). False, changing nothing, when moveTo refuses, when
+    // `page` is the bar or already a page of this view; moveTo's exceptions propagate.
+    bool adoptPage(Widget& page, TabInfo info, std::size_t index = npos);
+    Widget* page(std::size_t index) const { return index < pages_.size() ? pages_[index] : nullptr; }
+    std::size_t pageCount() const { return pages_.size(); }
+    // npos when `w` is not a page of this view.
+    std::size_t indexOfPage(const Widget& w) const;
+    TabView& setCurrent(std::size_t index);
+    std::optional<std::size_t> current() const;
+    Widget* currentPage() const;
+    TabView& setPageInfo(std::size_t index, TabInfo info);
+    TabBar& bar() { return *bar_; }
+    const TabBar& bar() const { return *bar_; }
+
+    // Widget::setTooltip, returning this type for fluent chains.
+    TabView& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+
+    Signal<std::optional<std::size_t>> currentChanged;
+    TabView& onCurrentChanged(std::function<void(std::optional<std::size_t>)> fn) {
+        currentChanged.connect(std::move(fn));
+        return *this;
+    }
+
+    std::string_view typeName() const override { return "TabView"; }
+    Role role() const override { return Role::TabView; }
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+
+protected:
+    void childDetached(Widget& child) override;
+    void afterLayout() override;
+
+private:
+    void pageAdded(Widget& page, std::size_t index, TabInfo info);
+    // Shows the current page and hides the others (may run user code: blurred).
+    void syncPages();
+    // A user switch to page `index`: shows it, emits currentChanged.
+    void userSwitch(std::size_t index, bool moveFocus);
+
+    TabBar* bar_ = nullptr;
+    std::vector<Widget*> pages_;
+    bool emitPending_ = false;
+};
+
+}  // namespace wb

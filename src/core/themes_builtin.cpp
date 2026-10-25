@@ -276,6 +276,23 @@ void addRules(Theme& t) {
     // Item views' drop indicator: a 2-unit line between rows or cells, an item's outline.
     for (const char* view : {"ListView", "TreeView", "GridView", "TableBody"})
         t.rule({view, "", 0, "dropIndicator"}, {.background = p.primary, .border = p.primary, .borderWidth = 2.f});
+    // Tab bars (2c-1): a bottom line under the tabs (as TableHeader); the current tab on the
+    // surface with a 2-unit indicator, primary on the active dock stack's bar (tag "active").
+    t.rule({"TabBar"}, {.background = p.background, .border = p.border, .borderWidth = 1.f});
+    t.rule({"TabBar", "", 0, "tab"}, {.foreground = p.textMuted,
+                                     .radius = k.radiusSm,
+                                     .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                                     .focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
+    t.rule({"TabBar", "", Hovered, "tab"}, {.background = highlight, .foreground = p.text});
+    t.rule({"TabBar", "", Pressed, "tab"}, {.backgroundMix = pressMix});
+    t.rule({"TabBar", "", Checked, "tab"}, {.background = p.surface, .foreground = p.text});
+    t.rule({"TabBar", "", 0, "indicator"}, {.background = p.textMuted});
+    t.rule({"TabBar", "active", 0, "indicator"}, {.background = p.primary});
+    t.rule({"TabBar", "", 0, "close"}, {.foreground = p.textMuted, .radius = k.radiusSm});
+    t.rule({"TabBar", "", Hovered, "close"}, {.background = highlight, .foreground = p.text});
+    t.rule({"TabBar", "", 0, "overflow"}, {.foreground = p.textMuted});
+    t.rule({"TabBar", "", 0, "insert"}, {.background = p.primary});
+    t.rule({"TabView"}, {.background = p.surface});
 }
 
 }  // namespace

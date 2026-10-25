@@ -25,6 +25,7 @@
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/splitter.hpp"
+#include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/text_field.hpp"
