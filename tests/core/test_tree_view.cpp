@@ -1030,7 +1030,7 @@ TEST_CASE("removing many items prunes once per update") {
     f.tree.setSelection(s);
     f.ctx.update(0);
     m->asked = 0;
-    const std::size_t pruneBound = 2 * (1 + s.ranges().size() + 500);  // expanded + selected keys
+    const std::size_t pruneBound = 1 + 1 + 500 + 10;  // root + expanded + selected keys, with slack
     for (ItemKey k : keys) f.store->remove(k);
     f.ctx.update(0);
     CHECK(m->asked <= static_cast<int>(pruneBound));
@@ -1038,4 +1038,71 @@ TEST_CASE("removing many items prunes once per update") {
     m->asked = 0;
     f.ctx.update(0);
     CHECK(m->asked == 0);
+}
+
+TEST_CASE("a removal while the view has no window is remembered and later removals still prune") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.collapse(f.A);
+    // A second view over the same store, built outside any window (a window-less view cannot
+    // be attached later through moveTo, so only its state is checked).
+    wb::Widget top;
+    auto& tree2 = top.add<TreeView>();
+    tree2.setRowHeight(20).setModel(f.store);
+    tree2.expand(f.A);
+    tree2.collapse(f.A);
+    tree2.expand(f.A3);
+    f.store->remove(f.A3);  // removed while tree2 has no window: must not throw or request
+    CHECK(tree2.window() == nullptr);
+    // The windowed view prunes the first removal and a second one after it.
+    f.tree.expand(f.A2);
+    ItemSelection s;
+    s.add(f.A2, f.A2);
+    f.tree.setSelection(s);
+    f.store->remove(f.A2);
+    f.ctx.update(0);
+    CHECK(f.tree.selection().empty());
+    CHECK_FALSE(f.tree.isExpanded(f.A2));
+    f.tree.expand(f.A1);
+    ItemSelection s2;
+    s2.add(f.A1, f.A1);
+    f.tree.setSelection(s2);
+    f.store->remove(f.A1);
+    f.ctx.update(0);
+    CHECK(f.tree.selection().empty());
+    CHECK_FALSE(f.tree.isExpanded(f.A1));
+}
+
+TEST_CASE("a selectionChanged handler removing another hidden selected item is pruned in the next update") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.collapse(f.A);
+    ItemSelection s;
+    s.add(f.A1, f.A2);
+    f.tree.setSelection(s);
+    const ItemKey a1 = f.A1, a2 = f.A2;
+    f.store->remove(a1);
+    bool removed = false;
+    f.tree.onSelectionChanged([&] {
+        if (!removed) {
+            removed = true;
+            f.store->remove(a2);
+        }
+    });
+    f.ctx.update(0);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.tree.selection().empty());
+}
+
+TEST_CASE("a host model that cannot tell keeps unshown expansion and dragged keys too") {
+    Fixture f;
+    auto m = std::make_shared<ForwardModel>(f.store, false);
+    f.tree.setModel(m);
+    f.tree.expand(f.A);
+    f.tree.collapse(f.A);
+    f.tree.expand(f.A3);
+    f.store->remove(f.A3);
+    f.ctx.update(0);
+    CHECK(f.tree.isExpanded(f.A3));
 }

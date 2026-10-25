@@ -54,9 +54,14 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
 }
 
 void TreeView::requestPrune() {
-    if (!model_ || pruneDue_) return;
+    if (!model_) return;
     pruneDue_ = true;
-    if (window()) requestAfterLayout();
+    if (window()) requestAfterLayout();  // idempotent: asked again even when already due
+}
+
+void TreeView::windowChanged(Window* old) {
+    ItemView::windowChanged(old);
+    if (pruneDue_ && window()) requestAfterLayout();  // a removal that arrived without a window
 }
 
 void TreeView::afterLayout() {

@@ -46,9 +46,14 @@ namespace wb {
 // Model changes: children inserted under a shown, expanded parent are spliced in place (with
 // their remembered expansion); under a collapsed one only its arrow updates. Removed shown
 // items leave the rows, the selection and the expansion set (a removed current row moves to
-// the row now at its index, as in a list); the ids of removed items that were not shown cannot
-// be known, so a model that reuses ids may find one remembered as expanded, and keys of unshown
-// items put in the selection with setSelection stay selected after an ancestor's removal.
+// the row now at its index, as in a list); the ids of removed items that were not shown are not
+// known to the view. When the model answers TreeModel::hasItem, the view finds them: once per
+// update, from afterLayout() after a childrenRemoved (and after a reset), it drops every key the
+// model no longer has from its expansion set and its selection, shown or not (selectionChanged
+// once when the selection changed), and a running drag of its rows drops them from
+// DraggedItems::keys. For a model that cannot tell (the default), a model that reuses ids may
+// find one remembered as expanded, and keys of unshown items put in the selection with
+// setSelection stay selected after an ancestor's removal.
 // A move (TreeModel::childMoved, emitted by TreeStore::move) keeps the moved item's expansion
 // and selection (its descendants' too) and the current row on the same item: with both places
 // shown the subtree's rows move (depths updated); with only the old place shown they leave the
@@ -199,6 +204,7 @@ protected:
     float leadingInset(const ViewItem& item) const override;
     Rect branchRect(const ViewItem& item) const override;
     void afterLayout() override;
+    void windowChanged(Window* old) override;
     bool handleItemKey(const KeyEvent& k) override;
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;
     void itemDoubleClicked(std::size_t index) override;
