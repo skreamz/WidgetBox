@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -216,6 +217,8 @@ int runSmoke(const Flags& flags) {
 
     bool loggedFrame1 = false, loggedFrame10 = false;
     std::string lastGeometry, lastDock;
+    // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
+    std::optional<ScreenOffset> screenAt;
     while (app.iterate(true)) {
         const std::uint64_t frames = app.frameCount();
         if (frames >= 1 && !loggedFrame1) {
@@ -242,6 +245,7 @@ int runSmoke(const Flags& flags) {
                           static_cast<double>(s.bottom));
             if (lastGeometry != geometry) {
                 lastGeometry = geometry;
+                screenAt.reset();
                 WB_SMOKE_LOG("%s", geometry);
             }
 
@@ -260,7 +264,8 @@ int runSmoke(const Flags& flags) {
                 const double tabX = tab.x + tab.w / 2.0, tabY = tab.y + tab.h / 2.0;
                 const double top = bar.y + bar.h;
                 const double dropX = b.x + b.w * 0.9, dropY = top + (b.y + b.h - top) / 2.0;
-                const ScreenOffset at = windowOnScreen();
+                if (!screenAt) screenAt = windowOnScreen();
+                const ScreenOffset at = *screenAt;
                 char dock[96];
                 std::snprintf(dock, sizeof dock, "dock-ready %ld %ld %ld %ld",
                               std::lround(tabX * k) + at.x, std::lround(tabY * k) + at.y,
