@@ -179,6 +179,15 @@ void addRules(Theme& t) {
     t.rule({"ToolButton", "", Pressed}, {.backgroundMix = pressMix});
     t.rule({"ToolButton", "", Checked}, {.background = highlight, .foreground = p.primary});
     t.rule({"ToolButton", "", Disabled}, {.foreground = p.textMuted});
+    // The toolbar's overflow button looks like a ToolButton (no Checked state).
+    t.rule({"ToolbarOverflow"}, {.background = Color{0, 0, 0, 0},
+                                 .foreground = p.text,
+                                 .radius = k.radiusSm,
+                                 .padding = Insets::all(k.controlPadY),
+                                 .transitionSeconds = k.transitionSeconds});
+    t.rule({"ToolbarOverflow", "", Hovered}, {.background = highlight});
+    t.rule({"ToolbarOverflow", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"ToolbarOverflow", "", Disabled}, {.foreground = p.textMuted});
     // Splitter handles: a centred 1-unit line in the border colour; hover and drag fill the
     // whole handle.
     t.rule({"Splitter", "", 0, "handle"}, {.background = Color{0, 0, 0, 0},

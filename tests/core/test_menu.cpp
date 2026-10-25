@@ -974,3 +974,55 @@ TEST_CASE("the onX helpers connect and chain") {
     CHECK(nav == 1);
     CHECK(closed == 1);
 }
+
+namespace {
+
+void pointer(wb::Context& c, wb::Window& w, PointerAction a, wb::Vec2 p, int button) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, PointerType::Mouse, p, button});
+    c.update(0);
+}
+
+}  // namespace
+
+TEST_CASE("a right press that opens a context menu and is released over an item after moving activates it") {
+    Fixture f;
+    int cut = 0, copy = 0;
+    f.m.addAction("Cut", [&] { ++cut; });
+    f.m.addAction("Copy", [&] { ++copy; });
+    f.b.setContextMenu(&f.m);
+    f.ctx.update(0);
+    f.a.focus();
+    const wb::Vec2 p = f.b.bounds().center();
+    pointer(f.ctx, f.win, PointerAction::Down, p, 2);
+    REQUIRE(f.m.isOpen());
+    wb::MenuItem& copyItem = *itemsOf(f.m)[1];
+    pointer(f.ctx, f.win, PointerAction::Move, copyItem.bounds().center(), 2);
+    CHECK(copyItem.hasFocus());
+    pointer(f.ctx, f.win, PointerAction::Up, copyItem.bounds().center(), 2);
+    CHECK(copy == 1);
+    CHECK(cut == 0);
+    CHECK_FALSE(f.m.isOpen());
+    CHECK(f.b.hasFocus());  // the right press focused it; the menu returns focus there
+}
+
+TEST_CASE("a right click without moving leaves the context menu open") {
+    Fixture f;
+    int cut = 0;
+    f.m.addAction("Cut", [&] { ++cut; });
+    f.b.setContextMenu(&f.m);
+    f.ctx.update(0);
+    const wb::Vec2 p = f.b.bounds().center();
+    pointer(f.ctx, f.win, PointerAction::Down, p, 2);
+    REQUIRE(f.m.isOpen());
+    // The menu opens with its top-left at the pointer: the release lands on it.
+    REQUIRE(f.m.bounds().contains(p));
+    // Moving within kDragThreshold still counts as a click.
+    pointer(f.ctx, f.win, PointerAction::Move, {p.x + 2, p.y + 2}, 2);
+    pointer(f.ctx, f.win, PointerAction::Up, {p.x + 2, p.y + 2}, 2);
+    CHECK(f.m.isOpen());
+    CHECK(cut == 0);
+    // The item is then clicked as usual.
+    pointer(f.ctx, f.win, PointerAction::Down, itemsOf(f.m)[0]->bounds().center(), 0);
+    pointer(f.ctx, f.win, PointerAction::Up, itemsOf(f.m)[0]->bounds().center(), 0);
+    CHECK(cut == 1);
+}

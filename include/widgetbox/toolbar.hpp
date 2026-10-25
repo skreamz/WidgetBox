@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/command.hpp"
@@ -12,6 +13,7 @@
 
 namespace wb {
 
+class Menu;
 class Toolbar;
 
 // A toolbar button bound to a Command. typeName "ToolButton", Role::ToolButton, focusable.
@@ -85,27 +87,82 @@ private:
     std::string autoTooltip_;   // the tooltip last built from the command
 };
 
+// The button a Toolbar shows at the end of its line when its items do not all fit; it opens
+// the toolbar's overflow menu. Created only by the Toolbar. typeName "ToolbarOverflow",
+// Role::ToolButton, focusable, tooltip "More"; styled by the ToolButton rules' twins
+// ("ToolbarOverflow", base, hover, pressed, disabled). It draws a chevron (two arrowheads
+// pointing along the toolbar) in the foreground colour. A click, or Enter, Space, gamepad A or
+// Down (Right in a vertical toolbar) while it has focus, opens the menu (from the keyboard: on
+// its first item). It is reached by the toolbar's arrow keys and takes Tab only when no
+// ToolButton can.
+class ToolbarOverflow : public Widget {
+public:
+    // Only Toolbar can make one.
+    class Passkey {
+        Passkey() = default;
+        friend class Toolbar;
+    };
+    explicit ToolbarOverflow(Passkey);
+
+    // Widget::setTooltip, returning this type for fluent chains.
+    ToolbarOverflow& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+
+    Size measure(Size available) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    std::string_view typeName() const override { return "ToolbarOverflow"; }
+    Role role() const override { return Role::ToolButton; }
+
+protected:
+    void activate() override;
+    void paintContent(Painter& p) override;
+    bool skipsTab() const override;
+
+private:
+    // The Toolbar it is a direct child of, or null.
+    Toolbar* toolbar() const;
+};
+
 // A row (or column) of ToolButtons and any other widgets. typeName "Toolbar", Role::Toolbar.
 //
 // Layout: the visible children in order, each at its preferred size along the orientation and
-// stretched across the line, `spacing` apart (default 2), inside the style's padding. Items past
-// the end are clipped at the start of the trailing padding (they are neither drawn nor hit
-// there, nor outside the toolbar); setWrap(true) flows them onto further
-// rows (columns when vertical) instead, `spacing` apart. With wrap, the measured size needs a
-// finite available width (height when vertical) to wrap: in a Row, give the toolbar a preferred
-// width or a stretch.
+// stretched across the line, `spacing` apart (default 2), inside the style's padding.
+// setWrap(true) flows them onto further rows (columns when vertical) instead, `spacing` apart.
+// With wrap, the measured size needs a finite available width (height when vertical) to wrap:
+// in a Row, give the toolbar a preferred width or a stretch. The measured size is the size
+// that shows every item.
+//
+// Overflow: without wrap, when the items do not all fit, a ToolbarOverflow button (a square of
+// the line's cross size) appears at the end of the line, inside the padding, and the items
+// that do not fit entirely before it (with `spacing` between) are hidden: from the first one
+// that does not fit, every later item is arranged at an empty rect, so it is neither painted
+// nor hit and the arrow keys skip it (its visibleBounds() is empty; it stays visible()). The
+// button's Menu lists the hidden ToolButtons' commands in order (Menu::addCommand, so their
+// enabled, checked and label follow); other hidden widgets (separators, custom widgets) are not
+// listed. The button is created the first time it is needed, by the toolbar's afterLayout()
+// (never during arrange: the layout that finds the need hides the items, the next one, in the
+// same update, places the button), as the toolbar's last child, and kept last; it is hidden
+// while everything fits and with wrap. The menu is created on first open in the window's
+// overlay, refilled each time it opens (Menu::aboutToOpen), moved with the toolbar to another
+// window and removed with the toolbar. A hidden item holding focus hands it to the button (after
+// the layout). Children are clipped at the start of the trailing padding
+// (the button itself, in a toolbar too narrow for it).
 //
 // Keyboard: the toolbar is one Tab stop. Of its ToolButtons only the current one (the one
-// focused last, else the first enabled one) takes Tab; other focusable children stay Tab stops.
+// focused last, else the first enabled one) takes Tab, never a hidden one (with every
+// ToolButton hidden, the overflow button takes it); other focusable children stay Tab stops.
 // Left/Right (Up/Down when vertical), with no modifiers, bubbled to the toolbar move focus to
-// the previous or next focusable child, wrapping, and are used. Children clipped away entirely
-// (an empty visibleBounds()) are skipped, so until the overflow menu (Layer 2c) a fully clipped
-// button cannot be reached from the keyboard; a partly visible one can. With no other such
-// child, or when focus does not land on the target (a focus handler moved it on), the arrow is
-// not used (spatial navigation moves on).
+// the previous or next focusable child, wrapping, and are used. Children with an empty
+// visibleBounds() (hidden for lack of room, or clipped away) are skipped; the overflow button
+// is reached last. With no other such child, or when focus does not land on the target (a
+// focus handler moved it on), the arrow is not used (spatial navigation moves on).
 class Toolbar : public Widget {
 public:
     explicit Toolbar(Orientation o = Orientation::Horizontal) : orientation_(o) {}
+    ~Toolbar() override;
 
     // Appends a ToolButton bound to c.
     ToolButton& addCommand(Command& c);
@@ -118,6 +175,13 @@ public:
     bool wrap() const { return wrap_; }
     Orientation orientation() const { return orientation_; }
 
+    // The overflow button: null before it is first needed.
+    ToolbarOverflow* overflowButton() const { return overflow_; }
+    // The menu the overflow button opens (in the window's overlay): null before it first opens.
+    Menu* overflowMenu() const { return menu_; }
+    // The items hidden for lack of room, in order, as of the last layout.
+    std::vector<Widget*> overflowItems() const { return overflowItems_; }
+
     Size measure(Size available) override;
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
@@ -125,6 +189,9 @@ public:
     Role role() const override { return Role::Toolbar; }
 
 protected:
+    // Creates, shows, hides and moves last the overflow button (see Overflow).
+    void afterLayout() override;
+    void windowChanged(Window* old) override;
     bool clipsChildren() const override { return true; }
     // The bounds with the trailing padding along the orientation cut off, so a clipped item
     // does not draw over it. The other sides keep the padding for the items' focus rings.
@@ -132,17 +199,35 @@ protected:
 
 private:
     friend class ToolButton;
-    // The ToolButton that takes Tab: the current one when usable, else the first usable one.
-    const ToolButton* tabStop() const;
+    friend class ToolbarOverflow;
+    // The child that takes Tab: the current ToolButton when usable, else the first usable one
+    // (hidden ones are not), else the shown overflow button.
+    const Widget* tabStop() const;
     void makeCurrent(const ToolButton& b);
     struct Placed;
     // Lays the visible children out in lines within innerMain (wrapping only with wrap_).
     // `cross` is the available size across the lines (for measuring).
     void flow(float innerMain, float cross, std::vector<Placed>& out, std::vector<float>& lines);
 
+    // Whether w is one of the items hidden for lack of room.
+    bool hiddenForRoom(const Widget& w) const;
+    // Whether focus is in an item hidden for lack of room.
+    bool overflowFocusHidden() const;
+    // aboutToOpen: refills the menu with the hidden ToolButtons' commands.
+    void fillOverflowMenu();
+    // Opens the overflow menu next to the button (from the keyboard: on its first item),
+    // creating it on first use. A no-op while the button is not shown or outside a window.
+    void openOverflowMenu(bool fromKeyboard);
+
     Orientation orientation_;
     float spacing_ = 2;
     bool wrap_ = false;
+    ToolbarOverflow* overflow_ = nullptr;
+    ScopedConnection overflowGone_;
+    Menu* menu_ = nullptr;
+    ScopedConnection menuGone_, menuFill_;
+    std::vector<Widget*> overflowItems_;  // as of the last arrange
+    bool overflowNeeded_ = false;         // the last arrange hid items
 };
 
 }  // namespace wb

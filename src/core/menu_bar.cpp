@@ -243,7 +243,7 @@ MenuBarItem* MenuBar::stepFrom(const MenuBarItem* from, int step) const {
     return ts[static_cast<std::size_t>(((i + step) % n + n) % n)];
 }
 
-void MenuBar::openMenu(MenuBarItem& t, bool fromKeyboard) {
+void MenuBar::openMenu(MenuBarItem& t, bool fromKeyboard, const PointerEvent* press) {
     Menu* m = t.menu_;
     Window* win = window();
     Context* ctx = context();
@@ -263,6 +263,8 @@ void MenuBar::openMenu(MenuBarItem& t, bool fromKeyboard) {
     m->showBelow(t, fromKeyboard);
     if (!m->isOpen()) return;
     if (ret) m->setReturnFocus(*ret);
+    // A held press moves to the new menu before the old one hides (which would drop it).
+    if (press && cur && cur->menu_ && cur->menu_->isOpen()) m->takePressFrom(*cur->menu_, *press);
     // Focus is in the new menu now, so the old one closes without moving it.
     if (cur && cur != &t && cur->menu_ && cur->menu_->isOpen()) cur->menu_->close();
 }

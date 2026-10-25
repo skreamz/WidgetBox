@@ -171,6 +171,7 @@ private:
     friend class Widget;
     friend class Popup;
     friend class Dialog;
+    friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -282,6 +283,14 @@ private:
     void refreshHover();
     // Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
     bool transferCapture(Widget& to, const PointerEvent& e);
+    // Moves e's live capture to `to`, whichever widget holds it (transferCapture without the
+    // descendant rule): the old capturer gets PointerAction::Cancel, the release is no click.
+    // False, changing nothing, when e's pointer has no live capture.
+    bool moveCapture(Widget& to, const PointerEvent& e);
+    // Press-drag-release (Decisions): after a Down, when a Menu opened during it and the press
+    // is still captured outside that menu's chain, the capture moves to the chain's root Menu.
+    // `top` and `generation` are the topmost open popup and its open count before the Down.
+    void handPressToMenu(const PointerEvent& e, const Popup* top, std::uint64_t generation);
     // Whether e's pointer is currently captured by w itself (not dropped, not moved elsewhere).
     bool capturedBy(const Widget& w, const PointerEvent& e) const;
     void refreshPressed(Widget& w);

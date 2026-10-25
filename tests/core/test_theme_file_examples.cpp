@@ -134,7 +134,7 @@ const Triples kBuiltinTriples = {
     {"Popup", "", ""}, {"DropdownItem", "", ""}, {"Tooltip", "", ""}, {"Separator", "", ""},
     {"Menu", "", ""}, {"MenuItem", "", ""}, {"MenuItem", "", "check"}, {"MenuItem", "", "shortcut"},
     {"MenuItem", "", "arrow"}, {"MenuBar", "", ""}, {"MenuBarItem", "", ""},
-    {"Toolbar", "", ""}, {"ToolButton", "", ""}, {"Splitter", "", "handle"},
+    {"Toolbar", "", ""}, {"ToolButton", "", ""}, {"ToolbarOverflow", "", ""}, {"Splitter", "", "handle"},
     {"Dialog", "", ""}, {"Dialog", "", "card"}, {"Dialog", "", "title"},
     {"Toast", "", ""}, {"Toast", "", "accent"}, {"Toast", "", "close"}, {"Toast", "success", "accent"},
     {"Toast", "warning", "accent"}, {"Toast", "error", "accent"},

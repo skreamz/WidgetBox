@@ -206,9 +206,15 @@ void Window::refreshHover() {
 }
 
 bool Window::transferCapture(Widget& to, const PointerEvent& e) {
+    auto cap = findCapture({e.type, e.pointerId});
+    if (cap == captures_.end() || !cap->widget || !within(cap->widget, to)) return false;
+    return moveCapture(to, e);
+}
+
+bool Window::moveCapture(Widget& to, const PointerEvent& e) {
     const PointerKey key{e.type, e.pointerId};
     auto cap = findCapture(key);
-    if (cap == captures_.end() || !cap->widget || !within(cap->widget, to)) return false;
+    if (cap == captures_.end() || !cap->widget) return false;
     Context::DispatchGuard guard(*ctx_);  // the Cancel handler is user code
     Widget* old = std::exchange(cap->widget, &to);
     cap->primary = false;  // the gesture is no longer a click
@@ -222,6 +228,31 @@ bool Window::transferCapture(Widget& to, const PointerEvent& e) {
         old->handleEvent(cancel);  // the old capturer only: no bubbling
     }
     return true;
+}
+
+void Window::handPressToMenu(const PointerEvent& e, const Popup* top, std::uint64_t generation) {
+    // The topmost open Menu, when it opened (or opened again) during the Down.
+    Menu* opened = nullptr;
+    for (auto it = popups_.rbegin(); it != popups_.rend() && !opened; ++it) {
+        if (!(*it)->isOpen()) continue;
+        auto* m = dynamic_cast<Menu*>(*it);
+        if (!m) return;  // another popup is above every menu
+        opened = m;
+    }
+    if (!opened || (opened == top && opened->openGeneration_ == generation)) return;
+    Menu* root = opened;
+    for (Popup* o = opened->owner(); o; o = o->owner())
+        if (auto* m = dynamic_cast<Menu*>(o); m && m->isOpen()) root = m;
+    auto cap = findCapture({e.type, e.pointerId});
+    if (cap == captures_.end() || !cap->widget || ctx_->removalPending(*root)) return;
+    // A press already inside the chain (on one of its items) keeps its own capture.
+    for (const Widget* x = cap->widget; x; x = x->parent_)
+        if (auto* p = dynamic_cast<const Popup*>(x)) {
+            for (const Popup* o = p; o; o = o->owner_)
+                if (o == root) return;
+            break;
+        }
+    if (moveCapture(*root, e)) root->pressTaken(e);
 }
 
 bool Window::capturedBy(const Widget& w, const PointerEvent& e) const {
@@ -475,6 +506,11 @@ void Window::routePointer(const PointerEvent& in) {
             // active (Android Back), so a tap on any text field asks the platform again.
             if (wasActive && focused_ == target && target->acceptsTextInput()) reassertTextInput();
         }
+        // Press-drag-release: a menu this press opens takes its capture (handPressToMenu).
+        const Popup* topBefore = nullptr;
+        for (auto it = popups_.rbegin(); it != popups_.rend() && !topBefore; ++it)
+            if ((*it)->isOpen()) topBefore = *it;
+        const std::uint64_t generationBefore = topBefore ? topBefore->openGeneration_ : 0;
         Widget* const consumer = dispatchConsumer(target, e);
         // A press that may start a drag (a drag source's): judged at its Moves.
         if (e.button == 0) {
@@ -485,6 +521,7 @@ void Window::routePointer(const PointerEvent& in) {
         // a handler moved the target away or removed it).
         if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
             openContextMenu(*target, e.pos, false);
+        handPressToMenu(e, topBefore, generationBefore);
         return;
     }
     case PointerAction::Move: {

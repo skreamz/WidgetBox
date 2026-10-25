@@ -140,6 +140,14 @@ ToolButton:hover { background: alpha($primary, 20%) }
 ToolButton:pressed { background: mix($press-tint, $press-amount) }
 ToolButton:checked { background: alpha($primary, 20%); color: $primary }
 ToolButton:disabled { color: $text-muted }
+// The toolbar's overflow button looks like a ToolButton (no checked state).
+ToolbarOverflow {
+  background: transparent; color: $text; radius: $radius-sm; padding: $control-pad-y;
+  transition: $transition;
+}
+ToolbarOverflow:hover { background: alpha($primary, 20%) }
+ToolbarOverflow:pressed { background: mix($press-tint, $press-amount) }
+ToolbarOverflow:disabled { color: $text-muted }
 // Splitter handles: a centred 1-unit line; hover and drag fill the whole handle.
 Splitter::handle { background: transparent; border-color: $border; border-width: 1; transition: $transition }
 Splitter::handle:hover { background: alpha($primary, 40%) }

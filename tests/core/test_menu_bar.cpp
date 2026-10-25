@@ -967,3 +967,144 @@ TEST_CASE("showContextMenuAt outside the modal region opens nothing") {
     CHECK(host.showContextMenuAt(host.bounds().center()));
     CHECK(cm.isOpen());
 }
+
+namespace {
+
+void down(wb::Context& c, wb::Window& w, wb::Vec2 p, int button = 0) {
+    c.queueEvent(w.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, button});
+    c.update(0);
+}
+
+void up(wb::Context& c, wb::Window& w, wb::Vec2 p, int button = 0) {
+    c.queueEvent(w.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p, button});
+    c.update(0);
+}
+
+// File (Open, Save, a separator, Disabled), Edit (Undo); counts the triggers.
+struct PressFixture : Fixture {
+    wb::Menu& file;
+    wb::Menu& edit;
+    int opened = 0, saved = 0, disabled = 0, undone = 0;
+    PressFixture() : file(bar.addMenu("&File")), edit(bar.addMenu("&Edit")) {
+        file.addAction("Open", [this] { ++opened; });
+        file.addAction("Save", [this] { ++saved; });
+        file.addSeparator();
+        wb::Command& d = ctx.commands().add("dis", "Disabled");
+        d.onTriggered([this] { ++disabled; });
+        d.setEnabled(false);
+        file.addCommand(d);
+        edit.addAction("Undo", [this] { ++undone; });
+        ctx.update(0);
+        tf.focus();
+    }
+    wb::MenuItem& item(wb::Menu& m, std::size_t i) { return *itemsOf(m)[i]; }
+    wb::Separator& separator() {
+        for (auto& c : file.children().front()->children())
+            if (auto* s = dynamic_cast<wb::Separator*>(c.get())) return *s;
+        throw std::logic_error("no separator");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("pressing a title and releasing over an item activates it") {
+    PressFixture f;
+    auto t = f.titles();
+    down(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(f.file.isOpen());
+    CHECK(f.file.hasFocus());
+    wb::MenuItem& save = f.item(f.file, 1);
+    move(f.ctx, f.win, f.item(f.file, 0).bounds().center());
+    CHECK(f.item(f.file, 0).hasFocus());  // hovered while the button is held
+    move(f.ctx, f.win, save.bounds().center());
+    CHECK(save.hasFocus());
+    CHECK(f.saved == 0);
+    up(f.ctx, f.win, save.bounds().center());
+    CHECK(f.saved == 1);
+    CHECK(f.opened == 0);
+    CHECK_FALSE(f.file.isOpen());
+    CHECK_FALSE(checked(*t[0]));
+    CHECK(f.tf.hasFocus());
+    // The capture ended with the release: a later click works as usual.
+    click(f.ctx, f.win, t[0]->bounds().center());
+    CHECK(f.file.isOpen());
+    CHECK(f.saved == 1);
+}
+
+TEST_CASE("releasing over the title keeps the menu open") {
+    PressFixture f;
+    auto t = f.titles();
+    down(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(f.file.isOpen());
+    // Into the menu and back to the title.
+    move(f.ctx, f.win, f.item(f.file, 1).bounds().center());
+    move(f.ctx, f.win, t[0]->bounds().center());
+    up(f.ctx, f.win, t[0]->bounds().center());
+    CHECK(f.file.isOpen());
+    CHECK(f.saved == 0);
+    // A plain click on a title leaves it open too; the next click closes it.
+    click(f.ctx, f.win, t[0]->bounds().center());
+    CHECK_FALSE(f.file.isOpen());
+    click(f.ctx, f.win, t[0]->bounds().center());
+    CHECK(f.file.isOpen());
+    // Released outside the chain: still open, and the next press there dismisses as usual.
+    REQUIRE_FALSE(f.file.bounds().contains({390, 290}));
+    key(f.ctx, f.win, wb::Key::Escape);
+    down(f.ctx, f.win, t[0]->bounds().center());
+    move(f.ctx, f.win, {390, 290});
+    up(f.ctx, f.win, {390, 290});
+    CHECK(f.file.isOpen());
+    click(f.ctx, f.win, {390, 290});
+    CHECK_FALSE(f.file.isOpen());
+    CHECK(f.saved == 0);
+}
+
+TEST_CASE("a press-drag onto another title switches menus") {
+    PressFixture f;
+    auto t = f.titles();
+    down(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(f.file.isOpen());
+    move(f.ctx, f.win, t[1]->bounds().center());
+    CHECK(f.edit.isOpen());
+    CHECK_FALSE(f.file.isOpen());
+    CHECK(checked(*t[1]));
+    // Still pressed: the release over Undo activates it.
+    wb::MenuItem& undo = f.item(f.edit, 0);
+    move(f.ctx, f.win, undo.bounds().center());
+    CHECK(undo.hasFocus());
+    up(f.ctx, f.win, undo.bounds().center());
+    CHECK(f.undone == 1);
+    CHECK_FALSE(f.edit.isOpen());
+    CHECK(f.tf.hasFocus());
+    // Back and forth, then released on a title: the last menu stays open.
+    down(f.ctx, f.win, t[1]->bounds().center());
+    move(f.ctx, f.win, t[0]->bounds().center());
+    move(f.ctx, f.win, t[1]->bounds().center());
+    up(f.ctx, f.win, t[1]->bounds().center());
+    CHECK(f.edit.isOpen());
+    CHECK_FALSE(f.file.isOpen());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.tf.hasFocus());
+}
+
+TEST_CASE("releasing over a disabled item or a separator triggers nothing and keeps the menu open") {
+    PressFixture f;
+    auto t = f.titles();
+    wb::MenuItem& dis = f.item(f.file, 2);
+    REQUIRE_FALSE(dis.enabled());
+    down(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(f.file.isOpen());
+    move(f.ctx, f.win, dis.bounds().center());
+    up(f.ctx, f.win, dis.bounds().center());
+    CHECK(f.file.isOpen());
+    CHECK(f.disabled == 0);
+    key(f.ctx, f.win, wb::Key::Escape);
+    REQUIRE_FALSE(f.file.isOpen());
+    down(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(f.file.isOpen());
+    const wb::Vec2 sep = f.separator().bounds().center();
+    move(f.ctx, f.win, sep);
+    up(f.ctx, f.win, sep);
+    CHECK(f.file.isOpen());
+    CHECK(f.saved + f.opened + f.disabled == 0);
+}
