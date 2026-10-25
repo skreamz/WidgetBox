@@ -14,8 +14,10 @@ wb_set_warnings(widgetbox_theme_switcher)
 target_compile_definitions(widgetbox_theme_switcher PRIVATE
   WB_THEME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/theme_switcher/themes")
 
-# The Layer 2a editor chrome (menu bar, context menu, toolbar, splitters, dialog, toasts, undo)
-# at the editor density.
+# The Layer 2a editor chrome (menu bar, context menu, toolbar with its overflow menu, dialog,
+# toasts, undo) around a Layer 2c-1 DockSpace of Unity's default panels (tabs, splits, drag to
+# dock, floating frames, maximise, a Window menu, saved and restored layouts), at the editor
+# density.
 add_executable(widgetbox_editor_shell editor_shell/main.cpp)
 target_link_libraries(widgetbox_editor_shell PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_editor_shell)

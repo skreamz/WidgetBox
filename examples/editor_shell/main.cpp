@@ -1,52 +1,81 @@
-// Editor shell: the Layer 2a editor chrome in one window, at the editor density
-// (themes::editorDark()).
+// Editor shell: the Layer 2a editor chrome around a Layer 2c-1 dock space in one window, at the
+// editor density (themes::editorDark()).
 //
-// - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V; F10 enters the bar): File (New, Open, Save
-//   on Primary+S, a Recent submenu, Quit), Edit (Undo and Redo, bound to an UndoStack) and View
-//   (a checkable Show Toolbar and a radio group of four themes).
-// - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state.
-// - A horizontal splitter of three panels (the side panels keep their width, the centre one
-//   stretches), the centre one holding a text field (with a context menu) above a vertical
-//   splitter. The text field does not consume Alt+V, so the View menu's mnemonic works with it
-//   focused (not in Apple modifier mode, where menu mnemonics are off). Whether the platform
-//   also types the "v" into the field is unchecked for SDL3 on Linux (see the "From Layer 2a"
-//   section of docs/superpowers/notes/2026-10-21-layer1a-followups.md).
+// - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open,
+//   Save on Primary+S, a Recent submenu, Quit), Edit (Undo and Redo, bound to an UndoStack), View
+//   (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout and a radio group of four
+//   themes) and Window (a checkable item per panel: checked shows it, unchecked closes it).
+// - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
+//   sits in a narrow panel, so the commands that do not fit go to its overflow menu (the chevron
+//   at its end, also reached with the arrow keys).
+// - A DockSpace with Unity's default panels: Hierarchy (a TreeView) on the left, Scene and Game
+//   tabbed in the centre, Project and Console tabbed below them, Inspector on the right.
+//   Hierarchy and Inspector can be closed from their tabs (or the Window menu), Scene cannot.
+//   Drag a tab onto a stack (its tab bar, its centre or one of its sides, or the markers) to
+//   re-dock it, off every target to float it in a frame (drag the frame by its empty tab strip,
+//   resize it by its edges), double-click a tab to maximise it, right-click a tab for its menu.
+// - The Inspector holds a text field (with a context menu). The text field does not consume
+//   Alt+V, so the View menu's mnemonic works with it focused (not in Apple modifier mode, where
+//   menu mnemonics are off). Whether the platform also types the "v" into the field is unchecked
+//   for SDL3 on Linux (see the "From Layer 2a" section of
+//   docs/superpowers/notes/2026-10-21-layer1a-followups.md).
 // - Save posts a success toast; Quit asks for confirmation in a modal dialog (showMessage).
+// - Save Layout writes DockSpace::saveLayout()'s text to layout.wbdock in
+//   SDL_GetPrefPath("WidgetBox", "editor_shell"); Load Layout restores it from there; Reset Layout
+//   restores the layout the example started with.
 //
-// New adds a document to the left panel's list through the undo stack, so Undo and Redo (from
-// the menu, the toolbar or Primary+Z / Primary+Shift+Z while the text field is not focused; the
-// text field has its own undo) take it away and bring it back.
+// New adds an object to the Hierarchy through the undo stack, so Undo and Redo (from the menu,
+// the toolbar or Primary+Z / Primary+Shift+Z while the text field is not focused; the text field
+// has its own undo) take it away and bring it back.
+#include <cstddef>
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_stdinc.h>
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/command.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
+#include <widgetbox/dock.hpp>
 #include <widgetbox/event.hpp>
 #include <widgetbox/geometry.hpp>
+#include <widgetbox/item_model.hpp>
 #include <widgetbox/menu.hpp>
 #include <widgetbox/splitter.hpp>
+#include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/toast.hpp>
 #include <widgetbox/toolbar.hpp>
+#include <widgetbox/tree_view.hpp>
 #include <widgetbox/undo.hpp>
 #include <widgetbox/widgets.hpp>
 
 namespace {
 
-std::string sizesText(const wb::Splitter& s) {
-    std::string out;
-    for (float v : s.sizes()) {
-        if (!out.empty()) out += " | ";
-        out += std::to_string(static_cast<int>(v));
-    }
-    return out;
+// Where Save Layout and Load Layout keep the layout (empty when SDL has no pref path).
+std::string layoutPath() {
+    char* dir = SDL_GetPrefPath("WidgetBox", "editor_shell");
+    if (!dir) return {};
+    std::string path = std::string(dir) + "layout.wbdock";
+    SDL_free(dir);
+    return path;
+}
+
+std::optional<std::string> loadText(const std::string& path) {
+    std::size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (!data) return std::nullopt;
+    std::string text(static_cast<const char*>(data), size);
+    SDL_free(data);
+    return text;
 }
 
 }  // namespace
@@ -54,6 +83,8 @@ std::string sizesText(const wb::Splitter& s) {
 int main() try {
     // Outlives the App: the Undo and Redo commands' handlers reach it until the Context goes.
     wb::UndoStack history;
+    const char* smokeEnv = SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS");
+    const bool smoke = smokeEnv && *smokeEnv;
 
     wb::App app{"Editor shell", {1100, 720}};
     wb::Context& ctx = app.context();
@@ -71,6 +102,9 @@ int main() try {
     wb::Command& redoCmd = reg.add("edit.redo", "&Redo", key("Primary+Shift+Z"));
     wb::Command& toolbarCmd = reg.add("view.toolbar", "Show &Toolbar");
     toolbarCmd.setCheckable(true).setChecked(true);
+    wb::Command& saveLayoutCmd = reg.add("view.layout.save", "Sa&ve Layout");
+    wb::Command& loadLayoutCmd = reg.add("view.layout.load", "&Load Layout");
+    wb::Command& resetLayoutCmd = reg.add("view.layout.reset", "&Reset Layout");
 
     struct ThemeChoice {
         const char* id;
@@ -79,7 +113,7 @@ int main() try {
     };
     const ThemeChoice choices[] = {
         {"view.theme.dark", "&Dark", wb::themes::dark},
-        {"view.theme.light", "&Light", wb::themes::light},
+        {"view.theme.light", "Lig&ht", wb::themes::light},
         {"view.theme.editor-dark", "&Editor Dark", wb::themes::editorDark},
         {"view.theme.editor-light", "Ed&itor Light", wb::themes::editorLight},
     };
@@ -94,7 +128,7 @@ int main() try {
 
     const wb::UndoBinding undoBinding = wb::bindUndoCommands(history, undoCmd, redoCmd);
 
-    // The page: menu bar, toolbar, the splitters, a status line.
+    // The page: menu bar, the toolbar row, the dock space, a status line.
     auto& page = win.root().add<wb::Column>();
 
     auto& bar = page.add<wb::MenuBar>();
@@ -111,61 +145,156 @@ int main() try {
     wb::Menu& viewMenu = bar.addMenu("&View");
     viewMenu.addCommand(toolbarCmd);
     viewMenu.addSeparator();
+    viewMenu.addCommand(saveLayoutCmd);
+    viewMenu.addCommand(loadLayoutCmd);
+    viewMenu.addCommand(resetLayoutCmd);
+    viewMenu.addSeparator();
     for (wb::Command* c : themeCmds) viewMenu.addCommand(*c);
+    wb::Menu& windowMenu = bar.addMenu("&Window");
 
-    auto& toolbar = page.add<wb::Toolbar>();
+    // The toolbar in a narrow panel: what does not fit goes to its overflow menu.
+    auto& toolRow = page.add<wb::Row>();
+    auto& toolHost = toolRow.add<wb::Panel>();
+    toolHost.layout().preferred.w = 190;
+    toolHost.layout().maxSize.w = 190;
+    auto& toolbar = toolHost.add<wb::Toolbar>();
     toolbar.addCommand(newCmd);
     toolbar.addCommand(openCmd);
     wb::ToolButton& saveButton = toolbar.addCommand(saveCmd);
     toolbar.addSeparator();
     toolbar.addCommand(undoCmd);
     toolbar.addCommand(redoCmd);
-    toolbarCmd.onTriggered([&toolbar, &toolbarCmd] { toolbar.setVisible(toolbarCmd.checked()); });
+    toolbarCmd.onTriggered([&toolHost, &toolbarCmd] { toolHost.setVisible(toolbarCmd.checked()); });
 
-    // Left panel, centre panel, right panel: the side panels keep their width as the window
-    // resizes, the centre one (stretch 1) takes the change.
-    auto& split = page.add<wb::Splitter>(wb::Orientation::Horizontal);
-    split.layout().stretch = 1;
+    // The dock space and Unity's default panels.
+    auto& space = page.add<wb::DockSpace>();
+    space.layout().stretch = 1;
 
-    auto& left = split.add<wb::Panel>();
-    left.layout().preferred.w = 200;
-    left.layout().minSize.w = 120;
-    left.setSpacing(4);
-    left.add<wb::Label>("Documents");
-    auto& docList = left.add<wb::Label>("(none)");
-    docList.setWrap(true);
+    wb::DockPanel& scene = space.addPanel("scene", "Scene");
+    scene.setClosable(false);
+    auto& sceneView = scene.add<wb::Panel>();
+    sceneView.setTag("frame");
+    sceneView.layout().stretch = 1;
+    sceneView.add<wb::Label>("Scene view");
 
-    auto& centre = split.add<wb::Panel>();
-    centre.layout().stretch = 1;
-    centre.layout().minSize.w = 200;
-    centre.setSpacing(6);
-    centre.add<wb::Label>("Editor (right-click the field for its context menu)");
-    auto& field = centre.add<wb::TextField>();
-    field.setPlaceholder("Type here; Alt+V opens the View menu (not on Apple)");
+    wb::DockPanel& game = space.addPanel("game", "Game", {"scene", wb::DockSide::Center});
+    auto& gameView = game.add<wb::Panel>();
+    gameView.setTag("frame");
+    gameView.layout().stretch = 1;
+    gameView.add<wb::Label>("Game view");
 
-    auto& inner = centre.add<wb::Splitter>(wb::Orientation::Vertical);
-    inner.layout().stretch = 1;
-    auto& canvas = inner.add<wb::Panel>();
-    canvas.setTag("frame");
-    canvas.layout().stretch = 1;
-    canvas.add<wb::Label>("Viewport");
-    auto& output = inner.add<wb::Panel>();
-    output.setTag("frame");
-    output.layout().preferred.h = 120;
-    output.layout().minSize.h = 40;
-    output.add<wb::Label>("Output");
+    wb::DockPanel& hierarchy = space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
+    hierarchy.layout().minSize.w = 120;
+    auto store = std::make_shared<wb::TreeStore>();
+    const wb::ItemKey sceneRoot = store->add(wb::kRootItem, "SampleScene");
+    store->add(sceneRoot, "Main Camera");
+    store->add(sceneRoot, "Directional Light");
+    const wb::ItemKey player = store->add(sceneRoot, "Player");
+    store->add(player, "Model");
+    store->add(player, "Weapon");
+    auto& tree = hierarchy.add<wb::TreeView>();
+    tree.setModel(store);
+    tree.layout().stretch = 1;
+    tree.expand(sceneRoot);
 
-    auto& right = split.add<wb::Panel>();
-    right.layout().preferred.w = 220;
-    right.layout().minSize.w = 120;
-    right.setSpacing(4);
-    right.add<wb::Label>("Inspector");
-    auto& sizes = right.add<wb::Label>("");
-    sizes.setWrap(true);
-    split.sizesChanged.connect([&sizes, &split] { sizes.setText("Panes: " + sizesText(split)); });
+    wb::DockPanel& inspector = space.addPanel("inspector", "Inspector", {"", wb::DockSide::Right, 0.25f});
+    inspector.layout().minSize.w = 140;
+    auto& inspectorBody = inspector.add<wb::Column>();
+    inspectorBody.setSpacing(6).setPadding({6, 6, 6, 6});
+    inspectorBody.add<wb::Label>("Name (right-click for its context menu)");
+    auto& field = inspectorBody.add<wb::TextField>();
+    field.setPlaceholder("Alt+V opens the View menu (not on Apple)");
+    auto& layoutInfo = inspectorBody.add<wb::Label>("");
+    layoutInfo.setWrap(true);
+
+    wb::DockPanel& project = space.addPanel("project", "Project", {"scene", wb::DockSide::Bottom, 0.3f});
+    project.add<wb::Label>("Assets");
+
+    wb::DockPanel& console = space.addPanel("console", "Console", {"project", wb::DockSide::Center});
+    auto& log = console.add<wb::Label>("Ready");
+    log.setWrap(true);
+    scene.activate();
 
     auto& status = page.add<wb::Label>("Ready");
     status.setTag("muted");
+    auto say = [&status, &log](const std::string& text) {
+        status.setText(text);
+        log.setText(text);
+    };
+
+    // The Window menu: a checkable item per panel. Scene cannot be closed.
+    struct PanelCommand {
+        wb::DockPanel* panel;
+        wb::Command* cmd;
+    };
+    std::vector<PanelCommand> panelCmds;
+    for (wb::DockPanel* p : space.panels()) {
+        wb::Command& cmd = reg.add("window." + p->id(), p->title());
+        cmd.setCheckable(true).setChecked(true).setEnabled(p->closable());
+        windowMenu.addCommand(cmd);
+        panelCmds.push_back({p, &cmd});
+    }
+    auto syncWindowMenu = [&panelCmds] {
+        for (const PanelCommand& pc : panelCmds) {
+            pc.cmd->setChecked(pc.panel->isOpen());
+            pc.cmd->setEnabled(pc.panel->closable() || !pc.panel->isOpen());
+        }
+    };
+    for (const PanelCommand& pc : panelCmds) {
+        wb::DockPanel* p = pc.panel;
+        pc.cmd->onTriggered([&space, &syncWindowMenu, p, cmd = pc.cmd] {
+            if (cmd->checked())
+                space.showPanel(*p);
+            else
+                space.closePanel(*p);
+            syncWindowMenu();
+        });
+        p->onClosed(syncWindowMenu).onOpened(syncWindowMenu);
+    }
+    space.onLayoutChanged([&] {
+        syncWindowMenu();
+        layoutInfo.setText("Layout: " + std::to_string(space.frames().size()) + " floating frame(s)" +
+                           (space.maximized() ? ", " + space.maximized()->title() + " maximised" : ""));
+    });
+
+    // Layouts: the starting one (Reset), and the saved text (a file, or in memory for the smoke
+    // run, which must not write the user's preferences).
+    const std::string defaultLayout = space.saveLayout();
+    std::string savedLayout;
+    saveLayoutCmd.onTriggered([&] {
+        savedLayout = space.saveLayout();
+        if (smoke) return;
+        const std::string path = layoutPath();
+        if (!path.empty() && SDL_SaveFile(path.c_str(), savedLayout.data(), savedLayout.size()))
+            wb::notify(win, "Layout saved to " + path + ".", {.kind = wb::ToastKind::Success});
+        else
+            wb::notify(win, "The layout could not be saved.", {.kind = wb::ToastKind::Error});
+    });
+    loadLayoutCmd.onTriggered([&] {
+        std::optional<std::string> text;
+        if (smoke) {
+            if (!savedLayout.empty()) text = savedLayout;
+        } else if (const std::string path = layoutPath(); !path.empty()) {
+            text = loadText(path);
+        }
+        if (!text) {
+            wb::notify(win, "No saved layout.", {.kind = wb::ToastKind::Info});
+            return;
+        }
+        std::vector<wb::DockParseError> errors;
+        if (space.restoreLayout(*text, &errors)) {
+            say("Layout loaded");
+        } else {
+            const std::string first = errors.empty() ? std::string("unreadable")
+                                                     : "line " + std::to_string(errors.front().line) + ": " +
+                                                           errors.front().message;
+            wb::notify(win, "The saved layout was refused (" + first + ").", {.kind = wb::ToastKind::Error});
+        }
+    });
+    resetLayoutCmd.onTriggered([&] {
+        space.restoreLayout(defaultLayout);
+        say("Layout reset");
+    });
 
     // The text field's context menu (right click, the Menu key or Shift+F10 on it).
     auto& fieldMenu = win.overlay().add<wb::Menu>();
@@ -176,21 +305,19 @@ int main() try {
     fieldMenu.addCommand(redoCmd);
     field.setContextMenu(&fieldMenu);
 
-    // Documents: New pushes onto the undo stack.
-    std::vector<std::string> docs;
-    auto showDocs = [&docList, &docs] {
-        std::string text;
-        for (const std::string& d : docs) text += (text.empty() ? "" : "\n") + d;
-        docList.setText(text.empty() ? "(none)" : text);
-    };
-    int nextDoc = 1;
+    // Objects: New adds one to the Hierarchy through the undo stack.
+    std::vector<wb::ItemKey> objects;
+    int nextObject = 1;
     newCmd.onTriggered([&] {
-        std::string name = "Untitled " + std::to_string(nextDoc++);
+        std::string name = "GameObject " + std::to_string(nextObject++);
         history.push(
             "New " + name,
-            [&docs, &showDocs, name] { docs.push_back(name); showDocs(); },
-            [&docs, &showDocs] { docs.pop_back(); showDocs(); });
-        status.setText("Created " + name);
+            [&objects, store, sceneRoot, name] { objects.push_back(store->add(sceneRoot, name)); },
+            [&objects, store] {
+                store->remove(objects.back());
+                objects.pop_back();
+            });
+        say("Created " + name);
     });
     openCmd.onTriggered([&win] {
         wb::notify(win, "Open is not part of this example.", {.kind = wb::ToastKind::Info});
@@ -199,9 +326,9 @@ int main() try {
         recent.addAction(name, [&win, file = std::string(name)] {
             wb::notify(win, "Opened " + file + " (pretend).", {.kind = wb::ToastKind::Info});
         });
-    saveCmd.onTriggered([&win, &history, &status] {
+    saveCmd.onTriggered([&win, &history, &say] {
         history.setClean();
-        status.setText("Saved");
+        say("Saved");
         wb::notify(win, "Saved.", {.kind = wb::ToastKind::Success});
     });
     quitCmd.onTriggered([&app, &win] {
@@ -214,21 +341,27 @@ int main() try {
 
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless
     // frames, through queued input events where the wiring matters: Alt+V with the text field
-    // focused, a right press on the field, a drag of the first splitter handle and a click on the
-    // Save tool button. Then New twice, Undo, Redo, the toolbar toggle and a theme through the
-    // commands, and Quit (the confirmation dialog stays open for the frames). A failed check
-    // returns 1.
-    if (const char* smoke = SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS"); smoke && *smoke) {
+    // focused, a right press on the field, a drag of a dock splitter handle and a click on the
+    // Save tool button; then New twice, Undo, Redo, the toolbar toggle and a theme through the
+    // commands. Then docking by real input: Console's tab onto the Scene stack's centre,
+    // Inspector onto the Project stack's left zone, Game floated over the menu bar, its frame
+    // moved by its strip and Game docked back onto the Scene stack's bar, a tab double-clicked
+    // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; the
+    // toolbar's overflow menu from the keyboard. Last Quit (the confirmation dialog stays open
+    // for the frames). A failed check returns 1.
+    if (smoke) {
         bool ok = true;
         auto check = [&ok](bool pass, const char* what) {
             if (!pass) std::fprintf(stderr, "editor_shell smoke: %s\n", what);
             ok = ok && pass;
         };
-        // Queued positions are platform logical units: layout units times the UI zoom.
-        auto pointer = [&](wb::PointerAction a, wb::Vec2 p, int button) {
-            ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Mouse,
-                                                     {p.x * ctx.userScale(), p.y * ctx.userScale()},
-                                                     button});
+        // Queued positions are platform logical units: layout units times the UI zoom. A Down
+        // counts as a single click unless `clicks` says otherwise (the queued events share one
+        // instant, so the window would count nearby presses as double clicks).
+        auto pointer = [&](wb::PointerAction a, wb::Vec2 p, int button, int clicks = 0) {
+            wb::PointerEvent e{a, wb::PointerType::Mouse, {p.x * ctx.userScale(), p.y * ctx.userScale()}, button};
+            e.clicks = a == wb::PointerAction::Down ? (clicks > 0 ? clicks : 1) : 0;
+            ctx.queueEvent(win.id(), e);
             ctx.update(0);
         };
         auto press = [&](wb::Vec2 p, int button) {
@@ -240,9 +373,35 @@ int main() try {
             ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, m});
             ctx.update(0);
         };
-        auto centreOf = [](const wb::Widget& w) {
-            const wb::Rect b = w.bounds();
-            return wb::Vec2{b.x + b.w / 2, b.y + b.h / 2};
+        auto centre = [](wb::Rect b) { return wb::Vec2{b.x + b.w / 2, b.y + b.h / 2}; };
+        auto centreOf = [&centre](const wb::Widget& w) { return centre(w.bounds()); };
+        auto stackOf = [](const wb::DockPanel& p) { return dynamic_cast<wb::DockStack*>(p.parent()); };
+        // A stack's content: its bounds below its tab bar.
+        auto content = [](const wb::DockStack& s) {
+            const wb::Rect b = s.bounds();
+            const wb::Rect tb = s.bar().bounds();
+            const float top = tb.y + tb.h;
+            return wb::Rect{b.x, top, b.w, b.y + b.h - top};
+        };
+        // A point on the empty part of a stack's tab strip (after its last tab).
+        auto stripSpot = [](const wb::DockStack& s) {
+            const wb::Rect strip = s.bar().stripRect();
+            const wb::Rect last = s.bar().tabRect(s.bar().count() - 1);
+            const float right = last.x + last.w;
+            return wb::Vec2{right + (strip.x + strip.w - right) / 2, strip.y + strip.h / 2};
+        };
+        // Presses p's tab and drags it 40 below its bar: a dock drag starts.
+        auto startTabDrag = [&](const wb::DockPanel& p) {
+            wb::DockStack* s = stackOf(p);
+            if (!s) return false;
+            const wb::Vec2 c = centre(s->bar().tabRect(s->indexOfPage(p)));
+            pointer(wb::PointerAction::Down, c, 0);
+            pointer(wb::PointerAction::Move, {c.x, c.y + 40}, 0);
+            return ctx.dragActive();
+        };
+        auto dropAt = [&](wb::Vec2 p) {
+            pointer(wb::PointerAction::Move, p, 0);
+            pointer(wb::PointerAction::Up, p, 0);
         };
         ctx.update(0);
 
@@ -263,31 +422,40 @@ int main() try {
         sendKey(wb::Key::Escape, {});
         check(!fieldMenu.isOpen(), "Escape did not close the context menu");
 
-        // Dragging the first handle 40 to the right widens the left pane.
-        const float before = split.sizes().at(0);
-        const wb::Rect lb = left.bounds();
-        const wb::Vec2 handle{lb.x + lb.w + split.handleThickness() / 2, lb.y + lb.h / 2};
-        pointer(wb::PointerAction::Down, handle, 0);
-        pointer(wb::PointerAction::Move, {handle.x + 40, handle.y}, 0);
-        pointer(wb::PointerAction::Up, {handle.x + 40, handle.y}, 0);
-        check(split.sizes().at(0) > before + 30, "dragging the splitter handle did not resize the panes");
+        // Dragging the dock splitter handle right of the Hierarchy 40 to the right widens it,
+        // and the layout's weights follow.
+        if (wb::DockStack* hs = stackOf(hierarchy); hs && dynamic_cast<wb::Splitter*>(hs->parent())) {
+            auto& split = static_cast<wb::Splitter&>(*hs->parent());
+            const std::string weightsBefore = space.saveLayout();
+            const wb::Rect hb = hs->bounds();
+            const float before = hb.w;
+            const wb::Vec2 handle{hb.x + hb.w + split.handleThickness() / 2, hb.y + hb.h / 2};
+            pointer(wb::PointerAction::Down, handle, 0);
+            pointer(wb::PointerAction::Move, {handle.x + 40, handle.y}, 0);
+            pointer(wb::PointerAction::Up, {handle.x + 40, handle.y}, 0);
+            ctx.update(0);
+            check(hs->bounds().w > before + 30, "dragging the dock splitter handle did not resize the panes");
+            check(space.saveLayout() != weightsBefore, "dragging the dock splitter handle did not change the weights");
+        } else {
+            check(false, "the Hierarchy is not in a dock splitter");
+        }
 
         // Commands: New twice, Undo, Redo.
         newCmd.trigger();
         newCmd.trigger();
         undoCmd.trigger();
-        check(docs.size() == 1, "Undo did not remove the second document");
+        check(objects.size() == 1 && store->childCount(sceneRoot) == 4, "Undo did not remove the second object");
         redoCmd.trigger();
-        check(docs.size() == 2 && undoCmd.enabled() && !redoCmd.enabled(),
-              "Redo did not restore the document");
+        check(objects.size() == 2 && undoCmd.enabled() && !redoCmd.enabled(), "Redo did not restore the object");
 
         // A click on the Save tool button saves (a toast) and marks the history clean.
         ctx.update(0);
+        check(!saveButton.visibleBounds().empty(), "the Save tool button does not fit its narrow panel");
         press(centreOf(saveButton), 0);
         check(history.isClean(), "clicking the Save tool button did not save");
 
         toolbarCmd.trigger();
-        check(!toolbar.visible(), "Show Toolbar did not hide the toolbar");
+        check(!toolHost.visible(), "Show Toolbar did not hide the toolbar");
         toolbarCmd.trigger();
         wb::Command* light = reg.find("view.theme.light");
         wb::Command* editorDark = reg.find("view.theme.editor-dark");
@@ -299,6 +467,155 @@ int main() try {
             check(!light->checked() && &ctx.theme() == wb::themes::editorDark().get(),
                   "the theme radio group did not switch back to Editor Dark");
         }
+        ctx.update(0);
+
+        // Console's tab onto the Scene stack's centre (off its markers): tabbed there.
+        if (wb::DockStack* ss = stackOf(scene); ss && startTabDrag(console)) {
+            const wb::Vec2 c = centre(content(*ss));
+            dropAt({c.x + 30, c.y + 30});
+            check(stackOf(console) == stackOf(scene) && stackOf(scene)->currentPanel() == &console,
+                  "dropping Console on the Scene stack's centre did not tab it there");
+        } else {
+            check(false, "dragging Console's tab did not start a dock drag");
+        }
+        ctx.update(0);
+
+        // Inspector onto the Project stack's left zone: split beside it.
+        if (wb::DockStack* ps = stackOf(project); ps && startTabDrag(inspector)) {
+            const wb::Rect c = content(*ps);
+            dropAt({c.x + c.w * 0.1f, c.y + c.h * 0.6f});
+            ctx.update(0);
+            wb::DockStack* is = stackOf(inspector);
+            ps = stackOf(project);
+            check(is && ps && is != ps && is->parent() == ps->parent() &&
+                      is->bounds().x + is->bounds().w <= ps->bounds().x + 1,
+                  "dropping Inspector on the Project stack's left zone did not split it there");
+        } else {
+            check(false, "dragging Inspector's tab did not start a dock drag");
+        }
+        ctx.update(0);
+
+        // Game out over the menu bar: no target there, so it floats in a frame.
+        if (startTabDrag(game)) {
+            dropAt(centreOf(bar));
+            ctx.update(0);
+            check(game.isFloating() && space.frames().size() == 1, "dropping Game over the menu bar did not float it");
+        } else {
+            check(false, "dragging Game's tab did not start a dock drag");
+        }
+        ctx.update(0);
+
+        // The frame's empty tab strip moves it.
+        if (space.frames().size() == 1 && stackOf(game)) {
+            wb::DockFrame& frame = *space.frames().front();
+            const wb::Rect before = frame.frameRect();
+            const wb::Vec2 grab = stripSpot(*stackOf(game));
+            pointer(wb::PointerAction::Down, grab, 0);
+            pointer(wb::PointerAction::Move, {grab.x + 40, grab.y + 60}, 0);
+            pointer(wb::PointerAction::Move, {grab.x + 80, grab.y + 200}, 0);
+            pointer(wb::PointerAction::Up, {grab.x + 80, grab.y + 200}, 0);
+            ctx.update(0);
+            const wb::Rect after = frame.frameRect();
+            check(space.frames().size() == 1 && after.x == before.x + 80 && after.y == before.y + 200,
+                  "dragging the frame's strip did not move it");
+        }
+        ctx.update(0);
+
+        // Game's tab back onto the Scene stack's bar: docked there, the frame gone.
+        if (wb::DockStack* ss = stackOf(scene); ss && game.isFloating() && startTabDrag(game)) {
+            const wb::Vec2 target = stripSpot(*ss);
+            const wb::Rect fr = space.frames().empty() ? wb::Rect{} : space.frames().front()->frameRect();
+            check(!fr.contains(target), "the frame covers the Scene stack's tab bar");
+            dropAt(target);
+            ctx.update(0);
+            check(stackOf(game) == stackOf(scene) && !game.isFloating() && space.frames().empty(),
+                  "dropping Game on the Scene stack's bar did not dock it back");
+        } else {
+            check(false, "dragging Game's tab out of its frame did not start a dock drag");
+        }
+        ctx.update(0);
+
+        // A double click on a tab maximises its panel; another restores the layout.
+        if (wb::DockStack* ss = stackOf(scene)) {
+            const wb::Vec2 tab = centre(ss->bar().tabRect(ss->indexOfPage(scene)));
+            pointer(wb::PointerAction::Down, tab, 0, 1);
+            pointer(wb::PointerAction::Up, tab, 0);
+            pointer(wb::PointerAction::Down, tab, 0, 2);
+            pointer(wb::PointerAction::Up, tab, 0);
+            ctx.update(0);
+            check(space.maximized() == &scene && !stackOf(hierarchy), "a double click on the Scene tab did not maximise it");
+        }
+        if (wb::DockStack* ss = stackOf(scene)) {
+            const wb::Vec2 tab = centre(ss->bar().tabRect(ss->indexOfPage(scene)));
+            pointer(wb::PointerAction::Down, tab, 0, 1);
+            pointer(wb::PointerAction::Up, tab, 0);
+            pointer(wb::PointerAction::Down, tab, 0, 2);
+            pointer(wb::PointerAction::Up, tab, 0);
+            ctx.update(0);
+            check(space.maximized() == nullptr && stackOf(hierarchy) != nullptr,
+                  "a second double click on the Scene tab did not restore the layout");
+        }
+        ctx.update(0);
+
+        // Escape in the middle of a drag of the current Scene tab (a press on another tab would
+        // select it) cancels it: the layout stays as it was.
+        {
+            const std::string before = space.saveLayout();
+            if (wb::DockStack* hs = stackOf(hierarchy); hs && startTabDrag(scene)) {
+                pointer(wb::PointerAction::Move, centre(content(*hs)), 0);
+                sendKey(wb::Key::Escape, {});
+                check(!ctx.dragActive(), "Escape did not end the dock drag");
+                pointer(wb::PointerAction::Up, centre(content(*hs)), 0);
+                ctx.update(0);
+                check(space.saveLayout() == before && !scene.isFloating(),
+                      "Escape in the middle of a dock drag changed the layout");
+            } else {
+                check(false, "dragging Scene's tab did not start a dock drag");
+            }
+        }
+
+        // The Window menu: unchecking Hierarchy closes it, checking it shows it again; Scene
+        // cannot be closed.
+        if (wb::Command* hc = reg.find("window.hierarchy"); hc && reg.find("window.scene")) {
+            hc->trigger();
+            ctx.update(0);
+            check(!hierarchy.isOpen() && !hc->checked(), "Window > Hierarchy did not close it");
+            hc->trigger();
+            ctx.update(0);
+            check(hierarchy.isOpen() && hc->checked(), "Window > Hierarchy did not show it again");
+            check(!reg.find("window.scene")->enabled(), "Window > Scene is enabled although Scene cannot close");
+        } else {
+            check(false, "the Window menu's commands are missing");
+        }
+
+        // Save Layout, Reset Layout, Load Layout: the loaded layout is the saved one.
+        saveLayoutCmd.trigger();
+        const std::string saved = savedLayout;
+        resetLayoutCmd.trigger();
+        ctx.update(0);
+        check(space.saveLayout() == defaultLayout && space.saveLayout() != saved,
+              "Reset Layout did not restore the starting layout");
+        loadLayoutCmd.trigger();
+        ctx.update(0);
+        check(!saved.empty() && space.saveLayout() == saved, "Load Layout did not restore the saved layout");
+
+        // The toolbar's overflow menu from the keyboard: focus its button, Enter opens the
+        // menu on its first item (Undo), Enter triggers it.
+        ctx.update(0);
+        wb::ToolbarOverflow* more = toolbar.overflowButton();
+        check(more && more->visible() && !toolbar.overflowItems().empty(),
+              "the toolbar in its narrow panel shows no overflow button");
+        if (more && more->visible()) {
+            int undone = 0;
+            wb::ScopedConnection watch = undoCmd.triggered.connect([&undone] { ++undone; });
+            more->focus();
+            sendKey(wb::Key::Enter, {});
+            wb::Menu* menu = toolbar.overflowMenu();
+            check(menu && menu->isOpen(), "Enter on the overflow button did not open its menu");
+            sendKey(wb::Key::Enter, {});
+            check(undone == 1 && !(menu && menu->isOpen()), "Enter in the overflow menu did not trigger Undo");
+        }
+
         quitCmd.trigger();
         if (!ok) return 1;
     }
