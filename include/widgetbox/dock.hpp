@@ -44,6 +44,10 @@ struct DockPlacement {
 // panel). Docking moves them with Widget::moveTo, so their children, state and focus survive.
 // Removing a panel (remove()) takes it out of the dock layout; moving it (moveTo) to a parent
 // that is not a dock widget unregisters it from its DockSpace.
+//
+// Its stack's minimum size is its panels' largest layout().minSize plus the tab bar's height,
+// taken when the DockSpace rebuilds its widgets: a minSize change applies at the next docking
+// change or relayout of the DockSpace (its next afterLayout), not at once.
 class DockPanel : public BoxLayout {
 public:
     DockPanel(std::string id, std::string title);
@@ -214,8 +218,9 @@ class DockParking;
 // sizes back as weights (a change below 1e-4 emits nothing). A stack's layout().minSize is its
 // panels' largest minSize plus its tab bar's height, set when the widgets are reconciled.
 //
-// layoutChanged (at most once per update) and activePanelChanged fire from afterLayout() after
-// the change. Closing parks a panel (hidden) and emits its `closed`; showPanel puts it back
+// layoutChanged (at most once per update: a change made from its handler is reported at the next
+// update) and activePanelChanged fire from afterLayout() after the change. Changes that handlers
+// run by a rebuild (focus, blur) make are applied by another rebuild at afterLayout. Closing parks a panel (hidden) and emits its `closed`; showPanel puts it back
 // where it was (in its stack at its index; if that stack is gone, into the stack of a former
 // neighbour; else at the default placement) and emits `opened`.
 class DockSpace : public DockArea {
@@ -325,6 +330,9 @@ private:
     void reconcile();
     Widget* build(const Built& b, Widget& parent, std::size_t index, std::vector<Widget*>& live);
     void placePanels(DockStack& s, const DockNode& node);
+    // During a reconcile: the snapshot's panel for id while it is still registered here (else
+    // null); outside one: panel(id).
+    DockPanel* snapPanel(const std::string& id) const;
     void refreshMinimums();
     void refreshActiveTags();
 
@@ -338,6 +346,11 @@ private:
     DockNodeId activeStack_ = 0;
     std::string activeId_;           // the active panel's id when it was last seen
     DockPanel* emittedActive_ = nullptr;  // the panel activePanelChanged last reported
+    // During a reconcile: the layout and panels it builds from (a snapshot), see snapPanel.
+    const DockLayout* snap_ = nullptr;
+    const std::unordered_map<std::string, DockPanel*>* snapPanels_ = nullptr;
+    std::vector<Widget*> replaced_;  // splitters replaced during a build: removed with the dead
+    bool holdEmit_ = false;          // layoutChanged emitted; a handler's change waits an update
     bool reconciling_ = false;
     bool dirty_ = false;          // layoutChanged owed
     bool needsReconcile_ = false; // widgets owed (a panel left)

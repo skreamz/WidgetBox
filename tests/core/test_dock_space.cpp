@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -77,6 +79,29 @@ struct Fixture {
         ctx.update(0);
     }
 };
+
+// Every registered panel is where the layout says: in the built stack of its node when it is in
+// the main tree (and, while a panel is maximised, in that panel's stack), parked otherwise; every
+// built stack shows a node of the layout.
+bool consistent(const DockSpace& s) {
+    const wb::DockLayout& l = s.dockLayout();
+    std::optional<wb::DockNodeId> maxStack;
+    if (!l.maximized.empty())
+        if (const auto m = wb::findDockPanel(l, l.maximized)) maxStack = m->stack;
+    for (DockPanel* p : s.panels()) {
+        const auto loc = wb::findDockPanel(l, p->id());
+        const bool shown = loc && loc->floatIndex < 0 && (!maxStack || *maxStack == loc->stack);
+        DockStack* st = stackOfPanel(*p);
+        if (shown != (st != nullptr)) return false;
+        if (st && (st->node() != loc->stack || st->indexOfPage(*p) == wb::Widget::npos)) return false;
+        if (!shown && p->visibleBounds().w != 0) return false;
+    }
+    for (DockStack* st : s.stacks()) {
+        const wb::DockNode* n = wb::findDockNode(l, st->node());
+        if (st->pageCount() > 0 && (!n || n->kind != wb::DockNode::Kind::Tabs)) return false;
+    }
+    return true;
+}
 
 // A panel with a minimum size.
 class MinPanel : public DockPanel {
@@ -365,28 +390,36 @@ TEST_CASE("dragging a dock splitter updates the weights and emits layoutChanged 
 
 TEST_CASE("a window too small for the minimums keeps the saved weights") {
     Fixture f;
-    f.space.addPanel<MinPanel>("a", "A", {}, wb::Size{300, 50});
-    f.space.addPanel<MinPanel>("b", "B", {"a", DockSide::Right, 0.1f}, wb::Size{300, 50});
+    // The split is built while the window is too small: the DockSpace's own setSizes is laid out
+    // clamped, and the sizesChanged that follows must not overwrite the weights (P16).
+    f.win.resize({150, 300});
     f.ctx.update(0);
+    f.space.addPanel<MinPanel>("a", "A", {}, wb::Size{100, 50});
+    f.space.addPanel<MinPanel>("b", "B", {"a", DockSide::Right, 0.2f}, wb::Size{100, 50});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(dockSplitters(f.space).size() == 1);
     const std::vector<float> weights = f.space.dockLayout().main.weights;
     REQUIRE(weights.size() == 2);
-    const auto sizes = dockSplitters(f.space).front()->sizes();
+    CHECK(weights[0] == doctest::Approx(0.8f));
+    CHECK(weights[1] == doctest::Approx(0.2f));
+    const auto small = dockSplitters(f.space).front()->sizes();
+    REQUIRE(small.size() == 2);
+    CHECK(small[0] == doctest::Approx(small[1]));  // both minimums, scaled down
     f.layoutChanges = 0;
-    f.win.resize({500, 400});
-    f.ctx.update(0);
-    f.ctx.update(0);
     f.win.resize({1000, 700});
     f.ctx.update(0);
     f.ctx.update(0);
     CHECK(f.space.dockLayout().main.weights == weights);
     CHECK(f.layoutChanges == 0);
-    const auto again = dockSplitters(f.space).front()->sizes();
-    REQUIRE(again.size() == 2);
-    CHECK(std::abs(again[0] - sizes[0]) <= 0.5f);
-    CHECK(std::abs(again[1] - sizes[1]) <= 0.5f);
-    // The weights applied while the window is too small (a rebuilt splitter) are not overwritten
-    // by the clamped sizes either.
-    f.win.resize({500, 400});
+    const float room = 1000 - dockSplitters(f.space).front()->handleThickness();
+    const auto sizes = dockSplitters(f.space).front()->sizes();
+    REQUIRE(sizes.size() == 2);
+    CHECK(std::abs(sizes[0] - 0.8f * room) <= 0.5f);
+    CHECK(std::abs(sizes[1] - 0.2f * room) <= 0.5f);
+    // Shrinking and growing again (no sizesChanged) and a splitter rebuilt while too small
+    // (maximise and restore) keep them too.
+    f.win.resize({150, 300});
     f.ctx.update(0);
     f.space.setMaximized(f.space.panel("a"));
     f.ctx.update(0);
@@ -398,10 +431,10 @@ TEST_CASE("a window too small for the minimums keeps the saved weights") {
     f.ctx.update(0);
     f.ctx.update(0);
     CHECK(f.space.dockLayout().main.weights == weights);
-    const auto third = dockSplitters(f.space).front()->sizes();
-    REQUIRE(third.size() == 2);
-    CHECK(std::abs(third[0] - sizes[0]) <= 0.5f);
-    CHECK(std::abs(third[1] - sizes[1]) <= 0.5f);
+    const auto again = dockSplitters(f.space).front()->sizes();
+    REQUIRE(again.size() == 2);
+    CHECK(std::abs(again[0] - sizes[0]) <= 0.5f);
+    CHECK(std::abs(again[1] - sizes[1]) <= 0.5f);
 }
 
 TEST_CASE("moving a panel to a non-dock parent unregisters it") {
@@ -456,13 +489,17 @@ TEST_CASE("a window narrower than the stacks' minimums gives each its minimum sc
         CHECK(s->bounds().h >= 0);
         total += s->bounds().w;
     }
-    // Equal minimums scale down equally.
-    CHECK(stacks[0]->bounds().w == doctest::Approx(stacks[1]->bounds().w).epsilon(0.01));
-    CHECK(stacks[1]->bounds().w == doctest::Approx(stacks[2]->bounds().w).epsilon(0.01));
+    // Each gets its minimum (300) scaled down to the room: (450 - two handles) / 3.
+    const float handle = dockSplitters(f.space).front()->handleThickness();
+    const float each = (450 - 2 * handle) / 3;
+    for (DockStack* s : stacks) CHECK(std::abs(s->bounds().w - each) <= 0.5f);
     CHECK(total <= 450.5f);
     f.win.resize({10, 10});
     f.ctx.update(0);
-    for (DockStack* s : f.space.stacks()) CHECK(s->bounds().w >= 0);
+    for (DockStack* s : f.space.stacks()) {
+        CHECK(s->bounds().w >= 0);
+        CHECK(s->bounds().h >= 0);
+    }
 }
 
 TEST_CASE("removing a panel widget drops it from the layout") {
@@ -558,4 +595,103 @@ TEST_CASE("removing the DockSpace from a layoutChanged handler is safe") {
     ctx.update(0);
     CHECK(holder.children().empty());
     ctx.update(0);
+}
+
+TEST_CASE("a layout change from a layoutChanged handler is reported at the next update") {
+    Fixture f;
+    DockPanel& a = f.space.addPanel("a", "A");
+    DockPanel& b = f.space.addPanel("b", "B");
+    f.ctx.update(0);
+    f.layoutChanges = 0;
+    bool once = true;
+    f.space.onLayoutChanged([&] {
+        if (std::exchange(once, false)) f.space.dockPanel(b, a, DockSide::Right);
+    });
+    f.space.setMaximized(&a);
+    f.ctx.update(0);
+    CHECK(f.layoutChanges == 1);  // the handler's dock waits for the next update
+    REQUIRE(f.space.dockLayout().main.kind == wb::DockNode::Kind::Split);  // applied at once
+    f.ctx.update(0);
+    CHECK(f.layoutChanges == 2);
+    f.ctx.update(0);
+    CHECK(f.layoutChanges == 2);
+    CHECK(consistent(f.space));
+}
+
+TEST_CASE("a blur handler that changes the layout during a rebuild is applied safely") {
+    Fixture f;
+    DockPanel& a = f.space.addPanel("a", "A");
+    DockPanel& b = f.space.addPanel("b", "B", {"a", DockSide::Right});
+    DockPanel& c = f.space.addPanel("c", "C", {"b", DockSide::Bottom});
+    DockPanel& e = f.space.addPanel("e", "E", {"a", DockSide::Center});  // after a: a stays current
+    e.add<wb::TextField>();
+    auto& field = a.add<wb::TextField>();
+    f.ctx.update(0);
+    REQUIRE(stackOfPanel(a)->currentPanel() == &a);
+    field.focus();
+    f.ctx.update(0);
+    REQUIRE(field.hasFocus());
+    bool once = true;
+    std::function<void()> action;
+    field.blurred.connect([&] {
+        if (std::exchange(once, false) && action) action();
+    });
+    SUBCASE("addPanel") {
+        action = [&] { f.space.addPanel("x", "X", {"b", DockSide::Center}); };
+        f.space.setMaximized(&b);  // parks a: its field blurs mid-rebuild
+        f.ctx.update(0);
+        f.ctx.update(0);
+        REQUIRE(f.space.panel("x"));
+        CHECK(f.space.panel("x")->isOpen());
+        CHECK(stackOfPanel(*f.space.panel("x")) == stackOfPanel(b));
+    }
+    SUBCASE("closePanel") {
+        action = [&] { f.space.closePanel(c); };
+        f.space.setMaximized(&b);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK_FALSE(c.isOpen());
+        f.space.setMaximized(nullptr);
+        f.ctx.update(0);
+        CHECK(f.space.stacks().size() == 2);
+    }
+    SUBCASE("dockPanel") {
+        action = [&] { f.space.dockPanel(c, b, DockSide::Center); };
+        f.space.setMaximized(&b);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(stackOfPanel(c) == stackOfPanel(b));
+    }
+    SUBCASE("a tab made current over the focused panel, the handler docking and adding") {
+        // c becomes current in a's stack: a hides mid-rebuild (placing the panels) and its field
+        // blurs; the handler's operations replace the layout the rebuild is walking.
+        action = [&] {
+            f.space.addPanel("x", "X", {"a", DockSide::Center});
+            f.space.dockPanel(b, a, DockSide::Bottom);
+        };
+        REQUIRE(f.space.dockPanel(c, a, DockSide::Center));
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(stackOfPanel(c) == stackOfPanel(a));
+        REQUIRE(f.space.panel("x"));
+        CHECK(stackOfPanel(*f.space.panel("x")) == stackOfPanel(a));
+        CHECK(stackOfPanel(b) != stackOfPanel(a));
+    }
+    SUBCASE("closing the focused panel itself, the handler adding and closing panels") {
+        action = [&] {
+            f.space.addPanel("x", "X");
+            f.space.closePanel(b);
+            f.space.dockPanelAtEdge(c, DockSide::Left);
+        };
+        REQUIRE(f.space.closePanel(a));
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK_FALSE(a.isOpen());
+        CHECK_FALSE(b.isOpen());
+        CHECK(c.isOpen());
+        REQUIRE(f.space.panel("x"));
+        CHECK(f.space.panel("x")->isOpen());
+    }
+    CHECK_FALSE(once);  // the handler ran
+    CHECK(consistent(f.space));
 }

@@ -41,14 +41,21 @@ constexpr float kWeightEpsilon = 1e-4f;
 
 // Focuses the first focusable, visible, enabled widget of w's subtree (pre-order). Runs user code
 // (focus handlers) only on the widget it focuses, then stops.
+// It stops once focus moved at all (handlers may have changed the tree), and walks a copy of
+// the children (removals wait for the caller's dispatch scope, so the pointers stay valid).
 bool focusFirstIn(Widget& w) {
     if (!w.visible()) return false;
     if (w.focusable() && w.enabled()) {
+        const Window* win = w.window();
+        const Widget* before = win ? win->focusedWidget() : nullptr;
         w.focus();
-        if (w.hasFocus()) return true;
+        if (w.hasFocus() || (win && win->focusedWidget() != before)) return true;
     }
-    for (const auto& c : w.children())
-        if (focusFirstIn(*c)) return true;
+    std::vector<Widget*> kids;
+    kids.reserve(w.children().size());
+    for (const auto& c : w.children()) kids.push_back(c.get());
+    for (Widget* c : kids)
+        if (c->parent() == &w && focusFirstIn(*c)) return true;
     return false;
 }
 
@@ -386,7 +393,13 @@ void DockSpace::unregister(DockPanel& p) {
 }
 
 void DockSpace::panelDetached(Widget& child) {
-    if (reconciling_) return;  // our own moves
+    if (reconciling_) {
+        // Our own moves land in the parking or one of our stacks; a handler's move elsewhere
+        // unregisters the panel as usual (removals wait for the reconcile's guard).
+        const Widget* np = child.parent();
+        const auto* s = dynamic_cast<const DockStack*>(np);
+        if (np == parking_ || (s && s->space_ == this)) return;
+    }
     auto* p = dynamic_cast<DockPanel*>(&child);
     if (p && p->space_ == this) unregister(*p);
 }
@@ -622,8 +635,22 @@ void DockSpace::reconcile() {
     reconciling_ = true;
     needsReconcile_ = false;
 
+    // 0. The snapshot it builds from. Handlers it runs (focus, blur) may change the layout and
+    // the registry: those changes only mark the space for another reconcile at afterLayout, and
+    // never touch what this one walks.
+    const DockLayout snap = layout_;
+    std::unordered_map<std::string, DockPanel*> snapPanels;
+    std::vector<std::string> snapOrder;
+    for (const auto& id : order_)
+        if (DockPanel* p = panel(id)) {
+            snapPanels.emplace(id, p);
+            snapOrder.push_back(id);
+        }
+    snap_ = &snap;
+    snapPanels_ = &snapPanels;
+
     // 1. The tree to build.
-    auto registered = [this](const std::string& id) { return panel(id) != nullptr; };
+    auto registered = [this](const std::string& id) { return snapPanel(id) != nullptr; };
     std::function<std::optional<Built>(const DockNode&)> prune = [&](const DockNode& n) -> std::optional<Built> {
         if (n.kind == DockNode::Kind::Tabs) {
             if (std::none_of(n.panels.begin(), n.panels.end(), registered)) return std::nullopt;
@@ -647,11 +674,11 @@ void DockSpace::reconcile() {
         return b;
     };
     std::optional<Built> top;
-    if (DockPanel* m = maximized()) {
-        if (const auto loc = findDockPanel(layout_, m->id()))
-            if (const DockNode* n = findDockNode(layout_, loc->stack)) top = Built{n, {}, {}, {}};
+    if (!snap.maximized.empty() && snapPanel(snap.maximized)) {
+        if (const auto loc = findDockPanel(snap, snap.maximized))
+            if (const DockNode* n = findDockNode(snap, loc->stack)) top = Built{n, {}, {}, {}};
     }
-    if (!top) top = prune(layout_.main);
+    if (!top) top = prune(snap.main);
     if (!top) top = Built{};  // the empty stack
 
     // 2. Widgets for the nodes, top-down, reusing them by node id.
@@ -663,15 +690,15 @@ void DockSpace::reconcile() {
     for (Widget* w : live) {
         auto* s = dynamic_cast<DockStack*>(w);
         if (!s) continue;
-        if (const DockNode* n = findDockNode(layout_, s->node_); n && n->kind == DockNode::Kind::Tabs) {
+        if (const DockNode* n = findDockNode(snap, s->node_); n && n->kind == DockNode::Kind::Tabs) {
             placePanels(*s, *n);
             for (const auto& id : n->panels)
-                if (const DockPanel* p = panel(id); p && s->indexOfPage(*p) != npos) placed.insert(p);
+                if (const DockPanel* p = snapPanel(id); p && s->indexOfPage(*p) != npos) placed.insert(p);
         }
     }
     // 4. Every other panel to the parking (closed, floating, hidden by a maximised panel).
-    for (const auto& id : order_) {
-        DockPanel* p = panel(id);
+    for (const auto& id : snapOrder) {
+        DockPanel* p = snapPanel(id);  // still ours (a handler may have unregistered it)
         if (p && !placed.count(p) && p->parent() != parking_) p->moveTo(*parking_);
     }
 
@@ -687,6 +714,8 @@ void DockSpace::reconcile() {
         dead.push_back(it->second);
         it = stacks_.erase(it);
     }
+    for (Widget* w : replaced_) dead.push_back(w);
+    replaced_.clear();
     for (auto it = splits_.begin(); it != splits_.end();) {
         if (it->second.widget && liveSet.count(it->second.widget)) {
             ++it;
@@ -715,10 +744,19 @@ void DockSpace::reconcile() {
             if (const auto loc = findDockPanel(layout_, activeId_); loc && stacks_.count(loc->stack))
                 activeStack_ = loc->stack;
     }
+    snap_ = nullptr;
+    snapPanels_ = nullptr;
     refreshMinimums();
     refreshActiveTags();
     reconciling_ = false;
     if (needsReconcile_) requestAfterLayout();
+}
+
+DockPanel* DockSpace::snapPanel(const std::string& id) const {
+    if (!snapPanels_) return panel(id);
+    const auto it = snapPanels_->find(id);
+    if (it == snapPanels_->end() || panel(id) != it->second) return nullptr;
+    return it->second;
 }
 
 Widget* DockSpace::build(const Built& b, Widget& parent, std::size_t index, std::vector<Widget*>& live) {
@@ -729,7 +767,7 @@ Widget* DockSpace::build(const Built& b, Widget& parent, std::size_t index, std:
     };
     if (!b.node || b.node->kind == DockNode::Kind::Tabs) {
         const DockNodeId id =
-            b.node ? b.node->id : (layout_.main.kind == DockNode::Kind::Tabs ? layout_.main.id : 0);
+            b.node ? b.node->id : (snap_->main.kind == DockNode::Kind::Tabs ? snap_->main.id : 0);
         if (const auto it = stacks_.find(id); it != stacks_.end()) {
             put(*it->second);
             return it->second;
@@ -746,6 +784,7 @@ Widget* DockSpace::build(const Built& b, Widget& parent, std::size_t index, std:
     Splitter* sp = info.widget;
     if (sp && sp->orientation() != b.node->orientation) {
         // Not expected (a node keeps its orientation): replace it; the old widget dies.
+        replaced_.push_back(sp);
         info = SplitInfo{};
         sp = nullptr;
     }
@@ -783,7 +822,7 @@ Widget* DockSpace::build(const Built& b, Widget& parent, std::size_t index, std:
 void DockSpace::placePanels(DockStack& s, const DockNode& node) {
     std::size_t i = 0;
     for (const auto& id : node.panels) {
-        DockPanel* p = panel(id);
+        DockPanel* p = snapPanel(id);  // re-checked per panel: a handler may unregister one
         if (!p) continue;
         const std::size_t j = s.indexOfPage(*p);
         if (j == npos) {
@@ -796,7 +835,7 @@ void DockSpace::placePanels(DockStack& s, const DockNode& node) {
     }
     std::size_t cur = npos;
     for (std::size_t k = 0; k < s.pageCount(); ++k)
-        if (const DockPanel* p = s.panelAt(k); p && p->id() == node.current) cur = k;
+        if (const DockPanel* p = s.panelAt(k); p && p->id() == node.current && snapPanel(node.current) == p) cur = k;
     if (cur != npos && s.current() != cur) s.TabView::setCurrent(cur);
 }
 
@@ -829,9 +868,17 @@ void DockSpace::afterLayout() {
     refreshMinimums();
     refreshActiveTags();
     Window* const win = window();
-    if (std::exchange(dirty_, false)) {
+    if (std::exchange(holdEmit_, false)) {
+        // layoutChanged was emitted earlier in this update (or the last one): a change made by its
+        // handlers is reported at the next update (a second-round request waits for it).
+        if (dirty_) requestAfterLayout();
+    } else if (std::exchange(dirty_, false)) {
         layoutChanged.emit();  // user code
         if (window() != win || removalPendingFor(*this)) return;
+        if (dirty_) {
+            holdEmit_ = true;  // changed from a handler: at most once per update
+            requestAfterLayout();
+        }
     }
     DockPanel* a = activePanel();
     if (a) activeId_ = a->id();

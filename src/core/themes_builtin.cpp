@@ -293,9 +293,11 @@ void addRules(Theme& t) {
     t.rule({"TabBar", "", 0, "overflow"}, {.foreground = p.textMuted});
     t.rule({"TabBar", "", 0, "insert"}, {.background = p.primary});
     t.rule({"TabView"}, {.background = p.surface});
-    // Docking (2c-1): the area on the background, each stack a bordered surface; an empty main
-    // area's "Drop panels here" muted; panels transparent over their stack.
+    // Docking (2c-1): the areas on the background (DockSpace, the main one, has its own type);
+    // each stack a bordered surface; an empty main area's "Drop panels here" muted; panels
+    // transparent over their stack.
     t.rule({"DockArea"}, {.background = p.background});
+    t.rule({"DockSpace"}, {.background = p.background});
     t.rule({"DockStack"}, {.background = p.surface, .border = p.border, .borderWidth = 1.f});
     t.rule({"DockStack", "", 0, "empty"}, {.foreground = p.textMuted});
     t.rule({"DockPanel"}, {.background = Color{0, 0, 0, 0}});

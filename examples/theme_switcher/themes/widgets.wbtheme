@@ -235,9 +235,11 @@ TabBar::close:hover { background: alpha($primary, 20%); color: $text }
 TabBar::overflow { color: $text-muted }
 TabBar::insert { background: $primary }
 TabView { background: $surface }
-// Docking: the area on the background, each stack a bordered surface; an empty main area's
-// "Drop panels here" muted; panels transparent over their stack.
+// Docking: the areas on the background (DockSpace, the main one, has its own type); each
+// stack a bordered surface; an empty main area's "Drop panels here" muted; panels
+// transparent over their stack.
 DockArea { background: $background }
+DockSpace { background: $background }
 DockStack { background: $surface; border-color: $border; border-width: 1 }
 DockStack::empty { color: $text-muted }
 DockPanel { background: transparent }
