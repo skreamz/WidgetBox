@@ -923,8 +923,12 @@ void DockSpace::reconcile() {
     // code), and each OS window's title follows its panel.
     if (Widget* f = std::exchange(carryFocus_, nullptr)) {
         carryFocusGone_.disconnect();
-        if (Window* fw = f->window(); fw && fw->focusedWidget() != f) f->focus();
+        if (Window* fw = f->window()) {
+            if (std::exchange(carryRaise_, false) && fw->id() != carryFrom_) raiseWindowOf(*fw);
+            if (fw->focusedWidget() != f) f->focus();
+        }
     }
+    carryRaise_ = false;
     refreshOsTitles();
     reconciling_ = false;
     if (needsReconcile_ || framesOwed_) requestAfterLayout();

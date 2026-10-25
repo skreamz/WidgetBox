@@ -523,19 +523,8 @@ bool DockSpace::floatPanels(const std::vector<std::string>& ids, std::string_vie
     if (os) {
         layout_.floats.back().desktopPos = desktop;
         // A widget of the panels holding focus is focused again in the new window once the
-        // reconcile moved it there (a move to another window drops focus).
-        carryFocusGone_.disconnect();
-        carryFocus_ = nullptr;
-        for (const auto& id : ids) {
-            DockPanel* p = panel(id);
-            Window* pw = p ? p->window() : nullptr;
-            Widget* f = pw ? pw->focusedWidget() : nullptr;
-            if (f && holdsWidget(*p, f)) {
-                carryFocus_ = f;
-                carryFocusGone_ = f->destroyed.connect([this] { carryFocus_ = nullptr; });
-                break;
-            }
-        }
+        // reconcile moved it there (a move to another window drops focus); createOsFloat raises it.
+        carryFocusOf(ids, false);
     }
     for (const auto& id : ids) {
         places_.erase(id);
@@ -569,25 +558,75 @@ bool DockSpace::floatPanel(DockPanel& p, Rect windowRect) {
     return true;
 }
 
+void DockSpace::carryFocusOf(const std::vector<std::string>& ids, bool raise) {
+    // Only the panels holding focus replace an earlier carry (several dockBacks before a reconcile).
+    for (const auto& id : ids) {
+        DockPanel* p = panel(id);
+        Window* pw = p ? p->window() : nullptr;
+        Widget* f = pw ? pw->focusedWidget() : nullptr;
+        if (f && holdsWidget(*p, f)) {
+            carryFocusGone_.disconnect();
+            carryFocus_ = f;
+            carryFrom_ = pw->id();
+            carryRaise_ = raise;
+            carryFocusGone_ = f->destroyed.connect([this] { carryFocus_ = nullptr; });
+            return;
+        }
+    }
+}
+
+bool DockSpace::beginDockTo(DockPanel& p) {
+    if (panel(p.id()) != &p || !findDockPanel(layout_, p.id())) return false;
+    return startPick({p.id()}, false, p);
+}
+
+bool DockSpace::startPick(std::vector<std::string> ids, bool wholeStack, DockPanel& source) {
+    Context* c = context();
+    if (!c || c->dragActive() || ids.empty()) return false;
+    DragData data;
+    data.setValue(std::string(kDockPanelFormat), DockDragData{this, ids, wholeStack});
+    DragOptions o;
+    o.allowed = static_cast<std::uint8_t>(DropAction::Move);
+    o.label = source.title();
+    o.icon = source.icon();
+    // No finished: the drop (DockArea::drop) docks; any other end (Escape, a click on no target,
+    // a cancel) leaves the layout as it was, never floating anything (P19).
+    if (!c->startStickyDrag(source, std::move(data), std::move(o))) return false;
+    dockDragStarted(std::move(ids));
+    return true;
+}
+
 void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::string_view current,
                                  const DragResult& r, std::optional<Size> size, std::optional<WindowId> origin) {
     // Only a release over no target (not a drop, not a cancel; a release another window reports
     // without positions is a cancel).
-    if (r.action != DropAction::Ignore || r.cancelled || !floatingAllowed_ || ids.empty()) return;
-    for (const auto& id : ids) {
+    if (r.action != DropAction::Ignore || r.cancelled || ids.empty()) return;
+    for (const auto& id : ids)
         if (!findDockPanel(layout_, id)) return;
-        if (const DockPanel* p = panel(id); p && !p->floatable()) return;
-    }
     Window* w = window();
     Context* c = context();
     if (!w || !c) return;
-    // Over a dock area (this space's or another's) that refused it, a release changes nothing.
-    if (r.window && (dockAreaAt(r.window->overlay(), r.pos) || dockAreaAt(r.window->root(), r.pos))) return;
     Window* from = nullptr;
     if (origin)
         for (Window* x : c->windows())
             if (x->id() == *origin) from = x;
     PlatformBackend* const pl = c->platform();
+    // Without window positions, released outside the OS float it started in (where another of
+    // our windows may be under the pointer): the pick mode takes over (Tear-off on Wayland).
+    if (from && from != w && !r.window && pl && !originOf(*pl, from->id())) {
+        bool fromFloat = false;
+        for (const auto& o : osFloats_) fromFloat = fromFloat || o->window == from;
+        if (!fromFloat) return;
+        DockPanel* src = panel(current);
+        for (std::size_t i = 0; !src && i < ids.size(); ++i) src = panel(ids[i]);
+        if (src) startPick(ids, size.has_value(), *src);
+        return;
+    }
+    if (!floatingAllowed_) return;
+    for (const auto& id : ids)
+        if (const DockPanel* p = panel(id); p && !p->floatable()) return;
+    // Over a dock area (this space's or another's) that refused it, a release changes nothing.
+    if (r.window && (dockAreaAt(r.window->overlay(), r.pos) || dockAreaAt(r.window->root(), r.pos))) return;
     // The end point in this window's layout units (P9): through the desktop point when both
     // positions are known; else r.pos when it is in this window's units (released over it, or
     // outside every window from a drag that started in it).
@@ -598,8 +637,7 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
             at = Vec2{(r.desktopPos->x - o->x) / k, (r.desktopPos->y - o->y) / k};
         }
     if (!at && (r.window == w || (!r.window && (!origin || from == w)))) at = r.pos;
-    // A drag out of an OS float that ended outside this window without window positions: its
-    // point means nothing here (2c-2 Task 5's pick mode takes it), so nothing floats.
+    // An end point that cannot be mapped here (a drag whose origin window is gone): nothing floats.
     if (!at || !std::isfinite(at->x) || !std::isfinite(at->y)) return;
     Rect rect = floatRectAt(ids, *at);
     if (size) {
@@ -608,10 +646,10 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
     }
     if (floatsInOsWindow(ids)) {
         // The window's top-left: the release's desktop point minus the grab offset in the
-        // desktop units of the window that reported it; none without positions.
+        // desktop units of the window the drag started in (F3); none without positions.
         std::optional<Vec2> desktop;
         if (r.desktopPos && pl) {
-            const Window* by = r.window ? r.window : from ? from : w;
+            const Window* by = from ? from : r.window ? r.window : w;
             const float k = scaleOf(*pl, by->id()) * c->userScale();
             desktop = Vec2{r.desktopPos->x - DockFrame::kGrabOffset.x * k, r.desktopPos->y - DockFrame::kGrabOffset.y * k};
         }
@@ -718,14 +756,61 @@ void DockSpace::dropOsFloat(OsFloat& o) {
 }
 
 void DockSpace::raiseOsWindow(const OsFloat& o) {
-    Context* c = o.window ? &o.window->context() : nullptr;
-    PlatformBackend* pl = c ? c->platform() : nullptr;
+    if (o.window) raiseWindowOf(*o.window);
+}
+
+void DockSpace::raiseWindowOf(Window& w) {
+    PlatformBackend* pl = w.context().platform();
     if (!pl) return;
     try {
-        if (pl->capabilities().raiseWindows) pl->raiseWindow(o.window->id());
+        if (pl->capabilities().raiseWindows) pl->raiseWindow(w.id());
     } catch (...) {
         // Unsupported.
     }
+}
+
+void DockSpace::dockDragOver(const DockArea& a, bool accepted) {
+    Window* w = a.window();
+    if (!w) return;
+    raiseArea_ = &a;
+    raiseRefused_ = !accepted;
+    if (raiseWin_ == w->id()) return;
+    forgetRaise();
+    raiseArea_ = &a;
+    raiseRefused_ = !accepted;
+    raiseWin_ = w->id();
+    raiseTimer_ = w->context().addTimer(kDockRaiseDelay, [alive = alive_, id = w->id()] {
+        if (DockSpace* sp = *alive) sp->raiseRested(id);
+    });
+}
+
+void DockSpace::dockDragLeft(const DockArea& a) {
+    // A leave right after the area refused the same position keeps the rest (still over it).
+    if (raiseArea_ == &a && !raiseRefused_) forgetRaise();
+}
+
+void DockSpace::forgetRaise() {
+    if (raiseTimer_ != TimerId::Invalid)
+        if (Context* c = context()) c->cancelTimer(raiseTimer_);
+    raiseTimer_ = TimerId::Invalid;
+    raiseWin_.reset();
+    raiseArea_ = nullptr;
+    raiseRefused_ = false;
+}
+
+void DockSpace::raiseRested(WindowId id) {
+    raiseTimer_ = TimerId::Invalid;
+    Context* c = context();
+    if (!c || !c->dragActive() || raiseWin_ != id) return;
+    // raiseWin_ stays: raised once while the drag rests there. A lone window has nothing above it.
+    Window* target = nullptr;
+    std::size_t normal = 0;
+    for (Window* x : c->windows()) {
+        if (x->kind() == WindowKind::Preview) continue;
+        ++normal;
+        if (x->id() == id) target = x;
+    }
+    if (target && normal > 1) raiseWindowOf(*target);
 }
 
 void DockSpace::refreshOsTitles() {
@@ -761,6 +846,7 @@ void DockSpace::closeOsFloat(std::uint64_t serial) {
     if (Context* c = context()) guard.emplace(*c);
     const FloatClose action = floatClose_;
     for (const auto& id : ids) {
+        if (removalPendingFor(*this)) return;  // a closed handler removed this space
         DockPanel* p = panel(id);
         if (!p || p->window() != w) continue;  // user code moved it meanwhile
         if (action == FloatClose::DockBack) dockBack(*p);
@@ -810,6 +896,7 @@ bool DockSpace::dockBack(DockPanel& p) {
     unmaximizeFor({id}, maxStack);
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    carryFocusOf({id}, true);
     if (const auto nl = findDockPanel(layout_, id)) {
         activeStack_ = nl->stack;
         activeId_ = id;
@@ -913,6 +1000,9 @@ void DockSpace::fillTabMenu(Menu& menu, Widget& target, Vec2 point) {
     m->addAction("Dock Back", [this, id] {
          if (DockPanel* q = panel(id)) dockBack(*q);
      }).setEnabled(floating);
+    m->addAction("Dock To...", [this, id] {
+        if (DockPanel* q = panel(id)) beginDockTo(*q);
+    });
     m->addAction("Close", [this, id] {
          if (DockPanel* q = panel(id)) closePanel(*q);
      }).setEnabled(p->closable());

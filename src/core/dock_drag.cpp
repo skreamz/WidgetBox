@@ -300,6 +300,7 @@ DropAction DockArea::dragOver(const DragEvent& e) {
     detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, space_);
     DropScan scan;
     if (allowsAction(e.allowed, DropAction::Move)) scan = scanDrop(e.pos, *data, e.pointerType);
+    space_->dockDragOver(*this, scan.spot.has_value());  // resting here raises the window
     if (!scan.spot) {
         o->clear(this);
         return DropAction::Ignore;
@@ -311,6 +312,7 @@ DropAction DockArea::dragOver(const DragEvent& e) {
 
 void DockArea::dragLeave() {
     hideDrop();
+    if (space_) space_->dockDragLeft(*this);
     if (std::exchange(handlerTarget_, false)) Widget::dragLeave();
 }
 
@@ -334,7 +336,10 @@ void DockSpace::dockDragStarted(std::vector<std::string> ids) {
     dragging_ = std::move(ids);
     // Forgotten when that drag ends, by any path (no user code).
     if (Context* c = context(); c && !dragEnd_.connected())
-        dragEnd_ = detail::DragEndHook::of(*c).connect([this] { dragging_.clear(); });
+        dragEnd_ = detail::DragEndHook::of(*c).connect([this] {
+            dragging_.clear();
+            forgetRaise();
+        });
 }
 
 bool DockSpace::dropPanels(const DockDragData& data, const DockDropSpot& spot) {
@@ -358,6 +363,9 @@ bool DockSpace::dropPanels(const DockDragData& data, const DockDropSpot& spot) {
         return true;
     }
     for (const auto& id : data.panels) places_.erase(id);
+    // A widget of the panels holding focus is focused again where they land, that window raised
+    // when it is another (a re-dock from an OS float).
+    carryFocusOf(data.panels, true);
     if (const auto loc = findDockPanel(layout_, current); loc && panel(current)) {
         activeStack_ = loc->stack;
         activeId_ = current;

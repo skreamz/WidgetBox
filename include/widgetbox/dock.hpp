@@ -480,18 +480,32 @@ enum class FloatClose { ClosePanels, DockBack };
 // titled after its first stack's current panel (it follows that panel), of the float's size
 // times Context::userScale, whose root holds a floating DockArea (DockArea::osWindow()) filling
 // it; its float in the layout is osWindow, with desktopPos. Its top-left is the release's desktop
-// point minus DockFrame::kGrabOffset in the drag's window's desktop units, or for floatPanel the
+// point minus DockFrame::kGrabOffset in the desktop units of the window the drag started in, or for floatPanel the
 // main window's origin plus the rect's top-left in desktop units; without window positions
 // (PlatformBackend::windowOrigin) the platform places it. A dock drag's end point is mapped into
 // this space's window through the desktop point before a frame is placed (a drag from an OS
-// float ends in that float's units); without window positions a drag out of an OS float that ends
-// outside the main window floats nothing. A window that cannot be created (createWindow throws, or
+// float ends in that float's units). A window that cannot be created (createWindow throws, or
 // it would not be an OS window) floats the panels in a frame instead; nothing propagates. The new
 // window is raised (PlatformCapabilities::raiseWindows), and a widget of the panels that held
 // focus is focused in it (text input follows). Each OS window has its own tab menu in its overlay
 // (the same items and builder). Closing it (Window::requestClose) does floatCloseAction(); the
 // reconcile destroys a window whose float is gone (deferred), and removing the DockSpace destroys
-// its OS windows. An osWindow float shows as a frame while the platform has no multiple windows.
+// its OS windows. An osWindow float is built as a frame by a reconcile while the platform has no
+// multiple windows: a platform changed under live OS floats (Context::setPlatform) shows them as
+// frames only from the next layout change.
+//
+// Re-docking across windows. A dock drag targets the dock areas of this space in whichever window
+// of the Context the pointer is over (drag_drop.hpp, "Between windows"), each showing its own drop
+// overlay; a drop that empties an OS float destroys its window, and a widget of the moved panels
+// that held focus is focused in its new window, which is raised. A dock drag resting over one
+// window's dock area for kDockRaiseDelay raises that window (once while it stays there), so a
+// window behind another can be reached. Without window positions (Wayland: windowOrigin does not
+// answer for the float) a tab, or the tab strip, dragged out of an OS float and released outside
+// it does not tear off again: it continues as the pick mode (beginDockTo; the whole stack for the
+// strip, its order and current tab kept), so moving into another window shows its targets and a
+// click docks there; Escape or a click on no target leaves the panels where they were. "Dock
+// To..." in the tab menu starts the pick mode on every platform, and "Dock Back" works from OS
+// floats.
 class DockSpace : public DockArea {
 public:
     DockSpace();
@@ -554,9 +568,16 @@ public:
     // Fills the tab menu (a tab's context click, the Menu key on a focused tab bar) for a panel
     // on every opening, replacing the built-in items: "Maximize" (or "Restore" for the maximised
     // panel; disabled for a floating one), "Float" (at its stack's rect; disabled when floating or
-    // not floatable), "Dock Back" (disabled unless floating) and "Close" (disabled when not
-    // closable). Null: the built-in items again.
+    // not floatable), "Dock Back" (disabled unless floating), "Dock To..." (beginDockTo) and
+    // "Close" (disabled when not closable). Null: the built-in items again.
     DockSpace& setTabMenuBuilder(std::function<void(Menu&, DockPanel&)> fn);
+    // The pick mode ("Dock To..." in the tab menu): a sticky dock drag of p (Context::startStickyDrag)
+    // with no pointer held. Moving the mouse into any window of the Context shows that window's
+    // dock targets; the next primary click (or a tap) docks p there. A click on no target, Escape,
+    // Back, gamepad B, a secondary click or the app losing focus ends it changing nothing (it
+    // never floats p). False, starting nothing, while a drag runs, or when p is not registered
+    // here, closed or in no window.
+    bool beginDockTo(DockPanel& p);
     // Whether a dock drag released over no target floats its panels (default true). False: such a
     // release changes nothing (floatPanel and the tab menu's Float still float).
     DockSpace& setFloatingAllowed(bool on);
@@ -611,6 +632,9 @@ public:
     static constexpr float kEdgeZone = 16, kSideZone = 0.25f, kSplitFraction = 0.5f,
                            kEdgeFraction = 0.25f;
     static constexpr float kMarkerSize = 32, kTouchMarkerSize = 44, kMarkerGap = 8;
+    // How long (seconds) a dock drag rests over one window's dock area before that window is
+    // raised (PlatformBackend::raiseWindow), so a window behind another can be reached.
+    static constexpr double kDockRaiseDelay = 0.4;
 
     std::string_view typeName() const override { return "DockSpace"; }
 
@@ -699,7 +723,9 @@ private:
     bool dropPanels(const DockDragData& data, const DockDropSpot& spot);
     // A dock drag of these panels, started in window `origin`, ended (DragOptions::finished): a
     // release over no target floats them at the end point mapped into this space's window, at
-    // `size` when given (a whole stack's), else floatRectAt's.
+    // `size` when given (a whole stack's), else floatRectAt's; a release outside the OS float it
+    // started in, without window positions, continues as the pick mode (startPick; `size` given:
+    // the whole stack).
     void dockDragFinished(const std::vector<std::string>& ids, std::string_view current,
                           const DragResult& r, std::optional<Size> size, std::optional<WindowId> origin);
     // Floats the panels (in tab order, `current` current) at `rect` (main window layout units):
@@ -721,6 +747,21 @@ private:
     void dropOsFloat(OsFloat& o);
     // Raises o's window (with PlatformCapabilities::raiseWindows; a throw reads as none).
     void raiseOsWindow(const OsFloat& o);
+    // Raises w the same way. No user code.
+    void raiseWindowOf(Window& w);
+    // Remembers the widget of these panels holding focus in its window, focused again (in its
+    // new window, raised with `raise` when the window changed) by the next reconcile.
+    void carryFocusOf(const std::vector<std::string>& ids, bool raise);
+    // The pick mode of these panels (beginDockTo; a float's drag out of it without window
+    // positions): a sticky dock drag from `source` that docks only on a drop.
+    bool startPick(std::vector<std::string> ids, bool wholeStack, DockPanel& source);
+    // A dock drag of this space over area `a` (accepted or refused): it raises a's window once it
+    // has rested there kDockRaiseDelay. A leave of the area it was last over (accepted) forgets
+    // it; so does the drag's end. No user code.
+    void dockDragOver(const DockArea& a, bool accepted);
+    void dockDragLeft(const DockArea& a);
+    void forgetRaise();
+    void raiseRested(WindowId id);
     // Each OS window's title follows its first stack's current panel.
     void refreshOsTitles();
     // The close request of the OS float window `serial` names (floatCloseAction()).
@@ -787,6 +828,14 @@ private:
     // window after the reconcile that moves it.
     Widget* carryFocus_ = nullptr;
     ScopedConnection carryFocusGone_;
+    WindowId carryFrom_{};      // the window it held focus in
+    bool carryRaise_ = false;   // raise its new window (a re-dock)
+    // A dock drag resting over a window (dockDragOver): that window, its raise timer, the area it
+    // was last over (compared, never dereferenced) and whether that area refused it.
+    std::optional<WindowId> raiseWin_;
+    TimerId raiseTimer_ = TimerId::Invalid;
+    const DockArea* raiseArea_ = nullptr;
+    bool raiseRefused_ = false;
     // This space while it lives (cleared by ~DockSpace): what end-of-drag callbacks hold.
     std::shared_ptr<DockSpace*> alive_ = std::make_shared<DockSpace*>(this);
 };
