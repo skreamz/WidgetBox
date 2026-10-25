@@ -101,21 +101,32 @@ void addRules(Theme& t) {
     // Inset, so a ScrollArea filling the window still shows its focus ring.
     t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
-    // Hover is inserted before focus, so a hovered focused field shows the focus border.
-    t.rule({"TextField"}, {.background = p.background,
-                           .foreground = p.text,
-                           .border = p.border,
-                           .borderWidth = 1.f,
-                           .radius = k.radiusSm,
-                           .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
-                           .transitionSeconds = k.transitionSeconds});
-    t.rule({"TextField", "", Hovered}, {.border = p.textMuted});
-    t.rule({"TextField", "", Focused}, {.border = p.primary});
-    t.rule({"TextField", "", Disabled}, {.foreground = p.textMuted});
+    // A Label that scrubs a NumberField: the primary colour while it is dragged.
+    t.rule({"DragLabel"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
+    t.rule({"DragLabel", "", Pressed}, {.foreground = p.primary});
+    Color highlight = p.primary;
+    highlight.a = 0x33;
     Color selection = p.primary;
     selection.a = 0x66;
-    t.rule({"TextField", "", 0, "selection"}, {.background = selection});
-    t.rule({"TextField", "", 0, "placeholder"}, {.foreground = p.textMuted});
+    // The text fields: a subclass with its own typeName repeats TextField's rules.
+    for (const char* type : {"TextField", "NumberField"}) {
+        // Hover is inserted before focus, so a hovered focused field shows the focus border.
+        t.rule({type}, {.background = p.background,
+                        .foreground = p.text,
+                        .border = p.border,
+                        .borderWidth = 1.f,
+                        .radius = k.radiusSm,
+                        .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
+                        .transitionSeconds = k.transitionSeconds});
+        t.rule({type, "", Hovered}, {.border = p.textMuted});
+        t.rule({type, "", Focused}, {.border = p.primary});
+        t.rule({type, "", Disabled}, {.foreground = p.textMuted});
+        t.rule({type, "", 0, "selection"}, {.background = selection});
+        t.rule({type, "", 0, "placeholder"}, {.foreground = p.textMuted});
+    }
+    // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
+    t.rule({"NumberField", "", 0, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
+    t.rule({"NumberField", "", 0, "fill"}, {.background = highlight});
     // Button's base look, with room on the right for the arrow.
     t.rule({"Dropdown"}, {.background = p.surfaceRaised,
                           .foreground = p.text,
@@ -130,8 +141,6 @@ void addRules(Theme& t) {
     t.rule({"Dropdown", "", Disabled}, {.foreground = p.textMuted});
     t.rule({"Dropdown", "", 0, "arrow"}, {.foreground = p.textMuted});
     t.rule({"Dropdown", "", 0, "placeholder"}, {.foreground = p.textMuted});
-    Color highlight = p.primary;
-    highlight.a = 0x33;
     t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
                               .radius = k.radiusSm,
                               .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},

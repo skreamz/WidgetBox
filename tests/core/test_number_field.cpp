@@ -1,0 +1,693 @@
+// NumberField (typing, keys, scrubbing, touch, mixed values, sessions) and DragLabel.
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/number_field.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/widgets.hpp"
+
+// MonoTestFont at the theme's size 14: every code point advances 8.4 and a line is 16.8 high.
+// The field's padding is {8, 6, 8, 6}, so a field at the window's top-left with no prefix
+// measures 64 + 16 = 80 by 28.8 and its text box is {8, 6, 64, 16.8}.
+
+namespace {
+
+using wb::Key;
+using wb::PointerAction;
+using wb::PointerType;
+
+constexpr double kTwo53 = 9007199254740992.0;
+
+// A container that records the keys bubbling to it and consumes none.
+struct KeySink : wb::Column {
+    std::vector<Key> keys;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down) keys.push_back(k->key);
+        return false;
+    }
+};
+
+// What a field's session signals emitted.
+struct Rec {
+    int begun = 0;
+    std::vector<double> values;
+    std::vector<bool> ended;
+    void attach(wb::NumberField& nf) {
+        nf.onEditBegun([this] { ++begun; })
+            .onValueChanged([this](double v) { values.push_back(v); })
+            .onEditEnded([this](bool c) { ended.push_back(c); });
+    }
+};
+
+// A NumberField above a DragLabel and a Button, in a key-recording Column at the window's top-left.
+struct Fixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    KeySink& col = win.root().add<KeySink>();
+    wb::NumberField& nf = col.add<wb::NumberField>();
+    wb::DragLabel& label = col.add<wb::DragLabel>("X", &nf);
+    wb::Button& other = col.add<wb::Button>("other");
+    Rec rec;
+
+    Fixture() {
+        ctx.setPlatform(&platform);
+        nf.layout().crossAlign = wb::Align::Start;
+        label.layout().crossAlign = wb::Align::Start;
+        other.layout().crossAlign = wb::Align::Start;
+        rec.attach(nf);
+        ctx.update(0);
+    }
+    wb::Vec2 at(float dx = 0) const { return {nf.bounds().x + 20 + dx, nf.bounds().center().y}; }
+    wb::Vec2 labelAt(float dx = 0) const { return {label.bounds().center().x + dx, label.bounds().center().y}; }
+
+    void key(Key k, wb::Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+        ctx.update(0);
+    }
+    void type(std::string s) {
+        ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(s)});
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, wb::Vec2 p, wb::Modifiers m = {}, PointerType t = PointerType::Mouse,
+             std::uint64_t id = 0) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, t, p, 0, id, 0, m});
+        ctx.update(0);
+    }
+    void click(wb::Vec2 p) {
+        ptr(PointerAction::Down, p);
+        ptr(PointerAction::Up, p);
+        ctx.update(1);  // past the double-click interval
+    }
+};
+
+// Solid axis-aligned rects of colour c in the draw list (Painter::fillRect's two triangles).
+std::vector<wb::Rect> solidRects(const wb::DrawList& dl, wb::Color col) {
+    std::vector<wb::Rect> out;
+    const std::uint32_t packed = col.packABGR();
+    for (const auto& cmd : dl.commands) {
+        if (cmd.effect != wb::Effect::Solid) continue;
+        for (std::uint32_t i = cmd.indexOffset; i + 5 < cmd.indexOffset + cmd.indexCount; i += 3) {
+            const auto& a = dl.vertices[dl.indices[i]];
+            const auto& b = dl.vertices[dl.indices[i + 1]];
+            const auto& c = dl.vertices[dl.indices[i + 2]];
+            if (a.color != packed || b.color != packed || c.color != packed) continue;
+            if (a.pos.y != b.pos.y || b.pos.x != c.pos.x || !(b.pos.x > a.pos.x) || !(c.pos.y > b.pos.y))
+                continue;
+            out.push_back({a.pos.x, a.pos.y, b.pos.x - a.pos.x, c.pos.y - b.pos.y});
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("a NumberField measures 64 wide plus its prefix and padding") {
+    Fixture f;
+    CHECK(f.nf.bounds().w == doctest::Approx(80));
+    CHECK(f.nf.bounds().h == doctest::Approx(16.8 + 12));
+    CHECK(f.nf.typeName() == "NumberField");
+    CHECK(f.nf.role() == wb::Role::TextField);
+    CHECK(f.nf.text() == "0");
+    CHECK(f.nf.decimals() == 3);
+    CHECK(std::isinf(f.nf.minimum()));
+    CHECK(f.nf.minimum() < 0);
+    CHECK(std::isinf(f.nf.maximum()));
+    f.nf.setPrefix("X");
+    f.ctx.update(0);
+    // The prefix (8.4) and the prefix part's right padding (6) are reserved.
+    CHECK(f.nf.bounds().w == doctest::Approx(80 + 8.4 + 6));
+    CHECK(f.nf.prefix() == "X");
+    CHECK(f.nf.textInputArea()->rect.x == doctest::Approx(8 + 8.4 + 6));
+    CHECK(f.nf.textInputArea()->rect.w == doctest::Approx(64));
+    CHECK(f.label.typeName() == "DragLabel");
+    CHECK(f.label.target() == &f.nf);
+}
+
+TEST_CASE("dragging the field scrubs and a click without dragging starts typing") {
+    Fixture f;
+    f.nf.setRange(0, 100).setValue(50).setStep(0);
+    CHECK(f.nf.cursor() == wb::PlatformBackend::Cursor::ResizeH);
+    f.ptr(PointerAction::Down, f.at());
+    CHECK_FALSE(f.nf.hasFocus());
+    f.ptr(PointerAction::Move, f.at(3));
+    CHECK(f.rec.begun == 0);
+    CHECK_FALSE(f.nf.editing());
+    f.ptr(PointerAction::Move, f.at(40));
+    CHECK(f.rec.begun == 1);
+    CHECK(f.nf.editing());
+    CHECK(f.nf.value() == 60);  // 100 / 400 = 0.25 per unit
+    CHECK(f.nf.text() == "60");
+    f.ptr(PointerAction::Move, f.at(44));
+    CHECK(f.nf.value() == 61);
+    CHECK(f.rec.values == std::vector<double>{60, 61});
+    CHECK(f.rec.ended.empty());
+    f.ptr(PointerAction::Up, f.at(44));
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK_FALSE(f.nf.editing());
+    CHECK_FALSE(f.nf.hasFocus());
+    CHECK(f.rec.begun == 1);
+    f.ctx.update(1);
+    // A click (no drag) focuses the field and selects all, with no session.
+    f.click(f.at());
+    CHECK(f.nf.hasFocus());
+    CHECK(f.nf.selectedText() == "61");
+    CHECK(f.nf.cursor() == wb::PlatformBackend::Cursor::IBeam);
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended.size() == 1);
+    CHECK(f.rec.values.size() == 2);
+}
+
+TEST_CASE("Shift scrubs ten times faster and Alt ten times slower") {
+    Fixture f;
+    f.nf.setRange(0, 100).setValue(50);
+    f.ptr(PointerAction::Down, f.at());
+    f.ptr(PointerAction::Move, f.at(8), {.shift = true});
+    CHECK(f.nf.value() == doctest::Approx(70));  // 8 * 0.25 * 10
+    f.ptr(PointerAction::Up, f.at(8));
+    f.ptr(PointerAction::Down, f.at());
+    f.ptr(PointerAction::Move, f.at(8), {.alt = true});
+    CHECK(f.nf.value() == doctest::Approx(70.2));  // 8 * 0.25 * 0.1
+    f.ptr(PointerAction::Move, f.at(12));
+    CHECK(f.nf.value() == doctest::Approx(71.2));  // then 4 * 0.25 unmodified
+    f.ptr(PointerAction::Up, f.at(12));
+    CHECK(f.rec.begun == 2);
+    CHECK(f.rec.ended == std::vector<bool>{true, true});
+}
+
+TEST_CASE("Escape during a scrub restores the start value") {
+    Fixture f;
+    f.nf.setRange(0, 100).setValue(50);
+    f.other.focus();
+    f.ptr(PointerAction::Down, f.at());
+    f.ptr(PointerAction::Move, f.at(40));
+    REQUIRE(f.nf.value() == 60);
+    f.key(Key::Escape);
+    CHECK(f.nf.value() == 50);
+    CHECK(f.nf.text() == "50");
+    CHECK(f.rec.values == std::vector<double>{60, 50});
+    CHECK(f.rec.ended == std::vector<bool>{false});
+    CHECK_FALSE(f.nf.editing());
+    CHECK(f.col.keys.empty());  // consumed
+    // The rest of the gesture does nothing, and its release does not focus.
+    f.ptr(PointerAction::Move, f.at(80));
+    f.ptr(PointerAction::Up, f.at(80));
+    CHECK(f.nf.value() == 50);
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended.size() == 1);
+    CHECK_FALSE(f.nf.hasFocus());
+}
+
+TEST_CASE("a typed expression commits on Enter as one session") {
+    Fixture f;
+    std::vector<std::string> submits;
+    f.nf.onSubmit([&](const std::string& s) { submits.push_back(s); });
+    f.click(f.at());
+    REQUIRE(f.nf.hasFocus());
+    f.type("2*21");
+    CHECK(f.nf.text() == "2*21");
+    CHECK(f.rec.begun == 0);
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == 42);
+    CHECK(f.nf.text() == "42");
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.values == std::vector<double>{42});
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK(submits == std::vector<std::string>{"42"});
+    // The same value again is no session.
+    f.nf.selectAll();
+    f.type("40+2");
+    f.key(Key::Enter);
+    CHECK(f.nf.text() == "42");
+    CHECK(f.rec.begun == 1);
+    // Blur commits too.
+    f.nf.selectAll();
+    f.type("8");
+    f.click(f.other.bounds().center());
+    CHECK_FALSE(f.nf.hasFocus());
+    CHECK(f.nf.value() == 8);
+    CHECK(f.rec.begun == 2);
+    CHECK(f.rec.values == std::vector<double>{42, 8});
+    CHECK(f.rec.ended == std::vector<bool>{true, true});
+}
+
+TEST_CASE("a typed entry that does not evaluate reverts and emits nothing") {
+    Fixture f;
+    f.nf.setValue(7);
+    f.click(f.at());
+    for (const char* bad : {"abc", "1/0", "--5", "1e400", "nan", ""}) {
+        CAPTURE(bad);
+        f.nf.selectAll();
+        f.type("x");  // the text differs from the value's
+        f.nf.selectAll();
+        if (*bad) f.type(bad);
+        else f.key(Key::Backspace);
+        f.key(Key::Enter);
+        CHECK(f.nf.text() == "7");
+        CHECK(f.nf.value() == 7);
+    }
+    f.nf.selectAll();
+    f.type("1/0");
+    f.click(f.other.bounds().center());  // blur
+    CHECK(f.nf.text() == "7");
+    CHECK(f.nf.value() == 7);
+    CHECK(f.rec.begun == 0);
+    CHECK(f.rec.values.empty());
+    CHECK(f.rec.ended.empty());
+}
+
+TEST_CASE("Escape reverts an uncommitted entry and then bubbles") {
+    Fixture f;
+    f.nf.setValue(7);
+    f.click(f.at());
+    f.type("9");
+    CHECK(f.nf.text() == "9");
+    f.key(Key::Escape);
+    CHECK(f.nf.text() == "7");
+    CHECK(f.col.keys.empty());
+    CHECK(f.nf.hasFocus());
+    f.key(Key::Escape);
+    CHECK(f.col.keys == std::vector<Key>{Key::Escape});
+    CHECK(f.nf.value() == 7);
+    CHECK(f.rec.begun == 0);
+}
+
+TEST_CASE("integer fields round and stay within plus or minus 2^53") {
+    Fixture f;
+    f.nf.setInteger(true);
+    CHECK(f.nf.integer());
+    CHECK(f.nf.decimals() == 0);
+    f.nf.setValue(2.6);
+    CHECK(f.nf.value() == 3);
+    CHECK(f.nf.text() == "3");
+    f.nf.setValue(1e300);
+    CHECK(f.nf.value() == kTwo53);
+    CHECK(f.nf.maximum() == kTwo53);
+    CHECK(f.nf.minimum() == -kTwo53);
+    f.nf.setValue(-std::numeric_limits<double>::infinity());
+    CHECK(f.nf.value() == -kTwo53);
+    f.nf.setValue(std::numeric_limits<double>::quiet_NaN());  // ignored
+    CHECK(f.nf.value() == -kTwo53);
+    f.nf.setValue(0);
+    f.click(f.at());
+    f.type("1e300");
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == kTwo53);
+    f.nf.selectAll();
+    f.type("7/2");
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == 4);  // 3.5 rounds away from zero
+    CHECK(f.nf.text() == "4");
+    // An unbounded non-integer field keeps a huge value finite.
+    f.nf.setInteger(false);
+    f.nf.setValue(std::numeric_limits<double>::infinity());
+    CHECK(std::isfinite(f.nf.value()));
+}
+
+TEST_CASE("step snaps from the minimum") {
+    Fixture f;
+    f.nf.setRange(1, 10).setStep(2);
+    f.nf.setValue(4.2);
+    CHECK(f.nf.value() == 5);
+    f.nf.setValue(-3);
+    CHECK(f.nf.value() == 1);
+    // Without a finite minimum, the grid is k * step.
+    f.nf.setRange(std::numeric_limits<double>::quiet_NaN(), 10);
+    CHECK(std::isinf(f.nf.minimum()));
+    f.nf.setValue(4.2);
+    CHECK(f.nf.value() == 4);
+    // A reversed range is swapped, and the value re-clamped without a signal.
+    f.nf.setRange(3, 0);
+    CHECK(f.nf.minimum() == 0);
+    CHECK(f.nf.maximum() == 3);
+    CHECK(f.nf.value() <= 3);
+    CHECK(f.rec.values.empty());
+}
+
+TEST_CASE("Up and Down step and each press is one session") {
+    Fixture f;
+    f.nf.setValue(5);
+    f.click(f.at());
+    f.key(Key::Up);
+    CHECK(f.nf.value() == 6);
+    CHECK(f.nf.text() == "6");
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    f.key(Key::Down);
+    f.key(Key::Down);
+    CHECK(f.nf.value() == 4);
+    CHECK(f.rec.begun == 3);
+    CHECK(f.rec.values == std::vector<double>{6, 5, 4});
+    CHECK(f.rec.ended.size() == 3);
+    f.key(Key::PageUp);
+    CHECK(f.nf.value() == 14);
+    f.nf.setStep(0.5);
+    f.key(Key::Up);
+    CHECK(f.nf.value() == 14.5);
+    f.key(Key::PageDown);
+    CHECK(f.nf.value() == 9.5);
+    CHECK(f.rec.begun == 6);
+    CHECK(f.col.keys.empty());
+    // At the maximum, Up changes nothing and starts no session.
+    f.nf.setRange(0, 9.5);
+    f.key(Key::Up);
+    CHECK(f.nf.value() == 9.5);
+    CHECK(f.rec.begun == 6);
+}
+
+TEST_CASE("a mixed field shows the dash placeholder and setValue clears mixed") {
+    Fixture f;
+    f.nf.setPlaceholder("none").setValue(5);
+    f.nf.setMixed(true);
+    CHECK(f.nf.mixed());
+    CHECK(f.nf.text().empty());
+    CHECK(f.nf.placeholder() == "—");
+    f.nf.setValue(3);
+    CHECK_FALSE(f.nf.mixed());
+    CHECK(f.nf.text() == "3");
+    CHECK(f.nf.placeholder() == "none");
+    // Up on a mixed field starts from value() and clears mixed, as one session.
+    f.nf.setMixed(true);
+    f.click(f.at());
+    f.key(Key::Up);
+    CHECK_FALSE(f.nf.mixed());
+    CHECK(f.nf.value() == 4);
+    CHECK(f.rec.begun == 1);
+    // A scrub too.
+    f.nf.setMixed(true);
+    f.click(f.other.bounds().center());
+    f.ptr(PointerAction::Down, f.at());
+    f.ptr(PointerAction::Move, f.at(10));
+    CHECK_FALSE(f.nf.mixed());
+    CHECK(f.nf.value() == doctest::Approx(4.4));  // unbounded, no step: max(|4|, 1) * 0.01 per unit
+    CHECK(f.nf.text() == "4.4");
+    f.ptr(PointerAction::Up, f.at(10));
+    CHECK(f.rec.begun == 2);
+    CHECK(f.rec.ended.size() == 2);
+}
+
+TEST_CASE("a mixed field commits a typed value equal to its value and an empty entry stays mixed") {
+    Fixture f;
+    f.nf.setValue(5).setMixed(true);
+    f.click(f.at());
+    f.type("5");
+    f.key(Key::Enter);
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.values == std::vector<double>{5});
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK_FALSE(f.nf.mixed());
+    CHECK(f.nf.text() == "5");
+
+    Fixture g;
+    g.nf.setValue(5).setMixed(true);
+    g.click(g.at());
+    g.key(Key::Enter);
+    CHECK(g.nf.mixed());
+    CHECK(g.nf.text().empty());
+    CHECK(g.nf.placeholder() == "—");
+    g.type("abc");
+    g.key(Key::Enter);
+    CHECK(g.nf.mixed());
+    CHECK(g.nf.text().empty());
+    g.type("7");
+    g.key(Key::Escape);  // reverts to the empty mixed display
+    CHECK(g.nf.text().empty());
+    CHECK(g.nf.mixed());
+    g.type("abc");
+    g.click(g.other.bounds().center());  // blur
+    CHECK(g.nf.text().empty());
+    CHECK(g.nf.mixed());
+    CHECK(g.rec.begun == 0);
+    CHECK(g.rec.values.empty());
+    CHECK(g.rec.ended.empty());
+}
+
+TEST_CASE("setValue keeps a typed entry in progress") {
+    Fixture f;
+    f.nf.setValue(1);
+    f.click(f.at());
+    f.type("7");
+    f.nf.setValue(3);
+    CHECK(f.nf.value() == 3);
+    CHECK(f.nf.text() == "7");
+    CHECK_FALSE(f.nf.editing());
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == 7);
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.values == std::vector<double>{7});
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    // Escape after a setValue under an entry reverts to the new value.
+    f.nf.selectAll();
+    f.type("9");
+    f.nf.setValue(2);
+    f.key(Key::Escape);
+    CHECK(f.nf.text() == "2");
+    // Without an entry in progress, setValue shows the new value.
+    f.nf.setValue(6);
+    CHECK(f.nf.text() == "6");
+}
+
+TEST_CASE("setText applies an expression and ignores garbage") {
+    Fixture f;
+    wb::NumberField& r = f.nf.setText("2+3");
+    CHECK(&r == &f.nf);
+    CHECK(f.nf.value() == 5);
+    CHECK(f.nf.text() == "5");
+    f.nf.setText("garbage");
+    CHECK(f.nf.value() == 5);
+    CHECK(f.nf.text() == "5");
+    f.nf.setDecimals(2).setText("1/3");
+    CHECK(f.nf.text() == "0.33");
+    CHECK(f.nf.value() == doctest::Approx(1.0 / 3));
+    CHECK(f.rec.begun == 0);
+    CHECK(f.rec.values.empty());
+}
+
+TEST_CASE("the fill part follows the value's fraction") {
+    Fixture f;
+    f.nf.setRange(0, 10).setValue(2.5);
+    f.ctx.update(0);
+    const wb::Color fill = f.nf.theme().resolve("NumberField", "", 0, "fill").background;
+    REQUIRE(fill.a > 0);
+    std::vector<wb::Rect> rects = solidRects(f.ctx.paintWindow(f.win), fill);
+    REQUIRE(rects.size() == 1);
+    CHECK(rects[0].x == doctest::Approx(8).epsilon(0.1));
+    CHECK(rects[0].w == doctest::Approx(16).epsilon(0.1));  // a quarter of the 64-wide text box
+    // Unbounded: no fill.
+    f.nf.setRange(0, std::numeric_limits<double>::infinity());
+    f.ctx.update(0);
+    CHECK(solidRects(f.ctx.paintWindow(f.win), fill).empty());
+}
+
+TEST_CASE("a DragLabel scrubs its target and a click focuses it") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    CHECK(f.label.cursor() == wb::PlatformBackend::Cursor::ResizeH);
+    f.ptr(PointerAction::Down, f.labelAt());
+    const wb::Color primary = f.label.theme().tokens().palette.primary;
+    CHECK(f.label.style().foreground == primary);  // DragLabel:pressed
+    f.ptr(PointerAction::Move, f.labelAt(wb::kDragThreshold - 1));
+    CHECK(f.rec.begun == 0);  // not past the threshold yet
+    f.ptr(PointerAction::Move, f.labelAt(8));
+    CHECK(f.rec.begun == 1);
+    CHECK(f.nf.value() == 12);  // step 1: 0.25 per unit
+    CHECK(f.nf.editing());
+    f.ptr(PointerAction::Up, f.labelAt(8));
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK_FALSE(f.nf.hasFocus());
+    f.ctx.update(1);
+    f.click(f.labelAt());
+    CHECK(f.nf.hasFocus());
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended.size() == 1);
+    CHECK(f.rec.values == std::vector<double>{12});
+}
+
+TEST_CASE("Escape during a DragLabel scrub restores the target and ends uncommitted") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    f.other.focus();
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(8));
+    REQUIRE(f.nf.value() == 12);
+    f.key(Key::Escape);
+    CHECK(f.nf.value() == 10);
+    CHECK(f.rec.values.back() == 10);
+    CHECK(f.rec.ended == std::vector<bool>{false});
+    CHECK(f.col.keys.empty());
+    f.ptr(PointerAction::Move, f.labelAt(40));
+    f.ptr(PointerAction::Up, f.labelAt(40));
+    CHECK(f.nf.value() == 10);
+    CHECK(f.rec.ended.size() == 1);
+    CHECK(f.rec.begun == 1);
+    CHECK(f.other.hasFocus());
+    f.key(Key::Escape);  // no scrub now: it reaches the focused button and bubbles
+    CHECK(f.col.keys == std::vector<Key>{Key::Escape});
+}
+
+TEST_CASE("a throwing valueChanged handler during a scrub propagates and the release still ends the session once") {
+    Fixture f;
+    f.nf.setRange(0, 100).setValue(50);
+    bool throwOnce = true;
+    f.nf.onValueChanged([&](double) {
+        if (std::exchange(throwOnce, false)) throw std::runtime_error("setter failed");
+    });
+    f.ptr(PointerAction::Down, f.at());
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, f.at(40), 0, 0});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(f.nf.editing());
+    CHECK(f.nf.value() == 60);  // the value as set
+    f.ptr(PointerAction::Move, f.at(44));
+    CHECK(f.nf.value() == 61);
+    f.ptr(PointerAction::Up, f.at(44));
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK_FALSE(f.nf.editing());
+    f.ptr(PointerAction::Move, f.at(80));
+    CHECK(f.rec.ended.size() == 1);
+}
+
+TEST_CASE("hiding a NumberField mid-scrub ends the session from afterLayout") {
+    Fixture f;
+    f.nf.setRange(0, 100).setValue(50);
+    f.ptr(PointerAction::Down, f.at());
+    f.ptr(PointerAction::Move, f.at(40));
+    REQUIRE(f.nf.value() == 60);
+    f.nf.setVisible(false);
+    CHECK(f.rec.ended.empty());  // nothing inside the capture purge
+    f.ctx.update(0);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK(f.nf.value() == 60);
+    CHECK_FALSE(f.nf.editing());
+    f.ctx.update(0);
+    CHECK(f.rec.ended.size() == 1);
+    f.ptr(PointerAction::Up, f.at(40));
+    CHECK(f.rec.ended.size() == 1);
+}
+
+TEST_CASE("hiding a DragLabel mid-scrub ends the target's session from afterLayout") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(8));
+    REQUIRE(f.nf.value() == 12);
+    f.label.setVisible(false);
+    CHECK(f.rec.ended.empty());
+    f.ctx.update(0);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK(f.nf.value() == 12);
+    CHECK_FALSE(f.nf.editing());
+}
+
+TEST_CASE("a horizontal touch drag scrubs and a vertical one scrolls the enclosing area") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 300}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::ScrollArea& sa = col.add<wb::ScrollArea>();
+    wb::NumberField& nf = sa.add<wb::NumberField>(50);
+    ctx.setPlatform(&platform);
+    sa.layout().preferred = wb::Size{200, 100};
+    sa.layout().crossAlign = wb::Align::Start;
+    nf.layout().crossAlign = wb::Align::Start;
+    sa.add<wb::Widget>().layout().preferred.h = 300;
+    nf.setRange(0, 100);
+    Rec rec;
+    rec.attach(nf);
+    ctx.update(0);
+    auto touch = [&](PointerAction a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, p, 0, 1});
+        ctx.update(0);
+    };
+    const float y = nf.bounds().center().y;
+    touch(PointerAction::Down, {20, y});
+    CHECK_FALSE(nf.hasFocus());
+    touch(PointerAction::Move, {60, y + 2});
+    CHECK(rec.begun == 1);
+    CHECK(nf.value() == 60);
+    touch(PointerAction::Move, {60, y - 30});  // vertical travel during a scrub does not pan
+    CHECK(sa.scrollOffset().y == doctest::Approx(0));
+    touch(PointerAction::Up, {60, y - 30});
+    CHECK(rec.ended == std::vector<bool>{true});
+    CHECK_FALSE(nf.hasFocus());
+    ctx.update(1);
+    // A vertical drag pans and scrubs nothing.
+    touch(PointerAction::Down, {20, y});
+    touch(PointerAction::Move, {22, y - 4});
+    touch(PointerAction::Move, {22, y - 30});
+    CHECK(sa.scrollOffset().y == doctest::Approx(30));
+    CHECK(rec.begun == 1);
+    CHECK(nf.value() == 60);
+    touch(PointerAction::Up, {22, y - 30});
+    CHECK_FALSE(nf.hasFocus());
+    CHECK(rec.ended.size() == 1);
+    sa.setScrollOffset({0, 0});
+    ctx.update(0);
+    // A tap focuses for typing.
+    const float y2 = nf.bounds().center().y;
+    touch(PointerAction::Down, {20, y2});
+    touch(PointerAction::Up, {20, y2});
+    CHECK(nf.hasFocus());
+    CHECK(rec.begun == 1);
+}
+
+TEST_CASE("removing a NumberField from valueChanged during a scrub is safe") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    wb::Column& holder = win.root().add<wb::Column>();
+    wb::NumberField& nf = holder.add<wb::NumberField>(50);
+    ctx.setPlatform(&platform);
+    nf.layout().crossAlign = wb::Align::Start;
+    nf.setRange(0, 100);
+    Rec rec;
+    rec.attach(nf);
+    nf.onValueChanged([&](double) { nf.remove(); });
+    ctx.update(0);
+    auto mouse = [&](PointerAction a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Mouse, p, 0, 0});
+        ctx.update(0);
+    };
+    const wb::Vec2 p{20, nf.bounds().center().y};
+    mouse(PointerAction::Down, p);
+    mouse(PointerAction::Move, {p.x + 40, p.y});
+    CHECK(holder.children().empty());
+    CHECK(rec.values == std::vector<double>{60});
+    CHECK(rec.ended.empty());
+    mouse(PointerAction::Move, {p.x + 60, p.y});
+    mouse(PointerAction::Up, {p.x + 60, p.y});
+    ctx.update(0);
+    CHECK(rec.ended.empty());
+}
+
+TEST_CASE("a DragLabel whose target was destroyed does nothing") {
+    Fixture f;
+    f.nf.remove();
+    f.ctx.update(0);
+    CHECK(f.label.target() == nullptr);
+    CHECK(f.label.cursor() == wb::PlatformBackend::Cursor::Arrow);
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(20));
+    f.ptr(PointerAction::Up, f.labelAt(20));
+    f.click(f.labelAt());
+    f.key(Key::Escape);
+    CHECK(f.rec.begun == 0);
+    // A new target works.
+    wb::NumberField& again = f.col.add<wb::NumberField>(1);
+    f.label.setTarget(&again);
+    CHECK(f.label.target() == &again);
+    f.ctx.update(0);
+    CHECK(f.label.cursor() == wb::PlatformBackend::Cursor::ResizeH);
+}

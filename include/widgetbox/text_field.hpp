@@ -90,7 +90,8 @@ namespace wb {
 //
 // Subclasses: reservedInsets() keeps room inside the padding (a prefix, an arrow) that the
 // field leaves alone: the text box (caret, selection, scrolling, the text-input area and
-// hit-testing) is the content box inset by it, and measure() adds its left and right.
+// hit-testing) is the content box inset by it, and measure() adds its left and right. A subclass
+// that handles keys before the field asks composing() first, so it leaves them to the input method.
 class TextField : public Widget {
 public:
     static constexpr float kMinContentWidth = 160;
@@ -164,6 +165,8 @@ protected:
     virtual Insets reservedInsets() const { return {}; }
     // The text box: bounds() inset by the padding and reservedInsets().
     Rect contentBox() const;
+    // Whether an IME composition is in progress (the keys then belong to the input method).
+    bool composing() const { return !preedit_.empty(); }
 
 private:
     struct Snapshot {

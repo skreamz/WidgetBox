@@ -21,6 +21,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/number_field.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"

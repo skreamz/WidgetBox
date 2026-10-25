@@ -1,0 +1,512 @@
+// NumberField: a TextField holding a locale-free number, scrubbed by dragging; DragLabel.
+#include "widgetbox/number_field.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <string>
+#include <utility>
+
+#include "number_detail.hpp"
+#include "widget_text.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
+#include "widgetbox/painter.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr std::array<std::string_view, 4> kParts{"selection", "placeholder", "prefix", "fill"};
+constexpr std::size_t kPrefixPart = 2;
+constexpr std::size_t kFillPart = 3;
+constexpr double kIntegerLimit = 9007199254740992.0;  // 2^53
+constexpr std::string_view kMixedPlaceholder = "—";
+
+double multiplier(Modifiers m) { return m.shift ? 10.0 : (m.alt ? 0.1 : 1.0); }
+
+// Whether a move from the press starts a scrub: past the threshold horizontally and, for touch,
+// more horizontal than vertical.
+bool startsScrub(Vec2 start, Vec2 now, bool touch) {
+    const float dx = std::abs(now.x - start.x), dy = std::abs(now.y - start.y);
+    return dx > kDragThreshold && (!touch || dx > dy);
+}
+
+}  // namespace
+
+NumberField::NumberField(double value) {
+    value_ = normalize(std::isnan(value) ? 0.0 : value);
+    showValue();
+}
+
+// --- Value ------------------------------------------------------------------------------------
+
+double NumberField::minimum() const { return integer_ ? std::clamp(min_, -kIntegerLimit, kIntegerLimit) : min_; }
+
+double NumberField::maximum() const { return integer_ ? std::clamp(max_, -kIntegerLimit, kIntegerLimit) : max_; }
+
+bool NumberField::rangeFinite() const { return std::isfinite(min_) && std::isfinite(max_); }
+
+double NumberField::normalize(double v) const {
+    if (std::isnan(v)) return value_;
+    const double lo = minimum(), hi = maximum();
+    if (integer_) v = std::round(v);
+    if (step_ > 0 && std::isfinite(v)) {
+        const double base = std::isfinite(lo) ? lo : 0.0;
+        const double snapped = base + std::round((v - base) / step_) * step_;
+        if (std::isfinite(snapped)) v = integer_ ? std::round(snapped) : snapped;
+    }
+    v = std::clamp(v, lo, hi);
+    if (!std::isfinite(v)) v = v > 0 ? std::numeric_limits<double>::max() : std::numeric_limits<double>::lowest();
+    if (v == 0) v = 0;  // no -0
+    return v;
+}
+
+std::string NumberField::formatted() const { return mixed_ ? std::string{} : detail::formatDecimal(value_, decimals()); }
+
+void NumberField::showValue() {
+    shown_ = formatted();
+    if (text() != shown_) TextField::setText(shown_);
+    invalidatePaint();
+}
+
+void NumberField::updateShown() {
+    const bool entry = text() != shown_;
+    shown_ = formatted();
+    if (!entry && text() != shown_) TextField::setText(shown_);
+    invalidatePaint();
+}
+
+void NumberField::applyPlaceholder() {
+    TextField::setPlaceholder(mixed_ ? std::string(kMixedPlaceholder) : placeholder_);
+}
+
+NumberField& NumberField::setValue(double v) {
+    if (std::isnan(v)) return *this;
+    value_ = normalize(v);
+    if (mixed_) {
+        mixed_ = false;
+        applyPlaceholder();
+    }
+    updateShown();
+    return *this;
+}
+
+NumberField& NumberField::setRange(double min, double max) {
+    if (std::isnan(min)) min = -std::numeric_limits<double>::infinity();
+    if (std::isnan(max)) max = std::numeric_limits<double>::infinity();
+    if (min > max) std::swap(min, max);
+    min_ = min;
+    max_ = max;
+    value_ = normalize(value_);
+    updateShown();
+    return *this;
+}
+
+NumberField& NumberField::setStep(double s) {
+    step_ = std::isfinite(s) && s > 0 ? s : 0;
+    value_ = normalize(value_);
+    updateShown();
+    return *this;
+}
+
+NumberField& NumberField::setInteger(bool on) {
+    integer_ = on;
+    value_ = normalize(value_);
+    updateShown();
+    return *this;
+}
+
+NumberField& NumberField::setDecimals(int n) {
+    decimals_ = std::clamp(n, 0, 9);
+    updateShown();
+    return *this;
+}
+
+NumberField& NumberField::setDragSpeed(double s) {
+    dragSpeed_ = std::isfinite(s) && s > 0 ? s : 0;
+    return *this;
+}
+
+NumberField& NumberField::setPrefix(std::string p) {
+    if (p == prefix_) return *this;
+    prefix_ = std::move(p);
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+NumberField& NumberField::setMixed(bool on) {
+    if (on == mixed_) return *this;
+    mixed_ = on;
+    applyPlaceholder();
+    updateShown();
+    return *this;
+}
+
+NumberField& NumberField::setText(std::string text) {
+    if (const std::optional<double> v = detail::evaluateExpression(text)) setValue(*v);
+    return *this;
+}
+
+NumberField& NumberField::setPlaceholder(std::string text) {
+    placeholder_ = std::move(text);
+    applyPlaceholder();
+    return *this;
+}
+
+// --- Sessions ---------------------------------------------------------------------------------
+
+void NumberField::runSession(double v) {
+    keySession_ = true;
+    struct Close {
+        bool& open;
+        ~Close() { open = false; }
+    } close{keySession_};
+    editBegun.emit();
+    value_ = v;
+    if (mixed_) {
+        mixed_ = false;
+        applyPlaceholder();
+    }
+    showValue();
+    valueChanged.emit(value_);
+    keySession_ = false;
+    editEnded.emit(true);
+}
+
+void NumberField::commitEntry() {
+    const std::string entry = text();
+    if (entry == shown_) return;
+    const std::optional<double> r = detail::evaluateExpression(entry);
+    if (!r) {
+        showValue();  // reverts, with no signal
+        return;
+    }
+    const double v = normalize(*r);
+    if (v == value_ && !mixed_) {
+        showValue();
+        return;
+    }
+    runSession(v);
+}
+
+void NumberField::stepBy(double delta) {
+    const double v = normalize(value_ + delta);
+    if (v == value_ && !mixed_) {
+        showValue();
+        return;
+    }
+    runSession(v);
+}
+
+void NumberField::beginScrub() {
+    if (scrubbing_) return;
+    if (endOwed_) {  // a dropped scrub's end that afterLayout() has not sent yet
+        endOwed_ = false;
+        editEnded.emit(true);
+    }
+    scrubStart_ = value_;
+    scrubOffset_ = 0;
+    double speed = 0;
+    if (dragSpeed_ > 0) speed = dragSpeed_;
+    else if (step_ > 0) speed = step_ * 0.25;
+    else if (rangeFinite() && max_ > min_) speed = (maximum() - minimum()) / 400;
+    if (!(std::isfinite(speed) && speed > 0)) speed = std::max(std::abs(scrubStart_), 1.0) * 0.01;
+    scrubSpeed_ = speed;
+    scrubbing_ = true;
+    if (mixed_) {
+        mixed_ = false;
+        applyPlaceholder();
+    }
+    showValue();  // a typed entry is discarded
+    editBegun.emit();
+}
+
+void NumberField::scrubBy(float dxLayout, Modifiers mods) {
+    if (!scrubbing_ || !std::isfinite(dxLayout)) return;
+    scrubOffset_ += static_cast<double>(dxLayout) * scrubSpeed_ * multiplier(mods);
+    const double v = normalize(scrubStart_ + scrubOffset_);
+    if (v == value_) return;
+    value_ = v;
+    showValue();
+    valueChanged.emit(value_);
+}
+
+void NumberField::endScrub(bool commit) {
+    if (!scrubbing_) return;
+    if (!commit && value_ != scrubStart_) {
+        value_ = scrubStart_;
+        showValue();
+        valueChanged.emit(value_);  // a throw leaves the scrub open: a retry only ends it
+    }
+    scrubbing_ = false;
+    editEnded.emit(commit);
+}
+
+void NumberField::deferEnd() {
+    if (!scrubbing_) return;
+    scrubbing_ = false;
+    endOwed_ = true;
+    requestAfterLayout();
+}
+
+void NumberField::afterLayout() {
+    TextField::afterLayout();
+    if (endOwed_) {
+        endOwed_ = false;
+        editEnded.emit(true);
+    }
+    // A blur's commit; focus regained since leaves the entry to the next commit.
+    if (std::exchange(commitOwed_, false) && !hasFocus()) commitEntry();
+}
+
+// --- Input ------------------------------------------------------------------------------------
+
+bool NumberField::handleEvent(const Event& e) {
+    if (auto* p = std::get_if<PointerEvent>(&e)) {
+        if (press_ && press_->type == p->type && press_->id == p->pointerId) return handlePress(*p);
+        if (p->action == PointerAction::Down && p->button == 0 && !hasFocus()) {
+            press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
+            return p->type != PointerType::Touch;  // a touch Down is never consumed
+        }
+        return TextField::handleEvent(e);
+    }
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && hasFocus() && !composing())
+        if (handleKey(*k)) return true;
+    return TextField::handleEvent(e);
+}
+
+bool NumberField::handleKey(const KeyEvent& k) {
+    switch (k.key) {
+    case Key::Enter:
+        if (!k.repeat) commitEntry();
+        return false;  // TextField emits submitted with the text now shown
+    case Key::Escape:
+        if (text() == shown_) return false;  // bubbles (a dialog closes)
+        showValue();
+        return true;
+    case Key::Up:
+    case Key::Down:
+    case Key::PageUp:
+    case Key::PageDown: {
+        const double unit = step_ > 0 ? step_ : 1.0;
+        const double sign = k.key == Key::Up || k.key == Key::PageUp ? 1.0 : -1.0;
+        const double pages = k.key == Key::PageUp || k.key == Key::PageDown ? 10.0 : 1.0;
+        stepBy(sign * unit * pages);
+        return true;
+    }
+    default: return false;
+    }
+}
+
+bool NumberField::handlePress(const PointerEvent& p) {
+    const bool touch = p.type == PointerType::Touch;
+    switch (p.action) {
+    case PointerAction::Down: return !touch;  // another button of the same pointer
+    case PointerAction::Move: {
+        if (press_->cancelled) return !touch;
+        if (!press_->scrubbing) {
+            if (!startsScrub(press_->start, p.pos, touch)) return !touch;  // touch: let it pan
+            press_->scrubbing = true;
+            press_->lastX = p.pos.x;
+            beginScrub();
+            // editBegun's handlers may have hidden the field (the capture dropped).
+            if (!press_ || !press_->scrubbing || !scrubbing_) return true;
+            scrubBy(p.pos.x - press_->start.x, p.mods);
+            return true;
+        }
+        const float dx = p.pos.x - press_->lastX;
+        press_->lastX = p.pos.x;
+        scrubBy(dx, p.mods);
+        return true;
+    }
+    case PointerAction::Up: {
+        const Press pr = *press_;
+        press_.reset();
+        if (pr.cancelled) return !touch;
+        if (pr.scrubbing) {
+            endScrub(true);
+            return !touch;  // a touch Up bubbles, so a ScrollArea forgets the finger
+        }
+        if (holdsCapture(p) && visibleBounds().contains(p.pos)) {  // a click or a tap: typing
+            focus();
+            if (hasFocus()) selectAll();
+        }
+        return !touch;
+    }
+    case PointerAction::Cancel: {
+        const Press pr = *press_;
+        press_.reset();
+        if (pr.scrubbing && !pr.cancelled) endScrub(true);
+        return false;
+    }
+    case PointerAction::Leave: return false;
+    }
+    return false;
+}
+
+bool NumberField::cancelPointerGesture() {
+    if (!press_ || !press_->scrubbing || press_->cancelled) return false;
+    press_->cancelled = true;
+    endScrub(false);
+    return true;
+}
+
+void NumberField::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!press_ || press_->type != type || press_->id != pointerId) return;
+    const bool owed = press_->scrubbing && !press_->cancelled;
+    press_.reset();
+    if (owed) deferEnd();  // no user code here: editEnded(true) follows in afterLayout()
+}
+
+void NumberField::focusChanged(bool gained) {
+    TextField::focusChanged(gained);
+    refreshCursor();
+    if (!gained && text() != shown_) {  // no user code here: the commit runs in afterLayout()
+        commitOwed_ = true;
+        requestAfterLayout();
+    }
+}
+
+PlatformBackend::Cursor NumberField::cursor() const {
+    return hasFocus() ? PlatformBackend::Cursor::IBeam : PlatformBackend::Cursor::ResizeH;
+}
+
+// --- Layout and painting ----------------------------------------------------------------------
+
+Size NumberField::measure(Size available) {
+    Size s = TextField::measure(available);
+    s.w -= TextField::kMinContentWidth - kNumberContentWidth;
+    return s;
+}
+
+std::span<const std::string_view> NumberField::styleParts() const { return kParts; }
+
+Insets NumberField::reservedInsets() const {
+    if (prefix_.empty()) return {};
+    const Style& ps = partStyle(kPrefixPart);
+    const Size t = detail::measureText(*this, ps, prefix_, {});
+    return {ps.padding.left + t.w + ps.padding.right, 0, 0, 0};
+}
+
+void NumberField::paintContent(Painter& p) {
+    if (!mixed_ && rangeFinite()) {
+        const double lo = minimum(), hi = maximum();
+        const Color c = partStyle(kFillPart).background;
+        const Rect box = contentBox();
+        if (hi > lo && c.a > 0 && box.w > 0 && box.h > 0) {
+            const double f = std::clamp((value_ - lo) / (hi - lo), 0.0, 1.0);
+            if (f > 0) p.fillRect({box.x, box.y, box.w * static_cast<float>(f), box.h}, c);
+        }
+    }
+    if (!prefix_.empty()) {
+        const Style& ps = partStyle(kPrefixPart);
+        const Rect inner = bounds().inset(style().padding);
+        const float w = reservedInsets().left - ps.padding.left - ps.padding.right;
+        if (ps.foreground.a > 0 && w > 0)
+            detail::paintText(p, *this, ps, prefix_, {inner.x + ps.padding.left, inner.y, w, inner.h}, ps.foreground,
+                              {});
+    }
+    TextField::paintContent(p);
+}
+
+// --- DragLabel --------------------------------------------------------------------------------
+
+DragLabel::DragLabel(std::string text, NumberField* target) : Label(std::move(text)) { setTarget(target); }
+
+DragLabel::~DragLabel() = default;
+
+DragLabel& DragLabel::setTarget(NumberField* target) {
+    if (target == target_) return *this;
+    NumberField* old = target_;
+    const bool scrubbing = press_ && press_->scrubbing && !press_->cancelled;
+    press_.reset();
+    target_ = target;
+    targetGone_ = target ? ScopedConnection(target->destroyed.connect([this] {
+        // The target is going away: its scrub ends with no signal.
+        target_ = nullptr;
+        press_.reset();
+        refreshCursor();
+    }))
+                         : ScopedConnection{};
+    refreshCursor();
+    if (scrubbing && old) old->endScrub(true);
+    return *this;
+}
+
+PlatformBackend::Cursor DragLabel::cursor() const {
+    return target_ ? PlatformBackend::Cursor::ResizeH : PlatformBackend::Cursor::Arrow;
+}
+
+bool DragLabel::handleEvent(const Event& e) {
+    auto* p = std::get_if<PointerEvent>(&e);
+    if (!p) return Label::handleEvent(e);
+    const bool touch = p->type == PointerType::Touch;
+    if (!press_ || press_->type != p->type || press_->id != p->pointerId) {
+        if (p->action != PointerAction::Down || p->button != 0 || !target_ || !target_->enabled()) return false;
+        press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
+        return !touch;  // a touch Down is never consumed
+    }
+    switch (p->action) {
+    case PointerAction::Down: return !touch;
+    case PointerAction::Move: {
+        if (press_->cancelled || !target_) return !touch;
+        NumberField* t = target_;
+        if (!press_->scrubbing) {
+            if (!startsScrub(press_->start, p->pos, touch)) return !touch;
+            press_->scrubbing = true;
+            press_->lastX = p->pos.x;
+            t->beginScrub();
+            // editBegun's handlers may have hidden this label or changed the target.
+            if (!press_ || !press_->scrubbing || target_ != t) return true;
+            t->scrubBy(p->pos.x - press_->start.x, p->mods);
+            return true;
+        }
+        const float dx = p->pos.x - press_->lastX;
+        press_->lastX = p->pos.x;
+        t->scrubBy(dx, p->mods);
+        return true;
+    }
+    case PointerAction::Up: {
+        const Press pr = *press_;
+        press_.reset();
+        if (pr.cancelled || !target_) return !touch;
+        if (pr.scrubbing) {
+            target_->endScrub(true);
+            return !touch;
+        }
+        if (holdsCapture(*p) && visibleBounds().contains(p->pos)) {  // a click: type into the target
+            NumberField* t = target_;
+            t->focus();
+            if (t->hasFocus()) t->selectAll();
+        }
+        return !touch;
+    }
+    case PointerAction::Cancel: {
+        const Press pr = *press_;
+        press_.reset();
+        if (pr.scrubbing && !pr.cancelled && target_) target_->endScrub(true);
+        return false;
+    }
+    case PointerAction::Leave: return false;
+    }
+    return false;
+}
+
+bool DragLabel::cancelPointerGesture() {
+    if (!press_ || !press_->scrubbing || press_->cancelled) return false;
+    press_->cancelled = true;
+    if (target_) target_->endScrub(false);
+    return true;
+}
+
+void DragLabel::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!press_ || press_->type != type || press_->id != pointerId) return;
+    const bool owed = press_->scrubbing && !press_->cancelled;
+    press_.reset();
+    if (owed && target_) target_->deferEnd();  // the target sends editEnded(true) from afterLayout()
+}
+
+}  // namespace wb

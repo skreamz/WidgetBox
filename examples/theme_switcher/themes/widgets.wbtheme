@@ -78,6 +78,9 @@ ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
 // Inset, so a ScrollArea filling the window still shows its focus ring.
 ScrollArea { focus-ring: 2 -2 $focus-ring }
 Label { background: transparent; color: $text }
+// A Label that scrubs a NumberField: the primary colour while it is dragged.
+DragLabel { background: transparent; color: $text }
+DragLabel:pressed { color: $primary }
 
 // Hover comes before focus, so a hovered focused field shows the focus border.
 TextField {
@@ -89,6 +92,19 @@ TextField:focus { border-color: $primary }
 TextField:disabled { color: $text-muted }
 TextField::selection { background: alpha($primary, 40%) }
 TextField::placeholder { color: $text-muted }
+// A subclass with its own type name repeats TextField's rules.
+NumberField {
+  background: $background; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $control-pad-y $item-pad-x; transition: $transition;
+}
+NumberField:hover { border-color: $text-muted }
+NumberField:focus { border-color: $primary }
+NumberField:disabled { color: $text-muted }
+NumberField::selection { background: alpha($primary, 40%) }
+NumberField::placeholder { color: $text-muted }
+// The prefix label, 6 from the value, and the value's fraction under the text.
+NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
+NumberField::fill { background: alpha($primary, 20%) }
 
 // Button's base look, with room on the right for the arrow.
 Dropdown {
