@@ -854,13 +854,13 @@ TEST_CASE("the only stretch pane hidden and shown again comes back at its earlie
         f.ctx.update(0);
         CHECK(f.sp.sizes() == std::vector<float>{100, 200});
     }
-    SUBCASE("a resize while it is hidden goes to it when it is shown") {
+    SUBCASE("a resize while it is hidden: it comes back at its size and the other pane takes the resize") {
         f.win.resize({406, 100});
         f.ctx.update(0);
         CHECK(f.sp.sizes() == std::vector<float>{406});
         p[1]->setVisible(true);
         f.ctx.update(0);
-        CHECK(f.sp.sizes() == std::vector<float>{100, 300});
+        CHECK(f.sp.sizes() == std::vector<float>{200, 200});
     }
 }
 
@@ -1192,4 +1192,131 @@ TEST_CASE("removing the splitter from a sizesChanged handler after a key is safe
     key(f.ctx, f.win, wb::Key::Right);
     f.ctx.update(0);
     CHECK(parent.children().empty());
+}
+
+TEST_CASE("a splitter is a spatial navigation target only with a tab stop, and a limit key goes on") {
+    Fixture f(412);
+    auto& left = f.sp.add<FocusLeaf>();
+    auto& right = f.sp.add<FocusLeaf>();
+    setMins({&left, &right});
+    f.sp.setSizes({200, 200});
+    f.ctx.update(0);
+    left.focus();
+    REQUIRE(left.hasFocus());
+    CHECK_FALSE(f.sp.focusable());
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(right.hasFocus());
+    // Focused by focusHandle at a limit: the arrow is not consumed, navigation moves on.
+    REQUIRE(f.sp.focusHandle(0));
+    key(f.ctx, f.win, wb::Key::End);
+    CHECK(f.sp.hasFocus());
+    key(f.ctx, f.win, wb::Key::Right);  // at the limit
+    CHECK(right.hasFocus());
+    // With a tab stop it is a candidate: from the left leaf, Right picks the nearer one.
+    f.sp.setTabStop(true);
+    CHECK(f.sp.focusable());
+}
+
+TEST_CASE("Tab without a tab stop leaves the splitter at once") {
+    Fixture f(412);
+    auto p = f.panes(2);
+    auto& after = f.sp.add<FocusLeaf>();
+    p.push_back(&after);
+    setMins(p);
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    REQUIRE(f.sp.focusHandle(0));
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(after.hasFocus());
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));
+}
+
+TEST_CASE("Shift+Tab into a tab-stop splitter starts at the last handle") {
+    Fixture f(412);
+    auto p = f.panes(2);
+    auto& after = f.sp.add<FocusLeaf>();
+    p.push_back(&after);
+    setMins(p);
+    f.sp.setTabStop(true);
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    after.focus();
+    REQUIRE(f.sp.currentHandle() == std::optional<std::size_t>(0));
+    key(f.ctx, f.win, wb::Key::Tab, {.shift = true});
+    REQUIRE(f.sp.hasFocus());
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(1));
+    key(f.ctx, f.win, wb::Key::Tab, {.shift = true});
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));
+}
+
+TEST_CASE("a partial re-show stays stable across later layouts") {
+    Fixture f(512);
+    auto p = f.panes(3);
+    setMins(p, 20);
+    p[1]->layout().stretch = 1;
+    p[2]->layout().stretch = 1;
+    f.sp.setSizes({100, 200, 200});
+    f.ctx.update(0);
+    p[1]->setVisible(false);
+    p[2]->setVisible(false);
+    f.ctx.update(0);
+    f.sp.setSizes({300});
+    f.ctx.update(0);
+    p[1]->setVisible(true);
+    f.ctx.update(0);
+    const std::vector<float> shown = f.sp.sizes();
+    REQUIRE(shown.size() == 2);
+    CHECK(near(shown[1], 200));
+    f.sp.invalidateLayout();
+    f.ctx.update(0);
+    CHECK(f.sp.sizes() == shown);
+}
+
+TEST_CASE("focusHandle works while a handle is held, and Tab leaves a held splitter") {
+    Fixture f(412);
+    auto p = f.panes(2);
+    auto& after = f.sp.add<FocusLeaf>();
+    p.push_back(&after);
+    setMins(p);
+    f.sp.setTabStop(true);
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    pointer(f.ctx, f.win, PointerAction::Down, {209, 50});  // handle 1, held
+    CHECK_FALSE(f.sp.hasFocus());
+    CHECK(f.sp.focusHandle(1));
+    CHECK(f.sp.hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(after.hasFocus());
+    pointer(f.ctx, f.win, PointerAction::Up, {209, 50});
+}
+
+TEST_CASE("the current handle follows its pane when panes are hidden or removed") {
+    Fixture f(412);
+    auto p = f.panes(3);
+    setMins(p);
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    REQUIRE(f.sp.focusHandle(1));
+    p[0]->setVisible(false);
+    f.ctx.update(0);
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));  // still between panes 1 and 2
+    p[0]->setVisible(true);
+    f.ctx.update(0);
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(1));
+    p[2]->remove();
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));  // clamped
+}
+
+TEST_CASE("a refused focusHandle leaves the current handle alone") {
+    Fixture f(412);
+    auto p = f.panes(3);
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    REQUIRE(f.sp.focusHandle(0));
+    f.sp.setEnabled(false);
+    CHECK_FALSE(f.sp.focusHandle(1));
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));
+    f.sp.setEnabled(true);
 }

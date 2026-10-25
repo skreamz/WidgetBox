@@ -458,6 +458,10 @@ protected:
     // an unchecked Radio skips Tab while an enabled, visible sibling is checked, and menu bar
     // titles always skip it. It must run no user code and must not throw.
     virtual bool skipsTab() const { return false; }
+    // Whether a pointer press on this focusable widget focuses it (default true). A widget that
+    // returns false keeps focus where it was on a press and may still take it from focus(),
+    // Tab and the arrow keys. Consulted only by the press; it must run no user code.
+    virtual bool focusOnPress() const { return true; }
     // Called when the window drops a live pointer capture this widget holds because it (or an
     // ancestor) was hidden, disabled, moved to another window or is being removed, or because
     // Window::pushModal left it outside the new modal region: the pointer's rest of the gesture

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "menu_detail.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -156,7 +157,6 @@ void Splitter::arrange(Rect r) {
         const float total = sum(d);
         for (float& v : d) v = total > 0 ? v * room / total : room / static_cast<float>(n);
         pending_.reset();
-        if (n != children().size()) rewritten_ = true;
         emitPending_ = true;
         requestAfterLayout();  // sizesChanged runs user code: after the layout pass
     } else if (n > 0) {
@@ -170,13 +170,14 @@ void Splitter::arrange(Rect r) {
         // size; the others give way.
         std::vector<char> fixed(n, 0);
         std::size_t fixedCount = 0;
-        if (rewritten_)
-            for (std::size_t i = 0; i < n; ++i)
+        bool fixedApplied = false;
+        for (std::size_t i = 0; i < n; ++i)
                 if (desired(*panes[i]) && std::find(panes_.begin(), panes_.end(), panes[i]) == panes_.end()) {
                     fixed[i] = 1;
                     ++fixedCount;
                 }
         if (delta != 0 && fixedCount > 0 && fixedCount < n) {
+            fixedApplied = true;
             float otherStretch = 0, fixedSum = 0;
             for (std::size_t i = 0; i < n; ++i) {
                 if (fixed[i]) fixedSum += d[i];
@@ -203,9 +204,8 @@ void Splitter::arrange(Rect r) {
             const float total = sum(d);
             for (float& v : d) v = total > 0 ? v * room / total : room / static_cast<float>(n);
         }
-        keep = n == children().size();
+        keep = n == children().size() || fixedApplied;
     }
-    if (n == children().size()) rewritten_ = false;
     if (keep)
         for (std::size_t i = 0; i < n; ++i) setDesired(*panes[i], d[i]);
 
@@ -262,6 +262,14 @@ void Splitter::arrange(Rect r) {
     }
     panes_.assign(panes.begin(), panes.end());
     sizes_ = std::move(s);
+    // The current handle follows its pane; else it stays in range.
+    if (n < 2) {
+        current_ = 0;
+    } else {
+        const auto it = std::find(panes_.begin(), panes_.end() - 1, currentPane_);
+        current_ = it != panes_.end() - 1 ? static_cast<std::size_t>(it - panes_.begin()) : std::min(current_, n - 2);
+    }
+    currentPane_ = current_ + 1 < n ? panes_[current_] : nullptr;
 }
 
 void Splitter::afterLayout() {
@@ -390,7 +398,6 @@ bool Splitter::moveHandle(std::size_t h, float want) {
     for (const auto& c : children())
         for (std::size_t i = 0; i < panes_.size() && i < sizes_.size(); ++i)
             if (panes_[i] == c.get()) setDesired(*c, sizes_[i]);
-    if (panes_.size() != children().size()) rewritten_ = true;
     invalidateLayout();
     invalidatePaint();
     return true;
@@ -402,17 +409,34 @@ std::optional<std::size_t> Splitter::currentHandle() const {
 }
 
 bool Splitter::focusable() const {
-    // A press never takes focus (it makes the handle current): the window asks while Pressed.
-    return !handles_.empty() && !(state() & Pressed);
+    // Not a target of spatial navigation unless it has a tab stop (or has focus already).
+    return !handles_.empty() && (tabStop_ || focusing_ || hasFocus());
+}
+
+void Splitter::setCurrent(std::size_t h) {
+    current_ = h;
+    currentPane_ = h < panes_.size() ? panes_[h] : nullptr;
+}
+
+void Splitter::focusChanged(bool gained) {
+    // Shift+Tab into the splitter starts at its last handle.
+    if (gained && !handles_.empty())
+        if (const KeyEvent* k = detail::routedKey(); k && k->down && k->key == Key::Tab && k->mods.shift)
+            setCurrent(handles_.size() - 1);
+    invalidatePaint();
 }
 
 bool Splitter::focusHandle(std::size_t handle) {
     if (handle >= handles_.size()) return false;
     const std::size_t was = current_;
-    current_ = handle;
+    const Widget* wasPane = currentPane_;
+    setCurrent(handle);
+    focusing_ = true;
     focus();
+    focusing_ = false;
     if (!hasFocus()) {
         current_ = was;
+        currentPane_ = wasPane;
         return false;
     }
     invalidatePaint();
@@ -428,13 +452,14 @@ bool Splitter::handleKey(const KeyEvent& k) {
     const std::size_t h = *cur;
     if (k.key == Key::Tab) {
         // Moves to the next (previous) handle before leaving.
-        if (k.mods.shift ? h == 0 : h + 1 >= handles_.size()) return false;
-        current_ = k.mods.shift ? h - 1 : h + 1;
+        if (!tabStop_ || (k.mods.shift ? h == 0 : h + 1 >= handles_.size())) return false;
+        setCurrent(k.mods.shift ? h - 1 : h + 1);
         invalidatePaint();
         return true;
     }
     if (k.mods.shift) return false;
     float want = 0;
+    const bool arrow = k.key == Key::Left || k.key == Key::Right || k.key == Key::Up || k.key == Key::Down;
     const float at = h < sizes_.size() ? sizes_[h] : 0.f;
     if (k.key == (horizontal ? Key::Right : Key::Down)) want = at + kKeyStep;
     else if (k.key == (horizontal ? Key::Left : Key::Up)) want = at - kKeyStep;
@@ -444,7 +469,7 @@ bool Splitter::handleKey(const KeyEvent& k) {
     else if (k.key == Key::End) want = std::numeric_limits<float>::max();
     else return false;
     if (drag_) return true;
-    if (!moveHandle(h, want)) return true;
+    if (!moveHandle(h, want)) return !arrow;  // an arrow that cannot move goes on to navigation
     handleMoved.emit(h);
     sizesChanged.emit();  // last: a handler may remove this splitter (deferred)
     return true;
@@ -488,7 +513,7 @@ bool Splitter::handleEvent(const Event& e) {
         d.cur = d.a0;
         d.begin = sizes_;
         drag_ = std::move(d);
-        current_ = h;
+        setCurrent(h);
         setHover(h);
         invalidatePaint();
         return true;

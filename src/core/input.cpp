@@ -464,7 +464,7 @@ void Window::routePointer(const PointerEvent& in) {
         if (!touch) applyCursor();  // the capturer owns the cursor
         // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
         const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
-        if (target->focusable() && !keepFocus) {
+        if (target->focusable() && target->focusOnPress() && !keepFocus) {
             const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.
