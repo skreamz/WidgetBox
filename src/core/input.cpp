@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "tree_detail.hpp"
+#include "dock_detail.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -490,6 +491,8 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if ((target || !touch) && mayHover(key)) setHover(target, key);
         if (!target) return;
+        // A press in a floating dock frame raises it, also when a child consumes the Down (P24).
+        detail::raiseDockFrameOf(*target);
         captures_.push_back({key, target, bit, e.button == 0});
         refreshPressed(*target);
         if (!touch) applyCursor();  // the capturer owns the cursor

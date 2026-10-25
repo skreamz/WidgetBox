@@ -150,6 +150,7 @@ const Triples kBuiltinTriples = {
     {"TabBar", "active", "indicator"}, {"TabBar", "", "overflow"}, {"TabBar", "", "insert"},
     {"TabView", "", ""},
     {"DockArea", "", ""}, {"DockSpace", "", ""}, {"DockStack", "", ""}, {"DockStack", "", "empty"}, {"DockPanel", "", ""},
+    {"DockFrame", "", ""},
     {"DockDropOverlay", "", "preview"}, {"DockDropOverlay", "", "marker"}, {"DockDropOverlay", "", "markerHot"},
 };
 

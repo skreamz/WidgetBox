@@ -10,6 +10,7 @@
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dock.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/splitter.hpp"
 
@@ -111,6 +112,20 @@ void collectStacks(const Widget& w, std::vector<DockStack*>& out) {
         if (auto* s = dynamic_cast<DockStack*>(c.get())) out.push_back(s);
         else if (dynamic_cast<Splitter*>(c.get())) collectStacks(*c, out);
     }
+}
+
+void panelsIn(const DockNode& n, std::vector<std::string>& out) {
+    for (const auto& id : n.panels) out.push_back(id);
+    for (const auto& c : n.children) panelsIn(c, out);
+}
+
+// The index of the last DockFrame among the overlay's children (npos: none).
+std::size_t lastFrameIndex(const Widget& layer) {
+    std::size_t last = kNpos;
+    const auto& kids = layer.children();
+    for (std::size_t i = 0; i < kids.size(); ++i)
+        if (kids[i]->typeName() == "DockFrame") last = i;
+    return last;
 }
 
 }  // namespace
@@ -221,6 +236,13 @@ DockStack::DockStack() {
     });
 }
 
+DockStack::~DockStack() {
+    // A stack can die without its DockSpace (a frame's, in the window's teardown): forget it.
+    if (space_)
+        if (const auto it = space_->stacks_.find(node_); it != space_->stacks_.end() && it->second == this)
+            space_->stacks_.erase(it);
+}
+
 DockStack& DockStack::setCurrent(std::size_t index) {
     TabView::setCurrent(index);
     if (space_) space_->stackCurrentChanged(*this);  // the model follows
@@ -313,13 +335,30 @@ DockSpace::DockSpace() {
 }
 
 DockSpace::~DockSpace() {
+    // Nothing may call back into this space: its panels, stacks, frames and their areas forget it
+    // (a frame's panels die with the frame, after this).
+    for (auto& [id, e] : registry_) {
+        e.gone.disconnect();
+        if (e.panel) e.panel->space_ = nullptr;
+    }
+    for (auto& [id, st] : stacks_) st->space_ = nullptr;
+    const std::vector<DockFrame*> frames = std::exchange(frames_, {});
+    for (DockFrame* f : frames) {
+        f->space_ = nullptr;
+        f->area_->space_ = nullptr;
+    }
     // The drop overlay showing one of this space's areas goes with it (no user code).
     if (Window* w = window())
         if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w);
-            o && o->area() && o->area()->space() == this) {
+            o && o->area() && (o->area()->space() == this || o->area()->space() == nullptr)) {
             o->clear();
             o->remove();
         }
+    // Its frames and its tab menu live in the window's overlay.
+    for (DockFrame* f : frames) f->remove();
+    tabMenuOpen_.disconnect();
+    tabMenuGone_.disconnect();
+    if (Menu* m = std::exchange(tabMenu_, nullptr)) m->remove();
 }
 
 Widget& DockSpace::parkingWidget() { return *parking_; }
@@ -525,7 +564,8 @@ void DockSpace::activatePanel(DockPanel& p) {
     requestAfterLayout();
     auto* s = dynamic_cast<DockStack*>(p.parent());
     if (s && s->space_ == this && !focusInside(p)) focusFirstIn(p);
-    // Raising its frame: floating frames (Task 8).
+    if (panel(p.id()) != &p) return;  // a focus handler unregistered it
+    if (DockFrame* f = frameOfPanel(p)) raiseFrame(*f);
 }
 
 void DockSpace::changed() {
@@ -695,17 +735,27 @@ void DockSpace::reconcile() {
     if (!top) top = prune(snap.main);
     if (!top) top = Built{};  // the empty stack
 
-    // 2. Widgets for the nodes, top-down, reusing them by node id.
+    // 2. Widgets for the nodes, top-down, reusing them by node id; the floats' frames.
     std::vector<Widget*> live;
     build(*top, *this, 0, live);
+    std::vector<Widget*> dead;
+    buildFrames(prune, live, dead);
 
-    // 3. Panels into their stacks, at their tab index.
+    // 3. Panels into their stacks, at their tab index; then each stack's current (once every
+    // panel is in place, so a stack never switches to another tab while a focused panel that is
+    // leaving it is still its page).
     std::unordered_set<const DockPanel*> placed;
     for (Widget* w : live) {
         auto* s = dynamic_cast<DockStack*>(w);
         if (!s) continue;
-        if (const DockNode* n = findDockNode(snap, s->node_); n && n->kind == DockNode::Kind::Tabs) {
+        if (const DockNode* n = findDockNode(snap, s->node_); n && n->kind == DockNode::Kind::Tabs)
             placePanels(*s, *n);
+    }
+    for (Widget* w : live) {
+        auto* s = dynamic_cast<DockStack*>(w);
+        if (!s) continue;
+        if (const DockNode* n = findDockNode(snap, s->node_); n && n->kind == DockNode::Kind::Tabs) {
+            applyCurrent(*s, *n);
             for (const auto& id : n->panels)
                 if (const DockPanel* p = snapPanel(id); p && s->indexOfPage(*p) != npos) placed.insert(p);
         }
@@ -718,7 +768,6 @@ void DockSpace::reconcile() {
 
     // 5. Dead node widgets go (hidden at once, so a deferred removal never lays them out).
     std::unordered_set<const Widget*> liveSet(live.begin(), live.end());
-    std::vector<Widget*> dead;
     for (auto it = stacks_.begin(); it != stacks_.end();) {
         if (liveSet.count(it->second)) {
             ++it;
@@ -738,10 +787,14 @@ void DockSpace::reconcile() {
         if (it->second.widget) dead.push_back(it->second.widget);
         it = splits_.erase(it);
     }
-    for (const auto& c : children())
-        if (c.get() != parking_ && !liveSet.count(c.get()) &&
-            std::find(dead.begin(), dead.end(), c.get()) == dead.end())
-            dead.push_back(c.get());
+    auto stray = [&](const Widget& holder, const Widget* keep) {
+        for (const auto& c : holder.children())
+            if (c.get() != keep && !liveSet.count(c.get()) &&
+                std::find(dead.begin(), dead.end(), c.get()) == dead.end())
+                dead.push_back(c.get());
+    };
+    stray(*this, parking_);
+    for (const DockFrame* f : frames_) stray(f->area(), nullptr);
     std::unordered_set<const Widget*> deadSet(dead.begin(), dead.end());
     for (Widget* w : dead) {
         bool inDead = false;
@@ -762,8 +815,87 @@ void DockSpace::reconcile() {
     snapPanels_ = nullptr;
     refreshMinimums();
     refreshActiveTags();
+    recordDocked();
+    refreshTabMenu();
     reconciling_ = false;
-    if (needsReconcile_) requestAfterLayout();
+    if (needsReconcile_ || framesOwed_) requestAfterLayout();
+}
+
+void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockNode&)>& prune,
+                            std::vector<Widget*>& live, std::vector<Widget*>& dead) {
+    Window* w = window();
+    const std::vector<DockFloatState>& floats = snap_->floats;
+    if (!w) {
+        framesOwed_ = !floats.empty();
+        return;
+    }
+    framesOwed_ = false;
+    Widget& layer = w->overlay();
+    // Which frame shows which float: the one that showed the same root, else the one showing
+    // the most of its panels; the others go.
+    std::vector<DockFrame*> old = frames_;
+    std::vector<std::optional<Built>> trees(floats.size());
+    std::vector<DockFrame*> chosen(floats.size(), nullptr);
+    for (std::size_t i = 0; i < floats.size(); ++i) trees[i] = prune(floats[i].root);
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        if (!trees[i]) continue;
+        for (DockFrame*& f : old)
+            if (f && f->root_ == floats[i].root.id) {
+                chosen[i] = std::exchange(f, nullptr);
+                break;
+            }
+    }
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        if (!trees[i] || chosen[i]) continue;
+        std::vector<std::string> ids;
+        panelsIn(floats[i].root, ids);
+        DockFrame** best = nullptr;
+        std::size_t bestN = 0;
+        for (DockFrame*& f : old) {
+            if (!f) continue;
+            std::size_t n = 0;
+            for (const DockStack* st : f->area().stacks())
+                for (std::size_t k = 0; k < st->pageCount(); ++k)
+                    if (const DockPanel* p = st->panelAt(k); p && std::find(ids.begin(), ids.end(), p->id()) != ids.end())
+                        ++n;
+            if (n > bestN) {
+                bestN = n;
+                best = &f;
+            }
+        }
+        if (best) chosen[i] = std::exchange(*best, nullptr);
+    }
+    for (DockFrame* f : old)
+        if (f) dead.push_back(f);
+    frames_.clear();
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        if (!trees[i]) continue;
+        DockFrame* f = chosen[i];
+        if (!f) {
+            const std::size_t last = lastFrameIndex(layer);
+            f = &layer.insert<DockFrame>(last == kNpos ? 0 : last + 1);
+            f->space_ = this;
+            f->area_->space_ = this;
+            f->place(floats[i].rect);
+        } else if (!f->gesture_) {
+            f->place(floats[i].rect);
+        }
+        f->root_ = floats[i].root.id;
+        if (!f->visible()) f->setVisible(true);
+        build(*trees[i], *f->area_, 0, live);
+        f->requestAfterLayout();  // the clamp, once its content's minimum is known
+        frames_.push_back(f);
+    }
+    // The frames in the overlay in the layout's order (back to front).
+    std::size_t prev = kNpos;
+    for (DockFrame* f : frames_) {
+        std::size_t i = layer.indexOf(*f);
+        if (prev != kNpos && i < prev) {
+            f->moveTo(layer, prev);
+            i = prev;
+        }
+        prev = i;
+    }
 }
 
 DockPanel* DockSpace::snapPanel(const std::string& id) const {
@@ -809,6 +941,11 @@ Widget* DockSpace::build(const Built& b, Widget& parent, std::size_t index, std:
         sp->setTag("dock");
         sp->onSizesChanged([this, id, sp] { splitSizesChanged(id, *sp); });
         info.widget = sp;
+        // A frame's splitter can die without this space (its frame removed): forget it.
+        info.gone = sp->destroyed.connect([this, id, sp] {
+            if (const auto it = splits_.find(id); it != splits_.end() && it->second.widget == sp)
+                it->second.widget = nullptr;
+        });
         live.push_back(sp);
     }
     std::vector<const Widget*> before;
@@ -847,6 +984,9 @@ void DockSpace::placePanels(DockStack& s, const DockNode& node) {
         s.setPageInfo(i, p->tabInfo());
         ++i;
     }
+}
+
+void DockSpace::applyCurrent(DockStack& s, const DockNode& node) {
     std::size_t cur = npos;
     for (std::size_t k = 0; k < s.pageCount(); ++k)
         if (const DockPanel* p = s.panelAt(k); p && p->id() == node.current && snapPanel(node.current) == p) cur = k;
@@ -878,9 +1018,13 @@ void DockSpace::refreshActiveTags() {
 void DockSpace::afterLayout() {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    if (needsReconcile_) reconcile();
+    if (needsReconcile_ || (framesOwed_ && window())) reconcile();
     refreshMinimums();
     refreshActiveTags();
+    recordDocked();
+    refreshTabMenu();
+    // The frames' minimums may have changed: each clamps itself after this layout.
+    for (DockFrame* f : frames_) f->requestAfterLayout();
     Window* const win = window();
     if (!dragging_.empty()) {
         Context* c = context();

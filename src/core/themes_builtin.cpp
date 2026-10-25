@@ -301,6 +301,9 @@ void addRules(Theme& t) {
     t.rule({"DockStack"}, {.background = p.surface, .border = p.border, .borderWidth = 1.f});
     t.rule({"DockStack", "", 0, "empty"}, {.foreground = p.textMuted});
     t.rule({"DockPanel"}, {.background = Color{0, 0, 0, 0}});
+    // A floating frame: a raised, bordered card over the window's content.
+    t.rule({"DockFrame"},
+           {.background = p.surface, .border = p.border, .borderWidth = 1.f, .radius = k.radiusMd, .shadow = k.elevation2});
     // A dock drag's feedback: the preview a translucent primary with a primary border, the
     // markers raised cards (the one in use primary).
     t.rule({"DockDropOverlay", "", 0, "preview"},

@@ -29,6 +29,8 @@ SDL_SystemCursor systemCursor(PlatformBackend::Cursor c) {
     case PlatformBackend::Cursor::ResizeV: return SDL_SYSTEM_CURSOR_NS_RESIZE;
     case PlatformBackend::Cursor::Move: return SDL_SYSTEM_CURSOR_MOVE;
     case PlatformBackend::Cursor::NotAllowed: return SDL_SYSTEM_CURSOR_NOT_ALLOWED;
+    case PlatformBackend::Cursor::ResizeNWSE: return SDL_SYSTEM_CURSOR_NWSE_RESIZE;
+    case PlatformBackend::Cursor::ResizeNESW: return SDL_SYSTEM_CURSOR_NESW_RESIZE;
   }
   return SDL_SYSTEM_CURSOR_DEFAULT;
 }

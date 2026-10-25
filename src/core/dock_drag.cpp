@@ -70,12 +70,23 @@ void DockStack::tabDragStarting(std::size_t index, DragData& data, DragOptions& 
     std::vector<std::string> ids{p->id()};
     data.setValue(std::string(kDockPanelFormat), DockDragData{space_, ids, false});
     options.allowed = static_cast<std::uint8_t>(DropAction::Move);
-    // The bar prefilled the label and icon from the tab: the panel's title and icon.
+    // The bar prefilled the label and icon from the tab: the panel's title and icon. A release
+    // over no target floats the panel (finished runs only while the bar, and so this stack, lives).
+    options.finished = [this, ids](const DragResult& r) {
+        if (space_) space_->dockDragFinished(ids, ids.front(), r);
+    };
     space_->dockDragStarted(std::move(ids));
 }
 
+DockFrame* DockStack::frame() const {
+    for (Widget* w = parent(); w; w = w->parent())
+        if (auto* f = dynamic_cast<DockFrame*>(w)) return f;
+    return nullptr;
+}
+
 bool DockStack::prepareStackDrag(DragData& data, DragOptions& options) {
-    if (!space_ || !stripPress_ || pageCount() == 0) return false;
+    // Inside a frame the strip moves the frame instead (DockFrame, P25).
+    if (!space_ || !stripPress_ || pageCount() == 0 || frame()) return false;
     const DockNode* n = findDockNode(space_->dockLayout(), node_);
     if (!n || n->kind != DockNode::Kind::Tabs || n->panels.empty()) return false;
     std::vector<std::string> ids = n->panels;  // placeholders go with their stack
@@ -85,6 +96,10 @@ bool DockStack::prepareStackDrag(DragData& data, DragOptions& options) {
         options.label = cur->title();
         options.icon = cur->icon();
     }
+    const std::string current = holds(ids, n->current) ? n->current : ids.front();
+    options.finished = [this, ids, current](const DragResult& r) {
+        if (space_) space_->dockDragFinished(ids, current, r);
+    };
     space_->dockDragStarted(std::move(ids));
     return true;
 }
@@ -101,15 +116,6 @@ bool DockStack::handleEvent(const Event& e) {
 
 // ---- DockArea: drop spots.
 
-struct DockArea::DropScan {
-    std::optional<DockDropSpot> spot;
-    std::vector<Rect> markers;
-    std::vector<DockSide> sides;
-    std::optional<std::size_t> hot;
-    TabBar* bar = nullptr;
-    std::optional<std::size_t> insert;
-};
-
 DockNodeId DockArea::rootNode() const {
     if (!space_) return 0;
     const DockLayout& l = space_->layout_;
@@ -122,7 +128,8 @@ DockNodeId DockArea::rootNode() const {
     return 0;
 }
 
-DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerType type) const {
+DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerType type,
+                                      std::optional<std::size_t> frameFloat) const {
     DropScan out;
     const DockSpace* sp = space_;
     if (!sp || data.space != sp || data.panels.empty() || !window() || !visible()) return out;
@@ -152,7 +159,8 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
             if (t.target == s.target && t.side == s.side && t.tabIndex == s.tabIndex && t.fraction == s.fraction)
                 return t.ok;
         DockLayout trial = l;
-        const bool ok = dockPanelsAt(trial, data.panels, s.target, s.side, s.tabIndex, s.fraction, current);
+        const bool ok = frameFloat ? dockFloatAt(trial, *frameFloat, s.target, s.side, s.fraction)
+                                   : dockPanelsAt(trial, data.panels, s.target, s.side, s.tabIndex, s.fraction, current);
         trials.push_back({s.target, s.side, s.tabIndex, s.fraction, ok});
         return ok;
     };
@@ -199,6 +207,7 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
             out.spot = spots[i];
             return out;
         }
+    if (frameFloat) return out;  // a frame move docks on markers only
     // 2. A tab bar: Center at the pointer's insertion index (its own stack's bar reorders). Tab
     // bars win over the area's edge zone, so the top row's bars are reachable all over.
     const DockNodeId t = hovered ? hovered->node() : 0;
@@ -427,9 +436,28 @@ void DockDropOverlay::clear(const DockArea* area) {
     requestAfterLayout();  // it stays while its drag runs (afterLayout decides)
 }
 
+void DockDropOverlay::hold(Widget& holder) {
+    if (&holder == holder_) return;
+    holderGone_.disconnect();
+    holder_ = &holder;
+    holderGone_ = holder.destroyed.connect([this] {
+        holder_ = nullptr;
+        clear();
+        requestAfterLayout();
+    });
+}
+
+void DockDropOverlay::release(const Widget* holder) {
+    if (holder != holder_) return;
+    holderGone_.disconnect();
+    holder_ = nullptr;
+    clear();
+    requestAfterLayout();  // removed there unless a drag uses it
+}
+
 void DockDropOverlay::afterLayout() {
     Context* c = context();
-    if (!ended_ && c && c->dragActive()) return;
+    if (!ended_ && (holder_ || (c && c->dragActive()))) return;
     clear();
     remove();
 }

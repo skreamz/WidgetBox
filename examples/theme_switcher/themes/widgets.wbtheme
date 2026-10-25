@@ -243,6 +243,8 @@ DockSpace { background: $background }
 DockStack { background: $surface; border-color: $border; border-width: 1 }
 DockStack::empty { color: $text-muted }
 DockPanel { background: transparent }
+// A floating frame: a raised, bordered card over the window's content.
+DockFrame { background: $surface; border-color: $border; border-width: 1; radius: $radius-md; shadow: $elevation-2 }
 // A dock drag's feedback: the preview a translucent primary with a primary border, the markers
 // raised cards (the one in use primary).
 DockDropOverlay::preview { background: alpha($primary, 20%); border-color: $primary; border-width: 2; radius: $radius-sm }

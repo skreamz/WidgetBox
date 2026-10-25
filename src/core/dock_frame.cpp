@@ -1,0 +1,604 @@
+// Floating in a window: DockFrame (move, resize, raise, dock on a marker), the DockSpace's frames
+// (built from the layout's floats), floating and docking back, and the tab context menu.
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "dock_detail.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/menu.hpp"
+#include "widgetbox/splitter.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr std::size_t kNpos = static_cast<std::size_t>(-1);
+
+float finiteOr(float v, float d) { return std::isfinite(v) ? v : d; }
+
+const DockNode* findIn(const DockNode& n, DockNodeId id) {
+    if (n.id == id) return &n;
+    for (const auto& c : n.children)
+        if (const DockNode* f = findIn(c, id)) return f;
+    return nullptr;
+}
+
+const DockNode* firstStack(const DockNode& n) {
+    if (n.kind == DockNode::Kind::Tabs) return &n;
+    for (const auto& c : n.children)
+        if (const DockNode* s = firstStack(c)) return s;
+    return nullptr;
+}
+
+void panelsIn(const DockNode& n, std::vector<std::string>& out) {
+    for (const auto& id : n.panels) out.push_back(id);
+    for (const auto& c : n.children) panelsIn(c, out);
+}
+
+// The content minimum of a dock widget: a stack's layout minimum; a splitter's panes' along its
+// axis plus its handles, their largest across it.
+Size minimumOf(const Widget& w) {
+    if (const auto* sp = dynamic_cast<const Splitter*>(&w)) {
+        const bool h = sp->orientation() == Orientation::Horizontal;
+        Size out{};
+        std::size_t n = 0;
+        for (const auto& c : sp->children()) {
+            if (!c->visible()) continue;
+            const Size m = minimumOf(*c);
+            if (h) out = {out.w + m.w, std::max(out.h, m.h)};
+            else out = {std::max(out.w, m.w), out.h + m.h};
+            ++n;
+        }
+        if (n > 1) (h ? out.w : out.h) += sp->handleThickness() * static_cast<float>(n - 1);
+        return out;
+    }
+    return w.layout().minSize;
+}
+
+// Whether a visible DockArea of w's subtree holds the window point p.
+bool dockAreaAt(const Widget& w, Vec2 p) {
+    if (!w.visible()) return false;
+    if (dynamic_cast<const DockArea*>(&w)) return w.visibleBounds().contains(p);
+    for (const auto& c : w.children())
+        if (dockAreaAt(*c, p)) return true;
+    return false;
+}
+
+// The index of the last DockFrame among the overlay's children other than `skip` (npos: none).
+std::size_t lastFrameIndex(const Widget& layer, const Widget* skip) {
+    std::size_t last = kNpos;
+    const auto& kids = layer.children();
+    for (std::size_t i = 0; i < kids.size(); ++i)
+        if (kids[i].get() != skip && kids[i]->typeName() == "DockFrame") last = i;
+    return last;
+}
+
+}  // namespace
+
+// ---- DockFrame.
+
+DockFrame::DockFrame() {
+    area_ = &add<DockArea>();
+    area_->floating_ = true;
+}
+
+DockFrame::~DockFrame() {
+    if (space_) std::erase(space_->frames_, this);
+}
+
+DockFrame& DockFrame::setFrameRect(Rect r) {
+    const Rect c = window() ? window()->contentRect() : Rect{0, 0, std::numeric_limits<float>::infinity(),
+                                                              std::numeric_limits<float>::infinity()};
+    place(clampRect(r, c, minimum()));
+    if (space_) space_->frameRectChanged(*this);
+    return *this;
+}
+
+Rect DockFrame::clampRect(Rect r, Rect c, Size min) {
+    const float w = std::max(finiteOr(r.w, min.w), min.w);
+    const float h = std::max(finiteOr(r.h, min.h), min.h);
+    const float y = std::max(c.y, std::min(finiteOr(r.y, c.y), c.y + c.h - kKeepVisible));
+    const float x = std::max(c.x - w + kKeepVisible, std::min(finiteOr(r.x, c.x), c.x + c.w - kKeepVisible));
+    return {x, y, w, h};
+}
+
+Size DockFrame::minimum() const {
+    Size c{};
+    for (const auto& k : area_->children())
+        if (k->visible()) {
+            const Size m = minimumOf(*k);
+            c = {std::max(c.w, m.w), std::max(c.h, m.h)};
+        }
+    const float b = 2 * std::max(0.f, finiteOr(style().borderWidth, 0));
+    return {std::max(c.w + b, kKeepVisible), std::max(c.h + b, kKeepVisible)};
+}
+
+void DockFrame::place(Rect r) {
+    rect_ = r;
+    const Rect c = window() ? window()->contentRect() : Rect{};
+    // Spanning offsets from the top-left anchors: the frame gets exactly its size, also when it
+    // hangs off the left or top.
+    // No preferred size: the overlay then measures the frame with its own size, so a window
+    // resize reaches measure (which runs no user code) even when the frame's rect stays.
+    const Insets o{r.x - c.x, r.y - c.y, r.x - c.x + r.w, r.y - c.y + r.h};
+    if (static_cast<const Widget&>(*this).layout().offsets != o) layout().offsets = o;
+}
+
+void DockFrame::noteWindow() {
+    if (Window* w = window(); w && w->contentRect() != seen_) {
+        seen_ = w->contentRect();
+        requestAfterLayout();  // the clamp runs there (P23)
+    }
+}
+
+Size DockFrame::measure(Size available) {
+    noteWindow();
+    const float b = 2 * std::max(0.f, finiteOr(style().borderWidth, 0));
+    const Size s = area_->measureCached(available);
+    return {s.w + b, s.h + b};
+}
+
+void DockFrame::arrange(Rect r) {
+    Widget::arrange(r);
+    const float b = std::max(0.f, finiteOr(style().borderWidth, 0));
+    area_->arrangeCached(r.inset({b, b, b, b}));
+    noteWindow();
+}
+
+void DockFrame::afterLayout() {
+    Window* w = window();
+    if (!w || gesture_) return;
+    place(clampRect(rect_, w->contentRect(), minimum()));  // also when only the origin moved
+    if (space_) space_->frameRectChanged(*this);           // the layout follows a clamp
+}
+
+int DockFrame::edgesAt(Vec2 p, PointerType type) const {
+    const float z = type == PointerType::Touch ? kTouchResizeZone : kResizeZone;
+    const Rect b = bounds();
+    if (!b.contains(p)) return 0;
+    int e = 0;
+    if (p.x < b.x + z) e |= kLeft;
+    else if (p.x >= b.x + b.w - z) e |= kRight;
+    if (p.y < b.y + z) e |= kTop;
+    else if (p.y >= b.y + b.h - z) e |= kBottom;
+    return e;
+}
+
+bool DockFrame::claimsPointerAt(Vec2 p, PointerType type) const { return edgesAt(p, type) != 0; }
+
+PlatformBackend::Cursor DockFrame::cursor() const {
+    using C = PlatformBackend::Cursor;
+    const int e = gesture_ ? gesture_->edges : hoverEdges_;
+    const bool h = (e & (kLeft | kRight)) != 0, v = (e & (kTop | kBottom)) != 0;
+    if (h && v) return ((e & kLeft) != 0) == ((e & kTop) != 0) ? C::ResizeNWSE : C::ResizeNESW;
+    if (h) return C::ResizeH;
+    if (v) return C::ResizeV;
+    return C::Arrow;
+}
+
+bool DockFrame::handleEvent(const Event& e) {
+    const auto* pe = std::get_if<PointerEvent>(&e);
+    if (!pe) return false;
+    const bool ours = gesture_ && gesture_->type == pe->type && gesture_->id == pe->pointerId;
+    switch (pe->action) {
+    case PointerAction::Down: {
+        if (gesture_ || pe->button != 0) return false;
+        const int edges = edgesAt(pe->pos, pe->type);
+        if (edges == 0) {
+            // A stack's empty tab-strip area moves the frame (P25).
+            DockStack* s = area_->stackAt(pe->pos);
+            if (!s) return false;
+            const TabBar& bar = s->bar();
+            if (!bar.visible() || !bar.stripRect().contains(pe->pos) || bar.tabAt(pe->pos)) return false;
+        }
+        if (!capturePointer(*pe)) return false;
+        gesture_ = Gesture{pe->type, pe->pointerId, edges, pe->pos, rect_};
+        refreshCursor();
+        return true;
+    }
+    case PointerAction::Move: {
+        if (!gesture_) {
+            if (pe->type != PointerType::Touch) {
+                const int edges = edgesAt(pe->pos, pe->type);
+                if (edges != hoverEdges_) {
+                    hoverEdges_ = edges;
+                    refreshCursor();
+                }
+            }
+            return false;
+        }
+        if (!ours) return false;
+        Window* w = window();
+        if (!w) return true;
+        const Rect c = w->contentRect();
+        const Gesture& g = *gesture_;
+        const Vec2 d{pe->pos.x - g.start.x, pe->pos.y - g.start.y};
+        const Size mn = minimum();
+        if (g.edges == 0) {
+            place(clampRect({g.startRect.x + d.x, g.startRect.y + d.y, g.startRect.w, g.startRect.h}, c, mn));
+            moveFeedback(pe->pos);
+            return true;
+        }
+        const Rect s = g.startRect;
+        float x0 = s.x, y0 = s.y, x1 = s.x + s.w, y1 = s.y + s.h;
+        if (g.edges & kLeft) x0 = std::min(s.x + d.x, x1 - mn.w);
+        if (g.edges & kRight) x1 = std::max(x1 + d.x, x0 + mn.w);
+        if (g.edges & kTop) y0 = std::min(s.y + d.y, y1 - mn.h);
+        if (g.edges & kBottom) y1 = std::max(y1 + d.y, y0 + mn.h);
+        place(clampRect({x0, y0, x1 - x0, y1 - y0}, c, mn));
+        return true;
+    }
+    case PointerAction::Up:
+    case PointerAction::Cancel: {
+        if (!ours) return false;
+        if (pe->action == PointerAction::Cancel) {
+            endGesture(true);
+            return true;
+        }
+        const Gesture g = *gesture_;
+        // A move released on a marker docks the whole frame there.
+        std::optional<DockDropSpot> spot;
+        if (g.edges == 0) {
+            moveFeedback(pe->pos);
+            spot = movedSpot_;
+        }
+        endGesture(false);
+        if (!space_) return true;
+        if (spot && space_->dockFrameAt(*this, *spot)) return true;
+        if (rect_ != g.startRect) space_->frameRectChanged(*this);
+        return true;
+    }
+    case PointerAction::Leave: return false;
+    }
+    return false;
+}
+
+bool DockFrame::cancelPointerGesture() {
+    if (!gesture_) return false;
+    endGesture(true);
+    return true;
+}
+
+void DockFrame::endGesture(bool restore) {
+    if (!gesture_) return;
+    if (restore) place(gesture_->startRect);
+    gesture_.reset();
+    endFeedback();
+    refreshCursor();
+}
+
+void DockFrame::moveFeedback(Vec2 p) {
+    movedSpot_.reset();
+    Window* w = window();
+    if (!w || !space_ || !gesture_) return;
+    const std::size_t fi = space_->floatIndexOf(*this);
+    if (fi == kNpos) {
+        endFeedback();
+        return;
+    }
+    // The area under the pointer: the frames above the main area (topmost first), this one
+    // skipped.
+    DockArea* a = nullptr;
+    for (auto it = space_->frames_.rbegin(); it != space_->frames_.rend() && !a; ++it)
+        if (*it != this && (*it)->visible() && (*it)->frameRect().contains(p)) a = &(*it)->area();
+    if (!a && space_->visible() && space_->visibleBounds().contains(p)) a = space_;
+    detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, space_);
+    if (!o) return;
+    if (!feedback_) {
+        o->hold(*this);
+        feedback_ = true;
+    }
+    if (!a) {
+        o->clear();
+        return;
+    }
+    DockDragData data{space_, {}, false};
+    panelsIn(space_->layout_.floats[fi].root, data.panels);
+    DockArea::DropScan scan = a->scanDrop(p, data, gesture_->type, fi);
+    if (scan.markers.empty()) {
+        o->clear();
+        return;
+    }
+    movedSpot_ = scan.spot;
+    o->show(*a, scan.spot ? scan.spot->preview : Rect{}, std::move(scan.markers), std::move(scan.sides), scan.hot,
+            nullptr, std::nullopt);
+}
+
+void DockFrame::endFeedback() {
+    movedSpot_.reset();
+    if (!std::exchange(feedback_, false)) return;
+    if (Window* w = window())
+        if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w)) o->release(this);
+}
+
+void DockFrame::raise() {
+    if (space_) space_->raiseFrame(*this);
+}
+
+namespace detail {
+
+void raiseDockFrameOf(Widget& target) {
+    for (Widget* w = &target; w; w = w->parent())
+        if (auto* f = dynamic_cast<DockFrame*>(w)) {
+            f->raise();
+            return;
+        }
+}
+
+}  // namespace detail
+
+// ---- DockSpace: frames.
+
+std::vector<DockFrame*> DockSpace::frames() const { return frames_; }
+
+std::size_t DockSpace::floatIndexOf(const DockFrame& f) const {
+    for (std::size_t i = 0; i < layout_.floats.size(); ++i)
+        if (layout_.floats[i].root.id == f.root_) return i;
+    return kNpos;
+}
+
+DockFrame* DockSpace::frameOfPanel(const DockPanel& p) const {
+    for (Widget* w = p.parent(); w; w = w->parent())
+        if (auto* f = dynamic_cast<DockFrame*>(w)) return f->space_ == this ? f : nullptr;
+    return nullptr;
+}
+
+void DockSpace::raiseFrame(DockFrame& f) {
+    const std::size_t i = floatIndexOf(f);
+    if (i == kNpos) return;
+    if (i + 1 != layout_.floats.size()) {
+        std::rotate(layout_.floats.begin() + static_cast<std::ptrdiff_t>(i),
+                    layout_.floats.begin() + static_cast<std::ptrdiff_t>(i) + 1, layout_.floats.end());
+        dirty_ = true;
+        requestAfterLayout();
+    }
+    if (const auto it = std::find(frames_.begin(), frames_.end(), &f); it != frames_.end()) {
+        frames_.erase(it);
+        frames_.push_back(&f);
+    }
+    Widget* layer = f.parent();
+    if (!layer || removalPendingFor(f)) return;
+    const std::size_t last = lastFrameIndex(*layer, &f);
+    if (last != kNpos && last > layer->indexOf(f)) f.moveTo(*layer, last);
+}
+
+void DockSpace::frameRectChanged(DockFrame& f) {
+    const std::size_t i = floatIndexOf(f);
+    if (i == kNpos) return;
+    DockFloatState& fl = layout_.floats[i];
+    std::vector<std::string> ids;
+    panelsIn(fl.root, ids);
+    for (const auto& id : ids) floatSizes_[id] = {f.rect_.w, f.rect_.h};
+    if (fl.rect == f.rect_) return;
+    fl.rect = f.rect_;  // only the rect: osWindow and desktopPos stay (P27)
+    dirty_ = true;
+    requestAfterLayout();
+}
+
+bool DockSpace::dockFrameAt(DockFrame& f, const DockDropSpot& spot) {
+    const std::size_t i = floatIndexOf(f);
+    if (i == kNpos) return false;
+    std::string current;
+    if (const DockNode* s = firstStack(layout_.floats[i].root)) current = s->current;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    if (!dockFloatAt(layout_, i, spot.target, spot.side, spot.fraction)) return false;
+    if (const auto loc = findDockPanel(layout_, current); loc && panel(current)) {
+        activeStack_ = loc->stack;
+        activeId_ = current;
+    }
+    changed();
+    return true;
+}
+
+// ---- DockSpace: floating and docking back.
+
+DockSpace& DockSpace::setFloatingAllowed(bool on) {
+    floatingAllowed_ = on;
+    return *this;
+}
+
+Rect DockSpace::floatRectAt(const std::vector<std::string>& ids, Vec2 at) const {
+    Size size = DockFrame::kDefaultSize;
+    bool remembered = false;
+    for (const auto& id : ids)
+        if (const auto it = floatSizes_.find(id); it != floatSizes_.end()) {
+            size = it->second;
+            remembered = true;
+            break;
+        }
+    if (!remembered)
+        for (const auto& id : ids)
+            if (DockPanel* p = panel(id)) {
+                const float inf = std::numeric_limits<float>::infinity();
+                Size m = p->measureCached({inf, inf});
+                if (const auto* s = dynamic_cast<const DockStack*>(p->parent())) m.h += s->bar().bounds().h;
+                size = {std::max(size.w, finiteOr(m.w, 0)), std::max(size.h, finiteOr(m.h, 0))};
+                break;
+            }
+    return {at.x - DockFrame::kGrabOffset.x, at.y - DockFrame::kGrabOffset.y, size.w, size.h};
+}
+
+bool DockSpace::floatPanels(const std::vector<std::string>& ids, std::string_view current, Rect rect) {
+    if (Window* w = window())
+        rect = DockFrame::clampRect(rect, w->contentRect(), {DockFrame::kKeepVisible, DockFrame::kKeepVisible});
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    if (!floatDockPanels(layout_, ids, rect, false, current)) return false;
+    for (const auto& id : ids) {
+        places_.erase(id);
+        floatSizes_[id] = {rect.w, rect.h};
+    }
+    if (const auto loc = findDockPanel(layout_, current); loc && panel(current)) {
+        activeStack_ = loc->stack;
+        activeId_ = std::string(current);
+    }
+    changed();
+    return true;
+}
+
+bool DockSpace::floatPanel(DockPanel& p, Rect windowRect) {
+    if (panel(p.id()) != &p || !p.floatable()) return false;
+    const bool wasClosed = std::find(layout_.closed.begin(), layout_.closed.end(), p.id()) != layout_.closed.end();
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    if (!floatPanels({p.id()}, p.id(), windowRect)) return false;
+    if (wasClosed) p.opened.emit();
+    return true;
+}
+
+void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::string_view current,
+                                 const DragResult& r) {
+    // Only a release over no target (not a drop, not a cancel; a release another window reports
+    // without positions is a cancel).
+    if (r.action != DropAction::Ignore || r.cancelled || !floatingAllowed_ || ids.empty()) return;
+    for (const auto& id : ids) {
+        if (!findDockPanel(layout_, id)) return;
+        if (const DockPanel* p = panel(id); p && !p->floatable()) return;
+    }
+    Window* w = window();
+    if (!w) return;
+    // Over a dock area (this space's or another's) that refused it, a release changes nothing.
+    if (r.window && (dockAreaAt(r.window->overlay(), r.pos) || dockAreaAt(r.window->root(), r.pos))) return;
+    floatPanels(ids, current, floatRectAt(ids, r.pos));
+}
+
+void DockSpace::recordDocked() {
+    auto walk = [this](auto& self, const DockNode& n) -> void {
+        if (n.kind == DockNode::Kind::Tabs) {
+            for (std::size_t i = 0; i < n.panels.size(); ++i) {
+                Place pl;
+                pl.stack = n.id;
+                pl.index = i;
+                for (const auto& o : n.panels)
+                    if (o != n.panels[i]) pl.neighbours.push_back(o);
+                docked_[n.panels[i]] = std::move(pl);
+            }
+            return;
+        }
+        for (const auto& c : n.children) self(self, c);
+    };
+    walk(walk, layout_.main);
+}
+
+bool DockSpace::dockBack(DockPanel& p) {
+    if (panel(p.id()) != &p) return false;
+    const auto loc = findDockPanel(layout_, p.id());
+    if (!loc || loc->floatIndex < 0) return false;
+    const std::string id = p.id();
+    bool done = false;
+    if (const auto it = docked_.find(id); it != docked_.end()) {
+        const Place& pl = it->second;
+        const DockNode* n = findIn(layout_.main, pl.stack);
+        if (n && n->kind == DockNode::Kind::Tabs)
+            done = dockPanelAt(layout_, id, pl.stack, DockSide::Center, pl.index);
+        for (std::size_t i = 0; !done && i < pl.neighbours.size(); ++i)
+            if (const auto nl = findDockPanel(layout_, pl.neighbours[i]); nl && nl->floatIndex < 0)
+                done = dockPanelAt(layout_, id, nl->stack, DockSide::Center);
+    }
+    if (!done) {
+        const DockNode* s = firstStack(layout_.main);
+        done = dockPanelAt(layout_, id, s ? s->id : layout_.main.id, DockSide::Center);
+    }
+    if (!done) return false;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    if (const auto nl = findDockPanel(layout_, id)) {
+        activeStack_ = nl->stack;
+        activeId_ = id;
+    }
+    changed();
+    return true;
+}
+
+// ---- DockSpace: moving to another window.
+
+void DockSpace::windowChanged(Window* old) {
+    DockArea::windowChanged(old);
+    Window* w = window();
+    if (!w) return;
+    for (DockFrame* f : std::vector<DockFrame*>(frames_)) {
+        if (f->window() == w) continue;
+        const std::size_t last = lastFrameIndex(w->overlay(), f);
+        if (!f->moveTo(w->overlay(), last == kNpos ? 0 : last + 1)) {
+            // Being removed: its panels go with it.
+            std::erase(frames_, f);
+            f->space_ = nullptr;
+            f->area_->space_ = nullptr;
+            f->remove();
+        }
+    }
+    if (tabMenu_ && tabMenu_->window() != w && !tabMenu_->moveTo(w->overlay())) {
+        tabMenuGone_.disconnect();
+        tabMenuOpen_.disconnect();
+        std::exchange(tabMenu_, nullptr)->remove();
+        refreshTabMenu();
+    }
+}
+
+// ---- DockSpace: the tab menu.
+
+DockSpace& DockSpace::setTabMenuBuilder(std::function<void(Menu&, DockPanel&)> fn) {
+    tabMenuBuilder_ = std::move(fn);
+    return *this;
+}
+
+void DockSpace::refreshTabMenu() {
+    Window* w = window();
+    if (!w) return;
+    if (!tabMenu_) {
+        tabMenu_ = &w->overlay().add<Menu>();
+        tabMenuGone_ = tabMenu_->destroyed.connect([this] { tabMenu_ = nullptr; });
+        tabMenuOpen_ = tabMenu_->aboutToOpen.connect([this](Widget& target, Vec2 point) { fillTabMenu(target, point); });
+    }
+    for (const auto& [id, s] : stacks_)
+        if (s->bar().contextMenu() != tabMenu_) s->bar().setContextMenu(tabMenu_);
+}
+
+void DockSpace::fillTabMenu(Widget& target, Vec2 point) {
+    Menu* m = tabMenu_;
+    if (!m) return;
+    m->clear();
+    auto* bar = dynamic_cast<TabBar*>(&target);
+    auto* s = bar ? dynamic_cast<DockStack*>(bar->parent()) : nullptr;
+    if (!s || s->space_ != this) return;
+    std::optional<std::size_t> i = bar->tabAt(point);
+    if (!i) i = bar->current();  // the Menu key (and the strip's empty area): the current tab
+    DockPanel* p = i ? s->panelAt(*i) : nullptr;
+    if (!p) return;
+    if (tabMenuBuilder_) {
+        tabMenuBuilder_(*m, *p);
+        return;
+    }
+    const std::string id = p->id();
+    const bool floating = p->isFloating();
+    m->addAction(maximized() == p ? "Restore" : "Maximize", [this, id] {
+         if (DockPanel* q = panel(id)) setMaximized(maximized() == q ? nullptr : q);
+     }).setEnabled(!floating);
+    m->addAction("Float", [this, id] {
+         DockPanel* q = panel(id);
+         auto* st = q ? dynamic_cast<DockStack*>(q->parent()) : nullptr;
+         if (!q || !st) return;
+         Rect r = st->bounds();
+         if (const auto it = floatSizes_.find(id); it != floatSizes_.end()) {
+             r.w = it->second.w;
+             r.h = it->second.h;
+         }
+         floatPanel(*q, r);
+     }).setEnabled(p->floatable() && !floating);
+    m->addAction("Dock Back", [this, id] {
+         if (DockPanel* q = panel(id)) dockBack(*q);
+     }).setEnabled(floating);
+    m->addAction("Close", [this, id] {
+         if (DockPanel* q = panel(id)) closePanel(*q);
+     }).setEnabled(p->closable());
+}
+
+}  // namespace wb
