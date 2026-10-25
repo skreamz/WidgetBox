@@ -1285,6 +1285,22 @@ TEST_CASE("with window positions a release outside every window has its desktop 
     CHECK(f.results[0].window == nullptr);
     REQUIRE(f.results[0].desktopPos);
     CHECK(f.results[0].desktopPos->x == doctest::Approx(450));
+    // No window: pos is in the origin window's units.
+    CHECK_FALSE(f.results[0].cancelled);
+    CHECK(f.results[0].pos.x == doctest::Approx(450));
+    CHECK(f.results[0].pos.y == doctest::Approx(30));
+}
+
+TEST_CASE("a release over nothing in another window reports that window's point") {
+    TwoWindows f;
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, {700, 200});  // window 2, (200, 200), over nothing
+    f.ptr(A::Up, {700, 200});
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].window == &f.win2);
+    CHECK(f.results[0].pos.x == doctest::Approx(200));
+    CHECK(f.results[0].pos.y == doctest::Approx(200));
 }
 
 TEST_CASE("without window positions a release reported by another window ends the drag") {
@@ -1399,5 +1415,53 @@ TEST_CASE("a drag goes on while a Menu is open, Escape cancels the drag first an
         CHECK(menu.isOpen());
         f.key(wb::Key::Escape);
         CHECK_FALSE(menu.isOpen());
+    }
+}
+
+TEST_CASE("finished reports cancelled for Escape and the window point for a release over nothing") {
+    Fixture f;
+    SUBCASE("Escape: cancelled") {
+        f.dragToB();
+        f.key(wb::Key::Escape);
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].cancelled);
+        CHECK(f.results[0].action == DropAction::Ignore);
+        CHECK(f.results[0].pos == wb::Vec2{250, 30});
+    }
+    SUBCASE("released over nothing: not cancelled, the window point") {
+        f.dragToB();
+        f.ptr(A::Move, {300, 40});
+        f.ptr(A::Up, {300, 40});
+        REQUIRE(f.results.size() == 1);
+        CHECK_FALSE(f.results[0].cancelled);
+        CHECK(f.results[0].action == DropAction::Ignore);
+        CHECK(f.results[0].pos == wb::Vec2{300, 40});
+        CHECK(f.results[0].window == &f.win);
+    }
+    SUBCASE("released outside the window: no window, the point in the origin window's units") {
+        f.dragToB();
+        f.ptr(A::Move, {-50, 40});
+        f.ptr(A::Up, {-50, 40});
+        REQUIRE(f.results.size() == 1);
+        CHECK_FALSE(f.results[0].cancelled);
+        CHECK(f.results[0].window == nullptr);
+        CHECK(f.results[0].pos == wb::Vec2{-50, 40});
+    }
+    SUBCASE("a drop: neither cancelled nor elsewhere") {
+        f.dragToB();
+        f.ptr(A::Up, {250, 30});
+        REQUIRE(f.results.size() == 1);
+        CHECK_FALSE(f.results[0].cancelled);
+        CHECK(f.results[0].action == DropAction::Move);
+        CHECK(f.results[0].pos == wb::Vec2{250, 30});
+    }
+    SUBCASE("a pointer Cancel and cancelDrag: cancelled") {
+        f.dragToB();
+        f.ptr(A::Cancel, {250, 30});
+        f.dragToB();
+        f.ctx.cancelDrag();
+        REQUIRE(f.results.size() == 2);
+        CHECK(f.results[0].cancelled);
+        CHECK(f.results[1].cancelled);
     }
 }

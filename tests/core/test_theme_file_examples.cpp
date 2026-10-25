@@ -150,6 +150,7 @@ const Triples kBuiltinTriples = {
     {"TabBar", "active", "indicator"}, {"TabBar", "", "overflow"}, {"TabBar", "", "insert"},
     {"TabView", "", ""},
     {"DockArea", "", ""}, {"DockSpace", "", ""}, {"DockStack", "", ""}, {"DockStack", "", "empty"}, {"DockPanel", "", ""},
+    {"DockDropOverlay", "", "preview"}, {"DockDropOverlay", "", "marker"}, {"DockDropOverlay", "", "markerHot"},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

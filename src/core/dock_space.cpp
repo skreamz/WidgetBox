@@ -6,6 +6,7 @@
 #include <optional>
 #include <unordered_set>
 
+#include "dock_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dock.hpp"
@@ -196,6 +197,11 @@ bool DockPanel::close() {
 // ---- DockStack.
 
 DockStack::DockStack() {
+    // Dock drags: a tab dragged off the bar carries its panel, a press-drag on the empty strip
+    // area the whole stack (dock_drag.cpp).
+    bar().setDragOutEnabled(true);
+    bar().onDragStarting([this](std::size_t i, DragData& d, DragOptions& o) { tabDragStarting(i, d, o); });
+    setDragSource([this](DragData& d, DragOptions& o) { return prepareStackDrag(d, o); });
     // The bar is a child and currentChanged is this stack's: `this` outlives these slots.
     bar().onCloseRequested([this](std::size_t i) {
         if (space_) space_->tabCloseRequested(*this, i);
@@ -306,7 +312,15 @@ DockSpace::DockSpace() {
     reconcile();
 }
 
-DockSpace::~DockSpace() = default;
+DockSpace::~DockSpace() {
+    // The drop overlay showing one of this space's areas goes with it (no user code).
+    if (Window* w = window())
+        if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w, false);
+            o && o->area() && o->area()->space() == this) {
+            o->clear();
+            o->remove();
+        }
+}
 
 Widget& DockSpace::parkingWidget() { return *parking_; }
 
@@ -868,6 +882,18 @@ void DockSpace::afterLayout() {
     refreshMinimums();
     refreshActiveTags();
     Window* const win = window();
+    if (!dragging_.empty()) {
+        Context* c = context();
+        if (!c || !c->dragActive()) {
+            dragging_.clear();
+        } else if (std::any_of(dragging_.begin(), dragging_.end(),
+                               [this](const std::string& id) { return !findDockPanel(layout_, id); })) {
+            // A dragged panel left the layout (removed, closed): its drag is cancelled.
+            dragging_.clear();
+            c->cancelDrag();  // user code (leave hooks, finished)
+            if (window() != win || removalPendingFor(*this)) return;
+        }
+    }
     if (std::exchange(holdEmit_, false)) {
         // layoutChanged was emitted earlier in this update (or the last one): a change made by its
         // handlers is reported at the next update (a second-round request waits for it).

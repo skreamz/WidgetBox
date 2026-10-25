@@ -14,6 +14,7 @@
 
 #include "widgetbox/command.hpp"
 #include "widgetbox/dock_layout.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/tab_bar.hpp"
@@ -24,6 +25,35 @@ namespace wb {
 class DockSpace;
 class DockStack;
 class Splitter;
+
+// The format a dock drag carries its panels in (a DockDragData value).
+inline constexpr std::string_view kDockPanelFormat = "widgetbox/dock-panels";
+
+// The panels a dock drag carries: the DockSpace they belong to (an identity only, never
+// dereferenced: compare it with an area's space()), their ids in tab order, and whether the drag
+// is a whole stack's (its empty tab-strip area dragged: every panel of the stack, its current
+// kept) rather than one tab's.
+struct DockDragData {
+    const DockSpace* space = nullptr;
+    std::vector<std::string> panels;
+    bool wholeStack = false;
+};
+
+// Where a dock drag would land (DockArea::dropSpotAt): the layout node `target` and the side (Center:
+// into that stack before tab `tabIndex`, counted among the stack's tabs before the move as
+// dockPanelsAt counts them; npos: at the end), the share `fraction` the panels take on a side,
+// whether it is the area's edge (the whole area's root as target) and whether a marker gave it,
+// and the preview rectangle in window units (the target's rect cut to the fraction on that side;
+// the stack's content for Center).
+struct DockDropSpot {
+    DockNodeId target = 0;
+    DockSide side = DockSide::Center;
+    std::size_t tabIndex = static_cast<std::size_t>(-1);
+    float fraction = 0.5f;
+    bool areaEdge = false;
+    bool marker = false;
+    Rect preview;
+};
 
 // Where DockSpace::addPanel puts a new panel: beside (or, Center, into the stack of) the panel
 // `relativeTo`, the new panel taking `fraction` of the target's room. An empty (or unknown)
@@ -127,7 +157,10 @@ private:
 // Role::DockStack, part "empty" (the "Drop panels here" text of an empty main area). Its bar is
 // tagged "active" while it is its DockSpace's active stack (the one holding focus, or the last
 // one that did). Built and removed by its DockSpace; hosts never add pages to it directly.
-// A double click on a tab toggles maximise; a tab's close request closes that panel.
+// A double click on a tab toggles maximise; a tab's close request closes that panel. Its bar's
+// drag-out is on: a tab dragged off the bar starts a dock drag (kDockPanelFormat, Move only, the
+// panel's title and icon on the drag) of its panel, and a press-drag on the empty tab-strip area
+// (past kDragThreshold; touch: a long press) drags the whole stack, its order and current kept.
 class DockStack : public TabView {
 public:
     DockStack();
@@ -159,6 +192,9 @@ public:
     std::string_view typeName() const override { return "DockStack"; }
     Role role() const override { return Role::DockStack; }
 
+    // TabView's, noting whether a primary press is on the empty tab-strip area.
+    bool handleEvent(const Event& e) override;
+
 protected:
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
@@ -167,13 +203,34 @@ protected:
 
 private:
     friend class DockSpace;
+    // Fills a dock drag of tab `index` (TabBar::dragStarting).
+    void tabDragStarting(std::size_t index, DragData& data, DragOptions& options);
+    // The whole-stack drag of a press on the empty tab-strip area (the drag source's prepare).
+    bool prepareStackDrag(DragData& data, DragOptions& options);
     DockSpace* space_ = nullptr;
     DockNodeId node_ = 0;
+    bool stripPress_ = false;  // the last primary press was on the empty tab-strip area
 };
 
 // A widget tree of dock stacks and splitters. typeName "DockArea", Role::DockArea. Its child is
 // the top node's widget (a DockStack or a Splitter tagged "dock"); a DockSpace also has its
 // hidden parking child. The visible children fill its bounds.
+//
+// Every area is a drop target for dock drags (kDockPanelFormat) of its own DockSpace, as Move.
+// Hit order at a drag position (DockSpace's constants): a marker under the pointer; else the area
+// edge (within kEdgeZone of its bounds) docks across the whole area at kEdgeFraction; else a
+// stack's tab bar tabs the panels in at TabBar::insertionIndexAt; else a stack's content: the
+// nearest edge whose distance, as a share of the content's width or height, is below kSideZone
+// (ties: Left, Right, Top, Bottom) splits it at kSplitFraction, otherwise Center. The markers
+// (kMarkerSize, kTouchMarkerSize for touch, kMarkerGap apart) are five around the hovered stack's
+// content centre (Center and the four sides) and four at the area's edge midpoints, inset by the
+// gap; a marker or zone whose result the layout refuses is skipped (a refused marker is not
+// shown). Refused: the dragged panel's own single-panel stack, Center on the content of its own
+// multi-panel stack (its tab bar still reorders), a whole stack onto itself, a drag of another
+// DockSpace. While a dock drag targets an area, a drop overlay in its window's overlay (one per
+// window per drag, after the floating frames and before every other overlay child) shows the
+// preview rectangle and the markers (the one in use "markerHot"), and the tab bar under the
+// pointer shows its insert caret; refused, nothing shows and the drag shows NotAllowed.
 class DockArea : public Widget {
 public:
     // The DockSpace this area belongs to (set by the DockSpace, not an ancestor walk).
@@ -186,14 +243,35 @@ public:
     // The stack showing layout node `id`, if any.
     DockStack* stackOf(DockNodeId id) const;
 
+    // Where a dock drag of `data` at windowPoint would land in this area; nullopt when nothing
+    // there accepts it (another DockSpace's drag, a refused target, outside the area). Runs no
+    // user code. `type` sizes the markers.
+    std::optional<DockDropSpot> dropSpotAt(Vec2 windowPoint, const DockDragData& data,
+                                           PointerType type = PointerType::Mouse) const;
+
     std::string_view typeName() const override { return "DockArea"; }
     Role role() const override { return Role::DockArea; }
     Size measure(Size available) override;
     void arrange(Rect r) override;
 
 protected:
+    DropAction dragOver(const DragEvent& e) override;
+    void dragLeave() override;
+    bool drop(const DragEvent& e, DropAction action) override;
+    void windowChanged(Window* old) override;
+
     DockSpace* space_ = nullptr;
     bool floating_ = false;
+
+private:
+    struct DropScan;
+    // The spot at p and the markers to show (no user code).
+    DropScan scanDrop(Vec2 p, const DockDragData& data, PointerType type) const;
+    // The layout node this area shows at its top (the main root, or its float's root).
+    DockNodeId rootNode() const;
+    // Empties this area's feedback in its window's drop overlay.
+    void hideDrop();
+    bool handlerTarget_ = false;  // the last over of a non-dock drag went to the DropHandler
 };
 
 namespace detail {
@@ -279,6 +357,12 @@ public:
         return *this;
     }
 
+    // Dock drops (DockArea): the area edge's zone and the share a panel docked there takes, a
+    // stack's side zones (a share of its content's width or height) and the share a side split
+    // gives, and the markers' size (touch: kTouchMarkerSize) and gap.
+    static constexpr float kEdgeZone = 16, kSideZone = 0.25f, kSplitFraction = 0.5f, kEdgeFraction = 0.25f;
+    static constexpr float kMarkerSize = 32, kTouchMarkerSize = 44, kMarkerGap = 8;
+
     std::string_view typeName() const override { return "DockSpace"; }
 
 protected:
@@ -287,6 +371,7 @@ protected:
 private:
     friend class DockPanel;
     friend class DockStack;
+    friend class DockArea;
     friend class detail::DockParking;
 
     struct Entry {
@@ -335,6 +420,10 @@ private:
     DockPanel* snapPanel(const std::string& id) const;
     void refreshMinimums();
     void refreshActiveTags();
+    // A dock drag of these panels started from one of this space's stacks.
+    void dockDragStarted(std::vector<std::string> ids);
+    // A dock drop (DockArea::drop): moves the panels to the spot. False when the model refuses.
+    bool dropPanels(const DockDragData& data, const DockDropSpot& spot);
 
     DockLayout layout_;
     std::vector<std::string> order_;  // registration order
@@ -354,6 +443,9 @@ private:
     bool reconciling_ = false;
     bool dirty_ = false;          // layoutChanged owed
     bool needsReconcile_ = false; // widgets owed (a panel left)
+    // The panels of the dock drag one of this space's stacks started (cleared once no drag
+    // runs); one leaving the layout cancels that drag at afterLayout.
+    std::vector<std::string> dragging_;
 };
 
 }  // namespace wb

@@ -301,6 +301,19 @@ void addRules(Theme& t) {
     t.rule({"DockStack"}, {.background = p.surface, .border = p.border, .borderWidth = 1.f});
     t.rule({"DockStack", "", 0, "empty"}, {.foreground = p.textMuted});
     t.rule({"DockPanel"}, {.background = Color{0, 0, 0, 0}});
+    // A dock drag's feedback: the preview a translucent primary with a primary border, the
+    // markers raised cards (the one in use primary).
+    t.rule({"DockDropOverlay", "", 0, "preview"},
+           {.background = highlight, .border = p.primary, .borderWidth = 2.f, .radius = k.radiusSm});
+    t.rule({"DockDropOverlay", "", 0, "marker"}, {.background = p.surfaceRaised,
+                                                  .foreground = p.textMuted,
+                                                  .border = p.border,
+                                                  .borderWidth = 1.f,
+                                                  .radius = k.radiusSm,
+                                                  .shadow = k.elevation1});
+    t.rule({"DockDropOverlay", "", 0, "markerHot"},
+           {.background = p.primary, .foreground = p.onPrimary, .border = p.primary, .borderWidth = 1.f,
+            .radius = k.radiusSm});
 }
 
 }  // namespace

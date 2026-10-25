@@ -677,12 +677,14 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     if (src && finished) {
         // Where it ended: the window whose area holds the spot (a capturing platform reports a
         // release outside every window to the origin, outside its area), and the desktop point.
-        DragResult r{result, nullptr, std::nullopt};
+        DragResult r{result, nullptr, std::nullopt, !dropIt, s->originPos};
         if (Window* const w = spot.window; w && !w->tearingDown_ &&
             std::find(windowPtrs_.begin(), windowPtrs_.end(), w) != windowPtrs_.end()) {
             const Size ls = w->layoutSize();
             if (spot.pos.x >= 0 && spot.pos.y >= 0 && spot.pos.x < ls.w && spot.pos.y < ls.h) r.window = w;
             r.desktopPos = dragDesktop(*w, spot.pos);
+            // pos: in the window's units when it holds the point, else the origin's (P22).
+            if (r.window || w == s->origin) r.pos = spot.pos;
         }
         try {
             finished(r);
