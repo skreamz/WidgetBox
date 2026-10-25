@@ -31,6 +31,7 @@ class Popup;
 namespace detail {
 struct DragEndHook;
 struct PlatformChangeHook;
+struct WindowGoingHook;
 struct DockHitTest;
 }
 
@@ -458,7 +459,9 @@ public:
 
     Window& createWindow(WindowDesc desc);
     // Deferred while dispatching. If the platform's destroyWindow throws, the window is still
-    // removed and torn down (its destroyed handlers run), then the exception propagates.
+    // removed and torn down (its destroyed handlers run), then the exception propagates. A
+    // DockSpace's OS float window destroyed this way keeps its panels: the DockSpace parks them
+    // as closed first (dock.hpp, FloatClose); its close button goes through Window::requestClose.
     void destroyWindow(Window& w);
     std::span<Window* const> windows() const { return windowPtrs_; }
 
@@ -566,8 +569,9 @@ public:
     // setPlatform with a different platform re-homes every detached window as createWindow
     // would under the new one: its OS window is destroyed on the old platform, then re-created on
     // the new one (with the window's current title, size and kind, and no desktopPos: the new
-    // platform places it) if it supports multiple windows,
-    // and otherwise the window floats (isFallbackFloating). Exceptions from either backend are
+    // platform places it) if it supports multiple windows (and, for a Preview window,
+    // PlatformCapabilities::previewWindows), and otherwise the window floats (isFallbackFloating;
+    // a running drag destroys its Preview window then). Exceptions from either backend are
     // swallowed: a throwing destroyWindow on the old platform is ignored and the window is
     // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
     // WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
@@ -653,7 +657,8 @@ public:
     // Starts a sticky (click-to-drop) drag of `data` from `source` with no pointer held: the
     // drop happens at the next primary press or touch tap (drag_drop.hpp, "Sticky drags").
     // False, starting nothing, while a drag runs, while tearing down, or when the source is in
-    // no window (or is being destroyed or removed). No drop hook runs before the first Move.
+    // no window (or is being destroyed or removed). No target is asked before the first Move or
+    // the dropping press.
     bool startStickyDrag(Widget& source, DragData data, DragOptions options);
     // Whether the running drag is a sticky one.
     bool dragSticky() const;
@@ -683,6 +688,7 @@ private:
     friend struct TestAccess;
     friend struct detail::DragEndHook;
     friend struct detail::PlatformChangeHook;
+    friend struct detail::WindowGoingHook;
 
     struct Texture {
         TextureDesc desc;
@@ -807,6 +813,10 @@ private:
     // (the old platform still current, its windows still there). Its slots are internal and run
     // no user code.
     Signal<> platformChanged_;
+    // Internal (detail::WindowGoingHook): emitted by destroyWindowNow for a window it destroys,
+    // after the window left the Context's list and its drag ended, before the platform window and
+    // the window's widgets go; never during ~Context.
+    Signal<Window&> windowGoing_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
     // Guarded by postMutex_. post() copies the pointer under the lock and calls it after.

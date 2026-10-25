@@ -103,7 +103,9 @@ platform.onCloseRequested = [&](wb::WindowId id) {
 };
 ```
 
-Do not touch `w` after `requestClose()` returns true: the handler may have destroyed it. An exception from the handler propagates out of `requestClose()` (and so out of `processEvent`) after its dispatch scope has ended.
+Do not touch `w` after `requestClose()` returns true: the handler may have destroyed it.
+
+Route a dock float's close through `requestClose()` so the dock's close action runs (`DockSpace::floatCloseAction()`: closing the closable panels, docking the others back). Destroying such a window yourself with `ctx.destroyWindow` skips that action: the DockSpace parks its panels as closed without asking `canClose` before the window's widgets go, so the panels and any `DockPanel&` you hold stay valid, each emits `closed` at the next update, and `showPanel` brings it back. An exception from the handler propagates out of `requestClose()` (and so out of `processEvent`) after its dispatch scope has ended.
 
 A sticky drag (`Context::startStickyDrag`, the dock's pick mode where window positions are unknown) drops on the user's next click, which never comes when the user switches to another app. `Platform::processEvent` handles this: on `SDL_EVENT_WINDOW_FOCUS_LOST` during `ctx.dragSticky()` it posts a job that calls `ctx.cancelDrag()` when the keyboard focus is in no window of this Platform. It is posted, so a dropping click already queued is routed first, and focus moving between your own windows does not cancel. A host that does not pass its events to `processEvent` does the same itself:
 
@@ -117,7 +119,7 @@ Each frame, draw every window in `ctx.windows()` that you have a target for. The
 
 ### Tear-off: what a platform adapter implements
 
-`wb::sdl3::Platform` provides everything below, so a host that embeds it gets the dock's full tear-off (on Wayland, which reports no window positions, the degraded mode of the second item). A host that writes its own `PlatformBackend` adapter gets as much as it implements; every member past the 2c-1 interface has a default (capabilities all off, calls answering `false`, `nullopt` or empty), so an adapter that implements none of them compiles and behaves as before. What each piece buys:
+`wb::sdl3::Platform` provides everything below, so a host that embeds it gets the dock's full tear-off (on Wayland, which reports no window positions, the degraded mode of the second item). A host that writes its own `PlatformBackend` adapter gets as much as it implements; every member past the 2c-1 interface has a default (capabilities all off; `moveWindow` and `setPointerCapture` answer `false`, `globalPointerPos` `nullopt`, `displays` empty, and `raiseWindow` does nothing), so an adapter that implements none of them compiles and behaves as before. What each piece buys:
 
 - `supportsMultipleWindows()` true and `createWindow` honouring `WindowDesc::detached`: detachable panels (`DockPanel::setDetachable(true)`) float in their own OS windows. Without it they float in frames inside the main window, as on phones.
 - `windowOrigin`, `windowScale` and `windowAt` (the 2b-2 desktop space; `windowAt` answers the topmost window where windows overlap and never a `WindowKind::Preview` window): a tear-off opens where the pointer was released, tabs drag back across windows, and saved layouts record desktop positions. Positions are known for a window exactly when `windowOrigin` answers for it; `capabilities().windowPositions` documents this and gates nothing. Without them the platform places a torn-off window, and a tab dragged out of an OS float continues as the pick mode (`DockSpace::beginDockTo`, "Dock To..."), as on Wayland.

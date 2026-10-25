@@ -45,6 +45,15 @@ struct PlatformChangeHook {
     static Signal<>& of(Context& c) { return c.platformChanged_; }
 };
 
+// Context::destroyWindow's internal notification (Context::windowGoing_) for each window it
+// destroys (not during ~Context): the window is out of the Context's list but whole, before its
+// platform window and its widgets go. A DockSpace parks the panels of its OS float in it as
+// closed, so they survive. Slots may move widgets (a cross-window moveTo runs the blurred and
+// popup handlers of the leaving window); errors are deferred.
+struct WindowGoingHook {
+    static Signal<Window&>& of(Context& c) { return c.windowGoing_; }
+};
+
 // A window's content origin in the desktop space (nullopt: unknown; a throw or a non-finite
 // answer reads as unknown) and its desktop units per platform logical unit (1 when unusable).
 inline std::optional<Vec2> originOf(PlatformBackend& p, WindowId id) {

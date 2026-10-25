@@ -462,6 +462,13 @@ void Window::routePointer(const PointerEvent& in) {
     if (!touch && (e.action == PointerAction::Down || e.action == PointerAction::Move ||
                    e.action == PointerAction::Up))
         hoverPos_ = HoverPos{key, e.pos};
+    // A Leave's own bookkeeping runs also when a drag takes the event (a sticky drag takes every
+    // window's): the window the pointer left keeps no hover, so a later layout there does not
+    // re-hover at a stale point (no hover, cursor or tooltip of a window the pointer is not in).
+    if (!touch && e.action == PointerAction::Leave) {
+        if (hoverPos_ && hoverPos_->key == key) hoverPos_.reset();
+        if (hoverOwner_ == key) setHover(nullptr, key);
+    }
     // The release of a press a sticky drag consumed (drag_drop.hpp) is the session's too.
     if (ctx_->dragSwallows(e)) return;
     // A drag session owns its pointer until the drag ends (drag_drop.hpp).

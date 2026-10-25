@@ -427,9 +427,12 @@ class DockParking;
 }
 
 // What closing an OS float window (its close button: Window::requestClose) does to its panels.
-// ClosePanels closes each (DockSpace::closePanel, asking its canClose; a panel that refuses keeps
-// the window open), as Unity does; DockBack docks each back into the main area
-// (DockSpace::dockBack). The window goes once it holds no panel.
+// ClosePanels closes each closable() panel (DockSpace::closePanel, asking its canClose), as Unity
+// does, and docks back into the main area (DockSpace::dockBack) each panel that is not closable()
+// or whose canClose refuses; DockBack docks each back. The window goes once it holds no panel.
+// Destroying the window directly (Context::destroyWindow) instead parks its panels as closed
+// without asking canClose: they stay registered (references to them stay valid), each emits
+// `closed` at the DockSpace's next afterLayout, and showPanel brings it back.
 enum class FloatClose { ClosePanels, DockBack };
 
 // The main dock area: owns the panels and the DockLayout model and rebuilds its widgets from the
@@ -487,16 +490,20 @@ enum class FloatClose { ClosePanels, DockBack };
 // (PlatformBackend::windowOrigin) the platform places it. A dock drag's end point is mapped into
 // this space's window through the desktop point before a frame is placed (a drag from an OS
 // float ends in that float's units). A window that cannot be created (createWindow throws, or
-// it would not be an OS window) floats the panels in a frame instead; nothing propagates. The new
+// it would not be an OS window) floats the panels in a frame instead; nothing propagates (a restored OS float, or
+// one kept over a platform change, keeps its os and desktop point in the layout for the next
+// save, and is not tried again until the next restoreLayout or platform change). The new
 // window is raised (PlatformCapabilities::raiseWindows), and a widget of the panels that held
 // focus is focused in it (text input follows). Each OS window has its own tab menu in its overlay
-// (the same items and builder). Closing it (Window::requestClose) does floatCloseAction(); the
-// reconcile destroys a window whose float is gone (deferred), and removing the DockSpace destroys
-// its OS windows. An osWindow float is built as a frame by a reconcile while the platform has no
+// (the same items and builder). Closing it (Window::requestClose) does floatCloseAction();
+// destroying it directly (Context::destroyWindow) parks its panels as closed (FloatClose). The
+// reconcile destroys a window whose float is gone (deferred), and removing the DockSpace
+// destroys its OS windows. An osWindow float is built as a frame by a reconcile while the platform has no
 // multiple windows: a platform changed under live OS floats (Context::setPlatform) shows them as
 // frames from the next reconcile, which the change requests (at the next update), each where its
 // window was (read from the old platform before the change, as saveLayout reads it), and a
-// platform with multiple windows swapped back in shows them in OS windows again the same way.
+// platform with multiple windows swapped in (back, or for another) shows them in OS windows
+// again the same way (moved to where they were, with PlatformCapabilities::moveWindows).
 // A float with no window yet that holds a panel that is not detachable is a frame.
 //
 // Re-docking across windows. A dock drag targets the dock areas of this space in whichever window
@@ -795,8 +802,15 @@ private:
     void raiseRested(WindowId id);
     // Each OS window's title follows its first stack's current panel.
     void refreshOsTitles();
-    // Connects platformChanged_ once the space is in a Context. No user code.
+    // Connects platformChanged_ and windowGoing_ once the space is in a Context. No user code.
     void hookPlatform();
+    // Context::destroyWindow of one of its OS float windows (detail::WindowGoingHook): parks the
+    // window's panels as closed (no canClose; their closed at the next afterLayout) and forgets
+    // the window. Runs the moved panels' blurred and popup handlers (a cross-window moveTo).
+    void osWindowGoing(Window& w);
+    // Takes p out of the model into the closed list, recording its place (closePanel's part
+    // after canClose). No user code.
+    void parkClosed(const std::string& id);
     // Whether every registered panel of the tree is detachable (an osWindow float shows in an
     // OS window only then; else in a frame).
     bool allDetachable(const DockNode& root) const;
@@ -890,6 +904,17 @@ private:
     ScopedConnection platformChanged_;
     // The OS windows a restore found (fitKeptOsFloats), by id.
     std::vector<WindowId> keptOsFloats_;
+    // Context::destroyWindow (detail::WindowGoingHook): parks an OS float's panels.
+    ScopedConnection windowGoing_;
+    // Panels parked by osWindowGoing whose closed is still owed (emitted at afterLayout).
+    std::vector<std::string> owedClosed_;
+    // The roots of floats made OS floats by floatPanels since the last reconcile (a fresh
+    // tear-off): a window that fails to be created makes such a float a plain frame. Another
+    // osWindow float (restored, or kept over a platform swap) whose window fails keeps osWindow
+    // and its desktop point and shows as a frame, its root in osFailed_ so it is not retried until
+    // the next restoreLayout or platform change.
+    std::vector<DockNodeId> freshOs_;
+    std::vector<DockNodeId> osFailed_;
 };
 
 }  // namespace wb

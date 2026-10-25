@@ -2,6 +2,7 @@
 // (built from the layout's floats), floating and docking back, and the tab context menu.
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -505,6 +506,7 @@ bool DockSpace::floatPanels(const std::vector<std::string>& ids, std::string_vie
     if (!floatDockPanels(layout_, ids, rect, os, current)) return false;
     if (os) {
         layout_.floats.back().desktopPos = desktop;
+        freshOs_.push_back(layout_.floats.back().root.id);  // a failed window makes it a frame
         // A widget of the panels holding focus is focused again in the new window once the
         // reconcile moved it there (a move to another window drops focus); createOsFloat raises it.
         carryFocusOf(ids, false);
@@ -873,14 +875,75 @@ void DockSpace::closeOsFloat(std::uint64_t serial) {
         if (removalPendingFor(*this)) return;  // a closed handler removed this space
         DockPanel* p = panel(id);
         if (!p || p->window() != w) continue;  // user code moved it meanwhile
-        if (action == FloatClose::DockBack) dockBack(*p);
-        else closePanel(*p);
+        if (action == FloatClose::DockBack || !p->closable()) {
+            dockBack(*p);  // a panel the user may not close docks back
+            continue;
+        }
+        if (closePanel(*p)) continue;
+        // Its canClose refused (user code: look it up again): it docks back, so the window goes.
+        if (removalPendingFor(*this)) return;
+        p = panel(id);
+        if (p && p->window() == w) dockBack(*p);
     }
+}
+
+void DockSpace::osWindowGoing(Window& w) {
+    OsFloat* o = nullptr;
+    for (const auto& x : osFloats_)
+        if (x->window == &w) o = x.get();
+    if (!o) return;  // not ours, or one this space destroys itself (dropOsFloat forgot it first)
+    std::vector<DockPanel*> ps;
+    if (o->area)
+        for (const DockStack* st : o->area->stacks())
+            for (std::size_t k = 0; k < st->pageCount(); ++k)
+                if (DockPanel* p = st->panelAt(k); p && panel(p->id()) == p) ps.push_back(p);
+    // The window is forgotten (the next reconcile drops the entry) and its panels are closed in
+    // the model, as closePanel would without asking canClose: the window is going regardless.
+    o->areaGone.disconnect();
+    o->menuGone.disconnect();
+    o->menuOpen.disconnect();
+    if (o->area) o->area->space_ = nullptr;
+    o->area = nullptr;
+    o->menu = nullptr;
+    o->window = nullptr;
+    w.setCloseHandler({});
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    for (DockPanel* p : ps) {
+        parkClosed(p->id());
+        owedClosed_.push_back(p->id());
+    }
+    // Into the parking before the window's widgets die (our own moves: not unregistered). A
+    // cross-window move runs the leaving window's handlers (blurred, popups closed); the first
+    // error is rethrown after every panel moved.
+    std::exception_ptr err;
+    {
+        const bool was = std::exchange(reconciling_, true);
+        struct Restore {
+            bool& f;
+            bool v;
+            ~Restore() { f = v; }
+        } restore{reconciling_, was};
+        for (DockPanel* p : ps) {
+            if (panel(p->id()) != p || p->window() != &w) continue;  // a handler moved or removed it
+            try {
+                p->moveTo(*parking_);
+            } catch (...) {
+                if (!err) err = std::current_exception();
+            }
+        }
+        changed();  // marks: the reconcile runs at afterLayout
+    }
+    needsReconcile_ = true;
+    if (err) std::rethrow_exception(err);
 }
 
 void DockSpace::hookPlatform() {
     Context* c = context();
-    if (!c || platformChanged_.connected()) return;
+    if (!c) return;
+    if (!windowGoing_.connected())
+        windowGoing_ = detail::WindowGoingHook::of(*c).connect([this](Window& w) { osWindowGoing(w); });
+    if (platformChanged_.connected()) return;
     // A platform about to be swapped (Context::setPlatform; the old one still current): the
     // layout takes the OS floats as their windows are now, and the floats follow the new
     // platform at the next afterLayout (frames without multiple windows, OS windows with).
@@ -888,6 +951,12 @@ void DockSpace::hookPlatform() {
     platformChanged_ = detail::PlatformChangeHook::of(*c).connect([this] {
         if (Context* cx = context(); cx && cx->platform() && readOsFloats(layout_, *cx->platform(), false))
             dirty_ = true;
+        // The windows it keeps (re-created on a platform with multiple windows, with no desktop
+        // point) go back where they were, as a restore's do (fitKeptOsFloats).
+        for (const auto& o : osFloats_)
+            if (o->window && std::find(keptOsFloats_.begin(), keptOsFloats_.end(), o->window->id()) == keptOsFloats_.end())
+                keptOsFloats_.push_back(o->window->id());
+        osFailed_.clear();  // the new platform may create them
         needsReconcile_ = true;
         requestAfterLayout();
     });

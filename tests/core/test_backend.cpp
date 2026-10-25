@@ -875,10 +875,21 @@ TEST_CASE("a Preview window takes no focus") {
 TEST_CASE("setPlatform re-homes a window with its kind") {
     wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
     auto& ghost = ctx.createWindow({.detached = true, .kind = wb::WindowKind::Preview, .desktopPos = wb::Vec2{5, 6}});
-    ctx.setPlatform(&b);
-    REQUIRE(b.createdDescs.size() == 1);
-    CHECK(b.created.back() == ghost.id());
-    CHECK(b.createdDescs.back().kind == wb::WindowKind::Preview);
-    CHECK_FALSE(b.createdDescs.back().desktopPos);  // the new platform places it
-    CHECK(ghost.kind() == wb::WindowKind::Preview);
+    SUBCASE("on a platform with preview windows") {
+        b.caps.previewWindows = true;
+        ctx.setPlatform(&b);
+        REQUIRE(b.createdDescs.size() == 1);
+        CHECK(b.created.back() == ghost.id());
+        CHECK(b.createdDescs.back().kind == wb::WindowKind::Preview);
+        CHECK_FALSE(b.createdDescs.back().desktopPos);  // the new platform places it
+        CHECK(ghost.kind() == wb::WindowKind::Preview);
+        CHECK_FALSE(ghost.isFallbackFloating());
+    }
+    SUBCASE("not on a platform without them") {
+        ctx.setPlatform(&b);
+        CHECK(b.createdDescs.empty());  // it would show as an ordinary window
+        CHECK(ghost.kind() == wb::WindowKind::Preview);
+        CHECK(ghost.isFallbackFloating());
+    }
+    ctx.setPlatform(nullptr);
 }

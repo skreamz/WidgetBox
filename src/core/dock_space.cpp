@@ -667,19 +667,25 @@ bool DockSpace::closePanel(DockPanel& p) {
     if (panel(p.id()) != &p) return false;
     const auto at = findDockPanel(layout_, p.id());
     if (!at) return false;
+    parkClosed(p.id());
+    changed();
+    p.closed.emit();
+    return true;
+}
+
+void DockSpace::parkClosed(const std::string& id) {
+    const auto at = findDockPanel(layout_, id);
+    if (!at) return;
     Place place;
     place.stack = at->stack;
     place.index = at->index;
     if (const DockNode* n = findDockNode(layout_, at->stack))
-        for (const auto& id : n->panels)
-            if (id != p.id()) place.neighbours.push_back(id);
-    removeDockPanel(layout_, p.id());
-    layout_.closed.push_back(p.id());
+        for (const auto& o : n->panels)
+            if (o != id) place.neighbours.push_back(o);
+    removeDockPanel(layout_, id);
+    layout_.closed.push_back(id);
     normalizeDock(layout_);
-    places_[p.id()] = std::move(place);
-    changed();
-    p.closed.emit();
-    return true;
+    places_[id] = std::move(place);
 }
 
 bool DockSpace::showPanel(DockPanel& p) {
@@ -964,7 +970,9 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
     };
     const bool multi = multipleWindows();
     std::vector<bool> os(floats.size(), false);
-    for (std::size_t i = 0; i < floats.size(); ++i) os[i] = trees[i] && floats[i].osWindow && multi;
+    for (std::size_t i = 0; i < floats.size(); ++i)
+        os[i] = trees[i] && floats[i].osWindow && multi &&
+                std::find(osFailed_.begin(), osFailed_.end(), floats[i].root.id) == osFailed_.end();
     for (std::size_t i = 0; i < floats.size(); ++i) {
         if (!os[i]) continue;
         for (auto& o : oldOs)
@@ -999,8 +1007,15 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
         if (!chosenOs[i]) chosenOs[i] = createOsFloat(floats[i]);
         if (!chosenOs[i]) {
             os[i] = false;
-            for (DockFloatState& fl : layout_.floats)
-                if (fl.root.id == floats[i].root.id) {
+            const DockNodeId root = floats[i].root.id;
+            if (std::find(freshOs_.begin(), freshOs_.end(), root) == freshOs_.end()) {
+                // A restored (or re-homed) OS float: a frame for this session, its osWindow and
+                // desktop point kept for the next save.
+                osFailed_.push_back(root);
+                continue;
+            }
+            for (DockFloatState& fl : layout_.floats)  // a fresh tear-off: the frame is its float
+                if (fl.root.id == root) {
                     fl.osWindow = false;
                     fl.desktopPos.reset();
                     dirty_ = true;
@@ -1012,6 +1027,7 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
         build(*trees[i], *o.area, 0, live);
         osFloats_.push_back(std::move(chosenOs[i]));
     }
+    freshOs_.clear();
     // Which frame shows which float: the one that showed the same root, else the one showing
     // the most of its panels; the others go.
     std::vector<DockFrame*> old = frames_;
@@ -1219,6 +1235,19 @@ void DockSpace::afterLayout() {
             if (window() != win || removalPendingFor(*this)) return;
         }
     }
+    // The closed owed by panels parked when their OS float window was destroyed directly.
+    for (std::vector<std::string> due = std::exchange(owedClosed_, {}); !due.empty();) {
+        const std::string id = due.front();
+        due.erase(due.begin());
+        DockPanel* p = panel(id);
+        if (!p || !isClosed(layout_, id)) continue;  // re-opened or gone meanwhile
+        p->closed.emit();  // user code
+        if (window() != win || removalPendingFor(*this)) {
+            owedClosed_.insert(owedClosed_.begin(), due.begin(), due.end());
+            requestAfterLayout();
+            return;
+        }
+    }
     if (std::exchange(holdEmit_, false)) {
         // layoutChanged was emitted earlier in this update (or the last one): a change made by its
         // handlers is reported at the next update (a second-round request waits for it).
@@ -1358,6 +1387,7 @@ bool DockSpace::restoreLayout(std::string_view text, std::vector<DockParseError>
     if (Context* c = context()) guard.emplace(*c);
     const std::uint64_t mine = ++restores_;
     layout_ = std::move(l);
+    osFailed_.clear();  // a restore tries its OS windows again
     pendingState_ = std::move(pending);
     // A closed panel keeps its remembered place while it stays closed: carried ids still name
     // the same stack, fresh ones name nothing (showPanel then falls back).

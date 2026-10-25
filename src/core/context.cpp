@@ -257,6 +257,15 @@ void Context::destroyWindowNow(Window& w) {
     } catch (...) {
         deferError(std::current_exception());  // rethrown by the next update()
     }
+    // Internal slots (detail::WindowGoingHook): a DockSpace parks the panels of its OS float here
+    // while the window is still whole.
+    if (!tearingDown_) {
+        try {
+            windowGoing_.emit(w);
+        } catch (...) {
+            deferError(std::current_exception());  // rethrown by the next update()
+        }
+    }
     if (owned->platformWindow_ && platform_) {
         try {
             platform_->destroyWindow(owned->id());

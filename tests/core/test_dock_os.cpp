@@ -493,19 +493,20 @@ TEST_CASE("closing an OS float closes its panels, and with DockBack returns them
     }
 }
 
-TEST_CASE("a panel that refuses to close keeps its OS window open") {
+TEST_CASE("a panel that refuses to close docks back and the OS window goes") {
     Fixture f;
     DockPanel& h = f.addHierarchy();
     wb::Window& fw = f.tearOff(f.inspector);
     REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
     f.ctx.update(0);
+    const wb::WindowId id = fw.id();
     f.inspector.setCanClose([] { return false; });
     CHECK(fw.requestClose());
     f.ctx.update(0);
-    CHECK(alive(f.ctx, &fw));
-    CHECK_FALSE(holds(f.plat.destroyed, fw.id()));
-    CHECK(f.inspector.isFloating());
-    CHECK(f.inspector.window() == &fw);
+    CHECK_FALSE(alive(f.ctx, &fw));
+    CHECK(holds(f.plat.destroyed, id));
+    CHECK(f.inMainTree(f.inspector));
+    CHECK(f.inspector.window() == &f.win);
     CHECK_FALSE(h.isOpen());  // the other panel closed
 }
 
@@ -997,4 +998,204 @@ TEST_CASE("without moving windows a whole OS float dragged over nothing keeps it
     f.ctx.update(0);
     CHECK(f.inspector.window() == &fw);
     for (const auto& m : f.plat.moves) CHECK(m.first != fw.id());
+}
+
+// ---- Final review fixes (2c-2).
+
+TEST_CASE("closing an OS float docks back its non-closable panels and those that refuse, then the window goes") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    DockPanel& project = f.space.addPanel("project", "Project", {"scene", DockSide::Bottom, 0.3f});
+    project.setDetachable(true);
+    f.ctx.update(0);
+    wb::Window& fw = f.tearOff(f.inspector);
+    REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
+    REQUIRE(f.space.dockPanel(project, f.inspector, DockSide::Center));
+    f.ctx.update(0);
+    REQUIRE(h.window() == &fw);
+    REQUIRE(project.window() == &fw);
+    const wb::WindowId id = fw.id();
+    f.inspector.setClosable(false);
+    int askedI = 0, askedP = 0, closedI = 0, closedH = 0, closedP = 0;
+    f.inspector.setCanClose([&] {
+        ++askedI;
+        return true;
+    });
+    project.setCanClose([&] {
+        ++askedP;
+        return false;
+    });
+    f.inspector.onClosed([&] { ++closedI; });
+    h.onClosed([&] { ++closedH; });
+    project.onClosed([&] { ++closedP; });
+    CHECK(fw.requestClose());
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(askedI == 0);  // not closable: never asked
+    CHECK(askedP == 1);
+    CHECK(closedH == 1);
+    CHECK_FALSE(h.isOpen());
+    CHECK(closedI == 0);
+    CHECK(closedP == 0);
+    CHECK(f.inMainTree(f.inspector));
+    CHECK(f.inMainTree(project));
+    CHECK(f.inspector.window() == &f.win);
+    CHECK(project.window() == &f.win);
+    CHECK(holds(f.plat.destroyed, id));
+    CHECK(f.ctx.windows().size() == 1);
+    CHECK(f.space.floatWindows().empty());
+    CHECK(f.space.dockLayout().floats.empty());
+}
+
+TEST_CASE("a Leave a sticky drag takes still clears the hover of the window it leaves") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);
+    REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Right));
+    f.ctx.update(0);
+    REQUIRE(h.window() == &fw);
+    auto& tf = f.inspector.add<wb::TextField>();
+    tf.setTooltip("Name");
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.space.beginDockTo(h));
+    // Across the float's text field and out of the float, into the main window, and a click on
+    // the Scene stack: the float loses Hierarchy and lays out again.
+    const Vec2 over = centre(tf.bounds());
+    f.ptrIn(fw, PointerAction::Move, over);
+    f.ptrIn(fw, PointerAction::Leave, over);
+    const Vec2 c = centre(content(stackOf(f.scene)));
+    f.ptr(PointerAction::Move, c);
+    f.ptr(PointerAction::Down, c);
+    f.ptr(PointerAction::Up, c);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.ctx.dragActive());
+    REQUIRE(h.window() == &f.win);
+    REQUIRE(f.inspector.window() == &fw);
+    f.ctx.update(1);  // past the tooltip delay
+    f.ctx.update(0);
+    CHECK((tf.state() & wb::Hovered) == 0);
+    CHECK(f.plat.cursor != Cursor::IBeam);
+    std::size_t tips = 0;
+    for (const auto& w : fw.overlay().children()) tips += w->typeName() == "Tooltip";
+    CHECK(tips == 0);
+}
+
+TEST_CASE("destroying an OS float window directly parks its panels as closed") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);
+    REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
+    f.ctx.update(0);
+    REQUIRE(h.window() == &fw);
+    auto& tf = f.inspector.add<wb::TextField>();
+    f.ctx.update(0);
+    DockPanel& held = f.inspector;  // a host's reference, as the editor shell's Window menu keeps
+    bool gone = false;
+    int closedI = 0, closedH = 0, asked = 0;
+    held.destroyed.connect([&] { gone = true; });
+    held.setCanClose([&] {
+        ++asked;
+        return false;
+    });
+    held.onClosed([&] { ++closedI; });
+    h.onClosed([&] { ++closedH; });
+    SUBCASE("outside a dispatch") { f.ctx.destroyWindow(fw); }
+    SUBCASE("inside a dispatch") {
+        wb::Context::DispatchGuard guard(f.ctx);
+        f.ctx.destroyWindow(fw);
+    }
+    CHECK_FALSE(gone);
+    CHECK(f.space.panel("inspector") == &held);
+    CHECK(f.space.panel("hierarchy") == &h);
+    CHECK_FALSE(held.isOpen());
+    CHECK_FALSE(h.isOpen());
+    CHECK(f.ctx.windows().size() == 1);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(asked == 0);  // the window is already gone: nothing to refuse
+    CHECK(closedI == 1);
+    CHECK(closedH == 1);
+    CHECK(f.space.floatWindows().empty());
+    CHECK(f.space.dockLayout().floats.empty());
+    // The reference is still good: showing it brings the panel back into the main window.
+    REQUIRE(f.space.showPanel(held));
+    f.ctx.update(0);
+    CHECK(held.isOpen());
+    CHECK(held.window() == &f.win);
+    CHECK(tf.window() == &f.win);
+    held.activate();
+    f.ctx.update(0);
+    CHECK(f.space.activePanel() == &held);
+}
+
+TEST_CASE("a platform swapped for another with multiple windows puts the OS floats where they were") {
+    Fixture f;
+    wb::Window& fw = f.tearOff(f.inspector);
+    const wb::WindowId id = fw.id();
+    const Vec2 at = f.plat.origins[id];
+    wb::test::FakePlatform other;
+    other.caps = f.plat.caps;
+    other.origins[f.win.id()] = {0, 0};
+    other.sizes[f.win.id()] = {1000, 700};
+    f.ctx.setPlatform(&other);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.inspector.window() == &fw);
+    bool moved = false;
+    for (const auto& m : other.moves) moved = moved || (m.first == id && m.second.x == at.x && m.second.y == at.y);
+    CHECK(moved);
+    f.ctx.setPlatform(&f.plat);
+}
+
+TEST_CASE("a preview window is not re-created on a platform without preview windows") {
+    Fixture f;
+    f.startDrag(f.inspector);
+    f.ptr(PointerAction::Move, {1200, 300});
+    REQUIRE(previewLeft(f.ctx));
+    wb::test::FakePlatform other;
+    other.caps = f.plat.caps;
+    other.caps.previewWindows = false;
+    other.origins[f.win.id()] = {0, 0};
+    other.sizes[f.win.id()] = {1000, 700};
+    f.ctx.setPlatform(&other);
+    for (const wb::WindowDesc& d : other.createdDescs) CHECK(d.kind != wb::WindowKind::Preview);
+    CHECK_FALSE(previewLeft(f.ctx));
+    f.ctx.cancelDrag();
+    f.ctx.setPlatform(&f.plat);
+}
+
+TEST_CASE("a restored OS float whose window cannot be created keeps os and desktop for the next save") {
+    Fixture f;
+    f.tearOff(f.inspector);
+    const std::string saved = f.space.saveLayout();
+    REQUIRE(saved.find("os desktop=1180,288") != std::string::npos);
+    REQUIRE(f.space.closePanel(f.inspector));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.space.floatWindows().empty());
+    f.plat.throwOnCreate = true;
+    REQUIRE(f.space.restoreLayout(saved));
+    f.ctx.update(0);
+    f.plat.throwOnCreate = false;
+    f.ctx.update(0);
+    // A frame for this session.
+    CHECK(f.space.frames().size() == 1);
+    CHECK(f.inspector.window() == &f.win);
+    CHECK(f.space.floatWindows().empty());
+    REQUIRE(f.space.dockLayout().floats.size() == 1);
+    CHECK(f.space.dockLayout().floats[0].osWindow);
+    CHECK(f.space.saveLayout().find("os desktop=1180,288") != std::string::npos);
+    // Later changes do not retry the window in this session.
+    f.addHierarchy();
+    f.ctx.update(0);
+    CHECK(f.space.floatWindows().empty());
+    CHECK(f.space.frames().size() == 1);
+    // A later restore shows it in an OS window again.
+    REQUIRE(f.space.restoreLayout(saved));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.space.floatWindows().size() == 1);
+    CHECK(f.inspector.window() != &f.win);
 }

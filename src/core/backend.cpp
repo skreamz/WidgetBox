@@ -52,7 +52,15 @@ void Context::setPlatform(PlatformBackend* p) {
     // The new platform has no caret rectangle yet: the next update() sends it.
     for (Window* w : windowPtrs_) w->sentArea_.reset();
     // Re-home every detached window as createWindow would have under p, with its kind (no
-    // desktopPos: p places it). Backend exceptions are swallowed: the window just floats.
+    // desktopPos: p places it). Backend exceptions are swallowed: the window just floats. A
+    // Preview window is not re-created on a platform without previewWindows (it would show as an
+    // ordinary window): it floats until the drag session destroys it (dragPlatformChanged).
+    bool previews = false;
+    if (p) try {
+            previews = p->capabilities().previewWindows;
+        } catch (...) {
+            // Unsupported.
+        }
     for (Window* w : windowPtrs_) {
         if (!w->detached_) continue;
         if (w->platformWindow_ && old) {
@@ -60,7 +68,7 @@ void Context::setPlatform(PlatformBackend* p) {
         }
         w->platformWindow_ = false;
         w->fallbackFloating_ = true;
-        if (p && p->supportsMultipleWindows()) {
+        if (p && p->supportsMultipleWindows() && (w->kind_ != WindowKind::Preview || previews)) {
             try {
                 p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true,
                                                   .kind = w->kind_});
