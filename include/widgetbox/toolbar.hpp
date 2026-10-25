@@ -142,13 +142,15 @@ private:
 // nor hit and the arrow keys skip it (its visibleBounds() is empty; it stays visible()). The
 // button's Menu lists the hidden ToolButtons' commands in order (Menu::addCommand, so their
 // enabled, checked and label follow); other hidden widgets (separators, custom widgets) are not
-// listed. The button is created the first time it is needed, by the toolbar's afterLayout()
+// listed; when no hidden item would give the menu an entry, no button shows and the items
+// that do not fit are hidden without it. The button is created the first time it is needed, by the toolbar's afterLayout()
 // (never during arrange: the layout that finds the need hides the items, the next one, in the
 // same update, places the button), as the toolbar's last child, and kept last; it is hidden
 // while everything fits and with wrap. The menu is created on first open in the window's
 // overlay, refilled each time it opens (Menu::aboutToOpen), moved with the toolbar to another
 // window and removed with the toolbar. A hidden item holding focus hands it to the button (after
-// the layout). Children are clipped at the start of the trailing padding
+// the layout); the button holding focus when it hides hands it to the last shown item (else
+// the first item). Children are clipped at the start of the trailing padding
 // (the button itself, in a toolbar too narrow for it).
 //
 // Keyboard: the toolbar is one Tab stop. Of its ToolButtons only the current one (the one
@@ -179,7 +181,8 @@ public:
     ToolbarOverflow* overflowButton() const { return overflow_; }
     // The menu the overflow button opens (in the window's overlay): null before it first opens.
     Menu* overflowMenu() const { return menu_; }
-    // The items hidden for lack of room, in order, as of the last layout.
+    // The items hidden for lack of room, in order, as of the last layout. Entries may be stale
+    // (an item removed since) until the next layout: compare them, do not dereference them then.
     std::vector<Widget*> overflowItems() const { return overflowItems_; }
 
     Size measure(Size available) override;

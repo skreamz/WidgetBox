@@ -307,3 +307,10 @@ Accepted limits after the final review:
 - Non-modifier keys (shortcuts, the context-menu key) still act during a drag; a Menu opened mid-drag takes no part in it, and Escape cancels the drag first (the menu stays open until the next Escape).
 - `DragResult::window` is the window whose area holds the end point; with a capturing platform and no window positions, a release over another window reports null (outside the origin) or the origin.
 - Per-window modality: a Dialog in one window refuses drops behind it, while another window without a modal still takes drops (as for ordinary input).
+
+## From Layer 2c-1
+
+Accepted behaviours (documented, not defects), from Task 3 (press-drag-release, toolbar overflow):
+- The `kDragThreshold` rule (a release activates only after the pointer moved more than 4 units since the press) applies to every press handed to a Menu, MenuBar titles included, not only to context menus as Decisions state. With the built-in metrics a title is always more than 4 units from any item; a theme with no menu gap or padding and a press at a title's bottom edge may need a slightly longer move.
+- The handover is generic: any Menu opened from a pointer Down handler (not only MenuBar titles and context menus) takes the press. The pressed widget then gets `PointerAction::Cancel` instead of the Up and its click, so a host widget that opens a Menu on Down and expects its own click no longer gets it. Release-notes item.
+- `Toolbar::overflowItems()` entries may be stale between an item's removal and the next layout.

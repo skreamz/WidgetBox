@@ -1108,3 +1108,75 @@ TEST_CASE("releasing over a disabled item or a separator triggers nothing and ke
     CHECK(f.file.isOpen());
     CHECK(f.saved + f.opened + f.disabled == 0);
 }
+
+TEST_CASE("Escape while a press is held closes the menu and the release does nothing") {
+    PressFixture f;
+    auto t = f.titles();
+    down(f.ctx, f.win, t[0]->bounds().center());
+    wb::MenuItem& save = f.item(f.file, 1);
+    move(f.ctx, f.win, save.bounds().center());
+    REQUIRE(save.hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK_FALSE(f.file.isOpen());
+    CHECK(f.tf.hasFocus());
+    up(f.ctx, f.win, save.bounds().center());
+    CHECK(f.saved == 0);
+    CHECK_FALSE(f.file.isOpen());
+    // The next press works as usual.
+    down(f.ctx, f.win, t[0]->bounds().center());
+    CHECK(f.file.isOpen());
+    move(f.ctx, f.win, save.bounds().center());
+    up(f.ctx, f.win, save.bounds().center());
+    CHECK(f.saved == 1);
+}
+
+TEST_CASE("a touch press-drag-release on a title activates the item") {
+    PressFixture f;
+    auto t = f.titles();
+    auto touch = [&](PointerAction a, wb::Vec2 p) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, PointerType::Touch, p, 0});
+        f.ctx.update(0);
+    };
+    touch(PointerAction::Down, t[0]->bounds().center());
+    REQUIRE(f.file.isOpen());
+    wb::MenuItem& save = f.item(f.file, 1);
+    touch(PointerAction::Move, save.bounds().center());
+    CHECK(save.hasFocus());
+    touch(PointerAction::Up, save.bounds().center());
+    CHECK(f.saved == 1);
+    CHECK_FALSE(f.file.isOpen());
+    // A tap leaves the menu open.
+    touch(PointerAction::Down, t[0]->bounds().center());
+    touch(PointerAction::Up, t[0]->bounds().center());
+    CHECK(f.file.isOpen());
+    CHECK(f.saved == 1);
+}
+
+TEST_CASE("a press dragged into a submenu activates its item") {
+    Fixture f;
+    int deep = 0;
+    wb::Menu& go = f.bar.addMenu("&Go");
+    go.addAction("Near", [] {});
+    wb::Menu& more = go.addSubmenu("More");
+    more.addAction("Deep", [&] { ++deep; });
+    f.ctx.update(0);
+    f.tf.focus();
+    auto t = f.titles();
+    down(f.ctx, f.win, t[0]->bounds().center());
+    REQUIRE(go.isOpen());
+    wb::MenuItem& moreItem = *itemsOf(go)[1];
+    move(f.ctx, f.win, moreItem.bounds().center());
+    CHECK(moreItem.hasFocus());
+    f.ctx.update(wb::Menu::kSubmenuDelay + 0.01);  // opens on hover, as usual
+    f.ctx.update(0);
+    REQUIRE(more.isOpen());
+    wb::MenuItem& deepItem = *itemsOf(more)[0];
+    move(f.ctx, f.win, deepItem.bounds().center());
+    CHECK(deepItem.hasFocus());
+    CHECK(more.isOpen());
+    up(f.ctx, f.win, deepItem.bounds().center());
+    CHECK(deep == 1);
+    CHECK_FALSE(go.isOpen());
+    CHECK_FALSE(more.isOpen());
+    CHECK(f.tf.hasFocus());
+}
