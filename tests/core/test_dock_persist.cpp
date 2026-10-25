@@ -210,6 +210,9 @@ TEST_CASE("a malformed layout is refused with line numbers and leaves the curren
     f.ctx.update(0);
     f.ctx.update(0);
     f.changes = 0;
+    int restorerCalls = 0;
+    for (DockPanel* p : f.space.panels())
+        p->setStateSaver(nullptr, [&](std::string_view) { ++restorerCalls; });
     const std::vector<DockStack*> stacks = f.space.stacks();
     std::vector<wb::DockParseError> errors;
     CHECK_FALSE(f.space.restoreLayout("dock 1\n"
@@ -234,8 +237,12 @@ TEST_CASE("a malformed layout is refused with line numbers and leaves the curren
     // Garbage and an empty text too.
     CHECK_FALSE(f.space.restoreLayout("\x01\x02 not a layout"));
     CHECK_FALSE(f.space.restoreLayout(""));
+    // Every panel with a state, but a bad line: no restorer runs.
+    CHECK_FALSE(f.space.restoreLayout("dock 1\nmain\n  tabs\n    panel scene state=a\n    panel game state=b\n"
+                                      "float x=1 y=2 w=3\n  tabs\n    panel console state=c\n"));
     f.ctx.update(0);
     CHECK(f.changes == 0);
+    CHECK(restorerCalls == 0);
     CHECK(f.space.saveLayout() == kGolden);
 }
 
@@ -445,4 +452,163 @@ TEST_CASE("restoring from a layoutChanged handler is safe") {
         for (int i = 0; i < 3; ++i) f.ctx.update(0);
         CHECK(f.win.root().children().empty());
     }
+}
+
+TEST_CASE("an explicit default placement wins over the one addPanel records, in either order") {
+    Fixture f;
+    DockPanel& scene = f.space.addPanel("scene", "Scene");
+    // Before addPanel: kept (addPanel's Right placement is not recorded).
+    f.space.setDefaultPlacement("tools", {"scene", DockSide::Left, 0.2f});
+    DockPanel& tools = f.space.addPanel("tools", "Tools", {"scene", DockSide::Right, 0.3f});
+    // After addPanel: replaces addPanel's Center.
+    DockPanel& log = f.space.addPanel("log", "Log");
+    f.space.setDefaultPlacement("log", {"scene", DockSide::Bottom, 0.25f});
+    f.ctx.update(0);
+    REQUIRE(f.space.restoreLayout("dock 1\nmain\n  tabs current=scene\n    panel scene\n"));
+    f.ctx.update(0);
+    REQUIRE(f.space.showPanel(tools));
+    REQUIRE(f.space.showPanel(log));
+    f.ctx.update(0);
+    CHECK(f.space.saveLayout() == "dock 1\nmain\n"
+                                  "  split horizontal 0.2000 0.8000\n"
+                                  "    tabs current=tools\n      panel tools\n"
+                                  "    split vertical 0.7500 0.2500\n"
+                                  "      tabs current=scene\n        panel scene\n"
+                                  "      tabs current=log\n        panel log\n");
+    (void)scene;
+}
+
+TEST_CASE("a restored frame smaller than its content's minimum grows within the same layoutChanged") {
+    class MinPanel : public DockPanel {
+    public:
+        MinPanel(std::string id, std::string title) : DockPanel(std::move(id), std::move(title)) {
+            layout().minSize = wb::Size{500, 400};
+        }
+    };
+    Fixture f;
+    f.space.addPanel("scene", "Scene");
+    f.space.addPanel<MinPanel>("big", "Big");
+    f.ctx.update(0);
+    f.changes = 0;
+    REQUIRE(f.space.restoreLayout("dock 1\nmain\n  tabs\n    panel scene\n"
+                                  "float x=100 y=100 w=100 h=100\n  tabs\n    panel big\n"));
+    for (int i = 0; i < 4; ++i) f.ctx.update(0);
+    CHECK(f.changes == 1);
+    REQUIRE(f.space.frames().size() == 1);
+    const Rect r = f.space.frames()[0]->frameRect();
+    CHECK(r.w >= 500);
+    CHECK(r.h > 400);
+    CHECK(f.space.dockLayout().floats[0].rect == r);
+}
+
+TEST_CASE("restoring a maximised layout and restoring over a maximised one") {
+    Fixture f;
+    f.addAll();
+    std::string maxText(kGolden);
+    maxText += "maximized scene\n";
+    f.changes = 0;
+    REQUIRE(f.space.restoreLayout(maxText));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.changes == 1);
+    CHECK(f.space.maximized() == f.space.panel("scene"));
+    REQUIRE(f.space.stacks().size() == 1);
+    CHECK(f.space.stacks()[0] == stackOfPanel(*f.space.panel("scene")));
+    CHECK(stackOfPanel(*f.space.panel("hierarchy")) == nullptr);
+    CHECK(dockSplitters(f.space).empty());
+    CHECK(f.space.saveLayout() == maxText);
+    // Back to the whole tree, with its weights.
+    REQUIRE(f.space.restoreLayout(kGolden));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.space.maximized() == nullptr);
+    CHECK(f.space.stacks().size() == 4);
+    const auto splitters = dockSplitters(f.space);
+    REQUIRE(splitters.size() == 2);
+    const std::vector<float> sizes = splitters[0]->sizes();
+    REQUIRE(sizes.size() == 3);
+    CHECK(sizes[1] == doctest::Approx(sizes[0] * 3).epsilon(0.02));
+    CHECK(f.space.saveLayout() == kGolden);
+}
+
+TEST_CASE("a closed panel keeps its remembered place across a restore of the same layout") {
+    Fixture f;
+    f.addAll();
+    REQUIRE(f.space.restoreLayout(kGolden));
+    f.ctx.update(0);
+    DockPanel& game = *f.space.panel("game");
+    DockStack* sceneStack = stackOfPanel(*f.space.panel("scene"));
+    f.space.setDefaultPlacement("game", {"hierarchy", DockSide::Center});
+    REQUIRE(game.close());
+    f.ctx.update(0);
+    REQUIRE(f.space.restoreLayout(f.space.saveLayout()));
+    f.ctx.update(0);
+    REQUIRE(f.space.showPanel(game));
+    f.ctx.update(0);
+    CHECK(stackOfPanel(game) == sceneStack);
+    CHECK(sceneStack->indexOfPage(game) == 1);
+    const auto loc = wb::findDockPanel(f.space.dockLayout(), "game");
+    REQUIRE(loc.has_value());
+    CHECK(loc->index == 1);
+}
+
+TEST_CASE("a placeholder's restored state reaches the panel registered later, once") {
+    class SelfRestoring : public DockPanel {
+    public:
+        SelfRestoring(std::string id, std::string title, std::string& got) : DockPanel(std::move(id), std::move(title)) {
+            setStateSaver([] { return std::string("s"); }, [&got](std::string_view s) { got = s; });
+        }
+    };
+    Fixture f;
+    f.space.addPanel("scene", "Scene");
+    f.ctx.update(0);
+    REQUIRE(f.space.restoreLayout("dock 1\nmain\n  tabs\n    panel scene\n    panel ghost state=boo\n"
+                                  "closed lazy state=\"later on\"\n"));
+    f.ctx.update(0);
+    // A restorer set after addPanel gets it at setStateSaver, once.
+    std::vector<std::string> got;
+    DockPanel& ghost = f.space.addPanel("ghost", "Ghost");
+    CHECK(got.empty());
+    ghost.setStateSaver([] { return std::string("x"); }, [&](std::string_view s) { got.emplace_back(s); });
+    CHECK(got == Strings{"boo"});
+    ghost.setStateSaver([] { return std::string("x"); }, [&](std::string_view s) { got.emplace_back(s); });
+    CHECK(got == Strings{"boo"});
+    // A panel whose restorer is set in its constructor gets it at addPanel.
+    std::string lazy;
+    f.space.addPanel<SelfRestoring>("lazy", "Lazy", {}, lazy);
+    CHECK(lazy == "later on");
+}
+
+TEST_CASE("reordered floats reuse their frames") {
+    Fixture f;
+    f.addAll();
+    constexpr std::string_view a = "dock 1\nmain\n  tabs\n    panel scene\n"
+                                   "float x=100 y=100 w=300 h=200\n  tabs current=profiler\n    panel profiler\n"
+                                   "float x=500 y=100 w=300 h=200\n"
+                                   "  split vertical 0.5000 0.5000\n    tabs current=console\n      panel console\n"
+                                   "    tabs current=game\n      panel game\n";
+    constexpr std::string_view b = "dock 1\nmain\n  tabs\n    panel scene\n"
+                                   "float x=500 y=100 w=300 h=200\n"
+                                   "  split vertical 0.5000 0.5000\n    tabs current=console\n      panel console\n"
+                                   "    tabs current=game\n      panel game\n"
+                                   "float x=100 y=100 w=300 h=200\n  tabs current=profiler\n    panel profiler\n";
+    REQUIRE(f.space.restoreLayout(a));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    const std::vector<DockFrame*> frames = f.space.frames();
+    REQUIRE(frames.size() == 2);
+    const std::vector<wb::Splitter*> splitters = dockSplitters(frames[1]->area());
+    REQUIRE(splitters.size() == 1);
+    int destroyed = 0;
+    std::vector<wb::ScopedConnection> conns;
+    for (wb::Widget* w : frames) conns.push_back(w->destroyed.connect([&] { ++destroyed; }));
+    conns.push_back(splitters[0]->destroyed.connect([&] { ++destroyed; }));
+    REQUIRE(f.space.restoreLayout(b));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(destroyed == 0);
+    CHECK(f.space.frames() == std::vector<DockFrame*>{frames[1], frames[0]});
+    CHECK(dockSplitters(frames[1]->area()) == splitters);
+    CHECK(frames[0]->frameRect() == Rect{100, 100, 300, 200});
+    CHECK(frames[1]->frameRect() == Rect{500, 100, 300, 200});
 }

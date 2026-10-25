@@ -182,6 +182,7 @@ DockPanel& DockPanel::setCanClose(std::function<bool()> fn) {
 DockPanel& DockPanel::setStateSaver(std::function<std::string()> save, std::function<void(std::string_view)> restore) {
     save_ = std::move(save);
     restore_ = std::move(restore);
+    if (space_ && restore_) space_->deliverPending(*this);
     return *this;
 }
 
@@ -416,7 +417,7 @@ DockSpace& DockSpace::setDefaultPlacement(std::string_view id, DockPlacement whe
 
 void DockSpace::registerPanel(DockPanel& p, DockPlacement where) {
     const std::string id = p.id();
-    defaults_.insert_or_assign(id, where);
+    defaults_.try_emplace(id, where);  // an explicit setDefaultPlacement wins
     p.space_ = this;
     Entry e;
     e.panel = &p;
@@ -442,6 +443,7 @@ void DockSpace::registerPanel(DockPanel& p, DockPlacement where) {
         }
     }
     changed();
+    if (p.restore_) deliverPending(p);
 }
 
 void DockSpace::unregister(DockPanel& p) {
@@ -679,6 +681,7 @@ bool DockSpace::showPanel(DockPanel& p) {
 void DockSpace::forgetPanel(std::string_view id) {
     if (id.empty() || panel(id)) return;
     places_.erase(std::string(id));
+    pendingState_.erase(std::string(id));
     const bool hadState = layout_.panelState.erase(std::string(id)) != 0;
     if (removeDockPanel(layout_, id) || hadState) changed();
 }
@@ -1074,6 +1077,17 @@ void DockSpace::afterLayout() {
 
 // ---- Saving and restoring.
 
+void DockSpace::deliverPending(DockPanel& p) {
+    const auto it = pendingState_.find(p.id());
+    if (it == pendingState_.end() || panel(p.id()) != &p || !p.restore_) return;
+    const std::string state = std::move(it->second);
+    pendingState_.erase(it);
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    const std::function<void(std::string_view)> restore = p.restore_;
+    restore(state);
+}
+
 std::string DockSpace::saveLayout() const {
     DockLayout l = layout_;
     std::optional<Context::DispatchGuard> guard;
@@ -1165,12 +1179,30 @@ bool DockSpace::restoreLayout(std::string_view text, std::vector<DockParseError>
         if (was != now) flips.emplace_back(id, now);
     }
 
+    // States no restorer takes now wait for one (a placeholder registered later).
+    std::map<std::string, std::string, std::less<>> pending(l.panelState.begin(), l.panelState.end());
+    for (const auto& [id, state] : states) pending.erase(id);
+
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     const std::uint64_t mine = ++restores_;
     layout_ = std::move(l);
-    places_.clear();  // closed panels' places were in the old layout
+    pendingState_ = std::move(pending);
+    // A closed panel keeps its remembered place while it stays closed: carried ids still name
+    // the same stack, fresh ones name nothing (showPanel then falls back).
+    std::erase_if(places_, [this](const auto& e) { return !isClosed(layout_, e.first); });
     changed();
+    // The frames grow to their content's minimum now, so the frames' own clamp at afterLayout
+    // changes nothing and layoutChanged fires once.
+    if (Window* w = window(); w && !reconciling_)
+        for (DockFrame* f : std::vector<DockFrame*>(frames_)) {
+            if (f->gesture_) continue;
+            const Rect r = DockFrame::clampRect(f->rect_, w->contentRect(), f->minimum());
+            if (r != f->rect_) {
+                f->place(r);
+                frameRectChanged(*f);
+            }
+        }
     // User code from here: a restore or this space's removal from a handler ends this one.
     auto ended = [&] { return restores_ != mine || removalPendingFor(*this); };
     for (const auto& [id, state] : states) {

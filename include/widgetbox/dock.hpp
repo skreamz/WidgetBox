@@ -104,7 +104,10 @@ public:
     // Asked before every close (close(), DockSpace::closePanel, the tab's close button, a middle
     // click); false keeps the panel open. Null: always closable.
     DockPanel& setCanClose(std::function<bool()> fn);
-    // The host's state for this panel, saved with the layout and restored with it.
+    // The host's state for this panel, saved with the layout and restored with it. A state a
+    // restore held for this id while no restorer could take it (a placeholder, or a panel with
+    // no restorer then) is delivered once: here when `restore` is set, or at addPanel when the
+    // panel already has a restorer.
     DockPanel& setStateSaver(std::function<std::string()> save, std::function<void(std::string_view)> restore);
     const std::function<std::string()>& stateSaver() const { return save_; }
     const std::function<void(std::string_view)>& stateRestorer() const { return restore_; }
@@ -437,7 +440,7 @@ public:
 
     // Constructs T(id, title, args...) (T derived from DockPanel) and docks it at `where` (an
     // id already in the layout as a placeholder keeps its place instead); `where` becomes its
-    // default placement (setDefaultPlacement). Throws
+    // default placement unless setDefaultPlacement already gave the id one. Throws
     // std::logic_error for an id already registered.
     template <class T = DockPanel, class... A>
     T& addPanel(std::string id, std::string title, DockPlacement where = {}, A&&... args) {
@@ -505,15 +508,17 @@ public:
     // widgets of an unchanged part are reused, its panels keep their content and focus; the
     // panels the text names go where it says (an id with no registered panel is a placeholder);
     // registered panels it does not name are closed; floats are clamped into the window as
-    // DockFrame keeps its rect (os floats show as frames, keeping os and desktop for the next
-    // save); the maximised panel applies. Then each registered panel's restorer gets its state
-    // string from the text (closed panels' too; none: not called), in registration order, and
-    // the panels that were opened or closed by it emit `opened` or `closed`. A restore (or a
-    // removal of this space) from one of those handlers ends this one. layoutChanged once, at
+    // DockFrame keeps its rect, never smaller than its content's minimum (os floats show as
+    // frames, keeping os and desktop for the next save); the maximised panel applies. Closed
+    // panels keep their remembered places (showPanel) while they stay closed. Closing by a
+    // restore does not ask canClose. Then each registered panel's restorer gets its state string
+    // from the text (closed panels' too; none: not called), in registration order, and after the
+    // restorers the panels the restore opened or closed emit `opened` or `closed`. A restore (or
+    // a removal of this space) from one of those handlers ends this one. layoutChanged once, at
     // the next update.
     bool restoreLayout(std::string_view text, std::vector<DockParseError>* errors = nullptr);
-    // Where showPanel puts the panel `id` back when no place is remembered (also set by addPanel
-    // to its placement; kept by id).
+    // Where showPanel puts the panel `id` back when no place is remembered (kept by id). An
+    // explicit placement wins: addPanel records its own only when the id has none yet.
     DockSpace& setDefaultPlacement(std::string_view id, DockPlacement where);
 
     DockSpace& setTooltip(std::string text) {
@@ -592,6 +597,8 @@ private:
     bool placeDefault(DockPanel& p);
     // restoreLayout: gives the parsed layout's nodes the ids of the live nodes they match (P26).
     void carryIds(DockLayout& parsed) const;
+    // Hands p's pending restored state (pendingState_) to its restorer, once. User code.
+    void deliverPending(DockPanel& p);
     // A model change: rebuild the widgets, then layoutChanged at afterLayout.
     void changed();
     void reconcile();
@@ -662,6 +669,7 @@ private:
     bool floatingAllowed_ = true;
     std::map<std::string, DockPlacement, std::less<>> defaults_;  // default placements by id
     std::uint64_t restores_ = 0;  // restoreLayout calls that changed the layout
+    std::map<std::string, std::string, std::less<>> pendingState_;  // restored states not yet delivered
     Menu* tabMenu_ = nullptr;
     ScopedConnection tabMenuGone_, tabMenuOpen_;
     std::function<void(Menu&, DockPanel&)> tabMenuBuilder_;
