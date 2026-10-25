@@ -328,5 +328,6 @@ Accepted residuals from the 2c-1 per-task reviews:
 Carried to 2c-2:
 - The cursor is per Context on desktop platforms (one mouse), so the capturer lookup that decides the cursor (cursor ownership, Task 1) must be Context-wide once a drag or a frame move spans OS windows, not per window.
 - A dock drag released over another window of the Context should map its point through `DragResult::desktopPos` into that window; 2c-1 floats in the origin window at `pos` (the origin window's units), and a release reported by another window without known positions is cancelled.
+- DockStack's end-of-drag callbacks (a tab drag and a whole-stack drag) capture the stack. If a host moves the stack's bar out during a dock drag and the stack is destroyed before the drag ends, the callback reads the freed stack. No test reaches it, and hosts never touch a DockStack's internals. 2c-2 reworks these drag paths: capture the DockSpace and the panel ids instead.
 
 Task 10 (the docked editor shell): `examples/editor_shell` shows the DockSpace with Unity's default panels, a Window menu, Save, Load and Reset Layout (`SDL_GetPrefPath("WidgetBox", "editor_shell")` + `layout.wbdock`; the smoke run keeps the text in memory) and the toolbar in a narrow panel with its overflow menu. Its smoke run drives docking with queued real input. No library API was missing.
