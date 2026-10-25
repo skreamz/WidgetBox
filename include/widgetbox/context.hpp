@@ -803,8 +803,9 @@ private:
     // Context's teardown, after its cleanup and before the source's finished. Its slots are
     // internal and run no user code.
     Signal<> dragEnded_;
-    // Internal (detail::PlatformChangeHook): emitted by setPlatform after it re-homed the
-    // windows. Its slots are internal and run no user code.
+    // Internal (detail::PlatformChangeHook): emitted by setPlatform before it changes anything
+    // (the old platform still current, its windows still there). Its slots are internal and run
+    // no user code.
     Signal<> platformChanged_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;

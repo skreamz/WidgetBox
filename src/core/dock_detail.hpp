@@ -36,9 +36,11 @@ struct DragEndHook {
     static Signal<>& of(Context& c) { return c.dragEnded_; }
 };
 
-// Context::setPlatform's internal notification (Context::platformChanged_), after the windows
-// were re-homed: each DockSpace reconciles at its next afterLayout, so its OS floats follow the
-// new platform (frames without multiple windows, OS windows with). Slots must run no user code.
+// Context::setPlatform's internal notification (Context::platformChanged_), before the platform
+// changes (the old one still current, its windows still there): each DockSpace reads its OS
+// floats' windows into its layout (where the user moved and resized them) and reconciles at its
+// next afterLayout, so its OS floats follow the new platform (frames without multiple windows,
+// OS windows with). Slots must run no user code.
 struct PlatformChangeHook {
     static Signal<>& of(Context& c) { return c.platformChanged_; }
 };

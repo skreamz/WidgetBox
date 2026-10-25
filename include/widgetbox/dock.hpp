@@ -494,8 +494,10 @@ enum class FloatClose { ClosePanels, DockBack };
 // reconcile destroys a window whose float is gone (deferred), and removing the DockSpace destroys
 // its OS windows. An osWindow float is built as a frame by a reconcile while the platform has no
 // multiple windows: a platform changed under live OS floats (Context::setPlatform) shows them as
-// frames from the next reconcile, which the change requests (at the next update), and a platform
-// with multiple windows swapped back in shows them in OS windows again the same way.
+// frames from the next reconcile, which the change requests (at the next update), each where its
+// window was (read from the old platform before the change, as saveLayout reads it), and a
+// platform with multiple windows swapped back in shows them in OS windows again the same way.
+// A float with no window yet that holds a panel that is not detachable is a frame.
 //
 // Re-docking across windows. A dock drag targets the dock areas of this space in whichever window
 // of the Context the pointer is over (drag_drop.hpp, "Between windows"), each showing its own drop
@@ -593,8 +595,9 @@ public:
     // user moves and resizes it through the OS): w, h its Window::size() in layout units (divided
     // by Context::userScale), desktop its windowOrigin in the desktop space, and x, y that point
     // in the main window's layout units (the frames' space: through the main window's origin and
-    // windowScale times userScale); without window positions (windowOrigin does not answer for
-    // it) x=0 y=0 and no desktop. Runs the savers (user code).
+    // windowScale times userScale); when only the main window's origin is unknown, desktop is
+    // written and x, y keep the layout's; without window positions (windowOrigin does not answer
+    // for it) x=0 y=0 and no desktop. Runs the savers (user code).
     std::string saveLayout() const;
     // Parses text (parseDockLayout) and, when it parses, makes it the layout; when it does not,
     // returns false with the diagnostics in `errors` and changes nothing. On success: node ids
@@ -604,24 +607,27 @@ public:
     // widgets of an unchanged part are reused, its panels keep their content and focus; the
     // panels the text names go where it says (an id with no registered panel is a placeholder);
     // registered panels it does not name are closed; floats shown as frames are clamped into the
-    // window as DockFrame keeps its rect, never smaller than its content's minimum; the maximised panel
-    // applies. An os float shows in an OS window where the platform supportsMultipleWindows(),
-    // else as a frame at x, y (clamped as above, keeping os and desktop for the next save). Its
-    // window is w x h times userScale, at desktop with PlatformCapabilities::moveWindows (without,
-    // the platform places it), and with PlatformCapabilities::displays it is moved onto a display
+    // window as DockFrame keeps its rect, never smaller than its content's minimum; the maximised
+    // panel applies. An os float shows in an OS window where the platform
+    // supportsMultipleWindows() and each of its registered panels is detachable(), else as a
+    // frame at x, y (clamped as above, keeping os and desktop for the next save). Its window is
+    // w x h times userScale, at desktop with PlatformCapabilities::moveWindows (without, the
+    // platform places it), and with PlatformCapabilities::displays it is moved onto a display
     // when needed: when its top strip (w x kRestoreInset layout units at desktop, in desktop units
     // through the main window's windowScale times userScale) meets no display, it goes to the
     // display whose centre is nearest the saved rect's centre, at that display's top-left plus
-    // kRestoreInset (converted the same way), its size clamped to the display less kRestoreInset
-    // on each side; without displays it is placed as saved. An OS float whose first panel matches
-    // a live one keeps that window (not re-created), which moves to the restored desktop point
-    // when elsewhere (with moveWindows; its size stays the window's). Closed panels keep their
-    // remembered places (showPanel) while they stay closed. Closing by a restore does not ask
-    // canClose. Then each registered panel's restorer gets its state string
-    // from the text (closed panels' too; none: not called), in registration order, and after the
-    // restorers the panels the restore opened or closed emit `opened` or `closed`. A restore (or
-    // a removal of this space) from one of those handlers ends this one. layoutChanged once, at
-    // the next update.
+    // kRestoreInset (converted the same way; x, y follow when the main window's origin is known),
+    // its size clamped to the display less kRestoreInset on each side; without displays it is
+    // placed as saved. An OS float whose first panel matches a live one keeps that window (not
+    // re-created), which then takes the restored size (Window::setScreenRect, at the restored
+    // desktop point with moveWindows, else where it is; not without window positions) and moves
+    // to the restored desktop point (with moveWindows) when elsewhere; for a restore run during a
+    // reconcile (from a focus handler), at the next update. Closed panels keep their remembered
+    // places (showPanel) while they stay closed. Closing by a restore does not ask canClose. Then
+    // each registered panel's restorer gets its state string from the text (closed panels' too;
+    // none: not called), in registration order, and after the restorers the panels the restore
+    // opened or closed emit `opened` or `closed`. A restore (or a removal of this space) from one
+    // of those handlers ends this one. layoutChanged once, at the next update.
     bool restoreLayout(std::string_view text, std::vector<DockParseError>* errors = nullptr);
     // Where showPanel puts the panel `id` back when no place is remembered (kept by id). An
     // explicit placement wins: addPanel records its own only when the id has none yet.
@@ -791,16 +797,21 @@ private:
     void refreshOsTitles();
     // Connects platformChanged_ once the space is in a Context. No user code.
     void hookPlatform();
-    // saveLayout: each OS float of l (a copy of the layout) as its live window is: its size
-    // (Window::size() / userScale), its desktop point (windowOrigin; none and x = y = 0 when
-    // unknown) and x, y in the main window's layout units. No user code.
-    void readOsFloats(DockLayout& l) const;
+    // Whether every registered panel of the tree is detachable (an osWindow float shows in an
+    // OS window only then; else in a frame).
+    bool allDetachable(const DockNode& root) const;
+    // Each OS float of l as its live window on pl is: its size (Window::size() / userScale), its
+    // desktop point (windowOrigin) and x, y in the main window's layout units (when the main
+    // window's origin is known). A window whose origin is unknown is written x = y = 0 with no
+    // desktop point when `saving`, else keeps them. True when l changed. No user code.
+    bool readOsFloats(DockLayout& l, PlatformBackend& pl, bool saving) const;
     // restoreLayout: moves each OS float of l whose top strip is on no display onto the nearest
-    // one (kRestoreInset; with PlatformCapabilities::displays). No user code.
+    // one (kRestoreInset; with PlatformCapabilities::displays), x, y following. No user code.
     void placeRestoredFloats(DockLayout& l) const;
-    // restoreLayout: the OS windows in `kept` (there before the restore, kept by it) move to
-    // their float's desktop point when elsewhere (with moveWindows). No user code.
-    void moveKeptOsFloats(const std::vector<const Window*>& kept);
+    // After a restore's reconcile: each OS window in keptOsFloats_ (there before the restore,
+    // kept by it) takes its float's size (Window::setScreenRect) and desktop point (moveWindow,
+    // with moveWindows) where they differ. No user code.
+    void fitKeptOsFloats();
     // The close request of the OS float window `serial` names (floatCloseAction()).
     void closeOsFloat(std::uint64_t serial);
     // The rect a float of these panels gets with its top-left at `at`.
@@ -877,6 +888,8 @@ private:
     std::shared_ptr<DockSpace*> alive_ = std::make_shared<DockSpace*>(this);
     // Context::setPlatform (detail::PlatformChangeHook): reconciles at the next afterLayout.
     ScopedConnection platformChanged_;
+    // The OS windows a restore found (fitKeptOsFloats), by id.
+    std::vector<WindowId> keptOsFloats_;
 };
 
 }  // namespace wb

@@ -986,6 +986,11 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
         }
         if (best) chosenOs[i] = std::move(*best);
     }
+    // Tear-off is opt-in per panel: a float with no window yet that holds a panel that is not
+    // detachable (a restored text, a panel changed since) is a frame, keeping osWindow for the
+    // next save. A window it already has stays (a panel docked into it by dockPanel).
+    for (std::size_t i = 0; i < floats.size(); ++i)
+        if (os[i] && !chosenOs[i] && !allDetachable(floats[i].root)) os[i] = false;
     for (auto& o : oldOs)
         if (o) dropOsFloat(*o);  // its window goes once its panels moved on (deferred)
     oldOs.clear();
@@ -1193,6 +1198,7 @@ void DockSpace::afterLayout() {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     if (needsReconcile_ || (framesOwed_ && window())) reconcile();
+    fitKeptOsFloats();  // a restore run during a reconcile
     refreshMinimums();
     refreshActiveTags();
     recordDocked();
@@ -1259,7 +1265,7 @@ std::string DockSpace::saveLayout() const {
         l.panelState[id] = save();
     }
     // OS floats where they are now: the user moves and resizes them through the OS (F23).
-    readOsFloats(l);
+    if (Context* c = context(); c && c->platform()) readOsFloats(l, *c->platform(), true);
     return serializeDockLayout(l);
 }
 
@@ -1324,9 +1330,10 @@ bool DockSpace::restoreLayout(std::string_view text, std::vector<DockParseError>
     // Floats shown as frames are clamped into the window (the frames clamp again once their
     // minimum is known); OS floats are moved onto a display that exists.
     const bool multi = multipleWindows();
+    auto inWindow = [&](const DockFloatState& f) { return !f.osWindow || !multi || !allDetachable(f.root); };
     if (Window* w = window())
         for (auto& f : l.floats)
-            if (!f.osWindow || !multi)
+            if (inWindow(f))
                 f.rect = DockFrame::clampRect(f.rect, w->contentRect(), {DockFrame::kKeepVisible, DockFrame::kKeepVisible});
     placeRestoredFloats(l);
     carryIds(l);
@@ -1355,12 +1362,13 @@ bool DockSpace::restoreLayout(std::string_view text, std::vector<DockParseError>
     // A closed panel keeps its remembered place while it stays closed: carried ids still name
     // the same stack, fresh ones name nothing (showPanel then falls back).
     std::erase_if(places_, [this](const auto& e) { return !isClosed(layout_, e.first); });
-    std::vector<const Window*> kept;
+    // The OS windows there now: one the restore keeps (its float's first panel matches) goes to
+    // the restored point and size, after the reconcile that keeps it (during one: at afterLayout).
     for (const auto& o : osFloats_)
-        if (o->window) kept.push_back(o->window);
+        if (o->window && std::find(keptOsFloats_.begin(), keptOsFloats_.end(), o->window->id()) == keptOsFloats_.end())
+            keptOsFloats_.push_back(o->window->id());
     changed();
-    // An OS window the restore kept (its float's first panel matches) goes to the restored point.
-    if (!reconciling_) moveKeptOsFloats(kept);
+    if (!reconciling_) fitKeptOsFloats();
     // The frames grow to their content's minimum now, so the frames' own clamp at afterLayout
     // changes nothing and layoutChanged fires once.
     if (Window* w = window(); w && !reconciling_)

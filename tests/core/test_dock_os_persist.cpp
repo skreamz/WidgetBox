@@ -5,11 +5,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dock.hpp"
+#include "widgetbox/text_field.hpp"
 
 namespace {
 
@@ -331,4 +333,126 @@ TEST_CASE("a platform without multiple windows swapped in shows OS floats as fra
     CHECK(f.space.frames().empty());
     REQUIRE(f.space.floatWindows().size() == 1);
     CHECK(f.inspector.window() == f.space.floatWindows()[0]);
+}
+
+TEST_CASE("an OS float the user moved shows its frame at the moved point after a swap to one window") {
+    wb::test::FakePlatform single;  // outlives the fixture's Context
+    single.multi = false;
+    Fixture f;
+    REQUIRE(f.space.floatPanel(f.inspector, {300, 100, 400, 300}));
+    f.ctx.update(0);
+    wb::Window& fw = f.osWindowOf(f.inspector);
+    // The user moves it through the OS (partly past the main window's right edge) and resizes it.
+    f.plat.origins[fw.id()] = {2600, 400};
+    fw.resize({450, 320});
+    f.ctx.update(0);
+    f.ctx.setPlatform(&single);
+    f.ctx.update(0);
+    REQUIRE(f.space.frames().size() == 1);
+    // At the moved point, clamped into the window as a frame is.
+    CHECK(f.space.frames()[0]->frameRect() == Rect{1000 - wb::DockFrame::kKeepVisible, 400, 450, 320});
+    const wb::DockFloatState& fl = f.space.dockLayout().floats.at(0);
+    CHECK(fl.osWindow);
+    CHECK(fl.desktopPos == std::optional<Vec2>{Vec2{2600, 400}});
+}
+
+TEST_CASE("a float moved onto another display on restore gets its x, y from the new desktop point") {
+    Fixture f;
+    f.plat.origins[f.win.id()] = {100, 50};
+    f.plat.displayRects = {Rect{0, 0, 1920, 1080}};
+    f.restore(withFloat("float x=1900 y=50 w=400 h=300 os desktop=4000,100"));
+    const wb::DockFloatState& fl = f.space.dockLayout().floats.at(0);
+    CHECK(fl.desktopPos == std::optional<Vec2>{Vec2{32, 32}});
+    CHECK(fl.rect == Rect{-68, -18, 400, 300});
+}
+
+TEST_CASE("a window the restore keeps takes the restored size") {
+    Fixture f;
+    f.restore(withFloat("float x=2100 y=200 w=400 h=500 os desktop=2100,200"));
+    wb::Window& fw = f.osWindowOf(f.inspector);
+    const std::size_t created = f.plat.created.size();
+    SUBCASE("at window scale 1") {
+        f.restore(withFloat("float x=2100 y=200 w=600 h=300 os desktop=2100,200"));
+        REQUIRE_FALSE(f.plat.rects.empty());
+        CHECK(f.plat.rects.back() == std::pair<wb::WindowId, Rect>{fw.id(), Rect{2100, 200, 600, 300}});
+    }
+    SUBCASE("at window scale 2 its point is in its screen logical units") {
+        f.plat.scales[fw.id()] = 2;
+        f.restore(withFloat("float x=2100 y=200 w=600 h=300 os desktop=2100,200"));
+        REQUIRE_FALSE(f.plat.rects.empty());
+        CHECK(f.plat.rects.back() == std::pair<wb::WindowId, Rect>{fw.id(), Rect{1050, 100, 600, 300}});
+    }
+    CHECK(f.plat.created.size() == created);
+    CHECK(f.inspector.window() == &fw);
+    CHECK(fw.size() == Size{600, 300});
+    CHECK(f.space.saveLayout() == withFloat("float x=2100 y=200 w=600 h=300 os desktop=2100,200"));
+}
+
+TEST_CASE("a window the restore keeps on a display that is gone is resized to the clamp") {
+    Fixture f;
+    const std::string text = withFloat("float x=2000 y=100 w=2400 h=1300 os desktop=2000,100");
+    f.restore(text);
+    wb::Window& fw = f.osWindowOf(f.inspector);
+    REQUIRE(fw.size() == Size{2400, 1300});
+    const std::size_t created = f.plat.created.size();
+    f.plat.displayRects = {Rect{0, 0, 1920, 1080}};
+    f.restore(text);
+    CHECK(f.plat.created.size() == created);
+    CHECK(f.inspector.window() == &fw);
+    REQUIRE_FALSE(f.plat.rects.empty());
+    CHECK(f.plat.rects.back() == std::pair<wb::WindowId, Rect>{fw.id(), Rect{32, 32, 1856, 1016}});
+    CHECK(fw.size() == Size{1856, 1016});
+}
+
+TEST_CASE("a restore run during a reconcile moves the kept window at the next update") {
+    Fixture f;
+    DockPanel& game = f.space.addPanel("game", "Game", {"scene", DockSide::Center});
+    wb::TextField& sceneField = f.scene.add<wb::TextField>();
+    wb::TextField& gameField = game.add<wb::TextField>();
+    f.restore("dock 1\nmain\n  tabs current=scene\n    panel scene\n    panel game\n"
+              "float x=2100 y=200 w=400 h=500 os desktop=2100,200\n  tabs current=inspector\n    panel inspector\n");
+    wb::Window& fw = f.osWindowOf(f.inspector);
+    sceneField.focus();
+    f.ctx.update(0);
+    REQUIRE(f.win.focusedWidget() == &sceneField);
+    // Closing scene moves focus to game's field inside the reconcile; its handler restores.
+    bool restored = false;
+    gameField.focused.connect([&] {
+        if (std::exchange(restored, true)) return;
+        CHECK(f.space.restoreLayout("dock 1\nmain\n  tabs current=game\n    panel game\n"
+                                    "float x=2300 y=300 w=400 h=500 os desktop=2300,300\n"
+                                    "  tabs current=inspector\n    panel inspector\n"
+                                    "closed scene\n"));
+    });
+    f.plat.moves.clear();
+    REQUIRE(f.space.closePanel(f.scene));
+    f.ctx.update(0);
+    REQUIRE(restored);
+    CHECK(f.inspector.window() == &fw);
+    REQUIRE_FALSE(f.plat.moves.empty());
+    CHECK(f.plat.moves.back() == std::pair<wb::WindowId, Vec2>{fw.id(), Vec2{2300, 300}});
+}
+
+TEST_CASE("an OS float holding a panel that is not detachable restores as a frame") {
+    Fixture f;
+    f.inspector.setDetachable(false);
+    const std::string text = withFloat("float x=300 y=100 w=400 h=300 os desktop=2100,200");
+    f.restore(text);
+    CHECK(f.plat.created.empty());
+    CHECK(f.space.floatWindows().empty());
+    REQUIRE(f.space.frames().size() == 1);
+    CHECK(f.inspector.window() == &f.win);
+    CHECK(f.space.saveLayout() == text);
+}
+
+TEST_CASE("a kept window whose origin rounds to the restored desktop point is not moved") {
+    Fixture f;
+    const std::string text = withFloat("float x=2100 y=200 w=400 h=500 os desktop=2100,200");
+    f.restore(text);
+    wb::Window& fw = f.osWindowOf(f.inspector);
+    f.plat.origins[fw.id()] = {2100.4f, 199.6f};
+    f.plat.moves.clear();
+    f.restore(text);
+    CHECK(f.plat.moves.empty());
+    CHECK(f.inspector.window() == &fw);
 }
