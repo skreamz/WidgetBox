@@ -575,6 +575,36 @@ void DockSpace::carryFocusOf(const std::vector<std::string>& ids, bool raise) {
     }
 }
 
+bool DockSpace::moveWholeFloat(Window& from, const std::vector<std::string>& ids, Rect rect, Vec2 desktop) {
+    const OsFloat* o = nullptr;
+    for (const auto& x : osFloats_)
+        if (x->window == &from) o = x.get();
+    if (!o) return false;
+    DockFloatState* fl = nullptr;
+    for (auto& f : layout_.floats)
+        if (f.root.id == o->root) fl = &f;
+    if (!fl) return false;
+    std::vector<std::string> held, dragged = ids;
+    panelsIn(fl->root, held);
+    std::sort(held.begin(), held.end());
+    std::sort(dragged.begin(), dragged.end());
+    if (held != dragged) return false;
+    PlatformBackend* pl = from.context().platform();
+    if (!pl) return false;
+    try {
+        if (!pl->capabilities().moveWindows) return false;
+        pl->moveWindow(from.id(), desktop);  // its answer is not read (a false one still moved the model)
+    } catch (...) {
+        return false;  // unsupported: as without moveWindows
+    }
+    fl->rect.x = rect.x;
+    fl->rect.y = rect.y;
+    fl->desktopPos = desktop;
+    dirty_ = true;
+    requestAfterLayout();
+    return true;
+}
+
 bool DockSpace::beginDockTo(DockPanel& p) {
     if (panel(p.id()) != &p || !findDockPanel(layout_, p.id())) return false;
     return startPick({p.id()}, false, p);
@@ -653,6 +683,9 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
             const float k = scaleOf(*pl, by->id()) * c->userScale();
             desktop = Vec2{r.desktopPos->x - DockFrame::kGrabOffset.x * k, r.desktopPos->y - DockFrame::kGrabOffset.y * k};
         }
+        // The whole OS float it started in (its only tab, or its tab strip): that window moves
+        // there instead (with moveWindows); without, the reconcile keeps the window where it is.
+        if (desktop && from && moveWholeFloat(*from, ids, rect, *desktop)) return;
         floatPanels(ids, current, rect, true, desktop);
         return;
     }

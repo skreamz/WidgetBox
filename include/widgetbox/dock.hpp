@@ -480,7 +480,9 @@ enum class FloatClose { ClosePanels, DockBack };
 // titled after its first stack's current panel (it follows that panel), of the float's size
 // times Context::userScale, whose root holds a floating DockArea (DockArea::osWindow()) filling
 // it; its float in the layout is osWindow, with desktopPos. Its top-left is the release's desktop
-// point minus DockFrame::kGrabOffset in the desktop units of the window the drag started in, or for floatPanel the
+// point minus DockFrame::kGrabOffset in the desktop units of the window the drag started in (a drag of
+// all of an OS float's panels, its only tab or its tab strip, moves that window there instead,
+// with PlatformCapabilities::moveWindows; without, the window stays where it is), or for floatPanel the
 // main window's origin plus the rect's top-left in desktop units; without window positions
 // (PlatformBackend::windowOrigin) the platform places it. A dock drag's end point is mapped into
 // this space's window through the desktop point before a frame is placed (a drag from an OS
@@ -747,6 +749,11 @@ private:
     void dropOsFloat(OsFloat& o);
     // Raises o's window (with PlatformCapabilities::raiseWindows; a throw reads as none).
     void raiseOsWindow(const OsFloat& o);
+    // A dock drag of `ids` from the OS float window `from` released over no target: when they are
+    // all of that float's panels and the platform has moveWindows, moves the window to `desktop`
+    // and records it (rect's top-left, desktopPos) instead of floating them again. False: not
+    // done. No user code.
+    bool moveWholeFloat(Window& from, const std::vector<std::string>& ids, Rect rect, Vec2 desktop);
     // Raises w the same way. No user code.
     void raiseWindowOf(Window& w);
     // Remembers the widget of these panels holding focus in its window, focused again (in its

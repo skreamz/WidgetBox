@@ -855,6 +855,7 @@ TEST_CASE("Dock To from an OS float docks the panel into the main window") {
 
 TEST_CASE("without window positions a tab released outside its float enters the pick mode") {
     Fixture f(false);
+    f.plat.caps = {};  // caps none, no origins, multiple windows (Wayland-like)
     wb::Window& fw = f.tearOff(f.inspector);
     const wb::WindowId fid = fw.id();
     const std::size_t created = f.plat.created.size();
@@ -881,6 +882,7 @@ TEST_CASE("without window positions a tab released outside its float enters the 
 
 TEST_CASE("without window positions the float's tab strip dragged out enters the pick mode and docks the whole stack") {
     Fixture f(false);
+    f.plat.caps = {};  // caps none, no origins, multiple windows (Wayland-like)
     DockPanel& h = f.addHierarchy();
     wb::Window& fw = f.tearOff(f.inspector);
     REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
@@ -911,6 +913,7 @@ TEST_CASE("without window positions the float's tab strip dragged out enters the
 
 TEST_CASE("a click on no target in the pick mode creates no frame or window") {
     Fixture f(false);
+    f.plat.caps = {};  // caps none, no origins, multiple windows (Wayland-like)
     wb::Window& fw = f.tearOff(f.inspector);
     const std::string before = f.layoutText();
     const std::size_t created = f.plat.created.size();
@@ -941,4 +944,57 @@ TEST_CASE("Dock Back from an OS float returns the panel and closes the emptied w
     CHECK(holds(f.plat.destroyed, fid));
     CHECK_FALSE(alive(f.ctx, &fw));
     CHECK(f.space.floatWindows().empty());
+}
+
+TEST_CASE("dragging the only tab of an OS float out over no target moves its window to the release point") {
+    Fixture f;
+    DockPanel& h = f.addHierarchy();
+    wb::Window& fw = f.tearOff(f.inspector);  // desktop (1180, 288)
+    const wb::WindowId fid = fw.id();
+    const std::size_t created = f.plat.created.size();
+    SUBCASE("a single tab") { f.startDrag(f.inspector); }
+    SUBCASE("the whole tab strip of a two-panel float") {
+        REQUIRE(f.space.dockPanel(h, f.inspector, DockSide::Center));
+        f.ctx.update(0);
+        REQUIRE(h.window() == &fw);
+        const Vec2 q = stripPoint(stackOf(f.inspector));
+        f.ctx.update(1);
+        f.ptrIn(fw, PointerAction::Down, q);
+        f.ptrIn(fw, PointerAction::Move, {q.x, q.y + 40});
+        REQUIRE(f.ctx.dragActive());
+    }
+    f.plat.moves.clear();
+    // Released at desktop (2000, 900): outside every window.
+    f.dropIn(fw, {2000 - 1180, 900 - 288});
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.dragActive());
+    // The same window, moved to the release point minus the grab offset; nothing re-created.
+    CHECK(f.inspector.window() == &fw);
+    CHECK(alive(f.ctx, &fw));
+    CHECK_FALSE(holds(f.plat.destroyed, fid));
+    std::size_t normal = 0;
+    for (std::size_t i = created; i < f.plat.createdDescs.size(); ++i)
+        if (f.plat.createdDescs[i].kind == wb::WindowKind::Normal) ++normal;
+    CHECK(normal == 0);
+    REQUIRE_FALSE(f.plat.moves.empty());
+    CHECK(f.plat.moves.back() == std::pair<wb::WindowId, Vec2>{fid, Vec2{1980, 888}});
+    REQUIRE(f.space.dockLayout().floats.size() == 1);
+    const wb::DockFloatState& fl = f.space.dockLayout().floats[0];
+    CHECK(fl.osWindow);
+    CHECK(fl.desktopPos == std::optional<Vec2>{Vec2{1980, 888}});
+    CHECK(fl.rect.w == 320);
+    CHECK(fl.rect.h == 240);
+    CHECK(f.space.saveLayout().find("desktop=1980,888") != std::string::npos);
+}
+
+TEST_CASE("without moving windows a whole OS float dragged over nothing keeps its window where it is") {
+    Fixture f;
+    wb::Window& fw = f.tearOff(f.inspector);
+    f.plat.caps.moveWindows = false;
+    f.plat.moves.clear();
+    f.startDrag(f.inspector);
+    f.dropIn(fw, {2000 - 1180, 900 - 288});
+    f.ctx.update(0);
+    CHECK(f.inspector.window() == &fw);
+    for (const auto& m : f.plat.moves) CHECK(m.first != fw.id());
 }
