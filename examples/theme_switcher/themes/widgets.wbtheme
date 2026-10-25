@@ -144,6 +144,7 @@ ToolButton:disabled { color: $text-muted }
 Splitter::handle { background: transparent; border-color: $border; border-width: 1; transition: $transition }
 Splitter::handle:hover { background: alpha($primary, 40%) }
 Splitter::handle:pressed { background: $primary }
+Splitter::handle:focus { background: alpha($primary, 40%) }
 // Dialogs: the scrim over the window, a raised card and its title.
 Dialog { background: $scrim }
 Dialog::card {

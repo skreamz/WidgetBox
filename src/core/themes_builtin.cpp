@@ -189,6 +189,7 @@ void addRules(Theme& t) {
     handleHover.a = 0x66;
     t.rule({"Splitter", "", Hovered, "handle"}, {.background = handleHover});
     t.rule({"Splitter", "", Pressed, "handle"}, {.background = p.primary});
+    t.rule({"Splitter", "", Focused, "handle"}, {.background = handleHover});
     // Dialogs: the scrim over the window, a raised card and its title.
     t.rule({"Dialog"}, {.background = p.scrim});
     t.rule({"Dialog", "", 0, "card"}, {.background = p.surface,

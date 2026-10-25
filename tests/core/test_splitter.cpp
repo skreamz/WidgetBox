@@ -7,6 +7,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/splitter.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -30,6 +31,11 @@ struct Leaf : wb::Widget {
         lastArrange = ++gSeq;
         Widget::arrange(r);
     }
+};
+
+// A pane that is a Tab stop.
+struct FocusLeaf : Leaf {
+    bool focusable() const override { return true; }
 };
 
 void pointer(wb::Context& c, wb::Window& w, PointerAction a, wb::Vec2 p, PointerType t = PointerType::Mouse) {
@@ -61,6 +67,15 @@ struct Fixture {
         return out;
     }
 };
+
+void key(wb::Context& c, wb::Window& w, wb::Key k, wb::Modifiers m = {}) {
+    c.queueEvent(w.id(), wb::KeyEvent{k, true, false, m});
+    c.update(0);
+}
+
+void setMins(const std::vector<Leaf*>& p, float m = 50) {
+    for (Leaf* l : p) l->layout().minSize = {m, 0};
+}
 
 bool near(float a, float b) { return std::abs(a - b) < 1e-3f; }
 
@@ -912,4 +927,269 @@ TEST_CASE("the onX helpers connect and chain") {
     f.sp.handleMoved.emit(3);
     CHECK(sizes == 1);
     CHECK(handle == 3);
+}
+
+TEST_CASE("focusHandle then the arrows move that handle") {
+    Fixture f(406);
+    auto p = f.panes(2);
+    setMins(p);
+    f.sp.setSizes({200, 200});
+    f.ctx.update(0);
+    int moved = 0, changed = 0;
+    std::size_t last = 99;
+    f.sp.onHandleMoved([&](std::size_t h) {
+        ++moved;
+        last = h;
+    });
+    f.sp.onSizesChanged([&] { ++changed; });
+    changed = 0;
+    REQUIRE(f.sp.focusHandle(0));
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(near(f.sp.sizes()[0], 208));
+    CHECK(moved == 1);
+    CHECK(last == 0);
+    CHECK(changed == 1);
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(near(f.sp.sizes()[0], 200));
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(near(f.sp.sizes()[0], 264));
+    key(f.ctx, f.win, wb::Key::PageUp);
+    CHECK(near(f.sp.sizes()[0], 200));
+    f.ctx.update(0);
+    CHECK(near(p[0]->bounds().w, 200));  // laid out at the new size
+    key(f.ctx, f.win, wb::Key::End);
+    CHECK(near(f.sp.sizes()[1], 50));
+    moved = changed = 0;
+    key(f.ctx, f.win, wb::Key::End);
+    key(f.ctx, f.win, wb::Key::Right);
+    key(f.ctx, f.win, wb::Key::PageDown);
+    CHECK(moved == 0);
+    CHECK(changed == 0);
+    key(f.ctx, f.win, wb::Key::Home);
+    CHECK(near(f.sp.sizes()[0], 50));
+    CHECK(moved == 1);
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(moved == 1);
+    f.ctx.update(0);
+    CHECK(near(p[0]->bounds().w, 50));
+}
+
+TEST_CASE("a vertical splitter is moved by Up and Down, not Left and Right") {
+    Fixture f(100, wb::Orientation::Vertical);
+    f.win.resize({100, 306});
+    auto p = f.panes(2);
+    setMins(p, 0);
+    for (Leaf* l : p) l->layout().minSize = {0, 50};
+    f.sp.setSizes({150, 150});
+    f.ctx.update(0);
+    REQUIRE(f.sp.focusHandle(0));
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(near(f.sp.sizes()[0], 150));
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(near(f.sp.sizes()[0], 158));
+    key(f.ctx, f.win, wb::Key::Up);
+    CHECK(near(f.sp.sizes()[0], 150));
+}
+
+TEST_CASE("the splitter is not a Tab stop unless setTabStop(true)") {
+    Fixture f(412);
+    auto p = f.panes(2);
+    auto& after = f.sp.add<FocusLeaf>();
+    p.push_back(&after);
+    setMins(p);
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(after.hasFocus());  // the splitter is passed over
+    CHECK_FALSE(f.sp.hasFocus());
+    CHECK_FALSE(f.sp.tabStop());
+    CHECK(f.sp.skipsTab());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(f.sp.hasFocus());
+    f.sp.setTabStop(true);
+    CHECK(f.sp.tabStop());
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sp.hasFocus());
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK(f.sp.hasFocus());
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(1));
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(f.sp.hasFocus());
+    CHECK(after.hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab, {.shift = true});
+    CHECK(f.sp.hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab, {.shift = true});
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));
+    CHECK(f.sp.hasFocus());
+}
+
+TEST_CASE("focusHandle focuses that handle and refuses an out-of-range one") {
+    Fixture f(412);
+    CHECK_FALSE(f.sp.focusHandle(0));  // no panes yet
+    auto p = f.panes(3);
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    CHECK_FALSE(f.sp.focusHandle(2));
+    CHECK_FALSE(f.sp.hasFocus());
+    CHECK(f.sp.focusHandle(1));
+    CHECK(f.sp.hasFocus());
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(1));
+    CHECK_FALSE(f.sp.focusHandle(5));
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(1));
+    CHECK(f.sp.focusable());
+}
+
+TEST_CASE("a handle press keeps focus where it was and makes that handle current") {
+    Fixture f(412);
+    auto& field = f.sp.add<wb::TextField>("x");
+    field.layout().minSize = {50, 0};
+    auto& b = f.sp.add<Leaf>();
+    auto& c = f.sp.add<Leaf>();
+    b.layout().minSize = {50, 0};
+    c.layout().minSize = {50, 0};
+    f.sp.setSizes({100, 100, 200});
+    f.ctx.update(0);
+    field.focus();
+    REQUIRE(field.hasFocus());
+    drag(f.ctx, f.win, {209, 50}, {229, 50});
+    CHECK(field.hasFocus());
+    CHECK_FALSE(f.sp.hasFocus());
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(1));
+    CHECK(near(f.sp.sizes()[1], 120));
+    f.sp.setTabStop(true);
+    // The splitter comes before its panes in tree order: Tab wraps round to it.
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.sp.hasFocus());
+    CHECK(f.sp.currentHandle() == std::optional<std::size_t>(1));
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(near(f.sp.sizes()[1], 128));
+    CHECK(near(f.sp.sizes()[0], 100));
+}
+
+TEST_CASE("a pane shown again gets its desired size back after a drag while it was hidden") {
+    Fixture f(412);
+    auto p = f.panes(3);
+    setMins(p, 20);
+    p[1]->layout().stretch = 1;
+    f.sp.setSizes({100, 200, 100});
+    f.ctx.update(0);
+    REQUIRE(f.sp.sizes() == std::vector<float>{100, 200, 100});
+    p[1]->setVisible(false);
+    f.ctx.update(0);
+    REQUIRE(f.sp.sizes().size() == 2);
+    const float edge = f.sp.sizes()[0];
+    drag(f.ctx, f.win, {edge + 3, 50}, {edge + 53, 50});
+    const float a = f.sp.sizes()[0], c = f.sp.sizes()[1];
+    CHECK(near(a, edge + 50));
+    p[1]->setVisible(true);
+    f.ctx.update(0);
+    REQUIRE(f.sp.sizes().size() == 3);
+    CHECK(near(f.sp.sizes()[1], 200));
+    CHECK(f.sp.sizes()[0] >= 20);
+    CHECK(f.sp.sizes()[2] >= 20);
+    CHECK(near(f.sp.sizes()[0] + f.sp.sizes()[2], 200));
+    // The others gave way in proportion to their sizes.
+    CHECK(near(f.sp.sizes()[0] / f.sp.sizes()[2], a / c));
+}
+
+TEST_CASE("setSizes while a stretch pane is hidden keeps its size for when it is shown") {
+    Fixture f(412);
+    auto p = f.panes(3);
+    setMins(p, 20);
+    p[1]->layout().stretch = 1;
+    f.sp.setSizes({100, 200, 100});
+    f.ctx.update(0);
+    p[1]->setVisible(false);
+    f.ctx.update(0);
+    f.sp.setSizes({300, 100});
+    f.ctx.update(0);
+    p[1]->setVisible(true);
+    f.ctx.update(0);
+    REQUIRE(f.sp.sizes().size() == 3);
+    CHECK(near(f.sp.sizes()[1], 200));
+    CHECK(near(f.sp.sizes()[0], 150));
+    CHECK(near(f.sp.sizes()[2], 50));
+}
+
+TEST_CASE("an un-hovered handle fades out") {
+    Fixture f(406);
+    auto p = f.panes(2);
+    setMins(p);
+    f.sp.setSizes({200, 200});
+    f.ctx.update(0);
+    const wb::Theme& th = f.ctx.theme();
+    const wb::Style hover = th.resolve("Splitter", "", wb::Hovered, "handle");
+    const float T = th.resolve("Splitter", "", 0, "handle").transitionSeconds;
+    REQUIRE(T > 0);
+    const wb::Color border = th.resolve("Splitter", "", 0, "handle").border;
+    // The strongest fill alpha inside the handle (x 200..206), ignoring the border line.
+    auto fillAlpha = [&] {
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        int best = 0;
+        for (const auto& v : dl.vertices)
+            if (v.pos.x >= 199.5f && v.pos.x <= 206.5f && v.color != border.packABGR())
+                best = std::max(best, static_cast<int>(v.color >> 24));
+        return best;
+    };
+    CHECK(fillAlpha() == 0);
+    pointer(f.ctx, f.win, PointerAction::Move, {203, 50});
+    f.ctx.update(T * 3);
+    CHECK(fillAlpha() == hover.background.a);
+    pointer(f.ctx, f.win, PointerAction::Move, {50, 50});
+    f.ctx.update(T * 0.4f);
+    const int mid = fillAlpha();
+    CHECK(mid > 0);
+    CHECK(mid < hover.background.a);
+    f.ctx.update(T * 3);
+    CHECK(fillAlpha() == 0);
+}
+
+TEST_CASE("a focused handle uses the Focused part style") {
+    Fixture f(406);
+    auto p = f.panes(2);
+    setMins(p);
+    f.sp.setSizes({200, 200});
+    f.ctx.update(0);
+    const wb::Style focus = f.ctx.theme().resolve("Splitter", "", wb::Focused, "handle");
+    CHECK(focus.background.a == 0x66);
+    auto fill = [&](wb::Color c) {
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        int n = 0;
+        for (const auto& v : dl.vertices)
+            if (v.color == c.packABGR() && v.pos.x >= 199.5f && v.pos.x <= 206.5f) ++n;
+        return n;
+    };
+    CHECK(fill(focus.background) == 0);
+    REQUIRE(f.sp.focusHandle(0));
+    f.ctx.update(1);
+    CHECK(fill(focus.background) > 0);
+}
+
+TEST_CASE("the cursor stays ResizeH while a handle drag leaves the splitter") {
+    Fixture f(406);
+    auto p = f.panes(2);
+    f.sp.setSizes({200, 200});
+    f.ctx.update(0);
+    pointer(f.ctx, f.win, PointerAction::Down, {203, 50});
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    pointer(f.ctx, f.win, PointerAction::Move, {203, 500});
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    pointer(f.ctx, f.win, PointerAction::Move, {900, 500});
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    pointer(f.ctx, f.win, PointerAction::Up, {900, 500});
+}
+
+TEST_CASE("removing the splitter from a sizesChanged handler after a key is safe") {
+    Fixture f(406);
+    auto p = f.panes(2);
+    setMins(p);
+    f.sp.setSizes({200, 200});
+    f.ctx.update(0);
+    wb::Widget& parent = f.win.root();
+    f.sp.onSizesChanged([&] { f.sp.remove(); });
+    REQUIRE(f.sp.focusHandle(0));
+    key(f.ctx, f.win, wb::Key::Right);
+    f.ctx.update(0);
+    CHECK(parent.children().empty());
 }
