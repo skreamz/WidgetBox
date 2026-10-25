@@ -412,7 +412,9 @@ Context::DragSpot Context::dragLocate(Window& from, Vec2 pos) const {
     }
     if (!id || *id == from.id()) return here;
     const auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [&](Window* x) { return x->id() == *id; });
-    if (it == windowPtrs_.end() || (*it)->tearingDown_) return here;
+    // A Preview window (a drag's ghost) is never a target, even from a platform that answers it:
+    // the pointer stays in the origin window (its targets below, or none outside it).
+    if (it == windowPtrs_.end() || (*it)->tearingDown_ || (*it)->kind_ == WindowKind::Preview) return here;
     const std::optional<Placement> b = placementOf(*platform_, *id, userScale_);
     if (!b) return here;
     return {*it, b->toLocal(*desktop)};

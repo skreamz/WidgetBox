@@ -1465,3 +1465,61 @@ TEST_CASE("finished reports cancelled for Escape and the window point for a rele
         CHECK(f.results[1].cancelled);
     }
 }
+
+namespace {
+// Answers windowAt with a forced id (a Preview window) wherever that window's rect holds the
+// point, as a platform that does not skip Preview windows would.
+struct PreviewUnderPointerPlatform : wb::test::FakePlatform {
+    std::optional<wb::WindowId> forced;
+    std::optional<wb::WindowId> windowAt(wb::Vec2 p) override {
+        if (forced) {
+            const auto o = origins.find(*forced);
+            const auto s = sizes.find(*forced);
+            if (o != origins.end() && s != sizes.end() &&
+                wb::Rect{o->second.x, o->second.y, s->second.w, s->second.h}.contains(p))
+                return forced;
+        }
+        return FakePlatform::windowAt(p);
+    }
+};
+}  // namespace
+
+TEST_CASE("a preview window is never a drop target even under the pointer") {
+    PreviewUnderPointerPlatform plat;  // outlives the Context
+    TwoWindows f;
+    plat.origins = f.plat.origins;
+    plat.sizes = f.plat.sizes;
+    f.ctx.setPlatform(&plat);
+    auto& ghost = f.ctx.createWindow({.size{900, 300}, .detached = true, .kind = wb::WindowKind::Preview});
+    auto& ghostCanvas = ghost.root().add<wb::Canvas>();
+    Recorder ghostRec;
+    // A drop handler that would accept anything, covering the whole ghost.
+    ghostRec.attach(place(ghostCanvas.add<wb::Panel>(), 0, 0, 900, 300));
+    plat.origins[ghost.id()] = {0, 0};
+    plat.sizes[ghost.id()] = {900, 300};
+    plat.forced = ghost.id();
+    f.ctx.update(0);
+    SUBCASE("over another window: no target there, and none in the ghost") {
+        f.ptr(A::Down, {50, 30});
+        f.ptr(A::Move, {60, 30});
+        REQUIRE(f.ctx.dragActive());
+        f.ptr(A::Move, {520, 30});  // window 2's C, under the ghost
+        CHECK(ghostRec.overs.empty());
+        CHECK(preview(ghost) == nullptr);
+        f.ptr(A::Up, {520, 30});
+        CHECK(ghostRec.drops.empty());
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].window != &ghost);
+    }
+    SUBCASE("over the origin window: its own target below the ghost") {
+        f.dragToB();
+        CHECK(ghostRec.overs.empty());
+        CHECK(preview(ghost) == nullptr);
+        REQUIRE_FALSE(f.overs.empty());
+        f.ptr(A::Up, {250, 30});
+        CHECK(ghostRec.drops.empty());
+        CHECK(f.drops.size() == 1);
+        CHECK(f.finished == Actions{DropAction::Move});
+    }
+    f.ctx.setPlatform(nullptr);
+}

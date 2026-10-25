@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -113,19 +114,36 @@ struct FakePlatform : PlatformBackend {
     std::vector<WindowId> clearedCompositions;  // every clearComposition call, in order
     // Window positions in one desktop space and sizes in desktop units: windowOrigin answers
     // from origins, windowScale from scales (desktop units per platform logical unit; 1 when
-    // absent), windowAt with the first window (by id) whose origin-and-size rect holds the point.
+    // absent), windowAt with the first window whose origin-and-size rect holds the point: first
+    // in zOrder, then the rest by id (windows never created on this platform, such as main
+    // windows), skipping windows created with WindowKind::Preview. origins are not gated by
+    // caps: a "no positions" fixture leaves them empty.
     std::map<WindowId, Vec2> origins;
     std::map<WindowId, Size> sizes;
     std::map<WindowId, float> scales;
+    // Optional capabilities: capabilities() answers caps; the calls record what they are asked.
+    PlatformCapabilities caps;
+    std::vector<std::pair<WindowId, Vec2>> moves;  // every moveWindow call (answers caps.moveWindows)
+    std::vector<WindowId> raised;  // every raiseWindow call
+    std::vector<std::pair<WindowId, bool>> captureCalls;  // every setPointerCapture call (answers caps.pointerCapture)
+    std::optional<Vec2> pointer;  // globalPointerPos
+    std::vector<Rect> displayRects;  // displays()
+    // The stacking order, front is top: createWindow and raiseWindow move an id to the front,
+    // destroyWindow takes it out.
+    std::vector<WindowId> zOrder;
+    std::vector<WindowId> previews;  // created with WindowKind::Preview
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
         if (throwOnCreate) throw std::runtime_error("createWindow failed");
         created.push_back(id);
         createdDescs.push_back(d);
+        if (d.kind == WindowKind::Preview) previews.push_back(id);
+        toFront(id);
     }
     void destroyWindow(WindowId id) override {
         destroyed.push_back(id);
+        std::erase(zOrder, id);
         if (throwOnDestroy) throw std::runtime_error("destroyWindow failed");
     }
     void setWindowRect(WindowId id, Rect r) override { rects.emplace_back(id, r); }
@@ -146,11 +164,40 @@ struct FakePlatform : PlatformBackend {
         return it == scales.end() ? 1.0f : it->second;
     }
     std::optional<WindowId> windowAt(Vec2 p) override {
-        for (const auto& [id, o] : origins) {
+        const auto holds = [&](WindowId id) {
+            if (std::find(previews.begin(), previews.end(), id) != previews.end()) return false;
+            auto o = origins.find(id);
             auto s = sizes.find(id);
-            if (s != sizes.end() && Rect{o.x, o.y, s->second.w, s->second.h}.contains(p)) return id;
-        }
+            return o != origins.end() && s != sizes.end() &&
+                   Rect{o->second.x, o->second.y, s->second.w, s->second.h}.contains(p);
+        };
+        for (WindowId id : zOrder)
+            if (holds(id)) return id;
+        for (const auto& entry : origins)
+            if (std::find(zOrder.begin(), zOrder.end(), entry.first) == zOrder.end() && holds(entry.first))
+                return entry.first;
         return std::nullopt;
+    }
+    PlatformCapabilities capabilities() const override { return caps; }
+    bool moveWindow(WindowId id, Vec2 desktopTopLeft) override {
+        moves.emplace_back(id, desktopTopLeft);
+        return caps.moveWindows;
+    }
+    void raiseWindow(WindowId id) override {
+        raised.push_back(id);
+        toFront(id);
+    }
+    std::optional<Vec2> globalPointerPos() override { return pointer; }
+    bool setPointerCapture(WindowId id, bool on) override {
+        captureCalls.emplace_back(id, on);
+        return caps.pointerCapture;
+    }
+    std::vector<Rect> displays() override { return displayRects; }
+
+private:
+    void toFront(WindowId id) {
+        std::erase(zOrder, id);
+        zOrder.insert(zOrder.begin(), id);
     }
 };
 }  // namespace test

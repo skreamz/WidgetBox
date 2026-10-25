@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
@@ -13,6 +14,14 @@
 namespace wb {
 
 enum class WindowId : std::uint32_t {};
+
+// What a window is for. Normal: an ordinary window. Preview: a drag's ghost that follows the
+// pointer outside every window (drag_drop.hpp); the platform gives it no OS decoration, keeps it
+// above other windows and shows it at once, never focused. It never takes focus, keyboard or text
+// input (Widget::focus() in it is a no-op), and it is never a drop target: windowAt never answers
+// it, and the drag session skips it if a platform does. The drag session asks for one only on a
+// platform with PlatformCapabilities::previewWindows.
+enum class WindowKind { Normal, Preview };
 
 struct WindowDesc {
     std::string title{};
@@ -25,6 +34,36 @@ struct WindowDesc {
     // for a window that got an OS window from PlatformBackend::createWindow, and false for any
     // other. Resolved once, when the window is created; a later setPlatform does not change it.
     std::optional<bool> clearBackground{};
+    // Appended after clearBackground: designated initializers follow declaration order.
+    WindowKind kind = WindowKind::Normal;
+    // The OS window's content top-left in the global desktop space of windowOrigin (see
+    // PlatformBackend). Empty: the platform places it. A platform without
+    // PlatformCapabilities::moveWindows ignores it.
+    std::optional<Vec2> desktopPos{};
+};
+
+// The optional PlatformBackend services a platform offers (all false by default), from
+// PlatformBackend::capabilities(). Each flag names the calls it enables; callers do not rely on
+// a call whose flag is false (except windowPositions, below) and fall back instead: no OS
+// preview window, nothing raised, restored positions used as saved, and so on.
+struct PlatformCapabilities {
+    // windowOrigin and windowAt answer. This documents the windowOrigin contract and is not a
+    // gate: positions are known for a window exactly when windowOrigin answers for it, so a
+    // backend that implements windowOrigin without capabilities() keeps its cross-window drags.
+    bool windowPositions = false;
+    // moveWindow, and WindowDesc::desktopPos at creation.
+    bool moveWindows = false;
+    // raiseWindow.
+    bool raiseWindows = false;
+    // WindowKind::Preview windows (borderless, always on top, not focusable).
+    bool previewWindows = false;
+    // globalPointerPos. Offered for hosts; the dock does not use it (SDL's mouse auto-capture
+    // delivers out-of-window positions to the origin window).
+    bool globalPointer = false;
+    // setPointerCapture.
+    bool pointerCapture = false;
+    // displays.
+    bool displays = false;
 };
 
 // Alpha and colour contract for every RendererBackend:
@@ -124,13 +163,35 @@ public:
     // window's logical factor), so a window-local point p in platform logical units (the units
     // its pointer events carry) lies at origin + p * scale, and a desktop point d lies at
     // (d - origin) / scale in it. windowAt: the window under a desktop point (the one the user
-    // sees on top, or the keyboard-focused one where windows overlap). windowOrigin and windowAt
+    // sees on top: the topmost by the platform's stacking order where windows overlap; never a
+    // WindowKind::Preview window). windowOrigin and windowAt
     // return nullopt for an unknown id or when the platform cannot tell; drags then stay in
     // their window. A throw is treated as nullopt, and so is a windowScale that is not finite
     // and positive. The defaults return nullopt, 1 and nullopt.
     virtual std::optional<Vec2> windowOrigin(WindowId) { return std::nullopt; }
     virtual float windowScale(WindowId) { return 1.0f; }
     virtual std::optional<WindowId> windowAt(Vec2 /*desktop*/) { return std::nullopt; }
+
+    // Optional capabilities (PlatformCapabilities). Every one has a default, so custom and
+    // embedded backends compile and behave as before. Callers treat a throwing call as
+    // unsupported (false or nullopt) and never propagate it out of a drag or the dock. Unknown
+    // window ids must be ignored (false, nothing done).
+    virtual PlatformCapabilities capabilities() const { return {}; }
+    // Moves the window's content top-left to a point of the global desktop space (see
+    // windowOrigin). True when the platform moved it. The default returns false.
+    virtual bool moveWindow(WindowId, Vec2 /*desktopTopLeft*/) { return false; }
+    // Puts the window above the others (without necessarily focusing it). The default does
+    // nothing.
+    virtual void raiseWindow(WindowId) {}
+    // The pointer's position in the global desktop space, wherever it is. The default returns
+    // nullopt.
+    virtual std::optional<Vec2> globalPointerPos() { return std::nullopt; }
+    // Keeps (on) or stops (off) reporting the pointer to the window while it is outside it. True
+    // when the platform did so. The default returns false.
+    virtual bool setPointerCapture(WindowId, bool /*on*/) { return false; }
+    // Each display's usable bounds (without task bars and menu bars) in the global desktop
+    // space. The default returns none.
+    virtual std::vector<Rect> displays() { return {}; }
 };
 
 }  // namespace wb

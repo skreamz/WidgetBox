@@ -35,7 +35,7 @@ public:
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
     : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
-      detached_(desc.detached), title_(desc.title), overlay_(detail::makeOverlay()),
+      detached_(desc.detached), title_(desc.title), kind_(desc.kind), overlay_(detail::makeOverlay()),
       root_(std::make_unique<RootWidget>()) {
     layoutEpoch_ = ctx.nextLayoutEpoch_++;
     overlayPtr_ = overlay_.get();
@@ -178,6 +178,23 @@ Context::~Context() {
         std::lock_guard lock(postMutex_);
         dropped.swap(postQueue_);
     }
+}
+
+Window& Window::setCloseHandler(std::function<void()> handler) {
+    closeHandler_ = std::move(handler);
+    return *this;
+}
+
+bool Window::requestClose() {
+    if (!closeHandler_) return false;
+    Context& ctx = *ctx_;  // the handler may destroy this window (when its scope ends)
+    {
+        Context::DispatchGuard guard(ctx);
+        const auto handler = closeHandler_;  // the handler may replace itself
+        handler();
+    }
+    ctx.rethrowDeferred();
+    return true;
 }
 
 Window& Context::createWindow(WindowDesc desc) {

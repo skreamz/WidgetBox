@@ -47,8 +47,8 @@ void Context::setPlatform(PlatformBackend* p) {
     platform_ = p;
     // The new platform has no caret rectangle yet: the next update() sends it.
     for (Window* w : windowPtrs_) w->sentArea_.reset();
-    // Re-home every detached window as createWindow would have under p. Backend exceptions are
-    // swallowed: the window just floats.
+    // Re-home every detached window as createWindow would have under p, with its kind (no
+    // desktopPos: p places it). Backend exceptions are swallowed: the window just floats.
     for (Window* w : windowPtrs_) {
         if (!w->detached_) continue;
         if (w->platformWindow_ && old) {
@@ -58,7 +58,8 @@ void Context::setPlatform(PlatformBackend* p) {
         w->fallbackFloating_ = true;
         if (p && p->supportsMultipleWindows()) {
             try {
-                p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true});
+                p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true,
+                                                  .kind = w->kind_});
                 w->platformWindow_ = true;
                 w->fallbackFloating_ = false;
             } catch (...) {}

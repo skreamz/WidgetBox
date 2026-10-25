@@ -42,6 +42,7 @@ void Widget::focus() {
 
 void Window::setFocus(Widget* w) {
     if (focused_ == w) return;
+    if (w && kind_ == WindowKind::Preview) return;  // a drag's ghost never takes focus
     // Handlers run under a dispatch scope, so a widget they remove outlives this call.
     Context::DispatchGuard guard(*ctx_);
     Widget* old = std::exchange(focused_, w);
@@ -159,6 +160,7 @@ void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
 
 std::vector<Widget*> Window::focusOrder() const {
     std::vector<Widget*> list;
+    if (kind_ == WindowKind::Preview) return list;  // nothing in a drag's ghost is navigable
     if (Widget* m = modal()) {
         // The modal region only: the modal's subtree (when it shows), then the overlay children
         // stacked above it.

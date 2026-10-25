@@ -99,6 +99,20 @@ public:
     // True for a detached window that has no OS window of its own (no platform, or one without
     // multi-window support): the layer above should float it inside the host window.
     bool isFallbackFloating() const { return fallbackFloating_; }
+    // WindowDesc::kind. A Preview window takes no focus (Widget::focus() in it is a no-op, focus
+    // navigation finds nothing) and is never a drop target. Context::setPlatform re-homes a
+    // window with its kind.
+    WindowKind kind() const { return kind_; }
+    // What closing the window means (its OS close button, the host's close event). The handler
+    // decides: it may destroy the window, hide it, dock its content back, or keep it open.
+    // Replaces any earlier handler; an empty function removes it.
+    Window& setCloseHandler(std::function<void()> handler);
+    // Runs the close handler inside a dispatch scope (removals and window destruction it
+    // requests happen when it returns) and returns true; returns false when there is none, and
+    // then does nothing. wb::App calls it for a detached window's close request and destroys the
+    // window only when it returns false; embedded hosts call it from their own close events. An
+    // exception from the handler propagates.
+    bool requestClose();
     // The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
     // Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
@@ -353,6 +367,8 @@ private:
     bool detached_ = false;
     std::string title_;
     bool platformWindow_ = false;  // created through PlatformBackend::createWindow
+    WindowKind kind_ = WindowKind::Normal;
+    std::function<void()> closeHandler_;
     bool tearingDown_ = false;
     DrawList drawList_;
     // Created before the root. Both raw pointers stay valid while destroyed handlers run during
@@ -547,7 +563,8 @@ public:
     // during ~Context, which never calls either backend.
     // setPlatform with a different platform re-homes every detached window as createWindow
     // would under the new one: its OS window is destroyed on the old platform, then re-created on
-    // the new one (with the window's current title and size) if it supports multiple windows,
+    // the new one (with the window's current title, size and kind, and no desktopPos: the new
+    // platform places it) if it supports multiple windows,
     // and otherwise the window floats (isFallbackFloating). Exceptions from either backend are
     // swallowed: a throwing destroyWindow on the old platform is ignored and the window is
     // re-homed anyway, and a throwing createWindow on the new one leaves that window floating.

@@ -695,3 +695,114 @@ TEST_CASE("prepareFrame rethrows a stored deferred-flush error while suspended")
     CHECK_FALSE(ctx.framePrepared());
     CHECK_NOTHROW(ctx.prepareFrame());
 }
+
+namespace {
+// Implements only the required calls: every optional capability keeps its default.
+struct MinimalPlatform : wb::PlatformBackend {
+    bool supportsMultipleWindows() const override { return true; }
+    void createWindow(wb::WindowId, const wb::WindowDesc&) override {}
+    void destroyWindow(wb::WindowId) override {}
+    void setWindowRect(wb::WindowId, wb::Rect) override {}
+    void setWindowTitle(wb::WindowId, std::string_view) override {}
+    void setClipboardText(std::string_view) override {}
+    std::string clipboardText() override { return {}; }
+    void setCursor(Cursor) override {}
+};
+}  // namespace
+
+TEST_CASE("the capability defaults are all off and the optional calls answer nothing") {
+    MinimalPlatform p;
+    const wb::PlatformCapabilities caps = p.capabilities();
+    CHECK_FALSE(caps.windowPositions);
+    CHECK_FALSE(caps.moveWindows);
+    CHECK_FALSE(caps.raiseWindows);
+    CHECK_FALSE(caps.previewWindows);
+    CHECK_FALSE(caps.globalPointer);
+    CHECK_FALSE(caps.pointerCapture);
+    CHECK_FALSE(caps.displays);
+    const auto id = wb::WindowId{1};
+    CHECK_FALSE(p.moveWindow(id, {10, 20}));
+    CHECK_NOTHROW(p.raiseWindow(id));
+    CHECK_FALSE(p.globalPointerPos());
+    CHECK_FALSE(p.setPointerCapture(id, true));
+    CHECK_FALSE(p.setPointerCapture(id, false));
+    CHECK(p.displays().empty());
+    CHECK_FALSE(p.windowOrigin(id));
+    CHECK_FALSE(p.windowAt({0, 0}));
+    // A WindowDesc defaults to a Normal window the platform places.
+    const wb::WindowDesc d{};
+    CHECK(d.kind == wb::WindowKind::Normal);
+    CHECK_FALSE(d.desktopPos);
+}
+TEST_CASE("WindowDesc kind and desktopPos reach createWindow") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& ghost = ctx.createWindow({.title = "g", .size{200, 100}, .detached = true,
+                                    .kind = wb::WindowKind::Preview, .desktopPos = wb::Vec2{30, 40}});
+    auto& normal = ctx.createWindow({.detached = true});
+    CHECK(ghost.kind() == wb::WindowKind::Preview);
+    CHECK(normal.kind() == wb::WindowKind::Normal);
+    CHECK(ctx.createWindow({}).kind() == wb::WindowKind::Normal);
+    REQUIRE(p.createdDescs.size() == 2);
+    CHECK(p.createdDescs[0].kind == wb::WindowKind::Preview);
+    REQUIRE(p.createdDescs[0].desktopPos);
+    CHECK(p.createdDescs[0].desktopPos->x == 30);
+    CHECK(p.createdDescs[0].desktopPos->y == 40);
+    CHECK(p.createdDescs[1].kind == wb::WindowKind::Normal);
+    CHECK_FALSE(p.createdDescs[1].desktopPos);
+}
+TEST_CASE("requestClose runs the close handler in a dispatch scope and reports it") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.detached = true});
+    auto& child = w.root().add<wb::Label>("x");
+    bool childDuringHandler = false;
+    int calls = 0;
+    w.setCloseHandler([&] {
+        ++calls;
+        CHECK(ctx.dispatching());
+        child.remove();
+        // Deferred: still a child while the handler runs.
+        childDuringHandler = w.root().children().size() == 1;
+    });
+    CHECK(w.requestClose());
+    CHECK(calls == 1);
+    CHECK(childDuringHandler);
+    CHECK(w.root().children().empty());
+    CHECK_FALSE(ctx.dispatching());
+    CHECK(ctx.windows().size() == 1);  // the handler decides what closing means
+}
+TEST_CASE("a window without a close handler reports false") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.detached = true});
+    CHECK_FALSE(w.requestClose());
+    w.setCloseHandler([] {});
+    CHECK(w.requestClose());
+    w.setCloseHandler(nullptr);
+    CHECK_FALSE(w.requestClose());
+    CHECK(ctx.windows().size() == 1);
+}
+TEST_CASE("a Preview window takes no focus") {
+    wb::Context ctx; wb::test::FakePlatform p; ctx.setPlatform(&p);
+    auto& ghost = ctx.createWindow({.detached = true, .kind = wb::WindowKind::Preview});
+    auto& b = ghost.root().add<wb::Button>("b");
+    ctx.update(0);
+    b.focus();
+    CHECK(ghost.focusedWidget() == nullptr);
+    CHECK_FALSE(b.hasFocus());
+    CHECK(p.textInput.empty());
+    // The same widget in a Normal window takes it.
+    auto& normal = ctx.createWindow({.detached = true});
+    auto& b2 = normal.root().add<wb::Button>("b2");
+    ctx.update(0);
+    b2.focus();
+    CHECK(normal.focusedWidget() == &b2);
+}
+TEST_CASE("setPlatform re-homes a window with its kind") {
+    wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
+    auto& ghost = ctx.createWindow({.detached = true, .kind = wb::WindowKind::Preview, .desktopPos = wb::Vec2{5, 6}});
+    ctx.setPlatform(&b);
+    REQUIRE(b.createdDescs.size() == 1);
+    CHECK(b.created.back() == ghost.id());
+    CHECK(b.createdDescs.back().kind == wb::WindowKind::Preview);
+    CHECK_FALSE(b.createdDescs.back().desktopPos);  // the new platform places it
+    CHECK(ghost.kind() == wb::WindowKind::Preview);
+}
