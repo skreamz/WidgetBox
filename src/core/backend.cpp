@@ -1,6 +1,7 @@
 // Context: renderer/platform attachment, texture registry, multi-window render and lifecycle.
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
 #include <utility>
 
 #include "widgetbox/context.hpp"
@@ -35,6 +36,8 @@ void Context::setRenderer(RendererBackend* r) {
 
 void Context::setPlatform(PlatformBackend* p) {
     if (p == platform_) return;
+    if (windowsGoing_ > 0)
+        throw std::logic_error("Context::setPlatform: called while a window is being destroyed");
     PlatformBackend* old = platform_;
     // Internal slots, while the old platform is still current and its windows still exist: each
     // DockSpace reads its OS floats' windows into its layout and reconciles at its next

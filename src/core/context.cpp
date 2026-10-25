@@ -250,6 +250,7 @@ void Context::destroyWindowNow(Window& w) {
     discardPreparedFrame();  // its outputs point at this window's DrawList
     requestRedraw();
     DispatchGuard guard(*this);
+    ++windowsGoing_;  // the hooks below may not swap the platform this window was created on
     // A drag in this window is cancelled (its hooks run while the window is still whole, but
     // unregistered, so they cannot destroy it again).
     try {
@@ -266,6 +267,7 @@ void Context::destroyWindowNow(Window& w) {
             deferError(std::current_exception());  // rethrown by the next update()
         }
     }
+    --windowsGoing_;
     if (owned->platformWindow_ && platform_) {
         try {
             platform_->destroyWindow(owned->id());

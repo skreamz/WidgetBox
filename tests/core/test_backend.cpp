@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include "dock_detail.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -356,6 +357,28 @@ TEST_CASE("setPlatform moves detached windows to the new platform") {
     CHECK_FALSE(plain.isFallbackFloating());
     ctx.destroyWindow(w);
     CHECK(b.destroyed.size() == 1); CHECK(a.destroyed.size() == 1);
+}
+TEST_CASE("setPlatform from a handler while a window is destroyed is refused") {
+    wb::Context ctx; wb::test::FakePlatform a, b; ctx.setPlatform(&a);
+    ctx.createWindow({});
+    auto& det = ctx.createWindow({.detached = true});
+    const auto id = det.id();
+    bool threw = false;
+    wb::ScopedConnection c = wb::detail::WindowGoingHook::of(ctx).connect([&](wb::Window&) {
+        try {
+            ctx.setPlatform(&b);
+        } catch (const std::logic_error&) {
+            threw = true;
+        }
+    });
+    ctx.destroyWindow(det);
+    CHECK(threw);
+    CHECK(ctx.platform() == &a);
+    CHECK(a.destroyed == std::vector{id});  // the platform that created it destroys it
+    CHECK(b.destroyed.empty());
+    c.disconnect();
+    ctx.setPlatform(&b);  // allowed again afterwards
+    CHECK(ctx.platform() == &b);
 }
 TEST_CASE("setPlatform to a single-window platform floats detached windows, and back again") {
     wb::Context ctx; wb::test::FakePlatform a, single, c; single.multi = false;

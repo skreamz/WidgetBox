@@ -350,6 +350,7 @@ Accepted residuals from the 2c-2 per-task reviews:
 - The rule "a float holding a panel that is not detachable is a frame" (Task 6 review M2) applies at restore time only, to floats with no window yet: a programmatic `dockPanel` can put a non-detachable panel into a live OS float, which keeps its window (the drag path refuses it, Task 5). Task 6.
 
 Parked from the 2c-2 final review:
+- (Fixed at merge) `Context::setPlatform` called from a handler that runs while a window is destroyed (its drag, blurred or popup hooks) now throws `std::logic_error`, so that window's OS window is destroyed on the platform that created it.
 - M5: the ghost of a dock drag (top-left at the pointer plus (12, 16)) does not show where the torn-off window opens (release minus `DockFrame::kGrabOffset` (20, 12)), so the window appears (32, 28) units (times the scale) up and left of the ghost. Not fixed: placing the ghost at pointer minus `kGrabOffset` puts the Preview window under the pointer, which the plan's Decisions ("Window kinds": "never placed under the pointer") rule out, since a real OS may then report the pointer to the ghost (the path the final review declined to probe). It needs a plan-level decision (a ghost offset in `DragOptions`, or the window opened at the ghost's point instead) and a real-session check of pointer routing over a not-focusable window. → a later layer, with the X11/Windows real-session checks
 
 Rulings in force (2c-2):

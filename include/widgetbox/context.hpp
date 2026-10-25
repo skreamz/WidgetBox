@@ -582,6 +582,9 @@ public:
     // ended with the old platform's input method. The same platform is a no-op.
     // The old platform must still be alive when setPlatform is called: it is called for each
     // detached window (destroyWindow) and for active text input (setTextInput(id, false)).
+    // Throws std::logic_error when called from a handler that runs while a window is being
+    // destroyed (its blurred, popup-closed or drag hooks): that window's OS window belongs to the
+    // platform it was created on.
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
     // The attached platform, or null (headless). Widgets reach the clipboard through it.
@@ -835,6 +838,7 @@ private:
     int dispatchDepth_ = 0;
     bool flushing_ = false;
     bool tearingDown_ = false;
+    int windowsGoing_ = 0;  // destroyWindowNow calls running their hooks (setPlatform refuses)
     std::exception_ptr deferredError_;  // the first error from a deferred flush, not yet rethrown
     // The drag session (shared: user code holds it alive while a hook runs, even when the hook
     // ends the drag) and the press that may start one.

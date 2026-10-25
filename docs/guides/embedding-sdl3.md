@@ -130,7 +130,7 @@ Each frame, draw every window in `ctx.windows()` that you have a target for. The
   - `pointerCapture`: `setPointerCapture(id, on)`, so a drag keeps the pointer outside its window where the host has no automatic capture.
   - `displays`: `displays()`, the usable desktop rects. A restored window whose top strip meets no display moves onto the nearest one; without it windows restore as saved.
   - `globalPointer`: `globalPointerPos()`, offered for hosts; the dock does not use it.
-- Close events routed through `w.requestClose()` (the `requestClose` paragraph above, in this section): closing an OS float window closes its panels (`DockSpace::setFloatCloseAction`).
+- Close events routed through `w.requestClose()` (the `requestClose` paragraph above, in this section): closing an OS float window closes its closable panels and docks the others (and any whose `canClose` refuses) back (`DockSpace::setFloatCloseAction`).
 - Events routed through `Platform::processEvent`, or the host's own `cancelDrag` on focus loss (the sticky-drag paragraph above): the pick mode ends when the user switches to another app.
 
 A throwing capability call, or a throwing `createWindow` for a torn-off or Preview window, is treated as unsupported: the dock floats a frame instead, and the drag shows no OS preview.
