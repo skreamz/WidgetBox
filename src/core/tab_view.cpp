@@ -50,19 +50,26 @@ void TabView::movePage(std::size_t from, std::size_t to) {
     reorderPage(from, to);
 }
 
-void TabView::pageAdded(Widget& page, std::size_t index, TabInfo info) {
+void TabView::pageAdded(Widget& page, std::size_t index, TabInfo info, bool makeCurrent) {
     index = std::min(index, pages_.size());
     pages_.insert(pages_.begin() + static_cast<std::ptrdiff_t>(index), &page);
-    if (bar_) bar_->insertTab(index, std::move(info));
+    if (bar_) {
+        bar_->insertTab(index, std::move(info));
+        if (makeCurrent) bar_->setCurrent(index);
+    }
     syncPages(false);
 }
 
 bool TabView::adoptPage(Widget& page, TabInfo info, std::size_t index) {
+    return adoptPageImpl(page, std::move(info), index, false);
+}
+
+bool TabView::adoptPageImpl(Widget& page, TabInfo info, std::size_t index, bool makeCurrent) {
     if (&page == bar_ || indexOfPage(page) != npos) return false;
     index = std::min(index, pages_.size());
     if (!page.moveTo(*this, 1 + index)) return false;
     // A handler run by a cross-window move may have changed this view: place it where it landed.
-    pageAdded(page, std::min(index, pages_.size()), std::move(info));
+    pageAdded(page, std::min(index, pages_.size()), std::move(info), makeCurrent);
     return true;
 }
 

@@ -340,9 +340,12 @@ public:
 protected:
     void childDetached(Widget& child) override;
     void afterLayout() override;
+    // adoptPage, making the page current before the others hide, so focus inside it stays
+    // (DockStack).
+    bool adoptPageImpl(Widget& page, TabInfo info, std::size_t index, bool makeCurrent);
 
 private:
-    void pageAdded(Widget& page, std::size_t index, TabInfo info);
+    void pageAdded(Widget& page, std::size_t index, TabInfo info, bool makeCurrent = false);
     // Shows the current page and hides the others (may run user code: focus handlers). Focus inside
     // an outgoing page moves first: to the bar when focusBar, else into the current page's first
     // focusable widget, else to the bar.
