@@ -401,8 +401,22 @@ bool DockSpace::place(DockPanel& p, const DockPlacement& where) {
     return dockPanelAt(layout_, p.id(), layout_.main.id, where.side, kNpos, where.fraction);
 }
 
+bool DockSpace::placeDefault(DockPanel& p) {
+    if (const auto it = defaults_.find(p.id()); it != defaults_.end()) {
+        const DockPlacement where = it->second;
+        if (place(p, where)) return true;
+    }
+    return place(p, DockPlacement{});
+}
+
+DockSpace& DockSpace::setDefaultPlacement(std::string_view id, DockPlacement where) {
+    defaults_.insert_or_assign(std::string(id), std::move(where));
+    return *this;
+}
+
 void DockSpace::registerPanel(DockPanel& p, DockPlacement where) {
     const std::string id = p.id();
+    defaults_.insert_or_assign(id, where);
     p.space_ = this;
     Entry e;
     e.panel = &p;
@@ -654,7 +668,7 @@ bool DockSpace::showPanel(DockPanel& p) {
             if (const auto loc = findDockPanel(layout_, pl.neighbours[i]))
                 done = dockPanelAt(layout_, p.id(), loc->stack, DockSide::Center);
     }
-    if (!done) done = place(p, DockPlacement{});
+    if (!done) done = placeDefault(p);
     if (!done) return false;
     places_.erase(p.id());
     changed();
@@ -1056,6 +1070,124 @@ void DockSpace::afterLayout() {
         emittedActive_ = a;
         activePanelChanged.emit(a);  // last: user code
     }
+}
+
+// ---- Saving and restoring.
+
+std::string DockSpace::saveLayout() const {
+    DockLayout l = layout_;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    // Savers are user code: each panel is looked up again before its saver runs.
+    const std::vector<std::string> ids = order_;
+    for (const auto& id : ids) {
+        const DockPanel* p = panel(id);
+        if (!p || !p->save_) continue;
+        const std::function<std::string()> save = p->save_;  // it may replace itself
+        l.panelState[id] = save();
+    }
+    return serializeDockLayout(l);
+}
+
+void DockSpace::carryIds(DockLayout& parsed) const {
+    std::unordered_set<DockNodeId> taken;
+    auto zero = [](auto& self, DockNode& n) -> void {
+        n.id = 0;
+        for (auto& c : n.children) self(self, c);
+    };
+    zero(zero, parsed.main);
+    for (auto& f : parsed.floats) zero(zero, f.root);
+    // A stack: the live stack holding its first panel (once).
+    auto stacks = [&](auto& self, DockNode& n) -> void {
+        if (n.kind == DockNode::Kind::Tabs) {
+            if (n.panels.empty()) return;
+            if (const auto loc = findDockPanel(layout_, n.panels.front()); loc && taken.insert(loc->stack).second)
+                n.id = loc->stack;
+            return;
+        }
+        for (auto& c : n.children) self(self, c);
+    };
+    stacks(stacks, parsed.main);
+    for (auto& f : parsed.floats) stacks(stacks, f.root);
+    // A split: the live split at the same tree path with the same orientation.
+    auto splits = [&](auto& self, DockNode& n, const DockNode* live) -> void {
+        if (n.kind != DockNode::Kind::Split) return;
+        if (live && live->kind != DockNode::Kind::Split) live = nullptr;
+        if (live && live->orientation == n.orientation && taken.insert(live->id).second) n.id = live->id;
+        for (std::size_t i = 0; i < n.children.size(); ++i)
+            self(self, n.children[i], live && i < live->children.size() ? &live->children[i] : nullptr);
+    };
+    splits(splits, parsed.main, &layout_.main);
+    // A float's tree: compared with the live float whose first panel matches (once).
+    std::vector<bool> used(layout_.floats.size(), false);
+    for (auto& f : parsed.floats) {
+        std::vector<std::string> ids;
+        panelsIn(f.root, ids);
+        const DockNode* live = nullptr;
+        for (std::size_t j = 0; j < layout_.floats.size() && !live && !ids.empty(); ++j) {
+            if (used[j]) continue;
+            std::vector<std::string> theirs;
+            panelsIn(layout_.floats[j].root, theirs);
+            if (!theirs.empty() && theirs.front() == ids.front()) {
+                used[j] = true;
+                live = &layout_.floats[j].root;
+            }
+        }
+        splits(splits, f.root, live);
+    }
+    // Every other node gets a fresh id, above every live one.
+    parsed.nextId = std::max(parsed.nextId, layout_.nextId);
+    normalizeDock(parsed);
+}
+
+bool DockSpace::restoreLayout(std::string_view text, std::vector<DockParseError>* errors) {
+    std::optional<DockLayout> parsed = parseDockLayout(text, errors);
+    if (!parsed) return false;  // nothing changes
+    DockLayout& l = *parsed;
+    // Registered panels the text does not name are closed (in registration order).
+    for (const auto& id : order_)
+        if (panel(id) && !findDockPanel(l, id) && !isClosed(l, id)) l.closed.push_back(id);
+    // Floats are clamped into the window (the frames clamp again once their minimum is known).
+    if (Window* w = window())
+        for (auto& f : l.floats)
+            f.rect = DockFrame::clampRect(f.rect, w->contentRect(), {DockFrame::kKeepVisible, DockFrame::kKeepVisible});
+    carryIds(l);
+
+    // What the handlers below get: the states to restore and the panels opened or closed.
+    std::vector<std::pair<std::string, std::string>> states;
+    std::vector<std::pair<std::string, bool>> flips;  // id, open now
+    for (const auto& id : order_) {
+        const DockPanel* p = panel(id);
+        if (!p) continue;
+        if (const auto it = l.panelState.find(id); it != l.panelState.end() && p->restore_)
+            states.emplace_back(id, it->second);
+        const bool was = findDockPanel(layout_, id).has_value(), now = findDockPanel(l, id).has_value();
+        if (was != now) flips.emplace_back(id, now);
+    }
+
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    const std::uint64_t mine = ++restores_;
+    layout_ = std::move(l);
+    places_.clear();  // closed panels' places were in the old layout
+    changed();
+    // User code from here: a restore or this space's removal from a handler ends this one.
+    auto ended = [&] { return restores_ != mine || removalPendingFor(*this); };
+    for (const auto& [id, state] : states) {
+        if (ended()) return true;
+        const DockPanel* p = panel(id);
+        if (!p || !p->restore_) continue;
+        const std::function<void(std::string_view)> restore = p->restore_;  // it may replace itself
+        restore(state);
+    }
+    for (const auto& [id, open] : flips) {
+        if (ended()) return true;
+        DockPanel* p = panel(id);
+        if (!p || findDockPanel(layout_, id).has_value() != open) continue;
+        if (open) p->opened.emit();
+        else p->closed.emit();
+    }
+    return true;
 }
 
 }  // namespace wb

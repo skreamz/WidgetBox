@@ -436,7 +436,8 @@ public:
     ~DockSpace() override;
 
     // Constructs T(id, title, args...) (T derived from DockPanel) and docks it at `where` (an
-    // id already in the layout as a placeholder keeps its place instead). Throws
+    // id already in the layout as a placeholder keeps its place instead); `where` becomes its
+    // default placement (setDefaultPlacement). Throws
     // std::logic_error for an id already registered.
     template <class T = DockPanel, class... A>
     T& addPanel(std::string id, std::string title, DockPlacement where = {}, A&&... args) {
@@ -490,6 +491,30 @@ public:
     // release changes nothing (floatPanel and the tab menu's Float still float).
     DockSpace& setFloatingAllowed(bool on);
     bool floatingAllowed() const { return floatingAllowed_; }
+
+    // The layout as text (serializeDockLayout's format): the model with its placeholders, the
+    // frames' rects, and each registered panel's saver output as its `state=` (open or closed;
+    // a placeholder's, and a panel's without a saver, as the last restore gave it). Runs the
+    // savers (user code).
+    std::string saveLayout() const;
+    // Parses text (parseDockLayout) and, when it parses, makes it the layout; when it does not,
+    // returns false with the diagnostics in `errors` and changes nothing. On success: node ids
+    // are carried over from the live layout (a stack takes the id of the live stack holding its
+    // first panel, once; a split that of the live split at the same tree path with the same
+    // orientation, in the main tree or in the live float whose first panel matches), so the
+    // widgets of an unchanged part are reused, its panels keep their content and focus; the
+    // panels the text names go where it says (an id with no registered panel is a placeholder);
+    // registered panels it does not name are closed; floats are clamped into the window as
+    // DockFrame keeps its rect (os floats show as frames, keeping os and desktop for the next
+    // save); the maximised panel applies. Then each registered panel's restorer gets its state
+    // string from the text (closed panels' too; none: not called), in registration order, and
+    // the panels that were opened or closed by it emit `opened` or `closed`. A restore (or a
+    // removal of this space) from one of those handlers ends this one. layoutChanged once, at
+    // the next update.
+    bool restoreLayout(std::string_view text, std::vector<DockParseError>* errors = nullptr);
+    // Where showPanel puts the panel `id` back when no place is remembered (also set by addPanel
+    // to its placement; kept by id).
+    DockSpace& setDefaultPlacement(std::string_view id, DockPlacement where);
 
     DockSpace& setTooltip(std::string text) {
         Widget::setTooltip(std::move(text));
@@ -563,6 +588,10 @@ private:
     // The stack a Center placement with no target goes to: the active stack, else the first.
     DockNodeId defaultStack() const;
     bool place(DockPanel& p, const DockPlacement& where);
+    // place() at p's default placement (setDefaultPlacement), else at the default.
+    bool placeDefault(DockPanel& p);
+    // restoreLayout: gives the parsed layout's nodes the ids of the live nodes they match (P26).
+    void carryIds(DockLayout& parsed) const;
     // A model change: rebuild the widgets, then layoutChanged at afterLayout.
     void changed();
     void reconcile();
@@ -631,6 +660,8 @@ private:
     std::map<std::string, Size, std::less<>> floatSizes_;  // panels' last floating sizes
     bool framesOwed_ = false;  // floats exist but frames could not be built (no window)
     bool floatingAllowed_ = true;
+    std::map<std::string, DockPlacement, std::less<>> defaults_;  // default placements by id
+    std::uint64_t restores_ = 0;  // restoreLayout calls that changed the layout
     Menu* tabMenu_ = nullptr;
     ScopedConnection tabMenuGone_, tabMenuOpen_;
     std::function<void(Menu&, DockPanel&)> tabMenuBuilder_;
