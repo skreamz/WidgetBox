@@ -250,7 +250,12 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
-        droppedCursor = droppedCursor || c.pointer.type != PointerType::Touch;
+        if (c.pointer.type != PointerType::Touch) {
+            droppedCursor = true;
+            // The rest of the gesture is ignored; its release re-hovers, so the hover and the
+            // cursor catch up with where it ended.
+            if (!silent) rehoverOnRelease_ = c.pointer;
+        }
         if (!silent) dropped.emplace_back(lost, c.pointer);
     }
     // No user code: captureDropped may only record state (the silent path skips it, since the
@@ -537,6 +542,7 @@ void Window::routePointer(const PointerEvent& in) {
         if (cap->buttons) return;  // other buttons are still held: the capture continues
         const bool click = cap->primary && cap->primaryInside;
         captures_.erase(cap);
+        if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();  // dropped by a handler: re-hovers below
         if (now) refreshPressed(*now);
         if (stillCaptured && e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
             c->activate();

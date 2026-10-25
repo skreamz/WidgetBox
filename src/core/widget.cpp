@@ -287,7 +287,10 @@ void Widget::removeNow() {
     p->children_.erase(it);
     parent_ = nullptr;
     p->invalidateLayout();
-    if (!p->dying_) p->childDetached(*this);  // before the teardown; no user code
+    // A removal requested during the parent's own teardown is deferred past it, so the parent
+    // is never dying here (its children's teardown does not come through removeNow).
+    assert(!p->dying_ && "removeNow under a dying parent");
+    p->childDetached(*this);  // before the teardown; no user code
     [[maybe_unused]] Window* const win = window_;
     teardown(std::move(self));
     // The teardown cleared the focus that was inside, consuming the flag set above.

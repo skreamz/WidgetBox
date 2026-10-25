@@ -805,36 +805,46 @@ TEST_CASE("a same-window moveTo that keeps the hover inside updates hoverWithinC
     wb::Context ctx;
     auto& w = ctx.createWindow({.size = {300, 300}});
     std::string log;
-    // root > R(row) > { A > S > leaf, B > filler }
+    // root > R(row) > { A > A2 > S > leaf, B > B2 > filler }: two levels on each side of R.
     auto& r = w.root().add<wb::Row>();
     auto& a = r.add<HoverLog>("A", log);
-    auto& s = a.add<HoverLog>("S", log);
+    auto& a2 = a.add<HoverLog>("A2", log);
+    auto& s = a2.add<HoverLog>("S", log);
     auto& leaf = s.add<TreeProbe>("leaf");
     auto& b = r.add<HoverLog>("B", log);
-    b.add<TreeProbe>("filler");
+    auto& b2 = b.add<HoverLog>("B2", log);
+    b2.add<TreeProbe>("filler");
     ctx.update(0);
     pointer(ctx, w, wb::PointerAction::Move, leaf.bounds().center());
     REQUIRE((leaf.state() & wb::Hovered) != 0);
-    CHECK(log == "S+ A+ ");
+    CHECK(log == "S+ A2+ A+ ");
     log.clear();
-    REQUIRE(s.moveTo(b));
-    // The old chain below the common ancestor R loses it, the new one gains it; S is not told.
-    CHECK(log == "A- B+ ");
+    REQUIRE(s.moveTo(b2));
+    // The old chain below the common ancestor R loses it, then the new one gains it, innermost
+    // first in both; S (the moved subtree) and R are not told.
+    CHECK(log == "A2- A- B2+ B+ ");
     CHECK((leaf.state() & wb::Hovered) != 0);
     log.clear();
     // The chain is consistent: moving back tells the reverse.
+    REQUIRE(s.moveTo(a2));
+    CHECK(log == "B2- B- A2+ A+ ");
+    log.clear();
+    // To an ancestor of the old parent: only the old chain below it changes.
     REQUIRE(s.moveTo(a));
-    CHECK(log == "B- A+ ");
+    CHECK(log == "A2- ");
+    log.clear();
+    REQUIRE(s.moveTo(a2));
+    CHECK(log == "A2+ ");
     log.clear();
     // A reorder within one parent and a move that does not hold the hover tell nothing.
-    REQUIRE(s.moveTo(a, 0));
+    REQUIRE(s.moveTo(a2, 0));
     CHECK(log.empty());
     auto& other = b.add<HoverLog>("O", log);
     REQUIRE(other.moveTo(a));
     CHECK(log.empty());
-    // Leaving: the hovered leaf's chain (S, A) is told once.
+    // Leaving: the hovered leaf's chain (S, A2, A) is told once.
     pointer(ctx, w, wb::PointerAction::Leave, {0, 0});
-    CHECK(log == "S- A- ");
+    CHECK(log == "S- A2- A- ");
 }
 
 namespace {

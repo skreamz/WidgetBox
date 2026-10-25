@@ -379,8 +379,9 @@ private:
     Widget* tooltipSource_ = nullptr;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
-    // A mouse or pen whose drag was cancelled (Escape) while its button was held: the release
-    // that ends its dropped capture re-hovers, so the cursor follows where it ended.
+    // A mouse or pen whose drag was cancelled (Escape) while its button was held, or whose live
+    // capture was dropped (onSubtreeUnavailable, pushModal): the release that ends its dropped
+    // capture re-hovers, so the hover and the cursor follow where it ended.
     std::optional<PointerKey> rehoverOnRelease_;
     struct LastDown {
         PointerKey key;

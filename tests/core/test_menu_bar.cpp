@@ -20,7 +20,6 @@
 // Internal (src/core): detail::routedKey(), the key being routed right now.
 #include "menu_detail.hpp"
 
-
 namespace {
 
 using wb::PointerAction;

@@ -312,7 +312,7 @@ TEST_CASE("hiding an ancestor of the captured widget clears pressed/hover and dr
     pointer(ctx, w, A::Up, {6,6});
     CHECK(p.got == std::vector{A::Down});   // dropped until the next Down
     CHECK(p.activations == 0);
-    CHECK_FALSE(has(p, wb::Hovered));
+    CHECK(has(p, wb::Hovered));  // the release that ends the dropped capture re-hovers (2c-1)
     click(ctx, w, {5,5});
     CHECK(p.activations == 1);
 }
@@ -798,7 +798,8 @@ TEST_CASE("refresh leaves hover alone while the owner holds a capture, live or d
     CHECK(has(p, wb::Hovered)); CHECK_FALSE(has(under, wb::Hovered));
     pointer(ctx, w, A::Up, {5,5});
     CHECK(has(under, wb::Hovered));
-    // Dropped: hiding the capturer drops the capture, and nothing is re-hovered until the next Down.
+    // Dropped: hiding the capturer drops the capture, and nothing is re-hovered (refresh skips
+    // the dropped entry) until its release, which re-hovers (2c-1).
     place(p, 0, 0, 50, 50);
     ctx.update(0);
     pointer(ctx, w, A::Down, {5,5});
@@ -807,7 +808,7 @@ TEST_CASE("refresh leaves hover alone while the owner holds a capture, live or d
     ctx.update(0);
     CHECK_FALSE(has(under, wb::Hovered));
     pointer(ctx, w, A::Up, {5,5});
-    CHECK_FALSE(has(under, wb::Hovered));
+    CHECK(has(under, wb::Hovered));
     // Once the release ends the dropped entry, a layout change refreshes hover again.
     under.layout();
     ctx.update(0);
@@ -1228,10 +1229,63 @@ TEST_CASE("a dropped capture hands the cursor back to the hover") {
     CHECK_FALSE(has(f.box, wb::Hovered));
     CHECK_FALSE(has(f.hand, wb::Hovered));
     CHECK(f.plat.cursor == Cursor::Arrow);
-    // The rest of the gesture is ignored; after it the hover and its cursor follow the pointer.
+    // The rest of the gesture is ignored; its release re-hovers, so the hover and its cursor
+    // catch up with where it ended (no Move needed).
     f.ptr(A::Move, {250, 30});
+    CHECK(f.plat.cursor == Cursor::Arrow);
     f.ptr(A::Up, {250, 30});
-    f.ptr(A::Move, {255, 30});
+    CHECK(has(f.hand, wb::Hovered));
+    CHECK(f.plat.cursor == Cursor::Hand);
+}
+
+TEST_CASE("a capture dropped by pushModal hands the cursor back and its release re-hovers") {
+    CursorFixture f;
+    f.ptr(A::Move, {50, 30});
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {250, 30});
+    REQUIRE(f.plat.cursor == Cursor::ResizeH);
+    f.win.pushModal(f.hand);  // the box is outside the modal region: its capture drops
+    CHECK_FALSE(has(f.box, wb::Pressed));
+    CHECK(f.plat.cursor == Cursor::Arrow);  // nothing hovered
+    f.ptr(A::Up, {250, 30});
+    CHECK(has(f.hand, wb::Hovered));
+    CHECK(f.plat.cursor == Cursor::Hand);
+    f.win.popModal(f.hand);
+}
+
+namespace {
+// Shows Cursor::Move; takes over its child's capture (capturePointer) at the first Move.
+struct TakeOver : wb::Canvas {
+    bool took = false;
+    Cursor cursor() const override { return Cursor::Move; }
+    bool handleEvent(const wb::Event& e) override {
+        auto* p = std::get_if<wb::PointerEvent>(&e);
+        if (p && p->action == A::Move && !took) took = capturePointer(*p);
+        return p != nullptr;
+    }
+};
+}  // namespace
+
+TEST_CASE("a capture taken over by an ancestor gives it the cursor") {
+    CursorFixture f;
+    auto& parent = place(f.canvas.add<TakeOver>(), 10, 100, 190, 190);
+    auto& child = place(parent.add<CursorBox>(), 10, 10, 70, 50);
+    f.ctx.update(0);
+    const wb::Vec2 c = child.bounds().center();
+    REQUIRE(parent.bounds().contains(c));
+    f.ptr(A::Move, c);
+    f.ptr(A::Down, c);
+    REQUIRE(has(child, wb::Pressed));
+    REQUIRE(f.plat.cursor == Cursor::ResizeH);
+    const wb::Vec2 inParent{parent.bounds().x + parent.bounds().w - 5, parent.bounds().y + parent.bounds().h - 5};
+    REQUIRE_FALSE(child.bounds().contains(inParent));
+    f.ptr(A::Move, inParent);  // over the parent only: it takes the capture
+    REQUIRE(parent.took);
+    CHECK(has(parent, wb::Pressed));
+    CHECK(f.plat.cursor == Cursor::Move);
+    f.ptr(A::Move, {250, 30});  // outside it: still its cursor
+    CHECK(f.plat.cursor == Cursor::Move);
+    f.ptr(A::Up, {250, 30});
     CHECK(f.plat.cursor == Cursor::Hand);
 }
 
