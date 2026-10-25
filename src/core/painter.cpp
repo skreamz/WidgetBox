@@ -136,6 +136,18 @@ void Painter::fillPolygon(const std::vector<Vec2>& pts, float insetPx, Color c) 
     }
 }
 
+void Painter::fillGradient(Rect r, Color topLeft, Color topRight, Color bottomLeft, Color bottomRight) {
+    const Rect px = scaled(r, scale_);
+    if (!validRect(px)) return;
+    ensureCmd(TextureId::Invalid, Effect::Solid);
+    auto a = addVertex({px.x, px.y}, {}, topLeft.packABGR());
+    auto b = addVertex({px.x + px.w, px.y}, {}, topRight.packABGR());
+    auto c = addVertex({px.x + px.w, px.y + px.h}, {}, bottomRight.packABGR());
+    auto d = addVertex({px.x, px.y + px.h}, {}, bottomLeft.packABGR());
+    addTri(a, b, c);
+    addTri(a, c, d);
+}
+
 void Painter::fillRoundedRect(Rect r, float radius, Color c) {
     Rect px = scaled(r, scale_);
     if (!validRect(px)) return;

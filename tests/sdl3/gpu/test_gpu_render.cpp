@@ -46,6 +46,29 @@ TEST_CASE("solid fill: exact colour inside, clear colour outside") {
   CHECK(f.gpuWarnings == 0);
 }
 
+TEST_CASE("a gradient fill interpolates its corner colours") {
+  GpuFixture f;
+  wb::DrawList dl;
+  wb::Painter p(dl, 1, kFull);
+  // Red on the left, blue on the right: adjacent corners equal, so the ramp is exact.
+  p.fillGradient(kFull, {255, 0, 0, 255}, {0, 0, 255, 255}, {255, 0, 0, 255}, {0, 0, 255, 255});
+  const auto img = f.renderList(dl);
+  WB_CHECK_PX(f.px(img, 0, 32), (Px{251, 0, 4, 255}), 4);
+  WB_CHECK_PX(f.px(img, 63, 32), (Px{4, 0, 251, 255}), 4);
+  WB_CHECK_PX(f.px(img, 32, 10), (Px{126, 0, 129, 255}), 4);
+  WB_CHECK_PX(f.px(img, 32, 54), (Px{126, 0, 129, 255}), 4);
+  // Transparent to opaque black over white: white at the top, black at the bottom.
+  wb::DrawList dl2;
+  wb::Painter q(dl2, 1, kFull);
+  q.fillRect(kFull, {255, 255, 255, 255});
+  q.fillGradient(kFull, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 255}, {0, 0, 0, 255});
+  const auto img2 = f.renderList(dl2);
+  CHECK(f.px(img2, 32, 0)[0] >= 248);
+  CHECK(f.px(img2, 32, 63)[0] <= 8);
+  WB_CHECK_PX(f.px(img2, 32, 32), (Px{126, 126, 126, 255}), 6);
+  CHECK(f.gpuWarnings == 0);
+}
+
 TEST_CASE("50 percent white over black blends to 128") {
   GpuFixture f;
   wb::DrawList dl;

@@ -156,6 +156,10 @@ const Triples kBuiltinTriples = {
     {"DockArea", "", ""}, {"DockSpace", "", ""}, {"DockStack", "", ""}, {"DockStack", "", "empty"}, {"DockPanel", "", ""},
     {"DockFrame", "", ""},
     {"DockDropOverlay", "", "preview"}, {"DockDropOverlay", "", "marker"}, {"DockDropOverlay", "", "markerHot"},
+    {"ColorPicker", "", "preview"}, {"ColorPicker", "", "checker"},
+    {"ColorArea", "", ""}, {"ColorArea", "", "marker"},
+    {"ColorStrip", "", ""}, {"ColorStrip", "", "thumb"}, {"ColorStrip", "", "checker"},
+    {"ColorButton", "", ""}, {"ColorButton", "", "swatch"}, {"ColorButton", "", "checker"},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

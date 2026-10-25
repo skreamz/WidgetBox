@@ -1369,3 +1369,53 @@ TEST_CASE("openNear clamps the popup into the window for a rect at or past its e
     CHECK(p.bounds() == wb::Rect{340, 260, 60, 40});
     CHECK(p.isOpen());
 }
+
+namespace {
+// Records dismissByKey calls; `closeOnKey` false keeps the popup open (an override that does
+// something else).
+struct KeyDismissPopup : wb::Popup {
+    int keyDismissals = 0;
+    bool closeOnKey = true;
+protected:
+    void dismissByKey() override {
+        ++keyDismissals;
+        if (closeOnKey) wb::Popup::dismissByKey();
+    }
+};
+}  // namespace
+
+TEST_CASE("a key dismissal goes through dismissByKey and a press outside does not") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 0, 0, 40, 20);
+    auto& outside = place(s.canvas.add<wb::Button>("b"), 150, 150, 190, 190);
+    auto& p = s.w.overlay().add<KeyDismissPopup>();
+    block(p, 60, 60);
+    int closed = 0;
+    p.onClosed([&] { ++closed; });
+    s.ctx.update(0);
+    p.open(anchor);
+    s.ctx.update(0);
+    // Escape: through dismissByKey, whose default closes.
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK(p.keyDismissals == 1);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 1);
+    // A press outside: closed, without dismissByKey.
+    p.open(anchor);
+    s.ctx.update(0);
+    click(s.ctx, s.w, outside.bounds().center());
+    CHECK(p.keyDismissals == 1);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 2);
+    // An override that does not close keeps the popup open, and Back and gamepad B go there too.
+    p.closeOnKey = false;
+    p.open(anchor);
+    s.ctx.update(0);
+    key(s.ctx, s.w, wb::Key::Escape);
+    key(s.ctx, s.w, wb::Key::Back);
+    s.ctx.queueEvent(s.w.id(), wb::GamepadEvent{wb::GamepadButton::B, true});
+    s.ctx.update(0);
+    CHECK(p.keyDismissals == 4);
+    CHECK(p.isOpen());
+    CHECK(closed == 2);
+}

@@ -20,6 +20,14 @@ public:
 
     // Pixel-aligned quad, not anti-aliased by design (use fillRoundedRect for AA edges).
     void fillRect(Rect r, Color c);
+    // A quad like fillRect (not anti-aliased) with one colour per corner. The rasteriser
+    // interpolates the colours linearly across each of the quad's two triangles (split along the
+    // top-left to bottom-right diagonal), not bilinearly: the fill is exact when two adjacent
+    // corners are equal (a horizontal or vertical ramp); otherwise the diagonal can show. Draw
+    // a 2D ramp as layers of 1D ramps (a colour picker's saturation-value area is white to the
+    // hue horizontally, then transparent to black vertically). Straight alpha is interpolated
+    // per channel, so a corner of {0, 0, 0, 0} fades a black ramp in.
+    void fillGradient(Rect r, Color topLeft, Color topRight, Color bottomLeft, Color bottomRight);
     // radius <= 0 behaves like fillRect; radius is clamped to half the smaller side.
     void fillRoundedRect(Rect r, float radius, Color c);
     // The stroke lies inside `r` (like a CSS border); the outer edge matches fillRoundedRect.

@@ -344,6 +344,39 @@ void addRules(Theme& t) {
     t.rule({"DockDropOverlay", "", 0, "markerHot"},
            {.background = p.primary, .foreground = p.onPrimary, .border = p.primary, .borderWidth = 1.f,
             .radius = k.radiusSm});
+    // Colours (2d-1): the picker's previews and the checkerboard under translucent colours (its
+    // light and dark 6-unit squares are the checker part's background and foreground).
+    t.rule({"ColorPicker", "", 0, "preview"}, {.border = p.border, .borderWidth = 1.f, .radius = k.radiusSm});
+    t.rule({"ColorPicker", "", 0, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
+    // The saturation-value area and its 12-unit ring.
+    t.rule({"ColorArea"}, {.border = p.border,
+                           .borderWidth = 1.f,
+                           .radius = k.radiusSm,
+                           .focusRing = FocusRing{p.focusRing, 2.f, 0.f}});
+    t.rule({"ColorArea", "", 0, "marker"},
+           {.border = kWhite, .borderWidth = 2.f, .radius = 6.f, .shadow = k.elevation1});
+    // The hue and alpha strips.
+    t.rule({"ColorStrip"}, {.border = p.border,
+                            .borderWidth = 1.f,
+                            .radius = k.radiusSm,
+                            .focusRing = FocusRing{p.focusRing, 2.f, 0.f}});
+    t.rule({"ColorStrip", "", 0, "thumb"},
+           {.background = kWhite, .border = p.border, .borderWidth = 1.f, .radius = 2.f, .shadow = k.elevation1});
+    t.rule({"ColorStrip", "", 0, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
+    // A swatch button: Button's look with a small padding around the swatch.
+    t.rule({"ColorButton"}, {.background = p.surfaceRaised,
+                             .foreground = p.text,
+                             .border = p.border,
+                             .borderWidth = 1.f,
+                             .radius = k.radiusSm,
+                             .padding = Insets::all(3),
+                             .shadow = k.elevation1,
+                             .transitionSeconds = k.transitionSeconds});
+    t.rule({"ColorButton", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"ColorButton", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"ColorButton", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
+    t.rule({"ColorButton", "", 0, "swatch"}, {.border = p.border, .borderWidth = 1.f, .radius = k.radiusSm});
+    t.rule({"ColorButton", "", 0, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
 }
 
 }  // namespace

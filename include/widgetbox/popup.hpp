@@ -57,9 +57,10 @@ enum class Placement { Below, Above, Right, Left };
 // it is inside any open popup of the chain, inside a hit-test visible open popup stacked above
 // the topmost dismissible one, or when the topmost widget under the pointer is a chain member's
 // passThrough() widget or inside it; a Down on a pass-through widget is delivered as usual. A
-// key-down of Escape or Back (not a repeat), or a gamepad-down of B, closes only the topmost
-// open dismissible popup (and the popups it owns) and is consumed before the focused widget
-// sees it.
+// key-down of Escape or Back (not a repeat), or a gamepad-down of B, is consumed before the
+// focused widget sees it and calls dismissByKey() on the topmost open dismissible popup, which
+// by default closes it (and the popups it owns). A subclass can tell that key dismissal from a
+// light dismiss (which calls close()) by overriding dismissByKey().
 // It also closes by itself when its anchor is destroyed (at once) or when the anchor's
 // visibleBounds() is empty at layout (hidden, clipped or scrolled away, or past the window
 // edge): then it closes right after that layout pass, never in the middle of it.
@@ -161,6 +162,11 @@ protected:
     // closes, and when it leaves the popup stack by hiding or removal (not on the destructor
     // path). It must run no user code and must not throw.
     virtual void openChanged() {}
+    // The window's Escape, Back or gamepad-B dismissal of this popup, the topmost open
+    // dismissible one (a light dismiss by a press outside calls close() instead). Default:
+    // close(). It runs in the window's dispatch scope, so it may run user code and remove the
+    // popup (the removal waits).
+    virtual void dismissByKey() { close(); }
 
 private:
     friend class detail::Overlay;

@@ -401,7 +401,8 @@ void Window::routeKeyboard(const Event& e) {
     if (navigation && !typing) setFocusVisible(true);
     if (isPopupDismissInput(e)) {
         if (Popup* top = topDismissiblePopup()) {
-            top->close();
+            Context::DispatchGuard guard(*ctx_);  // dismissByKey may run user code
+            top->dismissByKey();
             return;
         }
     }

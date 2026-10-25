@@ -3,6 +3,7 @@
 // Umbrella header: every public WidgetBox core header.
 #include "widgetbox/backend.hpp"
 #include "widgetbox/color.hpp"
+#include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
