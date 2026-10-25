@@ -65,9 +65,8 @@ namespace wb {
 // Another pointer's press on a handle during a drag is consumed without taking it over.
 //
 // The cursor is ResizeH (ResizeV when vertical) over a handle and while dragging, Arrow
-// elsewhere on the splitter. Limitation: the cursor follows the hovered widget, so while a
-// captured drag is outside the splitter's bounds it reverts to Arrow until the pointer comes
-// back (the drag itself goes on; the capturing widget owning the cursor is deferred to 2c). The handle hovered or dragged is painted with the animated
+// elsewhere on the splitter; a drag keeps ResizeH (ResizeV) wherever the pointer goes, since the
+// capturing widget owns the cursor (Widget::cursor). The handle hovered or dragged is painted with the animated
 // "handle" part style (background over the whole handle, then a centred line borderWidth wide
 // in border); the others, and every handle while the pointer is elsewhere on the splitter, use
 // the part's resting style for the splitter's state without Hovered and Pressed (so a handle

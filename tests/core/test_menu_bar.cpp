@@ -17,10 +17,9 @@
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
-// Internal (src/core/menu_detail.hpp, defined in focus.cpp): the key being routed right now.
-namespace wb::detail {
-const KeyEvent* routedKey();
-}
+// Internal (src/core): detail::routedKey(), the key being routed right now.
+#include "menu_detail.hpp"
+
 
 namespace {
 

@@ -378,6 +378,8 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     return true;
 }
 
+bool Context::dragShowsCursor() const { return drag_ && !drag_->fromOs && drag_->type != PointerType::Touch; }
+
 bool Context::dragOwns(const Window& w, const PointerEvent& e) const {
     if (!drag_ || drag_->fromOs || drag_->type != e.type || drag_->id != e.pointerId) return false;
     // Platforms that capture the held pointer (SDL's mouse auto-capture, on by default) report it
@@ -667,13 +669,7 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
             Widget* h = w.hitTest(s->pos, s->type);
             w.setHover(h && h->enabled() ? h : nullptr, key);
         }
-        if (platform_) {
-            try {
-                platform_->setCursor(w.hover_ ? w.hover_->cursor() : PlatformBackend::Cursor::Arrow);
-            } catch (...) {
-                // Cosmetic: never propagates.
-            }
-        }
+        w.applyCursor();  // the hover's, or a capturer's (another pointer's)
     }
     Widget* const src = s->source;
     s->sourceGone.disconnect();

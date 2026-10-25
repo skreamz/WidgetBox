@@ -156,7 +156,8 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
         }
         for (Widget* x = w; x != common; x = x->parent_) x->hoverWithinChanged(true);
     }
-    if (k.type != PointerType::Touch && ctx_->platform_) {
+    // A live mouse or pen capture owns the cursor: its hover changes do not set it.
+    if (k.type != PointerType::Touch && ctx_->platform_ && !cursorCapturer()) {
         try {
             ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
         } catch (...) {
@@ -164,6 +165,24 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
         }
     }
     hoverChangedForTooltip(w, k);
+}
+
+Widget* Window::cursorCapturer() const {
+    for (auto it = captures_.rbegin(); it != captures_.rend(); ++it)
+        if (it->widget && it->pointer.type != PointerType::Touch) return it->widget;
+    return nullptr;
+}
+
+void Window::applyCursor() {
+    if (!ctx_->platform_ || tearingDown_ || ctx_->dragShowsCursor()) return;
+    Widget* owner = cursorCapturer();
+    // A finger's hover is not the mouse's: Arrow then.
+    if (!owner && !(hoverOwner_ && hoverOwner_->type == PointerType::Touch)) owner = hover_;
+    try {
+        ctx_->platform_->setCursor(owner ? owner->cursor() : PlatformBackend::Cursor::Arrow);
+    } catch (...) {
+        // Cosmetic, and reached from the destruction path: never propagates.
+    }
 }
 
 bool Window::mayHover(PointerKey k) const {
@@ -196,6 +215,7 @@ bool Window::transferCapture(Widget& to, const PointerEvent& e) {
     if (old != &to) refreshPressed(*old);
     refreshPressed(to);
     if (mayHover(key)) setHover(to.visibleBounds().contains(e.pos) ? &to : nullptr, key);
+    if (old != &to) applyCursor();  // the new capturer owns the cursor
     if (old != &to) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
@@ -225,15 +245,19 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).
     if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
     std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
+    bool droppedCursor = false;
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
         Widget* lost = std::exchange(c.widget, nullptr);  // drop: ignored until the next Down
         refreshPressed(*lost);
+        droppedCursor = droppedCursor || c.pointer.type != PointerType::Touch;
         if (!silent) dropped.emplace_back(lost, c.pointer);
     }
     // No user code: captureDropped may only record state (the silent path skips it, since the
     // widget may be partly destroyed).
     for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
+    // A dropped mouse or pen capture hands the cursor back to the hover (or another capturer).
+    if (droppedCursor) applyCursor();
     // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
     // disabled open popup can still be dismissed.
     auto gone = [&](const Widget* p) {
@@ -412,6 +436,7 @@ void Window::routePointer(const PointerEvent& in) {
             Widget* old = cap->widget;
             captures_.erase(cap);
             if (old) refreshPressed(*old);
+            if (old && !touch) applyCursor();  // the capture ended
         }
         // Light dismiss: a press outside the topmost dismissible popup's chain closes the chain.
         if (const Dismiss d = popupDismissedAt(e.pos, e.type); d.root) {
@@ -431,6 +456,7 @@ void Window::routePointer(const PointerEvent& in) {
         if (!target) return;
         captures_.push_back({key, target, bit, e.button == 0});
         refreshPressed(*target);
+        if (!touch) applyCursor();  // the capturer owns the cursor
         // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
         const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
         if (target->focusable() && !keepFocus) {
@@ -516,8 +542,9 @@ void Window::routePointer(const PointerEvent& in) {
             c->activate();
         if (touch) {
             if (hoverOwner_ == key) setHover(nullptr, key);
-        } else if (mayHover(key)) {
-            setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
+        } else {
+            if (mayHover(key)) setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
+            applyCursor();  // the capture ended: the hover's (also when the hover did not change)
         }
         return;
     }

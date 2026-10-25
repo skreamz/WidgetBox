@@ -258,13 +258,22 @@ private:
     static Widget* dispatchConsumer(Widget* target, const Event& e);
     std::vector<PointerCapture>::iterator findCapture(PointerKey k);
     // Sets hover_ to w; k becomes the owner, or there is no owner when w is null. A change made
-    // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none;
+    // by a mouse or pen (or a clear) sets the platform cursor to w's cursor(), or Arrow for none,
+    // unless a mouse or pen holds a live capture (the capturer owns the cursor: applyCursor);
     // a throwing setCursor is swallowed (the destruction path and hover refresh call this).
     // Calls Widget::hoverWithinChanged on the chains that lose and gain the hover, except on the
     // old chain's widgets inside `dying` (the silent destruction path).
     void setHover(Widget* w, PointerKey k, const Widget* dying = nullptr);
     // k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
+    // The widget holding the newest live mouse or pen capture (it owns the cursor), else null.
+    Widget* cursorCapturer() const;
+    // Sets the platform cursor to the owner's cursor(): cursorCapturer(), else the mouse or pen
+    // hover's (Arrow with none, or when a touch owns the hover). Nothing while a drag session
+    // shows its own cursor, without a platform or while tearing down. Called when
+    // a capture starts, ends or is dropped, and by Widget::refreshCursor. Runs no user code; a
+    // throwing setCursor is swallowed.
+    void applyCursor();
     // Re-hit-tests hover at hoverPos_ after layout (Context::update), when hoverDirty_. Skipped
     // while layout is still pending, with no stored position, while a touch owns hover (a
     // finger's hover lasts only while it is down, and touch positions are never stored, so the
@@ -677,6 +686,9 @@ private:
     // positions (PlatformBackend::windowOrigin) any window's, and without them still the Up and
     // Cancel another window of this Context reports (they end the drag).
     bool dragOwns(const Window& w, const PointerEvent& e) const;
+    // Whether a drag session shows its own cursor (Arrow or NotAllowed): a mouse or pen drag of
+    // ours, not an OS drag. No user code.
+    bool dragShowsCursor() const;
     // A position of window w (layout units) in the platform's global desktop space, or nullopt
     // when the platform reports no position for w. No user code.
     std::optional<Vec2> dragDesktop(const Window& w, Vec2 pos) const;

@@ -138,8 +138,8 @@ public:
     // other children); the same parent reorders. Immediate, also while dispatching.
     // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
     //   afterLayout requests are kept, and an event being bubbled continues along the new
-    //   ancestors. Focus kept inside updates focusWithinChanged on the old and new ancestor
-    //   chains. Under a hidden or disabled new parent (or ancestor), the subtree is released
+    //   ancestors. Focus and hover kept inside update focusWithinChanged and hoverWithinChanged
+    //   on the old and new ancestor chains. Under a hidden or disabled new parent (or ancestor), the subtree is released
     //   as setVisible(false) / setEnabled(false) would: focus (blurred fires), hover and
     //   captures drop.
     // - To another window of the same Context, it first closes (Popup::close) every open popup
@@ -147,7 +147,9 @@ public:
     //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
     //   A modal in the subtree leaves the old window's modal stack; an open Dialog is rejected
     //   there (focus returns in the old window, then finished(Rejected) runs; its handlers may
-    //   moveTo or re-open the dialog, which is not a nested move).
+    //   moveTo or re-open the dialog, which is not a nested move). When the move then no longer
+    //   applies (or becomes a same-window move), each such Dialog that is still closed is hidden
+    //   (setVisible(false); no second finished), one a handler re-opened stays open.
     //   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
     //   every widget of the subtree, top-down, in a dispatch scope. An event being bubbled
     //   (a move from handleEvent) stops: it belongs to the old window.
@@ -159,6 +161,7 @@ public:
     // root, an overlay, a detached top), a newParent that is this widget or inside it, a widget
     // or newParent that is not in a window of the same Context, and for a moveTo of a widget
     // that is already being moved (from a handler the move runs).
+    // The old parent's childDetached runs when the parent changes (not for a reorder).
     bool moveTo(Widget& newParent, std::size_t index = npos);
 
     // Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
@@ -310,7 +313,12 @@ public:
     // platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
     virtual bool acceptsTextInput() const { return false; }
     // The pointer cursor shown while a mouse or pen hovers this widget (the window sets it through
-    // PlatformBackend::setCursor on every mouse or pen hover change).
+    // PlatformBackend::setCursor on every mouse or pen hover change). While a mouse or pen holds a
+    // live capture (a press on this widget, until its release, a Cancel or the capture being
+    // dropped), the capturer owns the cursor: its window shows the capturer's cursor() wherever
+    // the pointer is, and hover changes do not set it; when the capture ends, the hovered
+    // widget's cursor (Arrow for none) returns. A drag session's own cursor (drag_drop.hpp:
+    // Arrow over a target, NotAllowed elsewhere) wins over both.
     virtual PlatformBackend::Cursor cursor() const { return PlatformBackend::Cursor::Arrow; }
     // Where text input goes (the content box and the caret), for a widget that accepts it.
     virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
@@ -352,10 +360,12 @@ protected:
     // calls run after it; requests made by the second round's calls wait for the next update.
     void requestAfterLayout();
     virtual void afterLayout() {}
-    // Sets the platform cursor to cursor() again when this widget is its window's mouse or pen
-    // hover. The window asks cursor() only when the hover changes: a widget whose cursor depends
-    // on where the pointer is over it (a Splitter's handles) calls this when its answer changes.
-    // Runs no user code; a throwing setCursor is swallowed.
+    // Sets the platform cursor to cursor() again when this widget owns it: it holds its window's
+    // newest live mouse or pen capture (wherever the pointer is), or, with no such capture, it is
+    // the mouse or pen hover. The window asks cursor() only when the owner changes: a widget whose
+    // cursor depends on where the pointer is over it (a Splitter's handles) calls this when its
+    // answer changes. Nothing during a drag session. Runs no user code; a throwing setCursor is
+    // swallowed.
     void refreshCursor();
     // Called by the input router when a click completes (pointer Down, then Up inside this
     // widget, with the same pointer captured throughout).
@@ -422,9 +432,10 @@ protected:
     // self) of the new one get false first; then the new hovered widget and its ancestors that
     // were not ancestors of the old one get true; innermost first in both. Ancestors are
     // parents, not a popup's anchor. O(depth) per hover change. A same-window moveTo that keeps
-    // the hover inside the moved subtree does not call it, so it can leave the "inside" state
-    // stale until the next hover change: the old ancestors that no longer hold the hovered widget
-    // got no false, and the new ones got no true. Like focusChanged it must run no user
+    // the hover inside the moved subtree gives false to the old parent and its ancestors below
+    // the nearest common ancestor of the old and new parents (before the move), then true to the
+    // new parent and its ancestors below it (after), innermost first; the moved subtree is not
+    // told (as focusWithinChanged). Like focusChanged it must run no user
     // code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
     // called on widgets that are being destroyed without teardown.
     virtual void hoverWithinChanged(bool /*inside*/) {}
@@ -473,6 +484,13 @@ protected:
     // list's current row). Returns whether a menu opened; false outside a window. Runs user
     // code (the menu's aboutToOpen, closed handlers of the menus it closes).
     bool showContextMenuAt(Vec2 windowPoint);
+    // Called on the old parent after `child` left it: by moveTo to another parent (not a reorder
+    // within this one; child is already under its new parent), and by removal (child already
+    // detached, before its teardown: its destroyed has not fired). Not when this widget is
+    // itself being destroyed (its children's teardown tells it nothing), nor by window or
+    // Context teardown. It must run no user code and must not throw (it runs inside moveTo and
+    // removal); a widget that owes a signal requests afterLayout().
+    virtual void childDetached(Widget& /*child*/) {}
     // Called after moveTo changed window() (old is the previous window), on every widget of the
     // moved subtree, top-down, inside a dispatch scope. It may run user code and move other
     // widgets. Popups of the old window anchored in the subtree are already closed, so an

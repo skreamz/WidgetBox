@@ -788,3 +788,124 @@ TEST_CASE("a cross-window move stops the event from bubbling") {
     CHECK(oldParent == 0);
     CHECK(newParent == 0);
 }
+
+namespace {
+// A column that logs its hoverWithinChanged calls as "<name>+" and "<name>-".
+struct HoverLog : wb::Column {
+    std::string name;
+    std::string* log = nullptr;
+    HoverLog(std::string n, std::string& l) : name(std::move(n)), log(&l) {}
+
+protected:
+    void hoverWithinChanged(bool inside) override { *log += name + (inside ? "+ " : "- "); }
+};
+}  // namespace
+
+TEST_CASE("a same-window moveTo that keeps the hover inside updates hoverWithinChanged") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {300, 300}});
+    std::string log;
+    // root > R(row) > { A > S > leaf, B > filler }
+    auto& r = w.root().add<wb::Row>();
+    auto& a = r.add<HoverLog>("A", log);
+    auto& s = a.add<HoverLog>("S", log);
+    auto& leaf = s.add<TreeProbe>("leaf");
+    auto& b = r.add<HoverLog>("B", log);
+    b.add<TreeProbe>("filler");
+    ctx.update(0);
+    pointer(ctx, w, wb::PointerAction::Move, leaf.bounds().center());
+    REQUIRE((leaf.state() & wb::Hovered) != 0);
+    CHECK(log == "S+ A+ ");
+    log.clear();
+    REQUIRE(s.moveTo(b));
+    // The old chain below the common ancestor R loses it, the new one gains it; S is not told.
+    CHECK(log == "A- B+ ");
+    CHECK((leaf.state() & wb::Hovered) != 0);
+    log.clear();
+    // The chain is consistent: moving back tells the reverse.
+    REQUIRE(s.moveTo(a));
+    CHECK(log == "B- A+ ");
+    log.clear();
+    // A reorder within one parent and a move that does not hold the hover tell nothing.
+    REQUIRE(s.moveTo(a, 0));
+    CHECK(log.empty());
+    auto& other = b.add<HoverLog>("O", log);
+    REQUIRE(other.moveTo(a));
+    CHECK(log.empty());
+    // Leaving: the hovered leaf's chain (S, A) is told once.
+    pointer(ctx, w, wb::PointerAction::Leave, {0, 0});
+    CHECK(log == "S- A- ");
+}
+
+namespace {
+// Logs childDetached as "<name>:<child name>" (children are TreeProbes or DetachLogs), and
+// whether the child was still alive (its destroyed not yet fired) at that point.
+struct DetachLog : wb::Column {
+    std::string name;
+    std::vector<std::string>* log = nullptr;
+    DetachLog(std::string n, std::vector<std::string>& l) : name(std::move(n)), log(&l) {}
+
+protected:
+    void childDetached(wb::Widget& child) override {
+        std::string cn = "?";
+        if (auto* t = dynamic_cast<TreeProbe*>(&child)) cn = t->name;
+        if (auto* d = dynamic_cast<DetachLog*>(&child)) cn = d->name;
+        log->push_back(name + ":" + cn + (child.parent() == this ? " still-child" : ""));
+    }
+};
+}  // namespace
+
+TEST_CASE("childDetached is called on the old parent for moveTo and removal but not for a reorder or a dying parent") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {300, 300}});
+    auto& w2 = ctx.createWindow({.size = {300, 300}});
+    std::vector<std::string> log;
+    auto& p = w.root().add<DetachLog>("P", log);
+    auto& q = w.root().add<DetachLog>("Q", log);
+    auto& a = p.add<TreeProbe>("a");
+    auto& b = p.add<TreeProbe>("b");
+    auto& c = p.add<TreeProbe>("c");
+    ctx.update(0);
+    using V = std::vector<std::string>;
+
+    // A reorder within the parent: nothing.
+    REQUIRE(a.moveTo(p, 2));
+    CHECK(log.empty());
+    // Another parent in the same window: the old parent, after the child left.
+    REQUIRE(a.moveTo(q));
+    CHECK(log == V{"P:a"});
+    log.clear();
+    // Another window.
+    REQUIRE(a.moveTo(w2.root()));
+    CHECK(log == V{"Q:a"});
+    log.clear();
+    // Removal, immediate: before the child's teardown (its destroyed has not fired).
+    bool bDestroyedFirst = false;
+    b.destroyed.connect([&] { bDestroyedFirst = log.empty(); });
+    b.remove();
+    CHECK(log == V{"P:b"});
+    CHECK_FALSE(bDestroyedFirst);
+    log.clear();
+    // Removal, deferred (from a handler): when it applies.
+    ctx.post([&] {
+        c.remove();
+        CHECK(log.empty());
+    });
+    ctx.update(0);
+    CHECK(log == V{"P:c"});
+    log.clear();
+    // A dying parent: its children's teardown tells it nothing, nor does a removal requested
+    // from a destroyed handler during it.
+    auto& inner = p.add<DetachLog>("I", log);
+    auto& x = inner.add<TreeProbe>("x");
+    auto& y = inner.add<TreeProbe>("y");
+    y.destroyed.connect([&] { x.remove(); });  // y goes first (back to front)
+    inner.remove();
+    CHECK(log == V{"P:I"});
+    log.clear();
+    // Destroying the window tells no parent.
+    p.add<TreeProbe>("z");
+    ctx.destroyWindow(w);
+    ctx.update(0);
+    CHECK(log.empty());
+}

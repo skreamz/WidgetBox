@@ -9,6 +9,7 @@
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -1127,4 +1128,131 @@ TEST_CASE("touch taps with different finger ids still count") {
     tap(ctx, w, 0, {10, 10}, 0, wb::PointerType::Touch, 0, 1);
     tap(ctx, w, 0.1, {14, 12}, 0, wb::PointerType::Touch, 0, 2);
     CHECK(p.clicks == std::vector{1, 2});
+}
+
+// ---- The capturing widget owns the cursor (Layer 2c-1) ----
+
+namespace {
+
+using Cursor = wb::PlatformBackend::Cursor;
+
+// Answers `cur` (ResizeH unless changed); refresh() is the protected refreshCursor().
+struct CursorBox : wb::Widget {
+    Cursor cur = Cursor::ResizeH;
+    Cursor cursor() const override { return cur; }
+    void refresh() { refreshCursor(); }
+};
+
+struct HandBox : wb::Widget {
+    Cursor cursor() const override { return Cursor::Hand; }
+};
+
+// A 400 x 200 window: the box at (10,10)-(110,60), the hand widget at (200,10)-(300,60).
+struct CursorFixture {
+    wb::test::FakePlatform plat;
+    wb::Context ctx;
+    wb::Window& win;
+    wb::Canvas& canvas;
+    CursorBox& box;
+    HandBox& hand;
+    CursorFixture()
+        : win(ctx.createWindow({.size{400, 200}})), canvas(win.root().add<wb::Canvas>()),
+          box(place(canvas.add<CursorBox>(), 10, 10, 110, 60)), hand(place(canvas.add<HandBox>(), 200, 10, 300, 60)) {
+        ctx.setPlatform(&plat);
+        ctx.update(0);
+    }
+    ~CursorFixture() { ctx.setPlatform(nullptr); }
+    void ptr(A a, wb::Vec2 p) { pointer(ctx, win, a, p); }
+};
+
+}  // namespace
+
+TEST_CASE("a captured drag keeps the capturer's cursor outside its bounds") {
+    CursorFixture f;
+    f.ptr(A::Move, {250, 30});
+    CHECK(f.plat.cursor == Cursor::Hand);
+    f.ptr(A::Move, {50, 30});
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {250, 30});
+    CHECK_FALSE(has(f.hand, wb::Hovered));  // the hover still only applies to the capturer
+    CHECK_FALSE(has(f.box, wb::Hovered));
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    f.ptr(A::Move, {380, 150});  // over nothing
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    f.ptr(A::Move, {250, 30});
+    f.ptr(A::Up, {250, 30});
+    CHECK(has(f.hand, wb::Hovered));
+    CHECK(f.plat.cursor == Cursor::Hand);
+    // A release inside the capturer keeps its cursor (it is hovered).
+    f.ptr(A::Move, {50, 30});
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Up, {50, 30});
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+}
+
+TEST_CASE("refreshCursor of a capturer applies while the pointer is outside it") {
+    CursorFixture f;
+    f.ptr(A::Move, {50, 30});
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {250, 30});
+    REQUIRE(f.plat.cursor == Cursor::ResizeH);
+    f.box.cur = Cursor::ResizeV;
+    f.box.refresh();
+    CHECK(f.plat.cursor == Cursor::ResizeV);
+    // The hovered widget's refreshCursor does not take the cursor from the capturer.
+    f.ptr(A::Up, {250, 30});
+    REQUIRE(f.plat.cursor == Cursor::Hand);
+    f.box.cur = Cursor::Move;
+    f.box.refresh();  // not hovered, not capturing: nothing
+    CHECK(f.plat.cursor == Cursor::Hand);
+}
+
+TEST_CASE("a dropped capture hands the cursor back to the hover") {
+    CursorFixture f;
+    SUBCASE("hidden while the pointer is outside it") {
+        f.ptr(A::Move, {50, 30});
+        f.ptr(A::Down, {50, 30});
+        f.ptr(A::Move, {250, 30});
+        REQUIRE(f.plat.cursor == Cursor::ResizeH);
+    }
+    SUBCASE("hidden while the pointer is over it") {
+        f.ptr(A::Move, {50, 30});
+        f.ptr(A::Down, {50, 30});
+        f.ptr(A::Move, {60, 30});
+        REQUIRE(has(f.box, wb::Hovered));
+        REQUIRE(f.plat.cursor == Cursor::ResizeH);
+    }
+    f.box.setVisible(false);
+    // Nothing is hovered (the hover only applied to the capturer): Arrow.
+    CHECK_FALSE(has(f.box, wb::Hovered));
+    CHECK_FALSE(has(f.hand, wb::Hovered));
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    // The rest of the gesture is ignored; after it the hover and its cursor follow the pointer.
+    f.ptr(A::Move, {250, 30});
+    f.ptr(A::Up, {250, 30});
+    f.ptr(A::Move, {255, 30});
+    CHECK(f.plat.cursor == Cursor::Hand);
+}
+
+TEST_CASE("a drag session's cursor still wins over the capturer's") {
+    CursorFixture f;
+    f.box.setDragSource([](wb::DragData& d, wb::DragOptions&) {
+        d.setText("text/plain", "x");
+        return true;
+    });
+    f.ptr(A::Move, {50, 30});
+    f.ptr(A::Down, {50, 30});
+    REQUIRE(f.plat.cursor == Cursor::ResizeH);
+    f.ptr(A::Move, {70, 30});  // past the drag threshold: the drag starts
+    REQUIRE(f.ctx.dragActive());
+    CHECK(f.plat.cursor == Cursor::NotAllowed);  // over no target
+    f.box.cur = Cursor::ResizeV;
+    f.box.refresh();
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    f.ptr(A::Move, {250, 30});
+    CHECK(f.plat.cursor == Cursor::NotAllowed);
+    f.ptr(A::Up, {250, 30});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(f.plat.cursor == Cursor::Hand);
 }
