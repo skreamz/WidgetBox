@@ -666,3 +666,118 @@ TEST_CASE("parse of a 5000-panel layout keeps every panel once") {
     CHECK(wb::findDockPanel(m, "p4999")->index == 0);
     CHECK(m.main.children.size() == 50);
 }
+
+TEST_CASE("warnings never crowd out the error that refused a parse") {
+    std::string text = "dock 1\nmain\n  tabs\n    panel a\n";
+    for (int i = 0; i < 120; ++i) text += "gizmo " + std::to_string(i) + "\n";
+    text += "panel stray\n";
+    std::vector<wb::DockParseError> errors;
+    CHECK_FALSE(wb::parseDockLayout(text, &errors).has_value());
+    REQUIRE(errorCount(errors) == 1);
+    CHECK(errors.back().line == 125);
+    CHECK_FALSE(errors.back().warning);
+    CHECK(errors.size() == 101);  // 100 warnings kept, then the error
+}
+
+TEST_CASE("a tiny positive weight round-trips") {
+    DockLayout l = parseOk("dock 1\nmain\n  tabs\n    panel a\n");
+    for (int i = 0; i < 5; ++i)
+        REQUIRE(wb::dockPanelAt(l, "p" + std::to_string(i), stackOf(l, "a"), DockSide::Right, kEnd, 0.95f));
+    const std::string text = wb::serializeDockLayout(l);
+    CHECK(text.find(" 0.0000") == std::string::npos);
+    const DockLayout back = parseOk(text);
+    REQUIRE(back.main.weights.size() == l.main.weights.size());
+    CHECK(back.main.weights[0] == doctest::Approx(0.0001f).epsilon(0.01));
+    CHECK(back.main.weights[0] < 0.001f);
+    // The panes keep their order of size (before the floor, a 0.0000 read back as the mean).
+    for (std::size_t i = 0; i + 1 < back.main.weights.size(); ++i)
+        CHECK(back.main.weights[i] <= back.main.weights[i + 1]);
+    // Rounding to four decimals then renormalising settles after one round.
+    const std::string again = wb::serializeDockLayout(back);
+    CHECK(wb::serializeDockLayout(parseOk(again)) == again);
+}
+
+TEST_CASE("a newer version skips an unknown child kind of a split with its weight") {
+    std::vector<wb::DockParseError> errors;
+    auto l = wb::parseDockLayout("dock 2\nmain\n  split horizontal 0.25 0.5 0.25\n    tabs\n      panel a\n"
+                                 "    grid 3x3\n      cell x\n    tabs\n      panel b\n",
+                                 &errors);
+    REQUIRE(l.has_value());
+    CHECK(errorCount(errors) == 0);
+    REQUIRE(errors.size() == 2);
+    CHECK(errors[1].line == 6);
+    CHECK(errors[1].warning);
+    REQUIRE(l->main.children.size() == 2);
+    CHECK(l->main.weights[0] == doctest::Approx(0.5f));
+    CHECK(l->main.weights[1] == doctest::Approx(0.5f));
+    // Version 1 does not take an unknown line for a child: the count must match the nodes.
+    errors.clear();
+    CHECK_FALSE(wb::parseDockLayout("dock 1\nmain\n  split horizontal 0.25 0.5 0.25\n    tabs\n      panel a\n"
+                                    "    grid 3x3\n    tabs\n      panel b\n",
+                                    &errors)
+                    .has_value());
+    CHECK(errorCount(errors) == 1);
+}
+
+TEST_CASE("a second main is an error even after an empty one") {
+    std::vector<wb::DockParseError> errors;
+    CHECK_FALSE(wb::parseDockLayout("dock 1\nmain\nmain\n  tabs\n    panel a\n", &errors).has_value());
+    REQUIRE(errorCount(errors) == 1);
+    CHECK(errors[0].line == 3);
+}
+
+TEST_CASE("a backslash at the end of an unterminated string reports it unterminated") {
+    std::vector<wb::DockParseError> errors;
+    CHECK_FALSE(wb::parseDockLayout("dock 1\nmain\n  tabs\n    panel \"ab\\\n", &errors).has_value());
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].line == 4);
+    CHECK(errors[0].message == "unterminated string");
+    // Too many digits is an error too.
+    errors.clear();
+    CHECK_FALSE(wb::parseDockLayout("dock 1\nfloat x=123456789012345678901 y=0 w=1 h=1\n  tabs\n    panel a\n",
+                                    &errors)
+                    .has_value());
+    REQUIRE(errorCount(errors) == 1);
+    CHECK(errors[0].line == 2);
+}
+
+TEST_CASE("operations refuse bad sides, bad float docks and too deep float docks, unchanged") {
+    DockLayout l = sample();
+    const std::string before = wb::serializeDockLayout(l);
+    CHECK_FALSE(wb::dockPanelAt(l, "x", stackOf(l, "scene"), static_cast<DockSide>(42)));
+    CHECK_FALSE(wb::dockFloatAt(l, 0, stackOf(l, "scene"), static_cast<DockSide>(-1)));
+    CHECK_FALSE(wb::dockFloatAt(l, 0, l.main.id, DockSide::Center));
+    CHECK_FALSE(wb::dockFloatAt(l, 0, 999999, DockSide::Left));
+    CHECK(wb::serializeDockLayout(l) == before);
+
+    // A `current` that is not among the ids: the first id.
+    REQUIRE(wb::dockPanelsAt(l, std::vector<std::string>{"m", "n"}, stackOf(l, "console"), DockSide::Right, kEnd,
+                             0.5f, "elsewhere"));
+    CHECK(node(l, stackOf(l, "m")).current == "m");
+
+    // Docking a float whose tree would go past the depth limit is refused.
+    DockLayout d;
+    wb::normalizeDock(d);
+    REQUIRE(wb::dockPanelAt(d, "p0", d.main.id, DockSide::Center));
+    for (int i = 1; i < wb::kMaxDockDepth; ++i)
+        REQUIRE(wb::dockPanelAt(d, "p" + std::to_string(i), stackOf(d, "p" + std::to_string(i - 1)),
+                                i % 2 ? DockSide::Right : DockSide::Bottom));
+    REQUIRE(wb::floatDockPanel(d, "f0", {0, 0, 50, 50}));
+    REQUIRE(wb::dockPanelAt(d, "f1", d.floats[0].root.id, DockSide::Bottom));
+    const std::string deep = wb::serializeDockLayout(d);
+    const std::string last = "p" + std::to_string(wb::kMaxDockDepth - 1);
+    const DockSide wrap = wb::kMaxDockDepth % 2 ? DockSide::Right : DockSide::Bottom;
+    CHECK_FALSE(wb::dockFloatAt(d, 0, stackOf(d, last), wrap));
+    CHECK(wb::serializeDockLayout(d) == deep);
+}
+
+TEST_CASE("moving every panel of a split to a side of that split is refused") {
+    DockLayout l = sample();
+    const wb::DockNodeId vertical = l.main.children[1].id;
+    const std::string before = wb::serializeDockLayout(l);
+    const std::vector<std::string> all{"scene", "game", "console"};
+    CHECK_FALSE(wb::dockPanelsAt(l, all, vertical, DockSide::Left));
+    CHECK(wb::serializeDockLayout(l) == before);
+    // Some of them is fine.
+    CHECK(wb::dockPanelsAt(l, std::vector<std::string>{"scene", "game"}, vertical, DockSide::Left));
+}

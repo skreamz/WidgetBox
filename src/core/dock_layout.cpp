@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -31,7 +32,10 @@ namespace {
 using Kind = DockNode::Kind;
 
 constexpr std::size_t kNpos = static_cast<std::size_t>(-1);
+// Diagnostics kept per parse: errors and warnings are capped apart, so warnings never crowd out
+// the error that refused a parse.
 constexpr std::size_t kMaxErrors = 100;
+constexpr std::size_t kMaxWarnings = 100;
 // Written numbers are clamped so that they always read back (decimalToFloat takes 17 digits).
 constexpr double kMaxWritten = 1e9;
 
@@ -69,7 +73,9 @@ void appendInt(std::string& out, double v) {
 
 // Four decimals: 0.33333 is "0.3333".
 void appendWeight(std::string& out, float w) {
-    const std::int64_t s = roundClamped(static_cast<double>(w) * 10000.0, kMaxWritten * 10000.0);
+    std::int64_t s = roundClamped(static_cast<double>(w) * 10000.0, kMaxWritten * 10000.0);
+    // A positive weight never reads back as 0 (which the parser would repair to the mean).
+    if (s == 0 && std::isfinite(w) && w > 0) s = 1;
     const auto u = static_cast<std::uint64_t>(s < 0 ? -s : s);
     if (s < 0) out += '-';
     appendUnsigned(out, u / 10000);
@@ -158,7 +164,8 @@ std::string readQuoted(std::string_view s, std::size_t& i, std::string& value) {
             return {};
         }
         if (c == '\\') {
-            const char e = i + 1 < s.size() ? s[i + 1] : '\0';
+            if (i + 1 >= s.size()) return "unterminated string";
+            const char e = s[i + 1];
             if (e == '"' || e == '\\')
                 value += e;
             else if (e == 'n')
@@ -268,6 +275,9 @@ private:
     std::size_t i_ = 0;
     std::vector<DockParseError> errors_;
     bool failed_ = false;
+    std::size_t hardErrors_ = 0, warnings_ = 0;
+    bool newer_ = false;  // a version above 1: unknown child kinds of a split are skipped with their weight
+    bool sawMain_ = false;
     std::optional<DockNode> main_;
     std::vector<DockFloatState> floats_;
     std::vector<std::string> closed_;
@@ -275,7 +285,10 @@ private:
     std::map<std::string, std::string> state_;
 
     void add(int line, std::string message, bool warning) {
-        if (errors_.size() < kMaxErrors) errors_.push_back({line, std::move(message), warning});
+        std::size_t& count = warning ? warnings_ : hardErrors_;
+        if (count >= (warning ? kMaxWarnings : kMaxErrors)) return;
+        ++count;
+        errors_.push_back({line, std::move(message), warning});
     }
     void error(int line, std::string message) {
         failed_ = true;
@@ -406,10 +419,12 @@ private:
                 parseVersion(l);
                 noBlock(0);
             } else if (kw == "main") {
-                if (main_) error(l.no, "a second 'main'");
+                if (sawMain_) error(l.no, "a second 'main'");
+                const bool firstMain = !sawMain_;
+                sawMain_ = true;
                 for (const Tok* t : args(l)) warnExtra(l, *t);
                 auto root = parseArea(l);
-                if (!main_) main_ = std::move(root);
+                if (firstMain) main_ = std::move(root);
             } else if (kw == "float") {
                 parseFloat(l);
             } else if (kw == "closed") {
@@ -456,6 +471,7 @@ private:
         if (v.empty()) {
             error(l.no, "bad version 0");
         } else if (v != "1") {
+            newer_ = true;
             warn(l.no, "layout version " + std::string(v.substr(0, 20)) +
                            " is newer than 1: what this version does not know is skipped");
         }
@@ -566,15 +582,27 @@ private:
             }
             n.weights.push_back(*w);
         }
-        std::size_t nodeLines = 0;
+        // One weight slot per child line: node lines, and under a newer version unknown keywords
+        // too (a child kind this version does not know, skipped with its weight).
+        std::size_t slots = 0;
+        std::vector<std::size_t> kept;  // the slot of each child in n.children
         children(l.level, [&](const Line& c) {
-            if (isNodeKeyword(keyword(c))) ++nodeLines;
-            if (auto child = parseNode(c)) n.children.push_back(std::move(*child));
+            const std::string_view kw = keyword(c);
+            const bool slot = isNodeKeyword(kw) || (newer_ && !kw.empty() && kw != "panel" && !isTopKeyword(kw));
+            if (slot) ++slots;
+            if (auto child = parseNode(c)) {
+                n.children.push_back(std::move(*child));
+                kept.push_back(slots - 1);
+            }
         });
         const std::size_t given = a.empty() ? 0 : a.size() - 1;
-        if (headOk && given != nodeLines)
-            error(l.no, std::to_string(given) + " weights for " + std::to_string(nodeLines) + " children");
-        if (!headOk) return std::nullopt;
+        if (headOk && given != slots)
+            error(l.no, std::to_string(given) + " weights for " + std::to_string(slots) + " children");
+        if (!headOk || given != slots) return std::nullopt;
+        std::vector<float> weights;
+        weights.reserve(kept.size());
+        for (std::size_t k : kept) weights.push_back(n.weights[k]);
+        n.weights = std::move(weights);
         return n;
     }
 
@@ -716,13 +744,17 @@ int maxDepth(const DockNode& n) {
 
 // ---- Operations.
 
-struct Found {
-    DockNode* node = nullptr;
-    DockNode* parent = nullptr;
+// A node, its parent split and its index there; Node is DockNode or const DockNode.
+template <class Node>
+struct FoundIn {
+    Node* node = nullptr;
+    Node* parent = nullptr;
     std::size_t index = 0;
 };
+using Found = FoundIn<DockNode>;
 
-bool findIn(DockNode& n, DockNodeId id, DockNode* parent, std::size_t index, Found& f) {
+template <class Node>
+bool findIn(Node& n, DockNodeId id, Node* parent, std::size_t index, FoundIn<Node>& f) {
     if (n.id == id) {
         f = {&n, parent, index};
         return true;
@@ -732,12 +764,28 @@ bool findIn(DockNode& n, DockNodeId id, DockNode* parent, std::size_t index, Fou
     return false;
 }
 
-Found locate(DockLayout& l, DockNodeId id) {
-    Found f;
-    if (findIn(l.main, id, nullptr, 0, f)) return f;
+template <class Layout, class Node = std::conditional_t<std::is_const_v<Layout>, const DockNode, DockNode>>
+FoundIn<Node> locate(Layout& l, DockNodeId id) {
+    FoundIn<Node> f;
+    if (findIn<Node>(l.main, id, nullptr, 0, f)) return f;
     for (auto& fl : l.floats)
-        if (findIn(fl.root, id, nullptr, 0, f)) return f;
+        if (findIn<Node>(fl.root, id, nullptr, 0, f)) return f;
     return {};
+}
+
+// Whether the subtree holds a panel and every one of its panels is in `ids`.
+template <class Set>
+bool onlyMoved(const DockNode& n, const Set& ids, bool& any) {
+    if (n.kind == Kind::Tabs) {
+        for (const auto& p : n.panels) {
+            if (!ids.count(p)) return false;
+            any = true;
+        }
+        return true;
+    }
+    for (const auto& c : n.children)
+        if (!onlyMoved(c, ids, any)) return false;
+    return true;
 }
 
 using IdSet = std::unordered_set<std::string_view>;
@@ -889,7 +937,7 @@ void normalizeDock(DockLayout& l) {
 }
 
 const DockNode* findDockNode(const DockLayout& l, DockNodeId id) {
-    return locate(const_cast<DockLayout&>(l), id).node;
+    return locate(l, id).node;
 }
 
 std::optional<DockLocation> findDockPanel(const DockLayout& l, std::string_view id) {
@@ -926,11 +974,10 @@ bool dockPanelsAt(DockLayout& layout, std::span<const std::string> ids, DockNode
         Found t = locate(layout, target);
         if (!t.node) return false;
         if (side == DockSide::Center && t.node->kind != Kind::Tabs) return false;
-        // Its own stack: every panel of the target is being moved.
-        if (t.node->kind == Kind::Tabs && !t.node->panels.empty() &&
-            std::all_of(t.node->panels.begin(), t.node->panels.end(),
-                        [&](const std::string& p) { return set.count(p) != 0; }))
-            return false;
+        // Its own stack, or a split all of whose panels move: every panel of the target is being
+        // moved, so the target would vanish.
+        bool any = false;
+        if (onlyMoved(*t.node, set, any) && any) return false;
     }
     DockLayout work = layout;
     std::size_t adjusted = kNpos;
@@ -978,7 +1025,7 @@ bool dockFloatAt(DockLayout& layout, std::size_t floatIndex, DockNodeId target, 
     if (floatIndex >= layout.floats.size() || !validSide(side) || target == 0) return false;
     {
         Found inside;
-        if (findIn(layout.floats[floatIndex].root, target, nullptr, 0, inside)) return false;
+        if (findIn<DockNode>(layout.floats[floatIndex].root, target, nullptr, 0, inside)) return false;
     }
     DockLayout work = layout;
     DockNode tree = std::move(work.floats[floatIndex].root);

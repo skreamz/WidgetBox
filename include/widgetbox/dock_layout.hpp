@@ -95,11 +95,14 @@ std::string serializeDockLayout(const DockLayout& layout);
 // Parses serializeDockLayout's format. `#` comments (a line or the rest of one, outside quotes)
 // and blank lines are ignored, a UTF-8 BOM and CR before LF are accepted. Unknown keys
 // (key=value) and extra words are ignored; an unknown keyword skips its line and the lines
-// indented below it with a warning; a version above 1 parses with a warning. Errors (no leading
+// indented below it with a warning; a version above 1 parses with a warning (and there a child
+// line of a split with an unknown keyword is a child kind this version does not know: skipped
+// with its weight, with a warning). Errors (no leading
 // `dock` line, bad indentation, a bad or missing number, a weight count that differs from the
 // children, nesting deeper than kMaxDockDepth, a known keyword out of place such as a `panel`
 // outside `tabs`, a bad quoted string) make it return nullopt. Every diagnostic is appended to
-// `errors` (at most 100 per parse) with its line. The result has fresh node ids and is
+// `errors` with its line (at most 100 errors and 100 warnings per parse, capped apart, so a
+// refused parse always reports an error). The result has fresh node ids and is
 // normalised.
 std::optional<DockLayout> parseDockLayout(std::string_view text, std::vector<DockParseError>* errors = nullptr);
 
@@ -142,7 +145,7 @@ bool removeDockPanel(DockLayout& layout, std::string_view id);
 // stack getting `fraction`. `fraction` is clamped to [0.05, 0.95] (NaN: 0.5). The panels are
 // first taken out of wherever they are (trees or `closed`); an id not yet in the layout is
 // added. Refused: no ids, an empty or repeated id, an unknown target, Center on a split, a target
-// stack holding only moved panels (its own stack), a result deeper than kMaxDockDepth.
+// (stack or split) holding only moved panels (its own stack), a result deeper than kMaxDockDepth.
 bool dockPanelsAt(DockLayout& layout, std::span<const std::string> ids, DockNodeId target, DockSide side,
                   std::size_t tabIndex = static_cast<std::size_t>(-1), float fraction = 0.5f,
                   std::string_view current = {});
