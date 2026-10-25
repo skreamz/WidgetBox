@@ -183,7 +183,8 @@ int main() try {
     gameView.layout().stretch = 1;
     gameView.add<wb::Label>("Game view");
 
-    wb::DockPanel& hierarchy = space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
+    wb::DockPanel& hierarchy =
+        space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
     hierarchy.layout().minSize.w = 120;
     auto store = std::make_shared<wb::TreeStore>();
     const wb::ItemKey sceneRoot = store->add(wb::kRootItem, "SampleScene");
@@ -197,7 +198,8 @@ int main() try {
     tree.layout().stretch = 1;
     tree.expand(sceneRoot);
 
-    wb::DockPanel& inspector = space.addPanel("inspector", "Inspector", {"", wb::DockSide::Right, 0.25f});
+    wb::DockPanel& inspector =
+        space.addPanel("inspector", "Inspector", {"", wb::DockSide::Right, 0.25f});
     inspector.layout().minSize.w = 140;
     auto& inspectorBody = inspector.add<wb::Column>();
     inspectorBody.setSpacing(6).setPadding({6, 6, 6, 6});
@@ -207,10 +209,12 @@ int main() try {
     auto& layoutInfo = inspectorBody.add<wb::Label>("");
     layoutInfo.setWrap(true);
 
-    wb::DockPanel& project = space.addPanel("project", "Project", {"scene", wb::DockSide::Bottom, 0.3f});
+    wb::DockPanel& project =
+        space.addPanel("project", "Project", {"scene", wb::DockSide::Bottom, 0.3f});
     project.add<wb::Label>("Assets");
 
-    wb::DockPanel& console = space.addPanel("console", "Console", {"project", wb::DockSide::Center});
+    wb::DockPanel& console =
+        space.addPanel("console", "Console", {"project", wb::DockSide::Center});
     auto& log = console.add<wb::Label>("Ready");
     log.setWrap(true);
     scene.activate();
@@ -253,8 +257,10 @@ int main() try {
     }
     space.onLayoutChanged([&] {
         syncWindowMenu();
-        layoutInfo.setText("Layout: " + std::to_string(space.frames().size()) + " floating frame(s)" +
-                           (space.maximized() ? ", " + space.maximized()->title() + " maximised" : ""));
+        const wb::DockPanel* m = space.maximized();
+        const std::string max = m ? ", " + m->title() + " maximised" : "";
+        layoutInfo.setText("Layout: " + std::to_string(space.frames().size()) +
+                           " floating frame(s)" + max);
     });
 
     // Layouts: the starting one (Reset), and the saved text (a file, or in memory for the smoke
@@ -285,10 +291,12 @@ int main() try {
         if (space.restoreLayout(*text, &errors)) {
             say("Layout loaded");
         } else {
-            const std::string first = errors.empty() ? std::string("unreadable")
-                                                     : "line " + std::to_string(errors.front().line) + ": " +
-                                                           errors.front().message;
-            wb::notify(win, "The saved layout was refused (" + first + ").", {.kind = wb::ToastKind::Error});
+            const std::string first =
+                errors.empty() ? std::string("unreadable")
+                               : "line " + std::to_string(errors.front().line) + ": " +
+                                     errors.front().message;
+            wb::notify(win, "The saved layout was refused (" + first + ").",
+                       {.kind = wb::ToastKind::Error});
         }
     });
     resetLayoutCmd.onTriggered([&] {
@@ -349,6 +357,12 @@ int main() try {
     // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; the
     // toolbar's overflow menu from the keyboard. Last Quit (the confirmation dialog stays open
     // for the frames). A failed check returns 1.
+    //
+    // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
+    // Command::trigger() rather than menu input: a menu item and its command share one path, and
+    // the menu wiring is covered by Alt+V and the context menu above. The pointer positions
+    // assume the default 1100 x 720 window and the editor density; each step's failure message
+    // names it.
     if (smoke) {
         bool ok = true;
         auto check = [&ok](bool pass, const char* what) {
@@ -359,7 +373,8 @@ int main() try {
         // counts as a single click unless `clicks` says otherwise (the queued events share one
         // instant, so the window would count nearby presses as double clicks).
         auto pointer = [&](wb::PointerAction a, wb::Vec2 p, int button, int clicks = 0) {
-            wb::PointerEvent e{a, wb::PointerType::Mouse, {p.x * ctx.userScale(), p.y * ctx.userScale()}, button};
+            const float z = ctx.userScale();
+            wb::PointerEvent e{a, wb::PointerType::Mouse, {p.x * z, p.y * z}, button};
             e.clicks = a == wb::PointerAction::Down ? (clicks > 0 ? clicks : 1) : 0;
             ctx.queueEvent(win.id(), e);
             ctx.update(0);
@@ -375,7 +390,9 @@ int main() try {
         };
         auto centre = [](wb::Rect b) { return wb::Vec2{b.x + b.w / 2, b.y + b.h / 2}; };
         auto centreOf = [&centre](const wb::Widget& w) { return centre(w.bounds()); };
-        auto stackOf = [](const wb::DockPanel& p) { return dynamic_cast<wb::DockStack*>(p.parent()); };
+        auto stackOf = [](const wb::DockPanel& p) {
+            return dynamic_cast<wb::DockStack*>(p.parent());
+        };
         // A stack's content: its bounds below its tab bar.
         auto content = [](const wb::DockStack& s) {
             const wb::Rect b = s.bounds();
@@ -403,6 +420,18 @@ int main() try {
             pointer(wb::PointerAction::Move, p, 0);
             pointer(wb::PointerAction::Up, p, 0);
         };
+        // Double-clicks p's tab: two presses, the second counted as a double click.
+        auto doubleClickTab = [&](const wb::DockPanel& p) {
+            wb::DockStack* s = stackOf(p);
+            if (!s) return false;
+            const wb::Vec2 tab = centre(s->bar().tabRect(s->indexOfPage(p)));
+            pointer(wb::PointerAction::Down, tab, 0, 1);
+            pointer(wb::PointerAction::Up, tab, 0);
+            pointer(wb::PointerAction::Down, tab, 0, 2);
+            pointer(wb::PointerAction::Up, tab, 0);
+            ctx.update(0);
+            return true;
+        };
         ctx.update(0);
 
         // Alt+V with the text field focused opens View from the keyboard (mnemonics are off in
@@ -412,9 +441,11 @@ int main() try {
         if (ctx.appleModifiers())
             check(!viewMenu.isOpen(), "Alt+V opened the View menu in Apple modifier mode");
         else
-            check(viewMenu.isOpen(), "Alt+V with the text field focused did not open the View menu");
+            check(viewMenu.isOpen(),
+                  "Alt+V with the text field focused did not open the View menu");
         sendKey(wb::Key::Escape, {});
-        check(!viewMenu.isOpen() && field.hasFocus(), "Escape did not close View back to the field");
+        check(!viewMenu.isOpen() && field.hasFocus(),
+              "Escape did not close View back to the field");
 
         // A right press on the field opens its context menu.
         press(centreOf(field), 2);
@@ -424,7 +455,8 @@ int main() try {
 
         // Dragging the dock splitter handle right of the Hierarchy 40 to the right widens it,
         // and the layout's weights follow.
-        if (wb::DockStack* hs = stackOf(hierarchy); hs && dynamic_cast<wb::Splitter*>(hs->parent())) {
+        if (wb::DockStack* hs = stackOf(hierarchy);
+            hs && dynamic_cast<wb::Splitter*>(hs->parent())) {
             auto& split = static_cast<wb::Splitter&>(*hs->parent());
             const std::string weightsBefore = space.saveLayout();
             const wb::Rect hb = hs->bounds();
@@ -434,8 +466,10 @@ int main() try {
             pointer(wb::PointerAction::Move, {handle.x + 40, handle.y}, 0);
             pointer(wb::PointerAction::Up, {handle.x + 40, handle.y}, 0);
             ctx.update(0);
-            check(hs->bounds().w > before + 30, "dragging the dock splitter handle did not resize the panes");
-            check(space.saveLayout() != weightsBefore, "dragging the dock splitter handle did not change the weights");
+            check(hs->bounds().w > before + 30,
+                  "dragging the dock splitter handle did not resize the panes");
+            check(space.saveLayout() != weightsBefore,
+                  "dragging the dock splitter handle did not change the weights");
         } else {
             check(false, "the Hierarchy is not in a dock splitter");
         }
@@ -444,13 +478,16 @@ int main() try {
         newCmd.trigger();
         newCmd.trigger();
         undoCmd.trigger();
-        check(objects.size() == 1 && store->childCount(sceneRoot) == 4, "Undo did not remove the second object");
+        check(objects.size() == 1 && store->childCount(sceneRoot) == 4,
+              "Undo did not remove the second object");
         redoCmd.trigger();
-        check(objects.size() == 2 && undoCmd.enabled() && !redoCmd.enabled(), "Redo did not restore the object");
+        check(objects.size() == 2 && undoCmd.enabled() && !redoCmd.enabled(),
+              "Redo did not restore the object");
 
         // A click on the Save tool button saves (a toast) and marks the history clean.
         ctx.update(0);
-        check(!saveButton.visibleBounds().empty(), "the Save tool button does not fit its narrow panel");
+        check(!saveButton.visibleBounds().empty(),
+              "the Save tool button does not fit its narrow panel");
         press(centreOf(saveButton), 0);
         check(history.isClean(), "clicking the Save tool button did not save");
 
@@ -499,7 +536,8 @@ int main() try {
         if (startTabDrag(game)) {
             dropAt(centreOf(bar));
             ctx.update(0);
-            check(game.isFloating() && space.frames().size() == 1, "dropping Game over the menu bar did not float it");
+            check(game.isFloating() && space.frames().size() == 1,
+                  "dropping Game over the menu bar did not float it");
         } else {
             check(false, "dragging Game's tab did not start a dock drag");
         }
@@ -516,7 +554,8 @@ int main() try {
             pointer(wb::PointerAction::Up, {grab.x + 80, grab.y + 200}, 0);
             ctx.update(0);
             const wb::Rect after = frame.frameRect();
-            check(space.frames().size() == 1 && after.x == before.x + 80 && after.y == before.y + 200,
+            check(space.frames().size() == 1 && after.x == before.x + 80 &&
+                      after.y == before.y + 200,
                   "dragging the frame's strip did not move it");
         }
         ctx.update(0);
@@ -524,7 +563,8 @@ int main() try {
         // Game's tab back onto the Scene stack's bar: docked there, the frame gone.
         if (wb::DockStack* ss = stackOf(scene); ss && game.isFloating() && startTabDrag(game)) {
             const wb::Vec2 target = stripSpot(*ss);
-            const wb::Rect fr = space.frames().empty() ? wb::Rect{} : space.frames().front()->frameRect();
+            const wb::Rect fr =
+                space.frames().empty() ? wb::Rect{} : space.frames().front()->frameRect();
             check(!fr.contains(target), "the frame covers the Scene stack's tab bar");
             dropAt(target);
             ctx.update(0);
@@ -536,25 +576,12 @@ int main() try {
         ctx.update(0);
 
         // A double click on a tab maximises its panel; another restores the layout.
-        if (wb::DockStack* ss = stackOf(scene)) {
-            const wb::Vec2 tab = centre(ss->bar().tabRect(ss->indexOfPage(scene)));
-            pointer(wb::PointerAction::Down, tab, 0, 1);
-            pointer(wb::PointerAction::Up, tab, 0);
-            pointer(wb::PointerAction::Down, tab, 0, 2);
-            pointer(wb::PointerAction::Up, tab, 0);
-            ctx.update(0);
-            check(space.maximized() == &scene && !stackOf(hierarchy), "a double click on the Scene tab did not maximise it");
-        }
-        if (wb::DockStack* ss = stackOf(scene)) {
-            const wb::Vec2 tab = centre(ss->bar().tabRect(ss->indexOfPage(scene)));
-            pointer(wb::PointerAction::Down, tab, 0, 1);
-            pointer(wb::PointerAction::Up, tab, 0);
-            pointer(wb::PointerAction::Down, tab, 0, 2);
-            pointer(wb::PointerAction::Up, tab, 0);
-            ctx.update(0);
+        if (doubleClickTab(scene))
+            check(space.maximized() == &scene && !stackOf(hierarchy),
+                  "a double click on the Scene tab did not maximise it");
+        if (doubleClickTab(scene))
             check(space.maximized() == nullptr && stackOf(hierarchy) != nullptr,
                   "a second double click on the Scene tab did not restore the layout");
-        }
         ctx.update(0);
 
         // Escape in the middle of a drag of the current Scene tab (a press on another tab would
@@ -583,7 +610,8 @@ int main() try {
             hc->trigger();
             ctx.update(0);
             check(hierarchy.isOpen() && hc->checked(), "Window > Hierarchy did not show it again");
-            check(!reg.find("window.scene")->enabled(), "Window > Scene is enabled although Scene cannot close");
+            check(!reg.find("window.scene")->enabled(),
+                  "Window > Scene is enabled although Scene cannot close");
         } else {
             check(false, "the Window menu's commands are missing");
         }
@@ -597,7 +625,8 @@ int main() try {
               "Reset Layout did not restore the starting layout");
         loadLayoutCmd.trigger();
         ctx.update(0);
-        check(!saved.empty() && space.saveLayout() == saved, "Load Layout did not restore the saved layout");
+        check(!saved.empty() && space.saveLayout() == saved,
+              "Load Layout did not restore the saved layout");
 
         // The toolbar's overflow menu from the keyboard: focus its button, Enter opens the
         // menu on its first item (Undo), Enter triggers it.
@@ -613,7 +642,8 @@ int main() try {
             wb::Menu* menu = toolbar.overflowMenu();
             check(menu && menu->isOpen(), "Enter on the overflow button did not open its menu");
             sendKey(wb::Key::Enter, {});
-            check(undone == 1 && !(menu && menu->isOpen()), "Enter in the overflow menu did not trigger Undo");
+            check(undone == 1 && !(menu && menu->isOpen()),
+                  "Enter in the overflow menu did not trigger Undo");
         }
 
         quitCmd.trigger();
@@ -622,6 +652,7 @@ int main() try {
 
     return app.run();
 } catch (const std::exception& e) {
-    std::fprintf(stderr, "editor_shell: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
+    std::fprintf(stderr, "editor_shell: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",
+                 e.what());
     return 1;
 }

@@ -233,6 +233,7 @@ Release notes (source changes for code written against Layer 2b-2):
 - `Role` gained six roles: `TabBar`, `TabView`, `DockArea`, `DockStack`, `DockPanel` and `DockFrame` (appended); exhaustive switches on `Role` must handle them.
 - `Widget::childDetached(Widget& child)` is a new protected virtual, called on the old parent after a child left it by `moveTo` or removal (no user code); `Widget::focusOnPress()` lets a focusable widget keep focus where it is on a press.
 - The capturing widget owns the cursor while a mouse or pen press is captured; before, the hovered widget's cursor showed. A widget whose cursor depends on the pointer calls `refreshCursor()`, which now applies to the capturer even when it is not hovered.
+- Any `Menu` opened from a pointer Down handler now takes that press (press-drag-release), not only menu bar titles and context menus. The pressed widget then gets `PointerAction::Cancel` instead of its Up and click, so a widget that opens a Menu on Down and expected its own click afterwards must act on the Down (or open the menu on the click).
 
 ## Theming
 

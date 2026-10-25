@@ -313,7 +313,7 @@ Accepted limits after the final review:
 
 Accepted behaviours (documented, not defects), from Task 3 (press-drag-release, toolbar overflow):
 - The `kDragThreshold` rule (a release activates only after the pointer moved more than 4 units since the press) applies to every press handed to a Menu, MenuBar titles included, not only to context menus as Decisions state. With the built-in metrics a title is always more than 4 units from any item; a theme with no menu gap or padding and a press at a title's bottom edge may need a slightly longer move.
-- The handover is generic: any Menu opened from a pointer Down handler (not only MenuBar titles and context menus) takes the press. The pressed widget then gets `PointerAction::Cancel` instead of the Up and its click, so a host widget that opens a Menu on Down and expects its own click no longer gets it. Release-notes item.
+- The handover is generic: any Menu opened from a pointer Down handler (not only MenuBar titles and context menus) takes the press. The pressed widget then gets `PointerAction::Cancel` instead of the Up and its click, so a host widget that opens a Menu on Down and expects its own click no longer gets it. Release-notes item. → in the README's 2c-1 release notes (final-review wave, M4)
 - `Toolbar::overflowItems()` entries may be stale between an item's removal and the next layout.
 
 Accepted residuals from the 2c-1 per-task reviews:
