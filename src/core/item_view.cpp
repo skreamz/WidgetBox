@@ -549,7 +549,7 @@ ViewItem& ItemView::createItem() {
     ViewItem& it = add<ViewItem>(ViewItem::Passkey{}, itemType_);
     it.view_ = this;
     pool_.push_back(&it);
-    if (!focusWithin_) it.setTag(std::string(kInactive));
+    if (!rowsActive()) it.setTag(std::string(kInactive));
     if (delegate_.create) {
         Widget& c = delegate_.create(it);  // user code
         if (c.parent() != &it)
@@ -1203,7 +1203,8 @@ void ItemView::focusWithinChanged(bool inside) {
     ScrollArea::focusWithinChanged(inside);
     focusWithin_ = inside;
     try {
-        for (ViewItem* it : pool_) it->setTag(inside ? std::string() : std::string(kInactive));
+        const bool active = rowsActive();
+        for (ViewItem* it : pool_) it->setTag(active ? std::string() : std::string(kInactive));
     } catch (...) {
         // Out of memory while restyling: cosmetic, and this hook must not throw.
     }
@@ -1270,7 +1271,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         pending_.reset();
         dragPress_.reset();
         const std::uint64_t gen = gen_;
-        if (!hasFocus()) {
+        if (!hasFocus() && focusOnPress()) {
             focus();  // user code: focused and blurred handlers
             // A handler that changed the rows makes the hit row stale: the press selects nothing.
             if (gone(win) || gen != gen_) return true;
@@ -1324,7 +1325,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             // A tap focuses the view as a click does (no ring: pointer focus hides it), so the
             // selection it makes looks active.
             const std::uint64_t gen = gen_;
-            if (!hasFocus()) {
+            if (!hasFocus() && focusOnPress()) {
                 focus();  // user code
                 if (gone(win) || gen != gen_) return true;
             }
@@ -1371,7 +1372,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
                     const std::uint64_t gen = gen_;
                     if (mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index))) {
                         // The long-pressed row becomes the selection, as a tap would make it.
-                        if (!hasFocus()) {
+                        if (!hasFocus() && focusOnPress()) {
                             focus();  // user code
                             if (gone(win) || gen != gen_) return true;
                         }

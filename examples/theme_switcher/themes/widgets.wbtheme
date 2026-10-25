@@ -102,9 +102,21 @@ NumberField:focus { border-color: $primary }
 NumberField:disabled { color: $text-muted }
 NumberField::selection { background: alpha($primary, 40%) }
 NumberField::placeholder { color: $text-muted }
+ComboBox {
+  background: $background; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $control-pad-y $item-pad-x; transition: $transition;
+}
+ComboBox:hover { border-color: $text-muted }
+ComboBox:focus { border-color: $primary }
+ComboBox:disabled { color: $text-muted }
+ComboBox::selection { background: alpha($primary, 40%) }
+ComboBox::placeholder { color: $text-muted }
 // The prefix label, 6 from the value, and the value's fraction under the text.
 NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
 NumberField::fill { background: alpha($primary, 20%) }
+// ComboBox's arrow, and its list on the popup's card (the popup draws the background).
+ComboBox::arrow { color: $text-muted }
+ComboList { background: transparent }
 
 // Button's base look, with room on the right for the arrow.
 Dropdown {

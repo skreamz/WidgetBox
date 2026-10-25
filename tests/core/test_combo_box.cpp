@@ -1,0 +1,525 @@
+// ComboBox: an editable TextField with a filtered list that never takes focus.
+#include <doctest/doctest.h>
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/combo_box.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
+#include "widgetbox/popup.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using wb::ComboBox;
+using wb::ComboFilter;
+using wb::Key;
+using wb::PointerAction;
+using wb::PointerType;
+
+const std::vector<std::string> kItems{"Default", "Enemy", "Player", "UI", "Water"};
+
+// A container that records the keys bubbling to it and consumes none.
+struct KeySink : wb::Column {
+    std::vector<Key> keys;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down) keys.push_back(k->key);
+        return false;
+    }
+};
+
+std::vector<wb::Popup*> popups(wb::Window& w) {
+    std::vector<wb::Popup*> out;
+    for (auto& c : w.overlay().children())
+        if (auto* p = dynamic_cast<wb::Popup*>(c.get())) out.push_back(p);
+    return out;
+}
+
+bool anyPopupOpen(wb::Window& w) {
+    for (wb::Popup* p : popups(w))
+        if (p->isOpen()) return true;
+    return false;
+}
+
+// The list inside the window's (single) ComboBox popup, or null.
+wb::ListView* listOf(wb::Window& w) {
+    for (wb::Popup* p : popups(w))
+        for (auto& c : p->children())
+            if (auto* l = dynamic_cast<wb::ListView*>(c.get())) return l;
+    return nullptr;
+}
+
+bool checked(const wb::Widget& w) { return (w.state() & wb::Checked) != 0; }
+
+// A ComboBox above a Button, in a key-recording Column at the window's top-left.
+struct Fixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win;
+    KeySink& col;
+    ComboBox& cb;
+    wb::Button& other;
+    std::vector<std::string> log;  // "chosen:<i>" and "commit:<text>", in order
+    int blurs = 0;
+
+    explicit Fixture(std::vector<std::string> items = kItems, wb::Size size = {300, 400})
+        : win(ctx.createWindow({.size = size})),
+          col(win.root().add<KeySink>()),
+          cb(col.add<ComboBox>(std::move(items))),
+          other(col.add<wb::Button>("other")) {
+        ctx.setPlatform(&platform);
+        cb.layout().crossAlign = wb::Align::Start;
+        other.layout().crossAlign = wb::Align::Start;
+        cb.onItemChosen([this](int i) { log.push_back("chosen:" + std::to_string(i)); })
+            .onCommit([this](const std::string& s) { log.push_back("commit:" + s); });
+        cb.blurred.connect([this] { ++blurs; });
+        ctx.update(0);
+    }
+    void focusField() {
+        cb.focus();
+        ctx.update(0);
+        REQUIRE(cb.hasFocus());
+    }
+    void key(Key k, wb::Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, m});
+        ctx.update(0);
+    }
+    void type(std::string s) {
+        ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(s)});
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, wb::Vec2 p, PointerType t = PointerType::Mouse, std::uint64_t id = 0) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, t, p, 0, id});
+        ctx.update(0);
+    }
+    void click(wb::Vec2 p) {
+        ptr(PointerAction::Down, p);
+        ptr(PointerAction::Up, p);
+        ctx.update(1);  // past the double-click interval
+    }
+    // The middle of the arrow, inside the field's right padding and reserved inset.
+    wb::Vec2 arrowPoint() const {
+        const wb::Rect b = cb.bounds();
+        return {b.x + b.w - cb.style().padding.right - ComboBox::kArrowWidth * 0.5f, b.center().y};
+    }
+    wb::Vec2 rowPoint(std::size_t row) {
+        wb::ListView* l = listOf(win);
+        REQUIRE(l);
+        const wb::Rect r = l->itemRect(row);
+        return {r.x + 10, r.y + r.h * 0.5f};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a ComboBox is a TextField with Role::Dropdown, an arrow part and TextField's look") {
+    Fixture f;
+    CHECK(f.cb.typeName() == "ComboBox");
+    CHECK(f.cb.role() == wb::Role::Dropdown);
+    CHECK(f.cb.items() == kItems);
+    CHECK(f.cb.filter() == ComboFilter::Contains);
+    CHECK(f.cb.customTextAllowed());
+    CHECK(f.cb.currentIndex() == -1);
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.cb.shownItems().empty());
+    CHECK_FALSE(f.cb.highlighted());
+    CHECK(popups(f.win).empty());  // the list is created on the first open
+    const wb::Theme& th = f.ctx.theme();
+    CHECK(f.cb.style().background == th.resolve("TextField", "", 0).background);
+    CHECK(f.cb.style().padding == th.resolve("TextField", "", 0).padding);
+    CHECK(th.resolve("ComboBox", "", 0, "arrow").foreground == th.tokens().palette.textMuted);
+    CHECK(th.resolve("ComboBox", "", wb::Focused).border == th.resolve("TextField", "", wb::Focused).border);
+    CHECK(th.resolve("ComboList", "", 0).background == wb::Color{0, 0, 0, 0});
+    // The arrow's room: 24 more than a TextField.
+    auto& plain = f.col.add<wb::TextField>();
+    plain.layout().crossAlign = wb::Align::Start;
+    f.ctx.update(0);
+    CHECK(f.cb.bounds().w == doctest::Approx(plain.bounds().w + 24));
+}
+
+TEST_CASE("typing filters the list by substring and Down highlights the first match") {
+    Fixture f;
+    f.focusField();
+    f.type("e");
+    REQUIRE(f.cb.isOpen());
+    CHECK_FALSE(f.cb.highlighted());
+    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 4});  // ASCII case-insensitive: "Enemy"
+    wb::ListView* l = listOf(f.win);
+    REQUIRE(l);
+    CHECK(l->typeName() == "ComboList");
+    CHECK(l->count() == 4);
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == 0);
+    CHECK(f.cb.hasFocus());
+    REQUIRE(l->itemAt(0));
+    CHECK(l->itemAt(0)->typeName() == "ListRow");
+    CHECK(checked(*l->itemAt(0)));
+    CHECK(l->itemAt(0)->tag().empty());  // never the inactive look
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == 1);
+    f.key(Key::Down);
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == 4);  // the fourth row is Water
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == 4);  // clamped
+    f.key(Key::Up);
+    CHECK(f.cb.highlighted() == 2);
+    // Typing again refilters and highlights nothing.
+    f.type("m");
+    CHECK(f.cb.text() == "em");
+    CHECK(f.cb.shownItems() == std::vector<int>{1});
+    CHECK_FALSE(f.cb.highlighted());
+    // No match closes the list.
+    f.type("q");
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("Prefix filters by the start of each item") {
+    Fixture f;
+    f.cb.setFilter(ComboFilter::Prefix);
+    CHECK(f.cb.filter() == ComboFilter::Prefix);
+    f.focusField();
+    f.type("e");
+    REQUIRE(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{1});
+    f.key(Key::Backspace);
+    f.type("u");
+    CHECK(f.cb.shownItems() == std::vector<int>{3});
+    f.type("x");
+    CHECK_FALSE(f.cb.isOpen());
+    // ShowAll shows every item whatever the text.
+    f.cb.setFilter(ComboFilter::ShowAll);
+    f.type("y");
+    REQUIRE(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 3, 4});
+}
+
+TEST_CASE("Enter chooses the highlighted item") {
+    Fixture f;
+    f.focusField();
+    f.type("en");
+    REQUIRE(f.cb.isOpen());
+    f.key(Key::Down);
+    REQUIRE(f.cb.highlighted() == 1);
+    f.key(Key::Enter);
+    CHECK(f.cb.text() == "Enemy");
+    CHECK(f.log == std::vector<std::string>{"chosen:1", "commit:Enemy"});
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.cb.hasFocus());
+    CHECK(f.cb.currentIndex() == 1);
+    // Blur commits nothing more: Enemy is the last commit.
+    f.key(Key::Tab);
+    CHECK_FALSE(f.cb.hasFocus());
+    CHECK(f.log.size() == 2);
+}
+
+TEST_CASE("Enter with no highlight commits the typed text and closes the list") {
+    Fixture f;
+    std::vector<std::string> submits;
+    f.cb.onSubmit([&](const std::string& s) { submits.push_back(s); });
+    f.focusField();
+    f.type("a");
+    REQUIRE(f.cb.isOpen());
+    f.key(Key::Enter);
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.log == std::vector<std::string>{"commit:a"});
+    CHECK(submits == std::vector<std::string>{"a"});
+    f.key(Key::Enter);  // unchanged: no second commit
+    CHECK(f.log.size() == 1);
+}
+
+TEST_CASE("a click on a row chooses it and focus stays in the field") {
+    Fixture f;
+    f.focusField();
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    f.ptr(PointerAction::Down, f.rowPoint(2));
+    CHECK(f.cb.hasFocus());
+    f.ptr(PointerAction::Up, f.rowPoint(2));
+    CHECK(f.cb.hasFocus());
+    CHECK(f.cb.text() == "Player");
+    CHECK(f.log == std::vector<std::string>{"chosen:2", "commit:Player"});
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.blurs == 0);
+    // A touch tap chooses too.
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    f.ptr(PointerAction::Down, f.rowPoint(4), PointerType::Touch, 3);
+    f.ptr(PointerAction::Up, f.rowPoint(4), PointerType::Touch, 3);
+    CHECK(f.cb.text() == "Water");
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.cb.hasFocus());
+    CHECK(f.blurs == 0);
+}
+
+TEST_CASE("a press in the field with the list open keeps the list open") {
+    Fixture f;
+    f.focusField();
+    f.type("e");
+    REQUIRE(f.cb.isOpen());
+    f.click({f.cb.bounds().x + 12, f.cb.bounds().center().y});
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.caret() == 0);  // the press reached the field
+}
+
+TEST_CASE("Escape closes the list first and then bubbles") {
+    Fixture f;
+    f.focusField();
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    f.key(Key::Escape);
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.col.keys.empty());
+    CHECK(f.cb.hasFocus());
+    f.key(Key::Escape);
+    CHECK(f.col.keys == std::vector<Key>{Key::Escape});
+}
+
+TEST_CASE("typed text commits on blur once and only when it changed") {
+    Fixture f;
+    f.focusField();
+    f.type("Foo");
+    f.key(Key::Tab);
+    CHECK_FALSE(f.cb.hasFocus());
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.log == std::vector<std::string>{"commit:Foo"});
+    f.focusField();
+    f.key(Key::Tab);
+    CHECK(f.log.size() == 1);
+    // Back to the committed text: nothing to commit.
+    f.focusField();
+    f.key(Key::End);  // focus after Tab is visible and selects all
+    f.type("x");
+    f.key(Key::Backspace);
+    f.other.focus();
+    f.ctx.update(0);
+    CHECK(f.log.size() == 1);
+}
+
+TEST_CASE("with custom text refused a non-item commit reverts") {
+    Fixture f;
+    f.cb.setCustomTextAllowed(false);
+    CHECK_FALSE(f.cb.customTextAllowed());
+    f.focusField();
+    f.type("ui");
+    f.key(Key::Down);
+    f.key(Key::Enter);
+    REQUIRE(f.cb.text() == "UI");
+    f.log.clear();
+    f.cb.selectAll();
+    f.type("Foo");
+    REQUIRE(f.cb.text() == "Foo");
+    f.key(Key::Tab);
+    CHECK(f.cb.text() == "UI");
+    CHECK(f.log.empty());
+    // An item typed exactly commits.
+    f.focusField();
+    f.cb.selectAll();
+    f.type("Water");
+    f.key(Key::Escape);  // closes the list
+    f.key(Key::Enter);
+    CHECK(f.log == std::vector<std::string>{"commit:Water"});
+    // Case matters.
+    f.cb.selectAll();
+    f.type("water");
+    f.key(Key::Escape);
+    f.key(Key::Enter);
+    CHECK(f.cb.text() == "Water");
+    CHECK(f.log.size() == 1);
+}
+
+TEST_CASE("Alt+Down and a click on the arrow open the unfiltered list") {
+    Fixture f;
+    f.focusField();
+    f.type("pl");
+    REQUIRE(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{2});
+    f.key(Key::Escape);
+    REQUIRE_FALSE(f.cb.isOpen());
+    f.key(Key::Down, {.alt = true});
+    REQUIRE(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 3, 4});
+    CHECK(f.cb.highlighted() == 0);
+    CHECK(f.cb.text() == "pl");
+    f.key(Key::Escape);
+    f.key(Key::F4);
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.shownItems().size() == 5);
+    f.key(Key::Escape);
+    REQUIRE_FALSE(f.cb.isOpen());
+    f.click(f.arrowPoint());
+    REQUIRE(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 3, 4});
+    CHECK(f.cb.hasFocus());
+    CHECK(f.cb.text() == "pl");
+    f.click(f.arrowPoint());  // again: closes
+    CHECK_FALSE(f.cb.isOpen());
+    // A click on the arrow of an unfocused field focuses it and opens.
+    f.other.focus();
+    f.ctx.update(0);
+    f.click(f.arrowPoint());
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.hasFocus());
+    // open() and close().
+    f.cb.close();
+    CHECK_FALSE(f.cb.isOpen());
+    f.cb.open();
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.shownItems().size() == 5);
+}
+
+TEST_CASE("the list scrolls past ten rows and keeps the highlight visible") {
+    std::vector<std::string> many;
+    for (int i = 0; i < 30; ++i) many.push_back("item " + std::to_string(i));
+    Fixture f(many, {300, 700});
+    f.focusField();
+    for (int i = 0; i < 15; ++i) f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    CHECK(f.cb.highlighted() == 14);
+    wb::ListView* l = listOf(f.win);
+    REQUIRE(l);
+    const float rh = l->rowHeight();
+    CHECK(l->bounds().h == doctest::Approx(10 * rh));
+    const wb::Rect row = l->itemRect(14);
+    const wb::Rect view = l->bounds();
+    CHECK(row.y >= view.y - 0.01f);
+    CHECK(row.y + row.h <= view.y + view.h + 0.01f);
+    CHECK(l->scrollOffset().y > 0);
+    // The popup matches the field's width.
+    CHECK(popups(f.win).at(0)->bounds().w == doctest::Approx(f.cb.bounds().w));
+}
+
+TEST_CASE("currentIndex follows the text") {
+    Fixture f;
+    f.cb.setText("Player");
+    CHECK(f.cb.currentIndex() == 2);
+    f.cb.setText("player");
+    CHECK(f.cb.currentIndex() == -1);
+    f.cb.setCurrentIndex(3);
+    CHECK(f.cb.text() == "UI");
+    CHECK(f.cb.currentIndex() == 3);
+    f.cb.setCurrentIndex(-1);
+    CHECK(f.cb.text().empty());
+    f.cb.setCurrentIndex(99);
+    CHECK(f.cb.text().empty());
+    CHECK(f.cb.currentIndex() == -1);
+    f.cb.setCurrentIndex(2);
+    f.focusField();
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    CHECK(f.cb.highlighted() == 2);
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("text set from code is the commit baseline") {
+    Fixture f;
+    f.focusField();
+    f.cb.setText("UI");
+    f.key(Key::Tab);
+    CHECK(f.log.empty());
+    f.focusField();
+    f.cb.setCurrentIndex(1);
+    f.key(Key::Tab);
+    CHECK(f.log.empty());
+    // A typed change after it commits.
+    f.focusField();
+    f.key(Key::End);  // focus after Tab is visible and selects all
+    f.type("!");
+    f.key(Key::Tab);
+    CHECK(f.log == std::vector<std::string>{"commit:Enemy!"});
+}
+
+TEST_CASE("setItems refilters an open list") {
+    Fixture f;
+    f.focusField();
+    f.type("e");
+    REQUIRE(f.cb.isOpen());
+    f.cb.setItems({"one", "two", "three"});
+    CHECK(f.cb.items().size() == 3);
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{0, 2});
+    f.cb.setItems({"x"});
+    CHECK_FALSE(f.cb.isOpen());
+}
+
+TEST_CASE("removing the ComboBox from itemChosen with its list open is safe") {
+    Fixture f;
+    f.cb.onItemChosen([&](int) { f.cb.remove(); });
+    f.focusField();
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    SUBCASE("keyboard") {
+        f.key(Key::Down);
+        f.key(Key::Enter);
+    }
+    SUBCASE("click") { f.click(f.rowPoint(2)); }
+    CHECK(f.col.children().size() == 1);  // only the Button is left
+    CHECK_FALSE(anyPopupOpen(f.win));
+    CHECK(popups(f.win).empty());
+    f.ctx.update(1);
+    f.key(Key::Escape);
+    f.ctx.update(1);
+}
+
+TEST_CASE("destroying an open ComboBox removes its list") {
+    Fixture f;
+    f.focusField();
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    f.cb.remove();
+    CHECK(popups(f.win).empty());
+    f.key(Key::Escape);
+    f.ctx.update(1);
+}
+
+TEST_CASE("the list moves with the ComboBox to another window") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {300, 300}});
+    auto& w2 = ctx.createWindow({.size = {300, 300}});
+    auto& col1 = w1.root().add<wb::Column>();
+    auto& col2 = w2.root().add<wb::Column>();
+    auto& cb = col1.add<ComboBox>(kItems);
+    ctx.update(0);
+    cb.open();
+    ctx.update(0);
+    REQUIRE(cb.isOpen());
+    REQUIRE(popups(w1).size() == 1);
+    wb::Popup* const list = popups(w1)[0];
+    CHECK(cb.moveTo(col2));
+    CHECK_FALSE(cb.isOpen());
+    CHECK(popups(w1).empty());
+    ctx.update(0);
+    cb.open();
+    ctx.update(0);
+    auto ps = popups(w2);
+    REQUIRE(ps.size() == 1);
+    CHECK(ps[0] == list);  // the same list, moved
+    CHECK(ps[0]->isOpen());
+    CHECK(ps[0]->anchor() == &cb);
+    CHECK(cb.isOpen());
+}
+
+TEST_CASE("keys that belong to an IME composition are left to it") {
+    Fixture f;
+    f.focusField();
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"ka"});
+    f.ctx.update(0);
+    f.key(Key::Down);
+    CHECK_FALSE(f.cb.isOpen());
+    f.key(Key::F4);
+    CHECK_FALSE(f.cb.isOpen());
+    f.key(Key::Down, {.alt = true});
+    CHECK_FALSE(f.cb.isOpen());
+    // The commit is typing: it filters.
+    f.type("e");
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 4});
+}

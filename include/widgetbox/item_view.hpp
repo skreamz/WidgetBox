@@ -39,8 +39,9 @@ class ItemView;
 // window shows focus (Window::focusVisible).
 //
 // The view sets the index, key, depth, the Checked state (selected rows) and the tag
-// ("inactive" while the view has no focus within it): the view owns the row's tag, so a tag a
-// delegate or host sets on a ViewItem is overwritten at the next focus change. Its measure is the content's plus the
+// ("inactive" while rowsActive() is false: by default, while the view has no focus within it):
+// the view owns the row's tag, so a tag a delegate or host sets on a ViewItem is overwritten at
+// the next focus change. Its measure is the content's plus the
 // padding and inset ({0, 0} without content): a view sizes its rows itself.
 class ViewItem : public Widget {
 public:
@@ -206,6 +207,9 @@ struct ItemDelegate {
 // current row is one row (or none) that the keyboard moves, and the anchor is where a Shift
 // range starts (the last row a plain or Primary click, a plain key move or setCurrent made
 // current). Primary is Ctrl, or Cmd with Context::appleModifiers().
+// - Press focus: the press, tap and long-press paths below focus the view only when
+//   focusOnPress() is true (the default); a view that returns false selects without taking
+//   focus, so focus stays where it was (a ComboBox's list keeps it in the field).
 // - Mouse and pen: a Down on a row focuses the view and selects. Plain: that row only, except
 //   that a plain Down on a row of a multi-row selection keeps the selection until the release
 //   (then that row only). Primary toggles the row (Multi). Shift selects the range from the
@@ -243,9 +247,9 @@ struct ItemDelegate {
 // removed, setModel(nullptr)); activated(key) on a double click, a double tap, Enter or
 // gamepad A.
 //
-// Looks: selected rows have the Checked state; every row has the tag "inactive" while focus is
-// neither on the view nor inside it ("" otherwise); the current row draws the focus ring while
-// the view has focus and focus is visible.
+// Looks: selected rows have the Checked state; every row has the tag "inactive" while
+// rowsActive() is false (by default: focus is neither on the view nor inside it; "" otherwise);
+// the current row draws the focus ring while the view has focus and focus is visible.
 //
 // Drag and drop (drag_drop.hpp; both off by default).
 // - Source (setDragEnabled): a mouse or pen primary press on a selected row (selected before
@@ -418,12 +422,17 @@ protected:
     // A double click or double tap on a row. Default: emits activated(keyAt(index)).
     virtual void itemDoubleClicked(std::size_t index);
     // Called on the selecting event (a primary-button mouse or pen Down on a row, a touch
-    // tap's release),
-    // after the view took focus and before the selection changes. True skips the selection and
-    // the double-click activation (a tree's branch arrow). Default false.
+    // tap's release), after the view took focus (when focusOnPress()) and before the selection
+    // changes. True skips the selection and the double-click activation (a tree's branch
+    // arrow). Default false.
     virtual bool handleItemPress(std::size_t /*index*/, const PointerEvent& /*e*/) { return false; }
     // The row's column-0 text, for type-ahead (user code: the model). Default "".
     virtual std::string itemText(std::size_t /*index*/) { return {}; }
+    // Whether the rows look active (false tags every row "inactive"). Default: focus is on the
+    // view or inside it. Asked when a row is created and when focus enters or leaves the view;
+    // a subclass whose answer changes otherwise must not rely on it being asked again. It must
+    // run no user code and must not throw.
+    virtual bool rowsActive() const { return focusWithin_; }
 
     virtual ItemKey keyAt(std::size_t index) const = 0;
     virtual std::optional<std::size_t> indexOfKey(ItemKey key) const = 0;

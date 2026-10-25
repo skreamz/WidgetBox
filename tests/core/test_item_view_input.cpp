@@ -965,3 +965,54 @@ TEST_CASE("a Shift click with no anchor selects the clicked row") {
     f.in.click(row(6), kShift);  // the click set the anchor
     CHECK(f.ranges() == Ranges{{4, 6}});
 }
+
+namespace {
+// A list that never takes focus from a press (a ComboBox's list).
+struct NoPressFocusList : ListView {
+    bool focusOnPress() const override { return false; }
+};
+}  // namespace
+
+TEST_CASE("a press on a list row leaves focus where it was") {
+    wb::Context ctx;
+    ctx.setAppleModifiers(false);
+    wb::Window& win = ctx.createWindow({.size{300, 240}});
+    auto& col = win.root().add<wb::Column>();
+    auto& field = col.add<wb::TextField>();
+    auto& list = col.add<NoPressFocusList>();
+    list.layout().stretch = 1;
+    list.setRowHeight(20);
+    list.setModel(stringRows(100));
+    list.setDragEnabled(true);
+    ctx.update(0);
+    field.focus();
+    ctx.update(0);
+    REQUIRE(field.hasFocus());
+    int blurs = 0;
+    field.blurred.connect([&] { ++blurs; });
+    Driver in{ctx, win};
+    const auto at = [&](std::size_t i) {
+        const wb::Rect r = list.itemRect(i);
+        return wb::Vec2{r.x + 20, r.y + r.h * 0.5f};
+    };
+    // A click selects the row and focus stays in the field.
+    in.click(at(2));
+    CHECK(field.hasFocus());
+    CHECK_FALSE(list.hasFocus());
+    CHECK(list.isSelected(2));
+    // A tap.
+    constexpr std::uint64_t finger = 5;
+    in.pointer(PointerAction::Down, at(3), 0, {}, 1, PointerType::Touch, finger);
+    in.pointer(PointerAction::Up, at(3), 0, {}, 0, PointerType::Touch, finger);
+    CHECK(field.hasFocus());
+    CHECK(list.isSelected(3));
+    // A long press on an unselected row selects it (and starts a drag).
+    in.pointer(PointerAction::Down, at(5), 0, {}, 1, PointerType::Touch, finger + 1);
+    ctx.update(0.6);
+    in.pointer(PointerAction::Move, at(5) + wb::Vec2{0, 20}, 0, {}, 0, PointerType::Touch, finger + 1);
+    CHECK(list.isSelected(5));
+    CHECK(field.hasFocus());
+    in.pointer(PointerAction::Up, at(5) + wb::Vec2{0, 20}, 0, {}, 0, PointerType::Touch, finger + 1);
+    CHECK(field.hasFocus());
+    CHECK(blurs == 0);
+}

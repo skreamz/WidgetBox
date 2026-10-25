@@ -392,11 +392,11 @@ private:
     TimerId sweepTimer_{};  // TimerId::Invalid
 };
 
-// A select-only drop-down list (an editable ComboBox is Layer 2). It draws the selected item's
-// text (or the placeholder, in the foreground of the part "placeholder", built-in textMuted,
-// while nothing is selected) and a 10 x 6 chevron (the part "arrow", stroked 1.5 wide in its
-// foreground) in the right padding, its right edge 12 from the widget's. It measures the widest
-// of its items and the placeholder, plus the padding.
+// A select-only drop-down list (an editable one is ComboBox, combo_box.hpp). It draws the
+// selected item's text (or the placeholder, in the foreground of the part "placeholder",
+// built-in textMuted, while nothing is selected) and a 10 x 6 chevron (the part "arrow", stroked
+// 1.5 wide in its foreground) in the right padding, its right edge 12 from the widget's. It
+// measures the widest of its items and the placeholder, plus the padding.
 //
 // Clicking it, or Enter, Space or gamepad A while it is focused, opens the list: a Popup in the
 // window's overlay (created on the first open), as wide as the Dropdown and at most 320 high,

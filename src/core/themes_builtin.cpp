@@ -109,7 +109,7 @@ void addRules(Theme& t) {
     Color selection = p.primary;
     selection.a = 0x66;
     // The text fields: a subclass with its own typeName repeats TextField's rules.
-    for (const char* type : {"TextField", "NumberField"}) {
+    for (const char* type : {"TextField", "NumberField", "ComboBox"}) {
         // Hover is inserted before focus, so a hovered focused field shows the focus border.
         t.rule({type}, {.background = p.background,
                         .foreground = p.text,
@@ -127,6 +127,9 @@ void addRules(Theme& t) {
     // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
     t.rule({"NumberField", "", 0, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
     t.rule({"NumberField", "", 0, "fill"}, {.background = highlight});
+    // ComboBox's arrow, and its list on the popup's card (the popup draws the background).
+    t.rule({"ComboBox", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"ComboList"}, {.background = Color{0, 0, 0, 0}});
     // Button's base look, with room on the right for the arrow.
     t.rule({"Dropdown"}, {.background = p.surfaceRaised,
                           .foreground = p.text,
