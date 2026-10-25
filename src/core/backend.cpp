@@ -73,6 +73,8 @@ void Context::setPlatform(PlatformBackend* p) {
     }
     // A drag's preview window the new platform cannot show goes (its capture stays the old one's).
     dragPlatformChanged(old);
+    // Internal slots (each DockSpace reconciles its OS floats at its next afterLayout).
+    platformChanged_.emit();
     // A composition in progress died with the old platform's text input: tell each focused
     // text-input widget (an empty TextEditingEvent ends a composition), or it would keep
     // waiting for the input method. Handlers run in a dispatch scope; their removals wait.

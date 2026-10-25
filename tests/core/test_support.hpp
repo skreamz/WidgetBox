@@ -123,7 +123,9 @@ struct FakePlatform : PlatformBackend {
     std::map<WindowId, float> scales;
     // Optional capabilities: capabilities() answers caps; the calls record what they are asked.
     PlatformCapabilities caps;
-    std::vector<std::pair<WindowId, Vec2>> moves;  // every moveWindow call (answers caps.moveWindows)
+    // Every moveWindow call; it answers caps.moveWindows and, when true, the window's origin
+    // follows the move (as a real platform would report it).
+    std::vector<std::pair<WindowId, Vec2>> moves;
     std::vector<WindowId> raised;  // every raiseWindow call
     std::vector<std::pair<WindowId, bool>> captureCalls;  // every setPointerCapture call (answers caps.pointerCapture)
     std::optional<Vec2> pointer;  // globalPointerPos
@@ -181,6 +183,7 @@ struct FakePlatform : PlatformBackend {
     PlatformCapabilities capabilities() const override { return caps; }
     bool moveWindow(WindowId id, Vec2 desktopTopLeft) override {
         moves.emplace_back(id, desktopTopLeft);
+        if (caps.moveWindows) origins[id] = desktopTopLeft;
         return caps.moveWindows;
     }
     void raiseWindow(WindowId id) override {

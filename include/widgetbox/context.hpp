@@ -30,6 +30,7 @@ class Context;
 class Popup;
 namespace detail {
 struct DragEndHook;
+struct PlatformChangeHook;
 struct DockHitTest;
 }
 
@@ -681,6 +682,7 @@ private:
     friend class Window;
     friend struct TestAccess;
     friend struct detail::DragEndHook;
+    friend struct detail::PlatformChangeHook;
 
     struct Texture {
         TextureDesc desc;
@@ -801,6 +803,9 @@ private:
     // Context's teardown, after its cleanup and before the source's finished. Its slots are
     // internal and run no user code.
     Signal<> dragEnded_;
+    // Internal (detail::PlatformChangeHook): emitted by setPlatform after it re-homed the
+    // windows. Its slots are internal and run no user code.
+    Signal<> platformChanged_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> postQueue_;
     // Guarded by postMutex_. post() copies the pointer under the lock and calls it after.

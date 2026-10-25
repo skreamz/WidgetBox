@@ -72,25 +72,8 @@ bool dockAreaAt(const Widget& w, Vec2 p) {
     return false;
 }
 
-// A window's content origin in the desktop space (nullopt: unknown; a throw or a non-finite
-// answer reads as unknown) and its desktop units per platform logical unit (1 when unusable).
-std::optional<Vec2> originOf(PlatformBackend& p, WindowId id) {
-    try {
-        const std::optional<Vec2> o = p.windowOrigin(id);
-        if (o && std::isfinite(o->x) && std::isfinite(o->y)) return o;
-    } catch (...) {
-    }
-    return std::nullopt;
-}
-
-float scaleOf(PlatformBackend& p, WindowId id) {
-    try {
-        const float k = p.windowScale(id);
-        if (std::isfinite(k) && k > 0) return k;
-    } catch (...) {
-    }
-    return 1;
-}
+using detail::originOf;
+using detail::scaleOf;
 
 bool holdsWidget(const Widget& outer, const Widget* w) {
     for (; w; w = w->parent())
@@ -734,12 +717,20 @@ std::unique_ptr<DockSpace::OsFloat> DockSpace::createOsFloat(const DockFloatStat
             if (const DockPanel* p = snapPanel(s->panels[i])) title = p->title();
     }
     const float us = c->userScale();
+    // The desktop point only where the platform places windows there (moveWindows); else it
+    // places the window itself.
+    std::optional<Vec2> at;
+    if (PlatformBackend* pl = c->platform(); pl && fl.desktopPos) try {
+            if (pl->capabilities().moveWindows) at = fl.desktopPos;
+        } catch (...) {
+            // Unsupported.
+        }
     Window* w = nullptr;
     try {
         w = &c->createWindow(WindowDesc{.title = title,
                                         .size = {fl.rect.w * us, fl.rect.h * us},
                                         .detached = true,
-                                        .desktopPos = fl.desktopPos});
+                                        .desktopPos = at});
     } catch (...) {
         return nullptr;  // a frame instead (F11)
     }
@@ -887,6 +878,128 @@ void DockSpace::closeOsFloat(std::uint64_t serial) {
     }
 }
 
+void DockSpace::hookPlatform() {
+    Context* c = context();
+    if (!c || platformChanged_.connected()) return;
+    // A platform swapped in (Context::setPlatform): the OS floats follow it at the next
+    // afterLayout (frames without multiple windows, OS windows with). No user code.
+    platformChanged_ = detail::PlatformChangeHook::of(*c).connect([this] {
+        needsReconcile_ = true;
+        requestAfterLayout();
+    });
+}
+
+// ---- DockSpace: OS floats in saved layouts.
+
+void DockSpace::readOsFloats(DockLayout& l) const {
+    Context* c = context();
+    if (!c) return;
+    PlatformBackend* const pl = c->platform();
+    const float us = c->userScale();
+    std::optional<Vec2> mainOrigin;
+    float mk = us;  // desktop units per main-window layout unit
+    if (Window* mw = window(); mw && pl) {
+        mainOrigin = originOf(*pl, mw->id());
+        mk = scaleOf(*pl, mw->id()) * us;
+    }
+    for (const auto& o : osFloats_) {
+        if (!o->window) continue;
+        for (DockFloatState& f : l.floats) {
+            if (f.root.id != o->root || !f.osWindow) continue;
+            const Size s = o->window->size();
+            if (std::isfinite(s.w) && std::isfinite(s.h) && s.w > 0 && s.h > 0) {
+                f.rect.w = s.w / us;
+                f.rect.h = s.h / us;
+            }
+            const std::optional<Vec2> at = pl ? originOf(*pl, o->window->id()) : std::nullopt;
+            if (!at) {
+                // Positions unknown: the platform places it again.
+                f.rect.x = 0;
+                f.rect.y = 0;
+                f.desktopPos.reset();
+            } else {
+                f.desktopPos = at;
+                if (mainOrigin) {
+                    f.rect.x = (at->x - mainOrigin->x) / mk;
+                    f.rect.y = (at->y - mainOrigin->y) / mk;
+                }
+            }
+        }
+    }
+}
+
+void DockSpace::placeRestoredFloats(DockLayout& l) const {
+    Context* c = context();
+    PlatformBackend* const pl = c ? c->platform() : nullptr;
+    if (!pl || !multipleWindows()) return;
+    std::vector<Rect> shown;
+    try {
+        if (!pl->capabilities().displays) return;
+        shown = pl->displays();
+    } catch (...) {
+        return;  // unsupported: as saved
+    }
+    std::erase_if(shown, [](const Rect& d) {
+        return !std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.w) || !std::isfinite(d.h) ||
+               d.w <= 0 || d.h <= 0;
+    });
+    if (shown.empty()) return;
+    // Layout units to desktop units with the main window's scale (the float's own is unknown
+    // before its window exists).
+    Window* const mw = window();
+    const float k = (mw ? scaleOf(*pl, mw->id()) : 1.f) * c->userScale();
+    const float inset = kRestoreInset * k;
+    auto meets = [](const Rect& a, const Rect& b) {
+        return std::min(a.x + a.w, b.x + b.w) > std::max(a.x, b.x) &&
+               std::min(a.y + a.h, b.y + b.h) > std::max(a.y, b.y);
+    };
+    for (DockFloatState& f : l.floats) {
+        if (!f.osWindow || !f.desktopPos) continue;
+        const Vec2 d = *f.desktopPos;
+        // Its top strip (where its tab strip is) on some display: it stays.
+        const Rect strip{d.x, d.y, f.rect.w * k, inset};
+        if (std::any_of(shown.begin(), shown.end(), [&](const Rect& r) { return meets(strip, r); })) continue;
+        const Vec2 mid{d.x + f.rect.w * k * 0.5f, d.y + f.rect.h * k * 0.5f};
+        const Rect* best = nullptr;
+        float bestD = 0;
+        for (const Rect& r : shown) {
+            const float dx = r.x + r.w * 0.5f - mid.x, dy = r.y + r.h * 0.5f - mid.y;
+            const float dd = dx * dx + dy * dy;
+            if (!best || dd < bestD) {
+                best = &r;
+                bestD = dd;
+            }
+        }
+        f.desktopPos = Vec2{best->x + inset, best->y + inset};
+        f.rect.w = std::min(f.rect.w, std::max(1.f, (best->w - 2 * inset) / k));
+        f.rect.h = std::min(f.rect.h, std::max(1.f, (best->h - 2 * inset) / k));
+    }
+}
+
+void DockSpace::moveKeptOsFloats(const std::vector<const Window*>& kept) {
+    Context* c = context();
+    PlatformBackend* const pl = c ? c->platform() : nullptr;
+    if (!pl) return;
+    try {
+        if (!pl->capabilities().moveWindows) return;
+    } catch (...) {
+        return;
+    }
+    for (const auto& o : osFloats_) {
+        if (!o->window || std::find(kept.begin(), kept.end(), o->window) == kept.end()) continue;
+        const DockFloatState* fl = nullptr;
+        for (const auto& f : layout_.floats)
+            if (f.root.id == o->root) fl = &f;
+        if (!fl || !fl->desktopPos) continue;
+        if (const std::optional<Vec2> at = originOf(*pl, o->window->id()); at && *at == *fl->desktopPos) continue;
+        try {
+            pl->moveWindow(o->window->id(), *fl->desktopPos);
+        } catch (...) {
+            // Unsupported: it stays where it is.
+        }
+    }
+}
+
 void DockSpace::recordDocked() {
     auto walk = [this](auto& self, const DockNode& n) -> void {
         if (n.kind == DockNode::Kind::Tabs) {
@@ -944,6 +1057,7 @@ void DockSpace::windowChanged(Window* old) {
     DockArea::windowChanged(old);
     Window* w = window();
     if (!w) return;
+    hookPlatform();
     for (DockFrame* f : std::vector<DockFrame*>(frames_)) {
         if (f->window() == w) continue;
         const std::size_t last = lastFrameIndex(w->overlay(), f);
