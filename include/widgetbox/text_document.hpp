@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -61,8 +62,11 @@ struct TextChange {
     std::uint64_t revision = 0;
 };
 
-// Options for TextDocument::applyEdits. `merge`, `recordUndo` and the selections are for the
-// undo history.
+// Options for TextDocument::applyEdits, for the undo history. `merge` joins the call to the
+// previous group (see TextDocument). `recordUndo = false` records nothing: an edit made only of
+// insertions at endPosition() (an append) keeps the history; any other unrecorded edit clears
+// it. `selectionsBefore` is what undo returns, `selectionsAfter` what redo returns (it may be
+// left empty and set later with TextDocument::setUndoSelectionsAfter).
 struct EditOptions {
     EditMerge merge = EditMerge::Never;
     bool recordUndo = true;
@@ -83,6 +87,17 @@ struct EditOptions {
 // Positions are clamped wherever they are accepted (see clamp). Edits, setText and compact()
 // called from inside an adjusting, changed or reset handler throw std::logic_error.
 //
+// Undo history: each recorded applyEdits is a group holding its edits' inverses and its
+// selections. A call with merge Typing or Deleting joins the previous group when that has the
+// same merge kind and the same number of edits and nothing ended the run in between
+// (breakUndoMerge, undo, redo, setUnmodified, an append, an undo group's end); a run undoes as
+// one step. beginUndoGroup/endUndoGroup join every recorded call between them into one group. A
+// new recorded edit clears the redo list; setUndoLimit drops the oldest groups. modified() is
+// whether the history position differs from the one setUnmodified() marked; a mark that can no
+// longer be reached (dropped by the limit or with the redo list, or before an unrecorded edit)
+// counts as modified. modifiedChanged is emitted when modified() flips, last: after the edit,
+// undo, redo, setText or setUnmodified that flipped it has finished, so its handlers may edit.
+//
 // A handler may destroy the document (drop its last owner): the running call then stops
 // touching it, emits nothing more, returns an empty result and still rethrows a handler's
 // exception.
@@ -98,7 +113,11 @@ public:
     TextDocument(TextDocument&&) = delete;
     TextDocument& operator=(TextDocument&&) = delete;
 
-    // Replaces the whole text (normalised) and emits reset (no changed).
+    // Groups kept by default (setUndoLimit).
+    static constexpr std::size_t kUndoLimit = 1000;
+
+    // Replaces the whole text (normalised), clears the undo history, marks the document
+    // unmodified and emits reset (no changed).
     void setText(std::string_view text);
     std::string text() const;
     std::string text(TextRange r) const;
@@ -151,6 +170,41 @@ public:
     // applyEdits with one range; returns the inserted text's final range.
     TextRange replace(TextRange r, std::string_view text, EditMerge merge = EditMerge::Never);
 
+    // ---- undo history ----
+
+    bool canUndo() const;
+    bool canRedo() const;
+    // Applies the newest group's inverse (emitting adjusting and changed per edit, last to
+    // first) and returns its selectionsBefore; nullopt when there is nothing to undo (or a
+    // handler destroyed the document). Handler exceptions are handled as in applyEdits. Throws
+    // std::logic_error inside an undo group or from inside an adjusting, changed or reset
+    // handler.
+    std::optional<std::vector<TextSelection>> undo();
+    // Reapplies the group undone last and returns its selectionsAfter; as undo otherwise.
+    std::optional<std::vector<TextSelection>> redo();
+    // The next Typing or Deleting edit starts a new group (TextEdit calls it on caret moves,
+    // clicks, focus changes and the start of an IME composition).
+    void breakUndoMerge();
+    // Drops every group (undo and redo); the text and modified() are unchanged.
+    void clearHistory();
+    // At least 1 (0 means 1); drops the oldest groups beyond it.
+    void setUndoLimit(std::size_t n);
+    std::size_t undoLimit() const;
+    std::size_t undoCount() const;
+    std::size_t redoCount() const;
+    // Nested pairs count as one: every recorded applyEdits up to the outermost endUndoGroup
+    // becomes one group (selectionsBefore from the first, selectionsAfter from the last). An
+    // empty group records nothing. endUndoGroup without a begin throws std::logic_error.
+    void beginUndoGroup();
+    void endUndoGroup();
+    // Replaces the newest group's selectionsAfter when the latest edit was recorded into it and
+    // nothing (an undo, redo, unrecorded edit, setText or clearHistory) came after it; otherwise
+    // does nothing.
+    void setUndoSelectionsAfter(std::vector<TextSelection> selections);
+    bool modified() const;
+    // Marks the current history position as unmodified (ends a typing run).
+    void setUnmodified();
+
     // Incremented by every change (each TextChange carries its value) and by setText.
     std::uint64_t revision() const;
 
@@ -173,8 +227,7 @@ public:
     Signal<const TextChange&> changed;
     // After setText (no changed is emitted for it).
     Signal<> reset;
-    // Reserved for the undo history: emitted when the document's modified state flips against
-    // the history's clean mark. Nothing emits it until the history exists.
+    // When modified() flips; carries the new value.
     Signal<bool> modifiedChanged;
 
     // For views and their anchored data; hosts use onChanged.

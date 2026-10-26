@@ -1,6 +1,7 @@
 #include "widgetbox/text_document.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <exception>
 #include <stdexcept>
 #include <type_traits>
@@ -131,6 +132,39 @@ struct TextDocument::Impl {
     // Cleared when the document is destroyed: a call that emits copies it first and stops
     // touching the document once a handler has destroyed it.
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+    // ---- undo history ----
+
+    // One replacement as recorded: `before` is its start offset in the document before its
+    // step, `after` in the document after it; `removed` was replaced by `inserted`.
+    struct Edit {
+        std::size_t before = 0, after = 0;
+        std::string removed, inserted;
+    };
+    // One applyEdits call's changes, sorted by position.
+    struct Step {
+        std::vector<Edit> edits;
+    };
+    struct Group {
+        std::uint64_t id = 0;  // the history position after this group
+        EditMerge merge = EditMerge::Never;
+        std::vector<Step> steps;
+        std::vector<TextSelection> selectionsBefore, selectionsAfter;
+    };
+
+    static constexpr std::uint64_t kUnreachable = 0;  // a mark no position ever has
+
+    std::deque<Group> undo;
+    std::vector<Group> redo;
+    std::size_t undoLimit = TextDocument::kUndoLimit;
+    std::uint64_t nextId = 2;
+    std::uint64_t baseId = 1;  // the position with every group undone
+    std::uint64_t mark = 1;    // the position setUnmodified marked
+    bool lastModified = false;  // what modifiedChanged last reported
+    bool mergeBroken = true;
+    int groupDepth = 0;
+    bool groupStarted = false;  // the open undo group has its entry on `undo`
+    bool selectionsSettable = false;  // setUndoSelectionsAfter may change undo.back()
 
     Impl() = default;
     Impl(const Impl&) = delete;
@@ -501,6 +535,136 @@ struct TextDocument::Impl {
         return best;
     }
 
+    // ---- history bookkeeping ----
+
+    std::uint64_t position() const { return undo.empty() ? baseId : undo.back().id; }
+    bool modified() const { return position() != mark; }
+
+    void trimToLimit() {
+        while (undo.size() > undoLimit) {
+            baseId = undo.front().id;
+            undo.pop_front();
+        }
+    }
+
+    // Drops every group, keeping the current position's identity.
+    void clearHistory() {
+        baseId = position();
+        undo.clear();
+        redo.clear();
+        groupStarted = false;
+        mergeBroken = true;
+        selectionsSettable = false;
+    }
+
+    // After an unrecorded edit that shifted recorded offsets: every stored position is stale.
+    void dropHistoryForUnrecordedEdit() {
+        clearHistory();
+        baseId = nextId++;
+    }
+
+    // After an unrecorded append at the end: positions stay valid, but no reachable state
+    // matches the marked text any more.
+    void keepHistoryForAppend() {
+        mark = kUnreachable;
+        mergeBroken = true;
+        selectionsSettable = false;
+    }
+
+    // Composes `next` (whose offsets are in the document after `prev`) into `prev` when each of
+    // its edits touches only the matching edit of `prev`; returns false (and leaves `prev`
+    // alone) otherwise.
+    static bool coalesce(Step& prev, const Step& next) {
+        const std::size_t n = prev.edits.size();
+        if (next.edits.size() != n) return false;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Edit& p = prev.edits[i];
+            const Edit& e = next.edits[i];
+            const std::size_t f = p.after, fl = p.after + p.inserted.size();
+            const std::size_t x = e.before, y = e.before + e.removed.size();
+            if (x > fl || y < f) return false;  // must touch its own edit's text
+            if (i > 0 && x < prev.edits[i - 1].after + prev.edits[i - 1].inserted.size()) return false;
+            if (i + 1 < n && y > prev.edits[i + 1].after) return false;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            Edit& p = prev.edits[i];
+            const Edit& e = next.edits[i];
+            const std::size_t f = p.after, fl = p.after + p.inserted.size();
+            const std::size_t x = e.before, y = e.before + e.removed.size();
+            if (x >= f && y <= fl) {
+                // Within its own inserted text (typing on): edit that text in place.
+                p.inserted.replace(x - f, y - x, e.inserted);
+                continue;
+            }
+            const std::size_t u0 = std::min(x, f);
+            // The union's text after `prev`: part of e.removed, p.inserted, part of e.removed.
+            const std::string pre = e.removed.substr(0, f - u0);
+            const std::string post = y > fl ? e.removed.substr(fl - x) : std::string();
+            std::string t = pre + p.inserted + post;
+            std::string inserted = t.substr(0, x - u0);
+            inserted += e.inserted;
+            inserted += t.substr(y - u0);
+            p.removed.insert(0, pre);
+            p.removed += post;
+            p.inserted = std::move(inserted);
+            // Offsets between edits i-1 and i shift by the same delta as edit i's start.
+            const std::ptrdiff_t shift = static_cast<std::ptrdiff_t>(p.after) -
+                                         static_cast<std::ptrdiff_t>(p.before);
+            p.before = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(u0) - shift);
+        }
+        std::ptrdiff_t delta = 0;
+        for (Edit& p : prev.edits) {
+            p.after = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(p.before) + delta);
+            delta += static_cast<std::ptrdiff_t>(p.inserted.size()) -
+                     static_cast<std::ptrdiff_t>(p.removed.size());
+        }
+        return true;
+    }
+
+    void record(Step step, EditMerge merge, const EditOptions& options) {
+        redo.clear();
+        selectionsSettable = true;
+        if (groupDepth > 0 && groupStarted && !undo.empty()) {
+            Group& g = undo.back();
+            g.steps.push_back(std::move(step));
+            g.selectionsAfter = options.selectionsAfter;
+            g.id = nextId++;
+            return;
+        }
+        if (!mergeBroken && merge != EditMerge::Never && !undo.empty() &&
+            undo.back().merge == merge &&
+            undo.back().steps.back().edits.size() == step.edits.size()) {
+            Group& g = undo.back();
+            if (!coalesce(g.steps.back(), step)) g.steps.push_back(std::move(step));
+            g.selectionsAfter = options.selectionsAfter;
+            g.id = nextId++;
+            return;
+        }
+        Group g;
+        g.id = nextId++;
+        g.merge = merge;
+        g.steps.push_back(std::move(step));
+        g.selectionsBefore = options.selectionsBefore;
+        g.selectionsAfter = options.selectionsAfter;
+        undo.push_back(std::move(g));
+        mergeBroken = false;
+        if (groupDepth > 0) groupStarted = true;
+        trimToLimit();
+    }
+
+    // Replaces [start, end) with `text` (normalised) and emits the change. Returns false when a
+    // handler destroyed the document (checked through `token`, a copy of `alive`; nothing may
+    // touch the document then). `removedOut` receives the
+    // replaced bytes.
+    bool change(TextDocument& self, const std::shared_ptr<bool>& token, std::size_t start,
+                std::size_t end, std::string_view text, std::string& removedOut,
+                std::exception_ptr& first);
+
+    // Emits modifiedChanged when modified() differs from what was last reported. Must run
+    // outside the busy guard; `token` (a copy of `alive`) is checked first.
+    void notifyModified(TextDocument& self, const std::shared_ptr<bool>& token,
+                        std::exception_ptr& first);
+
     void checkNotEmitting(const char* what = "TextDocument edited from its own change signal") const {
         if (busy > 0) throw std::logic_error(what);
     }
@@ -533,6 +697,31 @@ void emitKeeping(std::exception_ptr& first, Sig& sig, Args&&... args) {
 
 } // namespace
 
+bool TextDocument::Impl::change(TextDocument& self, const std::shared_ptr<bool>& token,
+                                std::size_t start, std::size_t end, std::string_view text,
+                                std::string& removedOut, std::exception_ptr& first) {
+    removedOut = slice(start, end);
+    const TextRange before{positionOf(start), positionOf(end)};
+    edit(start, end - start, text);
+    ++revision;
+    const TextChange c{before, {before.start, positionOf(start + text.size())}, removedOut, text,
+                       revision};
+    // A handler may destroy the document: stop touching it at once.
+    emitKeeping(first, self.adjusting, c);
+    if (!*token) return false;
+    emitKeeping(first, self.changed, c);
+    return *token;
+}
+
+void TextDocument::Impl::notifyModified(TextDocument& self, const std::shared_ptr<bool>& token,
+                                        std::exception_ptr& first) {
+    if (!*token) return;
+    const bool m = modified();
+    if (m == lastModified) return;
+    lastModified = m;
+    emitKeeping(first, self.modifiedChanged, m);  // may destroy the document
+}
+
 TextDocument::TextDocument() : impl_(std::make_unique<Impl>()) {}
 
 TextDocument::TextDocument(std::string_view text) : TextDocument() { impl_->setText(text); }
@@ -542,12 +731,17 @@ TextDocument::~TextDocument() = default;
 void TextDocument::setText(std::string_view text) {
     impl_->checkNotEmitting();
     std::exception_ptr first;
+    const std::shared_ptr<bool> alive = impl_->alive;
     {
-        BusyGuard guard(impl_->busy, impl_->alive);
-        impl_->setText(text);
-        ++impl_->revision;
-        emitKeeping(first, reset);  // may destroy *this: nothing below touches it
+        BusyGuard guard(impl_->busy, alive);
+        Impl& d = *impl_;
+        d.setText(text);
+        ++d.revision;
+        d.dropHistoryForUnrecordedEdit();
+        d.mark = d.position();
+        emitKeeping(first, reset);  // may destroy *this
     }
+    if (*alive) impl_->notifyModified(*this, alive, first);
     if (first) std::rethrow_exception(first);
 }
 
@@ -637,22 +831,21 @@ TextPosition TextDocument::fromUtf16(std::size_t line, std::size_t units) const 
 
 std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edits,
                                                 const EditOptions& options) {
-    (void)options;  // merge, recordUndo and the selections feed the undo history
     impl_->checkNotEmitting();
     Impl& d = *impl_;
 
     struct Prepared {
         std::size_t index;
         std::size_t start, end;  // byte offsets in the document before the call
-        TextRange before;
         std::string text;  // normalised
+        std::string removed;
     };
     std::vector<Prepared> prep;
     prep.reserve(edits.size());
     for (std::size_t i = 0; i < edits.size(); ++i) {
         TextPosition a = d.clamp(edits[i].range.start), b = d.clamp(edits[i].range.end);
         if (b < a) std::swap(a, b);
-        Prepared p{i, d.offsetOf(a), d.offsetOf(b), {a, b}, {}};
+        Prepared p{i, d.offsetOf(a), d.offsetOf(b), {}, {}};
         normalise(edits[i].text, p.text);
         prep.push_back(std::move(p));
     }
@@ -663,14 +856,21 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
         if (prep[i - 1].end > prep[i].start)
             throw std::invalid_argument("TextDocument::applyEdits: overlapping ranges");
 
-    // Final offsets of each inserted text, in sorted order.
+    // Final offsets of each inserted text, in sorted order. Whether every real change is an
+    // insertion at the end (an append, which keeps the history when unrecorded).
     std::vector<std::size_t> finalStart(prep.size());
+    bool anyChange = false, append = true;
     {
+        const std::size_t length = d.length();
         std::ptrdiff_t delta = 0;
         for (std::size_t i = 0; i < prep.size(); ++i) {
-            finalStart[i] = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prep[i].start) + delta);
-            delta += static_cast<std::ptrdiff_t>(prep[i].text.size()) -
-                     static_cast<std::ptrdiff_t>(prep[i].end - prep[i].start);
+            const Prepared& p = prep[i];
+            finalStart[i] = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(p.start) + delta);
+            delta += static_cast<std::ptrdiff_t>(p.text.size()) -
+                     static_cast<std::ptrdiff_t>(p.end - p.start);
+            if (p.start == p.end && p.text.empty()) continue;
+            anyChange = true;
+            if (p.start != p.end || p.start != length) append = false;
         }
     }
 
@@ -681,17 +881,7 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
         for (std::size_t i = prep.size(); i-- > 0;) {
             Prepared& p = prep[i];
             if (p.start == p.end && p.text.empty()) continue;
-            std::string removed = d.slice(p.start, p.end);
-            d.edit(p.start, p.end - p.start, p.text);
-            ++d.revision;
-            const TextChange change{p.before,
-                                    {p.before.start, d.positionOf(p.start + p.text.size())},
-                                    removed, p.text, d.revision};
-            // A handler may destroy the document: stop touching it at once.
-            emitKeeping(first, adjusting, change);
-            if (!*alive) break;
-            emitKeeping(first, changed, change);
-            if (!*alive) break;
+            if (!d.change(*this, alive, p.start, p.end, p.text, p.removed, first)) break;
         }
     }
     if (!*alive) {
@@ -703,6 +893,24 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
     for (std::size_t i = 0; i < prep.size(); ++i)
         out[prep[i].index] = {d.positionOf(finalStart[i]),
                               d.positionOf(finalStart[i] + prep[i].text.size())};
+
+    if (anyChange) {
+        if (options.recordUndo) {
+            Impl::Step step;
+            step.edits.reserve(prep.size());
+            for (std::size_t i = 0; i < prep.size(); ++i) {
+                Prepared& p = prep[i];
+                if (p.start == p.end && p.text.empty()) continue;
+                step.edits.push_back({p.start, finalStart[i], std::move(p.removed), std::move(p.text)});
+            }
+            d.record(std::move(step), options.merge, options);
+        } else if (append) {
+            d.keepHistoryForAppend();
+        } else {
+            d.dropHistoryForUnrecordedEdit();
+        }
+        d.notifyModified(*this, alive, first);  // may destroy *this
+    }
     if (first) std::rethrow_exception(first);
     return out;
 }
@@ -713,6 +921,133 @@ TextRange TextDocument::replace(TextRange r, std::string_view text, EditMerge me
     options.merge = merge;
     const auto ranges = applyEdits(std::span<const TextReplace>(&edit, 1), options);
     return ranges.empty() ? TextRange{} : ranges.front();  // empty: a handler destroyed *this
+}
+
+bool TextDocument::canUndo() const { return !impl_->undo.empty(); }
+
+bool TextDocument::canRedo() const { return !impl_->redo.empty(); }
+
+std::optional<std::vector<TextSelection>> TextDocument::undo() {
+    impl_->checkNotEmitting();
+    Impl& d = *impl_;
+    if (d.groupDepth > 0) throw std::logic_error("TextDocument::undo inside an undo group");
+    if (d.undo.empty()) return std::nullopt;
+    Impl::Group g = std::move(d.undo.back());
+    d.undo.pop_back();
+    d.mergeBroken = true;
+    d.selectionsSettable = false;
+
+    std::exception_ptr first;
+    const std::shared_ptr<bool> alive = d.alive;
+    {
+        BusyGuard guard(d.busy, alive);
+        std::string scratch;
+        for (std::size_t s = g.steps.size(); s-- > 0 && *alive;) {
+            const auto& es = g.steps[s].edits;
+            for (std::size_t i = es.size(); i-- > 0;) {
+                const Impl::Edit& e = es[i];
+                if (!d.change(*this, alive, e.after, e.after + e.inserted.size(), e.removed,
+                              scratch, first))
+                    break;
+            }
+        }
+    }
+    if (!*alive) {
+        if (first) std::rethrow_exception(first);
+        return std::nullopt;
+    }
+    std::vector<TextSelection> selections = g.selectionsBefore;
+    d.redo.push_back(std::move(g));
+    d.notifyModified(*this, alive, first);  // may destroy *this
+    if (first) std::rethrow_exception(first);
+    return selections;
+}
+
+std::optional<std::vector<TextSelection>> TextDocument::redo() {
+    impl_->checkNotEmitting();
+    Impl& d = *impl_;
+    if (d.groupDepth > 0) throw std::logic_error("TextDocument::redo inside an undo group");
+    if (d.redo.empty()) return std::nullopt;
+    Impl::Group g = std::move(d.redo.back());
+    d.redo.pop_back();
+    d.mergeBroken = true;
+    d.selectionsSettable = false;
+
+    std::exception_ptr first;
+    const std::shared_ptr<bool> alive = d.alive;
+    {
+        BusyGuard guard(d.busy, alive);
+        std::string scratch;
+        for (std::size_t s = 0; s < g.steps.size() && *alive; ++s) {
+            const auto& es = g.steps[s].edits;
+            for (std::size_t i = es.size(); i-- > 0;) {
+                const Impl::Edit& e = es[i];
+                if (!d.change(*this, alive, e.before, e.before + e.removed.size(), e.inserted,
+                              scratch, first))
+                    break;
+            }
+        }
+    }
+    if (!*alive) {
+        if (first) std::rethrow_exception(first);
+        return std::nullopt;
+    }
+    std::vector<TextSelection> selections = g.selectionsAfter;
+    d.undo.push_back(std::move(g));
+    d.trimToLimit();
+    d.notifyModified(*this, alive, first);  // may destroy *this
+    if (first) std::rethrow_exception(first);
+    return selections;
+}
+
+void TextDocument::breakUndoMerge() { impl_->mergeBroken = true; }
+
+void TextDocument::clearHistory() { impl_->clearHistory(); }
+
+void TextDocument::setUndoLimit(std::size_t n) {
+    impl_->undoLimit = std::max<std::size_t>(n, 1);
+    impl_->trimToLimit();
+}
+
+std::size_t TextDocument::undoLimit() const { return impl_->undoLimit; }
+
+std::size_t TextDocument::undoCount() const { return impl_->undo.size(); }
+
+std::size_t TextDocument::redoCount() const { return impl_->redo.size(); }
+
+void TextDocument::beginUndoGroup() {
+    Impl& d = *impl_;
+    if (d.groupDepth++ == 0) {
+        d.groupStarted = false;
+        d.mergeBroken = true;
+    }
+}
+
+void TextDocument::endUndoGroup() {
+    Impl& d = *impl_;
+    if (d.groupDepth == 0) throw std::logic_error("TextDocument::endUndoGroup without beginUndoGroup");
+    if (--d.groupDepth == 0) {
+        d.groupStarted = false;
+        d.mergeBroken = true;
+    }
+}
+
+void TextDocument::setUndoSelectionsAfter(std::vector<TextSelection> selections) {
+    Impl& d = *impl_;
+    if (d.selectionsSettable && !d.undo.empty()) d.undo.back().selectionsAfter = std::move(selections);
+}
+
+bool TextDocument::modified() const { return impl_->modified(); }
+
+void TextDocument::setUnmodified() {
+    Impl& d = *impl_;
+    d.mark = d.position();
+    d.mergeBroken = true;
+    if (d.busy > 0) return;  // from a handler: the running operation reports the flip
+    std::exception_ptr first;
+    const std::shared_ptr<bool> alive = d.alive;
+    d.notifyModified(*this, alive, first);
+    if (first) std::rethrow_exception(first);
 }
 
 std::uint64_t TextDocument::revision() const { return impl_->revision; }
