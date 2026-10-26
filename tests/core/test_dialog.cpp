@@ -17,6 +17,7 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -1533,4 +1534,54 @@ TEST_CASE("removing the dialog during a resize drops the capture and restores th
     CHECK(f.plat.cursor == Cursor::IBeam);
     f.ctx.update(0);
     CHECK(f.results.size() == 1);
+}
+
+TEST_CASE("a window that grows leaves a partly offscreen card where it was") {
+    MoveFixture f;
+    const wb::Vec2 at = f.titleAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 1000, at.y});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 1000, at.y});
+    const wb::Rect placed = f.d.cardRect();
+    CHECK(placed.x + placed.w > 800.f);
+    // Growing on both axes moves nothing.
+    f.win.resize({900, 700});
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), placed));
+    // Shrinking the width brings it inside on that axis only.
+    f.win.resize({700, 700});
+    f.ctx.update(0);
+    const wb::Rect c = f.d.cardRect();
+    CHECK(c.x + c.w == doctest::Approx(700));
+    CHECK(c.y == doctest::Approx(placed.y));
+}
+
+TEST_CASE("a resize zone stays inside a compact card's padding") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {800, 600}});
+    ctx.setTheme(wb::themes::editorDark());  // card padding 6
+    wb::Dialog& d = win.overlay().add<wb::Dialog>("Title");
+    d.add<wb::Panel>().layout().preferred = wb::Size{300, 200};
+    wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    d.onFinished([&](int r) { results.push_back(r); });
+    d.setResizable(true);
+    d.open();
+    ctx.update(0);
+    const wb::Rect card = d.cardRect(), b = ok.bounds();
+    // The button sits in the card's bottom-right corner, 6 in from each edge.
+    REQUIRE(b.x + b.w == doctest::Approx(card.x + card.w - 6));
+    REQUIRE(b.y + b.h == doctest::Approx(card.y + card.h - 6));
+    SUBCASE("a touch on the button's lower edge clicks it") {
+        const wb::Vec2 at{b.x + b.w * 0.5f, b.y + b.h - 2};  // inside the touch zone's 12
+        pointer(ctx, win, PointerAction::Down, at, PointerType::Touch, 3);
+        pointer(ctx, win, PointerAction::Up, at, PointerType::Touch, 3);
+    }
+    SUBCASE("a mouse on the button's bottom-right corner clicks it") {
+        const wb::Vec2 at{b.x + b.w - 2, b.y + b.h - 2};  // inside the 10 of the grip's corner
+        pointer(ctx, win, PointerAction::Down, at);
+        pointer(ctx, win, PointerAction::Up, at);
+    }
+    CHECK(results == std::vector<int>{wb::Dialog::Accepted});
+    CHECK(sameRect(d.cardRect(), card));
 }

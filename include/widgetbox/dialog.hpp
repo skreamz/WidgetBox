@@ -35,9 +35,9 @@ class Window;
 // 90 % of the bounds on each axis (the cap wins), and the children are laid out in it. A card
 // the user moved or resized keeps its top-left corner (relative to the dialog's bounds) in
 // place of the centring, across close() and open(), until resetPlacement(). When the dialog's
-// size changes (the window is resized), a placed card is moved fully inside the bounds from
-// afterLayout() (laid out again in the same update), never from arrange. Children are clipped
-// to the card.
+// bounds shrink on an axis (the window is made smaller), a placed card is moved fully inside
+// them on that axis from afterLayout() (laid out again in the same update), never from
+// arrange; growth leaves it where it is. Children are clipped to the card.
 //
 // Moving and resizing (both off by default: a dialog that sets neither behaves as before).
 // - setMovable(true): a mouse, pen or touch press (button 0) on the title band (the card from
@@ -46,11 +46,14 @@ class Window;
 //   and during the move is Cursor::Move. The card is kept so that kKeepVisible of its title
 //   band stays inside the dialog's bounds on each axis.
 // - setResizable(true): a press within kResizeZone (kTouchResizeZone for touch) of the card's
-//   edges, on either side, resizes it from that edge or corner (the dialog claims those points
-//   over its children); the cursors are ResizeH, ResizeV, ResizeNWSE and ResizeNESW. A dragged
-//   edge stays inside the bounds (a right or bottom edge at least kKeepVisible from the left or
-//   top), and the size follows the explicit size's limits above. A grip (part "grip": three
-//   diagonal lines in its foreground) marks the bottom-right corner, whose zone covers it.
+//   edges resizes it from that edge or corner (the dialog claims those points over its
+//   children). Outside the card the zone is full; inside it reaches no further than that
+//   side's padding (of the part "card"), so it never covers the children. The cursors are
+//   ResizeH, ResizeV, ResizeNWSE and ResizeNESW. A dragged edge stays inside the bounds (a
+//   right or bottom edge at least kKeepVisible from the left or top), and the size follows the
+//   explicit size's limits above. A grip (part "grip": three
+//   diagonal lines in its foreground) marks the bottom-right corner, whose zone covers it (up
+//   to 10 units in from each edge, at most that side's padding).
 // - Escape (a key-down, not a repeat) during a move or resize restores the placement and size
 //   from before the press, is consumed (the dialog stays open) and ignores the rest of the
 //   gesture. A dropped capture (the dialog hidden, removed or a modal pushed above it) or a
@@ -146,7 +149,8 @@ public:
     // laid out as Layout describes. A resize by the user sets it too.
     Dialog& setCardSize(std::optional<Size> size);
     std::optional<Size> cardSize() const { return size_; }
-    // Centres the card again (forgets where the user moved it); keeps the explicit size.
+    // Centres the card again (forgets where the user moved it); keeps the explicit size
+    // (setCardSize(std::nullopt) returns to sizing by content).
     void resetPlacement();
 
     // Connects fn to finished.

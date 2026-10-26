@@ -329,15 +329,25 @@ unsigned Dialog::edgesAt(Vec2 p, PointerType type) const {
     const float z = type == PointerType::Touch ? kTouchResizeZone : kResizeZone;
     const float right = c.x + c.w, bottom = c.y + c.h;
     if (!(p.x >= c.x - z && p.x <= right + z && p.y >= c.y - z && p.y <= bottom + z)) return 0;
+    // Inside the card a zone reaches no further than that side's padding, so it never covers
+    // the children (a compact card's buttons).
+    const Insets pad = cleanInsets(partStyle(0).padding);
     // The grip's corner.
-    if (p.x >= right - kGripZone && p.y >= bottom - kGripZone) return kRight | kBottom;
+    if (p.x >= right - std::min(kGripZone, pad.right) && p.x < right &&
+        p.y >= bottom - std::min(kGripZone, pad.bottom) && p.y < bottom)
+        return kRight | kBottom;
+    // How far p lies from an edge, or infinity when it is inside the card past that side's reach.
+    auto reach = [z](float outside, float side) {
+        if (outside >= 0) return outside <= z ? outside : kInf;          // outside the card
+        return -outside < std::min(z, side) ? -outside : kInf;          // inside it
+    };
+    const float dl = reach(c.x - p.x, pad.left), dr = reach(p.x - right, pad.right);
+    const float dt = reach(c.y - p.y, pad.top), db = reach(p.y - bottom, pad.bottom);
     unsigned edges = 0;
-    const float dl = std::abs(p.x - c.x), dr = std::abs(p.x - right);
-    const float dt = std::abs(p.y - c.y), db = std::abs(p.y - bottom);
-    if (dl <= z && dl <= dr) edges |= kLeft;
-    else if (dr <= z) edges |= kRight;
-    if (dt <= z && dt <= db) edges |= kTop;
-    else if (db <= z) edges |= kBottom;
+    if (dl < kInf && dl <= dr) edges |= kLeft;
+    else if (dr < kInf) edges |= kRight;
+    if (dt < kInf && dt <= db) edges |= kTop;
+    else if (db < kInf) edges |= kBottom;
     return edges;
 }
 
@@ -427,12 +437,14 @@ void Dialog::captureDropped(PointerType type, std::uint64_t pointerId) {
 }
 
 void Dialog::afterLayout() {
-    // The bounds' size changed since the card was placed: keep it fully inside them.
+    // The bounds shrank on an axis since the card was placed: keep it fully inside them on that
+    // axis. Growth leaves the card where it is.
     const Rect b = bounds();
     if (!pos_ || (b.w == placedIn_.w && b.h == placedIn_.h)) return;
+    const bool narrower = b.w < placedIn_.w, shorter = b.h < placedIn_.h;
     placedIn_ = {b.w, b.h};
-    const Vec2 p{std::clamp(pos_->x, 0.f, std::max(0.f, b.w - card_.w)),
-                 std::clamp(pos_->y, 0.f, std::max(0.f, b.h - card_.h))};
+    const Vec2 p{narrower ? std::clamp(pos_->x, 0.f, std::max(0.f, b.w - card_.w)) : pos_->x,
+                 shorter ? std::clamp(pos_->y, 0.f, std::max(0.f, b.h - card_.h)) : pos_->y};
     if (p == *pos_) return;
     pos_ = p;
     invalidateLayout();
