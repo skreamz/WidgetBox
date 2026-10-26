@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -546,6 +547,14 @@ TEST_CASE("Escape closes the bar and returns focus to the TextEdit") {
     f.ctx.update(0);
     CHECK(f.te.findOpen());
     CHECK(f.bar().findField().hasFocus());
+    // The new bar shows the kept pattern, and F3 still finds with it.
+    CHECK(f.bar().findField().text() == "ab");
+    f.settle();
+    CHECK(f.te.searchMatches().size() == 3);
+    f.te.closeFind();
+    f.te.setSelection(caretAt(0, 0));
+    f.key(Key::F3);
+    CHECK(f.te.selections()[0] == TextSelection{{0, 0}, {0, 2}});
 }
 
 TEST_CASE("the bar stays at the viewport's top-right while scrolling") {
@@ -633,4 +642,172 @@ TEST_CASE("Replace All past the step budget replaces what it found and says it s
     CHECK(f.te.document().lineText(4999) == body + "!");
     CHECK(f.status() == "Replaced " + std::to_string(n) + " (search stopped early)");
     CHECK(f.edits == 1);
+}
+
+// ---- fix round 1 ----------------------------------------------------------------------------------
+
+namespace {
+
+// One step's work past the budget (a VM step over every thread, a line's charge).
+constexpr std::uint64_t kSlack = 4 * wb::SearchPattern::kMaxProgram + 16;
+
+std::vector<TextRange> everyMatch(const TextEdit& te) {
+    return wb::findAll(te.document(), wb::SearchPattern(te.searchPattern(), te.searchOptions()), 0, SIZE_MAX,
+                       wb::kMaxMatches, UINT64_MAX)
+        .matches;
+}
+
+}  // namespace
+
+TEST_CASE("a slice never passes the step budget inside megabyte lines") {
+    Fixture f(lines(10, [](int) { return std::string(1000000, 'a') + "c"; }));
+    f.te.setSearch("[ab]+c", {.regex = true});
+    std::uint64_t before = f.te.stats().searchSteps;
+    for (int frame = 0; frame < 4; ++frame) {
+        f.ctx.update(0);
+        const std::uint64_t spent = f.te.stats().searchSteps - before;
+        CHECK(spent > 0);
+        CHECK(spent <= TextEdit::kFindFrameSteps + kSlack);
+        before = f.te.stats().searchSteps;
+    }
+    CHECK_FALSE(f.te.searchComplete());
+}
+
+TEST_CASE("a search continued across frames inside long lines finds what one findAll finds") {
+    std::mt19937 rng(0x2e81);
+    Fixture f(lines(4, [&](int) {
+        std::string s;
+        while (s.size() < 300000) s += rng() % 900 == 0 ? 'c' : "ab"[rng() % 2];
+        return s;
+    }));
+    f.te.openFind();
+    f.te.setSearch("[ab]+c", {.regex = true});
+    f.ctx.update(0);
+    CHECK_FALSE(f.te.searchComplete());  // more than one slice
+    CHECK(f.status().ends_with("+ results"));
+    // An edit on another line while the search runs.
+    f.te.document().replace({{3, 0}, {3, 0}}, "abc");
+    f.settle();
+    CHECK(f.te.searchComplete());
+    CHECK(f.te.searchMatches() == everyMatch(f.te));
+    CHECK(f.status() == std::to_string(f.te.searchMatches().size()) + " results");
+}
+
+TEST_CASE("typing at the end of a megabyte line with a regex search open does bounded work per keystroke") {
+    Fixture f(std::string(1000000, 'a') + "c\nabc");
+    f.te.setSearch("[ab]+c", {.regex = true});
+    f.settle();
+    REQUIRE(f.te.searchMatches().size() == 2);
+    f.te.focus();
+    f.te.setSelection(caretAt(0, 1000001));
+    f.ctx.update(0);
+    for (const char* s : {"a", "b", "c"}) {
+        const std::uint64_t before = f.te.stats().searchSteps;
+        f.type(s);
+        CHECK(f.te.stats().searchSteps - before <= TextEdit::kFindFrameSteps + kSlack);
+    }
+    f.settle();
+    CHECK(f.te.searchMatches() == everyMatch(f.te));
+    CHECK(f.te.searchMatches().size() == 3);
+}
+
+TEST_CASE("typing at thousands of carets moves the matches in one pass") {
+    Fixture f(lines(9000, [](int) { return "ab ab"; }));
+    f.te.setSearch("ab", {});
+    f.settle();
+    REQUIRE(f.te.searchMatches().size() == 18000);
+    std::vector<TextSelection> carets;
+    for (std::size_t l = 0; l < 9000; l += 2) carets.push_back(caretAt(l, 0));
+    f.te.focus();
+    f.te.setSelections(carets, 0);
+    f.ctx.update(0);
+    f.te.resetStats();
+    f.type("z");
+    // Linear in the matches plus the carets (each match and pending piece moved once).
+    CHECK(f.te.stats().findItemsMapped <= 2 * (18000 + carets.size()));
+    f.settle();
+    CHECK(f.te.stats().linesSearched == carets.size());
+    CHECK(f.te.searchMatches() == everyMatch(f.te));
+    // And undo, which emits them all again.
+    f.te.resetStats();
+    f.te.undo();
+    CHECK(f.te.stats().findItemsMapped <= 2 * (18000 + carets.size()));
+    f.settle();
+    CHECK(f.te.searchMatches() == everyMatch(f.te));
+}
+
+TEST_CASE("Next and Previous past the match limit select whole matches and say so") {
+    Fixture f(lines(25000, [](int) { return "aab aab"; }));
+    f.te.openFind(true);
+    f.te.setSearch("a*?b", {.regex = true});
+    f.settle();
+    REQUIRE(f.te.searchMatches().size() == wb::kMaxMatches);
+    // Line 20000 is past the list: from inside its first match, the next whole match.
+    f.te.setSelection(caretAt(20000, 1));
+    CHECK(f.te.findNext());
+    CHECK(f.te.selections()[0] == TextSelection{{20000, 4}, {20000, 7}});
+    CHECK_FALSE(f.te.currentMatch());
+    CHECK(f.status() == "? of 20000+");
+    f.te.setSelection(caretAt(20000, 5));
+    CHECK(f.te.findPrevious());
+    CHECK(f.te.selections()[0] == TextSelection{{20000, 0}, {20000, 3}});
+    CHECK(f.status() == "? of 20000+");
+    CHECK(f.te.findNext());
+    CHECK(f.te.selections()[0] == TextSelection{{20000, 4}, {20000, 7}});
+    // Replace takes it.
+    CHECK(f.te.replaceCurrent("X"));
+    CHECK(f.te.document().lineText(20000) == "aab X");
+}
+
+TEST_CASE("every line visited costs a search step") {
+    Fixture f(lines(1000000, [](int) { return "abc"; }));
+    f.te.openFind();
+    f.ctx.update(0);
+    f.te.resetStats();
+    f.type("abcd");
+    f.ctx.update(TextEdit::kFindDebounceSeconds);
+    // A line costs a step and its three bytes another three.
+    CHECK(f.te.stats().linesSearched <= TextEdit::kFindFrameSteps / 4 + 1);
+    CHECK(f.te.stats().linesSearched > 0);
+    CHECK(f.status() == "0+ results");
+    f.settle();
+    CHECK(f.status() == "No results");
+    CHECK(f.te.stats().linesSearched == 1000000);
+}
+
+TEST_CASE("the visible lines are searched first on a scrolled view") {
+    const std::string pad(60, '.');
+    Fixture f(lines(100000, [&](int i) { return (i % 1000 == 7 ? "needle " : "hay ") + pad; }));
+    f.te.setScrollOffset({0, 50000 * kLine});
+    f.te.openFind();
+    f.ctx.update(0);
+    REQUIRE(f.te.scrollOffset().y > 0);
+    f.type("needle");
+    f.ctx.update(TextEdit::kFindDebounceSeconds);
+    CHECK_FALSE(f.te.searchComplete());
+    bool visibleFound = false;
+    for (const TextRange& m : f.te.searchMatches())
+        if (m.start.line == 50007) visibleFound = true;
+    CHECK(visibleFound);
+    f.settle();
+    CHECK(f.te.searchMatches().size() == 100);
+}
+
+TEST_CASE("match painting visits only the matches in view on a long row") {
+    std::string line;
+    while (line.size() < 1000000) line += "ab" + std::string(48, '.');
+    Fixture f(line);
+    f.te.setSearch("ab", {});
+    f.settle();
+    REQUIRE(f.te.searchMatches().size() == wb::kMaxMatches);
+    f.te.resetStats();
+    f.ctx.paintWindow(f.win);
+    CHECK(f.te.stats().matchesPainted > 0);
+    CHECK(f.te.stats().matchesPainted <= 3);
+    f.te.setScrollOffset({50000 * kCell, 0});
+    f.ctx.update(0);
+    f.te.resetStats();
+    f.ctx.paintWindow(f.win);
+    CHECK(f.te.stats().matchesPainted > 0);
+    CHECK(f.te.stats().matchesPainted <= 3);
 }

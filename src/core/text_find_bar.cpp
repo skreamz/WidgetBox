@@ -118,7 +118,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
         t.onClick([&d] { d.applyBarPattern(); });
         toggles_[i] = &t;
     }
-    findRow_->add<Button>("×").setTooltip("Close (Escape)").onClick([this] { owner_.closeFind(); });
+    findRow_->add<Button>("\u00D7").setTooltip("Close (Escape)").onClick([this] { owner_.closeFind(); });
 
     navRow_ = &add<Row>();
     navRow_->setSpacing(kGap);
@@ -126,10 +126,10 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     status_->layout().stretch = 1;
     status_->layout().minSize.w = kStatusMinWidth;
     status_->layout().crossAlign = Align::Center;
-    navRow_->add<Button>("↑")
+    navRow_->add<Button>("\u2191")
         .setTooltip("Previous match (Shift+Enter)")
         .onClick(act([](TextEdit::Impl& e) { e.findStep(false); }));
-    navRow_->add<Button>("↓")
+    navRow_->add<Button>("\u2193")
         .setTooltip("Next match (Enter)")
         .onClick(act([](TextEdit::Impl& e) { e.findStep(true); }));
 
@@ -317,10 +317,15 @@ void TextEdit::Impl::cancelFindTimers() {
     find.searchTimer = find.debounceTimer = TimerId::Invalid;
 }
 
-bool TextEdit::Impl::searchDone() const { return find.pending.empty() && !find.skipped; }
+bool TextEdit::Impl::searchDone() {
+    flushFind();
+    return find.pending.empty();
+}
 
 void TextEdit::Impl::armSearch() {
-    if (find.searchTimer != TimerId::Invalid || find.pending.empty() || find.matches.size() >= kMaxMatches) return;
+    if (find.searchTimer != TimerId::Invalid || (find.pending.empty() && find.changes.empty()) ||
+        find.matches.size() >= kMaxMatches)
+        return;
     Context* c = self.context();
     if (!c) return;
     // Cancelled with the find state and in the destructor, so the editor is alive when it fires.
@@ -334,9 +339,11 @@ void TextEdit::Impl::armSearch() {
 void TextEdit::Impl::findRestart() {
     find.matches.clear();
     find.pending.clear();
-    find.skipped = false;
+    find.changes.clear();
+    find.resumeState.reset();
+    find.offList.reset();
     if (find.active && find.pattern.valid() && !find.pattern.empty()) {
-        find.pending.push_back({0, doc->lineCount()});
+        find.pending.push_back({{0, 0}, doc->lineCount()});
         armSearch();
     }
     refreshStatus();
@@ -355,73 +362,76 @@ void TextEdit::Impl::applyBarPattern() {
     if (find.bar) setPattern(find.bar->find_->text(), find.bar->options());
 }
 
+namespace {
+// The first pending piece that reaches past the start of `line`.
+template <class V>
+auto pendingAt(V& pending, std::size_t line) {
+    return std::upper_bound(pending.begin(), pending.end(), line,
+                            [](std::size_t l, const auto& piece) { return l < piece.last; });
+}
+}  // namespace
+
 bool TextEdit::Impl::linePending(std::size_t line) const {
-    const auto it = std::upper_bound(find.pending.begin(), find.pending.end(), line,
-                                     [](std::size_t l, const auto& iv) { return l < iv.second; });
-    return it != find.pending.end() && it->first <= line;
+    const auto it = pendingAt(find.pending, line);
+    return it != find.pending.end() && it->start.line <= line;
 }
 
-void TextEdit::Impl::markSearched(std::size_t a, std::size_t b) {
-    if (a >= b) return;
-    std::vector<std::pair<std::size_t, std::size_t>> next;
+TextPosition TextEdit::Impl::pendingFrom(std::size_t line) const {
+    const auto it = pendingAt(find.pending, line);
+    return it != find.pending.end() && it->start.line == line ? it->start : TextPosition{line, 0};
+}
+
+void TextEdit::Impl::markSearched(TextPosition a, TextPosition b) {
+    if (!(a < b)) return;
+    std::vector<Find::Pending> next;
     next.reserve(find.pending.size() + 1);
-    for (const auto& [x, y] : find.pending) {
-        if (y <= a || x >= b) {
-            next.push_back({x, y});
+    for (const Find::Pending& piece : find.pending) {
+        const TextPosition end{piece.last, 0};
+        if (!(a < end) || !(piece.start < b)) {
+            next.push_back(piece);
             continue;
         }
-        if (x < a) next.push_back({x, a});
-        if (y > b) next.push_back({b, y});
+        // a is a piece's start or a line's start, so what is left before it is whole lines.
+        if (piece.start < a) next.push_back({piece.start, a.line});
+        if (b < end) next.push_back({b, piece.last});
     }
     find.pending = std::move(next);
 }
 
-SearchResult TextEdit::Impl::searchLines(std::size_t a, std::size_t b, std::uint64_t budget) {
+SearchResult TextEdit::Impl::searchLines(TextPosition from, std::size_t end, std::uint64_t budget) {
     const std::size_t cap = kMaxMatches > find.matches.size() ? kMaxMatches - find.matches.size() : 0;
-    if (cap == 0) {  // at the limit: nothing more is kept
+    if (cap == 0 || from.line >= end) {  // at the limit: nothing more is kept
         SearchResult none;
         none.complete = false;
-        none.nextLine = a;
+        none.nextLine = from.line;
+        none.nextColumn = from.column;
         return none;
     }
-    SearchResult r = findAll(*doc, find.pattern, a, b - 1, cap, budget);
-    const bool limit = !r.complete && r.matches.size() >= cap;
-    // Lines [a, done) were searched to their end; at the limit the partial line's matches count
-    // too (it stays pending, its matches replaced when it is searched again).
-    const std::size_t done = r.complete ? b : r.nextLine;
-    const std::size_t keepTo = limit ? done + 1 : done;
-    const auto keepEnd = std::partition_point(r.matches.begin(), r.matches.end(),
-                                              [&](const TextRange& m) { return m.start.line < keepTo; });
-    auto lo = std::lower_bound(find.matches.begin(), find.matches.end(), TextPosition{a, 0}, startBefore);
-    auto hi = std::lower_bound(lo, find.matches.end(), TextPosition{keepTo, 0}, startBefore);
+    // Where the last slice stopped: findAll continues its own state there.
+    const SearchState* state = find.resumeState && find.resumeAt == from ? find.resumeState.get() : nullptr;
+    SearchResult r = findAll(*doc, find.pattern, from.line, end - 1, cap, budget, from.column, state);
+    stats.searchSteps += r.steps;
+    const TextPosition to = r.complete ? TextPosition{end, 0} : TextPosition{r.nextLine, r.nextColumn};
+    // Every match found starts before `to`: none was cut short.
+    auto lo = std::lower_bound(find.matches.begin(), find.matches.end(), from, startBefore);
+    auto hi = std::lower_bound(lo, find.matches.end(), to, startBefore);
     lo = find.matches.erase(lo, hi);
-    find.matches.insert(lo, r.matches.begin(), keepEnd);
-    markSearched(a, done);
-    stats.linesSearched += done - a;
+    find.matches.insert(lo, r.matches.begin(), r.matches.end());
+    markSearched(from, to);
+    stats.linesSearched += to.line - from.line;
+    find.resumeState = r.state;
+    find.resumeAt = to;
     return r;
 }
 
-void TextEdit::Impl::searchRange(std::size_t lo, std::size_t hi, std::uint64_t& left, std::uint64_t full) {
+void TextEdit::Impl::searchRange(std::size_t lo, std::size_t hi, std::uint64_t& left) {
     while (left > 0 && find.matches.size() < kMaxMatches) {
-        // The first pending lines in [lo, hi).
-        const auto it = std::upper_bound(find.pending.begin(), find.pending.end(), lo,
-                                         [](std::size_t l, const auto& iv) { return l < iv.second; });
-        if (it == find.pending.end() || it->first >= hi) return;
-        const std::size_t a = std::max(it->first, lo), b = std::min(it->second, hi);
-        const bool fresh = left >= full;
-        const SearchResult r = searchLines(a, b, left);
+        // The first pending part of [lo, hi).
+        const auto it = pendingAt(find.pending, lo);
+        if (it == find.pending.end() || it->start.line >= hi) return;
+        const TextPosition from = std::max(it->start, TextPosition{lo, 0});
+        const SearchResult r = searchLines(from, std::min(it->last, hi), left);
         left -= std::min(left, r.steps);
-        if (r.complete || r.nextLine > a || find.matches.size() >= kMaxMatches) continue;
-        // Line a did not finish. With part of the slice spent, it gets a whole slice next time;
-        // one that takes more than a whole slice gets kStepBudget once, else is given up.
-        if (fresh) {
-            const SearchResult big = searchLines(a, a + 1, kStepBudget);
-            if (!big.complete && find.matches.size() < kMaxMatches) {
-                markSearched(a, a + 1);
-                find.skipped = true;
-            }
-        }
-        left = 0;
     }
 }
 
@@ -433,56 +443,125 @@ std::pair<std::size_t, std::size_t> TextEdit::Impl::visibleLines() const {
 }
 
 void TextEdit::Impl::searchSlice(std::uint64_t budget) {
+    flushFind();
     if (!find.active || find.pending.empty()) return;
     std::uint64_t left = budget;
-    // The lines in view first, so their highlights show at once; then the rest in order.
+    // The lines in view first, so their highlights show at once; then the rest in order. A slice
+    // spends at most `budget` steps (plus one step's work), a long line continuing next time.
     const auto [v0, v1] = visibleLines();
-    if (v0 < v1) searchRange(v0, v1, left, budget);
-    searchRange(0, std::numeric_limits<std::size_t>::max(), left, budget);
+    if (v0 < v1) searchRange(v0, v1, left);
+    searchRange(0, std::numeric_limits<std::size_t>::max(), left);
     refreshStatus();
     self.invalidatePaint();
 }
 
 void TextEdit::Impl::findAdjust(const TextChange& c) {
     if (!find.active || find.bulk || !find.pattern.valid() || find.pattern.empty()) return;
-    const std::size_t bs = c.before.start.line, be = c.before.end.line, ae = c.after.end.line;
-    // The changed lines' matches go (they are searched again); the later ones move with the
-    // line delta.
-    auto lo = std::lower_bound(find.matches.begin(), find.matches.end(), TextPosition{bs, 0}, startBefore);
-    auto hi = std::lower_bound(lo, find.matches.end(), TextPosition{be + 1, 0}, startBefore);
-    auto it = find.matches.erase(lo, hi);
-    if (ae != be) {
-        for (; it != find.matches.end(); ++it) {
-            it->start.line = it->start.line - be + ae;
-            it->end.line = it->end.line - be + ae;
-        }
-    }
-    std::vector<std::pair<std::size_t, std::size_t>> next;
-    next.reserve(find.pending.size() + 1);
-    for (const auto& [x, y] : find.pending) {
-        if (y <= bs) {
-            next.push_back({x, y});
-        } else if (x > be) {
-            next.push_back({x - be + ae, y - be + ae});
-        } else {
-            if (x < bs) next.push_back({x, bs});
-            if (y > be + 1) next.push_back({ae + 1, y - be + ae});
-        }
-    }
-    next.push_back({bs, ae + 1});
-    std::sort(next.begin(), next.end());
-    find.pending.clear();
-    for (const auto& iv : next) {
-        if (!find.pending.empty() && iv.first <= find.pending.back().second)
-            find.pending.back().second = std::max(find.pending.back().second, iv.second);
-        else
-            find.pending.push_back(iv);
-    }
+    // One applyEdits emits its changes from the last to the first: each lies before the ones
+    // queued, which are then all in the coordinates the matches are in. Anything else is applied
+    // first.
+    if (!find.changes.empty() && !(c.before.end <= find.changes.back().start)) flushFind();
+    find.changes.push_back({c.before.start, c.before.end, c.after.end.line});
+    find.offList.reset();
     armSearch();
     self.invalidatePaint();
 }
 
-std::optional<std::size_t> TextEdit::Impl::currentMatch() const {
+void TextEdit::Impl::flushFind() {
+    if (find.changes.empty()) return;
+    // The changed line ranges in document order, those sharing a line joined: [bs, be] became
+    // be - bs + 1 + delta lines.
+    struct Group {
+        std::size_t bs, be;
+        long long delta;
+        std::size_t to = 0;  // where it starts after the changes
+    };
+    std::vector<Group> groups;
+    groups.reserve(find.changes.size());
+    for (auto it = find.changes.rbegin(); it != find.changes.rend(); ++it) {
+        const long long delta = static_cast<long long>(it->afterEnd) - static_cast<long long>(it->end.line);
+        if (!groups.empty() && it->start.line <= groups.back().be) {
+            groups.back().be = std::max(groups.back().be, it->end.line);
+            groups.back().delta += delta;
+        } else {
+            groups.push_back({it->start.line, it->end.line, delta});
+        }
+    }
+    find.changes.clear();
+    long long shift = 0;
+    for (Group& g : groups) {
+        g.to = static_cast<std::size_t>(static_cast<long long>(g.bs) + shift);
+        shift += g.delta;
+    }
+    // A line's place after the changes, walking the groups forward with lines that only grow:
+    // nullopt for a changed line.
+    struct Mapper {
+        const std::vector<Group>& gs;
+        std::size_t i = 0;
+        long long shift = 0;
+        std::optional<std::size_t> operator()(std::size_t line) {
+            while (i < gs.size() && gs[i].be < line) shift += gs[i++].delta;
+            if (i < gs.size() && gs[i].bs <= line) return std::nullopt;
+            return static_cast<std::size_t>(static_cast<long long>(line) + shift);
+        }
+    };
+    // The matches: on changed lines dropped, the others moved.
+    Mapper mapMatch{groups};
+    std::size_t kept = 0;
+    for (std::size_t k = 0; k < find.matches.size(); ++k) {
+        TextRange m = find.matches[k];
+        const auto line = mapMatch(m.start.line);
+        if (!line) continue;
+        m.start.line = m.end.line = *line;
+        find.matches[kept++] = m;
+    }
+    stats.findItemsMapped += find.matches.size();
+    find.matches.resize(kept);
+    // The pending pieces moved (a piece starting on a changed line from its new start), then the
+    // changed lines added, merged in order.
+    Mapper mapStart{groups}, mapLast{groups};
+    std::vector<Find::Pending> moved;
+    moved.reserve(find.pending.size());
+    for (const Find::Pending& piece : find.pending) {
+        TextPosition start = piece.start;
+        if (const auto l = mapStart(start.line)) {
+            start.line = *l;
+        } else {
+            const Group& g = groups[mapStart.i];
+            start = {g.to, 0};
+        }
+        // The piece's last line, piece.last - 1, and where it ends now.
+        std::size_t last;
+        if (const auto l = mapLast(piece.last - 1)) {
+            last = *l + 1;
+        } else {
+            const Group& g = groups[mapLast.i];
+            last = static_cast<std::size_t>(static_cast<long long>(g.to + (g.be - g.bs)) + g.delta) + 1;
+        }
+        moved.push_back({start, last});
+    }
+    stats.findItemsMapped += find.pending.size() + groups.size();
+    std::vector<Find::Pending> added;
+    added.reserve(groups.size());
+    for (const Group& g : groups)
+        added.push_back({{g.to, 0}, static_cast<std::size_t>(static_cast<long long>(g.to + (g.be - g.bs)) + g.delta) + 1});
+    std::vector<Find::Pending> all;
+    all.reserve(moved.size() + added.size());
+    std::merge(moved.begin(), moved.end(), added.begin(), added.end(), std::back_inserter(all),
+               [](const Find::Pending& a, const Find::Pending& b) { return a.start < b.start; });
+    find.pending.clear();
+    for (const Find::Pending& piece : all) {
+        if (!find.pending.empty() && piece.start <= TextPosition{find.pending.back().last, 0})
+            find.pending.back().last = std::max(find.pending.back().last, piece.last);
+        else
+            find.pending.push_back(piece);
+    }
+    // The search's own state was for the document before the changes.
+    find.resumeState.reset();
+}
+
+std::optional<std::size_t> TextEdit::Impl::currentMatch() {
+    flushFind();
     const TextRange r = sels[primary].range();
     if (r.empty() || find.matches.empty()) return std::nullopt;
     const auto it = std::lower_bound(find.matches.begin(), find.matches.end(), r.start, startBefore);
@@ -492,11 +571,17 @@ std::optional<std::size_t> TextEdit::Impl::currentMatch() const {
 
 bool TextEdit::Impl::findStep(bool forward) {
     if (find.debounceTimer != TimerId::Invalid) applyBarPattern();
+    flushFind();
     const SearchPattern& p = find.pattern;
     if (!p.valid() || p.empty()) return false;
     find.note.clear();
+    find.offList.reset();
     const TextRange sel = sels[primary].range();
+    std::vector<TextRange>& ms = find.matches;
     auto select = [&](TextRange m) {
+        // One past the list's limit has no index there: the status says so.
+        const auto at = std::lower_bound(ms.begin(), ms.end(), m.start, startBefore);
+        if (find.active && (at == ms.end() || *at != m)) find.offList = m;
         setAll({{m.start, m.end}}, 0);
         revealCaret();
         refreshStatus();
@@ -507,21 +592,23 @@ bool TextEdit::Impl::findStep(bool forward) {
         const auto r = wb::findNext(*doc, p, forward ? sel.end : sel.start, forward, true, kStepBudget);
         return r ? select(*r) : false;
     }
-    std::vector<TextRange>& ms = find.matches;
-    // The selection's line is searched first, so the list is right around it.
-    if (linePending(sel.start.line)) searchLines(sel.start.line, sel.start.line + 1, kStepBudget);
-    // Where to search from, consistent with the list: past the current match, and from inside a
+    // The selection's line is searched first, so the list is right around it. When the list
+    // cannot take it (at kMaxMatches), its matches are found here for the same purpose.
+    const std::size_t line = sel.start.line;
+    if (linePending(line)) searchLines(pendingFrom(line), line + 1, kStepBudget);
+    std::vector<TextRange> local;
+    const bool listed = !linePending(line);
+    if (!listed) local = findAll(*doc, p, line, line, std::numeric_limits<std::size_t>::max(), kStepBudget).matches;
+    const std::vector<TextRange>& around = listed ? ms : local;
+    // Where to search from, consistent with findAll: past the selected match, and from inside a
     // match (a caret in a word under \w+) to its end (forward) or start (backward).
     TextPosition from = sel.start;
-    if (const auto cur = currentMatch()) {
-        from = forward ? ms[*cur].end : ms[*cur].start;
-    } else {
-        const auto up = std::upper_bound(ms.begin(), ms.end(), from,
-                                         [](TextPosition q, const TextRange& m) { return q < m.start; });
-        if (up != ms.begin()) {
-            const TextRange& m = *std::prev(up);
-            if (m.start < from && from < m.end) from = forward ? m.end : m.start;
-        }
+    const auto up = std::upper_bound(around.begin(), around.end(), from,
+                                     [](TextPosition q, const TextRange& m) { return q < m.start; });
+    if (up != around.begin()) {
+        const TextRange& m = *std::prev(up);
+        if (m == sel) from = forward ? m.end : m.start;
+        else if (m.start < from && from < m.end) from = forward ? m.end : m.start;
     }
     // The list's candidate, wrapping.
     auto candidate = [&]() -> std::optional<std::size_t> {
@@ -538,7 +625,7 @@ bool TextEdit::Impl::findStep(bool forward) {
         const auto i = candidate();
         return i ? select(ms[*i]) : false;
     }
-    if (linePending(r->start.line)) searchLines(r->start.line, r->start.line + 1, kStepBudget);
+    if (linePending(r->start.line)) searchLines(pendingFrom(r->start.line), r->start.line + 1, kStepBudget);
     const auto at = std::lower_bound(ms.begin(), ms.end(), r->start, startBefore);
     if (at != ms.end() && at->start == r->start) return select(*at);
     return select(*r);
@@ -554,8 +641,9 @@ bool TextEdit::Impl::replaceCurrent(std::string_view replacement) {
     bool current = !r.empty() && r.start.line == r.end.line;
     if (current && find.active) {
         // An edit elsewhere on its line left the line to be searched again.
-        if (linePending(r.start.line)) searchLines(r.start.line, r.start.line + 1, kStepBudget);
-        current = currentMatch().has_value();
+        if (linePending(r.start.line)) searchLines(pendingFrom(r.start.line), r.start.line + 1, kStepBudget);
+        // Past the list's limit, Next selected a whole match the list cannot hold.
+        current = currentMatch().has_value() || find.offList == r;
     }
     std::optional<LineMatch> m;
     std::string line;
@@ -629,6 +717,7 @@ void TextEdit::Impl::refreshStatus() {
         const bool done = searchDone();
         const std::string count = std::to_string(n) + (done ? "" : "+");
         if (const auto cur = currentMatch()) text = std::to_string(*cur + 1) + " of " + count;
+        else if (find.offList && *find.offList == sels[primary].range()) text = "? of " + count;
         else if (n == 0 && done) text = "No results";
         else text = count + (n == 1 && done ? " result" : " results");
     }
@@ -644,18 +733,25 @@ TextEdit& TextEdit::openFind(bool withReplace) {
     std::optional<Context::DispatchGuard> guard;  // focus handlers may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     Impl& d = *impl_;
-    if (!d.find.bar) {
+    const bool fresh = !d.find.bar;
+    if (fresh) {
         d.find.bar = &add<TextFindBar>(TextFindBar::Passkey{}, *this);
-        // A host may remove it: the next openFind builds another.
+        // A host may remove it: the next openFind builds another, showing the kept pattern.
         d.find.bar->destroyed.connect([&d] {
             d.find.bar = nullptr;
             d.find.active = false;
             d.cancelFindTimers();
             d.find.matches.clear();
             d.find.pending.clear();
+            d.find.changes.clear();
+            d.find.resumeState.reset();
         });
     }
     TextFindBar& bar = *d.find.bar;
+    if (fresh) {
+        bar.find_->setText(d.find.pattern.pattern());
+        bar.showOptions(d.find.pattern.options());
+    }
     bar.setVisible(true);
     bar.showReplace(withReplace && !d.readOnly);
     // A selection on one line is the text to find.
@@ -712,7 +808,10 @@ const std::string& TextEdit::searchPattern() const { return impl_->find.pattern.
 
 SearchOptions TextEdit::searchOptions() const { return impl_->find.pattern.options(); }
 
-const std::vector<TextRange>& TextEdit::searchMatches() const { return impl_->find.matches; }
+const std::vector<TextRange>& TextEdit::searchMatches() const {
+    impl_->flushFind();
+    return impl_->find.matches;
+}
 
 bool TextEdit::searchComplete() const { return impl_->searchDone(); }
 

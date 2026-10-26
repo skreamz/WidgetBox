@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -401,15 +403,106 @@ TEST_CASE("findAll reports the first line it did not finish and the steps it too
     CHECK_FALSE(part.complete);
     CHECK(part.matches.size() == 3);
     CHECK(part.nextLine == 3);
+    CHECK(part.nextColumn > 0);
+    CHECK(part.nextColumn < 1000);
     CHECK(part.steps >= 3500);
-    // At the limit: the line holding the next match is the one not finished.
+    // At the limit: the line holding the next match is the one not finished, from that match.
     const auto limited = wb::findAll(doc, p, 0, SIZE_MAX, 2);
     CHECK_FALSE(limited.complete);
     CHECK(limited.nextLine == 2);
+    CHECK(limited.nextColumn == 998);
     // An empty pattern searches nothing and is complete.
     const auto none = wb::findAll(doc, SearchPattern(), 3, 4);
     CHECK(none.complete);
     CHECK(none.nextLine == 5);
+}
+
+// Every match of p in doc, found by findAll calls of `budget` steps each, each continuing where the
+// last one stopped.
+std::vector<TextRange> chained(const TextDocument& doc, const SearchPattern& p, std::uint64_t budget,
+                               std::size_t limit = SIZE_MAX, int* calls = nullptr) {
+    std::vector<TextRange> out;
+    std::size_t line = 0, column = 0;
+    std::shared_ptr<const wb::SearchState> state;
+    for (int i = 0; i < 1000000; ++i) {
+        if (calls) ++*calls;
+        const auto r = wb::findAll(doc, p, line, SIZE_MAX, limit, budget, column, state.get());
+        out.insert(out.end(), r.matches.begin(), r.matches.end());
+        if (r.complete) return out;
+        REQUIRE(TextPosition{r.nextLine, r.nextColumn} >= TextPosition{line, column});
+        line = r.nextLine;
+        column = r.nextColumn;
+        state = r.state;
+    }
+    FAIL("no progress");
+    return out;
+}
+
+TEST_CASE("findAll continues inside a line from where it stopped") {
+    std::mt19937 rng(0x2e18);
+    const char* const patterns[] = {"ab",   "aab",       "abab",          "a*?b",       "[ab]{2,3}", "\\w+",
+                                    "(a|b)*c", "\\bab\\b", "(?:a?){8}a{8}b", "b$",        "^a+",       "a.c"};
+    for (int round = 0; round < 12; ++round) {
+        std::string text;
+        const int lines = 1 + static_cast<int>(rng() % 6);
+        for (int l = 0; l < lines; ++l) {
+            if (l) text += '\n';
+            const int len = static_cast<int>(rng() % 200);
+            for (int i = 0; i < len; ++i) text += "aabbc  -"[rng() % 8];
+        }
+        TextDocument doc(text);
+        for (const char* pat : patterns) {
+            for (const bool regex : {false, true}) {
+                const SearchPattern p(pat, {.wholeWord = round % 3 == 0, .regex = regex});
+                if (!p.valid()) continue;
+                const auto all = wb::findAll(doc, p, 0, SIZE_MAX, SIZE_MAX, UINT64_MAX).matches;
+                for (const std::uint64_t budget : {1u, 9u, 120u}) {
+                    int calls = 0;
+                    CHECK_MESSAGE(chained(doc, p, budget, SIZE_MAX, &calls) == all, pat, " budget ", budget);
+                    CHECK(calls > 0);
+                }
+                // In limited pieces too.
+                CHECK(chained(doc, p, UINT64_MAX, 3) == all);
+                // Without the state, from nextColumn: nothing lost or found twice.
+                for (const std::uint64_t budget : {9u, 120u}) {
+                    const auto head = wb::findAll(doc, p, 0, SIZE_MAX, SIZE_MAX, budget);
+                    if (head.complete) continue;
+                    auto both = head.matches;
+                    const auto tail = wb::findAll(doc, p, head.nextLine, SIZE_MAX, SIZE_MAX, UINT64_MAX, head.nextColumn);
+                    both.insert(both.end(), tail.matches.begin(), tail.matches.end());
+                    CHECK_MESSAGE(both == all, pat, " restart ", budget);
+                }
+            }
+        }
+    }
+    // A megabyte line is searched in bounded pieces.
+    TextDocument big(std::string(1000000, 'a') + "c");
+    const SearchPattern heavy("(a|b)*c", regexOptions());
+    int calls = 0;
+    const auto found = chained(big, heavy, 2000000, SIZE_MAX, &calls);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0] == TextRange{{0, 0}, {0, 1000001}});
+    CHECK(calls > 2);
+}
+
+TEST_CASE("every line and every byte read costs a step") {
+    // Lines shorter than the needle, and empty lines, are still charged.
+    std::string text;
+    for (int i = 0; i < 10000; ++i) text += "abc\n";
+    TextDocument doc(text);
+    const auto r = wb::findAll(doc, SearchPattern("abcd", {}), 0, SIZE_MAX, SIZE_MAX, 4000);
+    CHECK_FALSE(r.complete);
+    CHECK(r.nextLine <= 1000);
+    CHECK(r.nextLine >= 500);
+    TextDocument empty(std::string(10000, '\n'));
+    const auto e = wb::findAll(empty, SearchPattern("x", {}), 0, SIZE_MAX, SIZE_MAX, 4000);
+    CHECK_FALSE(e.complete);
+    CHECK(e.nextLine <= 4000);
+    // A regex skipping bytes that cannot start a match counts them.
+    TextDocument wide(std::string(100000, 'q'));
+    const auto w = wb::findAll(wide, SearchPattern("z+", regexOptions()), 0, SIZE_MAX, SIZE_MAX, 1000);
+    CHECK_FALSE(w.complete);
+    CHECK(w.nextColumn <= 1001);
 }
 
 TEST_CASE("zero-width work counts against the step budget") {

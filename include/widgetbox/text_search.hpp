@@ -31,16 +31,23 @@ struct LineMatch {
     std::uint16_t groupMask = 0;
 };
 
+class SearchState;
+
 // Matches found in a document, in document order. `complete` is false when the search stopped
-// at its match limit or its step budget before reaching the last line. `nextLine` is the first
-// line not searched to its end (the last line searched plus one when complete), so a caller
-// searching in slices continues there; `steps` is what the search spent (it may pass the budget
-// by the work of one step).
+// at its match limit or its step budget before reaching the last line. Then {nextLine,
+// nextColumn} is where a search continuing it starts: every match before it has been reported
+// and none was cut short (at the limit, the next match's start; at the budget, the earliest start
+// any partial match could still have, or the next line's start between lines). When complete,
+// nextLine is the last line searched plus one. `state` (at the budget, inside a line) is the
+// search's own state there: passed back to findAll with that position, it continues exactly where
+// it stopped instead of reading again from nextColumn. `steps` is what the search spent (it may
+// pass the budget by the work of one step).
 struct SearchResult {
     std::vector<TextRange> matches;
     bool complete = true;
-    std::size_t nextLine = 0;
+    std::size_t nextLine = 0, nextColumn = 0;
     std::uint64_t steps = 0;
+    std::shared_ptr<const SearchState> state;
 };
 
 // The default match limit of findAll.
@@ -54,12 +61,18 @@ inline constexpr std::uint64_t kStepBudget = 20000000;
 class SearchPattern;
 
 // Every match of `p` on lines firstLine..lastLine (clamped to the document), line by line in
-// order, without overlaps. Stops with `complete` false once `limit` matches are found and another
-// one exists, or once `budget` steps are spent (a caller may search in slices of lines with a
-// smaller budget). An invalid or empty pattern finds nothing.
+// order, without overlaps, firstLine from byte firstColumn (the text before it is still seen by
+// `^` and `\b`). Stops with `complete` false once `limit` matches are found and another one
+// exists, or once `budget` steps are spent: each line visited costs a step, besides the search's
+// own (a caller may search in slices with a smaller budget, continuing from the result's
+// position). `resume`, a previous result's state for {firstLine, firstColumn} of the same pattern
+// and the same, unchanged document, continues that search exactly; any other state is ignored.
+// Every call makes progress: it searches at least one position before stopping at the budget.
+// An invalid or empty pattern finds nothing.
 SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_t firstLine = 0,
                      std::size_t lastLine = SIZE_MAX, std::size_t limit = kMaxMatches,
-                     std::uint64_t budget = kStepBudget);
+                     std::uint64_t budget = kStepBudget, std::size_t firstColumn = 0,
+                     const SearchState* resume = nullptr);
 
 // Forward: the first match starting at or after `from`. Backward: the last match starting before
 // `from` (within a line, matches are taken without overlaps from its start). With wrapAround the
@@ -119,17 +132,22 @@ public:
     std::string expand(std::string_view replacement, std::string_view line, const LineMatch& m) const;
 
     struct Compiled;
+    // Where a budgeted scan stopped inside a line (internal).
+    struct Resume;
 
 private:
+    friend class SearchState;
     friend SearchResult findAll(const TextDocument&, const SearchPattern&, std::size_t, std::size_t,
-                                std::size_t, std::uint64_t);
+                                std::size_t, std::uint64_t, std::size_t, const SearchState*);
     friend std::optional<TextRange> findNext(const TextDocument&, const SearchPattern&, TextPosition,
                                              bool, bool, std::uint64_t);
     struct Scratch;
     enum class Scan { Found, NotFound, OutOfSteps };
-    // Like find, but gives up (OutOfSteps) once `steps` passes `budget`.
+    // Like find, but gives up (OutOfSteps) once `steps` passes `budget`, after at least one
+    // position, saving where it was in `resume` (when given); a `resume` that is active continues
+    // from there instead of `from`.
     Scan scan(std::string_view line, std::size_t from, std::uint64_t& steps, std::uint64_t budget,
-              Scratch& scratch, LineMatch& out) const;
+              Scratch& scratch, LineMatch& out, Resume* resume = nullptr) const;
 
     std::string pattern_;
     SearchOptions options_{};

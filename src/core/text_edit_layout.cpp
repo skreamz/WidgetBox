@@ -1200,21 +1200,43 @@ void TextEdit::Impl::paint(Painter& p) {
         }
     };
     // The find matches (all on one line each), the current one painted last in its own colour.
+    flushFind();
     const std::vector<TextRange>& ms = find.matches;
     const std::optional<std::size_t> currentIndex = ms.empty() ? std::nullopt : currentMatch();
     auto paintMatches = [&](std::size_t line, std::size_t sub, LineLayout& L, float y) {
         if (ms.empty() || sub >= L.rows) return;
         const auto r32 = static_cast<std::uint32_t>(sub);
-        const auto [lo, hi] = rowSegments(L, r32);
+        auto [lo, hi] = rowSegments(L, r32);
         auto a = std::lower_bound(ms.begin(), ms.end(), TextPosition{line, 0},
                                   [](const TextRange& m, TextPosition q) { return m.start < q; });
         auto b = std::lower_bound(a, ms.end(), TextPosition{line + 1, 0},
                                   [](const TextRange& m, TextPosition q) { return m.start < q; });
-        // Only the matches meeting this row (the composing line's columns move: all of them).
+        // Only the matches meeting this row's segments in view (the composing line's columns
+        // move: all of them).
         if (!composeOn(line)) {
-            const std::size_t c0 = rowStartCol(L, r32), c1 = rowEndCol(L, r32);
+            const auto first = L.segments.begin() + static_cast<std::ptrdiff_t>(lo);
+            const auto last = L.segments.begin() + static_cast<std::ptrdiff_t>(hi);
+            const auto vis0 = std::partition_point(first, last, [&](const Segment& g) { return g.x + g.width < off.x; });
+            const auto vis1 = std::partition_point(vis0, last, [&](const Segment& g) { return g.x <= off.x + box.w; });
+            if (vis0 == vis1) return;
+            lo = static_cast<std::size_t>(vis0 - L.segments.begin());
+            hi = static_cast<std::size_t>(vis1 - L.segments.begin());
+            // Inside the first and last of them, the columns whose clusters reach into view
+            // (by every stop, so right-to-left runs count too).
+            auto inView = [&](const Segment& g, bool wantFirst) {
+                const std::size_t n = stopCount(g);
+                std::size_t out = wantFirst ? g.end : g.begin;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const float xa = g.x + stopX(L, g, i), xb = i + 1 < n ? g.x + stopX(L, g, i + 1) : xa;
+                    if (std::max(xa, xb) < off.x || std::min(xa, xb) > off.x + box.w) continue;
+                    if (wantFirst) out = std::min(out, stopByte(L, g, i));
+                    else out = std::max(out, stopByte(L, g, i + 1 < n ? i + 1 : i));
+                }
+                return out;
+            };
+            const std::size_t c0 = inView(L.segments[lo], true), c1 = inView(L.segments[hi - 1], false);
             a = std::partition_point(a, b, [&](const TextRange& m) { return m.end.column <= c0; });
-            b = std::partition_point(a, b, [&](const TextRange& m) { return m.start.column < c1 || c0 == c1; });
+            b = std::partition_point(a, b, [&](const TextRange& m) { return m.start.column < c1; });
         }
         std::optional<TextRange> cur;
         for (auto it = a; it != b; ++it) {
@@ -1223,11 +1245,13 @@ void TextEdit::Impl::paint(Painter& p) {
                 continue;
             }
             if (matchBg.a <= 0) continue;
+            ++stats.matchesPainted;
             rects.clear();
             spanRects(L, lo, hi, shownColumn(line, it->start.column), shownColumn(line, it->end.column), y);
             for (const Rect& r : rects) p.fillRect(r, matchBg);
         }
         if (cur && currentBg.a > 0) {
+            ++stats.matchesPainted;
             rects.clear();
             spanRects(L, lo, hi, shownColumn(line, cur->start.column), shownColumn(line, cur->end.column), y);
             for (const Rect& r : rects) p.fillRect(r, currentBg);

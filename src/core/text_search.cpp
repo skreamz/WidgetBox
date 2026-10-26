@@ -153,6 +153,29 @@ struct SearchPattern::Compiled {
     std::array<bool, 128> firstAscii{};
 };
 
+struct SearchPattern::Resume {
+    bool active = false;
+    // Literal: the next byte to examine and the KMP state. Regex: the position the next step
+    // reads, its threads (program counters and capture slots), and a match found so far.
+    std::size_t i = 0, k = 0;
+    std::size_t pos = 0;
+    std::vector<std::uint32_t> pcs;
+    std::vector<std::size_t> caps;
+    bool matched = false;
+    std::vector<std::size_t> best;
+    // The earliest start a match not yet reported could have.
+    std::size_t earliest = 0;
+};
+
+class SearchState {
+public:
+    const TextDocument* doc = nullptr;
+    std::uint64_t revision = 0;
+    std::shared_ptr<const SearchPattern::Compiled> compiled;
+    std::size_t line = 0, column = 0;
+    SearchPattern::Resume resume;
+};
+
 struct SearchPattern::Scratch {
     struct List {
         std::vector<std::uint32_t> pcs;
@@ -702,18 +725,30 @@ SearchPattern::SearchPattern(std::string_view pattern, SearchOptions options)
 }
 
 SearchPattern::Scan SearchPattern::scan(std::string_view line, std::size_t from, std::uint64_t& steps,
-                                        std::uint64_t budget, Scratch& scratch, LineMatch& out) const {
+                                        std::uint64_t budget, Scratch& scratch, LineMatch& out, Resume* rs) const {
     if (!valid() || !compiled_) return Scan::NotFound;
     const Compiled& c = *compiled_;
-    if (from > line.size()) return Scan::NotFound;
-    while (from < line.size() && isContinuation(line[from])) ++from;
+    const bool resuming = rs && rs->active;
+    if (rs) rs->active = false;
+    if (!resuming) {
+        if (from > line.size()) return Scan::NotFound;
+        while (from < line.size() && isContinuation(line[from])) ++from;
+    }
 
     if (!c.regex) {
         const std::string& nd = c.needle;
         const std::size_t m = nd.size();
-        if (m > line.size() - from) return Scan::NotFound;
-        std::size_t k = 0;
-        for (std::size_t i = from; i < line.size(); ++i) {
+        std::size_t k = 0, start = from;
+        if (resuming) {
+            start = rs->i;
+            k = rs->k;
+        }
+        if (start - k > line.size() || m > line.size() - (start - k)) {
+            // Too short for the needle: its bytes still count.
+            if (start < line.size()) steps += line.size() - start;
+            return Scan::NotFound;
+        }
+        for (std::size_t i = start; i < line.size(); ++i) {
             ++steps;
             const char ch = c.fold ? foldByte(line[i]) : line[i];
             while (k > 0 && ch != nd[k]) k = c.kmp[k - 1];
@@ -731,7 +766,15 @@ SearchPattern::Scan SearchPattern::scan(std::string_view line, std::size_t from,
                 out.groupMask = 1;
                 return Scan::Found;
             }
-            if (steps > budget) return Scan::OutOfSteps;
+            if (steps > budget && i + 1 < line.size()) {
+                if (rs) {
+                    rs->active = true;
+                    rs->i = i + 1;
+                    rs->k = k;
+                    rs->earliest = i + 1 - k;
+                }
+                return Scan::OutOfSteps;
+            }
         }
         return Scan::NotFound;
     }
@@ -793,14 +836,43 @@ SearchPattern::Scan SearchPattern::scan(std::string_view line, std::size_t from,
     bool matched = false;
     std::vector<std::size_t>& best = scratch.best;
     std::size_t pos = from;
+    // Saves the state at `pos` with the threads of `list` (to read pos next) and stops.
+    auto stop = [&](const Scratch::List& list) {
+        if (rs) {
+            rs->active = true;
+            rs->pos = pos;
+            rs->pcs = list.pcs;
+            rs->caps = list.caps;
+            rs->matched = matched;
+            rs->best = best;
+            std::size_t e = matched ? best[0] : pos;
+            for (std::size_t t = 0; t < list.pcs.size(); ++t) e = std::min(e, list.caps[t * slots]);
+            rs->earliest = e;
+        }
+        return Scan::OutOfSteps;
+    };
+    if (resuming) {
+        pos = rs->pos;
+        matched = rs->matched;
+        best = rs->best;
+        for (std::size_t t = 0; t < rs->pcs.size(); ++t) {
+            clist->mark[rs->pcs[t]] = clist->gen;
+            clist->pcs.push_back(rs->pcs[t]);
+        }
+        clist->caps = rs->caps;
+    }
+    bool first = true;  // at least one position before stopping at the budget
     while (true) {
         if (!matched) {
             if (clist->pcs.empty()) {
-                // No thread alive: skip to the next byte that can start a match.
+                // No thread alive: skip to the next byte that can start a match (a step each).
                 while (pos < n) {
                     const auto b = static_cast<unsigned char>(line[pos]);
                     if (b >= 0x80 || c.firstAscii[b]) break;
                     ++pos;
+                    ++steps;
+                    if (steps > budget && !first && pos < n) return stop(*clist);
+                    first = false;
                 }
             }
             cur.assign(slots, kUnset);
@@ -836,10 +908,11 @@ SearchPattern::Scan SearchPattern::scan(std::string_view line, std::size_t from,
                 addThread(*nlist, pc + 1, next);
             }
         }
-        if (steps > budget) return Scan::OutOfSteps;
         if (pos >= n) break;  // threads at the end cannot advance
         std::swap(clist, nlist);
         pos = next;
+        if (steps > budget) return stop(*clist);
+        first = false;
     }
     if (!matched) return Scan::NotFound;
     out = LineMatch{};
@@ -896,7 +969,7 @@ std::string SearchPattern::expand(std::string_view replacement, std::string_view
 }
 
 SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_t firstLine, std::size_t lastLine,
-                     std::size_t limit, std::uint64_t budget) {
+                     std::size_t limit, std::uint64_t budget, std::size_t firstColumn, const SearchState* resume) {
     SearchResult result;
     const std::size_t last = std::min(lastLine, doc.lineCount() - 1);
     result.nextLine = std::max(firstLine, last + 1);
@@ -905,20 +978,44 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_
     std::string text;
     std::uint64_t& steps = result.steps;
     LineMatch m;
+    SearchPattern::Resume rs;
+    if (resume && resume->doc == &doc && resume->revision == doc.revision() && resume->compiled == p.compiled_ &&
+        resume->line == firstLine && resume->column == firstColumn) {
+        rs = resume->resume;
+        rs.active = true;
+    }
     for (std::size_t line = firstLine; line <= last; ++line) {
+        // A line visited is a step (short and empty lines too); between lines the budget stops.
+        ++steps;
+        if (line > firstLine && steps > budget) {
+            result.complete = false;
+            result.nextLine = line;
+            result.nextColumn = 0;
+            return result;
+        }
         doc.lineText(line, text);
-        std::size_t from = 0;
+        std::size_t from = line == firstLine ? firstColumn : 0;
         while (true) {
-            const auto r = p.scan(text, from, steps, budget, scratch, m);
+            const auto r = p.scan(text, from, steps, budget, scratch, m, &rs);
             if (r == SearchPattern::Scan::OutOfSteps) {
                 result.complete = false;
                 result.nextLine = line;
+                result.nextColumn = rs.earliest;
+                auto state = std::make_shared<SearchState>();
+                state->doc = &doc;
+                state->revision = doc.revision();
+                state->compiled = p.compiled_;
+                state->line = line;
+                state->column = rs.earliest;
+                state->resume = std::move(rs);
+                result.state = std::move(state);
                 return result;
             }
             if (r == SearchPattern::Scan::NotFound) break;
             if (result.matches.size() >= limit) {
                 result.complete = false;
                 result.nextLine = line;
+                result.nextColumn = m.begin;
                 return result;
             }
             result.matches.push_back({{line, m.begin}, {line, m.end}});

@@ -41,9 +41,13 @@ enum class WrapMode { Off, Viewport };
 // textBytesRead the bytes the view copied out of the document (laying out, shaping, moving by
 // words and Home, searching for Primary+D), and selectionsMapped each selection moved through a
 // document change one by one (only those on the change's lines; the later ones just shift lines).
+// Find: linesSearched counts each line searched to its end, searchSteps the search steps the
+// match highlights took (see findAll), findItemsMapped each match and pending piece moved through
+// a batch of document changes, and matchesPainted each match whose rectangles were painted.
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
-                  chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0;
+                  chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
+                  searchSteps = 0, findItemsMapped = 0, matchesPainted = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -54,7 +58,8 @@ struct TextEditStats {
 // Rows: the find field (placeholder "Find"), the toggles "Aa" (match case), "W" (whole word) and
 // ".*" (regular expression) (typeName "FindToggle", Checked while on), and the close button; the
 // status Label ("3 of 120", "120 results", "No results", "120+ results" while the search is not
-// complete or stopped at kMaxMatches, or the pattern's error, then tagged "find-error") with the
+// complete or stopped at kMaxMatches, "? of 20000+" for a match Next found past that limit, or
+// the pattern's error, then tagged "find-error") with the
 // Previous and Next buttons, at the end of the first row when they fit and on a row of their own
 // (the last) otherwise; and the replace row (the replace field, placeholder "Replace", the
 // "Replace" and "Replace All" buttons), shown after Primary+H and never in read-only mode.
@@ -252,11 +257,11 @@ private:
 // Find and replace (TextFindBar above): Primary+F opens the bar (openFind), Primary+H opens it
 // with the replace row (find only in read-only mode), F3 and Shift+F3 find the next and previous
 // match. The matches are searched in slices of at most kFindFrameSteps search steps (see
-// findAll), one slice per update on a 0-delay Context timer, the visible lines first, until every
-// line is searched or kMaxMatches are found; a pattern edited in the bar is applied
-// kFindDebounceSeconds after the last keystroke. After an edit only the changed lines are searched
-// again (the matches after them shift with the line delta); stats().linesSearched counts the
-// lines searched.
+// findAll; a long line continues inside it in the next slice), one slice per update on a 0-delay
+// Context timer, the visible lines first, until every line is searched or kMaxMatches are found;
+// a pattern edited in the bar is applied kFindDebounceSeconds after the last keystroke. After an
+// edit only the changed lines are searched again (the matches after them shift with the line
+// delta; the changes of one edit are applied to the matches together, in one pass).
 //
 // Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
 // part's background across the row of each caret with an empty selection while focused, then

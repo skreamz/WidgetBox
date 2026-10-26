@@ -369,10 +369,27 @@ struct TextEdit::Impl {
         SearchPattern pattern;
         // The matches found, sorted and disjoint (findAll's, line by line).
         std::vector<TextRange> matches;
-        // The lines still to search: sorted, disjoint, half-open [first, second).
-        std::vector<std::pair<std::size_t, std::size_t>> pending;
-        // A line whose search passed even kStepBudget was given up (the result is incomplete).
-        bool skipped = false;
+        // What is still to search: sorted, disjoint pieces from `start` (a line's start, or the
+        // column a search stopped at inside it) to the start of line `last`.
+        struct Pending {
+            TextPosition start;
+            std::size_t last = 0;
+        };
+        std::vector<Pending> pending;
+        // Where a slice stopped inside a line, and findAll's state there (continued exactly while
+        // the document is unchanged).
+        TextPosition resumeAt;
+        std::shared_ptr<const SearchState> resumeState;
+        // Document changes not yet applied to `matches` and `pending`: those of one applyEdits
+        // (emitted from the last to the first, each before the others), applied together in one
+        // pass at the next use (flushFind).
+        struct Change {
+            TextPosition start, end;  // the replaced range
+            std::size_t afterEnd = 0; // the line its text ends on
+        };
+        std::vector<Change> changes;
+        // A match Next or Previous selected that the list cannot hold (past kMaxMatches).
+        std::optional<TextRange> offList;
         // While replaceAll applies its edit: the per-change upkeep is skipped (all is searched
         // again after it).
         bool bulk = false;
@@ -381,8 +398,11 @@ struct TextEdit::Impl {
         TimerId searchTimer = TimerId::Invalid, debounceTimer = TimerId::Invalid;
     };
     Find find;
-    // Maps the matches and the pending lines through a change (the changed lines searched again).
+    // Queues a document change for the matches and the pending lines (flushFind applies it).
     void findAdjust(const TextChange& c);
+    // Applies the queued changes in one pass: the changed lines' matches go and those lines are
+    // searched again; the later matches and pending pieces move with the line deltas.
+    void flushFind();
     // Drops the matches and searches every line again (when active).
     void findRestart();
     // A new pattern: compiled, then findRestart.
@@ -394,16 +414,18 @@ struct TextEdit::Impl {
     // One slice: the pending visible lines, then the others in order, within `budget` steps.
     void searchSlice(std::uint64_t budget);
     // Searches the pending part of lines [lo, hi) in order while budget is left.
-    void searchRange(std::size_t lo, std::size_t hi, std::uint64_t& left, std::uint64_t full);
-    // Searches lines [a, b) (pending ones) within `budget`: their matches merged, the finished
-    // lines no longer pending. Returns the result.
-    SearchResult searchLines(std::size_t a, std::size_t b, std::uint64_t budget);
+    void searchRange(std::size_t lo, std::size_t hi, std::uint64_t& left);
+    // Searches from `from` (a pending position) to the start of line `end` within `budget`:
+    // the matches found merged, what was searched no longer pending.
+    SearchResult searchLines(TextPosition from, std::size_t end, std::uint64_t budget);
+    // Whether some of the line is still to search, and where its pending part starts.
     bool linePending(std::size_t line) const;
-    void markSearched(std::size_t a, std::size_t b);
-    bool searchDone() const;
+    TextPosition pendingFrom(std::size_t line) const;
+    void markSearched(TextPosition a, TextPosition b);
+    bool searchDone();
     // The lines [first, last) with rows in view.
     std::pair<std::size_t, std::size_t> visibleLines() const;
-    std::optional<std::size_t> currentMatch() const;
+    std::optional<std::size_t> currentMatch();
     // findNext / findPrevious: selects (and reveals) the match; returns whether one was found.
     bool findStep(bool forward);
     bool replaceCurrent(std::string_view replacement);
