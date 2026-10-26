@@ -143,7 +143,8 @@ struct TextDocument::Impl {
     int groupDepth = 0;
     bool groupStarted = false;  // the open undo group has its entry on `undo`
     bool selectionsSettable = false;  // setUndoSelectionsAfter may change undo.back()
-    bool pendingUnmodified = false;  // setUnmodified ran in a handler of the running operation
+    bool pendingUnmodified = false;
+    std::size_t mergeBytesCopied = 0;  // diagnostic: bytes coalesce has copied or moved  // setUnmodified ran in a handler of the running operation
 
     Impl() = default;
     Impl(const Impl&) = delete;
@@ -535,7 +536,8 @@ struct TextDocument::Impl {
     // Composes `next` (whose offsets are in the document after `prev`) into `prev` when each of
     // its edits touches only the matching edit of `prev`; returns false (and leaves `prev`
     // alone) otherwise.
-    static bool coalesce(Step& prev, const Step& next);
+    // `copied` grows by the bytes the composition copies or moves (undoMergeBytesCopied).
+    static bool coalesce(Step& prev, const Step& next, std::size_t& copied);
     void record(Step step, EditMerge merge, const EditOptions& options);
 
     // Replaces [start, end) with `text` (normalised) and emits the change (text_document.cpp).

@@ -227,6 +227,9 @@ public:
     // Bytes reserved by the line-start indexes (8 per line break in setText's text, no slack;
     // the add buffer's index grows as a vector does).
     std::size_t lineIndexBytes() const;
+    // Bytes copied or moved so far by merging edits into a Typing or Deleting run (grows with
+    // the bytes typed or deleted, not with the run's length).
+    std::size_t undoMergeBytesCopied() const;
 
     // For each change, just before changed: for views and their anchored data (selections,
     // spans, markers) so every changed handler sees them consistent. Hosts use changed.

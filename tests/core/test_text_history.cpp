@@ -1,7 +1,6 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -724,34 +723,44 @@ TEST_CASE("setUnmodified from a handler takes effect when the running operation 
 
 namespace {
 
-// Seconds for a Deleting run of `presses` deletions of `chunk` bytes each, every one just before
-// the previous (Backspace over existing text; a large chunk makes copying dominate the cost).
-double backspaceRunSeconds(std::size_t presses, std::size_t chunk) {
-    TextDocument doc(std::string(presses * chunk, 'a'));
-    const auto t0 = std::chrono::steady_clock::now();
+// Runs `presses` Deleting edits of `chunk` bytes each, every one just before the previous
+// (Backspace over existing text), as one merged group.
+void backspaceRun(TextDocument& doc, std::size_t presses, std::size_t chunk) {
+    doc.setText(std::string(presses * chunk, 'a'));
     for (std::size_t c = presses * chunk; c > 0; c -= chunk)
         doc.replace({{0, c - chunk}, {0, c}}, "", EditMerge::Deleting);
-    const auto t1 = std::chrono::steady_clock::now();
     REQUIRE(doc.text().empty());
     REQUIRE(doc.undoCount() == 1);
-    return std::chrono::duration<double>(t1 - t0).count();
 }
 
 } // namespace
 
 TEST_CASE("a Backspace run over existing text records in linear time") {
-    // Recording that copies the run so far on every press makes 4x the presses cost about
-    // 16x; linear recording costs about 4x.
-    double small = 1e9, large = 1e9;
-    for (int i = 0; i < 3; ++i) {
-        small = std::min(small, backspaceRunSeconds(250, 4000));
-        large = std::min(large, backspaceRunSeconds(1000, 4000));
-    }
-    INFO("250 presses: " << small << " s, 1000 presses: " << large << " s");
-    CHECK(large < small * 9);
+    // Counted, not timed: merging a press into the run copies or moves only that press's
+    // bytes. Recording that copies the run so far would count about presses^2 * chunk / 2.
+    TextDocument doc;
+    const std::size_t before = doc.undoMergeBytesCopied();
+    backspaceRun(doc, 1000, 4);
+    CHECK(doc.undoMergeBytesCopied() - before <= 2 * 1000 * 4);
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.text() == std::string(4000, 'a'));
 
-    // 80k one-byte presses stay one group, well within a generous bound.
-    CHECK(backspaceRunSeconds(80000, 1) < 60.0);
+    // Forward Delete and typing runs are linear too.
+    doc.setText(std::string(4000, 'b'));
+    std::size_t start = doc.undoMergeBytesCopied();
+    for (int i = 0; i < 1000; ++i) doc.replace({{0, 0}, {0, 4}}, "", EditMerge::Deleting);
+    CHECK(doc.text().empty());
+    CHECK(doc.undoMergeBytesCopied() - start <= 2 * 4000);
+    doc.setText("");
+    start = doc.undoMergeBytesCopied();
+    for (std::size_t c = 0; c < 4000; c += 4) type(doc, {0, c}, "wxyz");
+    CHECK(doc.undoCount() == 1);
+    CHECK(doc.undoMergeBytesCopied() - start <= 2 * 4000);
+
+    // 80k one-byte presses stay one group, with linear merge work.
+    start = doc.undoMergeBytesCopied();
+    backspaceRun(doc, 80000, 1);
+    CHECK(doc.undoMergeBytesCopied() - start <= 2 * 80000);
 
     // Multi-byte deletions keep their byte order when the run is undone and redone.
     TextDocument words("one two three\xC3\xA9");
@@ -766,7 +775,7 @@ TEST_CASE("a Backspace run over existing text records in linear time") {
     CHECK(words.text() == "one");
 
     // The run still undoes as one step and restores every byte.
-    TextDocument doc("0123456789");
+    doc.setText("0123456789");
     for (std::size_t c = 10; c > 2; --c) doc.replace({{0, c - 1}, {0, c}}, "", EditMerge::Deleting);
     CHECK(doc.text() == "01");
     REQUIRE(doc.undo().has_value());

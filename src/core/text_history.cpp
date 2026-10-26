@@ -57,7 +57,7 @@ void TextDocument::Impl::applyPendingUnmodified() {
     mergeBroken = true;
 }
 
-bool TextDocument::Impl::coalesce(Step& prev, const Step& next) {
+bool TextDocument::Impl::coalesce(Step& prev, const Step& next, std::size_t& copied) {
     const std::size_t n = prev.edits.size();
     if (next.edits.size() != n) return false;
     for (std::size_t i = 0; i < n; ++i) {
@@ -77,6 +77,7 @@ bool TextDocument::Impl::coalesce(Step& prev, const Step& next) {
         if (x >= f && y <= fl) {
             // Within its own inserted text (typing on): edit that text in place.
             p.inserted.replace(x - f, y - x, e.inserted);
+            copied += e.inserted.size() + (fl - y);  // the new text, and the tail it moves
             continue;
         }
         const std::size_t u0 = std::min(x, f);
@@ -100,7 +101,9 @@ bool TextDocument::Impl::coalesce(Step& prev, const Step& next) {
             inserted.assign(t, 0, x - u0);
             inserted += e.inserted;
             inserted.append(t, y - u0);
+            copied += t.size();
         }
+        copied += inserted.size() + pre.size() + post.size();
         p.removedFront.append(pre.rbegin(), pre.rend());
         p.removed.append(post);
         p.inserted = std::move(inserted);
@@ -135,7 +138,7 @@ void TextDocument::Impl::record(Step step, EditMerge merge, const EditOptions& o
         Group& g = undo.back();
         Step& last = g.steps.back();
         const std::size_t old = stepBytes(last);
-        if (coalesce(last, step)) {
+        if (coalesce(last, step, mergeBytesCopied)) {
             const std::size_t now = stepBytes(last);
             g.bytes = g.bytes - old + now;
             bytes = bytes - old + now;
@@ -275,6 +278,8 @@ TextDocument& TextDocument::setUndoByteLimit(std::size_t bytes) {
 }
 
 std::size_t TextDocument::undoByteLimit() const { return impl_->byteLimit; }
+
+std::size_t TextDocument::undoMergeBytesCopied() const { return impl_->mergeBytesCopied; }
 
 std::size_t TextDocument::undoCount() const { return impl_->undo.size(); }
 
