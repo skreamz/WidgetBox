@@ -665,3 +665,164 @@ TEST_CASE("line break opportunities follow the tailored subset") {
     CHECK(wb::detail::charClass(U'x') == 1);
     CHECK(wb::detail::charClass(U'.') == 2);
 }
+
+namespace {
+std::string repeat(std::string_view s, std::size_t n) {
+    std::string out;
+    for (std::size_t i = 0; i < n; ++i) out += s;
+    return out;
+}
+}  // namespace
+
+TEST_CASE("a full chunk is never cut inside a cluster") {
+    using wb::detail::chunkEnd;
+    constexpr std::size_t kMax = wb::TextEdit::kChunkBytes;
+    // A tab is a chunk of its own; a short rest ends at the line's end or the next tab.
+    CHECK(chunkEnd("\tab", 0, kMax) == 1);
+    CHECK(chunkEnd("ab\tc", 0, kMax) == 2);
+    CHECK(chunkEnd("abc", 0, kMax) == 3);
+    // After the last space in the final 256 bytes.
+    std::string s = repeat("a", 1900) + " " + repeat("b", 400);
+    CHECK(chunkEnd(s, 0, kMax) == 1901);
+    // No space: before the last ASCII byte, so e + U+0301 stays together.
+    s = repeat("a", 2047) + "e\xCC\x81z";
+    CHECK(chunkEnd(s, 0, kMax) == 2047);
+    // No ASCII either: back off over combining marks to their base.
+    s = repeat("\xC3\xA9", 1023) + repeat("\xCC\x81", 10);
+    CHECK(chunkEnd(s, 0, kMax) == 2044);
+    // ... over a ZWJ to the emoji before it,
+    s = repeat("\xC3\xA9", 1022) + "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9";
+    CHECK(chunkEnd(s, 0, kMax) == 2044);
+    // ... and never right after a ZWJ.
+    s = repeat("\xC3\xA9", 1019) + "\xE4\xB8\x80" "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9";
+    CHECK(chunkEnd(s, 0, kMax) == 2041);
+    // Plain non-ASCII text: at the limit's code-point boundary.
+    s = repeat("\xC3\xA9", 1100);
+    CHECK(chunkEnd(s, 0, kMax) == 2048);
+    s = "x" + repeat("\xC3\xA9", 1100);
+    CHECK(chunkEnd(s, 1, kMax) == 2049);
+}
+
+TEST_CASE("rectAt for an off-screen row lays nothing out") {
+    Fixture f(numberedLines(1000));
+    f.te.resetStats();
+    CHECK_FALSE(f.te.rectAt({700, 2}));
+    CHECK(f.te.stats().linesLaidOut == 0);
+    CHECK(f.te.stats().chunksMeasured == 0);
+}
+
+TEST_CASE("an edit off-screen lays out, measures and shapes nothing") {
+    Fixture f(numberedLines(10000));
+    f.ctx.paintWindow(f.win);
+    f.te.resetStats();
+    f.te.document().replace({{9000, 0}, {9000, 4}}, "LINE\nmore");
+    f.te.document().replace({{5000, 0}, {5002, 0}}, "");
+    f.ctx.update(0);
+    f.ctx.paintWindow(f.win);
+    CHECK(f.te.stats().linesLaidOut == 0);
+    CHECK(f.te.stats().chunksMeasured == 0);
+    CHECK(f.te.stats().segmentsShaped == 0);
+}
+
+TEST_CASE("dragging after a double click extends by words and after a triple click by lines") {
+    Fixture f("hello world foo bar\nline one\nline two\nline three");
+    f.click(Fixture::at(0, 7));
+    f.ptr(PointerAction::Down, Fixture::at(0, 7), 2);
+    CHECK(f.te.selections()[0] == TextSelection{{0, 6}, {0, 11}});
+    f.ptr(PointerAction::Move, Fixture::at(0, 13));
+    CHECK(f.te.selections()[0] == TextSelection{{0, 6}, {0, 15}});
+    f.ptr(PointerAction::Move, Fixture::at(0, 1));
+    CHECK(f.te.selections()[0] == TextSelection{{0, 11}, {0, 0}});
+    f.ptr(PointerAction::Up, Fixture::at(0, 1));
+    f.ptr(PointerAction::Down, Fixture::at(1, 2), 3);
+    CHECK(f.te.selections()[0] == TextSelection{{1, 0}, {2, 0}});
+    f.ptr(PointerAction::Move, Fixture::at(2, 3));
+    CHECK(f.te.selections()[0] == TextSelection{{1, 0}, {3, 0}});
+    f.ptr(PointerAction::Move, Fixture::at(3, 3));  // the last line: to the document's end
+    CHECK(f.te.selections()[0] == TextSelection{{1, 0}, {3, 10}});
+    f.ptr(PointerAction::Move, Fixture::at(0, 3));
+    CHECK(f.te.selections()[0] == TextSelection{{2, 0}, {0, 0}});
+    f.ptr(PointerAction::Up, Fixture::at(0, 3));
+}
+
+TEST_CASE("every row's background is painted before any glyph") {
+    Fixture f("abc\ndef\nghi");
+    const auto& p = f.te.theme().tokens().palette;
+    wb::Color selection = p.primary;
+    selection.a = 0x66;
+    f.focus();
+    f.te.setSelection({{0, 1}, {2, 2}});
+    f.ctx.update(0);
+    const auto dl = f.ctx.paintWindow(f.win);
+    const std::uint32_t sel = selection.packABGR(), fg = f.te.style().foreground.packABGR();
+    std::size_t lastFill = 0, firstGlyph = SIZE_MAX, glyphs = 0, fills = 0;
+    std::size_t at = 0;
+    for (const auto& cmd : dl.commands) {
+        for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i, ++at) {
+            const std::uint32_t c = dl.vertices[dl.indices[i]].color;
+            if (cmd.effect == wb::Effect::Solid && c == sel) {
+                lastFill = at;
+                ++fills;
+            } else if (cmd.effect != wb::Effect::Solid && cmd.effect != wb::Effect::Shadow && c == fg) {
+                firstGlyph = std::min(firstGlyph, at);
+                ++glyphs;
+            }
+        }
+    }
+    REQUIRE(fills == 3 * 6);
+    REQUIRE(glyphs == 9 * 6);
+    CHECK(lastFill < firstGlyph);
+}
+
+TEST_CASE("word movement on a long line reads a bounded window of it") {
+    std::string line;
+    while (line.size() < 1'000'000) line += line.size() % 60 == 59 ? ' ' : 'a';
+    Fixture f(line);
+    f.focus();
+    f.te.setSelection(caretAt(0, 500'000));
+    f.ctx.update(0);
+    f.ctx.paintWindow(f.win);
+    f.te.resetStats();
+    f.key(Key::Right, ctrl());
+    CHECK(f.te.caret().column > 500'000);
+    f.key(Key::Left, ctrl());
+    f.key(Key::Left, ctrl());
+    f.key(Key::Home);
+    f.ptr(PointerAction::Down, Fixture::at(0, 3), 2);
+    f.ptr(PointerAction::Up, Fixture::at(0, 3));
+    CHECK(f.te.stats().textBytesRead > 0);
+    CHECK(f.te.stats().textBytesRead <= 6 * 8192);
+}
+
+namespace {
+// A container that records the keys bubbling to it and consumes none.
+struct KeySink : wb::Column {
+    std::vector<wb::KeyEvent> keys;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down) keys.push_back(*k);
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("Space with Ctrl, Cmd or Alt is not consumed") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    auto& win = ctx.createWindow({.size{600, 400}});
+    auto& sink = win.root().add<KeySink>();
+    auto& te = sink.add<wb::TextEdit>("abc");
+    ctx.update(0);
+    te.focus();
+    for (wb::Modifiers m : {wb::Modifiers{}, wb::Modifiers{.shift = true}, wb::Modifiers{.ctrl = true},
+                            wb::Modifiers{.super = true}, wb::Modifiers{.alt = true},
+                            wb::Modifiers{.shift = true, .ctrl = true}}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{Key::Space, true, false, m});
+        ctx.update(0);
+    }
+    REQUIRE(sink.keys.size() == 4);
+    CHECK(sink.keys[0].mods.ctrl);
+    CHECK(sink.keys[1].mods.super);
+    CHECK(sink.keys[2].mods.alt);
+    CHECK((sink.keys[3].mods.ctrl && sink.keys[3].mods.shift));
+}

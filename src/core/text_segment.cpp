@@ -1,6 +1,10 @@
 // Word classes and the tailored UAX #14 subset (see text_segment.hpp).
 #include "text_segment.hpp"
 
+#include <algorithm>
+
+#include "widgetbox/detail/text_layout.hpp"
+
 namespace wb::detail {
 
 namespace {
@@ -54,6 +58,56 @@ bool canBreakBetween(char32_t before, char32_t after) {
     if (isBlank(before)) return !isBlank(after);
     if ((before == U'-' || before == 0x2010) && isLetterOrDigit(after)) return true;
     return isWide(before) || isWide(after);
+}
+
+bool isClusterExtender(char32_t cp) {
+    return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+           (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE20 && cp <= 0xFE2F) || cp == 0x200D ||
+           (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF) || (cp >= 0x1F3FB && cp <= 0x1F3FF);
+}
+
+namespace {
+
+std::size_t prevBoundary(std::string_view s, std::size_t i) {
+    do --i;
+    while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80);
+    return i;
+}
+
+// Whether a chunk may end at byte i (a code-point boundary inside s): the code point there does
+// not extend the cluster before it, and the one before it is not a ZWJ.
+bool clusterBoundary(std::string_view s, std::size_t i) {
+    std::size_t at = i;
+    if (isClusterExtender(decodeUtf8(s, at))) return false;
+    at = prevBoundary(s, i);
+    return decodeUtf8(s, at) != 0x200D;
+}
+
+}  // namespace
+
+std::size_t chunkEnd(std::string_view s, std::size_t pos, std::size_t maxBytes) {
+    constexpr std::size_t kWindow = 256;
+    if (s[pos] == '\t') return pos + 1;
+    const std::size_t limit = std::min(s.size(), pos + maxBytes);
+    std::size_t end = s.find('\t', pos);
+    if (end == std::string_view::npos || end > limit) end = limit;
+    if (end != limit || limit == s.size() || s[limit] == '\t') return end;
+    // Every byte read below lies in [limit - kWindow, limit], so a chunk's end depends only on
+    // s[pos, pos + maxBytes].
+    const std::size_t low = limit - std::min(kWindow, limit - pos - 1);
+    // After the last space in the final window (spaces end a row when wrapping).
+    for (std::size_t i = limit; i > low; --i)
+        if (s[i - 1] == ' ' && clusterBoundary(s, i)) return i;
+    // Before the last ASCII byte: no cluster continues into one (the document holds no CR).
+    for (std::size_t i = limit; i > low; --i)
+        if (static_cast<unsigned char>(s[i]) < 0x80) return i;
+    // At a code-point boundary, backing off over combining marks, ZWJs, variation selectors and
+    // emoji modifiers.
+    std::size_t cut = limit;
+    while (cut > pos + 1 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    const std::size_t codePointCut = cut;
+    while (cut > low && !clusterBoundary(s, cut)) cut = prevBoundary(s, cut);
+    return cut > low ? cut : codePointCut;
 }
 
 }  // namespace wb::detail

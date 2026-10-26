@@ -117,6 +117,15 @@ struct TextEdit::Impl {
     int keyTab = 0;
     float spaceAdvance = -1;  // lazily measured; < 0: not yet
     std::string lineBuf;      // scratch
+    // A window of one line's bytes for word movement, Home and double clicks, so they never copy a
+    // whole (possibly megabyte) line. Dropped by every document change.
+    struct LineWindow {
+        static constexpr std::size_t kHalf = 2048;
+        std::size_t line = static_cast<std::size_t>(-1), base = 0;
+        std::string text;
+        bool toEnd = false;  // the window reaches the line's end
+    };
+    LineWindow window;
 
     // ---- input state (text_edit.cpp) ----
     TimerId blinkTimer = TimerId::Invalid;
@@ -125,6 +134,10 @@ struct TextEdit::Impl {
     PointerType dragType = PointerType::Mouse;
     std::uint64_t dragId = 0;
     Vec2 dragPos{};
+    // What the press selected: 0 a caret (the drag extends by stops), 1 a word, 2 a line (the
+    // drag extends by that unit from dragOrigin).
+    int dragUnit = 0;
+    TextSelection dragOrigin;
     TimerId autoTimer = TimerId::Invalid;
     double autoLast = 0;
     bool tapPending = false, tapPanned = false;
@@ -148,6 +161,8 @@ struct TextEdit::Impl {
     template <class F>
     void moveCarets(F&& to, bool extend, bool keepSticky = false, bool revealCaret = true);
     void vertical(long long rowsBy, bool extend);
+    // The code point starting at byte b (a code-point boundary) of `line`, through `window`.
+    char32_t codePointAt(std::size_t line, std::size_t b);
     TextPosition wordLeft(TextPosition p);
     TextPosition wordRight(TextPosition p);
     TextPosition home(TextPosition p);
@@ -155,6 +170,8 @@ struct TextEdit::Impl {
     TextSelection lineAt(std::size_t line) const;
     std::string clipboardText() const;
     void endDrag();
+    // Extends the drag's selection to `at` by the drag's unit.
+    void dragTo(TextPosition at);
     void armAutoScroll();
     void autoScrollStep();
     void restartBlink();

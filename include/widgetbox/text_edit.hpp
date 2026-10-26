@@ -27,10 +27,12 @@ enum class WrapMode { Off, Viewport };
 
 // Counters for counted tests and profiling (TextEdit::stats). linesLaidOut counts each line
 // (re)laid out, chunksMeasured each FontProvider::caretStops call for a chunk, segmentsShaped
-// each TextCache::shape call for a segment (re-shapes after an atlas eviction included).
+// each TextCache::shape call for a segment (re-shapes after an atlas eviction included), and
+// textBytesRead the bytes the view copied out of the document (laying out, shaping, moving by
+// words and Home).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
-                  chunksMeasured = 0;
+                  chunksMeasured = 0, textBytesRead = 0;
 };
 
 // A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a
@@ -68,20 +70,22 @@ struct TextEditStats {
 // column 0; End to the line's end; PageUp/PageDown by the text box's whole rows minus one;
 // Primary+Home/End to the document's ends. Shift extends the selection; without it Left/Right
 // collapse a selection to its start or end. Primary+A selects all, Primary+C copies. Every move
-// by key reveals the primary caret. A, C, V, X, Z, Y and Space with Alt alone are not consumed;
+// by key reveals the primary caret. A, C, V, X, Z and Y with Alt alone are not consumed; Space is
+// consumed only plain or with Shift (Ctrl, Cmd or Alt with Space reach the host's bindings);
 // gamepad input is not consumed.
 //
 // Pointer: a mouse or pen press puts the caret at the nearest stop of the row under it (Shift
-// extends), a drag selects, auto-scrolling (ScrollArea::autoScroll, on a kAutoScrollFrame
+// extends), a drag selects (by words after a double click, by lines after a triple click),
+// auto-scrolling (ScrollArea::autoScroll, on a kAutoScrollFrame
 // Context timer) while the pointer is near or past the viewport's edge; a double click selects
 // the word, a triple click the line with its line break. Touch never selects: a Down is not
 // consumed, a pan scrolls, and a tap that did not pan puts the caret where it lifts. The cursor
 // is IBeam except over the scrollbars.
 //
-// Painting, per visible row and clipped to the text box: the "current-line" part's background
-// across the row of each caret with an empty selection (while focused), the "selection" part's
-// background (a selected line break shows as one space advance past the line's end), the glyphs
-// in the foreground colour, then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a
+// Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
+// part's background across the row of each caret with an empty selection while focused, then
+// the "selection" part's background, a selected line break shown as one space advance past the
+// line's end), then every row's glyphs in the foreground colour, then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a
 // Context timer while focused, cancelled on blur and in the destructor). While the document is
 // empty the placeholder is drawn in the "placeholder" part's foreground.
 class TextEdit : public ScrollArea {

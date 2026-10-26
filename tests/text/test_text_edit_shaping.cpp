@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "text_support.hpp"
@@ -69,4 +70,21 @@ TEST_CASE("Left and Right move logically through a right-to-left run") {
     CHECK(te.caret() == wb::TextPosition{0, 8});
     pressKey(ctx, win, wb::Key::Left);
     CHECK(te.caret() == wb::TextPosition{0, 6});
+}
+
+TEST_CASE("a chunk boundary never splits a cluster with real shaping") {
+    wb::Context ctx;
+    wb::text::install(ctx);
+    auto& win = ctx.createWindow({.size{600, 400}});
+    // 2047 a's, then e + U+0301 across the 2048-byte chunk limit, then z.
+    std::string text(2047, 'a');
+    text += "e\xCC\x81z";
+    auto& te = win.root().add<wb::TextEdit>(text);
+    ctx.update(0);
+    te.focus();
+    te.setSelection({{0, 2047}, {0, 2047}});
+    pressKey(ctx, win, wb::Key::Right);
+    CHECK(te.caret() == wb::TextPosition{0, 2050});
+    pressKey(ctx, win, wb::Key::Left);
+    CHECK(te.caret() == wb::TextPosition{0, 2047});
 }

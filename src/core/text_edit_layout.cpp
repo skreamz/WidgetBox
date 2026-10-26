@@ -5,6 +5,7 @@
 
 #include "layout_detail.hpp"
 #include "text_edit_detail.hpp"
+#include "text_segment.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/painter.hpp"
@@ -91,34 +92,11 @@ struct Chunk {
     bool tab;
 };
 
-// Cuts s[from, end) into chunks: each tab alone, other text in pieces of at most kChunkBytes
-// bytes, cut after the last space within the final 256 bytes of a full piece, else at the last
-// code-point boundary before the limit.
+// Cuts s[from, end) into chunks (detail::chunkEnd).
 void chunkLine(std::string_view s, std::size_t from, std::vector<Chunk>& out) {
-    constexpr std::size_t kMax = TextEdit::kChunkBytes, kSpaceWindow = 256;
-    std::size_t pos = from;
-    while (pos < s.size()) {
-        if (s[pos] == '\t') {
-            out.push_back({pos, pos + 1, true});
-            ++pos;
-            continue;
-        }
-        const std::size_t limit = std::min(s.size(), pos + kMax);
-        std::size_t end = s.find('\t', pos);
-        if (end == std::string_view::npos || end > limit) end = limit;
-        if (end == limit && limit < s.size() && s[limit] != '\t') {
-            // A full chunk: after the last space in its final 256 bytes, else a code-point boundary.
-            std::size_t cut = limit;
-            for (std::size_t i = limit; i > limit - kSpaceWindow; --i)
-                if (s[i - 1] == ' ') {
-                    cut = i;
-                    break;
-                }
-            if (cut == limit)
-                while (cut > pos + 1 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-            end = cut;
-        }
-        out.push_back({pos, end, false});
+    for (std::size_t pos = from; pos < s.size();) {
+        const std::size_t end = detail::chunkEnd(s, pos, TextEdit::kChunkBytes);
+        out.push_back({pos, end, s[pos] == '\t'});
         pos = end;
     }
 }
@@ -140,6 +118,15 @@ std::vector<CaretStop> codePointStops(std::string_view s) {
     }
     out.push_back({static_cast<std::uint32_t>(s.size()), 0});
     return out;
+}
+
+// Whether stops measured for other bytes still fit these: from 0 to the end, each on a code-point
+// boundary (a cheap guard against a hash collision).
+bool stopsFit(const std::vector<CaretStop>& stops, std::string_view bytes) {
+    if (stops.empty() || stops.front().byte != 0 || stops.back().byte != bytes.size()) return false;
+    for (const CaretStop& st : stops)
+        if (st.byte < bytes.size() && (static_cast<unsigned char>(bytes[st.byte]) & 0xC0) == 0x80) return false;
+    return true;
 }
 
 // The index of the segment holding col: begin <= col < end, or the last one at the line's end.
@@ -262,14 +249,16 @@ void TextEdit::Impl::layoutLine(std::size_t line) {
     std::unique_ptr<LineLayout> old = std::move(slot);
     if (old) --laidOut;
     doc->lineText(line, lineBuf);
+    stats.textBytesRead += lineBuf.size();
     const std::string_view s = lineBuf;
     auto L = std::make_unique<LineLayout>();
     std::size_t keep = 0;
     if (old) {
-        // Chunks whose bytes (and the bytes deciding where they end) all come before the edit.
+        // Chunks whose bytes (and the bytes deciding where they end: up to the limit's code point,
+        // detail::chunkEnd) all come before the edit.
         while (keep < old->segments.size()) {
             const Segment& g = old->segments[keep];
-            const bool unchanged = g.tab ? g.begin < old->dirtyFrom : g.begin + kChunkBytes < old->dirtyFrom;
+            const bool unchanged = g.tab ? g.begin < old->dirtyFrom : g.begin + kChunkBytes + 4 < old->dirtyFrom;
             if (!unchanged || g.end > s.size()) break;
             ++keep;
         }
@@ -294,7 +283,7 @@ void TextEdit::Impl::layoutLine(std::size_t line) {
             bool found = false;
             for (auto [it, end] = reuse.equal_range(g.hash); it != end; ++it) {
                 Segment& o = old->segments[it->second];
-                if (o.end - o.begin != bytes.size()) continue;
+                if (o.end - o.begin != bytes.size() || !stopsFit(o.stops, bytes)) continue;
                 g.stops = std::move(o.stops);
                 g.run = std::move(o.run);
                 g.atlasGeneration = o.atlasGeneration;
@@ -397,8 +386,10 @@ void TextEdit::Impl::adjustLayouts(const TextChange& c) {
 void TextEdit::Impl::shape(detail::Segment& g, std::size_t line) {
     Context* ctx = self.context();
     if (!ctx || g.tab) return;
-    doc->lineText(line, lineBuf);
-    const std::string_view bytes = std::string_view{lineBuf}.substr(std::min(g.begin, lineBuf.size()), g.end - g.begin);
+    // Only the segment's bytes (its ends are code-point boundaries).
+    lineBuf = doc->text({{line, g.begin}, {line, g.end}});
+    stats.textBytesRead += lineBuf.size();
+    const std::string_view bytes = lineBuf;
     g.atlasGeneration = ctx->fonts().atlasGeneration();
     g.run = ctx->textCache().shape(ctx->fonts(), bytes, keyFamily, keySize, keyScale, {});
     ++stats.segmentsShaped;
@@ -487,11 +478,13 @@ TextPosition TextEdit::Impl::positionAt(Vec2 w) {
 std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
     syncKey();
     if (layouts.empty()) return std::nullopt;
-    p = snap(p);
+    // The row needs only the line: an off-screen position lays nothing out.
+    p = doc->clamp(p);
     const std::size_t row = rowOf(p);
     const auto [first, last] = visibleRows();
     if (row < first || row >= last) return std::nullopt;
     const LineLayout& L = layout(p.line);
+    p.column = snapColumn(L, p.column);
     const Vec2 o = origin();
     const float lh = lineHeight();
     const float y = o.y + static_cast<float>(row) * lh;
@@ -556,6 +549,7 @@ void TextEdit::Impl::paint(Painter& p) {
     }
     const auto [first, last] = visibleRows();
     std::vector<Rect> rects;
+    // Every row's backgrounds first: the current line, then the selections.
     for (std::size_t row = first; row < last; ++row) {
         const auto [line, sub] = rows.lineAtRow(row);
         LineLayout& L = layout(line);
@@ -593,9 +587,15 @@ void TextEdit::Impl::paint(Painter& p) {
                 }
             }
         }
-        // The glyphs of the segments in view, shaped on first use (and after an atlas eviction).
-        if (fg.a > 0) {
-            const std::uint64_t atlas = ctx->fonts().atlasGeneration();
+    }
+    // Then every row's glyphs (so no row's background covers another row's overhanging glyphs),
+    // the segments in view shaped on first use (and after an atlas eviction).
+    if (fg.a > 0) {
+        const std::uint64_t atlas = ctx->fonts().atlasGeneration();
+        for (std::size_t row = first; row < last; ++row) {
+            const auto [line, sub] = rows.lineAtRow(row);
+            LineLayout& L = layout(line);
+            const float y = o.y + static_cast<float>(row) * lh;
             for (Segment& g : L.segments) {
                 if (g.tab || g.row != sub) continue;
                 if (g.x > off.x + box.w || g.x + g.width < off.x) continue;

@@ -59,6 +59,7 @@ void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
 }
 
 void TextEdit::Impl::resetView() {
+    window.line = static_cast<std::size_t>(-1);
     sels.assign(1, TextSelection{});
     sticky.assign(1, kUnset);
     primary = 0;
@@ -75,6 +76,7 @@ void TextEdit::Impl::resetView() {
 void TextEdit::Impl::onReset() { resetView(); }
 
 void TextEdit::Impl::onAdjusting(const TextChange& c) {
+    window.line = static_cast<std::size_t>(-1);
     for (TextSelection& s : sels) {
         s.anchor = mapPosition(s.anchor, c, editing);
         s.caret = mapPosition(s.caret, c, editing);
@@ -306,13 +308,31 @@ void TextEdit::Impl::vertical(long long by, bool extend) {
         extend, true);
 }
 
+char32_t TextEdit::Impl::codePointAt(std::size_t line, std::size_t b) {
+    LineWindow& w = window;
+    const bool inside = w.line == line && b >= w.base &&
+                        (b + 4 <= w.base + w.text.size() || (w.toEnd && b < w.base + w.text.size()));
+    if (!inside) {
+        const std::size_t len = doc->lineLength(line);
+        const std::size_t start = b > LineWindow::kHalf ? b - LineWindow::kHalf : 0;
+        const std::size_t end = std::min(len, b + LineWindow::kHalf);
+        // The document rounds both ends down to code-point boundaries.
+        w.line = line;
+        w.base = doc->clamp({line, start}).column;
+        w.text = doc->text({{line, w.base}, {line, end}});
+        w.toEnd = end == len;
+        stats.textBytesRead += w.text.size();
+    }
+    std::size_t at = b - w.base;
+    return detail::decodeUtf8(w.text, at);
+}
+
 TextPosition TextEdit::Impl::wordRight(TextPosition p) {
     p = snap(p);
     const detail::LineLayout& L = layout(p.line);
     const std::size_t len = lineLength(L);
     if (p.column >= len) return p.line + 1 < doc->lineCount() ? TextPosition{p.line + 1, 0} : p;
-    doc->lineText(p.line, lineBuf);
-    auto cls = [&](std::size_t b) { return detail::charClass(detail::decodeUtf8(lineBuf, b)); };
+    auto cls = [&](std::size_t b) { return detail::charClass(codePointAt(p.line, b)); };
     std::size_t i = p.column;
     while (i < len && cls(i) == 0) i = *nextStop(L, i);
     if (i < len) {
@@ -326,8 +346,7 @@ TextPosition TextEdit::Impl::wordLeft(TextPosition p) {
     p = snap(p);
     if (p.column == 0) return p.line > 0 ? TextPosition{p.line - 1, doc->lineLength(p.line - 1)} : p;
     const detail::LineLayout& L = layout(p.line);
-    doc->lineText(p.line, lineBuf);
-    auto cls = [&](std::size_t b) { return detail::charClass(detail::decodeUtf8(lineBuf, b)); };
+    auto cls = [&](std::size_t b) { return detail::charClass(codePointAt(p.line, b)); };
     std::size_t i = p.column;
     while (i > 0 && cls(*prevStop(L, i)) == 0) i = *prevStop(L, i);
     if (i > 0) {
@@ -341,9 +360,12 @@ TextPosition TextEdit::Impl::home(TextPosition p) {
     p = snap(p);
     const detail::LineLayout& L = layout(p.line);
     const std::size_t len = lineLength(L);
-    doc->lineText(p.line, lineBuf);
     std::size_t first = 0;
-    while (first < len && (lineBuf[first] == ' ' || lineBuf[first] == '\t')) first = *nextStop(L, first);
+    while (first < len) {
+        const char32_t cp = codePointAt(p.line, first);
+        if (cp != U' ' && cp != U'\t') break;
+        first = *nextStop(L, first);
+    }
     return {p.line, p.column == first ? 0 : first};
 }
 
@@ -353,8 +375,7 @@ TextSelection TextEdit::Impl::wordAt(TextPosition p) {
     const detail::LineLayout& L = layout(p.line);
     const std::size_t len = lineLength(L);
     if (len == 0) return {p, p};
-    doc->lineText(p.line, lineBuf);
-    auto cls = [&](std::size_t b) { return detail::charClass(detail::decodeUtf8(lineBuf, b)); };
+    auto cls = [&](std::size_t b) { return detail::charClass(codePointAt(p.line, b)); };
     std::size_t k = p.column;
     if (k >= len) k = *prevStop(L, len);
     const int c = cls(k);
@@ -410,6 +431,23 @@ void TextEdit::Impl::endDrag() {
     autoTimer = TimerId::Invalid;
 }
 
+void TextEdit::Impl::dragTo(TextPosition at) {
+    if (dragUnit == 0) {
+        moveCarets([&](std::size_t) { return at; }, true, false, false);
+        return;
+    }
+    const TextRange o = dragOrigin.range();
+    if (dragUnit == 1) {
+        const TextRange w = wordAt(at).range();
+        setAll({at < o.start ? TextSelection{o.end, w.start} : TextSelection{o.start, std::max(w.end, o.end)}}, 0);
+    } else {
+        const TextSelection l = lineAt(at.line);
+        setAll({at.line < o.start.line ? TextSelection{o.end, l.anchor}
+                                       : TextSelection{o.start, std::max(l.caret, o.end)}},
+               0);
+    }
+}
+
 void TextEdit::Impl::armAutoScroll() {
     Context* ctx = self.context();
     if (!ctx || autoTimer != TimerId::Invalid) return;
@@ -428,8 +466,7 @@ void TextEdit::Impl::autoScrollStep() {
     const double dt = std::min(now - autoLast, kAutoScrollMaxStep);
     const std::vector<TextSelection> before = sels;
     self.autoScroll(dragPos, static_cast<float>(dt));
-    const TextPosition p = positionAt(dragPos);
-    moveCarets([&](std::size_t) { return p; }, true, false, false);  // the pointer leads
+    dragTo(positionAt(dragPos));  // the pointer leads, not the caret
     armAutoScroll();
     if (sels != before) self.selectionChanged.emit();
 }
@@ -515,7 +552,10 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
     case Key::C:
         if (primaryMod) self.copy();
         return true;
-    case Key::Space: return true;  // the text arrives as a TextInputEvent
+    case Key::Space:
+        // Plain and Shift+Space type (the text arrives as a TextInputEvent); Ctrl, Cmd or Alt with
+        // Space are left to the host's bindings (a completion trigger).
+        return !k.mods.ctrl && !k.mods.super && !k.mods.alt;
     default: return false;
     }
 }
@@ -538,10 +578,13 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         if (p.button != 0 || self.ScrollArea::claimsPointerAt(p.pos, p.type)) return self.ScrollArea::handleEvent(e);
         if (!self.hasFocus()) self.focus();
         const TextPosition at = positionAt(p.pos);
+        dragUnit = p.clicks == 2 ? 1 : p.clicks >= 3 ? 2 : 0;
         if (p.clicks == 2) {
-            setAll({wordAt(at)}, 0);
+            dragOrigin = wordAt(at);
+            setAll({dragOrigin}, 0);
         } else if (p.clicks >= 3) {
-            setAll({lineAt(at.line)}, 0);
+            dragOrigin = lineAt(at.line);
+            setAll({dragOrigin}, 0);
         } else if (p.mods.shift) {
             setAll({{sels[primary].anchor, at}}, 0);
         } else {
@@ -561,8 +604,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
                 return false;
             }
             dragPos = p.pos;
-            const TextPosition at = positionAt(p.pos);
-            moveCarets([&](std::size_t) { return at; }, true, false, false);
+            dragTo(positionAt(p.pos));
             if (self.nearAutoScrollEdge(p.pos)) armAutoScroll();
             return true;
         }
