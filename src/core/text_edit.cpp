@@ -113,6 +113,7 @@ TextEdit::~TextEdit() {
     if (Context* c = context()) {
         c->cancelTimer(std::exchange(impl_->blinkTimer, TimerId::Invalid));
         c->cancelTimer(std::exchange(impl_->autoTimer, TimerId::Invalid));
+        c->cancelTimer(std::exchange(impl_->refineTimer, TimerId::Invalid));
     }
 }
 
@@ -130,12 +131,17 @@ void TextEdit::Impl::resetView() {
     window.line = static_cast<std::size_t>(-1);
     sels.assign(1, TextSelection{});
     sticky.assign(1, kUnset);
+    trailing.assign(1, 0);
     primary = 0;
     endDrag();
     tapPending = false;
     reveal.reset();
+    anchor.reset();
     rows.reset(doc->lineCount(), 1);
+    estimated.assign(doc->lineCount(), 0);
+    estimatedCount = 0;
     dropLayouts();
+    if (wrapOn) estimateAll();
     maxWidth = 0;
     self.invalidateLayout();
     self.invalidatePaint();
@@ -151,7 +157,14 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
         if (c.before.start.line <= r.end.line && c.before.end.line >= r.start.line) abandonComposition();
     }
     window.line = static_cast<std::size_t>(-1);
-    for (TextSelection& s : sels) {
+    // The view keeps its first visible row where it is (scroll anchoring): captured before the
+    // rows change, moved with the text.
+    captureAnchor();
+    if (anchor) anchor->pos = mapPosition(anchor->pos, c, false);
+    for (std::size_t i = 0; i < sels.size(); ++i) {
+        TextSelection& s = sels[i];
+        // A trailing caret on a changed line loses its affinity (its row break may move).
+        if (s.caret.line >= c.before.start.line && s.caret.line <= c.before.end.line) trailing[i] = 0;
         s.anchor = mapPosition(s.anchor, c, editing);
         s.caret = mapPosition(s.caret, c, editing);
     }
@@ -245,7 +258,10 @@ TextEdit& TextEdit::appendText(std::string_view text) {
     EditOptions options;
     options.recordUndo = false;
     doc->applyEdits(edits, options);  // by code: a caret at the end stays before the text
-    if (atBottom) ScrollArea::setScrollOffset({scrollOffset().x, std::numeric_limits<float>::max()});
+    if (atBottom) {
+        ScrollArea::setScrollOffset({scrollOffset().x, std::numeric_limits<float>::max()});
+        impl_->anchor.reset();  // the tail wins over keeping the first visible row
+    }
     return *this;
 }
 
@@ -265,8 +281,18 @@ TextEdit& TextEdit::setHeightInLines(std::size_t minLines, std::size_t maxLines)
 }
 
 TextEdit& TextEdit::setWrapMode(WrapMode mode) {
+    if (impl_->wrap == mode) return *this;
     impl_->wrap = mode;
+    // Wrapped rows scroll vertically only; the row counts change at the next arrange.
+    setDirections(mode == WrapMode::Off, true);
     invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+TextEdit& TextEdit::setScrollOffset(Vec2 offset) {
+    impl_->anchor.reset();  // an explicit offset wins over keeping the first visible row
+    ScrollArea::setScrollOffset(offset);
     return *this;
 }
 
@@ -286,7 +312,7 @@ const TextEditStats& TextEdit::stats() const { return impl_->stats; }
 void TextEdit::resetStats() { impl_->stats = {}; }
 
 TextEdit& TextEdit::revealPosition(TextPosition p) {
-    impl_->reveal = impl_->doc->clamp(p);
+    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p)};
     invalidateLayout();
     return *this;
 }
@@ -308,6 +334,7 @@ void TextEdit::Impl::normalize() {
         primary = 0;
     }
     sticky.resize(sels.size(), kUnset);
+    trailing.resize(sels.size(), 0);
     primary = std::min(primary, sels.size() - 1);
     for (TextSelection& s : sels) {
         s.anchor = doc->clamp(s.anchor);
@@ -321,6 +348,7 @@ void TextEdit::Impl::normalize() {
     });
     std::vector<TextSelection> out;
     std::vector<float> outSticky;
+    std::vector<std::uint8_t> outTrailing;
     std::size_t outPrimary = 0;
     for (std::size_t idx : order) {
         const TextSelection cur = sels[idx];
@@ -332,6 +360,7 @@ void TextEdit::Impl::normalize() {
                 const bool forward = prev.empty() ? cur.caret >= cur.anchor : prev.caret >= prev.anchor;
                 prev = forward ? TextSelection{pr.start, end} : TextSelection{end, pr.start};
                 outSticky.back() = kUnset;
+                outTrailing.back() = 0;
                 if (idx == primary) outPrimary = out.size() - 1;
                 continue;
             }
@@ -339,9 +368,11 @@ void TextEdit::Impl::normalize() {
         if (idx == primary) outPrimary = out.size();
         out.push_back(cur);
         outSticky.push_back(sticky[idx]);
+        outTrailing.push_back(trailing[idx]);
     }
     sels = std::move(out);
     sticky = std::move(outSticky);
+    trailing = std::move(outTrailing);
     primary = outPrimary;
 }
 
@@ -349,6 +380,7 @@ void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim) {
     abandonComposition();
     sels = std::move(s);
     sticky.assign(sels.size(), kUnset);
+    trailing.assign(sels.size(), 0);
     primary = prim;
     normalize();
     doc->breakUndoMerge();
@@ -495,6 +527,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
         primary = perSelection ? owner[primaryBefore] : 0;
     }
     sticky.assign(sels.size(), kUnset);
+    trailing.assign(sels.size(), 0);
     normalize();
     doc->setUndoSelectionsAfter(sels);
     self.revealPosition(sels[primary].caret);
@@ -620,6 +653,7 @@ bool TextEdit::Impl::undoRedo(bool redo) {
         primary = std::min(primary, sels.size() - 1);
     }
     sticky.assign(sels.size(), kUnset);
+    trailing.assign(sels.size(), 0);
     normalize();
     self.revealPosition(sels[primary].caret);
     restartBlink();
@@ -653,6 +687,7 @@ void TextEdit::Impl::clearPreedit() {
     composeLine.reset();
     composeText.clear();
     self.invalidatePaint();
+    self.invalidateLayout();  // the line's rows as shown may change
 }
 
 bool TextEdit::Impl::handleText(const TextInputEvent& t) {
@@ -689,7 +724,7 @@ bool TextEdit::Impl::handleEditing(const TextEditingEvent& t) {
         preeditCursor = at;
     }
     composeLine.reset();
-    self.revealPosition(sels[primary].range().start);
+    revealCaret();  // the caret inside the preedit
     restartBlink();
     self.invalidatePaint();
     return true;
@@ -698,17 +733,20 @@ bool TextEdit::Impl::handleEditing(const TextEditingEvent& t) {
 // ---- caret movement ---------------------------------------------------------------------------
 
 template <class F>
-void TextEdit::Impl::moveCarets(F&& to, bool extend, bool keepSticky, bool revealCaret) {
+void TextEdit::Impl::moveCarets(F&& to, bool extend, bool keepSticky, bool revealAfter) {
     for (std::size_t i = 0; i < sels.size(); ++i) {
+        nextTrailing = false;
         const TextPosition p = to(i);
         sels[i].caret = p;
+        trailing[i] = nextTrailing ? 1 : 0;
         if (!extend) sels[i].anchor = p;
         if (!keepSticky) sticky[i] = kUnset;
     }
+    nextTrailing = false;
     normalize();
     doc->breakUndoMerge();
     restartBlink();
-    if (revealCaret) self.revealPosition(sels[primary].caret);
+    if (revealAfter) revealCaret();
     self.invalidatePaint();
 }
 
@@ -716,12 +754,25 @@ void TextEdit::Impl::vertical(long long by, bool extend) {
     moveCarets(
         [&](std::size_t i) {
             const TextPosition c = snap(sels[i].caret);
-            if (std::isnan(sticky[i])) sticky[i] = xOf(layout(c.line), c.column);
-            const long long target = static_cast<long long>(rowOf(c)) + by;
+            const bool trail = trailing[i] != 0;
+            long long target = 0;
+            {
+                // The caret's row as drawn (rows made exact on the way: a handler may).
+                const detail::LineLayout& L = measured(c.line);
+                if (std::isnan(sticky[i])) sticky[i] = xOf(L, c.column, trail);
+                target = static_cast<long long>(rows.firstRow(c.line) + rowIn(L, c.column, trail)) + by;
+            }
             if (target < 0) return TextPosition{};
             if (static_cast<std::size_t>(target) >= rows.totalRows()) return doc->endPosition();
-            const auto [line, sub] = rows.lineAtRow(static_cast<std::size_t>(target));
-            return TextPosition{line, stopAtX(layout(line), static_cast<std::uint32_t>(sub), sticky[i])};
+            const std::size_t line = rows.lineAtRow(static_cast<std::size_t>(target)).first;
+            const detail::LineLayout& L = measured(line);
+            const std::size_t first = rows.firstRow(line);
+            const auto at = static_cast<std::size_t>(target);
+            const auto sub = static_cast<std::uint32_t>(std::min<std::size_t>(at - std::min(first, at), L.rows - 1));
+            const std::size_t col = stopAtX(L, sub, sticky[i]);
+            // At the end of a row that breaks: drawn there, not at the next row's start.
+            nextTrailing = sub + 1 < L.rows && col == rowEndCol(L, sub) && rowBreakAt(L, col);
+            return TextPosition{line, col};
         },
         extend, true);
 }
@@ -800,6 +851,34 @@ TextPosition TextEdit::Impl::home(TextPosition p) {
     return {p.line, p.column == first ? 0 : first};
 }
 
+TextPosition TextEdit::Impl::rowHome(std::size_t i) {
+    const TextPosition c = snap(sels[i].caret);
+    const detail::LineLayout& L = measured(c.line);
+    const std::uint32_t r = rowIn(L, c.column, trailing[i] != 0);
+    // A continuation row: its start; the first row: the first non-blank, then column 0.
+    if (r > 0) return {c.line, rowStartCol(L, r)};
+    return home(c);
+}
+
+TextPosition TextEdit::Impl::rowEnd(std::size_t i) {
+    const TextPosition c = snap(sels[i].caret);
+    const detail::LineLayout& L = measured(c.line);
+    const std::uint32_t r = rowIn(L, c.column, trailing[i] != 0);
+    if (r + 1 >= L.rows) return {c.line, doc->lineLength(c.line)};
+    // Before the spaces hanging at a break at spaces; else at the break, drawn on this row.
+    const std::size_t start = rowStartCol(L, r);
+    std::size_t e = rowEndCol(L, r);
+    bool hung = false;
+    while (e > start) {
+        const auto p = prevStop(L, e);
+        if (!p || !blankAt(L, *p)) break;
+        e = *p;
+        hung = true;
+    }
+    nextTrailing = !hung;
+    return {c.line, e};
+}
+
 // The run of one word class around the cluster after p (the one before it at the line's end).
 TextSelection TextEdit::Impl::wordAt(TextPosition p) {
     p = snap(p);
@@ -863,9 +942,14 @@ void TextEdit::Impl::endDrag() {
     autoTimer = TimerId::Invalid;
 }
 
-void TextEdit::Impl::dragTo(TextPosition at) {
+void TextEdit::Impl::dragTo(TextPosition at, bool trail) {
     if (dragUnit == 0) {
-        moveCarets([&](std::size_t) { return at; }, true, false, false);
+        moveCarets(
+            [&](std::size_t) {
+                nextTrailing = trail;
+                return at;
+            },
+            true, false, false);
         return;
     }
     const TextRange o = dragOrigin.range();
@@ -982,15 +1066,10 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         return true;
     }
     case Key::Home:
-        moveCarets([&](std::size_t i) { return primaryMod ? TextPosition{} : home(sels[i].caret); }, shift);
+        moveCarets([&](std::size_t i) { return primaryMod ? TextPosition{} : rowHome(i); }, shift);
         return true;
     case Key::End:
-        moveCarets(
-            [&](std::size_t i) {
-                const std::size_t line = sels[i].caret.line;
-                return primaryMod ? doc->endPosition() : TextPosition{line, doc->lineLength(line)};
-            },
-            shift);
+        moveCarets([&](std::size_t i) { return primaryMod ? doc->endPosition() : rowEnd(i); }, shift);
         return true;
     case Key::Backspace:
     case Key::Delete:
@@ -1057,7 +1136,8 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         // The scrollbars belong to the ScrollArea.
         if (p.button != 0 || self.ScrollArea::claimsPointerAt(p.pos, p.type)) return self.ScrollArea::handleEvent(e);
         if (!self.hasFocus()) self.focus();
-        const TextPosition at = positionAt(p.pos);
+        bool trail = false;
+        const TextPosition at = positionAt(p.pos, &trail);
         dragUnit = p.clicks == 2 ? 1 : p.clicks >= 3 ? 2 : 0;
         if (p.clicks == 2) {
             dragOrigin = wordAt(at);
@@ -1070,6 +1150,8 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         } else {
             setAll({{at, at}}, 0);
         }
+        // Past the end of a row that breaks: the caret stays on that row.
+        if (dragUnit == 0 && sels.size() == 1 && sels[0].caret == at) trailing[0] = trail ? 1 : 0;
         reveal.reset();
         dragging = true;
         dragType = p.type;
@@ -1084,7 +1166,9 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
                 return false;
             }
             dragPos = p.pos;
-            dragTo(positionAt(p.pos));
+            bool trail = false;
+            const TextPosition at = positionAt(p.pos, &trail);
+            dragTo(at, trail);
             if (self.nearAutoScrollEdge(p.pos)) armAutoScroll();
             return true;
         }

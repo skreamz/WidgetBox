@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -25,6 +26,8 @@ namespace wb::detail {
 class RowMap {
 public:
     void reset(std::size_t lines, std::uint32_t rowsEach);
+    // Every line's rows at once (one linear pass).
+    void assign(std::vector<std::uint32_t> rows);
     void setRows(std::size_t line, std::uint32_t rows);
     void insertLines(std::size_t at, std::size_t n, std::uint32_t rows);
     void eraseLines(std::size_t at, std::size_t n);
@@ -44,35 +47,65 @@ private:
     std::size_t total_ = 0;
 };
 
-// One shaped piece of a line on one row: a chunk (or a tab) of at most TextEdit::kChunkBytes
-// bytes. `begin`/`end` are byte offsets in the line; `x` is where it starts on its row. Its
-// `stops` are its own caretStops, relative to the segment (bytes from `begin`, x from `x`).
+// One measured piece of a line: at most TextEdit::kChunkBytes bytes, or a single tab. `stops`
+// are its own FontProvider::caretStops (bytes and x from the chunk's start; a tab's are set when
+// its row is placed: it advances from the row's start). flags[k] describes the cluster that
+// starts at stop k: kBlank (a space or tab: it may hang past the row's edge) and kBreak (a soft
+// break may come before it, detail::canBreakBetween). `hash` (of its bytes) lets an edited line
+// keep the chunks whose bytes did not change.
+struct Chunk {
+    static constexpr std::uint8_t kBlank = 1, kBreak = 2;
+    std::size_t begin = 0, end = 0;
+    std::uint64_t hash = 0;
+    std::vector<CaretStop> stops;
+    std::vector<std::uint8_t> flags;
+    float width = 0;  // the widest stop's x
+    char32_t firstCp = 0, lastBase = 0;  // the first code point, the last cluster's first one
+    bool tab = false;
+};
+
+// One shaped piece of a line on one row: the part of chunk `chunk` between its stops `first`
+// and `last` (inclusive). `begin`/`end` are byte offsets in the line; `x` is where it starts on
+// its row, and a stop's x in it is the chunk's x minus `base` (the smallest x among its stops).
 // `run` is shaped when the segment is first painted (null before, and always for a tab), under
-// the provider's `atlasGeneration`; `hash` (of its bytes) lets an edited line keep the chunks
-// whose bytes did not change.
+// the provider's `atlasGeneration`.
 struct Segment {
     std::size_t begin = 0, end = 0;
     float x = 0;
     std::uint32_t row = 0;
+    std::uint32_t chunk = 0, first = 0, last = 0;
+    float base = 0;
+    float width = 0;  // the widest stop's x, from base
     std::shared_ptr<const GlyphRun> run;
-    std::vector<CaretStop> stops;
-    float width = 0;  // the widest stop's x
-    std::uint64_t hash = 0;
     std::uint64_t atlasGeneration = 0;
     bool tab = false;
 };
 
-// A laid-out line: its segments in byte order, its row count and width.
+// A laid-out line: its chunks, and their segments in byte order (rows ascending), its row
+// count and its widest row.
 struct LineLayout {
     static constexpr std::size_t kClean = std::numeric_limits<std::size_t>::max();
+    std::vector<Chunk> chunks;
     std::vector<Segment> segments;
     std::uint32_t rows = 1;
     float width = 0;
+    // The row width the segments were made for (infinity: not wrapped).
+    float wrapWidth = std::numeric_limits<float>::infinity();
     std::uint64_t lastUsed = 0;  // the paint or placement stamp that last touched it
     // The first column an edit changed since the layout was made (kClean: unchanged). The line
     // is laid out again at its next use, keeping the chunks whose bytes are unchanged.
     std::size_t dirtyFrom = kClean;
 };
+
+// A segment's shaped run kept across a re-layout of its line: keyed by its chunk's hash and its
+// stops' bytes in that chunk.
+struct SavedRun {
+    std::uint64_t hash = 0;
+    std::uint32_t a = 0, b = 0;
+    std::shared_ptr<const GlyphRun> run;
+    std::uint64_t atlasGeneration = 0;
+};
+using RunCache = std::unordered_multimap<std::uint64_t, SavedRun>;
 
 }  // namespace wb::detail
 
@@ -90,6 +123,12 @@ struct TextEdit::Impl {
     // Selections (sorted, never overlapping, at least one) with each one's sticky x (NaN: none).
     std::vector<TextSelection> sels{TextSelection{}};
     std::vector<float> sticky{kUnset};
+    // Each selection's caret affinity: 1 when its caret sits at a wrapped row's break byte but is
+    // drawn (and moves) at the end of the earlier row (End, a click past a row's end, Up/Down to
+    // a row's end). Every other move or edit clears it.
+    std::vector<std::uint8_t> trailing{0};
+    // What a moveCarets callback sets for the caret it returns.
+    bool nextTrailing = false;
     std::size_t primary = 0;
     // True while this view applies its own edit (a caret at the insertion point moves past it).
     bool editing = false;
@@ -116,7 +155,35 @@ struct TextEdit::Impl {
     std::uint64_t stamp = 0;
     float maxWidth = 0;      // the widest line laid out since setText (wrapping off)
     bool widthGrew = false;  // placeContent found a line wider than the content
-    std::optional<TextPosition> reveal;
+    // A reveal for the next arrange: a position (with its affinity), or the caret inside the
+    // preedit.
+    struct Reveal {
+        TextPosition pos;
+        bool trailing = false, preedit = false;
+    };
+    std::optional<Reveal> reveal;
+    // Wrapping: whether the row map holds wrapped counts, and the text box width they are for.
+    bool wrapOn = false;
+    float keyWrap = kUnset;
+    // Per line: its row count is an estimate (refined kWrapBatchLines per update on a 0-delay
+    // timer, or measured when shown).
+    std::vector<std::uint8_t> estimated;
+    std::size_t estimatedCount = 0, refineNext = 0;
+    TimerId refineTimer = TimerId::Invalid;
+    std::shared_ptr<int> alive = std::make_shared<int>(0);  // the refine timer's liveness token
+    // Scroll anchoring: the first visible row's start (line and column) and the offset's distance
+    // from it, captured before the first row-count change since the last arrange; the next
+    // arrange puts that position back at the same y (plus any user scroll since, baseY).
+    struct Anchor {
+        TextPosition pos;
+        float dy = 0, baseY = 0;
+    };
+    std::optional<Anchor> anchor;
+    bool placed = false;      // arranged at least once (the offset means something)
+    bool arranging = false;   // inside prepareArrange (no invalidateLayout)
+    bool rowsChanged = false; // a row count changed (prepareArrange's passes)
+    bool rowsPending = false; // placeContent met a line whose rows are not the map's
+    bool measureStale = false;  // measure() depends on rows that changed in an arrange
     TextEditStats stats;
     // What the layouts were made with; a difference drops them all.
     const FontProvider* keyProvider = nullptr;
@@ -178,7 +245,7 @@ struct TextEdit::Impl {
     // Applies a caret move to every selection (keeping the anchors when extending), then
     // normalizes, ends the undo run, restarts the blink and (revealCaret) reveals the primary caret.
     template <class F>
-    void moveCarets(F&& to, bool extend, bool keepSticky = false, bool revealCaret = true);
+    void moveCarets(F&& to, bool extend, bool keepSticky = false, bool revealAfter = true);
     void vertical(long long rowsBy, bool extend);
     // The code point starting at byte b (a code-point boundary) of `line`, through `window`.
     char32_t codePointAt(std::size_t line, std::size_t b);
@@ -193,7 +260,7 @@ struct TextEdit::Impl {
     std::string clipboardText() const;
     void endDrag();
     // Extends the drag's selection to `at` by the drag's unit.
-    void dragTo(TextPosition at);
+    void dragTo(TextPosition at, bool trailing = false);
     void armAutoScroll();
     void autoScrollStep();
     void restartBlink();
@@ -227,8 +294,33 @@ struct TextEdit::Impl {
     void clearPreedit();
 
     // ---- layout (text_edit_layout.cpp) ----
-    // Drops every layout when the font, scale or tab width changed. Returns whether it did.
+    // Drops every layout when the font, scale or tab width changed (re-estimating wrapped rows).
+    // Returns whether it did.
     bool syncKey();
+    // The row width lines wrap to (infinity when not wrapping).
+    float wrapWidth() const;
+    // A line's estimated rows: ceil(bytes * 0.6 * fontSize / width), clamped to [1, bytes + 1].
+    std::uint32_t estimateRows(std::size_t line) const;
+    // Every line's rows estimated (hidden lines kept), or 1 each when not wrapping.
+    void estimateAll();
+    void unwrapAll();
+    // Sets a line's exact rows (capturing the anchor first); a hidden line keeps 0.
+    void setLineRows(std::size_t line, std::uint32_t n);
+    // The line as shown, its rows made exact in the row map.
+    detail::LineLayout& measured(std::size_t line);
+    // measured() for the lines of rows [first, last).
+    void measureRows(std::pair<std::size_t, std::size_t> r);
+    // Measures up to kWrapBatchLines estimated lines (stops only).
+    void refineBatch();
+    void armRefine();
+    void cancelRefine();
+    void captureAnchor();
+    // The anchored vertical offset.
+    float resolveAnchor();
+    // The least scroll from `off` that shows the reveal target.
+    Vec2 revealOffset(const Reveal& rv, Vec2 off, float vw, float vh);
+    // Reveals the primary caret (inside the preedit while composing) at the next arrange.
+    void revealCaret();
     void dropLayouts();
     float scale() const;
     float lineHeight() const;
@@ -251,8 +343,13 @@ struct TextEdit::Impl {
     float spaceWidth();
     void shape(detail::Segment& g, std::size_t line);
     void shapeBytes(detail::Segment& g, std::string_view bytes);
-    // Lays s out into L's segments, keeping old's chunks whose bytes are unchanged.
+    // Lays s out into L's chunks and segments, keeping old's chunks whose bytes are unchanged
+    // (and their segments' runs).
     void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old);
+    // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs.
+    void wrapLayout(detail::LineLayout& L, float width, const detail::RunCache* runs);
+    // wrapLayout at the current width, keeping L's own runs.
+    void rewrap(detail::LineLayout& L);
 
     // ---- the composition as shown (text_edit_layout.cpp) ----
     // The primary selection's start line, and the columns [a, b) of it the preedit replaces.
@@ -266,21 +363,37 @@ struct TextEdit::Impl {
     detail::LineLayout& shown(std::size_t line);
     std::size_t shownColumn(std::size_t line, std::size_t col) const;
     // Selection i's caret as shown: its line and x (inside the preedit for the primary while
-    // composing).
+    // composing), and its row (in the whole view).
     std::size_t caretLine(std::size_t i) const;
     float caretX(std::size_t i);
+    std::size_t caretRow(std::size_t i);
 
     // Caret stops of a laid-out line (columns are line byte offsets).
     static std::size_t lineLength(const detail::LineLayout& L);
     static std::size_t snapColumn(const detail::LineLayout& L, std::size_t col);
     static std::optional<std::size_t> nextStop(const detail::LineLayout& L, std::size_t col);
     static std::optional<std::size_t> prevStop(const detail::LineLayout& L, std::size_t col);
-    static float xOf(const detail::LineLayout& L, std::size_t col);
+    // x of a column on its row; `trailing`: a row-break column on the earlier row.
+    static float xOf(const detail::LineLayout& L, std::size_t col, bool trailing = false);
     static std::size_t stopAtX(const detail::LineLayout& L, std::uint32_t row, float x);
-    // The position's row (first row of its line plus its row in the line).
+    // The row in its line of a column (`trailing` as for xOf).
+    static std::uint32_t rowIn(const detail::LineLayout& L, std::size_t col, bool trailing = false);
+    // The first and the end column of a row of the line, and the row's width.
+    static std::size_t rowStartCol(const detail::LineLayout& L, std::uint32_t row);
+    static std::size_t rowEndCol(const detail::LineLayout& L, std::uint32_t row);
+    static float rowWidth(const detail::LineLayout& L, std::uint32_t row);
+    // Whether a column starts a continuation row (it is also the end of the row before).
+    static bool rowBreakAt(const detail::LineLayout& L, std::size_t col);
+    // Whether the cluster starting at col is a space or tab.
+    static bool blankAt(const detail::LineLayout& L, std::size_t col);
+    // The position's row (first row of its line plus its row in the line), leading.
     std::size_t rowOf(TextPosition p);
     TextPosition snap(TextPosition p);
-    TextPosition positionAt(Vec2 windowPoint);
+    // `trailing` (optional) is set when the point is past the end of a row that ends at a break.
+    TextPosition positionAt(Vec2 windowPoint, bool* trailing = nullptr);
+    // Selection i's row ends for End and Home (P9).
+    TextPosition rowEnd(std::size_t i);
+    TextPosition rowHome(std::size_t i);
     std::optional<Rect> rectAt(TextPosition p);
     // Before ScrollArea::arrange: lays out the rows the viewport will show and applies a reveal.
     void prepareArrange(Rect r);

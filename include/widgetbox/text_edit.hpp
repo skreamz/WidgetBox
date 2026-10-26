@@ -26,7 +26,9 @@ namespace wb {
 enum class WrapMode { Off, Viewport };
 
 // Counters for counted tests and profiling (TextEdit::stats). linesLaidOut counts each line
-// (re)laid out, chunksMeasured each FontProvider::caretStops call for a chunk, segmentsShaped
+// (re)laid out, wrapLinesMeasured each line split into wrapped rows (laid out, re-wrapped at a new
+// width, or measured by stops only to refine an estimate), chunksMeasured each
+// FontProvider::caretStops call for a chunk, segmentsShaped
 // each TextCache::shape call for a segment (re-shapes after an atlas eviction included), and
 // textBytesRead the bytes the view copied out of the document (laying out, shaping, moving by
 // words and Home).
@@ -56,6 +58,25 @@ struct TextEditStats {
 // kLayoutCacheLines laid-out lines are kept (the least recently painted are dropped); a font,
 // scale, theme or tab-width change drops them all.
 //
+// Wrapping (setWrapMode): Off (the default) scrolls horizontally; Viewport breaks each line into
+// rows as wide as the text box and scrolls vertically only. Rows break, from each chunk's caret
+// stops, at a tailored subset of UAX #14: after a run of spaces or tabs (which hang past the
+// edge rather than start a row), after '-' or U+2010 before a letter or digit, before and after
+// ideographs, kana, Hangul syllables and fullwidth forms, never before closing brackets and
+// punctuation nor after opening brackets. A word wider than the row breaks at the last caret stop
+// that fits; every row holds at least one stop and every line at least one row. A segment (a
+// chunk's part on one row) is shaped on its own, and continuation rows start at x 0 (tabs then
+// align to the row's start). After a width, font or wrap-mode change every line's row count is
+// an estimate (ceil(bytes * 0.6 * fontSize / width), so the scrollbar is right on average at
+// once); the visible lines are measured exactly at each layout and the rest kWrapBatchLines per
+// update() on a 0-delay Context timer (by caret stops only, never shaped) until none is
+// estimated; the timer stops when wrapping is turned off and with the widget.
+//
+// Scroll anchoring: whenever row counts change above the first visible row (refined estimates, a
+// width change, an edit or an appendText trimming the oldest lines, with wrapping on or off), the
+// next layout keeps the first visible row's text at the same y. setScrollOffset, a reveal and
+// following the tail on appendText take precedence; a scroll by input in between is kept.
+//
 // Selections: selections() is sorted, never overlapping and never empty (at least one
 // selection); primary() is the one scrolling and caret() follow. Programmatic changes emit
 // nothing; input emits selectionChanged once per event. Every change to the document, from any
@@ -66,10 +87,14 @@ struct TextEditStats {
 //
 // Keys (while focused; Primary is Ctrl or Super/Cmd, without Alt, as in TextField):
 // Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line
-// ends; Up/Down by row, keeping a sticky x; Home goes to the line's first non-blank, then to
-// column 0; End to the line's end; PageUp/PageDown by the text box's whole rows minus one;
-// Primary+Home/End to the document's ends. Shift extends the selection; without it Left/Right
-// collapse a selection to its start or end. Every move by key reveals the primary caret.
+// ends; Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's
+// first non-blank, then to column 0, and on a continuation row to the row's start; End goes to
+// the row's end (before the spaces hanging at a break at spaces; at the line's end on its last
+// row); PageUp/PageDown by the text box's whole rows minus one; Primary+Home/End to the
+// document's ends. A caret at a row break that End, Up/Down or a click past a row's end put there
+// is drawn (and moves on) at the end of the earlier row; typing there inserts before the break.
+// Shift extends the selection; without it Left/Right collapse a selection to its start or end.
+// Every move by key reveals the primary caret.
 // Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
 // that restores the selections it began with, and reveals the primary caret):
 // - Typed text (TextInputEvent, its control characters dropped except tab and line breaks)
@@ -131,8 +156,10 @@ struct TextEditStats {
 //
 // Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
 // part's background across the row of each caret with an empty selection while focused, then
-// the "selection" part's background, a selected line break shown as one space advance past the
-// line's end), then every row's glyphs in the foreground colour and the preedit's underline,
+// the "selection" part's background per row from its segments' stops, a selected line break
+// shown as one space advance past the end of the line's last row), then every row's glyphs in
+// the foreground colour and the preedit's underline (the preedit wraps with its line while
+// composing, and the view reveals the caret inside it),
 // then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a Context timer while
 // focused, cancelled on blur and in the destructor). While the document is
 // empty the placeholder is drawn in the "placeholder" part's foreground.
@@ -179,7 +206,8 @@ public:
     // The rows measure() asks for: the row count clamped to [minLines, maxLines] (maxLines 0:
     // unbounded). Default 3, 3.
     TextEdit& setHeightInLines(std::size_t minLines, std::size_t maxLines);
-    // Stored; wrapping itself follows in a later layer step.
+    // Off (default) or Viewport (see "Wrapping" above). Keeps the selections and the first
+    // visible row. Emits nothing.
     TextEdit& setWrapMode(WrapMode mode);
     WrapMode wrapMode() const;
     // Tab stops every `columns` space advances, clamped to [1, 16] (default 4). Emits nothing.
@@ -227,7 +255,7 @@ public:
     void resetStats();
 
     // ScrollArea::setScrollOffset, returning this type for fluent chains.
-    TextEdit& setScrollOffset(Vec2 offset) { ScrollArea::setScrollOffset(offset); return *this; }
+    TextEdit& setScrollOffset(Vec2 offset);
     // Widget::setTooltip, returning this type for fluent chains.
     TextEdit& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     // Connects fn to edited.
