@@ -1,5 +1,5 @@
-// PropertyGrid: rows, categories, search, the name column, edit transactions and the row menu.
-// The built-in editors are in property_editors.cpp.
+// PropertyGrid: rows, categories, search, the name column and the row menu. Edit transactions
+// and undo are in property_edit.cpp, the built-in editors in property_editors.cpp.
 #include "widgetbox/property_grid.hpp"
 
 #include <algorithm>
@@ -76,250 +76,6 @@ Widget* firstFocusable(Widget& w) {
 }
 
 }  // namespace
-
-// ---- PropertyEditorContext ----
-
-PropertyEditorContext::PropertyEditorContext(PropertyGrid& grid, std::vector<std::string> path,
-                                             std::shared_ptr<const PropertyDesc> desc)
-    : grid_(&grid), gridAlive_(grid.alive_), path_(std::move(path)), desc_(std::move(desc)) {}
-
-PropertyEditorContext::~PropertyEditorContext() {
-    *alive_ = false;
-    if (*gridAlive_ && grid_->openEdit_ == this) {
-        grid_->openEdit_ = nullptr;
-        if (open_) grid_->endEditAtTeardown(*this);
-    }
-}
-
-std::size_t PropertyEditorContext::objectCount() const {
-    return *gridAlive_ && grid_->set_ ? grid_->set_->objects : 0;
-}
-
-PropertyValue PropertyEditorContext::value(std::size_t object) const {
-    return object < values_.size() ? values_[object] : PropertyValue{};
-}
-
-bool PropertyEditorContext::readOnly() const {
-    return orphaned_ || !*gridAlive_ || grid_->inTeardownHook_ || !desc_->set || desc_->meta.readOnly ||
-           grid_->readOnly_ || objectCount() == 0;
-}
-
-bool PropertyEditorContext::lost(const std::shared_ptr<bool>& self) const {
-    if (!*self || !*gridAlive_) return true;
-    if (grid_->lost(gridAlive_)) {
-        // Removed from a hook of this edit: its teardown runs no further hook.
-        if (open_) grid_->removedByHook_ = true;
-        return true;
-    }
-    return orphaned_;
-}
-
-std::string PropertyEditorContext::label() const { return grid_->labelOf(*desc_); }
-
-void PropertyEditorContext::begin() { beginWith("Edit " + label()); }
-
-bool PropertyEditorContext::beginWith(std::string label) {
-    if (open_) return true;
-    closedInBegin_ = false;
-    if (detached_ || readOnly()) return false;
-    const std::shared_ptr<bool> self = alive_;
-    const Scope scope(*grid_);
-    // Text typed in another row and owed by its blur goes first.
-    if (!grid_->flushOwedCommits(this) || lost(self)) return false;
-    if (open_) return true;
-    if (grid_->openEdit_ && grid_->openEdit_ != this) {
-        grid_->commitOpenEdit();
-        if (lost(self)) return false;
-        if (open_) return true;
-        if (readOnly()) return false;
-    }
-    // The snapshots, read fresh (the host may have changed values since the last refresh).
-    const std::shared_ptr<const PropertyDesc> d = desc_;
-    const std::size_t n = objectCount();
-    std::vector<PropertyValue> before(n);
-    if (d->get) {
-        const std::size_t want = valueIndex(d->type);
-        for (std::size_t o = 0; o < n; ++o) {
-            try {
-                PropertyValue v = d->get(o);
-                if (v.index() == want) before[o] = std::move(v);
-            } catch (...) {
-                // Not restorable: left as monostate.
-            }
-            if (lost(self)) return false;
-            if (open_) return true;  // a getter began this edit itself
-            if (desc_ != d) return false;  // a getter replaced the set: these snapshots are stale
-        }
-    }
-    before_ = std::move(before);
-    setRan_ = false;
-    begunEmitted_ = false;
-    edit_ = PropertyEdit{PropertyEdit::Kind::Value, path_, std::move(label)};
-    open_ = true;
-    grid_->openEdit_ = this;
-    const std::shared_ptr<const PropertySet> set = grid_->set_;  // keeps beginEdit alive while it runs
-    const PropertyEdit edit = edit_;
-    if (set && set->beginEdit) {
-        try {
-            set->beginEdit(edit);
-        } catch (...) {
-            // Not begun: closed without hooks, and the rest of the editor's session is ignored
-            // (one gesture throws once).
-            if (!lost(self)) {
-                if (open_) {
-                    open_ = false;
-                    if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
-                }
-                detached_ = true;
-            }
-            throw;
-        }
-        if (lost(self)) return false;
-        if (!open_) {  // ended by a re-entrant call (setProperties): the session's next value is dropped
-            closedInBegin_ = true;
-            return false;
-        }
-    }
-    begunEmitted_ = true;
-    grid_->editBegun.emit(edit);
-    if (lost(self)) return false;
-    return open_;
-}
-
-void PropertyEditorContext::preview(const PropertyValue& v) {
-    write([&v](std::size_t) { return v; });
-}
-
-void PropertyEditorContext::previewEach(
-    const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn) {
-    write([this, &fn](std::size_t o) { return fn(o < before_.size() ? before_[o] : PropertyValue{}, o); });
-}
-
-void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)>& value) {
-    if (detached_ || readOnly()) return;
-    const std::shared_ptr<bool> self = alive_;
-    const Scope scope(*grid_);
-    if (!open_) {
-        // The value of a session whose edit ended while it began is dropped; the next one begins anew.
-        if (std::exchange(closedInBegin_, false)) return;
-        if (!beginWith("Edit " + label())) {
-            if (!lost(self)) closedInBegin_ = false;
-            return;
-        }
-    }
-    if (lost(self) || !open_) return;
-    const std::shared_ptr<const PropertyDesc> d = desc_;  // keeps the setter alive while it runs
-    const std::size_t n = std::min(objectCount(), before_.size());
-    for (std::size_t o = 0; o < n; ++o) {
-        if (!open_) return;  // ended by user code
-        PropertyValue v = value(o);
-        if (v.index() != valueIndex(d->type)) continue;  // only the type's alternative is written
-        try {
-            setRan_ = true;
-            d->set(o, v);
-        } catch (...) {
-            const std::exception_ptr error = std::current_exception();
-            if (lost(self)) throw;
-            // The edit ends restored; the rest of the editor's session is ignored.
-            if (open_) {
-                try {
-                    finish(false);
-                } catch (...) {
-                    // The setter's error is the one reported.
-                }
-            }
-            if (!lost(self)) detached_ = true;
-            std::rethrow_exception(error);
-        }
-        if (lost(self)) return;
-    }
-}
-
-void PropertyEditorContext::commit() {
-    closedInBegin_ = false;
-    if (detached_) {
-        detached_ = false;
-        const Scope scope(*grid_);
-        grid_->refreshAll();
-        return;
-    }
-    if (open_) finish(true);
-}
-
-void PropertyEditorContext::cancel() {
-    closedInBegin_ = false;
-    if (detached_) {
-        detached_ = false;
-        const Scope scope(*grid_);
-        grid_->refreshAll();
-        return;
-    }
-    if (open_) finish(false);
-}
-
-void PropertyEditorContext::apply(const PropertyValue& v) { applyWith(v, "Edit " + label()); }
-
-void PropertyEditorContext::applyWith(const PropertyValue& v, std::string label) {
-    if (readOnly()) return;
-    detached_ = false;
-    const std::shared_ptr<bool> self = alive_;
-    const Scope scope(*grid_);
-    if (!beginWith(std::move(label))) return;
-    preview(v);
-    if (lost(self)) return;
-    if (open_) finish(true);
-}
-
-void PropertyEditorContext::applyEach(
-    const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn) {
-    if (readOnly()) return;
-    detached_ = false;
-    const std::shared_ptr<bool> self = alive_;
-    const Scope scope(*grid_);
-    if (!beginWith("Edit " + label())) return;
-    previewEach(fn);
-    if (lost(self)) return;
-    if (open_) finish(true);
-}
-
-void PropertyEditorContext::finish(bool committed) {
-    const std::shared_ptr<bool> self = alive_;
-    const Scope scope(*grid_);
-    open_ = false;
-    if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
-    const PropertyEdit edit = std::move(edit_);
-    const bool emitted = std::exchange(begunEmitted_, false);
-    const std::vector<PropertyValue> before = std::move(before_);
-    before_.clear();
-    const std::shared_ptr<const PropertyDesc> d = desc_;
-    const std::shared_ptr<const PropertySet> set = grid_->set_;
-    if (!committed && std::exchange(setRan_, false) && d->set) {
-        for (std::size_t o = 0; o < before.size(); ++o) {
-            if (std::holds_alternative<std::monostate>(before[o])) continue;
-            try {
-                d->set(o, before[o]);
-            } catch (...) {
-                // Restore errors are swallowed: the edit still ends.
-            }
-            if (lost(self)) return;
-        }
-    }
-    setRan_ = false;
-    // A throwing endEdit still ends the edit: editEnded and the refresh run, then it propagates.
-    std::exception_ptr endError;
-    if (set && set->endEdit) {
-        try {
-            set->endEdit(edit, committed);
-        } catch (...) {
-            endError = std::current_exception();
-        }
-    }
-    if (!lost(self)) {
-        if (emitted) grid_->editEnded.emit(edit, committed);
-        if (!lost(self)) grid_->refreshAll();
-    }
-    if (endError) std::rethrow_exception(endError);
-}
 
 // ---- PropertyRow ----
 
@@ -899,13 +655,26 @@ void PropertyGrid::endEditAtTeardown(PropertyEditorContext& c) {
     categories_.clear();
     footers_.clear();
     const std::shared_ptr<const PropertySet> set = set_;
-    if (!set || !set->endEdit) return;
     const PropertyEdit edit = c.edit_;
+    const bool ran = std::exchange(c.setRan_, false);
     inTeardownHook_ = true;
-    try {
-        set->endEdit(edit, true);
-    } catch (...) {
-        // Teardown cannot report it.
+    {
+        const HistoryQuiet quiet(*this);
+        if (set && set->endEdit) {
+            try {
+                set->endEdit(edit, true);
+            } catch (...) {
+                // Teardown cannot report it.
+            }
+        }
+        // The values set stay: the edit is one undo entry, as a commit would push.
+        if (ran) {
+            try {
+                pushValueUndo(edit, c.desc_, std::move(c.before_), std::move(c.after_));
+            } catch (...) {
+                // Teardown cannot report it.
+            }
+        }
     }
     inTeardownHook_ = false;
 }

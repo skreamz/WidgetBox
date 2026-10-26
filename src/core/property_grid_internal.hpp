@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <any>
 #include <exception>
 #include <functional>
 #include <map>
@@ -16,6 +17,7 @@
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/property_grid.hpp"
+#include "widgetbox/undo.hpp"
 
 namespace wb::detail {
 
@@ -44,6 +46,35 @@ struct PropertyScope {
     explicit PropertyScope(const Widget& w) {
         if (Context* c = w.context()) guard.emplace(*c);
     }
+};
+
+// One committed edit as an undo entry (see PropertyGrid "Undo"). Its first redo() (run by
+// UndoStack::push) does nothing: the edit is applied. Later ones and undo() end an open edit of
+// the grid, write every object, then refresh the grid when it still shows the property (a weak
+// token: the grid may be gone).
+class PropertyUndoCommand final : public UndoCommand {
+public:
+    // A value edit: each object's value before and after (monostate in either: not written).
+    PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyDesc> desc,
+                        std::vector<PropertyValue> before, std::vector<PropertyValue> after);
+    // A structural edit: each object's save() snapshots before and after.
+    PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyArray> array,
+                        std::vector<std::any> before, std::vector<std::any> after);
+    void redo() override;
+    void undo() override;
+    std::string label() const override { return edit_.label; }
+
+private:
+    void write(bool undo);
+
+    PropertyGrid* grid_;
+    std::shared_ptr<bool> gridAlive_;
+    PropertyEdit edit_;
+    std::shared_ptr<const PropertyDesc> desc_;
+    std::vector<PropertyValue> before_, after_;
+    std::shared_ptr<const PropertyArray> array_;
+    std::vector<std::any> snapsBefore_, snapsAfter_;
+    bool fresh_ = true;
 };
 
 // The PropertyValue alternative a type's values use (npos: none).
@@ -102,6 +133,18 @@ struct PropertyGrid::Node {
     std::optional<std::string> kidsError;
     // An array element's index.
     std::optional<std::size_t> element;
+};
+
+// The grid's own commit or push: stack changes meanwhile are not history moves.
+struct PropertyGrid::HistoryQuiet {
+    explicit HistoryQuiet(PropertyGrid& g) : grid(g), alive(g.alive_) { ++g.undoQuiet_; }
+    HistoryQuiet(const HistoryQuiet&) = delete;
+    HistoryQuiet& operator=(const HistoryQuiet&) = delete;
+    ~HistoryQuiet() {
+        if (*alive) --grid.undoQuiet_;
+    }
+    PropertyGrid& grid;
+    std::shared_ptr<bool> alive;
 };
 
 }  // namespace wb

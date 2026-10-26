@@ -1,0 +1,435 @@
+// PropertyGrid: edit transactions (PropertyEditorContext) and their undo entries (the grid's
+// UndoStack, history moves while an edit is open).
+#include <algorithm>
+#include <any>
+#include <cstddef>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "property_grid_internal.hpp"
+#include "widgetbox/undo.hpp"
+
+namespace wb {
+
+namespace {
+
+using Scope = detail::PropertyScope;
+constexpr auto valueIndex = detail::propertyValueIndex;
+
+}  // namespace
+
+// ---- PropertyEditorContext ----
+
+PropertyEditorContext::PropertyEditorContext(PropertyGrid& grid, std::vector<std::string> path,
+                                             std::shared_ptr<const PropertyDesc> desc)
+    : grid_(&grid), gridAlive_(grid.alive_), path_(std::move(path)), desc_(std::move(desc)) {}
+
+PropertyEditorContext::~PropertyEditorContext() {
+    *alive_ = false;
+    if (*gridAlive_ && grid_->openEdit_ == this) {
+        grid_->openEdit_ = nullptr;
+        if (open_) grid_->endEditAtTeardown(*this);
+    }
+}
+
+std::size_t PropertyEditorContext::objectCount() const {
+    return *gridAlive_ && grid_->set_ ? grid_->set_->objects : 0;
+}
+
+PropertyValue PropertyEditorContext::value(std::size_t object) const {
+    return object < values_.size() ? values_[object] : PropertyValue{};
+}
+
+bool PropertyEditorContext::readOnly() const {
+    return orphaned_ || !*gridAlive_ || grid_->inTeardownHook_ || !desc_->set || desc_->meta.readOnly ||
+           grid_->readOnly_ || objectCount() == 0;
+}
+
+bool PropertyEditorContext::lost(const std::shared_ptr<bool>& self) const {
+    if (!*self || !*gridAlive_) return true;
+    if (grid_->lost(gridAlive_)) {
+        // Removed from a hook of this edit: its teardown runs no further hook.
+        if (open_) grid_->removedByHook_ = true;
+        return true;
+    }
+    return orphaned_;
+}
+
+std::string PropertyEditorContext::label() const { return grid_->labelOf(*desc_); }
+
+void PropertyEditorContext::begin() { beginWith("Edit " + label()); }
+
+bool PropertyEditorContext::beginWith(std::string label) {
+    if (open_) return true;
+    closedInBegin_ = false;
+    if (detached_ || readOnly()) return false;
+    const std::shared_ptr<bool> self = alive_;
+    const Scope scope(*grid_);
+    // Text typed in another row and owed by its blur goes first.
+    if (!grid_->flushOwedCommits(this) || lost(self)) return false;
+    if (open_) return true;
+    if (grid_->openEdit_ && grid_->openEdit_ != this) {
+        grid_->commitOpenEdit();
+        if (lost(self)) return false;
+        if (open_) return true;
+        if (readOnly()) return false;
+    }
+    // The snapshots, read fresh (the host may have changed values since the last refresh).
+    const std::shared_ptr<const PropertyDesc> d = desc_;
+    const std::size_t n = objectCount();
+    std::vector<PropertyValue> before(n);
+    if (d->get) {
+        const std::size_t want = valueIndex(d->type);
+        for (std::size_t o = 0; o < n; ++o) {
+            try {
+                PropertyValue v = d->get(o);
+                if (v.index() == want) before[o] = std::move(v);
+            } catch (...) {
+                // Not restorable: left as monostate.
+            }
+            if (lost(self)) return false;
+            if (open_) return true;  // a getter began this edit itself
+            if (desc_ != d) return false;  // a getter replaced the set: these snapshots are stale
+        }
+    }
+    before_ = std::move(before);
+    after_.assign(before_.size(), PropertyValue{});
+    setRan_ = false;
+    begunEmitted_ = false;
+    edit_ = PropertyEdit{PropertyEdit::Kind::Value, path_, std::move(label)};
+    open_ = true;
+    grid_->openEdit_ = this;
+    const std::shared_ptr<const PropertySet> set = grid_->set_;  // keeps beginEdit alive while it runs
+    const PropertyEdit edit = edit_;
+    if (set && set->beginEdit) {
+        try {
+            set->beginEdit(edit);
+        } catch (...) {
+            // Not begun: closed without hooks, and the rest of the editor's session is ignored
+            // (one gesture throws once).
+            if (!lost(self)) {
+                if (open_) {
+                    open_ = false;
+                    if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
+                }
+                detached_ = true;
+            }
+            throw;
+        }
+        if (lost(self)) return false;
+        if (!open_) {  // ended by a re-entrant call (setProperties): the session's next value is dropped
+            closedInBegin_ = true;
+            return false;
+        }
+    }
+    begunEmitted_ = true;
+    grid_->editBegun.emit(edit);
+    if (lost(self)) return false;
+    return open_;
+}
+
+void PropertyEditorContext::preview(const PropertyValue& v) {
+    write([&v](std::size_t) { return v; });
+}
+
+void PropertyEditorContext::previewEach(
+    const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn) {
+    write([this, &fn](std::size_t o) { return fn(o < before_.size() ? before_[o] : PropertyValue{}, o); });
+}
+
+void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)>& value) {
+    if (detached_ || readOnly()) return;
+    const std::shared_ptr<bool> self = alive_;
+    const Scope scope(*grid_);
+    if (!open_) {
+        // The value of a session whose edit ended while it began is dropped; the next one begins anew.
+        if (std::exchange(closedInBegin_, false)) return;
+        if (!beginWith("Edit " + label())) {
+            if (!lost(self)) closedInBegin_ = false;
+            return;
+        }
+    }
+    if (lost(self) || !open_) return;
+    const std::shared_ptr<const PropertyDesc> d = desc_;  // keeps the setter alive while it runs
+    const std::size_t n = std::min(objectCount(), before_.size());
+    for (std::size_t o = 0; o < n; ++o) {
+        if (!open_) return;  // ended by user code
+        PropertyValue v = value(o);
+        if (v.index() != valueIndex(d->type)) continue;  // only the type's alternative is written
+        try {
+            setRan_ = true;
+            d->set(o, v);
+            if (open_ && o < after_.size()) after_[o] = std::move(v);
+        } catch (...) {
+            const std::exception_ptr error = std::current_exception();
+            if (lost(self)) throw;
+            // The edit ends restored; the rest of the editor's session is ignored.
+            if (open_) {
+                try {
+                    finish(End::Cancel);
+                } catch (...) {
+                    // The setter's error is the one reported.
+                }
+            }
+            if (!lost(self)) detached_ = true;
+            std::rethrow_exception(error);
+        }
+        if (lost(self)) return;
+    }
+}
+
+void PropertyEditorContext::commit() {
+    closedInBegin_ = false;
+    if (detached_) {
+        detached_ = false;
+        const Scope scope(*grid_);
+        grid_->refreshAll();
+        return;
+    }
+    if (open_) finish(End::Commit);
+}
+
+void PropertyEditorContext::cancel() {
+    closedInBegin_ = false;
+    if (detached_) {
+        detached_ = false;
+        const Scope scope(*grid_);
+        grid_->refreshAll();
+        return;
+    }
+    if (open_) finish(End::Cancel);
+}
+
+void PropertyEditorContext::apply(const PropertyValue& v) { applyWith(v, "Edit " + label()); }
+
+void PropertyEditorContext::applyWith(const PropertyValue& v, std::string label) {
+    if (readOnly()) return;
+    detached_ = false;
+    const std::shared_ptr<bool> self = alive_;
+    const Scope scope(*grid_);
+    if (!beginWith(std::move(label))) return;
+    preview(v);
+    if (lost(self)) return;
+    if (open_) finish(End::Commit);
+}
+
+void PropertyEditorContext::applyEach(
+    const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn) {
+    if (readOnly()) return;
+    detached_ = false;
+    const std::shared_ptr<bool> self = alive_;
+    const Scope scope(*grid_);
+    if (!beginWith("Edit " + label())) return;
+    previewEach(fn);
+    if (lost(self)) return;
+    if (open_) finish(End::Commit);
+}
+
+void PropertyEditorContext::endForHistory() {
+    if (!open_) return;
+    // The editor's session goes on: it is ignored until the editor ends it.
+    detached_ = true;
+    closedInBegin_ = false;
+    try {
+        finish(End::History);
+    } catch (...) {
+        // The history wins: a throwing endEdit cannot stop it.
+    }
+}
+
+void PropertyEditorContext::finish(End how) {
+    const bool committed = how == End::Commit;
+    const std::shared_ptr<bool> self = alive_;
+    const Scope scope(*grid_);
+    open_ = false;
+    if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
+    const PropertyEdit edit = std::move(edit_);
+    const bool emitted = std::exchange(begunEmitted_, false);
+    std::vector<PropertyValue> before = std::move(before_);
+    std::vector<PropertyValue> after = std::move(after_);
+    before_.clear();
+    after_.clear();
+    const bool ran = std::exchange(setRan_, false);
+    const std::shared_ptr<const PropertyDesc> d = desc_;
+    const std::shared_ptr<const PropertySet> set = grid_->set_;
+    if (how == End::Cancel && ran && d->set) {
+        for (std::size_t o = 0; o < before.size(); ++o) {
+            if (std::holds_alternative<std::monostate>(before[o])) continue;
+            try {
+                d->set(o, before[o]);
+            } catch (...) {
+                // Restore errors are swallowed: the edit still ends.
+            }
+            if (lost(self)) return;
+        }
+    }
+    // A throwing endEdit still ends the edit: the undo entry, editEnded and the refresh follow,
+    // then it propagates. The grid's own endEdit and push are not history moves.
+    std::exception_ptr endError;
+    {
+        const PropertyGrid::HistoryQuiet quiet(*grid_);
+        if (set && set->endEdit) {
+            try {
+                set->endEdit(edit, committed);
+            } catch (...) {
+                endError = std::current_exception();
+            }
+        }
+        // An edit in which a value was set is one undo entry (none when no set ran).
+        if (committed && ran && *gridAlive_) {
+            try {
+                grid_->pushValueUndo(edit, d, std::move(before), std::move(after));
+            } catch (...) {
+                if (!endError) endError = std::current_exception();
+            }
+        }
+    }
+    if (!lost(self)) {
+        if (emitted) grid_->editEnded.emit(edit, committed);
+        // A history move refreshes after its own writes.
+        if (how != End::History && !lost(self)) grid_->refreshAll();
+    }
+    if (endError) std::rethrow_exception(endError);
+}
+
+// ---- Undo ----
+
+namespace detail {
+
+PropertyUndoCommand::PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyDesc> desc,
+                                         std::vector<PropertyValue> before, std::vector<PropertyValue> after)
+    : grid_(&grid), gridAlive_(grid.alive_), edit_(std::move(edit)), desc_(std::move(desc)),
+      before_(std::move(before)), after_(std::move(after)) {
+    // Only the objects whose value was read before and set during the edit are written.
+    before_.resize(std::min(before_.size(), after_.size()));
+    after_.resize(before_.size());
+    for (std::size_t o = 0; o < before_.size(); ++o)
+        if (std::holds_alternative<std::monostate>(before_[o]) || std::holds_alternative<std::monostate>(after_[o])) {
+            before_[o] = PropertyValue{};
+            after_[o] = PropertyValue{};
+        }
+}
+
+PropertyUndoCommand::PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyArray> array,
+                                         std::vector<std::any> before, std::vector<std::any> after)
+    : grid_(&grid), gridAlive_(grid.alive_), edit_(std::move(edit)), array_(std::move(array)),
+      snapsBefore_(std::move(before)), snapsAfter_(std::move(after)) {}
+
+void PropertyUndoCommand::redo() {
+    if (std::exchange(fresh_, false)) return;  // push(): the edit is already applied
+    write(false);
+}
+
+void PropertyUndoCommand::undo() { write(true); }
+
+void PropertyUndoCommand::write(bool undo) {
+    const std::shared_ptr<bool> alive = gridAlive_;
+    std::optional<Scope> scope;
+    if (*alive) {
+        scope.emplace(*grid_);
+        grid_->endEditForHistory();  // the history wins over an open edit
+    }
+    // Every object is written; the first error propagates afterwards (the stack then keeps its
+    // index).
+    std::exception_ptr error;
+    if (array_) {
+        const std::vector<std::any>& snaps = undo ? snapsBefore_ : snapsAfter_;
+        if (array_->restore)
+            for (std::size_t o = 0; o < snaps.size(); ++o) {
+                try {
+                    array_->restore(o, snaps[o]);
+                } catch (...) {
+                    if (!error) error = std::current_exception();
+                }
+            }
+    } else if (desc_->set) {
+        const std::vector<PropertyValue>& values = undo ? before_ : after_;
+        for (std::size_t o = 0; o < values.size(); ++o) {
+            if (std::holds_alternative<std::monostate>(values[o])) continue;
+            try {
+                desc_->set(o, values[o]);
+            } catch (...) {
+                if (!error) error = std::current_exception();
+            }
+        }
+    }
+    if (*alive) grid_->refreshForHistory(edit_.path, array_ != nullptr);
+    if (error) std::rethrow_exception(error);
+}
+
+}  // namespace detail
+
+PropertyGrid& PropertyGrid::setUndoStack(UndoStack* stack) {
+    if (stack == undoStack_ || inTeardownHook_) return *this;
+    undoChanged_.disconnect();
+    undoGone_.disconnect();
+    undoStack_ = stack;
+    if (!stack) return *this;
+    undoIndex_ = stack->index();
+    undoCount_ = stack->count();
+    undoChanged_ = stack->changed.connect([this] { historyChanged(); });
+    undoGone_ = stack->destroyed.connect([this] {
+        undoChanged_.disconnect();
+        undoGone_.disconnect();
+        undoStack_ = nullptr;
+    });
+    return *this;
+}
+
+void PropertyGrid::pushUndo(std::unique_ptr<UndoCommand> c) {
+    if (!undoStack_) return;
+    const HistoryQuiet quiet(*this);
+    undoStack_->push(std::move(c));
+}
+
+void PropertyGrid::pushValueUndo(const PropertyEdit& edit, std::shared_ptr<const PropertyDesc> desc,
+                                 std::vector<PropertyValue> before, std::vector<PropertyValue> after) {
+    if (!undoStack_) return;
+    pushUndo(std::make_unique<detail::PropertyUndoCommand>(*this, edit, std::move(desc), std::move(before),
+                                                           std::move(after)));
+}
+
+void PropertyGrid::historyChanged() {
+    const std::size_t index = undoStack_->index(), count = undoStack_->count();
+    // The stack moved through its history (undo, redo, clear), not a push or a merge: the index
+    // went down, or up without the count growing, or everything went.
+    const bool moved = index < undoIndex_ || (index > undoIndex_ && count == undoCount_) ||
+                       (count == 0 && undoCount_ > 0);
+    undoIndex_ = index;
+    undoCount_ = count;
+    if (!moved || undoQuiet_ > 0 || inTeardownHook_ || !openEdit_) return;
+    const std::shared_ptr<bool> alive = alive_;
+    const Scope scope(*this);
+    openEdit_->endForHistory();
+    if (lost(alive)) return;
+    try {
+        refreshAll();
+    } catch (...) {
+        // Errors show in the rows.
+    }
+}
+
+void PropertyGrid::endEditForHistory() {
+    if (openEdit_ && !inTeardownHook_) openEdit_->endForHistory();
+}
+
+void PropertyGrid::refreshForHistory(const Path& path, bool structural) noexcept {
+    if (inTeardownHook_ || lost(alive_) || !rows_.contains(path)) return;
+    try {
+        if (structural) {
+            invalidateBranch(path);
+            reconcile(false, true);  // every shown row is refreshed
+        } else {
+            refreshAll();
+        }
+    } catch (...) {
+        // Errors show in the rows.
+    }
+}
+
+}  // namespace wb

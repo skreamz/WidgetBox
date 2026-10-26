@@ -504,6 +504,22 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
         }
         if (lost(alive)) return true;  // removed by an operation: no further hook
     }
+    // The snapshots after, for the undo entry. A throwing save ends the edit as a failed
+    // operation does (the objects restored).
+    std::vector<std::any> after;
+    if (a->save && a->restore) {
+        after.reserve(n);
+        for (std::size_t o = 0; o < n; ++o) {
+            std::any snapshot;
+            try {
+                snapshot = a->save(o);
+            } catch (...) {
+                fail(std::current_exception());
+            }
+            if (lost(alive)) return true;
+            after.push_back(std::move(snapshot));
+        }
+    }
 
     // The elements' expansion and paging follow them.
     const std::size_t i = op.index, to = op.to;
@@ -529,13 +545,26 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
     }
     invalidateBranch(arrayPath);
 
-    // A throwing endEdit still ends the edit: editEnded and the rebuild run, then it propagates.
+    // A throwing endEdit still ends the edit: the undo entry, editEnded and the rebuild run,
+    // then it propagates. The grid's own endEdit and push are not history moves.
     std::exception_ptr endError;
-    if (set->endEdit) {
-        try {
-            set->endEdit(edit, true);
-        } catch (...) {
-            endError = std::current_exception();
+    {
+        const HistoryQuiet quiet(*this);
+        if (set->endEdit) {
+            try {
+                set->endEdit(edit, true);
+            } catch (...) {
+                endError = std::current_exception();
+            }
+        }
+        // With save and restore the edit is one undo entry.
+        if (a->save && a->restore && *alive && undoStack_) {
+            try {
+                pushUndo(std::make_unique<detail::PropertyUndoCommand>(*this, edit, a, std::move(before),
+                                                                       std::move(after)));
+            } catch (...) {
+                if (!endError) endError = std::current_exception();
+            }
         }
     }
     if (!lost(alive)) editEnded.emit(edit, true);

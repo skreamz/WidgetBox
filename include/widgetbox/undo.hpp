@@ -130,6 +130,10 @@ public:
     // After every push, merge, undo, redo, clear, limit drop, beginMacro and endMacro.
     Signal<> changed;
     Signal<bool> cleanChanged;
+    // Emitted first thing in the destructor (before the bound commands are released), with the
+    // stack still intact. Its handlers must not throw (the destructor would call std::terminate),
+    // nor use the stack's mutating members.
+    Signal<> destroyed;
 
 private:
     class Macro;
@@ -153,13 +157,16 @@ private:
 };
 
 // Keeps two commands in step with a stack. Move-only RAII: destroying it disconnects
-// everything. A command removed from its registry is dropped (the binding then ignores it);
-// a binding that outlives its stack, or whose commands are gone, does nothing.
+// everything. A command removed from its registry is dropped (the binding then ignores it) with
+// its bind-time label back (its enabled state stays); a binding that outlives its stack, or
+// whose commands are gone, does nothing.
 //
 // The most recent binding of a command owns it. Binding the same commands again (to switch
 // documents, say) makes the earlier binding inert: it stops reacting to its stack and to the
 // commands, and destroying it changes nothing. Destroying the active binding disables both
-// commands and restores their bind-time labels; an older binding still alive stays inert.
+// commands and restores their bind-time labels (each command, and each of the two properties,
+// even when a `changed` handler throws; such errors are swallowed); an older binding still alive
+// stays inert.
 class UndoBinding {
 public:
     UndoBinding() = default;

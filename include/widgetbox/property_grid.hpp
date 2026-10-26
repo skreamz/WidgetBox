@@ -38,9 +38,12 @@ class PropertyGrid;
 class PropertyRow;
 class ScrollArea;
 class TextField;
+class UndoCommand;
+class UndoStack;
 enum class TimerId : std::uint64_t;
 namespace detail {
 class PropertyEditorAccess;
+class PropertyUndoCommand;
 struct PropertyElementDrag;
 }  // namespace detail
 
@@ -78,6 +81,11 @@ struct PropertyElementDrag;
 //   rowFor and category answer null (the grid is being destroyed). Not
 //   when the removal was asked from one of that edit's own hooks (beginEdit, a setter, endEdit),
 //   after which no further hook runs.
+// - Undo (PropertyGrid::setUndoStack): a committed edit in which a value was set pushes one entry
+//   after endEdit and before editEnded (also when endEdit threw, and at teardown as above). An
+//   undo or redo while the edit is open (the history moved) ends it without restoring and without
+//   an entry: endEdit(edit, false), editEnded(edit, false); the rest of the editor's session is
+//   then ignored as after a setter error.
 // Read-only rows (readOnly()) never write: every call above does nothing for them.
 class PropertyEditorContext {
 public:
@@ -122,8 +130,14 @@ private:
     void applyEach(const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn);
     // Sets value(o) on every object o; a throwing setter cancels the edit and rethrows.
     void write(const std::function<PropertyValue(std::size_t)>& value);
-    // Closes the open edit: restores (when cancelled), endEdit, editEnded, then refreshes.
-    void finish(bool committed);
+    // How an edit ends: committed (an undo entry), cancelled (restored), or by a history move
+    // (nothing restored, no entry, no refresh: the history's writer refreshes).
+    enum class End : std::uint8_t { Commit, Cancel, History };
+    // Closes the open edit: restores (when cancelled), endEdit, the undo entry (committed),
+    // editEnded, then refreshes.
+    void finish(End how);
+    // Ends the open edit because the undo history moved (see above).
+    void endForHistory();
     // Whether the grid, this context (self: its token) or its row went away during user code.
     bool lost(const std::shared_ptr<bool>& self) const;
     // The row's label (the edit labels are "Edit <label>", ...).
@@ -146,6 +160,8 @@ private:
     bool orphaned_ = false;  // the row left the grid (its removal may be pending)
     PropertyEdit edit_{};
     std::vector<PropertyValue> before_;
+    // The last value set on each object during the open edit (monostate: none).
+    std::vector<PropertyValue> after_;
     // A built-in text editor's commit owed by a blur (run before another edit begins and before
     // setProperties or rebuild replace the set).
     std::function<void()> flush_;
@@ -412,11 +428,13 @@ private:
 // "+"), the set's beginEdit(edit) runs with an edit of kind Insert, Remove or Move labelled
 // "Add <label> Element", "Remove <label> Element" or "Move <label> Element" (the array's label),
 // then editBegun, then PropertyArray::save for every object (with save and restore), the
-// operation on every object, endEdit(edit, true), editEnded, and the array's rows are built
+// operation on every object, save again for every object (the undo entry's snapshots after),
+// endEdit(edit, true), the undo entry, editEnded, and the array's rows are built
 // again (every shown row is refreshed). The stored expansion (and paging) of the elements follows
 // them: indices shift by one past an insert or remove (a removed element's is dropped), and a move
 // carries its element's to the new index, the others between shifting by one. A save that throws
-// ends the edit in the same way before any operation runs (nothing changed). An operation that
+// ends the edit in the same way before any operation runs (nothing changed); one that throws
+// after the operations ends it as a throwing operation does (every object restored). An operation that
 // throws restores every object (restore of the snapshots, when the array has save and restore;
 // otherwise the objects already changed stay changed), ends the edit with endEdit(edit, false) and
 // editEnded(edit, false), rebuilds, then propagates. A hook that removes the grid ends it: no
@@ -455,6 +473,22 @@ private:
 // for the row until the key's factory changes (setEditor), so a host recovers by registering a
 // working factory and rebuilding.
 //
+// Undo: setUndoStack(stack) (null, the default: none) makes each committed edit one UndoStack
+// entry labelled with the edit's label. A value edit holds every object's value before and after
+// and the property's setter; a structural edit holds every object's PropertyArray::save snapshots
+// before and after and restore (an array without save and restore pushes nothing; the host's
+// endEdit may push its own). A cancelled edit, or one in which no value was set, pushes nothing.
+// Undoing or redoing an entry writes the values (or restores the snapshots) of every object of
+// the edit, whichever objects the grid shows now, and then, when the grid still exists and shows
+// the property's row, refreshes it (rebuilds the array's rows for a structural entry; errors show
+// in the rows). Entries work after the grid is gone. When the stack moves through its history
+// (undo, redo, clear: its index goes down, or up without its count growing, or it empties) while
+// an edit is open, the edit ends without restoring and without an entry (endEdit(edit, false),
+// editEnded(edit, false)), the rest of that gesture is ignored, and the rows refresh: the history
+// wins. Pushes (the grid's, or the host's from a hook or elsewhere) leave an open edit alone; a
+// host push that discards a redo tail of exactly one entry looks like a redo and also ends it. A
+// destroyed stack is dropped (undoStack() answers null).
+//
 // Host code (getters, setters, children(), the edit hooks, editor factories, acceptDrop) may
 // throw, re-enter the grid or remove it: the grid stays consistent, an open edit ends exactly
 // once, and nothing runs after the grid was removed. editBegun and editEnded are emitted from handlers and from
@@ -479,6 +513,9 @@ public:
     PropertyGrid& setRefreshInterval(double seconds);
     PropertyGrid& setReadOnly(bool on);
     bool readOnly() const { return readOnly_; }
+    // The stack committed edits are pushed to (null: none). It may be destroyed first.
+    PropertyGrid& setUndoStack(UndoStack* stack);
+    UndoStack* undoStack() const { return undoStack_; }
     // Clamped to [0.15, 0.85]; emits nothing.
     PropertyGrid& setNameFraction(float f);
     float nameFraction() const { return nameFraction_; }
@@ -555,6 +592,7 @@ private:
     friend class PropertyEditorContext;
     friend class PropertyRow;
     friend class PropertyCategory;
+    friend class detail::PropertyUndoCommand;
 
     static constexpr float kDefaultNameFraction = 0.4f;
     static constexpr std::size_t kSearchNodeLimit = 4096;
@@ -612,6 +650,21 @@ private:
     void fillMenu(Widget& target);
     // The row `w` is in, or null.
     PropertyRow* rowOf(Widget* w) const;
+
+    // Undo (property_edit.cpp).
+    // Counts the grid's own commits and pushes, during which stack changes are not history moves.
+    struct HistoryQuiet;
+    // Pushes c to the undo stack (none: dropped).
+    void pushUndo(std::unique_ptr<UndoCommand> c);
+    // Pushes a value edit's entry.
+    void pushValueUndo(const PropertyEdit& edit, std::shared_ptr<const PropertyDesc> desc,
+                       std::vector<PropertyValue> before, std::vector<PropertyValue> after);
+    // The stack changed: ends an open edit when its history moved.
+    void historyChanged();
+    // An entry is about to write values: ends an open edit (the history wins).
+    void endEditForHistory();
+    // An entry wrote the values of `path`: refreshes (structural: rebuilds) when it is shown.
+    void refreshForHistory(const Path& path, bool structural) noexcept;
 
     // Arrays (property_arrays.cpp).
     // The structural operations a structural edit runs.
@@ -705,6 +758,12 @@ private:
     bool removedByHook_ = false;
     // endEdit runs from a teardown: public calls do nothing.
     bool inTeardownHook_ = false;
+    // Undo: the stack, its connections, its index and count as last seen, and HistoryQuiet's
+    // depth.
+    UndoStack* undoStack_ = nullptr;
+    ScopedConnection undoChanged_, undoGone_;
+    std::size_t undoIndex_ = 0, undoCount_ = 0;
+    int undoQuiet_ = 0;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

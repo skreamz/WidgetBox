@@ -414,7 +414,7 @@ TEST_CASE("a binding whose command is removed does nothing") {
     s.undo();  // would disable Undo and enable Redo if the binding still drove them
     CHECK(undo->enabled());
     CHECK_FALSE(redo->enabled());
-    CHECK(undo->label() == "Undo Add");
+    CHECK(undo->label() == "Undo");  // the removal gave back the bind-time label
     CHECK(redo->label() == "Redo");
 }
 
@@ -847,4 +847,68 @@ TEST_CASE("destroying the active binding while an older one lives leaves the com
     CHECK(value == 7);
     CHECK(a.count() == 2);
     CHECK(a.index() == 2);
+}
+
+TEST_CASE("a bound command removed from its registry gets its base label back") {
+    wb::Context ctx;
+    auto undo = ctx.commands().add("undo", "Undo").shared_from_this();
+    auto redo = ctx.commands().add("redo", "Redo").shared_from_this();
+    wb::UndoStack s;
+    int value = 0;
+    auto b = wb::bindUndoCommands(s, *undo, *redo);
+    pushAdd(s, value, 1, "Move");
+    REQUIRE(undo->label() == "Undo Move");
+    CHECK(ctx.commands().remove("undo"));
+    CHECK(undo->label() == "Undo");
+    // Rebinding the removed command, or a new one in its place, does not stack prefixes.
+    auto again = wb::bindUndoCommands(s, *undo, *redo);
+    CHECK(undo->label() == "Undo Move");
+    auto& fresh = ctx.commands().add("undo", "Undo");
+    auto third = wb::bindUndoCommands(s, fresh, *redo);
+    CHECK(fresh.label() == "Undo Move");
+    CHECK(redo->label() == "Redo");
+}
+
+TEST_CASE("a throwing changed handler on Undo still releases Redo") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    wb::UndoStack s;
+    int value = 0;
+    pushAdd(s, value, 1, "Move");
+    pushAdd(s, value, 2, "Other");
+    s.undo();
+    wb::ScopedConnection thrower;
+    {
+        auto b = wb::bindUndoCommands(s, undo, redo);
+        REQUIRE(undo.enabled());
+        REQUIRE(redo.enabled());
+        thrower = undo.changed.connect([] { throw std::runtime_error("handler"); });
+    }
+    thrower.disconnect();
+    CHECK_FALSE(undo.enabled());
+    CHECK_FALSE(redo.enabled());
+    CHECK(undo.label() == "Undo");
+    CHECK(redo.label() == "Redo");
+}
+
+TEST_CASE("destroyed is emitted first when the stack dies") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "Undo");
+    auto& redo = ctx.commands().add("redo", "Redo");
+    auto s = std::make_unique<wb::UndoStack>();
+    int value = 0;
+    pushAdd(*s, value, 1, "Move");
+    auto b = wb::bindUndoCommands(*s, undo, redo);
+    int fired = 0;
+    std::string seen;
+    s->destroyed.connect([&] {
+        ++fired;
+        seen = undo.label();  // the bindings have not released the commands yet
+    });
+    s.reset();
+    CHECK(fired == 1);
+    CHECK(seen == "Undo Move");
+    CHECK(undo.label() == "Undo");
+    CHECK_FALSE(undo.enabled());
 }
