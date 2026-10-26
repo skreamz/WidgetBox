@@ -69,10 +69,51 @@ struct TextEditStats {
 // ends; Up/Down by row, keeping a sticky x; Home goes to the line's first non-blank, then to
 // column 0; End to the line's end; PageUp/PageDown by the text box's whole rows minus one;
 // Primary+Home/End to the document's ends. Shift extends the selection; without it Left/Right
-// collapse a selection to its start or end. Primary+A selects all, Primary+C copies. Every move
-// by key reveals the primary caret. A, C, V, X, Z and Y with Alt alone are not consumed; Space is
-// consumed only plain or with Shift (Ctrl, Cmd or Alt with Space reach the host's bindings);
-// gamepad input is not consumed.
+// collapse a selection to its start or end. Every move by key reveals the primary caret.
+// Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
+// that restores the selections it began with, and reveals the primary caret):
+// - Typed text (TextInputEvent) replaces the selections; a run of it is one undo step
+//   (EditMerge::Typing), ended by any caret move, click, focus change or other edit.
+// - Backspace/Delete remove the selection, else one caret stop (a whole cluster) before or after
+//   the caret, joining lines at a line's ends (Primary: to the word's edge). A run of plain
+//   Backspaces, or of plain Deletes, is one undo step (EditMerge::Deleting).
+// - Enter (plain or with Shift) inserts "\n"; with Ctrl, Cmd or Alt it is left to the host.
+// - Tab inserts the indent unit ('\t', or indentWidth() spaces after setIndentUsingSpaces);
+//   when a selection spans lines it indents every line the selections touch (a selection ending
+//   at a line's start does not touch that line) and the selections stay over them. Shift+Tab
+//   removes a tab, or up to indentWidth() leading spaces, from each line the selections touch.
+//   Tab and Shift+Tab with Ctrl, Cmd or Alt are never consumed (Ctrl+Tab is the way out of a
+//   Tab-inserting editor), and setTabMovesFocus(true) leaves them all to the window.
+// - Primary+A selects all, +C copies, +X cuts, +V pastes (the clipboard of the context's
+//   PlatformBackend; without one, none of them does anything), +Z undoes, +Shift+Z and +Y redo.
+//   Enter, Tab, Shift+Tab, cut, paste and the word deletions are one undo step each.
+// - Escape is not consumed.
+// A, C, V, X, Z and Y with Alt alone are not consumed; Space is consumed only plain or with Shift
+// (Ctrl, Cmd or Alt with Space reach the host's bindings); gamepad input is not consumed.
+// edited is emitted after each such edit by input (and by cut, paste, undo and redo), once per
+// event, after selectionChanged; never for setText, appendText or edits made through the
+// document.
+//
+// IME composition (TextEditingEvent, while focused), as in TextField: the preedit is drawn
+// inline in place of the primary selection (at its start when the selection spans lines, which
+// then shows nothing), underlined, with the primary caret at the composition's cursor; the other
+// selections show nothing until the commit. The commit (a TextInputEvent) is typed at every
+// selection as an undo step of its own. While composing, every key-down is consumed without
+// effect except Tab, Escape, Back, PageUp and PageDown, which bubble. textInputArea() is the
+// primary caret's row across the text box with the caret's x (inside the preedit). Blur, a press,
+// setSelections and any change to the document abandon the composition (the platform is told:
+// PlatformBackend::clearComposition); an empty composition ends it.
+//
+// Read-only (setReadOnly(true)): moving, selecting, copying and scrolling work; typing, cut,
+// paste, undo, redo, Backspace, Delete, Enter and Tab are refused and their keys bubble (so does
+// every letter key without Primary); edits by code still apply. acceptsTextInput() is false, so
+// phones show no keyboard.
+//
+// Logs and consoles: appendText adds text at the document's end without recording it, so the
+// undo history is kept (TextDocument's end-append rule); a caret at the end stays before the new
+// text. When the view was scrolled to the bottom before the append, it stays at the bottom.
+// setLineLimit(n) (0, the default: none) removes the oldest lines past n in the same edit as an
+// append (an unrecorded edit that is not only an end-append, so the history is cleared).
 //
 // Pointer: a mouse or pen press puts the caret at the nearest stop of the row under it (Shift
 // extends), a drag selects (by words after a double click, by lines after a triple click),
@@ -85,8 +126,9 @@ struct TextEditStats {
 // Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
 // part's background across the row of each caret with an empty selection while focused, then
 // the "selection" part's background, a selected line break shown as one space advance past the
-// line's end), then every row's glyphs in the foreground colour, then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a
-// Context timer while focused, cancelled on blur and in the destructor). While the document is
+// line's end), then every row's glyphs in the foreground colour and the preedit's underline,
+// then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a Context timer while
+// focused, cancelled on blur and in the destructor). While the document is
 // empty the placeholder is drawn in the "placeholder" part's foreground.
 class TextEdit : public ScrollArea {
 public:
@@ -107,8 +149,24 @@ public:
     // ends and the layouts are dropped. Emits nothing.
     TextEdit& setDocument(std::shared_ptr<TextDocument> doc);
 
+    // Ends a composition when turned on. Takes effect for the platform's text input at the next
+    // focus change.
     TextEdit& setReadOnly(bool on);
     bool readOnly() const;
+    // The unit Tab inserts and indents by: '\t' (default), or `width` spaces (clamped to [1, 16],
+    // default 4; Shift+Tab removes up to that many leading spaces in both modes).
+    TextEdit& setIndentUsingSpaces(bool on, int width = 4);
+    bool indentUsingSpaces() const;
+    int indentWidth() const;
+    // Leaves Tab and Shift+Tab to the window's focus navigation (default false).
+    TextEdit& setTabMovesFocus(bool on);
+    bool tabMovesFocus() const;
+    // Inserts text at the document's end without recording an undo step (see "Logs and
+    // consoles" above). Emits nothing.
+    TextEdit& appendText(std::string_view text);
+    // The most lines appendText keeps (0: unlimited, the default). Applies at the next append.
+    TextEdit& setLineLimit(std::size_t lines);
+    std::size_t lineLimit() const;
     // Shown while the document is empty (default empty).
     TextEdit& setPlaceholder(std::string text);
     const std::string& placeholder() const;
@@ -137,6 +195,18 @@ public:
     // Puts the selected text on the platform clipboard; when every selection is empty, the
     // whole lines of the carets with their line breaks.
     void copy();
+    // Copies like copy() and removes what it copied (the carets' whole lines when every selection
+    // is empty). Nothing without a platform or in read-only mode.
+    void cut();
+    // Replaces every selection with the clipboard's text. Nothing without a platform, with an
+    // empty clipboard or in read-only mode.
+    void paste();
+    // Undo or redo the document's newest step and restore its selections. Nothing in read-only
+    // mode.
+    void undo();
+    void redo();
+    // Whether an IME composition is in progress (the keys then belong to the input method).
+    bool composing() const;
 
     // The nearest caret stop of the nearest row to a window point (clamped into the text box).
     TextPosition positionAt(Vec2 windowPoint) const;
@@ -154,6 +224,11 @@ public:
     TextEdit& setScrollOffset(Vec2 offset) { ScrollArea::setScrollOffset(offset); return *this; }
     // Widget::setTooltip, returning this type for fluent chains.
     TextEdit& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    // Connects fn to edited.
+    TextEdit& onEdited(std::function<void()> fn) {
+        edited.connect(std::move(fn));
+        return *this;
+    }
     // Connects fn to selectionChanged.
     TextEdit& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));
@@ -164,12 +239,19 @@ public:
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
     bool focusable() const override { return true; }
+    // While enabled and not read-only.
+    bool acceptsTextInput() const override;
+    // The primary caret's row across the text box, with the caret's x (inside the preedit while
+    // composing).
+    std::optional<TextInputArea> textInputArea() const override;
     PlatformBackend::Cursor cursor() const override;
     std::string_view typeName() const override { return "TextEdit"; }
     Role role() const override { return Role::TextEdit; }
 
     // After input changed the selections (once per event).
     Signal<> selectionChanged;
+    // After each edit by the user (see Keys); never for edits by code.
+    Signal<> edited;
 
 protected:
     // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current"}.

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 #include "text_edit_detail.hpp"
@@ -28,6 +29,56 @@ TextPosition mapPosition(TextPosition p, const TextChange& c, bool after) {
     if (p.line == b.end.line) return {c.after.end.line, c.after.end.column + (p.column - b.end.column)};
     return {p.line - b.end.line + c.after.end.line, p.column};
 }
+
+// Line breaks in s as TextDocument counts them: "\r\n" and a lone '\r' are one each.
+std::size_t countBreaks(std::string_view s) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\n') {
+            ++n;
+        } else if (s[i] == '\r') {
+            ++n;
+            if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+        }
+    }
+    return n;
+}
+
+// The byte offset just after the k-th line break of s (k >= 1; s.size() when it has fewer).
+std::size_t afterBreaks(std::string_view s, std::size_t k) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\n' && s[i] != '\r') continue;
+        if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ++i;
+        if (++n == k) return i + 1;
+    }
+    return s.size();
+}
+
+// A preedit as shown: line breaks and the other control characters (C0 but tab, C1) dropped,
+// every byte that does not start a valid sequence U+FFFD.
+std::string cleanPreedit(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size();) {
+        const std::size_t start = i;
+        const char32_t cp = detail::decodeUtf8(in, i);
+        if ((cp < 0x20 && cp != U'\t') || (cp >= 0x7F && cp <= 0x9F)) continue;
+        if (cp == 0xFFFD && i - start == 1) out += "\xEF\xBF\xBD";
+        else out.append(in.substr(start, i - start));
+    }
+    return out;
+}
+
+// Sets a flag for a scope (exceptions included).
+struct FlagScope {
+    bool& flag;
+    bool old;
+    FlagScope(bool& f, bool v) : flag(f), old(f) { flag = v; }
+    ~FlagScope() { flag = old; }
+    FlagScope(const FlagScope&) = delete;
+    FlagScope& operator=(const FlagScope&) = delete;
+};
 
 }  // namespace
 
@@ -59,6 +110,7 @@ void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
 }
 
 void TextEdit::Impl::resetView() {
+    abandonComposition();
     window.line = static_cast<std::size_t>(-1);
     sels.assign(1, TextSelection{});
     sticky.assign(1, kUnset);
@@ -76,6 +128,7 @@ void TextEdit::Impl::resetView() {
 void TextEdit::Impl::onReset() { resetView(); }
 
 void TextEdit::Impl::onAdjusting(const TextChange& c) {
+    abandonComposition();  // before the selections it sits at move
     window.line = static_cast<std::size_t>(-1);
     for (TextSelection& s : sels) {
         s.anchor = mapPosition(s.anchor, c, editing);
@@ -106,11 +159,69 @@ TextEdit& TextEdit::setDocument(std::shared_ptr<TextDocument> doc) {
 }
 
 TextEdit& TextEdit::setReadOnly(bool on) {
+    if (on) impl_->abandonComposition();
     impl_->readOnly = on;
     return *this;
 }
 
 bool TextEdit::readOnly() const { return impl_->readOnly; }
+
+bool TextEdit::acceptsTextInput() const { return enabled() && !impl_->readOnly; }
+
+bool TextEdit::composing() const { return !impl_->preedit.empty(); }
+
+TextEdit& TextEdit::setIndentUsingSpaces(bool on, int width) {
+    impl_->indentSpaces = on;
+    impl_->indentWidth = std::clamp(width, 1, 16);
+    return *this;
+}
+
+bool TextEdit::indentUsingSpaces() const { return impl_->indentSpaces; }
+
+int TextEdit::indentWidth() const { return impl_->indentWidth; }
+
+TextEdit& TextEdit::setTabMovesFocus(bool on) {
+    impl_->tabMovesFocus = on;
+    return *this;
+}
+
+bool TextEdit::tabMovesFocus() const { return impl_->tabMovesFocus; }
+
+TextEdit& TextEdit::setLineLimit(std::size_t lines) {
+    impl_->lineLimit = lines;
+    return *this;
+}
+
+std::size_t TextEdit::lineLimit() const { return impl_->lineLimit; }
+
+TextEdit& TextEdit::appendText(std::string_view text) {
+    if (text.empty()) return *this;
+    // As of the last layout (true before the first: a new log follows its tail).
+    const bool atBottom = scrollOffset().y >= contentSize().h - viewportSize().h - 0.5f;
+    const std::shared_ptr<TextDocument> doc = impl_->doc;  // a handler may replace it
+    const TextPosition end = doc->endPosition();
+    const std::size_t lines = doc->lineCount();
+    const std::size_t total = lines + countBreaks(text);
+    std::vector<TextReplace> edits;
+    if (impl_->lineLimit > 0 && total > impl_->lineLimit) {
+        // The oldest lines go in the same (unrecorded) edit.
+        const std::size_t drop = total - impl_->lineLimit;
+        if (drop <= lines - 1) {
+            edits.push_back({{{0, 0}, {drop, 0}}, {}});
+            edits.push_back({{end, end}, std::string(text)});
+        } else {
+            // Every current line goes, and the appended text's first drop - (lines - 1) lines.
+            edits.push_back({{{0, 0}, end}, std::string(text.substr(afterBreaks(text, drop - (lines - 1))))});
+        }
+    } else {
+        edits.push_back({{end, end}, std::string(text)});
+    }
+    EditOptions options;
+    options.recordUndo = false;
+    doc->applyEdits(edits, options);  // by code: a caret at the end stays before the text
+    if (atBottom) ScrollArea::setScrollOffset({scrollOffset().x, std::numeric_limits<float>::max()});
+    return *this;
+}
 
 TextEdit& TextEdit::setPlaceholder(std::string text) {
     impl_->placeholder = std::move(text);
@@ -209,6 +320,7 @@ void TextEdit::Impl::normalize() {
 }
 
 void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim) {
+    abandonComposition();
     sels = std::move(s);
     sticky.assign(sels.size(), kUnset);
     primary = prim;
@@ -277,6 +389,270 @@ void TextEdit::copy() {
     c->platform()->setClipboardText(impl_->clipboardText());
 }
 
+void TextEdit::cut() {
+    impl_->cut();
+    impl_->flushEdited();
+}
+
+void TextEdit::paste() {
+    impl_->paste();
+    impl_->flushEdited();
+}
+
+void TextEdit::undo() {
+    impl_->undoRedo(false);
+    impl_->flushEdited();
+}
+
+void TextEdit::redo() {
+    impl_->undoRedo(true);
+    impl_->flushEdited();
+}
+
+// ---- editing ----------------------------------------------------------------------------------
+
+bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool collapse) {
+    if (per.empty()) return false;
+    lastDeleteDir = 0;
+    // Join overlapping ranges (two word deletions reaching into each other); owner[i] is the edit
+    // replacement i became part of.
+    for (TextReplace& r : per) {
+        const TextPosition a = doc->clamp(r.range.start), b = doc->clamp(r.range.end);
+        r.range = {std::min(a, b), std::max(a, b)};
+    }
+    std::vector<std::size_t> order(per.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t x, std::size_t y) { return per[x].range.start < per[y].range.start; });
+    std::vector<TextReplace> edits;
+    std::vector<std::size_t> owner(per.size());
+    for (std::size_t i : order) {
+        if (!edits.empty() && per[i].range.start < edits.back().range.end) {
+            edits.back().range.end = std::max(edits.back().range.end, per[i].range.end);
+            edits.back().text += per[i].text;
+        } else {
+            edits.push_back(std::move(per[i]));
+        }
+        owner[i] = edits.size() - 1;
+    }
+    const bool perSelection = owner.size() == sels.size();
+    const std::size_t primaryBefore = primary;
+    const std::shared_ptr<TextDocument> keep = doc;  // a handler may replace it (setDocument)
+    const std::uint64_t revision = doc->revision();
+    EditOptions options;
+    options.merge = merge;
+    options.selectionsBefore = sels;
+    std::vector<TextRange> inserted;
+    {
+        // This view's own edit: a caret at an insertion point ends after the text (collapse).
+        FlagScope own(editing, collapse);
+        inserted = doc->applyEdits(edits, options);
+    }
+    if (doc != keep) {
+        editedPending = true;
+        return true;
+    }
+    if (doc->revision() == revision) return false;
+    if (collapse && inserted.size() == edits.size()) {
+        std::vector<TextSelection> next;
+        next.reserve(inserted.size());
+        for (const TextRange& r : inserted) next.push_back({r.end, r.end});
+        sels = std::move(next);
+        primary = perSelection ? owner[primaryBefore] : 0;
+    }
+    sticky.assign(sels.size(), kUnset);
+    normalize();
+    doc->setUndoSelectionsAfter(sels);
+    self.revealPosition(sels[primary].caret);
+    restartBlink();
+    self.invalidatePaint();
+    editedPending = true;
+    return true;
+}
+
+void TextEdit::Impl::typeText(std::string_view text, EditMerge merge) {
+    std::vector<TextReplace> per;
+    per.reserve(sels.size());
+    for (const TextSelection& s : sels) per.push_back({s.range(), std::string(text)});
+    edit(std::move(per), merge, true);
+}
+
+void TextEdit::Impl::deleteKey(bool back, bool word) {
+    const bool allEmpty = std::all_of(sels.begin(), sels.end(), [](const TextSelection& s) { return s.empty(); });
+    std::vector<TextReplace> per;
+    per.reserve(sels.size());
+    for (const TextSelection& s : sels) {
+        if (!s.empty()) {
+            per.push_back({s.range(), {}});
+            continue;
+        }
+        const TextPosition c = snap(s.caret);
+        if (back) per.push_back({{word ? wordLeft(c) : stepLeft(c), c}, {}});
+        else per.push_back({{c, word ? wordRight(c) : stepRight(c)}, {}});
+    }
+    // A run of plain Backspaces (or Deletes) is one step; a change of direction starts another.
+    const EditMerge merge = allEmpty && !word ? EditMerge::Deleting : EditMerge::Never;
+    const int dir = back ? -1 : 1;
+    if (merge == EditMerge::Deleting && dir != lastDeleteDir) doc->breakUndoMerge();
+    edit(std::move(per), merge, true);
+    lastDeleteDir = merge == EditMerge::Deleting ? dir : 0;
+}
+
+std::vector<std::size_t> TextEdit::Impl::touchedLines() const {
+    std::vector<std::size_t> out;
+    for (const TextSelection& s : sels) {
+        const TextRange r = s.range();
+        std::size_t last = r.end.line;
+        if (last > r.start.line && r.end.column == 0) --last;
+        for (std::size_t l = r.start.line; l <= last; ++l)
+            if (out.empty() || out.back() < l) out.push_back(l);
+    }
+    return out;
+}
+
+void TextEdit::Impl::indent() {
+    const std::string unit = indentSpaces ? std::string(static_cast<std::size_t>(indentWidth), ' ') : "\t";
+    const bool spans = std::any_of(sels.begin(), sels.end(),
+                                   [](const TextSelection& s) { return s.anchor.line != s.caret.line; });
+    if (!spans) {
+        typeText(unit, EditMerge::Never);
+        return;
+    }
+    std::vector<TextReplace> per;
+    for (std::size_t l : touchedLines()) per.push_back({{{l, 0}, {l, 0}}, unit});
+    edit(std::move(per), EditMerge::Never, false);
+}
+
+void TextEdit::Impl::outdent() {
+    const auto width = static_cast<std::size_t>(indentWidth);
+    std::vector<TextReplace> per;
+    for (std::size_t l : touchedLines()) {
+        // At most indentWidth (<= 16) leading bytes.
+        const std::string lead = doc->text({{l, 0}, {l, std::min(width, doc->lineLength(l))}});
+        stats.textBytesRead += lead.size();
+        std::size_t n = 0;
+        if (!lead.empty() && lead[0] == '\t') n = 1;
+        else
+            while (n < lead.size() && lead[n] == ' ') ++n;
+        if (n > 0) per.push_back({{{l, 0}, {l, n}}, {}});
+    }
+    edit(std::move(per), EditMerge::Never, false);
+}
+
+bool TextEdit::Impl::cut() {
+    Context* c = self.context();
+    if (readOnly || !c || !c->platform()) return false;
+    const bool allEmpty = std::all_of(sels.begin(), sels.end(), [](const TextSelection& s) { return s.empty(); });
+    std::vector<TextReplace> per;
+    per.reserve(sels.size());
+    for (const TextSelection& s : sels) {
+        if (!allEmpty) {
+            per.push_back({s.range(), {}});  // an empty one among others copies its line, cuts nothing
+            continue;
+        }
+        // The caret's whole line with a line break: its own, else the one before it.
+        const std::size_t l = s.caret.line;
+        if (l + 1 < doc->lineCount()) per.push_back({{{l, 0}, {l + 1, 0}}, {}});
+        else if (l > 0) per.push_back({{{l - 1, doc->lineLength(l - 1)}, {l, doc->lineLength(l)}}, {}});
+        else per.push_back({{{l, 0}, {l, doc->lineLength(l)}}, {}});
+    }
+    c->platform()->setClipboardText(clipboardText());  // first: a throw removes nothing
+    return edit(std::move(per), EditMerge::Never, true);
+}
+
+bool TextEdit::Impl::paste() {
+    Context* c = self.context();
+    if (readOnly || !c || !c->platform()) return false;
+    const std::string text = c->platform()->clipboardText();
+    if (text.empty()) return false;
+    std::vector<TextReplace> per;
+    per.reserve(sels.size());
+    for (const TextSelection& s : sels) per.push_back({s.range(), text});
+    return edit(std::move(per), EditMerge::Never, true);
+}
+
+bool TextEdit::Impl::undoRedo(bool redo) {
+    if (readOnly) return false;
+    lastDeleteDir = 0;
+    const std::shared_ptr<TextDocument> keep = doc;
+    const auto restored = redo ? doc->redo() : doc->undo();
+    if (!restored) return false;
+    editedPending = true;
+    if (doc != keep) return true;
+    if (!restored->empty()) {
+        sels = *restored;
+        primary = std::min(primary, sels.size() - 1);
+    }
+    sticky.assign(sels.size(), kUnset);
+    normalize();
+    self.revealPosition(sels[primary].caret);
+    restartBlink();
+    self.invalidatePaint();
+    return true;
+}
+
+void TextEdit::Impl::flushEdited() {
+    if (std::exchange(editedPending, false)) self.edited.emit();
+}
+
+// ---- IME composition --------------------------------------------------------------------------
+
+void TextEdit::Impl::abandonComposition() {
+    if (preedit.empty()) return;
+    Context* c = self.context();
+    if (c && c->platform() && self.window()) {
+        try {
+            c->platform()->clearComposition(self.window()->id());
+        } catch (...) {
+            // Also reached from blur on the destruction path, which must not throw.
+        }
+    }
+    clearPreedit();
+}
+
+void TextEdit::Impl::clearPreedit() {
+    if (preedit.empty()) return;
+    preedit.clear();
+    preeditCursor = 0;
+    composeLine.reset();
+    composeText.clear();
+    self.invalidatePaint();
+}
+
+bool TextEdit::Impl::handleText(const TextInputEvent& t) {
+    if (!self.hasFocus() || readOnly) return false;
+    const bool commit = !preedit.empty();
+    clearPreedit();
+    // An IME commit is an undo step of its own; typed text runs.
+    if (!t.utf8.empty()) typeText(t.utf8, commit ? EditMerge::Never : EditMerge::Typing);
+    return true;
+}
+
+bool TextEdit::Impl::handleEditing(const TextEditingEvent& t) {
+    if (!self.hasFocus() || readOnly) return false;
+    if (preedit.empty() && t.utf8.empty()) return true;  // no composition to end
+    // A new composition ends the typing run, so its commit is an undo step of its own.
+    if (preedit.empty()) doc->breakUndoMerge();
+    const std::string shown = cleanPreedit(t.utf8);
+    if (shown.empty()) {
+        clearPreedit();
+        return true;
+    }
+    preedit = shown;
+    // The cursor counts code points; unset or past the end puts the caret at the end.
+    preeditCursor = preedit.size();
+    if (t.cursor >= 0) {
+        std::size_t at = 0;
+        for (int i = 0; i < t.cursor && at < preedit.size(); ++i) detail::decodeUtf8(preedit, at);
+        preeditCursor = at;
+    }
+    composeLine.reset();
+    self.revealPosition(sels[primary].range().start);
+    restartBlink();
+    self.invalidatePaint();
+    return true;
+}
+
 // ---- caret movement ---------------------------------------------------------------------------
 
 template <class F>
@@ -325,6 +701,19 @@ char32_t TextEdit::Impl::codePointAt(std::size_t line, std::size_t b) {
     }
     std::size_t at = b - w.base;
     return detail::decodeUtf8(w.text, at);
+}
+
+TextPosition TextEdit::Impl::stepLeft(TextPosition p) {
+    const TextPosition c = snap(p);
+    if (c.column == 0) return c.line > 0 ? TextPosition{c.line - 1, doc->lineLength(c.line - 1)} : c;
+    return {c.line, *prevStop(layout(c.line), c.column)};
+}
+
+TextPosition TextEdit::Impl::stepRight(TextPosition p) {
+    const TextPosition c = snap(p);
+    const auto next = nextStop(layout(c.line), c.column);
+    if (!next) return c.line + 1 < doc->lineCount() ? TextPosition{c.line + 1, 0} : c;
+    return {c.line, *next};
 }
 
 TextPosition TextEdit::Impl::wordRight(TextPosition p) {
@@ -415,6 +804,7 @@ void TextEdit::Impl::stopBlink() {
 
 void TextEdit::focusChanged(bool gained) {
     Impl& d = *impl_;
+    if (!gained) d.abandonComposition();
     d.doc->breakUndoMerge();
     d.endDrag();
     d.tapPending = false;
@@ -479,17 +869,34 @@ bool TextEdit::handleEvent(const Event& e) {
     bool consumed = false;
     if (auto* p = std::get_if<PointerEvent>(&e)) consumed = d.handlePointer(e, *p);
     else if (auto* k = std::get_if<KeyEvent>(&e)) consumed = d.handleKey(*k);
+    else if (auto* t = std::get_if<TextInputEvent>(&e)) consumed = d.handleText(*t);
+    else if (auto* c = std::get_if<TextEditingEvent>(&e)) consumed = d.handleEditing(*c);
     else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
-    // Gamepad input is not consumed; text input arrives with editing.
+    // Gamepad input is not consumed.
+    const bool wasEdited = std::exchange(d.editedPending, false);
     if (d.sels != before) selectionChanged.emit();
+    if (wasEdited) edited.emit();
     return consumed;
 }
 
 bool TextEdit::Impl::handleKey(const KeyEvent& k) {
     if (!k.down || !self.hasFocus()) return false;
+    if (!preedit.empty()) {
+        // The input method owns the keys while composing: nothing edits or moves. Tab, Escape,
+        // Back, PageUp and PageDown still bubble.
+        switch (k.key) {
+        case Key::Tab:
+        case Key::Escape:
+        case Key::Back:
+        case Key::PageUp:
+        case Key::PageDown: return false;
+        default: return true;
+        }
+    }
     // Ctrl+Alt is AltGr on Windows layouts: never a shortcut.
     const bool primaryMod = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
     const bool altOnly = k.mods.alt && !k.mods.ctrl && !k.mods.super;
+    const bool anyMod = k.mods.ctrl || k.mods.super || k.mods.alt;
     const bool shift = k.mods.shift;
     switch (k.key) {
     case Key::A: case Key::C: case Key::V: case Key::X: case Key::Z: case Key::Y: case Key::Space:
@@ -504,9 +911,7 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
                 const TextSelection& s = sels[i];
                 if (primaryMod) return wordLeft(s.caret);
                 if (!s.empty() && !shift) return s.range().start;
-                const TextPosition c = snap(s.caret);
-                if (c.column == 0) return c.line > 0 ? TextPosition{c.line - 1, doc->lineLength(c.line - 1)} : c;
-                return TextPosition{c.line, *prevStop(layout(c.line), c.column)};
+                return stepLeft(s.caret);
             },
             shift);
         return true;
@@ -516,10 +921,7 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
                 const TextSelection& s = sels[i];
                 if (primaryMod) return wordRight(s.caret);
                 if (!s.empty() && !shift) return s.range().end;
-                const TextPosition c = snap(s.caret);
-                const auto next = nextStop(layout(c.line), c.column);
-                if (!next) return c.line + 1 < doc->lineCount() ? TextPosition{c.line + 1, 0} : c;
-                return TextPosition{c.line, *next};
+                return stepRight(s.caret);
             },
             shift);
         return true;
@@ -546,17 +948,49 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
             },
             shift);
         return true;
+    case Key::Backspace:
+    case Key::Delete:
+        if (readOnly) return false;
+        deleteKey(k.key == Key::Backspace, primaryMod);
+        return true;
+    case Key::Enter:
+        // Ctrl, Cmd or Alt with Enter are left to the host's bindings (a submit).
+        if (readOnly || anyMod) return false;
+        typeText("\n", EditMerge::Never);
+        return true;
+    case Key::Tab:
+        // Ctrl+Tab (and Cmd or Alt with Tab) always reach the window: the way out of the editor.
+        if (readOnly || anyMod || tabMovesFocus) return false;
+        if (shift) outdent();
+        else indent();
+        return true;
     case Key::A:
         if (primaryMod) self.selectAll();
-        return true;
+        return primaryMod || !readOnly;
     case Key::C:
         if (primaryMod) self.copy();
+        return primaryMod || !readOnly;
+    case Key::X:
+        if (readOnly) return false;
+        if (primaryMod) cut();
+        return true;
+    case Key::V:
+        if (readOnly) return false;
+        if (primaryMod) paste();
+        return true;
+    case Key::Z:
+        if (readOnly) return false;
+        if (primaryMod) undoRedo(shift);
+        return true;
+    case Key::Y:
+        if (readOnly) return false;
+        if (primaryMod) undoRedo(true);
         return true;
     case Key::Space:
         // Plain and Shift+Space type (the text arrives as a TextInputEvent); Ctrl, Cmd or Alt with
         // Space are left to the host's bindings (a completion trigger).
-        return !k.mods.ctrl && !k.mods.super && !k.mods.alt;
-    default: return false;
+        return !readOnly && !anyMod;
+    default: return false;  // Escape bubbles
     }
 }
 
@@ -566,6 +1000,8 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     const bool sameTap = tapPending && tapType == p.type && tapId == p.pointerId;
     switch (p.action) {
     case PointerAction::Down: {
+        // A press in the text drops the composition first (not one on the scrollbars).
+        if (touch || (p.button == 0 && !self.ScrollArea::claimsPointerAt(p.pos, p.type))) abandonComposition();
         if (touch) {
             // Never consumed: the ScrollArea pans from this Down; a tap places the caret on lift.
             tapPending = true;

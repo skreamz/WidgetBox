@@ -88,3 +88,17 @@ TEST_CASE("a chunk boundary never splits a cluster with real shaping") {
     pressKey(ctx, win, wb::Key::Left);
     CHECK(te.caret() == wb::TextPosition{0, 2047});
 }
+
+TEST_CASE("Backspace removes a whole cluster with real shaping") {
+    wb::Context ctx;
+    wb::text::install(ctx);
+    auto& win = ctx.createWindow({.size{600, 400}});
+    // A decomposed e + U+0301 (3 bytes): one cluster.
+    auto& te = win.root().add<wb::TextEdit>("e\xCC\x81");
+    ctx.update(0);
+    te.focus();
+    te.setSelection({{0, 3}, {0, 3}});
+    pressKey(ctx, win, wb::Key::Backspace);
+    CHECK(te.text().empty());
+    CHECK(te.caret() == wb::TextPosition{0, 0});
+}

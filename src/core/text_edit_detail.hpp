@@ -95,6 +95,15 @@ struct TextEdit::Impl {
     bool editing = false;
 
     bool readOnly = false;
+    bool indentSpaces = false;
+    int indentWidth = 4;
+    bool tabMovesFocus = false;
+    std::size_t lineLimit = 0;
+    // An edit by input or a public edit call happened; edited is emitted at the end of it.
+    bool editedPending = false;
+    // The direction of the last plain stop deletion (-1 Backspace, 1 Delete, 0 none): a change
+    // of direction starts a new undo step.
+    int lastDeleteDir = 0;
     std::string placeholder;
     std::size_t minLines = 3, maxLines = 3;
     WrapMode wrap = WrapMode::Off;
@@ -145,6 +154,13 @@ struct TextEdit::Impl {
     std::uint64_t tapId = 0;
     bool overBar = false;  // the mouse hovers a scrollbar (Arrow cursor)
 
+    // ---- IME composition (text_edit.cpp; drawn by text_edit_layout.cpp) ----
+    std::string preedit;            // empty: not composing
+    std::size_t preeditCursor = 0;  // the caret in it, a byte offset
+    // The primary selection's start line as shown while composing, and its layout (built on use).
+    std::string composeText;
+    std::unique_ptr<detail::LineLayout> composeLine;
+
     // ---- document (text_edit.cpp) ----
     void attach(std::shared_ptr<TextDocument> d);
     void onAdjusting(const TextChange& c);
@@ -163,6 +179,9 @@ struct TextEdit::Impl {
     void vertical(long long rowsBy, bool extend);
     // The code point starting at byte b (a code-point boundary) of `line`, through `window`.
     char32_t codePointAt(std::size_t line, std::size_t b);
+    // One caret stop left or right of p, crossing line ends.
+    TextPosition stepLeft(TextPosition p);
+    TextPosition stepRight(TextPosition p);
     TextPosition wordLeft(TextPosition p);
     TextPosition wordRight(TextPosition p);
     TextPosition home(TextPosition p);
@@ -178,6 +197,31 @@ struct TextEdit::Impl {
     void stopBlink();
     bool handleKey(const KeyEvent& k);
     bool handlePointer(const Event& e, const PointerEvent& p);
+    bool handleText(const TextInputEvent& t);
+    bool handleEditing(const TextEditingEvent& t);
+
+    // ---- editing (text_edit.cpp) ----
+    // Applies one replacement per selection (in selection order; overlapping ranges are joined)
+    // as one recorded applyEdits. `collapse`: every selection becomes a caret after its inserted
+    // text; otherwise the selections are mapped, an insertion at a selection's edge leaving it
+    // before the text. Returns whether the document changed (then edited is pending).
+    bool edit(std::vector<TextReplace> perSelection, EditMerge merge, bool collapse);
+    void typeText(std::string_view text, EditMerge merge);
+    void deleteKey(bool back, bool word);
+    void indent();
+    void outdent();
+    // The lines the selections touch, ascending (a selection ending at column 0 of a later line
+    // does not touch that line).
+    std::vector<std::size_t> touchedLines() const;
+    bool cut();
+    bool paste();
+    bool undoRedo(bool redo);
+    // Emits edited when an edit is pending.
+    void flushEdited();
+    // Ends the composition, telling the platform (a throw swallowed).
+    void abandonComposition();
+    // Ends the composition without telling the platform.
+    void clearPreedit();
 
     // ---- layout (text_edit_layout.cpp) ----
     // Drops every layout when the font, scale or tab width changed. Returns whether it did.
@@ -203,6 +247,25 @@ struct TextEdit::Impl {
     std::vector<CaretStop> measureStops(std::string_view text);
     float spaceWidth();
     void shape(detail::Segment& g, std::size_t line);
+    void shapeBytes(detail::Segment& g, std::string_view bytes);
+    // Lays s out into L's segments, keeping old's chunks whose bytes are unchanged.
+    void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old);
+
+    // ---- the composition as shown (text_edit_layout.cpp) ----
+    // The primary selection's start line, and the columns [a, b) of it the preedit replaces.
+    std::size_t composeLineIndex() const;
+    std::pair<std::size_t, std::size_t> composeSpan() const;
+    bool composeOn(std::size_t line) const { return !preedit.empty() && line == composeLineIndex(); }
+    // The composing line's layout (built on first use).
+    detail::LineLayout& composeLayout();
+    // The layout a line is shown with, and a column of it as shown (the composing line moves
+    // columns after the preedit).
+    detail::LineLayout& shown(std::size_t line);
+    std::size_t shownColumn(std::size_t line, std::size_t col) const;
+    // Selection i's caret as shown: its line and x (inside the preedit for the primary while
+    // composing).
+    std::size_t caretLine(std::size_t i) const;
+    float caretX(std::size_t i);
 
     // Caret stops of a laid-out line (columns are line byte offsets).
     static std::size_t lineLength(const detail::LineLayout& L);

@@ -199,6 +199,7 @@ bool TextEdit::Impl::syncKey() {
 }
 
 void TextEdit::Impl::dropLayouts() {
+    composeLine.reset();
     layouts.clear();
     layouts.resize(doc->lineCount());
     laidOut = 0;
@@ -250,8 +251,15 @@ void TextEdit::Impl::layoutLine(std::size_t line) {
     if (old) --laidOut;
     doc->lineText(line, lineBuf);
     stats.textBytesRead += lineBuf.size();
-    const std::string_view s = lineBuf;
     auto L = std::make_unique<LineLayout>();
+    fillLayout(*L, lineBuf, old.get());
+    slot = std::move(L);
+    ++laidOut;
+    ++stats.linesLaidOut;
+}
+
+void TextEdit::Impl::fillLayout(LineLayout& out, std::string_view s, LineLayout* old) {
+    LineLayout* L = &out;
     std::size_t keep = 0;
     if (old) {
         // Chunks whose bytes (and the bytes deciding where they end: up to the limit's code point,
@@ -317,9 +325,6 @@ void TextEdit::Impl::layoutLine(std::size_t line) {
     L->rows = 1;
     L->lastUsed = stamp;
     maxWidth = std::max(maxWidth, pen);
-    slot = std::move(L);
-    ++laidOut;
-    ++stats.linesLaidOut;
 }
 
 detail::LineLayout& TextEdit::Impl::layout(std::size_t line) {
@@ -389,10 +394,62 @@ void TextEdit::Impl::shape(detail::Segment& g, std::size_t line) {
     // Only the segment's bytes (its ends are code-point boundaries).
     lineBuf = doc->text({{line, g.begin}, {line, g.end}});
     stats.textBytesRead += lineBuf.size();
-    const std::string_view bytes = lineBuf;
+    shapeBytes(g, lineBuf);
+}
+
+void TextEdit::Impl::shapeBytes(detail::Segment& g, std::string_view bytes) {
+    Context* ctx = self.context();
+    if (!ctx || g.tab) return;
     g.atlasGeneration = ctx->fonts().atlasGeneration();
     g.run = ctx->textCache().shape(ctx->fonts(), bytes, keyFamily, keySize, keyScale, {});
     ++stats.segmentsShaped;
+}
+
+// ---- the composition as shown ----------------------------------------------------------------
+
+std::size_t TextEdit::Impl::composeLineIndex() const { return sels[primary].range().start.line; }
+
+std::pair<std::size_t, std::size_t> TextEdit::Impl::composeSpan() const {
+    const TextRange r = sels[primary].range();
+    return {r.start.column, r.end.line == r.start.line ? r.end.column : r.start.column};
+}
+
+detail::LineLayout& TextEdit::Impl::composeLayout() {
+    if (!composeLine) {
+        const std::size_t line = composeLineIndex();
+        const auto [a, b] = composeSpan();
+        doc->lineText(line, lineBuf);
+        stats.textBytesRead += lineBuf.size();
+        composeText.assign(lineBuf, 0, a);
+        composeText += preedit;
+        composeText.append(lineBuf, std::min(b, lineBuf.size()));
+        composeLine = std::make_unique<LineLayout>();
+        fillLayout(*composeLine, composeText, nullptr);
+    }
+    composeLine->lastUsed = stamp;
+    return *composeLine;
+}
+
+detail::LineLayout& TextEdit::Impl::shown(std::size_t line) {
+    return composeOn(line) ? composeLayout() : layout(line);
+}
+
+std::size_t TextEdit::Impl::shownColumn(std::size_t line, std::size_t col) const {
+    if (!composeOn(line)) return col;
+    const auto [a, b] = composeSpan();
+    if (col <= a) return col;
+    if (col < b) return a;
+    return col - (b - a) + preedit.size();
+}
+
+std::size_t TextEdit::Impl::caretLine(std::size_t i) const {
+    return i == primary && !preedit.empty() ? composeLineIndex() : sels[i].caret.line;
+}
+
+float TextEdit::Impl::caretX(std::size_t i) {
+    if (i == primary && !preedit.empty()) return xOf(composeLayout(), composeSpan().first + preeditCursor);
+    const TextPosition c = sels[i].caret;
+    return xOf(shown(c.line), shownColumn(c.line, c.column));
 }
 
 // ---- caret stops of a line --------------------------------------------------------------------
@@ -550,9 +607,10 @@ void TextEdit::Impl::paint(Painter& p) {
     const auto [first, last] = visibleRows();
     std::vector<Rect> rects;
     // Every row's backgrounds first: the current line, then the selections.
+    const bool composing = !preedit.empty();
     for (std::size_t row = first; row < last; ++row) {
         const auto [line, sub] = rows.lineAtRow(row);
-        LineLayout& L = layout(line);
+        LineLayout& L = shown(line);
         const float y = o.y + static_cast<float>(row) * lh;
         // The current line: a caret with an empty selection on it.
         if (focused && curBg.a > 0 && sub == 0) {
@@ -563,11 +621,13 @@ void TextEdit::Impl::paint(Painter& p) {
         }
         // The selections, per segment from its stops, merged where they touch.
         if (selBg.a > 0) {
-            for (const TextSelection& t : sels) {
-                const TextRange r = t.range();
+            for (std::size_t si = 0; si < sels.size(); ++si) {
+                // While composing, the preedit takes the primary selection's place.
+                if (composing && si == primary) continue;
+                const TextRange r = sels[si].range();
                 if (r.empty() || line < r.start.line || line > r.end.line) continue;
-                const std::size_t from = r.start.line == line ? r.start.column : 0;
-                const std::size_t to = r.end.line == line ? r.end.column : lineLength(L);
+                const std::size_t from = r.start.line == line ? shownColumn(line, r.start.column) : 0;
+                const std::size_t to = r.end.line == line ? shownColumn(line, r.end.column) : lineLength(L);
                 rects.clear();
                 for (const Segment& g : L.segments) {
                     if (g.end <= from || g.begin >= to) continue;
@@ -594,22 +654,38 @@ void TextEdit::Impl::paint(Painter& p) {
         const std::uint64_t atlas = ctx->fonts().atlasGeneration();
         for (std::size_t row = first; row < last; ++row) {
             const auto [line, sub] = rows.lineAtRow(row);
-            LineLayout& L = layout(line);
+            const bool composed = composeOn(line);
+            LineLayout& L = shown(line);
             const float y = o.y + static_cast<float>(row) * lh;
             for (Segment& g : L.segments) {
                 if (g.tab || g.row != sub) continue;
                 if (g.x > off.x + box.w || g.x + g.width < off.x) continue;
-                if (!g.run || g.atlasGeneration != atlas) shape(g, line);
+                if (!g.run || g.atlasGeneration != atlas) {
+                    if (composed) shapeBytes(g, std::string_view(composeText).substr(g.begin, g.end - g.begin));
+                    else shape(g, line);
+                }
                 if (g.run) p.glyphRun(*g.run, {o.x + g.x, y}, fg);
+            }
+            // The preedit's underline: 1 unit (at least 1 px) along the row's bottom, snapped like
+            // the caret.
+            if (composed && sub == 0 && s > 0) {
+                const std::size_t a = composeSpan().first;
+                const float ox = std::round(o.x * s);
+                const float x0 = ox + std::round(xOf(L, a) * s);
+                const float x1 = ox + std::round(xOf(L, a + preedit.size()) * s);
+                const float h = std::max(1.f, std::round(kCaretWidth * s));
+                const float uy = std::round((y + lh) * s) - h;
+                if (x1 > x0) p.fillRect({x0 / s, uy / s, (x1 - x0) / s, h / s}, fg);
             }
         }
     }
     // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.
     if (focused && caretOn && fg.a > 0 && s > 0) {
-        for (const TextSelection& t : sels) {
-            const std::size_t row = rowOf(t.caret);
+        for (std::size_t i = 0; i < sels.size(); ++i) {
+            // The primary caret shows inside the preedit while composing.
+            const std::size_t row = rowOf({caretLine(i), 0});
             if (row < first || row >= last) continue;
-            const float x = xOf(layout(t.caret.line), t.caret.column);
+            const float x = caretX(i);
             const float px = std::round(o.x * s) + std::round(x * s);
             const float py = std::round((o.y + static_cast<float>(row) * lh) * s);
             const float w = std::max(1.f, std::round(kCaretWidth * s));
@@ -673,6 +749,19 @@ void TextEdit::paintContent(Painter& p) { impl_->paint(p); }
 TextPosition TextEdit::positionAt(Vec2 windowPoint) const { return impl_->positionAt(windowPoint); }
 
 std::optional<Rect> TextEdit::rectAt(TextPosition p) const { return impl_->rectAt(p); }
+
+std::optional<TextInputArea> TextEdit::textInputArea() const {
+    Impl& d = *impl_;
+    d.syncKey();
+    if (d.layouts.size() != d.doc->lineCount()) d.dropLayouts();
+    if (d.layouts.empty()) return std::nullopt;
+    const Rect box = d.textBox();
+    const Vec2 o = d.origin();
+    const float lh = d.lineHeight();
+    const std::size_t row = d.rowOf({d.caretLine(d.primary), 0});
+    const float x = d.caretX(d.primary);
+    return TextInputArea{{box.x, o.y + static_cast<float>(row) * lh, box.w, lh}, o.x + x - box.x};
+}
 
 float TextEdit::lineHeight() const { return impl_->lineHeight(); }
 
