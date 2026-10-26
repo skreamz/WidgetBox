@@ -39,6 +39,7 @@
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_cache.hpp"
+#include "widgetbox/text_document.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
