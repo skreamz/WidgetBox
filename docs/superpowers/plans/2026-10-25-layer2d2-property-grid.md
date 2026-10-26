@@ -342,3 +342,13 @@ Preflight rulings P1-P21 (`.superpowers/sdd/2026-10-25-layer2d2-property-grid/pr
 - P19: PropertyClass<E> overloads take const PropertyClass<E>&; type mapping checks bool first (Task 6).
 - P20: HDR colour text uses untrimmed 4-decimal numbers (Task 1).
 - P21: depths are 0-based; depth 31 (a 32-segment path) is the deepest built row, not expandable, showing "..."; a 33-segment path has no row (Task 4).
+
+Final review (2026-10-26), one fix wave (ce16935) plus a controller hardening:
+
+- I1: owed blur text is committed before collapse, category toggles, setFilterText, setCategoriesShown and "Show 100 more" drop rows (rows dropped by an array resize or an undo are for elements that no longer exist; their text is dropped).
+- I2: begin() clears the detached flag a throwing setter left, so a custom editor's next gesture applies.
+- I3: typed text in a mixed NumberField or vector survives refreshes; Enter writes every object.
+- I4: a cancel whose restoring setter drops the row keeps restoring and ends the edit once.
+- I5: README and inspector.md capture the selection by value; the rule is stated.
+- M1-M4, Q1-Q6: structural entries pushed when the grid is removed; cached array rows; initializer_list overloads; doc order and wording; expansion remap only for the original set; smoke expands Tags with Key::Right.
+- N1: setRowExpanded/setCategoryExpanded copy their path/name before the flush runs host code.

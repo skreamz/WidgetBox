@@ -611,7 +611,9 @@ PropertyCategory* PropertyGrid::category(std::string_view name) const {
     return it == categories_.end() ? nullptr : it->second;
 }
 
-void PropertyGrid::setRowExpanded(const Path& path, bool on) {
+void PropertyGrid::setRowExpanded(const Path& rowPath, bool on) {
+    // A copy: the caller may pass a row's own path, and the flush below runs host code.
+    const Path path = rowPath;
     if (on == expanded_.contains(path) || inTeardownHook_) return;
     const Scope scope(*this);
     if (!flushOwedCommits(nullptr) || on == expanded_.contains(path)) return;
@@ -622,7 +624,9 @@ void PropertyGrid::setRowExpanded(const Path& path, bool on) {
 
 bool PropertyGrid::categoryExpanded(const std::string& name) const { return !collapsed_.contains(name); }
 
-void PropertyGrid::setCategoryExpanded(const std::string& name, bool on) {
+void PropertyGrid::setCategoryExpanded(const std::string& categoryName, bool on) {
+    // A copy: the caller may pass a header's own name, and the flush below runs host code.
+    const std::string name = categoryName;
     if (on == categoryExpanded(name) || inTeardownHook_) return;
     const Scope scope(*this);
     if (!flushOwedCommits(nullptr) || on == categoryExpanded(name)) return;
