@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "text_segment.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/painter.hpp"
@@ -35,21 +36,6 @@ std::string clean(std::string_view in) {
         else out.append(in.substr(start, i - start));
     }
     return out;
-}
-
-// Word movement classes: 0 blank, 1 word, 2 punctuation and symbols.
-int charClass(char32_t cp) {
-    if (cp == U' ' || cp == U'\t' || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
-        cp == 0x202F || cp == 0x205F || cp == 0x3000)
-        return 0;
-    if (cp < 0x80) {
-        const bool alnum = (cp >= U'0' && cp <= U'9') || (cp >= U'a' && cp <= U'z') || (cp >= U'A' && cp <= U'Z');
-        return alnum || cp == U'_' ? 1 : 2;
-    }
-    if ((cp >= 0xA1 && cp <= 0xBF && cp != 0xAA && cp != 0xB5 && cp != 0xBA) || cp == 0xD7 || cp == 0xF7 ||
-        (cp >= 0x2010 && cp <= 0x205E) || (cp >= 0x3001 && cp <= 0x303F) || (cp >= 0xFF01 && cp <= 0xFF0F))
-        return 2;
-    return 1;
 }
 
 std::vector<CaretStop> codePointStops(std::string_view s) {
@@ -277,7 +263,7 @@ std::size_t TextField::wordLeft(std::size_t byte) const {
     const auto& s = stops();
     auto cls = [&](std::size_t i) {
         std::size_t at = s[i].byte;
-        return charClass(detail::decodeUtf8(text_, at));
+        return detail::charClass(detail::decodeUtf8(text_, at));
     };
     std::size_t i = stopIndex(byte);
     while (i > 0 && cls(i - 1) == 0) --i;
@@ -293,7 +279,7 @@ std::size_t TextField::wordRight(std::size_t byte) const {
     const auto& s = stops();
     auto cls = [&](std::size_t i) {
         std::size_t at = s[i].byte;
-        return charClass(detail::decodeUtf8(text_, at));
+        return detail::charClass(detail::decodeUtf8(text_, at));
     };
     const std::size_t last = s.size() - 1;
     std::size_t i = stopIndex(byte);
@@ -318,7 +304,7 @@ void TextField::selectWordAt(std::size_t byte) {
     }
     auto cls = [&](std::size_t i) {
         std::size_t at = s[i].byte;
-        return charClass(detail::decodeUtf8(text_, at));
+        return detail::charClass(detail::decodeUtf8(text_, at));
     };
     const std::size_t last = s.size() - 1;
     std::size_t k = stopIndex(byte);

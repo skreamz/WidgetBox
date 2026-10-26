@@ -50,7 +50,9 @@ enum class Role {
     // Docking (Layer 2c).
     TabBar, TabView, DockArea, DockStack, DockPanel, DockFrame,
     // The property grid (Layer 2d-2).
-    PropertyGrid, PropertyRow, PropertyCategory
+    PropertyGrid, PropertyRow, PropertyCategory,
+    // The text editor (Layer 2e).
+    TextEdit
 };
 
 enum WidgetState : std::uint8_t {

@@ -113,6 +113,22 @@ ComboBox:focus { border-color: $primary }
 ComboBox:disabled { color: $text-muted }
 ComboBox::selection { background: alpha($primary, 40%) }
 ComboBox::placeholder { color: $text-muted }
+// The text editor (2e): TextField's look, its own scrollbar thumbs, and the current line, find
+// matches and selection behind the text.
+TextEdit {
+  background: $background; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $control-pad-y $item-pad-x; transition: $transition;
+}
+TextEdit:hover { border-color: $text-muted }
+TextEdit:focus { border-color: $primary }
+TextEdit:disabled { color: $text-muted }
+TextEdit::thumb { background: alpha($text-muted, 50%); radius: 3 }
+TextEdit::thumb:hover { background: alpha($text-muted, 70%) }
+TextEdit::selection { background: alpha($primary, 40%) }
+TextEdit::placeholder { color: $text-muted }
+TextEdit::current-line { background: alpha($text, 6%) }
+TextEdit::find-match { background: alpha($primary, 20%) }
+TextEdit::find-current { background: alpha($warning, 40%) }
 // The prefix label, 6 from the value, and the value's fraction under the text.
 NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
 NumberField::fill { background: alpha($primary, 20%) }

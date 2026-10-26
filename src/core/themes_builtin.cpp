@@ -126,6 +126,32 @@ void addRules(Theme& t) {
         t.rule({type, "", 0, "selection"}, {.background = selection});
         t.rule({type, "", 0, "placeholder"}, {.foreground = p.textMuted});
     }
+    // The text editor (2e): TextField's look, its own scrollbar thumbs, and the current line, find
+    // matches and selection behind the text.
+    t.rule({"TextEdit"}, {.background = p.background,
+                          .foreground = p.text,
+                          .border = p.border,
+                          .borderWidth = 1.f,
+                          .radius = k.radiusSm,
+                          .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
+                          .transitionSeconds = k.transitionSeconds});
+    t.rule({"TextEdit", "", Hovered}, {.border = p.textMuted});
+    t.rule({"TextEdit", "", Focused}, {.border = p.primary});
+    t.rule({"TextEdit", "", Disabled}, {.foreground = p.textMuted});
+    Color editThumb = p.textMuted;
+    editThumb.a = 0x80;
+    t.rule({"TextEdit", "", 0, "thumb"}, {.background = editThumb, .radius = 3.f});
+    editThumb.a = 0xB3;
+    t.rule({"TextEdit", "", Hovered, "thumb"}, {.background = editThumb});
+    t.rule({"TextEdit", "", 0, "selection"}, {.background = selection});
+    t.rule({"TextEdit", "", 0, "placeholder"}, {.foreground = p.textMuted});
+    Color currentLine = p.text;
+    currentLine.a = 0x0F;
+    t.rule({"TextEdit", "", 0, "current-line"}, {.background = currentLine});
+    t.rule({"TextEdit", "", 0, "find-match"}, {.background = highlight});
+    Color findCurrent = p.warning;
+    findCurrent.a = 0x66;
+    t.rule({"TextEdit", "", 0, "find-current"}, {.background = findCurrent});
     // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
     t.rule({"NumberField", "", 0, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
     t.rule({"NumberField", "", 0, "fill"}, {.background = highlight});

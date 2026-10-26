@@ -1,0 +1,72 @@
+#include <doctest/doctest.h>
+
+#include <cstdint>
+#include <string_view>
+
+#include "text_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/text.hpp"
+#include "widgetbox/text_edit.hpp"
+
+namespace {
+
+void pressKey(wb::Context& ctx, wb::Window& win, wb::Key k) {
+    ctx.queueEvent(win.id(), wb::KeyEvent{k, true});
+    ctx.update(0);
+}
+
+}  // namespace
+
+TEST_CASE("the caret never stops inside a cluster with real shaping") {
+    wb::Context ctx;
+    wb::text::install(ctx);
+    auto& win = ctx.createWindow({.size{600, 400}});
+    // A decomposed e + U+0301 (3 bytes), x, then man ZWJ woman ZWJ girl (one cluster, 18 bytes).
+    auto& te = win.root().add<wb::TextEdit>(
+        "e\xCC\x81x\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7");
+    ctx.update(0);
+    te.focus();
+    te.setSelection({{0, 0}, {0, 0}});
+    pressKey(ctx, win, wb::Key::Right);
+    CHECK(te.caret() == wb::TextPosition{0, 3});
+    pressKey(ctx, win, wb::Key::Right);
+    CHECK(te.caret() == wb::TextPosition{0, 4});
+    pressKey(ctx, win, wb::Key::Right);
+    CHECK(te.caret() == wb::TextPosition{0, 22});
+    pressKey(ctx, win, wb::Key::Left);
+    CHECK(te.caret() == wb::TextPosition{0, 4});
+    pressKey(ctx, win, wb::Key::Left);
+    CHECK(te.caret() == wb::TextPosition{0, 3});
+    pressKey(ctx, win, wb::Key::Left);
+    CHECK(te.caret() == wb::TextPosition{0, 0});
+    // A click inside the cluster lands on one of its edges.
+    CHECK(te.positionAt({te.bounds().x + 8 + 1, te.bounds().y + 10}).column % 3 == 0);
+}
+
+TEST_CASE("Left and Right move logically through a right-to-left run") {
+    wb::Context ctx;
+    auto& fs = wb::text::install(ctx);
+    fs.addFont("Inter", wb::test::hebrewFont());
+    auto& win = ctx.createWindow({.size{600, 400}});
+    const std::string_view shalom = "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D";
+    auto& te = win.root().add<wb::TextEdit>(shalom);
+    ctx.update(0);
+    te.focus();
+    te.setSelection({{0, 0}, {0, 0}});
+    const auto stops = fs.caretStops(shalom, "Inter", te.style().fontSize, 1);
+    REQUIRE(stops.size() == 5);
+    REQUIRE(stops.front().x > stops.back().x);  // right to left
+    const float originX = te.bounds().x + te.style().padding.left;
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        CHECK(te.caret() == wb::TextPosition{0, stops[i].byte});
+        const auto r = te.rectAt(te.caret());
+        REQUIRE(r);
+        // The cluster's box after the caret: in a right-to-left run the caret is its right edge.
+        const float caretX = i + 1 < stops.size() ? r->x + r->w : r->x;
+        CHECK(caretX == doctest::Approx(originX + stops[i].x).epsilon(1e-4));
+        pressKey(ctx, win, wb::Key::Right);
+    }
+    CHECK(te.caret() == wb::TextPosition{0, 8});
+    pressKey(ctx, win, wb::Key::Left);
+    CHECK(te.caret() == wb::TextPosition{0, 6});
+}
