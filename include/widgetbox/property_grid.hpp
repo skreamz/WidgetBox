@@ -1,0 +1,449 @@
+#pragma once
+
+// PropertyGrid: an inspector that shows the properties a host describes (property.hpp) as rows
+// of real editors, under collapsible categories, edits every object of a selection at once
+// (mixed values show as such), and turns each editing gesture into one edit transaction.
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/backend.hpp"
+#include "widgetbox/property.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+class Label;
+class Menu;
+class PropertyCategory;
+class PropertyGrid;
+class PropertyRow;
+class ScrollArea;
+class TextField;
+enum class TimerId : std::uint64_t;
+
+// How an editor talks to its row: the values of the row's property and the edit transaction.
+// Owned by its row (it lives as long as the row; an editor may keep a reference to it until the
+// editor is destroyed).
+//
+// Values are read by the grid (when the row is built, by refresh(), and after every edit) and
+// cached here: value(o) answers the last read of object o (std::monostate with 0 objects, when
+// the property has no getter, or when the getter threw or answered another alternative than the
+// type's; the row then shows "Error: <what>" instead of its editor).
+//
+// Edits (at most one open per grid):
+// - begin() opens an edit when none is open on this row: an edit open on another row is
+//   committed first; then every object's value is read as its snapshot, the edit is marked open,
+//   the set's beginEdit runs, then the grid's editBegun (not when beginEdit ended the edit, by
+//   setProperties for example, or removed the grid; the session's next preview is then dropped,
+//   and the one after it begins a new edit).
+// - preview(v) begins when needed, then sets v on every object (only while the edit is still
+//   open: otherwise the value is dropped). previewEach(fn) sets fn(snapshot, object) on each.
+//   Only the type's alternative is written.
+// - commit() ends it: the set's endEdit(edit, true), then editEnded(edit, true) (only when
+//   editBegun was emitted); cancel() first restores the snapshots (when a value was set; restore
+//   errors are swallowed), then endEdit(edit, false) and editEnded(edit, false). Both then refresh
+//   every shown row. Both mark the edit closed before any hook runs, so it ends exactly once.
+// - apply(v) is begin, preview(v) and commit in one.
+// - A setter that throws ends the edit with cancel(), refreshes, and rethrows. The rest of the
+//   editor's session is then ignored (preview does nothing) until the editor ends it with
+//   commit() or cancel(), which only clear that state; apply() clears it first.
+// Read-only rows (readOnly()) never write: every call above does nothing for them.
+class PropertyEditorContext {
+public:
+    PropertyEditorContext(const PropertyEditorContext&) = delete;
+    PropertyEditorContext& operator=(const PropertyEditorContext&) = delete;
+    ~PropertyEditorContext();
+
+    const PropertyDesc& desc() const { return *desc_; }
+    const std::vector<std::string>& path() const { return path_; }
+    // The number of objects of the grid's PropertySet.
+    std::size_t objectCount() const;
+    // The last value read of `object` (monostate when it could not be read, or out of range).
+    PropertyValue value(std::size_t object = 0) const;
+    // Whether the objects' values differ (propertyValuesEqual against object 0's).
+    bool mixed() const { return mixed_; }
+    // No setter, meta.readOnly, the grid's setReadOnly(true), or 0 objects.
+    bool readOnly() const;
+
+    void begin();
+    void preview(const PropertyValue& v);
+    void previewEach(const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn);
+    void commit();
+    void cancel();
+    void apply(const PropertyValue& v);
+    // Whether this row's edit is open.
+    bool editing() const { return open_; }
+
+    PropertyGrid& grid() const { return *grid_; }
+
+private:
+    friend class PropertyGrid;
+    friend class PropertyRow;
+
+    PropertyEditorContext(PropertyGrid& grid, std::vector<std::string> path, std::shared_ptr<const PropertyDesc> desc);
+
+    // begin() with this label. Returns whether the edit is open.
+    bool beginWith(std::string label);
+    // apply() with this edit label.
+    void applyWith(const PropertyValue& v, std::string label);
+    // Sets value(o) on every object o; a throwing setter cancels the edit and rethrows.
+    void write(const std::function<PropertyValue(std::size_t)>& value);
+    // Closes the open edit: restores (when cancelled), endEdit, editEnded, then refreshes.
+    void finish(bool committed);
+    // Whether the grid, this context (self: its token) or its row went away during user code.
+    bool lost(const std::shared_ptr<bool>& self) const;
+    // The row's label (the edit labels are "Edit <label>", ...).
+    std::string label() const;
+
+    PropertyGrid* grid_;
+    std::shared_ptr<bool> gridAlive_;
+    std::vector<std::string> path_;
+    std::shared_ptr<const PropertyDesc> desc_;
+    // The cached values (one per object), the read error and whether they differ.
+    std::vector<PropertyValue> values_;
+    std::optional<std::string> error_;
+    bool mixed_ = false;
+    // The open edit.
+    bool open_ = false;
+    bool setRan_ = false;
+    bool begunEmitted_ = false;
+    bool detached_ = false;  // a setter threw: the rest of the editor's session is ignored
+    bool closedInBegin_ = false;  // the edit begun ended inside beginEdit: drop the next value
+    bool orphaned_ = false;  // the row left the grid (its removal may be pending)
+    PropertyEdit edit_{};
+    std::vector<PropertyValue> before_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+// A property editor: `create` adds the editor under `parent` (parent.add<T>(...)) and returns
+// it; `refresh` updates it from ctx after the values changed outside its own edit (it may be
+// empty). The editor drives ctx (begin, preview, commit, cancel, apply). Both may find the
+// descriptor's meta changed since the last call (the grid reuses rows across setProperties).
+struct PropertyEditorFactory {
+    std::function<Widget&(Widget& parent, PropertyEditorContext& ctx)> create;
+    std::function<void(Widget& editor, PropertyEditorContext& ctx)> refresh{};
+};
+
+// One property in a PropertyGrid (built only by the grid): the name in the grid's name column
+// (indented by PropertyGrid::kIndent per depth, plus kIndent for the arrow of an Object or Array
+// row), then the editor in the value column. typeName "PropertyRow", Role::PropertyRow, parts
+// "arrow" (the expand chevron), "grip" and "insert". Its tooltip is meta.tooltip. Focusable only
+// when expandable (a Tab stop: Left and Right collapse and expand, Enter and Space toggle; a click
+// on the arrow toggles). A press within PropertyGrid::kDividerZone of the name column's edge
+// drags it (the cursor there is ResizeH), and a double click there resets it.
+class PropertyRow : public Widget {
+public:
+    class Passkey {
+        Passkey() = default;
+        friend class PropertyGrid;
+    };
+    PropertyRow(Passkey, PropertyGrid& grid, std::vector<std::string> path, std::shared_ptr<const PropertyDesc> desc,
+                std::size_t depth);
+    ~PropertyRow() override;
+
+    const std::vector<std::string>& path() const { return ctx_.path(); }
+    const PropertyDesc& desc() const { return ctx_.desc(); }
+    std::size_t depth() const { return depth_; }
+    // The value column's editor (null when the row has none: an Object or Array row, or no
+    // factory for its key).
+    Widget* editor() const { return editor_; }
+    // The name: a DragLabel scrubbing the row's NumberField for Int and Float, else a Label.
+    Label* nameLabel() const { return name_; }
+    PropertyEditorContext& context() { return ctx_; }
+    // An Object or Array row above the depth limit.
+    bool expandable() const;
+    // The stored expansion (a search filter shows rows expanded without changing it).
+    bool expanded() const;
+    // Stores the expansion and shows or hides the children.
+    void setExpanded(bool on);
+
+    // Widget::setTooltip, returning this type for fluent chains.
+    PropertyRow& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return expandable(); }
+    PlatformBackend::Cursor cursor() const override;
+    std::string_view typeName() const override { return "PropertyRow"; }
+    Role role() const override { return Role::PropertyRow; }
+
+protected:
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+    bool claimsPointerAt(Vec2 p, PointerType type) const override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+
+private:
+    friend class PropertyGrid;
+    friend class PropertyEditorContext;
+
+    // The x of the name column's right edge (window units).
+    // Where the name starts, from the row's left edge: the padding, the indent and the arrow.
+    float nameStart() const;
+    float dividerX() const;
+    bool nearDivider(float x) const;
+    Rect arrowRect() const;
+    // The widget shown in the value column: the editor, or the error or note label.
+    Widget* valueWidget() const;
+
+    PropertyGrid* grid_;
+    std::size_t depth_;
+    PropertyEditorContext ctx_;
+    std::string editorKey_;
+    Label* name_ = nullptr;
+    Widget* editor_ = nullptr;
+    Label* note_ = nullptr;   // "No editor for '<key>'", or the depth limit's ellipsis
+    Label* error_ = nullptr;  // "Error: <what>"
+    std::shared_ptr<const PropertyEditorFactory> factory_;
+    // Object rows: the children read when the row was expanded (or searched).
+    std::shared_ptr<const std::vector<PropertyDesc>> kids_;
+    bool kidsRead_ = false;
+    std::optional<std::string> kidsError_;
+    bool shownExpanded_ = false;
+    // The divider drag.
+    struct Drag {
+        PointerType type;
+        std::uint64_t id;
+        float startX;
+        float startFraction;
+    };
+    std::optional<Drag> drag_;
+    bool hoverDivider_ = false;
+};
+
+// A category header in a PropertyGrid (built only by the grid): the arrow (part "arrow") and the
+// name. typeName "PropertyCategory", Role::PropertyCategory, focusable. A click, Enter or Space
+// toggles it, Left collapses and Right expands it.
+class PropertyCategory : public Widget {
+public:
+    class Passkey {
+        Passkey() = default;
+        friend class PropertyGrid;
+    };
+    PropertyCategory(Passkey, PropertyGrid& grid, std::string name);
+
+    const std::string& name() const { return name_; }
+    // The stored expansion (a search filter shows a collapsed category's matches).
+    bool expanded() const;
+    void setExpanded(bool on);
+
+    Size measure(Size available) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    std::string_view typeName() const override { return "PropertyCategory"; }
+    Role role() const override { return Role::PropertyCategory; }
+
+protected:
+    void paintContent(Painter& p) override;
+    std::span<const std::string_view> styleParts() const override;
+    void activate() override { setExpanded(!expanded()); }
+
+private:
+    friend class PropertyGrid;
+    PropertyGrid* grid_;
+    std::string name_;
+    bool shownExpanded_ = true;
+};
+
+// The inspector (typeName "PropertyGrid", Role::PropertyGrid): a search TextField (placeholder
+// "Search"; setSearchVisible, default shown) above a ScrollArea of category headers and rows.
+//
+// Rows: setProperties(set) shows set.properties. Categories (meta.category) are listed in the
+// order they first appear, the properties without one above every header; setCategoriesShown(
+// false) lists every property flat, in declaration order. Each row shows its name and the editor
+// of its key (PropertyDesc::editor, else the type's: "bool" a Checkbox, "int" and "float" a
+// NumberField scrubbed by the row's DragLabel, "string" a TextField; a key with no editor shows
+// "No editor for '<key>'" in a Label tagged property-note). With several objects a row whose
+// values differ shows the editor's mixed state (NumberField's dash, Checkbox's indeterminate
+// box, an empty TextField with an em dash as placeholder). Read-only rows disable their editor.
+// A getter that throws (or answers another alternative) shows "Error: <what>" in a Label tagged
+// property-error until a later read succeeds.
+//
+// setProperties reconciles: a row whose path, type and editor key are unchanged keeps its widgets
+// (its editor is refreshed), so focus, the scroll offset and typed text survive a selection
+// change between objects of the same type; an open edit is committed first. Expansion is
+// remembered by path and category collapse by name, across setProperties. Object rows read
+// children() only when expanded (or searched); rows at depth kMaxDepth - 1 are not expandable.
+//
+// The name column is nameFraction() of the rows' width (default 0.4, clamped to [0.15, 0.85],
+// never under kMinNameWidth). Dragging its edge in any row changes it and emits
+// nameFractionChanged; a double click there resets 0.4.
+//
+// Search: a non-empty filter (ASCII case-insensitive substring of the labels) shows the matching
+// rows with their ancestors (and their categories) expanded, without changing the stored
+// expansion, which returns when the filter clears.
+//
+// refresh() re-reads every shown row's values and updates their editors, except an editor being
+// edited (its edit is open, its session runs, or a focused text field holds typed text);
+// rebuild() also re-reads children. setRefreshInterval(s) refreshes every s seconds (0: off).
+//
+// The row menu (a context click, the Menu key): Copy (the value's text form, propertyValueToText,
+// to the platform clipboard), Paste (propertyValueFromText of the clipboard as one edit labelled
+// "Paste <label>"; disabled when the text does not read, or for a Vector whose component count
+// differs from the row's), Reset to Default (with meta.defaultValue; "Reset <label>").
+//
+// Host code (getters, setters, children(), the edit hooks, editor factories) may throw, re-enter
+// the grid or remove it: the grid stays consistent, an open edit ends exactly once, and nothing
+// runs after the grid was removed. editBegun and editEnded are emitted from handlers and from
+// public calls that end an edit (setProperties, rebuild).
+class PropertyGrid : public Widget {
+public:
+    static constexpr float kIndent = 12, kDividerZone = 3, kMinNameWidth = 60;
+    static constexpr int kMaxDepth = 32;
+
+    PropertyGrid();
+    ~PropertyGrid() override;
+
+    PropertyGrid& setProperties(PropertySet set);
+    const PropertySet& properties() const;
+    // Re-reads every shown row's values.
+    void refresh();
+    // Commits an open edit, re-reads children and rebuilds the rows (reusing what it can).
+    void rebuild();
+    // Seconds between automatic refreshes (0, the default: none). Non-finite or negative: 0.
+    PropertyGrid& setRefreshInterval(double seconds);
+    PropertyGrid& setReadOnly(bool on);
+    bool readOnly() const { return readOnly_; }
+    // Clamped to [0.15, 0.85]; emits nothing.
+    PropertyGrid& setNameFraction(float f);
+    float nameFraction() const { return nameFraction_; }
+    PropertyGrid& setCategoriesShown(bool on);
+    bool categoriesShown() const { return categoriesShown_; }
+    PropertyGrid& setSearchVisible(bool on);
+    // Sets the filter (and the search field's text).
+    PropertyGrid& setFilterText(std::string text);
+    const std::string& filterText() const { return filter_; }
+
+    // The built, shown row of `path` (property ids from the top level down), else null.
+    PropertyRow* rowFor(std::span<const std::string> path) const;
+    // The shown header of the category `name`, else null.
+    PropertyCategory* category(std::string_view name) const;
+    // Whether an edit is open.
+    bool editing() const { return openEdit_ != nullptr; }
+    ScrollArea& scrollArea() { return *area_; }
+
+    // Connects fn to editBegun.
+    PropertyGrid& onEditBegun(std::function<void(const PropertyEdit&)> fn) {
+        editBegun.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to editEnded.
+    PropertyGrid& onEditEnded(std::function<void(const PropertyEdit&, bool)> fn) {
+        editEnded.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to nameFractionChanged.
+    PropertyGrid& onNameFractionChanged(std::function<void(float)> fn) {
+        nameFractionChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Widget::setTooltip, returning this type for fluent chains.
+    PropertyGrid& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    std::string_view typeName() const override { return "PropertyGrid"; }
+    Role role() const override { return Role::PropertyGrid; }
+
+    // An edit began (after the set's beginEdit).
+    Signal<const PropertyEdit&> editBegun;
+    // An edit ended: committed, or cancelled with the values restored (after the set's endEdit).
+    Signal<const PropertyEdit&, bool> editEnded;
+    // The user dragged (or double clicked) the name column's edge.
+    Signal<float> nameFractionChanged;
+
+protected:
+    void afterLayout() override;
+    void windowChanged(Window* old) override;
+
+private:
+    friend class PropertyEditorContext;
+    friend class PropertyRow;
+    friend class PropertyCategory;
+
+    static constexpr float kDefaultNameFraction = 0.4f;
+    using Path = std::vector<std::string>;
+    struct Node;
+
+    // A dispatch scope's view of whether user code removed the grid or replaced the set.
+    bool lost(const std::shared_ptr<bool>& alive) const;
+    // The name column's width for rows `width` wide.
+    float nameWidth(float width) const;
+    // Drag of the divider: the new fraction (clamped); emits nameFractionChanged on a change.
+    void dragNameFraction(float f);
+    // The factory for an editor key (null: none).
+    std::shared_ptr<const PropertyEditorFactory> factoryFor(const std::string& key) const;
+    static std::string editorKeyOf(const PropertyDesc& d);
+    std::string labelOf(const PropertyDesc& d) const;
+    bool matches(const PropertyDesc& d) const;
+
+    void invalidateRows();
+    // Rebuilds the shown rows from the set, the expansion and the filter, reusing every row whose
+    // path, type and editor key are unchanged (refreshReused: refreshing them too; rereadKids:
+    // reading the children of expanded objects again). False when user code removed the grid or
+    // reconciled again meanwhile.
+    bool reconcile(bool rereadKids, bool refreshReused);
+    // Appends the node of `desc` (under `parent`, at `depth`) and those of its shown children.
+    // Under a filter, nothing when neither it nor a descendant matches; returns whether it
+    // appended anything.
+    bool collect(const std::shared_ptr<const PropertyDesc>& desc, const Path& parent, std::size_t depth,
+                 bool rereadKids, std::vector<Node>& out, std::uint64_t gen);
+    // The row's editor (or note), from its factory (user code).
+    void buildEditor(PropertyRow& row);
+    // Reads the row's values into its context. False when the grid went away.
+    bool readValues(PropertyRow& row);
+    // Shows the context's values in the row's editor, or its error. False when the grid went away.
+    bool showValues(PropertyRow& row);
+    // readValues then showValues, unless the row's edit is open. False when the grid went away.
+    bool refreshRow(PropertyRow& row);
+    // Every shown row (refresh() without its scope). False when the grid went away.
+    bool refreshAll();
+    // Commits the open edit. False when the grid went away.
+    bool commitOpenEdit();
+    // Drops a row from the bookkeeping and removes it.
+    void dropRow(PropertyRow& row);
+    void setRowExpanded(const Path& path, bool on);
+    void setCategoryExpanded(const std::string& name, bool on);
+    bool categoryExpanded(const std::string& name) const;
+    void armTimer();
+    // Creates the row menu in the window's overlay (once).
+    void ensureMenu();
+    void fillMenu(Widget& target);
+    // The row `w` is in, or null.
+    PropertyRow* rowOf(Widget* w) const;
+
+    std::shared_ptr<const PropertySet> set_;
+    std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>> editors_;
+    TextField* search_ = nullptr;
+    ScrollArea* area_ = nullptr;
+    std::map<Path, PropertyRow*> rows_;
+    std::map<std::string, PropertyCategory*, std::less<>> categories_;
+    std::set<Path> expanded_;
+    std::set<std::string, std::less<>> collapsed_;
+    std::string filter_;
+    float nameFraction_ = kDefaultNameFraction;
+    bool readOnly_ = false;
+    bool categoriesShown_ = true;
+    double refreshInterval_ = 0;
+    TimerId timer_{};
+    Menu* menu_ = nullptr;
+    ScopedConnection menuGone_, menuOpen_;
+    PropertyEditorContext* openEdit_ = nullptr;
+    std::uint64_t generation_ = 0;  // incremented by every reconcile
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+}  // namespace wb

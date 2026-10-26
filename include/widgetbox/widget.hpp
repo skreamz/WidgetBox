@@ -48,7 +48,9 @@ enum class Role {
     // The data views (Layer 2b).
     ListView, TreeView, ViewItem, TableView, TableHeader, GridView,
     // Docking (Layer 2c).
-    TabBar, TabView, DockArea, DockStack, DockPanel, DockFrame
+    TabBar, TabView, DockArea, DockStack, DockPanel, DockFrame,
+    // The property grid (Layer 2d-2).
+    PropertyGrid, PropertyRow, PropertyCategory
 };
 
 enum WidgetState : std::uint8_t {
