@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <optional>
 
 #include "text_edit_detail.hpp"
 #include "text_segment.hpp"
@@ -70,6 +71,21 @@ std::string cleanPreedit(std::string_view in) {
     return out;
 }
 
+// Typed text: the control characters (C0 but tab, LF and CR, DEL and C1) dropped; the document
+// normalises the rest.
+std::string cleanTyped(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size();) {
+        const std::size_t start = i;
+        const char32_t cp = detail::decodeUtf8(in, i);
+        if (cp < 0x20 && cp != U'\t' && cp != U'\n' && cp != U'\r') continue;
+        if (cp >= 0x7F && cp <= 0x9F) continue;
+        out.append(in.substr(start, i - start));
+    }
+    return out;
+}
+
 // Sets a flag for a scope (exceptions included).
 struct FlagScope {
     bool& flag;
@@ -128,7 +144,12 @@ void TextEdit::Impl::resetView() {
 void TextEdit::Impl::onReset() { resetView(); }
 
 void TextEdit::Impl::onAdjusting(const TextChange& c) {
-    abandonComposition();  // before the selections it sits at move
+    // A change touching the lines of the selection the preedit replaces ends the composition
+    // (before that selection moves); one elsewhere only shifts it.
+    if (!preedit.empty()) {
+        const TextRange r = sels[primary].range();
+        if (c.before.start.line <= r.end.line && c.before.end.line >= r.start.line) abandonComposition();
+    }
     window.line = static_cast<std::size_t>(-1);
     for (TextSelection& s : sels) {
         s.anchor = mapPosition(s.anchor, c, editing);
@@ -141,6 +162,8 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
 }
 
 TextEdit& TextEdit::setText(std::string_view text) {
+    std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
     impl_->doc->setText(text);
     return *this;
 }
@@ -161,6 +184,7 @@ TextEdit& TextEdit::setDocument(std::shared_ptr<TextDocument> doc) {
 TextEdit& TextEdit::setReadOnly(bool on) {
     if (on) impl_->abandonComposition();
     impl_->readOnly = on;
+    refreshTextInput();  // a focused editor starts or stops the platform's text input now
     return *this;
 }
 
@@ -195,6 +219,8 @@ TextEdit& TextEdit::setLineLimit(std::size_t lines) {
 std::size_t TextEdit::lineLimit() const { return impl_->lineLimit; }
 
 TextEdit& TextEdit::appendText(std::string_view text) {
+    std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
     if (text.empty()) return *this;
     // As of the last layout (true before the first: a new log follows its tail).
     const bool atBottom = scrollOffset().y >= contentSize().h - viewportSize().h - 0.5f;
@@ -390,21 +416,29 @@ void TextEdit::copy() {
 }
 
 void TextEdit::cut() {
+    std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
     impl_->cut();
     impl_->flushEdited();
 }
 
 void TextEdit::paste() {
+    std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
     impl_->paste();
     impl_->flushEdited();
 }
 
 void TextEdit::undo() {
+    std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
     impl_->undoRedo(false);
     impl_->flushEdited();
 }
 
 void TextEdit::redo() {
+    std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
     impl_->undoRedo(true);
     impl_->flushEdited();
 }
@@ -556,6 +590,8 @@ bool TextEdit::Impl::cut() {
         else if (l > 0) per.push_back({{{l - 1, doc->lineLength(l - 1)}, {l, doc->lineLength(l)}}, {}});
         else per.push_back({{{l, 0}, {l, doc->lineLength(l)}}, {}});
     }
+    // An empty document has nothing to copy or remove.
+    if (doc->length() == 0) return false;
     c->platform()->setClipboardText(clipboardText());  // first: a throw removes nothing
     return edit(std::move(per), EditMerge::Never, true);
 }
@@ -621,10 +657,15 @@ void TextEdit::Impl::clearPreedit() {
 
 bool TextEdit::Impl::handleText(const TextInputEvent& t) {
     if (!self.hasFocus() || readOnly) return false;
-    const bool commit = !preedit.empty();
+    // A commit may follow the composition's end (an empty TextEditingEvent) in the event before.
+    const bool commit = !preedit.empty() || imeJustEnded;
     clearPreedit();
-    // An IME commit is an undo step of its own; typed text runs.
-    if (!t.utf8.empty()) typeText(t.utf8, commit ? EditMerge::Never : EditMerge::Typing);
+    const std::string text = cleanTyped(t.utf8);
+    if (text.empty()) return true;
+    // An IME commit is an undo step of its own, before and after; typed text runs.
+    if (commit) doc->breakUndoMerge();
+    typeText(text, commit ? EditMerge::Never : EditMerge::Typing);
+    if (commit) doc->breakUndoMerge();
     return true;
 }
 
@@ -636,6 +677,7 @@ bool TextEdit::Impl::handleEditing(const TextEditingEvent& t) {
     const std::string shown = cleanPreedit(t.utf8);
     if (shown.empty()) {
         clearPreedit();
+        imeEnded = true;  // a commit in the next event is still the composition's
         return true;
     }
     preedit = shown;
@@ -866,6 +908,8 @@ void TextEdit::Impl::autoScrollStep() {
 bool TextEdit::handleEvent(const Event& e) {
     Impl& d = *impl_;
     const std::vector<TextSelection> before = d.sels;
+    // The composition ended in the event before this one (only).
+    d.imeJustEnded = std::exchange(d.imeEnded, false);
     bool consumed = false;
     if (auto* p = std::get_if<PointerEvent>(&e)) consumed = d.handlePointer(e, *p);
     else if (auto* k = std::get_if<KeyEvent>(&e)) consumed = d.handleKey(*k);

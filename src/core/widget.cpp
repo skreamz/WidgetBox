@@ -437,6 +437,11 @@ void Widget::requestAfterLayout() {
     if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
 }
 
+void Widget::refreshTextInput() {
+    if (!window_ || dying_ || window_->focused_ != this) return;
+    window_->syncTextInput(false);
+}
+
 void Widget::refreshCursor() {
     if (!window_ || dying_) return;
     Window& w = *window_;

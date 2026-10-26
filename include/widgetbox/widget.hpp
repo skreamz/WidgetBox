@@ -394,6 +394,11 @@ protected:
     // answer changes. Nothing during a drag session. Runs no user code; a throwing setCursor is
     // swallowed.
     void refreshCursor();
+    // For a widget whose acceptsTextInput() answer changed while it is focused (a TextEdit made
+    // read-only): starts or stops the platform's text input at once
+    // (PlatformBackend::setTextInput). Nothing when it is not the focused widget. Runs no user
+    // code.
+    void refreshTextInput();
     // Called by the input router when a click completes (pointer Down, then Up inside this
     // widget, with the same pointer captured throughout).
     virtual void activate() {}

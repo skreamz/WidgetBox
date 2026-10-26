@@ -615,3 +615,121 @@ TEST_CASE("an edit by another view maps the caret before an insertion at the car
     CHECK(f.te.caret() == TextPosition{0, 2});
     CHECK(f.edits == 0);
 }
+
+TEST_CASE("setReadOnly on a focused editor starts and stops the platform's text input") {
+    Fixture f("abc");
+    f.focus();
+    REQUIRE_FALSE(f.platform.textInput.empty());
+    CHECK(f.platform.textInput.back() == std::pair{f.win.id(), true});
+    f.platform.textInput.clear();
+    f.te.setReadOnly(true);
+    CHECK(f.platform.textInput == std::vector<std::pair<wb::WindowId, bool>>{{f.win.id(), false}});
+    f.te.setReadOnly(true);  // no change: nothing sent
+    CHECK(f.platform.textInput.size() == 1);
+    f.te.setReadOnly(false);
+    REQUIRE(f.platform.textInput.size() == 2);
+    CHECK(f.platform.textInput.back() == std::pair{f.win.id(), true});
+    // An unfocused editor tells the platform nothing.
+    f.after.focus();
+    f.ctx.update(0);
+    f.platform.textInput.clear();
+    f.te.setReadOnly(true);
+    f.te.setReadOnly(false);
+    CHECK(f.platform.textInput.empty());
+}
+
+TEST_CASE("public edits survive a changed handler removing the editor outside dispatch") {
+    for (int which = 0; which < 5; ++which) {
+        CAPTURE(which);
+        Fixture f("abc");
+        f.te.setSelection({{0, 0}, {0, 1}});
+        f.platform.clipboard = "z";
+        f.te.document().replace({{0, 3}, {0, 3}}, "d");
+        if (which == 4) f.te.undo();  // something to redo
+        const auto doc = f.te.sharedDocument();
+        wb::TextEdit* te = &f.te;
+        doc->onChanged([&](const wb::TextChange&) {
+            if (te) te->remove();
+            te = nullptr;
+        });
+        switch (which) {
+        case 0: f.te.appendText("log\n"); break;
+        case 1: f.te.undo(); break;
+        case 2: f.te.cut(); break;
+        case 3: f.te.paste(); break;
+        default: f.te.redo(); break;
+        }
+        CHECK(te == nullptr);
+        CHECK(f.col.children().size() == 1);
+    }
+}
+
+TEST_CASE("an IME commit after an empty composition is still its own undo step") {
+    Fixture f;
+    f.focus();
+    f.type("a");
+    f.compose("ni");
+    f.compose("");
+    f.type("\xE4\xBD\xA0");
+    f.type("b");
+    f.type("c");
+    CHECK(f.te.text() == "a\xE4\xBD\xA0" "bc");
+    f.key(Key::Z, ctrl());
+    CHECK(f.te.text() == "a\xE4\xBD\xA0");
+    f.key(Key::Z, ctrl());
+    CHECK(f.te.text() == "a");
+    // The flag lasts one event only: typing after anything else runs as usual.
+    f.compose("x");
+    f.compose("");
+    f.key(Key::Right);
+    f.type("d");
+    f.type("e");
+    f.key(Key::Z, ctrl());
+    CHECK(f.te.text() == "a");
+}
+
+TEST_CASE("typed text drops control characters but keeps tabs and line breaks") {
+    Fixture f;
+    f.focus();
+    f.type("a\x1b" "b\x7f" "c\td\ne\r\nf\x01\xC2\x85g");
+    CHECK(f.te.text() == "abc\td\ne\nfg");
+    f.type("\x1b");  // nothing left: no edit
+    CHECK(f.edits == 1);
+}
+
+TEST_CASE("a change away from the composing line keeps the composition") {
+    Fixture f("one\ntwo\nthree");
+    f.focus();
+    f.te.setSelection(caretAt(1, 3));
+    f.compose("ni");
+    f.te.appendText("\nlog");
+    CHECK(f.te.composing());
+    f.te.document().replace({{0, 0}, {0, 0}}, "zero\n");
+    CHECK(f.te.composing());
+    CHECK(f.te.caret() == TextPosition{2, 3});
+    CHECK(f.platform.clearedCompositions.empty());
+    f.ctx.update(0);
+    auto area = f.te.textInputArea();
+    REQUIRE(area.has_value());
+    CHECK(area->rect.y == doctest::Approx(kY + 2 * kLine));
+    CHECK(area->rect.x + area->cursorX == doctest::Approx(kX + 5 * kCell));
+    // The commit lands on the moved line.
+    f.type("X");
+    CHECK(f.te.document().lineText(2) == "twoX");
+    // A change touching the composing line ends it.
+    f.compose("ni");
+    f.te.document().replace({{2, 0}, {2, 0}}, ">");
+    CHECK_FALSE(f.te.composing());
+    CHECK(f.platform.clearedCompositions.size() == 1);
+}
+
+TEST_CASE("cut on an empty document copies nothing") {
+    Fixture f;
+    f.focus();
+    f.platform.clipboard = "keep";
+    f.key(Key::X, ctrl());
+    CHECK(f.platform.clipboard == "keep");
+    f.te.cut();
+    CHECK(f.platform.clipboard == "keep");
+    CHECK(f.edits == 0);
+}

@@ -72,7 +72,8 @@ struct TextEditStats {
 // collapse a selection to its start or end. Every move by key reveals the primary caret.
 // Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
 // that restores the selections it began with, and reveals the primary caret):
-// - Typed text (TextInputEvent) replaces the selections; a run of it is one undo step
+// - Typed text (TextInputEvent, its control characters dropped except tab and line breaks)
+//   replaces the selections; a run of it is one undo step
 //   (EditMerge::Typing), ended by any caret move, click, focus change or other edit.
 // - Backspace/Delete remove the selection, else one caret stop (a whole cluster) before or after
 //   the caret, joining lines at a line's ends (Primary: to the word's edge). A run of plain
@@ -98,16 +99,21 @@ struct TextEditStats {
 // inline in place of the primary selection (at its start when the selection spans lines, which
 // then shows nothing), underlined, with the primary caret at the composition's cursor; the other
 // selections show nothing until the commit. The commit (a TextInputEvent) is typed at every
-// selection as an undo step of its own. While composing, every key-down is consumed without
-// effect except Tab, Escape, Back, PageUp and PageDown, which bubble. textInputArea() is the
-// primary caret's row across the text box with the caret's x (inside the preedit). Blur, a press,
-// setSelections and any change to the document abandon the composition (the platform is told:
-// PlatformBackend::clearComposition); an empty composition ends it.
+// selection as an undo step of its own (also when it arrives in the event right after an empty
+// composition). While composing, every key-down is consumed without effect except Tab, Escape,
+// Back, PageUp and PageDown, which bubble. textInputArea() is the primary caret's row across the
+// text box with the caret's x (inside the preedit). Blur, a press, setSelections, setDocument,
+// setText and a document change touching the lines of the primary selection abandon the
+// composition (the platform is told: PlatformBackend::clearComposition); a change elsewhere (an
+// appended log line) only moves it. An empty composition ends it.
 //
 // Read-only (setReadOnly(true)): moving, selecting, copying and scrolling work; typing, cut,
 // paste, undo, redo, Backspace, Delete, Enter and Tab are refused and their keys bubble (so does
 // every letter key without Primary); edits by code still apply. acceptsTextInput() is false, so
 // phones show no keyboard.
+//
+// Public calls that edit (setText, appendText, cut, paste, undo, redo) hold a
+// Context::DispatchGuard, so a document handler may remove the editor during them.
 //
 // Logs and consoles: appendText adds text at the document's end without recording it, so the
 // undo history is kept (TextDocument's end-append rule); a caret at the end stays before the new
@@ -149,8 +155,8 @@ public:
     // ends and the layouts are dropped. Emits nothing.
     TextEdit& setDocument(std::shared_ptr<TextDocument> doc);
 
-    // Ends a composition when turned on. Takes effect for the platform's text input at the next
-    // focus change.
+    // Ends a composition when turned on. A focused editor starts or stops the platform's text
+    // input at once (acceptsTextInput).
     TextEdit& setReadOnly(bool on);
     bool readOnly() const;
     // The unit Tab inserts and indents by: '\t' (default), or `width` spaces (clamped to [1, 16],

@@ -157,6 +157,9 @@ struct TextEdit::Impl {
     // ---- IME composition (text_edit.cpp; drawn by text_edit_layout.cpp) ----
     std::string preedit;            // empty: not composing
     std::size_t preeditCursor = 0;  // the caret in it, a byte offset
+    // An empty TextEditingEvent ended a composition (imeEnded, set by that event), so a
+    // TextInputEvent in the next event is its commit (imeJustEnded, set for that event).
+    bool imeEnded = false, imeJustEnded = false;
     // The primary selection's start line as shown while composing, and its layout (built on use).
     std::string composeText;
     std::unique_ptr<detail::LineLayout> composeLine;
