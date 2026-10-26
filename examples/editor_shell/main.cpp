@@ -1,11 +1,11 @@
 // Editor shell: the Layer 2a editor chrome around a Layer 2c dock space, at the editor density
 // (themes::editorDark()).
 //
-// - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New,
-//   Open..., Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an UndoStack), View
-//   (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout and a radio group of four
-//   themes) and Window (a checkable item per panel: checked shows it, unchecked closes it; and
-//   Dock To... for the active panel: move into any window and click a dock target).
+// - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open...,
+//   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an
+//   UndoStack), View (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout and a radio
+//   group of four themes) and Window (a checkable item per panel: checked shows it, unchecked
+//   closes it; and Dock To... for the active panel: move into any window and click a dock target).
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
 //   sits in a narrow panel, so the commands that do not fit go to its overflow menu (the chevron
 //   at its end, also reached with the arrow keys).

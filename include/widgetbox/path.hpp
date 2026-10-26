@@ -81,12 +81,12 @@ bool pathsEqual(std::string_view a, std::string_view b, PathStyle style);
 // inside "C:\\Root", nor is "C:\\Root.\\x". Names compare ASCII case-insensitively, which
 // assumes case-insensitive directories (a directory made case-sensitive, as WSL can, is not
 // modelled). It is also false under Windows rules when a name past the root is a device
-// name (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-COM9, LPT0-LPT9 and COM or LPT with a superscript 1, 2 or 3; any case, any extension,
-// trailing spaces ignored), holds a ':' (an alternate data stream), or looks like an 8.3 short
-// name ('~' followed by a digit), since each can name something outside the root; and when
-// either path is in the device namespace ("\\\\.\\" or "\\\\?\\") or the NT namespace (a first
-// name "??" after a separator root, as in "\\??\\UNC\\srv"), or a UNC path lacks its server or
-// share. Symbolic links are not resolved: confine a directory you control.
+// name (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-COM9, LPT0-LPT9 and COM or LPT with a superscript
+// 1, 2 or 3; any case, any extension, trailing spaces ignored), holds a ':' (an alternate data
+// stream), or looks like an 8.3 short name ('~' followed by a digit), since each can name something
+// outside the root; and when either path is in the device namespace ("\\\\.\\" or "\\\\?\\") or the
+// NT namespace (a first name "??" after a separator root, as in "\\??\\UNC\\srv"), or a UNC path
+// lacks its server or share. Symbolic links are not resolved: confine a directory you control.
 bool isPathWithin(std::string_view root, std::string_view path, PathStyle style);
 
 // Whether the file name `name` matches `pattern`, where '*' matches any run of characters

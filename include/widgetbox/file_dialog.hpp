@@ -81,9 +81,9 @@ class FileListModel;
 // The name field: the table's selection (Single, or Multi in OpenMultiple mode) fills it with the
 // selected files' names (several: each quoted, separated by a space); in SelectFolder mode with
 // the selected folder's name. A quoted name writes a '"' inside it as '""' (OpenMultiple quotes a
-// single name too when it starts with '"'), and typed quoted names are read the same way. Names are typed into the field (letters typed while the table has
-// focus are ItemView's type-ahead over the Name column); Enter in it accepts as the default
-// button does.
+// single name too when it starts with '"'), and typed quoted names are read the same way. Names are
+// typed into the field (letters typed while the table has focus are ItemView's type-ahead over the
+// Name column); Enter in it accepts as the default button does.
 //
 // Accepting (acceptCurrent(), the default button, Enter in the name field):
 // - Open and OpenMultiple: the names in the name field (one name, or quoted names), each joined
@@ -149,6 +149,12 @@ public:
         resultReady.connect(std::move(fn));
         return *this;
     }
+    // Dialog's setters, returning this type for fluent chains.
+    FileDialog& setTitle(std::string t) { Dialog::setTitle(std::move(t)); return *this; }
+    FileDialog& setEscapeRejects(bool on) { Dialog::setEscapeRejects(on); return *this; }
+    FileDialog& setMovable(bool on) { Dialog::setMovable(on); return *this; }
+    FileDialog& setResizable(bool on) { Dialog::setResizable(on); return *this; }
+    FileDialog& setCardSize(std::optional<Size> size) { Dialog::setCardSize(size); return *this; }
     // Dialog::onFinished, returning this type.
     FileDialog& onFinished(std::function<void(int)> fn) {
         finished.connect(std::move(fn));
@@ -186,8 +192,8 @@ private:
     void syncButtons();
     void syncPlaces();
     void placeChosen();
-    // Fits the Name column (found by its title, wherever it was moved) to the table's width: the
-    // other visible columns keep the widths they want, Modified then Size giving way down to
+    // Fits the Name column (found by its modelColumn, wherever it was moved) to the table's width:
+    // the other visible columns keep the widths they want, Modified then Size giving way down to
     // kMinModified and kMinSize while Name is narrower than kMinName.
     void fitNameColumn();
     // Keeps the places pane at most kMaxPlacesFraction of the splitter's width.
@@ -268,7 +274,8 @@ private:
 // dialog cannot open (a hidden overlay, a window being torn down), it is removed on the next
 // update() and `done` gets accepted = false then; the returned pointer stays valid until that
 // update. When the first listing throws (FileSystem::listDirectory), the dialog is closed and
-// removed (deferred while dispatching) before the exception propagates, and `done` never runs. `fs` must not be null (std::invalid_argument).
+// removed (deferred while dispatching) before the exception propagates, and `done` never runs. `fs`
+// must not be null (std::invalid_argument).
 FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialogOptions options,
                            std::function<void(const FileDialogResult&)> done);
 

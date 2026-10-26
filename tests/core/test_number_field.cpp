@@ -839,3 +839,60 @@ TEST_CASE("the maximum is reachable when it is off the step grid") {
     f.nf.setValue(100);
     CHECK(f.nf.value() == 9);
 }
+
+TEST_CASE("step keys during a DragLabel scrub of the focused field are consumed and open no session") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    f.nf.focus();
+    f.ctx.update(0);
+    REQUIRE(f.nf.hasFocus());
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(8));
+    REQUIRE(f.nf.value() == 12);
+    REQUIRE(f.rec.begun == 1);
+    for (Key k : {Key::Up, Key::Down, Key::PageUp, Key::PageDown}) f.key(k);
+    CHECK(f.nf.value() == 12);
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended.empty());
+    CHECK(f.col.keys.empty());  // consumed
+    CHECK(f.nf.editing());
+    f.ptr(PointerAction::Move, f.labelAt(16));
+    CHECK(f.nf.value() == 14);
+    f.ptr(PointerAction::Up, f.labelAt(16));
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    // With the scrub over, Up steps again.
+    f.key(Key::Up);
+    CHECK(f.nf.value() == 15);
+    CHECK(f.rec.begun == 2);
+}
+
+TEST_CASE("a press on the field during its DragLabel scrub is ignored") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(8));
+    REQUIRE(f.nf.value() == 12);
+    // A touch press-drag-release (id 7) on the field.
+    f.ptr(PointerAction::Down, f.at(), {}, PointerType::Touch, 7);
+    f.ptr(PointerAction::Move, f.at(30), {}, PointerType::Touch, 7);
+    f.ptr(PointerAction::Up, f.at(30), {}, PointerType::Touch, 7);
+    CHECK(f.nf.value() == 12);
+    CHECK(f.rec.ended.empty());
+    CHECK(f.nf.editing());
+    CHECK_FALSE(f.nf.hasFocus());
+    // A pen press-drag-release (id 3) on the field.
+    f.ptr(PointerAction::Down, f.at(), {}, PointerType::Pen, 3);
+    f.ptr(PointerAction::Move, f.at(30), {}, PointerType::Pen, 3);
+    f.ptr(PointerAction::Up, f.at(30), {}, PointerType::Pen, 3);
+    CHECK(f.nf.value() == 12);
+    CHECK(f.rec.ended.empty());
+    CHECK_FALSE(f.nf.hasFocus());
+    // The label's mouse still scrubs and its release ends the one session.
+    f.ptr(PointerAction::Move, f.labelAt(16));
+    CHECK(f.nf.value() == 14);
+    f.ptr(PointerAction::Up, f.labelAt(16));
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK_FALSE(f.nf.editing());
+}

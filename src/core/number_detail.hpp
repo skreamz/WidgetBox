@@ -277,10 +277,10 @@ inline std::optional<double> parseDecimal(std::string_view s) {
 // digits are the exact decimal value of the double correctly rounded at d decimals, ties away
 // from zero (0.125 with 2 decimals is "0.13"; 1.005 is the double 1.00499999999999989..., so
 // "1" at 2 decimals), computed in integers from its mantissa and exponent. Trailing fraction
-// zeros, and then the point, are trimmed when trimZeros. Otherwise `m.mmmmme+N` with 6 significant digits from the same integer method (the
-// mantissa's trailing zeros trimmed when trimZeros: "1e+20"). -0, and a value that rounds to
-// zero, print "0". Callers keep values finite; NaN prints "nan" and the infinities "inf" and
-// "-inf".
+// zeros, and then the point, are trimmed when trimZeros. Otherwise `m.mmmmme+N` with 6 significant
+// digits from the same integer method (the mantissa's trailing zeros trimmed when trimZeros:
+// "1e+20"). -0, and a value that rounds to zero, print "0". Callers keep values finite; NaN prints
+// "nan" and the infinities "inf" and "-inf".
 inline std::string formatDecimal(double v, int maxDecimals, bool trimZeros = true) {
     if (std::isnan(v)) return "nan";
     if (std::isinf(v)) return v < 0 ? "-inf" : "inf";

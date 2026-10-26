@@ -77,6 +77,15 @@ void paintChecker(Painter& p, Rect r, const Style& s) {
     p.popClip();
 }
 
+// Sets a flag for its scope; a throwing handler cannot leave it set.
+struct ScopedFlag {
+    bool& flag;
+    explicit ScopedFlag(bool& f) : flag(f) { flag = true; }
+    ~ScopedFlag() { flag = false; }
+    ScopedFlag(const ScopedFlag&) = delete;
+    ScopedFlag& operator=(const ScopedFlag&) = delete;
+};
+
 // The text a NumberField shows for its value (no field of the picker is mixed).
 std::string shownText(const NumberField& nf) { return detail::formatDecimal(nf.value(), nf.decimals()); }
 bool hasEntry(const NumberField& nf) { return nf.text() != shownText(nf); }
@@ -231,7 +240,11 @@ private:
                 dragging_ = false;
                 picker_->endGesture(true);
             }
-            capturePointer(p);
+            // A typed hex or channel entry is committed first, as its own session, so its blur
+            // commit neither nests in the drag's session nor is dropped by it.
+            picker_->flushEntries();
+            // Handlers may have hidden, disabled or removed this control (the capture is gone).
+            if (removalPendingFor(*this) || !capturePointer(p)) return true;
             dragging_ = true;
             dragType_ = p.type;
             dragId_ = p.pointerId;
@@ -572,16 +585,30 @@ void ColorPicker::adopt(const State& s, const Widget* source) {
 }
 
 void ColorPicker::edit(const State& s, const Widget* source) {
+    flushEntries();  // a typed entry is its own session first (a no-op while flushing)
+    editNow(s, source);
+}
+
+void ColorPicker::editNow(const State& s, const Widget* source) {
     if (s.color == color_) {  // only the hue state moved (a grey's hue, black's saturation)
         adopt(s, source);
         return;
     }
     std::optional<Context::DispatchGuard> guard;  // handlers may remove the picker: it waits
     if (Context* c = context()) guard.emplace(*c);
+    const ScopedFlag oneShot{oneShot_};
     editBegun.emit();
     adopt(s, source);
     colorChanged.emit(color_);
+    oneShot_ = false;
     editEnded.emit(true);
+}
+
+bool ColorPicker::editing() const {
+    if (gesture_ || oneShot_) return true;
+    for (int i = 0; i < 5; ++i)
+        if (channelField(i).editing()) return true;
+    return false;
 }
 
 void ColorPicker::beginGesture() {
@@ -704,7 +731,7 @@ void ColorPicker::commitHex() {
         showHex();
         return;
     }
-    edit(s, nullptr);
+    editNow(s, nullptr);  // the hex is the entry being committed: nothing to flush first
 }
 
 NumberField& ColorPicker::channelField(int index) const {
@@ -712,6 +739,8 @@ NumberField& ColorPicker::channelField(int index) const {
 }
 
 void ColorPicker::flushEntries() {
+    if (flushing_) return;  // a handler of one of its sessions flushed again
+    const ScopedFlag flushing{flushing_};
     std::optional<Context::DispatchGuard> guard;  // handlers may remove the picker: it waits
     if (Context* c = context()) guard.emplace(*c);
     if (hex_->text() != hexShown_) commitHex();
@@ -725,8 +754,10 @@ void ColorPicker::flushEntries() {
         if (const std::optional<double> v = detail::evaluateExpression(nf.text())) nf.setValue(*v);
         clearEntry(nf);
         if (nf.value() == before) continue;
+        const ScopedFlag oneShot{oneShot_};
         editBegun.emit();
         channelChanged(i, nf.value());
+        oneShot_ = false;
         editEnded.emit(true);
     }
 }

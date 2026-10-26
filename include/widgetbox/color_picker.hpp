@@ -90,7 +90,9 @@ std::string formatHexColor(ColorF c, bool withAlpha);
 // - every session of a channel field (typing, scrubbing it or its DragLabel, Up/Down),
 //   forwarded as the picker's;
 // - a click on the old preview or a swatch that changes the colour.
-// setColor and the other setters emit nothing. Switching the mode is not an edit.
+// A hex or channel entry still typed when a drag in the area or a strip, an arrow key on them or
+// a click on the old preview starts is committed first, as its own session, so sessions never
+// nest. setColor and the other setters emit nothing. Switching the mode is not an edit.
 //
 // An eyedropper is out of scope (no platform call reads the screen).
 class ColorPicker : public Widget {
@@ -119,6 +121,9 @@ public:
     // The picker's hue in degrees, in [0, 360) (the hue strip's right end and the H field's
     // maximum are just below 360), kept while the colour is grey.
     float hue() const { return hsv_.h; }
+    // Whether a session is open (editBegun emitted, editEnded not yet): a drag in the area or a
+    // strip, a channel field's session, or a one-shot edit while its signals run.
+    bool editing() const;
     // Where the area and the strips are, in window layout units, as last arranged (an empty rect
     // for the hidden alpha strip): for tests and hosts' overlays.
     Rect areaRect() const;
@@ -185,9 +190,11 @@ private:
     ColorF base() const;
     // Takes s and updates every control but `source`.
     void adopt(const State& s, const Widget* source);
-    // A one-shot session (a key, the hex, a swatch, the old preview): editBegun, colorChanged,
-    // editEnded(true), or nothing when the colour does not change.
+    // A one-shot session (a key, a swatch, the old preview): flushEntries, then editNow.
     void edit(const State& s, const Widget* source);
+    // The one-shot session itself (the hex's commit): editBegun, colorChanged, editEnded(true),
+    // or nothing when the colour does not change.
+    void editNow(const State& s, const Widget* source);
     // The area's and strips' press-drag sessions.
     void beginGesture();
     void gestureTo(const State& s);
@@ -200,7 +207,9 @@ private:
     void showHex();
     void commitHex();
     // Commits every typed hex or channel entry, focused or not, as the field's Enter or blur
-    // would (ColorButton's commit, and a re-open before a close's blur commits ran).
+    // would (ColorButton's commit, a re-open before a close's blur commits ran, and before an
+    // area or strip drag or a one-shot edit starts, so no session nests in another). A no-op
+    // while already flushing.
     void flushEntries();
     // Drops every typed hex or channel entry (ColorButton's cancel), so no blur commits it later.
     void discardEntries();
@@ -220,6 +229,8 @@ private:
     std::vector<ColorF> swatches_;
 
     bool gesture_ = false;
+    bool oneShot_ = false;   // a one-shot edit's signals are running
+    bool flushing_ = false;  // flushEntries is running (edit() does not flush again)
     State gestureStart_{};
     std::string hexShown_;          // what the picker last put in the hex field
     bool hexCommitOwed_ = false;    // a blur's commit, from afterLayout()
@@ -292,6 +303,9 @@ public:
     bool isOpen() const;
     // The popup's picker, or null until the first open (and after its popup was removed).
     ColorPicker* picker() const { return picker_; }
+    // Whether the popup's session is open: from its first change (editBegun) until it ends
+    // (editEnded, which may come one afterLayout() round after the popup closed).
+    bool editing() const { return session_ && changed_; }
 
     // Connects fn to editBegun.
     ColorButton& onEditBegun(std::function<void()> fn) {

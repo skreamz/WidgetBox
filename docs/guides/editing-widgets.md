@@ -18,13 +18,15 @@ The theme parts of every widget here are in the [theming guide](theming.md), sec
 
 ## 1. Edit sessions
 
-Every value widget reports one gesture as one session:
+`NumberField` (and a `DragLabel` scrubbing it), `ColorPicker` and `ColorButton` report one gesture as one session:
 
 1. `editBegun`;
 2. any number of value signals (`valueChanged`, `colorChanged`);
 3. `editEnded(bool committed)`.
 
-A scrub, a typed entry, a colour drag and a ColorButton's popup are each one session, so a host makes one undo entry per session. Escape cancels a session: the widget restores the value it had at `editBegun`, emits the value signal with it, and ends with `editEnded(false)`.
+A scrub, a typed entry, a colour drag and a ColorButton's popup are each one session, so a host makes one undo entry per session. Sessions never nest: a hex or channel entry still typed when a colour drag starts is committed first, as its own session, and the step keys do nothing while a field is being scrubbed. `editing()` on each of the three is true while a session is open.
+
+`ComboBox` has no sessions. It reports `committed(text)` (after `itemChosen(index)` when a row was chosen), which is a one-shot edit: one undo entry. Escape cancels a session: the widget restores the value it had at `editBegun`, emits the value signal with it, and ends with `editEnded(false)`.
 
 Every signal is emitted after the widget's state is updated. If a handler throws, the exception propagates and the session stays open. The next release, Escape or blur ends it, once.
 
@@ -89,7 +91,7 @@ rotation.setRange(-360, 360).setDragSpeed(1);
 grid.add<wb::DragLabel>("Rotation", &rotation);
 ```
 
-The label's session starts only once its drag passes the threshold, so a click emits nothing and only focuses the target. Escape during its scrub ends the session uncommitted.
+The label's session starts only once its drag passes the threshold, so a click emits nothing and only focuses the target. Escape during its scrub ends the session uncommitted. While the label scrubs, it owns the field: a press on the field is ignored, and Up, Down, PageUp and PageDown are consumed and do nothing.
 
 `beginScrub()`, `scrubBy(dx, mods)` and `endScrub(commit)` are public, so a host can scrub a field from handles of its own.
 
@@ -281,7 +283,7 @@ It suits tests, asset packs and virtual file systems. The editor shell's smoke r
 - It lists with `SDL_EnumerateDirectory` and `SDL_GetPathInfo`, synchronously on the UI thread. A host that wants a worker wraps it.
 - Its places are Home, Desktop, Documents and Downloads, then the roots (`/`, or the drives C: to Z: on Windows).
 - `formatTime` shows local time.
-- On phones it lists the app's own storage.
+- On phones `places()` holds only what SDL answers, which is often just `/` (Android reports none of the user folders), and an app generally cannot list `/`. Pass `FileDialogOptions::startDirectory`. A place for the app's own storage is a Layer 4 item, with the system pickers.
 
 ### showSystemPicker
 

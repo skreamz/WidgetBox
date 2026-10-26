@@ -1,6 +1,7 @@
 // Colours: HSV and hex helpers, ColorPicker (area, strips, fields, hex, previews) and ColorButton.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -87,6 +88,16 @@ struct Rec {
             .onEditEnded([this](bool c) { ended.push_back(c); });
     }
     bool silent() const { return begun == 0 && colors.empty() && ended.empty(); }
+};
+
+// The order of a picker's session signals: B (begun), C (changed), E or e (ended committed or not).
+struct Log {
+    std::string s;
+    void attach(ColorPicker& p) {
+        p.onEditBegun([this] { s += 'B'; })
+            .onColorChanged([this](ColorF) { s += 'C'; })
+            .onEditEnded([this](bool c) { s += c ? 'E' : 'e'; });
+    }
 };
 
 struct Base {
@@ -928,4 +939,130 @@ TEST_CASE("the hue stays below 360") {
     f.enter(*fields(f.picker)[0], "400");
     CHECK(f.picker.hue() < 360);
     CHECK(fields(f.picker)[0]->maximum() < 360);
+}
+
+TEST_CASE("a typed channel entry is committed before an area drag starts") {
+    PickerFixture f;
+    f.picker.setColor({0, 0, 0, 1});
+    f.ctx.update(0);
+    Log log;
+    log.attach(f.picker);
+    wb::NumberField& r = *fields(f.picker)[0];
+    r.focus();
+    f.ctx.update(0);
+    r.selectAll();
+    f.type("200");  // no Enter
+    const wb::Rect a = f.picker.areaRect();
+    f.ptr(PointerAction::Down, {a.x + a.w * 0.5f, a.y + a.h * 0.5f});
+    // The entry was its own session (hue 0); the drag's then began, and the colour is the
+    // pointer's from the press on (the entry does not land under the pointer mid-drag).
+    CHECK(log.s.starts_with("BCEBC"));
+    CHECK(near(f.picker.color(), {0.5f, 0.25f, 0.25f, 1}, 0.01f));
+    f.ptr(PointerAction::Move, {a.x + a.w * 0.6f, a.y + a.h * 0.5f});
+    const ColorF reached = f.picker.color();
+    CHECK(near(reached, {0.5f, 0.2f, 0.2f, 1}, 0.01f));
+    f.ptr(PointerAction::Up, {a.x + a.w * 0.6f, a.y + a.h * 0.5f});
+    f.ctx.update(0);
+    CHECK(f.picker.color() == reached);
+    CHECK(log.s.rfind('B') == 3);  // no session nested in the drag
+    CHECK(log.s.find('E', 4) == log.s.size() - 1);
+    CHECK(log.s.back() == 'E');
+    CHECK_FALSE(f.picker.editing());
+}
+
+TEST_CASE("a typed hex entry is committed before an area drag starts") {
+    PickerFixture f;
+    f.picker.setColor({0, 0, 0, 1});
+    f.ctx.update(0);
+    Log log;
+    log.attach(f.picker);
+    wb::TextField* hex = hexField(f.picker);
+    REQUIRE(hex);
+    hex->focus();
+    f.ctx.update(0);
+    hex->selectAll();
+    f.type("#00FF00");  // no Enter
+    const wb::Rect a = f.picker.areaRect();
+    f.ptr(PointerAction::Down, {a.x + a.w * 0.5f, a.y + a.h * 0.5f});
+    CHECK(log.s.starts_with("BCEBC"));
+    CHECK(f.picker.hue() == doctest::Approx(120));  // the hex applied, not dropped
+    CHECK(near(f.picker.color(), {0.25f, 0.5f, 0.25f, 1}, 0.01f));
+    f.ptr(PointerAction::Up, {a.x + a.w * 0.5f, a.y + a.h * 0.5f});
+    f.ctx.update(0);
+    CHECK(log.s.rfind('B') == 3);
+    CHECK(log.s.find('E', 4) == log.s.size() - 1);
+    CHECK(near(f.picker.color(), {0.25f, 0.5f, 0.25f, 1}, 0.01f));
+}
+
+TEST_CASE("a typed channel entry is committed before a click on the old preview restores the original") {
+    PickerFixture f;
+    f.picker.setOriginal({0, 0, 1, 1});
+    f.picker.setColor({0, 0, 0, 1});
+    f.ctx.update(0);
+    Log log;
+    log.attach(f.picker);
+    wb::NumberField& r = *fields(f.picker)[0];
+    r.focus();
+    f.ctx.update(0);
+    r.selectAll();
+    f.type("200");  // no Enter
+    f.click(byLabel(f.picker, "Original")->bounds().center());
+    f.ctx.update(0);
+    CHECK(log.s == "BCEBCE");
+    CHECK(f.picker.color() == ColorF{0, 0, 1, 1});
+    CHECK(r.text() == "0");
+}
+
+TEST_CASE("ColorPicker editing is true while a session is open") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    f.ctx.update(0);
+    CHECK_FALSE(f.picker.editing());
+    std::vector<bool> inBegun, inChanged;
+    f.picker.onEditBegun([&] { inBegun.push_back(f.picker.editing()); })
+        .onColorChanged([&](ColorF) { inChanged.push_back(f.picker.editing()); });
+    // An area drag.
+    const wb::Rect a = f.picker.areaRect();
+    f.ptr(PointerAction::Down, {a.x + 10, a.y + 10});
+    CHECK(f.picker.editing());
+    f.ptr(PointerAction::Up, {a.x + 10, a.y + 10});
+    CHECK_FALSE(f.picker.editing());
+    // A one-shot edit (an arrow key on the area).
+    byType(f.picker, "ColorArea")->focus();
+    f.ctx.update(0);
+    f.key(Key::Left);
+    CHECK_FALSE(f.picker.editing());
+    // A channel field's scrub through its DragLabel.
+    wb::DragLabel& label = *all<wb::DragLabel>(f.picker)[1];
+    const wb::Vec2 c = label.bounds().center();
+    f.ptr(PointerAction::Down, c);
+    f.ptr(PointerAction::Move, {c.x + 20, c.y});
+    CHECK(f.picker.editing());
+    f.ptr(PointerAction::Up, {c.x + 20, c.y});
+    CHECK_FALSE(f.picker.editing());
+    REQUIRE(inBegun.size() == 3);
+    CHECK(inBegun == std::vector<bool>{true, true, true});
+    CHECK(std::ranges::all_of(inChanged, [](bool b) { return b; }));
+}
+
+TEST_CASE("ColorButton editing is true from the first change until the session ends") {
+    ButtonFixture f;
+    CHECK_FALSE(f.cb.editing());
+    f.openByClick();
+    CHECK_FALSE(f.cb.editing());  // no change yet
+    f.changeHue();
+    CHECK(f.cb.editing());  // the picker's sub-session ended, the button's goes on
+    CHECK_FALSE(f.cb.picker()->editing());
+    f.key(Key::Escape);
+    CHECK_FALSE(f.cb.editing());
+    // Committed by a press outside.
+    f.openByClick();
+    f.changeHue(0.25f);
+    CHECK(f.cb.editing());
+    f.click(f.other.bounds().center());
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK_FALSE(f.cb.editing());
+    CHECK(f.rec.ended == std::vector<bool>{false, true});
 }

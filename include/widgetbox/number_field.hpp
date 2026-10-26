@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -27,9 +28,9 @@ namespace wb {
 // to +-2^53. setStep(s) (default 0: none) snaps values to minimum + k * s when the minimum is
 // finite, else to k * s. A value at or past a bound becomes that bound (so a maximum off the
 // step grid is reachable; for an integer field the nearest integer inside it); any other value
-// is rounded, then snapped, then clamped. setDecimals(n) (default 3, clamped to [0, 9]; 0 for an integer field)
-// is how many decimals the text shows, trailing zeros trimmed (values of 1e15 and more show as
-// m.mmmmme+N). setValue, setRange, setStep, setInteger and setDecimals emit nothing.
+// is rounded, then snapped, then clamped. setDecimals(n) (default 3, clamped to [0, 9]; 0 for an
+// integer field) is how many decimals the text shows, trailing zeros trimmed (values of 1e15 and
+// more show as m.mmmmme+N). setValue, setRange, setStep, setInteger and setDecimals emit nothing.
 //
 // Text: the formatted value, and a prefix (setPrefix, e.g. "X") drawn inside the field on the
 // left in the part "prefix" (built-in: textMuted, 6 to its right), in room the text box leaves
@@ -49,7 +50,8 @@ namespace wb {
 //   editEnded(false); consumed), pointer release on the field, blur (from afterLayout()), new
 //   session or scrub (each committed).
 // While a press (the field's own, or a DragLabel's) scrubs or may scrub, it owns the gesture:
-// another pointer's Down is ignored and does not replace it.
+// another pointer's Down is ignored and does not replace it (during a scrub driven from elsewhere
+// that includes a press on the field itself).
 //
 // Scrubbing (while the field is not focused):
 // - A mouse or pen press does not focus it (focusOnPress() is false) and the cursor is ResizeH.
@@ -86,7 +88,8 @@ namespace wb {
 //   otherwise it bubbles (a dialog closes).
 // - Up and Down step by step() (1 without a step), PageUp and PageDown by ten of those, from
 //   value() (a typed entry is discarded, mixed is cleared); each press that changes the value
-//   is its own session. They are consumed. While an IME composition runs, every key belongs to
+//   is its own session. They are consumed; during a scrub (its DragLabel's or a host's) they do
+//   nothing. While an IME composition runs, every key belongs to
 //   it. The wheel is not used (it scrolls the inspector).
 // - setValue while an entry differs from the formatted value updates value() and keeps the
 //   entry text; the commit compares against the new value. setText evaluates its text and, on
@@ -134,9 +137,17 @@ public:
     void endScrub(bool commit);
 
     // Evaluates text; on success applies it as setValue, otherwise ignores it. Emits nothing.
+    // It hides TextField::setText, which is not virtual: call it through a NumberField (a call
+    // through a TextField& sets the text unevaluated, as a typed entry).
     NumberField& setText(std::string text);
     // Shown while the text is empty and the field is not mixed (mixed shows the dash).
     NumberField& setPlaceholder(std::string text);
+    // TextField's selection helpers, returning this type for fluent chains.
+    NumberField& setSelection(std::size_t anchor, std::size_t caret) {
+        TextField::setSelection(anchor, caret);
+        return *this;
+    }
+    NumberField& selectAll() { TextField::selectAll(); return *this; }
     // Widget::setTooltip, returning this type for fluent chains.
     NumberField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     // Connects fn to TextField::changed.
@@ -269,6 +280,10 @@ public:
 
     DragLabel& setTarget(NumberField* target);
     NumberField* target() const { return target_; }
+    // Label's setters, returning this type for fluent chains.
+    DragLabel& setText(std::string t) { Label::setText(std::move(t)); return *this; }
+    DragLabel& setWrap(bool on) { Label::setWrap(on); return *this; }
+    DragLabel& setElide(bool on) { Label::setElide(on); return *this; }
     // Widget::setTooltip, returning this type for fluent chains.
     DragLabel& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
 

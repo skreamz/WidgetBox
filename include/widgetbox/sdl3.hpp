@@ -584,7 +584,9 @@ private:
 //     "X:\\" SDL_GetPathInfo answers (A and B are skipped, so no floppy drive is probed).
 //   - formatTime(): local time through SDL_TimeToDateTime, "YYYY-MM-DD HH:MM"; the base class's
 //     UTC text when SDL cannot convert it.
-// On phones it lists the app's own storage; WidgetBox-drawn file dialogs remain
+// On phones places() holds only what SDL answers, often just "/" (Android reports none of the
+// user folders), which an app generally cannot list: pass FileDialogOptions::startDirectory. A
+// place for the app's own storage is a Layer 4 item; WidgetBox-drawn file dialogs remain
 // desktop-targeted. No SDL subsystem needs to be initialized. UI thread only.
 class FileSystem final : public wb::FileSystem {
 public:

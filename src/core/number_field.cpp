@@ -306,6 +306,8 @@ bool NumberField::handleEvent(const Event& e) {
         // The first pointer owns the press: another pointer's Down neither replaces it nor
         // reaches the text field.
         if (press_) return p->action == PointerAction::Down && p->type != PointerType::Touch;
+        // A scrub another driver opened (a DragLabel, a host) owns the gesture too.
+        if (scrubbing_ && p->action == PointerAction::Down) return p->type != PointerType::Touch;
         if (p->action == PointerAction::Down && p->button == 0 && !hasFocus()) {
             press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
             return p->type != PointerType::Touch;  // a touch Down is never consumed
@@ -334,6 +336,7 @@ bool NumberField::handleKey(const KeyEvent& k) {
     case Key::Down:
     case Key::PageUp:
     case Key::PageDown: {
+        if (scrubbing_) return true;  // a DragLabel's (or a host's) scrub owns the value
         const double unit = step_ > 0 ? step_ : 1.0;
         const double sign = k.key == Key::Up || k.key == Key::PageUp ? 1.0 : -1.0;
         const double pages = k.key == Key::PageUp || k.key == Key::PageDown ? 10.0 : 1.0;

@@ -848,7 +848,7 @@ void FileDialog::fitNameColumn() {
             if (const auto p = alive.lock()) (*p)->fitting_ = false;
         }
     } reset{alive};
-    // columnResized handlers are user code: the indices are looked up again by title after each.
+    // columnResized handlers are user code: each width looks its column up again by modelColumn.
     auto setWidth = [&](std::size_t modelColumn, float width) {
         if (!alive.lock()) return;
         for (std::size_t i = 0; i < table_->columnCount(); ++i)
