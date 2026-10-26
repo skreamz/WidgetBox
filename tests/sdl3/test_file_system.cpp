@@ -2,6 +2,7 @@
 // removed at the end through SDL. Nothing is written to the user's own folders.
 #include <doctest/doctest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -25,7 +26,8 @@ struct OffscreenVideo {
 };
 
 // Removes `path` and everything under it through SDL (SDL_RemovePath is not recursive): the
-// children first, then the folder.
+// children first, then the folder. SDL_GetPathInfo follows symbolic links, so this would recurse
+// through one; the tests create none.
 void removeTree(const std::string& path) {
   SDL_PathInfo info;
   if (!SDL_GetPathInfo(path.c_str(), &info)) return;
@@ -51,8 +53,12 @@ public:
     REQUIRE(base != nullptr);
     std::string b = base;
     if (!b.empty() && b.back() == '/') b.pop_back();
-    path_ = b + "/wb_fs_test_" + std::to_string(SDL_GetTicksNS());
-    removeTree(path_);
+    // Wall-clock and monotonic nanoseconds: unique across parallel test processes.
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    path_ = b + "/wb_fs_test_" + std::to_string(now) + "_" + std::to_string(SDL_GetTicksNS());
+    SDL_PathInfo existing;
+    REQUIRE_FALSE(SDL_GetPathInfo(path_.c_str(), &existing));
     REQUIRE(SDL_CreateDirectory(path_.c_str()));
   }
   ~TempFolder() { removeTree(path_); }
@@ -89,6 +95,17 @@ std::int64_t floorSeconds(SDL_Time ns) {
   return s;
 }
 
+// "YYYY-MM-DD HH:MM": digits with '-', ' ' and ':' in their places.
+bool hasTimeShape(const std::string& text) {
+  if (text.size() != 16) return false;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    const bool ok = i == 4 || i == 7 ? c == '-' : i == 10 ? c == ' ' : i == 13 ? c == ':' : c >= '0' && c <= '9';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 TEST_CASE("the SDL file system lists files and folders with sizes and times") {
@@ -117,7 +134,19 @@ TEST_CASE("the SDL file system lists files and folders with sizes and times") {
   const auto* dot = findEntry(listing, ".dot");
   REQUIRE(dot != nullptr);
   CHECK(dot->hidden);
-  CHECK_FALSE(fs.formatTime(*file->modified).empty());
+  CHECK(hasTimeShape(fs.formatTime(*file->modified)));
+}
+
+TEST_CASE("the SDL formatTime writes local time and falls back to UTC out of range") {
+  sdl3::FileSystem fs;
+  CHECK(hasTimeShape(fs.formatTime(0)));
+  CHECK(hasTimeShape(fs.formatTime(1700000000)));
+  const std::int64_t extremes[] = {INT64_MAX, INT64_MIN};
+  for (const std::int64_t t : extremes) {
+    const std::string text = fs.formatTime(t);
+    CHECK_FALSE(text.empty());
+    CHECK(text == fs.wb::FileSystem::formatTime(t));
+  }
 }
 
 TEST_CASE("stat answers a file, a folder and a missing path") {

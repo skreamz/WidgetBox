@@ -1,6 +1,8 @@
 // The FileSystem interface's defaults and MemoryFileSystem (widgetbox/file_system.hpp).
 #include <doctest/doctest.h>
 
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -131,8 +133,72 @@ TEST_CASE("makeDirectory creates a folder and refuses an existing file") {
     CHECK(made->kind == wb::FileKind::Directory);
     CHECK_FALSE(fs.makeDirectory("/doc.txt"));
     CHECK(fs.stat("/doc.txt")->kind == wb::FileKind::File);
-    CHECK_FALSE(fs.makeDirectory("/missing/child"));
     CHECK(fs.makeDirectory("/new"));  // an existing folder is fine
+}
+
+TEST_CASE("makeDirectory creates missing parents and refuses a file on the way") {
+    wb::MemoryFileSystem fs;
+    fs.addFile("/doc.txt");
+    CHECK(fs.makeDirectory("/missing/child"));
+    REQUIRE(fs.stat("/missing").has_value());
+    CHECK(fs.stat("/missing")->kind == wb::FileKind::Directory);
+    CHECK(fs.stat("/missing/child")->kind == wb::FileKind::Directory);
+    CHECK_FALSE(fs.makeDirectory("/doc.txt/sub"));
+    CHECK(fs.stat("/doc.txt")->kind == wb::FileKind::File);
+    CHECK_FALSE(fs.stat("/doc.txt/sub").has_value());
+    CHECK_FALSE(fs.makeDirectory("relative"));
+}
+
+TEST_CASE("addFile over an existing folder changes nothing") {
+    wb::MemoryFileSystem fs;
+    fs.addFile("/dir/inner.txt", 7);
+    fs.addFile("/dir", 99).addFile("/dir/other.txt");
+    const auto dir = fs.stat("/dir");
+    REQUIRE(dir.has_value());
+    CHECK(dir->kind == wb::FileKind::Directory);
+    CHECK(fs.stat("/dir/inner.txt").has_value());
+    CHECK(fs.stat("/dir/other.txt").has_value());
+}
+
+TEST_CASE("setListError keys are normalised paths") {
+    wb::MemoryFileSystem fs;
+    fs.addDirectory("/a/locked");
+    fs.setListError("/a/../a/locked/", "Denied");
+    CHECK(listNow(fs, "/a/locked").error == "Denied");
+    CHECK(listNow(fs, "/a/./locked").error == "Denied");
+    fs.setListError("/a/locked/.", "");
+    CHECK(listNow(fs, "/a/locked").ok);
+}
+
+TEST_CASE("remove takes a nested file and keeps its siblings") {
+    wb::MemoryFileSystem fs;
+    fs.addFile("/a/b/c.txt").addFile("/a/b/d.txt");
+    CHECK(fs.remove("/a/b/c.txt"));
+    CHECK_FALSE(fs.stat("/a/b/c.txt").has_value());
+    CHECK(fs.stat("/a/b/d.txt").has_value());
+    CHECK_FALSE(fs.remove("/a/b/c.txt"));
+    CHECK_FALSE(fs.remove("/a/b/d.txt/x"));
+}
+
+TEST_CASE("a deferred answer still arrives after the MemoryFileSystem is destroyed") {
+    wb::Context ctx;
+    int calls = 0;
+    std::optional<wb::DirectoryListing> got;
+    {
+        auto fs = std::make_unique<wb::MemoryFileSystem>();
+        fs->addFile("/x/y.txt").setDeferred(&ctx);
+        fs->listDirectory("/x", [&](wb::DirectoryListing l) {
+            ++calls;
+            got = std::move(l);
+        });
+    }
+    CHECK(calls == 0);
+    ctx.update(0);
+    CHECK(calls == 1);
+    REQUIRE(got.has_value());
+    CHECK(got->ok);
+    REQUIRE(got->entries.size() == 1);
+    CHECK(got->entries[0].name == "y.txt");
 }
 
 TEST_CASE("formatTime writes UTC by integer arithmetic") {
@@ -142,6 +208,8 @@ TEST_CASE("formatTime writes UTC by integer arithmetic") {
     CHECK(fs.formatTime(-86400) == "1969-12-31 00:00");
     CHECK(fs.formatTime(-1) == "1969-12-31 23:59");
     CHECK(fs.formatTime(1700000000) == "2023-11-14 22:13");
+    CHECK_FALSE(fs.formatTime(INT64_MAX).empty());  // no overflow at the extremes (UBSan-clean)
+    CHECK_FALSE(fs.formatTime(INT64_MIN).empty());
     wb::MemoryFileSystem memory;
     CHECK(memory.formatTime(0) == "1970-01-01 00:00");
 }

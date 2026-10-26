@@ -84,15 +84,17 @@ public:
     virtual PathStyle pathStyle() const { return PathStyle::Posix; }
     // Labelled locations (home, desktop, documents, downloads, then the roots). Default: none.
     virtual std::vector<FilePlace> places() { return {}; }
-    // What is at `path` (FileInfo::name is its last name), or nullopt when nothing is there or it
-    // cannot be read.
+    // What is at `path` (FileInfo::name is its last name; a root such as "/" or "C:\\" has an
+    // empty name), or nullopt when nothing is there or it cannot be read.
     virtual std::optional<FileInfo> stat(std::string_view path) = 0;
     // Lists the folder at `path`. Calls `done` exactly once, on the UI thread, either before it
     // returns or later (a host lists on a worker and answers through Context::post); callers
     // handle both. A folder that cannot be listed answers ok = false with a message.
     virtual void listDirectory(std::string_view path, std::function<void(DirectoryListing)> done) = 0;
-    // Creates the folder at `path`; true when it exists as a folder afterwards. Default: false
-    // (the file system cannot create folders).
+    // Creates the folder at `path` and any missing parent folders. True when `path` is a folder
+    // afterwards (also when it already was one); false when `path` or one of its parents is an
+    // existing file, or the folder cannot be created. Default: false (the file system cannot
+    // create folders).
     virtual bool makeDirectory(std::string_view path) {
         (void)path;
         return false;
@@ -123,7 +125,8 @@ public:
     // Adds a folder, creating its missing parents. An existing file at the path, or at a parent,
     // is replaced by a folder.
     MemoryFileSystem& addDirectory(std::string_view path);
-    // Adds (or replaces) a file, creating its missing parent folders.
+    // Adds (or replaces) a file, creating its missing parent folders. When a folder is already at
+    // `path` nothing changes (the folder and its contents are kept).
     MemoryFileSystem& addFile(std::string_view path, std::uint64_t size = 0,
                               std::optional<std::int64_t> modified = std::nullopt);
     // Removes a file, or a folder with everything under it. False when nothing is there, and
@@ -133,7 +136,10 @@ public:
     MemoryFileSystem& setListError(std::string_view path, std::string message);
     // With a Context, every listing answers through ctx->post (on a later Context::update), so
     // the asynchronous path is exercised without threads; with null, listings answer before
-    // listDirectory returns (the default). The Context must outlive the pending listings.
+    // listDirectory returns (the default). A pending answer holds no reference to this file
+    // system: it is still delivered after the MemoryFileSystem is destroyed. The Context must
+    // outlive the pending listings (a destroyed Context drops them, and `done` never runs) and
+    // every later listDirectory call while it is set.
     MemoryFileSystem& setDeferred(Context* ctx);
     MemoryFileSystem& setPlaces(std::vector<FilePlace> places);
     // How many times listDirectory has been called.
@@ -143,8 +149,8 @@ public:
     std::optional<FileInfo> stat(std::string_view path) override;
     // A missing folder, or a file, fails with "No such folder: <path>" (the path as given).
     void listDirectory(std::string_view path, std::function<void(DirectoryListing)> done) override;
-    // Creates a folder whose parent folder exists; true also when it already is a folder; false
-    // when a file is there or the parent is missing.
+    // As FileSystem::makeDirectory: missing parents are created; nothing is created when the
+    // path or a parent is a file.
     bool makeDirectory(std::string_view path) override;
 
 private:

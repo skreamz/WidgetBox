@@ -610,6 +610,7 @@ std::shared_ptr<wb::FileSystem> App::fileSystem() {
   if (!impl_->fileSystem) impl_->fileSystem = std::make_shared<sdl3::FileSystem>();
   return impl_->fileSystem;
 }
+
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
 std::uint64_t App::frameCount() const { return impl_->frames; }
 

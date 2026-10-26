@@ -49,7 +49,8 @@ std::optional<std::string> absolute(std::string_view path) {
 std::string FileSystem::formatTime(std::int64_t unixSeconds) const {
     // Days since 1970-01-01 to a civil date (Howard Hinnant's days_from_civil inverse).
     const std::int64_t days = floorDiv(unixSeconds, 86400);
-    const std::int64_t secondsOfDay = unixSeconds - days * 86400;
+    std::int64_t secondsOfDay = unixSeconds % 86400;  // not unixSeconds - days * 86400: overflows at INT64_MIN
+    if (secondsOfDay < 0) secondsOfDay += 86400;
     const std::int64_t z = days + 719468;
     const std::int64_t era = floorDiv(z, 146097);
     const std::int64_t doe = z - era * 146097;                                   // [0, 146096]
@@ -120,6 +121,7 @@ MemoryFileSystem& MemoryFileSystem::addFile(std::string_view path, std::uint64_t
                                             std::optional<std::int64_t> modified) {
     const auto normalized = absolute(path);
     if (!normalized || *normalized == "/") return *this;
+    if (const Node* existing = find(*normalized); existing && existing->kind == FileKind::Directory) return *this;
     Node* parent = ensureDirectory(parentPath(*normalized, PathStyle::Posix));
     auto node = std::make_unique<Node>();
     node->kind = FileKind::File;
@@ -206,13 +208,15 @@ void MemoryFileSystem::listDirectory(std::string_view path, std::function<void(D
 bool MemoryFileSystem::makeDirectory(std::string_view path) {
     const auto normalized = absolute(path);
     if (!normalized) return false;
-    if (*normalized == "/") return true;
-    Node* parent = find(parentPath(*normalized, PathStyle::Posix));
-    if (!parent || parent->kind != FileKind::Directory) return false;
-    const std::string_view name = fileName(*normalized, PathStyle::Posix);
-    const auto it = parent->children.find(name);
-    if (it != parent->children.end()) return it->second->kind == FileKind::Directory;
-    parent->children.emplace(std::string(name), std::make_unique<Node>());
+    // Refuse before creating anything: a file at the path or at any parent.
+    const Node* node = root_.get();
+    for (std::string_view name : splitNames(*normalized)) {
+        const auto it = node->children.find(name);
+        if (it == node->children.end()) break;
+        node = it->second.get();
+        if (node->kind != FileKind::Directory) return false;
+    }
+    ensureDirectory(*normalized);
     return true;
 }
 
