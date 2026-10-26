@@ -155,6 +155,7 @@ struct App::Impl {
   // Window, so their backRequested is connected at the start of the next frame.
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
+  std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
   // Device loss (see sdl3.hpp): the policy, the failure count seen by the last step, and when
   // the pending re-creation attempt is due (nowSeconds()), which caps the loop's wait.
   detail::DeviceLossPolicy deviceLoss;
@@ -604,6 +605,11 @@ bool App::unloadTheme(ThemeFile& file) {
 }
 
 sdl3::Platform& App::platform() { return *impl_->platform; }
+
+std::shared_ptr<wb::FileSystem> App::fileSystem() {
+  if (!impl_->fileSystem) impl_->fileSystem = std::make_shared<sdl3::FileSystem>();
+  return impl_->fileSystem;
+}
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
 std::uint64_t App::frameCount() const { return impl_->frames; }
 

@@ -13,6 +13,7 @@
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/event.hpp"
+#include "widgetbox/file_system.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/grid_view.hpp"
