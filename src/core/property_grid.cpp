@@ -649,7 +649,20 @@ bool PropertyGrid::flushOwedCommits(const PropertyEditorContext* except) {
 void PropertyGrid::endEditAtTeardown(PropertyEditorContext& c) {
     c.open_ = false;
     if (openEdit_ == &c) openEdit_ = nullptr;
-    if (removedByHook_ || inTeardownHook_) return;  // removed from this edit's own hooks
+    if (inTeardownHook_) return;
+    if (removedByHook_) {
+        // Removed from this edit's own hooks: no further hook runs, but the values set stay and
+        // are one undo entry.
+        if (std::exchange(c.setRan_, false)) {
+            const HistoryQuiet quiet(*this);
+            try {
+                pushValueUndo(c.edit_, c.desc_, std::move(c.before_), std::move(c.after_));
+            } catch (...) {
+                // Teardown cannot report it.
+            }
+        }
+        return;
+    }
     // The grid is dying: rows and headers may already be destroyed, so the hook finds none.
     rows_.clear();
     categories_.clear();

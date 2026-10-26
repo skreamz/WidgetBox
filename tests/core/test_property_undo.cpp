@@ -3,6 +3,7 @@
 // and the lifetimes of the grid and the stack.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <any>
 #include <cstddef>
 #include <functional>
@@ -15,7 +16,9 @@
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/color_picker.hpp"
 #include "widgetbox/number_field.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/undo.hpp"
@@ -53,6 +56,11 @@ struct Fixture {
     std::vector<std::pair<PropertyEdit, bool>> gridEnded;
     std::function<void(const PropertyEdit&, bool)> onEnd;
     bool snapshots = true;  // the tags array has save and restore
+    int saveCalls = 0, throwSaveAt = -1;  // save call number throwSaveAt throws
+    bool throwGet = false;  // Speed's getter throws
+    // Host behaviour run by Speed's setter (before it writes) and by beginEdit.
+    std::function<void(std::size_t object)> onSet;
+    std::function<void()> onBegin;
 
     explicit Fixture(std::vector<Thing> t) : things(std::move(t)) {
         ctx.setPlatform(&platform);
@@ -70,9 +78,13 @@ struct Fixture {
         PropertyDesc speed;
         speed.id = "speed";
         speed.type = PropertyType::Float;
-        speed.get = [v](std::size_t o) { return PropertyValue(v->at(o).speed); };
+        speed.get = [this, v](std::size_t o) {
+            if (throwGet) throw std::runtime_error("get");
+            return PropertyValue(v->at(o).speed);
+        };
         speed.set = [this, v](std::size_t o, const PropertyValue& x) {
             ++sets;
+            if (onSet) onSet(o);
             v->at(o).speed = std::get<double>(x);
         };
         s.properties.push_back(std::move(speed));
@@ -87,12 +99,28 @@ struct Fixture {
         tags.type = PropertyType::Array;
         auto a = std::make_shared<wb::PropertyArray>();
         a->size = [v](std::size_t o) { return v->at(o).tags.size(); };
+        // Each element is an Object (so it expands) with one String child, the tag.
         a->element = [v](std::size_t i) {
             PropertyDesc e;
-            e.type = PropertyType::String;
-            e.get = [v, i](std::size_t o) { return PropertyValue(v->at(o).tags.at(i)); };
-            e.set = [v, i](std::size_t o, const PropertyValue& x) { v->at(o).tags.at(i) = std::get<std::string>(x); };
+            e.type = PropertyType::Object;
+            e.children = [v, i] {
+                PropertyDesc text;
+                text.id = "text";
+                text.type = PropertyType::String;
+                text.get = [v, i](std::size_t o) { return PropertyValue(v->at(o).tags.at(i)); };
+                text.set = [v, i](std::size_t o, const PropertyValue& x) {
+                    v->at(o).tags.at(i) = std::get<std::string>(x);
+                };
+                return std::vector<PropertyDesc>{text};
+            };
             return e;
+        };
+        a->move = [v](std::size_t o, std::size_t from, std::size_t to) {
+            auto& t = v->at(o).tags;
+            const auto f = t.begin() + static_cast<std::ptrdiff_t>(from);
+            const auto d = t.begin() + static_cast<std::ptrdiff_t>(to);
+            if (from < to) std::rotate(f, f + 1, d + 1);
+            else std::rotate(d, f, f + 1);
         };
         a->insert = [v](std::size_t o, std::size_t i) {
             auto& t = v->at(o).tags;
@@ -103,14 +131,20 @@ struct Fixture {
             t.erase(t.begin() + static_cast<std::ptrdiff_t>(i));
         };
         if (snapshots) {
-            a->save = [v](std::size_t o) { return std::any(v->at(o).tags); };
+            a->save = [this, v](std::size_t o) {
+                if (++saveCalls == throwSaveAt) throw std::runtime_error("save");
+                return std::any(v->at(o).tags);
+            };
             a->restore = [v](std::size_t o, const std::any& x) {
                 v->at(o).tags = std::any_cast<std::vector<std::string>>(x);
             };
         }
         tags.array = a;
         s.properties.push_back(std::move(tags));
-        s.beginEdit = [this](const PropertyEdit&) { ++begins; };
+        s.beginEdit = [this](const PropertyEdit&) {
+            ++begins;
+            if (onBegin) onBegin();
+        };
         s.endEdit = [this](const PropertyEdit& e, bool c) {
             ends.push_back(c);
             if (onEnd) onEnd(e, c);
@@ -157,6 +191,74 @@ struct Fixture {
         if (release) ptr(PointerAction::Up, labelAt(id, 10.f * static_cast<float>(moves)));
     }
 };
+
+// Every widget under `w` (depth first) that is a T.
+template <class T>
+void collectAll(const wb::Widget& w, std::vector<T*>& out) {
+    for (const auto& c : w.children()) {
+        if (auto* t = dynamic_cast<T*>(c.get())) out.push_back(t);
+        collectAll(*c, out);
+    }
+}
+template <class T>
+std::vector<T*> all(const wb::Widget& w) {
+    std::vector<T*> out;
+    collectAll(w, out);
+    return out;
+}
+
+// One property ("value") of the given type, its values per object, with an undo stack.
+struct ValueFixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{600, 800}});
+    wb::PropertyGrid& grid = win.root().add<wb::PropertyGrid>();
+    wb::UndoStack stack;
+    std::vector<PropertyValue> values;
+
+    ValueFixture(PropertyType type, std::vector<PropertyValue> v, std::vector<wb::EnumItem> items = {})
+        : values(std::move(v)) {
+        ctx.setPlatform(&platform);
+        grid.setSearchVisible(false);
+        grid.setUndoStack(&stack);
+        PropertyDesc d;
+        d.id = "value";
+        d.type = type;
+        d.meta.alpha = false;
+        d.meta.enumItems = std::move(items);
+        d.get = [this](std::size_t o) { return values.at(o); };
+        d.set = [this](std::size_t o, const PropertyValue& x) { values.at(o) = x; };
+        PropertySet s;
+        s.objects = values.size();
+        s.properties.push_back(std::move(d));
+        grid.setProperties(std::move(s));
+        ctx.update(0);
+    }
+    ~ValueFixture() { ctx.setPlatform(nullptr); }
+
+    wb::Widget& editor() {
+        wb::PropertyRow* r = grid.rowFor(path("value"));
+        REQUIRE(r != nullptr);
+        REQUIRE(r->editor() != nullptr);
+        return *r->editor();
+    }
+    void key(Key k) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, {}});
+        ctx.update(0);
+    }
+    void type(std::string s) {
+        ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(s)});
+        ctx.update(0);
+    }
+    void click(wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Down, wb::PointerType::Mouse, p, 0, 0, 0, {}});
+        ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, wb::PointerType::Mouse, p, 0, 0, 0, {}});
+        ctx.update(0);
+        ctx.update(1);  // past the double-click interval
+    }
+};
+
+wb::PropertyVector vec(double x, double y, double z) { return wb::PropertyVector{{x, y, z, 0}, 3}; }
 
 }  // namespace
 
@@ -415,4 +517,242 @@ TEST_CASE("setUndoStack with null stops recording") {
     CHECK(f.grid.undoStack() == nullptr);
     f.scrub("speed", 3);
     CHECK(f.stack.count() == 0);
+}
+
+TEST_CASE("a setter that commits its own edit leaves an entry that undoes it") {
+    Fixture f({Thing{.speed = 1}});
+    f.show();
+    bool once = true;
+    f.onSet = [&](std::size_t) {
+        if (std::exchange(once, false)) f.grid.setProperties(f.setFor(f.things));  // commits the edit
+    };
+    f.row("speed").context().apply(PropertyValue(5.0));
+    f.ctx.update(0);
+    CHECK(f.things[0].speed == 5);
+    REQUIRE(f.stack.count() == 1);
+    CHECK(f.stack.undoLabel() == "Edit Speed");
+    f.stack.undo();
+    CHECK(f.things[0].speed == 1);
+}
+
+TEST_CASE("an edit with no object both read and set pushes nothing") {
+    Fixture f({Thing{.speed = 1}});
+    f.show();
+    f.throwGet = true;  // no snapshot: nothing could be undone
+    f.row("speed").context().apply(PropertyValue(5.0));
+    CHECK(f.things[0].speed == 5);
+    CHECK(f.stack.count() == 0);
+}
+
+TEST_CASE("a push that drops a one-entry redo tail keeps an open edit") {
+    Fixture f({Thing{.speed = 1}});
+    f.show();
+    int host = 0;
+    f.stack.push("Host", [&host] { ++host; }, [&host] { --host; });
+    f.stack.undo();
+    REQUIRE(f.stack.index() == 0);
+    REQUIRE(f.stack.count() == 1);
+    f.scrub("speed", 3, false);
+    REQUIRE(f.grid.editing());
+    f.stack.push("Other", [&host] { host += 10; }, [&host] { host -= 10; });  // index +1, count unchanged
+    CHECK(f.grid.editing());
+    f.ptr(PointerAction::Up, f.labelAt("speed", 30));
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK(f.stack.count() == 2);
+    CHECK(f.stack.undoLabel() == "Edit Speed");
+}
+
+TEST_CASE("setLimit dropping entries keeps an open edit") {
+    Fixture f({Thing{.speed = 1}});
+    f.show();
+    int host = 0;
+    for (int i = 0; i < 3; ++i) f.stack.push("Host", [&host] { ++host; }, [&host] { --host; });
+    f.scrub("speed", 3, false);
+    REQUIRE(f.grid.editing());
+    f.stack.setLimit(1);  // drops two applied entries: the index goes down
+    CHECK(f.grid.editing());
+    f.ptr(PointerAction::Up, f.labelAt("speed", 30));
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK(f.stack.undoLabel() == "Edit Speed");
+}
+
+TEST_CASE("a push from beginEdit with a one-entry redo tail keeps the edit") {
+    Fixture f({Thing{.speed = 1}});
+    f.show();
+    int host = 0;
+    f.stack.push("Host", [&host] { ++host; }, [&host] { --host; });
+    f.stack.undo();
+    f.onBegin = [&] { f.stack.push("Begin", [&host] { host += 10; }, [&host] { host -= 10; }); };
+    f.scrub("speed", 3);
+    CHECK(f.begins == 1);
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK(f.stack.count() == 2);
+    CHECK(f.stack.undoLabel() == "Edit Speed");
+    CHECK(f.things[0].speed > 1);
+}
+
+TEST_CASE("structural undo and redo carry the element expansion") {
+    Fixture f({Thing{.tags = {"a", "b"}}});
+    f.show();
+    f.row("tags").setExpanded(true);
+    f.ctx.update(0);
+    const std::vector<std::string> e0{"tags", "0"}, e1{"tags", "1"};
+    REQUIRE(f.grid.rowFor(e0) != nullptr);
+    f.grid.rowFor(e0)->setExpanded(true);  // "a"
+    f.ctx.update(0);
+    REQUIRE(f.grid.insertElement(path("tags"), 0));
+    f.ctx.update(0);
+    CHECK_FALSE(f.grid.rowFor(e0)->expanded());
+    CHECK(f.grid.rowFor(e1)->expanded());  // "a" moved to 1
+    f.stack.undo();
+    f.ctx.update(0);
+    REQUIRE(f.things[0].tags == std::vector<std::string>{"a", "b"});
+    CHECK(f.grid.rowFor(e0)->expanded());  // "a" is back at 0
+    CHECK_FALSE(f.grid.rowFor(e1)->expanded());
+    f.stack.redo();
+    f.ctx.update(0);
+    CHECK_FALSE(f.grid.rowFor(e0)->expanded());
+    CHECK(f.grid.rowFor(e1)->expanded());
+}
+
+TEST_CASE("undo of a structural Move restores the order and the expansion") {
+    Fixture f({Thing{.tags = {"a", "b", "c"}}});
+    f.show();
+    f.row("tags").setExpanded(true);
+    f.ctx.update(0);
+    const std::vector<std::string> e0{"tags", "0"}, e2{"tags", "2"};
+    f.grid.rowFor(e0)->setExpanded(true);  // "a"
+    f.ctx.update(0);
+    REQUIRE(f.grid.moveElement(path("tags"), 0, 2));
+    f.ctx.update(0);
+    CHECK(f.things[0].tags == std::vector<std::string>{"b", "c", "a"});
+    CHECK(f.stack.undoLabel() == "Move Tags Element");
+    CHECK(f.grid.rowFor(e2)->expanded());
+    f.stack.undo();
+    f.ctx.update(0);
+    CHECK(f.things[0].tags == std::vector<std::string>{"a", "b", "c"});
+    CHECK(f.grid.rowFor(e0)->expanded());
+    CHECK_FALSE(f.grid.rowFor(e2)->expanded());
+    f.stack.redo();
+    CHECK(f.things[0].tags == std::vector<std::string>{"b", "c", "a"});
+}
+
+TEST_CASE("a save that throws after the operations restores and pushes nothing") {
+    Fixture f({Thing{.tags = {"a"}}});
+    f.show();
+    f.throwSaveAt = 2;  // the first save is the snapshot before, the second the one after
+    CHECK_THROWS(f.grid.insertElement(path("tags"), 0));
+    CHECK(f.things[0].tags == std::vector<std::string>{"a"});
+    CHECK(f.ends == std::vector<bool>{false});
+    CHECK(f.stack.count() == 0);
+}
+
+TEST_CASE("a setter that throws during undo writes every object and keeps the index") {
+    Fixture f({Thing{.speed = 1}, Thing{.speed = 5}});
+    f.show();
+    f.scrub("speed", 3);
+    const double reached = f.things[0].speed;
+    f.onSet = [](std::size_t o) {
+        if (o == 0) throw std::runtime_error("set");
+    };
+    CHECK_THROWS(f.stack.undo());
+    CHECK(f.things[0].speed == reached);
+    CHECK(f.things[1].speed == 5);  // written despite object 0's error
+    CHECK(f.stack.index() == 1);
+    f.ctx.update(0);
+    CHECK(f.editor<wb::NumberField>("speed").mixed());  // refreshed
+    f.onSet = nullptr;
+    f.stack.undo();
+    CHECK(f.things[0].speed == 1);
+    CHECK(f.stack.index() == 0);
+}
+
+TEST_CASE("a setter that removes the grid mid-scrub still pushes the entry") {
+    Fixture f({Thing{.speed = 1}});
+    f.show();
+    const wb::Vec2 p0 = f.labelAt("speed"), p1 = f.labelAt("speed", 10), p2 = f.labelAt("speed", 20);
+    int calls = 0;
+    f.onSet = [&](std::size_t) {
+        if (++calls == 2) f.grid.remove();
+    };
+    f.ptr(PointerAction::Down, p0);
+    f.ptr(PointerAction::Move, p1);
+    f.ptr(PointerAction::Move, p2);  // removes the grid (f.grid is gone afterwards)
+    f.ptr(PointerAction::Up, p2);
+    CHECK(f.ends.empty());  // no further hook
+    REQUIRE(f.stack.count() == 1);
+    const double reached = f.things[0].speed;
+    CHECK(reached > 1);
+    f.stack.undo();
+    CHECK(f.things[0].speed == 1);
+    f.stack.redo();
+    CHECK(f.things[0].speed == reached);
+}
+
+TEST_CASE("a vector component edit on differing objects is one entry") {
+    ValueFixture f(PropertyType::Vector, {PropertyValue(vec(1, 2, 3)), PropertyValue(vec(4, 2, 6))});
+    std::vector<wb::NumberField*> fields = all<wb::NumberField>(f.editor());
+    REQUIRE(fields.size() == 3);
+    fields[0]->focus();
+    f.type("9");
+    f.key(Key::Enter);
+    REQUIRE(f.stack.count() == 1);
+    f.stack.undo();
+    CHECK(std::get<wb::PropertyVector>(f.values[0]).v == vec(1, 2, 3).v);
+    CHECK(std::get<wb::PropertyVector>(f.values[1]).v == vec(4, 2, 6).v);
+    f.stack.redo();
+    CHECK(std::get<wb::PropertyVector>(f.values[0]).v == vec(9, 2, 3).v);
+    CHECK(std::get<wb::PropertyVector>(f.values[1]).v == vec(9, 2, 6).v);
+}
+
+TEST_CASE("a flag toggle on differing objects is one entry") {
+    ValueFixture f(PropertyType::Flags, {PropertyValue(std::int64_t{0b001}), PropertyValue(std::int64_t{0b100})},
+                   {{"Static", 0b001}, {"Occluder", 0b010}, {"Navigation", 0b100}});
+    f.click(f.editor().bounds().center());
+    std::vector<wb::Popup*> popups;
+    for (wb::Popup* p : all<wb::Popup>(f.win.overlay()))
+        if (p->isOpen()) popups.push_back(p);
+    REQUIRE(popups.size() == 1);
+    std::vector<wb::Checkbox*> boxes = all<wb::Checkbox>(*popups[0]);
+    REQUIRE(boxes.size() == 3);
+    f.click(boxes[1]->bounds().center());
+    REQUIRE(std::get<std::int64_t>(f.values[0]) == 0b011);
+    REQUIRE(f.stack.count() == 1);
+    f.stack.undo();
+    CHECK(std::get<std::int64_t>(f.values[0]) == 0b001);
+    CHECK(std::get<std::int64_t>(f.values[1]) == 0b100);
+    f.stack.redo();
+    CHECK(std::get<std::int64_t>(f.values[0]) == 0b011);
+    CHECK(std::get<std::int64_t>(f.values[1]) == 0b110);
+}
+
+TEST_CASE("a colour popup session is one entry") {
+    ValueFixture f(PropertyType::Color, {PropertyValue(wb::ColorF{1, 0, 0, 1}), PropertyValue(wb::ColorF{0, 0, 1, 1})});
+    auto& cb = dynamic_cast<wb::ColorButton&>(f.editor());
+    f.click(cb.bounds().center());
+    REQUIRE(cb.isOpen());
+    const wb::Rect hue = cb.picker()->hueRect();
+    f.click({hue.x + hue.w * 0.5f, hue.center().y});
+    f.click({hue.x + hue.w * 0.25f, hue.center().y});
+    f.click({590, 790});  // outside: commits
+    f.ctx.update(0);
+    REQUIRE_FALSE(cb.isOpen());
+    CHECK(f.stack.count() == 1);
+    f.stack.undo();
+    CHECK(std::get<wb::ColorF>(f.values[0]) == wb::ColorF{1, 0, 0, 1});
+    CHECK(std::get<wb::ColorF>(f.values[1]) == wb::ColorF{0, 0, 1, 1});
+}
+
+TEST_CASE("a typed NumberField commit is one entry") {
+    ValueFixture f(PropertyType::Float, {PropertyValue(1.0), PropertyValue(2.0)});
+    auto& nf = dynamic_cast<wb::NumberField&>(f.editor());
+    nf.focus();
+    f.type("7");
+    f.key(Key::Enter);
+    CHECK(std::get<double>(f.values[0]) == 7);
+    REQUIRE(f.stack.count() == 1);
+    CHECK(f.stack.undoLabel() == "Edit Value");
+    f.stack.undo();
+    CHECK(std::get<double>(f.values[0]) == 1);
+    CHECK(std::get<double>(f.values[1]) == 2);
 }

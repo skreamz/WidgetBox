@@ -912,3 +912,32 @@ TEST_CASE("destroyed is emitted first when the stack dies") {
     CHECK(undo.label() == "Undo");
     CHECK_FALSE(undo.enabled());
 }
+
+TEST_CASE("historyRevision counts moves through the history, not pushes") {
+    wb::UndoStack s;
+    int value = 0;
+    CHECK(s.historyRevision() == 0);
+    pushAdd(s, value, 1);
+    pushAdd(s, value, 2);
+    pushSet(s, value, 5);
+    pushSet(s, value, 6);  // merged
+    {
+        auto m = s.macro("m");
+        pushAdd(s, value, 3);
+    }
+    s.setClean();
+    CHECK(s.historyRevision() == 0);
+    s.undo();
+    CHECK(s.historyRevision() == 1);
+    s.redo();
+    CHECK(s.historyRevision() == 2);
+    s.redo();  // nothing to redo
+    CHECK(s.historyRevision() == 2);
+    s.undo();
+    pushAdd(s, value, 4);  // drops a one-entry redo tail: index +1, count unchanged
+    CHECK(s.historyRevision() == 3);
+    s.setLimit(1);  // drops applied entries: the state is unchanged
+    CHECK(s.historyRevision() == 3);
+    s.clear();
+    CHECK(s.historyRevision() == 4);
+}

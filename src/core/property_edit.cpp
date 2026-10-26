@@ -163,8 +163,9 @@ void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)
         if (v.index() != valueIndex(d->type)) continue;  // only the type's alternative is written
         try {
             setRan_ = true;
+            // Recorded first: a setter that ends the edit itself (setProperties) pushes it.
+            if (o < after_.size()) after_[o] = v;
             d->set(o, v);
-            if (open_ && o < after_.size()) after_[o] = std::move(v);
         } catch (...) {
             const std::exception_ptr error = std::current_exception();
             if (lost(self)) throw;
@@ -316,9 +317,10 @@ PropertyUndoCommand::PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, 
 }
 
 PropertyUndoCommand::PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyArray> array,
-                                         std::vector<std::any> before, std::vector<std::any> after)
+                                         PropertyGrid::Structural op, std::vector<std::any> before,
+                                         std::vector<std::any> after)
     : grid_(&grid), gridAlive_(grid.alive_), edit_(std::move(edit)), array_(std::move(array)),
-      snapsBefore_(std::move(before)), snapsAfter_(std::move(after)) {}
+      snapsBefore_(std::move(before)), snapsAfter_(std::move(after)), op_(op) {}
 
 void PropertyUndoCommand::redo() {
     if (std::exchange(fresh_, false)) return;  // push(): the edit is already applied
@@ -358,7 +360,10 @@ void PropertyUndoCommand::write(bool undo) {
             }
         }
     }
-    if (*alive) grid_->refreshForHistory(edit_.path, array_ != nullptr);
+    if (*alive) {
+        const PropertyGrid::Structural op = undo ? PropertyGrid::inverse(op_) : op_;
+        grid_->refreshForHistory(edit_.path, array_ ? &op : nullptr);
+    }
     if (error) std::rethrow_exception(error);
 }
 
@@ -370,8 +375,7 @@ PropertyGrid& PropertyGrid::setUndoStack(UndoStack* stack) {
     undoGone_.disconnect();
     undoStack_ = stack;
     if (!stack) return *this;
-    undoIndex_ = stack->index();
-    undoCount_ = stack->count();
+    undoRevision_ = stack->historyRevision();
     undoChanged_ = stack->changed.connect([this] { historyChanged(); });
     undoGone_ = stack->destroyed.connect([this] {
         undoChanged_.disconnect();
@@ -390,18 +394,21 @@ void PropertyGrid::pushUndo(std::unique_ptr<UndoCommand> c) {
 void PropertyGrid::pushValueUndo(const PropertyEdit& edit, std::shared_ptr<const PropertyDesc> desc,
                                  std::vector<PropertyValue> before, std::vector<PropertyValue> after) {
     if (!undoStack_) return;
+    // Nothing to undo unless some object was both read before and set (a getter that threw at
+    // begin leaves no snapshot): no entry that does nothing.
+    bool any = false;
+    for (std::size_t o = 0; o < std::min(before.size(), after.size()) && !any; ++o)
+        any = !std::holds_alternative<std::monostate>(before[o]) && !std::holds_alternative<std::monostate>(after[o]);
+    if (!any) return;
     pushUndo(std::make_unique<detail::PropertyUndoCommand>(*this, edit, std::move(desc), std::move(before),
                                                            std::move(after)));
 }
 
 void PropertyGrid::historyChanged() {
-    const std::size_t index = undoStack_->index(), count = undoStack_->count();
-    // The stack moved through its history (undo, redo, clear), not a push or a merge: the index
-    // went down, or up without the count growing, or everything went.
-    const bool moved = index < undoIndex_ || (index > undoIndex_ && count == undoCount_) ||
-                       (count == 0 && undoCount_ > 0);
-    undoIndex_ = index;
-    undoCount_ = count;
+    // The stack moved through its history (undo, redo, clear), not a push, merge or limit drop.
+    const std::uint64_t revision = undoStack_->historyRevision();
+    const bool moved = revision != undoRevision_;
+    undoRevision_ = revision;
     if (!moved || undoQuiet_ > 0 || inTeardownHook_ || !openEdit_) return;
     const std::shared_ptr<bool> alive = alive_;
     const Scope scope(*this);
@@ -418,10 +425,13 @@ void PropertyGrid::endEditForHistory() {
     if (openEdit_ && !inTeardownHook_) openEdit_->endForHistory();
 }
 
-void PropertyGrid::refreshForHistory(const Path& path, bool structural) noexcept {
-    if (inTeardownHook_ || lost(alive_) || !rows_.contains(path)) return;
+void PropertyGrid::refreshForHistory(const Path& path, const Structural* op) noexcept {
+    if (inTeardownHook_ || lost(alive_)) return;
+    // The stored expansion follows the elements whether or not the array is shown.
+    if (op) remapStructural(path, *op);
+    if (!rows_.contains(path)) return;
     try {
-        if (structural) {
+        if (op) {
             invalidateBranch(path);
             reconcile(false, true);  // every shown row is refreshed
         } else {

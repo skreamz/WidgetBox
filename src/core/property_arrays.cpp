@@ -385,6 +385,41 @@ bool PropertyGrid::moveElement(std::span<const std::string> arrayPath, std::size
     return structuralEdit(Path(arrayPath.begin(), arrayPath.end()), Structural{Kind::Move, false, from, to});
 }
 
+void PropertyGrid::remapStructural(const Path& arrayPath, const Structural& op) {
+    const std::size_t i = op.index, to = op.to;
+    switch (op.kind) {
+    case Kind::Insert:
+        if (!op.append) remapElements(arrayPath, [i](std::size_t k) -> std::optional<std::size_t> { return k >= i ? k + 1 : k; });
+        break;
+    case Kind::Remove:
+        if (op.append) break;
+        remapElements(arrayPath, [i](std::size_t k) -> std::optional<std::size_t> {
+            if (k == i) return std::nullopt;
+            return k > i ? k - 1 : k;
+        });
+        break;
+    case Kind::Move:
+        remapElements(arrayPath, [i, to](std::size_t k) -> std::optional<std::size_t> {
+            if (k == i) return to;
+            if (i < to && k > i && k <= to) return k - 1;
+            if (to < i && k >= to && k < i) return k + 1;
+            return k;
+        });
+        break;
+    case Kind::Value: break;
+    }
+}
+
+PropertyGrid::Structural PropertyGrid::inverse(const Structural& op) {
+    switch (op.kind) {
+    case Kind::Insert: return Structural{Kind::Remove, op.append, op.index, 0};
+    case Kind::Remove: return Structural{Kind::Insert, op.append, op.index, 0};
+    case Kind::Move: return Structural{Kind::Move, false, op.to, op.index};
+    case Kind::Value: break;
+    }
+    return op;
+}
+
 bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
     if (inTeardownHook_ || structuralOpen_) return false;
     if (op.kind == Kind::Value || (op.kind == Kind::Move && op.index == op.to)) return false;
@@ -522,27 +557,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
     }
 
     // The elements' expansion and paging follow them.
-    const std::size_t i = op.index, to = op.to;
-    switch (op.kind) {
-    case Kind::Insert:
-        if (!op.append) remapElements(arrayPath, [i](std::size_t k) -> std::optional<std::size_t> { return k >= i ? k + 1 : k; });
-        break;
-    case Kind::Remove:
-        remapElements(arrayPath, [i](std::size_t k) -> std::optional<std::size_t> {
-            if (k == i) return std::nullopt;
-            return k > i ? k - 1 : k;
-        });
-        break;
-    case Kind::Move:
-        remapElements(arrayPath, [i, to](std::size_t k) -> std::optional<std::size_t> {
-            if (k == i) return to;
-            if (i < to && k > i && k <= to) return k - 1;
-            if (to < i && k >= to && k < i) return k + 1;
-            return k;
-        });
-        break;
-    case Kind::Value: break;
-    }
+    remapStructural(arrayPath, op);
     invalidateBranch(arrayPath);
 
     // A throwing endEdit still ends the edit: the undo entry, editEnded and the rebuild run,
@@ -560,7 +575,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
         // With save and restore the edit is one undo entry.
         if (a->save && a->restore && *alive && undoStack_) {
             try {
-                pushUndo(std::make_unique<detail::PropertyUndoCommand>(*this, edit, a, std::move(before),
+                pushUndo(std::make_unique<detail::PropertyUndoCommand>(*this, edit, a, op, std::move(before),
                                                                        std::move(after)));
             } catch (...) {
                 if (!endError) endError = std::current_exception();

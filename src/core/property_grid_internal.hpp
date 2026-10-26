@@ -57,9 +57,9 @@ public:
     // A value edit: each object's value before and after (monostate in either: not written).
     PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyDesc> desc,
                         std::vector<PropertyValue> before, std::vector<PropertyValue> after);
-    // A structural edit: each object's save() snapshots before and after.
+    // A structural edit `op`: each object's save() snapshots before and after.
     PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyArray> array,
-                        std::vector<std::any> before, std::vector<std::any> after);
+                        PropertyGrid::Structural op, std::vector<std::any> before, std::vector<std::any> after);
     void redo() override;
     void undo() override;
     std::string label() const override { return edit_.label; }
@@ -74,6 +74,7 @@ private:
     std::vector<PropertyValue> before_, after_;
     std::shared_ptr<const PropertyArray> array_;
     std::vector<std::any> snapsBefore_, snapsAfter_;
+    PropertyGrid::Structural op_{};
     bool fresh_ = true;
 };
 

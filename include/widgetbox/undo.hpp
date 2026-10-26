@@ -89,6 +89,11 @@ public:
     // Number of applied entries (the position in the history).
     std::size_t index() const { return index_; }
     std::size_t count() const { return entries_.size(); }
+    // Counts the moves through the history: each undo() and redo() that acted, and each clear().
+    // Pushes, merges, macros, setClean() and limit drops leave it unchanged, so a change of it
+    // tells a redo apart from a push that discards a one-entry redo tail (both raise index()
+    // without changing count()).
+    std::uint64_t historyRevision() const { return revision_; }
     void setLimit(std::size_t n);
     std::size_t limit() const { return limit_; }
     void clear();
@@ -152,7 +157,10 @@ private:
     std::optional<std::size_t> clean_{0};  // nullopt: unreachable
     int busy_ = 0;
     std::uint64_t nextMacroId_ = 1;
-    Signal<> destroyed_;  // emitted first thing in the destructor (bindings reset their commands)
+    std::uint64_t revision_ = 0;  // historyRevision()
+    // Emitted in the destructor right after the public `destroyed` (bindings reset their
+    // commands); separate so host handlers see the commands still bound.
+    Signal<> destroyed_;
     std::shared_ptr<bool> alive_;  // weak link for bindings
 };
 

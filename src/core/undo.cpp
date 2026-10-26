@@ -193,6 +193,7 @@ void UndoStack::undo() {
     const bool wasClean = isClean();
     entries_[index_ - 1]->undo();
     --index_;
+    ++revision_;
     g.release();
     finish(wasClean, true);
 }
@@ -205,6 +206,7 @@ void UndoStack::redo() {
     const bool wasClean = isClean();
     entries_[index_]->redo();
     ++index_;
+    ++revision_;
     g.release();
     finish(wasClean, true);
 }
@@ -229,6 +231,7 @@ void UndoStack::clear() {
     entries_.clear();
     index_ = 0;
     clean_ = 0;
+    ++revision_;
     g.release();
     finish(wasClean, true);
 }
