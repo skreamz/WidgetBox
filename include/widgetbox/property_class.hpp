@@ -43,6 +43,22 @@ namespace property_class_detail {
 template <class M>
 inline constexpr bool unmapped = false;
 
+// Whether field() maps M (see typeOf for the order).
+template <class M>
+inline constexpr bool mapped = std::is_same_v<M, bool> || std::is_same_v<M, Color> || std::is_same_v<M, ColorF> ||
+                               std::is_same_v<M, Vec2> || std::is_same_v<M, std::string> || std::is_enum_v<M> ||
+                               std::is_integral_v<M> || std::is_floating_point_v<M>;
+
+// An integer as an Int: an unsigned 64-bit value above the Int range reads as its largest value.
+template <class I>
+std::int64_t toInt(I v) {
+    if constexpr (std::is_unsigned_v<I> && sizeof(I) >= sizeof(std::int64_t)) {
+        constexpr auto top = static_cast<I>(std::numeric_limits<std::int64_t>::max());
+        if (v > top) return std::numeric_limits<std::int64_t>::max();
+    }
+    return static_cast<std::int64_t>(v);
+}
+
 // The property type of a member type, in this order: bool Bool; Color and ColorF Color; Vec2 a
 // Vector of 2; std::string String; enumerations Enum when meta.enumItems is given, else Int;
 // other integral types Int; floating point Float.
@@ -82,8 +98,10 @@ PropertyValue toValue(const M& m) {
         return PropertyVector{{static_cast<double>(m.x), static_cast<double>(m.y), 0, 0}, 2};
     } else if constexpr (std::is_same_v<M, std::string>) {
         return m;
-    } else if constexpr (std::is_enum_v<M> || std::is_integral_v<M>) {
-        return static_cast<std::int64_t>(m);
+    } else if constexpr (std::is_enum_v<M>) {
+        return toInt(static_cast<std::underlying_type_t<M>>(m));
+    } else if constexpr (std::is_integral_v<M>) {
+        return toInt(m);
     } else {
         return static_cast<double>(m);
     }
@@ -139,23 +157,34 @@ class PropertyClass {
     static_assert(std::is_class_v<T>, "PropertyClass describes a class type");
 
 public:
-    // A data member of a mapped type (see below). `meta` and `label` as in PropertyDesc; an
-    // empty label is nicifyPropertyName(id). Member types and their properties:
-    // - bool: Bool; integral types: Int (written back saturated to the member's range);
-    //   floating point: Float; std::string: String;
+    // A data member of a mapped type (see below), of T or of a public base class of T. `meta` and
+    // `label` as in PropertyDesc; an empty label is nicifyPropertyName(id). Member types and their
+    // properties:
+    // - bool: Bool; floating point: Float; std::string: String;
+    // - integral types: Int. Written back saturated to the member's range; an unsigned 64-bit
+    //   value above the Int range reads as the largest Int;
     // - Color and ColorF: Color (a Color reads ColorF::from and writes ColorF::toColor);
     // - Vec2: a Vector of 2;
     // - enumerations: Enum when meta.enumItems is given, else Int (values through std::int64_t).
-    // Any other type fails to compile: declare it with property(). So do Path and Flags.
-    template <class M>
-    PropertyClass& field(std::string id, M T::*member, PropertyMeta meta = {}, std::string label = {}) {
-        const PropertyType type = property_class_detail::typeOf<M>(meta);
-        add(std::move(id), type, std::move(meta), std::move(label), [member](PropertyDesc& d, const Access& at) {
-            d.get = [at, member](std::size_t o) { return property_class_detail::toValue<M>(at(o).*member); };
-            d.set = [at, member](std::size_t o, const PropertyValue& v) {
-                property_class_detail::fromValue<M>(at(o).*member, v);
-            };
-        });
+    // Any other type fails to compile: declare it with property(). So do Path and Flags. A const
+    // member fails too: declare it with property() and no setter (read-only).
+    template <class M, class B>
+        requires std::is_convertible_v<T*, B*>
+    PropertyClass& field(std::string id, M B::*member, PropertyMeta meta = {}, std::string label = {}) {
+        using namespace property_class_detail;
+        static_assert(!std::is_const_v<M>,
+                      "PropertyClass::field: a const member cannot be written; declare it with "
+                      "PropertyClass::property() and no setter (read-only)");
+        static_assert(std::is_const_v<M> || mapped<M>,
+                      "PropertyClass::field: this member type has no property type; declare it with "
+                      "PropertyClass::property() and a getter and setter of your own");
+        if constexpr (!std::is_const_v<M> && mapped<M>) {
+            const PropertyType type = typeOf<M>(meta);
+            add(std::move(id), type, std::move(meta), std::move(label), [member](PropertyDesc& d, const Access& at) {
+                d.get = [at, member](std::size_t o) { return toValue<M>(at(o).*member); };
+                d.set = [at, member](std::size_t o, const PropertyValue& v) { fromValue<M>(at(o).*member, v); };
+            });
+        }
         return *this;
     }
 
@@ -173,11 +202,11 @@ public:
         return *this;
     }
 
-    // A nested struct described by `cls` (copied): an Object property with cls's properties as
-    // its children.
-    template <class S>
-        requires std::is_class_v<S>
-    PropertyClass& object(std::string id, S T::*member, const PropertyClass<S>& cls, PropertyMeta meta = {},
+    // A nested struct (a member of T or of a public base) described by `cls` (copied): an Object
+    // property with cls's properties as its children.
+    template <class S, class B>
+        requires std::is_class_v<S> && std::is_convertible_v<T*, B*>
+    PropertyClass& object(std::string id, S B::*member, const PropertyClass<S>& cls, PropertyMeta meta = {},
                           std::string label = {}) {
         auto nested = std::make_shared<const PropertyClass<S>>(cls);
         add(std::move(id), PropertyType::Object, std::move(meta), std::move(label),
@@ -188,61 +217,83 @@ public:
         return *this;
     }
 
-    // A std::vector of a field type: an Array whose elements are mapped as field() maps E and take
-    // this meta (range, enum items, read-only, ...; the elements are labelled by the grid).
-    // Insert adds a value-initialised E, Remove erases, Move rotates (PropertyArray::move);
-    // save and restore copy the vector, so structural edits can be undone.
-    template <class E>
-    PropertyClass& array(std::string id, std::vector<E> T::*member, PropertyMeta meta = {}, std::string label = {}) {
-        const PropertyType elementType = property_class_detail::typeOf<E>(meta);
-        PropertyMeta elementMeta = meta;
-        elementMeta.category.clear();
-        add(std::move(id), PropertyType::Array, std::move(meta), std::move(label),
-            [member, elementType, elementMeta = std::move(elementMeta)](PropertyDesc& d, const Access& at) {
-                auto a = arrayOps<E>(at, member);
-                a->element = [at, member, elementType, elementMeta](std::size_t i) {
-                    PropertyDesc e;
-                    e.type = elementType;
-                    e.meta = elementMeta;
-                    e.get = [at, member, i](std::size_t o) {
-                        const std::vector<E>& v = at(o).*member;
-                        return property_class_detail::toValue<E>(v.at(i));
+    // A std::vector of a field type (a member of T or of a public base): an Array whose elements
+    // are mapped as field() maps E and take this meta without its category, tooltip and
+    // defaultValue (so range, enum items, read-only, ... apply to the elements; the grid labels
+    // them). Insert adds a value-initialised E, Remove erases, Move rotates (PropertyArray::move);
+    // save and restore copy the vector, so structural edits can be undone: E must be copyable.
+    //
+    // For a vector of a class type (std::string, Vec2, ...) a bare `{}` as the third argument is
+    // ambiguous with the PropertyClass<E> overload: pass PropertyMeta{} (or a designated
+    // initialiser, {.category = "..."}) instead.
+    template <class E, class B>
+        requires std::is_convertible_v<T*, B*>
+    PropertyClass& array(std::string id, std::vector<E> B::*member, PropertyMeta meta = {}, std::string label = {}) {
+        using namespace property_class_detail;
+        static_assert(std::is_copy_constructible_v<E>,
+                      "PropertyClass::array: the element type must be copyable (save and restore copy "
+                      "the vector); declare the array with PropertyClass::property() instead");
+        static_assert(!std::is_copy_constructible_v<E> || mapped<E>,
+                      "PropertyClass::array: this element type has no property type; pass a "
+                      "PropertyClass<E> for a vector of objects, or declare it with PropertyClass::property()");
+        if constexpr (std::is_copy_constructible_v<E> && mapped<E>) {
+            const PropertyType elementType = typeOf<E>(meta);
+            PropertyMeta elementMeta = meta;
+            elementMeta.category.clear();
+            elementMeta.tooltip.clear();
+            elementMeta.defaultValue.reset();
+            add(std::move(id), PropertyType::Array, std::move(meta), std::move(label),
+                [member, elementType, elementMeta = std::move(elementMeta)](PropertyDesc& d, const Access& at) {
+                    auto a = arrayOps<E>(at, member);
+                    a->element = [at, member, elementType, elementMeta](std::size_t i) {
+                        PropertyDesc e;
+                        e.type = elementType;
+                        e.meta = elementMeta;
+                        e.get = [at, member, i](std::size_t o) {
+                            const std::vector<E>& v = at(o).*member;
+                            return toValue<E>(v.at(i));
+                        };
+                        e.set = [at, member, i](std::size_t o, const PropertyValue& x) {
+                            E value{};
+                            fromValue<E>(value, x);
+                            (at(o).*member).at(i) = std::move(value);
+                        };
+                        return e;
                     };
-                    e.set = [at, member, i](std::size_t o, const PropertyValue& x) {
-                        E value{};
-                        property_class_detail::fromValue<E>(value, x);
-                        (at(o).*member).at(i) = std::move(value);
-                    };
-                    return e;
-                };
-                d.array = std::move(a);
-            });
+                    d.array = std::move(a);
+                });
+        }
         return *this;
     }
 
     // A std::vector of a type described by `cls` (copied): an Array of Object elements whose
-    // children are cls's properties. The operations are as for a vector of a field type. (The
-    // constraint keeps array(id, member, {.category = ...}) on a vector of a non-class type from
-    // instantiating PropertyClass<E>.)
-    template <class E>
-        requires std::is_class_v<E>
-    PropertyClass& array(std::string id, std::vector<E> T::*member, const PropertyClass<E>& cls,
+    // children are cls's properties. The operations are as for a vector of a field type, and E
+    // must be copyable. (The constraint keeps array(id, member, {.category = ...}) on a vector of
+    // a non-class type from instantiating PropertyClass<E>.)
+    template <class E, class B>
+        requires std::is_class_v<E> && std::is_convertible_v<T*, B*>
+    PropertyClass& array(std::string id, std::vector<E> B::*member, const PropertyClass<E>& cls,
                          PropertyMeta meta = {}, std::string label = {}) {
-        auto nested = std::make_shared<const PropertyClass<E>>(cls);
-        add(std::move(id), PropertyType::Array, std::move(meta), std::move(label),
-            [member, nested](PropertyDesc& d, const Access& at) {
-                auto a = arrayOps<E>(at, member);
-                a->element = [at, member, nested](std::size_t i) {
-                    PropertyDesc e;
-                    e.type = PropertyType::Object;
-                    typename PropertyClass<E>::Access sub = [at, member, i](std::size_t o) -> E& {
-                        return (at(o).*member).at(i);
+        static_assert(std::is_copy_constructible_v<E>,
+                      "PropertyClass::array: the element type must be copyable (save and restore copy "
+                      "the vector); declare the array with PropertyClass::property() instead");
+        if constexpr (std::is_copy_constructible_v<E>) {
+            auto nested = std::make_shared<const PropertyClass<E>>(cls);
+            add(std::move(id), PropertyType::Array, std::move(meta), std::move(label),
+                [member, nested](PropertyDesc& d, const Access& at) {
+                    auto a = arrayOps<E>(at, member);
+                    a->element = [at, member, nested](std::size_t i) {
+                        PropertyDesc e;
+                        e.type = PropertyType::Object;
+                        typename PropertyClass<E>::Access sub = [at, member, i](std::size_t o) -> E& {
+                            return (at(o).*member).at(i);
+                        };
+                        e.children = [nested, sub] { return nested->describe(sub); };
+                        return e;
                     };
-                    e.children = [nested, sub] { return nested->describe(sub); };
-                    return e;
-                };
-                d.array = std::move(a);
-            });
+                    d.array = std::move(a);
+                });
+        }
         return *this;
     }
 
@@ -255,7 +306,8 @@ public:
     }
 
     // The properties of `objects` (none may be null; throws std::invalid_argument). The set's
-    // functions hold the pointers: the objects must outlive it.
+    // functions hold the pointers: the objects must outlive it. The objects are written through
+    // them, so bind() takes non-const T* (a const object needs a hand-written PropertySet).
     PropertySet bind(std::vector<T*> objects) const {
         for (const T* o : objects)
             if (!o) throw std::invalid_argument("PropertyClass::bind: a null object");
@@ -301,8 +353,8 @@ private:
     }
 
     // size, insert, remove, move, save and restore over the vector `member` of each object.
-    template <class E>
-    static std::shared_ptr<PropertyArray> arrayOps(const Access& at, std::vector<E> T::*member) {
+    template <class E, class B>
+    static std::shared_ptr<PropertyArray> arrayOps(const Access& at, std::vector<E> B::*member) {
         using property_class_detail::checkIndex;
         auto a = std::make_shared<PropertyArray>();
         a->size = [at, member](std::size_t o) { return (at(o).*member).size(); };

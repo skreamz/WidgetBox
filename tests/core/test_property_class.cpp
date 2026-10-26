@@ -5,6 +5,7 @@
 #include <any>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <variant>
 #include <vector>
@@ -408,4 +409,65 @@ TEST_CASE("a grid shows a PropertyClass set and undoes an array edit through it"
         CHECK(grid.rowFor(std::vector<std::string>{"lights", "1"}) != nullptr);
     }
     ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("members of a base class register on the derived class") {
+    struct Base {
+        int hp = 3;
+        std::vector<std::string> notes;
+        Light glow;
+    };
+    struct Derived : Base {
+        float speed = 0;
+    };
+    Derived d;
+    d.notes = {"a"};
+    wb::PropertyClass<Derived> c;
+    c.field("hp", &Derived::hp).field("speed", &Derived::speed).array("notes", &Derived::notes).object(
+        "glow", &Derived::glow, lightClass());
+    const auto s = c.bind({&d});
+    REQUIRE(s.properties.size() == 4);
+    CHECK(std::get<std::int64_t>(s.properties[0].get(0)) == 3);
+    s.properties[0].set(0, std::int64_t{9});
+    CHECK(d.hp == 9);
+    s.properties[2].array->insert(0, 1);
+    CHECK(d.notes.size() == 2);
+    prop(s.properties[3].children(), "intensity").set(0, 5.0);
+    CHECK(d.glow.intensity == 5);
+}
+
+TEST_CASE("the elements of a field-type array drop the array's default value and tooltip") {
+    struct Team {
+        std::vector<int> scores;
+    };
+    Team t;
+    t.scores = {1};
+    PropertyMeta m;
+    m.tooltip = "The scores";
+    m.defaultValue = PropertyValue(std::int64_t{0});
+    m.minimum = 0;
+    m.maximum = 10;
+    wb::PropertyClass<Team> c;
+    c.array("scores", &Team::scores, m);
+    const auto s = c.bind({&t});
+    CHECK(s.properties[0].meta.tooltip == "The scores");
+    CHECK(s.properties[0].meta.defaultValue.has_value());
+    const PropertyDesc e = s.properties[0].array->element(0);
+    CHECK(e.meta.tooltip.empty());
+    CHECK_FALSE(e.meta.defaultValue.has_value());
+    CHECK(e.meta.maximum == 10);
+}
+
+TEST_CASE("an unsigned 64-bit member above the Int range reads as the largest Int") {
+    struct Big {
+        std::uint64_t id = 0;
+    };
+    Big b;
+    b.id = std::numeric_limits<std::uint64_t>::max();
+    wb::PropertyClass<Big> c;
+    c.field("id", &Big::id);
+    const auto s = c.bind({&b});
+    CHECK(std::get<std::int64_t>(s.properties[0].get(0)) == std::numeric_limits<std::int64_t>::max());
+    b.id = 5;
+    CHECK(std::get<std::int64_t>(s.properties[0].get(0)) == 5);
 }
