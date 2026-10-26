@@ -25,6 +25,7 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/path.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"

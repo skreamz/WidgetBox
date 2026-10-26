@@ -238,6 +238,7 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
         ThemeParseOptions po;
         po.path = path_;
         po.root = options_.root;
+        po.pathStyle = nativePathStyle();
         po.read = [&](const std::string& p) { return read(p); };
         po.resolveImage = [&](const std::string& p) -> std::optional<ResolvedImage> {
             // Read (and so hashed and watched) even when a host loader decodes it.

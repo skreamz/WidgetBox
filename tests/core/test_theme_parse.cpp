@@ -763,20 +763,42 @@ TEST_CASE("a root compares normalised paths: absolute roots, drives and dot segm
     m.files["/srv/themes/x.wbtheme"] = "";
     m.files["C:\\themes\\x.wbtheme"] = "";
     m.files["../shared/x.wbtheme"] = "";
-    const auto run = [&](const char* path, const char* root, const char* import) {
+    const auto run = [&](const char* path, const char* root, const char* import,
+                         wb::PathStyle style = wb::PathStyle::Posix) {
         wb::ThemeParseOptions o{.path = path, .read = m.reader()};
         o.root = root;
+        o.pathStyle = style;
         return wb::parseTheme(std::string("@import \"") + import + "\";", o).ok();
     };
     CHECK(run("/srv/themes/a.wbtheme", "/srv/themes/", "x.wbtheme"));
     CHECK(run("/srv/themes/a.wbtheme", "/srv/./themes", "x.wbtheme"));
     CHECK_FALSE(run("/srv/themes/a.wbtheme", "/srv/themes", "../themes2/x.wbtheme"));
     CHECK_FALSE(run("/srv/themes/a.wbtheme", "/srv/them", "x.wbtheme"));  // a name prefix is not a directory
-    CHECK(run("C:\\themes\\a.wbtheme", "C:/themes", "x.wbtheme"));
-    CHECK_FALSE(run("C:\\themes\\a.wbtheme", "D:/themes", "x.wbtheme"));
+    CHECK(run("C:\\themes\\a.wbtheme", "C:/themes", "x.wbtheme", wb::PathStyle::Windows));
+    CHECK_FALSE(run("C:\\themes\\a.wbtheme", "D:/themes", "x.wbtheme", wb::PathStyle::Windows));
+    // Under Posix rules "C:" is an ordinary segment and '\\' an ordinary character: "C:/themes"
+    // is a relative root that does not contain "C:\\themes\\x.wbtheme".
+    CHECK_FALSE(run("C:\\themes\\a.wbtheme", "C:/themes", "x.wbtheme", wb::PathStyle::Posix));
     CHECK(run("a.wbtheme", "", "../shared/x.wbtheme") == false);  // "" is the current directory
     CHECK(run("../shared/a.wbtheme", "../shared", "x.wbtheme"));
     CHECK_FALSE(run("/srv/themes/a.wbtheme", "themes", "x.wbtheme"));  // relative root, absolute path
+}
+
+TEST_CASE("a theme root under Windows rules refuses a trailing-dot escape and accepts another case") {
+    MapReader m;
+    m.files["C:\\THEMES\\a.wbtheme"] = "Button { radius: 2; }";
+    m.files["C:\\themes\\.. \\x.wbtheme"] = "Label { radius: 3; }";
+    wb::ThemeParseOptions o{.path = "C:\\themes\\main.wbtheme", .read = m.reader()};
+    o.root = "C:\\themes";
+    o.pathStyle = wb::PathStyle::Windows;
+    auto r = wb::parseTheme("@import \"C:\\\\THEMES\\\\a.wbtheme\";\n"
+                            "@import \"C:\\\\themes\\\\.. \\\\x.wbtheme\";\n",
+                            o);
+    for (const auto& d : r.diagnostics) MESSAGE(d.format());
+    const auto msgs = messages(r);
+    REQUIRE(r.diagnostics.size() == 1);
+    CHECK(contains(msgs, "'C:\\themes\\.. \\x.wbtheme' is outside the theme root 'C:\\themes'"));
+    CHECK(*m.asked == std::vector<std::string>{"C:\\THEMES\\a.wbtheme"});
 }
 
 TEST_CASE("echoed names in diagnostics are cut to 64 bytes") {
