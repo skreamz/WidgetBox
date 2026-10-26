@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -643,4 +644,447 @@ TEST_CASE("random edits, undos and redos restore every earlier text") {
         REQUIRE(doc.text() == states[pos]);
     }
     CHECK(pos == states.size() - 1);
+}
+
+TEST_CASE("setUnmodified from a handler takes effect when the running operation ends") {
+    // applyEdits: the document ends unmodified, at the position after the edit.
+    TextDocument doc("abc");
+    int flips = 0;
+    doc.onModifiedChanged([&](bool) { ++flips; });
+    bool mark = true;
+    doc.onChanged([&](const TextChange&) {
+        if (mark) doc.setUnmodified();
+    });
+    doc.replace(at(0, 3), "d");
+    CHECK_FALSE(doc.modified());
+    CHECK(flips == 0);
+    mark = false;
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.modified());  // the mark is after the edit
+    CHECK(flips == 1);
+    REQUIRE(doc.redo().has_value());
+    CHECK_FALSE(doc.modified());
+    CHECK(flips == 2);
+
+    // A merged Typing run: the mark ends the run.
+    doc.setText("");
+    flips = 0;
+    type(doc, {0, 0}, "a");
+    mark = true;
+    type(doc, {0, 1}, "b");
+    mark = false;
+    CHECK_FALSE(doc.modified());
+    type(doc, {0, 2}, "c");
+    CHECK(doc.undoCount() == 2);
+    REQUIRE(doc.undo().has_value());
+    CHECK_FALSE(doc.modified());
+
+    // undo: the document ends unmodified, at the position after the undo.
+    doc.setText("");
+    doc.replace(at(0, 0), "x");
+    doc.replace(at(0, 1), "y");
+    CHECK(doc.modified());
+    flips = 0;
+    mark = true;
+    REQUIRE(doc.undo().has_value());
+    mark = false;
+    CHECK(doc.text() == "x");
+    CHECK_FALSE(doc.modified());
+    CHECK(flips == 1);
+    REQUIRE(doc.redo().has_value());
+    CHECK(doc.modified());
+
+    // redo: likewise.
+    REQUIRE(doc.undo().has_value());
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.modified());
+    mark = true;
+    REQUIRE(doc.redo().has_value());
+    mark = false;
+    CHECK(doc.text() == "x");
+    CHECK_FALSE(doc.modified());
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.modified());
+
+    // setText: from a reset handler, after an edit that left the document modified.
+    TextDocument doc2("a");
+    doc2.replace(at(0, 1), "b");
+    CHECK(doc2.modified());
+    std::vector<bool> seen2;
+    doc2.onModifiedChanged([&](bool m) { seen2.push_back(m); });
+    doc2.onReset([&] { doc2.setUnmodified(); });
+    doc2.setText("new");
+    CHECK_FALSE(doc2.modified());
+    CHECK(seen2 == std::vector<bool>{false});
+    doc2.replace(at(0, 3), "!");
+    CHECK(doc2.modified());
+    REQUIRE(doc2.undo().has_value());
+    CHECK_FALSE(doc2.modified());
+}
+
+namespace {
+
+// Seconds for a Deleting run of `presses` deletions of `chunk` bytes each, every one just before
+// the previous (Backspace over existing text; a large chunk makes copying dominate the cost).
+double backspaceRunSeconds(std::size_t presses, std::size_t chunk) {
+    TextDocument doc(std::string(presses * chunk, 'a'));
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t c = presses * chunk; c > 0; c -= chunk)
+        doc.replace({{0, c - chunk}, {0, c}}, "", EditMerge::Deleting);
+    const auto t1 = std::chrono::steady_clock::now();
+    REQUIRE(doc.text().empty());
+    REQUIRE(doc.undoCount() == 1);
+    return std::chrono::duration<double>(t1 - t0).count();
+}
+
+} // namespace
+
+TEST_CASE("a Backspace run over existing text records in linear time") {
+    // Recording that copies the run so far on every press makes 4x the presses cost about
+    // 16x; linear recording costs about 4x.
+    double small = 1e9, large = 1e9;
+    for (int i = 0; i < 3; ++i) {
+        small = std::min(small, backspaceRunSeconds(250, 4000));
+        large = std::min(large, backspaceRunSeconds(1000, 4000));
+    }
+    INFO("250 presses: " << small << " s, 1000 presses: " << large << " s");
+    CHECK(large < small * 9);
+
+    // 80k one-byte presses stay one group, well within a generous bound.
+    CHECK(backspaceRunSeconds(80000, 1) < 60.0);
+
+    // Multi-byte deletions keep their byte order when the run is undone and redone.
+    TextDocument words("one two three\xC3\xA9");
+    words.replace({{0, 11}, {0, 15}}, "", EditMerge::Deleting);   // "ee\xC3\xA9"
+    words.replace({{0, 8}, {0, 11}}, "", EditMerge::Deleting);    // "thr"
+    words.replace({{0, 3}, {0, 8}}, "", EditMerge::Deleting);     // " two "
+    CHECK(words.text() == "one");
+    CHECK(words.undoCount() == 1);
+    REQUIRE(words.undo().has_value());
+    CHECK(words.text() == "one two three\xC3\xA9");
+    REQUIRE(words.redo().has_value());
+    CHECK(words.text() == "one");
+
+    // The run still undoes as one step and restores every byte.
+    TextDocument doc("0123456789");
+    for (std::size_t c = 10; c > 2; --c) doc.replace({{0, c - 1}, {0, c}}, "", EditMerge::Deleting);
+    CHECK(doc.text() == "01");
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.text() == "0123456789");
+    REQUIRE(doc.redo().has_value());
+    CHECK(doc.text() == "01");
+}
+
+TEST_CASE("the byte limit drops the oldest groups and keeps the newest") {
+    TextDocument doc;
+    CHECK(TextDocument::kUndoByteLimit == std::size_t{64} * 1024 * 1024);
+    CHECK(doc.undoByteLimit() == TextDocument::kUndoByteLimit);
+    CHECK(&doc.setUndoByteLimit(100) == &doc);
+    CHECK(doc.undoByteLimit() == 100);
+    for (int i = 0; i < 5; ++i)
+        doc.replace({doc.endPosition(), doc.endPosition()}, std::string(30, static_cast<char>('a' + i)));
+    CHECK(doc.undoCount() == 3);  // 90 bytes stored
+    while (doc.canUndo()) REQUIRE(doc.undo().has_value());
+    CHECK(doc.text() == std::string(30, 'a') + std::string(30, 'b'));
+    CHECK(doc.modified());  // the mark was dropped with the oldest groups
+
+    // One group over the budget on its own is kept (removed 150 + inserted 10 bytes).
+    while (doc.canRedo()) REQUIRE(doc.redo().has_value());
+    const std::string full = doc.text();
+    doc.replace({{0, 0}, doc.endPosition()}, "0123456789");
+    CHECK(doc.undoCount() == 1);
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.text() == full);
+    REQUIRE(doc.redo().has_value());
+
+    // Lowering the limit trims at once.
+    doc.setUndoByteLimit(TextDocument::kUndoByteLimit);
+    for (int i = 0; i < 3; ++i) doc.replace({doc.endPosition(), doc.endPosition()}, "0123456789");
+    CHECK(doc.undoCount() == 4);
+    doc.setUndoByteLimit(25);
+    CHECK(doc.undoCount() == 2);
+
+    // A merged typing run counts as it grows.
+    doc.setText("");
+    doc.setUndoByteLimit(30);
+    doc.replace(at(0, 0), "0123456789");
+    for (std::size_t c = 10; c < 30; ++c) type(doc, {0, c}, "x");
+    CHECK(doc.undoCount() == 2);  // 10 + 20 bytes
+    type(doc, {0, 30}, "x");
+    CHECK(doc.undoCount() == 1);  // 31 bytes: the oldest group goes
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.text() == "0123456789");
+
+    // The group limit and the byte limit both apply.
+    doc.setText("");
+    doc.setUndoByteLimit(1000);
+    doc.setUndoLimit(2);
+    for (int i = 0; i < 4; ++i) doc.replace({doc.endPosition(), doc.endPosition()}, "z");
+    CHECK(doc.undoCount() == 2);
+}
+
+namespace {
+
+// A model of the history rules (Decisions "Undo history", P1, P10): every group's text before
+// and after, its position id, its merge kind, its last call's edit count and its selections.
+struct ModelGroup {
+    std::string beforeText, afterText;
+    long beforeId = 0, afterId = 0;
+    EditMerge merge = EditMerge::Never;
+    std::size_t lastCount = 0;
+    std::vector<TextSelection> selBefore, selAfter;
+};
+
+struct HistoryModel {
+    std::string cur;
+    long curId = 1, mark = 1, nextId = 2;
+    std::vector<ModelGroup> undo, redo;
+    std::size_t limit = TextDocument::kUndoLimit;
+    bool broken = true, started = false, settable = false, reported = false;
+    int depth = 0;
+    bool modified() const { return curId != mark; }
+    void clear() {
+        undo.clear();
+        redo.clear();
+        started = false;
+        broken = true;
+        settable = false;
+    }
+    void trim() {
+        while (undo.size() > limit) undo.erase(undo.begin());
+    }
+    void append(const std::string& add) {
+        cur += add;
+        for (auto& g : undo) g.beforeText += add, g.afterText += add;
+        for (auto& g : redo) g.beforeText += add, g.afterText += add;
+        mark = -1;
+        broken = true;
+        settable = false;
+    }
+};
+
+TextSelection randomSelection(std::mt19937& r) {
+    return {{r() % 5, r() % 9}, {r() % 5, r() % 9}};
+}
+
+} // namespace
+
+TEST_CASE("the history matches a model over random operations") {
+    const char* pieces[] = {"a", "bc", "\n", "", "\xC3\xA9", "xyz\nq", "Z"};
+    for (unsigned seed = 1; seed <= 24; ++seed) {
+        CAPTURE(seed);
+        std::mt19937 rng(seed);
+        TextDocument doc("seed\ntext\n");
+        HistoryModel m;
+        m.cur = doc.text();
+        int emitted = 0;
+        bool lastEmitted = false;
+        doc.onModifiedChanged([&](bool v) {
+            ++emitted;
+            lastEmitted = v;
+        });
+        auto checkModified = [&] {
+            const bool mm = m.modified();
+            REQUIRE(doc.modified() == mm);
+            if (mm != m.reported) {
+                CHECK(emitted == 1);
+                CHECK(lastEmitted == mm);
+                m.reported = mm;
+            } else {
+                CHECK(emitted == 0);
+            }
+            emitted = 0;
+        };
+        std::vector<TextRange> last;
+        for (int step = 0; step < 500; ++step) {
+            CAPTURE(step);
+            const int op = static_cast<int>(rng() % 100);
+            if (op < 14 || op < 22) {
+                const bool isUndo = op < 14;
+                if (m.depth > 0) {
+                    CHECK_THROWS_AS((void)(isUndo ? doc.undo() : doc.redo()), std::logic_error);
+                    continue;
+                }
+                auto& from = isUndo ? m.undo : m.redo;
+                auto& to = isUndo ? m.redo : m.undo;
+                const auto r = isUndo ? doc.undo() : doc.redo();
+                if (from.empty()) {
+                    CHECK_FALSE(r.has_value());
+                } else {
+                    ModelGroup g = from.back();
+                    from.pop_back();
+                    m.cur = isUndo ? g.beforeText : g.afterText;
+                    m.curId = isUndo ? g.beforeId : g.afterId;
+                    REQUIRE(r.has_value());
+                    CHECK(*r == (isUndo ? g.selBefore : g.selAfter));
+                    to.push_back(g);
+                    m.trim();
+                    m.broken = true;
+                    m.settable = false;
+                }
+                last.clear();
+            } else if (op < 25) {
+                doc.breakUndoMerge();
+                m.broken = true;
+                continue;
+            } else if (op < 28) {
+                doc.setUnmodified();
+                m.mark = m.curId;
+                m.broken = true;
+            } else if (op < 31) {  // an unrecorded append
+                EditOptions o;
+                o.recordUndo = false;
+                std::vector<TextReplace> e{{{doc.endPosition(), doc.endPosition()}, pieces[rng() % 7]}};
+                if (rng() % 3 == 0) e.push_back({{{99, 99}, {99, 99}}, "Q"});  // clamps to the end
+                doc.applyEdits(e, o);
+                std::string add;
+                for (const auto& x : e) add += x.text;
+                if (!add.empty()) m.append(add);
+                last.clear();
+            } else if (op < 32) {  // an unrecorded edit that is not an append (unless empty)
+                EditOptions o;
+                o.recordUndo = false;
+                const std::vector<TextReplace> e{{{{0, 0}, {0, 1}}, "U"}};
+                const bool wasEmpty = doc.length() == 0;
+                doc.applyEdits(e, o);
+                if (wasEmpty) {
+                    m.append("U");
+                } else {
+                    m.cur = doc.text();
+                    m.clear();
+                    m.curId = m.nextId++;
+                }
+                last.clear();
+            } else if (op < 34) {
+                doc.clearHistory();
+                m.clear();
+                last.clear();
+            } else if (op < 36) {
+                const std::size_t n = rng() % 12;
+                doc.setUndoLimit(n);
+                m.limit = std::max<std::size_t>(n, 1);
+                m.trim();
+            } else if (op < 37) {
+                doc.setText(rng() % 2 ? "fresh\ntext" : "");
+                m.cur = doc.text();
+                m.clear();
+                m.curId = m.nextId++;
+                m.mark = m.curId;
+                last.clear();
+            } else if (op < 40) {
+                if (m.depth < 3) {
+                    doc.beginUndoGroup();
+                    if (m.depth++ == 0) {
+                        m.started = false;
+                        m.broken = true;
+                    }
+                }
+                continue;
+            } else if (op < 44) {
+                if (m.depth > 0) {
+                    doc.endUndoGroup();
+                    if (--m.depth == 0) {
+                        m.started = false;
+                        m.broken = true;
+                    }
+                } else {
+                    CHECK_THROWS_AS(doc.endUndoGroup(), std::logic_error);
+                }
+                continue;
+            } else if (op < 46) {
+                const std::vector<TextSelection> s{randomSelection(rng)};
+                doc.setUndoSelectionsAfter(s);
+                if (m.settable && !m.undo.empty()) m.undo.back().selAfter = s;
+                continue;
+            } else {  // a recorded edit: a run continuation or random ranges
+                std::vector<TextReplace> edits;
+                auto merge = static_cast<EditMerge>(rng() % 3);
+                if (rng() % 2 == 0 && !last.empty()) {
+                    const int kind = static_cast<int>(rng() % 3);
+                    merge = kind == 0 ? EditMerge::Typing : EditMerge::Deleting;
+                    for (const TextRange& r : last) {
+                        if (kind == 0) {
+                            edits.push_back({{r.end, r.end}, pieces[rng() % 7]});
+                        } else if (kind == 1) {
+                            const std::size_t a = doc.offsetOf(r.start);
+                            edits.push_back({{doc.positionOf(a == 0 ? 0 : a - 1), r.start}, ""});
+                        } else {
+                            edits.push_back({{r.end, doc.positionOf(doc.offsetOf(r.end) + 1)}, ""});
+                        }
+                    }
+                } else {
+                    const std::size_t n = 1 + rng() % 3;
+                    std::vector<std::size_t> offs;
+                    for (std::size_t i = 0; i < 2 * n; ++i) offs.push_back(rng() % (doc.length() + 1));
+                    std::sort(offs.begin(), offs.end());
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const std::size_t a = offs[2 * i], b = rng() % 2 ? a : offs[2 * i + 1];
+                        edits.push_back({{doc.positionOf(a), doc.positionOf(b)}, pieces[rng() % 7]});
+                    }
+                }
+                EditOptions o;
+                o.merge = merge;
+                o.selectionsBefore = {randomSelection(rng)};
+                o.selectionsAfter = {randomSelection(rng)};
+                std::size_t count = 0;
+                for (const auto& e : edits)
+                    if (!(doc.clamp(e.range.start) == doc.clamp(e.range.end) && e.text.empty())) ++count;
+                const std::string before = doc.text();
+                const std::uint64_t rev = doc.revision();
+                try {
+                    last = doc.applyEdits(edits, o);
+                } catch (const std::invalid_argument&) {
+                    last.clear();
+                    continue;
+                }
+                if (doc.revision() == rev) {
+                    checkModified();
+                    continue;
+                }
+                m.redo.clear();
+                m.settable = true;
+                const long id = m.nextId++;
+                if (m.depth > 0 && m.started && !m.undo.empty()) {
+                    ModelGroup& g = m.undo.back();
+                    g.afterText = doc.text();
+                    g.afterId = id;
+                    g.selAfter = o.selectionsAfter;
+                    g.lastCount = count;
+                } else if (!m.broken && merge != EditMerge::Never && !m.undo.empty() &&
+                           m.undo.back().merge == merge && m.undo.back().lastCount == count) {
+                    ModelGroup& g = m.undo.back();
+                    g.afterText = doc.text();
+                    g.afterId = id;
+                    g.selAfter = o.selectionsAfter;
+                } else {
+                    m.undo.push_back({before, doc.text(), m.curId, id, merge, count, o.selectionsBefore,
+                                      o.selectionsAfter});
+                    m.broken = false;
+                    if (m.depth > 0) m.started = true;
+                    m.trim();
+                }
+                m.cur = doc.text();
+                m.curId = id;
+            }
+            REQUIRE(doc.text() == m.cur);
+            REQUIRE(doc.undoCount() == m.undo.size());
+            REQUIRE(doc.redoCount() == m.redo.size());
+            checkModified();
+        }
+        while (m.depth > 0) {
+            doc.endUndoGroup();
+            --m.depth;
+        }
+        while (doc.canUndo()) {
+            REQUIRE(doc.undo().has_value());
+            CHECK(doc.text() == m.undo.back().beforeText);
+            m.redo.push_back(m.undo.back());
+            m.undo.pop_back();
+        }
+        while (doc.canRedo()) {
+            REQUIRE(doc.redo().has_value());
+            CHECK(doc.text() == m.redo.back().afterText);
+            m.redo.pop_back();
+        }
+    }
 }

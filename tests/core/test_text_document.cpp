@@ -289,6 +289,7 @@ TEST_CASE("a throwing changed handler still sees the whole edit applied and the 
     CHECK(caught == 1);
     CHECK(what == "handler 1");
     CHECK(doc.text() == "aX\nbY");
+    CHECK(doc.undoCount() == 1);  // the history has the call as one group
     CHECK(adjusting == 2);
     CHECK(calls == 2);
     // The throw skips the later handlers of that one emission only.

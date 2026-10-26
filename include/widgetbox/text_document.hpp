@@ -92,10 +92,10 @@ struct EditOptions {
 // same merge kind and the same number of edits and nothing ended the run in between
 // (breakUndoMerge, undo, redo, setUnmodified, an append, an undo group's end); a run undoes as
 // one step. beginUndoGroup/endUndoGroup join every recorded call between them into one group. A
-// new recorded edit clears the redo list; setUndoLimit drops the oldest groups. modified() is
-// whether the history position differs from the one setUnmodified() marked; a mark that can no
-// longer be reached (dropped by the limit or with the redo list, or before an unrecorded edit)
-// counts as modified. modifiedChanged is emitted when modified() flips, last: after the edit,
+// new recorded edit clears the redo list; setUndoLimit and setUndoByteLimit drop the oldest
+// groups. modified() is whether the history position differs from the one setUnmodified()
+// marked; a mark that can no longer be reached (dropped by a limit or with the redo list, or
+// before an unrecorded edit) counts as modified. modifiedChanged is emitted when modified() flips, last: after the edit,
 // undo, redo, setText or setUnmodified that flipped it has finished, so its handlers may edit.
 //
 // A handler may destroy the document (drop its last owner): the running call then stops
@@ -115,6 +115,8 @@ public:
 
     // Groups kept by default (setUndoLimit).
     static constexpr std::size_t kUndoLimit = 1000;
+    // Bytes of removed and inserted text the history keeps by default (setUndoByteLimit).
+    static constexpr std::size_t kUndoByteLimit = std::size_t{64} * 1024 * 1024;
 
     // Replaces the whole text (normalised), clears the undo history, marks the document
     // unmodified and emits reset (no changed).
@@ -190,6 +192,10 @@ public:
     // At least 1 (0 means 1); drops the oldest groups beyond it.
     void setUndoLimit(std::size_t n);
     std::size_t undoLimit() const;
+    // The bytes of removed and inserted text the undo and redo lists may hold. Past it the
+    // oldest groups are dropped, but never the newest one, even when it alone is larger.
+    TextDocument& setUndoByteLimit(std::size_t bytes);
+    std::size_t undoByteLimit() const;
     std::size_t undoCount() const;
     std::size_t redoCount() const;
     // Nested pairs count as one: every recorded applyEdits up to the outermost endUndoGroup
@@ -202,7 +208,9 @@ public:
     // does nothing.
     void setUndoSelectionsAfter(std::vector<TextSelection> selections);
     bool modified() const;
-    // Marks the current history position as unmodified (ends a typing run).
+    // Marks the current history position as unmodified (ends a typing run). From an adjusting,
+    // changed or reset handler it marks the position the running applyEdits, undo, redo or
+    // setText ends at.
     void setUnmodified();
 
     // Incremented by every change (each TextChange carries its value) and by setText.

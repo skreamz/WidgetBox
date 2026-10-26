@@ -53,6 +53,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/drag_drop.cpp
   src/core/text_field.cpp
   src/core/text_document.cpp
+  src/core/text_history.cpp
   src/core/number_field.cpp
   src/core/combo_box.cpp
   src/core/color_picker.cpp
