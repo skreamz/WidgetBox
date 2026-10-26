@@ -15,9 +15,10 @@
 namespace wb {
 
 // How a SearchPattern reads its pattern. Case-insensitive search folds ASCII letters only
-// (non-ASCII text matches exactly). Whole word: a match must start and end on a word boundary,
-// using TextField's word classes (a word character next to a blank, punctuation or symbol, or
-// the line's start or end).
+// (non-ASCII text matches exactly). Whole word: neither edge of a match may lie inside a word
+// (between two word characters, TextField's word class 1), so a needle may begin or end with
+// punctuation ("-foo" is found in "a -foo b"; "foo" is not found in "foobar"). Literal patterns
+// that are not valid UTF-8 have each bad byte replaced by U+FFFD, as TextDocument does.
 struct SearchOptions {
     bool caseSensitive = false, wholeWord = false, regex = false;
 };
@@ -39,24 +40,29 @@ struct SearchResult {
 
 // The default match limit of findAll.
 inline constexpr std::size_t kMaxMatches = 20000;
-// The VM steps one findAll or findNext call may take (a step is one regex thread advanced over
-// one code point; literal search counts one step per byte examined).
+// The default number of steps one findAll or findNext call may take. A regex step is one VM
+// instruction: a thread advanced over one code point, or a jump, split, save or assertion the VM
+// walks to reach the threads of a position (so zero-width work is bounded too). Literal search
+// counts one step per byte examined.
 inline constexpr std::uint64_t kStepBudget = 20000000;
 
 class SearchPattern;
 
 // Every match of `p` on lines firstLine..lastLine (clamped to the document), line by line in
 // order, without overlaps. Stops with `complete` false once `limit` matches are found and another
-// one exists, or once kStepBudget steps are spent. An invalid or empty pattern finds nothing.
+// one exists, or once `budget` steps are spent (a caller may search in slices of lines with a
+// smaller budget). An invalid or empty pattern finds nothing.
 SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_t firstLine = 0,
-                     std::size_t lastLine = SIZE_MAX, std::size_t limit = kMaxMatches);
+                     std::size_t lastLine = SIZE_MAX, std::size_t limit = kMaxMatches,
+                     std::uint64_t budget = kStepBudget);
 
 // Forward: the first match starting at or after `from`. Backward: the last match starting before
 // `from` (within a line, matches are taken without overlaps from its start). With wrapAround the
 // search continues from the other end of the document up to `from`. nullopt when nothing is
-// found, the pattern is invalid or empty, or kStepBudget steps are spent.
+// found, the pattern is invalid or empty, or `budget` steps are spent.
 std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& p, TextPosition from,
-                                  bool forward = true, bool wrapAround = true);
+                                  bool forward = true, bool wrapAround = true,
+                                  std::uint64_t budget = kStepBudget);
 
 // A compiled search pattern: a literal string, or a regular expression run by a Pike VM (linear in
 // line length times program size, no backtracking, no recursion on the input).
@@ -69,6 +75,11 @@ std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& 
 // and any escaped ASCII punctuation. Any other character after `\` is "Invalid escape". A `{`
 // that does not start a counted repeat is a literal. Alternation is leftmost-first (as in Perl
 // and JavaScript). Errors name the byte offset in the pattern, e.g. "Unbalanced parenthesis at 0".
+//
+// Repeats whose body can match nothing: an iteration of `*`, `+` or `{n,}` that matches nothing
+// ends that loop (as in JavaScript), while the copies of a counted repeat and `?` accept an empty
+// body (as in Perl). Quantifiers may be stacked and each applies to the one before: `a*+` means
+// `(?:a*)+` (not possessive), `a{2}{3}` means `(?:a{2}){3}`.
 //
 // Limits: repeat counts at most kMaxRepeat ("Repeat count too large"); groups and repeats nested
 // at most kMaxNesting deep ("Pattern nested too deeply"); at most kMaxProgram VM instructions with
@@ -106,9 +117,9 @@ public:
 
 private:
     friend SearchResult findAll(const TextDocument&, const SearchPattern&, std::size_t, std::size_t,
-                                std::size_t);
+                                std::size_t, std::uint64_t);
     friend std::optional<TextRange> findNext(const TextDocument&, const SearchPattern&, TextPosition,
-                                             bool, bool);
+                                             bool, bool, std::uint64_t);
     struct Scratch;
     enum class Scan { Found, NotFound, OutOfSteps };
     // Like find, but gives up (OutOfSteps) once `steps` passes `budget`.

@@ -75,6 +75,15 @@ TEST_CASE("literal search is case-insensitive by ASCII folding unless asked") {
     // Non-ASCII matches exactly: E-acute does not find e-acute.
     CHECK_FALSE(SearchPattern("\xC3\x89", {}).find("caf\xC3\xA9", 0));
     CHECK(firstMatch(SearchPattern("\xC3\xA9", {}), "caf\xC3\xA9") == "\xC3\xA9");
+    // A needle that is not valid UTF-8 never matches part of a character.
+    CHECK_FALSE(SearchPattern("\xC3", {}).find("\xC3\xA9", 0));
+    CHECK_FALSE(SearchPattern("\xA9", {}).find("\xC3\xA9", 0));
+    TextDocument eacute("\xC3\xA9 x");
+    CHECK(wb::findAll(eacute, SearchPattern("\xC3", {})).matches.empty());
+    // Its bad bytes become U+FFFD, as the document's do.
+    TextDocument bad("a\xC3" "b");
+    CHECK(wb::findAll(bad, SearchPattern("\xC3" "b", {})).matches ==
+          std::vector<TextRange>{{{0, 1}, {0, 5}}});
 
     // Regex metacharacters are plain text in literal mode, and expand returns the text as is.
     const SearchPattern lit("a.(b)$1", {});
@@ -92,8 +101,15 @@ TEST_CASE("whole word matches only at word boundaries") {
     const SearchPattern p("foo", o);
     CHECK(allBegins(p, "foo food _foo foo.") == std::vector<std::size_t>{0, 14});
     CHECK(allBegins(p, "xfoo foox") == std::vector<std::size_t>{});
+    CHECK(allBegins(p, "foobar") == std::vector<std::size_t>{});
     // A multi-byte letter is a word character.
     CHECK(allBegins(p, "\xC3\xA9" "foo foo") == std::vector<std::size_t>{6});
+
+    // An edge is only refused inside a word: needles may start or end with punctuation.
+    CHECK(allBegins(SearchPattern("-foo", o), "a -foo b") == std::vector<std::size_t>{2});
+    CHECK(allBegins(SearchPattern("foo.", o), "foo. bar") == std::vector<std::size_t>{0});
+    CHECK(allBegins(SearchPattern("(x)", o), "f (x) g") == std::vector<std::size_t>{2});
+    CHECK(allBegins(SearchPattern("-foo", o), "a -food") == std::vector<std::size_t>{});
 
     // Whole word applies to regex matches as well.
     SearchOptions r = regexOptions();
@@ -352,20 +368,48 @@ TEST_CASE("findAll walks lines in order and stops at the limit or the budget") {
     TextDocument small("ab ab");
     CHECK(wb::findAll(small, p, 0, SIZE_MAX, 2).complete);
 
-    // A search past kStepBudget steps stops incomplete. Literal search counts a step per byte
-    // (cheap under the sanitizers); the regex VM shares the same budget check per position.
-    const std::string row(100000, 'a');
+    // A search past its step budget stops incomplete. Literal search counts a step per byte.
+    const std::string row(1000, 'a');
     std::string as;
     for (int i = 0; i < 210; ++i) as += row + "\n";
     TextDocument heavy(as);
-    REQUIRE(heavy.length() > wb::kStepBudget);
-    const auto budget = wb::findAll(heavy, SearchPattern("ab", {}), 0, SIZE_MAX, SIZE_MAX);
+    const auto budget = wb::findAll(heavy, SearchPattern("ab", {}), 0, SIZE_MAX, SIZE_MAX, 200000);
     CHECK(budget.matches.empty());
     CHECK_FALSE(budget.complete);
-    // The same text minus a tenth is searched to the end.
-    const auto under = wb::findAll(heavy, SearchPattern("ab", {}), 0, 180, SIZE_MAX);
+    const auto under = wb::findAll(heavy, SearchPattern("ab", {}), 0, 180, SIZE_MAX, 200000);
     CHECK(under.matches.empty());
     CHECK(under.complete);
+}
+
+TEST_CASE("zero-width work counts against the step budget") {
+    // Each position walks about two thousand assertions and splits before every path dies, while
+    // hardly any thread consumes a code point: those instructions are steps too. On blanks `\b`
+    // never holds, so neither pattern matches.
+    const std::string line(20000, ' ');
+    TextDocument doc(line);
+    for (const char* pattern : {"(?:\\B?){1000}\\b.", "(?:$?){1000}\\b\\B."}) {
+        const SearchPattern p(pattern, regexOptions());
+        REQUIRE_MESSAGE(p.valid(), p.error());
+        std::uint64_t steps = 0;
+        CHECK_FALSE(p.find(std::string_view(line).substr(0, 100), 0, &steps));
+        CHECK(steps >= 100 * 1000);
+        CHECK(steps <= 101 * SearchPattern::kMaxProgram);
+
+        const auto all = wb::findAll(doc, p, 0, SIZE_MAX, wb::kMaxMatches, 1000000);
+        CHECK(all.matches.empty());
+        CHECK_FALSE(all.complete);
+        CHECK_FALSE(wb::findNext(doc, p, {0, 0}, true, true, 1000000));
+        CHECK_FALSE(wb::findNext(doc, p, {0, 0}, false, true, 1000000));
+    }
+    // A thread-heavy regex stops at the budget as well, and a large enough budget completes.
+    const SearchPattern heavy("(?:a?){30}a{30}b", regexOptions());
+    TextDocument rows("aaaaaaaaaa\naaaaaaaaaa\naaaaaaaaaa");
+    CHECK_FALSE(wb::findAll(rows, heavy, 0, SIZE_MAX, wb::kMaxMatches, 500).complete);
+    CHECK(wb::findAll(rows, heavy, 0, SIZE_MAX, wb::kMaxMatches, 1000000).complete);
+    // findNext finds within a sufficient budget.
+    TextDocument ab("xx\nab");
+    CHECK(wb::findNext(ab, SearchPattern("a.", regexOptions()), {0, 0}, true, true, 1000) ==
+          TextRange{{1, 0}, {1, 2}});
 }
 
 TEST_CASE("findNext wraps around in both directions") {

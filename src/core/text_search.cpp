@@ -54,10 +54,8 @@ bool wordAfter(std::string_view s, std::size_t pos) {
 
 bool wordBoundary(std::string_view s, std::size_t pos) { return wordBefore(s, pos) != wordAfter(s, pos); }
 
-// Whole-word edge: a word boundary, or either end of the line.
-bool wholeWordEdge(std::string_view s, std::size_t pos) {
-    return pos == 0 || pos >= s.size() || wordBoundary(s, pos);
-}
+// Whole-word edge: a match edge may not lie inside a word (between two word characters).
+bool wholeWordEdge(std::string_view s, std::size_t pos) { return !(wordBefore(s, pos) && wordAfter(s, pos)); }
 
 std::string at(std::string message, std::size_t pos) { return message + " at " + std::to_string(pos); }
 
@@ -628,7 +626,16 @@ SearchPattern::SearchPattern(std::string_view pattern, SearchOptions options)
     c->fold = !options.caseSensitive;
     c->wholeWord = options.wholeWord;
     if (!options.regex) {
-        c->needle = pattern_;
+        // Bytes that are not UTF-8 become U+FFFD, as in TextDocument, so a match never starts or
+        // ends inside a character.
+        for (std::size_t i = 0; i < pattern_.size();) {
+            const std::size_t start = i;
+            const char32_t cp = detail::decodeUtf8(pattern_, i);
+            if (cp == 0xFFFD && i == start + 1)
+                c->needle += "\xEF\xBF\xBD";
+            else
+                c->needle.append(pattern_, start, i - start);
+        }
         if (c->fold)
             for (auto& ch : c->needle) ch = foldByte(ch);
         // KMP failure function.
@@ -755,6 +762,7 @@ SearchPattern::Scan SearchPattern::scan(std::string_view line, std::size_t from,
             const std::uint32_t pc = f.pc;
             if (list.mark[pc] == list.gen) continue;
             list.mark[pc] = list.gen;
+            ++steps;  // zero-width work is bounded by the budget as well
             const Inst& in = prog[pc];
             switch (in.op) {
             case Op::Jmp: stack.push_back({in.x, false, 0, 0}); break;
@@ -847,7 +855,7 @@ SearchPattern::Scan SearchPattern::scan(std::string_view line, std::size_t from,
 
 std::optional<LineMatch> SearchPattern::find(std::string_view line, std::size_t from,
                                              std::uint64_t* steps) const {
-    Scratch scratch;
+    thread_local Scratch scratch;  // working buffers reused across calls on this thread
     std::uint64_t local = 0;
     std::uint64_t& s = steps ? *steps : local;
     LineMatch m;
@@ -888,7 +896,7 @@ std::string SearchPattern::expand(std::string_view replacement, std::string_view
 }
 
 SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_t firstLine, std::size_t lastLine,
-                     std::size_t limit) {
+                     std::size_t limit, std::uint64_t budget) {
     SearchResult result;
     if (!p.valid() || p.empty()) return result;
     const std::size_t last = std::min(lastLine, doc.lineCount() - 1);
@@ -900,7 +908,7 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_
         doc.lineText(line, text);
         std::size_t from = 0;
         while (true) {
-            const auto r = p.scan(text, from, steps, kStepBudget, scratch, m);
+            const auto r = p.scan(text, from, steps, budget, scratch, m);
             if (r == SearchPattern::Scan::OutOfSteps) {
                 result.complete = false;
                 return result;
@@ -918,7 +926,7 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_
 }
 
 std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& p, TextPosition from, bool forward,
-                                  bool wrapAround) {
+                                  bool wrapAround, std::uint64_t budget) {
     if (!p.valid() || p.empty()) return std::nullopt;
     from = doc.clamp(from);
     const std::size_t lines = doc.lineCount();
@@ -931,7 +939,7 @@ std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& 
     // The first match on `line` starting at or after `col`.
     auto firstFrom = [&](std::size_t line, std::size_t col) -> std::optional<TextRange> {
         doc.lineText(line, text);
-        const auto r = p.scan(text, col, steps, kStepBudget, scratch, m);
+        const auto r = p.scan(text, col, steps, budget, scratch, m);
         if (r == SearchPattern::Scan::OutOfSteps) outOfSteps = true;
         if (r != SearchPattern::Scan::Found) return std::nullopt;
         return TextRange{{line, m.begin}, {line, m.end}};
@@ -943,7 +951,7 @@ std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& 
         std::optional<TextRange> found;
         std::size_t col = 0;
         while (true) {
-            const auto r = p.scan(text, col, steps, kStepBudget, scratch, m);
+            const auto r = p.scan(text, col, steps, budget, scratch, m);
             if (r == SearchPattern::Scan::OutOfSteps) {
                 outOfSteps = true;
                 return std::nullopt;
