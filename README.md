@@ -317,11 +317,12 @@ auto& grid = inspector.add<wb::PropertyGrid>();
 grid.setUndoStack(&history).setFileSystem(app.fileSystem());
 grid.setProperties(light.bind({&keyLight, &fillLight}));  // both at once; differences show a dash
 
-// By hand: one descriptor, its getter and setter over the selection.
+// By hand: one descriptor, its getter and setter over a copy of the selection (undo entries
+// call them after the selection changed, so they must not read the live one).
 wb::PropertyDesc speed{.id = "speed", .type = wb::PropertyType::Float,
                        .meta = {.category = "Movement", .minimum = 0, .maximum = 50}};
-speed.get = [&](std::size_t o) { return wb::PropertyValue(double(selected[o]->speed)); };
-speed.set = [&](std::size_t o, const wb::PropertyValue& v) { selected[o]->speed = float(std::get<double>(v)); };
+speed.get = [sel = selected](std::size_t o) { return wb::PropertyValue(double(sel[o]->speed)); };
+speed.set = [sel = selected](std::size_t o, const wb::PropertyValue& v) { sel[o]->speed = float(std::get<double>(v)); };
 grid.setProperties({.objects = selected.size(), .properties = {speed}});
 ```
 

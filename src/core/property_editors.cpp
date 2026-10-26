@@ -175,8 +175,12 @@ PropertyEditorFactory numberEditor(bool integer) {
         double d = std::numeric_limits<double>::quiet_NaN();
         if (const auto* i = std::get_if<std::int64_t>(&v)) d = static_cast<double>(*i);
         else if (const auto* x = std::get_if<double>(&v)) d = *x;
+        const bool mixed = ctx.mixed() || ctx.objectCount() == 0 || !std::isfinite(d);
+        // Text typed over the mixed dash is an entry (the shown text is empty): kept as typed,
+        // even when it equals object 0's value, so it still commits to every object.
+        if (mixed && nf->mixed() && !nf->text().empty()) return;
         nf->setValue(d);  // a non-finite value is not shown; a typed entry is kept
-        nf->setMixed(ctx.mixed() || ctx.objectCount() == 0 || !std::isfinite(d));
+        nf->setMixed(mixed);
     };
     return f;
 }
@@ -435,8 +439,11 @@ public:
                 const auto* vo = std::get_if<PropertyVector>(&v);
                 mixed = !vo || i >= vo->size || !(vo->v[i] == d || (std::isnan(vo->v[i]) && std::isnan(d)));
             }
+            mixed = mixed || n == 0 || !std::isfinite(d);
+            // Text typed over the mixed dash stays an entry (see numberEditor).
+            if (mixed && nf.mixed() && !nf.text().empty()) continue;
             nf.setValue(d);
-            nf.setMixed(mixed || n == 0 || !std::isfinite(d));
+            nf.setMixed(mixed);
         }
     }
 

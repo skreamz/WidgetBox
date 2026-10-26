@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -68,11 +69,15 @@ struct PropertyElementDrag;
 // - commit() ends it: the set's endEdit(edit, true), then editEnded(edit, true) (only when
 //   editBegun was emitted); cancel() first restores the snapshots (when a value was set; restore
 //   errors are swallowed), then endEdit(edit, false) and editEnded(edit, false). Both then refresh
-//   every shown row. Both mark the edit closed before any hook runs, so it ends exactly once.
+//   every shown row. Both mark the edit closed before any hook runs, so it ends exactly once. A
+//   restoring setter that drops the row (setProperties) does not cut a cancel short: every
+//   object is restored and endEdit and editEnded run; only the grid's removal stops the hooks.
 // - apply(v) is begin, preview(v) and commit in one.
 // - A setter that throws ends the edit with cancel(), refreshes, and rethrows. The rest of the
 //   editor's session is then ignored (preview does nothing) until the editor ends it with
-//   commit() or cancel(), which only clear that state; apply() clears it first. A beginEdit that
+//   commit() or cancel(), which only clear that state; apply() clears it first, and so does
+//   begin() while no edit is open (a new gesture: a custom editor may run begin, preview and
+//   commit in one handler, whose commit the throw skipped). A beginEdit that
 //   throws ends the edit in the same way (without endEdit), so one gesture throws once.
 // - A throwing endEdit still ends the edit: editEnded and the refresh run, then it propagates.
 // - A row destroyed with its edit open (the grid removed or destroyed mid-gesture) calls the set's
@@ -163,7 +168,7 @@ private:
     // The last value set on each object during the open edit (monostate: none).
     std::vector<PropertyValue> after_;
     // A built-in text editor's commit owed by a blur (run before another edit begins and before
-    // setProperties or rebuild replace the set).
+    // the rows are laid out again: see PropertyGrid "refresh").
     std::function<void()> flush_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
@@ -295,6 +300,8 @@ private:
     std::vector<std::shared_ptr<const PropertyDesc>> elems_;
     // An array element's index.
     std::optional<std::size_t> elementIndex_;
+    // An element row's array row (its parent row, an Array), set by each reconcile.
+    PropertyRow* arrayRow_ = nullptr;
     std::shared_ptr<const PropertyEditorFactory> factory_;
     // Object rows: the children read when the row was expanded (or searched).
     std::shared_ptr<const std::vector<PropertyDesc>> kids_;
@@ -438,7 +445,10 @@ private:
 // throws restores every object (restore of the snapshots, when the array has save and restore;
 // otherwise the objects already changed stay changed), ends the edit with endEdit(edit, false) and
 // editEnded(edit, false), rebuilds, then propagates. A hook that removes the grid ends it: no
-// further hook runs. A structural edit is refused while one runs, and for a read-only grid,
+// further hook runs. With save and restore, an operation (or the save after it) that removed the
+// grid still leaves one undo entry, as a value edit does; that entry saves the objects' state
+// after the edit at its first undo. A structural edit is refused while one runs, and for a
+// read-only grid,
 // array (meta.readOnly) or a set of 0 objects.
 //
 // The name column is nameFraction() of the rows' width (default 0.4, clamped to [0.15, 0.85],
@@ -455,8 +465,9 @@ private:
 //
 // refresh() re-reads every shown row's values and updates their editors, except an editor being
 // edited (its edit is open, its session runs, or a text field holds typed text that is focused
-// or owed by its blur: that commit runs before another edit begins and before setProperties or
-// rebuild);
+// or owed by its blur: that commit runs before another edit begins and before the rows are laid
+// out again: setProperties, rebuild, an expansion or collapse, a category toggle, the filter,
+// setCategoriesShown, "Show 100 more" and the structural edits);
 // rebuild() also re-reads children. setRefreshInterval(s) refreshes every s seconds (0: off).
 //
 // The row menu (a context click, the Menu key): Copy (the value's text form, propertyValueToText,
@@ -481,8 +492,10 @@ private:
 // or one with no object both read at its start and set (a getter that threw). A setter that ends
 // its own edit (setProperties) or removes the grid still leaves an entry for the values written.
 // Undoing or redoing an entry writes the values (or restores the snapshots) of every object of
-// the edit, whichever objects the grid shows now; a structural entry also moves the stored element
-// expansion back (or forward again). Then, when the grid still exists and shows the property's
+// the edit, whichever objects the grid shows now (so a descriptor's get and set must bind the
+// objects they were made for, as PropertyClass::bind does, not index a live selection); a
+// structural entry also moves the stored element expansion back (or forward again) while the grid
+// still shows the set the entry was made on. Then, when the grid still exists and shows the property's
 // row, it refreshes it (rebuilds the array's rows for a structural entry; errors show in the
 // rows). Entries work after the grid is gone. A setter or restore that throws there does not stop
 // the others: every object is written, the grid refreshed, then the first error propagates out of
@@ -530,8 +543,12 @@ public:
     PropertyGrid& setFilterText(std::string text);
     const std::string& filterText() const { return filter_; }
 
-    // The built, shown row of `path` (property ids from the top level down), else null.
+    // The built, shown row of `path` (property ids from the top level down, as a vector or a
+    // braced list: rowFor({"light", "color"})), else null.
     PropertyRow* rowFor(std::span<const std::string> path) const;
+    PropertyRow* rowFor(std::initializer_list<std::string> path) const {
+        return rowFor(std::span<const std::string>(path.begin(), path.size()));
+    }
     // The shown header of the category `name`, else null.
     PropertyCategory* category(std::string_view name) const;
     // Whether an edit is open.
@@ -546,6 +563,16 @@ public:
     bool insertElement(std::span<const std::string> arrayPath, std::size_t index);
     bool removeElement(std::span<const std::string> arrayPath, std::size_t index);
     bool moveElement(std::span<const std::string> arrayPath, std::size_t from, std::size_t to);
+    // The same with the path as a braced list ({"tags"}).
+    bool insertElement(std::initializer_list<std::string> arrayPath, std::size_t index) {
+        return insertElement(std::span<const std::string>(arrayPath.begin(), arrayPath.size()), index);
+    }
+    bool removeElement(std::initializer_list<std::string> arrayPath, std::size_t index) {
+        return removeElement(std::span<const std::string>(arrayPath.begin(), arrayPath.size()), index);
+    }
+    bool moveElement(std::initializer_list<std::string> arrayPath, std::size_t from, std::size_t to) {
+        return moveElement(std::span<const std::string>(arrayPath.begin(), arrayPath.size()), from, to);
+    }
 
     // Adds the editor `key`, or replaces the built-in one; an empty factory.create removes a
     // custom key and restores a built-in one. Existing rows keep their editor until the rows are
@@ -669,9 +696,9 @@ private:
     // An entry is about to write values: ends an open edit (the history wins).
     void endEditForHistory();
     // An entry wrote the values of `path`: refreshes when its row is shown. For a structural
-    // entry, `op` is the operation the entry's write performed (moved expansion first; the rows
-    // are rebuilt).
-    void refreshForHistory(const Path& path, const Structural* op) noexcept;
+    // entry, `op` is the operation the entry's write performed (the rows are rebuilt; the stored
+    // expansion moves first when `remap`: the grid still shows the set the entry was made on).
+    void refreshForHistory(const Path& path, const Structural* op, bool remap) noexcept;
 
     // Arrays (property_arrays.cpp).
     // The structural operations a structural edit runs.

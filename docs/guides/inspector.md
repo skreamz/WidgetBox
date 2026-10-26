@@ -65,8 +65,9 @@ wb::PropertyDesc speed;
 speed.id = "speed";
 speed.type = wb::PropertyType::Float;
 speed.meta = {.category = "Movement", .tooltip = "Units per second", .minimum = 0, .maximum = 50};
-speed.get = [&](std::size_t o) { return wb::PropertyValue(double(selection[o]->speed)); };
-speed.set = [&](std::size_t o, const wb::PropertyValue& v) { selection[o]->speed = float(std::get<double>(v)); };
+// A copy of the selection: undo entries call get and set after the selection changed (§3).
+speed.get = [sel = selection](std::size_t o) { return wb::PropertyValue(double(sel[o]->speed)); };
+speed.set = [sel = selection](std::size_t o, const wb::PropertyValue& v) { sel[o]->speed = float(std::get<double>(v)); };
 
 auto& grid = inspector.add<wb::PropertyGrid>();
 grid.setProperties({.objects = selection.size(), .properties = {speed}});
@@ -74,11 +75,11 @@ grid.setProperties({.objects = selection.size(), .properties = {speed}});
 
 Categories are listed in the order they first appear. Properties without a category come first, above every header. `setCategoriesShown(false)` lists every property flat, in declaration order. A click, Enter or Space on a header collapses it. Collapsed categories (by name) and expanded rows (by path) are remembered across `setProperties`.
 
-`setProperties` reconciles. A row whose path, type and editor key are unchanged keeps its widgets, and its editor is refreshed. So focus, the scroll offset, typed text and an open popup survive a selection change between objects of the same type. `refresh()` reads every shown row's values again. `rebuild()` also reads children and array sizes again. `setRefreshInterval(seconds)` refreshes on a repeating timer, for values that change on their own.
+`setProperties` reconciles. A row whose path, type and editor key are unchanged keeps its widgets, and its editor is refreshed. So focus, the scroll offset, typed text and an open popup survive a selection change between objects of the same type. `refresh()` reads every shown row's values again. `rebuild()` also reads children and array sizes again. `setRefreshInterval(seconds)` refreshes on a repeating timer, for values that change on their own. A refresh never replaces text being typed, in a mixed field too, and text owed by a field's blur commits before anything rebuilds the rows (a collapse, a category toggle, the filter, `setCategoriesShown`, "Show 100 more").
 
 Children and arrays are read only while their row is expanded, or while a search needs them.
 
-**Search.** The search field (`setSearchVisible`; `setFilterText` sets it) shows the rows whose labels contain the text, ASCII case-insensitively, with their ancestors and categories. The stored expansion is not changed and returns when the filter clears. A search explores at most 4096 properties per change of the filter (`kSearchNodeLimit`), and only an array's first page. Past that limit, top-level properties still match by their label, but nothing below them is explored.
+**Search.** The search field (`setSearchVisible`; `setFilterText` sets it) shows the rows whose labels contain the text, ASCII case-insensitively, with their ancestors and categories. The stored expansion is not changed and returns when the filter clears. A search explores at most 4096 properties per change of the filter, and only an array's first page. Past that limit, top-level properties still match by their label, but nothing below them is explored.
 
 ## 2. Objects, indices and multi-object editing
 
@@ -101,7 +102,7 @@ How each editor shows a mixed value:
 | ColorButton | its hatch |
 | Dropdown | nothing selected, with the "—" placeholder |
 | TextField, ComboBox | empty text with the "—" placeholder |
-| Flags | an indeterminate box for each bit that differs |
+| Flags | the em dash on its button; in its popup, an indeterminate box for each bit that differs |
 | Array | "— elements" for the count |
 
 A NumberField holds finite values only, so a non-finite Int or Float value (NaN, infinity) also shows the dash, even when every object agrees.
@@ -144,7 +145,7 @@ One gesture is one edit:
 - A structural edit holds every object's `PropertyArray::save` snapshots before and after, and `restore`. An array without `save` and `restore` pushes nothing; the host's `endEdit` may push its own entry.
 - A cancelled edit, and one in which nothing was set, push nothing.
 
-Undoing or redoing an entry writes every object of the edit, whichever objects the grid shows now. Then it refreshes the grid if the grid still exists and shows that property (it rebuilds the array's rows for a structural entry). Entries keep working after the grid is gone, so the objects must outlive the stack's entries.
+Undoing or redoing an entry writes every object the edit was made on, whichever objects the grid shows now. So a descriptor's `get` and `set` must bind the objects they were made for: copy the selection into them, as `PropertyClass::bind` does, rather than capture a live selection by reference. An entry calls them after the selection changed. A structural entry also moves the elements' stored expansion back (or forward again), while the grid still shows the set the entry was made on. Then it refreshes the grid if the grid still exists and shows that property (it rebuilds the array's rows for a structural entry). Entries keep working after the grid is gone, so the objects must outlive the stack's entries.
 
 A setter or `restore` that throws during an undo or redo does not stop the others. Every object is written and the grid refreshed, then the first error propagates out of `UndoStack::undo()` or `redo()`, whose index is unchanged.
 
@@ -158,11 +159,13 @@ Getters, setters, `children()`, `PropertyArray` calls, the edit hooks, editor fa
 
 - **A getter that throws**, or answers the wrong alternative, shows "Error: <what>" in the value column (a Label tagged `property-error`) until a later read succeeds. A throw from `children()`, `size` or `element` shows the same way in its Object or Array row.
 - **A setter that throws** ends the edit with `cancel()`: every object is restored (restore errors are swallowed) and the row refreshes. Then the exception propagates from the event handler. The rest of the editor's session is ignored.
-- **A throwing `endEdit`** still ends the edit. `editEnded`, the refresh and the undo entry run, then the exception propagates.
+- **A throwing `endEdit`** still ends the edit. The undo entry, `editEnded` and the refresh run, in that order, then the exception propagates.
 - **A throwing `save()`** ends a structural edit uncommitted.
 - **A throwing structural operation** restores every object (when the array has `save` and `restore`), ends the edit with `endEdit(edit, false)`, rebuilds, then propagates.
 - **`setProperties` or `rebuild` from a hook** while an edit is open first commits it.
-- **A grid removed or destroyed with an edit open** (from a hook, or by its window closing) calls `endEdit(edit, true)` once and still pushes the undo entry for the values written. Public calls on the grid do nothing inside that hook.
+- **A restoring setter that calls `setProperties`** during a cancel does not cut it short: every object is restored, and `endEdit(edit, false)` and `editEnded` run once. Only the grid's removal stops the hooks.
+- **A grid removed or destroyed with an edit open** (by its window closing, or from host code) calls `endEdit(edit, true)` once and still pushes the undo entry for the values written. Public calls on the grid do nothing inside that hook. A removal asked from one of that edit's own hooks (`beginEdit`, a setter, `endEdit`) calls no `endEdit`: no further hook runs, and only the undo entry is pushed.
+- **A structural operation that removes the grid** ends the edit with no further hook. With `save` and `restore` it is still one undo entry, whose first undo saves the objects' state after the edit.
 
 ## 5. Editors: built-in, custom and replaced
 
@@ -308,7 +311,7 @@ grid.setProperties(obj.bind({&a, &b}));
 - **`field`** maps member types: `bool` to Bool; integral types to Int; floating point to Float; `std::string` to String; `Color` and `ColorF` to Color; `Vec2` to a Vector of 2; enumerations to Enum when `meta.enumItems` is given, else Int. Members of a public base class are accepted. Integers are written back saturated to the member's range, and an unsigned 64-bit value above the Int range reads as the largest Int. Any other type, a const member, Path and Flags fail to compile: declare them with `property()`.
 - **`property`** takes a getter and a setter of the host's own, for a host type such as a `Vec3`, a computed value, Path, Flags or Custom. An empty setter makes the property read-only.
 - **`object`** nests a struct described by another `PropertyClass`.
-- **`array`** wraps a `std::vector`, of a field type or of a class described by a `PropertyClass<E>`. It supplies insert (a value-initialised `E`), remove, move, save and restore, which copy the vector, so `E` must be copyable. The elements take the array's meta without its category, tooltip and default value. For a vector of a class type, pass `PropertyMeta{}`, not a bare `{}`, as the third argument: `{}` is ambiguous with the `PropertyClass<E>` overload.
+- **`array`** wraps a `std::vector`, of a field type or of a class described by a `PropertyClass<E>`. It supplies insert (a value-initialised `E`), remove, move, save and restore, which copy the vector, so `E` must be copyable. The elements take the array's meta without its category, tooltip and default value. For a vector of a field type that is a class (`std::string`, `Vec2`), pass `PropertyMeta{}`, not a bare `{}`, as the third argument: `{}` is ambiguous with the `PropertyClass<E>` overload, which takes the element's registered class as its third argument.
 - **`editor(key)`** sets the editor key of the property added last.
 - **`bind(objects)`** returns a `PropertySet` whose functions hold the pointers. The objects must outlive the set, every grid showing it and every undo entry made from it.
 

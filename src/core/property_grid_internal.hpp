@@ -57,7 +57,8 @@ public:
     // A value edit: each object's value before and after (monostate in either: not written).
     PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyDesc> desc,
                         std::vector<PropertyValue> before, std::vector<PropertyValue> after);
-    // A structural edit `op`: each object's save() snapshots before and after.
+    // A structural edit `op`: each object's save() snapshots before and after (after empty: the
+    // first undo saves them, for an edit whose operation removed the grid).
     PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, std::shared_ptr<const PropertyArray> array,
                         PropertyGrid::Structural op, std::vector<std::any> before, std::vector<std::any> after);
     void redo() override;
@@ -73,8 +74,10 @@ private:
     std::shared_ptr<const PropertyDesc> desc_;
     std::vector<PropertyValue> before_, after_;
     std::shared_ptr<const PropertyArray> array_;
-    std::vector<std::any> snapsBefore_, snapsAfter_;
+    std::vector<std::any> snapsBefore_, snapsAfter_;  // after: empty until the first undo takes it
     PropertyGrid::Structural op_{};
+    // The set shown when the entry was made: the stored expansion follows only its elements.
+    std::weak_ptr<const PropertySet> set_;
     bool fresh_ = true;
 };
 

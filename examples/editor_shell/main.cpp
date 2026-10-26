@@ -1384,13 +1384,14 @@ int main() try {
             check(plus && mainCamera.tags.size() == 3 && playerObject.tags.size() == 3 &&
                       history.undoLabel() == "Add Tags Element",
                   "a click on Tags' + did not add a third element to both objects");
-            // Expanded by its arrow, element 2's grip dragged above element 0 moves it first.
-            if (r && r->nameLabel()) {
-                const wb::Rect name = r->nameLabel()->bounds();
-                press({name.x - wb::PropertyGrid::kIndent / 2, name.y + name.h / 2}, 0);
+            // Expanded by Right on the focused row, element 2's grip dragged above element 0
+            // moves it first.
+            if (r) {
+                r->focus();
+                sendKey(wb::Key::Right, {});
             }
             check(r && r->expanded() && grid.rowFor(Path{"tags", "2"}),
-                  "a click on Tags' arrow did not expand its elements");
+                  "Right on the focused Tags row did not expand its elements");
             wb::PropertyRow* last = shownRow({"tags", "2"});
             wb::PropertyRow* first = grid.rowFor(Path{"tags", "0"});
             const std::optional<wb::Rect> grip = last ? last->grip() : std::nullopt;

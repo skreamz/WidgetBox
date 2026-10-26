@@ -62,7 +62,16 @@ bool PropertyEditorContext::lost(const std::shared_ptr<bool>& self) const {
 
 std::string PropertyEditorContext::label() const { return grid_->labelOf(*desc_); }
 
-void PropertyEditorContext::begin() { beginWith("Edit " + label()); }
+void PropertyEditorContext::begin() {
+    // An explicit begin with no edit open starts a new gesture: the rest of an earlier session
+    // ignored after a setter error (or a history move) is over. A custom editor may run a whole
+    // gesture (begin, preview, commit) in one handler, so its commit never ran after the throw.
+    if (!open_) {
+        detached_ = false;
+        closedInBegin_ = false;
+    }
+    beginWith("Edit " + label());
+}
 
 bool PropertyEditorContext::beginWith(std::string label) {
     if (open_) return true;
@@ -258,6 +267,9 @@ void PropertyEditorContext::finish(End how) {
     const bool ran = std::exchange(setRan_, false);
     const std::shared_ptr<const PropertyDesc> d = desc_;
     const std::shared_ptr<const PropertySet> set = grid_->set_;
+    // Only the grid's removal (or this context's destruction) stops the hooks: a row dropped by
+    // a re-entrant setProperties still restores every object and ends its edit once.
+    const auto removed = [&] { return !*self || !*gridAlive_ || grid_->lost(gridAlive_); };
     if (how == End::Cancel && ran && d->set) {
         for (std::size_t o = 0; o < before.size(); ++o) {
             if (std::holds_alternative<std::monostate>(before[o])) continue;
@@ -266,7 +278,7 @@ void PropertyEditorContext::finish(End how) {
             } catch (...) {
                 // Restore errors are swallowed: the edit still ends.
             }
-            if (lost(self)) return;
+            if (removed()) return;
         }
     }
     // A throwing endEdit still ends the edit: the undo entry, editEnded and the refresh follow,
@@ -290,10 +302,10 @@ void PropertyEditorContext::finish(End how) {
             }
         }
     }
-    if (!lost(self)) {
+    if (!removed()) {
         if (emitted) grid_->editEnded.emit(edit, committed);
         // A history move refreshes after its own writes.
-        if (how != End::History && !lost(self)) grid_->refreshAll();
+        if (how != End::History && !removed()) grid_->refreshAll();
     }
     if (endError) std::rethrow_exception(endError);
 }
@@ -320,7 +332,7 @@ PropertyUndoCommand::PropertyUndoCommand(PropertyGrid& grid, PropertyEdit edit, 
                                          PropertyGrid::Structural op, std::vector<std::any> before,
                                          std::vector<std::any> after)
     : grid_(&grid), gridAlive_(grid.alive_), edit_(std::move(edit)), array_(std::move(array)),
-      snapsBefore_(std::move(before)), snapsAfter_(std::move(after)), op_(op) {}
+      snapsBefore_(std::move(before)), snapsAfter_(std::move(after)), op_(op), set_(grid.set_) {}
 
 void PropertyUndoCommand::redo() {
     if (std::exchange(fresh_, false)) return;  // push(): the edit is already applied
@@ -340,6 +352,13 @@ void PropertyUndoCommand::write(bool undo) {
     // index).
     std::exception_ptr error;
     if (array_) {
+        if (undo && snapsAfter_.empty() && array_->save) {
+            // The state to redo to, saved now (an error propagates before anything changed).
+            std::vector<std::any> after;
+            after.reserve(snapsBefore_.size());
+            for (std::size_t o = 0; o < snapsBefore_.size(); ++o) after.push_back(array_->save(o));
+            snapsAfter_ = std::move(after);
+        }
         const std::vector<std::any>& snaps = undo ? snapsBefore_ : snapsAfter_;
         if (array_->restore)
             for (std::size_t o = 0; o < snaps.size(); ++o) {
@@ -362,7 +381,7 @@ void PropertyUndoCommand::write(bool undo) {
     }
     if (*alive) {
         const PropertyGrid::Structural op = undo ? PropertyGrid::inverse(op_) : op_;
-        grid_->refreshForHistory(edit_.path, array_ ? &op : nullptr);
+        grid_->refreshForHistory(edit_.path, array_ ? &op : nullptr, set_.lock() == grid_->set_);
     }
     if (error) std::rethrow_exception(error);
 }
@@ -425,10 +444,11 @@ void PropertyGrid::endEditForHistory() {
     if (openEdit_ && !inTeardownHook_) openEdit_->endForHistory();
 }
 
-void PropertyGrid::refreshForHistory(const Path& path, const Structural* op) noexcept {
+void PropertyGrid::refreshForHistory(const Path& path, const Structural* op, bool remap) noexcept {
     if (inTeardownHook_ || lost(alive_)) return;
-    // The stored expansion follows the elements whether or not the array is shown.
-    if (op) remapStructural(path, *op);
+    // The stored expansion follows the elements whether or not the array is shown, but only while
+    // the grid shows the objects the entry changed.
+    if (op && remap) remapStructural(path, *op);
     if (!rows_.contains(path)) return;
     try {
         if (op) {

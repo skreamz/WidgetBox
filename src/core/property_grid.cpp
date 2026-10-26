@@ -552,8 +552,10 @@ PropertyGrid& PropertyGrid::setReadOnly(bool on) {
 
 PropertyGrid& PropertyGrid::setCategoriesShown(bool on) {
     if (on == categoriesShown_ || inTeardownHook_) return *this;
-    categoriesShown_ = on;
     const Scope scope(*this);
+    // Text owed by a blur commits before its row may go.
+    if (!flushOwedCommits(nullptr) || on == categoriesShown_) return *this;
+    categoriesShown_ = on;
     reconcile(false, false);
     return *this;
 }
@@ -567,10 +569,11 @@ PropertyGrid& PropertyGrid::setSearchVisible(bool on) {
 
 PropertyGrid& PropertyGrid::setFilterText(std::string text) {
     if (text == filter_ || inTeardownHook_) return *this;
+    const Scope scope(*this);
+    if (!flushOwedCommits(nullptr) || text == filter_) return *this;
     filter_ = std::move(text);
     if (filter_.empty()) filterKids_.clear();  // the search session ends
     if (search_->text() != filter_) search_->setText(filter_);
-    const Scope scope(*this);
     reconcile(false, false);
     return *this;
 }
@@ -610,9 +613,10 @@ PropertyCategory* PropertyGrid::category(std::string_view name) const {
 
 void PropertyGrid::setRowExpanded(const Path& path, bool on) {
     if (on == expanded_.contains(path) || inTeardownHook_) return;
+    const Scope scope(*this);
+    if (!flushOwedCommits(nullptr) || on == expanded_.contains(path)) return;
     if (on) expanded_.insert(path);
     else expanded_.erase(path);
-    const Scope scope(*this);
     reconcile(false, false);
 }
 
@@ -620,9 +624,10 @@ bool PropertyGrid::categoryExpanded(const std::string& name) const { return !col
 
 void PropertyGrid::setCategoryExpanded(const std::string& name, bool on) {
     if (on == categoryExpanded(name) || inTeardownHook_) return;
+    const Scope scope(*this);
+    if (!flushOwedCommits(nullptr) || on == categoryExpanded(name)) return;
     if (on) collapsed_.erase(name);
     else collapsed_.insert(name);
-    const Scope scope(*this);
     reconcile(false, false);
 }
 
@@ -906,6 +911,13 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     for (const auto& [p, f] : footers_)
         if (auto it = newFooters.find(p); it == newFooters.end() || it->second.widget != f.widget) f.widget->remove();
     rows_ = std::move(newRows);
+    // Each element row's array row (painting asks for it every frame).
+    for (const auto& [p, row] : rows_) {
+        row->arrayRow_ = nullptr;
+        if (!row->elementIndex_ || p.size() < 2) continue;
+        auto it = rows_.find(Path(p.begin(), p.end() - 1));
+        if (it != rows_.end() && it->second->desc().type == PropertyType::Array) row->arrayRow_ = it->second;
+    }
     categories_ = std::move(newCats);
     footers_ = std::move(newFooters);
     ensureMenu();
@@ -979,6 +991,7 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
 
 void PropertyGrid::dropRow(PropertyRow& row) {
     row.ctx_.orphaned_ = true;
+    row.arrayRow_ = nullptr;
     if (openEdit_ == &row.ctx_) openEdit_ = nullptr;
     row.remove();
 }

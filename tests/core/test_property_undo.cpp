@@ -756,3 +756,74 @@ TEST_CASE("a typed NumberField commit is one entry") {
     CHECK(std::get<double>(f.values[0]) == 1);
     CHECK(std::get<double>(f.values[1]) == 2);
 }
+
+TEST_CASE("a structural edit whose operation removes the grid still pushes its entry") {
+    Fixture f({Thing{.tags = {"a", "b"}}, Thing{.tags = {"c"}}});
+    PropertySet s = f.setFor(f.things);
+    auto a = std::make_shared<wb::PropertyArray>(*s.properties[2].array);
+    const auto insert = a->insert;
+    a->insert = [&f, insert](std::size_t o, std::size_t i) {
+        insert(o, i);
+        if (o == 1) f.grid.remove();  // the last object: every object changed
+    };
+    s.properties[2].array = a;
+    f.grid.setProperties(std::move(s));
+    f.ctx.update(0);
+    // Appends on every object (the sizes differ).
+    f.row("tags").setExpanded(true);
+    f.ctx.update(0);
+    wb::Button* plus = nullptr;
+    for (wb::Button* b : all<wb::Button>(f.row("tags")))
+        if (b->text() == "+") plus = b;
+    REQUIRE(plus != nullptr);
+    const wb::Vec2 at = plus->bounds().center();
+    f.ptr(PointerAction::Down, at);
+    f.ptr(PointerAction::Up, at);
+    CHECK(f.things[0].tags == std::vector<std::string>{"a", "b", "new"});
+    CHECK(f.things[1].tags == std::vector<std::string>{"c", "new"});
+    CHECK(f.ends.empty());  // no further hook after the removal
+    REQUIRE(f.stack.count() == 1);
+    CHECK(f.stack.undoLabel() == "Add Tags Element");
+    f.stack.undo();
+    CHECK(f.things[0].tags == std::vector<std::string>{"a", "b"});
+    CHECK(f.things[1].tags == std::vector<std::string>{"c"});
+    f.stack.redo();
+    CHECK(f.things[0].tags == std::vector<std::string>{"a", "b", "new"});
+    CHECK(f.things[1].tags == std::vector<std::string>{"c", "new"});
+}
+
+TEST_CASE("structural undo after setProperties switched objects leaves the shown expansion alone") {
+    Fixture f({Thing{.tags = {"a", "b"}}});
+    std::vector<Thing> others{Thing{.tags = {"x", "y", "z"}}};
+    f.show();
+    f.row("tags").setExpanded(true);
+    f.ctx.update(0);
+    const std::vector<std::string> e0{"tags", "0"}, e1{"tags", "1"};
+    f.grid.rowFor(e0)->setExpanded(true);
+    f.ctx.update(0);
+    REQUIRE(f.grid.insertElement({"tags"}, 0));
+    f.ctx.update(0);
+    REQUIRE(f.grid.rowFor(e1)->expanded());
+    f.grid.setProperties(f.setFor(others));
+    f.ctx.update(0);
+    REQUIRE(f.grid.rowFor(e1)->expanded());
+    f.stack.undo();
+    f.ctx.update(0);
+    CHECK(f.things[0].tags == std::vector<std::string>{"a", "b"});
+    CHECK(f.grid.rowFor(e1)->expanded());  // the shown objects' elements did not move
+    CHECK_FALSE(f.grid.rowFor(e0)->expanded());
+    f.stack.redo();
+    f.ctx.update(0);
+    CHECK(f.grid.rowFor(e1)->expanded());
+    CHECK_FALSE(f.grid.rowFor(e0)->expanded());
+}
+
+TEST_CASE("the element edits take braced lists of ids") {
+    Fixture f({Thing{.tags = {"a", "b"}}});
+    f.show();
+    CHECK(f.grid.insertElement({"tags"}, 0));
+    CHECK(f.grid.moveElement({"tags"}, 0, 2));
+    CHECK(f.grid.removeElement({"tags"}, 0));
+    CHECK(f.things[0].tags == std::vector<std::string>{"b", "new"});
+    CHECK_FALSE(f.grid.insertElement({"speed"}, 0));
+}

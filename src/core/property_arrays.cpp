@@ -42,12 +42,7 @@ bool allSame(const std::vector<std::size_t>& sizes) {
 
 // ---- PropertyRow: elements ----
 
-PropertyRow* PropertyRow::arrayRow() const {
-    const std::vector<std::string>& p = ctx_.path();
-    if (!elementIndex_ || p.empty() || ctx_.orphaned_) return nullptr;
-    PropertyRow* r = grid_->rowFor(std::span<const std::string>(p.data(), p.size() - 1));
-    return r && r->desc().type == PropertyType::Array ? r : nullptr;
-}
+PropertyRow* PropertyRow::arrayRow() const { return ctx_.orphaned_ ? nullptr : arrayRow_; }
 
 std::optional<Rect> PropertyRow::grip() const {
     const PropertyRow* array = arrayRow();
@@ -315,9 +310,10 @@ Widget& PropertyGrid::makeFooter(const Node& n, std::size_t index) {
 
 void PropertyGrid::showMoreElements(const Path& path) {
     if (inTeardownHook_) return;
+    const Scope scope(*this);
+    if (!flushOwedCommits(nullptr)) return;
     std::size_t& pages = arrayPages_[path];
     pages = std::max<std::size_t>(pages, 1) + 1;
-    const Scope scope(*this);
     reconcile(false, false);
 }
 
@@ -526,6 +522,14 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             before.push_back(std::move(snapshot));
         }
     }
+    // An operation (or a save after them) that removed the grid ends the edit: no further hook
+    // runs, but with snapshots it is still one undo entry, as a value edit's would be. Its
+    // snapshots after are taken by its first undo (save is user code).
+    const auto pushRemoved = [&] {
+        if (!*alive || !undoStack_ || !a->save || !a->restore || before.size() != n) return;
+        pushUndo(std::make_unique<detail::PropertyUndoCommand>(*this, edit, a, op, std::move(before),
+                                                               std::vector<std::any>{}));
+    };
     for (std::size_t o = 0; o < n; ++o) {
         try {
             switch (op.kind) {
@@ -537,7 +541,10 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
         } catch (...) {
             fail(std::current_exception());
         }
-        if (lost(alive)) return true;  // removed by an operation: no further hook
+        if (lost(alive)) {
+            pushRemoved();
+            return true;
+        }
     }
     // The snapshots after, for the undo entry. A throwing save ends the edit as a failed
     // operation does (the objects restored).
@@ -551,7 +558,10 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             } catch (...) {
                 fail(std::current_exception());
             }
-            if (lost(alive)) return true;
+            if (lost(alive)) {
+                pushRemoved();
+                return true;
+            }
             after.push_back(std::move(snapshot));
         }
     }

@@ -223,9 +223,10 @@ public:
     // them). Insert adds a value-initialised E, Remove erases, Move rotates (PropertyArray::move);
     // save and restore copy the vector, so structural edits can be undone: E must be copyable.
     //
-    // For a vector of a class type (std::string, Vec2, ...) a bare `{}` as the third argument is
-    // ambiguous with the PropertyClass<E> overload: pass PropertyMeta{} (or a designated
-    // initialiser, {.category = "..."}) instead.
+    // For a vector of a field type that is a class (std::string, Vec2, ...) a bare `{}` as the
+    // third argument is ambiguous with the PropertyClass<E> overload (which takes the element's
+    // registered class there): pass PropertyMeta{} (or a designated initialiser,
+    // {.category = "..."}) instead.
     template <class E, class B>
         requires std::is_convertible_v<T*, B*>
     PropertyClass& array(std::string id, std::vector<E> B::*member, PropertyMeta meta = {}, std::string label = {}) {

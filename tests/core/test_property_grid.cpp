@@ -1219,3 +1219,106 @@ TEST_CASE("past the search budget top-level properties still match") {
     f.grid.setFilterText("dee");
     CHECK(f.grid.rowFor(path("deep")) != nullptr);
 }
+
+// ---- Seams between the edit paths (final review) ----
+
+TEST_CASE("typed text owed by a blur commits before a category tap collapses its row in one update") {
+    Fixture f;
+    f.show();
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Typed");
+    const wb::Vec2 at = f.grid.category("General")->bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, wb::PointerType::Touch, at, 0, 1, 0, {}});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, wb::PointerType::Touch, at, 0, 1, 0, {}});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK_FALSE(f.grid.category("General")->expanded());
+    CHECK(f.grid.rowFor(path("name")) == nullptr);
+    CHECK(f.things[0].name == "Typed");
+    CHECK(f.log.setsOf("name") == 1);
+}
+
+TEST_CASE("typed text owed by a blur commits before a collapse or a filter drops its row") {
+    Fixture f;
+    PropertyDesc obj;
+    obj.id = "obj";
+    obj.type = PropertyType::Object;
+    obj.meta.category = "General";
+    obj.children = [&f] { return std::vector<PropertyDesc>{f.field("name", PropertyType::String, &Thing::name, "")}; };
+    std::vector<PropertyDesc> d = f.descs();
+    d.push_back(obj);
+    f.grid.setProperties(f.set(std::move(d)));
+    f.ctx.update(0);
+    f.row("obj").setExpanded(true);
+    f.ctx.update(0);
+    const std::vector<std::string> child{"obj", "name"};
+    const auto typeInChild = [&](const std::string& text) {
+        wb::PropertyRow* r = f.grid.rowFor(child);
+        REQUIRE(r != nullptr);
+        auto* tf = dynamic_cast<wb::TextField*>(r->editor());
+        REQUIRE(tf != nullptr);
+        tf->focus();
+        tf->selectAll();
+        f.type(text);
+        f.editor<wb::Checkbox>("active").focus();  // the blur: its commit is owed
+    };
+    SUBCASE("a collapse") {
+        typeInChild("Collapsed");
+        f.row("obj").setExpanded(false);
+        CHECK(f.grid.rowFor(child) == nullptr);
+        f.ctx.update(0);
+        CHECK(f.things[0].name == "Collapsed");
+    }
+    SUBCASE("a filter") {
+        typeInChild("Filtered");
+        f.grid.setFilterText("speed");
+        CHECK(f.grid.rowFor(child) == nullptr);
+        f.ctx.update(0);
+        CHECK(f.things[0].name == "Filtered");
+    }
+    SUBCASE("hiding the categories") {
+        typeInChild("Flat");
+        f.grid.setCategoriesShown(false);
+        f.ctx.update(0);
+        CHECK(f.things[0].name == "Flat");
+    }
+    CHECK(f.log.setsOf("name") == 1);
+}
+
+TEST_CASE("a cancel whose restoring setter drops the row restores every object and ends once") {
+    Fixture f({Thing{.speed = 1}, Thing{.speed = 2}});
+    f.show();
+    wb::PropertyEditorContext& c = f.row("speed").context();
+    c.begin();
+    c.preview(PropertyValue(5.0));
+    bool restoring = false, once = false;
+    f.onSet = [&](const std::string& id) {
+        if (id != "speed" || !restoring || std::exchange(once, true)) return;
+        std::vector<PropertyDesc> d = f.descs();
+        d.erase(d.begin() + 1);  // without speed
+        f.grid.setProperties(f.set(std::move(d)));
+    };
+    restoring = true;
+    c.cancel();
+    CHECK(once);
+    CHECK(f.things[0].speed == 1);
+    CHECK(f.things[1].speed == 2);
+    CHECK(f.log.begins.size() == 1);
+    CHECK(f.log.ends == std::vector<bool>{false});
+    REQUIRE(f.gridEnded.size() == 1);
+    CHECK_FALSE(f.gridEnded[0].second);
+    CHECK_FALSE(f.grid.editing());
+    f.ctx.update(0);
+    CHECK(f.grid.rowFor(path("speed")) == nullptr);
+    CHECK(f.log.ends.size() == 1);
+}
+
+TEST_CASE("rowFor takes a braced list of ids") {
+    Fixture f;
+    f.show();
+    CHECK(f.grid.rowFor({"speed"}) == &f.row("speed"));
+    CHECK(f.grid.rowFor({"speed", "x"}) == nullptr);
+    CHECK(f.grid.rowFor({}) == nullptr);
+}

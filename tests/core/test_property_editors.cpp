@@ -803,3 +803,76 @@ TEST_CASE("the drop highlight keeps the host's tag and Escape clears it") {
     CHECK(r.tag() == "important");
     CHECK(f.sets.size() == 1);
 }
+
+TEST_CASE("a custom editor's one-handler gesture works again after its setter threw") {
+    // Like the editor shell's curve Reverse button: begin, previewEach and commit in one click.
+    Fixture f({PropertyValue(1.0)});
+    f.grid.setEditor("bump", {.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
+                                  auto& b = parent.add<wb::Button>("Bump");
+                                  b.onClick([&ctx] {
+                                      ctx.begin();
+                                      ctx.previewEach([](const PropertyValue& before, std::size_t) {
+                                          return PropertyValue(std::get<double>(before) + 1);
+                                      });
+                                      ctx.commit();
+                                  });
+                                  return b;
+                              }});
+    PropertyDesc d = f.desc("speed", PropertyType::Float);
+    d.editor = "bump";
+    bool fail = true;
+    const auto set = d.set;
+    d.set = [&fail, set](std::size_t o, const PropertyValue& v) {
+        if (std::exchange(fail, false)) throw std::runtime_error("refused");
+        set(o, v);
+    };
+    f.show(std::move(d));
+    const auto bump = [&] { f.click(f.editor<wb::Button>("speed").bounds().center()); };
+    CHECK_THROWS(bump());
+    f.ctx.update(1);
+    CHECK(std::get<double>(f.values[0]) == 1);
+    CHECK(f.ends == std::vector<bool>{false});
+    bump();
+    CHECK(std::get<double>(f.values[0]) == 2);
+    CHECK(f.ends == std::vector<bool>{false, true});
+    CHECK_FALSE(f.grid.editing());
+}
+
+TEST_CASE("typed text in a mixed number field equal to the first object's value survives a refresh") {
+    Fixture f({PropertyValue(5.0), PropertyValue(7.0)});
+    f.show(f.desc("speed", PropertyType::Float));
+    auto& nf = f.editor<wb::NumberField>("speed");
+    REQUIRE(nf.mixed());
+    nf.focus();
+    f.type("5");
+    REQUIRE(nf.text() == "5");
+    f.grid.refresh();
+    CHECK(nf.text() == "5");
+    CHECK(nf.mixed());
+    f.grid.setRefreshInterval(0.5);
+    f.ctx.update(0.6);  // an interval refresh
+    CHECK(nf.text() == "5");
+    f.key(Key::Enter);
+    CHECK(std::get<double>(f.values[0]) == 5);
+    CHECK(std::get<double>(f.values[1]) == 5);
+    CHECK_FALSE(nf.mixed());
+    CHECK(f.ends == std::vector<bool>{true});
+}
+
+TEST_CASE("typed text in a mixed vector component equal to the first object's survives a refresh") {
+    Fixture f({PropertyValue(vec(5, 2, 3)), PropertyValue(vec(7, 2, 6))});
+    f.show(f.desc("position", PropertyType::Vector));
+    std::vector<wb::NumberField*> fields = all<wb::NumberField>(*f.row("position").editor());
+    REQUIRE(fields.size() == 3);
+    REQUIRE(fields[0]->mixed());
+    fields[0]->focus();
+    f.type("5");
+    f.grid.refresh();
+    CHECK(fields[0]->text() == "5");
+    CHECK(fields[0]->mixed());
+    f.key(Key::Enter);
+    CHECK(f.vecAt(0).v[0] == 5);
+    CHECK(f.vecAt(1).v[0] == 5);
+    CHECK(f.vecAt(1).v[2] == 6);
+    CHECK(f.ends == std::vector<bool>{true});
+}
