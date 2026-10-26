@@ -25,6 +25,11 @@
 
 namespace wb {
 
+// The format an array element's grip drag carries (a value private to the grid). Element rows of
+// the same array accept it.
+inline constexpr std::string_view kPropertyElementFormat = "widgetbox/property-element";
+
+class Button;
 class FileSystem;
 class Label;
 class Menu;
@@ -36,6 +41,7 @@ class TextField;
 enum class TimerId : std::uint64_t;
 namespace detail {
 class PropertyEditorAccess;
+struct PropertyElementDrag;
 }  // namespace detail
 
 // How an editor talks to its row: the values of the row's property and the edit transaction.
@@ -169,6 +175,14 @@ struct PropertyEditorFactory {
 // tagged "drop" until the drag leaves it, ends or is refused (a tag the host gave the row returns
 // afterwards; a widget has one tag). The drop applies that value to
 // every object as one edit labelled "Drop on <label>".
+//
+// Array elements: the element rows of an array with PropertyArray::move (in a grid that may edit
+// its structure) show a grip (part "grip") left of their name: dragging it past kDragThreshold
+// starts a drag (kPropertyElementFormat, DropAction::Move only, labelled with the element's name).
+// Over another element row of the same array the drag shows an insertion line (part "insert",
+// 2 units) above the row (the pointer in its upper half) or below it, and the drop moves the
+// element there (PropertyGrid::moveElement, one Move edit). One handler serves both drops: an
+// element drag goes to the element logic, every other drag to meta.acceptDrop.
 class PropertyRow : public Widget {
 public:
     class Passkey {
@@ -194,6 +208,9 @@ public:
     bool expanded() const;
     // Stores the expansion and shows or hides the children.
     void setExpanded(bool on);
+    // The element grip's bounds (window units), when this row is an element of an array whose
+    // elements the user may move; else nullopt.
+    std::optional<Rect> grip() const;
 
     // Widget::setTooltip, returning this type for fluent chains.
     PropertyRow& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
@@ -228,8 +245,15 @@ private:
     float dividerX() const;
     bool nearDivider(float x) const;
     Rect arrowRect() const;
-    // The widget shown in the value column: the editor, or the error or note label.
+    // The widget shown in the value column: the error label, the editor, an array's count bar
+    // or the note label.
     Widget* valueWidget() const;
+    // This row's array (an element row's parent row), else null.
+    PropertyRow* arrayRow() const;
+    // The element drag this row would take (same grid and array, an element row), else null.
+    const detail::PropertyElementDrag* elementDrag(const DragEvent& e) const;
+    // Ends the insertion line.
+    void clearInsertLine();
 
     PropertyGrid* grid_;
     std::size_t depth_;
@@ -239,6 +263,17 @@ private:
     Widget* editor_ = nullptr;
     Label* note_ = nullptr;   // "No editor for '<key>'", or the depth limit's ellipsis
     Label* error_ = nullptr;  // "Error: <what>"
+    // Array rows: the count ("N elements") and the "+" button, in a Row.
+    Widget* bar_ = nullptr;
+    Label* count_ = nullptr;
+    Button* plus_ = nullptr;
+    // Array rows: each object's size as last read for the count, and the sizes and elements the
+    // element rows were built from (when expanded or searched).
+    std::vector<std::size_t> sizes_;
+    std::vector<std::size_t> builtSizes_;
+    std::vector<std::shared_ptr<const PropertyDesc>> elems_;
+    // An array element's index.
+    std::optional<std::size_t> elementIndex_;
     std::shared_ptr<const PropertyEditorFactory> factory_;
     // Object rows: the children read when the row was expanded (or searched).
     std::shared_ptr<const std::vector<PropertyDesc>> kids_;
@@ -259,6 +294,15 @@ private:
     };
     std::optional<Drag> drag_;
     bool hoverDivider_ = false;
+    // A press on the grip, until it moves past kDragThreshold (the element drag starts) or ends.
+    struct GripPress {
+        PointerType type;
+        std::uint64_t id;
+        Vec2 start;
+    };
+    std::optional<GripPress> gripPress_;
+    // The insertion line of an element drag over the row: 0 none, 1 above, 2 below.
+    int insertLine_ = 0;
 };
 
 // A category header in a PropertyGrid (built only by the grid): the arrow (part "arrow") and the
@@ -339,7 +383,38 @@ private:
 // (its editor is refreshed), so focus, the scroll offset and typed text survive a selection
 // change between objects of the same type; an open edit is committed first. Expansion is
 // remembered by path and category collapse by name, across setProperties. Object rows read
-// children() only when expanded (or searched); rows at depth kMaxDepth - 1 are not expandable.
+// children() only when expanded (or searched); rows at depth kMaxDepth - 1 (top-level rows have
+// depth 0) are not expandable and show an ellipsis (U+2026) tagged property-note.
+//
+// Arrays (PropertyArray): an Array row's value column shows "N elements" ("1 element"; an em dash
+// for N when the objects' sizes differ) in a Label tagged property-note, and with
+// PropertyArray::insert a "+" Button that appends one element to every object (each at its own
+// end). Every shown Array row reads its size per object for the count (with the values); elements
+// are read only while it is expanded (or searched). Expanded, the element rows follow (label: the
+// element descriptor's label, else "Element <index>"; path: the array's plus the decimal index),
+// kArrayPage at a time: a "Show 100 more" Button below them adds a page. While the objects' sizes
+// differ no element shows, only a note row "Arrays differ in size" (a Label tagged property-note).
+// A search explores only an array's first page. A throw from children(), size or element shows
+// "Error: <what>" in that Object or Array row's value column (tagged property-error), with no
+// children, until a later read succeeds (sizes are read again by refresh(), children and elements
+// by rebuild()). After every edit (and refresh()) the grid compares the shown arrays' sizes with
+// those their element rows were built from and builds the rows of those that changed again.
+//
+// Structural edits (insertElement, removeElement, moveElement, the "+" button, the row menu, the
+// grip drag): an owed text commit runs and an open edit is committed first; then each object's
+// size is read (the operation is refused unless every object has the same size, except for
+// "+"), the set's beginEdit(edit) runs with an edit of kind Insert, Remove or Move labelled
+// "Add <label> Element", "Remove <label> Element" or "Move <label> Element" (the array's label),
+// then editBegun, then PropertyArray::save for every object (with save and restore), the
+// operation on every object, endEdit(edit, true), editEnded, and the array's rows are built
+// again (every shown row is refreshed). The stored expansion (and paging) of the elements follows
+// them: indices shift by one past an insert or remove (a removed element's is dropped), and a move
+// carries its element's to the new index, the others between shifting by one. An operation that
+// throws restores every object (restore of the snapshots, when the array has save and restore;
+// otherwise the objects already changed stay changed), ends the edit with endEdit(edit, false) and
+// editEnded(edit, false), rebuilds, then propagates. A hook that removes the grid ends it: no
+// further hook runs. A structural edit is refused while one runs, and for a read-only grid,
+// array (meta.readOnly) or a set of 0 objects.
 //
 // The name column is nameFraction() of the rows' width (default 0.4, clamped to [0.15, 0.85],
 // never under kMinNameWidth). Dragging its edge in any row changes it and emits
@@ -381,6 +456,8 @@ class PropertyGrid : public Widget {
 public:
     static constexpr float kIndent = 12, kDividerZone = 3, kMinNameWidth = 60;
     static constexpr int kMaxDepth = 32;
+    // Array elements shown per page.
+    static constexpr std::size_t kArrayPage = 100;
 
     PropertyGrid();
     ~PropertyGrid() override;
@@ -411,6 +488,16 @@ public:
     PropertyCategory* category(std::string_view name) const;
     // Whether an edit is open.
     bool editing() const { return openEdit_ != nullptr; }
+
+    // Structural edits of the array whose row is built at arrayPath (one edit on every object; see
+    // above): a default element inserted at `index` (index == size appends), the element at
+    // `index` removed, the element at `from` moved to end at `to` (PropertyArray::move). False,
+    // changing nothing, when the grid shows no such Array row, the operation is not offered, the
+    // objects' sizes differ, an index is out of range (or from == to), a structural edit is
+    // running, or the grid, the array or the set is read-only; true once the operation ran.
+    bool insertElement(std::span<const std::string> arrayPath, std::size_t index);
+    bool removeElement(std::span<const std::string> arrayPath, std::size_t index);
+    bool moveElement(std::span<const std::string> arrayPath, std::size_t from, std::size_t to);
 
     // Adds the editor `key`, or replaces the built-in one; an empty factory.create removes a
     // custom key and restores a built-in one. Existing rows keep their editor until the rows are
@@ -519,6 +606,45 @@ private:
     // The row `w` is in, or null.
     PropertyRow* rowOf(Widget* w) const;
 
+    // Arrays (property_arrays.cpp).
+    // The structural operations a structural edit runs.
+    struct Structural {
+        PropertyEdit::Kind kind;
+        bool append = false;  // insert at each object's own end (the "+" button)
+        std::size_t index = 0;
+        std::size_t to = 0;
+    };
+    bool structuralEdit(const Path& arrayPath, Structural op);
+    // Whether the user may change the structure of the array of `row` (its row).
+    bool structureEditable(const PropertyRow& row) const;
+    // collect() for an Array node at out[mark]: its sizes, elements and footer. False when user
+    // code removed the grid or reconciled again meanwhile.
+    bool collectArray(const std::shared_ptr<const PropertyDesc>& desc, const Path& path, std::size_t depth,
+                      bool rereadKids, std::vector<Node>& out, std::size_t mark, std::uint64_t gen, bool& kidMatch);
+    // Reads an Array row's sizes into it (and its context's error and mixed state). False when the
+    // grid went away.
+    bool readSizes(PropertyRow& row);
+    // Builds the "N elements" bar of an Array row (no user code).
+    void buildArrayBar(PropertyRow& row);
+    // Shows an Array row's count from its sizes (no user code).
+    void showArrayCount(PropertyRow& row);
+    // Shows the row's read error, or its children's: true when one shows (no user code).
+    bool showError(PropertyRow& row);
+    // Rebuilds the element rows of the shown arrays whose sizes changed since they were built.
+    // False when the grid went away.
+    bool rebuildResizedArrays();
+    // Marks the children read under `path` (itself included) to be read again.
+    void invalidateBranch(const Path& path);
+    // Moves the expansion and paging stored under the array `path`'s elements: index k goes to
+    // map(k), or is dropped for nullopt.
+    void remapElements(const Path& path, const std::function<std::optional<std::size_t>(std::size_t)>& map);
+    // "Show 100 more" below the array `path`.
+    void showMoreElements(const Path& path);
+    // The row menu's array items for `row`.
+    void fillArrayMenu(PropertyRow& row);
+    // The footer widget of a Node (a note or the "Show 100 more" button).
+    Widget& makeFooter(const Node& n, std::size_t index);
+
     std::shared_ptr<const PropertySet> set_;
     std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>> editors_;
     std::shared_ptr<FileSystem> fs_;
@@ -541,10 +667,21 @@ private:
     // Search: the nodes the running reconcile visited, and the children read this filter session.
     struct KidsRead {
         std::shared_ptr<const std::vector<PropertyDesc>> kids;
+        std::vector<std::size_t> sizes;
+        std::vector<std::shared_ptr<const PropertyDesc>> elems;
         std::optional<std::string> error;
     };
     std::size_t searchVisited_ = 0;
     std::map<Path, KidsRead> filterKids_;
+    // Arrays: the pages shown per array path (absent: 1), the footers shown, and whether a
+    // structural edit runs.
+    std::map<Path, std::size_t> arrayPages_;
+    struct FooterWidget {
+        Widget* widget;
+        int kind;
+    };
+    std::map<Path, FooterWidget> footers_;
+    bool structuralOpen_ = false;
     // Removal was asked from a hook of the open edit (its teardown runs no further hook).
     bool removedByHook_ = false;
     // endEdit runs from a teardown: public calls do nothing.

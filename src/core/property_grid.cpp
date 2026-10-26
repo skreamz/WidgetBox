@@ -11,6 +11,7 @@
 #include <optional>
 #include <utility>
 
+#include "property_grid_internal.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -23,19 +24,6 @@
 
 namespace wb {
 
-namespace detail {
-// Defined in property_editors.cpp.
-using PropertyEditorTable = std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>>;
-// The built-in editors by key (shared by every grid; they hold no state).
-const PropertyEditorTable& builtinPropertyEditors();
-// False when a built-in editor no longer fits its row's meta or value (enum or flags items,
-// a vector's component count, a string's suggestions appearing or going) and is not in a session:
-// the grid builds it again. True for every other editor.
-bool propertyEditorFits(Widget& editor, const PropertyEditorContext& ctx);
-// Shows or hides a "path" editor's browse button (no-op for other editors).
-void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem);
-}  // namespace detail
-
 namespace {
 
 constexpr std::array<std::string_view, 3> kRowParts{"arrow", "grip", "insert"};
@@ -44,39 +32,14 @@ constexpr float kMinFraction = 0.15f, kMaxFraction = 0.85f;
 constexpr float kNameGap = 4;    // between the name and the value column
 constexpr float kSearchGap = 4;  // between the search field and the rows
 
-// A dispatch scope for an entry point that may run user code, so a removal it asks for waits
-// until the entry point returned.
-struct Scope {
-    std::optional<Context::DispatchGuard> guard;
-    explicit Scope(const Widget& w) {
-        if (Context* c = w.context()) guard.emplace(*c);
-    }
-};
-
-// The PropertyValue alternative a type's values use (npos: none).
-std::size_t valueIndex(PropertyType t) {
-    switch (t) {
-    case PropertyType::Bool: return 1;
-    case PropertyType::Int:
-    case PropertyType::Enum:
-    case PropertyType::Flags: return 2;
-    case PropertyType::Float: return 3;
-    case PropertyType::String:
-    case PropertyType::Path: return 4;
-    case PropertyType::Color: return 5;
-    case PropertyType::Vector: return 6;
-    case PropertyType::Custom: return 7;
-    case PropertyType::Object:
-    case PropertyType::Array: return std::variant_npos;
-    }
-    return std::variant_npos;
-}
+using Scope = detail::PropertyScope;
+constexpr auto valueIndex = detail::propertyValueIndex;
+constexpr auto branchType = detail::propertyBranchType;
+constexpr auto errorText = detail::propertyErrorText;
 
 bool hasTextForm(PropertyType t) {
     return t != PropertyType::Object && t != PropertyType::Array && t != PropertyType::Custom;
 }
-
-bool branchType(PropertyType t) { return t == PropertyType::Object || t == PropertyType::Array; }
 
 char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -110,16 +73,6 @@ Widget* firstFocusable(Widget& w) {
         if (c->visible())
             if (Widget* f = firstFocusable(*c)) return f;
     return nullptr;
-}
-
-std::string errorText(const std::exception_ptr& e) {
-    try {
-        std::rethrow_exception(e);
-    } catch (const std::exception& x) {
-        return std::string("Error: ") + x.what();
-    } catch (...) {
-        return "Error: unknown exception";
-    }
 }
 
 }  // namespace
@@ -398,6 +351,7 @@ void PropertyRow::setExpanded(bool on) {
 Widget* PropertyRow::valueWidget() const {
     if (error_ && error_->visible()) return error_;
     if (editor_) return editor_;
+    if (bar_) return bar_;
     return note_;
 }
 
@@ -433,7 +387,7 @@ void PropertyRow::arrange(Rect r) {
     const float x0 = nameStart();
     place(*name_, r.x + x0, std::max(0.f, nameW - x0 - kNameGap));
     const float valueW = std::max(0.f, r.w - nameW - s.padding.right);
-    for (Widget* c : {static_cast<Widget*>(editor_), static_cast<Widget*>(note_), static_cast<Widget*>(error_)})
+    for (Widget* c : {editor_, bar_, static_cast<Widget*>(note_), static_cast<Widget*>(error_)})
         if (c && c->visible()) place(*c, r.x + nameW, valueW);
 }
 
@@ -492,12 +446,33 @@ bool PropertyRow::handleEvent(const Event& e) {
             refreshCursor();
             return true;
         }
+        if (std::optional<Rect> g = grip(); g && g->contains(p->pos) && !gripPress_) {
+            capturePointer(*p);
+            gripPress_ = GripPress{p->type, p->pointerId, p->pos};
+            return true;
+        }
         if (expandable() && arrowRect().contains(p->pos)) {
             setExpanded(!expanded());
             return true;
         }
         return false;
     case PointerAction::Move:
+        if (gripPress_ && gripPress_->type == p->type && gripPress_->id == p->pointerId) {
+            const float dx = p->pos.x - gripPress_->start.x, dy = p->pos.y - gripPress_->start.y;
+            if (dx * dx + dy * dy <= kDragThreshold * kDragThreshold) return true;
+            gripPress_.reset();
+            // The element drag (no user code until the session asks the targets).
+            const PropertyRow* array = arrayRow();
+            if (!array || !elementIndex_ || !grip()) return true;
+            DragData data;
+            data.setValue(std::string(kPropertyElementFormat),
+                          detail::PropertyElementDrag{grid_, array->path(), *elementIndex_});
+            DragOptions options;
+            options.allowed = static_cast<std::uint8_t>(DropAction::Move);
+            options.label = name_->text();
+            startDrag(*p, std::move(data), std::move(options));
+            return true;
+        }
         if (ours) {
             const float w = bounds().w;
             if (w > 0) grid_->dragNameFraction(drag_->startFraction + (p->pos.x - drag_->startX) / w);
@@ -513,6 +488,10 @@ bool PropertyRow::handleEvent(const Event& e) {
         return false;
     case PointerAction::Up:
     case PointerAction::Cancel:
+        if (gripPress_ && gripPress_->type == p->type && gripPress_->id == p->pointerId) {
+            gripPress_.reset();
+            return true;
+        }
         if (!ours) return false;
         drag_.reset();
         refreshCursor();
@@ -527,7 +506,10 @@ bool PropertyRow::handleEvent(const Event& e) {
     return false;
 }
 
-void PropertyRow::captureDropped(PointerType, std::uint64_t) { drag_.reset(); }
+void PropertyRow::captureDropped(PointerType, std::uint64_t) {
+    drag_.reset();
+    gripPress_.reset();
+}
 
 void PropertyRow::clearDrop() {
     dropValue_.reset();
@@ -538,7 +520,23 @@ void PropertyRow::clearDrop() {
     else hostTag_.clear();
 }
 
+// One handler for both drops: an element drag of this row's array moves the element; every
+// other drag is the field's (meta.acceptDrop).
 DropAction PropertyRow::dragOver(const DragEvent& e) {
+    if (elementDrag(e)) {
+        clearDrop();
+        if (!allowsAction(e.allowed, DropAction::Move)) {
+            clearInsertLine();
+            return DropAction::Ignore;
+        }
+        const int line = e.pos.y < bounds().center().y ? 1 : 2;
+        if (line != insertLine_) {
+            insertLine_ = line;
+            invalidatePaint();
+        }
+        return DropAction::Move;
+    }
+    clearInsertLine();
     const std::shared_ptr<const PropertyDesc> d = ctx_.desc_;  // acceptDrop stays alive while it runs
     DropAction action = DropAction::Ignore;
     for (DropAction a : {DropAction::Link, DropAction::Copy, DropAction::Move})
@@ -573,9 +571,25 @@ DropAction PropertyRow::dragOver(const DragEvent& e) {
     return action;
 }
 
-void PropertyRow::dragLeave() { clearDrop(); }
+void PropertyRow::dragLeave() {
+    clearDrop();
+    clearInsertLine();
+}
 
-bool PropertyRow::drop(const DragEvent&, DropAction) {
+bool PropertyRow::drop(const DragEvent& e, DropAction) {
+    if (const int line = std::exchange(insertLine_, 0)) {
+        invalidatePaint();
+        const detail::PropertyElementDrag* el = elementDrag(e);
+        if (!el || !elementIndex_) return false;
+        // Insertion index i (0 .. size) to the index the element ends at (PropertyArray::move).
+        const std::size_t i = *elementIndex_ + (line == 2 ? 1 : 0);
+        const std::size_t from = el->index;
+        const std::size_t to = i > from ? i - 1 : i;
+        if (to == from) return false;
+        PropertyGrid* const grid = grid_;
+        const std::vector<std::string> array = el->array;
+        return grid->moveElement(array, from, to);
+    }
     std::optional<PropertyValue> v = std::move(dropValue_);
     clearDrop();
     if (!v || ctx_.readOnly()) return false;
@@ -584,11 +598,24 @@ bool PropertyRow::drop(const DragEvent&, DropAction) {
 }
 
 void PropertyRow::paintContent(Painter& p) {
-    if (!expandable()) return;
-    const Rect a = arrowRect();
     const Style& s = style();
-    paintChevron(p, {a.x, a.y + s.padding.top, a.w, std::max(0.f, a.h - s.padding.top - s.padding.bottom)},
-                 shownExpanded_, partStyle(0).foreground);
+    if (expandable()) {
+        const Rect a = arrowRect();
+        paintChevron(p, {a.x, a.y + s.padding.top, a.w, std::max(0.f, a.h - s.padding.top - s.padding.bottom)},
+                     shownExpanded_, partStyle(0).foreground);
+    }
+    if (const std::optional<Rect> g = grip()) {
+        // Two columns of three dots.
+        const Color c = partStyle(1).foreground;
+        const Vec2 m = g->center();
+        for (int col = 0; col < 2; ++col)
+            for (int row = 0; row < 3; ++row)
+                p.fillRect({m.x - 3.f + 4.f * static_cast<float>(col), m.y - 5.f + 4.f * static_cast<float>(row), 2, 2}, c);
+    }
+    if (insertLine_ != 0) {
+        const Rect b = bounds();
+        p.fillRect({b.x, insertLine_ == 1 ? b.y : b.y + b.h - 2, b.w, 2}, partStyle(2).background);
+    }
 }
 
 std::span<const std::string_view> PropertyRow::styleParts() const { return kRowParts; }
@@ -637,18 +664,6 @@ void PropertyCategory::paintContent(Painter& p) {
 std::span<const std::string_view> PropertyCategory::styleParts() const { return kCategoryParts; }
 
 // ---- PropertyGrid ----
-
-struct PropertyGrid::Node {
-    Path path;
-    std::shared_ptr<const PropertyDesc> desc;  // null for a category header
-    std::size_t depth = 0;
-    std::string category;  // a header's name
-    bool shownExpanded = false;
-    // Object rows: the children read for it (when expanded or searched).
-    std::shared_ptr<const std::vector<PropertyDesc>> kids;
-    bool kidsRead = false;
-    std::optional<std::string> kidsError;
-};
 
 PropertyGrid::PropertyGrid() : editors_(detail::builtinPropertyEditors()) {
     search_ = &add<TextField>();
@@ -774,8 +789,11 @@ void PropertyGrid::armTimer() {
 PropertyGrid& PropertyGrid::setReadOnly(bool on) {
     if (on == readOnly_ || inTeardownHook_) return *this;
     readOnly_ = on;
-    for (const auto& [path, row] : rows_)
+    for (const auto& [path, row] : rows_) {
         if (row->editor_) row->editor_->setEnabled(!row->ctx_.readOnly());
+        if (row->bar_) showArrayCount(*row);
+        row->invalidatePaint();  // the grips
+    }
     return *this;
 }
 
@@ -882,6 +900,7 @@ void PropertyGrid::endEditAtTeardown(PropertyEditorContext& c) {
     // The grid is dying: rows and headers may already be destroyed, so the hook finds none.
     rows_.clear();
     categories_.clear();
+    footers_.clear();
     const std::shared_ptr<const PropertySet> set = set_;
     if (!set || !set->endEdit) return;
     const PropertyEdit edit = c.edit_;
@@ -937,7 +956,7 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
                     error = errorText(std::current_exception());
                 }
                 if (lost(alive) || generation_ != gen) return false;
-                if (filtering) filterKids_[path] = KidsRead{kids, error};
+                if (filtering) filterKids_[path] = KidsRead{kids, {}, {}, error};
             }
             out[mark].kids = kids;
             out[mark].kidsRead = true;
@@ -952,6 +971,13 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
                     if (out.size() > before) kidMatch = true;
                 }
             }
+            out[mark].shownExpanded = filtering ? kidMatch : open;
+        }
+    }
+    if (desc->type == PropertyType::Array && expandable && desc->array) {
+        const bool open = expanded_.contains(path);
+        if (open || filtering) {
+            if (!collectArray(desc, path, depth, rereadKids, out, mark, gen, kidMatch)) return false;
             out[mark].shownExpanded = filtering ? kidMatch : open;
         }
     }
@@ -1019,6 +1045,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     // The widgets (no user code).
     std::map<Path, PropertyRow*> newRows;
     std::map<std::string, PropertyCategory*, std::less<>> newCats;
+    std::map<Path, FooterWidget> newFooters;
     std::vector<PropertyRow*> created;
     std::vector<PropertyRow*> reused;
     std::size_t index = 0;
@@ -1028,6 +1055,18 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         ++index;
     };
     for (const Node& n : nodes) {
+        if (n.footer != Node::Footer::No) {
+            const int kind = static_cast<int>(n.footer);
+            Widget* w = nullptr;
+            if (auto it = footers_.find(n.path); it != footers_.end() && it->second.kind == kind) {
+                w = it->second.widget;
+                place(*w);
+            } else {
+                w = &makeFooter(n, index++);
+            }
+            newFooters.emplace(n.path, FooterWidget{w, kind});
+            continue;
+        }
         if (!n.desc) {
             PropertyCategory* c = nullptr;
             if (auto it = categories_.find(n.category); it != categories_.end()) {
@@ -1056,7 +1095,13 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         }
         row->kids_ = n.kids;
         row->kidsRead_ = n.kidsRead;
-        row->kidsError_ = n.kidsError;
+        row->elems_ = n.elems;
+        row->builtSizes_ = n.sizes;
+        row->elementIndex_ = n.element;
+        if (row->kidsError_ != n.kidsError) {
+            row->kidsError_ = n.kidsError;
+            if (keep.contains(n.path)) showError(*row);  // a new row shows it with its values
+        }
         if (row->shownExpanded_ != n.shownExpanded) {
             row->shownExpanded_ = n.shownExpanded;
             row->invalidatePaint();
@@ -1067,8 +1112,11 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         if (auto it = newRows.find(path); it == newRows.end() || it->second != row) dropRow(*row);  // gone or replaced
     for (const auto& [name, c] : categories_)
         if (!newCats.contains(name)) c->remove();
+    for (const auto& [p, f] : footers_)
+        if (auto it = newFooters.find(p); it == newFooters.end() || it->second.widget != f.widget) f.widget->remove();
     rows_ = std::move(newRows);
     categories_ = std::move(newCats);
+    footers_ = std::move(newFooters);
     ensureMenu();
 
     // The new rows' editors and values, then the reused rows' (user code). A factory's error
@@ -1107,7 +1155,10 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
         row.note_ = &row.add<Label>("\u2026");
         row.note_->setTag("property-note");
     }
-    if (key.empty() && branchType(d.type)) return nullptr;  // an Object or Array row without an editor
+    if (key.empty() && branchType(d.type)) {  // an Object or Array row without an editor
+        if (d.type == PropertyType::Array && row.expandable()) buildArrayBar(row);
+        return nullptr;
+    }
     const std::shared_ptr<const PropertyEditorFactory> f = factory ? std::move(factory) : factoryFor(key);
     const auto note = [&](std::string text, const char* tag) {
         if (!row.note_) row.note_ = &row.add<Label>("");
@@ -1144,6 +1195,7 @@ void PropertyGrid::dropRow(PropertyRow& row) {
 // ---- Values ----
 
 bool PropertyGrid::readValues(PropertyRow& row) {
+    if (row.ctx_.desc().type == PropertyType::Array) return readSizes(row);
     const std::shared_ptr<bool> alive = alive_;
     PropertyEditorContext& c = row.ctx_;
     const std::shared_ptr<bool> token = c.alive_;
@@ -1174,18 +1226,18 @@ bool PropertyGrid::readValues(PropertyRow& row) {
     return true;
 }
 
-bool PropertyGrid::showValues(PropertyRow& row) {
-    PropertyEditorContext& c = row.ctx_;
-    if (c.error_) {
+bool PropertyGrid::showError(PropertyRow& row) {
+    const std::optional<std::string>& error = row.ctx_.error_ ? row.ctx_.error_ : row.kidsError_;
+    if (error) {
         if (!row.error_) {
             row.error_ = &row.add<Label>("");
             row.error_->setTag("property-error");
             row.error_->setElide(true);
         }
-        row.error_->setText(*c.error_);
+        row.error_->setText(*error);
         row.error_->setVisible(true);
-        if (row.editor_) row.editor_->setVisible(false);
-        if (row.note_) row.note_->setVisible(false);
+        for (Widget* w : {row.editor_, row.bar_, static_cast<Widget*>(row.note_)})
+            if (w) w->setVisible(false);
         row.invalidateLayout();
         return true;
     }
@@ -1193,7 +1245,15 @@ bool PropertyGrid::showValues(PropertyRow& row) {
         row.error_->setVisible(false);
         row.invalidateLayout();
     }
-    if (row.note_) row.note_->setVisible(true);
+    for (Widget* w : {row.editor_, row.bar_, static_cast<Widget*>(row.note_)})
+        if (w) w->setVisible(true);
+    if (row.bar_) showArrayCount(row);
+    return false;
+}
+
+bool PropertyGrid::showValues(PropertyRow& row) {
+    PropertyEditorContext& c = row.ctx_;
+    if (showError(row)) return true;
     if (!row.editor_) return true;
     // A built-in editor whose shape changed is built again by the factory that made it (a
     // built-in: no user code). A factory setEditor registered since waits for the next reconcile.
@@ -1246,7 +1306,7 @@ bool PropertyGrid::refreshAll() {
         if (!*token || row->ctx_.orphaned_) continue;
         if (!refreshRow(*row)) return false;
     }
-    return true;
+    return rebuildResizedArrays();
 }
 
 // ---- The row menu ----
@@ -1330,6 +1390,7 @@ void PropertyGrid::fillMenu(Widget& target) {
               })
             .setEnabled(!c.readOnly());
     }
+    fillArrayMenu(*row);
 }
 
 // ---- Layout ----

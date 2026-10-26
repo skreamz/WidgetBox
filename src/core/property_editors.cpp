@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "property_grid_internal.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
@@ -625,8 +626,6 @@ PropertyEditorFactory pathEditor() {
 }
 
 }  // namespace
-
-using PropertyEditorTable = std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>>;
 
 const PropertyEditorTable& builtinPropertyEditors() {
     static const PropertyEditorTable table = [] {
