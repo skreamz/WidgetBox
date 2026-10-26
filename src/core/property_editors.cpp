@@ -1,6 +1,7 @@
 // The PropertyGrid's built-in editors: "bool" (a Checkbox), "int" and "float" (a NumberField,
 // scrubbed by the row's DragLabel) and "string" (a TextField). Each maps its widget's gestures
 // onto the row's PropertyEditorContext.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -20,7 +21,16 @@ namespace wb {
 
 namespace detail {
 
+// Sets a context's owed-commit flush (PropertyEditorContext::flush_ is private).
+class PropertyEditorAccess {
+public:
+    static void setFlush(PropertyEditorContext& ctx, std::function<void()> fn) { ctx.flush_ = std::move(fn); }
+};
+
 namespace {
+
+// The largest integer an Int field sets: 2^53 (NumberField's integer range).
+constexpr double kIntLimit = 9007199254740992.0;
 
 // Shown by a text field while the objects' values differ: an em dash.
 constexpr const char* kMixedPlaceholder = "\u2014";
@@ -29,6 +39,11 @@ constexpr const char* kMixedPlaceholder = "\u2014";
 class PropertyTextField final : public TextField {
 public:
     explicit PropertyTextField(PropertyEditorContext& ctx) : ctx_(ctx) {
+        // The grid runs an owed blur commit before another edit begins or the set is replaced.
+        // The token keeps a flush that outlives this field from touching it.
+        PropertyEditorAccess::setFlush(ctx, [this, alive = alive_] {
+            if (*alive) flushOwed();
+        });
         onSubmit([this](const std::string&) { commit(); });
         blurred.connect([this] {
             if (text() == shown_) return;
@@ -44,8 +59,10 @@ public:
         shown_ = text();  // as cleaned by setText
         commitOwed_ = false;
     }
-    // Whether the user is typing: focused, with text that differs from the value shown.
-    bool typing() const { return hasFocus() && text() != shown_; }
+    ~PropertyTextField() override { *alive_ = false; }
+
+    // Whether the user is typing: text that differs from the value shown, focused or owed by a blur.
+    bool typing() const { return (hasFocus() || commitOwed_) && text() != shown_; }
 
     bool handleEvent(const Event& e) override {
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && !composing() &&
@@ -59,12 +76,16 @@ public:
 protected:
     void afterLayout() override {
         TextField::afterLayout();
+        flushOwed();
+    }
+
+private:
+    void flushOwed() {
         if (!commitOwed_) return;
         commitOwed_ = false;
         commit();
     }
 
-private:
     void commit() {
         if (text() == shown_ || !visible() || !enabled()) return;
         std::string t = text();
@@ -75,6 +96,7 @@ private:
     PropertyEditorContext& ctx_;
     std::string shown_;
     bool commitOwed_ = false;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 PropertyEditorFactory boolEditor() {
@@ -106,7 +128,8 @@ PropertyEditorFactory numberEditor(bool integer) {
         nf.setInteger(integer);
         nf.onEditBegun([&ctx] { ctx.begin(); });
         nf.onValueChanged([&ctx, integer](double v) {
-            if (integer) ctx.preview(PropertyValue(static_cast<std::int64_t>(std::llround(v))));
+            if (integer)
+                ctx.preview(PropertyValue(static_cast<std::int64_t>(std::llround(std::clamp(v, -kIntLimit, kIntLimit)))));
             else ctx.preview(PropertyValue(v));
         });
         nf.onEditEnded([&ctx](bool committed) {
@@ -130,8 +153,8 @@ PropertyEditorFactory numberEditor(bool integer) {
         double d = std::numeric_limits<double>::quiet_NaN();
         if (const auto* i = std::get_if<std::int64_t>(&v)) d = static_cast<double>(*i);
         else if (const auto* x = std::get_if<double>(&v)) d = *x;
-        nf->setValue(d);  // NaN is ignored; a typed entry is kept
-        nf->setMixed(ctx.mixed() || ctx.objectCount() == 0);
+        nf->setValue(d);  // a non-finite value is not shown; a typed entry is kept
+        nf->setMixed(ctx.mixed() || ctx.objectCount() == 0 || !std::isfinite(d));
     };
     return f;
 }

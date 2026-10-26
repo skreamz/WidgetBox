@@ -32,6 +32,9 @@ class PropertyRow;
 class ScrollArea;
 class TextField;
 enum class TimerId : std::uint64_t;
+namespace detail {
+class PropertyEditorAccess;
+}  // namespace detail
 
 // How an editor talks to its row: the values of the row's property and the edit transaction.
 // Owned by its row (it lives as long as the row; an editor may keep a reference to it until the
@@ -58,7 +61,14 @@ enum class TimerId : std::uint64_t;
 // - apply(v) is begin, preview(v) and commit in one.
 // - A setter that throws ends the edit with cancel(), refreshes, and rethrows. The rest of the
 //   editor's session is then ignored (preview does nothing) until the editor ends it with
-//   commit() or cancel(), which only clear that state; apply() clears it first.
+//   commit() or cancel(), which only clear that state; apply() clears it first. A beginEdit that
+//   throws ends the edit in the same way (without endEdit), so one gesture throws once.
+// - A throwing endEdit still ends the edit: editEnded and the refresh run, then it propagates.
+// - A row destroyed with its edit open (the grid removed or destroyed mid-gesture) calls the set's
+//   endEdit(edit, true) once: the values set stay, nothing is restored, no editEnded or refresh
+//   follows, its exceptions are swallowed and the grid's public calls do nothing meanwhile. Not
+//   when the removal was asked from one of that edit's own hooks (beginEdit, a setter, endEdit),
+//   after which no further hook runs.
 // Read-only rows (readOnly()) never write: every call above does nothing for them.
 class PropertyEditorContext {
 public:
@@ -91,6 +101,7 @@ public:
 private:
     friend class PropertyGrid;
     friend class PropertyRow;
+    friend class detail::PropertyEditorAccess;
 
     PropertyEditorContext(PropertyGrid& grid, std::vector<std::string> path, std::shared_ptr<const PropertyDesc> desc);
 
@@ -124,6 +135,9 @@ private:
     bool orphaned_ = false;  // the row left the grid (its removal may be pending)
     PropertyEdit edit_{};
     std::vector<PropertyValue> before_;
+    // A built-in text editor's commit owed by a blur (run before another edit begins and before
+    // setProperties or rebuild replace the set).
+    std::function<void()> flush_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
@@ -268,7 +282,9 @@ private:
 // NumberField scrubbed by the row's DragLabel, "string" a TextField; a key with no editor shows
 // "No editor for '<key>'" in a Label tagged property-note). With several objects a row whose
 // values differ shows the editor's mixed state (NumberField's dash, Checkbox's indeterminate
-// box, an empty TextField with an em dash as placeholder). Read-only rows disable their editor.
+// box, an empty TextField with an em dash as placeholder). A NumberField holds finite values
+// only, so a non-finite Int or Float value (NaN, infinity) shows the same empty display with the
+// dash even when every object agrees (context().mixed() is false then). Read-only rows disable their editor.
 // A getter that throws (or answers another alternative) shows "Error: <what>" in a Label tagged
 // property-error until a later read succeeds.
 //
@@ -284,10 +300,15 @@ private:
 //
 // Search: a non-empty filter (ASCII case-insensitive substring of the labels) shows the matching
 // rows with their ancestors (and their categories) expanded, without changing the stored
-// expansion, which returns when the filter clears.
+// expansion, which returns when the filter clears. Search explores at most kSearchNodeLimit
+// (4096) properties per change of the filter (branches past it count as not matching), and reads
+// each object's children() at most once while the filter is non-empty (setProperties and rebuild
+// read them again).
 //
 // refresh() re-reads every shown row's values and updates their editors, except an editor being
-// edited (its edit is open, its session runs, or a focused text field holds typed text);
+// edited (its edit is open, its session runs, or a text field holds typed text that is focused
+// or owed by its blur: that commit runs before another edit begins and before setProperties or
+// rebuild);
 // rebuild() also re-reads children. setRefreshInterval(s) refreshes every s seconds (0: off).
 //
 // The row menu (a context click, the Menu key): Copy (the value's text form, propertyValueToText,
@@ -375,6 +396,7 @@ private:
     friend class PropertyCategory;
 
     static constexpr float kDefaultNameFraction = 0.4f;
+    static constexpr std::size_t kSearchNodeLimit = 4096;
     using Path = std::vector<std::string>;
     struct Node;
 
@@ -413,6 +435,10 @@ private:
     bool refreshAll();
     // Commits the open edit. False when the grid went away.
     bool commitOpenEdit();
+    // Runs the text commits owed by blurs (every row's but `except`'s). False when the grid went away.
+    bool flushOwedCommits(const PropertyEditorContext* except);
+    // Ends an edit whose row is being destroyed (see PropertyEditorContext).
+    void endEditAtTeardown(PropertyEditorContext& c);
     // Drops a row from the bookkeeping and removes it.
     void dropRow(PropertyRow& row);
     void setRowExpanded(const Path& path, bool on);
@@ -443,6 +469,17 @@ private:
     ScopedConnection menuGone_, menuOpen_;
     PropertyEditorContext* openEdit_ = nullptr;
     std::uint64_t generation_ = 0;  // incremented by every reconcile
+    // Search: the nodes the running reconcile visited, and the children read this filter session.
+    struct KidsRead {
+        std::shared_ptr<const std::vector<PropertyDesc>> kids;
+        std::optional<std::string> error;
+    };
+    std::size_t searchVisited_ = 0;
+    std::map<Path, KidsRead> filterKids_;
+    // Removal was asked from a hook of the open edit (its teardown runs no further hook).
+    bool removedByHook_ = false;
+    // endEdit runs from a teardown: public calls do nothing.
+    bool inTeardownHook_ = false;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

@@ -360,7 +360,9 @@ TEST_CASE("NaN in every object is not mixed") {
         Fixture f({Thing{.speed = nan}, Thing{.speed = nan}});
         f.show();
         CHECK_FALSE(f.row("speed").context().mixed());
-        CHECK_FALSE(f.editor<wb::NumberField>("speed").mixed());
+        // A NumberField holds finite values only: NaN shows the empty display with the dash.
+        CHECK(f.editor<wb::NumberField>("speed").text().empty());
+        CHECK(f.editor<wb::NumberField>("speed").mixed());
     }
     {
         // NaN in one object only is mixed.
@@ -912,4 +914,261 @@ TEST_CASE("a thousand objects show mixed and an edit sets every one") {
     CHECK(all);
     CHECK_FALSE(f.editor<wb::NumberField>("speed").mixed());
     CHECK(f.log.ends == std::vector<bool>{true});
+}
+
+TEST_CASE("a blur commit owed when an interval refresh runs in the same update is kept") {
+    Fixture f;
+    f.show();
+    f.grid.setRefreshInterval(0.5);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Typed");
+    f.editor<wb::Checkbox>("active").focus();  // the blur: its commit waits for afterLayout
+    f.ctx.update(0.6);                          // the timer's refresh runs first
+    CHECK(f.things[0].name == "Typed");
+    CHECK(f.log.setsOf("name") == 1);
+    CHECK(tf.text() == "Typed");
+}
+
+TEST_CASE("a blur then another row's press and release in the same update sets the typed text once") {
+    Fixture f;
+    f.show();
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Typed");
+    const wb::Vec2 at = f.editor<wb::Checkbox>("active").bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, wb::PointerType::Mouse, at, 0, 0, 0, {}});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, wb::PointerType::Mouse, at, 0, 0, 0, {}});
+    f.ctx.update(0);
+    CHECK(f.things[0].name == "Typed");
+    CHECK_FALSE(f.things[0].active);
+    CHECK(f.log.setsOf("name") == 1);
+    CHECK(f.log.setsOf("active") == 1);
+    // The text edit ran first, as its own edit.
+    REQUIRE(f.log.begins.size() == 2);
+    CHECK(f.log.begins[0].label == "Edit Name");
+    CHECK(f.log.begins[1].label == "Edit Active");
+    f.ctx.update(0);
+    CHECK(f.log.setsOf("name") == 1);
+}
+
+TEST_CASE("typed text survives a setProperties that reuses the row") {
+    Fixture f;
+    f.show();
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Typed");
+    f.things[0].name = "Other";
+    f.grid.setProperties(f.set());
+    f.ctx.update(0);
+    CHECK(&f.editor<wb::TextField>("name") == &tf);
+    CHECK(tf.text() == "Typed");
+    CHECK(f.log.sets.empty());
+    f.key(Key::Enter);
+    CHECK(f.things[0].name == "Typed");
+}
+
+TEST_CASE("a throwing endEdit still emits editEnded and refreshes") {
+    Fixture f({Thing{.speed = 1}, Thing{.speed = 2}});
+    f.show();
+    f.onEnd = [](const PropertyEdit&, bool) { throw std::runtime_error("host"); };
+    f.scrub("speed", 2, false);
+    CHECK_THROWS(f.key(Key::Escape));
+    CHECK(f.things[0].speed == 1);
+    CHECK(f.things[1].speed == 2);
+    REQUIRE(f.gridEnded.size() == 1);
+    CHECK_FALSE(f.gridEnded[0].second);
+    CHECK_FALSE(f.grid.editing());
+    CHECK(f.editor<wb::NumberField>("speed").mixed());  // refreshed after the restore
+    f.ptr(PointerAction::Up, f.labelAt("speed", 20));
+    CHECK(f.log.ends.size() == 1);
+}
+
+TEST_CASE("a throwing beginEdit throws once per gesture") {
+    Fixture f;
+    f.show();
+    f.onBegin = [](const PropertyEdit&) { throw std::runtime_error("busy"); };
+    f.ptr(PointerAction::Down, f.labelAt("speed"));
+    CHECK_THROWS(f.ptr(PointerAction::Move, f.labelAt("speed", 10)));
+    CHECK_NOTHROW(f.ptr(PointerAction::Move, f.labelAt("speed", 20)));
+    CHECK_NOTHROW(f.ptr(PointerAction::Move, f.labelAt("speed", 30)));
+    CHECK_NOTHROW(f.ptr(PointerAction::Up, f.labelAt("speed", 30)));
+    CHECK(f.log.begins.size() == 1);
+    CHECK(f.log.sets.empty());
+    CHECK(f.log.ends.empty());
+    CHECK(f.gridBegun.empty());
+    CHECK_FALSE(f.grid.editing());
+    CHECK(f.things[0].speed == 2.5);
+    CHECK(f.editor<wb::NumberField>("speed").text() == "2.5");
+    // The next gesture tries again.
+    f.onBegin = nullptr;
+    f.ctx.update(1);
+    f.scrub("speed", 2);
+    CHECK(f.log.ends == std::vector<bool>{true});
+}
+
+TEST_CASE("a getter that calls setProperties does not mix the old and new sets") {
+    Fixture f;
+    double other = 5;
+    int otherSets = 0;
+    bool swap = false;
+    // The second set: one Float "speed" over `other`.
+    const auto second = [&] {
+        PropertySet s;
+        s.objects = 1;
+        PropertyDesc d;
+        d.id = "speed";
+        d.type = PropertyType::Float;
+        d.get = [&](std::size_t) -> PropertyValue { return other; };
+        d.set = [&](std::size_t, const PropertyValue& v) {
+            ++otherSets;
+            other = std::get<double>(v);
+        };
+        s.properties.push_back(d);
+        return s;
+    };
+    f.onGet = [&](const std::string& id) {
+        if (id == "speed" && std::exchange(swap, false)) f.grid.setProperties(second());
+    };
+    f.show();
+    // A refresh: the reused row shows the new set's value, not the stale read.
+    swap = true;
+    f.grid.refresh();
+    CHECK(f.editor<wb::NumberField>("speed").text() == "5");
+    // A snapshot: the old set's value is never restored into the new set's object.
+    f.show();
+    swap = true;
+    f.scrub("speed", 2, false);
+    CHECK(other != 5);
+    f.key(Key::Escape);
+    CHECK(other == 5);
+    CHECK(f.things[0].speed == 2.5);
+}
+
+TEST_CASE("a grid removed mid-scrub ends the edit with endEdit once") {
+    Fixture f({Thing{.speed = 1}});
+    f.show();
+    f.scrub("speed", 2, false);
+    REQUIRE(f.grid.editing());
+    const double reached = f.things[0].speed;
+    f.grid.remove();
+    CHECK(f.log.ends == std::vector<bool>{true});
+    CHECK(f.gridEnded.empty());
+    CHECK(f.things[0].speed == reached);  // nothing restored
+    f.ptr(PointerAction::Up, {300, 100});
+    f.ctx.update(1);
+    CHECK(f.log.ends.size() == 1);
+}
+
+TEST_CASE("a grid removed from its own beginEdit runs no further hook") {
+    Fixture f;
+    f.show();
+    f.onBegin = [&](const PropertyEdit&) { f.grid.remove(); };
+    f.ptr(PointerAction::Down, f.labelAt("speed"));
+    f.ptr(PointerAction::Move, f.labelAt("speed", 10));
+    f.ctx.update(0);
+    CHECK(f.win.root().children().empty());
+    CHECK(f.log.begins.size() == 1);
+    CHECK(f.log.ends.empty());
+    CHECK(f.log.sets.empty());
+}
+
+TEST_CASE("an int field sets at most 2^53") {
+    Fixture f;
+    f.show();
+    auto& nf = f.editor<wb::NumberField>("count");
+    nf.focus();
+    nf.selectAll();
+    f.type("1e300");
+    f.key(Key::Enter);
+    CHECK(f.things[0].count == std::int64_t{9007199254740992});
+    nf.selectAll();
+    f.type("-1e300");
+    f.key(Key::Enter);
+    CHECK(f.things[0].count == -std::int64_t{9007199254740992});
+}
+
+TEST_CASE("a filter over an object that contains itself reads children a bounded number of times") {
+    Fixture f;
+    int calls = 0;
+    // Each node: a Float "speed" and two nodes like itself, "a" and "b".
+    std::function<std::vector<PropertyDesc>()> kids;
+    const auto node = [&](std::string id) {
+        PropertyDesc d;
+        d.id = std::move(id);
+        d.type = PropertyType::Object;
+        d.children = [&] { return kids(); };
+        return d;
+    };
+    kids = [&] {
+        ++calls;
+        PropertyDesc speed;
+        speed.id = "speed";
+        speed.type = PropertyType::Float;
+        speed.get = [](std::size_t) -> PropertyValue { return 1.0; };
+        return std::vector<PropertyDesc>{speed, node("a"), node("b")};
+    };
+    PropertySet s;
+    s.objects = 1;
+    s.properties.push_back(node("root"));
+    f.grid.setProperties(std::move(s));
+    f.ctx.update(0);
+    CHECK(calls == 0);  // collapsed: not read
+    f.grid.setFilterText("zzz");
+    CHECK(calls > 0);
+    CHECK(calls <= 4096);
+    CHECK(f.grid.scrollArea().children().empty());
+    // The next keystroke reads nothing new: the children are cached for the search.
+    const int first = calls;
+    f.grid.setFilterText("zzzz");
+    CHECK(calls == first);
+    // A match within the budget shows, with its ancestors.
+    f.grid.setFilterText("spe");
+    f.ctx.update(0);
+    const std::vector<std::string> p{"root", "speed"};
+    CHECK(f.grid.rowFor(p) != nullptr);
+    CHECK(f.grid.rowFor(path("root")) != nullptr);
+    CHECK(calls == first);
+    // Clearing ends the search session.
+    f.grid.setFilterText("");
+    f.grid.setFilterText("zzz");
+    CHECK(calls > first);
+    CHECK(calls - first <= 4096);
+}
+
+TEST_CASE("the refresh timer is cancelled with the grid and armed once the grid has a window") {
+    // An interval set before the grid has a window (in a subclass's constructor).
+    struct Early : wb::PropertyGrid {
+        Early() { setRefreshInterval(0.5); }
+    };
+    Fixture f;
+    auto& early = f.win.root().add<Early>();
+    int gets = 0;
+    PropertySet s;
+    s.objects = 1;
+    PropertyDesc d;
+    d.id = "speed";
+    d.type = PropertyType::Float;
+    d.get = [&](std::size_t) -> PropertyValue { ++gets; return 1.0; };
+    s.properties.push_back(d);
+    early.setProperties(s);
+    f.ctx.update(0);
+    const int built = gets;
+    f.ctx.update(0.6);
+    CHECK(gets == built + 1);  // refreshed by the timer
+    // Destroyed: the timer does not fire.
+    early.remove();
+    f.ctx.update(0.6);
+    f.ctx.update(0.6);
+    CHECK(gets == built + 1);
+    f.grid.setProperties(s);
+    f.grid.setRefreshInterval(0.5);
+    f.ctx.update(0);
+    const int before = gets;
+    f.grid.remove();
+    f.ctx.update(1);
+    CHECK(gets == before);
 }

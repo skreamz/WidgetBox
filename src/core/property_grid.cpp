@@ -114,7 +114,10 @@ PropertyEditorContext::PropertyEditorContext(PropertyGrid& grid, std::vector<std
 
 PropertyEditorContext::~PropertyEditorContext() {
     *alive_ = false;
-    if (*gridAlive_ && grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
+    if (*gridAlive_ && grid_->openEdit_ == this) {
+        grid_->openEdit_ = nullptr;
+        if (open_) grid_->endEditAtTeardown(*this);
+    }
 }
 
 std::size_t PropertyEditorContext::objectCount() const {
@@ -126,12 +129,18 @@ PropertyValue PropertyEditorContext::value(std::size_t object) const {
 }
 
 bool PropertyEditorContext::readOnly() const {
-    return orphaned_ || !*gridAlive_ || !desc_->set || desc_->meta.readOnly || grid_->readOnly_ ||
-           objectCount() == 0;
+    return orphaned_ || !*gridAlive_ || grid_->inTeardownHook_ || !desc_->set || desc_->meta.readOnly ||
+           grid_->readOnly_ || objectCount() == 0;
 }
 
 bool PropertyEditorContext::lost(const std::shared_ptr<bool>& self) const {
-    return !*self || !*gridAlive_ || orphaned_ || grid_->lost(gridAlive_);
+    if (!*self || !*gridAlive_) return true;
+    if (grid_->lost(gridAlive_)) {
+        // Removed from a hook of this edit: its teardown runs no further hook.
+        if (open_) grid_->removedByHook_ = true;
+        return true;
+    }
+    return orphaned_;
 }
 
 std::string PropertyEditorContext::label() const { return grid_->labelOf(*desc_); }
@@ -143,8 +152,10 @@ bool PropertyEditorContext::beginWith(std::string label) {
     closedInBegin_ = false;
     if (detached_ || readOnly()) return false;
     const std::shared_ptr<bool> self = alive_;
-    const std::shared_ptr<bool> gridAlive = gridAlive_;
     const Scope scope(*grid_);
+    // Text typed in another row and owed by its blur goes first.
+    if (!grid_->flushOwedCommits(this) || lost(self)) return false;
+    if (open_) return true;
     if (grid_->openEdit_ && grid_->openEdit_ != this) {
         grid_->commitOpenEdit();
         if (lost(self)) return false;
@@ -166,6 +177,7 @@ bool PropertyEditorContext::beginWith(std::string label) {
             }
             if (lost(self)) return false;
             if (open_) return true;  // a getter began this edit itself
+            if (desc_ != d) return false;  // a getter replaced the set: these snapshots are stale
         }
     }
     before_ = std::move(before);
@@ -180,10 +192,14 @@ bool PropertyEditorContext::beginWith(std::string label) {
         try {
             set->beginEdit(edit);
         } catch (...) {
-            // Not begun: closed without hooks.
-            if (!lost(self) && open_) {
-                open_ = false;
-                if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
+            // Not begun: closed without hooks, and the rest of the editor's session is ignored
+            // (one gesture throws once).
+            if (!lost(self)) {
+                if (open_) {
+                    open_ = false;
+                    if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
+                }
+                detached_ = true;
             }
             throw;
         }
@@ -306,15 +322,20 @@ void PropertyEditorContext::finish(bool committed) {
         }
     }
     setRan_ = false;
+    // A throwing endEdit still ends the edit: editEnded and the refresh run, then it propagates.
+    std::exception_ptr endError;
     if (set && set->endEdit) {
-        set->endEdit(edit, committed);
-        if (lost(self)) return;
+        try {
+            set->endEdit(edit, committed);
+        } catch (...) {
+            endError = std::current_exception();
+        }
     }
-    if (emitted) {
-        grid_->editEnded.emit(edit, committed);
-        if (lost(self)) return;
+    if (!lost(self)) {
+        if (emitted) grid_->editEnded.emit(edit, committed);
+        if (!lost(self)) grid_->refreshAll();
     }
-    grid_->refreshAll();
+    if (endError) std::rethrow_exception(endError);
 }
 
 // ---- PropertyRow ----
@@ -553,6 +574,8 @@ PropertyGrid::PropertyGrid() : editors_(detail::builtinPropertyEditors()) {
 }
 
 PropertyGrid::~PropertyGrid() {
+    // Destroyed outside a teardown (its rows still exist): the open edit ends here.
+    if (openEdit_) endEditAtTeardown(*openEdit_);
     *alive_ = false;
     if (Context* c = context()) c->cancelTimer(timer_);
     menuOpen_.disconnect();
@@ -621,21 +644,26 @@ void PropertyGrid::dragNameFraction(float f) {
 }
 
 PropertyGrid& PropertyGrid::setProperties(PropertySet set) {
+    if (inTeardownHook_) return *this;
     const Scope scope(*this);
-    if (!commitOpenEdit()) return *this;
+    if (!flushOwedCommits(nullptr) || !commitOpenEdit()) return *this;
     set_ = std::make_shared<const PropertySet>(std::move(set));
+    filterKids_.clear();
     reconcile(true, true);
     return *this;
 }
 
 void PropertyGrid::refresh() {
+    if (inTeardownHook_) return;
     const Scope scope(*this);
     refreshAll();
 }
 
 void PropertyGrid::rebuild() {
+    if (inTeardownHook_) return;
     const Scope scope(*this);
-    if (!commitOpenEdit()) return;
+    if (!flushOwedCommits(nullptr) || !commitOpenEdit()) return;
+    filterKids_.clear();
     reconcile(true, true);
 }
 
@@ -667,7 +695,7 @@ PropertyGrid& PropertyGrid::setReadOnly(bool on) {
 }
 
 PropertyGrid& PropertyGrid::setCategoriesShown(bool on) {
-    if (on == categoriesShown_) return *this;
+    if (on == categoriesShown_ || inTeardownHook_) return *this;
     categoriesShown_ = on;
     const Scope scope(*this);
     reconcile(false, false);
@@ -681,8 +709,9 @@ PropertyGrid& PropertyGrid::setSearchVisible(bool on) {
 }
 
 PropertyGrid& PropertyGrid::setFilterText(std::string text) {
-    if (text == filter_) return *this;
+    if (text == filter_ || inTeardownHook_) return *this;
     filter_ = std::move(text);
+    if (filter_.empty()) filterKids_.clear();  // the search session ends
     if (search_->text() != filter_) search_->setText(filter_);
     const Scope scope(*this);
     reconcile(false, false);
@@ -700,7 +729,7 @@ PropertyCategory* PropertyGrid::category(std::string_view name) const {
 }
 
 void PropertyGrid::setRowExpanded(const Path& path, bool on) {
-    if (on == expanded_.contains(path)) return;
+    if (on == expanded_.contains(path) || inTeardownHook_) return;
     if (on) expanded_.insert(path);
     else expanded_.erase(path);
     const Scope scope(*this);
@@ -710,7 +739,7 @@ void PropertyGrid::setRowExpanded(const Path& path, bool on) {
 bool PropertyGrid::categoryExpanded(const std::string& name) const { return !collapsed_.contains(name); }
 
 void PropertyGrid::setCategoryExpanded(const std::string& name, bool on) {
-    if (on == categoryExpanded(name)) return;
+    if (on == categoryExpanded(name) || inTeardownHook_) return;
     if (on) collapsed_.erase(name);
     else collapsed_.insert(name);
     const Scope scope(*this);
@@ -723,12 +752,43 @@ bool PropertyGrid::commitOpenEdit() {
     return !lost(alive);
 }
 
+bool PropertyGrid::flushOwedCommits(const PropertyEditorContext* except) {
+    const std::shared_ptr<bool> alive = alive_;
+    std::vector<std::pair<PropertyEditorContext*, std::shared_ptr<bool>>> owed;
+    for (const auto& [path, row] : rows_)
+        if (&row->ctx_ != except && row->ctx_.flush_) owed.emplace_back(&row->ctx_, row->ctx_.alive_);
+    for (auto& [c, token] : owed) {
+        if (!*token || c->orphaned_ || !c->flush_) continue;
+        const std::function<void()> flush = c->flush_;  // stays alive while it runs
+        flush();
+        if (lost(alive)) return false;
+    }
+    return true;
+}
+
+void PropertyGrid::endEditAtTeardown(PropertyEditorContext& c) {
+    c.open_ = false;
+    if (openEdit_ == &c) openEdit_ = nullptr;
+    if (removedByHook_ || inTeardownHook_) return;  // removed from this edit's own hooks
+    const std::shared_ptr<const PropertySet> set = set_;
+    if (!set || !set->endEdit) return;
+    const PropertyEdit edit = c.edit_;
+    inTeardownHook_ = true;
+    try {
+        set->endEdit(edit, true);
+    } catch (...) {
+        // Teardown cannot report it.
+    }
+    inTeardownHook_ = false;
+}
+
 // ---- Building ----
 
 bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, const Path& parent, std::size_t depth,
                            bool rereadKids, std::vector<Node>& out, std::uint64_t gen) {
     const std::shared_ptr<bool> alive = alive_;
     const bool filtering = !filter_.empty();
+    if (filtering && searchVisited_++ >= kSearchNodeLimit) return false;  // past the budget: no match
     Path path = parent;
     path.push_back(desc->id);
     const std::size_t mark = out.size();
@@ -748,10 +808,14 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
             PropertyRow* existing = it != rows_.end() && it->second->desc().type == PropertyType::Object
                                         ? it->second
                                         : nullptr;
+            auto cached = filtering ? filterKids_.find(path) : filterKids_.end();
             if (existing && existing->kidsRead_ && !rereadKids) {
                 kids = existing->kids_;
                 error = existing->kidsError_;
-            } else {
+            } else if (cached != filterKids_.end()) {
+                kids = cached->second.kids;
+                error = cached->second.error;
+            } else if (!filtering || searchVisited_ < kSearchNodeLimit) {
                 const std::shared_ptr<const PropertyDesc> keep = desc;  // children() stays alive
                 try {
                     kids = std::make_shared<const std::vector<PropertyDesc>>(keep->children());
@@ -759,6 +823,7 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
                     error = errorText(std::current_exception());
                 }
                 if (lost(alive) || generation_ != gen) return false;
+                if (filtering) filterKids_[path] = KidsRead{kids, error};
             }
             out[mark].kids = kids;
             out[mark].kidsRead = true;
@@ -788,6 +853,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     const std::uint64_t gen = ++generation_;
     const std::shared_ptr<const PropertySet> set = set_;
     const bool filtering = !filter_.empty();
+    searchVisited_ = 0;
 
     // What to show, in order (user code: children()).
     std::vector<Node> nodes;
@@ -958,7 +1024,7 @@ bool PropertyGrid::readValues(PropertyRow& row) {
                 if (!error) error = errorText(std::current_exception());
             }
             if (lost(alive)) return false;
-            if (!*token) return true;
+            if (!*token || c.desc_ != d) return true;  // gone, or a getter replaced the set
         }
     }
     bool mixed = false;
