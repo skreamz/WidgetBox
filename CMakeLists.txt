@@ -58,6 +58,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/text_segment.cpp
   src/core/text_edit.cpp
   src/core/text_edit_layout.cpp
+  src/core/text_find_bar.cpp
   src/core/number_field.cpp
   src/core/combo_box.cpp
   src/core/color_picker.cpp

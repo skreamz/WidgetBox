@@ -1151,6 +1151,8 @@ void TextEdit::Impl::paint(Painter& p) {
     const Color selBg = self.partStyle(1).background;
     const Color hint = self.partStyle(2).foreground;
     const Color curBg = self.partStyle(3).background;
+    const Color matchBg = self.partStyle(4).background;
+    const Color currentBg = self.partStyle(5).background;
     const bool focused = self.hasFocus();
     auto rowY = [&](std::size_t row) { return o.y + static_cast<float>(static_cast<double>(row) * lh); };
     p.pushClip(box);
@@ -1186,12 +1188,58 @@ void TextEdit::Impl::paint(Painter& p) {
         for (std::size_t i = selLo; i < selHi; ++i)
             if (sels[i].empty() && caretLineShown(i)) current.push_back(caretRow(i));
     std::vector<Rect> rects;
-    // Every row's backgrounds first: the current line, then the selections.
+    // The columns [from, to) (as shown) of a row as rects, per segment from its stops.
+    auto spanRects = [&](const LineLayout& L, std::size_t lo, std::size_t hi, std::size_t from, std::size_t to,
+                         float y) {
+        for (std::size_t i = lo; i < hi; ++i) {
+            const Segment& g = L.segments[i];
+            if (g.end <= from || g.begin >= to) continue;
+            const float xa = g.x + localX(L, g, std::max(from, g.begin) - g.begin);
+            const float xb = g.x + localX(L, g, std::min(to, g.end) - g.begin);
+            if (xa != xb) rects.push_back({o.x + std::min(xa, xb), y, std::abs(xb - xa), lh});
+        }
+    };
+    // The find matches (all on one line each), the current one painted last in its own colour.
+    const std::vector<TextRange>& ms = find.matches;
+    const std::optional<std::size_t> currentIndex = ms.empty() ? std::nullopt : currentMatch();
+    auto paintMatches = [&](std::size_t line, std::size_t sub, LineLayout& L, float y) {
+        if (ms.empty() || sub >= L.rows) return;
+        const auto r32 = static_cast<std::uint32_t>(sub);
+        const auto [lo, hi] = rowSegments(L, r32);
+        auto a = std::lower_bound(ms.begin(), ms.end(), TextPosition{line, 0},
+                                  [](const TextRange& m, TextPosition q) { return m.start < q; });
+        auto b = std::lower_bound(a, ms.end(), TextPosition{line + 1, 0},
+                                  [](const TextRange& m, TextPosition q) { return m.start < q; });
+        // Only the matches meeting this row (the composing line's columns move: all of them).
+        if (!composeOn(line)) {
+            const std::size_t c0 = rowStartCol(L, r32), c1 = rowEndCol(L, r32);
+            a = std::partition_point(a, b, [&](const TextRange& m) { return m.end.column <= c0; });
+            b = std::partition_point(a, b, [&](const TextRange& m) { return m.start.column < c1 || c0 == c1; });
+        }
+        std::optional<TextRange> cur;
+        for (auto it = a; it != b; ++it) {
+            if (currentIndex && static_cast<std::size_t>(it - ms.begin()) == *currentIndex) {
+                cur = *it;
+                continue;
+            }
+            if (matchBg.a <= 0) continue;
+            rects.clear();
+            spanRects(L, lo, hi, shownColumn(line, it->start.column), shownColumn(line, it->end.column), y);
+            for (const Rect& r : rects) p.fillRect(r, matchBg);
+        }
+        if (cur && currentBg.a > 0) {
+            rects.clear();
+            spanRects(L, lo, hi, shownColumn(line, cur->start.column), shownColumn(line, cur->end.column), y);
+            for (const Rect& r : rects) p.fillRect(r, currentBg);
+        }
+    };
+    // Every row's backgrounds first: the current line, the find matches, then the selections.
     for (std::size_t row = first; row < last; ++row) {
         const auto [line, sub] = rows.lineAtRow(row);
         LineLayout& L = shown(line);
         const float y = rowY(row);
         if (std::find(current.begin(), current.end(), row) != current.end()) p.fillRect({box.x, y, box.w, lh}, curBg);
+        paintMatches(line, sub, L, y);
         if (selBg.a <= 0 || sub >= L.rows) continue;
         const auto r32 = static_cast<std::uint32_t>(sub);
         const auto [lo, hi] = rowSegments(L, r32);
@@ -1204,13 +1252,7 @@ void TextEdit::Impl::paint(Painter& p) {
             const std::size_t from = r.start.line == line ? shownColumn(line, r.start.column) : 0;
             const std::size_t to = r.end.line == line ? shownColumn(line, r.end.column) : lineLength(L);
             rects.clear();
-            for (std::size_t i = lo; i < hi; ++i) {
-                const Segment& g = L.segments[i];
-                if (g.end <= from || g.begin >= to) continue;
-                const float xa = g.x + localX(L, g, std::max(from, g.begin) - g.begin);
-                const float xb = g.x + localX(L, g, std::min(to, g.end) - g.begin);
-                if (xa != xb) rects.push_back({o.x + std::min(xa, xb), y, std::abs(xb - xa), lh});
-            }
+            spanRects(L, lo, hi, from, to, y);
             // A selected line break: one space advance past the end of the line's last row.
             if (r.end.line > line && sub + 1 == L.rows) rects.push_back({o.x + rowWidth(L, r32), y, spaceWidth(), lh});
             std::sort(rects.begin(), rects.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
@@ -1327,6 +1369,14 @@ void TextEdit::placeContent(Rect contentBox) {
     if (!d.wrapOn && d.maxWidth + kCaretWidth + pad.left + pad.right > contentBox.w + 0.01f) {
         d.widthGrew = true;
         requestAfterLayout();
+    }
+    // The find bar: over the viewport's top-right corner, not scrolled.
+    if (TextFindBar* bar = d.find.bar; bar && bar->visible()) {
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        const float avail = std::max(0.f, v.w - 2 * kFindBarMargin);
+        const float w = std::min(avail, std::max(kFindBarWidth, bar->measureCached({avail, kInf}).w));
+        const float h = bar->measureCached({w, kInf}).h;
+        bar->arrangeCached({v.x + v.w - kFindBarMargin - w, v.y + kFindBarMargin, w, h});
     }
 }
 

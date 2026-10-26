@@ -130,6 +130,7 @@ TextEdit::~TextEdit() {
         c->cancelTimer(std::exchange(impl_->autoTimer, TimerId::Invalid));
         c->cancelTimer(std::exchange(impl_->refineTimer, TimerId::Invalid));
     }
+    impl_->cancelFindTimers();
 }
 
 void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
@@ -158,6 +159,7 @@ void TextEdit::Impl::resetView() {
     dropLayouts();
     if (wrapOn) estimateAll();
     maxWidth = 0;
+    findRestart();  // every line is searched again
     self.invalidateLayout();
     self.invalidatePaint();
 }
@@ -216,6 +218,7 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
         colLine = mapPosition({colLine, 0}, c, false).line;
     }
     adjustLayouts(c);
+    findAdjust(c);
     if (lo < hi) mergeSorted(lo > 0 ? lo - 1 : 0, hi + 1);
     self.invalidateLayout();
     self.invalidatePaint();
@@ -244,6 +247,7 @@ TextEdit& TextEdit::setDocument(std::shared_ptr<TextDocument> doc) {
 TextEdit& TextEdit::setReadOnly(bool on) {
     if (on) impl_->abandonComposition();
     impl_->readOnly = on;
+    if (on && impl_->find.bar) impl_->find.bar->showReplace(false);  // never in read-only mode
     refreshTextInput();  // a focused editor starts or stops the platform's text input now
     return *this;
 }
@@ -482,6 +486,7 @@ TextEdit& TextEdit::setSelection(TextSelection s) { return setSelections({s}, 0)
 
 TextEdit& TextEdit::setSelections(std::vector<TextSelection> s, std::size_t primary) {
     impl_->setAll(std::move(s), primary);
+    impl_->refreshStatus();  // the find bar's "3 of 120" follows the primary selection
     return *this;
 }
 
@@ -1362,7 +1367,10 @@ bool TextEdit::handleEvent(const Event& e) {
     else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
     // Gamepad input is not consumed.
     const bool wasEdited = std::exchange(d.editedPending, false);
-    if (d.sels != before) selectionChanged.emit();
+    if (d.sels != before) {
+        d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
+        selectionChanged.emit();
+    }
     if (wasEdited) edited.emit();
     return consumed;
 }
@@ -1474,8 +1482,25 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         if (!primaryMod) return false;
         addNextOccurrence();
         return true;
+    case Key::F:
+        if (!primaryMod) return false;
+        self.openFind(false);
+        return true;
+    case Key::H:
+        if (!primaryMod) return false;
+        self.openFind(!readOnly);
+        return true;
+    case Key::F3:
+        if (anyMod || find.pattern.empty()) return false;
+        findStep(!shift);
+        return true;
     case Key::Escape:
-        // Several selections collapse to the primary; one bubbles.
+        // An open find bar closes first; then several selections collapse to the primary; then
+        // it bubbles.
+        if (self.findOpen()) {
+            self.closeFind();
+            return true;
+        }
         if (sels.size() < 2) return false;
         setAll({sels[primary]}, 0, {trailing[primary]});
         revealCaret();

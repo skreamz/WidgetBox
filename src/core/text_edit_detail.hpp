@@ -18,6 +18,7 @@
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_search.hpp"
 
 namespace wb::detail {
 
@@ -359,6 +360,59 @@ struct TextEdit::Impl {
     void abandonComposition();
     // Ends the composition without telling the platform.
     void clearPreedit();
+
+    // ---- find and replace (text_find_bar.cpp) ----
+    struct Find {
+        TextFindBar* bar = nullptr;
+        // Highlighting and searching: on from openFind or setSearch until closeFind.
+        bool active = false;
+        SearchPattern pattern;
+        // The matches found, sorted and disjoint (findAll's, line by line).
+        std::vector<TextRange> matches;
+        // The lines still to search: sorted, disjoint, half-open [first, second).
+        std::vector<std::pair<std::size_t, std::size_t>> pending;
+        // A line whose search passed even kStepBudget was given up (the result is incomplete).
+        bool skipped = false;
+        // While replaceAll applies its edit: the per-change upkeep is skipped (all is searched
+        // again after it).
+        bool bulk = false;
+        // Shown in the status instead of the count until the next find action ("Replaced 3").
+        std::string note;
+        TimerId searchTimer = TimerId::Invalid, debounceTimer = TimerId::Invalid;
+    };
+    Find find;
+    // Maps the matches and the pending lines through a change (the changed lines searched again).
+    void findAdjust(const TextChange& c);
+    // Drops the matches and searches every line again (when active).
+    void findRestart();
+    // A new pattern: compiled, then findRestart.
+    void setPattern(std::string text, SearchOptions options);
+    // The bar's find text and toggles as the pattern, now (a pending debounce is dropped).
+    void applyBarPattern();
+    void armSearch();
+    void cancelFindTimers();
+    // One slice: the pending visible lines, then the others in order, within `budget` steps.
+    void searchSlice(std::uint64_t budget);
+    // Searches the pending part of lines [lo, hi) in order while budget is left.
+    void searchRange(std::size_t lo, std::size_t hi, std::uint64_t& left, std::uint64_t full);
+    // Searches lines [a, b) (pending ones) within `budget`: their matches merged, the finished
+    // lines no longer pending. Returns the result.
+    SearchResult searchLines(std::size_t a, std::size_t b, std::uint64_t budget);
+    bool linePending(std::size_t line) const;
+    void markSearched(std::size_t a, std::size_t b);
+    bool searchDone() const;
+    // The lines [first, last) with rows in view.
+    std::pair<std::size_t, std::size_t> visibleLines() const;
+    std::optional<std::size_t> currentMatch() const;
+    // findNext / findPrevious: selects (and reveals) the match; returns whether one was found.
+    bool findStep(bool forward);
+    bool replaceCurrent(std::string_view replacement);
+    std::size_t replaceAll(std::string_view replacement);
+    // The status Label's text and tag from the search.
+    void refreshStatus();
+    // Runs a bar action as input: selectionChanged when the selections changed, then edited.
+    template <class F>
+    void barAction(F&& f);
 
     // ---- layout (text_edit_layout.cpp) ----
     // Drops every layout when the font, scale or tab width changed (re-estimating wrapped rows).

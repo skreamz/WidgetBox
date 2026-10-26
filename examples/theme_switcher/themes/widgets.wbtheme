@@ -129,6 +129,16 @@ TextEdit::placeholder { color: $text-muted }
 TextEdit::current-line { background: alpha($text, 6%) }
 TextEdit::find-match { background: alpha($primary, 20%) }
 TextEdit::find-current { background: alpha($warning, 40%) }
+// TextEdit's find bar: a raised card over the text, its option toggles, and its status line
+// showing a pattern's error.
+TextFindBar {
+  background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-sm;
+  padding: 4; shadow: $elevation-1;
+}
+FindToggle { background: transparent; color: $text-muted; radius: $radius-sm; padding: 2 4 }
+FindToggle:hover { background: mix($hover-tint, $hover-amount) }
+FindToggle:checked { background: alpha($primary, 20%); color: $text }
+Label.find-error { color: $danger }
 // The prefix label, 6 from the value, and the value's fraction under the text.
 NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
 NumberField::fill { background: alpha($primary, 20%) }

@@ -17,9 +17,16 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
+#include "widgetbox/text_search.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
+
+class Button;
+class Label;
+class Row;
+class TextEdit;
+class TextField;
 
 // How a TextEdit breaks long lines: Off scrolls horizontally, Viewport wraps rows to the text
 // box's width (vertical scrolling only).
@@ -37,6 +44,69 @@ enum class WrapMode { Off, Viewport };
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0;
+};
+
+// A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
+// first openFind() as its child, and placed over the viewport's top-right corner,
+// TextEdit::kFindBarMargin inside it (not scrolled). Its width is
+// min(viewport width - 2 * kFindBarMargin, max(TextEdit::kFindBarWidth, its measured width)).
+//
+// Rows: the find field (placeholder "Find"), the toggles "Aa" (match case), "W" (whole word) and
+// ".*" (regular expression) (typeName "FindToggle", Checked while on), and the close button; the
+// status Label ("3 of 120", "120 results", "No results", "120+ results" while the search is not
+// complete or stopped at kMaxMatches, or the pattern's error, then tagged "find-error") with the
+// Previous and Next buttons, at the end of the first row when they fit and on a row of their own
+// (the last) otherwise; and the replace row (the replace field, placeholder "Replace", the
+// "Replace" and "Replace All" buttons), shown after Primary+H and never in read-only mode.
+//
+// Keys while the bar holds the focus: Enter in the find field finds the next match, Shift+Enter
+// the previous one; Enter in the replace field replaces the current match; Primary+Alt+Enter
+// replaces all; F3 and Shift+F3 find the next and previous; Alt+C, Alt+W and Alt+R flip the
+// toggles; Primary+F focuses the find field (selecting its text), Primary+H shows the replace row
+// and focuses it; Escape closes the bar (focus returns to the TextEdit). A press on the bar's
+// background is consumed (it never reaches the text). Editing the find text searches after
+// TextEdit::kFindDebounceSeconds; a toggle searches at once.
+class TextFindBar : public Widget {
+public:
+    class Passkey {
+        Passkey() = default;
+        friend class TextEdit;
+    };
+    TextFindBar(Passkey, TextEdit& owner);
+    ~TextFindBar() override;
+
+    TextField& findField() const { return *find_; }
+    TextField& replaceField() const { return *replace_; }
+    bool replaceShown() const { return replaceShown_; }
+    Label& status() const { return *status_; }
+
+    // The rows; the status and Previous/Next end the find row when the available width allows.
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    TextFindBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "TextFindBar"; }
+
+private:
+    friend class TextEdit;
+    // Shows or hides the replace row (never shown in read-only mode).
+    void showReplace(bool on);
+    // The toggles' Checked states from the options.
+    void showOptions(SearchOptions o);
+    SearchOptions options() const;
+    // Whether the status row fits at the end of the find row at this content width.
+    bool navInline(float contentWidth);
+
+    TextEdit& owner_;
+    Row* findRow_ = nullptr;
+    Row* navRow_ = nullptr;
+    Row* replaceRow_ = nullptr;
+    TextField* find_ = nullptr;
+    TextField* replace_ = nullptr;
+    Label* status_ = nullptr;
+    Button* toggles_[3] = {nullptr, nullptr, nullptr};  // case, whole word, regex
+    bool replaceShown_ = false;
 };
 
 // A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a
@@ -137,8 +207,8 @@ struct TextEditStats {
 // so proportional fonts work; a row ending before the press's x gets a caret at its end), the
 // primary on the pointer's row. Shift+Alt+Up/Down add a caret on the row above the topmost
 // caret or below the bottommost one, at its sticky x (the new caret is the primary).
-// Primary+D is addNextOccurrence(). Escape with several selections keeps only the primary
-// (consumed); with one it is not consumed.
+// Primary+D is addNextOccurrence(). Escape first closes an open find bar (focus stays here),
+// else, with several selections, keeps only the primary (consumed); otherwise it bubbles.
 // A, C, V, X, Z and Y with Alt alone are not consumed; Space is consumed only plain or with Shift
 // (Ctrl, Cmd or Alt with Space reach the host's bindings); gamepad input is not consumed.
 // edited is emitted after each such edit by input (and by cut, paste, undo and redo), once per
@@ -179,8 +249,19 @@ struct TextEditStats {
 // selects: a Down is not consumed, a pan scrolls, and a tap that did not pan puts the caret where
 // it lifts. The cursor is IBeam except over the scrollbars.
 //
+// Find and replace (TextFindBar above): Primary+F opens the bar (openFind), Primary+H opens it
+// with the replace row (find only in read-only mode), F3 and Shift+F3 find the next and previous
+// match. The matches are searched in slices of at most kFindFrameSteps search steps (see
+// findAll), one slice per update on a 0-delay Context timer, the visible lines first, until every
+// line is searched or kMaxMatches are found; a pattern edited in the bar is applied
+// kFindDebounceSeconds after the last keystroke. After an edit only the changed lines are searched
+// again (the matches after them shift with the line delta); stats().linesSearched counts the
+// lines searched.
+//
 // Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
 // part's background across the row of each caret with an empty selection while focused, then
+// the find matches in view in the "find-match" part's background and the current match in the
+// "find-current" part's, then
 // the "selection" part's background per row from its segments' stops, a selected line break
 // shown as one space advance past the end of the line's last row), then every row's glyphs in
 // the foreground colour and the preedit's underline (the preedit wraps with its line while
@@ -193,6 +274,9 @@ public:
     static constexpr float kMinContentWidth = 240, kCaretWidth = 1;
     static constexpr double kCaretBlinkSeconds = 0.53;
     static constexpr std::size_t kChunkBytes = 2048, kLayoutCacheLines = 1024, kWrapBatchLines = 512;
+    static constexpr float kFindBarWidth = 360, kFindBarMargin = 8;
+    static constexpr double kFindDebounceSeconds = 0.15;
+    static constexpr std::uint64_t kFindFrameSteps = 2000000;
 
     TextEdit();
     explicit TextEdit(std::string_view text);
@@ -275,6 +359,44 @@ public:
     // Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const;
 
+    // Opens the find bar (created on first use) and focuses its find field, its text selected.
+    // A non-empty primary selection on one line, of at most 1000 bytes, becomes the find text
+    // (escaped when the regex toggle is on). withReplace shows the replace row (never in read-only mode); otherwise it is
+    // hidden. The matches are searched again. Emits nothing (focus signals aside).
+    TextEdit& openFind(bool withReplace = false);
+    // Hides the bar and the match highlights (the pattern is kept for F3 and the next openFind);
+    // focus returns to this editor when it was in the bar.
+    TextEdit& closeFind();
+    bool findOpen() const;
+    // Null until the first openFind.
+    TextFindBar* findBar() const;
+    // Searches for `pattern` (shown in the bar when it exists) and highlights the matches, with
+    // or without the bar. An invalid pattern finds nothing (the bar shows its error). Emits
+    // nothing.
+    TextEdit& setSearch(std::string pattern, SearchOptions options);
+    const std::string& searchPattern() const;
+    SearchOptions searchOptions() const;
+    // The matches found so far, in document order (all of them once the search is complete).
+    const std::vector<TextRange>& searchMatches() const;
+    // Whether every line has been searched (false also when stopped at kMaxMatches).
+    bool searchComplete() const;
+    // The index in searchMatches() of the match the primary selection covers exactly.
+    std::optional<std::size_t> currentMatch() const;
+    // Select and reveal the next (previous) match after (before) the primary selection, wrapping,
+    // taken from searchMatches() so they cycle through it (a caret inside a match moves to the
+    // match after it). Return whether one was found. Emit nothing.
+    bool findNext();
+    bool findPrevious();
+    // Replaces the current match (when the primary selection is exactly it; a regex replacement
+    // expands $0-$9, $& and $$) as an undo step, then finds the next. Without a current match it
+    // only finds the next. Returns whether it replaced. Emits edited; nothing in read-only mode.
+    bool replaceCurrent(std::string_view replacement);
+    // Replaces every match in one undo step (one TextDocument::applyEdits; edited once) and
+    // returns the count. The search has no match limit, but stops at kStepBudget: then what was
+    // found is replaced and the bar says "Replaced N (search stopped early)". Nothing in
+    // read-only mode.
+    std::size_t replaceAll(std::string_view replacement);
+
     // The nearest caret stop of the nearest row to a window point (clamped into the text box).
     TextPosition positionAt(Vec2 windowPoint) const;
     // Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
@@ -333,6 +455,7 @@ protected:
     void offsetRequested() override;
 
 private:
+    friend class TextFindBar;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

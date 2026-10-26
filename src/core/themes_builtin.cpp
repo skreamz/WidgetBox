@@ -152,6 +152,21 @@ void addRules(Theme& t) {
     Color findCurrent = p.warning;
     findCurrent.a = 0x66;
     t.rule({"TextEdit", "", 0, "find-current"}, {.background = findCurrent});
+    // TextEdit's find bar: a raised card over the text, its option toggles, and its status line
+    // showing a pattern's error.
+    t.rule({"TextFindBar"}, {.background = p.surfaceRaised,
+                             .border = p.border,
+                             .borderWidth = 1.f,
+                             .radius = k.radiusSm,
+                             .padding = Insets{4, 4, 4, 4},
+                             .shadow = k.elevation1});
+    t.rule({"FindToggle"}, {.background = Color{0, 0, 0, 0},
+                            .foreground = p.textMuted,
+                            .radius = k.radiusSm,
+                            .padding = Insets{4, 2, 4, 2}});
+    t.rule({"FindToggle", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"FindToggle", "", Checked}, {.background = highlight, .foreground = p.text});
+    t.rule({"Label", "find-error"}, {.foreground = p.danger});
     // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
     t.rule({"NumberField", "", 0, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
     t.rule({"NumberField", "", 0, "fill"}, {.background = highlight});

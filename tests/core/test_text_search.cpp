@@ -381,6 +381,37 @@ TEST_CASE("findAll walks lines in order and stops at the limit or the budget") {
     CHECK(under.complete);
 }
 
+TEST_CASE("findAll reports the first line it did not finish and the steps it took") {
+    // Literal search: one step per byte examined, so a 1000-byte line costs about 1000 steps.
+    const std::string row(999, 'a');
+    std::string text;
+    for (int i = 0; i < 20; ++i) text += row + "b\n";
+    TextDocument doc(text);
+    const SearchPattern p("ab", {});
+    const auto all = wb::findAll(doc, p, 2, 5);
+    CHECK(all.complete);
+    CHECK(all.matches.size() == 4);
+    CHECK(all.nextLine == 6);
+    CHECK(all.steps >= 4 * 999);
+    CHECK(all.steps <= 4 * 1001);
+    // Clamped to the document: the end is the line count.
+    CHECK(wb::findAll(doc, p, 18).nextLine == doc.lineCount());
+    // Out of steps inside line 3 (lines 0-2 finished): their matches, and line 3 is next.
+    const auto part = wb::findAll(doc, p, 0, SIZE_MAX, SIZE_MAX, 3500);
+    CHECK_FALSE(part.complete);
+    CHECK(part.matches.size() == 3);
+    CHECK(part.nextLine == 3);
+    CHECK(part.steps >= 3500);
+    // At the limit: the line holding the next match is the one not finished.
+    const auto limited = wb::findAll(doc, p, 0, SIZE_MAX, 2);
+    CHECK_FALSE(limited.complete);
+    CHECK(limited.nextLine == 2);
+    // An empty pattern searches nothing and is complete.
+    const auto none = wb::findAll(doc, SearchPattern(), 3, 4);
+    CHECK(none.complete);
+    CHECK(none.nextLine == 5);
+}
+
 TEST_CASE("zero-width work counts against the step budget") {
     // Each position walks about two thousand assertions and splits before every path dies, while
     // hardly any thread consumes a code point: those instructions are steps too. On blanks `\b`

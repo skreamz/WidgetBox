@@ -898,11 +898,12 @@ std::string SearchPattern::expand(std::string_view replacement, std::string_view
 SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_t firstLine, std::size_t lastLine,
                      std::size_t limit, std::uint64_t budget) {
     SearchResult result;
-    if (!p.valid() || p.empty()) return result;
     const std::size_t last = std::min(lastLine, doc.lineCount() - 1);
+    result.nextLine = std::max(firstLine, last + 1);
+    if (!p.valid() || p.empty()) return result;
     SearchPattern::Scratch scratch;
     std::string text;
-    std::uint64_t steps = 0;
+    std::uint64_t& steps = result.steps;
     LineMatch m;
     for (std::size_t line = firstLine; line <= last; ++line) {
         doc.lineText(line, text);
@@ -911,11 +912,13 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_
             const auto r = p.scan(text, from, steps, budget, scratch, m);
             if (r == SearchPattern::Scan::OutOfSteps) {
                 result.complete = false;
+                result.nextLine = line;
                 return result;
             }
             if (r == SearchPattern::Scan::NotFound) break;
             if (result.matches.size() >= limit) {
                 result.complete = false;
+                result.nextLine = line;
                 return result;
             }
             result.matches.push_back({{line, m.begin}, {line, m.end}});

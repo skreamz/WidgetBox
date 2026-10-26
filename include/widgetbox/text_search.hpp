@@ -32,10 +32,15 @@ struct LineMatch {
 };
 
 // Matches found in a document, in document order. `complete` is false when the search stopped
-// at its match limit or its step budget before reaching the last line.
+// at its match limit or its step budget before reaching the last line. `nextLine` is the first
+// line not searched to its end (the last line searched plus one when complete), so a caller
+// searching in slices continues there; `steps` is what the search spent (it may pass the budget
+// by the work of one step).
 struct SearchResult {
     std::vector<TextRange> matches;
     bool complete = true;
+    std::size_t nextLine = 0;
+    std::uint64_t steps = 0;
 };
 
 // The default match limit of findAll.
