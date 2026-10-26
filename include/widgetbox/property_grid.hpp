@@ -66,7 +66,8 @@ class PropertyEditorAccess;
 // - A throwing endEdit still ends the edit: editEnded and the refresh run, then it propagates.
 // - A row destroyed with its edit open (the grid removed or destroyed mid-gesture) calls the set's
 //   endEdit(edit, true) once: the values set stay, nothing is restored, no editEnded or refresh
-//   follows, its exceptions are swallowed and the grid's public calls do nothing meanwhile. Not
+//   follows, its exceptions are swallowed, and meanwhile the grid's setters do nothing and
+//   rowFor and category answer null (the grid is being destroyed). Not
 //   when the removal was asked from one of that edit's own hooks (beginEdit, a setter, endEdit),
 //   after which no further hook runs.
 // Read-only rows (readOnly()) never write: every call above does nothing for them.
@@ -301,7 +302,8 @@ private:
 // Search: a non-empty filter (ASCII case-insensitive substring of the labels) shows the matching
 // rows with their ancestors (and their categories) expanded, without changing the stored
 // expansion, which returns when the filter clears. Search explores at most kSearchNodeLimit
-// (4096) properties per change of the filter (branches past it count as not matching), and reads
+// (4096) properties per change of the filter: past it, top-level properties still match by
+// label, but nothing below them is explored (it counts as not matching). It reads
 // each object's children() at most once while the filter is non-empty (setProperties and rebuild
 // read them again).
 //

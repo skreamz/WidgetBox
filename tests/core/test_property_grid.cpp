@@ -1172,3 +1172,50 @@ TEST_CASE("the refresh timer is cancelled with the grid and armed once the grid 
     f.ctx.update(1);
     CHECK(gets == before);
 }
+
+TEST_CASE("an endEdit run at teardown finds no rows and changes nothing") {
+    Fixture f;
+    f.show();
+    bool ran = false;
+    f.onEnd = [&](const PropertyEdit&, bool committed) {
+        ran = true;
+        CHECK(committed);
+        f.grid.setReadOnly(true);
+        f.grid.setNameFraction(0.7f);
+        f.grid.setSearchVisible(false);
+        f.grid.setRefreshInterval(1);
+        f.grid.setFilterText("x");
+        f.grid.refresh();
+        CHECK(f.grid.rowFor(path("name")) == nullptr);
+        CHECK(f.grid.rowFor(path("speed")) == nullptr);
+        CHECK(f.grid.category("General") == nullptr);
+    };
+    f.scrub("speed", 2, false);
+    f.grid.remove();
+    CHECK(ran);
+    f.ctx.update(2);
+}
+
+TEST_CASE("past the search budget top-level properties still match") {
+    Fixture f;
+    std::function<std::vector<PropertyDesc>()> kids;
+    const auto node = [&](std::string id) {
+        PropertyDesc d;
+        d.id = std::move(id);
+        d.type = PropertyType::Object;
+        d.children = [&] { return kids(); };
+        return d;
+    };
+    kids = [&] { return std::vector<PropertyDesc>{node("a"), node("b")}; };
+    std::vector<PropertyDesc> d;
+    d.push_back(node("deep"));  // spends the budget, matching nothing
+    std::vector<PropertyDesc> rest = f.descs();
+    d.insert(d.end(), rest.begin(), rest.end());
+    f.grid.setProperties(f.set(std::move(d)));
+    f.grid.setFilterText("spe");
+    f.ctx.update(0);
+    CHECK(f.grid.rowFor(path("speed")) != nullptr);
+    CHECK(f.grid.rowFor(path("deep")) == nullptr);
+    f.grid.setFilterText("dee");
+    CHECK(f.grid.rowFor(path("deep")) != nullptr);
+}

@@ -629,7 +629,7 @@ void PropertyGrid::invalidateRows() {
 }
 
 PropertyGrid& PropertyGrid::setNameFraction(float f) {
-    if (std::isnan(f)) return *this;
+    if (std::isnan(f) || inTeardownHook_) return *this;
     f = std::clamp(f, kMinFraction, kMaxFraction);
     if (f == nameFraction_) return *this;
     nameFraction_ = f;
@@ -668,6 +668,7 @@ void PropertyGrid::rebuild() {
 }
 
 PropertyGrid& PropertyGrid::setRefreshInterval(double seconds) {
+    if (inTeardownHook_) return *this;
     refreshInterval_ = std::isfinite(seconds) && seconds > 0 ? seconds : 0;
     armTimer();
     return *this;
@@ -687,7 +688,7 @@ void PropertyGrid::armTimer() {
 }
 
 PropertyGrid& PropertyGrid::setReadOnly(bool on) {
-    if (on == readOnly_) return *this;
+    if (on == readOnly_ || inTeardownHook_) return *this;
     readOnly_ = on;
     for (const auto& [path, row] : rows_)
         if (row->editor_) row->editor_->setEnabled(!row->ctx_.readOnly());
@@ -703,6 +704,7 @@ PropertyGrid& PropertyGrid::setCategoriesShown(bool on) {
 }
 
 PropertyGrid& PropertyGrid::setSearchVisible(bool on) {
+    if (inTeardownHook_) return *this;
     search_->setVisible(on);
     invalidateLayout();
     return *this;
@@ -770,6 +772,9 @@ void PropertyGrid::endEditAtTeardown(PropertyEditorContext& c) {
     c.open_ = false;
     if (openEdit_ == &c) openEdit_ = nullptr;
     if (removedByHook_ || inTeardownHook_) return;  // removed from this edit's own hooks
+    // The grid is dying: rows and headers may already be destroyed, so the hook finds none.
+    rows_.clear();
+    categories_.clear();
     const std::shared_ptr<const PropertySet> set = set_;
     if (!set || !set->endEdit) return;
     const PropertyEdit edit = c.edit_;
@@ -788,7 +793,9 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
                            bool rereadKids, std::vector<Node>& out, std::uint64_t gen) {
     const std::shared_ptr<bool> alive = alive_;
     const bool filtering = !filter_.empty();
-    if (filtering && searchVisited_++ >= kSearchNodeLimit) return false;  // past the budget: no match
+    // Past the search budget, nothing below the top level is explored (no match there); top-level
+    // properties still match by their label.
+    if (filtering && searchVisited_++ >= kSearchNodeLimit && depth > 0) return false;
     Path path = parent;
     path.push_back(desc->id);
     const std::size_t mark = out.size();
