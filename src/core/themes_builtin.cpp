@@ -380,6 +380,26 @@ void addRules(Theme& t) {
     t.rule({"ColorButton", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
     t.rule({"ColorButton", "", 0, "swatch"}, {.border = p.border, .borderWidth = 1.f, .radius = k.radiusSm});
     t.rule({"ColorButton", "", 0, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
+    // The property grid: category headers on a raised strip, rows on the grid's background; the
+    // chevrons and the element grip muted, the insertion line (2 units) primary.
+    t.rule({"PropertyGrid"}, {.background = Color{0, 0, 0, 0}});
+    t.rule({"PropertyCategory"}, {.background = p.surfaceRaised,
+                                  .foreground = p.text,
+                                  .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
+                                  .focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
+    t.rule({"PropertyCategory", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"PropertyCategory", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"PropertyRow"}, {.background = Color{0, 0, 0, 0},
+                             .padding = Insets{k.itemPadX, 2.f, k.itemPadX, 2.f},
+                             .focusRing = FocusRing{p.focusRing, 1.f, -1.f}});
+    t.rule({"PropertyRow", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"PropertyRow", "", 0, "grip"}, {.foreground = p.textMuted});
+    t.rule({"PropertyRow", "", 0, "insert"}, {.background = p.primary});
+    // A row a drag it accepts is over.
+    t.rule({"PropertyRow", "drop"}, {.background = highlight});
+    // A property's read error, and its notes ("No editor for ...").
+    t.rule({"Label", "property-error"}, {.foreground = p.danger});
+    t.rule({"Label", "property-note"}, {.foreground = p.textMuted});
 }
 
 }  // namespace

@@ -12,7 +12,7 @@ Layer 2d-1 adds the widgets an inspector and a desktop tool edit values with, ea
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
-All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in a Transform form and in File > Open... and Save As.... The property grid that builds inspectors from these widgets is Layer 2d-2.
+All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo, is Layer 2d-2: see the [inspector guide](inspector.md).
 
 The theme parts of every widget here are in the [theming guide](theming.md), section 2.
 

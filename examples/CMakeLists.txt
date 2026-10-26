@@ -19,10 +19,12 @@ target_compile_definitions(widgetbox_theme_switcher PRIVATE
 # The Layer 2a editor chrome (menu bar, context menu, toolbar with its overflow menu, dialog,
 # toasts, undo) around a Layer 2c-1 DockSpace of Unity's default panels (tabs, splits, drag to
 # dock, floating frames, maximise, a Window menu, saved and restored layouts), at the editor
-# density. Layer 2d-1: the Inspector's Transform form (number fields scrubbed by dragging them or
-# a label, a colour button, a combo box, a password field, an indeterminate checkbox) and
-# File > Open... and Save As... through WidgetBox's file dialog (the smoke run browses an
-# in-memory file system, never the user's folders).
+# density. Layer 2d-1: File > Open... and Save As... through WidgetBox's file dialog. Layer 2d-2:
+# the Inspector is a PropertyGrid of the objects selected in the Hierarchy (Multi selection),
+# described with PropertyClass<SceneObject>: mixed values, nested objects and arrays, a host
+# "curve" editor, a Mesh path field that takes assets dragged from the Project list, search,
+# collapsible categories, and one undo entry per gesture (the smoke run browses an in-memory
+# file system, never the user's folders).
 add_executable(widgetbox_editor_shell editor_shell/main.cpp)
 target_link_libraries(widgetbox_editor_shell PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_editor_shell)

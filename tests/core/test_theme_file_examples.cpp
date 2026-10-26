@@ -160,6 +160,10 @@ const Triples kBuiltinTriples = {
     {"ColorArea", "", ""}, {"ColorArea", "", "marker"},
     {"ColorStrip", "", ""}, {"ColorStrip", "", "thumb"}, {"ColorStrip", "", "checker"},
     {"ColorButton", "", ""}, {"ColorButton", "", "swatch"}, {"ColorButton", "", "checker"},
+    {"PropertyGrid", "", ""}, {"PropertyCategory", "", ""}, {"PropertyCategory", "", "arrow"},
+    {"PropertyRow", "", ""}, {"PropertyRow", "", "arrow"}, {"PropertyRow", "", "grip"},
+    {"PropertyRow", "", "insert"}, {"PropertyRow", "drop", ""}, {"Label", "property-error", ""},
+    {"Label", "property-note", ""},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

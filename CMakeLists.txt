@@ -78,6 +78,11 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/path.cpp
   src/core/file_system.cpp
   src/core/file_dialog.cpp
+  src/core/property.cpp
+  src/core/property_grid.cpp
+  src/core/property_edit.cpp
+  src/core/property_editors.cpp
+  src/core/property_arrays.cpp
 )
 
 add_library(widgetbox_core STATIC ${WIDGETBOX_CORE_SOURCES})

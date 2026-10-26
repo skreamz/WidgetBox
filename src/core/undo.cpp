@@ -94,6 +94,7 @@ UndoStack::UndoStack() : alive_(std::make_shared<bool>(true)) {}
 
 UndoStack::~UndoStack() {
     if (busy_ > 0) std::terminate();  // destroyed from inside a redo/undo
+    destroyed.emit();
     destroyed_.emit();
 }
 
@@ -192,6 +193,7 @@ void UndoStack::undo() {
     const bool wasClean = isClean();
     entries_[index_ - 1]->undo();
     --index_;
+    ++revision_;
     g.release();
     finish(wasClean, true);
 }
@@ -204,6 +206,7 @@ void UndoStack::redo() {
     const bool wasClean = isClean();
     entries_[index_]->redo();
     ++index_;
+    ++revision_;
     g.release();
     finish(wasClean, true);
 }
@@ -228,6 +231,7 @@ void UndoStack::clear() {
     entries_.clear();
     index_ = 0;
     clean_ = 0;
+    ++revision_;
     g.release();
     finish(wasClean, true);
 }
@@ -306,10 +310,14 @@ struct UndoBinding::State {
     State(const State&) = delete;
     State& operator=(const State&) = delete;
     // The active binding leaves its commands disabled with their bind-time labels. A handler
-    // of the commands' `changed` that throws here is swallowed (this runs in destructors).
+    // of the commands' `changed` that throws here is swallowed (this runs in destructors); each
+    // command is released on its own, so one throwing handler does not skip the other.
     ~State() {
         try {
             release(undo.lock(), undoPrefix);
+        } catch (...) {
+        }
+        try {
             release(redo.lock(), redoPrefix);
         } catch (...) {
         }
@@ -322,7 +330,24 @@ struct UndoBinding::State {
     void release(const std::shared_ptr<Command>& c, const std::string& prefix) {
         if (!c || !owns(*c)) return;
         Access::owner(*c).reset();
-        c->setEnabled(false).setLabel(prefix);
+        reset(*c, prefix);
+    }
+    // The bind-time label, then disabled. Each is set even when a `changed` handler of the
+    // other throws (Command emits `changed` after storing the value); the first error is
+    // rethrown afterwards.
+    static void reset(Command& c, const std::string& prefix) {
+        std::exception_ptr error;
+        try {
+            c.setLabel(prefix);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        try {
+            c.setEnabled(false);
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
+        if (error) std::rethrow_exception(error);
     }
     // The bind-time label: carried forward from the binding that owns c, else c's label.
     static std::string baseLabel(Command& c) {
@@ -397,20 +422,41 @@ UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo) {
     b.conns_.emplace_back(s.destroyed_.connect([w] {
         auto p = w.lock();
         if (!p) return;
-        if (auto c = p->owned(p->undo)) c->setEnabled(false).setLabel(p->undoPrefix);
-        if (auto c = p->owned(p->redo)) c->setEnabled(false).setLabel(p->redoPrefix);
+        // The stack's destructor cannot report a handler's error: each command on its own.
+        if (auto c = p->owned(p->undo)) {
+            try {
+                UndoBinding::State::reset(*c, p->undoPrefix);
+            } catch (...) {
+            }
+        }
+        if (auto c = p->owned(p->redo)) {
+            try {
+                UndoBinding::State::reset(*c, p->redoPrefix);
+            } catch (...) {
+            }
+        }
     }));
+    // A command removed from its registry is dropped, with its bind-time label back (so a later
+    // binding of it does not stack prefixes); its enabled state is left as it was.
     b.conns_.emplace_back(undo.removed.connect([w] {
         auto p = w.lock();
         if (!p) return;
-        if (auto c = p->owned(p->undo)) Access::owner(*c).reset();
+        auto c = p->owned(p->undo);
         p->undo.reset();
+        if (c) {
+            Access::owner(*c).reset();
+            c->setLabel(p->undoPrefix);
+        }
     }));
     b.conns_.emplace_back(redo.removed.connect([w] {
         auto p = w.lock();
         if (!p) return;
-        if (auto c = p->owned(p->redo)) Access::owner(*c).reset();
+        auto c = p->owned(p->redo);
         p->redo.reset();
+        if (c) {
+            Access::owner(*c).reset();
+            c->setLabel(p->redoPrefix);
+        }
     }));
     st->refresh();
     return b;

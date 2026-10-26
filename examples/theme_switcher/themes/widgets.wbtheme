@@ -317,6 +317,23 @@ ColorButton:pressed { background: mix($press-tint, $press-amount) }
 ColorButton:disabled { color: $text-muted; shadow: none }
 ColorButton::swatch { border-color: $border; border-width: 1; radius: $radius-sm }
 ColorButton::checker { background: $surface-raised; color: $border }
+// The property grid: category headers on a raised strip, rows on the grid's background; the
+// chevrons and the element grip muted, the insertion line (2 units) primary.
+PropertyGrid { background: transparent }
+PropertyCategory {
+  background: $surface-raised; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 2 -2 $focus-ring;
+}
+PropertyCategory:hover { background: mix($hover-tint, $hover-amount) }
+PropertyCategory::arrow { color: $text-muted }
+PropertyRow { background: transparent; padding: 2 $item-pad-x; focus-ring: 1 -1 $focus-ring }
+PropertyRow::arrow { color: $text-muted }
+PropertyRow::grip { color: $text-muted }
+PropertyRow::insert { background: $primary }
+// A row a drag it accepts is over.
+PropertyRow.drop { background: alpha($primary, 20%) }
+// A property's read error, and its notes ("No editor for ...").
+Label.property-error { color: $danger }
+Label.property-note { color: $text-muted }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

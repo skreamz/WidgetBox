@@ -287,7 +287,7 @@ wb::openFileDialog(win, app.fileSystem(),
                    [](const wb::FileDialogResult& r) { if (r.accepted) save(r.paths.front()); });
 ```
 
-The `widgetbox_editor_shell` example's Inspector has a Transform form of these widgets (Position, Rotation with a drag label, Tint, Layer, a password field and an indeterminate checkbox), and File > Open... and Save As... show the file dialog; the `widgetbox_theme_switcher` example shows one of each in both colour schemes.
+The `widgetbox_editor_shell` example's File > Open... and Save As... show the file dialog, and its Inspector (a property grid since 2d-2) is built from these widgets; the `widgetbox_theme_switcher` example shows one of each in both colour schemes.
 
 Release notes (source changes for code written against Layer 2c-2):
 
@@ -298,6 +298,42 @@ Release notes (source changes for code written against Layer 2c-2):
 - `ThemeParseOptions::pathStyle` (default `nativePathStyle()`): theme roots are confined by `isPathWithin` under that style's rules. With Windows rules (the default on Windows) roots compare case-insensitively and refuse device names, streams, 8.3 short names and device or NT namespace paths; with Posix rules (the default elsewhere) a drive `C:` is an ordinary name and `\` an ordinary character.
 - `ItemView` gained the protected virtual `rowsActive()`, and its press, tap and long-press paths focus the view only when `focusOnPress()` is true.
 - `PlatformBackend` is unchanged: 2d-1 adds no backend member, so custom and embedded backends need no change.
+
+### Layer 2d-2: the property grid and inspector adapters
+
+Layer 2d-2 adds an inspector that grows with the host's engine, in `widgetbox::core`. WidgetBox owns no reflection system: the host describes its types, by hand or with a small optional helper. The [inspector guide](docs/guides/inspector.md) covers descriptors, multi-object editing, edit transactions and undo, custom editors, drops, arrays and `PropertyClass`.
+
+- **The model** (`<widgetbox/property.hpp>`): a `PropertySet` of `PropertyDesc`s, each a name, a type (Bool, Int, Float, String, Enum, Flags, Color, Vector, Path, Object, Array, Custom), a getter and a setter over the objects of a selection (by index), and metadata (category, tooltip, range, step, enum items, file filters, HDR, suggestions, a default value, ...). Values travel as a `PropertyValue` variant, with text forms for Copy and Paste.
+- **PropertyGrid** (`<widgetbox/property_grid.hpp>`): a search field above collapsible categories of rows, each the name (a `DragLabel` that scrubs numbers) and a fitting 2d-1 editor. Several objects at once, with mixed values shown where they differ (per vector component and per flag bit); nested objects and arrays with add, remove, reorder by dragging a grip, and paging; custom editors for host types (`setEditor`), which can also replace any built-in one; drops onto fields (an asset onto a reference, `meta.acceptDrop`); a row menu with Copy, Paste and Reset to Default. Each gesture (a scrub, a typed entry, a colour session, an array change) is one edit transaction, and one entry of an `UndoStack` given with `setUndoStack`. Host callbacks may throw, re-enter or remove the grid.
+- **PropertyClass<T>** (`<widgetbox/property_class.hpp>`): registers a C++ type member by member (`field`, `property`, `object`, `array`, `editor`) and binds objects of it as a `PropertySet`.
+
+```cpp
+// With PropertyClass:
+wb::PropertyClass<Light> light;
+light.field("intensity", &Light::intensity, {.minimum = 0, .maximum = 10})
+     .field("color", &Light::color, {.hdr = true})
+     .field("castShadows", &Light::castShadows);
+auto& grid = inspector.add<wb::PropertyGrid>();
+grid.setUndoStack(&history).setFileSystem(app.fileSystem());
+grid.setProperties(light.bind({&keyLight, &fillLight}));  // both at once; differences show a dash
+
+// By hand: one descriptor, its getter and setter over a copy of the selection (undo entries
+// call them after the selection changed, so they must not read the live one).
+wb::PropertyDesc speed{.id = "speed", .type = wb::PropertyType::Float,
+                       .meta = {.category = "Movement", .minimum = 0, .maximum = 50}};
+speed.get = [sel = selected](std::size_t o) { return wb::PropertyValue(double(sel[o]->speed)); };
+speed.set = [sel = selected](std::size_t o, const wb::PropertyValue& v) { sel[o]->speed = float(std::get<double>(v)); };
+grid.setProperties({.objects = selected.size(), .properties = {speed}});
+```
+
+The `widgetbox_editor_shell` example's Inspector is a property grid of the objects selected in its Hierarchy (Multi selection), described with `PropertyClass<SceneObject>`: a host `Vec3`, an enum, flags, tags, a nested light and an array of lights, a mesh path that takes assets dragged from the Project panel, and a host "curve" editor; every edit is one entry of the shell's undo stack.
+
+Release notes (source changes for code written against Layer 2d-1):
+
+- `Role` gained `PropertyGrid`, `PropertyRow` and `PropertyCategory` (appended); exhaustive switches on `Role` must handle them.
+- `UndoStack` gained `Signal<> destroyed`, emitted first in its destructor (handlers may read the stack but not change it), and `historyRevision()`, which counts the moves through the history (each `undo()` and `redo()` that acted, and each `clear()`; pushes, merges, macros and limit drops leave it), so an observer tells an undo or redo from a push.
+- `UndoBinding` fixes: a command removed from its registry while bound gets its bind-time label back (rebinding it no longer stacks the "Undo" prefix), and releasing a binding restores each command's label and enabled state in its own try, so a throwing `changed` handler on Undo no longer leaves Redo with a stale label.
+- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for `PropertyGrid`, `PropertyCategory`, `PropertyRow` and the `Label` tags `property-error` and `property-note` ([theming](docs/guides/theming.md)).
 
 ## Theming
 

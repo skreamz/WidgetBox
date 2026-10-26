@@ -9,4 +9,10 @@ TEST_CASE("umbrella header exposes the whole public API") {
     w.root().add<wb::Panel>();
     ctx.update(0);
     CHECK(ctx.paintWindow(w).vertices.size() > 0);
+    struct S {
+        float x = 0;
+    } s;
+    wb::PropertyClass<S> cls;
+    cls.field("x", &S::x);
+    CHECK(cls.bind({&s}).properties.size() == 1);
 }

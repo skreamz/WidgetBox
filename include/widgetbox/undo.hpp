@@ -89,6 +89,11 @@ public:
     // Number of applied entries (the position in the history).
     std::size_t index() const { return index_; }
     std::size_t count() const { return entries_.size(); }
+    // Counts the moves through the history: each undo() and redo() that acted, and each clear().
+    // Pushes, merges, macros, setClean() and limit drops leave it unchanged, so a change of it
+    // tells a redo apart from a push that discards a one-entry redo tail (both raise index()
+    // without changing count()).
+    std::uint64_t historyRevision() const { return revision_; }
     void setLimit(std::size_t n);
     std::size_t limit() const { return limit_; }
     void clear();
@@ -130,6 +135,10 @@ public:
     // After every push, merge, undo, redo, clear, limit drop, beginMacro and endMacro.
     Signal<> changed;
     Signal<bool> cleanChanged;
+    // Emitted first thing in the destructor (before the bound commands are released), with the
+    // stack still intact. Its handlers must not throw (the destructor would call std::terminate),
+    // nor use the stack's mutating members.
+    Signal<> destroyed;
 
 private:
     class Macro;
@@ -148,18 +157,24 @@ private:
     std::optional<std::size_t> clean_{0};  // nullopt: unreachable
     int busy_ = 0;
     std::uint64_t nextMacroId_ = 1;
-    Signal<> destroyed_;  // emitted first thing in the destructor (bindings reset their commands)
+    std::uint64_t revision_ = 0;  // historyRevision()
+    // Emitted in the destructor right after the public `destroyed` (bindings reset their
+    // commands); separate so host handlers see the commands still bound.
+    Signal<> destroyed_;
     std::shared_ptr<bool> alive_;  // weak link for bindings
 };
 
 // Keeps two commands in step with a stack. Move-only RAII: destroying it disconnects
-// everything. A command removed from its registry is dropped (the binding then ignores it);
-// a binding that outlives its stack, or whose commands are gone, does nothing.
+// everything. A command removed from its registry is dropped (the binding then ignores it) with
+// its bind-time label back (its enabled state stays); a binding that outlives its stack, or
+// whose commands are gone, does nothing.
 //
 // The most recent binding of a command owns it. Binding the same commands again (to switch
 // documents, say) makes the earlier binding inert: it stops reacting to its stack and to the
 // commands, and destroying it changes nothing. Destroying the active binding disables both
-// commands and restores their bind-time labels; an older binding still alive stays inert.
+// commands and restores their bind-time labels (each command, and each of the two properties,
+// even when a `changed` handler throws; such errors are swallowed); an older binding still alive
+// stays inert.
 class UndoBinding {
 public:
     UndoBinding() = default;
