@@ -223,12 +223,34 @@ struct TextEdit::Impl {
     // drag extends by that unit from dragOrigin).
     int dragUnit = 0;
     TextSelection dragOrigin;
+    // An Alt press adds its selection: the selections it keeps (empty otherwise).
+    std::vector<TextSelection> dragBase;
+    // A column drag (Alt+Shift or the middle button): the press's line, row in it and x (from
+    // the rows' origin).
+    bool dragColumn = false;
+    std::size_t colLine = 0;
+    std::uint32_t colSub = 0;
+    float colX = 0;
     TimerId autoTimer = TimerId::Invalid;
     double autoLast = 0;
     bool tapPending = false, tapPanned = false;
     PointerType tapType = PointerType::Touch;
     std::uint64_t tapId = 0;
     bool overBar = false;  // the mouse hovers a scrollbar (Arrow cursor)
+
+    // What this view last put on the clipboard, piece by piece (one per selection, or per line of
+    // the carets when every selection was empty); wholeLine marks a caret's whole line with its
+    // break. A paste of that same text at as many selections puts one piece at each.
+    struct Copied {
+        std::string text;
+        std::vector<std::string> pieces;
+        std::vector<std::uint8_t> wholeLine;
+    };
+    Copied copied;
+    // The selections the last Primary+D left, and whether it matches whole words (it started
+    // from a word); any other change of the selections ends the run.
+    std::vector<TextSelection> occurrenceSels;
+    bool occurrenceWhole = false;
 
     // ---- IME composition (text_edit.cpp; drawn by text_edit_layout.cpp) ----
     std::string preedit;            // empty: not composing
@@ -248,9 +270,15 @@ struct TextEdit::Impl {
     void resetView();
 
     // ---- selections (text_edit.cpp) ----
-    // Clamps, sorts and merges sels (with sticky), keeping `primary` on its selection.
+    // Clamps, sorts and merges sels (with sticky and trailing), keeping `primary` on its
+    // selection.
     void normalize();
-    void setAll(std::vector<TextSelection> s, std::size_t prim);
+    // Merges overlapping (or touching non-empty, or identical) neighbours among sels[from, to)
+    // (sorted and valid) in one linear pass, keeping `primary` on its selection.
+    void mergeSorted(std::size_t from = 0, std::size_t to = static_cast<std::size_t>(-1));
+    // Replaces the selections (abandoning a composition, ending the undo run); `trail` is each
+    // one's caret affinity (empty: none).
+    void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {});
     // Applies a caret move to every selection (keeping the anchors when extending), then
     // normalizes, ends the undo run, restarts the blink and (revealCaret) reveals the primary caret.
     template <class F>
@@ -266,10 +294,24 @@ struct TextEdit::Impl {
     TextPosition home(TextPosition p);
     TextSelection wordAt(TextPosition p);
     TextSelection lineAt(std::size_t line) const;
-    std::string clipboardText() const;
+    // What copy and cut put on the clipboard (see Copied).
+    Copied collectCopy() const;
     void endDrag();
-    // Extends the drag's selection to `at` by the drag's unit.
+    // Extends the drag's selection to `at` by the drag's unit (beside dragBase).
     void dragTo(TextPosition at, bool trailing = false);
+    // Follows the pointer at a window point: dragTo, or columnTo in a column drag.
+    void dragAt(Vec2 windowPoint);
+    // A column selection from the press's row and x to the row and x of a window point: one
+    // selection per visual row, the primary on the pointer's row.
+    void columnTo(Vec2 windowPoint);
+    // Shift+Alt+Up/Down: a caret on the row above (dir -1) or below (1) the outermost caret at
+    // its sticky x.
+    void addCaretVertical(int dir);
+    // Primary+D (see TextEdit::addNextOccurrence). Returns whether the selections changed.
+    bool addNextOccurrence();
+    // The first occurrence of `needle` at or after `from`, wrapping to the document's start,
+    // that overlaps no non-empty selection (whole words only when `wholeWord`).
+    std::optional<TextRange> findOccurrence(std::string_view needle, TextPosition from, bool wholeWord);
     void armAutoScroll();
     void autoScrollStep();
     void restartBlink();
@@ -283,8 +325,11 @@ struct TextEdit::Impl {
     // Applies one replacement per selection (in selection order; overlapping ranges are joined)
     // as one recorded applyEdits. `collapse`: every selection becomes a caret after its inserted
     // text; otherwise the selections are mapped, an insertion at a selection's edge leaving it
-    // before the text. Returns whether the document changed (then edited is pending).
-    bool edit(std::vector<TextReplace> perSelection, EditMerge merge, bool collapse);
+    // before the text. `past` (empty: zeros) moves replacement i's collapsed caret that many
+    // columns past its inserted text (a whole line pasted above a caret keeps its column).
+    // Returns whether the document changed (then edited is pending).
+    bool edit(std::vector<TextReplace> perSelection, EditMerge merge, bool collapse,
+              std::vector<std::size_t> past = {});
     void typeText(std::string_view text, EditMerge merge);
     void deleteKey(bool back, bool word);
     void indent();
@@ -401,6 +446,14 @@ struct TextEdit::Impl {
     TextPosition snap(TextPosition p);
     // `trailing` (optional) is set when the point is past the end of a row that ends at a break.
     TextPosition positionAt(Vec2 windowPoint, bool* trailing = nullptr);
+    // The row under a window point (clamped into the text box) as its line and row in it, and
+    // the point's x from the rows' origin. Needs at least one row and the layouts sized.
+    struct RowPoint {
+        std::size_t line = 0;
+        std::uint32_t sub = 0;
+        float x = 0;
+    };
+    RowPoint rowPointAt(Vec2 windowPoint);
     // Selection i's row ends for End and Home (P9).
     TextPosition rowEnd(std::size_t i);
     TextPosition rowHome(std::size_t i);

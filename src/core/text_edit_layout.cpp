@@ -1039,10 +1039,7 @@ TextPosition TextEdit::Impl::snap(TextPosition p) {
     return {p.line, snapColumn(layout(p.line), p.column)};
 }
 
-TextPosition TextEdit::Impl::positionAt(Vec2 w, bool* trailingOut) {
-    syncKey();
-    if (trailingOut) *trailingOut = false;
-    if (rows.totalRows() == 0 || layouts.empty()) return {};
+TextEdit::Impl::RowPoint TextEdit::Impl::rowPointAt(Vec2 w) {
     const Rect box = textBox();
     const Vec2 o = origin();
     const float lh = lineHeight();
@@ -1052,10 +1049,18 @@ TextPosition TextEdit::Impl::positionAt(Vec2 w, bool* trailingOut) {
     const std::size_t row = std::min(rows.totalRows() - 1, static_cast<std::size_t>(std::max(0.0, rowF)));
     const auto [line, sub] = rows.lineAtRow(row);
     const LineLayout& L = layout(line);
-    const auto r = static_cast<std::uint32_t>(std::min<std::size_t>(sub, L.rows - 1));
-    const std::size_t col = stopAtX(L, r, x - o.x);
-    if (trailingOut) *trailingOut = r + 1 < L.rows && col == rowEndCol(L, r) && rowBreakAt(L, col);
-    return {line, col};
+    return {line, static_cast<std::uint32_t>(std::min<std::size_t>(sub, L.rows - 1)), x - o.x};
+}
+
+TextPosition TextEdit::Impl::positionAt(Vec2 w, bool* trailingOut) {
+    syncKey();
+    if (trailingOut) *trailingOut = false;
+    if (rows.totalRows() == 0 || layouts.empty()) return {};
+    const RowPoint rp = rowPointAt(w);
+    const LineLayout& L = layout(rp.line);
+    const std::size_t col = stopAtX(L, rp.sub, rp.x);
+    if (trailingOut) *trailingOut = rp.sub + 1 < L.rows && col == rowEndCol(L, rp.sub) && rowBreakAt(L, col);
+    return {rp.line, col};
 }
 
 std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
@@ -1155,6 +1160,20 @@ void TextEdit::Impl::paint(Painter& p) {
     }
     const auto [first, last] = visibleRows();
     const bool composing = !preedit.empty();
+    // The selections whose lines meet the visible rows, [selLo, selHi) (sels is sorted and never
+    // overlaps): painting never visits the others, however many there are.
+    std::size_t selLo = 0, selHi = 0;
+    if (first < last) {
+        const std::size_t firstLine = rows.lineAtRow(first).first, lastLine = rows.lineAtRow(last - 1).first;
+        selLo = static_cast<std::size_t>(
+            std::partition_point(sels.begin(), sels.end(),
+                                 [&](const TextSelection& x) { return x.range().end.line < firstLine; }) -
+            sels.begin());
+        selHi = static_cast<std::size_t>(
+            std::partition_point(sels.begin() + static_cast<std::ptrdiff_t>(selLo), sels.end(),
+                                 [&](const TextSelection& x) { return x.range().start.line <= lastLine; }) -
+            sels.begin());
+    }
     // Whether selection i's caret line has a row in view (only then is it laid out for its row).
     auto caretLineShown = [&](std::size_t i) {
         const std::size_t line = caretLine(i), top = rows.firstRow(line);
@@ -1164,7 +1183,7 @@ void TextEdit::Impl::paint(Painter& p) {
     // The current line: the row of each caret with an empty selection.
     std::vector<std::size_t> current;
     if (focused && curBg.a > 0)
-        for (std::size_t i = 0; i < sels.size(); ++i)
+        for (std::size_t i = selLo; i < selHi; ++i)
             if (sels[i].empty() && caretLineShown(i)) current.push_back(caretRow(i));
     std::vector<Rect> rects;
     // Every row's backgrounds first: the current line, then the selections.
@@ -1177,7 +1196,7 @@ void TextEdit::Impl::paint(Painter& p) {
         const auto r32 = static_cast<std::uint32_t>(sub);
         const auto [lo, hi] = rowSegments(L, r32);
         // The selections, per segment of the row from its stops, merged where they touch.
-        for (std::size_t si = 0; si < sels.size(); ++si) {
+        for (std::size_t si = selLo; si < selHi; ++si) {
             // While composing, the preedit takes the primary selection's place.
             if (composing && si == primary) continue;
             const TextRange r = sels[si].range();
@@ -1249,7 +1268,7 @@ void TextEdit::Impl::paint(Painter& p) {
     }
     // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.
     if (focused && caretOn && fg.a > 0 && s > 0) {
-        for (std::size_t i = 0; i < sels.size(); ++i) {
+        for (std::size_t i = selLo; i < selHi; ++i) {
             // The primary caret shows inside the preedit while composing.
             if (!caretLineShown(i)) continue;
             const std::size_t row = caretRow(i);

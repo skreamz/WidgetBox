@@ -32,10 +32,11 @@ enum class WrapMode { Off, Viewport };
 // row) made by wrapping instead of kept from the line's previous layout, segmentsShaped
 // each TextCache::shape call for a segment (re-shapes after an atlas eviction included), and
 // textBytesRead the bytes the view copied out of the document (laying out, shaping, moving by
-// words and Home).
+// words and Home, searching for Primary+D), and selectionsMapped each selection moved through a
+// document change one by one (only those on the change's lines; the later ones just shift lines).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
-                  chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0;
+                  chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0;
 };
 
 // A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a
@@ -95,14 +96,16 @@ struct TextEditStats {
 // document's ends. A caret at a row break that End, Up/Down or a click past a row's end put there
 // is drawn (and moves on) at the end of the earlier row; typing there inserts before the break.
 // Shift extends the selection; without it Left/Right collapse a selection to its start or end.
-// Every move by key reveals the primary caret.
+// Every move by key reveals the primary caret. With several selections every move applies to
+// each (each keeps its own sticky x and row affinity), and selections that meet merge.
 // Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
 // that restores the selections it began with, and reveals the primary caret):
 // - Typed text (TextInputEvent, its control characters dropped except tab and line breaks)
 //   replaces the selections; a run of it is one undo step
 //   (EditMerge::Typing), ended by any caret move, click, focus change or other edit.
 // - Backspace/Delete remove the selection, else one caret stop (a whole cluster) before or after
-//   the caret, joining lines at a line's ends (Primary: to the word's edge). A run of plain
+//   the caret, joining lines at a line's ends (Primary: to the word's edge); with nothing to
+//   remove they still reveal the caret. A run of plain
 //   Backspaces, or of plain Deletes, is one undo step (EditMerge::Deleting).
 // - Enter (plain or with Shift) inserts "\n"; with Ctrl, Cmd or Alt it is left to the host.
 // - Tab inserts the indent unit ('\t', or indentWidth() spaces after setIndentUsingSpaces);
@@ -114,7 +117,24 @@ struct TextEditStats {
 // - Primary+A selects all, +C copies, +X cuts, +V pastes (the clipboard of the context's
 //   PlatformBackend; without one, none of them does anything), +Z undoes, +Shift+Z and +Y redo.
 //   Enter, Tab, Shift+Tab, cut, paste and the word deletions are one undo step each.
-// - Escape is not consumed.
+//   Copy and cut join the selections with '\n'; an empty selection contributes its caret's whole
+//   line with its line break (when every selection is empty, each caret line once), and cut
+//   removes that line too. Paste at several selections puts one piece at each when the
+//   clipboard holds as many: as many lines (split at line breaks; a final break ends the last
+//   line), or this view's own copy of as many selections, whose whole lines go above their
+//   carets' lines; otherwise the whole text goes to every selection.
+// After every edit the selections that meet merge (two carets that Backspace brings together
+// become one).
+//
+// Multiple cursors: Alt+click adds a caret (Alt+double click a word, Alt+triple click a line)
+// and Alt+drag adds a selection; the added one is the primary. Alt+Shift+drag, or a drag with
+// the middle button, is a column selection replacing the others: one selection per visual row
+// between the press and the pointer, from the press's x to the pointer's x on each row (by x,
+// so proportional fonts work; a row ending before the press's x gets a caret at its end), the
+// primary on the pointer's row. Shift+Alt+Up/Down add a caret on the row above the topmost
+// caret or below the bottommost one, at its sticky x (the new caret is the primary).
+// Primary+D is addNextOccurrence(). Escape with several selections keeps only the primary
+// (consumed); with one it is not consumed.
 // A, C, V, X, Z and Y with Alt alone are not consumed; Space is consumed only plain or with Shift
 // (Ctrl, Cmd or Alt with Space reach the host's bindings); gamepad input is not consumed.
 // edited is emitted after each such edit by input (and by cut, paste, undo and redo), once per
@@ -147,13 +167,13 @@ struct TextEditStats {
 // setLineLimit(n) (0, the default: none) removes the oldest lines past n in the same edit as an
 // append (an unrecorded edit that is not only an end-append, so the history is cleared).
 //
-// Pointer: a mouse or pen press puts the caret at the nearest stop of the row under it (Shift
-// extends), a drag selects (by words after a double click, by lines after a triple click),
-// auto-scrolling (ScrollArea::autoScroll, on a kAutoScrollFrame
-// Context timer) while the pointer is near or past the viewport's edge; a double click selects
-// the word, a triple click the line with its line break. Touch never selects: a Down is not
-// consumed, a pan scrolls, and a tap that did not pan puts the caret where it lifts. The cursor
-// is IBeam except over the scrollbars.
+// Pointer (Alt and the middle button: see "Multiple cursors"): a mouse or pen press puts the
+// caret at the nearest stop of the row under it (Shift extends), a drag selects (by words after
+// a double click, by lines after a triple click), auto-scrolling (ScrollArea::autoScroll, on a
+// kAutoScrollFrame Context timer) while the pointer is near or past the viewport's edge; a
+// double click selects the word, a triple click the line with its line break. Touch never
+// selects: a Down is not consumed, a pan scrolls, and a tap that did not pan puts the caret where
+// it lifts. The cursor is IBeam except over the scrollbars.
 //
 // Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
 // part's background across the row of each caret with an empty selection while focused, then
@@ -227,14 +247,22 @@ public:
     // The selections' text joined by '\n'.
     std::string selectedText() const;
     TextEdit& selectAll();
-    // Puts the selected text on the platform clipboard; when every selection is empty, the
-    // whole lines of the carets with their line breaks.
+    // Primary+D's action (public for menus): with an empty primary selection, selects the word
+    // at its caret (or the one just before it); otherwise adds the next occurrence of the
+    // primary selection's text after the last selection, wrapping to the document's start,
+    // skipping occurrences already selected, and makes it the primary (revealed at the next
+    // layout). The search is case-sensitive and matches whole words only while the selections
+    // are the ones a word selection by this action started. Emits nothing.
+    TextEdit& addNextOccurrence();
+    // Puts the selections' text joined by '\n' on the platform clipboard; an empty selection
+    // gives its caret's whole line with its line break (see "Editing" above).
     void copy();
-    // Copies like copy() and removes what it copied (the carets' whole lines when every selection
-    // is empty). Nothing without a platform or in read-only mode.
+    // Copies like copy() and removes what it copied (an empty selection's whole line included).
+    // Nothing without a platform or in read-only mode.
     void cut();
-    // Replaces every selection with the clipboard's text. Nothing without a platform, with an
-    // empty clipboard or in read-only mode.
+    // Replaces every selection with the clipboard's text, or with one piece each when it holds
+    // as many (see "Editing" above). Nothing without a platform, with an empty clipboard or in
+    // read-only mode.
     void paste();
     // Undo or redo the document's newest step and restore its selections. Nothing in read-only
     // mode.
