@@ -38,6 +38,8 @@ constexpr float kRowSpacing = 6;
 constexpr float kMaxPlacesFraction = 0.3f;  // of the splitter's width
 constexpr float kMinName = 100, kMinModified = 80, kMinSize = 48;  // while Name lacks room
 constexpr int kMaxFolderSuffix = 10000;
+// The table's own columns, found by their modelColumn (titles may be translated, columns moved).
+constexpr std::size_t kNameColumn = 0, kSizeColumn = 1, kModifiedColumn = 2;
 
 bool isFolder(const FileInfo& e) { return e.kind == FileKind::Directory; }
 
@@ -807,8 +809,8 @@ void FileDialog::fitPlaces() {
 void FileDialog::columnResized(std::size_t index) {
     if (fitting_ || index >= table_->columnCount()) return;
     const TableColumn& c = table_->column(index);
-    if (c.title == "Size") sizeWanted_ = c.width;
-    else if (c.title == "Modified") modifiedWanted_ = c.width;
+    if (c.modelColumn == kSizeColumn) sizeWanted_ = c.width;
+    else if (c.modelColumn == kModifiedColumn) modifiedWanted_ = c.width;
 }
 
 void FileDialog::fitNameColumn() {
@@ -819,9 +821,9 @@ void FileDialog::fitNameColumn() {
     for (std::size_t i = 0; i < table_->columnCount(); ++i) {
         const TableColumn& c = table_->column(i);
         if (!c.visible) continue;
-        if (c.title == "Name") name = i;
-        else if (c.title == "Size") size = i;
-        else if (c.title == "Modified") modified = i;
+        if (c.modelColumn == kNameColumn) name = i;
+        else if (c.modelColumn == kSizeColumn) size = i;
+        else if (c.modelColumn == kModifiedColumn) modified = i;
     }
     if (name == npos) return;
     // The other visible columns (a host's own included) at their widths; Modified, then Size,
@@ -847,17 +849,17 @@ void FileDialog::fitNameColumn() {
         }
     } reset{alive};
     // columnResized handlers are user code: the indices are looked up again by title after each.
-    auto setWidth = [&](std::string_view title, float width) {
+    auto setWidth = [&](std::size_t modelColumn, float width) {
         if (!alive.lock()) return;
         for (std::size_t i = 0; i < table_->columnCount(); ++i)
-            if (table_->column(i).title == title) {
+            if (table_->column(i).modelColumn == modelColumn) {
                 table_->setColumnWidth(i, width);
                 return;
             }
     };
-    if (size != npos) setWidth("Size", sizeW);
-    if (modified != npos) setWidth("Modified", modifiedW);
-    setWidth("Name", std::max(nameMin, w - others - sizeW - modifiedW));
+    if (size != npos) setWidth(kSizeColumn, sizeW);
+    if (modified != npos) setWidth(kModifiedColumn, modifiedW);
+    setWidth(kNameColumn, std::max(nameMin, w - others - sizeW - modifiedW));
 }
 
 FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialogOptions options,

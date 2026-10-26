@@ -696,6 +696,25 @@ TEST_CASE("the Name column stretches wherever it is moved and hidden columns tak
     CHECK(t.column(columnIndex(t, "Name")).width == doctest::Approx(body2 - 80));
 }
 
+TEST_CASE("translated column titles keep the Name column stretching") {
+    Fixture f;
+    FileDialog& d = f.open();
+    wb::TableView& t = d.table();
+    std::vector<wb::TableColumn> columns;
+    for (std::size_t i = 0; i < t.columnCount(); ++i) columns.push_back(t.column(i));
+    columns[0].title = "Nom";
+    columns[1].title = "Taille";
+    columns[2].title = "Modifie";
+    t.setColumns(std::move(columns));
+    d.setCardSize(wb::Size{900, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    const float body = t.body().bounds().w;
+    CHECK(t.column(columnIndex(t, "Taille")).width == doctest::Approx(80));
+    CHECK(t.column(columnIndex(t, "Modifie")).width == doctest::Approx(140));
+    CHECK(t.column(columnIndex(t, "Nom")).width == doctest::Approx(body - 220));
+}
+
 TEST_CASE("a column comparator copied out of the table is safe after the dialog is gone") {
     Fixture f;
     FileDialog& d = f.open();
