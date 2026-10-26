@@ -451,3 +451,12 @@ Controller rulings on the planner's open decisions (2026-10-26), binding on 2e-1
 - C3: an `appendText` at the document's end keeps the undo history (no recorded entry; earlier offsets are unchanged). Only edits that shift recorded offsets without being recorded (the line limit trimming the start, a host `setText`) clear it. Task 2 or 4 tests that an append in an editable document leaves undo working.
 - C4: the tab width is a TextEdit property (`setTabWidth`, default 4, 1 to 16); TextEdit lays tabs out itself by splitting pieces at tabs, so it does not need `FontProvider` to know a tab size. Kerning restarting at pieces of at most 2048 bytes and at wrapped rows is accepted.
 - C5: UAX #9 bidi and the table-driven parts of UAX #29 and UAX #14 stay open, owned by the text module (`FontSystem`), not the editor. TextEdit takes every x from `caretStops` and moves in logical order so it inherits them unchanged. Task 10 records them in the notes as open with this reason, and the README names them as known gaps.
+
+Preflight rulings P1-P24 (`.superpowers/sdd/2026-10-26-layer2e-text-edit/preflight.md`, accepted as written on 2026-10-26; each binds the tasks it names). Plan-breaking ones resolved:
+
+- P1 (C3): an unrecorded edit that only inserts at the document's end keeps undo/redo (breaks the merge, makes the unmodified mark unreachable); any other unrecorded edit, including appendText with line-limit trimming, clears (Task 2).
+- P2 (C4): `setTabWidth(int)` [1, 16] default 4; chunks are cut at tabs, which TextEdit lays out itself from the space advance (Task 3).
+- P5: wrap measurement and first-visible-line anchoring run in `TextEdit::arrange` before `ScrollArea::arrange`, as ItemView does (Tasks 3, 5).
+- P8: line layouts are per chunk with lazily shaped runs; unchanged chunks keep their layout after an edit; the 1 MB-line test names its wrap mode and counts (Tasks 3, 9).
+- P10: TextDocument gains `beginUndoGroup`/`endUndoGroup` and `setUndoSelectionsAfter` for 2e-2's input plug-ins (Task 2).
+- Others: P3 README known gaps (T10); P4 styleParts order and thumb rules (T3); P6 padding in the scrolled content; P7 runs follow atlasGeneration; P9 wrapped-row caret affinity; P11 one paint order for 2e-1 and 2e-2; P12 throwing handlers and modifiedChanged last; P13 T1/T2 declarations; P14 Primary as TextField; P15 onAdjusting; P16 internal FindField; P17 find bar layout and Replace All limits; P18 Escape order; P19 Files; P20 test precision; P21 Review Focus tests; P22 pimpl headers; P23 mobile smoke marker; P24 shell smoke and greps.
