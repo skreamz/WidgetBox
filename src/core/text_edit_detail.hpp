@@ -223,8 +223,10 @@ struct TextEdit::Impl {
     // drag extends by that unit from dragOrigin).
     int dragUnit = 0;
     TextSelection dragOrigin;
-    // An Alt press adds its selection: the selections it keeps (empty otherwise).
+    // An Alt press adds its selection: the selections it keeps (empty otherwise), with their
+    // caret affinity.
     std::vector<TextSelection> dragBase;
+    std::vector<std::uint8_t> dragBaseTrailing;
     // A column drag (Alt+Shift or the middle button): the press's line, row in it and x (from
     // the rows' origin).
     bool dragColumn = false;
@@ -238,14 +240,25 @@ struct TextEdit::Impl {
     std::uint64_t tapId = 0;
     bool overBar = false;  // the mouse hovers a scrollbar (Arrow cursor)
 
-    // What this view last put on the clipboard, piece by piece (one per selection, or per line of
-    // the carets when every selection was empty); wholeLine marks a caret's whole line with its
-    // break. A paste of that same text at as many selections puts one piece at each.
+    // What this view last put on the clipboard, piece by piece in document order: each caret
+    // line once (with its break; selections inside it absorbed), each other selection (merged
+    // where they overlap). wholeLine marks a piece made of whole lines that a caret took; group
+    // numbers the runs of pieces whose ranges touch (a cut leaves one caret per group). A paste
+    // of that same text puts one piece at each selection when there are as many, else one group
+    // at each when there are as many groups.
     struct Copied {
         std::string text;
         std::vector<std::string> pieces;
         std::vector<std::uint8_t> wholeLine;
+        std::vector<std::size_t> group;
     };
+    // The document ranges copy and cut take (see Copied): `lastLine` when the range ends with the
+    // last line that a caret took (its piece gets a '\n' the document does not have).
+    struct CopyRange {
+        TextRange range;
+        bool caret = false, lastLine = false, whole = false;
+    };
+    std::vector<CopyRange> copyRanges() const;
     Copied copied;
     // The selections the last Primary+D left, and whether it matches whole words (it started
     // from a word); any other change of the selections ends the run.

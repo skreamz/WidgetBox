@@ -117,17 +117,21 @@ struct TextEditStats {
 // - Primary+A selects all, +C copies, +X cuts, +V pastes (the clipboard of the context's
 //   PlatformBackend; without one, none of them does anything), +Z undoes, +Shift+Z and +Y redo.
 //   Enter, Tab, Shift+Tab, cut, paste and the word deletions are one undo step each.
-//   Copy and cut join the selections with '\n'; an empty selection contributes its caret's whole
-//   line with its line break (when every selection is empty, each caret line once), and cut
-//   removes that line too. Paste at several selections puts one piece at each when the
-//   clipboard holds as many: as many lines (split at line breaks; a final break ends the last
-//   line), or this view's own copy of as many selections, whose whole lines go above their
-//   carets' lines; otherwise the whole text goes to every selection.
+//   Copy and cut join the selections with '\n' (no separator after a whole line); an empty
+//   selection contributes its caret's whole line with its line break, each caret line once, a
+//   selection inside or across it taken with it, and cut removes the same text (the last line
+//   with the line break before it). Paste of this view's own copy puts one piece at each
+//   selection when there are as many, else one run of touching pieces at each when there are as
+//   many runs (so a cut then a paste restores the text); a piece of whole lines at a caret goes
+//   above the caret's line, the caret keeping its column (also at a single caret). Other text
+//   with as many lines as there are selections (split at line breaks; a final break ends the
+//   last line) goes one line each; otherwise the whole text goes to every selection.
 // After every edit the selections that meet merge (two carets that Backspace brings together
 // become one).
 //
 // Multiple cursors: Alt+click adds a caret (Alt+double click a word, Alt+triple click a line)
-// and Alt+drag adds a selection; the added one is the primary. Alt+Shift+drag, or a drag with
+// and Alt+drag adds a selection; the added one is the primary. Alt+click on one of several
+// carets removes it. Alt+Shift+drag, or a drag with
 // the middle button, is a column selection replacing the others: one selection per visual row
 // between the press and the pointer, from the press's x to the pointer's x on each row (by x,
 // so proportional fonts work; a row ending before the press's x gets a caret at its end), the
@@ -260,8 +264,8 @@ public:
     // Copies like copy() and removes what it copied (an empty selection's whole line included).
     // Nothing without a platform or in read-only mode.
     void cut();
-    // Replaces every selection with the clipboard's text, or with one piece each when it holds
-    // as many (see "Editing" above). Nothing without a platform, with an empty clipboard or in
+    // Replaces every selection with the clipboard's text, or with one piece each (see "Editing"
+    // above). Nothing without a platform, with an empty clipboard or in
     // read-only mode.
     void paste();
     // Undo or redo the document's newest step and restore its selections. Nothing in read-only

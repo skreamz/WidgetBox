@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <random>
 #include <memory>
 #include <string>
 #include <utility>
@@ -112,6 +113,33 @@ TEST_CASE("Alt+click adds a caret and typing inserts at both") {
     // A plain click goes back to one caret.
     f.click(Fixture::at(0, 0));
     CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 0)});
+}
+
+TEST_CASE("Alt+click on an existing caret removes it") {
+    Fixture f("ab\ncd\nef");
+    f.te.setSelections({caretAt(0, 1), caretAt(1, 1), caretAt(2, 1)}, 2);
+    f.click(Fixture::at(1, 1), alt());
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 1), caretAt(2, 1)});
+    f.click(Fixture::at(2, 1), alt());
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 1)});
+    // The last caret stays.
+    f.click(Fixture::at(0, 1), alt());
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 1)});
+}
+
+TEST_CASE("Alt+click keeps the other carets' row affinity") {
+    // A 100-wide window: ten cells per row, so the first line wraps after "abcdefghij".
+    Fixture f("abcdefghijklmnopqrst\nxyz", 100);
+    f.te.setWrapMode(wb::WrapMode::Viewport);
+    f.ctx.update(0);
+    f.te.setSelection(caretAt(0, 0));
+    f.key(Key::End);  // the end of row 0: {0, 10}, drawn on row 0
+    REQUIRE(f.te.caret() == TextPosition{0, 10});
+    f.click(Fixture::at(2, 1), alt());  // row 2 is line 1
+    REQUIRE(f.te.selections() == std::vector<TextSelection>{caretAt(0, 10), caretAt(1, 1)});
+    // Down from row 0 at x 84 reaches row 1's end; from row 1 it would reach line 1.
+    f.key(Key::Down);
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 20), caretAt(1, 3)});
 }
 
 TEST_CASE("Alt+drag adds a selection and keeps the others") {
@@ -368,6 +396,111 @@ TEST_CASE("cut with empty and non-empty selections removes the empty ones' lines
         // The carets keep their columns on their lines.
         CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(1, 0), caretAt(3, 0)});
     }
+}
+
+TEST_CASE("mixed copy and cut take each caret line once and absorb selections inside it") {
+    SUBCASE("two carets on one line") {
+        Fixture f("abc\nxyz\ndef");
+        f.te.setSelections({caretAt(0, 1), caretAt(0, 2), sel(2, 0, 2, 2)}, 0);
+        f.key(Key::C, ctrl());
+        CHECK(f.platform.clipboard == "abc\nde");
+        f.key(Key::X, ctrl());
+        CHECK(f.platform.clipboard == "abc\nde");
+        CHECK(f.te.text() == "xyz\nf");
+        f.key(Key::V, ctrl());
+        CHECK(f.te.text() == "abc\nxyz\ndef");
+    }
+    SUBCASE("a selection inside a caret's line") {
+        Fixture f("abcdef\nxyz");
+        f.te.setSelections({caretAt(0, 1), sel(0, 3, 0, 5)}, 0);
+        f.key(Key::C, ctrl());
+        CHECK(f.platform.clipboard == "abcdef\n");
+        f.key(Key::X, ctrl());
+        CHECK(f.platform.clipboard == "abcdef\n");
+        CHECK(f.te.text() == "xyz");
+        f.key(Key::V, ctrl());
+        CHECK(f.te.text() == "abcdef\nxyz");
+    }
+    SUBCASE("a selection ending where a caret's line starts") {
+        Fixture f("abc\ndef\nghi\njkl");
+        f.te.setSelections({sel(0, 1, 1, 0), caretAt(1, 2), sel(3, 0, 3, 1)}, 0);
+        f.key(Key::X, ctrl());
+        CHECK(f.te.text() == "aghi\nkl");
+        CHECK(f.te.selections().size() == 2);
+        f.key(Key::V, ctrl());
+        CHECK(f.te.text() == "abc\ndef\nghi\njkl");
+    }
+}
+
+TEST_CASE("cut then paste restores the text for random selections") {
+    std::mt19937 rng(0x2e16);
+    auto pick = [&](std::size_t n) { return static_cast<std::size_t>(rng() % n); };
+    Fixture f;
+    for (int round = 0; round < 300; ++round) {
+        // A few lines of a, b and c; the last line holds no caret (a whole-line cut of the last
+        // line takes the break before it, so it does not paste back in place).
+        const std::size_t lines = 2 + pick(6);
+        std::string text;
+        for (std::size_t l = 0; l < lines; ++l) {
+            if (l) text += '\n';
+            const std::size_t len = pick(7);
+            for (std::size_t k = 0; k < len; ++k) text += static_cast<char>('a' + pick(3));
+        }
+        f.te.setText(text);
+        const wb::TextDocument& d = f.te.document();
+        std::vector<TextSelection> sels;
+        const std::size_t n = 1 + pick(5);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t l = pick(lines);
+            const TextPosition a{l, pick(d.lineLength(l) + 1)};
+            if (pick(2) == 0 && l + 1 < lines) {
+                sels.push_back({a, a});
+            } else {
+                const std::size_t l2 = pick(lines);
+                const TextPosition b{l2, pick(d.lineLength(l2) + 1)};
+                if (a != b) sels.push_back({a, b});
+            }
+        }
+        if (sels.empty()) continue;
+        f.te.setSelections(sels, 0);
+        const auto before = f.te.selections();
+        CAPTURE(text);
+        CAPTURE(round);
+        f.key(Key::X, ctrl());
+        f.key(Key::V, ctrl());
+        CHECK(f.te.text() == text);
+        // Undo twice restores the selections as well.
+        f.key(Key::Z, ctrl());
+        f.key(Key::Z, ctrl());
+        CHECK(f.te.text() == text);
+        CHECK(f.te.selections() == before);
+    }
+}
+
+TEST_CASE("own whole-line copy pasted at two carets on one line keeps each caret on its line") {
+    Fixture f("one\ntwo\nthree");
+    f.te.setSelections({caretAt(0, 1), caretAt(2, 1)}, 0);
+    f.key(Key::C, ctrl());
+    CHECK(f.platform.clipboard == "one\nthree\n");
+    f.te.setSelections({caretAt(1, 1), caretAt(1, 2)}, 0);
+    f.key(Key::V, ctrl());
+    CHECK(f.te.text() == "one\none\nthree\ntwo\nthree");
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(3, 1), caretAt(3, 2)});
+}
+
+TEST_CASE("a whole-line copy pastes above the caret's line at a single caret too") {
+    Fixture f("one\ntwo\nthree");
+    f.te.setSelection(caretAt(1, 1));
+    f.key(Key::C, ctrl());
+    CHECK(f.platform.clipboard == "two\n");
+    f.te.setSelection(caretAt(0, 2));
+    f.key(Key::V, ctrl());
+    CHECK(f.te.text() == "two\none\ntwo\nthree");
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(1, 2)});
+    // With a selection the line replaces it.
+    f.te.setSelection(sel(2, 0, 2, 3));
+    f.key(Key::V, ctrl());
+    CHECK(f.te.text() == "two\none\ntwo\n\nthree");
 }
 
 TEST_CASE("an edit in another view sharing the document maps this view's carets") {

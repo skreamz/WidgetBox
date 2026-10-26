@@ -207,7 +207,12 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
     // A drag in progress keeps its origin and the selections an Alt press kept on their text.
     if (dragging) {
         dragOrigin = {mapPosition(dragOrigin.anchor, c, false), mapPosition(dragOrigin.caret, c, false)};
-        for (TextSelection& k : dragBase) k = {mapPosition(k.anchor, c, false), mapPosition(k.caret, c, false)};
+        for (std::size_t i = 0; i < dragBase.size(); ++i) {
+            TextSelection& k = dragBase[i];
+            if (i < dragBaseTrailing.size() && k.caret.line >= b.start.line && k.caret.line <= b.end.line)
+                dragBaseTrailing[i] = 0;
+            k = {mapPosition(k.anchor, c, false), mapPosition(k.caret, c, false)};
+        }
         colLine = mapPosition({colLine, 0}, c, false).line;
     }
     adjustLayouts(c);
@@ -504,28 +509,58 @@ TextSelection TextEdit::Impl::lineAt(std::size_t line) const {
     return {{line, 0}, {line, doc->lineLength(line)}};
 }
 
-TextEdit::Impl::Copied TextEdit::Impl::collectCopy() const {
-    const bool allEmpty = std::all_of(sels.begin(), sels.end(), [](const TextSelection& s) { return s.empty(); });
-    Copied out;
-    if (allEmpty) {
-        // The whole lines of the carets, each with its line break (once per line).
-        std::size_t lastLine = static_cast<std::size_t>(-1);
-        for (const TextSelection& s : sels) {
-            if (s.caret.line == lastLine) continue;
-            lastLine = s.caret.line;
-            out.pieces.push_back(doc->lineText(lastLine) + '\n');
-            out.wholeLine.push_back(1);
-            out.text += out.pieces.back();
-        }
-        return out;
-    }
-    // The selections joined by '\n'; an empty one among them gives its whole line with its
-    // break (which then joins it to the next).
+std::vector<TextEdit::Impl::CopyRange> TextEdit::Impl::copyRanges() const {
+    std::vector<CopyRange> v;
+    v.reserve(sels.size());
     for (const TextSelection& s : sels) {
-        if (!out.pieces.empty() && out.wholeLine.back() == 0) out.text += '\n';
-        out.pieces.push_back(s.empty() ? doc->lineText(s.caret.line) + '\n' : doc->text(s.range()));
-        out.wholeLine.push_back(s.empty() ? 1 : 0);
-        out.text += out.pieces.back();
+        if (!s.empty()) {
+            v.push_back({s.range()});
+            continue;
+        }
+        // The caret's whole line with its line break (the last line has none in the document).
+        const std::size_t l = s.caret.line;
+        if (l + 1 < doc->lineCount()) v.push_back({{{l, 0}, {l + 1, 0}}, true});
+        else v.push_back({{{l, 0}, {l, doc->lineLength(l)}}, true, true});
+    }
+    std::stable_sort(v.begin(), v.end(), [](const CopyRange& a, const CopyRange& b) { return a.range.start < b.range.start; });
+    // Overlapping ranges (a caret line twice, a selection inside or across a caret's line) are
+    // taken once.
+    std::vector<CopyRange> out;
+    for (const CopyRange& r : v) {
+        if (!out.empty() && (r.range.start < out.back().range.end || r.range == out.back().range)) {
+            CopyRange& b = out.back();
+            b.range.end = std::max(b.range.end, r.range.end);
+            b.caret = b.caret || r.caret;
+            b.lastLine = b.lastLine || r.lastLine;
+        } else {
+            out.push_back(r);
+        }
+    }
+    for (CopyRange& r : out) {
+        const TextRange& g = r.range;
+        r.whole = r.caret && g.start.column == 0 &&
+                  (r.lastLine ? g.end == doc->endPosition() : g.end.column == 0 && g.end.line > g.start.line);
+    }
+    return out;
+}
+
+TextEdit::Impl::Copied TextEdit::Impl::collectCopy() const {
+    Copied out;
+    const std::vector<CopyRange> ranges = copyRanges();
+    std::size_t group = 0;
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+        const CopyRange& r = ranges[i];
+        if (i > 0) {
+            if (r.range.start != ranges[i - 1].range.end) ++group;
+            // Pieces are joined by '\n', except after a whole line (it ends with its break).
+            if (!ranges[i - 1].whole) out.text += '\n';
+        }
+        std::string piece = doc->text(r.range);
+        if (r.lastLine) piece += '\n';
+        out.text += piece;
+        out.pieces.push_back(std::move(piece));
+        out.wholeLine.push_back(r.whole ? 1 : 0);
+        out.group.push_back(group);
     }
     return out;
 }
@@ -706,19 +741,13 @@ void TextEdit::Impl::outdent() {
 bool TextEdit::Impl::cut() {
     Context* c = self.context();
     if (readOnly || !c || !c->platform()) return false;
+    // What copy takes; a caret's last line goes with the line break before it.
     std::vector<TextReplace> per;
-    per.reserve(sels.size());
-    for (const TextSelection& s : sels) {
-        if (!s.empty()) {
-            per.push_back({s.range(), {}});
-            continue;
-        }
-        // An empty selection cuts the caret's whole line with a line break: its own, else the
-        // one before it (two carets on one line join into one removal).
-        const std::size_t l = s.caret.line;
-        if (l + 1 < doc->lineCount()) per.push_back({{{l, 0}, {l + 1, 0}}, {}});
-        else if (l > 0) per.push_back({{{l - 1, doc->lineLength(l - 1)}, {l, doc->lineLength(l)}}, {}});
-        else per.push_back({{{l, 0}, {l, doc->lineLength(l)}}, {}});
+    for (const CopyRange& r : copyRanges()) {
+        TextRange g = r.range;
+        if (r.lastLine && g.start.column == 0 && g.start.line > 0)
+            g.start = {g.start.line - 1, doc->lineLength(g.start.line - 1)};
+        per.push_back({g, {}});
     }
     // An empty document has nothing to copy or remove.
     if (doc->length() == 0) return false;
@@ -732,29 +761,45 @@ bool TextEdit::Impl::paste() {
     if (readOnly || !c || !c->platform()) return false;
     const std::string text = c->platform()->clipboardText();
     if (text.empty()) return false;
-    // Several selections take one piece each when the clipboard holds as many: this view's own
-    // copy (whole lines included) or as many lines; otherwise the whole text goes to each.
+    // This view's own copy goes one piece per selection when there are as many, else one group
+    // of touching pieces per selection (what a cut leaves); other text with as many lines as
+    // there are selections goes one line each; otherwise the whole text goes to each.
     std::vector<std::string> pieces;
     std::vector<std::uint8_t> whole;
-    if (sels.size() > 1) {
-        if (copied.text == text && copied.pieces.size() == sels.size()) {
-            pieces = copied.pieces;
-            whole = copied.wholeLine;
-        } else {
-            pieces = splitLines(text);
-            if (pieces.size() != sels.size()) pieces.clear();
-            whole.assign(pieces.size(), 0);
+    if (copied.text == text && copied.pieces.size() == sels.size()) {
+        pieces = copied.pieces;
+        whole = copied.wholeLine;
+    } else if (copied.text == text && !copied.group.empty() && copied.group.back() + 1 == sels.size()) {
+        pieces.assign(sels.size(), {});
+        whole.assign(sels.size(), 1);
+        for (std::size_t i = 0; i < copied.pieces.size(); ++i) {
+            pieces[copied.group[i]] += copied.pieces[i];
+            if (!copied.wholeLine[i]) whole[copied.group[i]] = 0;
         }
+    } else if (sels.size() > 1) {
+        pieces = splitLines(text);
+        if (pieces.size() != sels.size()) pieces.clear();
+        whole.assign(pieces.size(), 0);
     }
     std::vector<TextReplace> per;
     std::vector<std::size_t> past(sels.size(), 0);
     per.reserve(sels.size());
+    // The replacement that already puts whole lines above a line (several carets on one line
+    // share one insert, so each lands below all of them).
+    std::size_t aboveIndex = static_cast<std::size_t>(-1), aboveLine = 0;
     for (std::size_t i = 0; i < sels.size(); ++i) {
         const TextSelection& s = sels[i];
         if (pieces.empty()) {
             per.push_back({s.range(), text});
         } else if (whole[i] && s.empty()) {
             // A whole line goes above the caret's line; the caret keeps its column.
+            if (aboveIndex != static_cast<std::size_t>(-1) && aboveLine == s.caret.line) {
+                per[aboveIndex].text += pieces[i];
+                per.push_back({{s.caret, s.caret}, {}});
+                continue;
+            }
+            aboveIndex = per.size();
+            aboveLine = s.caret.line;
             per.push_back({{{s.caret.line, 0}, {s.caret.line, 0}}, std::move(pieces[i])});
             past[i] = s.caret.column;
         } else {
@@ -1079,8 +1124,9 @@ void TextEdit::Impl::dragTo(TextPosition at, bool trail) {
     // The dragged selection beside the ones an Alt press kept; it is the primary.
     std::vector<TextSelection> all = dragBase;
     all.push_back(cur);
-    std::vector<std::uint8_t> trailAll(all.size(), 0);
-    trailAll.back() = dragUnit == 0 && trail ? 1 : 0;
+    std::vector<std::uint8_t> trailAll = dragBaseTrailing;
+    trailAll.resize(dragBase.size(), 0);
+    trailAll.push_back(dragUnit == 0 && trail ? 1 : 0);
     setAll(std::move(all), dragBase.size(), std::move(trailAll));
 }
 
@@ -1466,6 +1512,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             return self.ScrollArea::handleEvent(e);
         if (!self.hasFocus()) self.focus();
         dragBase.clear();
+        dragBaseTrailing.clear();
         dragColumn = column;
         if (column) {
             syncKey();
@@ -1479,8 +1526,27 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             bool trail = false;
             const TextPosition at = positionAt(p.pos, &trail);
             dragUnit = p.clicks == 2 ? 1 : p.clicks >= 3 ? 2 : 0;
+            // Alt+click on one of several carets removes it.
+            if (altKey && !p.mods.shift && p.clicks == 1 && sels.size() > 1) {
+                const auto it = std::find_if(sels.begin(), sels.end(),
+                                             [&](const TextSelection& x) { return x.empty() && x.caret == at; });
+                if (it != sels.end()) {
+                    const auto i = static_cast<std::size_t>(it - sels.begin());
+                    std::vector<TextSelection> rest = sels;
+                    std::vector<std::uint8_t> restTrailing = trailing;
+                    rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(i));
+                    restTrailing.erase(restTrailing.begin() + static_cast<std::ptrdiff_t>(i));
+                    const std::size_t prim = primary > i ? primary - 1 : std::min(primary, rest.size() - 1);
+                    setAll(std::move(rest), prim, std::move(restTrailing));
+                    reveal.reset();
+                    return true;
+                }
+            }
             // Alt adds the press's caret, word or line (and its drag) to the selections.
-            if (altKey) dragBase = sels;
+            if (altKey) {
+                dragBase = sels;
+                dragBaseTrailing = trailing;
+            }
             if (p.clicks == 2) dragOrigin = wordAt(at);
             else if (p.clicks >= 3) dragOrigin = lineAt(at.line);
             else if (p.mods.shift && !altKey) dragOrigin = {sels[primary].anchor, at};
