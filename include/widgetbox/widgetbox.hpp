@@ -29,6 +29,7 @@
 #include "widgetbox/painter.hpp"
 #include "widgetbox/path.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/property.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/signal.hpp"
