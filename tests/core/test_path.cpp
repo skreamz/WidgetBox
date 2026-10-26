@@ -130,10 +130,45 @@ TEST_CASE("isPathWithin refuses dot-dot with trailing dots or spaces under Windo
     CHECK_FALSE(wb::isPathWithin("C:\\Root", "C:\\Root\\a.\\..\\..\\x", kWin));
     CHECK_FALSE(wb::isPathWithin("C:\\Root", "C:\\Root\\. .\\x", kWin));
     CHECK(wb::isPathWithin("C:\\Root", "C:\\Root\\a. \\x", kWin));  // "a. " is read as "a"
-    CHECK(wb::isPathWithin("C:\\Root", "C:\\Root.\\x", kWin));
+    // Win32 trims only the last name, so a trimmed name matched against the root is refused.
+    CHECK_FALSE(wb::isPathWithin("C:\\Root", "C:\\Root.\\x", kWin));
     // Under Posix rules those are ordinary names.
     CHECK(wb::isPathWithin("/Root", "/Root/.. /x", kPosix));
     CHECK(wb::isPathWithin("/Root", "/Root/.../x", kPosix));
+}
+
+TEST_CASE("isPathWithin under Windows rules also holds when names are read literally") {
+    // Win32 trims trailing dots and spaces only from the last name, and "..." is a valid name:
+    // each of these can name a directory outside C:\\Root.
+    for (const char* p : {"C:\\Root \\x", "C:\\Root..\\x", "C:\\Root. .\\x", "C:\\a\\...\\Root\\x",
+                          "C:\\...\\Root\\x", "C:\\a\\.. \\Root\\x", "C:\\ \\Root\\x", "C:\\. \\Root\\x"}) {
+        CAPTURE(p);
+        CHECK_FALSE(wb::isPathWithin("C:\\Root", p, kWin));
+    }
+    CHECK_FALSE(wb::isPathWithin("C:\\Root", "C:\\a\\. .\\Root\\x", kWin));
+    // Names past the root that both readings keep inside are still accepted.
+    CHECK(wb::isPathWithin("C:\\Root", "C:\\Root\\a. \\x", kWin));
+    CHECK(wb::isPathWithin("C:\\Root", "C:\\Root\\x.", kWin));
+    CHECK(wb::isPathWithin("C:\\Root", "C:\\Root\\a\\..\\b", kWin));
+}
+
+TEST_CASE("isPathWithin refuses the NT prefix under Windows rules") {
+    CHECK_FALSE(wb::isPathWithin("\\", "\\??\\UNC\\evil\\s\\x", kWin));
+    CHECK_FALSE(wb::isPathWithin("/", "/?" "?/UNC/evil/s/x", kWin));
+    CHECK_FALSE(wb::isPathWithin("\\", "\\??\\..\\x", kWin));
+    CHECK(wb::isPathWithin("\\", "\\a\\x", kWin));
+    CHECK(wb::isPathWithin("/", "/?" "?/x", kPosix));
+}
+
+TEST_CASE("normalizePath under Windows rules never turns a later drive name into a root") {
+    CHECK(wb::normalizePath("a\\..\\C:\\x", kWin) == ".\\C:\\x");
+    CHECK(wb::normalizePath("a\\..\\C:x", kWin) == ".\\C:x");
+    CHECK_FALSE(wb::isAbsolutePath(wb::normalizePath("a\\..\\C:\\x", kWin), kWin));
+    CHECK(wb::normalizePath(wb::normalizePath("a\\..\\C:\\x", kWin), kWin) == ".\\C:\\x");
+    CHECK(wb::normalizePath("\\a\\..\\C:\\x", kWin) == "\\C:\\x");
+    CHECK(wb::normalizePath("C:a\\..\\D:x", kWin) == "C:D:x");
+    CHECK(wb::parentPath("a\\..\\C:\\x\\y", kWin) == ".\\C:\\x");
+    CHECK(wb::normalizePath("a/../C:/x", kPosix) == "C:/x");  // Posix: an ordinary name
 }
 
 TEST_CASE("isPathWithin refuses device names and streams under Windows rules") {

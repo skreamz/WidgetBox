@@ -36,7 +36,9 @@ constexpr PathStyle nativePathStyle() {
 // before it; with none before it, it is dropped after an absolute or separator root ("/../x"
 // gives "/x") and kept otherwise ("a/../../b" gives "../b", "C:.." stays "C:.."). The root is
 // kept; a trailing separator is dropped (except the root's own). An empty result is "." for a
-// relative path. Iterative: any length or depth is fine.
+// relative path. Under Windows rules a relative result whose first name looks like a drive is
+// written after ".\\" ("a\\..\\C:\\x" gives ".\\C:\\x"), so it never reads back as a root.
+// Iterative: any length or depth is fine.
 std::string normalizePath(std::string_view path, PathStyle style);
 
 // `name` appended to the directory `dir`, normalised. An absolute `name` replaces `dir`. Under
@@ -72,13 +74,19 @@ bool pathsEqual(std::string_view a, std::string_view b, PathStyle style);
 // root), root's names as a prefix of path's, and no ".." past them. A relative root is relative
 // to the current directory ("" is the current directory): it never contains an absolute or
 // rooted path, nor one that starts with "..". Meant for confinement, so it refuses too much
-// rather than too little: false when either path holds a NUL byte, and under Windows rules
-// also when a name past the root is a device name (CON, PRN, AUX, NUL, CONIN$, CONOUT$,
-// COM0-COM9, LPT0-LPT9 and COM or LPT with a superscript 1, 2 or 3; any case, any extension,
+// rather than too little: false when either path holds a NUL byte. Under Windows rules the
+// path must be inside under two readings of its names: trimmed as described above, and as
+// written (only "." and ".." special), because Win32 trims trailing dots and spaces only from
+// the last name and "..." is a valid name; so "C:\\Root \\x" and "C:\\a\\...\\Root\\x" are not
+// inside "C:\\Root", nor is "C:\\Root.\\x". Names compare ASCII case-insensitively, which
+// assumes case-insensitive directories (a directory made case-sensitive, as WSL can, is not
+// modelled). It is also false under Windows rules when a name past the root is a device
+// name (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-COM9, LPT0-LPT9 and COM or LPT with a superscript 1, 2 or 3; any case, any extension,
 // trailing spaces ignored), holds a ':' (an alternate data stream), or looks like an 8.3 short
 // name ('~' followed by a digit), since each can name something outside the root; and when
-// either path is in the device namespace ("\\\\.\\" or "\\\\?\\") or a UNC path lacks its
-// server or share. Symbolic links are not resolved: confine a directory you control.
+// either path is in the device namespace ("\\\\.\\" or "\\\\?\\") or the NT namespace (a first
+// name "??" after a separator root, as in "\\??\\UNC\\srv"), or a UNC path lacks its server or
+// share. Symbolic links are not resolved: confine a directory you control.
 bool isPathWithin(std::string_view root, std::string_view path, PathStyle style);
 
 // Whether the file name `name` matches `pattern`, where '*' matches any run of characters

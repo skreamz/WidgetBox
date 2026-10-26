@@ -82,10 +82,11 @@ struct Parsed {
     std::vector<std::string_view> names;  // resolved: no ".", no empty, ".." only leading
 };
 
-// Splits and resolves the names after the root, iteratively. Under Windows rules each name
-// loses its trailing dots and spaces first, and a name of only dots and spaces with two or more
-// dots is "..".
-Parsed parse(std::string_view p, PathStyle style) {
+// Splits and resolves the names after the root, iteratively. Under Windows rules (unless
+// `literal`) each name loses its trailing dots and spaces first, and a name of only dots and
+// spaces with two or more dots is "..". `literal` reads every name as written: only "." and
+// ".." are special.
+Parsed parse(std::string_view p, PathStyle style, bool literal = false) {
     Parsed out;
     out.root = parseRoot(p, style);
     const bool anchored = out.root.anchored();
@@ -95,7 +96,7 @@ Parsed parse(std::string_view p, PathStyle style) {
         while (end < p.size() && !isSeparator(p[end], style)) ++end;
         std::string_view name = p.substr(i, end - i);
         i = end + 1;
-        if (style == PathStyle::Windows) {
+        if (style == PathStyle::Windows && !literal) {
             std::size_t dots = 0;
             bool onlyDotsAndSpaces = true;
             for (const char c : name) {
@@ -140,6 +141,11 @@ std::string assemble(const Parsed& p, PathStyle style) {
         }
         break;
     }
+    // A relative Windows result whose first name looks like a drive ("C:" from "a\\..\\C:\\x")
+    // would read back as a drive root: ".\\" keeps it a relative name.
+    if (style == PathStyle::Windows && p.root.kind == RootKind::Relative && !p.names.empty() &&
+        p.names[0].size() >= 2 && isAlpha(p.names[0][0]) && p.names[0][1] == ':')
+        out += ".\\";
     for (std::size_t k = 0; k < p.names.size(); ++k) {
         if (k > 0 || p.root.kind == RootKind::Unc) out += sep;
         out += p.names[k];
@@ -269,10 +275,11 @@ bool pathsEqual(std::string_view a, std::string_view b, PathStyle style) {
     return true;
 }
 
-bool isPathWithin(std::string_view root, std::string_view path, PathStyle style) {
-    if (root.find('\0') != std::string_view::npos || path.find('\0') != std::string_view::npos) return false;
-    const Parsed r = parse(root, style), q = parse(path, style);
-    if (style == PathStyle::Windows && (unusualUnc(r.root) || unusualUnc(q.root))) return false;
+namespace {
+
+// isPathWithin for one reading of the names (see parse).
+bool within(std::string_view root, std::string_view path, PathStyle style, bool literal) {
+    const Parsed r = parse(root, style, literal), q = parse(path, style, literal);
     if (!sameRoot(r.root, q.root, style) || q.names.size() < r.names.size()) return false;
     for (std::size_t k = 0; k < q.names.size(); ++k) {
         if (k < r.names.size()) {
@@ -282,6 +289,28 @@ bool isPathWithin(std::string_view root, std::string_view path, PathStyle style)
         }
     }
     return true;
+}
+
+// A Windows path in the NT namespace ("\\??\\...", which Win32 passes through unparsed): its
+// first raw name after a separator root is "??".
+bool ntPrefix(std::string_view p) {
+    const Root r = parseRoot(p, PathStyle::Windows);
+    if (r.kind != RootKind::Separator) return false;
+    std::size_t end = r.length;
+    while (end < p.size() && !isSeparator(p[end], PathStyle::Windows)) ++end;
+    return p.substr(r.length, end - r.length) == "??";
+}
+
+}  // namespace
+
+bool isPathWithin(std::string_view root, std::string_view path, PathStyle style) {
+    if (root.find('\0') != std::string_view::npos || path.find('\0') != std::string_view::npos) return false;
+    if (style == PathStyle::Posix) return within(root, path, style, false);
+    if (unusualUnc(parseRoot(root, style)) || unusualUnc(parseRoot(path, style))) return false;
+    if (ntPrefix(root) || ntPrefix(path)) return false;
+    // Windows trims trailing dots and spaces only from the last name, and "..." is a valid
+    // name, so the path must be inside under both readings: trimmed, and as written.
+    return within(root, path, style, false) && within(root, path, style, true);
 }
 
 bool matchesFilePattern(std::string_view name, std::string_view pattern) {
