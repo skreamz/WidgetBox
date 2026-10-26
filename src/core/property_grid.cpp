@@ -103,6 +103,15 @@ void paintChevron(Painter& p, Rect r, bool expanded, Color c) {
     }
 }
 
+// The widget itself when focusable, else its first focusable descendant (visible, enabled).
+Widget* firstFocusable(Widget& w) {
+    if (w.focusable() && w.visible() && w.enabled()) return &w;
+    for (const auto& c : w.children())
+        if (c->visible())
+            if (Widget* f = firstFocusable(*c)) return f;
+    return nullptr;
+}
+
 std::string errorText(const std::exception_ptr& e) {
     try {
         std::rethrow_exception(e);
@@ -522,7 +531,11 @@ void PropertyRow::captureDropped(PointerType, std::uint64_t) { drag_.reset(); }
 
 void PropertyRow::clearDrop() {
     dropValue_.reset();
-    if (tag() == "drop") setTag("");
+    if (!dropTagged_) return;
+    dropTagged_ = false;
+    // The host's tag returns (unless the host set another one meanwhile).
+    if (tag() == "drop") setTag(std::exchange(hostTag_, {}));
+    else hostTag_.clear();
 }
 
 DropAction PropertyRow::dragOver(const DragEvent& e) {
@@ -552,7 +565,11 @@ DropAction PropertyRow::dragOver(const DragEvent& e) {
         return DropAction::Ignore;
     }
     dropValue_ = std::move(*v);
-    setTag("drop");
+    if (!dropTagged_) {
+        hostTag_ = tag();
+        dropTagged_ = true;
+        setTag("drop");
+    }
     return action;
 }
 
@@ -1047,7 +1064,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         newRows.emplace(n.path, row);
     }
     for (const auto& [path, row] : rows_)
-        if (!newRows.contains(path)) dropRow(*row);
+        if (auto it = newRows.find(path); it == newRows.end() || it->second != row) dropRow(*row);  // gone or replaced
     for (const auto& [name, c] : categories_)
         if (!newCats.contains(name)) c->remove();
     rows_ = std::move(newRows);
@@ -1083,7 +1100,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     return done;
 }
 
-std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row) {
+std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<const PropertyEditorFactory> factory) {
     const PropertyDesc& d = row.ctx_.desc();
     const std::string& key = row.editorKey_;
     if (branchType(d.type) && !row.expandable() && !row.note_) {
@@ -1091,7 +1108,7 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row) {
         row.note_->setTag("property-note");
     }
     if (key.empty() && branchType(d.type)) return nullptr;  // an Object or Array row without an editor
-    const std::shared_ptr<const PropertyEditorFactory> f = factoryFor(key);
+    const std::shared_ptr<const PropertyEditorFactory> f = factory ? std::move(factory) : factoryFor(key);
     const auto note = [&](std::string text, const char* tag) {
         if (!row.note_) row.note_ = &row.add<Label>("");
         row.note_->setText(std::move(text));
@@ -1178,14 +1195,27 @@ bool PropertyGrid::showValues(PropertyRow& row) {
     }
     if (row.note_) row.note_->setVisible(true);
     if (!row.editor_) return true;
-    if (!detail::propertyEditorFits(*row.editor_, c)) {
-        // A built-in editor whose shape changed (no user code): built again.
+    // A built-in editor whose shape changed is built again by the factory that made it (a
+    // built-in: no user code). A factory setEditor registered since waits for the next reconcile.
+    if (row.factory_ && !detail::propertyEditorFits(*row.editor_, c)) {
+        const std::shared_ptr<bool> alive = alive_;
+        const std::shared_ptr<bool> token = c.alive_;
         Widget* old = std::exchange(row.editor_, nullptr);
+        bool hadFocus = false;
+        if (Window* win = window())
+            for (Widget* w = win->focusedWidget(); w && !hadFocus; w = w->parent()) hadFocus = w == old;
         c.flush_ = nullptr;
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_); dl && dl->target() == old) dl->setTarget(nullptr);
         old->remove();
-        if (std::exception_ptr e = buildEditor(row)) std::rethrow_exception(e);
+        if (std::exception_ptr e = buildEditor(row, row.factory_)) std::rethrow_exception(e);
+        if (lost(alive) || !*token || c.orphaned_) return !lost(alive);
         if (!row.editor_) return true;
+        // Focus moves to the new editor (focus handlers are user code).
+        if (hadFocus) {
+            if (Widget* target = firstFocusable(*row.editor_)) target->focus();
+            if (lost(alive)) return false;
+            if (!*token || c.orphaned_ || !row.editor_) return true;
+        }
     }
     row.editor_->setVisible(true);
     row.editor_->setEnabled(!c.readOnly());

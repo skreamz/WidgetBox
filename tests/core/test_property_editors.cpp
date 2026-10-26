@@ -164,7 +164,7 @@ TEST_CASE("an enum shows its item names and choosing one sets its value") {
     f.values[1] = std::int64_t{0};
     f.grid.refresh();
     CHECK(dd.selected() == -1);
-    CHECK(dd.placeholder() == "—");
+    CHECK(dd.placeholder() == "\u2014");
 }
 
 TEST_CASE("an enum value outside the items shows its number") {
@@ -190,7 +190,7 @@ TEST_CASE("a flag toggle changes only that bit on every object") {
     d.meta.enumItems = {{"Static", 0b001}, {"Occluder", 0b010}, {"Navigation", 0b100}};
     f.show(std::move(d));
     auto& button = f.editor<wb::Button>("flags");
-    CHECK(button.text() == "—");
+    CHECK(button.text() == "\u2014");
     f.click(button.bounds().center());
     std::vector<wb::Popup*> popups;
     for (wb::Popup* p : all<wb::Popup>(f.win.overlay()))
@@ -426,6 +426,7 @@ TEST_CASE("setEditor replaces a built-in editor and an empty factory restores it
     f.grid.rebuild();
     f.ctx.update(0);
     auto& slider = f.editor<wb::Slider>("speed");
+    CHECK(f.grid.scrollArea().children().size() == 1);  // the replaced row is gone
     CHECK(slider.value() == doctest::Approx(2.5));
     f.grid.setEditor("float", {});
     CHECK(f.grid.hasEditor("float"));
@@ -576,4 +577,229 @@ TEST_CASE("a throwing create shows its error in the row and propagates after the
     // Not run again until its key's factory changes.
     f.grid.rebuild();
     CHECK(creates == 1);
+}
+
+TEST_CASE("a shape change on refresh rebuilds with the built-in editor and a new factory waits for a reconcile") {
+    Fixture f({PropertyValue(vec(1, 2, 3))});
+    f.show(f.desc("pos", PropertyType::Vector));
+    int creates = 0, refreshes = 0;
+    f.grid.setEditor("vector", {.create = [&](wb::Widget& parent, wb::PropertyEditorContext&) -> wb::Widget& {
+                                    ++creates;
+                                    f.grid.remove();
+                                    return parent.add<wb::Label>("v");
+                                },
+                                .refresh = [&](wb::Widget&, wb::PropertyEditorContext&) { ++refreshes; }});
+    f.values[0] = PropertyValue(PropertyVector{{5, 6, 0, 0}, 2});
+    f.grid.refresh();
+    f.ctx.update(0);
+    CHECK(creates == 0);
+    CHECK(refreshes == 0);
+    std::vector<wb::NumberField*> fields = all<wb::NumberField>(*f.row("pos").editor());
+    REQUIRE(fields.size() == 2);
+    CHECK(fields[1]->text() == "6");
+    // The next reconcile builds the host's factory, which removes the grid: nothing runs after it.
+    f.grid.rebuild();
+    f.ctx.update(0);
+    CHECK(creates == 1);
+    CHECK(refreshes == 0);
+    REQUIRE(f.col.children().size() == 1);
+    CHECK(f.col.children()[0].get() == &f.source);
+}
+
+TEST_CASE("a P11 rebuild moves focus to the new editor") {
+    Fixture f({PropertyValue(vec(1, 2, 3))});
+    f.show(f.desc("pos", PropertyType::Vector));
+    all<wb::NumberField>(*f.row("pos").editor())[1]->focus();
+    f.ctx.update(0);
+    f.values[0] = PropertyValue(PropertyVector{{5, 6, 0, 0}, 2});
+    f.grid.refresh();
+    f.ctx.update(0);
+    std::vector<wb::NumberField*> fields = all<wb::NumberField>(*f.row("pos").editor());
+    REQUIRE(fields.size() == 2);
+    CHECK(fields[0]->hasFocus());
+    // A focused TextField (nothing typed) becomes a focused ComboBox when suggestions appear.
+    Fixture g({PropertyValue(std::string("Idle"))});
+    PropertyDesc d = g.desc("state", PropertyType::String);
+    g.show(d);
+    g.editor<wb::TextField>("state").focus();
+    g.ctx.update(0);
+    d.meta.suggestions = {"Idle", "Run"};
+    g.grid.setProperties(g.set({d}));
+    g.ctx.update(0);
+    CHECK(g.editor<wb::ComboBox>("state").hasFocus());
+}
+
+TEST_CASE("a flags editor whose items changed is rebuilt") {
+    Fixture f({PropertyValue(std::int64_t{0b11})});
+    PropertyDesc d = f.desc("flags", PropertyType::Flags);
+    d.meta.enumItems = {{"A", 0b01}, {"B", 0b10}};
+    f.show(d);
+    wb::Widget* before = f.row("flags").editor();
+    CHECK(f.editor<wb::Button>("flags").text() == "A, B");
+    d.meta.enumItems = {{"A", 0b01}, {"B", 0b10}, {"C", 0b100}};
+    f.grid.setProperties(f.set({d}));
+    f.ctx.update(0);
+    CHECK(f.row("flags").editor() != before);
+    auto& button = f.editor<wb::Button>("flags");
+    CHECK(button.text() == "A, B");
+    f.click(button.bounds().center());
+    std::vector<wb::Checkbox*> boxes;
+    for (wb::Popup* p : all<wb::Popup>(f.win.overlay()))
+        if (p->isOpen()) boxes = all<wb::Checkbox>(*p);
+    REQUIRE(boxes.size() == 3);
+    CHECK(boxes[0]->checked());
+    CHECK_FALSE(boxes[2]->checked());
+}
+
+TEST_CASE("a ComboBox's typed text owed by its blur commits once before setProperties") {
+    Fixture f({PropertyValue(std::string("Idle"))});
+    PropertyDesc s = f.desc("state", PropertyType::String);
+    s.meta.suggestions = {"Idle", "Walk", "Run"};
+    PropertyDesc n = f.desc("other", PropertyType::String);
+    f.grid.setProperties(f.set({s, n}));
+    f.ctx.update(0);
+    auto& combo = f.editor<wb::ComboBox>("state");
+    combo.focus();
+    f.ctx.update(0);
+    combo.selectAll();
+    f.type("Jump");
+    f.editor<wb::TextField>("other").focus();  // the blur's commit is owed until afterLayout
+    f.grid.setProperties(f.set({s, n}));         // which runs it first
+    CHECK(f.sets.size() == 1);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.sets.size() == 1);
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK(std::get<std::string>(f.values[0]) == "Jump");
+    CHECK(f.editor<wb::ComboBox>("state").text() == "Jump");
+}
+
+TEST_CASE("a ComboBox's typed text commits before another row's edit begins") {
+    Fixture f({PropertyValue(std::string("Idle"))});
+    PropertyDesc s = f.desc("state", PropertyType::String);
+    s.meta.suggestions = {"Idle", "Walk", "Run"};
+    std::vector<std::string> order;
+    s.set = [&](std::size_t o, const PropertyValue& v) {
+        order.push_back("state=" + std::get<std::string>(v));
+        f.values.at(o) = v;
+    };
+    double speed = 1;
+    PropertyDesc n;
+    n.id = "speed";
+    n.type = PropertyType::Float;
+    n.get = [&](std::size_t) { return PropertyValue(speed); };
+    n.set = [&](std::size_t, const PropertyValue& v) {
+        order.push_back("speed");
+        speed = std::get<double>(v);
+    };
+    f.grid.setProperties(f.set({s, n}));
+    f.ctx.update(0);
+    auto& combo = f.editor<wb::ComboBox>("state");
+    combo.focus();
+    f.ctx.update(0);
+    combo.selectAll();
+    f.type("Jump");
+    f.click(f.editor<wb::NumberField>("speed").bounds().center());
+    f.type("7");
+    f.key(Key::Enter);
+    f.ctx.update(0);
+    CHECK(order == std::vector<std::string>{"state=Jump", "speed"});
+    CHECK(f.begins.size() == 2);
+    CHECK(speed == 7);
+}
+
+TEST_CASE("mixed ComboBox and path editors show empty text and the em dash") {
+    Fixture f({PropertyValue(std::string("a")), PropertyValue(std::string("b"))});
+    PropertyDesc c = f.desc("state", PropertyType::String);
+    c.meta.suggestions = {"a", "b"};
+    PropertyDesc p = f.desc("mesh", PropertyType::Path);
+    f.grid.setProperties(f.set({c, p}));
+    f.ctx.update(0);
+    auto& combo = f.editor<wb::ComboBox>("state");
+    CHECK(combo.text().empty());
+    CHECK(combo.placeholder() == "\u2014");
+    std::vector<wb::TextField*> texts = all<wb::TextField>(*f.row("mesh").editor());
+    REQUIRE(texts.size() == 1);
+    CHECK(texts[0]->text().empty());
+    CHECK(texts[0]->placeholder() == "\u2014");
+}
+
+TEST_CASE("a path dialog accepted after its row is gone sets nothing") {
+    Fixture f({PropertyValue(std::string("/assets/a.mesh"))});
+    auto fs = std::make_shared<wb::MemoryFileSystem>();
+    fs->addFile("/assets/a.mesh").addFile("/assets/b.mesh");
+    f.grid.setFileSystem(fs);
+    f.show(f.desc("mesh", PropertyType::Path));
+    std::vector<wb::Button*> buttons = all<wb::Button>(*f.row("mesh").editor());
+    REQUIRE(buttons.size() == 1);
+    f.click(buttons[0]->bounds().center());
+    std::vector<wb::FileDialog*> dialogs = all<wb::FileDialog>(f.win.overlay());
+    REQUIRE(dialogs.size() == 1);
+    // Another type at the same path: the row goes (and is destroyed).
+    bool gone = false;
+    f.row("mesh").destroyed.connect([&] { gone = true; });
+    f.grid.setProperties(f.set({f.desc("mesh", PropertyType::String)}));
+    f.ctx.update(0);
+    CHECK(gone);
+    CHECK(f.grid.scrollArea().children().size() == 1);
+    dialogs[0]->nameField().setText("b.mesh");
+    dialogs[0]->acceptCurrent();
+    f.ctx.update(0);
+    CHECK(f.sets.empty());
+    CHECK(f.begins.empty());
+    CHECK(std::get<std::string>(f.values[0]) == "/assets/a.mesh");
+}
+
+TEST_CASE("a ColorButton opened and closed unchanged opens no edit") {
+    Fixture f({PropertyValue(ColorF{1, 0, 0, 1})});
+    f.show(f.desc("tint", PropertyType::Color));
+    auto& cb = f.editor<wb::ColorButton>("tint");
+    f.click(cb.bounds().center());
+    REQUIRE(cb.isOpen());
+    f.key(Key::Escape);
+    f.ctx.update(0);
+    CHECK_FALSE(cb.isOpen());
+    f.click(cb.bounds().center());
+    REQUIRE(cb.isOpen());
+    f.click({590, 790});
+    f.ctx.update(0);
+    CHECK_FALSE(cb.isOpen());
+    CHECK(f.begins.empty());
+    CHECK(f.ends.empty());
+    CHECK(f.sets.empty());
+}
+
+TEST_CASE("the drop highlight keeps the host's tag and Escape clears it") {
+    Fixture f({PropertyValue(std::string("/a.mesh"))});
+    f.source.setDragSource([](wb::DragData& data, wb::DragOptions&) {
+        data.setText("editor/asset", "/c.mesh");
+        return true;
+    });
+    PropertyDesc d = f.desc("mesh", PropertyType::Path);
+    d.meta.acceptDrop = [](const wb::DragEvent& e) -> std::optional<PropertyValue> {
+        const auto t = e.data.text("editor/asset");
+        if (!t) return std::nullopt;
+        return PropertyValue(std::string(*t));
+    };
+    f.show(std::move(d));
+    wb::PropertyRow& r = f.row("mesh");
+    r.setTag("important");
+    const wb::Vec2 from = f.source.bounds().center();
+    const wb::Vec2 over = r.editor()->bounds().center();
+    f.ptr(PointerAction::Down, from);
+    f.ptr(PointerAction::Move, {from.x + 10, from.y});
+    f.ptr(PointerAction::Move, over);
+    CHECK(r.tag() == "drop");
+    f.key(Key::Escape);  // cancels the drag
+    CHECK(r.tag() == "important");
+    f.ptr(PointerAction::Up, over);
+    CHECK(f.sets.empty());
+    // A drop restores it too.
+    f.ptr(PointerAction::Down, from);
+    f.ptr(PointerAction::Move, {from.x + 10, from.y});
+    f.ptr(PointerAction::Move, over);
+    CHECK(r.tag() == "drop");
+    f.ptr(PointerAction::Up, over);
+    CHECK(r.tag() == "important");
+    CHECK(f.sets.size() == 1);
 }

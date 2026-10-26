@@ -480,7 +480,7 @@ public:
         field_ = &add<PropertyTextField>(ctx);
         field_->layout().stretch = 1;
         field_->layout().preferred.w = 0;
-        browse_ = &add<Button>("…");
+        browse_ = &add<Button>("\u2026");
         browse_->onClick([this] { browse(); });
         browse_->setVisible(ctx.grid().fileSystem() != nullptr);
     }

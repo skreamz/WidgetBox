@@ -166,7 +166,8 @@ struct PropertyEditorFactory {
 // Drops onto the field: while a drag is over the row (or its editor) and the row is writable,
 // meta.acceptDrop (user code) is asked for a value of the property's type; when it answers one,
 // the row accepts the drag with Link when the source allows it, else Copy, else Move, and is
-// tagged "drop" until the drag leaves it, ends or is refused. The drop applies that value to
+// tagged "drop" until the drag leaves it, ends or is refused (a tag the host gave the row returns
+// afterwards; a widget has one tag). The drop applies that value to
 // every object as one edit labelled "Drop on <label>".
 class PropertyRow : public Widget {
 public:
@@ -244,8 +245,11 @@ private:
     bool kidsRead_ = false;
     std::optional<std::string> kidsError_;
     bool shownExpanded_ = false;
-    // The value acceptDrop answered for the drag over the row.
+    // The value acceptDrop answered for the drag over the row, and the tag the row had before
+    // the drop highlight replaced it.
     std::optional<PropertyValue> dropValue_;
+    std::string hostTag_;
+    bool dropTagged_ = false;
     // The divider drag.
     struct Drag {
         PointerType type;
@@ -320,7 +324,8 @@ private:
 //   accepted dialog applies its first path.
 // A reused row re-applies the meta to its editor; an enum or flags editor whose items changed, a
 // vector editor whose component count changed and a string editor whose suggestions appeared or
-// went are built again. Object, Array and Custom rows have no built-in editor (their key, when
+// went are built again by the same built-in (focus inside the old editor moves to the new one).
+// Object, Array and Custom rows have no built-in editor (their key, when
 // set, puts one in the value column). With several objects a row whose
 // values differ shows the editor's mixed state (NumberField's dash, Checkbox's indeterminate
 // box, an empty TextField with an em dash as placeholder, a Dropdown with nothing selected and
@@ -364,7 +369,9 @@ private:
 // the next time the rows are laid out again (rebuild(), setProperties, an expansion, the filter
 // or setCategoriesShown) every row whose key's factory changed is built again. A
 // factory's create that throws leaves the row with the "Error: <what>" note (tagged
-// property-error); the exception propagates once the rows are built.
+// property-error); the exception propagates once the rows are built. That factory is not run again
+// for the row until the key's factory changes (setEditor), so a host recovers by registering a
+// working factory and rebuilding.
 //
 // Host code (getters, setters, children(), the edit hooks, editor factories, acceptDrop) may
 // throw, re-enter the grid or remove it: the grid stays consistent, an open edit ends exactly
@@ -483,8 +490,9 @@ private:
     // appended anything.
     bool collect(const std::shared_ptr<const PropertyDesc>& desc, const Path& parent, std::size_t depth,
                  bool rereadKids, std::vector<Node>& out, std::uint64_t gen);
-    // The row's editor (or note), from its factory (user code). Answers the factory's exception.
-    std::exception_ptr buildEditor(PropertyRow& row);
+    // The row's editor (or note), from `factory` (null: its key's current factory; user code).
+    // Answers the factory's exception.
+    std::exception_ptr buildEditor(PropertyRow& row, std::shared_ptr<const PropertyEditorFactory> factory = nullptr);
     // Reads the row's values into its context. False when the grid went away.
     bool readValues(PropertyRow& row);
     // Shows the context's values in the row's editor, or its error. False when the grid went away.
