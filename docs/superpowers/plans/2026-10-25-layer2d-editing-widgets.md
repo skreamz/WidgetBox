@@ -551,3 +551,12 @@ The preflight rulings P1-P31 below come from `.superpowers/sdd/2026-10-25-layer2
 - P29: `MemoryFileSystem::stat` of a missing path is nullopt; the path field stats first, accepts a file in Open and Save modes, and otherwise navigates, showing the listing's error (Decisions "FileSystem", "File dialogs", Tasks 9, 10).
 - P30: folders stay first when sorted descending (the comparators read `sortOrder()` and invert the folder term); new test (Decisions "File dialogs", Task 10).
 - P31: FileDialog re-declares `setTooltip` and `onFinished` returning `FileDialog&` (Task 10 Interfaces).
+
+Final review (2026-10-26), one fix wave (7705693):
+
+- F1: a typed channel or hex entry is committed before a press in the colour area or a strip starts its drag; `ColorPicker::edit()` commits through `editNow()` (Task 6).
+- F2, F3: step keys are consumed during a scrub, and the field's own press is ignored while a DragLabel scrub owns it (Task 4).
+- F4: on phones `sdl3::FileSystem::places()` holds what SDL answers; an app-storage place is Layer 4 (notes, "From Layer 2d-1").
+- F7: DragLabel, FileDialog, NumberField and ComboBox re-declare their inherited fluent setters.
+- F8: `ColorPicker::editing()` and `ColorButton::editing()`; the guide names ComboBox's `committed`.
+- Task-time rulings recorded in the ledger: Windows names are checked both trimmed and literally (Task 8); the file dialog finds its columns by `modelColumn` (Task 10); `MemoryFileSystem::remove` avoids C++23 heterogeneous `erase` for NDK libc++ (Task 11).
