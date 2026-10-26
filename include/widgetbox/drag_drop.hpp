@@ -247,8 +247,9 @@ inline constexpr std::string_view kItemsFormat = "widgetbox/items";
 // (never dereferenced: compare it with a view's address; the view may be gone by the time a
 // target reads it, which DragEvent::source tells), and the dragged keys in view order. While
 // the drag runs the source view keeps the keys on the same data as its model changes (a
-// removed item's key leaves; a reset cancels the drag): ItemView, "Source". The keys can
-// therefore become empty (every dragged item removed); hosts must handle an empty list. The
+// removed item's key leaves, also one removed while hidden in a tree whose model answers
+// TreeModel::hasItem, at the next update; a reset cancels the drag): ItemView, "Source". The keys
+// can therefore become empty (every dragged item removed); hosts must handle an empty list. The
 // drag's kTextFormat texts are a snapshot from the drag's start and are not updated.
 struct DraggedItems {
     const Widget* view;

@@ -1269,3 +1269,153 @@ TEST_CASE("a Down on a widget covering part of the pass-through widget dismisses
     CHECK(coverClicks == 0);
     CHECK(barClicks == 1);
 }
+
+TEST_CASE("openNear places the popup against a rect and flips when it does not fit") {
+    Setup s({400, 300});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    wb::Popup& same = p.openNear(a, {100, 100, 30, 20});
+    CHECK(&same == &p);
+    s.ctx.update(0);
+    CHECK(p.isOpen());
+    CHECK(p.anchor() == &a);
+    CHECK(p.placement() == wb::Placement::Below);
+    CHECK(p.bounds() == wb::Rect{100, 124, 60, 40});
+    // Centred along the rect's edge.
+    p.setAlign(wb::Align::Center);
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{85, 124, 60, 40});
+    // A rect 10 units above the window's bottom: no room below, so it opens Above.
+    p.setAlign(wb::Align::Start);
+    p.openNear(a, {100, 270, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{100, 270 - 4 - 40, 60, 40});
+    // Right of the rect.
+    p.openNear(a, {100, 100, 30, 20}, wb::Placement::Right);
+    s.ctx.update(0);
+    CHECK(p.placement() == wb::Placement::Right);
+    CHECK(p.bounds() == wb::Rect{134, 100, 60, 40});
+    // The rect stays fixed when the anchor moves.
+    place(a, 200, 200, 260, 230);
+    a.invalidateLayout();
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{134, 100, 60, 40});
+    // open() drops the rect, and so does openAt().
+    p.open(a);
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{200, 234, 60, 40});
+    p.openNear(a, {100, 100, 30, 20});
+    p.openAt(a, {20, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{20, 20, 60, 40});
+}
+
+TEST_CASE("openNear closes when its anchor is hidden") {
+    Setup s({400, 300});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    int closed = 0;
+    p.onClosed([&] { ++closed; });
+    p.openNear(a, {100, 100, 30, 20});
+    s.ctx.update(0);
+    REQUIRE(p.isOpen());
+    a.setVisible(false);
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 1);
+}
+
+TEST_CASE("openNear refuses and throws as open does") {
+    wb::Context ctx;
+    auto& w1 = ctx.createWindow({.size = {200, 200}});
+    auto& w2 = ctx.createWindow({.size = {200, 200}});
+    auto& other = w2.root().add<wb::Widget>();
+    auto& p = w1.overlay().add<wb::Popup>();
+    CHECK_THROWS_WITH_AS(p.openNear(other, {10, 10, 5, 5}), "wb::Popup: the anchor must be in the popup's window",
+                         std::logic_error);
+    CHECK_THROWS_AS(p.openNear(p, {10, 10, 5, 5}), std::logic_error);
+    CHECK_FALSE(p.isOpen());
+    w1.overlay().setVisible(false);
+    p.openNear(w1.root(), {10, 10, 5, 5});
+    CHECK_FALSE(p.isOpen());
+}
+
+TEST_CASE("openNear clamps the popup into the window for a rect at or past its edges") {
+    Setup s({400, 300});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    p.setAlign(wb::Align::Center);
+    // At the right edge: centred would end at 435, so it is clamped to the window's width.
+    p.openNear(a, {390, 100, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{340, 124, 60, 40});
+    // Partly past the left edge.
+    p.setAlign(wb::Align::Start);
+    p.openNear(a, {-20, 100, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{0, 124, 60, 40});
+    // Past the bottom edge: no room below, so it flips above the rect (266), then is clamped
+    // into the window (its bottom at 300).
+    p.openNear(a, {100, 310, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{100, 260, 60, 40});
+    // Partly past the bottom edge: above the rect, unclamped.
+    p.openNear(a, {100, 290, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{100, 290 - 4 - 40, 60, 40});
+    // Wholly past the right and bottom edges: still inside the window.
+    p.openNear(a, {500, 400, 30, 20});
+    s.ctx.update(0);
+    CHECK(p.bounds() == wb::Rect{340, 260, 60, 40});
+    CHECK(p.isOpen());
+}
+
+namespace {
+// Records dismissByKey calls; `closeOnKey` false keeps the popup open (an override that does
+// something else).
+struct KeyDismissPopup : wb::Popup {
+    int keyDismissals = 0;
+    bool closeOnKey = true;
+protected:
+    void dismissByKey() override {
+        ++keyDismissals;
+        if (closeOnKey) wb::Popup::dismissByKey();
+    }
+};
+}  // namespace
+
+TEST_CASE("a key dismissal goes through dismissByKey and a press outside does not") {
+    Setup s;
+    auto& anchor = place(s.canvas.add<wb::Button>("a"), 0, 0, 40, 20);
+    auto& outside = place(s.canvas.add<wb::Button>("b"), 150, 150, 190, 190);
+    auto& p = s.w.overlay().add<KeyDismissPopup>();
+    block(p, 60, 60);
+    int closed = 0;
+    p.onClosed([&] { ++closed; });
+    s.ctx.update(0);
+    p.open(anchor);
+    s.ctx.update(0);
+    // Escape: through dismissByKey, whose default closes.
+    key(s.ctx, s.w, wb::Key::Escape);
+    CHECK(p.keyDismissals == 1);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 1);
+    // A press outside: closed, without dismissByKey.
+    p.open(anchor);
+    s.ctx.update(0);
+    click(s.ctx, s.w, outside.bounds().center());
+    CHECK(p.keyDismissals == 1);
+    CHECK_FALSE(p.isOpen());
+    CHECK(closed == 2);
+    // An override that does not close keeps the popup open, and Back and gamepad B go there too.
+    p.closeOnKey = false;
+    p.open(anchor);
+    s.ctx.update(0);
+    key(s.ctx, s.w, wb::Key::Escape);
+    key(s.ctx, s.w, wb::Key::Back);
+    s.ctx.queueEvent(s.w.id(), wb::GamepadEvent{wb::GamepadButton::B, true});
+    s.ctx.update(0);
+    CHECK(p.keyDismissals == 4);
+    CHECK(p.isOpen());
+    CHECK(closed == 2);
+}

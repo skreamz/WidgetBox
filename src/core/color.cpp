@@ -24,4 +24,14 @@ Color lerp(Color a, Color b, float t) {
     return {ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b), ch(a.a, b.a)};
 }
 
+ColorF ColorF::from(Color c) {
+    auto f = [](std::uint8_t v) { return static_cast<float>(v) / 255.f; };
+    return {f(c.r), f(c.g), f(c.b), f(c.a)};
+}
+
+Color ColorF::toColor() const {
+    auto ch = [](float v) { return toByte(std::isnan(v) ? 0.f : std::clamp(v, 0.f, 1.f) * 255.f); };
+    return {ch(r), ch(g), ch(b), ch(a)};
+}
+
 }  // namespace wb

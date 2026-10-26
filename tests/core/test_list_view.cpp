@@ -10,6 +10,7 @@
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
@@ -841,4 +842,42 @@ TEST_CASE("ItemView and ScrollArea setters chain as ListView") {
     CHECK(list.count() == 3);
     // Item views are always focusable: KeyboardScroll::Never does not change that.
     CHECK(list.focusable());
+}
+
+namespace {
+// The window's tooltip while it shows, else null.
+wb::Popup* shownTooltip(wb::Window& w) {
+    for (auto& c : w.overlay().children())
+        if (c->typeName() == "Tooltip")
+            if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->isOpen()) return p;
+    return nullptr;
+}
+}  // namespace
+
+TEST_CASE("an elided list row shows its full text as a tooltip and a row that fits shows none") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    ListView& list = win.root().add<ListView>();
+    list.setRowHeight(20);
+    const std::string longText = "A row whose text is much too long to fit in a three hundred unit list";
+    list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"short", longText}));
+    ctx.update(0);
+    const wb::Rect r0 = list.itemRect(0), r1 = list.itemRect(1);
+    const auto spot = list.tooltipAt(r1.center());
+    REQUIRE(spot);
+    CHECK(spot->text == longText);
+    CHECK(spot->anchor == r1);
+    CHECK_FALSE(list.tooltipAt(r0.center()));
+    ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, r1.center()});
+    ctx.update(0);
+    ctx.update(wb::Window::kTooltipDelay);
+    wb::Popup* t = shownTooltip(win);
+    REQUIRE(t);
+    CHECK(t->label() == longText);
+    CHECK(t->bounds().y == doctest::Approx(r1.y + r1.h + 4));
+    ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, r0.center()});
+    ctx.update(0);
+    CHECK_FALSE(shownTooltip(win));
+    ctx.update(1);
+    CHECK_FALSE(shownTooltip(win));
 }

@@ -10,6 +10,7 @@
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -40,6 +41,14 @@ void key(wb::Context& c, wb::Window& w, wb::Key k, wb::Modifiers m = {}) {
     c.queueEvent(w.id(), wb::KeyEvent{k, true, false, m});
     c.queueEvent(w.id(), wb::KeyEvent{k, false, false, m});
     c.update(0);
+}
+
+// The window's tooltip while it shows, else null.
+wb::Popup* shownTip(wb::Window& w) {
+    for (auto& c : w.overlay().children())
+        if (c->typeName() == "Tooltip")
+            if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->isOpen()) return p;
+    return nullptr;
 }
 
 wb::Vec2 centre(wb::Rect r) { return {r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
@@ -782,7 +791,7 @@ TEST_CASE("a touch long press with the drag-out declined reorders the tab") {
     CHECK(f.changed.empty());  // a long press selects nothing
 }
 
-TEST_CASE("the hover follows the pointer after a press released over another tab") {
+TEST_CASE("after a press released over another tab the next Move shows that tab's tooltip") {
     Fixture f;
     f.bar.addTab({.text = "First tab", .tooltip = "first"});
     f.bar.addTab({.text = "Second", .tooltip = "second"});
@@ -790,11 +799,49 @@ TEST_CASE("the hover follows the pointer after a press released over another tab
     f.bar.setMovable(false);
     const wb::Vec2 c0 = centre(f.bar.tabRect(0)), c1 = centre(f.bar.tabRect(1));
     move(f.ctx, f.win, c0);
-    CHECK(f.bar.tooltip() == "first");
+    f.ctx.update(wb::Window::kTooltipDelay);
+    REQUIRE(shownTip(f.win));
+    CHECK(shownTip(f.win)->label() == "first");
     down(f.ctx, f.win, c0);
     move(f.ctx, f.win, c1);
     up(f.ctx, f.win, c1);
-    CHECK(f.bar.tooltip() == "second");
+    move(f.ctx, f.win, c1 + wb::Vec2{1, 0});
+    f.ctx.update(wb::Window::kTooltipDelay);
+    REQUIRE(shownTip(f.win));
+    CHECK(shownTip(f.win)->label() == "second");
+}
+
+TEST_CASE("a tab's tooltip follows the hovered tab without a hover change") {
+    Fixture f;
+    f.bar.addTab({.text = "First tab", .tooltip = "a"});
+    f.bar.addTab({.text = "Second", .tooltip = "b"});
+    f.bar.addTab({.text = "Third"});
+    wb::TabBar& same = f.bar.setTooltip("bar");
+    CHECK(&same == &f.bar);
+    CHECK(f.bar.tooltip() == "bar");
+    f.ctx.update(0);
+    move(f.ctx, f.win, centre(f.bar.tabRect(0)));
+    f.ctx.update(wb::Window::kTooltipDelay);
+    wb::Popup* t = shownTip(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "a");
+    CHECK(t->bounds().center().x == doctest::Approx(mid(f.bar.tabRect(0))));
+    CHECK(t->bounds().y == doctest::Approx(f.bar.tabRect(0).y + f.bar.tabRect(0).h + 4));
+    // Onto tab 1: the same hovered widget, another spot.
+    move(f.ctx, f.win, centre(f.bar.tabRect(1)));
+    CHECK_FALSE(shownTip(f.win));
+    f.ctx.update(wb::Window::kTooltipDelay);
+    t = shownTip(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "b");
+    CHECK(t->bounds().center().x == doctest::Approx(mid(f.bar.tabRect(1))));
+    // A tab without a tooltip falls back to the bar's own.
+    move(f.ctx, f.win, centre(f.bar.tabRect(2)));
+    CHECK_FALSE(shownTip(f.win));
+    f.ctx.update(wb::Window::kTooltipDelay);
+    t = shownTip(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "bar");
 }
 
 TEST_CASE("a TabView whose bar was removed or moved has no tabs and bar() stays usable") {

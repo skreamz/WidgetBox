@@ -14,6 +14,7 @@
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/text_cache.hpp"
@@ -27,6 +28,9 @@ constexpr float kCardFraction = 0.9f;  // of the dialog's bounds, on each axis
 constexpr float kSpacing = 8;          // between the card's children, and between buttons
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr std::string_view kButtonRowTag = "dialog-buttons";
+constexpr float kGripZone = 10;  // the bottom-right corner's resize zone inside the card (the grip)
+
+using Cursor = PlatformBackend::Cursor;
 
 float clean(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
@@ -71,7 +75,7 @@ Dialog::Dialog(std::string title) : title_(std::move(title)) {
 Dialog::~Dialog() = default;
 
 std::span<const std::string_view> Dialog::styleParts() const {
-    static constexpr std::string_view kParts[] = {"card", "title"};
+    static constexpr std::string_view kParts[] = {"card", "title", "grip"};
     return kParts;
 }
 
@@ -92,6 +96,38 @@ bool Dialog::isOpen() const {
 Rect Dialog::cardRect() const {
     const Rect b = bounds();
     return {b.x + card_.x, b.y + card_.y, card_.w, card_.h};
+}
+
+Dialog& Dialog::setMovable(bool on) {
+    if (on == movable_) return *this;
+    movable_ = on;
+    hoverCursor_ = Cursor::Arrow;  // the next pointer move shows the right one
+    refreshCursor();
+    return *this;
+}
+
+Dialog& Dialog::setResizable(bool on) {
+    if (on == resizable_) return *this;
+    resizable_ = on;
+    hoverCursor_ = Cursor::Arrow;
+    refreshCursor();
+    invalidatePaint();  // the grip
+    return *this;
+}
+
+Dialog& Dialog::setCardSize(std::optional<Size> size) {
+    if (size == size_) return *this;
+    size_ = size;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+void Dialog::resetPlacement() {
+    if (!pos_) return;
+    pos_.reset();
+    invalidateLayout();
+    invalidatePaint();
 }
 
 Button& Dialog::addButton(std::string text, int result, bool isDefault) {
@@ -229,8 +265,190 @@ bool Dialog::handleEvent(const Event& e) {
         reject();
         return true;
     }
-    // The scrim and the card swallow pointer and wheel input: nothing bubbles past the dialog.
-    return std::holds_alternative<PointerEvent>(e) || std::holds_alternative<ScrollEvent>(e);
+    if (auto* p = std::get_if<PointerEvent>(&e)) {
+        if (gesture_ && p->type == gesture_->type && p->pointerId == gesture_->id) {
+            if (p->action == PointerAction::Move && !gesture_->cancelled) {
+                dragTo(p->pos);
+            } else if ((p->action == PointerAction::Up && p->button == 0) || p->action == PointerAction::Cancel) {
+                gesture_.reset();  // the rect reached stays
+                if (p->type != PointerType::Touch) hoverCursor_ = cursorAt(p->pos, p->type);
+                refreshCursor();
+            }
+            return true;
+        }
+        // The hover cursor follows the zone under a mouse or pen (refreshed only when this
+        // dialog owns the cursor).
+        if (!gesture_ && p->type != PointerType::Touch) {
+            const Cursor c = p->action == PointerAction::Leave ? Cursor::Arrow : cursorAt(p->pos, p->type);
+            if (c != hoverCursor_) {
+                hoverCursor_ = c;
+                refreshCursor();
+            }
+        }
+        if (!gesture_ && p->action == PointerAction::Down && p->button == 0 && holdsCapture(*p)) {
+            const unsigned edges = resizable_ ? edgesAt(p->pos, p->type) : 0u;
+            if (edges != 0 || (movable_ && onTitleBand(p->pos))) {
+                gesture_ = Gesture{p->type, p->pointerId, p->pos, card_, edges, pos_, size_};
+                gesture_->active = edges != 0;  // a move waits for kDragThreshold
+                refreshCursor();
+            }
+        }
+        // The scrim and the card swallow pointer input: nothing bubbles past the dialog.
+        return true;
+    }
+    return std::holds_alternative<ScrollEvent>(e);
+}
+
+// --- Moving and resizing ----------------------------------------------------------------------
+
+float Dialog::titleBandHeight() const {
+    return std::min(card_.h, cleanInsets(partStyle(0).padding).top + titleH_);
+}
+
+Size Dialog::maxCardSize() const {
+    const Rect b = bounds();
+    return {clean(b.w * kCardFraction), clean(b.h * kCardFraction)};
+}
+
+Size Dialog::minCardSize() const {
+    const Insets pad = cleanInsets(partStyle(0).padding);
+    const Size title = titleSize(), hi = maxCardSize();
+    // The 90 % cap wins.
+    return {std::min(hi.w, std::max(kMinCardSize.w, title.w + pad.left + pad.right)),
+            std::min(hi.h, std::max(kMinCardSize.h, title.h + pad.top + pad.bottom))};
+}
+
+bool Dialog::onTitleBand(Vec2 p) const {
+    const Rect c = cardRect();
+    return p.x >= c.x && p.x < c.x + c.w && p.y >= c.y && p.y < c.y + titleBandHeight();
+}
+
+unsigned Dialog::edgesAt(Vec2 p, PointerType type) const {
+    const Rect c = cardRect();
+    if (!(c.w > 0 && c.h > 0)) return 0;
+    const float z = type == PointerType::Touch ? kTouchResizeZone : kResizeZone;
+    const float right = c.x + c.w, bottom = c.y + c.h;
+    if (!(p.x >= c.x - z && p.x <= right + z && p.y >= c.y - z && p.y <= bottom + z)) return 0;
+    // Inside the card a zone reaches no further than that side's padding, so it never covers
+    // the children (a compact card's buttons).
+    const Insets pad = cleanInsets(partStyle(0).padding);
+    // The grip's corner.
+    if (p.x >= right - std::min(kGripZone, pad.right) && p.x < right &&
+        p.y >= bottom - std::min(kGripZone, pad.bottom) && p.y < bottom)
+        return kRight | kBottom;
+    // How far p lies from an edge, or infinity when it is inside the card past that side's reach.
+    auto reach = [z](float outside, float side) {
+        if (outside >= 0) return outside <= z ? outside : kInf;          // outside the card
+        return -outside < std::min(z, side) ? -outside : kInf;          // inside it
+    };
+    const float dl = reach(c.x - p.x, pad.left), dr = reach(p.x - right, pad.right);
+    const float dt = reach(c.y - p.y, pad.top), db = reach(p.y - bottom, pad.bottom);
+    unsigned edges = 0;
+    if (dl < kInf && dl <= dr) edges |= kLeft;
+    else if (dr < kInf) edges |= kRight;
+    if (dt < kInf && dt <= db) edges |= kTop;
+    else if (db < kInf) edges |= kBottom;
+    return edges;
+}
+
+Cursor Dialog::cursorAt(Vec2 p, PointerType type) const {
+    if (const unsigned e = resizable_ ? edgesAt(p, type) : 0u; e != 0) {
+        const bool h = e & (kLeft | kRight), v = e & (kTop | kBottom);
+        if (h && v) return e == (kLeft | kTop) || e == (kRight | kBottom) ? Cursor::ResizeNWSE : Cursor::ResizeNESW;
+        return h ? Cursor::ResizeH : Cursor::ResizeV;
+    }
+    if (movable_ && onTitleBand(p)) return Cursor::Move;
+    return Cursor::Arrow;
+}
+
+Cursor Dialog::cursor() const {
+    if (gesture_ && !gesture_->cancelled) {
+        const unsigned e = gesture_->edges;
+        if (e == 0) return Cursor::Move;
+        const bool h = e & (kLeft | kRight), v = e & (kTop | kBottom);
+        if (h && v) return e == (kLeft | kTop) || e == (kRight | kBottom) ? Cursor::ResizeNWSE : Cursor::ResizeNESW;
+        return h ? Cursor::ResizeH : Cursor::ResizeV;
+    }
+    return hoverCursor_;
+}
+
+bool Dialog::claimsPointerAt(Vec2 p, PointerType type) const { return resizable_ && edgesAt(p, type) != 0; }
+
+void Dialog::dragTo(Vec2 pos) {
+    Gesture& g = *gesture_;
+    const Vec2 d = pos - g.start;
+    if (!g.active) {
+        if (!(std::hypot(d.x, d.y) > kDragThreshold)) return;
+        g.active = true;
+    }
+    // lo wins over hi (a window smaller than what must stay visible).
+    auto fit = [](float v, float lo, float hi) { return std::max(lo, std::min(v, hi)); };
+    const Rect b = bounds(), s = g.startCard;
+    Rect n = s;
+    if (g.edges == 0) {
+        const float band = std::min(titleBandHeight(), s.h);
+        const float keepX = std::min(kKeepVisible, s.w), keepY = std::min(kKeepVisible, band);
+        n.x = fit(s.x + d.x, keepX - s.w, b.w - keepX);
+        n.y = fit(s.y + d.y, keepY - band, b.h - keepY);
+    } else {
+        const Size lo = minCardSize(), hi = maxCardSize();
+        if (g.edges & kLeft) {
+            const float right = s.x + s.w;
+            const float left = fit(s.x + d.x, 0.f, b.w - kKeepVisible);
+            n.w = std::clamp(right - left, lo.w, std::max(lo.w, hi.w));
+            n.x = right - n.w;
+        } else if (g.edges & kRight) {
+            const float right = fit(s.x + s.w + d.x, kKeepVisible, b.w);
+            n.w = std::clamp(right - s.x, lo.w, std::max(lo.w, hi.w));
+        }
+        if (g.edges & kTop) {
+            const float bottom = s.y + s.h;
+            const float top = fit(s.y + d.y, 0.f, b.h - kKeepVisible);
+            n.h = std::clamp(bottom - top, lo.h, std::max(lo.h, hi.h));
+            n.y = bottom - n.h;
+        } else if (g.edges & kBottom) {
+            const float bottom = fit(s.y + s.h + d.y, kKeepVisible, b.h);
+            n.h = std::clamp(bottom - s.y, lo.h, std::max(lo.h, hi.h));
+        }
+        size_ = Size{n.w, n.h};
+    }
+    pos_ = Vec2{n.x, n.y};
+    placedIn_ = {b.w, b.h};
+    invalidateLayout();
+    invalidatePaint();
+}
+
+bool Dialog::cancelPointerGesture() {
+    if (!gesture_ || !gesture_->active || gesture_->cancelled) return false;
+    gesture_->cancelled = true;
+    pos_ = gesture_->savedPos;
+    size_ = gesture_->savedSize;
+    invalidateLayout();
+    invalidatePaint();
+    refreshCursor();
+    return true;
+}
+
+void Dialog::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!gesture_ || gesture_->type != type || gesture_->id != pointerId) return;
+    // The rect reached stays; a move or resize owes no signal. No user code here.
+    gesture_.reset();
+    hoverCursor_ = Cursor::Arrow;
+}
+
+void Dialog::afterLayout() {
+    // The bounds shrank on an axis since the card was placed: keep it fully inside them on that
+    // axis. Growth leaves the card where it is.
+    const Rect b = bounds();
+    if (!pos_ || (b.w == placedIn_.w && b.h == placedIn_.h)) return;
+    const bool narrower = b.w < placedIn_.w, shorter = b.h < placedIn_.h;
+    placedIn_ = {b.w, b.h};
+    const Vec2 p{narrower ? std::clamp(pos_->x, 0.f, std::max(0.f, b.w - card_.w)) : pos_->x,
+                 shorter ? std::clamp(pos_->y, 0.f, std::max(0.f, b.h - card_.h)) : pos_->y};
+    if (p == *pos_) return;
+    pos_ = p;
+    invalidateLayout();
+    invalidatePaint();
 }
 
 void Dialog::windowChanged(Window* /*old*/) {
@@ -262,16 +480,28 @@ void Dialog::arrange(Rect r) {
     const Insets pad = cleanInsets(partStyle(0).padding);
     const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
     const float maxW = clean(b.w * kCardFraction), maxH = clean(b.h * kCardFraction);
-    const float minW = std::min(kMinCardWidth, maxW);  // the 90 % cap wins
     const Size title = titleSize();
-    const float roomW = std::max(0.f, maxW - padW);
-    Size content = detail::measureBoxChildren(*this, true, {roomW, kInf}, kSpacing);
-    const float w = std::clamp(std::max(content.w, title.w) + padW, minW, std::max(minW, maxW));
-    const float innerW = std::max(0.f, w - padW);
-    // Heights are measured at the width the children get.
-    if (innerW != roomW) content = detail::measureBoxChildren(*this, true, {innerW, kInf}, kSpacing);
-    const float h = std::min(title.h + content.h + padH, maxH);
-    card_ = {(b.w - w) * 0.5f, (b.h - h) * 0.5f, w, h};
+    float w = 0, h = 0, innerW = 0;
+    if (size_) {
+        // An explicit size, within the limits (the 90 % cap wins).
+        const Size lo = minCardSize();
+        w = std::clamp(clean(size_->w), lo.w, std::max(lo.w, maxW));
+        h = std::clamp(clean(size_->h), lo.h, std::max(lo.h, maxH));
+        innerW = std::max(0.f, w - padW);
+        detail::measureBoxChildren(*this, true, {innerW, kInf}, kSpacing);
+    } else {
+        const float minW = std::min(kMinCardWidth, maxW);  // the 90 % cap wins
+        const float roomW = std::max(0.f, maxW - padW);
+        Size content = detail::measureBoxChildren(*this, true, {roomW, kInf}, kSpacing);
+        w = std::clamp(std::max(content.w, title.w) + padW, minW, std::max(minW, maxW));
+        innerW = std::max(0.f, w - padW);
+        // Heights are measured at the width the children get.
+        if (innerW != roomW) content = detail::measureBoxChildren(*this, true, {innerW, kInf}, kSpacing);
+        h = std::min(title.h + content.h + padH, maxH);
+    }
+    // A placed card keeps its corner; afterLayout() moves it inside when the bounds' size changed.
+    card_ = pos_ ? Rect{pos_->x, pos_->y, w, h} : Rect{(b.w - w) * 0.5f, (b.h - h) * 0.5f, w, h};
+    if (pos_ && (b.w != placedIn_.w || b.h != placedIn_.h)) requestAfterLayout();
     titleH_ = title.h;
     const Rect card = cardRect();
     detail::arrangeBoxChildren(*this, true,
@@ -292,6 +522,17 @@ void Dialog::paint(Painter& p) {
     if (c.skin) p.nineSlice(c.skin->texture, card, c.skin->slice, c.skin->textureSize, c.skin->region);
     else if (c.background.a > 0) p.fillRoundedRect(card, c.radius, c.background);
     if (c.borderWidth > 0 && c.border.a > 0) p.strokeRoundedRect(card, c.radius, c.borderWidth, c.border);
+    if (resizable_) {
+        // The grip: three diagonal lines in the bottom-right corner.
+        const Style& g = partStyle(2);
+        if (g.foreground.a > 0) {
+            const float right = card.x + card.w - 3, bottom = card.y + card.h - 3;
+            for (const float len : {3.f, 6.f, 9.f}) {
+                const Vec2 line[] = {{right - len, bottom}, {right, bottom - len}};
+                p.strokePolyline(line, 1.f, g.foreground);
+            }
+        }
+    }
 
     Context* ctx = context();
     const Style& t = partStyle(1);

@@ -77,8 +77,9 @@ struct TabInfo {
 // Context::appleModifiers()) emits closeRequested for a closable current tab; the Menu key opens
 // the bar's context menu (Widget::setContextMenu) at the current tab (showContextMenuAt).
 //
-// Tooltips: the bar's tooltip follows the hovered tab's TabInfo::tooltip (else the one set with
-// setTooltip). As for any widget, a changed text shows from the next hover change of the window.
+// Tooltips: the bar answers tooltipAt per tab, so the tooltip follows the hovered tab's
+// TabInfo::tooltip (below that tab, centred) as the pointer moves along the bar, with no hover
+// change; over a tab without one, or off the tabs, the bar's own tooltip() (setTooltip) applies.
 class TabBar : public Widget {
 public:
     static constexpr float kMinTabWidth = 64, kMaxTabWidth = 240, kDragOutDistance = 12;
@@ -126,7 +127,13 @@ public:
     Menu* overflowMenu() const { return menu_; }
 
     // Widget::setTooltip, returning this type for fluent chains.
-    TabBar& setTooltip(std::string text);
+    TabBar& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    // The hovered tab's TabInfo::tooltip, anchored at tabRect() (nullopt off the tabs and for a
+    // tab without one).
+    std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const override;
 
     // The user selected a tab (pointer, keys, the overflow menu).
     Signal<std::optional<std::size_t>> currentChanged;
@@ -237,7 +244,6 @@ private:
     // dragStarting, then startDrag when the data holds a format. True when a drag started or the
     // bar went away.
     bool tryDragOut(const PointerEvent& p);
-    void syncTooltip();
 
     std::vector<Tab> tabs_;
     std::vector<float> ws_, xs_;  // per tab: width and x offset from bounds().x (before scroll)
@@ -253,7 +259,6 @@ private:
     bool dragOut_ = false;
     std::optional<std::size_t> hoverTab_;
     bool hoverClose_ = false, hoverOverflow_ = false;
-    std::string userTooltip_;
     Menu* menu_ = nullptr;
     ScopedConnection menuGone_, menuFill_;
     Context* timerCtx_ = nullptr;

@@ -7,6 +7,8 @@ if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   return()
 endif()
 
+# Every Layer 1 widget and one of each Layer 2d-1 editing widget, styled by hot-reloaded
+# .wbtheme files.
 add_executable(widgetbox_theme_switcher theme_switcher/main.cpp)
 target_link_libraries(widgetbox_theme_switcher PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_theme_switcher)
@@ -17,7 +19,10 @@ target_compile_definitions(widgetbox_theme_switcher PRIVATE
 # The Layer 2a editor chrome (menu bar, context menu, toolbar with its overflow menu, dialog,
 # toasts, undo) around a Layer 2c-1 DockSpace of Unity's default panels (tabs, splits, drag to
 # dock, floating frames, maximise, a Window menu, saved and restored layouts), at the editor
-# density.
+# density. Layer 2d-1: the Inspector's Transform form (number fields scrubbed by dragging them or
+# a label, a colour button, a combo box, a password field, an indeterminate checkbox) and
+# File > Open... and Save As... through WidgetBox's file dialog (the smoke run browses an
+# in-memory file system, never the user's folders).
 add_executable(widgetbox_editor_shell editor_shell/main.cpp)
 target_link_libraries(widgetbox_editor_shell PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_editor_shell)

@@ -122,13 +122,21 @@ Popup& Popup::setMatchAnchorWidth(bool m) {
     return *this;
 }
 
-Popup& Popup::open(Widget& anchor, Placement p) { return openWith(anchor, p, std::nullopt); }
+Popup& Popup::open(Widget& anchor, Placement p) { return openWith(anchor, p, std::nullopt, std::nullopt); }
 
 Popup& Popup::openAt(Widget& anchor, Vec2 windowPoint) {
-    return openWith(anchor, placement_, windowPoint);
+    return openWith(anchor, placement_, windowPoint, std::nullopt);
 }
 
-Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point) {
+Popup& Popup::openNear(Widget& anchor, Rect windowRect, Placement p) {
+    // Non-finite coordinates mean 0, and so do negative or non-finite sizes.
+    auto fin = [](float v) { return std::isfinite(v) ? v : 0.f; };
+    const Rect r{fin(windowRect.x), fin(windowRect.y), std::max(0.f, fin(windowRect.w)),
+                 std::max(0.f, fin(windowRect.h))};
+    return openWith(anchor, p, std::nullopt, r);
+}
+
+Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, std::optional<Rect> rect) {
     Window* win = window();
     // During teardown (destroyed handlers) the popup stays closed, and nothing here may throw.
     if (win && (win->refusesPopup(anchor) || win->refusesPopup(*this))) return *this;
@@ -155,6 +163,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point) {
     }
     placement_ = p;
     point_ = point;
+    nearRect_ = rect;
     open_ = true;
     // Opening again cancels an auto-close queued since the last layout (a hidden owner's).
     std::erase(win->autoClose_, this);
@@ -266,7 +275,7 @@ void Popup::place(Rect area) {
         placeAtPoint(area);
         return;
     }
-    const Rect a = anchor_->bounds();
+    const Rect a = nearRect_ ? *nearRect_ : anchor_->bounds();
     std::optional<float> fixedWidth;
     if (matchAnchorWidth_) fixedWidth = a.w;
     Size size = detail::preferredSize(*this, {area.w, area.h}, fixedWidth);
@@ -338,8 +347,58 @@ void Window::hideTooltip() {
 
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
     hideTooltip();
-    if (!hovered || k.type == PointerType::Touch || tearingDown_ || !tooltipTextFor(hovered)) return;
-    tooltipSource_ = hovered;
+    tooltipSpot_.reset();
+    if (!hovered || k.type == PointerType::Touch || tearingDown_) return;
+    const Vec2 p = hoverPos_ && hoverPos_->key == k ? hoverPos_->pos : hovered->bounds().center();
+    std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
+    if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
+    tooltipSpot_ = std::move(*spot);
+    startTooltip(*hovered);
+}
+
+void Window::hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p) {
+    if (!hovered || hover_ != hovered || k.type == PointerType::Touch || tearingDown_) return;
+    std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
+    if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
+    if (*spot == tooltipSpot_) return;
+    hideTooltip();
+    tooltipSpot_ = std::move(*spot);
+    startTooltip(*hovered);
+}
+
+std::optional<std::optional<TooltipSpot>> Window::askTooltipSpot(Widget& hovered, Vec2 p) {
+    std::optional<TooltipSpot> spot;
+    {
+        // tooltipAt must not change the tree, but a removal it requests waits for the guard
+        // (every caller is inside one already, so nothing is destroyed here), so the walk never
+        // reads a freed widget.
+        Context::DispatchGuard guard(*ctx_);
+        spot = tooltipSpotFor(hovered, p);
+        // Still hovered and staying: only then may the answer start a tooltip for it.
+        if (tearingDown_ || hover_ != &hovered || ctx_->removalPending(hovered)) return std::nullopt;
+    }
+    if (tearingDown_ || hover_ != &hovered) return std::nullopt;  // an outermost guard flushed
+    return spot;
+}
+
+std::optional<TooltipSpot> Window::tooltipSpotFor(const Widget& hovered, Vec2 p) {
+    for (const Widget* w = &hovered; w; w = w->parent_) {
+        std::optional<TooltipSpot> spot;
+        try {
+            spot = w->tooltipAt(p);
+        } catch (...) {
+            continue;  // documented as never throwing: a throw counts as no answer
+        }
+        if (!spot) continue;
+        if (spot->text.empty()) return TooltipSpot{};  // "no tooltip here": one value, any anchor
+        return spot;
+    }
+    return std::nullopt;
+}
+
+void Window::startTooltip(Widget& hovered) {
+    if (tooltipSpot_ ? tooltipSpot_->text.empty() : !tooltipTextFor(&hovered)) return;
+    tooltipSource_ = &hovered;
     // Cancelled by every hide and by teardown, so `this` is alive whenever it fires.
     tooltipTimer_ = ctx_->addTimer(kTooltipDelay, [this] {
         tooltipTimer_ = TimerId::Invalid;
@@ -352,12 +411,14 @@ void Window::showTooltip() {
     if (!src || hover_ != src || tearingDown_) return;
     // Not while the hovering pointer is pressed.
     if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
-    const std::string* text = tooltipTextFor(src);
-    if (!text) return;
+    const std::string* text = tooltipSpot_ ? &tooltipSpot_->text : tooltipTextFor(src);
+    if (!text || text->empty()) return;
     if (!tooltip_) tooltip_ = &overlayPtr_->add<detail::TooltipPopup>();
     auto& tip = static_cast<detail::TooltipPopup&>(*tooltip_);  // tooltip_ only ever holds one
     tip.setText(*text);
-    tip.open(*src, Placement::Below);
+    // A spot opens below its rect; the tooltip() chain below the hovered widget (following it).
+    if (tooltipSpot_) tip.openNear(*src, tooltipSpot_->anchor, Placement::Below);
+    else tip.open(*src, Placement::Below);
 }
 
 // Window's popup bookkeeping.

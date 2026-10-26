@@ -33,6 +33,7 @@ add_library(widgetbox_sdl3 STATIC
   ${_wb_app_text}
   draw_plan.cpp
   events.cpp
+  file_system.cpp
   gpu_core.cpp
   platform.cpp
   renderer.cpp

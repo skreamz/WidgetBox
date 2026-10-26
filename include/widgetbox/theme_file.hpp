@@ -16,6 +16,7 @@
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/image.hpp"
+#include "widgetbox/path.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 
@@ -66,12 +67,17 @@ struct ThemeParseOptions {
     // Confines the files a theme names. When set, an @import, image() or @font path that,
     // joined and normalised (joinThemePath), is not inside this directory is the Error
     // "'<path>' is outside the theme root '<root>'" and is neither read nor resolved. The test
-    // is lexical, on normalised paths: give the root in the same form as the theme's path
-    // (both relative to one directory, or both absolute); "" is the current directory, so it
-    // refuses absolute paths and paths that start with "..". Symbolic links are not resolved.
-    // Unset (the default): a theme can read every file the process can, and diagnostics may
-    // quote a little of a file that is not a theme.
+    // is isPathWithin(root, path, pathStyle) (path.hpp): lexical, on normalised paths, so give
+    // the root in the same form as the theme's path (both relative to one directory, or both
+    // absolute); "" is the current directory, so it refuses absolute paths and paths that start
+    // with "..". Under Windows rules names compare case-insensitively, trailing dots and spaces
+    // are ignored, and device names, streams and 8.3 short names past the root are refused.
+    // Symbolic links are not resolved. Unset (the default): a theme can read every file the
+    // process can, and diagnostics may quote a little of a file that is not a theme.
     std::optional<std::string> root{};
+    // The path rules the root check applies (path.hpp). Under Posix rules a drive "C:" is an
+    // ordinary name and '\\' an ordinary character, so "C:/themes" is a relative root there.
+    PathStyle pathStyle = nativePathStyle();
 };
 
 struct ThemeParseResult {
@@ -122,7 +128,8 @@ struct ThemeFileOptions {
     // is discarded (cap the read itself to bound its memory, as App::loadTheme's does).
     std::size_t maxFileBytes = kDefaultMaxFileBytes;
     // Confines the files the theme names (imports, images, fonts) to this directory; see
-    // ThemeParseOptions::root. The theme file's own path is the caller's and is not checked.
+    // ThemeParseOptions::root, checked under nativePathStyle() rules. The theme file's own path
+    // is the caller's and is not checked.
     // Unset (the default): a theme file can read any file the process can.
     std::optional<std::string> root{};
     // Replaces decoding for theme images: gets the joined path. Empty means decodeImage over

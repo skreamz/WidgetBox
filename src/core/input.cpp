@@ -562,7 +562,10 @@ void Window::routePointer(const PointerEvent& in) {
         }
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if (!touch && mayHover(key)) {
+            const bool sameHover = target && hover_ == target;
             setHover(target, key);
+            // Over the same widget, a per-position tooltip (Widget::tooltipAt) may change.
+            if (sameHover) hoverMovedForTooltip(target, key, e.pos);
             // The mouse came from another window that set the cursor (one mouse per Context),
             // over a hover that did not change: this window's cursor applies again.
             if (ctx_->cursorWindow_ != this && !cursorCapturer()) applyCursor();

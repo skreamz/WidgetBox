@@ -79,6 +79,19 @@ namespace wb {
 // the theme's primary at alpha 0x66), and the placeholder, while the text is empty, is drawn in
 // the foreground of the part "placeholder" (built-in: textMuted). It accepts text input while
 // enabled and shows the IBeam cursor.
+//
+// Password mode (setPassword(true)): the field shows one U+2022 (a bullet) per caret stop of the
+// text, the preedit included, and the caret stops, scrolling and hit-testing use that masked
+// string. Shortcut+C and Shortcut+X are consumed and copy (and cut) nothing; the double-click
+// word selection selects all, and the shortcut's word movement and word deletion go to the
+// ends, so nothing reveals where the words are. Undo is kept. text() and selectedText() still
+// return the real text. A platform "secure input" hint (no IME, a password keyboard) is not
+// sent (Layer 4).
+//
+// Subclasses: reservedInsets() keeps room inside the padding (a prefix, an arrow) that the
+// field leaves alone: the text box (caret, selection, scrolling, the text-input area and
+// hit-testing) is the content box inset by it, and measure() adds its left and right. A subclass
+// that handles keys before the field asks composing() first, so it leaves them to the input method.
 class TextField : public Widget {
 public:
     static constexpr float kMinContentWidth = 160;
@@ -127,6 +140,10 @@ public:
     // The content box and the caret's x in it (after the horizontal scroll; inside the preedit
     // while composing).
     std::optional<TextInputArea> textInputArea() const override;
+    // Turns password mode on or off (default off). Emits nothing; the text is kept.
+    TextField& setPassword(bool on);
+    bool password() const { return password_; }
+
     // Widget::setTooltip, returning this type for fluent chains.
     TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "TextField"; }
@@ -142,6 +159,14 @@ protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
     std::span<const std::string_view> styleParts() const override;
+    // Room kept inside the padding for a subclass's own drawing (default none): the text box is
+    // bounds() inset by the padding, then by this. It must be cheap, run no user code and not
+    // throw (measure, arrange, paint and hit-testing ask it).
+    virtual Insets reservedInsets() const { return {}; }
+    // The text box: bounds() inset by the padding and reservedInsets().
+    Rect contentBox() const;
+    // Whether an IME composition is in progress (the keys then belong to the input method).
+    bool composing() const { return !preedit_.empty(); }
 
 private:
     struct Snapshot {
@@ -154,8 +179,15 @@ private:
     const std::vector<CaretStop>& stops() const;
     // The text as shown: text_, with the selection replaced by the preedit while composing.
     std::string displayText() const;
-    // Caret stops for displayText() (stops() while not composing).
+    // Caret stops for displayText() (stops() while not composing). In password mode their x are
+    // those of the masked string (one bullet per stop).
     const std::vector<CaretStop>& displayStops() const;
+    // Fills stops for `shown` (the real string) from the provider, falling back to code points
+    // when the provider breaks the contract; in password mode, replaces their x with the
+    // masked string's.
+    void computeStops(std::vector<CaretStop>& out, std::string_view shown) const;
+    // The string painted for displayText(): itself, or one bullet per stop in password mode.
+    std::string paintedText() const;
     // The caret's x in displayText() (inside the preedit while composing).
     float caretDisplayX() const;
     // Clears the preedit (a no-op without one).
@@ -175,7 +207,6 @@ private:
     void selectWordAt(std::size_t byte);
     float scale() const;
     float lineHeight() const;
-    Rect contentBox() const { return bounds().inset(style().padding); }
 
     // Moves the caret (keeping the anchor when extending), ends the typing run and restarts the
     // blink.
@@ -197,6 +228,7 @@ private:
 
     std::string text_;
     std::string placeholder_;
+    bool password_ = false;
     std::size_t caret_ = 0, anchor_ = 0;
     float scrollX_ = 0;
 
@@ -208,6 +240,7 @@ private:
         std::uint64_t textRevision = 0;
         std::string family;
         float size = 0, scale = 0;
+        bool password = false;
         bool valid = false;
         std::vector<CaretStop> stops;
     };
@@ -222,6 +255,7 @@ private:
         const FontProvider* provider = nullptr;
         std::string text, family;
         float size = 0, scale = 0;
+        bool password = false;
         bool valid = false;
         std::vector<CaretStop> stops;
     };

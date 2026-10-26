@@ -67,6 +67,18 @@ void addRules(Theme& t) {
         t.rule({type, "", Checked | Disabled, "indicator"}, {.background = p.border,
                                                             .foreground = p.textMuted,
                                                             .border = p.border});
+        // An indeterminate Checkbox's box: the primary fill with an onPrimary dash.
+        if (type[0] == 'C') {
+            t.rule({type, "", 0, "mixed"}, {.background = p.primary,
+                                           .foreground = p.onPrimary,
+                                           .border = p.primary,
+                                           .borderWidth = 1.f,
+                                           .radius = k.radiusSm});
+            // Disabled, it drops the primary fill as a checked box does.
+            t.rule({type, "", Disabled, "mixed"}, {.background = p.border,
+                                                  .foreground = p.textMuted,
+                                                  .border = p.border});
+        }
     }
     // Tracks use the border colour: surfaceRaised is white in the light theme, so a track on a
     // Panel (surface, also white) would not show.
@@ -89,21 +101,37 @@ void addRules(Theme& t) {
     // Inset, so a ScrollArea filling the window still shows its focus ring.
     t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
-    // Hover is inserted before focus, so a hovered focused field shows the focus border.
-    t.rule({"TextField"}, {.background = p.background,
-                           .foreground = p.text,
-                           .border = p.border,
-                           .borderWidth = 1.f,
-                           .radius = k.radiusSm,
-                           .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
-                           .transitionSeconds = k.transitionSeconds});
-    t.rule({"TextField", "", Hovered}, {.border = p.textMuted});
-    t.rule({"TextField", "", Focused}, {.border = p.primary});
-    t.rule({"TextField", "", Disabled}, {.foreground = p.textMuted});
+    // A Label that scrubs a NumberField: the primary colour while it is dragged.
+    t.rule({"DragLabel"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
+    t.rule({"DragLabel", "", Pressed}, {.foreground = p.primary});
+    // A file dialog's status line (a listing error, a folder that cannot be made).
+    t.rule({"Label", "file-error"}, {.foreground = p.danger});
+    Color highlight = p.primary;
+    highlight.a = 0x33;
     Color selection = p.primary;
     selection.a = 0x66;
-    t.rule({"TextField", "", 0, "selection"}, {.background = selection});
-    t.rule({"TextField", "", 0, "placeholder"}, {.foreground = p.textMuted});
+    // The text fields: a subclass with its own typeName repeats TextField's rules.
+    for (const char* type : {"TextField", "NumberField", "ComboBox"}) {
+        // Hover is inserted before focus, so a hovered focused field shows the focus border.
+        t.rule({type}, {.background = p.background,
+                        .foreground = p.text,
+                        .border = p.border,
+                        .borderWidth = 1.f,
+                        .radius = k.radiusSm,
+                        .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
+                        .transitionSeconds = k.transitionSeconds});
+        t.rule({type, "", Hovered}, {.border = p.textMuted});
+        t.rule({type, "", Focused}, {.border = p.primary});
+        t.rule({type, "", Disabled}, {.foreground = p.textMuted});
+        t.rule({type, "", 0, "selection"}, {.background = selection});
+        t.rule({type, "", 0, "placeholder"}, {.foreground = p.textMuted});
+    }
+    // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
+    t.rule({"NumberField", "", 0, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
+    t.rule({"NumberField", "", 0, "fill"}, {.background = highlight});
+    // ComboBox's arrow, and its list on the popup's card (the popup draws the background).
+    t.rule({"ComboBox", "", 0, "arrow"}, {.foreground = p.textMuted});
+    t.rule({"ComboList"}, {.background = Color{0, 0, 0, 0}});
     // Button's base look, with room on the right for the arrow.
     t.rule({"Dropdown"}, {.background = p.surfaceRaised,
                           .foreground = p.text,
@@ -118,8 +146,6 @@ void addRules(Theme& t) {
     t.rule({"Dropdown", "", Disabled}, {.foreground = p.textMuted});
     t.rule({"Dropdown", "", 0, "arrow"}, {.foreground = p.textMuted});
     t.rule({"Dropdown", "", 0, "placeholder"}, {.foreground = p.textMuted});
-    Color highlight = p.primary;
-    highlight.a = 0x33;
     t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
                               .radius = k.radiusSm,
                               .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY},
@@ -199,7 +225,7 @@ void addRules(Theme& t) {
     t.rule({"Splitter", "", Hovered, "handle"}, {.background = handleHover});
     t.rule({"Splitter", "", Pressed, "handle"}, {.background = p.primary});
     t.rule({"Splitter", "", Focused, "handle"}, {.background = handleHover});
-    // Dialogs: the scrim over the window, a raised card and its title.
+    // Dialogs: the scrim over the window, a raised card, its title and a resizable card's grip.
     t.rule({"Dialog"}, {.background = p.scrim});
     t.rule({"Dialog", "", 0, "card"}, {.background = p.surface,
                                       .border = p.border,
@@ -208,6 +234,7 @@ void addRules(Theme& t) {
                                       .padding = Insets::all(k.panelPad),
                                       .shadow = k.elevation2});
     t.rule({"Dialog", "", 0, "title"}, {.foreground = p.text, .padding = Insets{0, 0, 0, 8}, .fontSize = 16.f});
+    t.rule({"Dialog", "", 0, "grip"}, {.foreground = p.textMuted});  // a resizable card's corner grip
     // Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
     // while the toast itself is hovered: anywhere over it except its action button).
     t.rule({"Toast"}, {.background = p.surfaceRaised,
@@ -320,6 +347,39 @@ void addRules(Theme& t) {
     t.rule({"DockDropOverlay", "", 0, "markerHot"},
            {.background = p.primary, .foreground = p.onPrimary, .border = p.primary, .borderWidth = 1.f,
             .radius = k.radiusSm});
+    // Colours (2d-1): the picker's previews and the checkerboard under translucent colours (its
+    // light and dark 6-unit squares are the checker part's background and foreground).
+    t.rule({"ColorPicker", "", 0, "preview"}, {.border = p.border, .borderWidth = 1.f, .radius = k.radiusSm});
+    t.rule({"ColorPicker", "", 0, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
+    // The saturation-value area and its 12-unit ring.
+    t.rule({"ColorArea"}, {.border = p.border,
+                           .borderWidth = 1.f,
+                           .radius = k.radiusSm,
+                           .focusRing = FocusRing{p.focusRing, 2.f, 0.f}});
+    t.rule({"ColorArea", "", 0, "marker"},
+           {.border = kWhite, .borderWidth = 2.f, .radius = 6.f, .shadow = k.elevation1});
+    // The hue and alpha strips.
+    t.rule({"ColorStrip"}, {.border = p.border,
+                            .borderWidth = 1.f,
+                            .radius = k.radiusSm,
+                            .focusRing = FocusRing{p.focusRing, 2.f, 0.f}});
+    t.rule({"ColorStrip", "", 0, "thumb"},
+           {.background = kWhite, .border = p.border, .borderWidth = 1.f, .radius = 2.f, .shadow = k.elevation1});
+    t.rule({"ColorStrip", "", 0, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
+    // A swatch button: Button's look with a small padding around the swatch.
+    t.rule({"ColorButton"}, {.background = p.surfaceRaised,
+                             .foreground = p.text,
+                             .border = p.border,
+                             .borderWidth = 1.f,
+                             .radius = k.radiusSm,
+                             .padding = Insets::all(3),
+                             .shadow = k.elevation1,
+                             .transitionSeconds = k.transitionSeconds});
+    t.rule({"ColorButton", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"ColorButton", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"ColorButton", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
+    t.rule({"ColorButton", "", 0, "swatch"}, {.border = p.border, .borderWidth = 1.f, .radius = k.radiusSm});
+    t.rule({"ColorButton", "", 0, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
 }
 
 }  // namespace

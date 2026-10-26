@@ -109,6 +109,14 @@ struct TextInputArea {
     float cursorX;
 };
 
+// A per-position tooltip (Widget::tooltipAt): the text, and the rect (window layout units) the
+// tooltip opens below, centred. An empty text means "no tooltip here".
+struct TooltipSpot {
+    std::string text;
+    Rect anchor;
+    friend bool operator==(const TooltipSpot&, const TooltipSpot&) = default;
+};
+
 class Widget {
 public:
     Widget() = default;
@@ -215,6 +223,18 @@ public:
     // with a one-line forwarding overload.
     Widget& setTooltip(std::string text);
     const std::string& tooltip() const { return tooltip_; }
+    // A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
+    // On every mouse or pen hover change, and on every Move over the same hovered widget, the
+    // window asks the hovered widget and then its ancestors, innermost first, with the pointer's
+    // window point: the first answer wins, and an answer with an empty text means "no tooltip
+    // here" (the walk ends). With no answer, the tooltip() chain applies, anchored at the hovered
+    // widget, as above. An answer that differs from the pending or shown one (text or anchor)
+    // hides the tooltip and restarts the Window::kTooltipDelay timer; the same answer changes
+    // nothing (a tooltip hidden by a key-down or press stays hidden). The tooltip opens below the
+    // spot's anchor, centred (Popup::openNear, the hovered widget as anchor). Default: nullopt.
+    // It runs during pointer routing: it must not change the widget tree and must not throw (a
+    // throw counts as no answer).
+    virtual std::optional<TooltipSpot> tooltipAt(Vec2 /*windowPoint*/) const { return std::nullopt; }
 
     // The Menu shown for a context click on this widget or a descendant (null: none, and clears).
     // A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "number_detail.hpp"
+#include "widgetbox/path.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -68,7 +69,6 @@ std::string clip(std::string_view s) {
 }
 
 std::string normalisePath(std::string_view p);
-bool insideRoot(std::string_view root, std::string_view path);
 
 // The offset of the first byte that does not start a valid UTF-8 sequence; npos when s is valid.
 std::size_t invalidUtf8At(std::string_view s) {
@@ -500,7 +500,7 @@ struct State {
 
     // The Error for a joined path outside options.root; nullopt when it may be read.
     std::optional<std::string> outsideRoot(const std::string& full) const {
-        if (!options.root || insideRoot(*options.root, full)) return std::nullopt;
+        if (!options.root || isPathWithin(*options.root, full, options.pathStyle)) return std::nullopt;
         return "'" + full + "' is outside the theme root '" + *options.root + "'";
     }
 };
@@ -1347,48 +1347,6 @@ std::string normalisePath(std::string_view p) {
         out += kept[k].name;
     }
     return out.empty() ? std::string(".") : out;
-}
-
-// Whether the normalised `path` lies inside the directory `root` (also normalised): the same
-// root prefix (drive letters in any case, any separator) and root's segments as a prefix of
-// path's, with no ".." after them.
-bool insideRoot(std::string_view root, std::string_view path) {
-    struct Split {
-        std::string drive;
-        bool anchored = false;
-        std::vector<std::string> segments;
-    };
-    const auto split = [](std::string_view raw) {
-        const std::string p = normalisePath(raw);
-        Split out;
-        std::size_t i = 0;
-        if (p.size() >= 2 && isAlpha(p[0]) && p[1] == ':') {
-            out.drive = {static_cast<char>(p[0] | 0x20), ':'};
-            i = 2;
-        }
-        while (i < p.size() && isSeparator(p[i])) {
-            out.anchored = true;
-            ++i;
-        }
-        while (i < p.size()) {
-            std::size_t end = i;
-            while (end < p.size() && !isSeparator(p[end])) ++end;
-            const std::string_view name = std::string_view(p).substr(i, end - i);
-            if (!name.empty() && name != ".") out.segments.emplace_back(name);
-            i = end + 1;
-        }
-        return out;
-    };
-    const Split r = split(root), q = split(path);
-    if (r.drive != q.drive || r.anchored != q.anchored || q.segments.size() < r.segments.size()) return false;
-    for (std::size_t k = 0; k < q.segments.size(); ++k) {
-        if (k < r.segments.size()) {
-            if (q.segments[k] != r.segments[k]) return false;
-        } else if (q.segments[k] == "..") {
-            return false;
-        }
-    }
-    return true;
 }
 
 }  // namespace

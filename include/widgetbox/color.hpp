@@ -24,4 +24,16 @@ struct Color {
 // Also declared at namespace scope so it can be called qualified, as wb::lerp(a, b, t).
 Color lerp(Color a, Color b, float t);
 
+// A colour in sRGB-encoded floats with straight alpha, as a colour picker holds it: components
+// are >= 0, and above 1 only for HDR colours (ColorPicker::setHdr); alpha is in [0, 1].
+struct ColorF {
+    float r = 0, g = 0, b = 0, a = 1;
+
+    // Each channel divided by 255.
+    static ColorF from(Color c);
+    // Each channel clamped to [0, 1] and rounded to the nearest of 0..255 (NaN gives 0).
+    Color toColor() const;
+    friend bool operator==(const ColorF&, const ColorF&) = default;
+};
+
 }  // namespace wb

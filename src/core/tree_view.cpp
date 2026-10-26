@@ -53,7 +53,56 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
     return *this;
 }
 
+void TreeView::requestPrune() {
+    if (!model_) return;
+    pruneDue_ = true;
+    if (window()) requestAfterLayout();  // idempotent: asked again even when already due
+}
+
+void TreeView::windowChanged(Window* old) {
+    ItemView::windowChanged(old);
+    if (pruneDue_ && window()) requestAfterLayout();  // a removal that arrived without a window
+}
+
+void TreeView::afterLayout() {
+    ItemView::afterLayout();
+    if (!pruneDue_ || !window() || removalPendingFor(*this)) return;
+    pruneDue_ = false;
+    prune();
+}
+
+void TreeView::prune() {
+    if (!model_) return;
+    const Scope scope(*this);
+    const Watch w{window(), model_.get()};
+    const TreeModel& m = *model_;
+    if (m.hasItem(kRootItem) != std::optional<bool>(true)) return;  // the model cannot tell
+    std::vector<ItemKey> gone;
+    for (const ItemKey k : expanded_)
+        if (m.hasItem(k) == std::optional<bool>(false)) gone.push_back(k);
+    for (const ItemKey k : gone) expanded_.erase(k);
+    if (!gone.empty()) changed();
+    std::vector<ItemKey> missing;
+    ItemSelection sel = selection();
+    for (const auto& r : selection().ranges())
+        for (ItemKey k = r.first;; ++k) {
+            if (m.hasItem(k) == std::optional<bool>(false)) {
+                sel.remove(k, k);
+                missing.push_back(k);
+            }
+            if (k == r.last) break;
+        }
+    for (const ItemKey k : draggedKeys())
+        if (m.hasItem(k) == std::optional<bool>(false)) missing.push_back(k);
+    dragKeysRemoved(missing);
+    if (!missing.empty() && sel != selection()) {
+        setSelection(std::move(sel));  // selectionChanged once (user code)
+        if (lost(w)) return;
+    }
+}
+
 void TreeView::onReset() {
+    requestPrune();
     const Scope scope(*this);
     rebuild(true);
 }
@@ -137,6 +186,7 @@ void TreeView::onInserted(ItemKey parent, std::size_t first, std::size_t n) {
 
 void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
     if (n == 0) return;
+    requestPrune();
     const Scope scope(*this);
     if (announced_ != parent) changed();
     if (inserting_.contains(parent)) return;  // read again whole by the inserter

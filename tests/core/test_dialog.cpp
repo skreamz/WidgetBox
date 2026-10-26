@@ -1,12 +1,15 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "test_support.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -14,6 +17,7 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -1228,4 +1232,356 @@ TEST_CASE("an aborted cross-window moveTo hides the rejected dialog") {
         CHECK(d.visible());
         CHECK(f.win.modal() == &d);
     }
+}
+
+// --- Movable and resizable dialogs ---------------------------------------------------------------
+
+namespace {
+
+using Cursor = wb::PlatformBackend::Cursor;
+
+void pointer(wb::Context& c, wb::Window& w, PointerAction a, wb::Vec2 p, PointerType t = PointerType::Mouse,
+             std::uint64_t id = 0) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, t, p, 0, id});
+    c.update(0);
+}
+
+// An 800 x 600 window: a TextField at the top left under the scrim, and an open, movable,
+// resizable dialog holding a 300 x 200 Panel (stretching, so it follows the card's height).
+struct MoveFixture {
+    wb::test::FakePlatform plat;
+    wb::Context ctx;
+    wb::Window& win;
+    wb::TextField& field;
+    wb::Dialog& d;
+    wb::Panel& panel;
+    std::vector<int> results;
+
+    explicit MoveFixture(bool movable = true, bool resizable = true)
+        : win(ctx.createWindow({.size = {800, 600}})),
+          field(win.root().add<wb::Column>().add<wb::TextField>()),
+          d(win.overlay().add<wb::Dialog>("Title")),
+          panel(d.add<wb::Panel>()) {
+        ctx.setPlatform(&plat);
+        ctx.setAppleModifiers(false);
+        field.layout().crossAlign = wb::Align::Start;
+        panel.layout().preferred = wb::Size{300, 200};
+        panel.layout().stretch = 1;
+        d.setMovable(movable).setResizable(resizable);
+        d.onFinished([this](int r) { results.push_back(r); });
+        d.open();
+        ctx.update(0);
+    }
+    ~MoveFixture() { ctx.setPlatform(nullptr); }
+    // The middle of the title band (from the card's top to the content below the title).
+    wb::Vec2 titleAt() const {
+        const wb::Rect c = d.cardRect();
+        return {c.x + c.w * 0.5f, (c.y + panel.bounds().y) * 0.5f};
+    }
+    wb::Vec2 cornerAt() const {
+        const wb::Rect c = d.cardRect();
+        return {c.x + c.w - 2, c.y + c.h - 2};
+    }
+};
+
+bool sameRect(wb::Rect a, wb::Rect b) {
+    return a.x == doctest::Approx(b.x) && a.y == doctest::Approx(b.y) && a.w == doctest::Approx(b.w) &&
+           a.h == doctest::Approx(b.h);
+}
+
+}  // namespace
+
+TEST_CASE("dragging a movable dialog's title moves the card") {
+    MoveFixture f;
+    const wb::Rect start = f.d.cardRect();
+    const wb::Vec2 at = f.titleAt();
+    move(f.ctx, f.win, at);
+    CHECK(f.plat.cursor == Cursor::Move);
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 100, at.y + 50});
+    CHECK(f.plat.cursor == Cursor::Move);
+    CHECK(sameRect(f.d.cardRect(), {start.x + 100, start.y + 50, start.w, start.h}));
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 100, at.y + 50});
+    CHECK(sameRect(f.d.cardRect(), {start.x + 100, start.y + 50, start.w, start.h}));
+    // The content moved with it.
+    CHECK(f.d.cardRect().contains(f.panel.bounds().center()));
+    CHECK(f.d.isOpen());
+    CHECK(f.results.empty());
+    // Over the content the cursor is the arrow again.
+    move(f.ctx, f.win, f.panel.bounds().center());
+    CHECK(f.plat.cursor == Cursor::Arrow);
+}
+
+TEST_CASE("Escape during a move or resize restores the card and keeps the dialog open") {
+    MoveFixture f;
+    const wb::Rect start = f.d.cardRect();
+    SUBCASE("a move") {
+        const wb::Vec2 at = f.titleAt();
+        pointer(f.ctx, f.win, PointerAction::Down, at);
+        pointer(f.ctx, f.win, PointerAction::Move, {at.x + 100, at.y + 50});
+        CHECK_FALSE(sameRect(f.d.cardRect(), start));
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(sameRect(f.d.cardRect(), start));
+        // The rest of the gesture changes nothing.
+        pointer(f.ctx, f.win, PointerAction::Move, {at.x + 150, at.y + 80});
+        pointer(f.ctx, f.win, PointerAction::Up, {at.x + 150, at.y + 80});
+        CHECK(sameRect(f.d.cardRect(), start));
+    }
+    SUBCASE("a resize") {
+        const wb::Vec2 at = f.cornerAt();
+        pointer(f.ctx, f.win, PointerAction::Down, at);
+        pointer(f.ctx, f.win, PointerAction::Move, {at.x + 60, at.y + 40});
+        CHECK_FALSE(sameRect(f.d.cardRect(), start));
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(sameRect(f.d.cardRect(), start));
+        pointer(f.ctx, f.win, PointerAction::Up, {at.x + 60, at.y + 40});
+        CHECK(sameRect(f.d.cardRect(), start));
+    }
+    CHECK(f.d.isOpen());
+    CHECK(f.results.empty());
+    // With no gesture left, Escape rejects as before.
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK_FALSE(f.d.isOpen());
+    CHECK(f.results == std::vector<int>{wb::Dialog::Rejected});
+}
+
+TEST_CASE("dragging the bottom-right corner resizes the card") {
+    MoveFixture f;
+    const wb::Rect start = f.d.cardRect();
+    const wb::Rect content = f.panel.bounds();
+    const wb::Vec2 at = f.cornerAt();
+    move(f.ctx, f.win, at);
+    CHECK(f.plat.cursor == Cursor::ResizeNWSE);
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 60, at.y + 40});
+    CHECK(f.plat.cursor == Cursor::ResizeNWSE);
+    CHECK(sameRect(f.d.cardRect(), {start.x, start.y, start.w + 60, start.h + 40}));
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 60, at.y + 40});
+    CHECK(sameRect(f.d.cardRect(), {start.x, start.y, start.w + 60, start.h + 40}));
+    // The content is laid out again inside the larger card.
+    CHECK(sameRect(f.panel.bounds(), {content.x, content.y, content.w + 60, content.h + 40}));
+    // The other edges show their own cursors.
+    const wb::Rect c = f.d.cardRect();
+    move(f.ctx, f.win, {c.x + 1, c.y + c.h * 0.5f});
+    CHECK(f.plat.cursor == Cursor::ResizeH);
+    move(f.ctx, f.win, {c.x + c.w * 0.5f, c.y + c.h + 3});
+    CHECK(f.plat.cursor == Cursor::ResizeV);
+    move(f.ctx, f.win, {c.x + c.w - 1, c.y + 1});
+    CHECK(f.plat.cursor == Cursor::ResizeNESW);
+    move(f.ctx, f.win, {c.x - 3, c.y - 3});
+    CHECK(f.plat.cursor == Cursor::ResizeNWSE);
+}
+
+TEST_CASE("a resizable dialog never leaves the window and never shrinks below its minimum") {
+    MoveFixture f;
+    // A title dragged far away keeps kKeepVisible of the title inside on each axis: the card's
+    // right edge, and the bottom of its title band (where the content starts).
+    wb::Vec2 at = f.titleAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x - 1000, at.y - 1000});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x - 1000, at.y - 1000});
+    CHECK(f.d.cardRect().x + f.d.cardRect().w == doctest::Approx(wb::Dialog::kKeepVisible));
+    CHECK(f.panel.bounds().y == doctest::Approx(wb::Dialog::kKeepVisible));
+    // Shrinking stops at the minimum size.
+    f.d.resetPlacement();
+    f.ctx.update(0);
+    at = f.cornerAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x - 1000, at.y - 1000});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x - 1000, at.y - 1000});
+    CHECK(f.d.cardRect().w == doctest::Approx(wb::Dialog::kMinCardSize.w));
+    CHECK(f.d.cardRect().h == doctest::Approx(wb::Dialog::kMinCardSize.h));
+    // Growing stops at the window's edge.
+    at = f.cornerAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 2000, at.y + 2000});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 2000, at.y + 2000});
+    CHECK(f.d.cardRect().x + f.d.cardRect().w <= 800.f);
+    CHECK(f.d.cardRect().y + f.d.cardRect().h <= 600.f);
+    // A card dragged to the bottom right, then a window shrunk to 400 x 300: the card is inside it
+    // after one update.
+    f.d.setCardSize(wb::Size{300, 200});
+    f.ctx.update(0);
+    at = f.titleAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 1000, at.y + 1000});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 1000, at.y + 1000});
+    CHECK(f.d.cardRect().x + f.d.cardRect().w > 800.f);
+    f.win.resize({400, 300});
+    f.ctx.update(0);
+    const wb::Rect c = f.d.cardRect();
+    CHECK(c.x >= 0.f);
+    CHECK(c.y >= 0.f);
+    CHECK(c.x + c.w <= 400.f);
+    CHECK(c.y + c.h <= 300.f);
+    CHECK(f.d.isOpen());
+}
+
+TEST_CASE("a touch drag on the card's edge resizes within the touch zone") {
+    MoveFixture f;
+    const wb::Rect start = f.d.cardRect();
+    const wb::Vec2 at{start.x + start.w + 10, start.y + start.h * 0.5f};  // outside the 6 of a mouse
+    // A mouse there presses the scrim: nothing resizes.
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 50, at.y});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 50, at.y});
+    CHECK(sameRect(f.d.cardRect(), start));
+    // A finger there is within kTouchResizeZone.
+    pointer(f.ctx, f.win, PointerAction::Down, at, PointerType::Touch, 7);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 50, at.y}, PointerType::Touch, 7);
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 50, at.y}, PointerType::Touch, 7);
+    CHECK(sameRect(f.d.cardRect(), {start.x, start.y, start.w + 50, start.h}));
+}
+
+TEST_CASE("the moved card keeps its place across close and open and resetPlacement centres it") {
+    MoveFixture f;
+    const wb::Rect start = f.d.cardRect();
+    const wb::Vec2 at = f.titleAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 100, at.y + 50});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 100, at.y + 50});
+    const wb::Rect moved = f.d.cardRect();
+    CHECK(sameRect(moved, {start.x + 100, start.y + 50, start.w, start.h}));
+    f.d.reject();
+    f.ctx.update(0);
+    f.d.open();
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), moved));
+    f.d.resetPlacement();
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), start));
+    // An explicit size is centred too.
+    f.d.setCardSize(wb::Size{500, 400});
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), {150, 100, 500, 400}));
+    // Clamped to 90 % of the window, as before.
+    f.d.setCardSize(wb::Size{2000, 2000});
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), {40, 30, 720, 540}));
+    f.d.setCardSize(std::nullopt);
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), start));
+}
+
+TEST_CASE("a dialog that is neither movable nor resizable ignores title drags") {
+    MoveFixture f(false, false);
+    CHECK_FALSE(f.d.movable());
+    CHECK_FALSE(f.d.resizable());
+    const wb::Rect start = f.d.cardRect();
+    wb::Vec2 at = f.titleAt();
+    move(f.ctx, f.win, at);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 100, at.y + 50});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 100, at.y + 50});
+    CHECK(sameRect(f.d.cardRect(), start));
+    at = f.cornerAt();
+    move(f.ctx, f.win, at);
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 60, at.y + 40});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 60, at.y + 40});
+    CHECK(sameRect(f.d.cardRect(), start));
+    CHECK(f.d.isOpen());
+}
+
+TEST_CASE("a dropped capture during a move keeps the card where it was dragged") {
+    MoveFixture f;
+    wb::Dialog& above = f.win.overlay().add<wb::Dialog>("Above");
+    int aboveFinished = 0;
+    above.onFinished([&](int) { ++aboveFinished; });
+    const wb::Rect start = f.d.cardRect();
+    const wb::Vec2 at = f.titleAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 100, at.y + 50});
+    const wb::Rect moved{start.x + 100, start.y + 50, start.w, start.h};
+    CHECK(sameRect(f.d.cardRect(), moved));
+    above.open();  // pushModal drops the move's capture
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), moved));
+    // The rest of the gesture is ignored.
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 300, at.y + 100});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 300, at.y + 100});
+    CHECK(sameRect(f.d.cardRect(), moved));
+    CHECK(f.results.empty());
+    CHECK(f.d.isOpen());
+    above.reject();
+    f.ctx.update(0);
+    CHECK(aboveFinished == 1);
+    CHECK(sameRect(f.d.cardRect(), moved));
+    CHECK(f.results.empty());
+}
+
+TEST_CASE("removing the dialog during a resize drops the capture and restores the cursor") {
+    MoveFixture f;
+    const wb::Vec2 at = f.cornerAt();
+    move(f.ctx, f.win, at);
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 20, at.y + 20});
+    CHECK(f.plat.cursor == Cursor::ResizeNWSE);
+    f.ctx.addTimer(0, [&] { f.d.remove(); });
+    f.ctx.update(0);
+    CHECK(f.results == std::vector<int>{wb::Dialog::Rejected});
+    CHECK(f.win.modal() == nullptr);
+    // The dialog no longer owns the cursor: it is the hovered widget's (none: the arrow).
+    CHECK(f.plat.cursor == Cursor::Arrow);
+    // The rest of the dropped gesture is ignored; after its release the field under the pointer
+    // takes hover and shows its I-beam.
+    pointer(f.ctx, f.win, PointerAction::Move, f.field.bounds().center());
+    pointer(f.ctx, f.win, PointerAction::Up, f.field.bounds().center());
+    move(f.ctx, f.win, f.field.bounds().center() + wb::Vec2{1, 0});
+    CHECK(hovered(f.field));
+    CHECK(f.plat.cursor == Cursor::IBeam);
+    f.ctx.update(0);
+    CHECK(f.results.size() == 1);
+}
+
+TEST_CASE("a window that grows leaves a partly offscreen card where it was") {
+    MoveFixture f;
+    const wb::Vec2 at = f.titleAt();
+    pointer(f.ctx, f.win, PointerAction::Down, at);
+    pointer(f.ctx, f.win, PointerAction::Move, {at.x + 1000, at.y});
+    pointer(f.ctx, f.win, PointerAction::Up, {at.x + 1000, at.y});
+    const wb::Rect placed = f.d.cardRect();
+    CHECK(placed.x + placed.w > 800.f);
+    // Growing on both axes moves nothing.
+    f.win.resize({900, 700});
+    f.ctx.update(0);
+    CHECK(sameRect(f.d.cardRect(), placed));
+    // Shrinking the width brings it inside on that axis only.
+    f.win.resize({700, 700});
+    f.ctx.update(0);
+    const wb::Rect c = f.d.cardRect();
+    CHECK(c.x + c.w == doctest::Approx(700));
+    CHECK(c.y == doctest::Approx(placed.y));
+}
+
+TEST_CASE("a resize zone stays inside a compact card's padding") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {800, 600}});
+    ctx.setTheme(wb::themes::editorDark());  // card padding 6
+    wb::Dialog& d = win.overlay().add<wb::Dialog>("Title");
+    d.add<wb::Panel>().layout().preferred = wb::Size{300, 200};
+    wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    d.onFinished([&](int r) { results.push_back(r); });
+    d.setResizable(true);
+    d.open();
+    ctx.update(0);
+    const wb::Rect card = d.cardRect(), b = ok.bounds();
+    // The button sits in the card's bottom-right corner, 6 in from each edge.
+    REQUIRE(b.x + b.w == doctest::Approx(card.x + card.w - 6));
+    REQUIRE(b.y + b.h == doctest::Approx(card.y + card.h - 6));
+    SUBCASE("a touch on the button's lower edge clicks it") {
+        const wb::Vec2 at{b.x + b.w * 0.5f, b.y + b.h - 2};  // inside the touch zone's 12
+        pointer(ctx, win, PointerAction::Down, at, PointerType::Touch, 3);
+        pointer(ctx, win, PointerAction::Up, at, PointerType::Touch, 3);
+    }
+    SUBCASE("a mouse on the button's bottom-right corner clicks it") {
+        const wb::Vec2 at{b.x + b.w - 2, b.y + b.h - 2};  // inside the 10 of the grip's corner
+        pointer(ctx, win, PointerAction::Down, at);
+        pointer(ctx, win, PointerAction::Up, at);
+    }
+    CHECK(results == std::vector<int>{wb::Dialog::Accepted});
+    CHECK(sameRect(d.cardRect(), card));
 }

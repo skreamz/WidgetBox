@@ -287,6 +287,48 @@ void ViewItem::paintTile(Painter& p) {
     detail::paintText(p, *this, text_, box, s.foreground, opts, Align::Center, clip);
 }
 
+std::optional<TooltipSpot> ViewItem::elidedTextAt(Vec2 p) const {
+    if (content_) return std::nullopt;  // a delegate's content: nothing to tell
+    const Rect b = bounds();
+    if (!cells_.empty()) {
+        for (std::size_t i = 0; i < cells_.size(); ++i) {
+            const Cell& c = cells_[i];
+            const Rect box = cellBox(b, c);
+            if (!box.contains(p)) continue;
+            if (c.widget) return std::nullopt;
+            const Rect in = cellInner(b, c);
+            float w = in.w;
+            if (c.icon) w = std::max(0.f, in.w - ItemView::kIconSize - kIconGap);
+            if (!textElided(i, c.text, w)) return std::nullopt;
+            return TooltipSpot{c.text, box};
+        }
+        return std::nullopt;
+    }
+    float w = 0;
+    if (itemLayout_ == Layout::Tile) {
+        w = std::max(0.f, b.inset(style().padding).w);
+    } else {
+        const Rect box = innerBox(b);
+        w = box.w;
+        if (icon_) w = std::max(0.f, box.w - ItemView::kIconSize - kIconGap);
+    }
+    if (!textElided(npos, text_, w)) return std::nullopt;
+    return TooltipSpot{text_, b};
+}
+
+bool ViewItem::textElided(std::size_t cell, const std::string& text, float width) const {
+    if (text.empty()) return false;
+    const Style& s = style();
+    const std::uint64_t epoch = window() ? window()->layoutEpoch() : 0;
+    if (const ElideMemo* m = elideMemo_ ? &*elideMemo_ : nullptr;
+        m && m->cell == cell && m->width == width && m->fontSize == s.fontSize && m->epoch == epoch &&
+        m->family == s.fontFamily && m->text == text)
+        return m->elided;
+    const bool elided = detail::measureText(*this, text, TextOptions{}).w > width;
+    elideMemo_ = ElideMemo{cell, text, width, s.fontSize, s.fontFamily, epoch, elided};
+    return elided;
+}
+
 // ---- ItemView ----
 
 ItemView::ItemView(std::string_view itemType) : itemType_(itemType) {}
@@ -386,6 +428,17 @@ ViewItem* ItemView::boundAt(std::size_t index) const {
 }
 
 ViewItem* ItemView::itemAt(std::size_t index) const { return boundAt(index); }
+
+std::optional<TooltipSpot> ItemView::tooltipAt(Vec2 p) const {
+    const std::optional<std::size_t> index = indexAt(p);
+    if (!index) return std::nullopt;
+    const ViewItem* item = boundAt(*index);
+    if (!item || !item->visible()) return std::nullopt;
+    std::optional<TooltipSpot> spot = item->elidedTextAt(p);
+    // The part of the row (cell) that shows: the viewport clips it.
+    if (spot) spot->anchor = spot->anchor.intersect(item->visibleBounds());
+    return spot;
+}
 
 bool ItemView::focusWithin(const ViewItem& item) const {
     if (Window* w = window())
@@ -496,7 +549,7 @@ ViewItem& ItemView::createItem() {
     ViewItem& it = add<ViewItem>(ViewItem::Passkey{}, itemType_);
     it.view_ = this;
     pool_.push_back(&it);
-    if (!focusWithin_) it.setTag(std::string(kInactive));
+    if (!rowsActive()) it.setTag(std::string(kInactive));
     if (delegate_.create) {
         Widget& c = delegate_.create(it);  // user code
         if (c.parent() != &it)
@@ -1150,7 +1203,8 @@ void ItemView::focusWithinChanged(bool inside) {
     ScrollArea::focusWithinChanged(inside);
     focusWithin_ = inside;
     try {
-        for (ViewItem* it : pool_) it->setTag(inside ? std::string() : std::string(kInactive));
+        const bool active = rowsActive();
+        for (ViewItem* it : pool_) it->setTag(active ? std::string() : std::string(kInactive));
     } catch (...) {
         // Out of memory while restyling: cosmetic, and this hook must not throw.
     }
@@ -1217,7 +1271,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         pending_.reset();
         dragPress_.reset();
         const std::uint64_t gen = gen_;
-        if (!hasFocus()) {
+        if (!hasFocus() && focusOnPress()) {
             focus();  // user code: focused and blurred handlers
             // A handler that changed the rows makes the hit row stale: the press selects nothing.
             if (gone(win) || gen != gen_) return true;
@@ -1271,7 +1325,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             // A tap focuses the view as a click does (no ring: pointer focus hides it), so the
             // selection it makes looks active.
             const std::uint64_t gen = gen_;
-            if (!hasFocus()) {
+            if (!hasFocus() && focusOnPress()) {
                 focus();  // user code
                 if (gone(win) || gen != gen_) return true;
             }
@@ -1318,7 +1372,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
                     const std::uint64_t gen = gen_;
                     if (mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index))) {
                         // The long-pressed row becomes the selection, as a tap would make it.
-                        if (!hasFocus()) {
+                        if (!hasFocus() && focusOnPress()) {
                             focus();  // user code
                             if (gone(win) || gen != gen_) return true;
                         }
@@ -1723,6 +1777,11 @@ void ItemView::dragKeysShifted(ItemKey first, std::int64_t delta) {
         k -= n;
         return false;
     });
+}
+
+std::vector<ItemKey> ItemView::draggedKeys() {
+    const DraggedItems* items = activeDraggedItems();
+    return items ? items->keys : std::vector<ItemKey>{};
 }
 
 void ItemView::dragKeysRemoved(std::span<const ItemKey> removed) {

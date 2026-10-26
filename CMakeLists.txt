@@ -52,6 +52,9 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/table_header.cpp
   src/core/drag_drop.cpp
   src/core/text_field.cpp
+  src/core/number_field.cpp
+  src/core/combo_box.cpp
+  src/core/color_picker.cpp
   src/core/widgets.cpp
   src/core/widget_text.cpp
   src/core/render.cpp
@@ -72,6 +75,9 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/dialog.cpp
   src/core/toast.cpp
   src/core/backend.cpp
+  src/core/path.cpp
+  src/core/file_system.cpp
+  src/core/file_dialog.cpp
 )
 
 add_library(widgetbox_core STATIC ${WIDGETBOX_CORE_SOURCES})

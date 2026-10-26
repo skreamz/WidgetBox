@@ -17,7 +17,10 @@ constexpr float kIndicator = 16;  // the indicator's width and height
 constexpr float kGap = 8;         // between the indicator and the text
 constexpr float kDot = 6;         // a checked Radio's dot diameter
 
+constexpr float kDashW = 8, kDashH = 2;  // an indeterminate Checkbox's dash
+
 constexpr std::array<std::string_view, 1> kParts{"indicator"};
+constexpr std::array<std::string_view, 2> kCheckboxParts{"indicator", "mixed"};
 
 Rect indicatorBox(Rect content) {
     return {content.x, content.y + (content.h - kIndicator) * 0.5f, kIndicator, kIndicator};
@@ -46,11 +49,12 @@ Size Toggle::measure(Size) {
 
 void Toggle::paintContent(Painter& p) {
     const Rect content = bounds().inset(style().padding);
-    const Style& part = partStyle(0);
+    const std::size_t index = indicatorPart();
+    const Style& part = partStyle(index);
     const Rect box = indicatorBox(content);
     if (part.background.a > 0) p.fillRoundedRect(box, part.radius, part.background);
     if (part.border.a > 0 && part.borderWidth > 0) p.strokeRoundedRect(box, part.radius, part.borderWidth, part.border);
-    if (checked()) paintIndicator(p, box, part);
+    if (checked() || index != 0) paintIndicator(p, box, part);
     const float x = content.x + kIndicator + kGap;
     paintText(p, *this, text_, {x, content.y, std::max(0.f, content.x + content.w - x), content.h},
               style().foreground, {});
@@ -60,13 +64,29 @@ void Toggle::paintContent(Painter& p) {
 
 Checkbox::Checkbox(std::string text, bool checked) : Toggle(std::move(text)) { setCheckedState(checked); }
 
+std::span<const std::string_view> Checkbox::styleParts() const { return kCheckboxParts; }
+
+Checkbox& Checkbox::setIndeterminate(bool on) {
+    if (on == indeterminate_) return *this;
+    indeterminate_ = on;
+    invalidatePaint();
+    return *this;
+}
+
+// An indeterminate box always checks (the mixed value becomes true).
 void Checkbox::activate() {
-    const bool next = !checked();
+    const bool next = indeterminate_ || !checked();
+    indeterminate_ = false;
     setCheckedState(next);
+    invalidatePaint();
     toggled.emit(next);
 }
 
 void Checkbox::paintIndicator(Painter& p, Rect box, const Style& part) {
+    if (indeterminate_) {
+        p.fillRect({box.x + (box.w - kDashW) * 0.5f, box.y + (box.h - kDashH) * 0.5f, kDashW, kDashH}, part.foreground);
+        return;
+    }
     const Vec2 pts[] = {{box.x + 4, box.y + 8.5f}, {box.x + 7, box.y + 11.5f}, {box.x + 12, box.y + 5}};
     p.strokePolyline(pts, 2, part.foreground);
 }

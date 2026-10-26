@@ -334,7 +334,8 @@ Widget& Widget::setContextMenu(Menu* m) {
 Widget& Widget::setTooltip(std::string text) {
     if (text == tooltip_) return *this;
     tooltip_ = std::move(text);
-    if (window_) {
+    // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip hides.
+    if (window_ && !window_->tooltipSpot_) {
         for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
             if (x == this) {
                 window_->hideTooltip();

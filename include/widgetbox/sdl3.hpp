@@ -17,6 +17,7 @@
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/file_system.hpp"
 #include "widgetbox/theme_file.hpp"  // kDefaultMaxFileBytes
 
 namespace wb::sdl3 {
@@ -569,6 +570,36 @@ private:
     bool ownsKeyboardFocus() const;
     // Latest lifecycle state seen by the event watch: 0 none, kBackground or kForeground.
     std::atomic<int> lifecycle_{0};
+};
+
+// The desktop file system through SDL3: SDL_EnumerateDirectory with SDL_GetPathInfo per entry
+// (kind, size, modification time in Unix seconds, floored, so times before 1970 floor too; an
+// entry SDL_GetPathInfo cannot read, such as a broken symbolic link, is listed as
+// FileKind::Other), SDL_CreateDirectory, and paths in nativePathStyle(). A name starting with '.'
+// is hidden. It lists synchronously: listDirectory calls `done` before it returns, on the
+// calling (UI) thread; a host that wants a background worker wraps it. A folder that cannot be
+// listed answers SDL_GetError()'s message.
+//   - places(): Home, Desktop, Documents and Downloads from SDL_GetUserFolder (each skipped when
+//     SDL answers null), then the roots: "/" on POSIX; on Windows each drive letter C to Z whose
+//     "X:\\" SDL_GetPathInfo answers (A and B are skipped, so no floppy drive is probed).
+//   - formatTime(): local time through SDL_TimeToDateTime, "YYYY-MM-DD HH:MM"; the base class's
+//     UTC text when SDL cannot convert it.
+// On phones places() holds only what SDL answers, often just "/" (Android reports none of the
+// user folders), which an app generally cannot list: pass FileDialogOptions::startDirectory. A
+// place for the app's own storage is a Layer 4 item; WidgetBox-drawn file dialogs remain
+// desktop-targeted. No SDL subsystem needs to be initialized. UI thread only.
+class FileSystem final : public wb::FileSystem {
+public:
+    FileSystem() = default;
+
+    PathStyle pathStyle() const override;
+    std::vector<FilePlace> places() override;
+    std::optional<FileInfo> stat(std::string_view path) override;
+    void listDirectory(std::string_view path, std::function<void(DirectoryListing)> done) override;
+    // SDL_CreateDirectory (which also creates missing parents); true when a folder is there
+    // afterwards, false when a file is.
+    bool makeDirectory(std::string_view path) override;
+    std::string formatTime(std::int64_t unixSeconds) const override;
 };
 
 }  // namespace wb::sdl3

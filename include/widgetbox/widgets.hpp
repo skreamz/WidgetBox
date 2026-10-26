@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -17,6 +18,7 @@ namespace wb {
 
 class ImageAsset;
 class Popup;
+enum class TimerId : std::uint64_t;
 namespace detail {
 class DropdownItem;
 }
@@ -121,8 +123,11 @@ protected:
     void setTextImpl(std::string t);
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
-    // Draws the indicator's shape in `box` from the part style; checked marks are drawn after it.
+    // Draws the indicator's mark in `box` from the part style, after the box itself, while
+    // checked() or while indicatorPart() is not 0.
     virtual void paintIndicator(Painter& p, Rect box, const Style& part) = 0;
+    // The index in styleParts() of the part that draws the box (default 0, "indicator").
+    virtual std::size_t indicatorPart() const { return 0; }
 
 private:
     std::string text_;
@@ -130,11 +135,21 @@ private:
 }  // namespace detail
 
 // A labelled two-state box. Clicking, Space, Enter or gamepad A flips it and emits toggled.
+//
+// Indeterminate (setIndeterminate(true), for a value that is mixed, such as a boolean shared by
+// several selected objects): the box draws the part "mixed" (styleParts() {"indicator",
+// "mixed"}; its background fills the 16 x 16 box, its border strokes it, and an 8 x 2 dash in its
+// foreground is centred in it) instead of the indicator and its mark, whatever checked() is.
+// Activating an indeterminate box checks it, clears the flag and emits toggled(true);
+// setChecked clears it.
 class Checkbox : public detail::Toggle {
 public:
     explicit Checkbox(std::string text, bool checked = false);
-    // Sets the Checked state; emits nothing.
-    Checkbox& setChecked(bool on) { setCheckedState(on); return *this; }
+    // Sets the Checked state and clears indeterminate(); emits nothing.
+    Checkbox& setChecked(bool on) { setIndeterminate(false); setCheckedState(on); return *this; }
+    // Emits nothing; checked() is kept.
+    Checkbox& setIndeterminate(bool on);
+    bool indeterminate() const { return indeterminate_; }
     Checkbox& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
     // Connects fn to toggled.
     Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
@@ -146,6 +161,11 @@ public:
 protected:
     void activate() override;
     void paintIndicator(Painter& p, Rect box, const Style& part) override;
+    std::span<const std::string_view> styleParts() const override;
+    std::size_t indicatorPart() const override { return indeterminate_ ? 1 : 0; }
+
+private:
+    bool indeterminate_ = false;
 };
 
 // As Checkbox, in a group of the Radio siblings under the same parent: at most one is checked.
@@ -256,13 +276,17 @@ private:
     Color tint_{255, 255, 255, 255};
 };
 
-// A horizontal value slider (parts "track", "fill", "thumb"). It measures {160, 20} plus the
-// padding. The thumb is a 16 circle whose centre spans the content box inset by 8 on each side.
-// A primary-button press sets the value from x and captures the pointer, so a drag keeps
-// tracking outside the widget and an ancestor ScrollArea never takes it. Left/Right and D-pad
-// left/right step by step (or 1/100 of the range when the step is 0), PageUp/PageDown by 10
-// steps, Home/End go to the ends; Up/Down are not consumed. Values are always finite and inside
-// [minimum(), maximum()].
+// A value slider (parts "track", "fill", "thumb"), horizontal by default. Horizontal, it
+// measures {160, 20} plus the padding, the minimum is at the left, and the thumb is a 16 circle
+// whose centre spans the content box inset by 8 on each side. A primary-button press sets the
+// value from x and captures the pointer, so a drag keeps tracking outside the widget and an
+// ancestor ScrollArea never takes it. Left/Right and D-pad left/right step by step (or 1/100 of
+// the range when the step is 0), PageUp/PageDown by 10 steps, Home/End go to the ends; Up/Down
+// are not consumed. Vertical (setOrientation), it measures {20, 160} plus the padding, the
+// minimum is at the bottom (the fill runs up from it), the thumb's centre spans the content box
+// inset by 8 at the top and bottom, a press sets the value from y, Up/Down and the D-pad's
+// up/down step (Up increases), and Left/Right are not consumed. Values are always finite and
+// inside [minimum(), maximum()].
 class Slider : public Widget {
 public:
     // Non-finite bounds fall back to 0 and 1, and reversed bounds are swapped.
@@ -278,6 +302,9 @@ public:
     float minimum() const { return min_; }
     float maximum() const { return max_; }
     float step() const { return step_; }
+    // Re-lays the slider out; the value is kept. Emits nothing.
+    Slider& setOrientation(Orientation o);
+    Orientation orientation() const { return orientation_; }
     // Connects fn to changed.
     Slider& onChange(std::function<void(float)> fn) { changed.connect(std::move(fn)); return *this; }
     Size measure(Size available) override;
@@ -299,10 +326,13 @@ protected:
 private:
     float clampSnap(float v) const;
     void userSet(float v);
-    void setFromX(float x);
+    // Sets the value from a window point: its x when horizontal, its y when vertical.
+    void setFromPoint(Vec2 pos);
     float keyStep() const;
+    bool vertical() const { return orientation_ == Orientation::Vertical; }
 
     float min_ = 0, max_ = 1, value_ = 0, step_ = 0;
+    Orientation orientation_ = Orientation::Horizontal;
     // The pointer of the drag in progress; its capture is checked on every event.
     bool dragging_ = false;
     PointerType dragType_ = PointerType::Mouse;
@@ -311,12 +341,32 @@ private:
 
 // A read-only fraction bar (part "fill"): the widget's own background is the track. It measures
 // {160, 6} plus the padding.
+//
+// Indeterminate (setIndeterminate(true), work of unknown length): the value is not drawn;
+// instead a fill segment 0.3 of the track's width sweeps from left to right every kSweepSeconds
+// (its position follows Context::time()), clipped to the track. A repeating Context timer at
+// 1/60 s repaints it. The timer runs only while the bar is in a window and effectively visible
+// (it and every ancestor visible): it is started or stopped by setIndeterminate, windowChanged
+// and afterLayout() (requested by arrange), never by paint, measure or arrange. A hide stops it
+// at its next tick (at most 1/60 s later), which invalidates the bar's layout once; containers
+// do not arrange hidden children, so the bar does no work while it stays hidden, and the first
+// arrange after it shows (in the first update) requests afterLayout(), which starts it again.
+// Turning it off and destroying the bar cancel it at once.
 class ProgressBar : public Widget {
 public:
-    // Clamped to [0, 1]; NaN is ignored.
+    static constexpr double kSweepSeconds = 1.2;
+
+    ProgressBar() = default;
+    ~ProgressBar() override;
+
+    // Clamped to [0, 1]; NaN is ignored. Kept (not drawn) while indeterminate.
     ProgressBar& setValue(float fraction);
     float value() const { return value_; }
+    // Emits nothing.
+    ProgressBar& setIndeterminate(bool on);
+    bool indeterminate() const { return indeterminate_; }
     Size measure(Size available) override;
+    void arrange(Rect r) override;
     // Widget::setTooltip, returning this type for fluent chains.
     ProgressBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "ProgressBar"; }
@@ -325,16 +375,28 @@ public:
 protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
+    void afterLayout() override;
+    void windowChanged(Window* old) override;
 
 private:
+    // Starts the sweep timer when it should run and does not, cancels it when it should not;
+    // when indeterminate but hidden in a window, invalidates its layout once (awaitingShow_),
+    // so the first arrange after the show requests afterLayout().
+    void syncSweep();
+    void stopSweep();
+    bool sweepShown() const;
+
     float value_ = 0;
+    bool indeterminate_ = false;
+    bool awaitingShow_ = false;  // hidden while indeterminate; the layout was invalidated once
+    TimerId sweepTimer_{};  // TimerId::Invalid
 };
 
-// A select-only drop-down list (an editable ComboBox is Layer 2). It draws the selected item's
-// text (or the placeholder, in the foreground of the part "placeholder", built-in textMuted,
-// while nothing is selected) and a 10 x 6 chevron (the part "arrow", stroked 1.5 wide in its
-// foreground) in the right padding, its right edge 12 from the widget's. It measures the widest
-// of its items and the placeholder, plus the padding.
+// A select-only drop-down list (an editable one is ComboBox, combo_box.hpp). It draws the
+// selected item's text (or the placeholder, in the foreground of the part "placeholder",
+// built-in textMuted, while nothing is selected) and a 10 x 6 chevron (the part "arrow", stroked
+// 1.5 wide in its foreground) in the right padding, its right edge 12 from the widget's. It
+// measures the widest of its items and the placeholder, plus the padding.
 //
 // Clicking it, or Enter, Space or gamepad A while it is focused, opens the list: a Popup in the
 // window's overlay (created on the first open), as wide as the Dropdown and at most 320 high,

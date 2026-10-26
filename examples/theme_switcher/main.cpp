@@ -1,6 +1,8 @@
 // Theme switcher: four themes (dark and light, each at the default and the editor density)
 // loaded from hot-reloaded .wbtheme files, UI zoom, a scoped theme on one panel, and every
-// Layer 1 widget in both colour schemes.
+// Layer 1 widget in both colour schemes, with one of each Layer 2d-1 editing widget (a
+// NumberField scrubbed by its DragLabel, a ComboBox, a ColorButton, an indeterminate Checkbox and
+// ProgressBar, a vertical Slider), so the theme files style them too.
 //
 // The themes live in themes/ next to this file (WB_THEME_DIR, or the WIDGETBOX_THEME_DIR
 // environment variable). Edit themes/dark.wbtheme, light.wbtheme, editor_dark.wbtheme,
@@ -21,7 +23,12 @@
 #include <SDL3/SDL_stdinc.h>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/color.hpp>
+#include <widgetbox/color_picker.hpp>
+#include <widgetbox/combo_box.hpp>
 #include <widgetbox/image.hpp>
+#include <widgetbox/layout.hpp>
+#include <widgetbox/number_field.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/text_field.hpp>
@@ -62,12 +69,37 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     toggles.add<wb::Checkbox>("Checkbox", true);
     toggles.add<wb::Radio>("Radio A", true);
     toggles.add<wb::Radio>("Radio B");
+    toggles.add<wb::Checkbox>("Mixed").setIndeterminate(true).setTooltip("Checkbox, indeterminate");
 
     auto& slider = panel.add<wb::Slider>(0.f, 1.f, 0.4f);
     auto& bar = panel.add<wb::ProgressBar>();
     bar.setValue(slider.value());
     slider.onChange([&bar](float v) { bar.setValue(v); });
     panel.add<wb::TextField>().setPlaceholder("Type here");
+
+    // The editing widgets: a number field scrubbed by its label (or by dragging the field), a
+    // combo box, a translucent colour button (its checker shows), a vertical slider and an
+    // indeterminate progress bar.
+    auto& fields = panel.add<wb::Row>();
+    fields.setSpacing(8);
+    auto& valueLabel = fields.add<wb::DragLabel>("Value");
+    auto& number = fields.add<wb::NumberField>(0.5);
+    number.setRange(0, 1).setDecimals(2).setTooltip("NumberField");
+    valueLabel.setTarget(&number);
+    fields.add<wb::ComboBox>(std::vector<std::string>{"Low", "Medium", "High"}, "Medium")
+        .setTooltip("ComboBox")
+        .layout()
+        .stretch = 1;
+    fields.add<wb::ColorButton>(wb::ColorF{0.2f, 0.5f, 0.9f, 0.6f}).setTooltip("ColorButton");
+    auto& busy = panel.add<wb::Row>();
+    busy.setSpacing(8);
+    auto& vertical = busy.add<wb::Slider>(0.f, 1.f, 0.7f);
+    vertical.setOrientation(wb::Orientation::Vertical).setTooltip("Slider, vertical");
+    vertical.layout().preferred.h = 64;
+    auto& working = busy.add<wb::ProgressBar>();
+    working.setIndeterminate(true).setTooltip("ProgressBar, indeterminate");
+    working.layout().stretch = 1;
+    working.layout().crossAlign = wb::Align::Center;
     panel.add<wb::Separator>();
 
     auto& list = panel.add<wb::ScrollArea>();

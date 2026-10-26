@@ -350,3 +350,26 @@ TEST_CASE("strokePolyline bevels just past the miter limit and mitres just insid
     CHECK(hasVertex(past, {60, 50}, true));     // the bevel wedge's centre
     for (auto i : past.indices) CHECK(i < past.vertices.size());
 }
+
+TEST_CASE("fillGradient emits one quad with a colour per corner") {
+    wb::DrawList dl; wb::Painter p(dl, 2.0f, {0,0,100,100});
+    const wb::Color tl{255, 0, 0, 255}, tr{0, 255, 0, 255}, bl{0, 0, 255, 255}, br{10, 20, 30, 0};
+    p.fillGradient({5, 5, 10, 20}, tl, tr, bl, br);
+    REQUIRE(dl.commands.size() == 1);
+    CHECK(dl.commands[0].effect == wb::Effect::Solid);
+    CHECK(dl.indices.size() == 6);
+    REQUIRE(dl.vertices.size() == 4);
+    // Top-left, top-right, bottom-right, bottom-left (fillRect's order), in pixels.
+    CHECK(dl.vertices[0].color == tl.packABGR());
+    CHECK(dl.vertices[1].color == tr.packABGR());
+    CHECK(dl.vertices[2].color == br.packABGR());
+    CHECK(dl.vertices[3].color == bl.packABGR());
+    CHECK(dl.vertices[0].pos.x == doctest::Approx(10)); CHECK(dl.vertices[0].pos.y == doctest::Approx(10));
+    CHECK(dl.vertices[2].pos.x == doctest::Approx(30)); CHECK(dl.vertices[2].pos.y == doctest::Approx(50));
+    // A degenerate rect emits nothing.
+    wb::DrawList empty; wb::Painter q(empty, 1.0f, {0,0,100,100});
+    q.fillGradient({5, 5, 0, 10}, tl, tr, bl, br);
+    q.fillGradient({5, 5, 10, -1}, tl, tr, bl, br);
+    CHECK(empty.vertices.empty());
+    CHECK(empty.commands.empty());
+}
