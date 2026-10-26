@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,8 +21,8 @@ class Window;
 // A modal dialog: an overlay child that fills its window (layout anchors 0 to 1) with a scrim
 // (its own background) and draws a centred card (part "card") with a title (part "title") at
 // its top. Create it in the overlay: `win.overlay().add<Dialog>("Title")`. typeName "Dialog",
-// Role::Dialog, focusable (the dialog itself skips Tab), styleParts {"card", "title"}; its
-// inkBounds() are its bounds.
+// Role::Dialog, focusable (the dialog itself skips Tab), styleParts {"card", "title", "grip"};
+// its inkBounds() are its bounds.
 //
 // Layout: the user's children are laid out as a Column (spacing 8, through measureCached and
 // arrangeCached) inside the card's padding, below the title. addButton() adds to a trailing Row
@@ -29,7 +30,31 @@ class Window;
 // one; no pointer to it is kept. The card is as wide as its content, at least 320 when that
 // fits and at most 90 % of the dialog's bounds on each axis (the cap wins: below about 356 wide
 // the card is 90 % of the window); it is as tall as its content up to that cap, and centred.
-// Children are clipped to the card.
+// An explicit size (setCardSize, or a resize by the user) replaces the content size: it is
+// kept at least kMinCardSize and the title's size (the card's padding included) and at most
+// 90 % of the bounds on each axis (the cap wins), and the children are laid out in it. A card
+// the user moved or resized keeps its top-left corner (relative to the dialog's bounds) in
+// place of the centring, across close() and open(), until resetPlacement(). When the dialog's
+// size changes (the window is resized), a placed card is moved fully inside the bounds from
+// afterLayout() (laid out again in the same update), never from arrange. Children are clipped
+// to the card.
+//
+// Moving and resizing (both off by default: a dialog that sets neither behaves as before).
+// - setMovable(true): a mouse, pen or touch press (button 0) on the title band (the card from
+//   its top edge to the top of the content below the title) that moves more than
+//   kDragThreshold (drag_drop.hpp) moves the card with the pointer; the cursor over the band
+//   and during the move is Cursor::Move. The card is kept so that kKeepVisible of its title
+//   band stays inside the dialog's bounds on each axis.
+// - setResizable(true): a press within kResizeZone (kTouchResizeZone for touch) of the card's
+//   edges, on either side, resizes it from that edge or corner (the dialog claims those points
+//   over its children); the cursors are ResizeH, ResizeV, ResizeNWSE and ResizeNESW. A dragged
+//   edge stays inside the bounds (a right or bottom edge at least kKeepVisible from the left or
+//   top), and the size follows the explicit size's limits above. A grip (part "grip": three
+//   diagonal lines in its foreground) marks the bottom-right corner, whose zone covers it.
+// - Escape (a key-down, not a repeat) during a move or resize restores the placement and size
+//   from before the press, is consumed (the dialog stays open) and ignores the rest of the
+//   gesture. A dropped capture (the dialog hidden, removed or a modal pushed above it) or a
+//   Cancel keeps the rect reached. Moving and resizing run no user code and emit no signal.
 //
 // Modality: a new Dialog is hidden (as a Popup is), so it neither covers the window nor takes
 // input. open() makes the window modal on it (Window::pushModal): pointer input outside the
@@ -103,6 +128,27 @@ public:
     // The card's rect (window layout units), as last arranged.
     Rect cardRect() const;
 
+    // How far the pointer may be from the card's edge, on either side, to resize it (layout
+    // units): a mouse or pen, and touch.
+    static constexpr float kResizeZone = 6, kTouchResizeZone = 12;
+    // How much of the title band stays inside the dialog's bounds on each axis while moving.
+    static constexpr float kKeepVisible = 32;
+    // The smallest explicit card size (the 90 % cap wins in a smaller window).
+    static constexpr Size kMinCardSize{240, 160};
+
+    // Whether a drag on the title band moves the card (default false). See "Moving and resizing".
+    Dialog& setMovable(bool on);
+    bool movable() const { return movable_; }
+    // Whether dragging the card's edges and corners resizes it (default false); shows the grip.
+    Dialog& setResizable(bool on);
+    bool resizable() const { return resizable_; }
+    // Sets the card's explicit size (nullopt: sized by its content, the default), clamped when
+    // laid out as Layout describes. A resize by the user sets it too.
+    Dialog& setCardSize(std::optional<Size> size);
+    std::optional<Size> cardSize() const { return size_; }
+    // Centres the card again (forgets where the user moved it); keeps the explicit size.
+    void resetPlacement();
+
     // Connects fn to finished.
     Dialog& onFinished(std::function<void(int)> fn) {
         finished.connect(std::move(fn));
@@ -113,6 +159,7 @@ public:
     void arrange(Rect r) override;
     void paint(Painter& p) override;
     bool handleEvent(const Event& e) override;
+    PlatformBackend::Cursor cursor() const override;
     bool focusable() const override { return true; }
     Rect inkBounds() const override { return bounds(); }
     std::string_view typeName() const override { return "Dialog"; }
@@ -128,6 +175,10 @@ protected:
     Rect childClipRect() const override { return cardRect(); }
     bool skipsTab() const override { return true; }
     void windowChanged(Window* old) override;
+    bool claimsPointerAt(Vec2 p, PointerType type) const override;
+    bool cancelPointerGesture() override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    void afterLayout() override;
 
 private:
     friend class Window;  // modalLost
@@ -142,6 +193,41 @@ private:
     void returnFocus(Window& win, bool focusInside);
     // The window purged this open dialog from its modal stack (hidden or being removed).
     void modalLost();
+
+    // Edges of the card a resize moves (bit set); 0 is a move.
+    enum Edge : unsigned { kLeft = 1, kTop = 2, kRight = 4, kBottom = 8 };
+    // The edges under p (window layout units) for a pointer of this type, 0 for none.
+    unsigned edgesAt(Vec2 p, PointerType type) const;
+    // Whether p lies on the title band.
+    bool onTitleBand(Vec2 p) const;
+    // The cursor a press at p would show (Arrow when it would neither move nor resize).
+    PlatformBackend::Cursor cursorAt(Vec2 p, PointerType type) const;
+    // The title band's height: the card's top padding plus the title's.
+    float titleBandHeight() const;
+    // The smallest and largest card size in the current bounds.
+    Size minCardSize() const;
+    Size maxCardSize() const;
+    // Applies the pointer's offset from the press to the move or resize.
+    void dragTo(Vec2 pos);
+
+    struct Gesture {
+        PointerType type;
+        std::uint64_t id;
+        Vec2 start;            // the press (window layout units)
+        Rect startCard;        // card_ at the press
+        unsigned edges;        // 0: a move
+        std::optional<Vec2> savedPos;   // the placement and size before the press (Escape)
+        std::optional<Size> savedSize;
+        bool active = false;   // a move passed kDragThreshold (a resize is active at once)
+        bool cancelled = false;  // Escape: the rest of the gesture is ignored
+    };
+
+    bool movable_ = false, resizable_ = false;
+    std::optional<Size> size_;   // the explicit card size
+    std::optional<Vec2> pos_;    // the placed card's top-left, relative to bounds()' origin
+    Size placedIn_{};            // the bounds' size pos_ was last clamped in
+    std::optional<Gesture> gesture_;
+    PlatformBackend::Cursor hoverCursor_ = PlatformBackend::Cursor::Arrow;
 
     std::string title_;
     bool escapeRejects_ = true;

@@ -223,7 +223,7 @@ void addRules(Theme& t) {
     t.rule({"Splitter", "", Hovered, "handle"}, {.background = handleHover});
     t.rule({"Splitter", "", Pressed, "handle"}, {.background = p.primary});
     t.rule({"Splitter", "", Focused, "handle"}, {.background = handleHover});
-    // Dialogs: the scrim over the window, a raised card and its title.
+    // Dialogs: the scrim over the window, a raised card, its title and a resizable card's grip.
     t.rule({"Dialog"}, {.background = p.scrim});
     t.rule({"Dialog", "", 0, "card"}, {.background = p.surface,
                                       .border = p.border,
@@ -232,6 +232,7 @@ void addRules(Theme& t) {
                                       .padding = Insets::all(k.panelPad),
                                       .shadow = k.elevation2});
     t.rule({"Dialog", "", 0, "title"}, {.foreground = p.text, .padding = Insets{0, 0, 0, 8}, .fontSize = 16.f});
+    t.rule({"Dialog", "", 0, "grip"}, {.foreground = p.textMuted});  // a resizable card's corner grip
     // Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
     // while the toast itself is hovered: anywhere over it except its action button).
     t.rule({"Toast"}, {.background = p.surfaceRaised,

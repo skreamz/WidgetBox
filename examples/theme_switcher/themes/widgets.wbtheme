@@ -187,13 +187,14 @@ Splitter::handle { background: transparent; border-color: $border; border-width:
 Splitter::handle:hover { background: alpha($primary, 40%) }
 Splitter::handle:pressed { background: $primary }
 Splitter::handle:focus { background: alpha($primary, 40%) }
-// Dialogs: the scrim over the window, a raised card and its title.
+// Dialogs: the scrim over the window, a raised card, its title and a resizable card's grip.
 Dialog { background: $scrim }
 Dialog::card {
   background: $surface; border-color: $border; border-width: 1; radius: $radius-lg;
   padding: $panel-pad; shadow: $elevation-2;
 }
 Dialog::title { color: $text; padding: 0 0 8 0; font-size: 16 }
+Dialog::grip { color: $text-muted }
 
 // Toasts: a raised card with a kind-coloured accent bar and a close x (its hover rule applies
 // while the toast itself is hovered: anywhere over it except its action button).
