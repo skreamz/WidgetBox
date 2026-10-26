@@ -9,6 +9,9 @@
 // tab B and drags it there; the app logs "dock=split" (from layoutChanged) once B's stack sits
 // right of A's.
 //
+// Beside the dock space sit a NumberField and a ColorButton (Layer 2d-1), so the editing widgets
+// are built and painted on the device; the scripts inject no input into them.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <charconv>
@@ -24,10 +27,14 @@
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/color.hpp>
+#include <widgetbox/color_picker.hpp>
 #include <widgetbox/dock.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/list_view.hpp>
+#include <widgetbox/layout.hpp>
 #include <widgetbox/main.hpp>
+#include <widgetbox/number_field.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_field.hpp>
@@ -149,9 +156,18 @@ int runSmoke(const Flags& flags) {
     // The dock space, the button, the list and the probe share the spare height 1:2:1:2, so the
     // scripts' tap at 35% of the screen hits the button, their swipe between 55% and 45% the list
     // (it starts there), and their tap at 80% the probe.
-    auto& space = page.add<wb::DockSpace>();
-    space.layout().preferred.h = 0;
+    // The dock space shares its row with a column of editing widgets.
+    auto& dockRow = page.add<wb::Row>();
+    dockRow.setSpacing(8);
+    dockRow.layout().preferred.h = 0;
+    dockRow.layout().stretch = 1;
+    auto& space = dockRow.add<wb::DockSpace>();
+    space.layout().preferred.w = 0;
     space.layout().stretch = 1;
+    auto& editors = dockRow.add<wb::Column>();
+    editors.setSpacing(8);
+    editors.add<wb::NumberField>(1.5).setPrefix("X").setDecimals(2);
+    editors.add<wb::ColorButton>(wb::ColorF{0.2f, 0.6f, 0.9f, 0.75f});
     wb::DockPanel& panelA = space.addPanel("a", "Panel A");
     panelA.add<wb::Label>("A");
     wb::DockPanel& panelB = space.addPanel("b", "Panel B", {"a", wb::DockSide::Center});

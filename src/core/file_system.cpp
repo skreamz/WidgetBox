@@ -136,7 +136,8 @@ bool MemoryFileSystem::remove(std::string_view path) {
     if (!normalized || *normalized == "/") return false;
     Node* parent = find(parentPath(*normalized, PathStyle::Posix));
     if (!parent || parent->kind != FileKind::Directory) return false;
-    return parent->children.erase(fileName(*normalized, PathStyle::Posix)) > 0;
+    // A std::string key: heterogeneous erase (C++23) is missing from NDK r30's libc++.
+    return parent->children.erase(std::string(fileName(*normalized, PathStyle::Posix))) > 0;
 }
 
 MemoryFileSystem& MemoryFileSystem::setListError(std::string_view path, std::string message) {

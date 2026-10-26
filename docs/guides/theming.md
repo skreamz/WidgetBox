@@ -50,13 +50,17 @@ The widgets and their parts:
 | Widget (`typeName`) | Parts | States used by the built-in rules |
 |---|---|---|
 | `Panel` (tag `frame`: a border, no fill) | none | |
-| `Label` | none | |
+| `Label` (tag `file-error`: a file dialog's status line, a listing error or a folder that could not be made; `$danger` in the built-in rules) | none | |
+| `DragLabel` (a Label that scrubs a `NumberField`; transparent like Label) | none | pressed (the primary colour while it is dragged) |
 | `Button` | none | hover, pressed, disabled |
-| `Checkbox` | `indicator` | disabled; on the part: hover, checked, pressed, disabled |
+| `Checkbox` | `indicator`, `mixed` (drawn instead of the indicator while the box is indeterminate: its background fills the box, its foreground draws the 8 x 2 dash) | disabled; on `indicator`: hover, checked, pressed, disabled; on `mixed`: disabled |
 | `Radio` | `indicator` | disabled; on the part: hover, checked, pressed, disabled |
 | `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
 | `ProgressBar` | `fill` | |
 | `TextField` | `selection`, `placeholder` | hover, focus, disabled |
+| `NumberField` (its own type, so it repeats TextField's six rules: a `TextField` rule does not reach it) | `selection`, `placeholder` (the dash of a mixed field), `prefix` (the label drawn inside the field on the left, such as "X": its foreground, and its right padding as the gap to the value), `fill` (the value's fraction under the text when the range is finite: its background) | hover, focus, disabled |
+| `ComboBox` (its own type, repeating TextField's six rules) | `selection`, `placeholder`, `arrow` (the chevron in the reserved right inset: its foreground) | hover, focus, disabled |
+| `ComboList` (a ComboBox's open list, a ListView on the popup's card; transparent in the built-in rules, its rows are `ListRow`s, never tagged `inactive`) | as `ListView` | |
 | `Dropdown` | `arrow`, `placeholder` | hover, pressed, disabled |
 | `DropdownItem` (the rows of the open list) | none | hover, focus, checked |
 | `ScrollArea` | `thumb` | `thumb`: hover. Its focus ring (`focus-ring: 2 -2 $focus-ring` in the built-in rules) is inset and shows while a keyboard-scrollable area has focus (section 4) |
@@ -83,7 +87,11 @@ The widgets and their parts:
 | `DockPanel` (a panel's box over its stack; transparent in the built-in rules) | none | |
 | `DockFrame` (a floating frame in the window's overlay: background, border, radius and shadow; its area fills it inside the border) | none | |
 | `DockDropOverlay` (a dock drag's feedback over the window; never hit) | `preview` (where the panels would land: background, border, radius), `marker` (the explicit drop targets: a card with its border, radius and shadow, the arrow or square in its foreground), `markerHot` (the marker in use) | |
-| `Dialog` (its own background is the scrim over the window; `$scrim` in the built-in rules) | `card`, `title` | |
+| `Dialog` (its own background is the scrim over the window; `$scrim` in the built-in rules) | `card`, `title`, `grip` (a resizable card's bottom-right grip, three diagonal lines in its foreground) | |
+| `ColorPicker` (a composite of the widgets below and NumberFields, DragLabels, a TextField and a Dropdown) | `preview` (the old and new colour swatches: border, radius), `checker` (the squares under translucent colours: background and foreground are the light and dark squares) | |
+| `ColorArea` (the picker's saturation-value area; focusable, with a focus ring) | `marker` (the ring at the chosen point: border, radius, shadow) | |
+| `ColorStrip` (the picker's strips; tags `hue` and `alpha`; focusable, with a focus ring) | `thumb` (the handle), `checker` (as ColorPicker's, under the alpha ramp) | |
+| `ColorButton` (a swatch button that opens a ColorPicker in a popup) | `swatch` (the colour: border, radius), `checker` (as ColorPicker's, under a translucent colour) | hover, pressed, disabled |
 | `Toast` (tags `info`, `success`, `warning`, `error`) | `accent`, `close` | `close`: hover (the toast's own hover: the x lights while the pointer is anywhere over the toast except its action button, not only over the x) |
 | `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |
 

@@ -93,7 +93,7 @@ Popups, the Dropdown's list and tooltips live in each window's overlay (`Window:
 
 ### Layer 2a: editor chrome and services
 
-Layer 2a adds the pieces an editor's frame needs. Every one of them lives in `widgetbox::core` (headers in `include/widgetbox/`, no new CMake target): core's input and focus routing calls into menus and the modal stack, so they cannot sit in a library above it. The `widgetbox::editor` target named in the design stays reserved: docking (Layer 2c-1) went into core too, and the Layer 2d preflight decides whether inspectors and file dialogs go there.
+Layer 2a adds the pieces an editor's frame needs. Every one of them lives in `widgetbox::core` (headers in `include/widgetbox/`, no new CMake target): core's input and focus routing calls into menus and the modal stack, so they cannot sit in a library above it. The `widgetbox::editor` target named in the design is retired: docking (Layer 2c-1) and the editing widgets and file dialogs (Layer 2d-1) went into core too, so the whole editor kit is in `widgetbox::core`.
 
 Services (2a-1):
 
@@ -264,6 +264,41 @@ Release notes (source changes for code written against Layer 2c-1):
 - `wb::sdl3::Platform::windowAt` answers the most recently raised window (created, shown, focused or `raiseWindow`) where windows overlap, instead of preferring the keyboard-focused one.
 - `DragPreview` gained the tag `window` (the preview in a Preview OS window); a custom theme styles it with a `DragPreview.window` rule (see [theming](docs/guides/theming.md)).
 
+### Layer 2d-1: editing widgets and file dialogs
+
+Layer 2d-1 adds the widgets an inspector and a desktop tool edit values with, each usable on its own, and file dialogs drawn by WidgetBox. Like 2a-2c it all lives in `widgetbox::core`; only `wb::sdl3::FileSystem` and `wb::App::fileSystem()` (which call SDL) are in `widgetbox::sdl3`. The [editing widgets guide](docs/guides/editing-widgets.md) covers edit sessions, scrubbing, number text, the ComboBox's rules, the colour model, paths and writing a `FileSystem`.
+
+- **Edit sessions**: every value widget reports a gesture as `editBegun`, its value signals, then `editEnded(bool committed)`, so a scrub, a typed entry or a colour drag is one undo entry; Escape cancels it and restores the value.
+- **NumberField** and **DragLabel** (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields. Drag the field (or a `DragLabel` beside it) sideways to scrub it (Shift faster, Alt slower; touch scrubs on a horizontal drag and leaves vertical ones to the scroll area), click it to type a number or an expression (`2*8`); a range, a step, integers, decimals, a prefix ("X") and a mixed state for multi-object editing. Numbers are parsed and written locale-free (a ',' is a decimal point), and a field never holds NaN or infinity.
+- **ComboBox** (`<widgetbox/combo_box.hpp>`): an editable drop-down whose list filters as you type (`Contains`, `Prefix` or `ShowAll`) and never takes focus from the field; `itemChosen` and `committed`; `setCustomTextAllowed(false)` keeps the text to the items.
+- **ColorPicker** and **ColorButton** (`<widgetbox/color_picker.hpp>`): a saturation-value area, hue and alpha strips, old and new previews, hex, RGB or HSV fields and the host's swatches, with HDR colours (`ColorF`, an intensity in stops); `ColorButton` opens one in a popup as one session (Escape there cancels the whole colour edit). `Painter::fillGradient` draws the gradients with no texture.
+- **Form additions**: `TextField::setPassword`, `Checkbox::setIndeterminate` (mixed booleans), `ProgressBar::setIndeterminate`, `Slider::setOrientation(wb::Orientation::Vertical)`, and movable, resizable dialogs (`Dialog::setMovable`, `setResizable`, `setCardSize`).
+- **Paths** (`<widgetbox/path.hpp>`): lexical helpers (`normalizePath`, `joinPath`, `parentPath`, `isPathWithin`, `matchesFilePattern`, ...) that take a `PathStyle`, so Windows rules (case, trailing dots, device names, streams, 8.3 names) are tested on every host. Theme file roots are confined through them.
+- **File systems** (`<widgetbox/file_system.hpp>`): the `FileSystem` interface (places, `stat`, a `listDirectory` that may answer later through `Context::post`, `makeDirectory`, `formatTime`, and `showSystemPicker`, the hand-off to a system picker on phones), `MemoryFileSystem` for tests and virtual or asset file systems, and the desktop `wb::sdl3::FileSystem` (`app.fileSystem()`).
+- **File dialogs** (`<widgetbox/file_dialog.hpp>`): `openFileDialog(window, fs, options, done)` opens Open, Open Multiple, Save or Select Folder dialogs with filters, places, a sortable table (folders first), an editable path, history, New Folder and an overwrite question; it is movable, resizable and operable from the keyboard.
+
+```cpp
+auto& x = inspector.add<wb::NumberField>(0.0);
+x.setPrefix("X").onEditEnded([&](bool committed) { if (committed) apply(x.value()); });
+inspector.add<wb::ColorButton>(wb::ColorF{1, 0.5f, 0, 1}).onColorChanged([](wb::ColorF c) { preview(c); });
+wb::openFileDialog(win, app.fileSystem(),
+                   {.mode = wb::FileDialogMode::Save, .filters = {{"Scenes", {"*.scene"}}},
+                    .defaultExtension = ".scene"},
+                   [](const wb::FileDialogResult& r) { if (r.accepted) save(r.paths.front()); });
+```
+
+The `widgetbox_editor_shell` example's Inspector has a Transform form of these widgets (Position, Rotation with a drag label, Tint, Layer, a password field and an indeterminate checkbox), and File > Open... and Save As... show the file dialog; the `widgetbox_theme_switcher` example shows one of each in both colour schemes.
+
+Release notes (source changes for code written against Layer 2c-2):
+
+- `Widget` gained `virtual std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const` (default `nullopt`) and `struct TooltipSpot { std::string text; Rect anchor; }`: a widget can answer a tooltip per position (it must not throw or change the widget tree). `TabBar` answers per tab through it, so `TabBar::tooltip()` is now only the bar's own tooltip (it no longer follows the hovered tab); item views answer the full text of an elided row or cell.
+- `Popup::openNear(anchor, windowRect, placement)` places a popup against a rect instead of the anchor's bounds; `Popup` gained the protected virtual `dismissByKey()` (Escape, Back and gamepad B call it instead of `close()`).
+- `TreeModel::hasItem(key)` (default `nullopt`, answered by `TreeStore`): a `TreeView` whose model answers drops removed items from its expansion and selection even while hidden, and a tree drag drops them from its keys. `TreeView` now overrides `afterLayout` and `windowChanged`: a subclass overriding them calls the base.
+- `TextField::reservedInsets()` (protected virtual) keeps room inside the padding for a subclass's own drawing; `TextField::setPassword(bool)`.
+- `ThemeParseOptions::pathStyle` (default `nativePathStyle()`): theme roots are confined by `isPathWithin` under that style's rules. With Windows rules (the default on Windows) roots compare case-insensitively and refuse device names, streams, 8.3 short names and device or NT namespace paths; with Posix rules (the default elsewhere) a drive `C:` is an ordinary name and `\` an ordinary character.
+- `ItemView` gained the protected virtual `rowsActive()`, and its press, tap and long-press paths focus the view only when `focusOnPress()` is true.
+- `PlatformBackend` is unchanged: 2d-1 adds no backend member, so custom and embedded backends need no change.
+
 ## Theming
 
 Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:
@@ -396,7 +431,7 @@ find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`) and `sdl3` (`widgetbox::sdl3`, which links `text` when it was built). No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
+- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`) and `sdl3` (`widgetbox::sdl3`, which links `text` when it was built). The editor kit (Layer 2: menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`; the `widgetbox::editor` target the design once reserved is retired. The optional code-editing module (Layer 2f) will be a separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
 - WidgetBox libraries are always static, also with `BUILD_SHARED_LIBS` ON.
 - A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
 - A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.

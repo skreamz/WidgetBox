@@ -1,8 +1,8 @@
 // Editor shell: the Layer 2a editor chrome around a Layer 2c dock space, at the editor density
 // (themes::editorDark()).
 //
-// - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open,
-//   Save on Primary+S, a Recent submenu, Quit), Edit (Undo and Redo, bound to an UndoStack), View
+// - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New,
+//   Open..., Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an UndoStack), View
 //   (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout and a radio group of four
 //   themes) and Window (a checkable item per panel: checked shows it, unchecked closes it; and
 //   Dock To... for the active panel: move into any window and click a dock target).
@@ -28,6 +28,15 @@
 //   menu mnemonics are off). Whether the platform also types the "v" into the field is unchecked
 //   for SDL3 on Linux (see the "From Layer 2a" section of
 //   docs/superpowers/notes/2026-10-21-layer1a-followups.md).
+// - Below it, a Transform form of the Layer 2d-1 editing widgets (2d-2 replaces it with the
+//   property grid): Position X, Y and Z number fields (drag one sideways to scrub it, Shift
+//   faster, Alt slower; click it to type a number or an expression such as 2*8; Escape restores),
+//   a Rotation field scrubbed by dragging its label, a Tint colour button (its picker in a popup:
+//   Escape there cancels the whole colour edit), a Layer combo box (type to filter, Down and
+//   Enter to choose), a password-masked API key field and an indeterminate Static checkbox.
+// - Open... and Save As... show WidgetBox's file dialog over the desktop file system
+//   (App::fileSystem; Scenes *.scene and All files filters; the dialog moves by its title and
+//   resizes by its edges); a toast names the chosen path. Nothing is read or written.
 // - Save posts a success toast; Quit asks for confirmation in a modal dialog (showMessage).
 // - Save Layout writes DockSpace::saveLayout()'s text to layout.wbdock in
 //   SDL_GetPrefPath("WidgetBox", "editor_shell") (OS windows with their desktop positions); Load
@@ -51,15 +60,23 @@
 #include <SDL3/SDL_stdinc.h>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/color.hpp>
+#include <widgetbox/color_picker.hpp>
+#include <widgetbox/combo_box.hpp>
 #include <widgetbox/command.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
 #include <widgetbox/dock.hpp>
 #include <widgetbox/event.hpp>
+#include <widgetbox/file_dialog.hpp>
+#include <widgetbox/file_system.hpp>
 #include <widgetbox/geometry.hpp>
 #include <widgetbox/item_model.hpp>
+#include <widgetbox/layout.hpp>
 #include <widgetbox/menu.hpp>
+#include <widgetbox/number_field.hpp>
 #include <widgetbox/splitter.hpp>
+#include <widgetbox/table_view.hpp>
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/toast.hpp>
@@ -107,6 +124,7 @@ int main() try {
     wb::Command& newCmd = reg.add("file.new", "&New", key("Primary+N"));
     wb::Command& openCmd = reg.add("file.open", "&Open...", key("Primary+O"));
     wb::Command& saveCmd = reg.add("file.save", "&Save", key("Primary+S"));
+    wb::Command& saveAsCmd = reg.add("file.save-as", "Save &As...", key("Primary+Shift+S"));
     wb::Command& quitCmd = reg.add("file.quit", "&Quit", key("Primary+Q"));
     wb::Command& undoCmd = reg.add("edit.undo", "&Undo", key("Primary+Z"));
     wb::Command& redoCmd = reg.add("edit.redo", "&Redo", key("Primary+Shift+Z"));
@@ -146,6 +164,7 @@ int main() try {
     fileMenu.addCommand(newCmd);
     fileMenu.addCommand(openCmd);
     fileMenu.addCommand(saveCmd);
+    fileMenu.addCommand(saveAsCmd);
     wb::Menu& recent = fileMenu.addSubmenu("&Recent");
     fileMenu.addSeparator();
     fileMenu.addCommand(quitCmd);
@@ -219,6 +238,60 @@ int main() try {
     field.setPlaceholder("Alt+V opens the View menu (not on Apple)");
     auto& layoutInfo = inspectorBody.add<wb::Label>("");
     layoutInfo.setWrap(true);
+
+    // The Transform form: a label column and a stretching field column.
+    inspectorBody.add<wb::Label>("Transform").setTag("heading");
+    auto& form = inspectorBody.add<wb::Grid>();
+    form.setColumns({0, 1}).setSpacing({8, 6});
+    int formRow = 0;
+    auto cell = [&formRow](wb::Widget& w, int column) -> wb::Widget& {
+        w.layout().gridRow = formRow;
+        w.layout().gridColumn = column;
+        return w;
+    };
+    cell(form.add<wb::Label>("Position"), 0);
+    auto& positionRow = form.add<wb::Row>();
+    positionRow.setSpacing(4);
+    cell(positionRow, 1);
+    // X, Y and Z share the row's width equally (each measured at no width, then stretched).
+    auto axis = [&positionRow](const char* name, double v) -> wb::NumberField& {
+        auto& f = positionRow.add<wb::NumberField>(v);
+        f.setPrefix(name).setDecimals(2).setTooltip(std::string("Position ") + name);
+        f.layout().preferred.w = 0;
+        f.layout().stretch = 1;
+        return f;
+    };
+    wb::NumberField& posX = axis("X", 0);
+    wb::NumberField& posY = axis("Y", 1.5);
+    wb::NumberField& posZ = axis("Z", -4);
+    ++formRow;
+    auto& rotation = form.add<wb::NumberField>(0);
+    rotation.setRange(-360, 360).setDecimals(1).setDragSpeed(1);
+    cell(form.add<wb::DragLabel>("Rotation", &rotation), 0)
+        .setTooltip("Drag sideways to change the rotation");
+    cell(rotation, 1);
+    ++formRow;
+    cell(form.add<wb::Label>("Tint"), 0);
+    auto& tint = form.add<wb::ColorButton>(wb::ColorF{0.85f, 0.55f, 0.3f, 1});
+    tint.setTooltip("Tint");
+    cell(tint, 1);
+    ++formRow;
+    cell(form.add<wb::Label>("Layer"), 0);
+    auto& layer = form.add<wb::ComboBox>(
+        std::vector<std::string>{"Default", "Enemy", "Player", "UI", "Water"}, "Default");
+    layer.setCustomTextAllowed(false);
+    cell(layer, 1);
+    ++formRow;
+    cell(form.add<wb::Label>("API key"), 0);
+    auto& apiKey = form.add<wb::TextField>();
+    apiKey.setPassword(true);
+    apiKey.setText("not-a-real-key");
+    cell(apiKey, 1);
+    ++formRow;
+    auto& isStatic = form.add<wb::Checkbox>("Static");
+    isStatic.setIndeterminate(true);
+    isStatic.setTooltip("Mixed: some selected objects are static");
+    cell(isStatic, 1);
 
     wb::DockPanel& project =
         space.addPanel("project", "Project", {"scene", wb::DockSide::Bottom, 0.3f});
@@ -347,9 +420,69 @@ int main() try {
             });
         say("Created " + name);
     });
-    openCmd.onTriggered([&win] {
-        wb::notify(win, "Open is not part of this example.", {.kind = wb::ToastKind::Info});
+    // Open... and Save As...: WidgetBox's file dialog over the desktop file system. The smoke run
+    // swaps in an in-memory project, so it never lists the user's folders. The example reads and
+    // writes no scenes: a toast names the chosen path.
+    std::shared_ptr<wb::FileSystem> files;
+    if (smoke) {
+        auto memory = std::make_shared<wb::MemoryFileSystem>();
+        memory->addFile("/project/scenes/main.scene", 4096)
+            .addFile("/project/scenes/level2.scene", 8192)
+            .addFile("/project/textures/stone.png", 65536)
+            .addFile("/project/readme.txt", 120)
+            .setPlaces({{"Project", "/project"}});
+        files = memory;
+    } else {
+        files = app.fileSystem();
+    }
+    std::string sceneFolder = smoke ? "/project" : "";  // empty: the first place (home)
+    std::optional<wb::FileDialogResult> lastFileResult;  // read by the smoke run
+    std::string lastToast;                               // read by the smoke run
+    auto toast = [&win, &lastToast](std::string text, wb::ToastKind kind) {
+        lastToast = text;
+        wb::notify(win, std::move(text), {.kind = kind});
+    };
+    auto showFileDialog = [&](wb::FileDialogMode mode) {
+        const bool save = mode == wb::FileDialogMode::Save;
+        wb::FileDialogOptions options;
+        options.title = save ? "Save Scene As" : "Open Scene";
+        options.mode = mode;
+        options.startDirectory = sceneFolder;
+        options.filters = {{"Scenes", {"*.scene"}}, {"All files", {}}};
+        if (save) {
+            options.defaultName = "Untitled";
+            options.defaultExtension = ".scene";
+        }
+        return wb::openFileDialog(
+            win, files, std::move(options),
+            [&lastFileResult, &sceneFolder, &toast, &say, save](const wb::FileDialogResult& r) {
+                lastFileResult = r;
+                if (!r.accepted || r.paths.empty()) {
+                    say(save ? "Save As cancelled" : "Open cancelled");
+                    return;
+                }
+                sceneFolder = r.directory;
+                toast((save ? "Saved as " : "Opened ") + r.paths.front() + " (pretend).",
+                      wb::ToastKind::Info);
+            });
+    };
+    // The Transform form reports each committed edit on the status line.
+    struct NamedField {
+        wb::NumberField* field;
+        const char* name;
+    };
+    for (const NamedField& nf : {NamedField{&posX, "Position X"}, NamedField{&posY, "Position Y"},
+                                 NamedField{&posZ, "Position Z"}, NamedField{&rotation, "Rotation"}})
+        nf.field->onEditEnded([&say, nf](bool committed) {
+            if (committed) say(std::string(nf.name) + " = " + nf.field->text());
+        });
+    tint.onEditEnded([&say, &tint](bool committed) {
+        if (committed) say("Tint = " + wb::formatHexColor(tint.color(), true));
     });
+    layer.onCommit([&say](const std::string& text) { say("Layer = " + text); });
+
+    openCmd.onTriggered([&showFileDialog] { showFileDialog(wb::FileDialogMode::Open); });
+    saveAsCmd.onTriggered([&showFileDialog] { showFileDialog(wb::FileDialogMode::Save); });
     for (const char* name : {"scene.level", "player.prefab", "materials.wbtheme"})
         recent.addAction(name, [&win, file = std::string(name)] {
             wb::notify(win, "Opened " + file + " (pretend).", {.kind = wb::ToastKind::Info});
@@ -377,8 +510,14 @@ int main() try {
     // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; OS
     // windows (Inspector torn off, dragged back from its window, torn off again, the layout saved,
     // its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the layout stays
-    // in memory); the toolbar's overflow menu from the keyboard. Last Quit (the confirmation dialog
-    // stays open for the frames). A failed check returns 1.
+    // in memory); the toolbar's overflow menu from the keyboard. Then, with the layout reset, the
+    // Transform form and the file dialogs by real input: the Rotation label dragged, Escape in a
+    // scrub of Position X, an expression typed into Position Y, "pl" typed into Layer and chosen
+    // with Down and Enter, the Tint popup's colour area pressed and the edit cancelled with
+    // Escape, Open... into a folder and onto a file, Save As... with a typed name, Open...
+    // cancelled with Escape, and the dialog resized by its corner (all over the in-memory file
+    // system). Last Quit (the confirmation dialog stays open for the frames). A failed check
+    // returns 1.
     //
     // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
     // Command::trigger() rather than menu input: a menu item and its command share one path, and
@@ -841,6 +980,203 @@ int main() try {
             check(undone == 1 && !(menu && menu->isOpen()),
                   "Enter in the overflow menu did not trigger Undo");
         }
+
+        // The Transform form and the file dialogs, with the Inspector back on the right.
+        resetLayoutCmd.trigger();
+        inspector.activate();
+        ctx.update(0);
+        ctx.update(0);
+        auto type = [&](std::string text) {
+            ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(text)});
+            ctx.update(0);
+        };
+        // Counts a widget's editEnded(true) and editEnded(false).
+        struct Ends {
+            int committed = 0, cancelled = 0;
+        };
+        auto watchEnds = [](auto& w, Ends& ends) {
+            return wb::ScopedConnection(w.editEnded.connect(
+                [&ends](bool c) { ++(c ? ends.committed : ends.cancelled); }));
+        };
+        check(!rotation.visibleBounds().empty() && !tint.visibleBounds().empty(),
+              "the Transform form is not shown after Reset Layout");
+
+        // Dragging the Rotation label 40 to the right scrubs the field up: one committed session.
+        {
+            Ends ends;
+            const wb::ScopedConnection watch = watchEnds(rotation, ends);
+            wb::Widget* rotationLabel = nullptr;
+            for (const auto& c : form.children())
+                if (auto* l = dynamic_cast<wb::DragLabel*>(c.get())) rotationLabel = l;
+            const double before = rotation.value();
+            if (rotationLabel) {
+                const wb::Vec2 at = centreOf(*rotationLabel);
+                pointer(wb::PointerAction::Down, at, 0);
+                pointer(wb::PointerAction::Move, {at.x + 20, at.y}, 0);
+                pointer(wb::PointerAction::Move, {at.x + 40, at.y}, 0);
+                pointer(wb::PointerAction::Up, {at.x + 40, at.y}, 0);
+            }
+            check(rotationLabel && rotation.value() > before && ends.committed == 1 &&
+                      ends.cancelled == 0,
+                  "dragging the Rotation label did not raise the rotation in one session");
+        }
+
+        // Escape in the middle of a scrub of Position X restores its value.
+        {
+            Ends ends;
+            const wb::ScopedConnection watch = watchEnds(posX, ends);
+            const double before = posX.value();
+            const wb::Vec2 at = centreOf(posX);
+            pointer(wb::PointerAction::Down, at, 0);
+            pointer(wb::PointerAction::Move, {at.x + 30, at.y}, 0);
+            const bool moved = posX.value() != before;
+            sendKey(wb::Key::Escape, {});
+            pointer(wb::PointerAction::Up, {at.x + 30, at.y}, 0);
+            check(moved && posX.value() == before && ends.cancelled == 1 && ends.committed == 0,
+                  "Escape during a scrub of Position X did not restore it");
+        }
+
+        // A click on Position Y selects its number for typing; 2*8 and Enter give 16.
+        press(centreOf(posY), 0);
+        check(posY.hasFocus(), "a click on Position Y did not focus it");
+        type("2*8");
+        sendKey(wb::Key::Enter, {});
+        check(posY.value() == 16, "typing 2*8 and Enter into Position Y did not give 16");
+
+        // "pl" typed into Layer filters its list to Player; Down highlights it, Enter chooses it.
+        {
+            int chosen = -1;
+            const wb::ScopedConnection watch =
+                layer.itemChosen.connect([&chosen](int i) { chosen = i; });
+            press(centreOf(layer), 0);
+            check(layer.hasFocus() && !layer.isOpen(), "a click on Layer did not focus it");
+            layer.selectAll();
+            type("pl");
+            check(layer.isOpen() && layer.shownItems() == std::vector<int>{2},
+                  "typing pl into Layer did not show Player alone");
+            sendKey(wb::Key::Down, {});
+            check(layer.highlighted() == 2, "Down in Layer's list did not highlight Player");
+            sendKey(wb::Key::Enter, {});
+            check(!layer.isOpen() && chosen == 2 && layer.text() == "Player" &&
+                      layer.currentIndex() == 2,
+                  "Enter in Layer's list did not choose Player");
+        }
+
+        // The Tint popup: a press in the colour area's top-right corner gives full saturation
+        // and value; Escape closes the popup and restores the tint.
+        {
+            const wb::ColorF before = tint.color();
+            press(centreOf(tint), 0);
+            ctx.update(0);
+            wb::ColorPicker* picker = tint.picker();
+            check(tint.isOpen() && picker, "a click on Tint did not open its picker");
+            if (tint.isOpen() && picker) {
+                const wb::Rect a = picker->areaRect();
+                press({a.x + a.w - 0.25f, a.y + 0.25f}, 0);
+                const wb::Hsv hsv = wb::toHsv(tint.color());
+                check(hsv.s > 0.99f && hsv.v > 0.99f,
+                      "a press in the colour area's top-right did not give s 1 and v 1");
+                sendKey(wb::Key::Escape, {});
+                check(!tint.isOpen() && tint.color() == before,
+                      "Escape in the Tint popup did not restore the tint");
+            }
+        }
+        ctx.update(0);
+
+        // The file dialog that is open (null when none).
+        auto openDialog = [&]() -> wb::FileDialog* {
+            for (const auto& c : win.overlay().children())
+                if (auto* d = dynamic_cast<wb::FileDialog*>(c.get()); d && d->isOpen()) return d;
+            return nullptr;
+        };
+        // The centre of the shown entry named `name` in d's table.
+        auto entryAt = [](wb::FileDialog& d, std::string_view name) -> std::optional<wb::Vec2> {
+            const auto& e = d.entries();
+            for (std::size_t i = 0; i < e.size(); ++i)
+                if (e[i].name == name) {
+                    const wb::Rect r = d.table().body().itemRect(i);
+                    return wb::Vec2{r.x + r.w / 2, r.y + r.h / 2};
+                }
+            return std::nullopt;
+        };
+        auto doubleClick = [&](wb::Vec2 p) {
+            pointer(wb::PointerAction::Down, p, 0, 1);
+            pointer(wb::PointerAction::Up, p, 0);
+            pointer(wb::PointerAction::Down, p, 0, 2);
+            pointer(wb::PointerAction::Up, p, 0);
+            ctx.update(0);
+        };
+
+        // File > Open...: a double click on a folder enters it, one on a file opens it.
+        openCmd.trigger();
+        ctx.update(0);
+        if (wb::FileDialog* d = openDialog()) {
+            if (const auto folder = entryAt(*d, "scenes")) doubleClick(*folder);
+            check(d->directory() == "/project/scenes",
+                  "a double click on the scenes folder did not enter it");
+            if (const auto file = entryAt(*d, "main.scene")) doubleClick(*file);
+            ctx.update(0);
+            check(!openDialog() && lastFileResult && lastFileResult->accepted &&
+                      lastToast.find("/project/scenes/main.scene") != std::string::npos,
+                  "a double click on main.scene did not open it with a toast naming it");
+        } else {
+            check(false, "File > Open... showed no file dialog");
+        }
+        ctx.update(0);
+
+        // Save As...: a typed name and Enter save it with the .scene extension.
+        lastFileResult.reset();
+        saveAsCmd.trigger();
+        ctx.update(0);
+        if (wb::FileDialog* d = openDialog()) {
+            press(centreOf(d->nameField()), 0);
+            d->nameField().selectAll();
+            type("level3");
+            sendKey(wb::Key::Enter, {});
+            ctx.update(0);
+            check(!openDialog() && lastFileResult && lastFileResult->accepted &&
+                      lastFileResult->paths.size() == 1 &&
+                      lastFileResult->paths.front().ends_with(".scene") &&
+                      lastToast.find(lastFileResult->paths.front()) != std::string::npos,
+                  "Save As with a typed name did not save a .scene path");
+        } else {
+            check(false, "File > Save As... showed no file dialog");
+        }
+        ctx.update(0);
+
+        // Open... and Escape: cancelled.
+        lastFileResult.reset();
+        openCmd.trigger();
+        ctx.update(0);
+        check(openDialog() != nullptr, "File > Open... showed no file dialog a second time");
+        sendKey(wb::Key::Escape, {});
+        ctx.update(0);
+        check(!openDialog() && lastFileResult && !lastFileResult->accepted,
+              "Escape in the file dialog did not cancel it");
+        ctx.update(0);
+
+        // Open... again: dragging the card's bottom-right corner makes it larger.
+        openCmd.trigger();
+        ctx.update(0);
+        if (wb::FileDialog* d = openDialog()) {
+            const wb::Rect before = d->cardRect();
+            const wb::Vec2 corner{before.x + before.w - 2, before.y + before.h - 2};
+            pointer(wb::PointerAction::Move, corner, 0);
+            pointer(wb::PointerAction::Down, corner, 0);
+            pointer(wb::PointerAction::Move, {corner.x + 30, corner.y + 20}, 0);
+            pointer(wb::PointerAction::Move, {corner.x + 60, corner.y + 40}, 0);
+            pointer(wb::PointerAction::Up, {corner.x + 60, corner.y + 40}, 0);
+            ctx.update(0);
+            const wb::Rect after = d->cardRect();
+            check(after.w > before.w + 30 && after.h > before.h + 20,
+                  "dragging the file dialog's corner did not resize its card");
+            sendKey(wb::Key::Escape, {});
+            ctx.update(0);
+            check(!openDialog(), "Escape did not close the resized file dialog");
+        } else {
+            check(false, "File > Open... showed no file dialog a third time");
+        }
+        ctx.update(0);
 
         quitCmd.trigger();
         if (!ok) return 1;
