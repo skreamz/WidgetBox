@@ -460,3 +460,9 @@ Preflight rulings P1-P24 (`.superpowers/sdd/2026-10-26-layer2e-text-edit/preflig
 - P8: line layouts are per chunk with lazily shaped runs; unchanged chunks keep their layout after an edit; the 1 MB-line test names its wrap mode and counts (Tasks 3, 9).
 - P10: TextDocument gains `beginUndoGroup`/`endUndoGroup` and `setUndoSelectionsAfter` for 2e-2's input plug-ins (Task 2).
 - Others: P3 README known gaps (T10); P4 styleParts order and thumb rules (T3); P6 padding in the scrolled content; P7 runs follow atlasGeneration; P9 wrapped-row caret affinity; P11 one paint order for 2e-1 and 2e-2; P12 throwing handlers and modifiedChanged last; P13 T1/T2 declarations; P14 Primary as TextField; P15 onAdjusting; P16 internal FindField; P17 find bar layout and Replace All limits; P18 Escape order; P19 Files; P20 test precision; P21 Review Focus tests; P22 pimpl headers; P23 mobile smoke marker; P24 shell smoke and greps.
+
+Task 7 review rulings (2026-10-26):
+
+- S1: an empty match is never reported; the engine returns the leftmost non-empty match (PCRE2's NOTEMPTY), so `a*?` on "aaa" finds "a". This replaces Decisions' "moves on by one code point" wording; Replace All never inserts at every position.
+- S2: `findNext` stops at the step budget too (returns nothing), and `findAll`/`findNext` take an optional step budget (default `kStepBudget`) so the find bar can search in slices across frames.
+- S3: whole word means neither edge of the match lies inside a word (the character before the start and the character after the end are not both word characters with the match's edge characters), so needles that begin or end with punctuation behave as users expect.
