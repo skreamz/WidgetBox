@@ -692,3 +692,38 @@ TEST_CASE("an offset set through the ScrollArea base wins over the anchor") {
     f.ctx.update(0);
     CHECK(f.topLeft() == TextPosition{100, 0});
 }
+
+TEST_CASE("an edit at the end of a wrapped all-tab line continues its last row") {
+    // A fresh view of the same text is the reference: the row count and every column's box.
+    auto same = [](Fixture& f, Fixture& fresh) {
+        fresh.te.setText(f.te.text());
+        fresh.ctx.update(0);
+        CHECK(f.rows() == fresh.rows());
+        const std::size_t n = f.te.document().lineLength(0);
+        for (std::size_t c = 0; c <= n; ++c) {
+            CAPTURE(c);
+            const auto a = f.te.rectAt({0, c}), b = fresh.te.rectAt({0, c});
+            REQUIRE(a.has_value());
+            REQUIRE(b.has_value());
+            CHECK(a->x == doctest::Approx(b->x));
+            CHECK(a->y == doctest::Approx(b->y));
+        }
+    };
+    Fixture fresh;
+    // Typing at the end.
+    Fixture f("\t\t");
+    f.focus();
+    f.te.setSelection(caretAt(0, 2));
+    f.type("b");
+    CHECK(f.te.text() == "\t\tb");
+    CHECK(f.rows() == 1);
+    same(f, fresh);
+    // Joining the next line onto it.
+    Fixture g("\t\nb");
+    g.focus();
+    g.te.setSelection(caretAt(1, 0));
+    g.key(Key::Backspace);
+    CHECK(g.te.text() == "\tb");
+    CHECK(g.rows() == 1);
+    same(g, fresh);
+}

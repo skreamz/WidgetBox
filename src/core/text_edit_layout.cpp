@@ -455,7 +455,6 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
 
 void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCache* runs) {
     const std::size_t nc = L.chunks.size();
-    const std::size_t lineEnd = nc ? L.chunks.back().end : 0;
     const float tabStep = static_cast<float>(tabWidth) * spaceWidth();
     const bool wraps = std::isfinite(width);
     // A stop: chunk ci's stop si (never a chunk's last stop: that is the next chunk's first).
@@ -465,10 +464,13 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     };
     // Where the row starting at `start` ends: at the last break opportunity before the first
     // non-blank cluster that overflows the width, else before that cluster; a row keeps at least
-    // one cluster, and blanks hang past the edge. `scanEnd` is the end of the bytes it read.
-    std::size_t scanEnd = lineEnd;
+    // one cluster, and blanks hang past the edge. `scanEnd` is the end of the bytes it read; a
+    // row that read to the line's end gets SIZE_MAX, so it is never kept (text added after it
+    // may continue it).
+    constexpr std::size_t kToLineEnd = std::numeric_limits<std::size_t>::max();
+    std::size_t scanEnd = kToLineEnd;
     auto scanRow = [&](Pos start) -> Pos {
-        scanEnd = lineEnd;
+        scanEnd = kToLineEnd;
         if (!wraps) return {nc, 0};
         float pen = 0;
         std::optional<Pos> opp;
@@ -1082,9 +1084,9 @@ std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
 // ---- measure, arrange, place --------------------------------------------------------------------
 
 void TextEdit::Impl::prepareArrange(Rect r) {
+    ScopedFlag inArrange(arranging, true);  // before syncKey: a key change here is arranged now
     syncKey();
     if (layouts.size() != doc->lineCount()) dropLayouts();
-    ScopedFlag inArrange(arranging, true);
     ++stamp;
     const Insets pad = padding();
     const float lh = lineHeight();

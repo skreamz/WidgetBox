@@ -89,7 +89,7 @@ struct LineLayout {
     std::vector<Chunk> chunks;
     std::vector<Segment> segments;
     // Per row: the end of the bytes wrapping read to place it (the overflowing cluster's end, or
-    // the line's end), and the widest row so far. A re-layout keeps the rows that read only
+    // SIZE_MAX when it read to the line's end), and the widest row so far. A re-layout keeps the rows that read only
     // unchanged chunks.
     struct RowInfo {
         std::size_t scanEnd = 0;
