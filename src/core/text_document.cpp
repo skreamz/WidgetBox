@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <exception>
 #include <stdexcept>
+#include <type_traits>
 
 #include "widgetbox/detail/text_layout.hpp"
 
@@ -64,6 +65,31 @@ void normalise(std::string_view in, std::string& out, bool* firstBreakCrLf = nul
     }
 }
 
+// A stack that lives inline up to N entries (deeper than any tree the treap builds in practice)
+// and spills to the heap beyond that.
+template <class T, std::size_t N>
+class SmallStack {
+public:
+    void push(const T& v) {
+        if (n_ < N) inline_[n_] = v;
+        else spill_.push_back(v);
+        ++n_;
+    }
+    T pop() {
+        --n_;
+        if (n_ < N) return inline_[n_];
+        T v = spill_.back();
+        spill_.pop_back();
+        return v;
+    }
+    bool empty() const { return n_ == 0; }
+
+private:
+    T inline_[N]{};
+    std::size_t n_ = 0;
+    std::vector<T> spill_;
+};
+
 } // namespace
 
 struct TextDocument::Impl {
@@ -102,6 +128,14 @@ struct TextDocument::Impl {
     std::uint64_t revision = 0;
     LineEnding ending = LineEnding::Lf;
     int busy = 0;  // > 0 while an edit or setText runs (its emissions included)
+    // Cleared when the document is destroyed: a call that emits copies it first and stops
+    // touching the document once a handler has destroyed it.
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+    Impl() = default;
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    ~Impl() { *alive = false; }
 
     // ---- pieces and nodes ----
 
@@ -239,7 +273,7 @@ struct TextDocument::Impl {
     std::size_t length() const { return nodes[root].bytes; }
     std::size_t lineCount() const { return nodes[root].lines + 1; }
 
-    // Calls fn(string_view) for the bytes in [a, b), in order.
+    // Calls fn(string_view) for the bytes in [a, b), in order; fn may return false to stop.
     template <class F>
     void forEachChunk(std::size_t a, std::size_t b, F&& fn) const {
         b = std::min(b, length());
@@ -248,34 +282,41 @@ struct TextDocument::Impl {
             std::uint32_t node;
             std::size_t start;  // absolute offset of the node's piece
         };
-        std::vector<Frame> stack;
+        SmallStack<Frame, 128> stack;
         std::uint32_t t = root;
         std::size_t base = 0;
         while (t != kNil) {
             const Node& n = nodes[t];
             const std::size_t s = base + nodes[n.left].bytes;
             if (a < s) {
-                stack.push_back({t, s});
+                stack.push(Frame{t, s});
                 t = n.left;
             } else if (a >= s + n.p.len) {
                 base = s + n.p.len;
                 t = n.right;
             } else {
-                stack.push_back({t, s});
+                stack.push(Frame{t, s});
                 break;
             }
         }
         while (!stack.empty()) {
-            const Frame f = stack.back();
-            stack.pop_back();
+            const Frame f = stack.pop();
             const Node& n = nodes[f.node];
             const std::size_t from = std::max(a, f.start);
             const std::size_t to = std::min(b, f.start + n.p.len);
-            fn(std::string_view(buffers[n.p.buf].text).substr(n.p.start + (from - f.start), to - from));
+            const std::string_view chunk =
+                std::string_view(buffers[n.p.buf].text).substr(n.p.start + (from - f.start), to - from);
+            if constexpr (std::is_same_v<decltype(fn(chunk)), bool>) {
+                if (!fn(chunk)) return;
+            } else {
+                fn(chunk);
+            }
             if (f.start + n.p.len >= b) return;
             std::size_t sub = f.start + n.p.len;
-            for (std::uint32_t c = n.right; c != kNil; c = nodes[c].left)
-                stack.push_back({c, sub + nodes[nodes[c].left].bytes});
+            for (std::uint32_t c = n.right; c != kNil; c = nodes[c].left) {
+                const std::size_t start = sub + nodes[nodes[c].left].bytes;
+                stack.push(Frame{c, start});
+            }
         }
     }
 
@@ -376,6 +417,7 @@ struct TextDocument::Impl {
 
     TextPosition positionOf(std::size_t off) const {
         off = std::min(off, length());
+        while (off > 0 && off < length() && isContinuation(byteAt(off))) --off;
         const std::size_t line = breaksBeforeOffset(off);
         return {line, off - lineStart(line)};
     }
@@ -394,23 +436,32 @@ struct TextDocument::Impl {
     void edit(std::size_t off, std::size_t removeLen, std::string_view ins) {
         auto [left, rest] = split(root, off);
         auto [mid, right] = split(rest, removeLen);
+        Buffer& add = buffers[1];
+        // Backspace after typing: when the removed bytes are exactly the add buffer's tail, drop
+        // them (no piece refers to them any more), so the next keystroke extends the piece
+        // before the edit again.
+        if (mid != kNil && nodes[mid].left == kNil && nodes[mid].right == kNil &&
+            nodes[mid].p.buf == 1 && nodes[mid].p.start + nodes[mid].p.len == add.text.size()) {
+            add.text.resize(nodes[mid].p.start);
+            add.lineStarts.resize(nodes[mid].p.lf);
+        }
         freeTree(mid);
         if (!ins.empty()) {
-            Buffer& add = buffers[1];
             // Typing: extend the add buffer's tail piece when it ends right at the edit.
-            std::uint32_t last = left;
-            std::vector<std::uint32_t> spine;
-            for (std::uint32_t t = left; t != kNil; t = nodes[t].right) {
-                spine.push_back(t);
-                last = t;
-            }
+            std::uint32_t last = kNil;
+            for (std::uint32_t t = left; t != kNil; t = nodes[t].right) last = t;
             if (last != kNil && nodes[last].p.buf == 1 &&
                 nodes[last].p.start + nodes[last].p.len == add.text.size()) {
                 const std::size_t before = add.lineStarts.size();
                 add.append(ins);
+                const std::size_t breaks = add.lineStarts.size() - before;
                 nodes[last].p.len += ins.size();
-                nodes[last].p.nl += add.lineStarts.size() - before;
-                for (auto it = spine.rbegin(); it != spine.rend(); ++it) pull(*it);
+                nodes[last].p.nl += breaks;
+                // `last` ends the right spine: every node on it gains the bytes and breaks.
+                for (std::uint32_t t = left; t != kNil; t = nodes[t].right) {
+                    nodes[t].bytes += ins.size();
+                    nodes[t].lines += breaks;
+                }
             } else {
                 const std::size_t start = add.text.size();
                 add.append(ins);
@@ -426,6 +477,8 @@ struct TextDocument::Impl {
     void setTextNormalised(std::string text) {
         Buffer orig;
         orig.text = std::move(text);
+        orig.lineStarts.reserve(
+            static_cast<std::size_t>(std::count(orig.text.begin(), orig.text.end(), '\n')));
         for (std::size_t i = 0; i < orig.text.size(); ++i)
             if (orig.text[i] == '\n') orig.lineStarts.push_back(i + 1);
         buffers[0] = std::move(orig);
@@ -448,18 +501,22 @@ struct TextDocument::Impl {
         return best;
     }
 
-    void checkNotEmitting() const {
-        if (busy > 0) throw std::logic_error("TextDocument edited from its own change signal");
+    void checkNotEmitting(const char* what = "TextDocument edited from its own change signal") const {
+        if (busy > 0) throw std::logic_error(what);
     }
 };
 
 namespace {
 
 // Holds Impl::busy raised for the lifetime of an edit, its emissions included.
+// Skips the decrement when a handler destroyed the document meanwhile.
 struct BusyGuard {
     int& busy;
-    explicit BusyGuard(int& b) : busy(b) { ++busy; }
-    ~BusyGuard() { --busy; }
+    std::shared_ptr<bool> alive;
+    BusyGuard(int& b, std::shared_ptr<bool> a) : busy(b), alive(std::move(a)) { ++busy; }
+    ~BusyGuard() {
+        if (*alive) --busy;
+    }
     BusyGuard(const BusyGuard&) = delete;
     BusyGuard& operator=(const BusyGuard&) = delete;
 };
@@ -486,10 +543,10 @@ void TextDocument::setText(std::string_view text) {
     impl_->checkNotEmitting();
     std::exception_ptr first;
     {
-        BusyGuard guard(impl_->busy);
+        BusyGuard guard(impl_->busy, impl_->alive);
         impl_->setText(text);
         ++impl_->revision;
-        emitKeeping(first, reset);
+        emitKeeping(first, reset);  // may destroy *this: nothing below touches it
     }
     if (first) std::rethrow_exception(first);
 }
@@ -561,23 +618,19 @@ std::size_t TextDocument::utf16Column(TextPosition p) const {
 }
 
 TextPosition TextDocument::fromUtf16(std::size_t line, std::size_t units) const {
-    line = std::min(line, impl_->lineCount() - 1);
+    if (line >= impl_->lineCount()) return impl_->endPosition();
     const std::size_t start = impl_->lineStart(line), end = impl_->lineEnd(line);
     std::size_t column = 0, left = units;
-    bool done = false;
     impl_->forEachChunk(start, end, [&](std::string_view s) {
         for (char c : s) {
-            if (done) return;
             const std::size_t u = utf16Units(c);
             if (u > 0) {  // a code point starts here
-                if (u > left) {
-                    done = true;
-                    return;
-                }
+                if (u > left) return false;
                 left -= u;
             }
             ++column;
         }
+        return true;
     });
     return {line, column};  // stops at a lead byte or the line's end: a code-point boundary
 }
@@ -622,8 +675,9 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
     }
 
     std::exception_ptr first;
+    const std::shared_ptr<bool> alive = d.alive;
     {
-        BusyGuard guard(d.busy);
+        BusyGuard guard(d.busy, alive);
         for (std::size_t i = prep.size(); i-- > 0;) {
             Prepared& p = prep[i];
             if (p.start == p.end && p.text.empty()) continue;
@@ -633,9 +687,16 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
             const TextChange change{p.before,
                                     {p.before.start, d.positionOf(p.start + p.text.size())},
                                     removed, p.text, d.revision};
+            // A handler may destroy the document: stop touching it at once.
             emitKeeping(first, adjusting, change);
+            if (!*alive) break;
             emitKeeping(first, changed, change);
+            if (!*alive) break;
         }
+    }
+    if (!*alive) {
+        if (first) std::rethrow_exception(first);
+        return {};
     }
 
     std::vector<TextRange> out(prep.size());
@@ -650,18 +711,24 @@ TextRange TextDocument::replace(TextRange r, std::string_view text, EditMerge me
     const TextReplace edit{r, std::string(text)};
     EditOptions options;
     options.merge = merge;
-    return applyEdits(std::span<const TextReplace>(&edit, 1), options).front();
+    const auto ranges = applyEdits(std::span<const TextReplace>(&edit, 1), options);
+    return ranges.empty() ? TextRange{} : ranges.front();  // empty: a handler destroyed *this
 }
 
 std::uint64_t TextDocument::revision() const { return impl_->revision; }
 
 void TextDocument::compact() {
-    impl_->checkNotEmitting();
+    impl_->checkNotEmitting("TextDocument compacted from its own change signal");
     impl_->compact();
 }
 
 std::size_t TextDocument::pieceCount() const { return impl_->live; }
 
 std::size_t TextDocument::treeHeight() const { return impl_->height(); }
+
+std::size_t TextDocument::lineIndexBytes() const {
+    return (impl_->buffers[0].lineStarts.capacity() + impl_->buffers[1].lineStarts.capacity()) *
+           sizeof(std::size_t);
+}
 
 } // namespace wb

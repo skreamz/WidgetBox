@@ -3,6 +3,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
+#include <memory>
+#include <utility>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -78,12 +81,12 @@ TEST_CASE("offsets and positions convert both ways") {
     REQUIRE(doc.lineCount() == 3);
     CHECK(doc.length() == 11);
     const std::vector<TextPosition> expected{
-        {0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 0}, {2, 0}, {2, 1}, {2, 2}, {2, 3}, {2, 4}, {2, 5},
+        {0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 0}, {2, 0}, {2, 1}, {2, 2}, {2, 3}, {2, 3}, {2, 3},
         {2, 6}};
     for (std::size_t off = 0; off <= doc.length(); ++off) {
         CAPTURE(off);
+        // Offsets 9 and 10 are inside the euro sign: both round down to its start.
         CHECK(doc.positionOf(off) == expected[off]);
-        // Offsets 9 and 10 are inside the euro sign: offsetOf clamps them back to its start.
         CHECK(doc.offsetOf(doc.positionOf(off)) == (off == 9 || off == 10 ? 8 : off));
     }
     CHECK(doc.positionOf(doc.length()) == doc.endPosition());
@@ -246,6 +249,10 @@ TEST_CASE("editing from a changed handler throws a logic error") {
     doc.onChanged([&](const TextChange&) {
         CHECK_THROWS_AS(doc.replace({{0, 0}, {0, 0}}, "nested"), std::logic_error);
         CHECK_THROWS_AS(doc.setText("nested"), std::logic_error);
+        CHECK_THROWS_WITH_AS(doc.compact(), "TextDocument compacted from its own change signal",
+                             std::logic_error);
+        CHECK_THROWS_WITH_AS(doc.replace({{0, 0}, {0, 0}}, "x"),
+                             "TextDocument edited from its own change signal", std::logic_error);
         ++threw;
     });
     doc.adjusting.connect([&](const TextChange&) {
@@ -305,7 +312,9 @@ TEST_CASE("utf16 columns count surrogate pairs") {
     CHECK(doc.fromUtf16(0, 3) == TextPosition{0, 5});
     CHECK(doc.fromUtf16(0, 99) == TextPosition{0, 6});
     CHECK(doc.fromUtf16(1, 1) == TextPosition{1, 2});
-    CHECK(doc.fromUtf16(9, 1) == TextPosition{1, 2});
+    // A line past the end clamps as clamp() does: to the document's end.
+    CHECK(doc.fromUtf16(9, 1) == TextPosition{1, 3});
+    CHECK(doc.fromUtf16(9, 0) == doc.endPosition());
 }
 
 TEST_CASE("typing at the end of an append-buffer piece adds no piece") {
@@ -400,4 +409,218 @@ TEST_CASE("compact keeps the text and leaves one piece") {
     CHECK(doc.revision() == rev);
     doc.replace({doc.endPosition(), doc.endPosition()}, "!");
     CHECK(doc.text() == before + "!");
+}
+
+TEST_CASE("a handler that destroys the document ends the edit safely") {
+    // Run under ASan: nothing may touch the document after its last owner is dropped.
+    auto holder = std::make_shared<TextDocument>("a\nb");
+    TextDocument* raw = holder.get();
+    int calls = 0;
+    holder->onChanged([&](const TextChange&) {
+        ++calls;
+        holder.reset();
+    });
+    const std::vector<TextReplace> edits{{{{0, 0}, {0, 0}}, "x"}, {{{1, 0}, {1, 0}}, "y"}};
+    CHECK(raw->applyEdits(edits).empty());
+    CHECK(calls == 1);
+    CHECK(holder == nullptr);
+
+    // From adjusting: changed is not emitted on the destroyed document.
+    holder = std::make_shared<TextDocument>("abc");
+    raw = holder.get();
+    int changedCalls = 0;
+    holder->onAdjusting([&](const TextChange&) { holder.reset(); });
+    holder->onChanged([&](const TextChange&) { ++changedCalls; });
+    CHECK(raw->replace({{0, 1}, {0, 2}}, "Z") == TextRange{});
+    CHECK(changedCalls == 0);
+
+    // A handler that destroys the document and throws: the exception still propagates.
+    holder = std::make_shared<TextDocument>("abc");
+    raw = holder.get();
+    holder->onChanged([&](const TextChange&) {
+        holder.reset();
+        throw std::runtime_error("gone");
+    });
+    CHECK_THROWS_AS(raw->replace({{0, 0}, {0, 0}}, "x"), std::runtime_error);
+
+    // From reset.
+    holder = std::make_shared<TextDocument>("abc");
+    raw = holder.get();
+    holder->onReset([&] { holder.reset(); });
+    raw->setText("new");
+    CHECK(holder == nullptr);
+}
+
+TEST_CASE("typing after a Backspace at the add buffer's tail adds no piece") {
+    TextDocument doc("hello world");
+    TextPosition caret = doc.replace({{0, 5}, {0, 5}}, ",").end;
+    const std::size_t pieces = doc.pieceCount();
+    for (int i = 0; i < 1000; ++i) {
+        caret = doc.replace({caret, caret}, "a").end;
+        caret = doc.replace({{caret.line, caret.column - 1}, caret}, "").end;  // Backspace
+        caret = doc.replace({caret, caret}, "b\n").end;
+    }
+    CHECK(doc.pieceCount() == pieces);
+    CHECK(doc.lineCount() == 1001);
+    CHECK(doc.lineText(0) == "hello,b");
+    CHECK(doc.lineText(1000) == " world");
+
+    // Deleting a typed line break at the tail drops it from the index too.
+    caret = doc.replace({{999, 1}, caret}, "").end;
+    CHECK(doc.lineCount() == 1000);
+    CHECK(doc.lineText(999) == "b world");
+    caret = doc.replace({caret, caret}, "\n").end;
+    CHECK(doc.lineCount() == 1001);
+    CHECK(doc.pieceCount() == pieces);
+}
+
+TEST_CASE("the line index of a document of line breaks costs one entry per break") {
+    TextDocument doc;
+    const std::size_t breaks = 10u << 20;
+    doc.setText(std::string(breaks, '\n'));
+    CHECK(doc.lineCount() == breaks + 1);
+    // Counted and reserved before indexing (no growth slack): one offset per line break, within
+    // 1% (reserve may round up).
+    const std::size_t exact = breaks * sizeof(std::size_t);
+    CHECK(doc.lineIndexBytes() >= exact);
+    CHECK(doc.lineIndexBytes() <= exact + exact / 100);
+    doc.compact();
+    CHECK(doc.lineIndexBytes() >= exact);
+    CHECK(doc.lineIndexBytes() <= exact + exact / 100);
+}
+
+namespace {
+
+// Independent of the library: CRLF and lone CR become LF; each byte that does not start a
+// well-formed UTF-8 sequence (Unicode Table 3-7) becomes U+FFFD.
+std::string modelNormalise(const std::string& in) {
+    std::string out;
+    auto cont = [&](std::size_t i, unsigned lo, unsigned hi) {
+        if (i >= in.size()) return false;
+        const auto b = static_cast<unsigned char>(in[i]);
+        return b >= lo && b <= hi;
+    };
+    for (std::size_t i = 0; i < in.size();) {
+        const auto b = static_cast<unsigned char>(in[i]);
+        std::size_t n = 0;
+        if (b == '\r') {
+            out += '\n';
+            i += i + 1 < in.size() && in[i + 1] == '\n' ? 2 : 1;
+            continue;
+        }
+        if (b < 0x80) n = 1;
+        else if (b >= 0xC2 && b <= 0xDF) n = cont(i + 1, 0x80, 0xBF) ? 2 : 0;
+        else if (b == 0xE0) n = cont(i + 1, 0xA0, 0xBF) && cont(i + 2, 0x80, 0xBF) ? 3 : 0;
+        else if (b == 0xED) n = cont(i + 1, 0x80, 0x9F) && cont(i + 2, 0x80, 0xBF) ? 3 : 0;
+        else if (b >= 0xE1 && b <= 0xEF) n = cont(i + 1, 0x80, 0xBF) && cont(i + 2, 0x80, 0xBF) ? 3 : 0;
+        else if (b == 0xF0) n = cont(i + 1, 0x90, 0xBF) && cont(i + 2, 0x80, 0xBF) && cont(i + 3, 0x80, 0xBF) ? 4 : 0;
+        else if (b >= 0xF1 && b <= 0xF3) n = cont(i + 1, 0x80, 0xBF) && cont(i + 2, 0x80, 0xBF) && cont(i + 3, 0x80, 0xBF) ? 4 : 0;
+        else if (b == 0xF4) n = cont(i + 1, 0x80, 0x8F) && cont(i + 2, 0x80, 0xBF) && cont(i + 3, 0x80, 0xBF) ? 4 : 0;
+        if (n == 0) {
+            out += "\xEF\xBF\xBD";
+            ++i;
+        } else {
+            out.append(in, i, n);
+            i += n;
+        }
+    }
+    return out;
+}
+
+TextPosition modelPosition(const std::string& s, std::size_t off) {
+    TextPosition p;
+    for (std::size_t i = 0; i < off; ++i) {
+        if (s[i] == '\n') {
+            ++p.line;
+            p.column = 0;
+        } else {
+            ++p.column;
+        }
+    }
+    return p;
+}
+
+} // namespace
+
+TEST_CASE("random batches of edits match a std::string model") {
+    std::mt19937 rng(0x2e1b);
+    auto pick = [&](std::size_t lo, std::size_t hi) {
+        return std::uniform_int_distribution<std::size_t>(lo, hi)(rng);
+    };
+    // Token 11 is a NUL byte, appended separately.
+    static const char* const kTokens[] = {
+        "a",      "b",        " ",            "\n", "\r",       "\r\n",          "\xFF",            "\x80",
+        "\xE2\x82", "\xC0\x80", "\xED\xA0\x80", "",   "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"};
+    auto randomText = [&](std::size_t n) {
+        std::string s;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t t = pick(0, 14);
+            if (t == 11) s.push_back('\0');
+            else s += kTokens[t];
+        }
+        return s;
+    };
+    auto boundary = [](const std::string& s, std::size_t off) {
+        while (off > 0 && off < s.size() && (static_cast<unsigned char>(s[off]) & 0xC0) == 0x80) --off;
+        return off;
+    };
+
+    std::string mirror = modelNormalise(randomText(300));
+    TextDocument doc(mirror);
+    REQUIRE(doc.text() == mirror);
+    for (int step = 0; step < 3000; ++step) {
+        CAPTURE(step);
+        const std::size_t k = pick(1, 5);
+        // 2k sorted cut points pair into non-overlapping (possibly empty or touching) ranges.
+        std::vector<std::size_t> cuts(2 * k);
+        for (auto& c : cuts) c = boundary(mirror, pick(0, mirror.size()));
+        std::sort(cuts.begin(), cuts.end());
+        struct Edit {
+            std::size_t a, b, order;
+            std::string raw, text;
+        };
+        std::vector<Edit> sorted;
+        for (std::size_t i = 0; i < k; ++i) {
+            std::string raw = pick(0, 3) == 0 ? std::string() : randomText(pick(1, 5));
+            sorted.push_back({cuts[2 * i], cuts[2 * i + 1], 0, raw, modelNormalise(raw)});
+        }
+        // The input order is a shuffle of the sorted order; equal empty ranges keep input order.
+        std::vector<std::size_t> order(k);
+        for (std::size_t i = 0; i < k; ++i) order[i] = i;
+        std::shuffle(order.begin(), order.end(), rng);
+        std::vector<TextReplace> edits(k);
+        for (std::size_t i = 0; i < k; ++i) {
+            Edit& e = sorted[order[i]];
+            e.order = i;
+            TextRange r{doc.positionOf(e.a), doc.positionOf(e.b)};
+            if (pick(0, 1) == 1) std::swap(r.start, r.end);
+            edits[i] = {r, e.raw};
+        }
+        std::stable_sort(sorted.begin(), sorted.end(), [](const Edit& x, const Edit& y) {
+            return x.a != y.a ? x.a < y.a : x.b != y.b ? x.b < y.b : x.order < y.order;
+        });
+        std::string next;
+        std::vector<std::pair<std::size_t, std::size_t>> finals(k);  // by input order
+        std::size_t at = 0, changes = 0;
+        for (const Edit& e : sorted) {
+            next.append(mirror, at, e.a - at);
+            finals[e.order] = {next.size(), next.size() + e.text.size()};
+            next += e.text;
+            at = e.b;
+            if (e.a != e.b || !e.text.empty()) ++changes;
+        }
+        next.append(mirror, at, std::string::npos);
+
+        const auto rev = doc.revision();
+        const auto ranges = doc.applyEdits(edits);
+        mirror = std::move(next);
+        REQUIRE(doc.text() == mirror);
+        REQUIRE(doc.lineCount() == countLines(mirror));
+        REQUIRE(doc.revision() == rev + changes);
+        REQUIRE(ranges.size() == k);
+        for (std::size_t i = 0; i < k; ++i) {
+            CHECK(ranges[i].start == modelPosition(mirror, finals[i].first));
+            CHECK(ranges[i].end == modelPosition(mirror, finals[i].second));
+        }
+    }
 }
