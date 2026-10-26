@@ -7,6 +7,8 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <variant>
 
 #include "widgetbox/property.hpp"
@@ -184,4 +186,75 @@ TEST_CASE("a PropertyValue built from an int literal is an Int") {
     CHECK(std::holds_alternative<double>(f));
     const PropertyValue b = true;
     CHECK(std::holds_alternative<bool>(b));
+    // Types that would silently lose their meaning do not convert at all.
+    static_assert(!std::is_constructible_v<PropertyValue, std::size_t>);
+    static_assert(!std::is_constructible_v<PropertyValue, std::uint64_t>);
+    static_assert(!std::is_constructible_v<PropertyValue, std::string_view>);
+    static_assert(!std::is_convertible_v<std::size_t, PropertyValue>);
+}
+
+TEST_CASE("nicifyPropertyName handles digits, underscores and other bytes") {
+    CHECK(wb::nicifyPropertyName("vec3Length") == "Vec 3 Length");
+    CHECK(wb::nicifyPropertyName("x1y2") == "X 1y 2");
+    CHECK(wb::nicifyPropertyName("position2D") == "Position 2D");
+    CHECK(wb::nicifyPropertyName("__lod__bias__") == "Lod Bias");
+    CHECK(wb::nicifyPropertyName("_private") == "Private");
+    // Non-ASCII bytes stay inside their word, unchanged.
+    CHECK(wb::nicifyPropertyName("caf\xC3\xA9Name") == "Caf\xC3\xA9Name");
+    // An id that names no word is its own label.
+    CHECK(wb::nicifyPropertyName("m_") == "m_");
+    CHECK(wb::nicifyPropertyName("_") == "_");
+}
+
+TEST_CASE("Int and Flags text is exact over the whole int64 range") {
+    using wb::propertyValueFromText;
+    const PropertyDesc i = desc(PropertyType::Int);
+    checkRoundTrip(i, std::numeric_limits<std::int64_t>::min(), "-9223372036854775808");
+    checkRoundTrip(i, std::numeric_limits<std::int64_t>::max(), "9223372036854775807");
+    CHECK(intOf(propertyValueFromText(i, "9007199254740993")) == 9007199254740993);
+    CHECK(intOf(propertyValueFromText(i, "+12")) == 12);
+    CHECK_FALSE(propertyValueFromText(i, "9223372036854775808"));
+    CHECK_FALSE(propertyValueFromText(i, "-9223372036854775809"));
+    CHECK_FALSE(propertyValueFromText(i, "1,000"));
+    CHECK_FALSE(propertyValueFromText(i, "1.5"));
+    CHECK_FALSE(propertyValueFromText(i, "1e3"));
+    CHECK_FALSE(propertyValueFromText(i, "-"));
+
+    const PropertyDesc f = enumDesc(PropertyType::Flags);
+    checkRoundTrip(f, std::int64_t{-8} | 3, "Static|Occluder|-8");
+    checkRoundTrip(f, std::numeric_limits<std::int64_t>::min(), "-9223372036854775808");
+}
+
+TEST_CASE("Float text covers NaN and the infinities") {
+    using wb::propertyValueFromText;
+    const PropertyDesc f = desc(PropertyType::Float);
+    const double inf = std::numeric_limits<double>::infinity();
+    checkRoundTrip(f, std::numeric_limits<double>::quiet_NaN(), "nan");
+    checkRoundTrip(f, inf, "inf");
+    checkRoundTrip(f, -inf, "-inf");
+    const std::optional<PropertyValue> upper = propertyValueFromText(f, "INF");
+    REQUIRE(upper);
+    CHECK(std::get<double>(*upper) == inf);
+    const std::optional<PropertyValue> nan = propertyValueFromText(f, " NaN ");
+    REQUIRE(nan);
+    CHECK(std::isnan(std::get<double>(*nan)));
+    CHECK_FALSE(propertyValueFromText(f, "infinity"));
+}
+
+TEST_CASE("Paste ignores line ends around the text") {
+    using wb::propertyValueFromText;
+    CHECK(propertyValueFromText(desc(PropertyType::Bool), "true\n"));
+    CHECK(intOf(propertyValueFromText(desc(PropertyType::Int), " 5\r\n")) == 5);
+    CHECK(propertyValueFromText(desc(PropertyType::Vector), "(1, 2)\n"));
+    CHECK(intOf(propertyValueFromText(enumDesc(PropertyType::Flags), "Static | Occluder\r\n")) == 3);
+}
+
+TEST_CASE("HDR colour text without alpha has three components") {
+    PropertyDesc hdr = desc(PropertyType::Color);
+    hdr.meta.hdr = true;
+    hdr.meta.alpha = false;
+    checkRoundTrip(hdr, ColorF{4, 2, 0.5f, 1}, "(4.0000, 2.0000, 0.5000)");
+    const std::optional<PropertyValue> four = wb::propertyValueFromText(hdr, "(4, 2, 1, 0.5)");
+    REQUIRE(four);
+    CHECK(std::get<ColorF>(*four) == ColorF{4, 2, 1, 1});
 }

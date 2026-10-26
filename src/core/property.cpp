@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,18 +25,52 @@ bool isDigit(char c) { return c >= '0' && c <= '9'; }
 bool isLetter(char c) { return isUpper(c) || isLower(c); }
 
 std::string_view trim(std::string_view s) {
-    auto space = [](char c) { return c == ' ' || c == '\t'; };
+    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
     while (!s.empty() && space(s.front())) s.remove_prefix(1);
     while (!s.empty() && space(s.back())) s.remove_suffix(1);
     return s;
 }
 
-// The integer a decimal number is, when it is one within +-2^53 ("1e3" is 1000).
+// An integer written as an optional sign and decimal digits, read exactly; nullopt outside the
+// range of std::int64_t.
 std::optional<std::int64_t> parseInteger(std::string_view s) {
-    constexpr double kTwo53 = 9007199254740992.0;
-    const std::optional<double> v = detail::parseDecimal(s);
-    if (!v || *v != std::trunc(*v) || std::fabs(*v) > kTwo53) return std::nullopt;
-    return static_cast<std::int64_t>(*v);
+    bool negative = false;
+    if (!s.empty() && (s.front() == '+' || s.front() == '-')) {
+        negative = s.front() == '-';
+        s.remove_prefix(1);
+    }
+    if (s.empty()) return std::nullopt;
+    // The magnitude, at most 2^63 (INT64_MIN's).
+    constexpr std::uint64_t kLimit = std::uint64_t{1} << 63;
+    std::uint64_t m = 0;
+    for (char c : s) {
+        if (!isDigit(c)) return std::nullopt;
+        const auto digit = static_cast<std::uint64_t>(c - '0');
+        if (m > (kLimit - digit) / 10) return std::nullopt;
+        m = m * 10 + digit;
+    }
+    if (negative) return m == kLimit ? std::numeric_limits<std::int64_t>::min() : -static_cast<std::int64_t>(m);
+    if (m == kLimit) return std::nullopt;
+    return static_cast<std::int64_t>(m);
+}
+
+bool equalsIgnoringCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const char x = isUpper(a[i]) ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+        if (x != b[i]) return false;
+    }
+    return true;
+}
+
+// A decimal number, or what formatDecimal writes for the non-finite values ("nan", "inf",
+// "-inf"; any case, "+inf" too).
+std::optional<double> parseFloat(std::string_view s) {
+    if (equalsIgnoringCase(s, "nan")) return std::numeric_limits<double>::quiet_NaN();
+    const bool negative = !s.empty() && s.front() == '-';
+    if (equalsIgnoringCase(!s.empty() && (s.front() == '+' || s.front() == '-') ? s.substr(1) : s, "inf"))
+        return negative ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+    return detail::parseDecimal(s);
 }
 
 // Decimal numbers separated by commas, optionally in parentheses: "(1, 2.5, -3)" or "1, 2".
@@ -134,6 +169,7 @@ std::string vectorText(const PropertyVector& v) {
 }  // namespace
 
 std::string nicifyPropertyName(std::string_view id) {
+    const std::string_view original = id;
     if (id.starts_with("m_")) id.remove_prefix(2);
     std::vector<std::string> words;
     std::string word;
@@ -149,13 +185,16 @@ std::string nicifyPropertyName(std::string_view id) {
         }
         if (!word.empty()) {
             const char p = word.back();
-            const bool nextLower = i + 1 < id.size() && isLower(id[i + 1]);
-            if ((isUpper(c) && isLower(p)) || (isUpper(c) && isUpper(p) && nextLower) || (isDigit(c) && isLetter(p)))
+            // c is a capital that starts a word of lower case letters.
+            const bool startsWord = isUpper(c) && i + 1 < id.size() && isLower(id[i + 1]);
+            if ((isUpper(c) && isLower(p)) || (startsWord && (isUpper(p) || isDigit(p))) ||
+                (isDigit(c) && isLetter(p)))
                 endWord();
         }
         word += c;
     }
     endWord();
+    if (words.empty()) return std::string(original);  // no word: "m_", "_"
     std::string out;
     for (std::string& w : words) {
         if (isLower(w[0])) w[0] = static_cast<char>(w[0] - 'a' + 'A');
@@ -217,7 +256,7 @@ std::optional<PropertyValue> propertyValueFromText(const PropertyDesc& d, std::s
         if (const std::optional<std::int64_t> i = parseInteger(t)) return PropertyValue{*i};
         return std::nullopt;
     case PropertyType::Float:
-        if (const std::optional<double> f = detail::parseDecimal(t)) return PropertyValue{*f};
+        if (const std::optional<double> f = parseFloat(t)) return PropertyValue{*f};
         return std::nullopt;
     case PropertyType::String:
     case PropertyType::Path:

@@ -151,15 +151,17 @@ struct PropertySet {
 };
 
 // A label from an identifier: a leading "m_" is dropped, words split at '_' and spaces, between a
-// lower case letter and an upper case one, before the last capital of an acronym followed by a
-// lower case letter, and between a letter and a digit (not between a digit and a letter), and
-// each word capitalised (ASCII letters only). "castShadows" and "m_cast_shadows" give "Cast Shadows", "HDRColor" "HDR Color",
-// "position2D" "Position 2D".
+// lower case letter and an upper case one, between a letter and a digit, and before a capital
+// that starts a lower case word when an upper case letter or a digit precedes it; then each word
+// is capitalised (ASCII letters only; other bytes stay inside their word). "castShadows" and
+// "m_cast_shadows" give "Cast Shadows", "HDRColor" "HDR Color", "position2D" "Position 2D",
+// "vec3Length" "Vec 3 Length", "x1y2" "X 1y 2". An id with no word ("m_", "_") is returned as is.
 std::string nicifyPropertyName(std::string_view id);
 
 // The text form of a value (Copy):
 // - Bool "true" / "false"; Int a decimal integer; Float formatDecimal(v, 9) (fewer decimals for
-//   large values); String and Path the text itself;
+//   large values; "nan", "inf", "-inf" for the non-finite values); String and Path the text
+//   itself;
 // - Enum the item's name, or the number when no item has the value;
 // - Flags the names of the set items joined by '|' ("Static|Occluder"), bits no item names as one
 //   number after them, "0" for none;
@@ -170,12 +172,14 @@ std::string nicifyPropertyName(std::string_view id);
 // type's: the text is empty.
 std::string propertyValueToText(const PropertyDesc& d, const PropertyValue& v);
 
-// The value of a text form (Paste), nullopt for text of another form. Surrounding spaces are
-// ignored, except for String and Path, whose value is the text as given.
-// - Bool "true" or "false"; Int a decimal number that is an integer within +-2^53 ("1e3" is
-//   1000); Float a decimal number (a ',' is also a decimal point);
-// - Enum an item's name or value (a number no item has is refused); Flags names or integers
-//   joined by '|' (any bits), or "0";
+// The value of a text form (Paste), nullopt for text of another form.
+// Surrounding spaces, tabs and line ends are ignored, except for String and Path, whose value is
+// the text as given. Every text form Copy writes is read back to the same value.
+// - Bool "true" or "false"; Int an optional sign and decimal digits, exactly, within the range of
+//   std::int64_t ("1.5", "1,000" and "1e3" are refused); Float a decimal number (a ',' is also a
+//   decimal point), or "nan", "inf", "-inf" in any case;
+// - Enum an item's name or value (a number no item has is refused); Flags names or integers (as
+//   Int reads them) joined by '|' (any bits), or "0";
 // - Color: any hex form parseHexColor reads; with meta.hdr also "(r, g, b)" or "(r, g, b, a)"
 //   with r, g, b >= 0 and a in [0, 1]. Without meta.alpha the alpha is 1;
 // - Vector "(x, y)" to "(x, y, z, w)", the parentheses optional: decimal numbers separated by
