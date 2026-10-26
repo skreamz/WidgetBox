@@ -1,0 +1,397 @@
+#include <doctest/doctest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "widgetbox/text_document.hpp"
+#include "widgetbox/text_search.hpp"
+
+namespace {
+
+using wb::LineMatch;
+using wb::SearchOptions;
+using wb::SearchPattern;
+using wb::TextDocument;
+using wb::TextPosition;
+using wb::TextRange;
+
+SearchOptions regexOptions(bool caseSensitive = false) {
+    SearchOptions o;
+    o.regex = true;
+    o.caseSensitive = caseSensitive;
+    return o;
+}
+
+// The text of the first match of `pattern` in `line`, or "<none>".
+std::string firstMatch(const SearchPattern& p, std::string_view line, std::size_t from = 0) {
+    const auto m = p.find(line, from);
+    if (!m) return "<none>";
+    return std::string(line.substr(m->begin, m->end - m->begin));
+}
+
+std::string regexMatch(std::string_view pattern, std::string_view line, bool caseSensitive = false) {
+    const SearchPattern p(pattern, regexOptions(caseSensitive));
+    REQUIRE_MESSAGE(p.valid(), p.error());
+    return firstMatch(p, line);
+}
+
+std::vector<std::size_t> allBegins(const SearchPattern& p, std::string_view line) {
+    std::vector<std::size_t> out;
+    std::size_t from = 0;
+    while (const auto m = p.find(line, from)) {
+        out.push_back(m->begin);
+        from = m->end;
+    }
+    return out;
+}
+
+std::string group(std::string_view line, const LineMatch& m, std::size_t k) {
+    if (!(m.groupMask & (1u << k))) return "<unset>";
+    return std::string(line.substr(m.groups[k].first, m.groups[k].second - m.groups[k].first));
+}
+
+} // namespace
+
+TEST_CASE("literal search is case-insensitive by ASCII folding unless asked") {
+    const SearchPattern p("Foo", {});
+    REQUIRE(p.valid());
+    CHECK_FALSE(p.empty());
+    const auto m = p.find("a FOO b", 0);
+    REQUIRE(m);
+    CHECK(m->begin == 2);
+    CHECK(m->end == 5);
+    CHECK(m->groups[0] == std::pair<std::size_t, std::size_t>{2, 5});
+    CHECK(m->groupMask == 1);
+
+    SearchOptions cs;
+    cs.caseSensitive = true;
+    CHECK_FALSE(SearchPattern("Foo", cs).find("a FOO b", 0));
+    CHECK(firstMatch(SearchPattern("Foo", cs), "FOO Foo") == "Foo");
+
+    // Non-ASCII matches exactly: E-acute does not find e-acute.
+    CHECK_FALSE(SearchPattern("\xC3\x89", {}).find("caf\xC3\xA9", 0));
+    CHECK(firstMatch(SearchPattern("\xC3\xA9", {}), "caf\xC3\xA9") == "\xC3\xA9");
+
+    // Regex metacharacters are plain text in literal mode, and expand returns the text as is.
+    const SearchPattern lit("a.(b)$1", {});
+    CHECK(firstMatch(lit, "xa.(b)$1y") == "a.(b)$1");
+    CHECK_FALSE(lit.find("xaz(b)$1y", 0));
+    CHECK(lit.expand("$1 $$", "", *lit.find("a.(b)$1", 0)) == "$1 $$");
+
+    // A search from an offset skips earlier matches.
+    CHECK(SearchPattern("ab", {}).find("ab ab", 1)->begin == 3);
+}
+
+TEST_CASE("whole word matches only at word boundaries") {
+    SearchOptions o;
+    o.wholeWord = true;
+    const SearchPattern p("foo", o);
+    CHECK(allBegins(p, "foo food _foo foo.") == std::vector<std::size_t>{0, 14});
+    CHECK(allBegins(p, "xfoo foox") == std::vector<std::size_t>{});
+    // A multi-byte letter is a word character.
+    CHECK(allBegins(p, "\xC3\xA9" "foo foo") == std::vector<std::size_t>{6});
+
+    // Whole word applies to regex matches as well.
+    SearchOptions r = regexOptions();
+    r.wholeWord = true;
+    CHECK(allBegins(SearchPattern("fo+", r), "fo foo food") == std::vector<std::size_t>{0, 3});
+}
+
+TEST_CASE("regex classes, anchors, groups and alternation") {
+    {
+        const std::string line = "  name = 1";
+        const SearchPattern p("^\\s*(\\w+)\\s*=", regexOptions());
+        REQUIRE(p.valid());
+        const auto m = p.find(line, 0);
+        REQUIRE(m);
+        CHECK(m->begin == 0);
+        CHECK(m->end == 8);
+        CHECK(group(line, *m, 1) == "name");
+        CHECK(m->groupMask == 0b11);
+        // `^` does not match after the start, even when the search starts later.
+        CHECK_FALSE(p.find(line, 1));
+    }
+    // Leftmost-first alternation: the first alternative that matches wins, not the longest.
+    CHECK(regexMatch("a|bc", "xbca") == "bc");
+    CHECK(regexMatch("a|ab", "ab") == "a");
+    CHECK(regexMatch("ab|a", "ab") == "ab");
+    CHECK(regexMatch("[^0-9]+", "123abc456") == "abc");
+    CHECK(regexMatch("[a-c-]+", "x-ab-cd") == "-ab-c");
+    CHECK(regexMatch("[]x]+", "a]x]b") == "]x]");
+    CHECK(regexMatch("[\\d\\s]+", "ab1 2\tc") == "1 2\t");
+    CHECK(regexMatch("\\D+", "12ab3") == "ab");
+    CHECK(regexMatch("\\W+", "ab, cd") == ", ");
+    CHECK(regexMatch("\\S+", "  ab ") == "ab");
+    CHECK(regexMatch("\\bfoo\\b", "food foo") == "foo");
+    CHECK(SearchPattern("\\bfoo\\b", regexOptions()).find("food foo", 0)->begin == 5);
+    CHECK(regexMatch("\\Boo\\B", "oo foox") == "oo");
+    CHECK(SearchPattern("\\Boo\\B", regexOptions()).find("oo foox", 0)->begin == 4);
+    CHECK(regexMatch("b$", "abab") == "b");
+    CHECK(SearchPattern("b$", regexOptions()).find("abab", 0)->begin == 3);
+    // `.` matches one whole code point, never part of a UTF-8 sequence.
+    CHECK(regexMatch("a.b", "a\xC3\xA9" "b") == "a\xC3\xA9" "b");
+    CHECK(regexMatch("a.b", "a\xF0\x9F\x98\x80" "b") == "a\xF0\x9F\x98\x80" "b");
+    CHECK(regexMatch("a..b", "a\xC3\xA9" "b") == "<none>");
+    CHECK(regexMatch("[^x]", "\xC3\xA9") == "\xC3\xA9");
+    // Invalid UTF-8 in a raw line: each bad byte is one code point (U+FFFD).
+    CHECK(regexMatch("[^a]", "aa\x82") == "\x82");
+    CHECK(regexMatch("b.c", "b\xE2\x82" "c") == "<none>");
+    CHECK(regexMatch("b..c", "b\xE2\x82" "c") == "b\xE2\x82" "c");
+    // A search from inside a sequence starts at the next code point.
+    CHECK(SearchPattern(".", regexOptions()).find("\xC3\xA9x", 1)->begin == 2);
+    CHECK(regexMatch("[\\u{E0}-\\u{FF}]+", "ab\xC3\xA9\xC3\xA8z") == "\xC3\xA9\xC3\xA8");
+    CHECK(regexMatch("\\x41", "zA") == "A");
+    CHECK(regexMatch("\\x41", "za") == "a");
+    CHECK(regexMatch("\\x41", "za", true) == "<none>");
+    CHECK(regexMatch("\\u{1F600}", "x\xF0\x9F\x98\x80y") == "\xF0\x9F\x98\x80");
+    CHECK(regexMatch("\\t\\.\\\\\\$\\{", "a\t.\\${") == "\t.\\${");
+    CHECK(regexMatch("a{", "a{b") == "a{");
+    CHECK(regexMatch("(?:ab)+", "xababc") == "abab");
+    // Groups past 9 do not capture; group 1 is still the first.
+    {
+        const std::string line = "abcdefghijk";
+        const SearchPattern p("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)", regexOptions());
+        REQUIRE(p.valid());
+        const auto m = p.find(line, 0);
+        REQUIRE(m);
+        CHECK(m->end == 11);
+        CHECK(group(line, *m, 1) == "a");
+        CHECK(group(line, *m, 9) == "i");
+        CHECK(m->groupMask == 0x3FF);
+    }
+    // A group in an alternative that was not taken does not take part.
+    {
+        const std::string line = "b";
+        const auto m = SearchPattern("(a)|(b)", regexOptions()).find(line, 0);
+        REQUIRE(m);
+        CHECK(group(line, *m, 1) == "<unset>");
+        CHECK(group(line, *m, 2) == "b");
+    }
+}
+
+TEST_CASE("lazy and counted repeats") {
+    CHECK(regexMatch("a+?", "aaa") == "a");
+    CHECK(regexMatch("a*?b", "aab") == "aab");
+    CHECK(regexMatch("a??b", "ab") == "ab");
+    CHECK(regexMatch("a{2,3}", "aaaa") == "aaa");
+    CHECK(regexMatch("a{2,3}?", "aaaa") == "aa");
+    CHECK(regexMatch("a{2}", "a aa") == "aa");
+    CHECK(regexMatch("a{2,}", "aaaaa") == "aaaaa");
+    CHECK(regexMatch("a{4}", "aaa") == "<none>");
+    CHECK(regexMatch("x{0}y", "xy") == "y");
+    {
+        const std::string line = "xababab";
+        const auto m = SearchPattern("(ab){2}", regexOptions()).find(line, 0);
+        REQUIRE(m);
+        CHECK(m->begin == 1);
+        CHECK(m->end == 5);
+        CHECK(group(line, *m, 1) == "ab");
+        CHECK(m->groups[1].first == 3);
+    }
+    CHECK(regexMatch("<.+?>", "<a><b>") == "<a>");
+    CHECK(regexMatch("<.+>", "<a><b>") == "<a><b>");
+}
+
+TEST_CASE("expand inserts groups and dollars") {
+    const std::string line = "mail joe@host now";
+    const SearchPattern p("(\\w+)@(\\w+)", regexOptions());
+    const auto m = p.find(line, 0);
+    REQUIRE(m);
+    CHECK(p.expand("$2 at $1 $$ $&", line, *m) == "host at joe $ joe@host");
+    CHECK(p.expand("$0|$3|$x|$", line, *m) == "joe@host||$x|$");
+}
+
+TEST_CASE("empty matches are skipped") {
+    CHECK_FALSE(SearchPattern("^", regexOptions()).find("bbb", 0));
+    CHECK_FALSE(SearchPattern("$", regexOptions()).find("bbb", 0));
+    CHECK_FALSE(SearchPattern("a*", regexOptions()).find("bbb", 0));
+    CHECK_FALSE(SearchPattern("\\b", regexOptions()).find("b b", 0));
+    const auto m = SearchPattern("a*", regexOptions()).find("baa", 0);
+    REQUIRE(m);
+    CHECK(m->begin == 1);
+    CHECK(m->end == 3);
+    // At one start a lower-priority non-empty match is taken over an empty one.
+    CHECK(regexMatch("a*?", "aaa") == "a");
+    CHECK(regexMatch("|b", "b") == "b");
+
+    TextDocument doc("bbb\n\nab");
+    const auto all = wb::findAll(doc, SearchPattern("a*", regexOptions()));
+    CHECK(all.complete);
+    REQUIRE(all.matches.size() == 1);
+    CHECK(all.matches[0] == TextRange{{2, 0}, {2, 1}});
+}
+
+TEST_CASE("an empty pattern is valid, empty() and finds nothing") {
+    for (const bool regex : {false, true}) {
+        SearchOptions o;
+        o.regex = regex;
+        const SearchPattern p("", o);
+        CHECK(p.valid());
+        CHECK(p.empty());
+        CHECK_FALSE(p.find("abc", 0));
+        TextDocument doc("abc\ndef");
+        const auto all = wb::findAll(doc, p);
+        CHECK(all.matches.empty());
+        CHECK(all.complete);
+        CHECK_FALSE(wb::findNext(doc, p, {0, 0}));
+    }
+    const SearchPattern none;
+    CHECK(none.valid());
+    CHECK(none.empty());
+    CHECK_FALSE(none.find("abc", 0));
+}
+
+TEST_CASE("case-insensitive regex folds ASCII only") {
+    CHECK(regexMatch("(?:\xC3\xA9)", "\xC3\x89") == "<none>");
+    CHECK(regexMatch("(?:\xC3\xA9)", "\xC3\xA9") == "\xC3\xA9");
+    CHECK(regexMatch("[a-c]", "B") == "B");
+    CHECK(regexMatch("[a-c]", "B", true) == "<none>");
+    CHECK(regexMatch("[^a-c]", "B") == "<none>");
+    CHECK(regexMatch("HeLLo", "say hello") == "hello");
+    CHECK(regexMatch("[\xC3\xA0-\xC3\xBF]", "\xC3\x89") == "<none>");
+}
+
+TEST_CASE("invalid patterns report where") {
+    auto errorOf = [](std::string_view pattern) {
+        const SearchPattern p(pattern, regexOptions());
+        CHECK_FALSE(p.valid());
+        CHECK_FALSE(p.find("anything (ab [ab a\\ q", 0));
+        return p.error();
+    };
+    CHECK(errorOf("(ab").starts_with("Unbalanced parenthesis"));
+    CHECK(errorOf("(ab") == "Unbalanced parenthesis at 0");
+    CHECK(errorOf("ab)") == "Unbalanced parenthesis at 2");
+    CHECK(errorOf("[ab").starts_with("Unterminated character class"));
+    CHECK(errorOf("*a") == "Nothing to repeat at 0");
+    CHECK(errorOf("a|+") == "Nothing to repeat at 2");
+    CHECK(errorOf("a\\").starts_with("Trailing backslash"));
+    CHECK(errorOf("\\q").starts_with("Invalid escape"));
+    CHECK(errorOf("\\x4").starts_with("Invalid escape"));
+    CHECK(errorOf("\\u{110000}").starts_with("Invalid escape"));
+    CHECK(errorOf("[z-a]").starts_with("Invalid range"));
+    CHECK(errorOf("a{3,2}").starts_with("Invalid repeat"));
+
+    // The same text is fine as a literal.
+    const SearchPattern lit("(ab", {});
+    CHECK(lit.valid());
+    CHECK(lit.find("x(ab", 0));
+    TextDocument doc("(ab");
+    CHECK(wb::findAll(doc, SearchPattern("(ab", regexOptions())).matches.empty());
+}
+
+TEST_CASE("deep nesting and huge repeats are refused with a message") {
+    const std::string deep = std::string(1000, '(') + "a" + std::string(1000, ')');
+    const SearchPattern nested(deep, regexOptions());
+    CHECK_FALSE(nested.valid());
+    CHECK(nested.error().starts_with("Pattern nested too deeply"));
+
+    // kMaxNesting groups are fine.
+    const std::string ok = std::string(SearchPattern::kMaxNesting, '(') + "a" +
+                           std::string(SearchPattern::kMaxNesting, ')');
+    CHECK(SearchPattern(ok, regexOptions()).valid());
+
+    // Stacked repeats nest as well.
+    std::string stacked = "a";
+    for (int i = 0; i < 200; ++i) stacked += "{1}";
+    CHECK(SearchPattern(stacked, regexOptions()).error().starts_with("Pattern nested too deeply"));
+
+    CHECK(SearchPattern("a{1001}", regexOptions()).error().starts_with("Repeat count too large"));
+    CHECK(SearchPattern("a{1000}", regexOptions()).valid());
+    CHECK(SearchPattern("a{1000}{1000}", regexOptions()).error().starts_with("Pattern too complex"));
+    CHECK(SearchPattern("(?:a{1000}){5}", regexOptions()).error().starts_with("Pattern too complex"));
+    CHECK(SearchPattern("a{99999999999999999999}", regexOptions()).error().starts_with("Repeat count too large"));
+}
+
+TEST_CASE("a catastrophic pattern runs in linear steps") {
+    const std::string line(10000, 'a');
+    for (const char* pattern : {"(a*)*b", "(a|a)*b", "(?:a?){30}a{30}b"}) {
+        const SearchPattern p(pattern, regexOptions());
+        REQUIRE_MESSAGE(p.valid(), p.error());
+        std::uint64_t steps = 0;
+        CHECK_FALSE(p.find(line, 0, &steps));
+        CHECK(steps > 0);
+        CHECK(steps <= 10001 * SearchPattern::kMaxProgram);
+    }
+    // Steps accumulate across calls.
+    const SearchPattern p("(a*)*b", regexOptions());
+    std::uint64_t first = 0;
+    p.find(line, 0, &first);
+    std::uint64_t twice = first;
+    p.find(line, 0, &twice);
+    CHECK(twice == 2 * first);
+}
+
+TEST_CASE("findAll walks lines in order and stops at the limit or the budget") {
+    std::string text;
+    for (int i = 0; i < 10000; ++i) text += "ab ab ab\n";
+    TextDocument doc(text);
+    const SearchPattern p("ab", {});
+
+    const auto limited = wb::findAll(doc, p, 0, SIZE_MAX, 100);
+    CHECK(limited.matches.size() == 100);
+    CHECK_FALSE(limited.complete);
+    CHECK(limited.matches[0] == TextRange{{0, 0}, {0, 2}});
+    CHECK(limited.matches[3] == TextRange{{1, 0}, {1, 2}});
+    CHECK(limited.matches[99] == TextRange{{33, 0}, {33, 2}});
+
+    const auto all = wb::findAll(doc, p);
+    CHECK(all.matches.size() == 20000);
+    CHECK_FALSE(all.complete);
+
+    const auto range = wb::findAll(doc, SearchPattern("b", regexOptions()), 5, 6);
+    CHECK(range.complete);
+    REQUIRE(range.matches.size() == 6);
+    CHECK(range.matches.front() == TextRange{{5, 1}, {5, 2}});
+    CHECK(range.matches.back() == TextRange{{6, 7}, {6, 8}});
+
+    // Exactly `limit` matches is complete.
+    TextDocument small("ab ab");
+    CHECK(wb::findAll(small, p, 0, SIZE_MAX, 2).complete);
+
+    // A search past kStepBudget steps stops incomplete. Literal search counts a step per byte
+    // (cheap under the sanitizers); the regex VM shares the same budget check per position.
+    const std::string row(100000, 'a');
+    std::string as;
+    for (int i = 0; i < 210; ++i) as += row + "\n";
+    TextDocument heavy(as);
+    REQUIRE(heavy.length() > wb::kStepBudget);
+    const auto budget = wb::findAll(heavy, SearchPattern("ab", {}), 0, SIZE_MAX, SIZE_MAX);
+    CHECK(budget.matches.empty());
+    CHECK_FALSE(budget.complete);
+    // The same text minus a tenth is searched to the end.
+    const auto under = wb::findAll(heavy, SearchPattern("ab", {}), 0, 180, SIZE_MAX);
+    CHECK(under.matches.empty());
+    CHECK(under.complete);
+}
+
+TEST_CASE("findNext wraps around in both directions") {
+    TextDocument doc("foo x\nbar foo\nbaz\nfoo");
+    const SearchPattern p("foo", {});
+    using wb::findNext;
+
+    CHECK(findNext(doc, p, {0, 0}) == TextRange{{0, 0}, {0, 3}});
+    CHECK(findNext(doc, p, {0, 1}) == TextRange{{1, 4}, {1, 7}});
+    CHECK(findNext(doc, p, {1, 4}) == TextRange{{1, 4}, {1, 7}});
+    CHECK(findNext(doc, p, {1, 5}) == TextRange{{3, 0}, {3, 3}});
+    CHECK(findNext(doc, p, {3, 1}) == TextRange{{0, 0}, {0, 3}});
+    CHECK_FALSE(findNext(doc, p, {3, 1}, true, false));
+
+    CHECK(findNext(doc, p, {3, 3}, false) == TextRange{{3, 0}, {3, 3}});
+    CHECK(findNext(doc, p, {3, 0}, false) == TextRange{{1, 4}, {1, 7}});
+    CHECK(findNext(doc, p, {1, 4}, false) == TextRange{{0, 0}, {0, 3}});
+    CHECK(findNext(doc, p, {0, 0}, false) == TextRange{{3, 0}, {3, 3}});
+    CHECK_FALSE(findNext(doc, p, {0, 0}, false, false));
+
+    // Two matches on one line, backward from its end takes the later one.
+    TextDocument two("ab ab");
+    CHECK(findNext(two, SearchPattern("ab", {}), {0, 5}, false) == TextRange{{0, 3}, {0, 5}});
+    // With one match only, wrapping finds it again.
+    TextDocument one("x ab");
+    CHECK(findNext(one, SearchPattern("ab", {}), {0, 3}) == TextRange{{0, 2}, {0, 4}});
+    CHECK(findNext(one, SearchPattern("ab", {}), {0, 2}, false) == TextRange{{0, 2}, {0, 4}});
+    CHECK_FALSE(findNext(one, SearchPattern("zz", {}), {0, 2}));
+}

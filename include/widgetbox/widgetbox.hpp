@@ -42,6 +42,7 @@
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/text_search.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
 #include "widgetbox/toast.hpp"

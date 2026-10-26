@@ -54,6 +54,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/text_field.cpp
   src/core/text_document.cpp
   src/core/text_history.cpp
+  src/core/text_search.cpp
   src/core/text_segment.cpp
   src/core/text_edit.cpp
   src/core/text_edit_layout.cpp
