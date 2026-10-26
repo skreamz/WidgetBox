@@ -259,8 +259,8 @@ TextEdit& TextEdit::appendText(std::string_view text) {
     options.recordUndo = false;
     doc->applyEdits(edits, options);  // by code: a caret at the end stays before the text
     if (atBottom) {
+        // The tail wins over keeping the first visible row (offsetRequested drops the anchor).
         ScrollArea::setScrollOffset({scrollOffset().x, std::numeric_limits<float>::max()});
-        impl_->anchor.reset();  // the tail wins over keeping the first visible row
     }
     return *this;
 }
@@ -291,10 +291,13 @@ TextEdit& TextEdit::setWrapMode(WrapMode mode) {
 }
 
 TextEdit& TextEdit::setScrollOffset(Vec2 offset) {
-    impl_->anchor.reset();  // an explicit offset wins over keeping the first visible row
     ScrollArea::setScrollOffset(offset);
     return *this;
 }
+
+// An explicit offset (also through a ScrollArea reference) wins over keeping the first visible
+// row.
+void TextEdit::offsetRequested() { impl_->anchor.reset(); }
 
 WrapMode TextEdit::wrapMode() const { return impl_->wrap; }
 

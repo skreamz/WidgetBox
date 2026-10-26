@@ -94,6 +94,7 @@ void ScrollArea::flingStep() {
 }
 
 ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
+    offsetRequested();
     stopFling();
     clearRequest();
     pendingOffset_ = cleanOffset(offset);

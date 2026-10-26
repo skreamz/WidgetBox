@@ -102,3 +102,26 @@ TEST_CASE("Backspace removes a whole cluster with real shaping") {
     CHECK(te.text().empty());
     CHECK(te.caret() == wb::TextPosition{0, 0});
 }
+
+TEST_CASE("wrapping never splits a cluster with real shaping") {
+    wb::Context ctx;
+    wb::text::install(ctx);
+    // A one-unit text box: every cluster on a row of its own.
+    auto& win = ctx.createWindow({.size{17, 400}});
+    // Two decomposed e + U+0301, x, then man ZWJ woman ZWJ girl (one cluster, bytes 7-25).
+    auto& te = win.root().add<wb::TextEdit>(
+        "e\xCC\x81" "e\xCC\x81" "x\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7");
+    te.setWrapMode(wb::WrapMode::Viewport);
+    te.setHeightInLines(1, 0);
+    ctx.update(0);
+    const float lh = te.lineHeight();
+    const float pad = te.style().padding.top + te.style().padding.bottom;
+    CHECK(std::lround((te.measure({1e6f, 1e9f}).h - pad) / lh) == 4);
+    const float x = te.bounds().x + te.style().padding.left;
+    const float y0 = te.bounds().y + te.style().padding.top;
+    const std::size_t starts[] = {0, 3, 6, 7};
+    for (std::size_t r = 0; r < 4; ++r) {
+        CAPTURE(r);
+        CHECK(te.positionAt({x, y0 + (static_cast<float>(r) + 0.5f) * lh}).column == starts[r]);
+    }
+}

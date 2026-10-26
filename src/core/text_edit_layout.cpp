@@ -220,8 +220,9 @@ std::uint64_t runKey(std::uint64_t hash, std::uint32_t a, std::uint32_t b) {
 }
 
 // The shaped runs of L's segments, for its next layout.
-void saveRuns(const LineLayout& L, detail::RunCache& out) {
-    for (const Segment& g : L.segments) {
+void saveRuns(const LineLayout& L, detail::RunCache& out, std::size_t from = 0) {
+    for (std::size_t i = from; i < L.segments.size(); ++i) {
+        const Segment& g = L.segments[i];
         if (!g.run || g.tab) continue;
         const Chunk& c = L.chunks[g.chunk];
         detail::SavedRun r{c.hash, c.stops[g.first].byte, c.stops[g.last].byte, g.run, g.atlasGeneration};
@@ -280,6 +281,13 @@ bool TextEdit::Impl::syncKey() {
     dropLayouts();
     maxWidth = 0;
     if (wrapOn) estimateAll();
+    // Seen first outside a layout (paint, a query, placeContent): the next update arranges the
+    // new rows and refines them.
+    if (!arranging) {
+        self.invalidateLayout();
+        rowsPending = true;  // inside ScrollArea::arrange (placeContent): a second round
+        self.requestAfterLayout();
+    }
     return true;
 }
 
@@ -347,7 +355,6 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
     detail::RunCache runs;
     std::size_t keep = 0;
     if (old) {
-        saveRuns(*old, runs);
         // Chunks whose bytes (and the bytes deciding where they end: up to the limit's code point,
         // detail::chunkEnd) all come before the edit.
         while (keep < old->chunks.size()) {
@@ -356,6 +363,36 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
             if (!unchanged || c.end > s.size()) break;
             ++keep;
         }
+        // The segments built from the kept chunks alone stay: wrapped, the rows whose wrapping
+        // read only kept bytes (greedy wrapping from the line's start places them the same);
+        // unwrapped, the kept chunks' segments on the one row.
+        std::size_t keepSegs = 0;
+        const float width = wrapWidth();
+        if (keep > 0 && old->wrapWidth == width) {
+            const std::size_t rebuilt =
+                keep < old->chunks.size() ? old->chunks[keep].begin : old->chunks[keep - 1].end;
+            const auto& segs = old->segments;
+            if (std::isfinite(width)) {
+                const auto r =
+                    std::upper_bound(old->rowInfo.begin(), old->rowInfo.end(), rebuilt,
+                                     [](std::size_t v, const LineLayout::RowInfo& i) { return v < i.scanEnd; });
+                const auto kept = static_cast<std::uint32_t>(r - old->rowInfo.begin());
+                keepSegs = static_cast<std::size_t>(
+                    std::lower_bound(segs.begin(), segs.end(), kept,
+                                     [](const Segment& g, std::uint32_t v) { return g.row < v; }) -
+                    segs.begin());
+                L.rowInfo = std::move(old->rowInfo);
+                L.rowInfo.resize(kept);
+            } else {
+                keepSegs = static_cast<std::size_t>(
+                    std::lower_bound(segs.begin(), segs.end(), keep,
+                                     [](const Segment& g, std::size_t v) { return g.chunk < v; }) -
+                    segs.begin());
+            }
+        }
+        saveRuns(*old, runs, keepSegs);
+        L.segments = std::move(old->segments);
+        L.segments.erase(L.segments.begin() + static_cast<std::ptrdiff_t>(keepSegs), L.segments.end());
         for (std::size_t i = 0; i < keep; ++i) L.chunks.push_back(std::move(old->chunks[i]));
     }
     // The other old chunks, by their bytes' hash: a chunk whose bytes are unchanged keeps its stops
@@ -385,6 +422,7 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
                 c.stops = std::move(o.stops);
                 c.flags = std::move(o.flags);
                 c.width = o.width;
+                c.minX = o.minX;
                 c.firstCp = o.firstCp;
                 c.lastBase = o.lastBase;
                 reuse.erase(it);
@@ -393,9 +431,13 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
             }
             if (!found) {
                 c.stops = measureStops(bytes);
-                float w = 0;
-                for (const CaretStop& st : c.stops) w = std::max(w, st.x);
+                float w = 0, m = c.stops.empty() ? 0.f : c.stops[0].x;
+                for (const CaretStop& st : c.stops) {
+                    w = std::max(w, st.x);
+                    m = std::min(m, st.x);
+                }
                 c.width = w;
+                c.minX = m;
                 classify(c, bytes);
             }
         }
@@ -412,8 +454,8 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
 }
 
 void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCache* runs) {
-    L.segments.clear();
     const std::size_t nc = L.chunks.size();
+    const std::size_t lineEnd = nc ? L.chunks.back().end : 0;
     const float tabStep = static_cast<float>(tabWidth) * spaceWidth();
     const bool wraps = std::isfinite(width);
     // A stop: chunk ci's stop si (never a chunk's last stop: that is the next chunk's first).
@@ -423,8 +465,10 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     };
     // Where the row starting at `start` ends: at the last break opportunity before the first
     // non-blank cluster that overflows the width, else before that cluster; a row keeps at least
-    // one cluster, and blanks hang past the edge.
+    // one cluster, and blanks hang past the edge. `scanEnd` is the end of the bytes it read.
+    std::size_t scanEnd = lineEnd;
     auto scanRow = [&](Pos start) -> Pos {
+        scanEnd = lineEnd;
         if (!wraps) return {nc, 0};
         float pen = 0;
         std::optional<Pos> opp;
@@ -444,22 +488,42 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
                 if (!atStart && (c.flags[k] & Chunk::kBreak)) opp = pos;
                 lo = std::min(lo, c.stops[k + 1].x);
                 hi = std::max(hi, c.stops[k + 1].x);
-                if (!atStart && !(c.flags[k] & Chunk::kBlank) && pen0 + (hi - lo) > width + kFitSlack)
+                if (!atStart && !(c.flags[k] & Chunk::kBlank) && pen0 + (hi - lo) > width + kFitSlack) {
+                    scanEnd = c.begin + c.stops[k + 1].byte;
                     return opp ? *opp : pos;
+                }
             }
             pen = pen0 + (hi - lo);
         }
         return {nc, 0};
     };
+    // Continue after the kept prefix: wrapped, with the row after its last row; unwrapped, on the
+    // one row after its last segment.
+    Pos start{};
     std::uint32_t row = 0;
-    float widest = 0;
-    for (Pos start{}; start.ci < nc; ++row) {
+    float pen0 = 0, widest = 0;
+    if (!L.segments.empty()) {
+        const Segment& g = L.segments.back();
+        start = g.last + 1 < L.chunks[g.chunk].stops.size() ? Pos{g.chunk, g.last} : Pos{g.chunk + std::size_t{1}, 0};
+        if (wraps) {
+            row = static_cast<std::uint32_t>(L.rowInfo.size());
+            widest = L.rowInfo.empty() ? 0.f : L.rowInfo.back().widest;
+        } else {
+            pen0 = g.x + g.width;
+            L.rowInfo.clear();
+        }
+    } else {
+        L.rowInfo.clear();
+    }
+    for (bool firstRow = true; start.ci < nc || (firstRow && !wraps && !L.segments.empty()); ++row) {
         const Pos end = scanRow(start);
-        float pen = 0;
+        float pen = firstRow ? pen0 : 0.f;
+        firstRow = false;
         for (std::size_t ci = start.ci; ci < nc && (ci < end.ci || (ci == end.ci && end.si > 0)); ++ci) {
             Chunk& c = L.chunks[ci];
             std::size_t first = ci == start.ci ? start.si : 0;
             std::size_t last = ci == end.ci ? end.si : c.stops.size() - 1;
+            float lo = 0, hi = 0;
             if (c.tab) {
                 // A tab advances to the next tab stop after the pen, from the row's start.
                 const float adv = detail::tabAdvance(pen, tabStep);
@@ -467,11 +531,16 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
                 c.width = adv;
                 first = 0;
                 last = 1;
-            }
-            float lo = c.stops[first].x, hi = lo;
-            for (std::size_t k = first + 1; k <= last; ++k) {
-                lo = std::min(lo, c.stops[k].x);
-                hi = std::max(hi, c.stops[k].x);
+                hi = adv;
+            } else if (first == 0 && last + 1 == c.stops.size()) {
+                lo = c.minX;  // a whole chunk: its measured extent
+                hi = c.width;
+            } else {
+                lo = hi = c.stops[first].x;
+                for (std::size_t k = first + 1; k <= last; ++k) {
+                    lo = std::min(lo, c.stops[k].x);
+                    hi = std::max(hi, c.stops[k].x);
+                }
             }
             Segment g;
             g.begin = c.begin + c.stops[first].byte;
@@ -495,11 +564,14 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
             }
             pen += g.width;
             L.segments.push_back(std::move(g));
+            ++stats.segmentsBuilt;
         }
         widest = std::max(widest, pen);
+        // Kept nondecreasing (a running maximum), so a prefix of rows is found by binary search.
+        L.rowInfo.push_back({std::max(scanEnd, L.rowInfo.empty() ? std::size_t{0} : L.rowInfo.back().scanEnd), widest});
         start = end;
     }
-    L.rows = std::max<std::uint32_t>(1, row);
+    L.rows = static_cast<std::uint32_t>(std::max<std::size_t>(1, L.rowInfo.size()));
     L.width = widest;
     L.wrapWidth = width;
     if (wraps) ++stats.wrapLinesMeasured;
@@ -509,6 +581,8 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
 void TextEdit::Impl::rewrap(LineLayout& L) {
     detail::RunCache runs;
     saveRuns(L, runs);
+    L.segments.clear();
+    L.rowInfo.clear();
     wrapLayout(L, wrapWidth(), &runs);
 }
 
@@ -744,10 +818,9 @@ void TextEdit::Impl::captureAnchor() {
         anchor = a;
         return;
     }
-    // The row whose top is nearest the viewport's top (the most visible of the top two), so a
-    // row scrolled almost out of view does not hold the text below it in place.
+    // The first row partly in view (a thousandth of a row absorbs float noise in the offset).
     const double top = y;
-    const std::size_t row = std::min(rows.totalRows() - 1, static_cast<std::size_t>(std::floor(top / lh + 0.5)));
+    const std::size_t row = std::min(rows.totalRows() - 1, static_cast<std::size_t>(std::floor(top / lh + 1e-3)));
     const auto [line, sub] = rows.lineAtRow(row);
     // The row's first column when its line is laid out as the map counts it; else the line's top.
     std::size_t col = 0, r = 0;
@@ -1080,11 +1153,17 @@ void TextEdit::Impl::paint(Painter& p) {
     }
     const auto [first, last] = visibleRows();
     const bool composing = !preedit.empty();
+    // Whether selection i's caret line has a row in view (only then is it laid out for its row).
+    auto caretLineShown = [&](std::size_t i) {
+        const std::size_t line = caretLine(i), top = rows.firstRow(line);
+        const std::size_t n = std::max<std::size_t>(rows.rows(line), composeOn(line) ? composeLayout().rows : 0);
+        return n > 0 && top < last && top + n > first;
+    };
     // The current line: the row of each caret with an empty selection.
     std::vector<std::size_t> current;
     if (focused && curBg.a > 0)
         for (std::size_t i = 0; i < sels.size(); ++i)
-            if (sels[i].empty()) current.push_back(caretRow(i));
+            if (sels[i].empty() && caretLineShown(i)) current.push_back(caretRow(i));
     std::vector<Rect> rects;
     // Every row's backgrounds first: the current line, then the selections.
     for (std::size_t row = first; row < last; ++row) {
@@ -1170,6 +1249,7 @@ void TextEdit::Impl::paint(Painter& p) {
     if (focused && caretOn && fg.a > 0 && s > 0) {
         for (std::size_t i = 0; i < sels.size(); ++i) {
             // The primary caret shows inside the preedit while composing.
+            if (!caretLineShown(i)) continue;
             const std::size_t row = caretRow(i);
             if (row < first || row >= last) continue;
             const float x = caretX(i);

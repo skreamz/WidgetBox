@@ -199,6 +199,10 @@ protected:
     // subclass drops its own pending scroll requests (an item view's scrollToIndex). It must run
     // no user code.
     virtual void userScrolled() {}
+    // Called by setScrollOffset (through any reference) before it stores its request: a subclass
+    // drops state the explicit offset replaces (TextEdit's scroll anchor). It must run no user
+    // code.
+    virtual void offsetRequested() {}
     // A scroll by input or a reveal: stops a fling, drops pending setScrollOffset and
     // scrollToChild requests (userScrolled), then moves to v (clamped). Returns whether the
     // offset changed. Runs no user code (scrolled follows after the layout pass).

@@ -60,6 +60,7 @@ struct Chunk {
     std::vector<CaretStop> stops;
     std::vector<std::uint8_t> flags;
     float width = 0;  // the widest stop's x
+    float minX = 0;   // the narrowest stop's x
     char32_t firstCp = 0, lastBase = 0;  // the first code point, the last cluster's first one
     bool tab = false;
 };
@@ -87,6 +88,14 @@ struct LineLayout {
     static constexpr std::size_t kClean = std::numeric_limits<std::size_t>::max();
     std::vector<Chunk> chunks;
     std::vector<Segment> segments;
+    // Per row: the end of the bytes wrapping read to place it (the overflowing cluster's end, or
+    // the line's end), and the widest row so far. A re-layout keeps the rows that read only
+    // unchanged chunks.
+    struct RowInfo {
+        std::size_t scanEnd = 0;
+        float widest = 0;
+    };
+    std::vector<RowInfo> rowInfo;
     std::uint32_t rows = 1;
     float width = 0;
     // The row width the segments were made for (infinity: not wrapped).
@@ -346,7 +355,8 @@ struct TextEdit::Impl {
     // Lays s out into L's chunks and segments, keeping old's chunks whose bytes are unchanged
     // (and their segments' runs).
     void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old);
-    // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs.
+    // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs; it
+    // continues after the segments (and rows) L already holds, a prefix kept by fillLayout.
     void wrapLayout(detail::LineLayout& L, float width, const detail::RunCache* runs);
     // wrapLayout at the current width, keeping L's own runs.
     void rewrap(detail::LineLayout& L);

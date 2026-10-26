@@ -28,13 +28,14 @@ enum class WrapMode { Off, Viewport };
 // Counters for counted tests and profiling (TextEdit::stats). linesLaidOut counts each line
 // (re)laid out, wrapLinesMeasured each line split into wrapped rows (laid out, re-wrapped at a new
 // width, or measured by stops only to refine an estimate), chunksMeasured each
-// FontProvider::caretStops call for a chunk, segmentsShaped
+// FontProvider::caretStops call for a chunk, segmentsBuilt each segment (a chunk's part on one
+// row) made by wrapping instead of kept from the line's previous layout, segmentsShaped
 // each TextCache::shape call for a segment (re-shapes after an atlas eviction included), and
 // textBytesRead the bytes the view copied out of the document (laying out, shaping, moving by
 // words and Home).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
-                  chunksMeasured = 0, textBytesRead = 0;
+                  chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0;
 };
 
 // A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a
@@ -297,6 +298,7 @@ protected:
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }
     void userScrolled() override;
+    void offsetRequested() override;
 
 private:
     struct Impl;

@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -579,4 +580,115 @@ TEST_CASE("the refinement timer stops when wrapping is turned off and with the w
     f.ctx.update(0);
     CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
     f.ctx.update(0);
+}
+
+TEST_CASE("painting with wrapping lays out only the lines of the visible carets") {
+    Fixture f(wordLines(3000));
+    f.settle();
+    f.focus();
+    std::vector<TextSelection> carets;
+    for (std::size_t l = 0; l < 3000; l += 2) carets.push_back(caretAt(l, 3));
+    f.te.setSelections(carets, 0);
+    f.ctx.update(0);
+    f.te.resetStats();
+    f.ctx.paintWindow(f.win);
+    // 388 / 16.8 rows of ten-row lines: three lines in view.
+    CHECK(f.te.stats().linesLaidOut <= 6);
+    f.te.setScrollOffset({0, 1e9f});
+    f.ctx.update(0);
+    f.te.resetStats();
+    f.ctx.paintWindow(f.win);
+    f.ctx.paintWindow(f.win);
+    CHECK(f.te.stats().linesLaidOut <= 6);
+}
+
+namespace {
+// About a megabyte in one line: 59 a's and a space, repeated.
+std::string megabyteLine() {
+    std::string s;
+    s.reserve(1 << 20);
+    while (s.size() + 60 <= (1u << 20)) s += repeat("a", 59) + " ";
+    return s;
+}
+}  // namespace
+
+TEST_CASE("a keystroke at the end of a long wrapped line rebuilds a bounded number of segments") {
+    for (const auto mode : {wb::WrapMode::Viewport, wb::WrapMode::Off}) {
+        CAPTURE(static_cast<int>(mode));
+        Fixture f(megabyteLine(), 600, mode);
+        f.focus();
+        const TextPosition end = f.te.document().endPosition();
+        f.te.setSelection(caretAt(end.line, end.column));
+        f.te.revealPosition(end);
+        f.ctx.update(0);
+        f.ctx.paintWindow(f.win);
+        f.te.resetStats();
+        f.type("x");
+        f.ctx.paintWindow(f.win);
+        CHECK(f.te.text().size() == end.column + 1);
+        CHECK(f.te.stats().chunksMeasured <= 2);
+        // Off: the chunks in view; wrapped: the visible rows of the changed last chunk.
+        CHECK(f.te.stats().segmentsShaped <= (mode == wb::WrapMode::Off ? 4u : 26u));
+        // One word per row when wrapped (about 17 000 rows): only the rows over the last two
+        // chunks (4096 bytes, 60 per row) are built again.
+        CHECK(f.te.stats().segmentsBuilt > 0);
+        CHECK(f.te.stats().segmentsBuilt <= (mode == wb::WrapMode::Off ? 4u : 4096u / 60 + 8));
+    }
+}
+
+namespace {
+// A MonoTestFont whose fonts generation the test sets.
+struct GenerationFont : wb::MonoTestFont {
+    std::uint64_t generation = 0;
+    std::uint64_t fontsGeneration() const override { return generation; }
+};
+}  // namespace
+
+TEST_CASE("a font change first seen outside a layout is laid out and refined") {
+    wb::Context ctx;
+    auto font = std::make_unique<GenerationFont>();
+    GenerationFont* gen = font.get();
+    ctx.setFontProvider(std::move(font));
+    auto& win = ctx.createWindow({.size{100, 400}});
+    auto& te = win.root().add<wb::TextEdit>(wordLines(600));
+    te.setWrapMode(wb::WrapMode::Viewport);
+    te.setHeightInLines(1, 0);
+    for (int i = 0; i < 10; ++i) ctx.update(0);
+    auto rowCount = [&] { return std::lround((te.measure({1e6f, 1e9f}).h - kPadH) / kLine); };
+    REQUIRE(rowCount() == 6000);
+    // The editor sees the new generation first while painting (its rows become estimates); the
+    // context has laid out under the old one, so only the editor can ask for the layout.
+    gen->generation = 1;
+    ctx.paintWindow(win);
+    gen->generation = 0;
+    for (int i = 0; i < 10; ++i) ctx.update(0);
+    CHECK(rowCount() == 6000);
+}
+
+TEST_CASE("the anchor is the first partly visible row") {
+    for (const float frac : {0.3f, 0.7f}) {
+        CAPTURE(frac);
+        Fixture f(wordLines(5000), 600);
+        f.settle();
+        f.te.setScrollOffset({0, (4000 + frac) * kLine});
+        f.ctx.update(0);
+        const auto before = f.te.rectAt({4000, 0});
+        REQUIRE(before.has_value());
+        CHECK(before->y == doctest::Approx(kY - frac * kLine).epsilon(0.01));
+        f.win.resize({100, 400});
+        f.ctx.update(0);
+        const auto after = f.te.rectAt({4000, 0});
+        REQUIRE(after.has_value());
+        CHECK(std::abs(after->y - before->y) < 0.2f);
+    }
+}
+
+TEST_CASE("an offset set through the ScrollArea base wins over the anchor") {
+    Fixture f(numberedLines(60000), 600, wb::WrapMode::Off);
+    f.te.setScrollOffset({0, 50000 * kLine});
+    f.ctx.update(0);
+    f.te.document().replace({{10, 0}, {10, 0}}, "a\nb\nc\n");  // the anchor is captured here
+    static_cast<wb::ScrollArea&>(f.te).setScrollOffset({0, 100 * kLine});
+    f.ctx.update(0);
+    CHECK(f.topLeft() == TextPosition{100, 0});
 }
