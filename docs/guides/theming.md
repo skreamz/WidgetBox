@@ -50,7 +50,7 @@ The widgets and their parts:
 | Widget (`typeName`) | Parts | States used by the built-in rules |
 |---|---|---|
 | `Panel` (tag `frame`: a border, no fill) | none | |
-| `Label` (tag `file-error`: a file dialog's status line, a listing error or a folder that could not be made; `$danger` in the built-in rules) | none | |
+| `Label` (tag `file-error`: a file dialog's status line, a listing error or a folder that could not be made; `$danger` in the built-in rules. Tag `property-error`: a property grid row's "Error: ..." (a getter, `children()` or an array that threw, or an editor factory that failed); `$danger`. Tag `property-note`: a property grid's notes, an array's "N elements", "Arrays differ in size", "No editor for '<key>'" and the depth limit's ellipsis; `$text-muted`) | none | |
 | `DragLabel` (a Label that scrubs a `NumberField`; transparent like Label) | none | pressed (the primary colour while it is dragged) |
 | `Button` | none | hover, pressed, disabled |
 | `Checkbox` | `indicator`, `mixed` (drawn instead of the indicator while the box is indeterminate: its background fills the box, its foreground draws the 8 x 2 dash) | disabled; on `indicator`: hover, checked, pressed, disabled; on `mixed`: disabled |
@@ -92,6 +92,9 @@ The widgets and their parts:
 | `ColorArea` (the picker's saturation-value area; focusable, with a focus ring) | `marker` (the ring at the chosen point: border, radius, shadow) | |
 | `ColorStrip` (the picker's strips; tags `hue` and `alpha`; focusable, with a focus ring) | `thumb` (the handle), `checker` (as ColorPicker's, under the alpha ramp) | |
 | `ColorButton` (a swatch button that opens a ColorPicker in a popup) | `swatch` (the colour: border, radius), `checker` (as ColorPicker's, under a translucent colour) | hover, pressed, disabled |
+| `PropertyGrid` (the inspector: a search `TextField` above a `ScrollArea` of headers and rows; transparent in the built-in rules) | none | |
+| `PropertyCategory` (a property grid's collapsible category header: its background strip, the name in its foreground; focusable, with a focus ring) | `arrow` (the expand chevron, in its foreground) | hover |
+| `PropertyRow` (one property: the name column, then the editor; tag `drop` while a drag its field accepts is over it, a tag the host gave the row returning afterwards; its padding insets the name and the editor; an Object or Array row is focusable and draws its focus ring) | `arrow` (an Object or Array row's chevron, in its foreground), `grip` (the dots left of a movable array element's name, in its foreground), `insert` (the 2-unit insertion line of an element drag, above or below the row, in its background) | |
 | `Toast` (tags `info`, `success`, `warning`, `error`) | `accent`, `close` | `close`: hover (the toast's own hover: the x lights while the pointer is anywhere over the toast except its action button, not only over the x) |
 | `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |
 

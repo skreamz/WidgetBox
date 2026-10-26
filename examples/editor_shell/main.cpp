@@ -28,12 +28,20 @@
 //   menu mnemonics are off). Whether the platform also types the "v" into the field is unchecked
 //   for SDL3 on Linux (see the "From Layer 2a" section of
 //   docs/superpowers/notes/2026-10-21-layer1a-followups.md).
-// - Below it, a Transform form of the Layer 2d-1 editing widgets (2d-2 replaces it with the
-//   property grid): Position X, Y and Z number fields (drag one sideways to scrub it, Shift
-//   faster, Alt slower; click it to type a number or an expression such as 2*8; Escape restores),
-//   a Rotation field scrubbed by dragging its label, a Tint colour button (its picker in a popup:
-//   Escape there cancels the whole colour edit), a Layer combo box (type to filter, Down and
-//   Enter to choose), a password-masked API key field and an indeterminate Static checkbox.
+// - Below it, the Layer 2d-2 property grid inspects the objects selected in the Hierarchy (a
+//   TreeView in Multi selection: Primary+click adds an object). Each item is a SceneObject
+//   described once with PropertyClass<SceneObject>: Name, Active, Layer (an Enum), Tags (an array
+//   of strings: "+" adds one, drag an element's grip to reorder it, right-click a row for its
+//   menu), then the Transform category (Position and Scale, the host's own Vec3 through
+//   property(); Rotation, scrubbed by dragging its label), Rendering (Tint, Flags, Mesh (a Path:
+//   type it, browse with "...", or drop an asset from the Project panel on it) and a "curve"
+//   property drawn by a small host editor registered with setEditor) and Lighting (Light, a
+//   nested object with an HDR colour, and Lights, an array of them). With several objects
+//   selected, values that differ show a dash; an edit writes every object. Each gesture (a
+//   scrub, a typed entry, a colour session, an array change) is one entry of the shell's undo
+//   stack. The search field filters the rows by name; categories collapse by a click and stay so
+//   across selections.
+// - The Project panel lists assets; dragging one onto the Mesh field sets its path.
 // - Open... and Save As... show WidgetBox's file dialog over the desktop file system
 //   (App::fileSystem; Scenes *.scene and All files filters; the dialog moves by its title and
 //   resizes by its edges); a toast names the chosen path. Nothing is read or written.
@@ -44,15 +52,23 @@
 //   nearest one); Reset Layout restores the layout the example started with.
 //
 // New adds an object to the Hierarchy through the undo stack, so Undo and Redo (from the menu,
-// the toolbar or Primary+Z / Primary+Shift+Z while the text field is not focused; the text field
-// has its own undo) take it away and bring it back.
+// the toolbar or Primary+Z / Primary+Shift+Z while no text field is focused; a text field has its
+// own undo) take it away and bring it back, as they do the inspector's edits.
+#include <algorithm>
+#include <any>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <SDL3/SDL_filesystem.h>
@@ -67,14 +83,20 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
 #include <widgetbox/dock.hpp>
+#include <widgetbox/drag_drop.hpp>
 #include <widgetbox/event.hpp>
 #include <widgetbox/file_dialog.hpp>
 #include <widgetbox/file_system.hpp>
 #include <widgetbox/geometry.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
+#include <widgetbox/list_view.hpp>
 #include <widgetbox/menu.hpp>
 #include <widgetbox/number_field.hpp>
+#include <widgetbox/painter.hpp>
+#include <widgetbox/property.hpp>
+#include <widgetbox/property_class.hpp>
+#include <widgetbox/property_grid.hpp>
 #include <widgetbox/splitter.hpp>
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/tab_bar.hpp>
@@ -105,9 +127,243 @@ std::optional<std::string> loadText(const std::string& path) {
     return text;
 }
 
+// The descendants of w that are a T, in tree order (the smoke run finds editors with it).
+template <class T>
+void collectWidgets(const wb::Widget& w, std::vector<T*>& out) {
+    for (const auto& c : w.children()) {
+        if (auto* t = dynamic_cast<T*>(c.get())) out.push_back(t);
+        collectWidgets(*c, out);
+    }
+}
+
+template <class T>
+std::vector<T*> widgetsIn(const wb::Widget& w) {
+    std::vector<T*> out;
+    collectWidgets(w, out);
+    return out;
+}
+
+wb::Button* buttonIn(const wb::Widget& w, std::string_view text) {
+    for (wb::Button* b : widgetsIn<wb::Button>(w))
+        if (b->text() == text) return b;
+    return nullptr;
+}
+
+// The scene the Hierarchy shows: one SceneObject per item, described for the inspector by
+// PropertyClass<SceneObject> (sceneObjectClass below).
+
+// The host's own 3-component vector (WidgetBox has Vec2 only): shown as a Vector property
+// through PropertyClass::property().
+struct Vec3 {
+    float x = 0, y = 0, z = 0;
+};
+
+enum class Layer { Default, Enemy, Player, UI, Water };
+
+// The bits of SceneObject::flags (a Flags property).
+inline constexpr std::uint32_t kStatic = 1, kNavigation = 2, kOccluder = 4;
+
+struct Light {
+    float intensity = 1;
+    wb::ColorF color{1, 0.95f, 0.8f, 1};
+    bool castShadows = true;
+};
+
+// An animation curve of four keys, edited by the host's "curve" editor (a Custom property).
+struct Curve {
+    std::array<float, 4> keys{0, 0.25f, 0.6f, 1};
+    friend bool operator==(const Curve&, const Curve&) = default;
+};
+
+struct SceneObject {
+    wb::ItemKey key = 0;  // its Hierarchy item (the name setter renames it)
+    std::string name;
+    bool active = true;
+    Layer layer = Layer::Default;
+    Vec3 position{};
+    Vec3 scale{1, 1, 1};
+    float rotation = 0;
+    wb::ColorF tint{1, 1, 1, 1};
+    std::uint32_t flags = 0;
+    std::vector<std::string> tags;
+    Light light;
+    std::vector<Light> lights;
+    std::string mesh;
+    Curve curve;
+};
+
+wb::PropertyValue vec3Value(const Vec3& v) {
+    return wb::PropertyVector{{v.x, v.y, v.z, 0}, 3};
+}
+
+void setVec3(Vec3& v, const wb::PropertyValue& value) {
+    const auto& p = std::get<wb::PropertyVector>(value);
+    v = {static_cast<float>(p.v[0]), static_cast<float>(p.v[1]), static_cast<float>(p.v[2])};
+}
+
+// The project's assets, by path; the Project panel lists them and drags their path as the
+// "editor/asset" text, which the Mesh field accepts for a .mesh asset.
+inline constexpr std::string_view kAssetFormat = "editor/asset";
+const std::vector<std::string> kAssets = {
+    "/project/meshes/crate.mesh", "/project/meshes/hero.mesh", "/project/meshes/rock.mesh",
+    "/project/textures/stone.png", "/project/scenes/main.scene"};
+
+// The "curve" editor's preview: the curve's keys as a polyline in the text colour (a Label, so
+// the theme's Label rule colours it). Mixed curves draw object 0's, dimmed.
+class CurvePreview final : public wb::Label {
+public:
+    CurvePreview() : wb::Label("") {}
+    void show(const Curve& c, bool mixed) {
+        curve_ = c;
+        mixed_ = mixed;
+        invalidatePaint();
+    }
+    wb::Size measure(wb::Size /*available*/) override { return {40, 18}; }
+
+protected:
+    void paintContent(wb::Painter& p) override {
+        const wb::Rect b = bounds();
+        std::array<wb::Vec2, 4> pts{};
+        for (std::size_t i = 0; i < pts.size(); ++i)
+            pts[i] = {b.x + 2 + (b.w - 4) * static_cast<float>(i) / 3.f,
+                      b.y + b.h - 2 - (b.h - 4) * curve_.keys[i]};
+        wb::Color c = style().foreground;
+        if (mixed_) c.a = static_cast<std::uint8_t>(c.a / 2);
+        p.strokePolyline(pts, 1.5f, c);
+    }
+
+private:
+    Curve curve_{};
+    bool mixed_ = false;
+};
+
+// The curve of a value (the default curve for anything else).
+Curve curveOf(const wb::PropertyValue& v) {
+    const auto* c = std::get_if<wb::PropertyCustom>(&v);
+    const auto* curve = c ? std::any_cast<Curve>(&c->value) : nullptr;
+    return curve ? *curve : Curve{};
+}
+
+// The "curve" editor: the preview and a Reverse button that reverses each selected object's
+// curve (one edit, through the row's context like every built-in editor).
+wb::PropertyEditorFactory curveEditor() {
+    wb::PropertyEditorFactory f;
+    f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
+        auto& row = parent.add<wb::Row>();
+        row.setSpacing(4);
+        auto& preview = row.add<CurvePreview>();
+        preview.layout().stretch = 1;
+        preview.show(curveOf(ctx.value()), ctx.mixed());
+        auto& reverse = row.add<wb::Button>("Reverse");
+        reverse.setTooltip("Reverse the curve of every selected object");
+        reverse.setEnabled(!ctx.readOnly());
+        reverse.onClick([&ctx] {
+            ctx.begin();
+            ctx.previewEach([](const wb::PropertyValue& before, std::size_t) {
+                Curve c = curveOf(before);
+                Curve r;
+                for (std::size_t i = 0; i < c.keys.size(); ++i)
+                    r.keys[i] = 1 - c.keys[c.keys.size() - 1 - i];
+                return wb::PropertyValue(wb::PropertyCustom{std::any(r)});
+            });
+            ctx.commit();
+        });
+        return row;
+    };
+    f.refresh = [](wb::Widget& editor, wb::PropertyEditorContext& ctx) {
+        const auto& kids = editor.children();
+        if (kids.size() < 2) return;
+        if (auto* preview = dynamic_cast<CurvePreview*>(kids[0].get()))
+            preview->show(curveOf(ctx.value()), ctx.mixed());
+        kids[1]->setEnabled(!ctx.readOnly());
+    };
+    return f;
+}
+
+// SceneObject for the inspector, member by member (PropertyClass is a helper, not reflection).
+// `rename` is the name setter's hook (it renames the Hierarchy item).
+wb::PropertyClass<SceneObject> sceneObjectClass(std::function<void(SceneObject&)> rename) {
+    wb::PropertyClass<Light> light;
+    light.field("intensity", &Light::intensity, {.minimum = 0, .maximum = 10, .decimals = 2})
+        .field("color", &Light::color, {.hdr = true})
+        .field("castShadows", &Light::castShadows);
+
+    const std::vector<wb::EnumItem> layers = {{"Default", 0}, {"Enemy", 1}, {"Player", 2},
+                                              {"UI", 3}, {"Water", 4}};
+    const std::vector<wb::EnumItem> flagBits = {
+        {"Static", kStatic}, {"Navigation", kNavigation}, {"Occluder", kOccluder}};
+
+    wb::PropertyClass<SceneObject> obj;
+    obj.property(
+           "name", wb::PropertyType::String, [](const SceneObject& o) { return wb::PropertyValue(o.name); },
+           [rename = std::move(rename)](SceneObject& o, const wb::PropertyValue& v) {
+               o.name = std::get<std::string>(v);
+               if (rename) rename(o);
+           })
+        .field("active", &SceneObject::active)
+        .field("layer", &SceneObject::layer, {.enumItems = layers})
+        .array("tags", &SceneObject::tags, wb::PropertyMeta{.tooltip = "Labels to find the object by"})
+        .property(
+            "position", wb::PropertyType::Vector,
+            [](const SceneObject& o) { return vec3Value(o.position); },
+            [](SceneObject& o, const wb::PropertyValue& v) { setVec3(o.position, v); },
+            {.category = "Transform", .decimals = 2})
+        .field("rotation", &SceneObject::rotation,
+               {.category = "Transform",
+                .tooltip = "Drag the label sideways to change the rotation",
+                .minimum = -360,
+                .maximum = 360,
+                .dragSpeed = 1,
+                .decimals = 1,
+                .defaultValue = wb::PropertyValue(0.0)})
+        .property(
+            "scale", wb::PropertyType::Vector,
+            [](const SceneObject& o) { return vec3Value(o.scale); },
+            [](SceneObject& o, const wb::PropertyValue& v) { setVec3(o.scale, v); },
+            {.category = "Transform", .decimals = 2})
+        .field("tint", &SceneObject::tint, {.category = "Rendering"})
+        .property(
+            "flags", wb::PropertyType::Flags,
+            [](const SceneObject& o) { return wb::PropertyValue(static_cast<std::int64_t>(o.flags)); },
+            [](SceneObject& o, const wb::PropertyValue& v) {
+                o.flags = static_cast<std::uint32_t>(std::get<std::int64_t>(v));
+            },
+            {.category = "Rendering", .enumItems = flagBits})
+        .property(
+            "mesh", wb::PropertyType::Path, [](const SceneObject& o) { return wb::PropertyValue(o.mesh); },
+            [](SceneObject& o, const wb::PropertyValue& v) { o.mesh = std::get<std::string>(v); },
+            {.category = "Rendering",
+             .tooltip = "Drop a .mesh asset from the Project panel here",
+             .fileFilters = {{"Meshes", {"*.mesh"}}, {"All files", {}}},
+             .acceptDrop = [](const wb::DragEvent& e) -> std::optional<wb::PropertyValue> {
+                 const std::optional<std::string_view> asset = e.data.text(kAssetFormat);
+                 if (!asset || !asset->ends_with(".mesh")) return std::nullopt;
+                 return wb::PropertyValue(std::string(*asset));
+             }})
+        .property(
+            "curve", wb::PropertyType::Custom,
+            [](const SceneObject& o) { return wb::PropertyValue(wb::PropertyCustom{std::any(o.curve)}); },
+            [](SceneObject& o, const wb::PropertyValue& v) { o.curve = curveOf(v); },
+            {.category = "Rendering",
+             .equals = [](const std::any& a, const std::any& b) {
+                 const auto* x = std::any_cast<Curve>(&a);
+                 const auto* y = std::any_cast<Curve>(&b);
+                 return x && y && *x == *y;
+             }})
+        .editor("curve")
+        .object("light", &SceneObject::light, light, {.category = "Lighting"})
+        .array("lights", &SceneObject::lights, light, {.category = "Lighting"});
+    return obj;
+}
+
 }  // namespace
 
 int main() try {
+    // The scene's objects, by Hierarchy item. They outlive the App and the undo stack (the
+    // inspector's bound sets and undo entries point at them); an object New made stays allocated
+    // after Undo removes its item.
+    std::vector<std::unique_ptr<SceneObject>> sceneObjects;
+    std::map<wb::ItemKey, SceneObject*> objectOf;
     // Outlives the App: the Undo and Redo commands' handlers reach it until the Context goes.
     wb::UndoStack history;
     const char* smokeEnv = SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS");
@@ -216,14 +472,38 @@ int main() try {
         space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
     hierarchy.layout().minSize.w = 120;
     auto store = std::make_shared<wb::TreeStore>();
-    const wb::ItemKey sceneRoot = store->add(wb::kRootItem, "SampleScene");
-    store->add(sceneRoot, "Main Camera");
-    store->add(sceneRoot, "Directional Light");
-    const wb::ItemKey player = store->add(sceneRoot, "Player");
-    store->add(player, "Model");
-    store->add(player, "Weapon");
+    // Adds an object and its Hierarchy item.
+    auto addObject = [&](wb::ItemKey parent, std::string name) -> SceneObject& {
+        auto o = std::make_unique<SceneObject>();
+        o->name = std::move(name);
+        o->key = store->add(parent, o->name);
+        objectOf[o->key] = o.get();
+        sceneObjects.push_back(std::move(o));
+        return *sceneObjects.back();
+    };
+    const wb::ItemKey sceneRoot = addObject(wb::kRootItem, "SampleScene").key;
+    SceneObject& mainCamera = addObject(sceneRoot, "Main Camera");
+    mainCamera.position = {2, 1, 0};
+    mainCamera.tags = {"camera", "main"};
+    SceneObject& sun = addObject(sceneRoot, "Directional Light");
+    sun.rotation = 50;
+    sun.flags = kStatic;
+    sun.light = {1.5f, {1, 0.96f, 0.84f, 1}, true};
+    SceneObject& playerObject = addObject(sceneRoot, "Player");
+    playerObject.layer = Layer::Player;
+    playerObject.position = {0, 0.5f, 0};
+    playerObject.rotation = 15;
+    playerObject.tint = {0.85f, 0.55f, 0.3f, 1};
+    playerObject.flags = kStatic | kNavigation;
+    playerObject.tags = {"player", "hero"};
+    playerObject.mesh = "/project/meshes/hero.mesh";
+    playerObject.lights = {Light{0.8f, {0.4f, 0.6f, 1, 1}, false}};
+    const wb::ItemKey player = playerObject.key;
+    addObject(player, "Model").mesh = "/project/meshes/hero.mesh";
+    addObject(player, "Weapon").mesh = "/project/meshes/crate.mesh";
     auto& tree = hierarchy.add<wb::TreeView>();
     tree.setModel(store);
+    tree.setSelectionMode(wb::SelectionMode::Multi);
     tree.layout().stretch = 1;
     tree.expand(sceneRoot);
 
@@ -239,64 +519,25 @@ int main() try {
     auto& layoutInfo = inspectorBody.add<wb::Label>("");
     layoutInfo.setWrap(true);
 
-    // The Transform form: a label column and a stretching field column.
-    inspectorBody.add<wb::Label>("Transform").setTag("heading");
-    auto& form = inspectorBody.add<wb::Grid>();
-    form.setColumns({0, 1}).setSpacing({8, 6});
-    int formRow = 0;
-    auto cell = [&formRow](wb::Widget& w, int column) -> wb::Widget& {
-        w.layout().gridRow = formRow;
-        w.layout().gridColumn = column;
-        return w;
-    };
-    cell(form.add<wb::Label>("Position"), 0);
-    auto& positionRow = form.add<wb::Row>();
-    positionRow.setSpacing(4);
-    cell(positionRow, 1);
-    // X, Y and Z share the row's width equally (each measured at no width, then stretched).
-    auto axis = [&positionRow](const char* name, double v) -> wb::NumberField& {
-        auto& f = positionRow.add<wb::NumberField>(v);
-        f.setPrefix(name).setDecimals(2).setTooltip(std::string("Position ") + name);
-        f.layout().preferred.w = 0;
-        f.layout().stretch = 1;
-        return f;
-    };
-    wb::NumberField& posX = axis("X", 0);
-    wb::NumberField& posY = axis("Y", 1.5);
-    wb::NumberField& posZ = axis("Z", -4);
-    ++formRow;
-    auto& rotation = form.add<wb::NumberField>(0);
-    rotation.setRange(-360, 360).setDecimals(1).setDragSpeed(1);
-    cell(form.add<wb::DragLabel>("Rotation", &rotation), 0)
-        .setTooltip("Drag sideways to change the rotation");
-    cell(rotation, 1);
-    ++formRow;
-    cell(form.add<wb::Label>("Tint"), 0);
-    auto& tint = form.add<wb::ColorButton>(wb::ColorF{0.85f, 0.55f, 0.3f, 1});
-    tint.setTooltip("Tint");
-    cell(tint, 1);
-    ++formRow;
-    cell(form.add<wb::Label>("Layer"), 0);
-    auto& layer = form.add<wb::ComboBox>(
-        std::vector<std::string>{"Default", "Enemy", "Player", "UI", "Water"}, "Default");
-    layer.setCustomTextAllowed(false);
-    cell(layer, 1);
-    ++formRow;
-    cell(form.add<wb::Label>("API key"), 0);
-    auto& apiKey = form.add<wb::TextField>();
-    apiKey.setPassword(true);
-    apiKey.setText("not-a-real-key");
-    cell(apiKey, 1);
-    ++formRow;
-    auto& isStatic = form.add<wb::Checkbox>("Static");
-    isStatic.setIndeterminate(true);
-    isStatic.setTooltip("Mixed: some selected objects are static");
-    cell(isStatic, 1);
+    // The inspector: a property grid of the objects selected in the Hierarchy (bound below,
+    // once the undo stack and the file system are set).
+    auto& grid = inspectorBody.add<wb::PropertyGrid>();
+    grid.layout().stretch = 1;
+    grid.setEditor("curve", curveEditor());
 
     wb::DockPanel& project =
         space.addPanel("project", "Project", {"scene", wb::DockSide::Bottom, 0.3f});
     project.setDetachable(true);
-    project.add<wb::Label>("Assets");
+    // The assets, by path below /project; a drag carries the path as kAssetFormat text.
+    std::vector<std::string> assetNames;
+    for (const std::string& a : kAssets) assetNames.push_back(a.substr(std::string("/project/").size()));
+    auto& assets = project.add<wb::ListView>();
+    assets.setModel(std::make_shared<wb::StringListModel>(std::move(assetNames)));
+    assets.setDragEnabled(true);
+    assets.layout().stretch = 1;
+    assets.onDragStarting([](const std::vector<wb::ItemKey>& keys, wb::DragData& data, wb::DragOptions&) {
+        if (!keys.empty() && keys.front() < kAssets.size()) data.setText(std::string(kAssetFormat), kAssets[keys.front()]);
+    });
 
     wb::DockPanel& console =
         space.addPanel("console", "Console", {"project", wb::DockSide::Center});
@@ -411,10 +652,18 @@ int main() try {
     int nextObject = 1;
     newCmd.onTriggered([&] {
         std::string name = "GameObject " + std::to_string(nextObject++);
+        sceneObjects.push_back(std::make_unique<SceneObject>());
+        SceneObject* obj = sceneObjects.back().get();
+        obj->name = name;
         history.push(
             "New " + name,
-            [&objects, store, sceneRoot, name] { objects.push_back(store->add(sceneRoot, name)); },
-            [&objects, store] {
+            [&objects, &objectOf, store, sceneRoot, obj] {
+                obj->key = store->add(sceneRoot, obj->name);
+                objectOf[obj->key] = obj;
+                objects.push_back(obj->key);
+            },
+            [&objects, &objectOf, store] {
+                objectOf.erase(objects.back());
                 store->remove(objects.back());
                 objects.pop_back();
             });
@@ -430,6 +679,9 @@ int main() try {
             .addFile("/project/scenes/level2.scene", 8192)
             .addFile("/project/textures/stone.png", 65536)
             .addFile("/project/readme.txt", 120)
+            .addFile("/project/meshes/crate.mesh", 2048)
+            .addFile("/project/meshes/hero.mesh", 32768)
+            .addFile("/project/meshes/rock.mesh", 16384)
             .setPlaces({{"Project", "/project"}});
         files = memory;
     } else {
@@ -466,20 +718,25 @@ int main() try {
                       wb::ToastKind::Info);
             });
     };
-    // The Transform form reports each committed edit on the status line.
-    struct NamedField {
-        wb::NumberField* field;
-        const char* name;
+    // The inspector edits the objects selected in the Hierarchy (in view order), through the
+    // shell's undo stack; its Mesh field browses the same file system as Open.... Renaming an
+    // object renames its Hierarchy item. Each committed edit is named on the status line.
+    const wb::PropertyClass<SceneObject> sceneClass =
+        sceneObjectClass([store](SceneObject& o) { store->setText(o.key, o.name); });
+    auto inspect = [&] {
+        std::vector<SceneObject*> selected;
+        for (std::size_t i = 0; i < tree.count(); ++i)
+            if (const std::optional<wb::ItemKey> k = tree.keyOfIndex(i); k && tree.isSelected(*k))
+                if (const auto it = objectOf.find(*k); it != objectOf.end()) selected.push_back(it->second);
+        grid.setProperties(sceneClass.bind(std::move(selected)));
     };
-    for (const NamedField& nf : {NamedField{&posX, "Position X"}, NamedField{&posY, "Position Y"},
-                                 NamedField{&posZ, "Position Z"}, NamedField{&rotation, "Rotation"}})
-        nf.field->onEditEnded([&say, nf](bool committed) {
-            if (committed) say(std::string(nf.name) + " = " + nf.field->text());
-        });
-    tint.onEditEnded([&say, &tint](bool committed) {
-        if (committed) say("Tint = " + wb::formatHexColor(tint.color(), true));
+    grid.setUndoStack(&history);
+    grid.setFileSystem(files);
+    grid.onEditEnded([&say](const wb::PropertyEdit& e, bool committed) {
+        if (committed) say(e.label);
     });
-    layer.onCommit([&say](const std::string& text) { say("Layer = " + text); });
+    tree.onSelectionChanged(inspect);
+    inspect();
 
     openCmd.onTriggered([&showFileDialog] { showFileDialog(wb::FileDialogMode::Open); });
     saveAsCmd.onTriggered([&showFileDialog] { showFileDialog(wb::FileDialogMode::Save); });
@@ -511,11 +768,15 @@ int main() try {
     // windows (Inspector torn off, dragged back from its window, torn off again, the layout saved,
     // its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the layout stays
     // in memory); the toolbar's overflow menu from the keyboard. Then, with the layout reset, the
-    // Transform form and the file dialogs by real input: the Rotation label dragged, Escape in a
-    // scrub of Position X, an expression typed into Position Y, "pl" typed into Layer and chosen
-    // with Down and Enter, the Tint popup's colour area pressed and the edit cancelled with
-    // Escape, Open... into a folder and onto a file, Save As... with a typed name, Open...
-    // cancelled with Escape, and the dialog resized by its corner (all over the in-memory file
+    // inspector by real input: Player clicked in the Hierarchy, its Rotation label dragged (one
+    // undo entry) and Primary+Z, a name typed into Name, Main Camera added by Primary+click (the
+    // mixed Position X) and 5 typed into X, Tags' + clicked and element 2's grip dragged above
+    // element 0, the Tint popup's colour area pressed and the edit cancelled with Escape, Mesh's
+    // ... button and a double click on a .mesh file, an asset dragged from the Project list onto
+    // Mesh, "light" typed into the search field and cleared, and the Transform category
+    // collapsed and kept so for Directional Light. Then the file dialogs: Open... into a folder
+    // and onto a file, Save As... with a typed name, Open... cancelled with Escape, and the
+    // dialog resized by its corner (the dialogs and Mesh's browse over the in-memory file
     // system). Last Quit (the confirmation dialog stays open for the frames). A failed check
     // returns 1.
     //
@@ -533,10 +794,12 @@ int main() try {
         // Queued positions are platform logical units: layout units times the UI zoom. A Down
         // counts as a single click unless `clicks` says otherwise (the queued events share one
         // instant, so the window would count nearby presses as double clicks).
-        auto pointer = [&](wb::PointerAction a, wb::Vec2 p, int button, int clicks = 0) {
+        auto pointer = [&](wb::PointerAction a, wb::Vec2 p, int button, int clicks = 0,
+                           wb::Modifiers mods = {}) {
             const float z = ctx.userScale();
             wb::PointerEvent e{a, wb::PointerType::Mouse, {p.x * z, p.y * z}, button};
             e.clicks = a == wb::PointerAction::Down ? (clicks > 0 ? clicks : 1) : 0;
+            e.mods = mods;
             ctx.queueEvent(win.id(), e);
             ctx.update(0);
         };
@@ -981,7 +1244,7 @@ int main() try {
                   "Enter in the overflow menu did not trigger Undo");
         }
 
-        // The Transform form and the file dialogs, with the Inspector back on the right.
+        // The inspector and the file dialogs, with the Inspector back on the right.
         resetLayoutCmd.trigger();
         inspector.activate();
         ctx.update(0);
@@ -990,99 +1253,6 @@ int main() try {
             ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(text)});
             ctx.update(0);
         };
-        // Counts a widget's editEnded(true) and editEnded(false).
-        struct Ends {
-            int committed = 0, cancelled = 0;
-        };
-        auto watchEnds = [](auto& w, Ends& ends) {
-            return wb::ScopedConnection(w.editEnded.connect(
-                [&ends](bool c) { ++(c ? ends.committed : ends.cancelled); }));
-        };
-        check(!rotation.visibleBounds().empty() && !tint.visibleBounds().empty(),
-              "the Transform form is not shown after Reset Layout");
-
-        // Dragging the Rotation label 40 to the right scrubs the field up: one committed session.
-        {
-            Ends ends;
-            const wb::ScopedConnection watch = watchEnds(rotation, ends);
-            wb::Widget* rotationLabel = nullptr;
-            for (const auto& c : form.children())
-                if (auto* l = dynamic_cast<wb::DragLabel*>(c.get())) rotationLabel = l;
-            const double before = rotation.value();
-            if (rotationLabel) {
-                const wb::Vec2 at = centreOf(*rotationLabel);
-                pointer(wb::PointerAction::Down, at, 0);
-                pointer(wb::PointerAction::Move, {at.x + 20, at.y}, 0);
-                pointer(wb::PointerAction::Move, {at.x + 40, at.y}, 0);
-                pointer(wb::PointerAction::Up, {at.x + 40, at.y}, 0);
-            }
-            check(rotationLabel && rotation.value() > before && ends.committed == 1 &&
-                      ends.cancelled == 0,
-                  "dragging the Rotation label did not raise the rotation in one session");
-        }
-
-        // Escape in the middle of a scrub of Position X restores its value.
-        {
-            Ends ends;
-            const wb::ScopedConnection watch = watchEnds(posX, ends);
-            const double before = posX.value();
-            const wb::Vec2 at = centreOf(posX);
-            pointer(wb::PointerAction::Down, at, 0);
-            pointer(wb::PointerAction::Move, {at.x + 30, at.y}, 0);
-            const bool moved = posX.value() != before;
-            sendKey(wb::Key::Escape, {});
-            pointer(wb::PointerAction::Up, {at.x + 30, at.y}, 0);
-            check(moved && posX.value() == before && ends.cancelled == 1 && ends.committed == 0,
-                  "Escape during a scrub of Position X did not restore it");
-        }
-
-        // A click on Position Y selects its number for typing; 2*8 and Enter give 16.
-        press(centreOf(posY), 0);
-        check(posY.hasFocus(), "a click on Position Y did not focus it");
-        type("2*8");
-        sendKey(wb::Key::Enter, {});
-        check(posY.value() == 16, "typing 2*8 and Enter into Position Y did not give 16");
-
-        // "pl" typed into Layer filters its list to Player; Down highlights it, Enter chooses it.
-        {
-            int chosen = -1;
-            const wb::ScopedConnection watch =
-                layer.itemChosen.connect([&chosen](int i) { chosen = i; });
-            press(centreOf(layer), 0);
-            check(layer.hasFocus() && !layer.isOpen(), "a click on Layer did not focus it");
-            layer.selectAll();
-            type("pl");
-            check(layer.isOpen() && layer.shownItems() == std::vector<int>{2},
-                  "typing pl into Layer did not show Player alone");
-            sendKey(wb::Key::Down, {});
-            check(layer.highlighted() == 2, "Down in Layer's list did not highlight Player");
-            sendKey(wb::Key::Enter, {});
-            check(!layer.isOpen() && chosen == 2 && layer.text() == "Player" &&
-                      layer.currentIndex() == 2,
-                  "Enter in Layer's list did not choose Player");
-        }
-
-        // The Tint popup: a press in the colour area's top-right corner gives full saturation
-        // and value; Escape closes the popup and restores the tint.
-        {
-            const wb::ColorF before = tint.color();
-            press(centreOf(tint), 0);
-            ctx.update(0);
-            wb::ColorPicker* picker = tint.picker();
-            check(tint.isOpen() && picker, "a click on Tint did not open its picker");
-            if (tint.isOpen() && picker) {
-                const wb::Rect a = picker->areaRect();
-                press({a.x + a.w - 0.25f, a.y + 0.25f}, 0);
-                const wb::Hsv hsv = wb::toHsv(tint.color());
-                check(hsv.s > 0.99f && hsv.v > 0.99f,
-                      "a press in the colour area's top-right did not give s 1 and v 1");
-                sendKey(wb::Key::Escape, {});
-                check(!tint.isOpen() && tint.color() == before,
-                      "Escape in the Tint popup did not restore the tint");
-            }
-        }
-        ctx.update(0);
-
         // The file dialog that is open (null when none).
         auto openDialog = [&]() -> wb::FileDialog* {
             for (const auto& c : win.overlay().children())
@@ -1106,6 +1276,257 @@ int main() try {
             pointer(wb::PointerAction::Up, p, 0);
             ctx.update(0);
         };
+        const wb::Modifiers primaryMods =
+            ctx.appleModifiers() ? wb::Modifiers{.super = true} : wb::Modifiers{.ctrl = true};
+        // The centre of the Hierarchy row of `key` (none when it has no row).
+        auto treeRow = [&](wb::ItemKey key) -> std::optional<wb::Vec2> {
+            for (std::size_t i = 0; i < tree.count(); ++i)
+                if (tree.keyOfIndex(i) == key) return centre(tree.itemRect(i));
+            return std::nullopt;
+        };
+        auto clickTreeRow = [&](wb::ItemKey key, wb::Modifiers mods) {
+            const std::optional<wb::Vec2> at = treeRow(key);
+            if (!at) return false;
+            pointer(wb::PointerAction::Down, *at, 0, 1, mods);
+            pointer(wb::PointerAction::Up, *at, 0, 0, mods);
+            ctx.update(0);
+            return true;
+        };
+        using Path = std::vector<std::string>;
+        // The grid's shown row of `path`, scrolled into view (null when it is not shown).
+        auto shownRow = [&](const Path& path) -> wb::PropertyRow* {
+            wb::PropertyRow* r = grid.rowFor(path);
+            if (!r) return nullptr;
+            grid.scrollArea().scrollToChild(*r);
+            ctx.update(0);
+            ctx.update(0);
+            return grid.rowFor(path);
+        };
+        // The text field of a "string" row.
+        auto textOf = [](const wb::PropertyRow* r) -> std::string {
+            const auto* tf = r ? dynamic_cast<const wb::TextField*>(r->editor()) : nullptr;
+            return tf ? tf->text() : std::string("<no text field>");
+        };
+        check(!grid.visibleBounds().empty() && grid.properties().objects == 0,
+              "the inspector is not shown empty after Reset Layout");
+
+        // A click on Player in the Hierarchy inspects it.
+        check(clickTreeRow(player, {}) && grid.properties().objects == 1 &&
+                  textOf(grid.rowFor(Path{"name"})) == "Player",
+              "a click on Player did not show it in the inspector");
+
+        // Dragging the Rotation label 40 to the right raises the rotation as one undo entry,
+        // "Edit Rotation"; Primary+Z restores the object and the field.
+        {
+            wb::PropertyRow* r = shownRow({"rotation"});
+            wb::Label* label = r ? r->nameLabel() : nullptr;
+            auto* editor = r ? dynamic_cast<wb::NumberField*>(r->editor()) : nullptr;
+            const float before = playerObject.rotation;
+            const std::size_t entries = history.index();
+            if (label && editor) {
+                const wb::Vec2 at = centreOf(*label);
+                pointer(wb::PointerAction::Down, at, 0);
+                pointer(wb::PointerAction::Move, {at.x + 20, at.y}, 0);
+                pointer(wb::PointerAction::Move, {at.x + 40, at.y}, 0);
+                pointer(wb::PointerAction::Up, {at.x + 40, at.y}, 0);
+            }
+            check(label && editor && dynamic_cast<wb::DragLabel*>(label) &&
+                      playerObject.rotation > before && history.index() == entries + 1 &&
+                      history.undoLabel() == "Edit Rotation",
+                  "dragging the Rotation label did not raise the rotation as one undo entry");
+            sendKey(wb::Key::Z, primaryMods);
+            check(editor && playerObject.rotation == before && editor->value() == before &&
+                      history.index() == entries,
+                  "Primary+Z did not restore the rotation in the object and its field");
+        }
+
+        // A typed name and Enter rename Player, and its Hierarchy item.
+        {
+            wb::PropertyRow* r = shownRow({"name"});
+            auto* editor = r ? dynamic_cast<wb::TextField*>(r->editor()) : nullptr;
+            if (editor) {
+                press(centreOf(*editor), 0);
+                editor->selectAll();
+                type("Hero");
+                sendKey(wb::Key::Enter, {});
+            }
+            check(editor && playerObject.name == "Hero" && store->text(player, 0) == "Hero" &&
+                      history.undoLabel() == "Edit Name",
+                  "typing Hero and Enter into Name did not rename Player");
+        }
+
+        // Primary+click on Main Camera inspects both; Position X differs (the dash), Z agrees.
+        {
+            check(clickTreeRow(mainCamera.key, primaryMods) && grid.properties().objects == 2,
+                  "Primary+click on Main Camera did not add it to the inspected objects");
+            wb::PropertyRow* r = shownRow({"position"});
+            const std::vector<wb::NumberField*> xyz =
+                r && r->editor() ? widgetsIn<wb::NumberField>(*r->editor()) : std::vector<wb::NumberField*>{};
+            check(xyz.size() == 3 && xyz[0]->mixed() && !xyz[2]->mixed(),
+                  "Position X of Main Camera and Player does not show the mixed dash");
+            // 5 typed into X and Enter: both X are 5, each Y stays its own.
+            if (xyz.size() == 3) {
+                press(centreOf(*xyz[0]), 0);
+                type("5");
+                sendKey(wb::Key::Enter, {});
+            }
+            check(mainCamera.position.x == 5 && playerObject.position.x == 5 &&
+                      mainCamera.position.y == 1 && playerObject.position.y == 0.5f &&
+                      xyz.size() == 3 && !xyz[0]->mixed() && xyz[1]->mixed(),
+                  "5 typed into the mixed Position X did not set X alone on both objects");
+        }
+
+        // Tags' "+" appends an element to both objects' tags.
+        {
+            wb::PropertyRow* r = shownRow({"tags"});
+            wb::Button* plus = r ? buttonIn(*r, "+") : nullptr;
+            if (plus) press(centreOf(*plus), 0);
+            check(plus && mainCamera.tags.size() == 3 && playerObject.tags.size() == 3 &&
+                      history.undoLabel() == "Add Tags Element",
+                  "a click on Tags' + did not add a third element to both objects");
+            // Expanded by its arrow, element 2's grip dragged above element 0 moves it first.
+            if (r && r->nameLabel()) {
+                const wb::Rect name = r->nameLabel()->bounds();
+                press({name.x - wb::PropertyGrid::kIndent / 2, name.y + name.h / 2}, 0);
+            }
+            check(r && r->expanded() && grid.rowFor(Path{"tags", "2"}),
+                  "a click on Tags' arrow did not expand its elements");
+            wb::PropertyRow* last = shownRow({"tags", "2"});
+            wb::PropertyRow* first = grid.rowFor(Path{"tags", "0"});
+            const std::optional<wb::Rect> grip = last ? last->grip() : std::nullopt;
+            if (grip && first) {
+                const wb::Vec2 at = centre(*grip);
+                const wb::Rect to = first->bounds();
+                pointer(wb::PointerAction::Down, at, 0);
+                pointer(wb::PointerAction::Move, {at.x, at.y + 8}, 0);
+                pointer(wb::PointerAction::Move, {at.x, to.y + to.h * 0.25f}, 0);
+                pointer(wb::PointerAction::Up, {at.x, to.y + to.h * 0.25f}, 0);
+                ctx.update(0);
+            }
+            check(grip && first &&
+                      mainCamera.tags == std::vector<std::string>{"", "camera", "main"} &&
+                      playerObject.tags == std::vector<std::string>{"", "player", "hero"} &&
+                      history.undoLabel() == "Move Tags Element",
+                  "dragging element 2's grip above element 0 did not move it first");
+        }
+
+        // Tint's popup: a press in the colour area's top-right corner gives every object full
+        // saturation and value; Escape closes it and restores each object's tint.
+        {
+            wb::PropertyRow* r = shownRow({"tint"});
+            auto* tint = r ? dynamic_cast<wb::ColorButton*>(r->editor()) : nullptr;
+            const wb::ColorF cameraBefore = mainCamera.tint, playerBefore = playerObject.tint;
+            const std::size_t entries = history.index();
+            if (tint) press(centreOf(*tint), 0);
+            ctx.update(0);
+            wb::ColorPicker* picker = tint ? tint->picker() : nullptr;
+            check(tint && tint->isOpen() && picker, "a click on Tint did not open its picker");
+            if (tint && tint->isOpen() && picker) {
+                const wb::Rect a = picker->areaRect();
+                press({a.x + a.w - 0.25f, a.y + 0.25f}, 0);
+                const wb::Hsv cam = wb::toHsv(mainCamera.tint), pl = wb::toHsv(playerObject.tint);
+                check(cam.s > 0.99f && cam.v > 0.99f && pl.s > 0.99f && pl.v > 0.99f,
+                      "a press in the colour area's top-right did not give both tints s 1 and v 1");
+                sendKey(wb::Key::Escape, {});
+                check(!tint->isOpen() && mainCamera.tint == cameraBefore &&
+                          playerObject.tint == playerBefore && history.index() == entries,
+                      "Escape in the Tint popup did not restore each object's tint");
+            }
+        }
+        ctx.update(0);
+
+        // Mesh's "..." opens the file dialog (Meshes filter); a double click on a .mesh file
+        // sets every object's mesh.
+        {
+            wb::PropertyRow* r = shownRow({"mesh"});
+            wb::Button* browse = r ? buttonIn(*r, "…") : nullptr;
+            if (browse) press(centreOf(*browse), 0);
+            ctx.update(0);
+            if (wb::FileDialog* d = openDialog()) {
+                if (d->directory() != "/project/meshes")
+                    if (const auto folder = entryAt(*d, "meshes")) doubleClick(*folder);
+                check(d->directory() == "/project/meshes",
+                      "Mesh's file dialog did not reach the meshes folder");
+                if (const auto file = entryAt(*d, "rock.mesh")) doubleClick(*file);
+                ctx.update(0);
+                check(!openDialog() && mainCamera.mesh == "/project/meshes/rock.mesh" &&
+                          playerObject.mesh == "/project/meshes/rock.mesh",
+                      "a double click on rock.mesh did not set both meshes");
+            } else {
+                check(false, "a click on Mesh's ... button showed no file dialog");
+            }
+        }
+        ctx.update(0);
+
+        // An asset dragged from the Project list onto Mesh sets its path ("Drop on Mesh").
+        project.activate();
+        ctx.update(0);
+        ctx.update(0);
+        {
+            wb::PropertyRow* r = shownRow({"mesh"});
+            const wb::Rect from = assets.itemRect(0);  // meshes/crate.mesh
+            if (r && r->nameLabel() && !from.empty()) {
+                const wb::Vec2 at = centre(from);
+                const wb::Vec2 to = centreOf(*r->nameLabel());
+                pointer(wb::PointerAction::Down, at, 0);
+                pointer(wb::PointerAction::Move, {at.x + 10, at.y + 4}, 0);
+                check(ctx.dragActive(), "dragging an asset in the Project list started no drag");
+                pointer(wb::PointerAction::Move, to, 0);
+                pointer(wb::PointerAction::Up, to, 0);
+                ctx.update(0);
+            }
+            check(r && mainCamera.mesh == kAssets[0] && playerObject.mesh == kAssets[0] &&
+                      history.undoLabel() == "Drop on Mesh",
+                  "dropping the crate.mesh asset on Mesh did not set both meshes");
+        }
+
+        // "light" typed into the search field shows only the Light rows and their category;
+        // clearing it brings every row back.
+        {
+            auto* search = grid.children().empty()
+                               ? nullptr
+                               : dynamic_cast<wb::TextField*>(grid.children().front().get());
+            if (search) {
+                press(centreOf(*search), 0);
+                type("light");
+            }
+            ctx.update(0);
+            std::vector<Path> shown;
+            for (wb::PropertyRow* r : widgetsIn<wb::PropertyRow>(grid))
+                if (grid.rowFor(r->path()) == r) shown.push_back(r->path());
+            check(search && grid.filterText() == "light" &&
+                      shown == std::vector<Path>{{"light"}, {"lights"}} && grid.category("Lighting") &&
+                      !grid.category("Transform") && !grid.category("Rendering"),
+                  "searching for light did not show only the Light rows and their category");
+            if (search) {
+                sendKey(wb::Key::A, primaryMods);
+                sendKey(wb::Key::Backspace, {});
+            }
+            ctx.update(0);
+            check(grid.filterText().empty() && grid.rowFor(Path{"name"}) && grid.category("Transform"),
+                  "clearing the search did not bring the rows back");
+        }
+
+        // A click on the Transform header collapses it; it stays collapsed for another object.
+        {
+            wb::PropertyCategory* transform = grid.category("Transform");
+            if (transform) {
+                grid.scrollArea().scrollToChild(*transform);
+                ctx.update(0);
+                ctx.update(0);
+                press(centreOf(*transform), 0);
+            }
+            check(transform && !transform->expanded() && !grid.rowFor(Path{"rotation"}),
+                  "a click on the Transform header did not collapse it");
+            check(clickTreeRow(sun.key, {}) && grid.properties().objects == 1 &&
+                      textOf(grid.rowFor(Path{"name"})) == "Directional Light",
+                  "a click on Directional Light did not inspect it alone");
+            wb::PropertyCategory* again = grid.category("Transform");
+            check(again && !again->expanded() && !grid.rowFor(Path{"rotation"}) &&
+                      grid.rowFor(Path{"light"}),
+                  "the Transform category did not stay collapsed for another object");
+        }
+        ctx.update(0);
 
         // File > Open...: a double click on a folder enters it, one on a file opens it.
         openCmd.trigger();
