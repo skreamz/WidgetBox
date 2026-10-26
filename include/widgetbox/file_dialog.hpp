@@ -21,6 +21,7 @@ class ComboBox;
 class Dropdown;
 class Label;
 class ListView;
+class Splitter;
 class StringListModel;
 class TableView;
 class TextField;
@@ -36,8 +37,11 @@ class FileListModel;
 //
 // Contents, top to bottom: a navigation row (Back, Forward, Up, the editable path field, Refresh,
 // New Folder in Save and SelectFolder modes, and a "Show hidden" Checkbox); a horizontal Splitter
-// of the places ListView (FileSystem::places(), 160 wide) and the TableView of the folder (Name,
-// stretched; Size, 80, right-aligned; Modified, 140, FileSystem::formatTime); a row with "Name:"
+// of the places ListView (FileSystem::places(), 160 wide, or the width the user dragged it to, but
+// at most 30 % of the splitter) and the TableView of the folder (Name, stretched to the table's
+// width wherever it is moved; Size, 80, right-aligned; Modified, 140, FileSystem::formatTime;
+// while Name would be narrower than 100, Modified gives way down to 80 and then Size down to 48,
+// and they get their widths back when there is room); a row with "Name:"
 // and the name ComboBox, completing from the listed names, and the filter Dropdown (shown when
 // FileDialogOptions::filters is not empty); a status Label tagged "file-error" (errorText());
 // then the Open (Save, Select Folder) default button and Cancel.
@@ -64,16 +68,20 @@ class FileListModel;
 //   before replacing it, as below).
 // - Backspace, or Alt+Up, with focus in the table goes up; Alt+Left and Alt+Right (anywhere in
 //   the dialog) go back and forward.
-// - Enter in the path field resolves the typed path against the folder shown: it is stat()ed
-//   first; a file is accepted in the Open and Save modes (Save asks before replacing it, as
-//   below); a folder, or a path stat() cannot answer for, is navigated to (a listing error such
-//   as "No such folder: /nope" then shows in the status label and the folder is kept).
-// - Choosing a place navigates to it; the place matching the folder shown stays selected.
+// - The path field shows the folder listed, unless the user edited it since it was last set (an
+//   answer that lands while typing keeps the text). Enter commits the text and resolves it
+//   against the folder shown: it is stat()ed first: a file is accepted in the Open and Save
+//   modes (Save asks before replacing it, as below); a folder, or a path stat() cannot answer
+//   for, is navigated to (a listing error such as "No such folder: /nope" then shows in the
+//   status label and the folder is kept).
+// - Choosing a place navigates to it; the place matching the folder shown stays selected (a place
+//   whose listing failed does not: the selection returns to the shown folder's place, or none).
 // - Going up selects the folder it came from.
 //
 // The name field: the table's selection (Single, or Multi in OpenMultiple mode) fills it with the
 // selected files' names (several: each quoted, separated by a space); in SelectFolder mode with
-// the selected folder's name. Names are typed into the field (letters typed while the table has
+// the selected folder's name. A quoted name writes a '"' inside it as '""' (OpenMultiple quotes a
+// single name too when it starts with '"'), and typed quoted names are read the same way. Names are typed into the field (letters typed while the table has
 // focus are ItemView's type-ahead over the Name column); Enter in it accepts as the default
 // button does.
 //
@@ -83,7 +91,8 @@ class FileListModel;
 //   file (FileSystem::stat), else the status label shows "No such file: <name>". OpenMultiple
 //   accepts every name, Open only one.
 // - Save: the name, with FileDialogOptions::defaultExtension (or the selected filter's first
-//   "*.ext" pattern) appended when it has no extension. An existing folder is entered instead.
+//   "*.ext" pattern) appended when it has no extension. A name that is an existing folder (as
+//   typed, before any extension is appended) is entered instead.
 //   An existing file, when confirmOverwrite, asks first (showMessage with "Replace" and
 //   "Cancel"): Replace accepts, Cancel keeps the dialog open.
 // - SelectFolder: the first selected folder, else the folder shown.
@@ -177,8 +186,14 @@ private:
     void syncButtons();
     void syncPlaces();
     void placeChosen();
-    // Fits the Name column to the table's width (the other columns keep theirs).
+    // Fits the Name column (found by its title, wherever it was moved) to the table's width: the
+    // other visible columns keep the widths they want, Modified then Size giving way down to
+    // kMinModified and kMinSize while Name is narrower than kMinName.
     void fitNameColumn();
+    // Keeps the places pane at most kMaxPlacesFraction of the splitter's width.
+    void fitPlaces();
+    // A column was resized by the user (or the host): Size and Modified remember their width.
+    void columnResized(std::size_t index);
     // Calls fn(dialog, args...) while the dialog lives: the children's handlers.
     template <class F>
     auto guarded(F fn) {
@@ -219,6 +234,11 @@ private:
     std::size_t filterIndex_ = 0;
     std::optional<FileDialogResult> answer_;  // set by an accept, read by onDialogFinished
     float fittedWidth_ = -1;  // the table width the Name column was last fitted to
+    float splitWidth_ = -1;   // the splitter width the places pane was last fitted to
+    float placesWanted_, sizeWanted_, modifiedWanted_;  // widths the user chose (or the defaults)
+    bool fitting_ = false;    // fitNameColumn is setting widths
+    std::string pathShown_;   // what the path field was last set to (a different text is an edit)
+    bool inPlaceChosen_ = false, placesOwed_ = false;  // a places sync waits for afterLayout()
 
     std::shared_ptr<detail::FileListModel> model_;
     std::shared_ptr<StringListModel> placesModel_;
@@ -228,6 +248,7 @@ private:
     TextField* path_ = nullptr;
     Checkbox* hidden_ = nullptr;
     ListView* places_ = nullptr;
+    Splitter* split_ = nullptr;
     TableView* table_ = nullptr;
     ComboBox* name_ = nullptr;
     Dropdown* filter_ = nullptr;
@@ -246,7 +267,8 @@ private:
 // with the result, after `finished`, and the dialog then removes itself (deferred). When the
 // dialog cannot open (a hidden overlay, a window being torn down), it is removed on the next
 // update() and `done` gets accepted = false then; the returned pointer stays valid until that
-// update. `fs` must not be null (std::invalid_argument).
+// update. When the first listing throws (FileSystem::listDirectory), the dialog is closed and
+// removed (deferred while dispatching) before the exception propagates, and `done` never runs. `fs` must not be null (std::invalid_argument).
 FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialogOptions options,
                            std::function<void(const FileDialogResult&)> done);
 

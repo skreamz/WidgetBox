@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,6 +43,7 @@ class TestFileSystem : public wb::MemoryFileSystem {
 public:
     std::vector<std::string> made, stats;
     bool refuseMake = false;
+    bool throwOnList = false;
     bool systemPicker = false;
     int pickerCalls = 0;
 
@@ -49,6 +51,10 @@ public:
         made.emplace_back(path);
         if (refuseMake) return false;
         return MemoryFileSystem::makeDirectory(path);
+    }
+    void listDirectory(std::string_view path, std::function<void(wb::DirectoryListing)> done) override {
+        if (throwOnList) throw std::runtime_error("listing failed");
+        MemoryFileSystem::listDirectory(path, std::move(done));
     }
     std::optional<wb::FileInfo> stat(std::string_view path) override {
         stats.emplace_back(path);
@@ -655,4 +661,154 @@ TEST_CASE("choosing a place navigates to it and the shown folder's place stays s
     CHECK(places.selection().count() == 1);
     d.navigate("/home");
     CHECK(places.selection().empty());
+}
+
+// The index of the column titled `title` (display order).
+std::size_t columnIndex(const wb::TableView& t, std::string_view title) {
+    for (std::size_t i = 0; i < t.columnCount(); ++i)
+        if (t.column(i).title == title) return i;
+    FAIL("no column " << title);
+    return 0;
+}
+
+TEST_CASE("the Name column stretches wherever it is moved and hidden columns take no room") {
+    Fixture f;
+    FileDialog& d = f.open();
+    wb::TableView& t = d.table();
+    const float body0 = t.body().bounds().w;
+    CHECK(t.column(columnIndex(t, "Name")).width == doctest::Approx(body0 - 220));
+    t.moveColumn(0, 2);
+    REQUIRE(t.column(2).title == "Name");
+    d.setCardSize(wb::Size{900, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    const float body1 = t.body().bounds().w;
+    REQUIRE(body1 != doctest::Approx(body0));
+    CHECK(t.column(columnIndex(t, "Size")).width == doctest::Approx(80));
+    CHECK(t.column(columnIndex(t, "Modified")).width == doctest::Approx(140));
+    CHECK(t.column(columnIndex(t, "Name")).width == doctest::Approx(body1 - 220));
+    // A hidden Modified column leaves its room to Name.
+    t.setColumnVisible(columnIndex(t, "Modified"), false);
+    d.setCardSize(wb::Size{850, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    const float body2 = t.body().bounds().w;
+    CHECK(t.column(columnIndex(t, "Name")).width == doctest::Approx(body2 - 80));
+}
+
+TEST_CASE("a column comparator copied out of the table is safe after the dialog is gone") {
+    Fixture f;
+    FileDialog& d = f.open();
+    const auto less = d.table().column(0).less;
+    REQUIRE(less);
+    // Rows 0 and 2 are art and notes.txt: a folder sorts first.
+    CHECK(less(0, 2));
+    d.remove();
+    f.ctx.update(0);
+    CHECK(dialogsOf(f.win).empty());
+    CHECK(less(0, 2));  // ascending once the dialog is gone
+    CHECK_FALSE(less(2, 0));
+}
+
+TEST_CASE("Save enters a typed folder instead of appending the extension") {
+    Fixture f;
+    FileDialog& d = f.open({.mode = FileDialogMode::Save, .defaultExtension = ".txt"});
+    d.nameField().setText("art");
+    d.acceptCurrent();
+    CHECK(f.results.empty());
+    CHECK(d.directory() == "/home/u/art");
+    CHECK(d.nameField().text().empty());
+}
+
+TEST_CASE("OpenMultiple doubles a quote inside a quoted name and reads it back") {
+    Fixture f;
+    f.fs->addFile("/home/u/a\"b.txt", 3).addFile("/home/u/\"q.txt", 3);
+    FileDialog& d = f.open({.mode = FileDialogMode::OpenMultiple});
+    SUBCASE("two names") {
+        f.click(f.rowAt("a\"b.txt"));
+        f.ctx.update(1);
+        f.shiftClick(f.rowAt("notes.txt"));
+        CHECK(d.nameField().text() == "\"a\"\"b.txt\" \"notes.txt\"");
+        d.acceptCurrent();
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].paths == Names{"/home/u/a\"b.txt", "/home/u/notes.txt"});
+    }
+    SUBCASE("one name starting with a quote") {
+        f.click(f.rowAt("\"q.txt"));
+        CHECK(d.nameField().text() == "\"\"\"q.txt\"");
+        d.acceptCurrent();
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].paths == Names{"/home/u/\"q.txt"});
+    }
+    SUBCASE("a typed plain name") {
+        d.nameField().setText("notes.txt");
+        d.acceptCurrent();
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].paths == Names{"/home/u/notes.txt"});
+    }
+}
+
+TEST_CASE("in a narrow window the places pane gives way and Name keeps a usable width") {
+    Fixture f({400, 300});
+    f.fs->setPlaces({{"Home", "/home/u"}});
+    FileDialog& d = f.open();
+    f.ctx.update(0);
+    const float placesW = d.placesView().bounds().w;
+    const float tableW = d.table().bounds().w;
+    CHECK(placesW <= 0.3f * (placesW + tableW) + 8);  // the handle is part of the splitter
+    CHECK(placesW > 0);
+    CHECK(d.table().column(columnIndex(d.table(), "Name")).width >= 80);
+
+    SUBCASE("growing the window gives the columns and the places their widths back") {
+        f.win.resize({1000, 700});
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(d.placesView().bounds().w == doctest::Approx(160));
+        CHECK(d.table().column(columnIndex(d.table(), "Size")).width == doctest::Approx(80));
+        CHECK(d.table().column(columnIndex(d.table(), "Modified")).width == doctest::Approx(140));
+    }
+}
+
+TEST_CASE("a late listing keeps an edit in the path field and a failed place is not left selected") {
+    Fixture f;
+    f.fs->setPlaces({{"Home", "/home/u"}, {"Gone", "/nope"}});
+    FileDialog& d = f.open();
+    SUBCASE("path edit") {
+        f.fs->setDeferred(&f.ctx);
+        d.navigate("/home/u/art");
+        d.pathField().setText("/home/u/co");  // the user is typing
+        f.ctx.update(0);
+        CHECK(d.directory() == "/home/u/art");
+        CHECK(d.pathField().text() == "/home/u/co");
+        // A committed path is replaced by the folder listed.
+        d.pathField().focus();
+        f.ctx.update(0);
+        d.pathField().setText("/home/u/code");
+        f.key(Key::Enter);
+        f.ctx.update(0);
+        CHECK(d.directory() == "/home/u/code");
+        CHECK(d.pathField().text() == "/home/u/code");
+    }
+    SUBCASE("failed place") {
+        wb::ListView& places = d.placesView();
+        CHECK(places.selection().contains(0));
+        f.click(places.itemRect(1).center());
+        f.ctx.update(0);
+        CHECK(d.errorText() == "No such folder: /nope");
+        CHECK(d.directory() == "/home/u");
+        CHECK(places.selection().contains(0));
+        CHECK(places.selection().count() == 1);
+    }
+}
+
+TEST_CASE("a listing that throws while openFileDialog opens removes the dialog") {
+    Fixture f;
+    f.fs->throwOnList = true;
+    CHECK_THROWS_AS(wb::openFileDialog(f.win, f.fs, {.startDirectory = "/home/u"},
+                                       [&](const FileDialogResult& r) { f.results.push_back(r); }),
+                    std::runtime_error);
+    CHECK(f.win.modal() == nullptr);
+    f.ctx.update(0);
+    CHECK(dialogsOf(f.win).empty());
+    CHECK(f.results.empty());
 }

@@ -2,6 +2,7 @@
 #include "widgetbox/file_dialog.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -34,6 +35,8 @@ constexpr Size kDefaultCard{720, 480};
 constexpr float kPlacesWidth = 160;
 constexpr float kNameWidth = 240, kSizeWidth = 80, kModifiedWidth = 140;
 constexpr float kRowSpacing = 6;
+constexpr float kMaxPlacesFraction = 0.3f;  // of the splitter's width
+constexpr float kMinName = 100, kMinModified = 80, kMinSize = 48;  // while Name lacks room
 constexpr int kMaxFolderSuffix = 10000;
 
 bool isFolder(const FileInfo& e) { return e.kind == FileKind::Directory; }
@@ -81,6 +84,17 @@ std::string formatSize(std::uint64_t size) {
     const std::uint64_t whole = size / unit, rest = size % unit;
     std::uint64_t tenths = whole * 10 + (rest / (unit / 1024) * 10 + 512) / 1024;
     return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " " + kUnits[u];
+}
+
+// A name inside double quotes, a '"' in it doubled.
+std::string quoted(const std::string& name) {
+    std::string out = "\"";
+    for (char c : name) {
+        if (c == '"') out += '"';
+        out += c;
+    }
+    out += '"';
+    return out;
 }
 
 // Folders before files; under a descending sort TableView asks less(b, a), so the folder term
@@ -134,6 +148,9 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     : Dialog(titleFor(options)),
       fs_(requireFs(std::move(fs))),
       options_(std::move(options)),
+      placesWanted_(kPlacesWidth),
+      sizeWanted_(kSizeWidth),
+      modifiedWanted_(kModifiedWidth),
       alive_(std::make_shared<FileDialog*>(this)) {
     const FileDialogMode mode = options_.mode;
     const bool makesFolders = mode == FileDialogMode::Save || mode == FileDialogMode::SelectFolder;
@@ -171,6 +188,10 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
 
     // The places and the folder.
     auto& split = add<Splitter>(Orientation::Horizontal);
+    split_ = &split;
+    split.onHandleMoved(guarded([](FileDialog& d, std::size_t) {
+        if (const auto sizes = d.split_->sizes(); !sizes.empty()) d.placesWanted_ = sizes.front();
+    }));
     split.layout().stretch = 1;
     split.layout().preferred.h = 0;  // takes the room the other rows leave
     places_ = &split.add<ListView>();
@@ -183,9 +204,13 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
 
     table_ = &split.add<TableView>();
     table_->layout().stretch = 1;
-    const TableView* table = table_;
     const std::shared_ptr<detail::FileListModel> m = model_;
-    auto descending = [table] { return table->sortOrder() == SortOrder::Descending; };
+    // Copies of the comparators (TableView::column) may outlive the dialog: they hold it weakly
+    // and sort ascending once it is gone.
+    auto descending = [alive = std::weak_ptr<FileDialog*>(alive_)] {
+        const auto p = alive.lock();
+        return p && (*p)->table_->sortOrder() == SortOrder::Descending;
+    };
     std::vector<TableColumn> columns(3);
     columns[0].title = "Name";
     columns[0].width = kNameWidth;
@@ -216,6 +241,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     table_->setModel(model_);
     table_->setSelectionMode(mode == FileDialogMode::OpenMultiple ? SelectionMode::Multi : SelectionMode::Single);
     table_->onSelectionChanged(guarded([](FileDialog& d) { d.selectionToName(); }));
+    table_->onColumnResized(guarded([](FileDialog& d, std::size_t index) { d.columnResized(index); }));
     table_->onActivated(guarded([](FileDialog& d, ItemKey key) { d.activateRow(static_cast<std::size_t>(key)); }));
 
     // The name and the filter.
@@ -333,6 +359,7 @@ void FileDialog::listed(std::uint64_t generation, DirectoryListing listing) {
     if (!listing.ok) {
         setError(listing.error.empty() ? "Cannot list " + r.path : std::move(listing.error));
         syncButtons();
+        syncPlaces();  // a place whose listing failed does not stay selected
         return;
     }
     switch (r.step) {
@@ -353,7 +380,11 @@ void FileDialog::listed(std::uint64_t generation, DirectoryListing listing) {
     directory_ = std::move(r.path);
     all_ = std::move(listing.entries);
     setError({});
-    path_->setText(directory_);
+    // An edit the user has not committed is kept.
+    if (path_->text() == pathShown_) {
+        path_->setText(directory_);
+        pathShown_ = directory_;
+    }
     refill();
     if (!r.select.empty()) selectEntry(r.select);
     syncButtons();
@@ -413,6 +444,12 @@ void FileDialog::syncButtons() {
 }
 
 void FileDialog::syncPlaces() {
+    // Inside the places list's selectionChanged: the list is changed from afterLayout() instead.
+    if (inPlaceChosen_) {
+        placesOwed_ = true;
+        requestAfterLayout();
+        return;
+    }
     ItemSelection sel;
     for (std::size_t i = 0; i < placeList_.size(); ++i)
         if (pathsEqual(placeList_[i].path, directory_, style())) {
@@ -430,7 +467,16 @@ void FileDialog::placeChosen() {
     const ItemSelection& sel = places_->selection();
     if (sel.empty()) return;
     const ItemKey key = sel.ranges().front().first;
-    if (key < placeList_.size()) navigate(placeList_[static_cast<std::size_t>(key)].path);
+    if (key >= placeList_.size()) return;
+    const std::weak_ptr<FileDialog*> alive = alive_;
+    inPlaceChosen_ = true;
+    try {
+        navigate(placeList_[static_cast<std::size_t>(key)].path);  // user code: the listing
+    } catch (...) {
+        if (alive.lock()) inPlaceChosen_ = false;
+        throw;
+    }
+    if (alive.lock()) inPlaceChosen_ = false;
 }
 
 void FileDialog::selectEntry(std::string_view name) {
@@ -467,14 +513,16 @@ void FileDialog::selectionToName() {
     for (std::size_t r : selectedRows())
         if (isFolder(model_->rows[r]) == folders) names.push_back(model_->rows[r].name);
     if (names.empty()) return;
-    if (names.size() == 1) {
+    // OpenMultiple quotes several names, and one that starts with a quote (it would read back as
+    // quoted names).
+    if (names.size() == 1 && (options_.mode != FileDialogMode::OpenMultiple || names.front().front() != '"')) {
         name_->setText(names.front());
         return;
     }
     std::string text;
     for (const std::string& n : names) {
         if (!text.empty()) text += ' ';
-        text += '"' + n + '"';
+        text += quoted(n);
     }
     name_->setText(std::move(text));
 }
@@ -510,6 +558,7 @@ void FileDialog::activateRow(std::size_t modelRow) {
 }
 
 void FileDialog::submitPath() {
+    pathShown_ = path_->text();  // committed: the next listing replaces it
     const std::string_view typed = trim(path_->text());
     if (typed.empty()) return;
     const std::string path = directory_.empty() ? normalizePath(typed, style()) : joinPath(directory_, typed, style());
@@ -533,18 +582,26 @@ std::vector<std::string> FileDialog::typedNames() const {
         out.emplace_back(text);
         return out;
     }
-    // Quoted names: "a" "b c".
+    // Quoted names: "a" "b c", a '"' inside written '""'. An unterminated name runs to the end.
     std::size_t i = 0;
     while (i < text.size()) {
-        const std::size_t open = text.find('"', i);
-        if (open == std::string_view::npos) break;
-        const std::size_t close = text.find('"', open + 1);
-        if (close == std::string_view::npos) {
-            if (open + 1 < text.size()) out.emplace_back(text.substr(open + 1));
-            break;
+        if (text[i] != '"') {
+            ++i;  // spaces (or stray text) between names
+            continue;
         }
-        if (close > open + 1) out.emplace_back(text.substr(open + 1, close - open - 1));
-        i = close + 1;
+        std::string name;
+        for (++i; i < text.size(); ++i) {
+            if (text[i] != '"') {
+                name += text[i];
+            } else if (i + 1 < text.size() && text[i + 1] == '"') {
+                name += '"';
+                ++i;
+            } else {
+                ++i;  // the closing quote
+                break;
+            }
+        }
+        if (!name.empty()) out.push_back(std::move(name));
     }
     return out;
 }
@@ -567,6 +624,15 @@ void FileDialog::acceptCurrent() {
     const std::shared_ptr<FileSystem> fs = fs_;
     if (options_.mode == FileDialogMode::Save) {
         std::string name = names.front();
+        // A typed folder is entered, before any extension is appended.
+        const std::string bare = joinPath(directory_, name, ps);
+        const std::optional<FileInfo> info = fs->stat(bare);  // user code
+        if (!alive.lock()) return;
+        if (info && isFolder(*info)) {
+            name_->setText({});
+            navigate(bare);
+            return;
+        }
         if (fileExtension(fileName(name, ps)).empty()) {
             std::string ext = options_.defaultExtension;
             // Else the selected filter's first pattern, when it is "*.ext".
@@ -707,23 +773,91 @@ bool FileDialog::handleEvent(const Event& e) {
 
 void FileDialog::arrange(Rect r) {
     Dialog::arrange(r);
-    // No user code here: the first listing (a dialog opened through Dialog::open) and the Name
-    // column's fit wait for afterLayout().
-    if ((isOpen() && !listedSinceOpen_) || table_->body().bounds().w != fittedWidth_) requestAfterLayout();
+    // No user code here: the first listing (a dialog opened through Dialog::open), the places
+    // pane's and the Name column's fit wait for afterLayout().
+    if ((isOpen() && !listedSinceOpen_) || table_->body().bounds().w != fittedWidth_ ||
+        split_->bounds().w != splitWidth_ || placesOwed_)
+        requestAfterLayout();
 }
 
 void FileDialog::afterLayout() {
     Dialog::afterLayout();
-    if (isOpen() && !listedSinceOpen_) listStart();
+    const std::weak_ptr<FileDialog*> alive = alive_;
+    if (isOpen() && !listedSinceOpen_) listStart();  // user code: the listing
+    if (!alive.lock()) return;
+    if (placesOwed_) {
+        placesOwed_ = false;
+        syncPlaces();  // user code: the places' selectionChanged
+        if (!alive.lock()) return;
+    }
+    fitPlaces();
     fitNameColumn();
+}
+
+void FileDialog::fitPlaces() {
+    const float w = split_->bounds().w;
+    const std::vector<float> sizes = split_->sizes();
+    if (w == splitWidth_ || sizes.size() < 2) return;
+    splitWidth_ = w;
+    const float target = std::max(0.f, std::min(placesWanted_, w * kMaxPlacesFraction));
+    if (std::abs(sizes.front() - target) < 0.5f) return;
+    split_->setSizes({target, std::max(0.f, w - split_->handleThickness() - target)});
+}
+
+void FileDialog::columnResized(std::size_t index) {
+    if (fitting_ || index >= table_->columnCount()) return;
+    const TableColumn& c = table_->column(index);
+    if (c.title == "Size") sizeWanted_ = c.width;
+    else if (c.title == "Modified") modifiedWanted_ = c.width;
 }
 
 void FileDialog::fitNameColumn() {
     const float w = table_->body().bounds().w;
-    if (w == fittedWidth_ || table_->columnCount() < 3) return;
+    if (w == fittedWidth_) return;
     fittedWidth_ = w;
-    const float rest = table_->column(1).width + table_->column(2).width;
-    table_->setColumnWidth(0, std::max(table_->column(0).minWidth, w - rest));
+    std::size_t name = npos, size = npos, modified = npos;
+    for (std::size_t i = 0; i < table_->columnCount(); ++i) {
+        const TableColumn& c = table_->column(i);
+        if (!c.visible) continue;
+        if (c.title == "Name") name = i;
+        else if (c.title == "Size") size = i;
+        else if (c.title == "Modified") modified = i;
+    }
+    if (name == npos) return;
+    // The other visible columns (a host's own included) at their widths; Modified, then Size,
+    // give way while Name lacks room.
+    float others = 0;
+    for (std::size_t i = 0; i < table_->columnCount(); ++i)
+        if (i != name && i != size && i != modified && table_->column(i).visible) others += table_->column(i).width;
+    float sizeW = size == npos ? 0 : sizeWanted_, modifiedW = modified == npos ? 0 : modifiedWanted_;
+    float lack = kMinName - (w - others - sizeW - modifiedW);
+    if (lack > 0 && modified != npos) {
+        const float give = std::min(lack, std::max(0.f, modifiedW - kMinModified));
+        modifiedW -= give;
+        lack -= give;
+    }
+    if (lack > 0 && size != npos) sizeW -= std::min(lack, std::max(0.f, sizeW - kMinSize));
+    const float nameMin = table_->column(name).minWidth;
+    const std::weak_ptr<FileDialog*> alive = alive_;
+    fitting_ = true;
+    struct Reset {
+        const std::weak_ptr<FileDialog*>& alive;
+        ~Reset() {
+            if (const auto p = alive.lock()) (*p)->fitting_ = false;
+        }
+    } reset{alive};
+    // columnResized handlers are user code: the indices are looked up again by title after each.
+    auto setWidth = [&](std::string_view title, float width) {
+        if (!alive.lock()) return;
+        for (std::size_t i = 0; i < table_->columnCount(); ++i)
+            if (table_->column(i).title == title) {
+                table_->setColumnWidth(i, width);
+                return;
+            }
+    };
+    if (size != npos) setWidth("Size", sizeW);
+    if (modified != npos) setWidth("Modified", modifiedW);
+    setWidth("Name", std::max(nameMin, w - others - sizeW - modifiedW));
 }
 
 FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialogOptions options,
@@ -741,7 +875,15 @@ FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialog
             fn(r);
         }
     });
-    d.open();
+    try {
+        d.open();  // user code: the first listing
+    } catch (...) {
+        // Nothing is owed to `done`; the dialog leaves the modal stack now and the overlay soon.
+        *answered = true;
+        d.reject();
+        d.remove();
+        throw;
+    }
     // Not opened: nothing would ever finish or remove it.
     if (!d.isOpen())
         w.context().post([alive = std::weak_ptr<FileDialog*>(d.alive_)] {
