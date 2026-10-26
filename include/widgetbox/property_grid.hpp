@@ -179,9 +179,9 @@ struct PropertyEditorFactory {
 // Array elements: the element rows of an array with PropertyArray::move (in a grid that may edit
 // its structure) show a grip (part "grip") left of their name: dragging it past kDragThreshold
 // starts a drag (kPropertyElementFormat, DropAction::Move only, labelled with the element's name).
-// Over another element row of the same array the drag shows an insertion line (part "insert",
-// 2 units) above the row (the pointer in its upper half) or below it, and the drop moves the
-// element there (PropertyGrid::moveElement, one Move edit). One handler serves both drops: an
+// Over an element row of the same array the drag shows an insertion line (part "insert",
+// 2 units) above the row (the pointer in its upper half) or below it and its shown children
+// (none where the drop would leave the element in place), and the drop moves the element there (PropertyGrid::moveElement, one Move edit). One handler serves both drops: an
 // element drag goes to the element logic, every other drag to meta.acceptDrop.
 class PropertyRow : public Widget {
 public:
@@ -252,7 +252,10 @@ private:
     PropertyRow* arrayRow() const;
     // The element drag this row would take (same grid and array, an element row), else null.
     const detail::PropertyElementDrag* elementDrag(const DragEvent& e) const;
-    // Ends the insertion line.
+    // The insertion index (0 .. size) of an element drag over this element row: before it in the
+    // row's upper half, else after it.
+    std::size_t insertionIndex(const DragEvent& e) const;
+    // Ends the insertion line this row asked for.
     void clearInsertLine();
 
     PropertyGrid* grid_;
@@ -271,6 +274,8 @@ private:
     // element rows were built from (when expanded or searched).
     std::vector<std::size_t> sizes_;
     std::vector<std::size_t> builtSizes_;
+    // sizes_ were read by the running refresh or build (the other one reads them no more).
+    bool sizesFresh_ = false;
     std::vector<std::shared_ptr<const PropertyDesc>> elems_;
     // An array element's index.
     std::optional<std::size_t> elementIndex_;
@@ -301,8 +306,6 @@ private:
         Vec2 start;
     };
     std::optional<GripPress> gripPress_;
-    // The insertion line of an element drag over the row: 0 none, 1 above, 2 below.
-    int insertLine_ = 0;
 };
 
 // A category header in a PropertyGrid (built only by the grid): the arrow (part "arrow") and the
@@ -396,9 +399,12 @@ private:
 // differ no element shows, only a note row "Arrays differ in size" (a Label tagged property-note).
 // A search explores only an array's first page. A throw from children(), size or element shows
 // "Error: <what>" in that Object or Array row's value column (tagged property-error), with no
-// children, until a later read succeeds (sizes are read again by refresh(), children and elements
-// by rebuild()). After every edit (and refresh()) the grid compares the shown arrays' sizes with
-// those their element rows were built from and builds the rows of those that changed again.
+// children, until a later read succeeds (sizes are read again by refresh(); children and elements
+// by rebuild(), a collapse and expand, or, for elements, a change of the array's size). After every
+// edit (and refresh()) the grid compares the shown arrays' sizes with those their element rows were
+// built from and builds the rows of those that changed again (a size is read once per object per
+// refresh or build). Pages past an array's end are forgotten: one that shrinks and grows again
+// shows its first page.
 //
 // Structural edits (insertElement, removeElement, moveElement, the "+" button, the row menu, the
 // grip drag): an owed text commit runs and an open edit is committed first; then each object's
@@ -409,7 +415,8 @@ private:
 // operation on every object, endEdit(edit, true), editEnded, and the array's rows are built
 // again (every shown row is refreshed). The stored expansion (and paging) of the elements follows
 // them: indices shift by one past an insert or remove (a removed element's is dropped), and a move
-// carries its element's to the new index, the others between shifting by one. An operation that
+// carries its element's to the new index, the others between shifting by one. A save that throws
+// ends the edit in the same way before any operation runs (nothing changed). An operation that
 // throws restores every object (restore of the snapshots, when the array has save and restore;
 // otherwise the objects already changed stay changed), ends the edit with endEdit(edit, false) and
 // editEnded(edit, false), rebuilds, then propagates. A hook that removes the grid ends it: no
@@ -633,6 +640,17 @@ private:
     // Rebuilds the element rows of the shown arrays whose sizes changed since they were built.
     // False when the grid went away.
     bool rebuildResizedArrays();
+    // The insertion line of an element drag: asked for by the row at `target`, painted by the row
+    // at `row` (above it or below it).
+    struct InsertLine {
+        Path target;
+        Path row;
+        bool above;
+    };
+    void showInsertLine(const PropertyRow& target, bool above);
+    void clearInsertLine(const PropertyRow& target);
+    // Forgets which arrays' sizes the running refresh or build read.
+    void clearFreshSizes();
     // Marks the children read under `path` (itself included) to be read again.
     void invalidateBranch(const Path& path);
     // Moves the expansion and paging stored under the array `path`'s elements: index k goes to
@@ -682,6 +700,7 @@ private:
     };
     std::map<Path, FooterWidget> footers_;
     bool structuralOpen_ = false;
+    std::optional<InsertLine> insertLine_;
     // Removal was asked from a hook of the open edit (its teardown runs no further hook).
     bool removedByHook_ = false;
     // endEdit runs from a teardown: public calls do nothing.

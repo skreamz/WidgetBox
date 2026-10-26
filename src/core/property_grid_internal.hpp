@@ -97,6 +97,7 @@ struct PropertyGrid::Node {
     // Array rows: each object's size and the elements read, when expanded or searched.
     std::vector<std::size_t> sizes;
     std::vector<std::shared_ptr<const PropertyDesc>> elems;
+    bool sizesFresh = false;  // `sizes` were read by this build
     bool kidsRead = false;
     std::optional<std::string> kidsError;
     // An array element's index.

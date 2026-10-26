@@ -529,11 +529,10 @@ DropAction PropertyRow::dragOver(const DragEvent& e) {
             clearInsertLine();
             return DropAction::Ignore;
         }
-        const int line = e.pos.y < bounds().center().y ? 1 : 2;
-        if (line != insertLine_) {
-            insertLine_ = line;
-            invalidatePaint();
-        }
+        // No line where the drop would leave the element in place.
+        const std::size_t i = insertionIndex(e), from = elementDrag(e)->index;
+        if ((i > from ? i - 1 : i) == from) clearInsertLine();
+        else grid_->showInsertLine(*this, i == *elementIndex_);
         return DropAction::Move;
     }
     clearInsertLine();
@@ -577,12 +576,10 @@ void PropertyRow::dragLeave() {
 }
 
 bool PropertyRow::drop(const DragEvent& e, DropAction) {
-    if (const int line = std::exchange(insertLine_, 0)) {
-        invalidatePaint();
-        const detail::PropertyElementDrag* el = elementDrag(e);
-        if (!el || !elementIndex_) return false;
+    if (const detail::PropertyElementDrag* el = elementDrag(e)) {
+        clearInsertLine();
         // Insertion index i (0 .. size) to the index the element ends at (PropertyArray::move).
-        const std::size_t i = *elementIndex_ + (line == 2 ? 1 : 0);
+        const std::size_t i = insertionIndex(e);
         const std::size_t from = el->index;
         const std::size_t to = i > from ? i - 1 : i;
         if (to == from) return false;
@@ -612,9 +609,9 @@ void PropertyRow::paintContent(Painter& p) {
             for (int row = 0; row < 3; ++row)
                 p.fillRect({m.x - 3.f + 4.f * static_cast<float>(col), m.y - 5.f + 4.f * static_cast<float>(row), 2, 2}, c);
     }
-    if (insertLine_ != 0) {
+    if (const auto& line = grid_->insertLine_; line && line->row == ctx_.path()) {
         const Rect b = bounds();
-        p.fillRect({b.x, insertLine_ == 1 ? b.y : b.y + b.h - 2, b.w, 2}, partStyle(2).background);
+        p.fillRect({b.x, line->above ? b.y : b.y + b.h - 2, b.w, 2}, partStyle(2).background);
     }
 }
 
@@ -990,6 +987,14 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
 
 bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     const std::shared_ptr<bool> alive = alive_;
+    // Sizes read by this pass serve it only.
+    struct FreshSizes {
+        PropertyGrid* grid;
+        std::shared_ptr<bool> alive;
+        ~FreshSizes() {
+            if (*alive) grid->clearFreshSizes();
+        }
+    } freshSizes{this, alive};
     const std::uint64_t gen = ++generation_;
     const std::shared_ptr<const PropertySet> set = set_;
     const bool filtering = !filter_.empty();
@@ -1097,6 +1102,10 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         row->kidsRead_ = n.kidsRead;
         row->elems_ = n.elems;
         row->builtSizes_ = n.sizes;
+        if (n.sizesFresh) {  // its values read them no more
+            row->sizes_ = n.sizes;
+            row->sizesFresh_ = true;
+        }
         row->elementIndex_ = n.element;
         if (row->kidsError_ != n.kidsError) {
             row->kidsError_ = n.kidsError;
@@ -1297,6 +1306,14 @@ bool PropertyGrid::refreshRow(PropertyRow& row) {
 bool PropertyGrid::refreshAll() {
     const std::shared_ptr<bool> alive = alive_;
     if (lost(alive)) return false;
+    // Sizes read by this pass serve it only.
+    struct FreshSizes {
+        PropertyGrid* grid;
+        std::shared_ptr<bool> alive;
+        ~FreshSizes() {
+            if (*alive) grid->clearFreshSizes();
+        }
+    } freshSizes{this, alive};
     std::vector<std::pair<PropertyRow*, std::shared_ptr<bool>>> shown;
     shown.reserve(rows_.size());
     for (const auto& c : area_->children())

@@ -70,10 +70,46 @@ const detail::PropertyElementDrag* PropertyRow::elementDrag(const DragEvent& e) 
     return el;
 }
 
-void PropertyRow::clearInsertLine() {
-    if (insertLine_ == 0) return;
-    insertLine_ = 0;
-    invalidatePaint();
+std::size_t PropertyRow::insertionIndex(const DragEvent& e) const {
+    return elementIndex_.value_or(0) + (e.pos.y < bounds().center().y ? 0 : 1);
+}
+
+void PropertyRow::clearInsertLine() { grid_->clearInsertLine(*this); }
+
+void PropertyGrid::showInsertLine(const PropertyRow& target, bool above) {
+    // Below a row: below its last shown descendant (where the element lands).
+    const PropertyRow* at = &target;
+    if (!above) {
+        const auto& kids = area_->children();
+        auto it = std::find_if(kids.begin(), kids.end(), [&](const auto& c) { return c.get() == &target; });
+        for (it = it == kids.end() ? it : std::next(it); it != kids.end(); ++it) {
+            if (auto* r = dynamic_cast<const PropertyRow*>(it->get())) {
+                if (r->ctx_.path().size() <= target.path().size() || !under(target.path(), r->ctx_.path())) break;
+                at = r;
+                continue;
+            }
+            // A footer of an array inside the element (a note or "Show 100 more") is still under it.
+            const auto f = std::find_if(footers_.begin(), footers_.end(),
+                                        [&](const auto& kv) { return kv.second.widget == it->get(); });
+            if (f == footers_.end() || f->first.size() <= target.path().size() || !under(target.path(), f->first))
+                break;
+        }
+    }
+    InsertLine line{target.path(), at->path(), above};
+    if (insertLine_ && insertLine_->row == line.row && insertLine_->above == line.above) {
+        insertLine_->target = std::move(line.target);
+        return;
+    }
+    if (insertLine_)
+        if (PropertyRow* old = rowFor(insertLine_->row)) old->invalidatePaint();
+    insertLine_ = std::move(line);
+    if (PropertyRow* now = rowFor(insertLine_->row)) now->invalidatePaint();
+}
+
+void PropertyGrid::clearInsertLine(const PropertyRow& target) {
+    if (!insertLine_ || insertLine_->target != target.path()) return;
+    if (PropertyRow* old = rowFor(insertLine_->row)) old->invalidatePaint();
+    insertLine_.reset();
 }
 
 // ---- PropertyGrid: reading arrays ----
@@ -86,6 +122,12 @@ bool PropertyGrid::structureEditable(const PropertyRow& row) const {
 bool PropertyGrid::readSizes(PropertyRow& row) {
     const std::shared_ptr<bool> alive = alive_;
     PropertyEditorContext& c = row.ctx_;
+    if (row.sizesFresh_) {  // read by this reconcile's build
+        c.values_.assign(c.objectCount(), PropertyValue{});
+        c.mixed_ = row.sizes_.size() > 1 && !allSame(row.sizes_);
+        c.error_.reset();
+        return true;
+    }
     const std::shared_ptr<bool> token = c.alive_;
     const std::shared_ptr<const PropertyDesc> d = c.desc_;  // size() stays alive while it runs
     const std::size_t n = c.objectCount();
@@ -105,6 +147,7 @@ bool PropertyGrid::readSizes(PropertyRow& row) {
     }
     c.values_.assign(n, PropertyValue{});
     c.mixed_ = !error && n > 1 && !allSame(sizes);
+    row.sizesFresh_ = !error;  // a rebuild this refresh triggers reads no size again
     c.error_ = std::move(error);
     row.sizes_ = std::move(sizes);
     return true;
@@ -139,7 +182,11 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
     } else if (filtering && searchVisited_ >= kSearchNodeLimit) {
         return true;  // past the search budget: not explored
     }
-    if (!cached) {
+    bool fresh = false;
+    if (!cached && existing && existing->sizesFresh_) {  // just read by this refresh
+        sizes = existing->sizes_;
+        fresh = true;
+    } else if (!cached) {
         sizes.assign(set_ ? set_->objects : 0, 0);
         if (a->size)
             for (std::size_t o = 0; o < sizes.size() && !error; ++o) {
@@ -150,10 +197,19 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
                 }
                 if (lost(alive) || generation_ != gen) return false;
             }
+        // A failed read builds from no sizes, so the next successful one rebuilds.
+        if (error) sizes.clear();
+        fresh = !error;
     }
     const bool same = !error && allSame(sizes);
     std::size_t pages = 1;
-    if (auto p = arrayPages_.find(path); !filtering && p != arrayPages_.end()) pages = std::max<std::size_t>(1, p->second);
+    if (auto p = arrayPages_.find(path); !filtering && p != arrayPages_.end()) {
+        // Pages past the end are forgotten (a shrunk array that grows again shows its first page).
+        const std::size_t fit = same ? std::max<std::size_t>(1, (sizes[0] + kArrayPage - 1) / kArrayPage) : p->second;
+        if (p->second > fit) p->second = fit;
+        pages = std::max<std::size_t>(1, p->second);
+        if (pages <= 1) arrayPages_.erase(p);
+    }
     const std::size_t want = same && a->element ? std::min(sizes[0], pages * kArrayPage) : 0;
     // The elements, read as they are needed (the search budget counts them), and their rows.
     for (std::size_t k = 0; k < want && !error; ++k) {
@@ -193,6 +249,7 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
     }
     if (filtering && !cached) filterKids_[path] = KidsRead{nullptr, sizes, elems, error};
     Node& n = out[mark];
+    n.sizesFresh = fresh;
     n.sizes = std::move(sizes);
     n.elems = std::move(elems);
     n.kidsRead = true;
@@ -269,12 +326,16 @@ bool PropertyGrid::rebuildResizedArrays() {
     std::vector<Path> stale;
     for (const auto& [p, row] : rows_)
         if (!row->ctx_.orphaned_ && row->kidsRead_ && row->desc().type == PropertyType::Array &&
-            (row->sizes_ != row->builtSizes_ || (row->kidsError_ && !row->ctx_.error_)))
+            row->sizes_ != row->builtSizes_ && !row->ctx_.error_)
             stale.push_back(p);
     if (stale.empty()) return true;
     for (const Path& p : stale) invalidateBranch(p);
     reconcile(false, false);
     return !lost(alive);
+}
+
+void PropertyGrid::clearFreshSizes() {
+    for (const auto& [p, row] : rows_) row->sizesFresh_ = false;
 }
 
 void PropertyGrid::invalidateBranch(const Path& path) {
@@ -385,20 +446,50 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
     }
     editBegun.emit(edit);
     if (lost(alive)) return false;
-    // Snapshots, so a failed operation can be undone.
+    // A failure ends the edit uncommitted: the objects restored where they can be (from the
+    // snapshots taken so far), endEdit(false), editEnded(false), the rows rebuilt; then `error`
+    // propagates. Removal of the grid on the way stops it (no further hook).
     std::vector<std::any> before;
+    const auto fail = [&](const std::exception_ptr& error) {
+        if (lost(alive)) std::rethrow_exception(error);
+        for (std::size_t r = 0; r < before.size(); ++r) {
+            try {
+                a->restore(r, before[r]);
+            } catch (...) {
+                // The first error is the one reported.
+            }
+            if (lost(alive)) std::rethrow_exception(error);
+        }
+        if (set->endEdit) {
+            try {
+                set->endEdit(edit, false);
+            } catch (...) {
+                // The first error is the one reported.
+            }
+            if (lost(alive)) std::rethrow_exception(error);
+        }
+        editEnded.emit(edit, false);
+        if (lost(alive)) std::rethrow_exception(error);
+        structuralOpen_ = false;
+        invalidateBranch(arrayPath);
+        reconcile(false, true);
+        std::rethrow_exception(error);
+    };
+    // Snapshots, so a failed operation can be undone. A throwing save ends the edit before any
+    // operation ran (nothing changed).
     if (a->save && a->restore) {
         before.reserve(n);
         for (std::size_t o = 0; o < n; ++o) {
+            std::any snapshot;
             try {
-                before.push_back(a->save(o));
+                snapshot = a->save(o);
             } catch (...) {
-                before.clear();
-                break;
+                before.clear();  // nothing to restore
+                fail(std::current_exception());
             }
-            if (lost(alive)) return true;
+            if (lost(alive)) return false;
+            before.push_back(std::move(snapshot));
         }
-        if (lost(alive)) return true;
     }
     for (std::size_t o = 0; o < n; ++o) {
         try {
@@ -409,31 +500,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             case Kind::Value: break;
             }
         } catch (...) {
-            const std::exception_ptr error = std::current_exception();
-            if (lost(alive)) std::rethrow_exception(error);
-            // Restored where it can be, ended uncommitted, rebuilt; then it propagates.
-            for (std::size_t r = 0; r < before.size(); ++r) {
-                try {
-                    a->restore(r, before[r]);
-                } catch (...) {
-                    // The operation's error is the one reported.
-                }
-                if (lost(alive)) std::rethrow_exception(error);
-            }
-            if (set->endEdit) {
-                try {
-                    set->endEdit(edit, false);
-                } catch (...) {
-                    // The operation's error is the one reported.
-                }
-                if (lost(alive)) std::rethrow_exception(error);
-            }
-            editEnded.emit(edit, false);
-            if (lost(alive)) std::rethrow_exception(error);
-            structuralOpen_ = false;
-            invalidateBranch(arrayPath);
-            reconcile(false, true);
-            std::rethrow_exception(error);
+            fail(std::current_exception());
         }
         if (lost(alive)) return true;  // removed by an operation: no further hook
     }
