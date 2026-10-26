@@ -341,4 +341,4 @@ Preflight rulings P1-P21 (`.superpowers/sdd/2026-10-25-layer2d2-property-grid/pr
 - P18: the refresh timer re-arms itself from its callback (Context::addTimer is one-shot) (Task 2).
 - P19: PropertyClass<E> overloads take const PropertyClass<E>&; type mapping checks bool first (Task 6).
 - P20: HDR colour text uses untrimmed 4-decimal numbers (Task 1).
-- P21: depths are 0-based; depth 31 is the deepest built row, not expandable, showing "..." (Task 4).
+- P21: depths are 0-based; depth 31 (a 32-segment path) is the deepest built row, not expandable, showing "..."; a 33-segment path has no row (Task 4).
