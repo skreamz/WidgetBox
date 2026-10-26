@@ -77,6 +77,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/backend.cpp
   src/core/path.cpp
   src/core/file_system.cpp
+  src/core/file_dialog.cpp
 )
 
 add_library(widgetbox_core STATIC ${WIDGETBOX_CORE_SOURCES})

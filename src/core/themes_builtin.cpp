@@ -104,6 +104,8 @@ void addRules(Theme& t) {
     // A Label that scrubs a NumberField: the primary colour while it is dragged.
     t.rule({"DragLabel"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
     t.rule({"DragLabel", "", Pressed}, {.foreground = p.primary});
+    // A file dialog's status line (a listing error, a folder that cannot be made).
+    t.rule({"Label", "file-error"}, {.foreground = p.danger});
     Color highlight = p.primary;
     highlight.a = 0x33;
     Color selection = p.primary;

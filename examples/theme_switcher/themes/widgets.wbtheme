@@ -81,6 +81,8 @@ Label { background: transparent; color: $text }
 // A Label that scrubs a NumberField: the primary colour while it is dragged.
 DragLabel { background: transparent; color: $text }
 DragLabel:pressed { color: $primary }
+// A file dialog's status line (a listing error, a folder that cannot be made).
+Label.file-error { color: $danger }
 
 // Hover comes before focus, so a hovered focused field shows the focus border.
 TextField {
