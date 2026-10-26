@@ -318,3 +318,27 @@ README.md, docs/guides/theming.md, docs/guides/inspector.md (new), docs/guides/e
 Preflight rulings (`.superpowers/sdd/2026-10-25-layer2d2-property-grid/preflight.md`) and final-review fixes are recorded here as they are applied, in the 2b and 2c plans' form ("P1: what changed (where)").
 
 - 2d-1 preflight (`.superpowers/sdd/2026-10-25-layer2d-editing-widgets/preflight.md`, rulings P7, P10-P15, P20-P22, applied to 2d-1): the editor guarantees 2d-1 now gives are recorded where this plan consumes them: mixed NumberField commits, DragLabel Escape, throwing setters mid-scrub, `setValue` and `ComboBox::setText` during refresh, ColorButton sessions and Escape, and `formatDecimal`'s decimals for large values (Decisions "Edits", "The model" text forms, Tasks 2 and 3 Consumes).
+
+Preflight rulings P1-P21 (`.superpowers/sdd/2026-10-25-layer2d2-property-grid/preflight.md`, accepted as written on 2026-10-26; the plan was written before 2d-1 was merged):
+
+- P1: the grid holds its PropertySet, descs and editor factories by shared_ptr; host callbacks run from a stack copy, liveness checked after (Task 2).
+- P2: "being edited" also covers an open widget session or a focused TextField/ComboBox with typed text; blur commits are deferred to afterLayout (Task 2).
+- P3: a setter error or history change detaches the row's context until the editor's session ends (Tasks 2, 5).
+- P4: begin() marks the edit open before beginEdit; commit()/cancel() mark it closed before endEdit; an edit with no set pushes no undo entry (Task 2).
+- P5: "history moved" is read from UndoStack index()/count(), pushes ignored; refresh from a command never throws (Task 5).
+- P6: every commit, cancel, structural edit and undo/redo refreshes shown rows and re-reads shown array sizes; children()/size/element errors show "Error: ..." (Tasks 2, 4).
+- P7: PropertyArray::move rotates the element to `to` (std::rotate); a drop at insertion index i maps to i > from ? i - 1 : i (Tasks 4, 6).
+- P8: the Custom alternative is `PropertyCustom { std::any value; }` (Task 1).
+- P9: tests build paths through a local helper; the span signatures stay (Tasks 2, 4).
+- P10: UndoBinding release restores label then enabled, each in its own try (Task 5).
+- P11: built-in editors re-apply meta on refresh; Vector/Enum/Flags whose shape changed are rebuilt (Tasks 2, 3).
+- P12: the path editor starts in parentPath(value, fs->pathStyle()) only for absolute values; OpenMultiple acts as Open; done is liveness-guarded (Task 3).
+- P13: drops answer Link, else Copy, else Move; PropertyRow overrides dragOver/dragLeave/drop for field and element drops (Tasks 3, 4).
+- P14: Task 3 lists the three theme files; Task 4 lists CMakeLists.txt.
+- P15: the two removal tests also assert the parent is empty and no further hook ran (Tasks 3, 4).
+- P16: new tests: a setter removing its property; NaN in one object; a thousand objects; undo while typing (Tasks 2, 5).
+- P17: Task 7 marks the 2a-1 UndoStack residuals done, adds "From Layer 2d-2" to the notes, replaces the Transform-form smoke checks with grid checks (file-dialog checks stay), and uses PropertyClass::property for Path and Flags fields.
+- P18: the refresh timer re-arms itself from its callback (Context::addTimer is one-shot) (Task 2).
+- P19: PropertyClass<E> overloads take const PropertyClass<E>&; type mapping checks bool first (Task 6).
+- P20: HDR colour text uses untrimmed 4-decimal numbers (Task 1).
+- P21: depths are 0-based; depth 31 is the deepest built row, not expandable, showing "..." (Task 4).
