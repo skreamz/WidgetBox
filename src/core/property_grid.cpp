@@ -13,6 +13,7 @@
 
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/painter.hpp"
@@ -24,7 +25,15 @@ namespace wb {
 
 namespace detail {
 // Defined in property_editors.cpp.
-std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>> builtinPropertyEditors();
+using PropertyEditorTable = std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>>;
+// The built-in editors by key (shared by every grid; they hold no state).
+const PropertyEditorTable& builtinPropertyEditors();
+// False when a built-in editor no longer fits its row's meta or value (enum or flags items,
+// a vector's component count, a string's suggestions appearing or going) and is not in a session:
+// the grid builds it again. True for every other editor.
+bool propertyEditorFits(Widget& editor, const PropertyEditorContext& ctx);
+// Shows or hides a "path" editor's browse button (no-op for other editors).
+void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem);
 }  // namespace detail
 
 namespace {
@@ -299,6 +308,18 @@ void PropertyEditorContext::applyWith(const PropertyValue& v, std::string label)
     if (open_) finish(true);
 }
 
+void PropertyEditorContext::applyEach(
+    const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn) {
+    if (readOnly()) return;
+    detached_ = false;
+    const std::shared_ptr<bool> self = alive_;
+    const Scope scope(*grid_);
+    if (!beginWith("Edit " + label())) return;
+    previewEach(fn);
+    if (lost(self)) return;
+    if (open_) finish(true);
+}
+
 void PropertyEditorContext::finish(bool committed) {
     const std::shared_ptr<bool> self = alive_;
     const Scope scope(*grid_);
@@ -498,6 +519,52 @@ bool PropertyRow::handleEvent(const Event& e) {
 }
 
 void PropertyRow::captureDropped(PointerType, std::uint64_t) { drag_.reset(); }
+
+void PropertyRow::clearDrop() {
+    dropValue_.reset();
+    if (tag() == "drop") setTag("");
+}
+
+DropAction PropertyRow::dragOver(const DragEvent& e) {
+    const std::shared_ptr<const PropertyDesc> d = ctx_.desc_;  // acceptDrop stays alive while it runs
+    DropAction action = DropAction::Ignore;
+    for (DropAction a : {DropAction::Link, DropAction::Copy, DropAction::Move})
+        if (allowsAction(e.allowed, a)) {
+            action = a;
+            break;
+        }
+    if (!d->meta.acceptDrop || action == DropAction::Ignore || ctx_.readOnly()) {
+        clearDrop();
+        return DropAction::Ignore;
+    }
+    const std::shared_ptr<bool> self = ctx_.alive_;
+    const Scope scope(*this);
+    std::optional<PropertyValue> v;
+    try {
+        v = d->meta.acceptDrop(e);
+    } catch (...) {
+        if (!ctx_.lost(self)) clearDrop();
+        throw;
+    }
+    if (ctx_.lost(self)) return DropAction::Ignore;
+    if (!v || v->index() != valueIndex(d->type) || ctx_.readOnly()) {
+        clearDrop();
+        return DropAction::Ignore;
+    }
+    dropValue_ = std::move(*v);
+    setTag("drop");
+    return action;
+}
+
+void PropertyRow::dragLeave() { clearDrop(); }
+
+bool PropertyRow::drop(const DragEvent&, DropAction) {
+    std::optional<PropertyValue> v = std::move(dropValue_);
+    clearDrop();
+    if (!v || ctx_.readOnly()) return false;
+    ctx_.applyWith(*v, "Drop on " + ctx_.label());
+    return true;
+}
 
 void PropertyRow::paintContent(Painter& p) {
     if (!expandable()) return;
@@ -720,6 +787,29 @@ PropertyGrid& PropertyGrid::setFilterText(std::string text) {
     return *this;
 }
 
+PropertyGrid& PropertyGrid::setEditor(std::string key, PropertyEditorFactory factory) {
+    if (inTeardownHook_) return *this;
+    if (factory.create) {
+        editors_.insert_or_assign(std::move(key), std::make_shared<const PropertyEditorFactory>(std::move(factory)));
+        return *this;
+    }
+    // The running factory (a create that calls this) stays alive through its caller's copy.
+    const detail::PropertyEditorTable& builtins = detail::builtinPropertyEditors();
+    if (auto b = builtins.find(key); b != builtins.end()) editors_.insert_or_assign(std::move(key), b->second);
+    else if (auto it = editors_.find(key); it != editors_.end()) editors_.erase(it);
+    return *this;
+}
+
+bool PropertyGrid::hasEditor(std::string_view key) const { return editors_.find(key) != editors_.end(); }
+
+PropertyGrid& PropertyGrid::setFileSystem(std::shared_ptr<FileSystem> fs) {
+    if (inTeardownHook_) return *this;
+    fs_ = std::move(fs);
+    for (const auto& [path, row] : rows_)
+        if (row->editor_) detail::propertyEditorFileSystemChanged(*row->editor_, fs_ != nullptr);
+    return *this;
+}
+
 PropertyRow* PropertyGrid::rowFor(std::span<const std::string> path) const {
     auto it = rows_.find(Path(path.begin(), path.end()));
     return it == rows_.end() ? nullptr : it->second;
@@ -900,9 +990,10 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     for (const Node& n : nodes)
         if (n.desc) {
             auto it = rows_.find(n.path);
-            if (it != rows_.end() && it->second->desc().type == n.desc->type &&
-                it->second->editorKey_ == editorKeyOf(*n.desc))
-                keep.insert(n.path);
+            if (it == rows_.end() || it->second->desc().type != n.desc->type) continue;
+            const std::string key = editorKeyOf(*n.desc);
+            // A row whose key's factory changed (setEditor) is built again.
+            if (it->second->editorKey_ == key && it->second->factory_ == factoryFor(key)) keep.insert(n.path);
         }
     if (openEdit_ && !openEdit_->orphaned_ && !keep.contains(openEdit_->path())) {
         if (!commitOpenEdit() || generation_ != gen) return false;
@@ -963,45 +1054,68 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     categories_ = std::move(newCats);
     ensureMenu();
 
-    // The new rows' editors and values, then the reused rows' (user code).
+    // The new rows' editors and values, then the reused rows' (user code). A factory's error
+    // propagates once every row is built.
     std::vector<std::pair<PropertyRow*, std::shared_ptr<bool>>> todo;
     for (PropertyRow* r : created) todo.emplace_back(r, r->ctx_.alive_);
     if (refreshReused)
         for (PropertyRow* r : reused) todo.emplace_back(r, r->ctx_.alive_);
+    std::exception_ptr createError;
+    bool done = true;
     for (std::size_t i = 0; i < todo.size(); ++i) {
         auto& [row, token] = todo[i];
         if (!*token || row->ctx_.orphaned_) continue;
         if (i < created.size()) {
-            buildEditor(*row);
-            if (lost(alive) || generation_ != gen) return false;
+            std::exception_ptr e = buildEditor(*row);
+            if (e && !createError) createError = std::move(e);
+            if (lost(alive) || generation_ != gen) {
+                done = false;
+                break;
+            }
             if (!*token || row->ctx_.orphaned_) continue;
         }
-        if (!refreshRow(*row)) return false;
-        if (generation_ != gen) return false;
+        if (!refreshRow(*row) || generation_ != gen) {
+            done = false;
+            break;
+        }
     }
-    return true;
+    if (createError) std::rethrow_exception(createError);
+    return done;
 }
 
-void PropertyGrid::buildEditor(PropertyRow& row) {
+std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row) {
     const PropertyDesc& d = row.ctx_.desc();
     const std::string& key = row.editorKey_;
-    if (branchType(d.type) && !row.expandable()) {
+    if (branchType(d.type) && !row.expandable() && !row.note_) {
         row.note_ = &row.add<Label>("\u2026");
         row.note_->setTag("property-note");
     }
-    if (key.empty() && branchType(d.type)) return;  // an Object or Array row without an editor
+    if (key.empty() && branchType(d.type)) return nullptr;  // an Object or Array row without an editor
     const std::shared_ptr<const PropertyEditorFactory> f = factoryFor(key);
-    if (!f || !f->create) {
+    const auto note = [&](std::string text, const char* tag) {
         if (!row.note_) row.note_ = &row.add<Label>("");
-        row.note_->setText("No editor for '" + key + "'");
-        row.note_->setTag("property-note");
-        return;
+        row.note_->setText(std::move(text));
+        row.note_->setTag(tag);
+    };
+    if (!f || !f->create) {
+        note("No editor for '" + key + "'", "property-note");
+        return nullptr;
     }
+    // Set first: a factory that throws is not run again until its key's factory changes.
     row.factory_ = f;
-    Widget& e = f->create(row, row.ctx_);
-    row.editor_ = &e;
-    if (auto* nf = dynamic_cast<NumberField*>(&e))
+    Widget* e = nullptr;
+    try {
+        e = &f->create(row, row.ctx_);  // f keeps the factory alive should create replace it
+    } catch (...) {
+        std::exception_ptr error = std::current_exception();
+        if (!*row.ctx_.alive_) return error;
+        note(errorText(error), "property-error");
+        return error;
+    }
+    row.editor_ = e;
+    if (auto* nf = dynamic_cast<NumberField*>(e))
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
+    return nullptr;
 }
 
 void PropertyGrid::dropRow(PropertyRow& row) {
@@ -1064,6 +1178,15 @@ bool PropertyGrid::showValues(PropertyRow& row) {
     }
     if (row.note_) row.note_->setVisible(true);
     if (!row.editor_) return true;
+    if (!detail::propertyEditorFits(*row.editor_, c)) {
+        // A built-in editor whose shape changed (no user code): built again.
+        Widget* old = std::exchange(row.editor_, nullptr);
+        c.flush_ = nullptr;
+        if (auto* dl = dynamic_cast<DragLabel*>(row.name_); dl && dl->target() == old) dl->setTarget(nullptr);
+        old->remove();
+        if (std::exception_ptr e = buildEditor(row)) std::rethrow_exception(e);
+        if (!row.editor_) return true;
+    }
     row.editor_->setVisible(true);
     row.editor_->setEnabled(!c.readOnly());
     if (!row.factory_ || !row.factory_->refresh) return true;

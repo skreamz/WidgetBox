@@ -1,0 +1,579 @@
+// PropertyGrid's enum, flags, colour, vector and path editors, the ComboBox form of "string",
+// custom editors (setEditor) and drops onto fields (include/widgetbox/property_grid.hpp).
+#include <doctest/doctest.h>
+
+#include <any>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/color_picker.hpp"
+#include "widgetbox/combo_box.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
+#include "widgetbox/file_dialog.hpp"
+#include "widgetbox/file_system.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/number_field.hpp"
+#include "widgetbox/popup.hpp"
+#include "widgetbox/property_grid.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using wb::ColorF;
+using wb::DropAction;
+using wb::Key;
+using wb::PointerAction;
+using wb::PropertyDesc;
+using wb::PropertyEdit;
+using wb::PropertySet;
+using wb::PropertyType;
+using wb::PropertyValue;
+using wb::PropertyVector;
+
+// Every widget under `w` (depth first) that is a T.
+template <class T>
+void collect(const wb::Widget& w, std::vector<T*>& out) {
+    for (const auto& c : w.children()) {
+        if (auto* t = dynamic_cast<T*>(c.get())) out.push_back(t);
+        collect(*c, out);
+    }
+}
+template <class T>
+std::vector<T*> all(const wb::Widget& w) {
+    std::vector<T*> out;
+    collect(w, out);
+    return out;
+}
+
+// One property's values per object, the setter's calls and the edit hooks. A 600 x 800 window:
+// a 40-unit drag source panel on top, the grid below.
+struct Fixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{600, 800}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::Panel& source = col.add<wb::Panel>();
+    wb::PropertyGrid& grid = col.add<wb::PropertyGrid>();
+    std::vector<PropertyValue> values;
+    std::vector<std::pair<std::size_t, PropertyValue>> sets;
+    std::vector<PropertyEdit> begins;
+    std::vector<bool> ends;
+
+    explicit Fixture(std::vector<PropertyValue> v) : values(std::move(v)) {
+        ctx.setPlatform(&platform);
+        source.layout().minSize = {0, 40};
+        grid.layout().stretch = 1;
+        grid.onEditBegun([this](const PropertyEdit& e) { begins.push_back(e); });
+        grid.onEditEnded([this](const PropertyEdit&, bool c) { ends.push_back(c); });
+    }
+    ~Fixture() { ctx.setPlatform(nullptr); }
+
+    PropertyDesc desc(std::string id, PropertyType type) {
+        PropertyDesc d;
+        d.id = std::move(id);
+        d.type = type;
+        d.get = [this](std::size_t o) { return values.at(o); };
+        d.set = [this](std::size_t o, const PropertyValue& v) {
+            sets.emplace_back(o, v);
+            values.at(o) = v;
+        };
+        return d;
+    }
+    PropertySet set(std::vector<PropertyDesc> props) {
+        PropertySet s;
+        s.objects = values.size();
+        s.properties = std::move(props);
+        return s;
+    }
+    void show(PropertyDesc d) {
+        grid.setProperties(set({std::move(d)}));
+        ctx.update(0);
+    }
+
+    wb::PropertyRow& row(const std::string& id) {
+        wb::PropertyRow* r = grid.rowFor(std::vector<std::string>{id});
+        REQUIRE(r != nullptr);
+        return *r;
+    }
+    template <class T>
+    T& editor(const std::string& id) {
+        auto* e = dynamic_cast<T*>(row(id).editor());
+        REQUIRE(e != nullptr);
+        return *e;
+    }
+    std::int64_t intAt(std::size_t o) const { return std::get<std::int64_t>(values.at(o)); }
+    PropertyVector vecAt(std::size_t o) const { return std::get<PropertyVector>(values.at(o)); }
+
+    void key(Key k, wb::Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+        ctx.update(0);
+    }
+    void type(std::string s) {
+        ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(s)});
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0, 0, {}});
+        ctx.update(0);
+    }
+    void click(wb::Vec2 p) {
+        ptr(PointerAction::Down, p);
+        ptr(PointerAction::Up, p);
+        ctx.update(1);  // past the double-click interval
+    }
+};
+
+PropertyVector vec(double x, double y, double z) { return PropertyVector{{x, y, z, 0}, 3}; }
+
+std::vector<wb::EnumItem> layers() { return {{"Default", 0}, {"Enemy", 8}, {"Player", 9}}; }
+
+}  // namespace
+
+TEST_CASE("an enum shows its item names and choosing one sets its value") {
+    Fixture f({PropertyValue(std::int64_t{8}), PropertyValue(std::int64_t{8})});
+    PropertyDesc d = f.desc("layer", PropertyType::Enum);
+    d.meta.enumItems = layers();
+    f.show(std::move(d));
+    auto& dd = f.editor<wb::Dropdown>("layer");
+    CHECK(dd.items() == std::vector<std::string>{"Default", "Enemy", "Player"});
+    CHECK(dd.selected() == 1);
+    dd.open();
+    f.ctx.update(0);
+    std::vector<wb::Widget*> items;
+    for (wb::Widget* w : all<wb::Widget>(f.win.overlay()))
+        if (w->typeName() == "DropdownItem") items.push_back(w);
+    REQUIRE(items.size() == 3);
+    f.click(items[2]->bounds().center());
+    CHECK(f.intAt(0) == 9);
+    CHECK(f.intAt(1) == 9);
+    CHECK(f.begins.size() == 1);
+    CHECK(f.begins.at(0).label == "Edit Layer");
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK(dd.selected() == 2);
+    // Mixed: nothing selected, the em dash.
+    f.values[1] = std::int64_t{0};
+    f.grid.refresh();
+    CHECK(dd.selected() == -1);
+    CHECK(dd.placeholder() == "—");
+}
+
+TEST_CASE("an enum value outside the items shows its number") {
+    Fixture f({PropertyValue(std::int64_t{7})});
+    PropertyDesc d = f.desc("layer", PropertyType::Enum);
+    d.meta.enumItems = layers();
+    f.show(d);
+    auto& dd = f.editor<wb::Dropdown>("layer");
+    CHECK(dd.selected() == -1);
+    CHECK(dd.placeholder() == "(7)");
+    // Other items on a reused row rebuild the editor.
+    d.meta.enumItems = {{"Seven", 7}};
+    f.grid.setProperties(f.set({d}));
+    f.ctx.update(0);
+    auto& again = f.editor<wb::Dropdown>("layer");
+    CHECK(again.items() == std::vector<std::string>{"Seven"});
+    CHECK(again.selected() == 0);
+}
+
+TEST_CASE("a flag toggle changes only that bit on every object") {
+    Fixture f({PropertyValue(std::int64_t{0b001}), PropertyValue(std::int64_t{0b100})});
+    PropertyDesc d = f.desc("flags", PropertyType::Flags);
+    d.meta.enumItems = {{"Static", 0b001}, {"Occluder", 0b010}, {"Navigation", 0b100}};
+    f.show(std::move(d));
+    auto& button = f.editor<wb::Button>("flags");
+    CHECK(button.text() == "—");
+    f.click(button.bounds().center());
+    std::vector<wb::Popup*> popups;
+    for (wb::Popup* p : all<wb::Popup>(f.win.overlay()))
+        if (p->isOpen()) popups.push_back(p);
+    REQUIRE(popups.size() == 1);
+    std::vector<wb::Checkbox*> boxes = all<wb::Checkbox>(*popups[0]);
+    REQUIRE(boxes.size() == 3);
+    CHECK(boxes[0]->indeterminate());
+    CHECK_FALSE(boxes[1]->checked());
+    CHECK_FALSE(boxes[1]->indeterminate());
+    CHECK(boxes[2]->indeterminate());
+    f.click(boxes[1]->bounds().center());
+    CHECK(f.intAt(0) == 0b011);
+    CHECK(f.intAt(1) == 0b110);
+    CHECK(f.begins.size() == 1);
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK(boxes[1]->checked());
+    CHECK(boxes[0]->indeterminate());
+    // One object: the set items' names.
+    Fixture g({PropertyValue(std::int64_t{0b101})});
+    PropertyDesc e = g.desc("flags", PropertyType::Flags);
+    e.meta.enumItems = {{"Static", 0b001}, {"Occluder", 0b010}, {"Navigation", 0b100}};
+    g.show(e);
+    CHECK(g.editor<wb::Button>("flags").text() == "Static, Navigation");
+    g.values[0] = std::int64_t{0};
+    g.grid.refresh();
+    CHECK(g.editor<wb::Button>("flags").text() == "(none)");
+}
+
+TEST_CASE("a vector edit changes only that component on every object") {
+    Fixture f({PropertyValue(vec(1, 2, 3)), PropertyValue(vec(4, 2, 6))});
+    PropertyDesc d = f.desc("position", PropertyType::Vector);
+    f.show(d);
+    std::vector<wb::NumberField*> fields = all<wb::NumberField>(*f.row("position").editor());
+    REQUIRE(fields.size() == 3);
+    CHECK(fields[0]->prefix() == "X");
+    CHECK(fields[1]->prefix() == "Y");
+    CHECK(fields[2]->prefix() == "Z");
+    CHECK(fields[0]->mixed());
+    CHECK_FALSE(fields[1]->mixed());
+    CHECK(fields[1]->text() == "2");
+    CHECK(fields[2]->mixed());
+    fields[0]->focus();
+    f.type("9");
+    f.key(Key::Enter);
+    CHECK(f.vecAt(0).v[0] == 9);
+    CHECK(f.vecAt(0).v[1] == 2);
+    CHECK(f.vecAt(0).v[2] == 3);
+    CHECK(f.vecAt(1).v[0] == 9);
+    CHECK(f.vecAt(1).v[1] == 2);
+    CHECK(f.vecAt(1).v[2] == 6);
+    CHECK(f.vecAt(1).size == 3);
+    CHECK(f.begins.size() == 1);
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK_FALSE(fields[0]->mixed());
+    CHECK(fields[0]->text() == "9");
+    // A 2-vector on the reused row rebuilds the fields.
+    f.values = {PropertyValue(PropertyVector{{5, 6, 0, 0}, 2})};
+    d.meta.componentLabels = {"U", "V", "", ""};
+    f.grid.setProperties(f.set({d}));
+    f.ctx.update(0);
+    fields = all<wb::NumberField>(*f.row("position").editor());
+    REQUIRE(fields.size() == 2);
+    CHECK(fields[0]->prefix() == "U");
+    CHECK(fields[1]->text() == "6");
+}
+
+TEST_CASE("a colour edit through the ColorButton is one edit and Escape restores") {
+    Fixture f({PropertyValue(ColorF{1, 0, 0, 1}), PropertyValue(ColorF{0, 0, 1, 1})});
+    PropertyDesc d = f.desc("tint", PropertyType::Color);
+    d.meta.alpha = false;
+    f.show(std::move(d));
+    auto& cb = f.editor<wb::ColorButton>("tint");
+    CHECK(cb.mixed());
+    CHECK_FALSE(cb.alphaEnabled());
+    f.click(cb.bounds().center());
+    REQUIRE(cb.isOpen());
+    REQUIRE(cb.picker() != nullptr);
+    const wb::Rect hue = cb.picker()->hueRect();
+    f.click({hue.x + hue.w * 0.5f, hue.center().y});
+    CHECK(f.begins.size() == 1);
+    CHECK_FALSE(f.sets.empty());
+    CHECK(std::get<ColorF>(f.values[0]) == std::get<ColorF>(f.values[1]));
+    f.click({hue.x + hue.w * 0.25f, hue.center().y});
+    CHECK(f.begins.size() == 1);
+    CHECK(f.ends.empty());
+    f.key(Key::Escape);
+    f.ctx.update(0);
+    CHECK_FALSE(cb.isOpen());
+    CHECK(std::get<ColorF>(f.values[0]) == ColorF{1, 0, 0, 1});
+    CHECK(std::get<ColorF>(f.values[1]) == ColorF{0, 0, 1, 1});
+    CHECK(f.begins.size() == 1);
+    CHECK(f.ends == std::vector<bool>{false});
+    CHECK(cb.mixed());
+    // A click outside commits one edit.
+    f.click(cb.bounds().center());
+    REQUIRE(cb.isOpen());
+    f.click({hue.x + hue.w * 0.5f, hue.center().y});
+    f.click({590, 790});
+    f.ctx.update(0);
+    CHECK_FALSE(cb.isOpen());
+    CHECK(f.begins.size() == 2);
+    CHECK(f.ends == std::vector<bool>{false, true});
+    CHECK(std::get<ColorF>(f.values[0]) == std::get<ColorF>(f.values[1]));
+    CHECK_FALSE(cb.mixed());
+}
+
+TEST_CASE("a string with suggestions uses a ComboBox and its choice commits") {
+    Fixture f({PropertyValue(std::string("Idle"))});
+    PropertyDesc d = f.desc("state", PropertyType::String);
+    d.meta.suggestions = {"Idle", "Walk", "Run"};
+    f.show(d);
+    auto& combo = f.editor<wb::ComboBox>("state");
+    CHECK(combo.items() == std::vector<std::string>{"Idle", "Walk", "Run"});
+    CHECK(combo.text() == "Idle");
+    combo.focus();
+    f.ctx.update(0);
+    f.key(Key::Down, wb::Modifiers{.alt = true});
+    REQUIRE(combo.isOpen());
+    while (combo.highlighted() != 2) f.key(Key::Down);
+    f.key(Key::Enter);
+    CHECK(std::get<std::string>(f.values[0]) == "Run");
+    CHECK(f.sets.size() == 1);
+    CHECK(f.begins.size() == 1);
+    CHECK(f.ends == std::vector<bool>{true});
+    // Typed text commits on Enter too.
+    combo.selectAll();
+    f.type("Jump");  // matches no item: the list closes
+    CHECK_FALSE(combo.isOpen());
+    f.grid.refresh();
+    CHECK(combo.text() == "Jump");  // being typed: kept
+    f.key(Key::Enter);
+    CHECK(std::get<std::string>(f.values[0]) == "Jump");
+    CHECK(f.ends == std::vector<bool>{true, true});
+    // Without suggestions the reused row is a TextField again.
+    d.meta.suggestions.clear();
+    f.grid.setProperties(f.set({d}));
+    f.ctx.update(0);
+    CHECK(dynamic_cast<wb::ComboBox*>(f.row("state").editor()) == nullptr);
+    CHECK(f.editor<wb::TextField>("state").text() == "Jump");
+}
+
+TEST_CASE("the path editor's button opens a file dialog and the chosen path is applied") {
+    Fixture f({PropertyValue(std::string("/assets/meshes/a.mesh"))});
+    auto fs = std::make_shared<wb::MemoryFileSystem>();
+    fs->addFile("/assets/meshes/a.mesh").addFile("/assets/meshes/b.mesh");
+    f.grid.setFileSystem(fs);
+    CHECK(f.grid.fileSystem() == fs);
+    PropertyDesc d = f.desc("mesh", PropertyType::Path);
+    d.meta.pathMode = wb::FileDialogMode::OpenMultiple;
+    f.show(std::move(d));
+    wb::Widget* ed = f.row("mesh").editor();
+    REQUIRE(ed != nullptr);
+    std::vector<wb::TextField*> texts = all<wb::TextField>(*ed);
+    REQUIRE(texts.size() == 1);
+    CHECK(texts[0]->text() == "/assets/meshes/a.mesh");
+    std::vector<wb::Button*> buttons = all<wb::Button>(*ed);
+    REQUIRE(buttons.size() == 1);
+    CHECK(buttons[0]->visible());
+    f.click(buttons[0]->bounds().center());
+    std::vector<wb::FileDialog*> dialogs = all<wb::FileDialog>(f.win.overlay());
+    REQUIRE(dialogs.size() == 1);
+    wb::FileDialog& dlg = *dialogs[0];
+    CHECK(dlg.directory() == "/assets/meshes");
+    CHECK(f.sets.empty());
+    dlg.nameField().setText("b.mesh");
+    dlg.acceptCurrent();
+    f.ctx.update(0);
+    CHECK(std::get<std::string>(f.values[0]) == "/assets/meshes/b.mesh");
+    CHECK(f.sets.size() == 1);
+    CHECK(f.begins.size() == 1);
+    CHECK(f.ends == std::vector<bool>{true});
+    CHECK(texts[0]->text() == "/assets/meshes/b.mesh");
+    // Without a file system the button is hidden.
+    f.grid.setFileSystem(nullptr);
+    f.ctx.update(0);
+    CHECK_FALSE(buttons[0]->visible());
+}
+
+TEST_CASE("a custom editor key builds the host's widget and refresh updates it") {
+    Fixture f({PropertyValue(wb::PropertyCustom{std::any(1.5)}), PropertyValue(wb::PropertyCustom{std::any(1.5)})});
+    int creates = 0, refreshes = 0;
+    wb::PropertyEditorContext* seen = nullptr;
+    CHECK_FALSE(f.grid.hasEditor("curve"));
+    f.grid.setEditor("curve", {.create = [&](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
+                                   ++creates;
+                                   seen = &ctx;
+                                   return parent.add<wb::Label>("curve");
+                               },
+                               .refresh = [&](wb::Widget& e, wb::PropertyEditorContext& ctx) {
+                                   ++refreshes;
+                                   const PropertyValue v = ctx.value();
+                                   const double x = std::any_cast<double>(std::get<wb::PropertyCustom>(v).value);
+                                   dynamic_cast<wb::Label&>(e).setText("curve " + std::to_string(static_cast<int>(x)));
+                               }});
+    CHECK(f.grid.hasEditor("curve"));
+    PropertyDesc d = f.desc("falloff", PropertyType::Custom);
+    d.editor = "curve";
+    f.show(std::move(d));
+    CHECK(creates == 1);
+    CHECK(refreshes == 1);
+    REQUIRE(seen == &f.row("falloff").context());
+    auto& label = f.editor<wb::Label>("falloff");
+    CHECK(label.text() == "curve 1");
+    CHECK(seen->mixed());  // no meta.equals
+    f.values[0] = wb::PropertyCustom{std::any(4.0)};
+    f.grid.refresh();
+    CHECK(creates == 1);
+    CHECK(refreshes == 2);
+    CHECK(label.text() == "curve 4");
+    // The editor applies through its context.
+    seen->apply(wb::PropertyCustom{std::any(2.0)});
+    CHECK(f.sets.size() == 2);
+    CHECK(std::any_cast<double>(std::get<wb::PropertyCustom>(f.values[1]).value) == 2.0);
+    CHECK(f.ends == std::vector<bool>{true});
+}
+
+TEST_CASE("setEditor replaces a built-in editor and an empty factory restores it") {
+    Fixture f({PropertyValue(2.5)});
+    f.show(f.desc("speed", PropertyType::Float));
+    CHECK(f.grid.hasEditor("float"));
+    f.editor<wb::NumberField>("speed");
+    f.grid.setEditor("float", {.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
+                                   auto& s = parent.add<wb::Slider>(0.f, 10.f);
+                                   s.onChange([&ctx](float v) { ctx.apply(PropertyValue(static_cast<double>(v))); });
+                                   return s;
+                               },
+                               .refresh = [](wb::Widget& e, wb::PropertyEditorContext& ctx) {
+                                   const PropertyValue v = ctx.value();
+                                   if (const auto* x = std::get_if<double>(&v))
+                                       dynamic_cast<wb::Slider&>(e).setValue(static_cast<float>(*x));
+                               }});
+    f.grid.rebuild();
+    f.ctx.update(0);
+    auto& slider = f.editor<wb::Slider>("speed");
+    CHECK(slider.value() == doctest::Approx(2.5));
+    f.grid.setEditor("float", {});
+    CHECK(f.grid.hasEditor("float"));
+    f.grid.rebuild();
+    f.ctx.update(0);
+    CHECK(f.editor<wb::NumberField>("speed").text() == "2.5");
+    // An empty factory for a custom key removes it.
+    f.grid.setEditor("curve", {.create = [](wb::Widget& p, wb::PropertyEditorContext&) -> wb::Widget& {
+        return p.add<wb::Label>("c");
+    }});
+    CHECK(f.grid.hasEditor("curve"));
+    f.grid.setEditor("curve", {});
+    CHECK_FALSE(f.grid.hasEditor("curve"));
+}
+
+TEST_CASE("a Custom property without a factory shows the no-editor note") {
+    Fixture f({PropertyValue(wb::PropertyCustom{std::any(1)})});
+    PropertyDesc d = f.desc("falloff", PropertyType::Custom);
+    d.editor = "curve";
+    f.show(d);
+    wb::PropertyRow& r = f.row("falloff");
+    CHECK(r.editor() == nullptr);
+    std::vector<wb::Label*> notes;
+    for (wb::Label* l : all<wb::Label>(r))
+        if (l->tag() == "property-note" && l->visible()) notes.push_back(l);
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0]->text() == "No editor for 'curve'");
+    // Registered later: a rebuild builds it.
+    f.grid.setEditor("curve", {.create = [](wb::Widget& p, wb::PropertyEditorContext&) -> wb::Widget& {
+        return p.add<wb::Label>("c");
+    }});
+    f.grid.rebuild();
+    f.ctx.update(0);
+    CHECK(f.editor<wb::Label>("falloff").text() == "c");
+}
+
+TEST_CASE("a drag the field accepts tags the row and dropping applies the value") {
+    Fixture f({PropertyValue(std::string("/a.mesh")), PropertyValue(std::string("/b.mesh"))});
+    std::string format = "editor/asset";
+    std::vector<DropAction> finished;
+    f.source.setDragSource([&](wb::DragData& data, wb::DragOptions& o) {
+        data.setText(format, "/c.mesh");
+        o.allowed = DropAction::Copy | DropAction::Move | DropAction::Link;
+        o.finished = [&](const wb::DragResult& r) { finished.push_back(r.action); };
+        return true;
+    });
+    int asks = 0;
+    PropertyDesc d = f.desc("mesh", PropertyType::Path);
+    d.meta.acceptDrop = [&](const wb::DragEvent& e) -> std::optional<PropertyValue> {
+        ++asks;
+        const auto t = e.data.text("editor/asset");
+        if (!t) return std::nullopt;
+        return PropertyValue(std::string(*t));
+    };
+    f.show(std::move(d));
+    wb::PropertyRow& r = f.row("mesh");
+    const wb::Vec2 from = f.source.bounds().center();
+    const wb::Vec2 over = r.editor()->bounds().center();
+    f.ptr(PointerAction::Down, from);
+    f.ptr(PointerAction::Move, {from.x + 10, from.y});
+    f.ptr(PointerAction::Move, over);
+    CHECK(asks > 0);
+    CHECK(r.tag() == "drop");
+    // Leaving clears the tag; coming back sets it.
+    f.ptr(PointerAction::Move, from);
+    CHECK(r.tag().empty());
+    f.ptr(PointerAction::Move, over);
+    CHECK(r.tag() == "drop");
+    f.ptr(PointerAction::Up, over);
+    CHECK(r.tag().empty());
+    CHECK(finished == std::vector<DropAction>{DropAction::Link});
+    CHECK(f.sets.size() == 2);
+    CHECK(std::get<std::string>(f.values[0]) == "/c.mesh");
+    CHECK(std::get<std::string>(f.values[1]) == "/c.mesh");
+    REQUIRE(f.begins.size() == 1);
+    CHECK(f.begins[0].label == "Drop on Mesh");
+    CHECK(f.ends == std::vector<bool>{true});
+
+    // A source that allows only Move is answered with Move.
+    format = "editor/asset";
+    f.source.setDragSource([&](wb::DragData& data, wb::DragOptions& o) {
+        data.setText(format, "/d.mesh");
+        o.allowed = static_cast<std::uint8_t>(DropAction::Move);
+        o.finished = [&](const wb::DragResult& res) { finished.push_back(res.action); };
+        return true;
+    });
+    f.ptr(PointerAction::Down, from);
+    f.ptr(PointerAction::Move, {from.x + 10, from.y});
+    f.ptr(PointerAction::Move, over);
+    f.ptr(PointerAction::Up, over);
+    CHECK(finished.back() == DropAction::Move);
+    CHECK(std::get<std::string>(f.values[0]) == "/d.mesh");
+
+    // A drag of another format is refused and leaves no tag.
+    format = "text/plain";
+    const std::size_t setsBefore = f.sets.size();
+    f.ptr(PointerAction::Down, from);
+    f.ptr(PointerAction::Move, {from.x + 10, from.y});
+    f.ptr(PointerAction::Move, over);
+    CHECK(r.tag().empty());
+    f.ptr(PointerAction::Up, over);
+    CHECK(finished.back() == DropAction::Ignore);
+    CHECK(f.sets.size() == setsBefore);
+    CHECK(f.begins.size() == 2);
+}
+
+TEST_CASE("removing the grid from a custom editor's create is safe") {
+    Fixture f({PropertyValue(wb::PropertyCustom{std::any(1)})});
+    int creates = 0, refreshes = 0;
+    f.grid.setEditor("curve", {.create = [&](wb::Widget& parent, wb::PropertyEditorContext&) -> wb::Widget& {
+                                   ++creates;
+                                   f.grid.remove();
+                                   return parent.add<wb::Label>("curve");
+                               },
+                               .refresh = [&](wb::Widget&, wb::PropertyEditorContext&) { ++refreshes; }});
+    PropertyDesc d = f.desc("falloff", PropertyType::Custom);
+    d.editor = "curve";
+    PropertyDesc other = f.desc("other", PropertyType::Custom);
+    other.editor = "curve";
+    f.grid.setProperties(f.set({d, other}));
+    f.ctx.update(0);
+    CHECK(creates == 1);
+    CHECK(refreshes == 0);
+    REQUIRE(f.col.children().size() == 1);  // the grid is gone, the source stays
+    CHECK(f.col.children()[0].get() == &f.source);
+}
+
+TEST_CASE("a throwing create shows its error in the row and propagates after the rows are built") {
+    Fixture f({PropertyValue(wb::PropertyCustom{std::any(1)})});
+    int creates = 0;
+    f.grid.setEditor("curve", {.create = [&](wb::Widget&, wb::PropertyEditorContext&) -> wb::Widget& {
+        ++creates;
+        throw std::runtime_error("no curve");
+    }});
+    PropertyDesc d = f.desc("falloff", PropertyType::Custom);
+    d.editor = "curve";
+    PropertyDesc speed = f.desc("speed", PropertyType::Float);
+    speed.get = [](std::size_t) { return PropertyValue(2.0); };
+    CHECK_THROWS_WITH(f.grid.setProperties(f.set({d, speed})), "no curve");
+    f.ctx.update(0);
+    CHECK(creates == 1);
+    std::vector<wb::Label*> errors;
+    for (wb::Label* l : all<wb::Label>(f.row("falloff")))
+        if (l->tag() == "property-error" && l->visible()) errors.push_back(l);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0]->text() == "Error: no curve");
+    CHECK(f.editor<wb::NumberField>("speed").text() == "2");  // the next row was built
+    // Not run again until its key's factory changes.
+    f.grid.rebuild();
+    CHECK(creates == 1);
+}

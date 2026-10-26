@@ -395,6 +395,8 @@ void addRules(Theme& t) {
     t.rule({"PropertyRow", "", 0, "arrow"}, {.foreground = p.textMuted});
     t.rule({"PropertyRow", "", 0, "grip"}, {.foreground = p.textMuted});
     t.rule({"PropertyRow", "", 0, "insert"}, {.background = p.primary});
+    // A row a drag it accepts is over.
+    t.rule({"PropertyRow", "drop"}, {.background = highlight});
     // A property's read error, and its notes ("No editor for ...").
     t.rule({"Label", "property-error"}, {.foreground = p.danger});
     t.rule({"Label", "property-note"}, {.foreground = p.textMuted});

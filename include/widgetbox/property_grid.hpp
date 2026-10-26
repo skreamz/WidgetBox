@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -24,6 +25,7 @@
 
 namespace wb {
 
+class FileSystem;
 class Label;
 class Menu;
 class PropertyCategory;
@@ -110,6 +112,8 @@ private:
     bool beginWith(std::string label);
     // apply() with this edit label.
     void applyWith(const PropertyValue& v, std::string label);
+    // begin, previewEach(fn) and commit in one (a flag toggled on every object).
+    void applyEach(const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn);
     // Sets value(o) on every object o; a throwing setter cancels the edit and rethrows.
     void write(const std::function<PropertyValue(std::size_t)>& value);
     // Closes the open edit: restores (when cancelled), endEdit, editEnded, then refreshes.
@@ -158,6 +162,12 @@ struct PropertyEditorFactory {
 // when expandable (a Tab stop: Left and Right collapse and expand, Enter and Space toggle; a click
 // on the arrow toggles). A press within PropertyGrid::kDividerZone of the name column's edge
 // drags it (the cursor there is ResizeH), and a double click there resets it.
+//
+// Drops onto the field: while a drag is over the row (or its editor) and the row is writable,
+// meta.acceptDrop (user code) is asked for a value of the property's type; when it answers one,
+// the row accepts the drag with Link when the source allows it, else Copy, else Move, and is
+// tagged "drop" until the drag leaves it, ends or is refused. The drop applies that value to
+// every object as one edit labelled "Drop on <label>".
 class PropertyRow : public Widget {
 public:
     class Passkey {
@@ -200,10 +210,16 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    DropAction dragOver(const DragEvent& e) override;
+    void dragLeave() override;
+    bool drop(const DragEvent& e, DropAction action) override;
 
 private:
     friend class PropertyGrid;
     friend class PropertyEditorContext;
+
+    // Ends the drop feedback: the tag and the value acceptDrop answered.
+    void clearDrop();
 
     // The x of the name column's right edge (window units).
     // Where the name starts, from the row's left edge: the padding, the indent and the arrow.
@@ -228,6 +244,8 @@ private:
     bool kidsRead_ = false;
     std::optional<std::string> kidsError_;
     bool shownExpanded_ = false;
+    // The value acceptDrop answered for the drag over the row.
+    std::optional<PropertyValue> dropValue_;
     // The divider drag.
     struct Drag {
         PointerType type;
@@ -279,11 +297,34 @@ private:
 // Rows: setProperties(set) shows set.properties. Categories (meta.category) are listed in the
 // order they first appear, the properties without one above every header; setCategoriesShown(
 // false) lists every property flat, in declaration order. Each row shows its name and the editor
-// of its key (PropertyDesc::editor, else the type's: "bool" a Checkbox, "int" and "float" a
-// NumberField scrubbed by the row's DragLabel, "string" a TextField; a key with no editor shows
-// "No editor for '<key>'" in a Label tagged property-note). With several objects a row whose
+// of its key (PropertyDesc::editor, else the type's; a key with no editor shows
+// "No editor for '<key>'" in a Label tagged property-note). The built-in editors:
+// - "bool" a Checkbox; "int" and "float" a NumberField (the meta's range, step, drag speed and,
+//   for "float", decimals) scrubbed by the row's DragLabel;
+// - "string" a TextField (commits on Enter, Tab-away and blur; Escape reverts the typed text),
+//   or with meta.suggestions a ComboBox of them (a chosen item or committed text applies);
+// - "enum" a Dropdown of meta.enumItems' names (choosing one applies its value); a value no
+//   item has shows "(<value>)" as its placeholder, with nothing selected;
+// - "flags" a Button showing the set items' names joined by ", " ("(none)" for 0) that opens a
+//   Popup of Checkboxes, one per item: toggling one sets or clears that item's bits on every
+//   object (the other bits stay per object), as one edit; a box is indeterminate when only
+//   some objects have its bits;
+// - "color" a ColorButton (meta.alpha, meta.hdr): its popup's session is one edit (Escape
+//   restores every object);
+// - "vector" a Row of one NumberField per component, prefixed by meta.componentLabels; a
+//   component's session sets only that component on every object, and each field is mixed on
+//   its own;
+// - "path" a TextField (as "string") and a "..." Button (U+2026) that opens openFileDialog on
+//   fileSystem() (hidden without one) in meta.pathMode (OpenMultiple as Open) with
+//   meta.fileFilters, starting in the value's folder when the value is an absolute path; an
+//   accepted dialog applies its first path.
+// A reused row re-applies the meta to its editor; an enum or flags editor whose items changed, a
+// vector editor whose component count changed and a string editor whose suggestions appeared or
+// went are built again. Object, Array and Custom rows have no built-in editor (their key, when
+// set, puts one in the value column). With several objects a row whose
 // values differ shows the editor's mixed state (NumberField's dash, Checkbox's indeterminate
-// box, an empty TextField with an em dash as placeholder). A NumberField holds finite values
+// box, an empty TextField with an em dash as placeholder, a Dropdown with nothing selected and
+// the em dash, the flags Button's em dash, ColorButton's hatch). A NumberField holds finite values
 // only, so a non-finite Int or Float value (NaN, infinity) shows the same empty display with the
 // dash even when every object agrees (context().mixed() is false then). Read-only rows disable their editor.
 // A getter that throws (or answers another alternative) shows "Error: <what>" in a Label tagged
@@ -318,9 +359,16 @@ private:
 // "Paste <label>"; disabled when the text does not read, or for a Vector whose component count
 // differs from the row's), Reset to Default (with meta.defaultValue; "Reset <label>").
 //
-// Host code (getters, setters, children(), the edit hooks, editor factories) may throw, re-enter
-// the grid or remove it: the grid stays consistent, an open edit ends exactly once, and nothing
-// runs after the grid was removed. editBegun and editEnded are emitted from handlers and from
+// Custom editors: setEditor(key, factory) adds an editor key or replaces a built-in one; an empty
+// factory.create removes a custom key and restores a built-in one. Rows built afterwards use it:
+// the next time the rows are laid out again (rebuild(), setProperties, an expansion, the filter
+// or setCategoriesShown) every row whose key's factory changed is built again. A
+// factory's create that throws leaves the row with the "Error: <what>" note (tagged
+// property-error); the exception propagates once the rows are built.
+//
+// Host code (getters, setters, children(), the edit hooks, editor factories, acceptDrop) may
+// throw, re-enter the grid or remove it: the grid stays consistent, an open edit ends exactly
+// once, and nothing runs after the grid was removed. editBegun and editEnded are emitted from handlers and from
 // public calls that end an edit (setProperties, rebuild).
 class PropertyGrid : public Widget {
 public:
@@ -356,6 +404,16 @@ public:
     PropertyCategory* category(std::string_view name) const;
     // Whether an edit is open.
     bool editing() const { return openEdit_ != nullptr; }
+
+    // Adds the editor `key`, or replaces the built-in one; an empty factory.create removes a
+    // custom key and restores a built-in one. Existing rows keep their editor until the rows are
+    // laid out again (rebuild(), setProperties, an expansion or filter change).
+    PropertyGrid& setEditor(std::string key, PropertyEditorFactory factory);
+    // Whether `key` has an editor (a built-in or a custom one).
+    bool hasEditor(std::string_view key) const;
+    // The file system the "path" editors browse (null, the default: their button is hidden).
+    PropertyGrid& setFileSystem(std::shared_ptr<FileSystem> fs);
+    const std::shared_ptr<FileSystem>& fileSystem() const { return fs_; }
     ScrollArea& scrollArea() { return *area_; }
 
     // Connects fn to editBegun.
@@ -425,8 +483,8 @@ private:
     // appended anything.
     bool collect(const std::shared_ptr<const PropertyDesc>& desc, const Path& parent, std::size_t depth,
                  bool rereadKids, std::vector<Node>& out, std::uint64_t gen);
-    // The row's editor (or note), from its factory (user code).
-    void buildEditor(PropertyRow& row);
+    // The row's editor (or note), from its factory (user code). Answers the factory's exception.
+    std::exception_ptr buildEditor(PropertyRow& row);
     // Reads the row's values into its context. False when the grid went away.
     bool readValues(PropertyRow& row);
     // Shows the context's values in the row's editor, or its error. False when the grid went away.
@@ -455,6 +513,7 @@ private:
 
     std::shared_ptr<const PropertySet> set_;
     std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>> editors_;
+    std::shared_ptr<FileSystem> fs_;
     TextField* search_ = nullptr;
     ScrollArea* area_ = nullptr;
     std::map<Path, PropertyRow*> rows_;

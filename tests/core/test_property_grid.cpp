@@ -846,7 +846,7 @@ TEST_CASE("Copy and Paste in the row menu use the text forms") {
     CHECK(f.menuItem("Reset to Default") == nullptr);
     f.key(Key::Escape);
     // A vector's Paste refuses another component count.
-    CHECK(taggedLabel(f.row("pos"), "property-note")->text() == "No editor for 'vector'");
+    REQUIRE(f.row("pos").editor() != nullptr);  // the "vector" editor
     f.platform.clipboard = "(1, 2)";
     f.click(f.labelAt("pos"), 2);
     CHECK_FALSE(f.menuItem("Paste")->enabled());

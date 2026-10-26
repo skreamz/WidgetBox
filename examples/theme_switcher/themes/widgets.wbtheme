@@ -329,6 +329,8 @@ PropertyRow { background: transparent; padding: 2 $item-pad-x; focus-ring: 1 -1 
 PropertyRow::arrow { color: $text-muted }
 PropertyRow::grip { color: $text-muted }
 PropertyRow::insert { background: $primary }
+// A row a drag it accepts is over.
+PropertyRow.drop { background: alpha($primary, 20%) }
 // A property's read error, and its notes ("No editor for ...").
 Label.property-error { color: $danger }
 Label.property-note { color: $text-muted }

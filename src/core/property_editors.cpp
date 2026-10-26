@@ -1,18 +1,31 @@
 // The PropertyGrid's built-in editors: "bool" (a Checkbox), "int" and "float" (a NumberField,
-// scrubbed by the row's DragLabel) and "string" (a TextField). Each maps its widget's gestures
-// onto the row's PropertyEditorContext.
+// scrubbed by the row's DragLabel), "string" (a TextField, or a ComboBox of suggestions), "enum"
+// (a Dropdown), "flags" (a Button opening a Popup of Checkboxes), "color" (a ColorButton),
+// "vector" (a Row of NumberFields) and "path" (a TextField and a button opening a file dialog).
+// Each maps its widget's gestures onto the row's PropertyEditorContext.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
+#include "widgetbox/color_picker.hpp"
+#include "widgetbox/combo_box.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/file_dialog.hpp"
+#include "widgetbox/file_system.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/number_field.hpp"
+#include "widgetbox/path.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
@@ -21,10 +34,18 @@ namespace wb {
 
 namespace detail {
 
-// Sets a context's owed-commit flush (PropertyEditorContext::flush_ is private).
+// What the built-in editors need of a context beyond its public API.
 class PropertyEditorAccess {
 public:
+    // The owed-commit flush (PropertyEditorContext::flush_).
     static void setFlush(PropertyEditorContext& ctx, std::function<void()> fn) { ctx.flush_ = std::move(fn); }
+    // begin, previewEach and commit as one edit.
+    static void applyEach(PropertyEditorContext& ctx,
+                          const std::function<PropertyValue(const PropertyValue&, std::size_t)>& fn) {
+        ctx.applyEach(fn);
+    }
+    // The context's liveness token (false once it is destroyed).
+    static std::shared_ptr<bool> token(const PropertyEditorContext& ctx) { return ctx.alive_; }
 };
 
 namespace {
@@ -159,31 +180,490 @@ PropertyEditorFactory numberEditor(bool integer) {
     return f;
 }
 
+// The ComboBox form of "string" (meta.suggestions): a chosen item or committed text applies;
+// Escape reverts typed text while the list is closed.
+class PropertyComboBox final : public ComboBox {
+public:
+    explicit PropertyComboBox(PropertyEditorContext& ctx) : ctx_(ctx) {
+        setItems(ctx.desc().meta.suggestions);
+        PropertyEditorAccess::setFlush(ctx, [this, alive = alive_] {
+            if (*alive) flushOwed();
+        });
+        onCommit([this](const std::string& t) {
+            owed_ = false;
+            if (t == shown_) return;
+            shown_ = t;
+            ctx_.apply(PropertyValue(t));
+        });
+        // ComboBox commits a blur's text from afterLayout(); until then it is owed.
+        blurred.connect([this] { owed_ = text() != shown_; });
+    }
+    ~PropertyComboBox() override { *alive_ = false; }
+
+    // Shows a value (or the mixed display), discarding any typed text.
+    void show(const std::string& value, bool mixed) {
+        setPlaceholder(mixed ? kMixedPlaceholder : "");
+        setText(mixed ? std::string() : value);  // also the commit baseline
+        shown_ = text();
+        owed_ = false;
+    }
+    bool typing() const { return (hasFocus() || owed_) && text() != shown_; }
+
+    bool handleEvent(const Event& e) override {
+        if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && !composing() &&
+                                                  !isOpen() && text() != shown_) {
+            setText(shown_);
+            return true;
+        }
+        return ComboBox::handleEvent(e);
+    }
+
+private:
+    // The grid runs a blur's commit before another edit begins or the set is replaced.
+    void flushOwed() {
+        if (!std::exchange(owed_, false) || text() == shown_ || !visible() || !enabled()) return;
+        std::string t = text();
+        setText(t);  // the baseline: ComboBox's own blur commit then finds nothing to commit
+        shown_ = t;
+        ctx_.apply(PropertyValue(std::move(t)));
+    }
+
+    PropertyEditorContext& ctx_;
+    std::string shown_;
+    bool owed_ = false;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+bool sameItems(const std::vector<EnumItem>& a, const std::vector<EnumItem>& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](const EnumItem& x, const EnumItem& y) { return x.name == y.name && x.value == y.value; });
+}
+
+std::vector<std::string> itemNames(const std::vector<EnumItem>& items) {
+    std::vector<std::string> out;
+    out.reserve(items.size());
+    for (const EnumItem& i : items) out.push_back(i.name);
+    return out;
+}
+
+// The "enum" editor: a Dropdown of the items' names; choosing one applies its value.
+class PropertyEnumDropdown final : public Dropdown {
+public:
+    explicit PropertyEnumDropdown(PropertyEditorContext& ctx)
+        : Dropdown(itemNames(ctx.desc().meta.enumItems)), items_(ctx.desc().meta.enumItems) {
+        onChange([this, &ctx](int i) {
+            if (i >= 0 && static_cast<std::size_t>(i) < items_.size())
+                ctx.apply(PropertyValue(items_[static_cast<std::size_t>(i)].value));
+        });
+    }
+    const std::vector<EnumItem>& enumItems() const { return items_; }
+
+    void show(const PropertyEditorContext& ctx) {
+        const PropertyValue v = ctx.value();
+        const auto* n = std::get_if<std::int64_t>(&v);
+        if (ctx.mixed() || !n) {
+            setSelected(-1);
+            setPlaceholder(ctx.mixed() ? kMixedPlaceholder : "");
+            return;
+        }
+        int found = -1;
+        for (std::size_t i = 0; i < items_.size() && found < 0; ++i)
+            if (items_[i].value == *n) found = static_cast<int>(i);
+        setSelected(found);
+        setPlaceholder(found < 0 ? "(" + std::to_string(*n) + ")" : "");
+    }
+
+private:
+    std::vector<EnumItem> items_;
+};
+
+// The "flags" editor: a Button naming the set items that opens a Popup of Checkboxes, one per
+// item. The popup lives in the window's overlay and goes with the button (Dropdown's pattern).
+class PropertyFlagsButton final : public Button {
+public:
+    explicit PropertyFlagsButton(PropertyEditorContext& ctx)
+        : Button(""), ctx_(ctx), items_(ctx.desc().meta.enumItems) {
+        layout().crossAlign = Align::Start;
+        onClick([this] { openList(); });
+    }
+    // Runs inside Widget::teardown's dispatch scope, so the removal is deferred.
+    ~PropertyFlagsButton() override {
+        if (!popup_) return;
+        popupGone_.disconnect();
+        std::exchange(popup_, nullptr)->remove();
+    }
+    const std::vector<EnumItem>& enumItems() const { return items_; }
+    Popup* popup() const { return popup_; }
+
+    void show() {
+        const PropertyValue v = ctx_.value();
+        const auto* n = std::get_if<std::int64_t>(&v);
+        if (ctx_.mixed()) setText(kMixedPlaceholder);
+        else if (!n) setText("");
+        else setText(namesOf(*n));
+        syncBoxes();
+    }
+
+protected:
+    // Moves the (closed) popup into the new window's overlay.
+    void windowChanged(Window* /*old*/) override {
+        Window* win = window();
+        if (!popup_ || !win || popup_->window() == win) return;
+        if (!popup_->moveTo(win->overlay())) {  // the popup is being removed: forget it
+            popupGone_.disconnect();
+            boxes_.clear();
+            std::exchange(popup_, nullptr)->remove();
+        }
+    }
+
+private:
+    // The set items' names joined by ", ", bits no item names as one number after them.
+    std::string namesOf(std::int64_t v) const {
+        if (v == 0) return "(none)";
+        std::string out;
+        std::int64_t rest = v;
+        for (const EnumItem& i : items_) {
+            if (i.value == 0 || (v & i.value) != i.value) continue;
+            if (!out.empty()) out += ", ";
+            out += i.name;
+            rest &= ~i.value;
+        }
+        if (rest != 0) {
+            if (!out.empty()) out += ", ";
+            out += std::to_string(rest);
+        }
+        return out;
+    }
+
+    void openList() {
+        Window* win = window();
+        if (!win || items_.empty() || !enabled()) return;
+        if (!popup_) build(*win);
+        syncBoxes();
+        popup_->open(*this, Placement::Below);
+    }
+
+    void build(Window& win) {
+        auto& p = win.overlay().add<Popup>();
+        auto& col = p.add<Column>();
+        for (std::size_t i = 0; i < items_.size(); ++i) {
+            auto& cb = col.add<Checkbox>(items_[i].name);
+            cb.onToggle([this, i](bool on) { toggle(i, on); });
+            boxes_.push_back(&cb);
+        }
+        popup_ = &p;
+        popupGone_ = p.destroyed.connect([this] {
+            popup_ = nullptr;
+            boxes_.clear();
+        });
+    }
+
+    // Sets or clears item i's bits on every object, the other bits as they were per object.
+    void toggle(std::size_t i, bool on) {
+        if (i >= items_.size()) return;
+        const std::int64_t bits = items_[i].value;
+        PropertyEditorAccess::applyEach(ctx_, [bits, on](const PropertyValue& before, std::size_t) {
+            const auto* v = std::get_if<std::int64_t>(&before);
+            if (!v) return before;
+            return PropertyValue(on ? (*v | bits) : (*v & ~bits));
+        });
+    }
+
+    // Each box: checked when every object has its bits, indeterminate when only some do.
+    void syncBoxes() {
+        const std::size_t n = ctx_.objectCount();
+        for (std::size_t i = 0; i < boxes_.size() && i < items_.size(); ++i) {
+            const std::int64_t bits = items_[i].value;
+            std::size_t have = 0, read = 0;
+            for (std::size_t o = 0; o < n; ++o) {
+                const PropertyValue v = ctx_.value(o);
+                const auto* x = std::get_if<std::int64_t>(&v);
+                if (!x) continue;
+                ++read;
+                have += (*x & bits) == bits;
+            }
+            boxes_[i]->setChecked(read > 0 && have == read);
+            if (have > 0 && have < read) boxes_[i]->setIndeterminate(true);
+        }
+    }
+
+    PropertyEditorContext& ctx_;
+    std::vector<EnumItem> items_;
+    Popup* popup_ = nullptr;
+    std::vector<Checkbox*> boxes_;
+    ScopedConnection popupGone_;
+};
+
+// Applies the number meta (range, step, drag speed, decimals) to a field.
+void applyNumberMeta(NumberField& nf, const PropertyMeta& m) {
+    nf.setRange(m.minimum, m.maximum);
+    nf.setStep(m.step);
+    nf.setDragSpeed(m.dragSpeed);
+    nf.setDecimals(m.decimals);
+}
+
+// The "vector" editor: one NumberField per component; a component's session sets only that
+// component on every object.
+class PropertyVectorEditor final : public Row {
+public:
+    PropertyVectorEditor(PropertyEditorContext& ctx, std::size_t count) : ctx_(ctx) {
+        setSpacing(4);
+        for (std::size_t i = 0; i < count; ++i) addField(i);
+    }
+    std::size_t count() const { return fields_.size(); }
+    bool busy() const {
+        return std::any_of(fields_.begin(), fields_.end(), [](const NumberField* f) { return f->editing(); });
+    }
+
+    void show() {
+        const PropertyMeta& m = ctx_.desc().meta;
+        const std::size_t n = ctx_.objectCount();
+        const PropertyValue first = ctx_.value();
+        const auto* v0 = std::get_if<PropertyVector>(&first);
+        for (std::size_t i = 0; i < fields_.size(); ++i) {
+            NumberField& nf = *fields_[i];
+            nf.setPrefix(m.componentLabels[i]);
+            applyNumberMeta(nf, m);
+            if (nf.editing()) continue;  // its session shows its own value
+            const bool has = v0 && i < v0->size;
+            const double d = has ? v0->v[i] : std::numeric_limits<double>::quiet_NaN();
+            // Mixed per component: an object whose component differs (NaN equals NaN) or is missing.
+            bool mixed = !has;
+            for (std::size_t o = 1; o < n && !mixed; ++o) {
+                const PropertyValue v = ctx_.value(o);
+                const auto* vo = std::get_if<PropertyVector>(&v);
+                mixed = !vo || i >= vo->size || !(vo->v[i] == d || (std::isnan(vo->v[i]) && std::isnan(d)));
+            }
+            nf.setValue(d);
+            nf.setMixed(mixed || n == 0 || !std::isfinite(d));
+        }
+    }
+
+private:
+    void addField(std::size_t i) {
+        auto& nf = add<NumberField>();
+        nf.layout().stretch = 1;
+        nf.layout().preferred.w = 0;  // the fields share the width
+        nf.onEditBegun([this] { ctx_.begin(); });
+        nf.onValueChanged([this, i](double x) {
+            ctx_.previewEach([i, x](const PropertyValue& before, std::size_t) {
+                const auto* pv = std::get_if<PropertyVector>(&before);
+                if (!pv || i >= pv->size) return before;
+                PropertyVector out = *pv;
+                out.v[i] = x;
+                return PropertyValue(out);
+            });
+        });
+        nf.onEditEnded([this](bool committed) {
+            if (committed) ctx_.commit();
+            else ctx_.cancel();
+        });
+        fields_.push_back(&nf);
+    }
+
+    PropertyEditorContext& ctx_;
+    std::vector<NumberField*> fields_;
+};
+
+// The component count a vector editor is built with: object 0's (3 when it has none).
+std::size_t vectorCount(const PropertyEditorContext& ctx) {
+    const PropertyValue v = ctx.value();
+    const auto* pv = std::get_if<PropertyVector>(&v);
+    return pv && pv->size >= 2 && pv->size <= 4 ? pv->size : 3;
+}
+
+// The "path" editor: the text (as "string") and a browse button opening a file dialog.
+class PropertyPathEditor final : public Row {
+public:
+    explicit PropertyPathEditor(PropertyEditorContext& ctx) : ctx_(ctx) {
+        setSpacing(4);
+        field_ = &add<PropertyTextField>(ctx);
+        field_->layout().stretch = 1;
+        field_->layout().preferred.w = 0;
+        browse_ = &add<Button>("…");
+        browse_->onClick([this] { browse(); });
+        browse_->setVisible(ctx.grid().fileSystem() != nullptr);
+    }
+    ~PropertyPathEditor() override { *alive_ = false; }
+    PropertyTextField& field() { return *field_; }
+    void setBrowsable(bool on) {
+        browse_->setVisible(on);
+        invalidateLayout();
+    }
+
+private:
+    void browse() {
+        const std::shared_ptr<FileSystem> fs = ctx_.grid().fileSystem();
+        Window* win = window();
+        if (!fs || !win || ctx_.readOnly()) return;
+        const PropertyMeta& m = ctx_.desc().meta;
+        FileDialogOptions o;
+        o.mode = m.pathMode == FileDialogMode::OpenMultiple ? FileDialogMode::Open : m.pathMode;
+        o.filters = m.fileFilters;
+        // The value's folder, when the value is an absolute path (a relative one cannot be listed).
+        const PropertyValue v = ctx_.value();
+        const auto* s = std::get_if<std::string>(&v);
+        const PathStyle style = fs->pathStyle();
+        if (s && !ctx_.mixed() && isAbsolutePath(*s, style)) o.startDirectory = parentPath(*s, style);
+        // The dialog answers later: the row (and this editor) may be gone by then.
+        openFileDialog(*win, fs, std::move(o),
+                       [this, alive = alive_, ctxAlive = PropertyEditorAccess::token(ctx_)](const FileDialogResult& r) {
+                           if (!*alive || !*ctxAlive || !r.accepted || r.paths.empty()) return;
+                           ctx_.apply(PropertyValue(r.paths.front()));
+                       });
+    }
+
+    PropertyEditorContext& ctx_;
+    PropertyTextField* field_ = nullptr;
+    Button* browse_ = nullptr;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+// Shows a string value in a text editor unless the user is typing in it.
+void showText(PropertyTextField& tf, const PropertyEditorContext& ctx) {
+    if (tf.typing()) return;  // what the user is typing stays
+    const PropertyValue v = ctx.value();
+    const auto* s = std::get_if<std::string>(&v);
+    tf.show(s ? *s : std::string(), ctx.mixed());
+}
+
 PropertyEditorFactory stringEditor() {
     PropertyEditorFactory f;
     f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
+        if (!ctx.desc().meta.suggestions.empty()) return parent.add<PropertyComboBox>(ctx);
         return parent.add<PropertyTextField>(ctx);
     };
     f.refresh = [](Widget& editor, PropertyEditorContext& ctx) {
-        auto* tf = dynamic_cast<PropertyTextField*>(&editor);
-        if (!tf || tf->typing()) return;  // what the user is typing stays
+        if (auto* tf = dynamic_cast<PropertyTextField*>(&editor)) {
+            showText(*tf, ctx);
+            return;
+        }
+        auto* cb = dynamic_cast<PropertyComboBox*>(&editor);
+        if (!cb) return;
+        if (cb->items() != ctx.desc().meta.suggestions) cb->setItems(ctx.desc().meta.suggestions);
+        if (cb->typing()) return;
         const PropertyValue v = ctx.value();
         const auto* s = std::get_if<std::string>(&v);
-        tf->show(s ? *s : std::string(), ctx.mixed());
+        cb->show(s ? *s : std::string(), ctx.mixed());
+    };
+    return f;
+}
+
+PropertyEditorFactory enumEditor() {
+    PropertyEditorFactory f;
+    f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
+        return parent.add<PropertyEnumDropdown>(ctx);
+    };
+    f.refresh = [](Widget& editor, PropertyEditorContext& ctx) {
+        if (auto* dd = dynamic_cast<PropertyEnumDropdown*>(&editor)) dd->show(ctx);
+    };
+    return f;
+}
+
+PropertyEditorFactory flagsEditor() {
+    PropertyEditorFactory f;
+    f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
+        return parent.add<PropertyFlagsButton>(ctx);
+    };
+    f.refresh = [](Widget& editor, PropertyEditorContext&) {
+        if (auto* b = dynamic_cast<PropertyFlagsButton*>(&editor)) b->show();
+    };
+    return f;
+}
+
+PropertyEditorFactory colorEditor() {
+    PropertyEditorFactory f;
+    f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
+        auto& cb = parent.add<ColorButton>();
+        cb.layout().crossAlign = Align::Start;
+        cb.onEditBegun([&ctx] { ctx.begin(); });
+        cb.onColorChanged([&ctx](ColorF c) { ctx.preview(PropertyValue(c)); });
+        cb.onEditEnded([&ctx](bool committed) {
+            if (committed) ctx.commit();
+            else ctx.cancel();
+        });
+        return cb;
+    };
+    f.refresh = [](Widget& editor, PropertyEditorContext& ctx) {
+        auto* cb = dynamic_cast<ColorButton*>(&editor);
+        if (!cb) return;
+        const PropertyMeta& m = ctx.desc().meta;
+        cb->setAlphaEnabled(m.alpha);
+        cb->setHdr(m.hdr);
+        if (cb->editing()) return;  // its session shows its own colour
+        const PropertyValue v = ctx.value();
+        const auto* c = std::get_if<ColorF>(&v);
+        if (c) cb->setColor(*c);
+        cb->setMixed(ctx.mixed() || ctx.objectCount() == 0 || !c);
+    };
+    return f;
+}
+
+PropertyEditorFactory vectorEditor() {
+    PropertyEditorFactory f;
+    f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
+        return parent.add<PropertyVectorEditor>(ctx, vectorCount(ctx));
+    };
+    f.refresh = [](Widget& editor, PropertyEditorContext&) {
+        if (auto* v = dynamic_cast<PropertyVectorEditor*>(&editor)) v->show();
+    };
+    return f;
+}
+
+PropertyEditorFactory pathEditor() {
+    PropertyEditorFactory f;
+    f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
+        return parent.add<PropertyPathEditor>(ctx);
+    };
+    f.refresh = [](Widget& editor, PropertyEditorContext& ctx) {
+        auto* p = dynamic_cast<PropertyPathEditor*>(&editor);
+        if (!p) return;
+        p->setBrowsable(ctx.grid().fileSystem() != nullptr);
+        showText(p->field(), ctx);
     };
     return f;
 }
 
 }  // namespace
 
-// The built-in editors by key (declared in property_grid.cpp).
-std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>> builtinPropertyEditors() {
-    std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>> out;
-    out.emplace("bool", std::make_shared<const PropertyEditorFactory>(boolEditor()));
-    out.emplace("int", std::make_shared<const PropertyEditorFactory>(numberEditor(true)));
-    out.emplace("float", std::make_shared<const PropertyEditorFactory>(numberEditor(false)));
-    out.emplace("string", std::make_shared<const PropertyEditorFactory>(stringEditor()));
-    return out;
+using PropertyEditorTable = std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>>;
+
+const PropertyEditorTable& builtinPropertyEditors() {
+    static const PropertyEditorTable table = [] {
+        PropertyEditorTable out;
+        const auto add = [&out](const char* key, PropertyEditorFactory f) {
+            out.emplace(key, std::make_shared<const PropertyEditorFactory>(std::move(f)));
+        };
+        add("bool", boolEditor());
+        add("int", numberEditor(true));
+        add("float", numberEditor(false));
+        add("string", stringEditor());
+        add("enum", enumEditor());
+        add("flags", flagsEditor());
+        add("color", colorEditor());
+        add("vector", vectorEditor());
+        add("path", pathEditor());
+        return out;
+    }();
+    return table;
+}
+
+bool propertyEditorFits(Widget& editor, const PropertyEditorContext& ctx) {
+    const PropertyMeta& m = ctx.desc().meta;
+    if (auto* tf = dynamic_cast<PropertyTextField*>(&editor)) return m.suggestions.empty() || tf->typing();
+    if (auto* cb = dynamic_cast<PropertyComboBox*>(&editor)) return !m.suggestions.empty() || cb->typing();
+    if (auto* dd = dynamic_cast<PropertyEnumDropdown*>(&editor)) return sameItems(dd->enumItems(), m.enumItems);
+    if (auto* b = dynamic_cast<PropertyFlagsButton*>(&editor)) return sameItems(b->enumItems(), m.enumItems);
+    if (auto* v = dynamic_cast<PropertyVectorEditor*>(&editor)) {
+        const PropertyValue first = ctx.value();
+        const auto* pv = std::get_if<PropertyVector>(&first);
+        return v->busy() || !pv || pv->size < 2 || pv->size > 4 || pv->size == v->count();
+    }
+    return true;
+}
+
+void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem) {
+    if (auto* p = dynamic_cast<PropertyPathEditor*>(&editor)) p->setBrowsable(hasFileSystem);
 }
 
 }  // namespace detail
