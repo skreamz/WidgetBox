@@ -55,12 +55,14 @@ enum class WrapMode { Off, Viewport };
 // change one by one (those on the change's first and last lines; the later lines' spans move with
 // their lines). decorationsMapped counts each decoration moved through a document change (see
 // "Decorations": those that may meet the change's lines, plus every later one when the change
-// adds or removes lines).
+// adds or removes lines), and decorationsPainted each decoration whose rects were made for a
+// row in view (decorations wholly outside the row's columns in view are skipped uncounted).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
                   searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
-                  lineEntriesMoved = 0, spansMapped = 0, decorationsMapped = 0;
+                  lineEntriesMoved = 0, spansMapped = 0, decorationsMapped = 0,
+                  decorationsPainted = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -322,8 +324,12 @@ private:
 // amplitude 1.5 units along the row's bottom, stroked 1 unit wide) and Strike (1 unit at
 // mid-height) use `foreground`; Box strokes `border`, `borderWidth` wide (at least 1 unit), with
 // `radius`, around each row's part. A decoration across lines draws on every row of the range
-// that is shown (wrapped rows included; hidden lines have none). An empty range draws over the
-// cluster at its position, or 4 units wide at a line's end (LSP diagnostics are often empty).
+// that is shown (wrapped rows included; hidden lines have none); Highlight, Box and Underline also
+// cover each line break the range continues past (one space advance past the line's last row, as
+// the selection shows it, so blank lines inside the range show it too). An empty range draws over
+// the cluster at its position, or 4 units wide at a line's end (LSP diagnostics are often empty).
+// Decorations paint whether the TextEdit is enabled or not (diagnostics are information; the
+// state does not restyle them). Only the decorations meeting a row's columns in view are painted.
 // Order per row: the current line, Highlight decorations (layer priority, low first), span
 // backgrounds, find matches, selection, glyphs, then Box, Underline, Squiggle and Strike
 // decorations (each kind by layer priority, low first), carets. Ranges are normalised when
@@ -333,14 +339,17 @@ private:
 // with the text; an insertion exactly at either end stays outside (a decoration never grows from
 // its edges; an empty one stays before the inserted text); one inside grows it; a deletion of the
 // whole range leaves an empty decoration at the cut, kept until the host replaces it (undo brings
-// the text back after it: the host re-pushes). Only the decorations that may meet the change's
-// lines are visited (binary search; up to the first one starting after the change's last line)
-// when the change keeps the line count; a change that adds or removes lines also shifts every
-// later decoration (O(decorations after it)). The document's reset (setText) and setDocument drop
+// the text back after it: the host re-pushes). A change visits each layer's decorations that
+// span lines and start before its first line (kept apart, so they are few) and those from its
+// first line on: up to the first one starting after its last line when it keeps the line count
+// (a keystroke: that line's), every later one when it adds or removes lines (O(decorations after
+// it)). The document's reset (setText) and setDocument drop
 // every decoration; layers and priorities are kept. Tooltips: tooltipAt over a decorated cluster
 // answers the non-empty tooltips of decorationsAt that cluster's position joined by "\n",
 // anchored at the cluster's rect (a line's end: its 4-unit box); elsewhere it does not answer, so
-// the TextEdit's own tooltip applies. The composing line (IME) has no decoration tooltips.
+// the TextEdit's own tooltip applies. The composing line (IME) has no decoration tooltips. A
+// decoration tooltip pending or shown hides when setDecorations, a document change or reset may
+// have changed it (Widget::tooltipSpotsChanged); the next pointer move asks again.
 //
 // Lazy producers: visibleLines() is the half-open range of lines with a laid-out row in view, and
 // visibleLinesChanged reports it from afterLayout() whenever it changes (and once after the

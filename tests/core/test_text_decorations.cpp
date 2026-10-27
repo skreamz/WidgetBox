@@ -233,7 +233,7 @@ TEST_CASE("an empty range draws over its cluster") {
     CHECK(marks[0].y == doctest::Approx(rowTop(1)));
 }
 
-TEST_CASE("a decoration across lines draws on every row it covers, folded or wrapped rows included") {
+TEST_CASE("a decoration across lines draws on every row it covers, wrapped rows included") {
     SUBCASE("lines") {
         Fixture f("abc\ndefgh\nij");
         const auto layer = f.te.decorationLayer("lsp");
@@ -242,11 +242,12 @@ TEST_CASE("a decoration across lines draws on every row it covers, folded or wra
         auto marks = solidFills(f.paint(), kGreen);
         std::sort(marks.begin(), marks.end(), [](const wb::Rect& a, const wb::Rect& b) { return a.y < b.y; });
         REQUIRE(marks.size() == 3);
+        // Each line the range continues past ends with its line-break cell (one space advance).
         CHECK(marks[0].x == doctest::Approx(colX(1)));
-        CHECK(marks[0].w == doctest::Approx(2 * kCell));
+        CHECK(marks[0].w == doctest::Approx(3 * kCell));
         CHECK(marks[0].y == doctest::Approx(rowTop(0)));
         CHECK(marks[1].x == doctest::Approx(colX(0)));
-        CHECK(marks[1].w == doctest::Approx(5 * kCell));
+        CHECK(marks[1].w == doctest::Approx(6 * kCell));
         CHECK(marks[1].y == doctest::Approx(rowTop(1)));
         CHECK(marks[2].x == doctest::Approx(colX(0)));
         CHECK(marks[2].w == doctest::Approx(kCell));
@@ -454,4 +455,240 @@ TEST_CASE("typing maps only the decorations of the typed line") {
     f.te.document().replace({{10, 2}, {10, 2}}, "\n");
     CHECK(f.te.stats().decorationsMapped == 190);
     CHECK(f.te.decorations(layer)[11].range == TextRange{{12, 0}, {12, 4}});
+}
+
+TEST_CASE("multi-line highlights, boxes and underlines cover blank lines and line breaks like the selection") {
+    Fixture f("abc\n\ndef");
+    const auto layer = f.te.decorationLayer("lsp");
+    f.te.setDecorations(layer, {deco({0, 1}, {2, 2}, "mark", DecorationKind::Highlight),
+                                deco({0, 1}, {2, 2}, "under", DecorationKind::Underline),
+                                deco({0, 3}, {2, 0}, "boxed", DecorationKind::Box),
+                                deco({0, 1}, {2, 2}, "wavy", DecorationKind::Squiggle)});
+    // The selection over the same range, for comparison.
+    f.te.setSelection({{0, 1}, {2, 2}});
+    f.ctx.update(0);
+    const wb::DrawList& dl = f.paint();
+    auto byY = [](std::vector<wb::Rect> v) {
+        std::sort(v.begin(), v.end(), [](const wb::Rect& a, const wb::Rect& b) { return a.y < b.y; });
+        return v;
+    };
+    const auto marks = byY(solidFills(dl, kGreen));
+    const auto sels = byY(solidFills(dl, f.theme->resolve("TextEdit", "", 0, "selection").background));
+    REQUIRE(marks.size() == 3);
+    REQUIRE(sels.size() == 3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        CAPTURE(i);
+        CHECK(marks[i].x == doctest::Approx(sels[i].x));
+        CHECK(marks[i].w == doctest::Approx(sels[i].w));
+        CHECK(marks[i].y == doctest::Approx(sels[i].y));
+    }
+    // The blank line: its line-break cell.
+    CHECK(marks[1].x == doctest::Approx(colX(0)));
+    CHECK(marks[1].w == doctest::Approx(kCell));
+    const auto unders = byY(solidFills(dl, kBlue));
+    REQUIRE(unders.size() == 3);
+    CHECK(unders[1].x == doctest::Approx(colX(0)));
+    CHECK(unders[1].w == doctest::Approx(kCell));
+    // A box from a line's end: the break cells of lines 0 and 1 (nothing on line 2).
+    const auto boxed = solidVertices(dl, kRed);
+    REQUIRE_FALSE(boxed.empty());
+    float maxY = 0;
+    for (const wb::Vec2 v : boxed) maxY = std::max(maxY, v.y);
+    CHECK(maxY <= rowTop(2) + 0.01f);
+    // The squiggle stays on the text: nothing on the blank line.
+    for (const wb::Vec2 v : solidVertices(dl, kCyan)) CHECK((v.y < rowTop(1) || v.y > rowTop(2)));
+}
+
+TEST_CASE("a keystroke maps the edited line's decorations and the multi-line ones only") {
+    std::string text;
+    for (int i = 0; i < 10000; ++i) text += "line\n";
+    Fixture f(text);
+    const auto layer = f.te.decorationLayer("lsp");
+    std::vector<TextDecoration> ds;
+    for (std::size_t line = 0; line < 10000; line += 5)
+        ds.push_back(deco({line, 0}, {line, 4}, "error", DecorationKind::Squiggle));
+    f.te.setDecorations(layer, ds);
+    f.te.resetStats();
+    f.te.document().replace({{9000, 1}, {9000, 1}}, "x");
+    CHECK(f.te.stats().decorationsMapped == 1);
+    SUBCASE("one decoration across the whole file") {
+        ds.push_back(deco({0, 0}, {9999, 1}, "mark", DecorationKind::Highlight));
+        f.te.setDecorations(layer, ds);
+        f.te.resetStats();
+        f.te.document().replace({{9000, 1}, {9000, 1}}, "x");
+        CHECK(f.te.stats().decorationsMapped == 2);
+        CHECK(f.te.decorationsAt({9000, 0}).size() == 2);
+        CHECK(f.te.decorationsAt({4999, 0}).size() == 1);
+    }
+    SUBCASE("a decoration that grows through an edit and shrinks back") {
+        std::string lines;
+        for (int i = 0; i < 5000; ++i) lines += "x\n";
+        f.te.document().replace({{100, 2}, {100, 2}}, lines);
+        CHECK(f.te.decorations(layer)[20].range == TextRange{{100, 0}, {5100, 2}});
+        f.te.resetStats();
+        f.te.document().replace({{14000, 1}, {14000, 1}}, "x");
+        CHECK(f.te.stats().decorationsMapped == 2);  // line 14000's and the grown one
+        f.te.document().replace({{100, 2}, {5100, 0}}, "");
+        CHECK(f.te.decorations(layer)[20].range == TextRange{{100, 0}, {100, 4}});
+        f.te.resetStats();
+        f.te.document().replace({{9000, 1}, {9000, 1}}, "x");
+        CHECK(f.te.stats().decorationsMapped == 1);
+    }
+}
+
+TEST_CASE("decorations out of view on a long row are not painted") {
+    // A 1 MB line with a 10-byte decoration every 50 bytes (20 000 of them).
+    std::string line(1000000, 'a');
+    Fixture f(line);
+    const auto layer = f.te.decorationLayer("lsp");
+    std::vector<TextDecoration> ds;
+    for (std::size_t c = 0; c < 1000000; c += 50) ds.push_back(deco({0, c}, {0, c + 10}, "under", DecorationKind::Underline));
+    f.te.setDecorations(layer, ds);
+    f.ctx.update(0);
+    f.te.resetStats();
+    f.paint();
+    // The text box shows about 70 columns: two decorations.
+    CHECK(f.te.stats().decorationsPainted <= 4);
+    CHECK(solidFills(f.paint(), kBlue).size() == 2);
+    // Scrolled to the middle.
+    f.te.setScrollOffset({500000 * kCell, 0});
+    f.ctx.update(0);
+    f.te.resetStats();
+    const auto unders = solidFills(f.paint(), kBlue);
+    CHECK(f.te.stats().decorationsPainted <= 4);
+    REQUIRE_FALSE(unders.empty());
+    // Wrapped: the rows in view only (24 rows of 69 columns).
+    f.te.setWrapMode(wb::WrapMode::Viewport);
+    f.te.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    f.te.resetStats();
+    f.paint();
+    CHECK(f.te.stats().decorationsPainted > 0);
+    CHECK(f.te.stats().decorationsPainted <= 24 * 3);
+}
+
+TEST_CASE("decorations paint while the TextEdit is disabled") {
+    Fixture f("abc");
+    const auto layer = f.te.decorationLayer("lsp");
+    f.te.setDecorations(layer, {deco({0, 0}, {0, 2}, "under", DecorationKind::Underline)});
+    f.te.setEnabled(false);
+    f.ctx.update(0);
+    CHECK(solidFills(f.paint(), kBlue).size() == 1);
+}
+
+TEST_CASE("a shown decoration tooltip hides when its decoration goes or moves") {
+    Fixture f("abc def ghi");
+    f.te.setTooltip("editor");
+    const auto layer = f.te.decorationLayer("lsp");
+    const std::vector<TextDecoration> ds{deco({0, 4}, {0, 7}, "error", DecorationKind::Squiggle, "type error")};
+    f.te.setDecorations(layer, ds);
+    f.ctx.update(0);
+    const wb::Vec2 over{colX(5) + 2, rowTop(0) + kLine / 2};
+    auto hover = [&](wb::Vec2 at) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Move, wb::PointerType::Mouse, at, 0, 0});
+        f.ctx.update(0);
+        f.ctx.update(wb::Window::kTooltipDelay);
+    };
+    hover(over);
+    REQUIRE(shownTip(f.win));
+    f.te.setDecorations(layer, {});
+    f.ctx.update(0);
+    CHECK_FALSE(shownTip(f.win));
+    // Shown again, then an edit moves the decorated text away.
+    f.te.setDecorations(layer, ds);
+    hover(over + wb::Vec2{1, 0});
+    REQUIRE(shownTip(f.win));
+    f.te.document().replace({{0, 0}, {0, 0}}, "moved ");
+    f.ctx.update(0);
+    CHECK_FALSE(shownTip(f.win));
+    // The next move asks again, even at the same answer: no decoration there now, so the
+    // TextEdit's own tooltip.
+    hover(over + wb::Vec2{2, 0});
+    REQUIRE(shownTip(f.win));
+    CHECK(shownTip(f.win)->label() == "editor");
+    // The TextEdit's own tooltip (not a decoration's) is left alone by setDecorations.
+    f.te.setDecorations(layer, {});
+    f.ctx.update(0);
+    CHECK(shownTip(f.win));
+}
+
+TEST_CASE("decorations map through multi-caret typing, redo and joins") {
+    Fixture f("ab cd\nef gh\nij");
+    const auto layer = f.te.decorationLayer("lsp");
+    f.te.setDecorations(layer, {deco({0, 3}, {0, 5}, "error", DecorationKind::Squiggle),
+                                deco({1, 0}, {1, 2}, "error", DecorationKind::Squiggle),
+                                deco({2, 0}, {2, 2}, "error", DecorationKind::Squiggle)});
+    f.te.focus();
+    // Carets at the first one's start (outside), inside the second and at the third's end.
+    f.te.setSelections({{{0, 3}, {0, 3}}, {{1, 1}, {1, 1}}, {{2, 2}, {2, 2}}}, 0);
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"X"});
+    f.ctx.update(0);
+    REQUIRE(f.te.text() == "ab Xcd\neXf gh\nijX");
+    const std::vector<TextRange> typed{{{0, 4}, {0, 6}}, {{1, 0}, {1, 3}}, {{2, 0}, {2, 2}}};
+    CHECK(rangesOf(f.te, layer) == typed);
+    f.te.undo();
+    REQUIRE(f.te.text() == "ab cd\nef gh\nij");
+    // Undo removes the inserted text: inside shrinks back, the edges are where they were.
+    const std::vector<TextRange> undone{{{0, 3}, {0, 5}}, {{1, 0}, {1, 2}}, {{2, 0}, {2, 2}}};
+    CHECK(rangesOf(f.te, layer) == undone);
+    f.te.redo();
+    CHECK(rangesOf(f.te, layer) == typed);
+    // Joining lines 0 and 1 (Delete at line 0's end) moves line 1's decoration up, shifted.
+    f.te.setSelection({{0, 6}, {0, 6}});
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Delete, true, false, {}});
+    f.ctx.update(0);
+    REQUIRE(f.te.text() == "ab XcdeXf gh\nijX");
+    CHECK(rangesOf(f.te, layer) == std::vector<TextRange>{{{0, 4}, {0, 6}}, {{0, 6}, {0, 9}}, {{1, 0}, {1, 2}}});
+}
+
+TEST_CASE("another view's edit maps this view's decorations") {
+    auto doc = std::make_shared<wb::TextDocument>("abc def\nghi");
+    Fixture f;
+    f.te.setDocument(doc);
+    wb::TextEdit& other = f.col.add<wb::TextEdit>();
+    other.setDocument(doc);
+    const auto layer = f.te.decorationLayer("lsp");
+    f.te.setDecorations(layer, {deco({0, 4}, {0, 7}, "error", DecorationKind::Squiggle),
+                                deco({1, 0}, {1, 3}, "error", DecorationKind::Squiggle)});
+    // A host changed handler sees them mapped already.
+    std::vector<TextRange> inHandler;
+    doc->onChanged([&](const wb::TextChange&) { inHandler = rangesOf(f.te, layer); });
+    other.focus();
+    other.setSelection({{0, 0}, {0, 0}});
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Enter, true, false, {}});
+    f.ctx.update(0);
+    REQUIRE(doc->text() == "\nabc def\nghi");
+    const std::vector<TextRange> moved{{{1, 4}, {1, 7}}, {{2, 0}, {2, 3}}};
+    CHECK(rangesOf(f.te, layer) == moved);
+    CHECK(inHandler == moved);
+    CHECK(other.decorations(layer).empty());
+}
+
+TEST_CASE("Highlight decorations paint under span backgrounds and find matches") {
+    Fixture f("abcdef abc");
+    f.theme->rule({"TextSpan", "bg"}, {.background = kCyan});
+    f.ctx.update(0);
+    const auto layer = f.te.decorationLayer("lsp");
+    f.te.setDecorations(layer, {deco({0, 0}, {0, 10}, "mark", DecorationKind::Highlight)});
+    const wb::TextSpan spans[] = {{1, 3, f.te.spanClass("bg")}};
+    f.te.setLineSpans(f.te.spanLayer("syntax"), 0, spans);
+    f.te.setSearch("abc", {});
+    f.te.focus();
+    f.te.setSelection({{0, 10}, {0, 10}});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    const wb::DrawList& dl = f.paint();
+    const wb::Color current = f.theme->resolve("TextEdit", "", 0, "current-line").background;
+    const wb::Color match = f.theme->resolve("TextEdit", "", 0, "find-match").background;
+    const std::size_t cur = firstDrawOf(dl, current), mark = firstDrawOf(dl, kGreen), span = firstDrawOf(dl, kCyan),
+                      found = firstDrawOf(dl, match);
+    REQUIRE(cur != kNever);
+    REQUIRE(mark != kNever);
+    REQUIRE(span != kNever);
+    REQUIRE(found != kNever);
+    CHECK(cur < mark);
+    CHECK(mark < span);
+    CHECK(span < found);
 }

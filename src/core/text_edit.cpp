@@ -170,6 +170,7 @@ void TextEdit::Impl::resetView() {
     maxWidth = 0;
     findRestart();  // every line is searched again
     clearAllSpans();
+    if (anyDecorations()) self.tooltipSpotsChanged();
     clearAllDecorations();
     visibleForce = true;  // visibleLinesChanged after the next layout, even when equal
     self.invalidateLayout();
@@ -213,7 +214,10 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
     }
     adjustLayouts(c);
     mapSpans(c);
-    mapDecorations(c);
+    if (anyDecorations()) {
+        mapDecorations(c);
+        self.tooltipSpotsChanged();  // a decoration tooltip shown may have moved away
+    }
     findAdjust(c);
     self.invalidateLayout();
     self.invalidatePaint();

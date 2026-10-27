@@ -345,6 +345,16 @@ Widget& Widget::setTooltip(std::string text) {
     return *this;
 }
 
+void Widget::tooltipSpotsChanged() {
+    if (!window_ || !window_->tooltipSpot_ || window_->tooltipSpot_->text.empty()) return;
+    for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
+        if (x == this) {
+            window_->hideTooltip();
+            window_->tooltipSpotStale_ = true;
+            return;
+        }
+}
+
 Rect Widget::visibleBounds() const {
     Rect r = bounds_;
     for (const Widget* w = this; w; w = w->parent_) {

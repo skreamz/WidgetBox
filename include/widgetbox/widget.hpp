@@ -362,6 +362,11 @@ public:
     Signal<> focused, blurred;
 
 protected:
+    // For a widget whose tooltipAt answers changed without the pointer moving (its data was
+    // replaced or moved): when the window's tooltip, pending or shown, is a tooltipAt spot (not
+    // the tooltip() chain) for this widget or a descendant, it hides, and the next pointer Move
+    // asks again and starts afresh even at the same answer. Runs no user code.
+    void tooltipSpotsChanged();
     virtual void paintContent(Painter&) {}
     // Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
     virtual void paintOverChildren(Painter&) {}

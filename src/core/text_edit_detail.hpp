@@ -597,9 +597,10 @@ struct TextEdit::Impl {
         std::string name;
         int priority = 0;
         std::vector<TextDecoration> items;  // sorted by start
-        // At least every item's end.line - start.line (it only grows until the next
-        // setDecorations), so the items that may meet line L start at L - maxLines or later.
-        std::size_t maxLines = 0;
+        // The indices (ascending) of the items that span lines. The others meet only their start
+        // line, so the items meeting line L are the multi-line ones before the first item
+        // starting on L (scanned linearly: few), then the items from there (binary search).
+        std::vector<std::size_t> multi;
     };
     std::vector<DecorationLayer> decoLayers;          // by id
     std::vector<DecorationLayerId> decoOrder;         // ids by ascending precedence (priority, then id)
@@ -616,26 +617,40 @@ struct TextEdit::Impl {
         const TextDecoration* d;
         const DecorationLook* look;
     };
+    // A layer's decorations meeting the lines in view: the multi-line ones, and the single-line
+    // ones sorted by start with the longest one's length (for culling by column).
+    struct ShownLayer {
+        std::vector<ShownDecoration> multi, single;
+        std::size_t maxLength = 0;
+    };
     // The class's look (resolved from the theme on first use, again after a theme change).
     const DecorationLook& decorationLook(const std::string& cls);
-    // The index of a layer's first item that may meet line `line` or a later one.
-    static std::size_t firstDecorationFrom(const DecorationLayer& layer, std::size_t line);
+    // The index of a layer's first item starting on line `line` or later.
+    static std::size_t firstStartingAt(const DecorationLayer& layer, std::size_t line);
     // Moves every layer's decorations through one document change.
     void mapDecorations(const TextChange& c);
     // Drops every decoration (the document's reset, setDocument).
     void clearAllDecorations();
     bool anyDecorations() const;
-    // The decorations meeting lines [firstLine, lastLine] in ascending layer precedence, each
-    // layer's in document order, with their looks.
-    void collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownDecoration>& out);
+    // The decorations meeting lines [firstLine, lastLine], per layer in ascending precedence,
+    // with their looks.
+    void collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownLayer>& out);
     // Paints the decorations of `kind` among `shown` on one row (`sub` of `line`, laid out as L,
-    // its top at y).
-    void paintDecorations(Painter& p, std::span<const ShownDecoration> shown, DecorationKind kind, std::size_t line,
-                          const detail::LineLayout& L, std::uint32_t sub, float y, std::vector<Rect>& scratch);
+    // its top at y) that meet the shown columns [cols.first, cols.second] (the row's columns in
+    // view).
+    void paintDecorations(Painter& p, std::span<const ShownLayer> shown, DecorationKind kind, std::size_t line,
+                          const detail::LineLayout& L, std::uint32_t sub, float y,
+                          std::pair<std::size_t, std::size_t> cols, std::vector<Rect>& scratch);
     // The rects of the columns [from, to) (as shown) on row `sub` of L at y, one per run of
     // touching segments; an empty range covers the cluster at `from`, or 4 units at the line's end.
+    // `lineBreak` adds the line-break cell (one space advance past the line's last row), as the
+    // selection shows it.
     void columnRects(const detail::LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
-                     std::vector<Rect>& out);
+                     std::vector<Rect>& out, bool lineBreak = false);
+    // The shown columns of row `sub` of L whose clusters are in the text box (all of them on the
+    // composing line; the row's end when no segment of the row is in view).
+    std::pair<std::size_t, std::size_t> columnsInView(std::size_t line, const detail::LineLayout& L,
+                                                     std::uint32_t sub);
 
     // ---- find and replace (text_find_bar.cpp) ----
     struct Find {

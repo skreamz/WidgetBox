@@ -37,11 +37,10 @@ const TextEdit::Impl::DecorationLook& TextEdit::Impl::decorationLook(const std::
 
 // ---- storage and mapping ----------------------------------------------------------------------
 
-std::size_t TextEdit::Impl::firstDecorationFrom(const DecorationLayer& layer, std::size_t line) {
-    const std::size_t from = line > layer.maxLines ? line - layer.maxLines : 0;
+std::size_t TextEdit::Impl::firstStartingAt(const DecorationLayer& layer, std::size_t line) {
     return static_cast<std::size_t>(
         std::partition_point(layer.items.begin(), layer.items.end(),
-                             [from](const TextDecoration& d) { return d.range.start.line < from; }) -
+                             [line](const TextDecoration& d) { return d.range.start.line < line; }) -
         layer.items.begin());
 }
 
@@ -70,80 +69,119 @@ void TextEdit::Impl::mapDecorations(const TextChange& c) {
         if (p >= b.end) return shift(p);
         return c.after.start;
     };
+    auto mapOne = [&](TextRange& r) {
+        ++stats.decorationsMapped;
+        TextPosition s0 = mapStart(r.start);
+        const TextPosition e0 = mapEnd(r.end);
+        // An empty decoration at an insertion point (or one the change's text replaced) stays
+        // before the text.
+        if (e0 < s0) s0 = e0;
+        r = {s0, e0};
+    };
+    auto spans = [](const TextDecoration& d) { return d.range.end.line != d.range.start.line; };
     for (DecorationLayer& layer : decoLayers) {
         std::vector<TextDecoration>& items = layer.items;
         if (items.empty()) continue;
-        const std::size_t lo = firstDecorationFrom(layer, b.start.line);
+        const std::size_t lo = firstStartingAt(layer, b.start.line);
+        // The multi-line items starting before the change's line may reach into it; their starts
+        // do not move, so they keep their places.
+        std::size_t m = 0;
+        for (; m < layer.multi.size() && layer.multi[m] < lo; ++m) mapOne(items[layer.multi[m]].range);
+        // Then the items from the change's line on (without a line-count change, only up to the
+        // first one starting after its last line).
         bool unsorted = false;
         std::size_t i = lo;
         for (; i < items.size(); ++i) {
             TextRange& r = items[i].range;
-            // Without a line-count change nothing after the change's last line moves.
             if (sameLines && r.start.line > b.end.line) break;
-            ++stats.decorationsMapped;
-            TextPosition s0 = mapStart(r.start);
-            const TextPosition e0 = mapEnd(r.end);
-            // An empty decoration at an insertion point (or one the change's text replaced) stays
-            // before the text.
-            if (e0 < s0) s0 = e0;
-            r = {s0, e0};
-            layer.maxLines = std::max(layer.maxLines, e0.line - s0.line);
+            mapOne(r);
             if (i > lo && r.start < items[i - 1].range.start) unsorted = true;
         }
         // Collapsing can put an item before its neighbours (all of them among those just mapped).
         if (unsorted)
             std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(lo),
                              items.begin() + static_cast<std::ptrdiff_t>(i), startBefore);
+        // The multi-line indices again: the earlier ones that still span lines, the mapped
+        // window's, and the later ones (unchanged).
+        std::vector<std::size_t> next;
+        next.reserve(layer.multi.size() + 1);
+        for (std::size_t k = 0; k < m; ++k)
+            if (spans(items[layer.multi[k]])) next.push_back(layer.multi[k]);
+        for (std::size_t j = lo; j < i; ++j)
+            if (spans(items[j])) next.push_back(j);
+        for (std::size_t k = m; k < layer.multi.size(); ++k)
+            if (layer.multi[k] >= i) next.push_back(layer.multi[k]);
+        layer.multi = std::move(next);
     }
 }
 
 void TextEdit::Impl::clearAllDecorations() {
     for (DecorationLayer& layer : decoLayers) {
         layer.items.clear();
-        layer.maxLines = 0;
+        layer.multi.clear();
     }
 }
 
 // ---- painting ---------------------------------------------------------------------------------
 
-void TextEdit::Impl::collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownDecoration>& out) {
+void TextEdit::Impl::collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownLayer>& out) {
     out.clear();
     for (const DecorationLayerId id : decoOrder) {
         const DecorationLayer& layer = decoLayers[id];
-        for (std::size_t i = firstDecorationFrom(layer, firstLine); i < layer.items.size(); ++i) {
+        if (layer.items.empty()) continue;
+        ShownLayer& sl = out.emplace_back();
+        const std::size_t lo = firstStartingAt(layer, firstLine);
+        for (std::size_t k = 0; k < layer.multi.size() && layer.multi[k] < lo; ++k) {
+            const TextDecoration& d = layer.items[layer.multi[k]];
+            if (d.range.end.line >= firstLine) sl.multi.push_back({&d, &decorationLook(d.cls)});
+        }
+        for (std::size_t i = lo; i < layer.items.size(); ++i) {
             const TextDecoration& d = layer.items[i];
             if (d.range.start.line > lastLine) break;
-            if (d.range.end.line < firstLine) continue;
-            out.push_back({&d, &decorationLook(d.cls)});
+            if (d.range.end.line != d.range.start.line) {
+                sl.multi.push_back({&d, &decorationLook(d.cls)});
+                continue;
+            }
+            sl.single.push_back({&d, &decorationLook(d.cls)});
+            sl.maxLength = std::max(sl.maxLength, d.range.end.column - d.range.start.column);
         }
     }
 }
 
-void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownDecoration> shownDecos, DecorationKind kind,
+void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> shownLayers, DecorationKind kind,
                                       std::size_t line, const detail::LineLayout& L, std::uint32_t sub, float y,
-                                      std::vector<Rect>& scratch) {
+                                      std::pair<std::size_t, std::size_t> cols, std::vector<Rect>& scratch) {
     if (sub >= L.rows) return;
     const float s = p.scale();
     if (!(s > 0)) return;
-    for (const ShownDecoration& sd : shownDecos) {
+    // Multi-line Highlight, Box and Underline cover the line breaks they continue past, as the
+    // selection does.
+    const bool breaks =
+        kind == DecorationKind::Highlight || kind == DecorationKind::Box || kind == DecorationKind::Underline;
+    auto paintOne = [&](const ShownDecoration& sd) {
         const TextDecoration& d = *sd.d;
-        if (d.kind != kind) continue;
+        if (d.kind != kind) return;
         const TextRange& r = d.range;
-        if (line < r.start.line || line > r.end.line) continue;
+        if (line < r.start.line || line > r.end.line) return;
         const DecorationLook& lk = *sd.look;
         const Color c = kind == DecorationKind::Highlight ? lk.background
                         : kind == DecorationKind::Box     ? lk.border
                                                           : lk.foreground;
-        if (c.a == 0) continue;
+        if (c.a == 0) return;
         std::size_t from = 0, to = 0;
+        const bool lineBreak = breaks && r.end.line > line;
         if (r.empty()) {
             from = to = shownColumn(line, r.start.column);
         } else {
             from = r.start.line == line ? shownColumn(line, r.start.column) : 0;
             to = r.end.line == line ? shownColumn(line, r.end.column) : lineLength(L);
-            if (from >= to) continue;  // none of the range's text is on this line
+            if (from >= to && !lineBreak) return;  // none of the range's text is on this line
         }
-        columnRects(L, sub, from, to, y, scratch);
+        // Only those meeting the row's columns in view (the line break and an empty range's
+        // cluster sit at their ends).
+        if (from > cols.second || to < cols.first) return;
+        ++stats.decorationsPainted;
+        columnRects(L, sub, from, to, y, scratch, lineBreak);
         for (const Rect& b : scratch) {
             switch (kind) {
                 case DecorationKind::Highlight:
@@ -180,6 +218,21 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownDecoratio
                     p.strokeRoundedRect(b, lk.radius, std::max(lk.borderWidth, 1.f), c);
                     break;
             }
+        }
+    };
+    for (const ShownLayer& sl : shownLayers) {
+        for (const ShownDecoration& sd : sl.multi) paintOne(sd);
+        // The single-line ones on this line that can reach the columns in view: starting at most
+        // the longest one's length before them, and not after them. (The composing line's
+        // columns move: its view is every column, so all of its own.)
+        const std::size_t c0 = cols.first > sl.maxLength ? cols.first - sl.maxLength : 0;
+        auto it = std::partition_point(sl.single.begin(), sl.single.end(), [&](const ShownDecoration& sd) {
+            return sd.d->range.start < TextPosition{line, c0};
+        });
+        const bool composed = composeOn(line);
+        for (; it != sl.single.end() && it->d->range.start.line == line; ++it) {
+            if (!composed && it->d->range.start.column > cols.second) break;
+            paintOne(*it);
         }
     }
 }
@@ -225,18 +278,20 @@ TextEdit& TextEdit::setDecorations(DecorationLayerId layerId, std::vector<TextDe
         while (col < len && doc.clamp({p.line, col}).column != col) ++col;
         return TextPosition{p.line, col};
     };
-    std::size_t maxLines = 0;
     for (TextDecoration& x : decorations) {
         TextRange& r = x.range;
         if (r.end < r.start) std::swap(r.start, r.end);
         r.start = doc.clamp(r.start);
         r.end = clampUp(r.end);
-        maxLines = std::max(maxLines, r.end.line - r.start.line);
     }
     std::stable_sort(decorations.begin(), decorations.end(), startBefore);
     Impl::DecorationLayer& layer = d.decoLayers[layerId];
     layer.items = std::move(decorations);
-    layer.maxLines = maxLines;
+    layer.multi.clear();
+    for (std::size_t i = 0; i < layer.items.size(); ++i)
+        if (layer.items[i].range.end.line != layer.items[i].range.start.line) layer.multi.push_back(i);
+    // A decoration tooltip shown for this editor may no longer be true.
+    tooltipSpotsChanged();
     invalidatePaint();
     return *this;
 }
@@ -252,10 +307,14 @@ std::vector<const TextDecoration*> TextEdit::decorationsAt(TextPosition p) const
     std::vector<const TextDecoration*> out;
     for (auto it = d.decoOrder.rbegin(); it != d.decoOrder.rend(); ++it) {
         const Impl::DecorationLayer& layer = d.decoLayers[*it];
-        for (std::size_t i = Impl::firstDecorationFrom(layer, p.line); i < layer.items.size(); ++i) {
+        auto at = [&p](const TextRange& r) { return r.start <= p && (p < r.end || (r.empty() && r.start == p)); };
+        const std::size_t lo = Impl::firstStartingAt(layer, p.line);
+        for (std::size_t k = 0; k < layer.multi.size() && layer.multi[k] < lo; ++k)
+            if (at(layer.items[layer.multi[k]].range)) out.push_back(&layer.items[layer.multi[k]]);
+        for (std::size_t i = lo; i < layer.items.size(); ++i) {
             const TextRange& r = layer.items[i].range;
             if (p < r.start) break;
-            if (p < r.end || (r.empty() && r.start == p)) out.push_back(&layer.items[i]);
+            if (at(r)) out.push_back(&layer.items[i]);
         }
     }
     return out;

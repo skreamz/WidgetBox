@@ -280,6 +280,38 @@ std::pair<std::size_t, std::size_t> rowSegments(const LineLayout& L, std::uint32
     return {static_cast<std::size_t>(lo - b), static_cast<std::size_t>(hi - b)};
 }
 
+// The segments of row r in view between x offX and offX + w (from the rows' origin), [lo, hi),
+// and inside the first and last of them the columns whose clusters reach into view, [c0, c1)
+// (by every stop, so right-to-left runs count too). nullopt when no segment is in view.
+struct RowInView {
+    std::size_t lo = 0, hi = 0, c0 = 0, c1 = 0;
+};
+std::optional<RowInView> rowInView(const LineLayout& L, std::uint32_t r, float offX, float w) {
+    const auto [lo, hi] = rowSegments(L, r);
+    const auto segFirst = L.segments.begin() + static_cast<std::ptrdiff_t>(lo);
+    const auto segLast = L.segments.begin() + static_cast<std::ptrdiff_t>(hi);
+    const auto vis0 = std::partition_point(segFirst, segLast, [&](const Segment& g) { return g.x + g.width < offX; });
+    const auto vis1 = std::partition_point(vis0, segLast, [&](const Segment& g) { return g.x <= offX + w; });
+    if (vis0 == vis1) return std::nullopt;
+    RowInView out;
+    out.lo = static_cast<std::size_t>(vis0 - L.segments.begin());
+    out.hi = static_cast<std::size_t>(vis1 - L.segments.begin());
+    auto inView = [&](const Segment& g, bool wantFirst) {
+        const std::size_t n = stopCount(g);
+        std::size_t col = wantFirst ? g.end : g.begin;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float xa = g.x + stopX(L, g, i), xb = i + 1 < n ? g.x + stopX(L, g, i + 1) : xa;
+            if (std::max(xa, xb) < offX || std::min(xa, xb) > offX + w) continue;
+            if (wantFirst) col = std::min(col, stopByte(L, g, i));
+            else col = std::max(col, stopByte(L, g, i + 1 < n ? i + 1 : i));
+        }
+        return col;
+    };
+    out.c0 = inView(L.segments[out.lo], true);
+    out.c1 = inView(L.segments[out.hi - 1], false);
+    return out;
+}
+
 std::uint64_t runKey(std::uint64_t hash, std::uint32_t a, std::uint32_t b) {
     return hash ^ (std::uint64_t{a} * 0x9E3779B97F4A7C15ull) ^ (std::uint64_t{b} * 0xC2B2AE3D27D4EB4Full);
 }
@@ -1184,14 +1216,26 @@ std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
     return Rect{o.x + x0, y, kCaretWidth, lh};
 }
 
+std::pair<std::size_t, std::size_t> TextEdit::Impl::columnsInView(std::size_t line, const LineLayout& L,
+                                                                  std::uint32_t sub) {
+    if (composeOn(line)) return {0, std::numeric_limits<std::size_t>::max()};
+    const Rect box = textBox();
+    if (const std::optional<RowInView> v = rowInView(L, sub, self.scrollOffset().x, box.w)) return {v->c0, v->c1};
+    const std::size_t end = rowEndCol(L, sub);
+    return {end, end};
+}
+
 void TextEdit::Impl::columnRects(const LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
-                                 std::vector<Rect>& out) {
+                                 std::vector<Rect>& out, bool lineBreak) {
     out.clear();
     if (sub >= L.rows) return;
     const Vec2 o = origin();
     const float lh = lineHeight();
     const std::size_t len = lineLength(L);
-    if (from >= to) {
+    if (lineBreak && sub + 1 == L.rows) out.push_back({o.x + rowWidth(L, sub), y, spaceWidth(), lh});
+    if (lineBreak && from >= to) {
+        // Only the line break (the range starts at the line's end, or the line is blank).
+    } else if (from >= to) {
         if (from >= len) {
             // The line's end: a 4-unit box after its last row's text.
             if (sub + 1 == L.rows) out.push_back({o.x + xOf(L, len, true), y, 4, lh});
@@ -1353,29 +1397,12 @@ void TextEdit::Impl::paint(Painter& p) {
         // Only the matches meeting this row's segments in view (the composing line's columns
         // move: all of them).
         if (!composeOn(line)) {
-            const auto segFirst = L.segments.begin() + static_cast<std::ptrdiff_t>(lo);
-            const auto segLast = L.segments.begin() + static_cast<std::ptrdiff_t>(hi);
-            const auto vis0 = std::partition_point(segFirst, segLast, [&](const Segment& g) { return g.x + g.width < off.x; });
-            const auto vis1 = std::partition_point(vis0, segLast, [&](const Segment& g) { return g.x <= off.x + box.w; });
-            if (vis0 == vis1) return;
-            lo = static_cast<std::size_t>(vis0 - L.segments.begin());
-            hi = static_cast<std::size_t>(vis1 - L.segments.begin());
-            // Inside the first and last of them, the columns whose clusters reach into view
-            // (by every stop, so right-to-left runs count too).
-            auto inView = [&](const Segment& g, bool wantFirst) {
-                const std::size_t n = stopCount(g);
-                std::size_t out = wantFirst ? g.end : g.begin;
-                for (std::size_t i = 0; i < n; ++i) {
-                    const float xa = g.x + stopX(L, g, i), xb = i + 1 < n ? g.x + stopX(L, g, i + 1) : xa;
-                    if (std::max(xa, xb) < off.x || std::min(xa, xb) > off.x + box.w) continue;
-                    if (wantFirst) out = std::min(out, stopByte(L, g, i));
-                    else out = std::max(out, stopByte(L, g, i + 1 < n ? i + 1 : i));
-                }
-                return out;
-            };
-            const std::size_t c0 = inView(L.segments[lo], true), c1 = inView(L.segments[hi - 1], false);
-            a = std::partition_point(a, b, [&](const TextRange& m) { return m.end.column <= c0; });
-            b = std::partition_point(a, b, [&](const TextRange& m) { return m.start.column < c1; });
+            const std::optional<RowInView> v = rowInView(L, r32, off.x, box.w);
+            if (!v) return;
+            lo = v->lo;
+            hi = v->hi;
+            a = std::partition_point(a, b, [&](const TextRange& m) { return m.end.column <= v->c0; });
+            b = std::partition_point(a, b, [&](const TextRange& m) { return m.start.column < v->c1; });
         }
         std::optional<TextRange> cur;
         for (auto it = a; it != b; ++it) {
@@ -1411,7 +1438,7 @@ void TextEdit::Impl::paint(Painter& p) {
     };
     const bool spanForegrounds = self.enabled();
     // The decorations meeting the lines in view, with their looks.
-    std::vector<ShownDecoration> decos;
+    std::vector<ShownLayer> decos;
     std::vector<Rect> decoRects;
     if (first < last && anyDecorations())
         collectDecorations(rows.lineAtRow(first).first, rows.lineAtRow(last - 1).first, decos);
@@ -1422,8 +1449,11 @@ void TextEdit::Impl::paint(Painter& p) {
         LineLayout& L = shown(line);
         const float y = rowY(row);
         if (std::find(current.begin(), current.end(), row) != current.end()) p.fillRect({box.x, y, box.w, lh}, curBg);
-        if (!decos.empty())
-            paintDecorations(p, decos, DecorationKind::Highlight, line, L, static_cast<std::uint32_t>(sub), y, decoRects);
+        if (!decos.empty() && sub < L.rows) {
+            const auto r32 = static_cast<std::uint32_t>(sub);
+            paintDecorations(p, decos, DecorationKind::Highlight, line, L, r32, y, columnsInView(line, L, r32),
+                             decoRects);
+        }
         if (sub < L.rows) {
             const auto [lo, hi] = rowSegments(L, static_cast<std::uint32_t>(sub));
             const std::vector<detail::StyleRun>& looks = stylesOf(line);
@@ -1533,9 +1563,12 @@ void TextEdit::Impl::paint(Painter& p) {
         for (std::size_t row = first; row < last; ++row) {
             const auto [line, sub] = rows.lineAtRow(row);
             const LineLayout& L = shown(line);
+            if (sub >= L.rows) continue;
+            const auto r32 = static_cast<std::uint32_t>(sub);
+            const std::pair<std::size_t, std::size_t> cols = columnsInView(line, L, r32);
             for (const DecorationKind kind :
                  {DecorationKind::Box, DecorationKind::Underline, DecorationKind::Squiggle, DecorationKind::Strike})
-                paintDecorations(p, decos, kind, line, L, static_cast<std::uint32_t>(sub), rowY(row), decoRects);
+                paintDecorations(p, decos, kind, line, L, r32, rowY(row), cols, decoRects);
         }
     }
     // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.
