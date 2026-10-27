@@ -1248,10 +1248,10 @@ void TextEdit::Impl::paint(Painter& p) {
         // Only the matches meeting this row's segments in view (the composing line's columns
         // move: all of them).
         if (!composeOn(line)) {
-            const auto first = L.segments.begin() + static_cast<std::ptrdiff_t>(lo);
-            const auto last = L.segments.begin() + static_cast<std::ptrdiff_t>(hi);
-            const auto vis0 = std::partition_point(first, last, [&](const Segment& g) { return g.x + g.width < off.x; });
-            const auto vis1 = std::partition_point(vis0, last, [&](const Segment& g) { return g.x <= off.x + box.w; });
+            const auto segFirst = L.segments.begin() + static_cast<std::ptrdiff_t>(lo);
+            const auto segLast = L.segments.begin() + static_cast<std::ptrdiff_t>(hi);
+            const auto vis0 = std::partition_point(segFirst, segLast, [&](const Segment& g) { return g.x + g.width < off.x; });
+            const auto vis1 = std::partition_point(vis0, segLast, [&](const Segment& g) { return g.x <= off.x + box.w; });
             if (vis0 == vis1) return;
             lo = static_cast<std::size_t>(vis0 - L.segments.begin());
             hi = static_cast<std::size_t>(vis1 - L.segments.begin());

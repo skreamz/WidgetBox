@@ -9,13 +9,18 @@
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
 //   sits in a narrow panel, so the commands that do not fit go to its overflow menu (the chevron
 //   at its end, also reached with the arrow keys).
-// - A DockSpace with Unity's default panels: Hierarchy (a TreeView) on the left, Scene and Game
-//   tabbed in the centre, Project and Console tabbed below them, Inspector on the right.
+// - A DockSpace with Unity's default panels: Hierarchy (a TreeView) on the left, Scene, Game and
+//   Notes tabbed in the centre, Project and Console tabbed below them, Inspector on the right.
 //   Hierarchy and Inspector can be closed from their tabs (or the Window menu), Scene cannot.
 //   Drag a tab onto a stack (its tab bar, its centre or one of its sides, or the markers) to
 //   re-dock it, off every target to float it in a frame (drag the frame by its empty tab strip,
 //   resize it by its edges), double-click a tab to maximise it, right-click a tab for its menu
 //   (Maximize, Float, Dock Back, Dock To..., Close).
+// - The Console is a read-only TextEdit (Layer 2e-1): each status message is appended as its
+//   newest line (appendText, wrapped to the panel, the oldest lines dropped past 10 000); select
+//   and copy work, and Primary+C with nothing selected copies the caret's line. Notes is an
+//   editable TextEdit, wrapped: undo and redo of its own, several carets (Alt+click,
+//   Alt+Shift+drag for a column), and its find bar (Primary+F; Primary+H with the replace row).
 // - Inspector, Console and Project are detachable: dropped off every target (outside the window
 //   too) they tear off into their own OS window where the platform has more than one (a
 //   window-sized ghost follows the pointer outside the windows), and their tabs drag back into
@@ -52,8 +57,8 @@
 //   nearest one); Reset Layout restores the layout the example started with.
 //
 // New adds an object to the Hierarchy through the undo stack, so Undo and Redo (from the menu,
-// the toolbar or Primary+Z / Primary+Shift+Z while no text field is focused; a text field has its
-// own undo) take it away and bring it back, as they do the inspector's edits.
+// the toolbar or Primary+Z / Primary+Shift+Z while no text field or TextEdit is focused; each
+// has its own undo) take it away and bring it back, as they do the inspector's edits.
 #include <algorithm>
 #include <any>
 #include <array>
@@ -100,6 +105,7 @@
 #include <widgetbox/splitter.hpp>
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/tab_bar.hpp>
+#include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/toast.hpp>
 #include <widgetbox/toolbar.hpp>
@@ -468,6 +474,14 @@ int main() try {
     gameView.layout().stretch = 1;
     gameView.add<wb::Label>("Game view");
 
+    // Notes, tabbed with Scene and Game: an editable TextEdit, wrapped, with its find bar
+    // (Primary+F; Primary+H adds the replace row).
+    wb::DockPanel& notes = space.addPanel("notes", "Notes", {"scene", wb::DockSide::Center});
+    auto& notesEdit = notes.add<wb::TextEdit>();
+    notesEdit.setWrapMode(wb::WrapMode::Viewport)
+        .setPlaceholder("Notes: Primary+F finds, Primary+H replaces, Alt+click adds a caret");
+    notesEdit.layout().stretch = 1;
+
     wb::DockPanel& hierarchy =
         space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
     hierarchy.layout().minSize.w = 120;
@@ -542,15 +556,20 @@ int main() try {
     wb::DockPanel& console =
         space.addPanel("console", "Console", {"project", wb::DockSide::Center});
     console.setDetachable(true);
-    auto& log = console.add<wb::Label>("Ready");
-    log.setWrap(true);
+    // The log: a read-only TextEdit that keeps the newest 10 000 lines, wrapped to the panel.
+    auto& log = console.add<wb::TextEdit>();
+    log.setReadOnly(true).setLineLimit(10000).setWrapMode(wb::WrapMode::Viewport);
+    log.layout().stretch = 1;
+    log.appendText("Ready");
     scene.activate();
 
     auto& status = page.add<wb::Label>("Ready");
     status.setTag("muted");
+    // Each message is the status line's text and the Console's newest line (no line break after
+    // it, so the last line is the newest message).
     auto say = [&status, &log](const std::string& text) {
         status.setText(text);
-        log.setText(text);
+        log.appendText(log.document().length() > 0 ? "\n" + text : text);
     };
 
     // The Window menu: a checkable item per panel. Scene cannot be closed.
@@ -777,8 +796,11 @@ int main() try {
     // collapsed and kept so for Directional Light. Then the file dialogs: Open... into a folder
     // and onto a file, Save As... with a typed name, Open... cancelled with Escape, and the
     // dialog resized by its corner (the dialogs and Mesh's browse over the in-memory file
-    // system). Last Quit (the confirmation dialog stays open for the frames). A failed check
-    // returns 1.
+    // system). Then the TextEdits by real input: Notes' tab clicked, text typed, Enter, Primary+Z,
+    // a second caret by Alt+click, the find bar (Primary+F, a typed pattern, Enter, Escape); the
+    // Console's tab clicked, Primary+End and Primary+C with nothing selected (the clipboard of the
+    // offscreen platform holds the newest message and its line break). Last Quit (the
+    // confirmation dialog stays open for the frames). A failed check returns 1.
     //
     // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
     // Command::trigger() rather than menu input: a menu item and its command share one path, and
@@ -1598,6 +1620,79 @@ int main() try {
         } else {
             check(false, "File > Open... showed no file dialog a third time");
         }
+        ctx.update(0);
+
+        // Notes by real input: its tab clicked, a click into it, "hello", Enter, "world" and
+        // Primary+Z (the typing run after Enter is one undo step), "world" again, Alt+click past
+        // the end of the first line (a second caret) and "!" (typed at both carets), then
+        // Primary+F, "world" and Enter (the match is selected) and Escape (the bar closes, focus
+        // stays in Notes).
+        auto clickTab = [&](const wb::DockPanel& p) {
+            wb::DockStack* s = stackOf(p);
+            if (!s) return false;
+            press(centre(s->bar().tabRect(s->indexOfPage(p))), 0);
+            ctx.update(0);
+            ctx.update(0);
+            return stackOf(p) == s && s->currentPanel() == &p;
+        };
+        auto primaryText = [](const wb::TextEdit& te) {
+            return te.document().text(te.selections()[te.primary()].range());
+        };
+        check(clickTab(notes) && !notesEdit.visibleBounds().empty(),
+              "a click on the Notes tab did not show Notes");
+        press(centreOf(notesEdit), 0);
+        check(notesEdit.hasFocus(), "a click into Notes did not focus it");
+        type("hello");
+        sendKey(wb::Key::Enter, {});
+        type("world");
+        check(notesEdit.text() == "hello\nworld", "typing hello, Enter, world into Notes failed");
+        const std::size_t shellUndoIndex = history.index();
+        sendKey(wb::Key::Z, primaryMods);
+        check(notesEdit.text() == "hello\n",
+              "Primary+Z in Notes did not undo the typing run after Enter alone");
+        check(history.index() == shellUndoIndex,
+              "Primary+Z in Notes also reached the shell's Undo command");
+        type("world");
+        ctx.update(0);
+        if (const std::optional<wb::Rect> end = notesEdit.rectAt({0, 5})) {
+            const wb::Vec2 at{end->x + 40, end->y + end->h / 2};
+            pointer(wb::PointerAction::Down, at, 0, 1, {.alt = true});
+            pointer(wb::PointerAction::Up, at, 0, 0, {.alt = true});
+        }
+        check(notesEdit.selections().size() == 2,
+              "Alt+click past the end of Notes' first line did not add a second caret");
+        type("!");
+        check(notesEdit.text() == "hello!\nworld!", "typing ! at two carets did not type two");
+        sendKey(wb::Key::F, primaryMods);
+        wb::TextFindBar* findBar = notesEdit.findBar();
+        check(notesEdit.findOpen() && findBar && findBar->findField().hasFocus(),
+              "Primary+F in Notes did not open its find bar with the find field focused");
+        type("world");
+        sendKey(wb::Key::Enter, {});
+        check(primaryText(notesEdit) == "world" &&
+                  notesEdit.selections()[notesEdit.primary()].range().start ==
+                      wb::TextPosition{1, 0},
+              "Enter in the find field did not select the match world");
+        sendKey(wb::Key::Escape, {});
+        check(!notesEdit.findOpen() && notesEdit.hasFocus(),
+              "Escape did not close the find bar back to Notes");
+        ctx.update(0);
+
+        // The Console by real input: its tab clicked, a click into it, Primary+End and Primary+C
+        // with an empty selection: the clipboard holds the newest message and its line break.
+        check(clickTab(console) && !log.visibleBounds().empty(),
+              "a click on the Console tab did not show the Console");
+        press(centreOf(log), 0);
+        check(log.hasFocus(), "a click into the Console did not focus it");
+        sendKey(wb::Key::End, primaryMods);
+        check(log.caret().line + 1 == log.document().lineCount() && log.selections().size() == 1 &&
+                  log.selections().front().empty(),
+              "Primary+End in the Console did not put the caret on its last line");
+        const std::string newest = status.text();
+        sendKey(wb::Key::C, primaryMods);
+        const std::string copied = ctx.platform() ? ctx.platform()->clipboardText() : std::string();
+        check(!newest.empty() && copied == newest + "\n",
+              "Primary+C in the Console did not copy its last line with its line break");
         ctx.update(0);
 
         quitCmd.trigger();

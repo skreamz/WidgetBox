@@ -14,9 +14,10 @@
 #   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, a swipe over
-#           its list, a long-press dock drag of a tab (to the pixel points the app logs), keyboard,
-#           Back to close the keyboard and a tap to bring it back, text, HOME and resume, rotation
-#           and Back, waiting for its "WB_SMOKE ..." markers.
+#           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
+#           read-only TextEdit painted ("textedit-ready"), keyboard, Back to close the keyboard and
+#           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
+#           "WB_SMOKE ..." markers.
 #
 # The system Back (the second Back, which the app does not handle) either finishes the activity
 # (the app logs "quit code=0" and its process exits) or moves the task to the background (Android
@@ -342,6 +343,8 @@ wait_for 'WB_SMOKE list-scrolled' "$MARKER_TIMEOUT"
 #     holds only the system long-press timeout, 400 ms by default, under kLongPressSeconds, so it
 #     never docks on the API 33 image).
 wait_for 'WB_SMOKE dock-ready [0-9]+ [0-9]+ [0-9]+ [0-9]+' "$MARKER_TIMEOUT"
+# The read-only TextEdit beside the dock space was laid out and painted (no input goes to it).
+wait_for 'WB_SMOKE textedit-ready' "$MARKER_TIMEOUT"
 dock_points() {
     logs | tr -d '\r' | sed -n 's/.*WB_SMOKE dock-ready \([0-9]* [0-9]* [0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1
 }

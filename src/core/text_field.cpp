@@ -472,14 +472,19 @@ void TextField::focusChanged(bool gained) {
 // --- Input ------------------------------------------------------------------------------------
 
 bool TextField::handleEvent(const Event& e) {
+    // The composition ended in the event before this one (only).
+    imeJustEnded_ = std::exchange(imeEnded_, false);
     if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
     focusedByThisDown_ = false;
     if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
     if (auto* t = std::get_if<TextInputEvent>(&e)) {
         if (!hasFocus()) return false;
+        // A commit may follow the composition's end (an empty TextEditingEvent) in the event
+        // before. It is an undo step of its own: typing after it starts another run.
+        const bool commit = !preedit_.empty() || imeJustEnded_;
         clearPreedit();
         const std::string in = clean(t->utf8);
-        if (!in.empty()) replaceSelection(in, EditKind::Typing);
+        if (!in.empty()) replaceSelection(in, commit ? EditKind::Other : EditKind::Typing);
         return true;
     }
     if (auto* t = std::get_if<TextEditingEvent>(&e)) {
@@ -487,6 +492,7 @@ bool TextField::handleEvent(const Event& e) {
         if (preedit_.empty() && t->utf8.empty()) return true;  // no composition to end
         // A new composition ends the typing run, so its commit is an undo step of its own.
         if (preedit_.empty()) lastEdit_ = EditKind::Idle;
+        if (t->utf8.empty()) imeEnded_ = true;  // a commit in the next event is still its own
         preedit_ = clean(t->utf8);
         // The cursor counts code points; unset or past the end puts the caret at the end.
         preeditCursor_ = preedit_.size();
