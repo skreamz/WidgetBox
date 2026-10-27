@@ -482,11 +482,9 @@ TEST_CASE("pressing a gutter emits gutterPressed with the line") {
     REQUIRE(got.size() == 2);
     CHECK(std::get<1>(got[1]) == 3);
     CHECK(std::get<2>(got[1]) == 2);
-    // (The window then opened the TextEdit's context menu; closed, so the tap is not a light
-    // dismiss.)
+    // It opens no context menu (the gutter's press is the host's).
     REQUIRE(f.te.contextMenu() != nullptr);
-    CHECK(f.te.contextMenu()->isOpen());
-    f.te.contextMenu()->close();
+    CHECK_FALSE(f.te.contextMenu()->isOpen());
     // A touch tap: on lift, without moving the caret.
     f.ptr(PointerAction::Down, {kLeft + 4, rowTop(1) + 4}, 1, {}, PointerType::Touch);
     CHECK(got.size() == 2);

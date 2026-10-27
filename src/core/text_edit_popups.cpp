@@ -64,6 +64,11 @@ void TextEdit::closePopups() {
     const std::weak_ptr<int> token = d.alive;
     for (Popup* p : list) {
         if (!d.findTracked(p)) continue;  // a closed handler dropped or destroyed it
+        // Opened again against another anchor (another TextEdit's now): not this one's to close.
+        if (p->anchor() != this) {
+            d.dropTracked(p);
+            continue;
+        }
         p->close();
         if (token.expired()) return;
         // Closed without `closed` (it was hidden): dropped. One a handler re-opened stays.
@@ -170,6 +175,11 @@ void TextEdit::Impl::endHover(bool fromHandler) {
 
 void TextEdit::Impl::hoverMove(const PointerEvent& p) {
     if (dragging) return;
+    // Nothing rests while a composition is shown (its candidates own the pointer's attention).
+    if (!preedit.empty()) {
+        endHover(true);
+        return;
+    }
     const bool off = self.ScrollArea::claimsPointerAt(p.pos, p.type) || gutterBox().contains(p.pos);
     const std::optional<TextPosition> at = off ? std::nullopt : clusterAt(p.pos);
     // Still over the same cluster: the rest goes on.
@@ -202,7 +212,7 @@ void TextEdit::Impl::restHover(const std::weak_ptr<int>& token) {
     std::optional<Rect> r;
     // The pointer is on this TextEdit itself (not on a child such as the find bar).
     const bool over = (self.state() & Hovered) != 0;
-    if (over && !dragging && self.scrollOffset() == hover->offset && textGen == hover->textGen &&
+    if (over && !dragging && preedit.empty() && self.scrollOffset() == hover->offset && textGen == hover->textGen &&
         clusterAt(hover->point) == hover->pos)
         r = rectAt(hover->pos);
     if (!r) {
@@ -217,6 +227,8 @@ void TextEdit::Impl::restHover(const std::weak_ptr<int>& token) {
 
 void TextEdit::Impl::ensureMenu() {
     Window* win = self.window();
+    // The host cleared its own menu: this one is installed again.
+    if (menu && !self.contextMenu() && menu->window() == win) self.setContextMenu(menu);
     if (menu || !win || self.removalPendingFor(self)) return;
     menu = &win->overlay().add<Menu>();
     menuGone = menu->destroyed.connect([this] {
@@ -224,7 +236,7 @@ void TextEdit::Impl::ensureMenu() {
         menuFill.disconnect();
         menuGone.disconnect();
     });
-    menuFill = menu->aboutToOpen.connect([this](Widget&, Vec2) { menuOpening(); });
+    menuFill = menu->aboutToOpen.connect([this](Widget& target, Vec2) { menuOpening(target); });
     if (!self.contextMenu()) self.setContextMenu(menu);
 }
 
@@ -247,7 +259,7 @@ void TextEdit::Impl::menuAction(F&& f) {
     flushEdited();
 }
 
-void TextEdit::Impl::menuOpening() {
+void TextEdit::Impl::menuOpening(Widget& target) {
     // A menu the host installed instead of this one is the host's to fill.
     if (!menu || self.contextMenu() != menu) return;
     Context* c = self.context();
@@ -256,6 +268,8 @@ void TextEdit::Impl::menuOpening() {
     Menu& m = *menu;
     flushSels();
     m.clear();
+    // Opened by code for another target: it offers nothing that would act on the document.
+    if (&target != &self) return;
     const bool any = doc->lineCount() > 1 || doc->lineLength(0) > 0;
     const auto primaryKey = [](Key k, bool shift = false) { return Shortcut{.key = k, .primary = true, .shift = shift}; };
     if (!readOnly) {
@@ -291,6 +305,19 @@ void TextEdit::windowChanged(Window* old) {
         d.menuFill.disconnect();
         std::exchange(d.menu, nullptr)->remove();
     }
+}
+
+std::optional<Menu*> TextEdit::contextMenuFor(Widget& target, std::optional<Vec2> windowPoint) {
+    Impl& d = *impl_;
+    if (d.menu && !contextMenu() && d.menu->window() == window()) setContextMenu(d.menu);
+    // A press in the gutter is gutterPressed's: no menu opens over a host's breakpoint menu.
+    if (&target == this && windowPoint && !ScrollArea::claimsPointerAt(*windowPoint, PointerType::Mouse) &&
+        d.gutterBox().contains(*windowPoint))
+        return nullptr;
+    if (!d.menu || contextMenu() != d.menu) return ScrollArea::contextMenuFor(target, windowPoint);
+    // The find bar's fields are not the document: the question goes to the ancestors.
+    if (&target != this) return std::nullopt;
+    return d.menu;
 }
 
 void TextEdit::hoverWithinChanged(bool inside) {

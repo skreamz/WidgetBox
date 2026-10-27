@@ -128,17 +128,22 @@ Popup& Popup::openAt(Widget& anchor, Vec2 windowPoint) {
     return openWith(anchor, placement_, windowPoint, std::nullopt);
 }
 
-Popup& Popup::openNear(Widget& anchor, Rect windowRect, Placement p) {
-    // Non-finite coordinates mean 0, and so do negative or non-finite sizes.
+namespace {
+// Non-finite coordinates mean 0, and so do negative or non-finite sizes.
+Rect saneRect(Rect r) {
     auto fin = [](float v) { return std::isfinite(v) ? v : 0.f; };
-    const Rect r{fin(windowRect.x), fin(windowRect.y), std::max(0.f, fin(windowRect.w)),
-                 std::max(0.f, fin(windowRect.h))};
-    return openWith(anchor, p, std::nullopt, r);
+    return {fin(r.x), fin(r.y), std::max(0.f, fin(r.w)), std::max(0.f, fin(r.h))};
+}
+}  // namespace
+
+Popup& Popup::openNear(Widget& anchor, Rect windowRect, Placement p) {
+    return openWith(anchor, p, std::nullopt, saneRect(windowRect));
 }
 
 Popup& Popup::moveNear(Rect windowRect) {
-    if (!isOpen() || !nearRect_ || *nearRect_ == windowRect) return *this;
-    nearRect_ = windowRect;
+    const Rect r = saneRect(windowRect);
+    if (!isOpen() || !nearRect_ || *nearRect_ == r) return *this;
+    nearRect_ = r;
     invalidateLayout();
     return *this;
 }

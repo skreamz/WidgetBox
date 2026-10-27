@@ -868,8 +868,8 @@ struct TextEdit::Impl {
     // menu unless the host set another. No-op outside a window.
     void ensureMenu();
     // aboutToOpen: refills the menu and emits contextMenuOpening (only while it is the TextEdit's
-    // context menu).
-    void menuOpening();
+    // context menu, and only for the TextEdit itself as the target; otherwise it is left empty).
+    void menuOpening(Widget& target);
     // Runs a menu action as input: selectionChanged when the selections changed, then edited.
     template <class F>
     void menuAction(F&& f);

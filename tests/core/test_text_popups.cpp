@@ -13,6 +13,7 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -697,4 +698,135 @@ TEST_CASE("removing the TextEdit from a hoverRested handler is safe") {
     k.ctx.update(0);
     CHECK(k.col.children().empty());
     k.ctx.update(0);
+}
+
+TEST_CASE("a right click on the find bar never opens the editing menu") {
+    Fixture f("hello world");
+    f.focus();
+    f.te.openFind(false);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.te.findBar() != nullptr);
+    wb::TextField* field = nullptr;
+    std::vector<wb::Widget*> stack{f.te.findBar()};
+    while (!stack.empty() && !field) {
+        wb::Widget* w = stack.back();
+        stack.pop_back();
+        if (!w->visible()) continue;  // the hidden replace row
+        if (auto* tf = dynamic_cast<wb::TextField*>(w)) field = tf;
+        for (auto& c : w->children()) stack.push_back(c.get());
+    }
+    REQUIRE(field != nullptr);
+    int opening = 0;
+    f.te.onContextMenuOpening([&](wb::Menu&, TextPosition) { ++opening; });
+    f.platform.clipboard = "PASTED";
+    f.rightClick(field->bounds().center());
+    REQUIRE(f.te.contextMenu() != nullptr);
+    CHECK_FALSE(f.te.contextMenu()->isOpen());
+    CHECK(opening == 0);
+    // Nothing acted on the document either (no Paste there).
+    f.ctx.update(0);
+    CHECK(f.te.text() == "hello world");
+    // From the keyboard with the find field focused: nothing either.
+    field->focus();
+    f.key(Key::Menu);
+    CHECK_FALSE(f.te.contextMenu()->isOpen());
+    CHECK(opening == 0);
+    // The text itself still has it.
+    f.rightClick(cellMid(0, 2));
+    CHECK(f.te.contextMenu()->isOpen());
+    CHECK(opening == 1);
+}
+
+TEST_CASE("a host menu opened from gutterPressed stays open") {
+    Fixture f(numberedLines(10));
+    f.te.addGutter("bp", 16);
+    f.ctx.update(0);
+    auto& host = f.win.overlay().add<wb::Menu>();
+    host.addAction("Toggle Breakpoint", [] {});
+    std::size_t pressedLine = 99;
+    f.te.onGutterPressed([&](std::string_view, std::size_t line, const wb::PointerEvent& e) {
+        pressedLine = line;
+        if (e.button == 2) host.showAt(f.te, e.pos);
+    });
+    f.rightClick({kX + 4, rowTop(2) + 4});
+    CHECK(pressedLine == 2);
+    CHECK(host.isOpen());
+    REQUIRE(f.te.contextMenu() != nullptr);
+    CHECK_FALSE(f.te.contextMenu()->isOpen());
+    f.key(Key::Escape);
+    CHECK_FALSE(host.isOpen());
+    // Without a host menu a gutter right click opens nothing; the caret stays.
+    Fixture g(numberedLines(10));
+    g.te.addGutter("bp", 16);
+    g.te.setSelection(caretAt(5, 1));
+    g.ctx.update(0);
+    g.rightClick({kX + 4, rowTop(2) + 4});
+    CHECK_FALSE(g.te.contextMenu()->isOpen());
+    CHECK(g.te.caret() == TextPosition{5, 1});
+}
+
+TEST_CASE("closePopups leaves a popup another TextEdit now tracks") {
+    Fixture f(numberedLines(10));
+    wb::TextEdit& other = f.col.add<wb::TextEdit>("other text");
+    f.ctx.update(0);
+    wb::Popup& p = f.popup();
+    REQUIRE(f.te.openPopupAt(p, {1, 1}) == &p);
+    REQUIRE(other.openPopupAt(p, {0, 2}) == &p);
+    f.ctx.update(0);
+    CHECK(p.anchor() == &other);
+    f.te.closePopups();
+    CHECK(p.isOpen());
+    other.closePopups();
+    CHECK_FALSE(p.isOpen());
+}
+
+TEST_CASE("clearing a host context menu reinstalls the TextEdit's own") {
+    Fixture f("abc");
+    wb::Menu* own = f.te.contextMenu();
+    REQUIRE(own != nullptr);
+    auto& host = f.win.overlay().add<wb::Menu>();
+    host.addAction("Mine", [] {});
+    f.te.setContextMenu(&host);
+    f.ctx.update(0);
+    CHECK(f.te.contextMenu() == &host);
+    f.te.setContextMenu(nullptr);
+    // The next context click finds it installed again (and the next layout of the TextEdit
+    // reinstalls it too).
+    f.rightClick(cellMid(0, 1));
+    CHECK(f.te.contextMenu() == own);
+    CHECK(own->isOpen());
+    CHECK(itemTexts(*own).size() == 7);
+    f.key(Key::Escape);
+    f.te.setContextMenu(&host);
+    f.te.setContextMenu(nullptr);
+    f.te.invalidateLayout();
+    f.ctx.update(0);
+    CHECK(f.te.contextMenu() == own);
+}
+
+TEST_CASE("no hover rests while composing") {
+    Fixture f(numberedLines(10));
+    int rested = 0;
+    f.te.onHoverRested([&](TextPosition, wb::Rect) { ++rested; });
+    f.focus();
+    f.te.setSelection(caretAt(0, 2));
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"ka", -1, -1});
+    f.ctx.update(0);
+    REQUIRE(f.te.composing());
+    f.move(cellMid(5, 2));
+    f.ctx.update(1);
+    f.move(cellMid(6, 1));
+    f.ctx.update(1);
+    CHECK(rested == 0);
+    // A hover resting when a composition starts never reports.
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"", -1, -1});
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.te.composing());
+    f.move(cellMid(7, 1));
+    f.ctx.update(0.3);
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"ka", -1, -1});
+    f.ctx.update(0.3);
+    f.ctx.update(1);
+    CHECK(rested == 0);
 }

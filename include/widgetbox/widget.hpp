@@ -242,7 +242,8 @@ public:
 
     // The Menu shown for a context click on this widget or a descendant (null: none, and clears).
     // A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's
-    // nearest ancestor-or-self whose context menu is in the same window shows it with its
+    // nearest ancestor-or-self whose context menu (contextMenuFor: a widget may pass a target or a
+    // point on, or open nothing) is in the same window shows it with its
     // top-left at the pointer (Menu::showAt, the hit widget as target). The Menu key or
     // Shift+F10, when the focused widget and its ancestors decline it, shows the focused widget's
     // nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings; with
@@ -537,6 +538,15 @@ protected:
     // widgets. Popups of the old window anchored in the subtree are already closed, so an
     // override that owns popups moves them (closed) into the new window's overlay.
     virtual void windowChanged(Window* /*old*/) {}
+    // The menu a context click or context-menu key on `target` (this widget or a descendant)
+    // opens, asked by the window on target and then its ancestors in turn (see setContextMenu):
+    // nullopt passes the question to the parent, a Menu opens (when it is in this window), and
+    // null opens nothing (the walk stops). windowPoint is the click's point (window layout units),
+    // nullopt from the keys. Default: contextMenu() when set, else nullopt. It runs no user code;
+    // it may only change this widget's own setContextMenu.
+    virtual std::optional<Menu*> contextMenuFor(Widget& /*target*/, std::optional<Vec2> /*windowPoint*/) {
+        return contextMenu_ ? std::optional<Menu*>(contextMenu_) : std::nullopt;
+    }
 
 private:
     friend class Window;

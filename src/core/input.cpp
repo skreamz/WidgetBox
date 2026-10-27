@@ -387,7 +387,10 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fro
     if (target.window_ != this || ctx_->removalPending(target)) return false;
     for (Widget* w = &target; w; w = w->parent_) {
         if (!modals_.empty() && !inModalRegion(*w)) break;  // nothing outside the modal region
-        Menu* m = w->contextMenu();
+        const std::optional<Menu*> pick = w->contextMenuFor(target, point);
+        if (!pick) continue;
+        Menu* m = *pick;
+        if (!m) return false;  // this widget opens nothing here
         // Only a menu of this window's overlay that Popup::open accepts with target as anchor
         // (target is not inside it, nor inside a popup anchored in it).
         if (!m || m->window_ != this || m->parent_ != overlayPtr_ || ctx_->removalPending(*m) ||

@@ -101,7 +101,8 @@ public:
     // later open() or openAt() drops it. The tooltip uses it for Widget::tooltipAt spots.
     Popup& openNear(Widget& anchor, Rect windowRect, Placement p = Placement::Below);
     // Replaces the rect of a popup open through openNear() (a no-op unless open and placed by
-    // openNear()): it is placed against `windowRect` from the next layout, with the placement,
+    // openNear()), sanitised as openNear() does: it is placed against `windowRect` from the next
+    // layout, with the placement,
     // gap, align and matchAnchorWidth() it has. Unlike openNear(), it does not raise the popup,
     // leaves the window's popup stack as it is and emits nothing, so a popup that follows a moving
     // position (TextEdit::openPopupAt) stays below a menu opened after it.

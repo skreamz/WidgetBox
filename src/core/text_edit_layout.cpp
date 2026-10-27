@@ -1667,7 +1667,7 @@ void TextEdit::placeContent(Rect contentBox) {
     // viewChanged and the tracked popups' re-placement are owed when the text may have moved; the
     // context menu is built after the first layout in a window.
     d.checkView();
-    if (d.viewOwed || !d.menu || d.hoverDue || d.hoverEndOwed) requestAfterLayout();
+    if (d.viewOwed || !d.menu || !contextMenu() || d.hoverDue || d.hoverEndOwed) requestAfterLayout();
 }
 
 void TextEdit::afterLayout() {

@@ -448,7 +448,8 @@ private:
 // Hover: a mouse or pen resting without a button held (no drag) over a cluster of the text for
 // kHoverSeconds emits hoverRested(position, the cluster's rect) from afterLayout() (the rest timer,
 // cancelled with the TextEdit, only requests it). Past a line's end, over the gutter, the
-// scrollbars or the padding there is no cluster. After a hoverRested, hoverEnded is emitted once,
+// scrollbars or the padding there is no cluster, and nothing rests while an IME composition is
+// shown. After a hoverRested, hoverEnded is emitted once,
 // from the handler or the layout that ends the hover: the pointer moves to another cluster or
 // leaves the text box, a key, typed text or a button press reaches the TextEdit, the view
 // scrolls, the text changes, or the document is reset or replaced. Touch never hovers.
@@ -460,7 +461,11 @@ private:
 // Context menu: in a window, the TextEdit keeps its own Menu in the window's overlay (built after
 // its first layout there, or by the first secondary press or context-menu key; moved along with
 // the TextEdit to another window; removed with it) and installs it with Widget::setContextMenu
-// unless the host has set another menu. A mouse or pen secondary press on the text outside every
+// unless the host has set another menu (after setContextMenu(nullptr) it is installed again by
+// the next context click or key, or the TextEdit's next layout). It opens only
+// for the text itself: a context click in the gutter opens no menu at all (gutterPressed reports
+// it, so a host can open its own there), and one on the find bar is passed to the ancestors (see
+// contextMenuFor). A mouse or pen secondary press on the text outside every
 // non-empty selection first puts one caret there (as input: selectionChanged). Each time it opens,
 // the menu is refilled: Undo, Redo, a separator, Cut, Copy, Paste, a separator, Select All and
 // Find... (each enabled per state; read-only leaves out Undo, Redo, Cut, Paste and the first
@@ -810,6 +815,10 @@ protected:
     void windowChanged(Window* old) override;
     // The pointer left: a hover ends (hoverEnded from the next afterLayout).
     void hoverWithinChanged(bool inside) override;
+    // The TextEdit's own menu for the text itself; nothing for a click in the gutter (that press
+    // is gutterPressed's, whatever the menu); a target inside it (the find bar) is passed on to
+    // the ancestors. A host menu set with setContextMenu is opened as Widget's default does.
+    std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> windowPoint) override;
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }
