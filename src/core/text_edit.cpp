@@ -1616,10 +1616,11 @@ bool TextEdit::handleEvent(const Event& e) {
     const bool outer = d.eventDepth == 0;
     bool consumed = false;
     bool selectionMoved = false;
-    {
+    try {
         // The event: dispatch (the plug-ins' keyDown, textInput and pointerDown hooks run inside),
         // then the edited hooks and the selectionChanged hooks; the signals follow below.
-        // A throw ends the event here; an edited it owes stays pending for the next one (2e-1).
+        // A throw ends the event here; an edited it owes stays pending for the next one (2e-1),
+        // but a gutter press is emitted before the exception propagates (never at a later event).
         Impl::EventScope scope(d);
         if (auto* p = std::get_if<PointerEvent>(&e)) consumed = d.handlePointer(e, *p);
         else if (auto* k = std::get_if<KeyEvent>(&e)) consumed = d.handleKey(*k);
@@ -1636,6 +1637,11 @@ bool TextEdit::handleEvent(const Event& e) {
             d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
             if (!d.selectionHooks()) return true;
         }
+    } catch (...) {
+        if (outer && !token.expired())
+            if (std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt))
+                gutterPressed.emit(press->id, press->line, press->event);
+        throw;
     }
     const bool wasEdited = std::exchange(d.editedPending, false);
     const bool foldsInput = std::exchange(d.foldsInput, false);
@@ -1822,6 +1828,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     switch (p.action) {
     case PointerAction::Down: {
         endHover(true);
+        pressTookMenu = false;
         // A mouse or pen press in the gutter (not on a scrollbar over it) belongs to the gutter:
         // it never places the caret (the line numbers select their line).
         if (!touch && !self.ScrollArea::claimsPointerAt(p.pos, p.type) && gutterBox().contains(p.pos)) {
@@ -1840,7 +1847,11 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         // A mouse or pen press on the text is offered to the plug-ins first.
         if (!touch && !plugins.empty() && !self.ScrollArea::claimsPointerAt(p.pos, p.type)) {
             bool used = false;
-            if (!offerPress(p, positionAt(p.pos), used) || used) return true;
+            if (!offerPress(p, positionAt(p.pos), used)) return true;
+            if (used) {
+                pressTookMenu = p.button == 2;  // the window's context click opens nothing
+                return true;
+            }
         }
         // A press in the text drops the composition first (not one on the scrollbars).
         if (touch || (p.button == 0 && !self.ScrollArea::claimsPointerAt(p.pos, p.type))) abandonComposition();

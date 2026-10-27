@@ -100,7 +100,9 @@ std::vector<FoldRegion> indentFoldRegions(const TextDocument& doc, int tabWidth 
 // - pointerDown: a mouse or pen press (any button) on the text, with the position under it,
 //   before the composition ends or the caret is placed (not for presses on the gutter, the
 //   scrollbars or a fold box). The window has already focused the TextEdit (it focuses on press
-//   before dispatch), so a consumed press still focuses it. Also in read-only mode.
+//   before dispatch), so a consumed press still focuses it. A consumed secondary (right) press
+//   opens no context menu for that click (a peek popup may take right clicks). Also in read-only
+//   mode.
 // - edited: once at the end of each input event or public edit command that edited (the
 //   plug-ins' own edits included), before the edited signal. It may edit (the edit joins the
 //   event's undo step and edited is not called again); it should not edit after an undo or redo,

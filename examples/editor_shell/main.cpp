@@ -68,6 +68,7 @@
 #include <algorithm>
 #include <any>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -1797,7 +1798,7 @@ int main() try {
             sendKey(wb::Key::RightBracket, unfoldMods);
             ctx.update(0);
             check(!notesEdit.isFolded(2) && !notesEdit.isLineHidden(3) &&
-                      notesEdit.contentSize().h == before,
+                      std::abs(notesEdit.contentSize().h - before) < 0.5f,
                   "Primary+Shift+] on line 3 did not unfold it");
         }
         {

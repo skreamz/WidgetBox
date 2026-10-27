@@ -201,7 +201,11 @@ void TextEdit::Impl::hoverMove(const PointerEvent& p) {
 
 void TextEdit::Impl::restHover(const std::weak_ptr<int>& token) {
     // A rested hover ends when the view scrolled or the text changed under it.
-    if (hover && hoverRestedNow && (self.scrollOffset() != hover->offset || textGen != hover->textGen))
+    // So does one where the view moved (a fold, wrapping, a resize, a font change) and put
+    // another cluster, or none, under the still pointer.
+    if (hover && hoverRestedNow &&
+        (self.scrollOffset() != hover->offset || textGen != hover->textGen ||
+         (viewOwed && clusterAt(hover->point) != hover->pos)))
         endHover(false);
     if (std::exchange(hoverEndOwed, false)) {
         self.hoverEnded.emit();
@@ -226,6 +230,7 @@ void TextEdit::Impl::restHover(const std::weak_ptr<int>& token) {
 // ---- the context menu ---------------------------------------------------------------------------
 
 void TextEdit::Impl::ensureMenu() {
+    if (!editMenuOn) return;
     Window* win = self.window();
     // The host cleared its own menu: this one is installed again.
     if (menu && !self.contextMenu() && menu->window() == win) self.setContextMenu(menu);
@@ -296,9 +301,30 @@ void TextEdit::windowChanged(Window* old) {
     }
 }
 
+TextEdit& TextEdit::setEditMenu(bool on) {
+    Impl& d = *impl_;
+    if (d.editMenuOn == on) return *this;
+    d.editMenuOn = on;
+    if (on) {
+        d.ensureMenu();  // in a window now; otherwise after the first layout there
+        return *this;
+    }
+    if (!d.menu) return *this;
+    d.menuGone.disconnect();
+    d.menuFill.disconnect();
+    Menu* m = std::exchange(d.menu, nullptr);
+    if (contextMenu() == m) setContextMenu(nullptr);
+    m->remove();
+    return *this;
+}
+
+bool TextEdit::editMenu() const { return impl_->editMenuOn; }
+
 std::optional<Menu*> TextEdit::contextMenuFor(Widget& target, std::optional<Vec2> windowPoint) {
     Impl& d = *impl_;
-    if (d.menu && !contextMenu() && d.menu->window() == window()) setContextMenu(d.menu);
+    // A plug-in took this click's secondary press: no menu opens for it.
+    if (&target == this && windowPoint && std::exchange(d.pressTookMenu, false)) return nullptr;
+    if (d.editMenuOn && d.menu && !contextMenu() && d.menu->window() == window()) setContextMenu(d.menu);
     // A press in the gutter is gutterPressed's: no menu opens over a host's breakpoint menu.
     if (&target == this && windowPoint && !ScrollArea::claimsPointerAt(*windowPoint, PointerType::Mouse) &&
         d.gutterBox().contains(*windowPoint))

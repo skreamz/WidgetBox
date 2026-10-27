@@ -560,7 +560,7 @@ The TextEdit tracks every popup it opened this way until the popup closes or is 
 
 `caretRect()` is `rectAt` of the primary caret with its row affinity: the box under the drawn caret. The TextEdit never focuses these popups, so typing goes on editing. The host keeps their contents unfocusable on press and drives them by keys from a plug-in. Escape and Back go first to the topmost dismissible popup, so a dismissible completion list closes before Escape collapses carets or closes the find bar.
 
-**Hover.** A mouse or pen resting without a button over a cluster for `kHoverSeconds` (0.5 s) emits `hoverRested(position, clusterRect)` from `afterLayout()`. Past a line's end, over the gutter, the scrollbars or the padding there is no cluster, so nothing is reported, and nothing rests while an IME composition is shown. Touch never hovers. After a `hoverRested`, `hoverEnded` is emitted once when the hover ends: the pointer moves to another cluster or leaves the text box, a key, typed text or a press reaches the TextEdit, the view scrolls, the text changes, or the document is reset or replaced. Moving the pointer toward a hover card ends the hover too, so wait briefly after `hoverEnded` before closing the card, and keep it open while the pointer is over it.
+**Hover.** A mouse or pen resting without a button over a cluster for `kHoverSeconds` (0.5 s) emits `hoverRested(position, clusterRect)` from `afterLayout()`. Past a line's end, over the gutter, the scrollbars or the padding there is no cluster, so nothing is reported, and nothing rests while an IME composition is shown. Touch never hovers. After a `hoverRested`, `hoverEnded` is emitted once when the hover ends: the pointer moves to another cluster or leaves the text box, a key, typed text or a press reaches the TextEdit, the view scrolls, the text changes, the view moves another cluster under the still pointer (a fold, wrapping, a resize or a font change), or the document is reset or replaced. Moving the pointer toward a hover card ends the hover too, so wait briefly after `hoverEnded` before closing the card, and keep it open while the pointer is over it.
 
 **viewChanged** is emitted from `afterLayout()` after a layout in which positions on screen may have moved: a scroll, an edit, a fold, wrapping, a resize, a font change, and the first layout. It may fire more often than strictly needed; treat it as "check your placements".
 
@@ -569,6 +569,8 @@ The TextEdit tracks every popup it opened this way until the popup closes or is 
 - A secondary press on the text outside every non-empty selection first moves the caret there (one caret).
 - The menu opens only for the text itself. A right click in the gutter opens no menu (`gutterPressed` reports it), and one on the find bar goes to the TextEdit's parents.
 - A host that sets its own menu with `setContextMenu` gets neither the refill nor the signal. `setContextMenu(nullptr)` does not turn the menu off: the TextEdit installs its own again at the next context click, context key or layout.
+- While the own menu is on, a menu set on an ancestor (a panel-wide menu) does not open over the text. `setEditMenu(false)` turns the own menu off: the TextEdit removes it and builds none, and a context click on the text opens the host's `setContextMenu` menu or the nearest ancestor's, as over any widget (the secondary press still places the caret; the gutter still opens none). `setEditMenu(true)` builds it again.
+- A plug-in whose `pointerDown` consumes a secondary press stops that click's menu (a peek popup may take right clicks for itself). The context-menu key still opens it.
 
 ## 14. Input plug-ins and the edit API
 
@@ -596,7 +598,7 @@ edit.addPlugin(std::make_shared<Pairer>(), 10);
 |---|---|---|
 | `keyDown` | every key-down (repeats included) while focused and not composing, before the TextEdit's own keys, so Up/Down/Enter/Tab/Escape reach a completion plug-in first | yes |
 | `textInput` | typed text, an IME commit and `typeText`'s text, before insertion; true means it inserted, transformed or dropped it | no |
-| `pointerDown` | a mouse or pen press on the text (not the gutter, scrollbars or a fold box), with the position under it, before the caret moves; the window has already focused the TextEdit | yes |
+| `pointerDown` | a mouse or pen press on the text (not the gutter, scrollbars or a fold box), with the position under it, before the caret moves; the window has already focused the TextEdit; a consumed secondary press opens no context menu for that click | yes |
 | `edited` | once at the end of an input event or public edit command that edited | (no edits) |
 | `selectionChanged` | before each `selectionChanged` signal | yes |
 | `attached`, `detached` | from `addPlugin` and `removePlugin` only | |
@@ -634,7 +636,7 @@ Edits made inside an input event (from a hook, or a handler the event runs) are 
 | Diagnostics (error and warning squiggles) | `decorationLayer` + `setDecorations` (Squiggle, classes `error`, `warning`, `info`, `hint`, tooltips), gutter markers (`addGutter`, `setGutterMarker`) |
 | Hover info | `hoverRested`/`hoverEnded`, `openPopupAt` |
 | Signature help | `textInput` (`(` and `,`), `openPopupAt(..., Placement::Above)` |
-| Go-to-definition | `pointerDown` with Primary, `keyDown` (F12), `contextMenuOpening` (the TextEdit's own menu; the plan's `contextMenu().aboutToOpen`, preflight P4); `setSelection` + `revealPosition` (or the host opens another document) |
+| Go-to-definition | `pointerDown` reading `PointerEvent::mods` (Primary), `keyDown` (F12), `contextMenuOpening` (an item in the TextEdit's own menu); `setSelection` + `revealPosition` (or the host opens another document) |
 | LSP document sync | `TextDocument::changed` (`before` range and `inserted` text, `revision()`), `utf16Column`/`fromUtf16` |
 | Whole-document formatting (the server's format request) | `applyEdits` with every returned edit (one undo step) |
 | Semantic tokens from the server | a second span layer with a higher priority |

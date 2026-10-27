@@ -13,6 +13,7 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
@@ -829,4 +830,149 @@ TEST_CASE("no hover rests while composing") {
     f.ctx.update(0.3);
     f.ctx.update(1);
     CHECK(rested == 0);
+}
+
+TEST_CASE("setEditMenu(false) lets the host's and the ancestors' menus open over the text") {
+    Fixture f("alpha beta");
+    CHECK(f.te.editMenu());
+    wb::Menu* own = f.te.contextMenu();
+    REQUIRE(own != nullptr);
+    auto countMenus = [&] {
+        int n = 0;
+        for (auto& c : f.win.overlay().children())
+            if (dynamic_cast<wb::Menu*>(c.get())) ++n;
+        return n;
+    };
+    auto& panel = f.win.overlay().add<wb::Menu>();
+    panel.addAction("Panel", [] {});
+    f.col.setContextMenu(&panel);
+    // On (the default): the TextEdit's own menu shadows the ancestor's.
+    f.rightClick(cellMid(0, 2));
+    CHECK(own->isOpen());
+    CHECK_FALSE(panel.isOpen());
+    f.key(Key::Escape);
+    // Off: no own menu, kept off through layouts and context clicks.
+    CHECK(&f.te.setEditMenu(false) == &f.te);
+    CHECK_FALSE(f.te.editMenu());
+    CHECK(f.te.contextMenu() == nullptr);
+    f.te.invalidateLayout();
+    f.ctx.update(0);
+    CHECK(f.te.contextMenu() == nullptr);
+    CHECK(countMenus() == 1);  // the panel's only
+    int opening = 0;
+    f.te.onContextMenuOpening([&](wb::Menu&, TextPosition) { ++opening; });
+    f.te.setSelection(caretAt(0, 0));
+    f.rightClick(cellMid(0, 6));
+    CHECK(panel.isOpen());
+    CHECK(opening == 0);
+    CHECK(f.te.caret() == TextPosition{0, 6});  // the secondary press still places the caret
+    CHECK(f.te.contextMenu() == nullptr);
+    f.key(Key::Escape);
+    // A host menu set on the TextEdit opens, and stays when the host clears it (nothing reinstalls).
+    auto& host = f.win.overlay().add<wb::Menu>();
+    host.addAction("Mine", [] {});
+    f.te.setContextMenu(&host);
+    f.rightClick(cellMid(0, 2));
+    CHECK(host.isOpen());
+    CHECK(itemTexts(host) == std::vector<std::string>{"Mine"});
+    f.key(Key::Escape);
+    f.te.setContextMenu(nullptr);
+    f.te.invalidateLayout();
+    f.ctx.update(0);
+    CHECK(f.te.contextMenu() == nullptr);
+    // On again: built and installed by the next layout, and it opens with the editing items.
+    f.te.setEditMenu(true);
+    f.te.invalidateLayout();
+    f.ctx.update(0);
+    wb::Menu* again = f.te.contextMenu();
+    REQUIRE(again != nullptr);
+    CHECK(again != &panel);
+    CHECK(again != &host);
+    f.rightClick(cellMid(0, 2));
+    CHECK(again->isOpen());
+    CHECK_FALSE(panel.isOpen());
+    CHECK(itemTexts(*again).size() == 7);
+    CHECK(opening == 1);
+    f.key(Key::Escape);
+    // Turned off while a host menu is installed: the host's stays.
+    f.te.setContextMenu(&host);
+    f.te.setEditMenu(false);
+    CHECK(f.te.contextMenu() == &host);
+}
+
+TEST_CASE("a plug-in that consumes a secondary press stops that click's context menu") {
+    struct TakesRight : wb::TextEditPlugin {
+        bool take = true;
+        int seen = 0;
+        bool pointerDown(wb::TextEdit&, const wb::PointerEvent& e, TextPosition) override {
+            if (e.button != 2) return false;
+            ++seen;
+            return take;
+        }
+    };
+    Fixture f("alpha beta");
+    auto plug = std::make_shared<TakesRight>();
+    f.te.addPlugin(plug);
+    auto& panel = f.win.overlay().add<wb::Menu>();
+    panel.addAction("Panel", [] {});
+    f.col.setContextMenu(&panel);
+    f.rightClick(cellMid(0, 2));
+    CHECK(plug->seen == 1);
+    CHECK_FALSE(f.te.contextMenu()->isOpen());
+    CHECK_FALSE(panel.isOpen());
+    // One-shot: a press it declines opens the menu as usual.
+    plug->take = false;
+    f.rightClick(cellMid(0, 2));
+    CHECK(plug->seen == 2);
+    CHECK(f.te.contextMenu()->isOpen());
+    f.key(Key::Escape);
+    // A consumed press, then the context-menu key: the key still opens it.
+    plug->take = true;
+    f.focus();
+    f.rightClick(cellMid(0, 2));
+    CHECK_FALSE(f.te.contextMenu()->isOpen());
+    f.key(Key::Menu);
+    CHECK(f.te.contextMenu()->isOpen());
+    f.key(Key::Escape);
+    // With the own menu off it suppresses the ancestors' menu too.
+    f.te.setEditMenu(false);
+    f.rightClick(cellMid(0, 2));
+    CHECK_FALSE(panel.isOpen());
+    plug->take = false;
+    f.rightClick(cellMid(0, 2));
+    CHECK(panel.isOpen());
+}
+
+TEST_CASE("a rested hover ends when the view moves other text under the pointer") {
+    Fixture f(numberedLines(12));
+    int rested = 0, ended = 0;
+    f.te.onHoverRested([&](TextPosition, wb::Rect) { ++rested; });
+    f.te.onHoverEnded([&] { ++ended; });
+    f.te.setFoldRegions({{2, 5}, {7, 9}});  // the fold markers' column shifts the text
+    f.ctx.update(0);
+    REQUIRE(f.te.rectAt({3, 1}));
+    f.move(f.te.rectAt({3, 1})->center());
+    f.ctx.update(0.6);
+    REQUIRE(rested == 1);
+    // A fold below the pointer moves nothing under it: the hover goes on.
+    REQUIRE(f.te.fold(7));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(ended == 0);
+    // Folding the hovered line: another line is under the still pointer, ended from the layout.
+    REQUIRE(f.te.fold(2));
+    f.ctx.update(0);
+    CHECK(ended == 1);
+    f.ctx.update(1);
+    CHECK(ended == 1);
+    CHECK(rested == 1);
+    // Wrapping that moves the text under a resting pointer ends it as well.
+    Fixture g("short\n" + std::string(200, 'x') + "\nend");
+    int gEnded = 0;
+    g.te.onHoverEnded([&] { ++gEnded; });
+    g.move(cellMid(2, 1));
+    g.ctx.update(0.6);
+    g.te.setWrapMode(wb::WrapMode::Viewport);
+    g.ctx.update(0);
+    CHECK(gEnded == 1);
 }

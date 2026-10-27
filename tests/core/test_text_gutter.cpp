@@ -662,6 +662,35 @@ TEST_CASE("a throwing selectionChanged handler does not lose gutterPressed") {
     CHECK(f.te.selections() == std::vector<TextSelection>{{{1, 0}, {2, 0}}});
 }
 
+TEST_CASE("a throwing selectionChanged hook emits gutterPressed before the exception, never later") {
+    struct Throws : wb::TextEditPlugin {
+        void selectionChanged(wb::TextEdit&) override { throw std::runtime_error("hook"); }
+    };
+    Fixture f("a\nb\nc");
+    f.te.setLineNumbers(true);
+    f.ctx.update(0);
+    auto plug = std::make_shared<Throws>();
+    f.te.addPlugin(plug);
+    std::vector<std::pair<std::size_t, wb::PointerAction>> got;
+    f.te.onGutterPressed([&](std::string_view, std::size_t line, const wb::PointerEvent& e) {
+        got.emplace_back(line, e.action);
+    });
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, {kLeft + 10, rowTop(1) + 4},
+                                                  0, 0, 1, {}});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].first == 1);
+    CHECK(got[0].second == PointerAction::Down);
+    // The following events carry no stale press.
+    f.te.removePlugin(*plug);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, {kLeft + 10, rowTop(1) + 4}, 0,
+                                                  0, 1, {}});
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Right, true, false, {}});
+    f.ctx.update(0);
+    CHECK(got.size() == 1);
+}
+
 TEST_CASE("the gutter paints when the text box has no width") {
     // 40 wide: the padding (16) and the line numbers (28.8) leave the text box nothing.
     Fixture f("a\nb\nc", {40, 200});

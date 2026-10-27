@@ -917,7 +917,8 @@ struct TextEdit::Impl {
     // Ends the hover (cancelling the rest); after a rest, hoverEnded is owed to the end of the
     // event (`fromHandler`) or to the next afterLayout.
     void endHover(bool fromHandler);
-    // afterLayout: ends a rested hover the view or the text moved, and emits hoverRested when due.
+    // afterLayout: ends a rested hover the view or the text moved (a scroll, an edit, or a view
+    // change that put another cluster under the pointer), and emits hoverRested when due.
     void restHover(const std::weak_ptr<int>& token);
     void cancelHoverTimer();
 
@@ -925,8 +926,13 @@ struct TextEdit::Impl {
     // connections.
     Menu* menu = nullptr;
     ScopedConnection menuGone, menuFill;
+    // setEditMenu: whether the own menu is built and installed.
+    bool editMenuOn = true;
+    // A plug-in consumed the current click's secondary press: its context menu opens nothing
+    // (read once by contextMenuFor; cleared by the next press).
+    bool pressTookMenu = false;
     // Builds the menu in the window's overlay when there is none, installing it as the context
-    // menu unless the host set another. No-op outside a window.
+    // menu unless the host set another. No-op outside a window and while the own menu is off.
     void ensureMenu();
     // aboutToOpen: refills the menu and emits contextMenuOpening (only while it is the TextEdit's
     // context menu, and only for the TextEdit itself as the target; otherwise it is left empty).

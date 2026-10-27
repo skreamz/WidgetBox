@@ -453,7 +453,8 @@ private:
 // shown. After a hoverRested, hoverEnded is emitted once,
 // from the handler or the layout that ends the hover: the pointer moves to another cluster or
 // leaves the text box, a key, typed text or a button press reaches the TextEdit, the view
-// scrolls, the text changes, or the document is reset or replaced. Touch never hovers.
+// scrolls, the text changes, the view moves another cluster under the still pointer (a fold,
+// wrapping, a resize, a font change), or the document is reset or replaced. Touch never hovers.
 //
 // viewChanged is emitted from afterLayout() after a layout in which the text's positions on
 // screen may have moved: a scroll, an edit, a fold, wrapping, a resize or a font change (and
@@ -463,11 +464,15 @@ private:
 // its first layout there, or by the first secondary press or context-menu key; moved along with
 // the TextEdit to another window; removed with it) and installs it with Widget::setContextMenu
 // unless the host has set another menu (after setContextMenu(nullptr) it is installed again by
-// the next context click or key, or the TextEdit's next layout). It opens only
+// the next context click or key, or the TextEdit's next layout). While it is on, a menu set on an
+// ancestor does not open over the text; setEditMenu(false) turns the own menu off, and then the
+// host's or the ancestors' menus open there as over any widget. It opens only
 // for the text itself: a context click in the gutter opens no menu at all (gutterPressed reports
 // it, so a host can open its own there), and one on the find bar is passed to the ancestors (see
-// contextMenuFor). A mouse or pen secondary press on the text outside every
-// non-empty selection first puts one caret there (as input: selectionChanged). Each time it opens,
+// contextMenuFor). A context click whose secondary press a plug-in's pointerDown consumed opens
+// no menu (that click only; the context-menu key still opens it). A mouse or pen secondary press
+// on the text outside every non-empty selection first puts one caret there (as input:
+// selectionChanged). Each time it opens,
 // the menu is refilled: Undo, Redo, a separator, Cut, Copy, Paste, a separator, Select All and
 // Find... (each enabled per state; read-only leaves out Undo, Redo, Cut, Paste and the first
 // separator), then contextMenuOpening(menu, primary caret) lets the host add items (2f's "Go to
@@ -734,6 +739,12 @@ public:
     Popup* openPopupAt(Popup& popup, TextPosition at, Placement placement = Placement::Below);
     // Closes every tracked popup (their closed handlers run; they may remove this TextEdit).
     void closePopups();
+    // Whether the TextEdit keeps its own editing context menu (see "Context menu"; default on).
+    // Off: it removes the Menu it built (uninstalling it when installed), builds none, and context
+    // clicks and keys go to the menu the host sets with setContextMenu or to the ancestors' menus,
+    // as for any widget. A secondary press on the text still places the caret. Returns TextEdit&.
+    TextEdit& setEditMenu(bool on);
+    bool editMenu() const;
 
     // ---- input plug-ins and the edit API (see "Input plug-ins" above) ----
     // Adds a plug-in at `priority` (higher first; ties in the order added) and runs its attached

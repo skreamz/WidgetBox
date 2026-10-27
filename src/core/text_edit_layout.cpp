@@ -1460,8 +1460,8 @@ void TextEdit::Impl::paint(Painter& p) {
     std::vector<Rect> decoRects;
     if (first < last && anyDecorations())
         collectDecorations(rows.lineAtRow(first).first, rows.lineAtRow(last - 1).first, decos);
-    // Every row's backgrounds first: the current line, the span backgrounds, the find matches,
-    // then the selections.
+    // Every row's backgrounds first: the current line, the Highlight decorations, the span
+    // backgrounds, the find matches, then the selections.
     for (std::size_t row = first; row < last; ++row) {
         const auto [line, sub] = rows.lineAtRow(row);
         LineLayout& L = shown(line);
