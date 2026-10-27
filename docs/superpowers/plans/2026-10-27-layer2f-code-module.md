@@ -458,3 +458,14 @@ Controller rulings on the planner's open decisions (2026-10-27), binding on 2f-1
 - F3: the child-process interface (`wb::ProcessLauncher`/`wb::ChildProcess`, `process.hpp`) lives in core like `FileSystem`, implemented by `widgetbox::sdl3`. Accepted.
 - F4 (changed): the code module works out of the box with a monospace font. `widgetbox::code` embeds one permissively licensed monospace face (the way core embeds Inter under third_party/inter), with its licence file next to it under third_party/ and in the install. Prefer DejaVu Sans Mono (Bitstream Vera/DejaVu licence) copied from the system's fonts if present, else JetBrains Mono Regular (SIL OFL 1.1). The built-in themes give `TextEdit.code` that family by default; a host's theme rule still overrides it. Core does not grow.
 - F5: the eleven `syntax-*` tokens and `TextSpan.<class>` rules live in core's built-in themes (light and dark), so every theme styles code consistently; the span-storage rework is done in core as 2f-1 Task 1. Accepted.
+
+Preflight rulings P1-P21 (`.superpowers/sdd/2026-10-27-layer2f-code-module/preflight.md`, accepted as written on 2026-10-27; each binds the tasks it names). Plan-breaking ones resolved:
+
+- P1 (F4): JetBrains Mono 2.304 (SIL OFL 1.1) is vendored under third_party/ with its licence (Task 2); widgetbox::code links widgetbox::text when it is built, text gains `FontSystem::hasFamily`, and CodeEditor registers the face automatically (Task 7); core does not change.
+- P2: a snippet session maps its own stop ranges through document changes (not Box decorations) (Task 9).
+- P3: the parseSnippet test's stop 3 is [20,21).
+- P4: a Lua long-bracket level is stored exactly (no clamp).
+- P9: span pools use an explicit growth policy and compaction that releases capacity, so the per-line budget is deterministic (Task 1).
+- P10: CodeEditor never caches a service's features() or trigger strings (LspClient reports none until its server runs).
+- P12: the shell smoke's typed string accounts for quote pairing.
+- Others: P5 frame stacks for Python 3.12 f-strings and C# 11 raw/interpolated nesting; P6 Lua short strings don't continue across lines; P7 C++/C# lexer gaps (#if 0/#else, raw prefixes, UDLs, @identifiers); P8 golden whitespace and token precedence; P11 late completion ranges revision-checked; P13 WIDGETBOX_CODE=OFF compiled in CI; P14 consumer-install check against the right build; P15 Task 11 budget assertions that measure; P16 Files lists; P17 Review Focus tests; P18 setters and setDocument timing; P19 Highlighter vs the toy (sync paste, visible-first, sizes); P20 no wall-clock wait in the smoke; P21 electric dedent only on whole keywords.
