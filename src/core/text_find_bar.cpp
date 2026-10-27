@@ -323,9 +323,10 @@ bool TextEdit::Impl::searchDone() {
 }
 
 void TextEdit::Impl::armSearch() {
-    if (find.searchTimer != TimerId::Invalid || (find.pending.empty() && find.changes.empty()) ||
-        find.matches.size() >= kMaxMatches)
-        return;
+    if (find.searchTimer != TimerId::Invalid) return;
+    // Queued changes may free room under kMaxMatches and add lines to search: the slice applies
+    // them and decides.
+    if (find.changes.empty() && (find.pending.empty() || find.matches.size() >= kMaxMatches)) return;
     Context* c = self.context();
     if (!c) return;
     // Cancelled with the find state and in the destructor, so the editor is alive when it fires.
@@ -409,7 +410,9 @@ SearchResult TextEdit::Impl::searchLines(TextPosition from, std::size_t end, std
     }
     // Where the last slice stopped: findAll continues its own state there.
     const SearchState* state = find.resumeState && find.resumeAt == from ? find.resumeState.get() : nullptr;
-    SearchResult r = findAll(*doc, find.pattern, from.line, end - 1, cap, budget, from.column, state);
+    SearchResult r = findAll(*doc, find.pattern,
+                             {.firstLine = from.line, .lastLine = end - 1, .firstColumn = from.column, .limit = cap,
+                              .budget = budget, .resume = state});
     stats.searchSteps += r.steps;
     const TextPosition to = r.complete ? TextPosition{end, 0} : TextPosition{r.nextLine, r.nextColumn};
     // Every match found starts before `to`: none was cut short.
@@ -419,8 +422,12 @@ SearchResult TextEdit::Impl::searchLines(TextPosition from, std::size_t end, std
     find.matches.insert(lo, r.matches.begin(), r.matches.end());
     markSearched(from, to);
     stats.linesSearched += to.line - from.line;
-    find.resumeState = r.state;
-    find.resumeAt = to;
+    // Kept until another search stops inside a line: a search elsewhere (the visible lines, Next)
+    // leaves a long line's state alone.
+    if (r.state) {
+        find.resumeState = r.state;
+        find.resumeAt = to;
+    }
     return r;
 }
 
@@ -474,7 +481,7 @@ void TextEdit::Impl::flushFind() {
     struct Group {
         std::size_t bs, be;
         long long delta;
-        std::size_t to = 0;  // where it starts after the changes
+        std::size_t to = 0, toEnd = 0;  // the lines [to, toEnd) it is after the changes
     };
     std::vector<Group> groups;
     groups.reserve(find.changes.size());
@@ -491,6 +498,7 @@ void TextEdit::Impl::flushFind() {
     long long shift = 0;
     for (Group& g : groups) {
         g.to = static_cast<std::size_t>(static_cast<long long>(g.bs) + shift);
+        g.toEnd = static_cast<std::size_t>(static_cast<long long>(g.to + (g.be - g.bs)) + g.delta) + 1;
         shift += g.delta;
     }
     // A line's place after the changes, walking the groups forward with lines that only grow:
@@ -535,8 +543,7 @@ void TextEdit::Impl::flushFind() {
         if (const auto l = mapLast(piece.last - 1)) {
             last = *l + 1;
         } else {
-            const Group& g = groups[mapLast.i];
-            last = static_cast<std::size_t>(static_cast<long long>(g.to + (g.be - g.bs)) + g.delta) + 1;
+            last = groups[mapLast.i].toEnd;
         }
         moved.push_back({start, last});
     }
@@ -544,20 +551,27 @@ void TextEdit::Impl::flushFind() {
     std::vector<Find::Pending> added;
     added.reserve(groups.size());
     for (const Group& g : groups)
-        added.push_back({{g.to, 0}, static_cast<std::size_t>(static_cast<long long>(g.to + (g.be - g.bs)) + g.delta) + 1});
+        added.push_back({{g.to, 0}, g.toEnd});
     std::vector<Find::Pending> all;
     all.reserve(moved.size() + added.size());
     std::merge(moved.begin(), moved.end(), added.begin(), added.end(), std::back_inserter(all),
                [](const Find::Pending& a, const Find::Pending& b) { return a.start < b.start; });
+    // The search's state stays good while its line is untouched: it follows the line.
+    if (find.resumeState) {
+        Mapper mapResume{groups};
+        if (const auto l = mapResume(find.resumeAt.line)) find.resumeAt.line = *l;
+        else find.resumeState.reset();
+    }
+    // Merged in order, except into the piece the state continues (a search reaches a state only
+    // at its first line).
     find.pending.clear();
     for (const Find::Pending& piece : all) {
-        if (!find.pending.empty() && piece.start <= TextPosition{find.pending.back().last, 0})
+        const bool resumes = find.resumeState && piece.start == find.resumeAt;
+        if (!resumes && !find.pending.empty() && piece.start <= TextPosition{find.pending.back().last, 0})
             find.pending.back().last = std::max(find.pending.back().last, piece.last);
         else
             find.pending.push_back(piece);
     }
-    // The search's own state was for the document before the changes.
-    find.resumeState.reset();
 }
 
 std::optional<std::size_t> TextEdit::Impl::currentMatch() {
@@ -598,7 +612,11 @@ bool TextEdit::Impl::findStep(bool forward) {
     if (linePending(line)) searchLines(pendingFrom(line), line + 1, kStepBudget);
     std::vector<TextRange> local;
     const bool listed = !linePending(line);
-    if (!listed) local = findAll(*doc, p, line, line, std::numeric_limits<std::size_t>::max(), kStepBudget).matches;
+    if (!listed) {
+        local = findAll(*doc, p,
+                        {.firstLine = line, .lastLine = line, .limit = std::numeric_limits<std::size_t>::max()})
+                    .matches;
+    }
     const std::vector<TextRange>& around = listed ? ms : local;
     // Where to search from, consistent with findAll: past the selected match, and from inside a
     // match (a caret in a word under \w+) to its end (forward) or start (backward).
@@ -613,7 +631,8 @@ bool TextEdit::Impl::findStep(bool forward) {
     // The list's candidate, wrapping.
     auto candidate = [&]() -> std::optional<std::size_t> {
         if (ms.empty()) return std::nullopt;
-        const auto at = static_cast<std::size_t>(std::lower_bound(ms.begin(), ms.end(), from, startBefore) - ms.begin());
+        const auto at =
+            static_cast<std::size_t>(std::lower_bound(ms.begin(), ms.end(), from, startBefore) - ms.begin());
         if (forward) return at < ms.size() ? at : 0;
         return at > 0 ? at - 1 : ms.size() - 1;
     };
@@ -668,8 +687,7 @@ std::size_t TextEdit::Impl::replaceAll(std::string_view replacement) {
     const SearchPattern& p = find.pattern;
     if (!p.valid() || p.empty()) return 0;
     // No match limit; the step budget still applies.
-    const SearchResult all = findAll(*doc, p, 0, std::numeric_limits<std::size_t>::max(),
-                                     std::numeric_limits<std::size_t>::max(), kStepBudget);
+    const SearchResult all = findAll(*doc, p, {.limit = std::numeric_limits<std::size_t>::max()});
     stats.linesSearched += all.nextLine;
     std::vector<TextReplace> edits;
     edits.reserve(all.matches.size());

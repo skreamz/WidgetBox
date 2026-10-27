@@ -1,6 +1,7 @@
 #include "widgetbox/text_document.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <exception>
 #include <stdexcept>
 
@@ -70,7 +71,14 @@ bool TextDocument::Impl::change(TextDocument& self, const std::shared_ptr<bool>&
     return *token;
 }
 
-TextDocument::TextDocument() : impl_(std::make_unique<Impl>()) {}
+namespace {
+// Documents may be built on any thread: the ids come from one atomic counter.
+std::atomic<std::uint64_t> gNextDocumentId{1};
+}  // namespace
+
+TextDocument::TextDocument() : impl_(std::make_unique<Impl>()) {
+    impl_->id = gNextDocumentId.fetch_add(1, std::memory_order_relaxed);
+}
 
 TextDocument::TextDocument(std::string_view text) : TextDocument() { impl_->setText(text); }
 
@@ -277,6 +285,8 @@ TextRange TextDocument::replace(TextRange r, std::string_view text, EditMerge me
 }
 
 std::uint64_t TextDocument::revision() const { return impl_->revision; }
+
+std::uint64_t TextDocument::id() const { return impl_->id; }
 
 void TextDocument::compact() {
     impl_->checkNotEmitting("TextDocument compacted from its own change signal");

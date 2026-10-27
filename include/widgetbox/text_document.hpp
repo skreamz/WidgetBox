@@ -215,6 +215,9 @@ public:
 
     // Incremented by every change (each TextChange carries its value) and by setText.
     std::uint64_t revision() const;
+    // Unique in the process and never reused (non-zero), so data saved for one document (a
+    // SearchState) is never taken for another one built later at the same address.
+    std::uint64_t id() const;
 
     // Rewrites the whole text into a single piece (never called implicitly; hosts may call it
     // after a load-and-edit burst). Emits nothing and keeps the revision. Throws

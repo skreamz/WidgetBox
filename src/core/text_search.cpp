@@ -169,12 +169,25 @@ struct SearchPattern::Resume {
 
 class SearchState {
 public:
-    const TextDocument* doc = nullptr;
-    std::uint64_t revision = 0;
+    std::uint64_t docId = 0, revision = 0;
     std::shared_ptr<const SearchPattern::Compiled> compiled;
     std::size_t line = 0, column = 0;
+    // The line's text when the state was made, to recognise it after edits elsewhere.
+    std::size_t lineLength = 0;
+    std::uint64_t lineHash = 0;
     SearchPattern::Resume resume;
 };
+
+namespace {
+std::uint64_t hashLine(std::string_view s) {
+    std::uint64_t h = 0xcbf29ce484222325ull;  // FNV-1a
+    for (const char c : s) {
+        h ^= static_cast<unsigned char>(c);
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
+}  // namespace
 
 struct SearchPattern::Scratch {
     struct List {
@@ -968,10 +981,11 @@ std::string SearchPattern::expand(std::string_view replacement, std::string_view
     return out;
 }
 
-SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_t firstLine, std::size_t lastLine,
-                     std::size_t limit, std::uint64_t budget, std::size_t firstColumn, const SearchState* resume) {
+SearchResult findAll(const TextDocument& doc, const SearchPattern& p, const FindAllOptions& o) {
     SearchResult result;
-    const std::size_t last = std::min(lastLine, doc.lineCount() - 1);
+    const std::size_t firstLine = o.firstLine, firstColumn = o.firstColumn, limit = o.limit;
+    const std::uint64_t budget = o.budget;
+    const std::size_t last = std::min(o.lastLine, doc.lineCount() - 1);
     result.nextLine = std::max(firstLine, last + 1);
     if (!p.valid() || p.empty()) return result;
     SearchPattern::Scratch scratch;
@@ -979,11 +993,11 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_
     std::uint64_t& steps = result.steps;
     LineMatch m;
     SearchPattern::Resume rs;
-    if (resume && resume->doc == &doc && resume->revision == doc.revision() && resume->compiled == p.compiled_ &&
-        resume->line == firstLine && resume->column == firstColumn) {
-        rs = resume->resume;
-        rs.active = true;
-    }
+    // A state for this document, pattern and position: used as is while nothing changed, or after
+    // edits elsewhere when its line's text is the same (checked below, once the line is read).
+    const SearchState* state = o.resume;
+    if (state && (state->docId != doc.id() || state->compiled != p.compiled_ || state->column != firstColumn))
+        state = nullptr;
     for (std::size_t line = firstLine; line <= last; ++line) {
         // A line visited is a step (short and empty lines too); between lines the budget stops.
         ++steps;
@@ -995,20 +1009,29 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_
         }
         doc.lineText(line, text);
         std::size_t from = line == firstLine ? firstColumn : 0;
+        if (line == firstLine && state) {
+            const bool same = state->revision == doc.revision() && state->line == firstLine;
+            if (same || (state->lineLength == text.size() && state->lineHash == hashLine(text))) {
+                rs = state->resume;
+                rs.active = true;
+            }
+        }
         while (true) {
             const auto r = p.scan(text, from, steps, budget, scratch, m, &rs);
             if (r == SearchPattern::Scan::OutOfSteps) {
                 result.complete = false;
                 result.nextLine = line;
                 result.nextColumn = rs.earliest;
-                auto state = std::make_shared<SearchState>();
-                state->doc = &doc;
-                state->revision = doc.revision();
-                state->compiled = p.compiled_;
-                state->line = line;
-                state->column = rs.earliest;
-                state->resume = std::move(rs);
-                result.state = std::move(state);
+                auto saved = std::make_shared<SearchState>();
+                saved->docId = doc.id();
+                saved->revision = doc.revision();
+                saved->compiled = p.compiled_;
+                saved->line = line;
+                saved->column = rs.earliest;
+                saved->lineLength = text.size();
+                saved->lineHash = hashLine(text);
+                saved->resume = std::move(rs);
+                result.state = std::move(saved);
                 return result;
             }
             if (r == SearchPattern::Scan::NotFound) break;

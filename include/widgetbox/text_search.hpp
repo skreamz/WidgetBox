@@ -60,19 +60,37 @@ inline constexpr std::uint64_t kStepBudget = 20000000;
 
 class SearchPattern;
 
-// Every match of `p` on lines firstLine..lastLine (clamped to the document), line by line in
-// order, without overlaps, firstLine from byte firstColumn (the text before it is still seen by
-// `^` and `\b`). Stops with `complete` false once `limit` matches are found and another one
-// exists, or once `budget` steps are spent: each line visited costs a step, besides the search's
-// own (a caller may search in slices with a smaller budget, continuing from the result's
-// position). `resume`, a previous result's state for {firstLine, firstColumn} of the same pattern
-// and the same, unchanged document, continues that search exactly; any other state is ignored.
-// Every call makes progress: it searches at least one position before stopping at the budget.
-// An invalid or empty pattern finds nothing.
-SearchResult findAll(const TextDocument& doc, const SearchPattern& p, std::size_t firstLine = 0,
-                     std::size_t lastLine = SIZE_MAX, std::size_t limit = kMaxMatches,
-                     std::uint64_t budget = kStepBudget, std::size_t firstColumn = 0,
-                     const SearchState* resume = nullptr);
+// What findAll searches and how far it goes.
+struct FindAllOptions {
+    // Lines firstLine..lastLine (clamped to the document), firstLine from byte firstColumn (the
+    // text before it is still seen by `^` and `\b`).
+    std::size_t firstLine = 0, lastLine = SIZE_MAX, firstColumn = 0;
+    // Stop once this many matches are found and another one exists.
+    std::size_t limit = kMaxMatches;
+    // Stop once this many steps are spent: each line visited costs a step, besides the search's
+    // own.
+    std::uint64_t budget = kStepBudget;
+    // A previous result's state, to continue that search exactly (see below); null: none.
+    const SearchState* resume = nullptr;
+};
+
+// Every match of `p` in the lines `o` names, line by line in order, without overlaps. Stops with
+// `complete` false at o.limit matches or at o.budget steps; a caller may search in slices with a
+// smaller budget, each continuing from the previous result's {nextLine, nextColumn} with its
+// `state` as o.resume.
+//
+// Progress inside a line needs the state: a search continued from nextColumn alone starts again
+// at the earliest place a match could still begin, which may not advance at all (`[ab]+c` over a
+// long run of a's keeps column 0 until the run ends), so a chain of small budgets without the
+// state can stall. With the state every call searches at least one more position.
+//
+// A state is used only for the same document (TextDocument::id), the same compiled pattern and
+// firstColumn equal to the result's nextColumn, and only while the line it was made for is
+// unchanged: at the same line of the same revision, or, after edits elsewhere, at firstLine when
+// that line's text is still the same (the caller follows the line as lines are added or removed
+// above it). Any other state is ignored (the search starts at firstColumn). An invalid or empty
+// pattern finds nothing.
+SearchResult findAll(const TextDocument& doc, const SearchPattern& p, const FindAllOptions& o = {});
 
 // Forward: the first match starting at or after `from`. Backward: the last match starting before
 // `from` (within a line, matches are taken without overlaps from its start). With wrapAround the
@@ -137,8 +155,7 @@ public:
 
 private:
     friend class SearchState;
-    friend SearchResult findAll(const TextDocument&, const SearchPattern&, std::size_t, std::size_t,
-                                std::size_t, std::uint64_t, std::size_t, const SearchState*);
+    friend SearchResult findAll(const TextDocument&, const SearchPattern&, const FindAllOptions&);
     friend std::optional<TextRange> findNext(const TextDocument&, const SearchPattern&, TextPosition,
                                              bool, bool, std::uint64_t);
     struct Scratch;

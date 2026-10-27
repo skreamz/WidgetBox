@@ -349,7 +349,7 @@ TEST_CASE("findAll walks lines in order and stops at the limit or the budget") {
     TextDocument doc(text);
     const SearchPattern p("ab", {});
 
-    const auto limited = wb::findAll(doc, p, 0, SIZE_MAX, 100);
+    const auto limited = wb::findAll(doc, p, {.limit = 100});
     CHECK(limited.matches.size() == 100);
     CHECK_FALSE(limited.complete);
     CHECK(limited.matches[0] == TextRange{{0, 0}, {0, 2}});
@@ -360,7 +360,7 @@ TEST_CASE("findAll walks lines in order and stops at the limit or the budget") {
     CHECK(all.matches.size() == 20000);
     CHECK_FALSE(all.complete);
 
-    const auto range = wb::findAll(doc, SearchPattern("b", regexOptions()), 5, 6);
+    const auto range = wb::findAll(doc, SearchPattern("b", regexOptions()), {.firstLine = 5, .lastLine = 6});
     CHECK(range.complete);
     REQUIRE(range.matches.size() == 6);
     CHECK(range.matches.front() == TextRange{{5, 1}, {5, 2}});
@@ -368,17 +368,18 @@ TEST_CASE("findAll walks lines in order and stops at the limit or the budget") {
 
     // Exactly `limit` matches is complete.
     TextDocument small("ab ab");
-    CHECK(wb::findAll(small, p, 0, SIZE_MAX, 2).complete);
+    CHECK(wb::findAll(small, p, {.limit = 2}).complete);
 
     // A search past its step budget stops incomplete. Literal search counts a step per byte.
     const std::string row(1000, 'a');
     std::string as;
     for (int i = 0; i < 210; ++i) as += row + "\n";
     TextDocument heavy(as);
-    const auto budget = wb::findAll(heavy, SearchPattern("ab", {}), 0, SIZE_MAX, SIZE_MAX, 200000);
+    const auto budget = wb::findAll(heavy, SearchPattern("ab", {}), {.limit = SIZE_MAX, .budget = 200000});
     CHECK(budget.matches.empty());
     CHECK_FALSE(budget.complete);
-    const auto under = wb::findAll(heavy, SearchPattern("ab", {}), 0, 180, SIZE_MAX, 200000);
+    const auto under =
+        wb::findAll(heavy, SearchPattern("ab", {}), {.lastLine = 180, .limit = SIZE_MAX, .budget = 200000});
     CHECK(under.matches.empty());
     CHECK(under.complete);
 }
@@ -390,16 +391,16 @@ TEST_CASE("findAll reports the first line it did not finish and the steps it too
     for (int i = 0; i < 20; ++i) text += row + "b\n";
     TextDocument doc(text);
     const SearchPattern p("ab", {});
-    const auto all = wb::findAll(doc, p, 2, 5);
+    const auto all = wb::findAll(doc, p, {.firstLine = 2, .lastLine = 5});
     CHECK(all.complete);
     CHECK(all.matches.size() == 4);
     CHECK(all.nextLine == 6);
     CHECK(all.steps >= 4 * 999);
     CHECK(all.steps <= 4 * 1001);
     // Clamped to the document: the end is the line count.
-    CHECK(wb::findAll(doc, p, 18).nextLine == doc.lineCount());
+    CHECK(wb::findAll(doc, p, {.firstLine = 18}).nextLine == doc.lineCount());
     // Out of steps inside line 3 (lines 0-2 finished): their matches, and line 3 is next.
-    const auto part = wb::findAll(doc, p, 0, SIZE_MAX, SIZE_MAX, 3500);
+    const auto part = wb::findAll(doc, p, {.limit = SIZE_MAX, .budget = 3500});
     CHECK_FALSE(part.complete);
     CHECK(part.matches.size() == 3);
     CHECK(part.nextLine == 3);
@@ -407,12 +408,12 @@ TEST_CASE("findAll reports the first line it did not finish and the steps it too
     CHECK(part.nextColumn < 1000);
     CHECK(part.steps >= 3500);
     // At the limit: the line holding the next match is the one not finished, from that match.
-    const auto limited = wb::findAll(doc, p, 0, SIZE_MAX, 2);
+    const auto limited = wb::findAll(doc, p, {.limit = 2});
     CHECK_FALSE(limited.complete);
     CHECK(limited.nextLine == 2);
     CHECK(limited.nextColumn == 998);
     // An empty pattern searches nothing and is complete.
-    const auto none = wb::findAll(doc, SearchPattern(), 3, 4);
+    const auto none = wb::findAll(doc, SearchPattern(), {.firstLine = 3, .lastLine = 4});
     CHECK(none.complete);
     CHECK(none.nextLine == 5);
 }
@@ -426,7 +427,9 @@ std::vector<TextRange> chained(const TextDocument& doc, const SearchPattern& p, 
     std::shared_ptr<const wb::SearchState> state;
     for (int i = 0; i < 1000000; ++i) {
         if (calls) ++*calls;
-        const auto r = wb::findAll(doc, p, line, SIZE_MAX, limit, budget, column, state.get());
+        const auto r = wb::findAll(doc, p,
+                                   {.firstLine = line, .firstColumn = column, .limit = limit, .budget = budget,
+                                    .resume = state.get()});
         out.insert(out.end(), r.matches.begin(), r.matches.end());
         if (r.complete) return out;
         REQUIRE(TextPosition{r.nextLine, r.nextColumn} >= TextPosition{line, column});
@@ -455,7 +458,7 @@ TEST_CASE("findAll continues inside a line from where it stopped") {
             for (const bool regex : {false, true}) {
                 const SearchPattern p(pat, {.wholeWord = round % 3 == 0, .regex = regex});
                 if (!p.valid()) continue;
-                const auto all = wb::findAll(doc, p, 0, SIZE_MAX, SIZE_MAX, UINT64_MAX).matches;
+                const auto all = wb::findAll(doc, p, {.limit = SIZE_MAX, .budget = UINT64_MAX}).matches;
                 for (const std::uint64_t budget : {1u, 9u, 120u}) {
                     int calls = 0;
                     CHECK_MESSAGE(chained(doc, p, budget, SIZE_MAX, &calls) == all, pat, " budget ", budget);
@@ -465,10 +468,12 @@ TEST_CASE("findAll continues inside a line from where it stopped") {
                 CHECK(chained(doc, p, UINT64_MAX, 3) == all);
                 // Without the state, from nextColumn: nothing lost or found twice.
                 for (const std::uint64_t budget : {9u, 120u}) {
-                    const auto head = wb::findAll(doc, p, 0, SIZE_MAX, SIZE_MAX, budget);
+                    const auto head = wb::findAll(doc, p, {.limit = SIZE_MAX, .budget = budget});
                     if (head.complete) continue;
                     auto both = head.matches;
-                    const auto tail = wb::findAll(doc, p, head.nextLine, SIZE_MAX, SIZE_MAX, UINT64_MAX, head.nextColumn);
+                    const auto tail = wb::findAll(doc, p,
+                                                  {.firstLine = head.nextLine, .firstColumn = head.nextColumn,
+                                                   .limit = SIZE_MAX, .budget = UINT64_MAX});
                     both.insert(both.end(), tail.matches.begin(), tail.matches.end());
                     CHECK_MESSAGE(both == all, pat, " restart ", budget);
                 }
@@ -490,17 +495,17 @@ TEST_CASE("every line and every byte read costs a step") {
     std::string text;
     for (int i = 0; i < 10000; ++i) text += "abc\n";
     TextDocument doc(text);
-    const auto r = wb::findAll(doc, SearchPattern("abcd", {}), 0, SIZE_MAX, SIZE_MAX, 4000);
+    const auto r = wb::findAll(doc, SearchPattern("abcd", {}), {.limit = SIZE_MAX, .budget = 4000});
     CHECK_FALSE(r.complete);
     CHECK(r.nextLine <= 1000);
     CHECK(r.nextLine >= 500);
     TextDocument empty(std::string(10000, '\n'));
-    const auto e = wb::findAll(empty, SearchPattern("x", {}), 0, SIZE_MAX, SIZE_MAX, 4000);
+    const auto e = wb::findAll(empty, SearchPattern("x", {}), {.limit = SIZE_MAX, .budget = 4000});
     CHECK_FALSE(e.complete);
     CHECK(e.nextLine <= 4000);
     // A regex skipping bytes that cannot start a match counts them.
     TextDocument wide(std::string(100000, 'q'));
-    const auto w = wb::findAll(wide, SearchPattern("z+", regexOptions()), 0, SIZE_MAX, SIZE_MAX, 1000);
+    const auto w = wb::findAll(wide, SearchPattern("z+", regexOptions()), {.limit = SIZE_MAX, .budget = 1000});
     CHECK_FALSE(w.complete);
     CHECK(w.nextColumn <= 1001);
 }
@@ -519,7 +524,7 @@ TEST_CASE("zero-width work counts against the step budget") {
         CHECK(steps >= 100 * 1000);
         CHECK(steps <= 101 * SearchPattern::kMaxProgram);
 
-        const auto all = wb::findAll(doc, p, 0, SIZE_MAX, wb::kMaxMatches, 1000000);
+        const auto all = wb::findAll(doc, p, {.limit = wb::kMaxMatches, .budget = 1000000});
         CHECK(all.matches.empty());
         CHECK_FALSE(all.complete);
         CHECK_FALSE(wb::findNext(doc, p, {0, 0}, true, true, 1000000));
@@ -528,8 +533,8 @@ TEST_CASE("zero-width work counts against the step budget") {
     // A thread-heavy regex stops at the budget as well, and a large enough budget completes.
     const SearchPattern heavy("(?:a?){30}a{30}b", regexOptions());
     TextDocument rows("aaaaaaaaaa\naaaaaaaaaa\naaaaaaaaaa");
-    CHECK_FALSE(wb::findAll(rows, heavy, 0, SIZE_MAX, wb::kMaxMatches, 500).complete);
-    CHECK(wb::findAll(rows, heavy, 0, SIZE_MAX, wb::kMaxMatches, 1000000).complete);
+    CHECK_FALSE(wb::findAll(rows, heavy, {.limit = wb::kMaxMatches, .budget = 500}).complete);
+    CHECK(wb::findAll(rows, heavy, {.limit = wb::kMaxMatches, .budget = 1000000}).complete);
     // findNext finds within a sufficient budget.
     TextDocument ab("xx\nab");
     CHECK(wb::findNext(ab, SearchPattern("a.", regexOptions()), {0, 0}, true, true, 1000) ==
@@ -562,4 +567,60 @@ TEST_CASE("findNext wraps around in both directions") {
     CHECK(findNext(one, SearchPattern("ab", {}), {0, 3}) == TextRange{{0, 2}, {0, 4}});
     CHECK(findNext(one, SearchPattern("ab", {}), {0, 2}, false) == TextRange{{0, 2}, {0, 4}});
     CHECK_FALSE(findNext(one, SearchPattern("zz", {}), {0, 2}));
+}
+
+TEST_CASE("documents have unique ids and a state is refused by another document at the same address") {
+    TextDocument a("x"), b("x");
+    CHECK(a.id() != 0);
+    CHECK(a.id() != b.id());
+    const SearchPattern p("[ab]+c", regexOptions());
+    alignas(TextDocument) unsigned char storage[sizeof(TextDocument)];
+    auto* first = new (storage) TextDocument(std::string(5000, 'a') + "c");
+    const auto r = wb::findAll(*first, p, {.limit = SIZE_MAX, .budget = 100});
+    REQUIRE_FALSE(r.complete);
+    REQUIRE(r.state);
+    const std::uint64_t firstId = first->id();
+    first->~TextDocument();
+    // A new document in the same storage, its revision starting over: the old state does not apply.
+    auto* second = new (storage) TextDocument("x" + std::string(4999, 'a') + "c");
+    CHECK(static_cast<void*>(second) == static_cast<void*>(first));
+    CHECK(second->id() != firstId);
+    const auto resumed = wb::findAll(*second, p,
+                                     {.firstLine = r.nextLine, .firstColumn = r.nextColumn, .limit = SIZE_MAX,
+                                      .budget = UINT64_MAX, .resume = r.state.get()});
+    CHECK(resumed.matches == std::vector<TextRange>{{{0, 1}, {0, 5001}}});
+    second->~TextDocument();
+}
+
+TEST_CASE("a state survives edits on other lines and is refused after an edit on its own line") {
+    const SearchPattern p("[ab]+c", regexOptions());
+    TextDocument doc("top\n" + std::string(100000, 'a') + "c");
+    auto r = wb::findAll(doc, p, {.firstLine = 1, .limit = SIZE_MAX, .budget = 1000});
+    REQUIRE_FALSE(r.complete);
+    REQUIRE(r.nextColumn == 0);  // a run of a's: only the state makes progress
+    // Lines added above it: the caller follows the line, and the state still continues it.
+    doc.replace({{0, 0}, {0, 0}}, "new\n");
+    std::size_t line = 2, calls = 0;
+    std::shared_ptr<const wb::SearchState> state = r.state;
+    std::vector<TextRange> found;
+    while (true) {
+        ++calls;
+        r = wb::findAll(doc, p, {.firstLine = line, .firstColumn = 0, .limit = SIZE_MAX, .budget = 1000,
+                                 .resume = state.get()});
+        found.insert(found.end(), r.matches.begin(), r.matches.end());
+        if (r.complete) break;
+        REQUIRE(calls < 2000);
+        state = r.state;
+        // An edit on another line between every call.
+        doc.replace({{0, 0}, {0, 0}}, "z");
+    }
+    CHECK(found == std::vector<TextRange>{{{2, 0}, {2, 100001}}});
+    // An edit on its own line: the state is refused (applied, it would report the match from 0).
+    TextDocument own(std::string(5000, 'a') + "c");
+    const auto part = wb::findAll(own, p, {.limit = SIZE_MAX, .budget = 100});
+    REQUIRE(part.state);
+    own.replace({{0, 0}, {0, 1}}, "x");
+    const auto after = wb::findAll(own, p, {.firstColumn = part.nextColumn, .limit = SIZE_MAX, .budget = UINT64_MAX,
+                                            .resume = part.state.get()});
+    CHECK(after.matches == std::vector<TextRange>{{{0, 1}, {0, 5001}}});
 }

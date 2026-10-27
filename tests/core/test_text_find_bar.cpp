@@ -652,8 +652,8 @@ namespace {
 constexpr std::uint64_t kSlack = 4 * wb::SearchPattern::kMaxProgram + 16;
 
 std::vector<TextRange> everyMatch(const TextEdit& te) {
-    return wb::findAll(te.document(), wb::SearchPattern(te.searchPattern(), te.searchOptions()), 0, SIZE_MAX,
-                       wb::kMaxMatches, UINT64_MAX)
+    return wb::findAll(te.document(), wb::SearchPattern(te.searchPattern(), te.searchOptions()), 
+                       {.limit = wb::kMaxMatches, .budget = UINT64_MAX})
         .matches;
 }
 
@@ -810,4 +810,94 @@ TEST_CASE("match painting visits only the matches in view on a long row") {
     f.ctx.paintWindow(f.win);
     CHECK(f.te.stats().matchesPainted > 0);
     CHECK(f.te.stats().matchesPainted <= 3);
+}
+
+// ---- fix round 2 ----------------------------------------------------------------------------------
+
+TEST_CASE("at the match limit an edited line is searched again") {
+    Fixture f(lines(25000, [](int) { return "a"; }));
+    f.te.openFind();
+    f.te.setSearch("a", {});
+    f.settle();
+    REQUIRE(f.te.searchMatches().size() == wb::kMaxMatches);
+    REQUIRE(f.status() == "20000+ results");
+    f.te.focus();
+    f.te.setSelection(caretAt(0, 0));
+    f.ctx.update(0);
+    f.type("x");
+    for (int i = 0; i < 5; ++i) f.ctx.update(0);
+    CHECK(f.te.searchMatches().size() == wb::kMaxMatches);
+    CHECK(f.te.searchMatches().front() == range(0, 1, 2));
+    CHECK(f.status() == "20000+ results");
+    // Removing a matched line frees room: the next one past the list joins it.
+    f.te.document().replace({{1, 0}, {2, 0}}, "");
+    for (int i = 0; i < 5; ++i) f.ctx.update(0);
+    CHECK(f.te.searchMatches().size() == wb::kMaxMatches);
+    CHECK(f.te.searchMatches().back() == range(19999, 0, 1));
+}
+
+namespace {
+
+// The search steps a fixture spends until its search completes, with `between` run after every
+// update.
+std::uint64_t stepsToFinish(Fixture& f, const std::function<void(int)>& between, int* frames = nullptr) {
+    const std::uint64_t before = f.te.stats().searchSteps;
+    int n = 0;
+    while (!f.te.searchComplete() && n < 1000) {
+        f.ctx.update(0);
+        between(n++);
+    }
+    if (frames) *frames = n;
+    return f.te.stats().searchSteps - before;
+}
+
+std::string longRunDoc() {
+    return std::string(600000, 'a') + "c\n" + lines(3000, [](int i) { return "row " + std::to_string(i) + " abc"; });
+}
+
+}  // namespace
+
+TEST_CASE("a search elsewhere keeps a long line's saved state") {
+    std::uint64_t plain = 0;
+    {
+        Fixture f(longRunDoc());
+        f.te.setSearch("[ab]+c", {.regex = true});
+        plain = stepsToFinish(f, [](int) {});
+        CHECK(f.te.searchMatches() == everyMatch(f.te));
+    }
+    Fixture f(longRunDoc());
+    f.te.setSearch("[ab]+c", {.regex = true});
+    // After the first slice stops inside line 0, scroll to lines nobody searched yet (the visible
+    // ones go first) and use Next: line 0's search goes on from its state.
+    const std::uint64_t steps = stepsToFinish(f, [&](int frame) {
+        if (frame == 0) {
+            REQUIRE_FALSE(f.te.searchComplete());
+            f.te.setScrollOffset({0, 2500 * kLine});
+        }
+        if (frame == 1) {
+            f.te.setSelection(caretAt(2600, 0));
+            f.te.findNext();
+        }
+    });
+    CHECK(steps <= plain + plain / 10);
+    CHECK(f.te.searchMatches() == everyMatch(f.te));
+}
+
+TEST_CASE("typing on another line every frame lets a long line's search finish") {
+    Fixture f("top\n" + std::string(1000000, 'a') + "c");
+    f.te.setSearch("[ab]+c", {.regex = true});
+    f.te.focus();
+    f.te.setSelection(caretAt(0, 3));
+    f.ctx.update(0);
+    // Searched without the typing: 9M steps in 5 frames.
+    int frames = 0;
+    // A character every frame, and every third frame a line break (the long line moves down).
+    stepsToFinish(
+        f, [&](int n) { n % 3 == 2 ? f.key(Key::Enter) : f.type("y"); }, &frames);
+    // Each frame types once and updates twice; the long line keeps its progress throughout.
+    CHECK(f.te.stats().searchSteps <= 9000000 + 9000000 / 10);
+    CHECK(f.te.searchComplete());
+    CHECK(frames <= 5);
+    CHECK(f.te.searchMatches() == everyMatch(f.te));
+    CHECK(f.te.searchMatches().size() == 1);
 }

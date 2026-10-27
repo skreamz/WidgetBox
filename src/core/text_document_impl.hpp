@@ -95,6 +95,7 @@ struct TextDocument::Impl {
     std::size_t live = 0;
     std::uint64_t prioCounter = 0;
     std::uint64_t revision = 0;
+    std::uint64_t id = 0;  // TextDocument::id
     LineEnding ending = LineEnding::Lf;
     int busy = 0;  // > 0 while an edit or setText runs (its emissions included)
     // Cleared when the document is destroyed: a call that emits copies it first and stops
