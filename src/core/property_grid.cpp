@@ -543,7 +543,10 @@ PropertyGrid& PropertyGrid::setReadOnly(bool on) {
     if (on == readOnly_ || inTeardownHook_) return *this;
     readOnly_ = on;
     for (const auto& [path, row] : rows_) {
-        if (row->editor_) row->editor_->setEnabled(!row->ctx_.readOnly());
+        if (row->editor_) {
+            row->editor_->setEnabled(!row->ctx_.readOnly());
+            detail::propertyEditorReadOnlyChanged(*row->editor_, row->ctx_.readOnly());
+        }
         if (row->bar_) showArrayCount(*row);
         row->invalidatePaint();  // the grips
     }

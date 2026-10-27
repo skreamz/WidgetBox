@@ -391,15 +391,25 @@ private:
 // - "path" a TextField (as "string") and a "..." Button (U+2026) that opens openFileDialog on
 //   fileSystem() (hidden without one) in meta.pathMode (OpenMultiple as Open) with
 //   meta.fileFilters, starting in the value's folder when the value is an absolute path; an
-//   accepted dialog applies its first path.
+//   accepted dialog applies its first path;
+// - "text" a multi-line TextEdit for String values (PropertyDesc::editor = "text", or
+//   PropertyClass's editor("text")): wrapping at the column's width (WrapMode::Viewport), as
+//   tall as its text from 1 to 8 rows (setHeightInLines(1, 8)), then scrolling; Tab and
+//   Shift+Tab leave it (setTabMovesFocus). Enter inserts a line break. It commits the text
+//   (apply, one edit "Edit <label>", one UndoStack entry) on blur (focus leaving the editor and
+//   its find bar) and on Primary+Enter, when the text differs from the value shown; Escape with
+//   changed text restores the value (consumed), otherwise it bubbles. Its own Primary+Z undoes
+//   inside the text while it is focused. A context click on its text opens the TextEdit's
+//   editing menu (the row menu stays on the row's name). Read-only rows make it read-only as
+//   well as disabled.
 // A reused row re-applies the meta to its editor; an enum or flags editor whose items changed, a
 // vector editor whose component count changed and a string editor whose suggestions appeared or
 // went are built again by the same built-in (focus inside the old editor moves to the new one).
 // Object, Array and Custom rows have no built-in editor (their key, when
 // set, puts one in the value column). With several objects a row whose
 // values differ shows the editor's mixed state (NumberField's dash, Checkbox's indeterminate
-// box, an empty TextField with an em dash as placeholder, a Dropdown with nothing selected and
-// the em dash, the flags Button's em dash, ColorButton's hatch). A NumberField holds finite values
+// box, an empty TextField or "text" editor with an em dash as placeholder, a Dropdown with
+// nothing selected and the em dash, the flags Button's em dash, ColorButton's hatch). A NumberField holds finite values
 // only, so a non-finite Int or Float value (NaN, infinity) shows the same empty display with the
 // dash even when every object agrees (context().mixed() is false then). Read-only rows disable their editor.
 // A getter that throws (or answers another alternative) shows "Error: <what>" in a Label tagged
@@ -464,10 +474,10 @@ private:
 // read them again).
 //
 // refresh() re-reads every shown row's values and updates their editors, except an editor being
-// edited (its edit is open, its session runs, or a text field holds typed text that is focused
-// or owed by its blur: that commit runs before another edit begins and before the rows are laid
-// out again: setProperties, rebuild, an expansion or collapse, a category toggle, the filter,
-// setCategoriesShown, "Show 100 more" and the structural edits);
+// edited (its edit is open, its session runs, or a text field or "text" editor holds typed text
+// that is focused or owed by its blur: that commit runs before another edit begins and before
+// the rows are laid out again: setProperties, rebuild, an expansion or collapse, a category
+// toggle, the filter, setCategoriesShown, "Show 100 more" and the structural edits);
 // rebuild() also re-reads children. setRefreshInterval(s) refreshes every s seconds (0: off).
 //
 // The row menu (a context click, the Menu key): Copy (the value's text form, propertyValueToText,

@@ -30,6 +30,9 @@ const PropertyEditorTable& builtinPropertyEditors();
 bool propertyEditorFits(Widget& editor, const PropertyEditorContext& ctx);
 // Shows or hides a "path" editor's browse button (no-op for other editors).
 void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem);
+// Makes a "text" editor read-only or editable with its row (no-op for other editors). Runs no
+// user code.
+void propertyEditorReadOnlyChanged(Widget& editor, bool readOnly);
 
 // What an element grip's drag carries under kPropertyElementFormat: the grid (an identity only,
 // never dereferenced), the array's path and the element's index.

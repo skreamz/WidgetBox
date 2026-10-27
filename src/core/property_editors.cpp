@@ -1,7 +1,8 @@
 // The PropertyGrid's built-in editors: "bool" (a Checkbox), "int" and "float" (a NumberField,
 // scrubbed by the row's DragLabel), "string" (a TextField, or a ComboBox of suggestions), "enum"
 // (a Dropdown), "flags" (a Button opening a Popup of Checkboxes), "color" (a ColorButton),
-// "vector" (a Row of NumberFields) and "path" (a TextField and a button opening a file dialog).
+// "vector" (a Row of NumberFields), "path" (a TextField and a button opening a file dialog) and
+// "text" (a multi-line TextEdit).
 // Each maps its widget's gestures onto the row's PropertyEditorContext.
 #include <algorithm>
 #include <cmath>
@@ -28,6 +29,8 @@
 #include "widgetbox/path.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/property_grid.hpp"
+#include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -118,6 +121,100 @@ private:
     PropertyEditorContext& ctx_;
     std::string shown_;
     bool commitOwed_ = false;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+// The "text" editor: a multi-line TextEdit (wrapping, 1 to 8 rows, Tab leaves it) that commits
+// on blur and on Primary+Enter (its plug-in consumes the key) and restores on Escape. Enter
+// inserts a line break, and its own Primary+Z undoes inside the text.
+class PropertyTextEditor final : public TextEdit {
+public:
+    explicit PropertyTextEditor(PropertyEditorContext& ctx) : ctx_(ctx) {
+        setWrapMode(WrapMode::Viewport);
+        setHeightInLines(1, 8);
+        setTabMovesFocus(true);
+        // The grid runs an owed blur commit before another edit begins or the set is replaced.
+        // The token keeps a flush that outlives this editor from touching it.
+        PropertyEditorAccess::setFlush(ctx, [this, alive = alive_] {
+            if (*alive) flushOwed();
+        });
+        addPlugin(std::make_shared<CommitKey>());
+    }
+    ~PropertyTextEditor() override { *alive_ = false; }
+
+    // Shows a value (or the mixed display), discarding any typed text. The same value shown
+    // again keeps the text, its selections and its undo history.
+    void show(const std::string& value, bool mixed) {
+        commitOwed_ = false;
+        if (shownValue_ && *shownValue_ == value && shownMixed_ == mixed && text() == shown_) return;
+        setPlaceholder(mixed ? kMixedPlaceholder : "");
+        setText(mixed ? std::string() : value);
+        shown_ = text();  // as the document stores it
+        shownValue_ = value;
+        shownMixed_ = mixed;
+    }
+
+    // Whether the user is typing: text that differs from the value shown, with focus inside this
+    // editor (its find bar too) or owed by a blur.
+    bool typing() const { return (focusInside_ || commitOwed_) && text() != shown_; }
+
+    bool handleEvent(const Event& e) override {
+        // Escape from the find bar is the TextEdit's (it closes the bar).
+        if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && hasFocus() &&
+                                                  !composing() && text() != shown_) {
+            setText(shown_);
+            return true;
+        }
+        return TextEdit::handleEvent(e);
+    }
+
+protected:
+    void afterLayout() override {
+        const std::shared_ptr<bool> alive = alive_;
+        TextEdit::afterLayout();
+        if (*alive) flushOwed();
+    }
+
+    void focusWithinChanged(bool inside) override {
+        TextEdit::focusWithinChanged(inside);
+        focusInside_ = inside;
+        if (inside || text() == shown_) return;
+        // Focus left the editor (and its find bar), maybe by a removal or a hide: commit from
+        // afterLayout(). Moving into the find bar is no blur.
+        commitOwed_ = true;
+        requestAfterLayout();
+    }
+
+private:
+    // Primary+Enter commits (consumed even when nothing changed: it never inserts a break).
+    class CommitKey final : public TextEditPlugin {
+    public:
+        bool keyDown(TextEdit& te, const KeyEvent& k) override {
+            const bool primary = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
+            if (!k.down || k.key != Key::Enter || !primary || te.composing()) return false;
+            static_cast<PropertyTextEditor&>(te).commit();
+            return true;
+        }
+    };
+
+    void flushOwed() {
+        if (commitOwed_) commit();
+    }
+
+    void commit() {
+        commitOwed_ = false;
+        if (text() == shown_ || !visible() || !enabled() || readOnly()) return;
+        std::string t = text();
+        shown_ = t;
+        ctx_.apply(PropertyValue(std::move(t)));  // the refresh after it shows the value set
+    }
+
+    PropertyEditorContext& ctx_;
+    std::string shown_;
+    std::optional<std::string> shownValue_;  // the value show() last set (none before the first)
+    bool shownMixed_ = false;
+    bool commitOwed_ = false;
+    bool focusInside_ = false;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
@@ -557,6 +654,23 @@ PropertyEditorFactory stringEditor() {
     return f;
 }
 
+PropertyEditorFactory textEditor() {
+    PropertyEditorFactory f;
+    f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
+        return parent.add<PropertyTextEditor>(ctx);
+    };
+    f.refresh = [](Widget& editor, PropertyEditorContext& ctx) {
+        auto* te = dynamic_cast<PropertyTextEditor*>(&editor);
+        if (!te) return;
+        te->setReadOnly(ctx.readOnly());
+        if (te->typing()) return;  // what the user is typing stays
+        const PropertyValue v = ctx.value();
+        const auto* s = std::get_if<std::string>(&v);
+        te->show(s ? *s : std::string(), ctx.mixed());
+    };
+    return f;
+}
+
 PropertyEditorFactory enumEditor() {
     PropertyEditorFactory f;
     f.create = [](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
@@ -649,6 +763,7 @@ const PropertyEditorTable& builtinPropertyEditors() {
         add("color", colorEditor());
         add("vector", vectorEditor());
         add("path", pathEditor());
+        add("text", textEditor());
         return out;
     }();
     return table;
@@ -670,6 +785,10 @@ bool propertyEditorFits(Widget& editor, const PropertyEditorContext& ctx) {
 
 void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem) {
     if (auto* p = dynamic_cast<PropertyPathEditor*>(&editor)) p->setBrowsable(hasFileSystem);
+}
+
+void propertyEditorReadOnlyChanged(Widget& editor, bool readOnly) {
+    if (auto* te = dynamic_cast<PropertyTextEditor*>(&editor)) te->setReadOnly(readOnly);
 }
 
 }  // namespace detail
