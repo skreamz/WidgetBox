@@ -122,6 +122,7 @@ bool TextDocument::Impl::coalesce(Step& prev, const Step& next, std::size_t& cop
 }
 
 void TextDocument::Impl::record(Step step, EditMerge merge, const EditOptions& options) {
+    const bool settable = selectionsSettable;
     clearRedo();
     selectionsSettable = true;
     const std::size_t added = stepBytes(step);
@@ -132,7 +133,16 @@ void TextDocument::Impl::record(Step step, EditMerge merge, const EditOptions& o
         bytes += added;
         g.selectionsAfter = options.selectionsAfter;
         g.id = nextId++;
-    } else if (!mergeBroken && merge != EditMerge::Never && !undo.empty() &&
+    } else if (merge == EditMerge::Join && settable && !undo.empty()) {
+        // Joins the newest group and leaves its run as it was (the next Typing edit may merge).
+        Group& g = undo.back();
+        g.steps.push_back(std::move(step));
+        g.bytes += added;
+        bytes += added;
+        g.selectionsAfter = options.selectionsAfter;
+        g.id = nextId++;
+        if (groupDepth > 0) groupStarted = true;
+    } else if (!mergeBroken && merge != EditMerge::Never && merge != EditMerge::Join && !undo.empty() &&
                undo.back().merge == merge &&
                undo.back().steps.back().edits.size() == step.edits.size()) {
         Group& g = undo.back();
@@ -152,7 +162,7 @@ void TextDocument::Impl::record(Step step, EditMerge merge, const EditOptions& o
     } else {
         Group g;
         g.id = nextId++;
-        g.merge = merge;
+        g.merge = merge == EditMerge::Join ? EditMerge::Never : merge;
         g.steps.push_back(std::move(step));
         g.bytes = added;
         g.selectionsBefore = options.selectionsBefore;
@@ -264,9 +274,10 @@ void TextDocument::breakUndoMerge() { impl_->mergeBroken = true; }
 
 void TextDocument::clearHistory() { impl_->clearHistory(); }
 
-void TextDocument::setUndoLimit(std::size_t n) {
+TextDocument& TextDocument::setUndoLimit(std::size_t n) {
     impl_->undoLimit = std::max<std::size_t>(n, 1);
     impl_->trimToLimit();
+    return *this;
 }
 
 std::size_t TextDocument::undoLimit() const { return impl_->undoLimit; }

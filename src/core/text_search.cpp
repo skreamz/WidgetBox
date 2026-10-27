@@ -179,8 +179,11 @@ public:
 };
 
 namespace {
-std::uint64_t hashLine(std::string_view s) {
-    std::uint64_t h = 0xcbf29ce484222325ull;  // FNV-1a
+// A line's FNV-1a hash, charged to `steps` (one step per kHashBytesPerStep bytes, and one).
+constexpr std::size_t kHashBytesPerStep = 64;
+std::uint64_t hashLine(std::string_view s, std::uint64_t& steps) {
+    steps += s.size() / kHashBytesPerStep + 1;
+    std::uint64_t h = 0xcbf29ce484222325ull;
     for (const char c : s) {
         h ^= static_cast<unsigned char>(c);
         h *= 0x100000001b3ull;
@@ -1009,15 +1012,26 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, const Find
         }
         doc.lineText(line, text);
         std::size_t from = line == firstLine ? firstColumn : 0;
+        // The line's hash once known (a state's, or computed to accept one), so a state saved
+        // for the same line carries it instead of hashing the line again.
+        std::optional<std::uint64_t> lineHash;
         if (line == firstLine && state) {
             const bool same = state->revision == doc.revision() && state->line == firstLine;
-            if (same || (state->lineLength == text.size() && state->lineHash == hashLine(text))) {
+            if (same) {
+                lineHash = state->lineHash;
+            } else if (state->lineLength == text.size()) {
+                lineHash = hashLine(text, steps);
+            }
+            if (same || (lineHash && *lineHash == state->lineHash)) {
                 rs = state->resume;
                 rs.active = true;
             }
         }
+        // A state saved for this line hashes it unless its hash is known: the scan leaves room.
+        const std::uint64_t hashCost = lineHash ? 0 : text.size() / kHashBytesPerStep + 1;
+        const std::uint64_t scanBudget = budget > hashCost ? budget - hashCost : 0;
         while (true) {
-            const auto r = p.scan(text, from, steps, budget, scratch, m, &rs);
+            const auto r = p.scan(text, from, steps, scanBudget, scratch, m, &rs);
             if (r == SearchPattern::Scan::OutOfSteps) {
                 result.complete = false;
                 result.nextLine = line;
@@ -1029,7 +1043,7 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, const Find
                 saved->line = line;
                 saved->column = rs.earliest;
                 saved->lineLength = text.size();
-                saved->lineHash = hashLine(text);
+                saved->lineHash = lineHash ? *lineHash : hashLine(text, steps);
                 saved->resume = std::move(rs);
                 result.state = std::move(saved);
                 return result;

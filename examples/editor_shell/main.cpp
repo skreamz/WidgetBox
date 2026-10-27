@@ -302,9 +302,9 @@ wb::PropertyClass<SceneObject> sceneObjectClass(std::function<void(SceneObject&)
     wb::PropertyClass<SceneObject> obj;
     obj.property(
            "name", wb::PropertyType::String, [](const SceneObject& o) { return wb::PropertyValue(o.name); },
-           [rename = std::move(rename)](SceneObject& o, const wb::PropertyValue& v) {
+           [onRename = std::move(rename)](SceneObject& o, const wb::PropertyValue& v) {
                o.name = std::get<std::string>(v);
-               if (rename) rename(o);
+               if (onRename) onRename(o);
            })
         .field("active", &SceneObject::active)
         .field("layer", &SceneObject::layer, {.enumItems = layers})
@@ -1300,14 +1300,14 @@ int main() try {
         };
         const wb::Modifiers primaryMods =
             ctx.appleModifiers() ? wb::Modifiers{.super = true} : wb::Modifiers{.ctrl = true};
-        // The centre of the Hierarchy row of `key` (none when it has no row).
-        auto treeRow = [&](wb::ItemKey key) -> std::optional<wb::Vec2> {
+        // The centre of the Hierarchy row of `item` (none when it has no row).
+        auto treeRow = [&](wb::ItemKey item) -> std::optional<wb::Vec2> {
             for (std::size_t i = 0; i < tree.count(); ++i)
-                if (tree.keyOfIndex(i) == key) return centre(tree.itemRect(i));
+                if (tree.keyOfIndex(i) == item) return centre(tree.itemRect(i));
             return std::nullopt;
         };
-        auto clickTreeRow = [&](wb::ItemKey key, wb::Modifiers mods) {
-            const std::optional<wb::Vec2> at = treeRow(key);
+        auto clickTreeRow = [&](wb::ItemKey item, wb::Modifiers mods) {
+            const std::optional<wb::Vec2> at = treeRow(item);
             if (!at) return false;
             pointer(wb::PointerAction::Down, *at, 0, 1, mods);
             pointer(wb::PointerAction::Up, *at, 0, 0, mods);
@@ -1658,6 +1658,8 @@ int main() try {
             const wb::Vec2 at{end->x + 40, end->y + end->h / 2};
             pointer(wb::PointerAction::Down, at, 0, 1, {.alt = true});
             pointer(wb::PointerAction::Up, at, 0, 0, {.alt = true});
+        } else {
+            check(false, "Notes rectAt({0, 5}) is not in view for the Alt+click");
         }
         check(notesEdit.selections().size() == 2,
               "Alt+click past the end of Notes' first line did not add a second caret");

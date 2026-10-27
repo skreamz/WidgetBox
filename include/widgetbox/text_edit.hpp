@@ -65,11 +65,11 @@ struct TextEditStats {
 // Rows: the find field (placeholder "Find"), the toggles "Aa" (match case), "W" (whole word) and
 // ".*" (regular expression) (typeName "FindToggle", Checked while on), and the close button; the
 // status Label ("3 of 120", "120 results", "No results", "120+ results" while the search is not
-// complete or stopped at kMaxMatches, "? of 20000+" for a match Next found past that limit, or
-// the pattern's error, then tagged "find-error") with the
-// Previous and Next buttons, at the end of the first row when they fit and on a row of their own
-// (the last) otherwise; and the replace row (the replace field, placeholder "Replace", the
-// "Replace" and "Replace All" buttons), shown after Primary+H and never in read-only mode.
+// complete or stopped at SearchPattern::kMaxMatches, "? of 20000+" for a match Next found past that
+// limit, or the pattern's error, then tagged "find-error") with the Previous and Next buttons, at
+// the end of the first row when they fit and on a row of their own (the last) otherwise; and the
+// replace row (the replace field, placeholder "Replace", the "Replace" and "Replace All" buttons),
+// shown after Primary+H and never in read-only mode.
 //
 // Keys while the bar holds the focus: Enter in the find field finds the next match, Shift+Enter
 // the previous one; Enter in the replace field replaces the current match; Primary+Alt+Enter
@@ -226,9 +226,9 @@ private:
 // else, with several selections, keeps only the primary (consumed); otherwise it bubbles.
 // A, C, V, X, Z and Y with Alt alone are not consumed; Space is consumed only plain or with Shift
 // (Ctrl, Cmd or Alt with Space reach the host's bindings); gamepad input is not consumed.
-// edited is emitted after each such edit by input (and by cut, paste, undo and redo), once per
-// event, after selectionChanged; never for setText, appendText or edits made through the
-// document.
+// edited is emitted after each such edit by input and by the public edit commands (cut, paste,
+// undo, redo, replaceCurrent, replaceAll), once per event or call, after selectionChanged; never
+// for setText, appendText or edits made through the document by code.
 //
 // IME composition (TextEditingEvent, while focused), as in TextField: the preedit is drawn
 // inline in place of the primary selection (at its start when the selection spans lines, which
@@ -261,17 +261,17 @@ private:
 // a double click, by lines after a triple click), auto-scrolling (ScrollArea::autoScroll, on a
 // kAutoScrollFrame Context timer) while the pointer is near or past the viewport's edge; a
 // double click selects the word, a triple click the line with its line break. Touch never
-// selects: a Down is not consumed, a pan scrolls, and a tap that did not pan puts the caret where
-// it lifts. The cursor is IBeam except over the scrollbars.
+// selects (long-press selection is Layer 4): a Down is not consumed, a pan scrolls, and a tap
+// that did not pan puts the caret where it lifts. The cursor is IBeam except over the scrollbars.
 //
-// Find and replace (TextFindBar above): Primary+F opens the bar (openFind), Primary+H opens it
-// with the replace row (find only in read-only mode), F3 and Shift+F3 find the next and previous
-// match. The matches are searched in slices of at most kFindFrameSteps search steps (see
-// findAll; a long line continues inside it in the next slice), one slice per update on a 0-delay
-// Context timer, the visible lines first, until every line is searched or kMaxMatches are found;
-// a pattern edited in the bar is applied kFindDebounceSeconds after the last keystroke. After an
-// edit only the changed lines are searched again (the matches after them shift with the line
-// delta; the changes of one edit are applied to the matches together, in one pass).
+// Find and replace (TextFindBar above): Primary+F opens the bar (openFind), Primary+H opens it with
+// the replace row (find only in read-only mode), F3 and Shift+F3 find the next and previous match.
+// The matches are searched in slices of at most kFindFrameSteps search steps (see findAll; a long
+// line continues inside it in the next slice), one slice per update on a 0-delay Context timer, the
+// visible lines first, until every line is searched or SearchPattern::kMaxMatches are found; a
+// pattern edited in the bar is applied kFindDebounceSeconds after the last keystroke. After an edit
+// only the changed lines are searched again (the matches after them shift with the line delta; the
+// changes of one edit are applied to the matches together, in one pass).
 //
 // Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
 // part's background across the row of each caret with an empty selection while focused, then
@@ -288,7 +288,8 @@ class TextEdit : public ScrollArea {
 public:
     static constexpr float kMinContentWidth = 240, kCaretWidth = 1;
     static constexpr double kCaretBlinkSeconds = 0.53;
-    static constexpr std::size_t kChunkBytes = 2048, kLayoutCacheLines = 1024, kWrapBatchLines = 512;
+    static constexpr std::size_t kChunkBytes = 2048, kLayoutCacheLines = 1024,
+                                 kWrapBatchLines = 512;
     static constexpr float kFindBarWidth = 360, kFindBarMargin = 8;
     static constexpr double kFindDebounceSeconds = 0.15;
     static constexpr std::uint64_t kFindFrameSteps = 1000000;
@@ -374,10 +375,11 @@ public:
     // Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const;
 
-    // Opens the find bar (created on first use) and focuses its find field, its text selected.
-    // A non-empty primary selection on one line, of at most 1000 bytes, becomes the find text
-    // (escaped when the regex toggle is on). withReplace shows the replace row (never in read-only mode); otherwise it is
-    // hidden. The matches are searched again. Emits nothing (focus signals aside).
+    // Opens the find bar (created on first use) and focuses its find field, its text selected. A
+    // non-empty primary selection on one line, of at most 1000 bytes, becomes the find text
+    // (escaped when the regex toggle is on). withReplace shows the replace row (never in read-only
+    // mode); otherwise it is hidden. The matches are searched again. Emits nothing (focus signals
+    // aside).
     TextEdit& openFind(bool withReplace = false);
     // Hides the bar and the match highlights (the pattern is kept for F3 and the next openFind);
     // focus returns to this editor when it was in the bar.
@@ -393,7 +395,7 @@ public:
     SearchOptions searchOptions() const;
     // The matches found so far, in document order (all of them once the search is complete).
     const std::vector<TextRange>& searchMatches() const;
-    // Whether every line has been searched (false also when stopped at kMaxMatches).
+    // Whether every line has been searched (false also when stopped at SearchPattern::kMaxMatches).
     bool searchComplete() const;
     // The index in searchMatches() of the match the primary selection covers exactly.
     std::optional<std::size_t> currentMatch() const;
@@ -406,9 +408,9 @@ public:
     // expands $0-$9, $& and $$) as an undo step, then finds the next. Without a current match it
     // only finds the next. Returns whether it replaced. Emits edited; nothing in read-only mode.
     bool replaceCurrent(std::string_view replacement);
-    // Replaces every match in one undo step (one TextDocument::applyEdits; edited once) and
-    // returns the count. The search has no match limit, but stops at kStepBudget: then what was
-    // found is replaced and the bar says "Replaced N (search stopped early)". Nothing in
+    // Replaces every match in one undo step (one TextDocument::applyEdits; edited once) and returns
+    // the count. The search has no match limit, but stops at SearchPattern::kStepBudget: then what
+    // was found is replaced and the bar says "Replaced N (search stopped early)". Nothing in
     // read-only mode.
     std::size_t replaceAll(std::string_view replacement);
 
@@ -454,7 +456,10 @@ public:
 
     // After input changed the selections (once per event).
     Signal<> selectionChanged;
-    // After each edit by the user (see Keys); never for edits by code.
+    // After each edit by a user gesture (typing, the editing keys, an IME commit, the find bar's
+    // Replace and Replace All) and by the public edit commands (cut, paste, undo, redo,
+    // replaceCurrent, replaceAll), once per event or call; never for setText, appendText or
+    // edits made through the document by code (see Keys).
     Signal<> edited;
 
 protected:

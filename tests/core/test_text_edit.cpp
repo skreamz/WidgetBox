@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -644,6 +645,63 @@ TEST_CASE("RowMap counts rows per line and finds the line at a row") {
     CHECK(m.totalRows() == 7);
     CHECK(m.lineAtRow(2) == std::pair<std::size_t, std::size_t>{1, 0});
     CHECK(m.lineAtRow(100) == std::pair<std::size_t, std::size_t>{3, 0});  // clamped to the last row
+}
+
+TEST_CASE("RowMap and GapVector match a plain vector under appends and front erases") {
+    // Mostly a capped log's edits (append at the end, erase near the front), with row changes,
+    // inserts and erases anywhere mixed in, each followed by queries (the sums kept in sync).
+    std::mt19937 rng(0x2e1f);
+    for (int round = 0; round < 20; ++round) {
+        wb::detail::RowMap m;
+        wb::detail::GapVector<std::uint32_t> g;
+        std::vector<std::uint32_t> ref(50 + rng() % 200, 1);
+        m.reset(ref.size(), 1);
+        g.assign(ref.size(), 1);
+        for (int op = 0; op < 400; ++op) {
+            const std::uint32_t kind = rng() % 10, v = rng() % 4;
+            if (kind < 3) {
+                const std::size_t n = 1 + rng() % 5;
+                m.insertLines(ref.size(), n, v);
+                g.insert(g.size(), n, v);
+                ref.insert(ref.end(), n, v);
+            } else if (kind < 6 && ref.size() > 12) {
+                const std::size_t at = rng() % 3, n = 1 + rng() % 4;
+                m.eraseLines(at, n);
+                g.erase(at, n);
+                ref.erase(ref.begin() + static_cast<std::ptrdiff_t>(at), ref.begin() + static_cast<std::ptrdiff_t>(at + n));
+            } else if (kind < 8 && !ref.empty()) {
+                const std::size_t at = rng() % ref.size();
+                m.setRows(at, v);
+                g[at] = v;
+                ref[at] = v;
+            } else if (kind == 8) {
+                const std::size_t at = rng() % (ref.size() + 1), n = 1 + rng() % 3;
+                m.insertLines(at, n, v);
+                g.insert(at, n, v);
+                ref.insert(ref.begin() + static_cast<std::ptrdiff_t>(at), n, v);
+            } else if (ref.size() > 12) {
+                const std::size_t at = rng() % (ref.size() - 4), n = 1 + rng() % 3;
+                m.eraseLines(at, n);
+                g.erase(at, n);
+                ref.erase(ref.begin() + static_cast<std::ptrdiff_t>(at), ref.begin() + static_cast<std::ptrdiff_t>(at + n));
+            }
+            REQUIRE(m.lineCount() == ref.size());
+            REQUIRE(g.size() == ref.size());
+            std::size_t sum = 0;
+            for (std::size_t i = 0; i < ref.size(); ++i) {
+                CAPTURE(round);
+                CAPTURE(op);
+                CAPTURE(i);
+                REQUIRE(g[i] == ref[i]);
+                REQUIRE(m.rows(i) == ref[i]);
+                REQUIRE(m.firstRow(i) == sum);
+                for (std::uint32_t r = 0; r < ref[i]; ++r)
+                    REQUIRE(m.lineAtRow(sum + r) == std::pair<std::size_t, std::size_t>{i, r});
+                sum += ref[i];
+            }
+            REQUIRE(m.totalRows() == sum);
+        }
+    }
 }
 
 TEST_CASE("line break opportunities follow the tailored subset") {

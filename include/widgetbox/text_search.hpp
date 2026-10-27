@@ -50,55 +50,7 @@ struct SearchResult {
     std::shared_ptr<const SearchState> state;
 };
 
-// The default match limit of findAll.
-inline constexpr std::size_t kMaxMatches = 20000;
-// The default number of steps one findAll or findNext call may take. A regex step is one VM
-// instruction: a thread advanced over one code point, or a jump, split, save or assertion the VM
-// walks to reach the threads of a position (so zero-width work is bounded too). Literal search
-// counts one step per byte examined.
-inline constexpr std::uint64_t kStepBudget = 20000000;
-
-class SearchPattern;
-
-// What findAll searches and how far it goes.
-struct FindAllOptions {
-    // Lines firstLine..lastLine (clamped to the document), firstLine from byte firstColumn (the
-    // text before it is still seen by `^` and `\b`).
-    std::size_t firstLine = 0, lastLine = SIZE_MAX, firstColumn = 0;
-    // Stop once this many matches are found and another one exists.
-    std::size_t limit = kMaxMatches;
-    // Stop once this many steps are spent: each line visited costs a step, besides the search's
-    // own.
-    std::uint64_t budget = kStepBudget;
-    // A previous result's state, to continue that search exactly (see below); null: none.
-    const SearchState* resume = nullptr;
-};
-
-// Every match of `p` in the lines `o` names, line by line in order, without overlaps. Stops with
-// `complete` false at o.limit matches or at o.budget steps; a caller may search in slices with a
-// smaller budget, each continuing from the previous result's {nextLine, nextColumn} with its
-// `state` as o.resume.
-//
-// Progress inside a line needs the state: a search continued from nextColumn alone starts again
-// at the earliest place a match could still begin, which may not advance at all (`[ab]+c` over a
-// long run of a's keeps column 0 until the run ends), so a chain of small budgets without the
-// state can stall. With the state every call searches at least one more position.
-//
-// A state is used only for the same document (TextDocument::id), the same compiled pattern and
-// firstColumn equal to the result's nextColumn, and only while the line it was made for is
-// unchanged: at the same line of the same revision, or, after edits elsewhere, at firstLine when
-// that line's text is still the same (the caller follows the line as lines are added or removed
-// above it). Any other state is ignored (the search starts at firstColumn). An invalid or empty
-// pattern finds nothing.
-SearchResult findAll(const TextDocument& doc, const SearchPattern& p, const FindAllOptions& o = {});
-
-// Forward: the first match starting at or after `from`. Backward: the last match starting before
-// `from` (within a line, matches are taken without overlaps from its start). With wrapAround the
-// search continues from the other end of the document up to `from`. nullopt when nothing is
-// found, the pattern is invalid or empty, or `budget` steps are spent.
-std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& p, TextPosition from,
-                                  bool forward = true, bool wrapAround = true,
-                                  std::uint64_t budget = kStepBudget);
+struct FindAllOptions;
 
 // A compiled search pattern: a literal string, or a regular expression run by a Pike VM (linear in
 // line length times program size, no backtracking, no recursion on the input).
@@ -126,6 +78,13 @@ std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& 
 class SearchPattern {
 public:
     static constexpr std::size_t kMaxProgram = 4000, kMaxRepeat = 1000, kMaxNesting = 100;
+    // The default match limit of findAll.
+    static constexpr std::size_t kMaxMatches = 20000;
+    // The default number of steps one findAll or findNext call may take. A regex step is one VM
+    // instruction: a thread advanced over one code point, or a jump, split, save or assertion
+    // the VM walks to reach the threads of a position (so zero-width work is bounded too).
+    // Literal search counts one step per byte examined.
+    static constexpr std::uint64_t kStepBudget = 20000000;
 
     // Valid, empty, matches nothing.
     SearchPattern() = default;
@@ -147,17 +106,18 @@ public:
 
     // Regex: `$0`-`$9` and `$&` insert groups of `m` (a group that did not take part inserts
     // nothing), `$$` inserts a dollar, any other `$` is kept. Literal: `replacement` as is.
-    std::string expand(std::string_view replacement, std::string_view line, const LineMatch& m) const;
-
-    struct Compiled;
-    // Where a budgeted scan stopped inside a line (internal).
-    struct Resume;
+    std::string expand(std::string_view replacement, std::string_view line,
+                       const LineMatch& m) const;
 
 private:
+    // The compiled program, and where a budgeted scan stopped inside a line (both defined in
+    // text_search.cpp).
+    struct Compiled;
+    struct Resume;
     friend class SearchState;
     friend SearchResult findAll(const TextDocument&, const SearchPattern&, const FindAllOptions&);
-    friend std::optional<TextRange> findNext(const TextDocument&, const SearchPattern&, TextPosition,
-                                             bool, bool, std::uint64_t);
+    friend std::optional<TextRange> findNext(const TextDocument&, const SearchPattern&,
+                                             TextPosition, bool, bool, std::uint64_t);
     struct Scratch;
     enum class Scan { Found, NotFound, OutOfSteps };
     // Like find, but gives up (OutOfSteps) once `steps` passes `budget`, after at least one
@@ -171,5 +131,54 @@ private:
     std::string error_;
     std::shared_ptr<const Compiled> compiled_;
 };
+
+// What findAll searches and how far it goes.
+struct FindAllOptions {
+    // Lines firstLine..lastLine (clamped to the document), firstLine from byte firstColumn (the
+    // text before it is still seen by `^` and `\b`).
+    std::size_t firstLine = 0, lastLine = SIZE_MAX, firstColumn = 0;
+    // Stop once this many matches are found and another one exists.
+    std::size_t limit = SearchPattern::kMaxMatches;
+    // Stop once this many steps are spent: each line visited costs a step, besides the search's
+    // own.
+    std::uint64_t budget = SearchPattern::kStepBudget;
+    // A previous result's state, to continue that search exactly (see below); null: none.
+    const SearchState* resume = nullptr;
+};
+
+// Every match of `p` in the lines `o` names, line by line in order, without overlaps. Stops with
+// `complete` false at o.limit matches or at o.budget steps; a caller may search in slices with a
+// smaller budget, each continuing from the previous result's {nextLine, nextColumn} with its
+// `state` as o.resume.
+//
+// Progress inside a line needs the state: a search continued from nextColumn alone starts again
+// at the earliest place a match could still begin, which may not advance at all (`[ab]+c` over a
+// long run of a's keeps column 0 until the run ends), so a chain of small budgets without the
+// state can stall. With the state every call searches at least one more position.
+//
+// A state is used only for the same document (TextDocument::id), the same compiled pattern and
+// firstColumn equal to the result's nextColumn, and only while the line it was made for is
+// unchanged: at the same line of the same revision, or, after edits elsewhere, at firstLine when
+// that line's text is still the same (the caller follows the line as lines are added or removed
+// above it). Any other state is ignored (the search starts at firstColumn). An invalid or empty
+// pattern finds nothing.
+//
+// "The same text" is decided by length and a 64-bit FNV-1a hash of the line, saved with the
+// state: a state depends only on the document, the pattern, the column and the line's text, so
+// any line with that text may continue it. A hash collision (about 2^-64 for a changed line of
+// the same length) would continue over different text: wrong matches on that line, never a read
+// out of bounds (every saved column is within the length). Hashing costs one step per 64 bytes
+// of the line, and one, within o.budget: a line is hashed when a state is saved for it, unless
+// the state it continued already held its hash (a later slice of an unchanged line hashes
+// nothing), and when a state is checked after edits elsewhere.
+SearchResult findAll(const TextDocument& doc, const SearchPattern& p, const FindAllOptions& o = {});
+
+// Forward: the first match starting at or after `from`. Backward: the last match starting before
+// `from` (within a line, matches are taken without overlaps from its start). With wrapAround the
+// search continues from the other end of the document up to `from`. nullopt when nothing is
+// found, the pattern is invalid or empty, or `budget` steps are spent.
+std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& p,
+                                  TextPosition from, bool forward = true, bool wrapAround = true,
+                                  std::uint64_t budget = SearchPattern::kStepBudget);
 
 } // namespace wb

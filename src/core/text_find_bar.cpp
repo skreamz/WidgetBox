@@ -324,9 +324,9 @@ bool TextEdit::Impl::searchDone() {
 
 void TextEdit::Impl::armSearch() {
     if (find.searchTimer != TimerId::Invalid) return;
-    // Queued changes may free room under kMaxMatches and add lines to search: the slice applies
+    // Queued changes may free room under SearchPattern::kMaxMatches and add lines to search: the slice applies
     // them and decides.
-    if (find.changes.empty() && (find.pending.empty() || find.matches.size() >= kMaxMatches)) return;
+    if (find.changes.empty() && (find.pending.empty() || find.matches.size() >= SearchPattern::kMaxMatches)) return;
     Context* c = self.context();
     if (!c) return;
     // Cancelled with the find state and in the destructor, so the editor is alive when it fires.
@@ -400,7 +400,7 @@ void TextEdit::Impl::markSearched(TextPosition a, TextPosition b) {
 }
 
 SearchResult TextEdit::Impl::searchLines(TextPosition from, std::size_t end, std::uint64_t budget) {
-    const std::size_t cap = kMaxMatches > find.matches.size() ? kMaxMatches - find.matches.size() : 0;
+    const std::size_t cap = SearchPattern::kMaxMatches > find.matches.size() ? SearchPattern::kMaxMatches - find.matches.size() : 0;
     if (cap == 0 || from.line >= end) {  // at the limit: nothing more is kept
         SearchResult none;
         none.complete = false;
@@ -432,7 +432,7 @@ SearchResult TextEdit::Impl::searchLines(TextPosition from, std::size_t end, std
 }
 
 void TextEdit::Impl::searchRange(std::size_t lo, std::size_t hi, std::uint64_t& left) {
-    while (left > 0 && find.matches.size() < kMaxMatches) {
+    while (left > 0 && find.matches.size() < SearchPattern::kMaxMatches) {
         // The first pending part of [lo, hi).
         const auto it = pendingAt(find.pending, lo);
         if (it == find.pending.end() || it->start.line >= hi) return;
@@ -603,13 +603,13 @@ bool TextEdit::Impl::findStep(bool forward) {
     };
     if (!find.active) {
         // Without the highlights (the bar closed): a plain search of the document.
-        const auto r = wb::findNext(*doc, p, forward ? sel.end : sel.start, forward, true, kStepBudget);
+        const auto r = wb::findNext(*doc, p, forward ? sel.end : sel.start, forward, true, SearchPattern::kStepBudget);
         return r ? select(*r) : false;
     }
     // The selection's line is searched first, so the list is right around it. When the list
-    // cannot take it (at kMaxMatches), its matches are found here for the same purpose.
+    // cannot take it (at SearchPattern::kMaxMatches), its matches are found here for the same purpose.
     const std::size_t line = sel.start.line;
-    if (linePending(line)) searchLines(pendingFrom(line), line + 1, kStepBudget);
+    if (linePending(line)) searchLines(pendingFrom(line), line + 1, SearchPattern::kStepBudget);
     std::vector<TextRange> local;
     const bool listed = !linePending(line);
     if (!listed) {
@@ -639,12 +639,12 @@ bool TextEdit::Impl::findStep(bool forward) {
     // Lines not searched yet may hold the next match: the document search finds it, and its line
     // joins the list (the lines between hold none).
     std::optional<TextRange> r;
-    if (!find.pending.empty()) r = wb::findNext(*doc, p, from, forward, true, kStepBudget);
+    if (!find.pending.empty()) r = wb::findNext(*doc, p, from, forward, true, SearchPattern::kStepBudget);
     if (!r) {
         const auto i = candidate();
         return i ? select(ms[*i]) : false;
     }
-    if (linePending(r->start.line)) searchLines(pendingFrom(r->start.line), r->start.line + 1, kStepBudget);
+    if (linePending(r->start.line)) searchLines(pendingFrom(r->start.line), r->start.line + 1, SearchPattern::kStepBudget);
     const auto at = std::lower_bound(ms.begin(), ms.end(), r->start, startBefore);
     if (at != ms.end() && at->start == r->start) return select(*at);
     return select(*r);
@@ -660,7 +660,7 @@ bool TextEdit::Impl::replaceCurrent(std::string_view replacement) {
     bool current = !r.empty() && r.start.line == r.end.line;
     if (current && find.active) {
         // An edit elsewhere on its line left the line to be searched again.
-        if (linePending(r.start.line)) searchLines(pendingFrom(r.start.line), r.start.line + 1, kStepBudget);
+        if (linePending(r.start.line)) searchLines(pendingFrom(r.start.line), r.start.line + 1, SearchPattern::kStepBudget);
         // Past the list's limit, Next selected a whole match the list cannot hold.
         current = currentMatch().has_value() || find.offList == r;
     }

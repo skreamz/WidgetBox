@@ -328,6 +328,56 @@ TEST_CASE("scrolling a 10k-line file lays out at most the newly visible rows") {
     }
 }
 
+// ---- a capped log ------------------------------------------------------------------------------
+
+namespace {
+
+// A log of `lines` equal lines capped at `lines` (setLineLimit), its view at the tail: 40 one-line
+// appends, each trimming the oldest line, one update and paint each. A per-line table entry moved
+// per line kept (the gap moved from the end to the front and back) would cost lines per append.
+std::vector<KeyCost> appendToCappedLog(std::size_t lines, wb::WrapMode mode) {
+    std::string text;
+    for (std::size_t i = 0; i < lines; ++i) text += i ? "\nlog line with a few words of output" : "log line";
+    Perf f(text, mode);
+    if (mode == wb::WrapMode::Viewport) f.settleWrap();
+    f.te.setLineLimit(lines);
+    f.te.setScrollOffset({0, 1e9f});
+    f.frame();
+    // The first append may grow the per-line tables' gaps (amortised: once per half their size).
+    f.te.appendText("\nwarm-up line");
+    f.frame();
+    std::vector<KeyCost> out;
+    for (int k = 0; k < 40; ++k) {
+        CAPTURE(k);
+        f.reset();
+        f.te.appendText("\nappended line " + std::string(1, static_cast<char>('a' + k % 26)));
+        f.frame();
+        const KeyCost c = costOf(f);
+        CHECK(f.te.document().lineCount() == lines);
+        // The trimmed line and the appended one in each table (4 while wrapping), never the rest.
+        CHECK(c.entriesMoved <= 8);
+        CHECK(c.laidOut <= 2);
+        out.push_back(c);
+    }
+    CHECK(f.te.document().lineText(lines - 1) == "appended line n");
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("appending to a capped log costs the same at 10k and 100k lines") {
+    for (const auto mode : {wb::WrapMode::Off, wb::WrapMode::Viewport}) {
+        CAPTURE(static_cast<int>(mode));
+        const std::vector<KeyCost> small = appendToCappedLog(10000, mode);
+        const std::vector<KeyCost> large = appendToCappedLog(100000, mode);
+        REQUIRE(small.size() == large.size());
+        for (std::size_t k = 0; k < small.size(); ++k) {
+            CAPTURE(k);
+            CHECK(small[k] == large[k]);
+        }
+    }
+}
+
 // ---- a one-megabyte line (P8) ------------------------------------------------------------------
 
 TEST_CASE("a one-megabyte line is laid out in segments and typing at its end re-lays one") {
@@ -623,13 +673,13 @@ TEST_CASE("typing at 20k carets with 20k matches does linear work") {
     Perf f(text);
     f.te.setSearch("ab", {});
     f.settleFind();
-    REQUIRE(f.te.searchMatches().size() == wb::kMaxMatches);
+    REQUIRE(f.te.searchMatches().size() == wb::SearchPattern::kMaxMatches);
     std::vector<TextSelection> carets;
     for (std::size_t l = 0; l < 20000; ++l) carets.push_back(caretAt(l, 3));
     f.te.focus();
     f.te.setSelections(carets, 0);
     f.frame();
-    auto linear = [&] { return 2 * (std::uint64_t{wb::kMaxMatches} + carets.size()); };
+    auto linear = [&] { return 2 * (std::uint64_t{wb::SearchPattern::kMaxMatches} + carets.size()); };
     f.reset();
     f.type("z");
     CHECK(f.te.stats().selectionsMapped <= carets.size());
@@ -649,7 +699,7 @@ TEST_CASE("typing at 20k carets with 20k matches does linear work") {
     CHECK(f.te.stats().lineEntriesMoved <= passes(wb::WrapMode::Off) * 40000);
     f.settleFind();
     CHECK(f.te.searchMatches() == wb::findAll(f.te.document(), wb::SearchPattern("ab", {}),
-                                              {.limit = wb::kMaxMatches, .budget = UINT64_MAX})
+                                              {.limit = wb::SearchPattern::kMaxMatches, .budget = UINT64_MAX})
                                       .matches);
 }
 

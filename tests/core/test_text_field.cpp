@@ -395,6 +395,23 @@ TEST_CASE("an IME commit right after an empty composition is still its own undo 
     CHECK(f.tf.text() == "x");
 }
 
+TEST_CASE("typing after an ended composition and an unrelated key merges as usual") {
+    Fixture f("x");
+    f.focusByClick();
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"ka", -1, -1});
+    f.ctx.update(0);
+    // The composition ends with nothing committed; a key with no binding comes next, so the
+    // "commit follows" flag lasts no longer than that event.
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"", -1, -1});
+    f.ctx.update(0);
+    f.key(Key::F9);
+    f.type("a");
+    f.type("b");
+    CHECK(f.tf.text() == "xab");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "x");
+}
+
 TEST_CASE("undo keeps at most 64 steps") {
     Fixture f;
     f.focusByClick();

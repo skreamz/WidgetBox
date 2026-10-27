@@ -608,9 +608,9 @@ void PropertyGrid::fillArrayMenu(PropertyRow& row) {
     if (!menu_) return;
     const std::shared_ptr<bool> alive = alive_;
     const auto run = [this, alive](Path p, Structural op) {
-        return [this, alive, p = std::move(p), op] {
+        return [this, alive, path = std::move(p), op] {
             if (!*alive || lost(alive)) return;
-            structuralEdit(p, op);
+            structuralEdit(path, op);
         };
     };
     bool separated = false;

@@ -38,12 +38,12 @@ struct Files {
     std::string& operator[](const std::string& path) { return (*map)[path]; }
     void erase(const std::string& path) { map->erase(path); }
     wb::FileReader reader() const {
-        return [map = map, afterRead = afterRead,
-                reads = reads](const std::string& path) -> std::optional<std::string> {
-            ++*reads;
+        return [files = map, after = afterRead,
+                count = reads](const std::string& path) -> std::optional<std::string> {
+            ++*count;
             std::optional<std::string> out;
-            if (auto it = map->find(path); it != map->end()) out = it->second;
-            if (*afterRead) std::exchange(*afterRead, {})();
+            if (auto it = files->find(path); it != files->end()) out = it->second;
+            if (*after) std::exchange(*after, {})();
             return out;
         };
     }

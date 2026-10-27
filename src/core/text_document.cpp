@@ -127,7 +127,10 @@ std::string TextDocument::textWithLineEndings() const {
 
 LineEnding TextDocument::lineEnding() const { return impl_->ending; }
 
-void TextDocument::setLineEnding(LineEnding ending) { impl_->ending = ending; }
+TextDocument& TextDocument::setLineEnding(LineEnding ending) {
+    impl_->ending = ending;
+    return *this;
+}
 
 std::size_t TextDocument::lineCount() const { return impl_->lineCount(); }
 

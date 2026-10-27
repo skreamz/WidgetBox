@@ -22,10 +22,10 @@ struct MapReader {
     std::map<std::string, std::string> files;
     std::shared_ptr<std::vector<std::string>> asked = std::make_shared<std::vector<std::string>>();
     wb::FileReader reader() const {
-        return [files = files, asked = asked](const std::string& path) -> std::optional<std::string> {
-            asked->push_back(path);
-            auto it = files.find(path);
-            if (it == files.end()) return std::nullopt;
+        return [map = files, paths = asked](const std::string& path) -> std::optional<std::string> {
+            paths->push_back(path);
+            auto it = map.find(path);
+            if (it == map.end()) return std::nullopt;
             return it->second;
         };
     }

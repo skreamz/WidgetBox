@@ -94,9 +94,11 @@ A call with `EditMerge::Typing` or `EditMerge::Deleting` joins the previous grou
 - it has the same number of edits;
 - nothing ended the run in between.
 
-These end a run: `breakUndoMerge()`, undo, redo, `setUnmodified()`, an append, and the end of an undo group. TextEdit calls `breakUndoMerge()` on every caret move, click, focus change and IME composition start.
+These end a run: `breakUndoMerge()`, undo, redo, `setUnmodified()`, an append, and the begin or end of an undo group. TextEdit calls `breakUndoMerge()` on every caret move, click, focus change and IME composition start.
 
-`beginUndoGroup()` and `endUndoGroup()` join every recorded call between them into one group (nested pairs count as one). `setUndoSelectionsAfter` replaces the newest group's selections after the fact.
+`beginUndoGroup()` and `endUndoGroup()` join every recorded call between them into one group (nested pairs count as one); both end a typing run, so they suit host-level grouping, not wrapping each input event. `setUndoSelectionsAfter` replaces the newest group's selections after the fact.
+
+A call with `EditMerge::Join` adds its edits to the newest group when `setUndoSelectionsAfter` could change that group (the latest edit was recorded into it and nothing came after), and leaves the group's typing run open: an input plug-in that closes a bracket after each typed `(` with a Join edit keeps the whole typing run one step. Otherwise (after an undo, redo, append, `setText` or `clearHistory`, or with an empty history) it starts a group of its own, as `Never` does. Inside an undo group the group's rule applies, and a Join edit first in the group makes the newest group the one the bracket joins.
 
 In a TextEdit:
 
@@ -151,7 +153,7 @@ Every move by key reveals the primary caret.
 Pointer gestures:
 
 - **Mouse and pen.** A press puts the caret at the nearest stop of the row under it, and Shift+press extends. A drag selects, auto-scrolling near or past the viewport's edge. A double click selects a word and a triple click selects a line with its line break. Dragging after a double or triple click extends by words or lines.
-- **Touch** never selects: a pan scrolls, and a tap that did not pan puts the caret where it lifts.
+- **Touch** never selects (long-press selection, with handles, is Layer 4): a pan scrolls, and a tap that did not pan puts the caret where it lifts. Until then a read-only log on a phone cannot be selected or copied by touch.
 
 ### Editing
 
@@ -285,6 +287,8 @@ Typing in a 10 000-line file costs a bounded amount of work per keystroke, indep
 - **Opening a wrapped document.** It reads every line's length once. Afterwards the view keeps the lengths, so a width change asks the document for none of them.
 - **Edits by code or another view.** Multi-change edits made this way update this view's selections change by change (section 1).
 
+Appending to a capped log (`appendText` with `setLineLimit`) costs the lines appended and trimmed, not the lines kept: the per-line tables drop their oldest entries without moving the others, and the row map's prefix sums are extended and trimmed in place. The counted test "appending to a capped log costs the same at 10k and 100k lines" asserts it. (With the find bar open, each append still shifts every match's line: O(matches).)
+
 ## 6. Search
 
 ### Literal search
@@ -339,8 +343,8 @@ Errors name the byte offset in the pattern, for example "Unbalanced parenthesis 
 
 Every search counts **steps**. A regex step is one VM instruction: a thread advanced over a code point, or a jump, split, save or assertion, so zero-width work is bounded too. A literal search counts a step per byte examined. `findAll` also counts a step per line visited.
 
-- `findAll(doc, pattern, FindAllOptions)` returns the matches of a line range in document order, without overlaps. It stops with `complete == false` at `limit` matches (default `kMaxMatches`, 20 000) or after `budget` steps (default `kStepBudget`, 20 000 000).
-- **Continuing a search.** After a stop, `{nextLine, nextColumn}` is where a continuing search starts. To continue inside a line, pass the result's `state` back as `resume`. A chain of small budgets continued from `nextColumn` alone can stall: `[ab]+c` over a long run of a's keeps column 0 until the run ends. With the state, every call makes progress. A state is used only with the same document (`TextDocument::id()`), the same pattern, and a line whose text has not changed.
+- `findAll(doc, pattern, FindAllOptions)` returns the matches of a line range in document order, without overlaps. It stops with `complete == false` at `limit` matches (default `SearchPattern::kMaxMatches`, 20 000) or after `budget` steps (default `SearchPattern::kStepBudget`, 20 000 000).
+- **Continuing a search.** After a stop, `{nextLine, nextColumn}` is where a continuing search starts. To continue inside a line, pass the result's `state` back as `resume`. A chain of small budgets continued from `nextColumn` alone can stall: `[ab]+c` over a long run of a's keeps column 0 until the run ends. With the state, every call makes progress. A state is used only with the same document (`TextDocument::id()`), the same pattern, and a line whose text has not changed. After edits elsewhere, "not changed" is checked by the line's length and a 64-bit hash saved with the state: the state depends only on the line's text, so any line with that text may continue it (a hash collision could only give wrong matches on that line). Hashing counts one step per 64 bytes: a state saved for a line hashes it once, later slices of the unchanged line carry the hash, and checking a state after edits hashes the line again.
 - `findNext(doc, pattern, from, forward, wrapAround, budget)` finds the next or previous match, wrapping. It returns nothing when the budget runs out.
 
 Limits:
@@ -356,7 +360,7 @@ Limits:
 The bar:
 
 - The first row holds the find field, the toggles "Aa" (match case), "W" (whole word) and ".*" (regular expression), and the close button.
-- The status shows "3 of 120", "120 results", "No results", or "120+ results" while the search is incomplete or stopped at `kMaxMatches`. A match Next found past that limit shows "? of 20000+". An invalid pattern shows its error message, tagged `find-error`.
+- The status shows "3 of 120", "120 results", "No results", or "120+ results" while the search is incomplete or stopped at `SearchPattern::kMaxMatches`. A match Next found past that limit shows "? of 20000+". An invalid pattern shows its error message, tagged `find-error`.
 - Previous and Next sit at the end of the first row when they fit, else on a row of their own.
 - The replace row (the replace field, Replace and Replace All) shows after Primary+H and never in read-only mode.
 
@@ -376,7 +380,7 @@ Keys while the bar has focus:
 **When the matches are searched:**
 
 - Editing the find text searches `kFindDebounceSeconds` (0.15 s) after the last keystroke. A toggle searches at once.
-- Matches are found in slices of at most `kFindFrameSteps` (1 000 000) steps, one slice per update, the visible lines first, until every line is searched or `kMaxMatches` are found. A long line continues inside itself in the next slice, so no frame does more than one slice of work.
+- Matches are found in slices of at most `kFindFrameSteps` (1 000 000) steps, one slice per update, the visible lines first, until every line is searched or `SearchPattern::kMaxMatches` are found. A long line continues inside itself in the next slice, so no frame does more than one slice of work.
 - After an edit, only the changed lines are searched again. The matches after them shift with the line delta, and one edit's changes are applied to the matches together.
 
 **Highlights.** Every match in view is painted in the `find-match` part's background, and the current match (the one the primary selection covers exactly) in `find-current`'s.
@@ -387,7 +391,7 @@ Keys while the bar has focus:
 - `searchMatches()`, `searchComplete()` and `currentMatch()` read the results.
 - `findNext()` and `findPrevious()` select and reveal a match.
 - `replaceCurrent(r)` replaces the current match when the primary selection is exactly it, then finds the next.
-- `replaceAll(r)` replaces every match in one undo step and returns the count. It has no match limit but stops at `kStepBudget`: what was found is replaced, and the bar says "Replaced N (search stopped early)".
+- `replaceAll(r)` replaces every match in one undo step and returns the count. It has no match limit but stops at `SearchPattern::kStepBudget`: what was found is replaced, and the bar says "Replaced N (search stopped early)".
 - `closeFind()` hides the bar and the highlights and keeps the pattern for F3 and the next `openFind`.
 
 ## 8. Statistics

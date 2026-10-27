@@ -558,9 +558,9 @@ Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<
     d.add<Label>(std::move(text)).setWrap(true);
     for (std::size_t i = 0; i < buttons.size(); ++i)
         d.addButton(std::move(buttons[i].first), buttons[i].second, i + 1 == buttons.size());
-    d.onFinished([&d, done = std::move(done)](int r) {
+    d.onFinished([&d, onDone = std::move(done)](int r) {
         d.remove();  // deferred (close() runs in a dispatch scope); a no-op while being removed
-        if (done) done(r);
+        if (onDone) onDone(r);
     });
     d.open();
     // Not opened: nothing would ever remove it.

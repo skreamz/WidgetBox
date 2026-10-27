@@ -594,7 +594,7 @@ TEST_CASE("results past the limit show a plus") {
     f.te.openFind();
     f.type("a");
     f.settle();
-    CHECK(f.te.searchMatches().size() == wb::kMaxMatches);
+    CHECK(f.te.searchMatches().size() == wb::SearchPattern::kMaxMatches);
     CHECK_FALSE(f.te.searchComplete());
     CHECK(f.status() == "20000+ results");
     f.key(Key::Enter);
@@ -629,9 +629,9 @@ TEST_CASE("one keystroke in the find field on a 100k-line document does a bounde
 }
 
 TEST_CASE("Replace All past the step budget replaces what it found and says it stopped") {
-    // A regex whose every line costs many VM steps, so the whole document passes kStepBudget.
+    // A regex whose every line costs many VM steps, so the whole document passes SearchPattern::kStepBudget.
     const std::string body(200, 'a');
-    // About 29 steps per byte here: kStepBudget runs out after about 3400 of the 5000 lines.
+    // About 29 steps per byte here: SearchPattern::kStepBudget runs out after about 3400 of the 5000 lines.
     Fixture f(lines(5000, [&](int) { return body + "!"; }));
     f.te.openFind(true);
     f.te.setSearch("(?:a|b|c|d)+!", {.regex = true});
@@ -653,7 +653,7 @@ constexpr std::uint64_t kSlack = 4 * wb::SearchPattern::kMaxProgram + 16;
 
 std::vector<TextRange> everyMatch(const TextEdit& te) {
     return wb::findAll(te.document(), wb::SearchPattern(te.searchPattern(), te.searchOptions()), 
-                       {.limit = wb::kMaxMatches, .budget = UINT64_MAX})
+                       {.limit = wb::SearchPattern::kMaxMatches, .budget = UINT64_MAX})
         .matches;
 }
 
@@ -741,7 +741,7 @@ TEST_CASE("Next and Previous past the match limit select whole matches and say s
     f.te.openFind(true);
     f.te.setSearch("a*?b", {.regex = true});
     f.settle();
-    REQUIRE(f.te.searchMatches().size() == wb::kMaxMatches);
+    REQUIRE(f.te.searchMatches().size() == wb::SearchPattern::kMaxMatches);
     // Line 20000 is past the list: from inside its first match, the next whole match.
     f.te.setSelection(caretAt(20000, 1));
     CHECK(f.te.findNext());
@@ -799,7 +799,7 @@ TEST_CASE("match painting visits only the matches in view on a long row") {
     Fixture f(line);
     f.te.setSearch("ab", {});
     f.settle();
-    REQUIRE(f.te.searchMatches().size() == wb::kMaxMatches);
+    REQUIRE(f.te.searchMatches().size() == wb::SearchPattern::kMaxMatches);
     f.te.resetStats();
     f.ctx.paintWindow(f.win);
     CHECK(f.te.stats().matchesPainted > 0);
@@ -819,20 +819,20 @@ TEST_CASE("at the match limit an edited line is searched again") {
     f.te.openFind();
     f.te.setSearch("a", {});
     f.settle();
-    REQUIRE(f.te.searchMatches().size() == wb::kMaxMatches);
+    REQUIRE(f.te.searchMatches().size() == wb::SearchPattern::kMaxMatches);
     REQUIRE(f.status() == "20000+ results");
     f.te.focus();
     f.te.setSelection(caretAt(0, 0));
     f.ctx.update(0);
     f.type("x");
     for (int i = 0; i < 5; ++i) f.ctx.update(0);
-    CHECK(f.te.searchMatches().size() == wb::kMaxMatches);
+    CHECK(f.te.searchMatches().size() == wb::SearchPattern::kMaxMatches);
     CHECK(f.te.searchMatches().front() == range(0, 1, 2));
     CHECK(f.status() == "20000+ results");
     // Removing a matched line frees room: the next one past the list joins it.
     f.te.document().replace({{1, 0}, {2, 0}}, "");
     for (int i = 0; i < 5; ++i) f.ctx.update(0);
-    CHECK(f.te.searchMatches().size() == wb::kMaxMatches);
+    CHECK(f.te.searchMatches().size() == wb::SearchPattern::kMaxMatches);
     CHECK(f.te.searchMatches().back() == range(19999, 0, 1));
 }
 

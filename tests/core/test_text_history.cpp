@@ -185,7 +185,7 @@ TEST_CASE("the limit drops the oldest groups") {
     TextDocument doc;
     CHECK(doc.undoLimit() == TextDocument::kUndoLimit);
     CHECK(TextDocument::kUndoLimit == 1000);
-    doc.setUndoLimit(3);
+    CHECK(&doc.setUndoLimit(3) == &doc);  // fluent
     CHECK(doc.undoLimit() == 3);
     for (int i = 0; i < 5; ++i) doc.replace({doc.endPosition(), doc.endPosition()}, std::to_string(i));
     CHECK(doc.undoCount() == 3);
@@ -506,6 +506,74 @@ TEST_CASE("setUndoSelectionsAfter replaces the newest group's selections") {
     doc.clearHistory();
     doc.setUndoSelectionsAfter({caretAt(0, 0)});
     CHECK_FALSE(doc.canUndo());
+}
+
+TEST_CASE("a Join edit joins the newest group and keeps a typing run open") {
+    // An input plug-in's edit after each typed event (a closing bracket): typing stays one step.
+    TextDocument doc;
+    type(doc, {0, 0}, "f");
+    type(doc, {0, 1}, "(");
+    edit(doc, {{at(0, 2), ")"}}, EditMerge::Join, {caretAt(0, 2)}, {caretAt(0, 2)});
+    CHECK(doc.undoCount() == 1);
+    type(doc, {0, 2}, "x");
+    CHECK(doc.text() == "f(x)");
+    CHECK(doc.undoCount() == 1);
+    auto u = doc.undo();
+    REQUIRE(u.has_value());
+    CHECK(doc.text().empty());
+    CHECK_FALSE(doc.canUndo());
+    auto r = doc.redo();
+    REQUIRE(r.has_value());
+    CHECK(doc.text() == "f(x)");
+
+    // Every typed event followed by a plug-in's Join edit (a marker after the caret): one step.
+    TextDocument wrapped;
+    for (std::size_t i = 0; i < 5; ++i) {
+        type(wrapped, {0, i}, "k");
+        edit(wrapped, {{at(0, i + 1), "|"}}, EditMerge::Join);
+        edit(wrapped, {{{{0, i + 1}, {0, i + 2}}, ""}}, EditMerge::Join);
+    }
+    CHECK(wrapped.text() == "kkkkk");
+    CHECK(wrapped.undoCount() == 1);
+    REQUIRE(wrapped.undo().has_value());
+    CHECK(wrapped.text().empty());
+
+    // After a Never edit (an Enter): the hook's edit joins that step.
+    edit(doc, {{at(0, 4), "\n"}}, EditMerge::Never, {caretAt(0, 4)}, {caretAt(1, 0)});
+    edit(doc, {{at(1, 0), "  "}}, EditMerge::Join, {caretAt(1, 0)}, {caretAt(1, 2)});
+    CHECK(doc.undoCount() == 2);
+    u = doc.undo();
+    REQUIRE(u.has_value());
+    CHECK(*u == std::vector<TextSelection>{caretAt(0, 4)});  // the first edit's
+    CHECK(doc.text() == "f(x)");
+    r = doc.redo();
+    REQUIRE(r.has_value());
+    CHECK(*r == std::vector<TextSelection>{caretAt(1, 2)});  // the joined edit's
+    CHECK(doc.text() == "f(x)\n  ");
+
+    // After a redo (nothing recorded since): a new group, as setUndoSelectionsAfter's rule.
+    edit(doc, {{at(1, 2), "y"}}, EditMerge::Join, {caretAt(1, 2)}, {caretAt(1, 3)});
+    CHECK(doc.undoCount() == 3);
+    // A Typing edit after a Join group made on its own does not merge into it.
+    type(doc, {1, 3}, "z");
+    CHECK(doc.undoCount() == 4);
+
+    // With an empty history: a new group.
+    doc.clearHistory();
+    edit(doc, {{at(0, 0), "-"}}, EditMerge::Join, {caretAt(0, 0)}, {caretAt(0, 1)});
+    CHECK(doc.undoCount() == 1);
+
+    // Inside an undo group the group's rule wins; a Join first in a group joins the newest group,
+    // and the group's later edits join it too.
+    type(doc, {0, 1}, "a");
+    CHECK(doc.undoCount() == 2);
+    doc.beginUndoGroup();
+    edit(doc, {{at(0, 2), "b"}}, EditMerge::Join, {}, {});
+    edit(doc, {{at(0, 3), "c"}}, EditMerge::Never, {}, {});
+    doc.endUndoGroup();
+    CHECK(doc.undoCount() == 2);
+    REQUIRE(doc.undo().has_value());
+    CHECK(doc.text() == "-f(x)\n  yz");
 }
 
 TEST_CASE("a throwing handler during undo still applies the group and records it") {

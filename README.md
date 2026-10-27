@@ -346,7 +346,8 @@ Layer 2e-1 adds a general multi-line text editor, usable on its own for logs, co
 ```cpp
 auto& console = panel.add<wb::TextEdit>();
 console.setReadOnly(true).setLineLimit(10000).setWrapMode(wb::WrapMode::Viewport);
-console.appendText("Build started\n");  // keeps the undo history; follows the tail when at the bottom
+console.appendText("Build started");  // keeps the undo history; follows the tail when at the bottom
+console.appendText("\nCompiling 12 files");  // each later line starts with its '\n': the newest is last
 
 auto& notes = panel.add<wb::TextEdit>("first line\nsecond line");
 notes.setPlaceholder("Notes");
@@ -356,7 +357,7 @@ notes.setSearch("line", {.wholeWord = true});  // highlights the matches; Primar
 
 The `widgetbox_editor_shell` example's Console is a read-only TextEdit that receives its status messages, and its Notes panel (tabbed with Scene) is an editable one with the find bar; the `widgetbox_theme_switcher` example shows a TextEdit with its find bar open in both colour schemes, and the mobile smoke app builds and paints one on the device.
 
-Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor follow in Layer 2e-2.
+Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. Touch never selects in TextEdit, as in TextField: long-press selection (with handles) is Layer 4, so until then a read-only log on a phone cannot be selected or copied by touch. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor follow in Layer 2e-2.
 
 Release notes (source changes for code written against Layer 2d-2):
 

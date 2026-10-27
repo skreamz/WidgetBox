@@ -688,6 +688,19 @@ TEST_CASE("an IME commit after an empty composition is still its own undo step")
     CHECK(f.te.text() == "a");
 }
 
+TEST_CASE("typing after an ended composition and an unrelated key merges as usual") {
+    Fixture f;
+    f.focus();
+    f.compose("ni");
+    f.compose("");  // nothing committed
+    f.key(Key::F9);  // no binding, no caret move: only the event clears the flag
+    f.type("a");
+    f.type("b");
+    CHECK(f.te.text() == "ab");
+    f.key(Key::Z, ctrl());
+    CHECK(f.te.text().empty());
+}
+
 TEST_CASE("typed text drops control characters but keeps tabs and line breaks") {
     Fixture f;
     f.focus();

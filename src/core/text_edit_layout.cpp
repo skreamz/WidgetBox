@@ -37,6 +37,7 @@ void RowMap::sync() const {
     stale_ = false;
     const std::size_t n = rows_.size();
     if (counter_) *counter_ += n;
+    dead_ = deadRows_ = 0;
     tree_.assign(n + 1, 0);
     for (std::size_t i = 1; i <= n; ++i) {
         tree_[i] += rows_[i - 1];
@@ -45,34 +46,66 @@ void RowMap::sync() const {
     }
 }
 
+std::size_t RowMap::prefix(std::size_t k) const {
+    std::size_t sum = 0;
+    for (std::size_t i = k; i > 0; i -= i & (~i + 1)) sum += tree_[i];
+    return sum;
+}
+
+void RowMap::add(std::size_t k, std::int64_t delta) {
+    for (std::size_t i = k + 1; i < tree_.size(); i += i & (~i + 1))
+        tree_[i] = static_cast<std::size_t>(static_cast<std::int64_t>(tree_[i]) + delta);
+}
+
 void RowMap::setRows(std::size_t line, std::uint32_t rows) {
     if (line >= rows_.size() || rows_[line] == rows) return;
     const std::uint32_t old = rows_[line];
     rows_[line] = rows;
     total_ = total_ - old + rows;
     if (stale_) return;
-    for (std::size_t i = line + 1; i < tree_.size(); i += i & (~i + 1)) tree_[i] = tree_[i] - old + rows;
+    add(dead_ + line, static_cast<std::int64_t>(rows) - old);
 }
 
 void RowMap::insertLines(std::size_t at, std::size_t n, std::uint32_t rows) {
+    const bool atEnd = at >= rows_.size();
     rows_.insert(at, n, rows);
     total_ += n * rows;
-    stale_ = true;
+    if (stale_ || !atEnd) {
+        stale_ = true;
+        return;
+    }
+    // Appended: each new entry k (1-based) sums its own rows and the entries (k - lowbit(k), k).
+    for (std::size_t j = 0; j < n; ++j) {
+        const std::size_t k = tree_.size();
+        tree_.push_back(rows + prefix(k - 1) - prefix(k - (k & (~k + 1))));
+    }
 }
 
 void RowMap::eraseLines(std::size_t at, std::size_t n) {
     at = std::min(at, rows_.size());
     n = std::min(n, rows_.size() - at);
-    for (std::size_t i = at; i < at + n; ++i) total_ -= rows_[i];
+    if (n == 0) return;
+    std::size_t erased = 0;
+    for (std::size_t i = at; i < at + n; ++i) erased += rows_[i];
+    total_ -= erased;
+    const bool front = !stale_ && at <= kFrontErase && dead_ + n <= rows_.size() - n;
+    if (front) {
+        // The at lines before the range take the entries of the last at erased or kept lines
+        // ahead of them; the n entries at the front become dead (they still hold the rows of the
+        // first n lines).
+        for (std::size_t i = at; i-- > 0;)
+            add(dead_ + n + i, static_cast<std::int64_t>(rows_[i]) - rows_[n + i]);
+        for (std::size_t i = 0; i < n; ++i) deadRows_ += rows_[i];
+        dead_ += n;
+    } else {
+        stale_ = true;
+    }
     rows_.erase(at, n);
-    stale_ = true;
 }
 
 std::size_t RowMap::firstRow(std::size_t line) const {
     sync();
-    std::size_t sum = 0;
-    for (std::size_t i = std::min(line, rows_.size()); i > 0; i -= i & (~i + 1)) sum += tree_[i];
-    return sum;
+    return prefix(dead_ + std::min(line, rows_.size())) - deadRows_;
 }
 
 std::pair<std::size_t, std::size_t> RowMap::lineAtRow(std::size_t row) const {
@@ -83,17 +116,18 @@ std::pair<std::size_t, std::size_t> RowMap::lineAtRow(std::size_t row) const {
         while (last > 0 && rows_[last] == 0) --last;
         return {last, rows_[last] ? rows_[last] - 1 : 0};
     }
-    // The largest prefix of lines whose rows sum to at most `row`.
-    std::size_t pos = 0, rem = row;
+    // The largest prefix of entries (the dead ones, then lines) whose rows sum to at most `row`
+    // past the dead rows.
+    std::size_t pos = 0, rem = row + deadRows_;
     std::size_t step = 1;
-    while (step * 2 <= rows_.size()) step *= 2;
+    while (step * 2 < tree_.size()) step *= 2;
     for (; step > 0; step /= 2) {
         if (pos + step < tree_.size() && tree_[pos + step] <= rem) {
             pos += step;
             rem -= tree_[pos];
         }
     }
-    return {pos, rem};
+    return {pos - dead_, rem};
 }
 
 }  // namespace detail

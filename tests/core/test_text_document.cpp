@@ -68,7 +68,7 @@ TEST_CASE("setText normalises CR and CRLF and replaces invalid UTF-8") {
     doc.setText("a\nb\r\nc");
     CHECK(doc.lineEnding() == wb::LineEnding::Lf);
     CHECK(doc.textWithLineEndings() == "a\nb\nc");
-    doc.setLineEnding(wb::LineEnding::CrLf);
+    CHECK(&doc.setLineEnding(wb::LineEnding::CrLf) == &doc);  // fluent
     CHECK(doc.textWithLineEndings() == "a\r\nb\r\nc");
 
     // Inserted text is normalised too.

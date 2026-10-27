@@ -26,18 +26,21 @@ namespace wb::detail {
 // A vector with a movable gap (a gap buffer): inserting or erasing at index i moves only the
 // elements between i and the gap, which stays where the last insert or erase was. A batch of
 // changes made from the last line to the first (one TextDocument::applyEdits) so moves each
-// element at most about twice, however many changes it holds. Every element moved, or copied when
-// the gap grows, is counted into the counter (when set).
+// element at most about twice, however many changes it holds. An erase near the front moves the
+// few elements before it instead and leaves the freed slots as a dead head (reused when the gap
+// grows), so a capped log (an append at the end plus an erase of the oldest lines) moves only
+// what it erases and appends. Every element moved, or copied when the gap grows, is counted into
+// the counter (when set).
 template <class T>
 class GapVector {
 public:
-    std::size_t size() const { return data_.size() - gapLen_; }
+    std::size_t size() const { return data_.size() - head_ - gapLen_; }
     bool empty() const { return size() == 0; }
-    T& operator[](std::size_t i) { return data_[i < gapAt_ ? i : i + gapLen_]; }
-    const T& operator[](std::size_t i) const { return data_[i < gapAt_ ? i : i + gapLen_]; }
+    T& operator[](std::size_t i) { return data_[head_ + (i < gapAt_ ? i : i + gapLen_)]; }
+    const T& operator[](std::size_t i) const { return data_[head_ + (i < gapAt_ ? i : i + gapLen_)]; }
     void clear() {
         data_.clear();
-        gapAt_ = gapLen_ = 0;
+        head_ = gapAt_ = gapLen_ = 0;
     }
     // n value-initialised elements.
     void reset(std::size_t n) {
@@ -50,7 +53,7 @@ public:
     }
     void assign(std::vector<T> v) {
         data_ = std::move(v);
-        gapAt_ = gapLen_ = 0;
+        head_ = gapAt_ = gapLen_ = 0;
     }
     // n value-initialised elements before index at (clamped to size()).
     void insert(std::size_t at, std::size_t n) {
@@ -58,7 +61,7 @@ public:
         if (n == 0) return;
         if (gapLen_ < n) grow(n);
         moveGap(at);
-        for (std::size_t i = 0; i < n; ++i) data_[gapAt_ + i] = T{};
+        for (std::size_t i = 0; i < n; ++i) data_[head_ + gapAt_ + i] = T{};
         gapAt_ += n;
         gapLen_ -= n;
     }
@@ -71,8 +74,19 @@ public:
         at = std::min(at, size());
         n = std::min(n, size() - at);
         if (n == 0) return;
+        if (at + n <= gapAt_ && at < gapAt_ - (at + n)) {
+            // Before the gap and nearer the front: the at elements before the range move up by n
+            // (releasing what the range held) and the head grows by n.
+            const auto b = data_.begin() + static_cast<std::ptrdiff_t>(head_);
+            std::move_backward(b, b + static_cast<std::ptrdiff_t>(at), b + static_cast<std::ptrdiff_t>(at + n));
+            count(at);
+            for (std::size_t i = head_; i < head_ + n; ++i) data_[i] = T{};
+            head_ += n;
+            gapAt_ -= n;
+            return;
+        }
         moveGap(at + n);
-        for (std::size_t i = at; i < at + n; ++i) data_[i] = T{};  // release what they hold
+        for (std::size_t i = at; i < at + n; ++i) data_[head_ + i] = T{};  // release what they hold
         gapAt_ = at;
         gapLen_ += n;
     }
@@ -84,39 +98,44 @@ private:
     }
     // Puts the gap's start at logical index at.
     void moveGap(std::size_t at) {
+        const auto b = data_.begin() + static_cast<std::ptrdiff_t>(head_);
         if (at < gapAt_) {
-            std::move_backward(data_.begin() + static_cast<std::ptrdiff_t>(at),
-                               data_.begin() + static_cast<std::ptrdiff_t>(gapAt_),
-                               data_.begin() + static_cast<std::ptrdiff_t>(gapAt_ + gapLen_));
+            std::move_backward(b + static_cast<std::ptrdiff_t>(at), b + static_cast<std::ptrdiff_t>(gapAt_),
+                               b + static_cast<std::ptrdiff_t>(gapAt_ + gapLen_));
             count(gapAt_ - at);
         } else if (at > gapAt_) {
-            std::move(data_.begin() + static_cast<std::ptrdiff_t>(gapAt_ + gapLen_),
-                      data_.begin() + static_cast<std::ptrdiff_t>(at + gapLen_),
-                      data_.begin() + static_cast<std::ptrdiff_t>(gapAt_));
+            std::move(b + static_cast<std::ptrdiff_t>(gapAt_ + gapLen_), b + static_cast<std::ptrdiff_t>(at + gapLen_),
+                      b + static_cast<std::ptrdiff_t>(gapAt_));
             count(at - gapAt_);
         }
         gapAt_ = at;
     }
-    // Room for n more: a new buffer with a gap of n plus half the size (amortised growth).
+    // Room for n more: a new buffer (no head) with a gap of n plus half the size (amortised
+    // growth).
     void grow(std::size_t n) {
         const std::size_t len = size(), gap = n + len / 2 + 16;
         std::vector<T> next(len + gap);
-        for (std::size_t i = 0; i < gapAt_; ++i) next[i] = std::move(data_[i]);
-        for (std::size_t i = gapAt_; i < len; ++i) next[i + gap] = std::move(data_[i + gapLen_]);
+        for (std::size_t i = 0; i < gapAt_; ++i) next[i] = std::move(data_[head_ + i]);
+        for (std::size_t i = gapAt_; i < len; ++i) next[i + gap] = std::move(data_[head_ + i + gapLen_]);
         count(len);
         data_ = std::move(next);
+        head_ = 0;
         gapLen_ = gap;
     }
 
     std::vector<T> data_;
+    std::size_t head_ = 0;  // dead slots before the first element
     std::size_t gapAt_ = 0, gapLen_ = 0;
     std::uint64_t* counter_ = nullptr;
 };
 
 // Each line's visual row count (0 for a hidden line), with prefix sums in a Fenwick tree.
-// setRows is O(log n) (O(1) while the sums are stale); insertLines and eraseLines move the gap of
-// a GapVector and mark the sums stale; the next query rebuilds them in one linear pass, so a batch
-// of line inserts and removes costs one rebuild.
+// setRows is O(log n) (O(1) while the sums are stale). Lines appended at the end, and lines
+// erased near the front (a capped log), keep the sums: appended lines extend the tree, and erased
+// front lines become a dead prefix of the tree (its row sum subtracted from every query) until it
+// outgrows the live lines. Other insertLines and eraseLines move the gap of a GapVector and mark
+// the sums stale; the next query rebuilds them in one linear pass, so a batch of line inserts and
+// removes costs one rebuild.
 class RowMap {
 public:
     void reset(std::size_t lines, std::uint32_t rowsEach);
@@ -141,10 +160,18 @@ public:
     }
 
 private:
+    // Erased lines this near the front keep the sums (the lines before them move up in the tree).
+    static constexpr std::size_t kFrontErase = 64;
     // Rebuilds the prefix sums when stale.
     void sync() const;
+    // The sum of the tree's first k entries (dead ones included).
+    std::size_t prefix(std::size_t k) const;
+    // Adds delta to the tree's entry k (0-based).
+    void add(std::size_t k, std::int64_t delta);
     GapVector<std::uint32_t> rows_;
-    mutable std::vector<std::size_t> tree_;  // 1-based Fenwick tree over rows_
+    // 1-based Fenwick tree over the dead entries, then rows_; valid while !stale_.
+    mutable std::vector<std::size_t> tree_;
+    mutable std::size_t dead_ = 0, deadRows_ = 0;  // the dead entries and their rows
     mutable bool stale_ = false;
     std::size_t total_ = 0;
     std::uint64_t* counter_ = nullptr;
@@ -516,7 +543,7 @@ struct TextEdit::Impl {
             std::size_t afterEnd = 0; // the line its text ends on
         };
         std::vector<Change> changes;
-        // A match Next or Previous selected that the list cannot hold (past kMaxMatches).
+        // A match Next or Previous selected that the list cannot hold (past SearchPattern::kMaxMatches).
         std::optional<TextRange> offList;
         // While replaceAll applies its edit: the per-change upkeep is skipped (all is searched
         // again after it).

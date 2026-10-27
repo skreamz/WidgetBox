@@ -42,8 +42,11 @@ struct TextSelection {
 // The line ending textWithLineEndings() writes; the document itself holds '\n' only.
 enum class LineEnding { Lf, CrLf };
 
-// How a recorded edit groups with the previous one in the undo history.
-enum class EditMerge { Never, Typing, Deleting };
+// How a recorded edit groups with the previous one in the undo history. Join adds the edit to
+// the newest group when setUndoSelectionsAfter could change it (the latest edit was recorded into
+// it and nothing came after), keeping a typing run in it open; otherwise it starts a group as
+// Never does. An input plug-in uses it to make its edit part of the step of the input it follows.
+enum class EditMerge { Never, Typing, Deleting, Join };
 
 // One replacement for TextDocument::applyEdits.
 struct TextReplace {
@@ -87,16 +90,18 @@ struct EditOptions {
 // Positions are clamped wherever they are accepted (see clamp). Edits, setText and compact()
 // called from inside an adjusting, changed or reset handler throw std::logic_error.
 //
-// Undo history: each recorded applyEdits is a group holding its edits' inverses and its
-// selections. A call with merge Typing or Deleting joins the previous group when that has the
-// same merge kind and the same number of edits and nothing ended the run in between
-// (breakUndoMerge, undo, redo, setUnmodified, an append, an undo group's end); a run undoes as
-// one step. beginUndoGroup/endUndoGroup join every recorded call between them into one group. A
-// new recorded edit clears the redo list; setUndoLimit and setUndoByteLimit drop the oldest
-// groups. modified() is whether the history position differs from the one setUnmodified()
-// marked; a mark that can no longer be reached (dropped by a limit or with the redo list, or
-// before an unrecorded edit) counts as modified. modifiedChanged is emitted when modified() flips, last: after the edit,
-// undo, redo, setText or setUnmodified that flipped it has finished, so its handlers may edit.
+// Undo history: each recorded applyEdits is a group holding its edits' inverses and its selections.
+// A call with merge Typing or Deleting joins the previous group when that has the same merge kind
+// and the same number of edits and nothing ended the run in between (breakUndoMerge, undo, redo,
+// setUnmodified, an append, an undo group's begin or end); a run undoes as one step. A call with
+// merge Join joins the newest group under setUndoSelectionsAfter's condition and keeps its run open
+// (see EditMerge). beginUndoGroup/endUndoGroup join every recorded call between them into one
+// group. A new recorded edit clears the redo list; setUndoLimit and setUndoByteLimit drop the
+// oldest groups. modified() is whether the history position differs from the one setUnmodified()
+// marked; a mark that can no longer be reached (dropped by a limit or with the redo list, or before
+// an unrecorded edit) counts as modified. modifiedChanged is emitted when modified() flips, last:
+// after the edit, undo, redo, setText or setUnmodified that flipped it has finished, so its
+// handlers may edit.
 //
 // A handler may destroy the document (drop its last owner): the running call then stops
 // touching it, emits nothing more, returns an empty result and still rethrows a handler's
@@ -126,7 +131,7 @@ public:
     // The text with each '\n' written as lineEnding().
     std::string textWithLineEndings() const;
     LineEnding lineEnding() const;
-    void setLineEnding(LineEnding ending);
+    TextDocument& setLineEnding(LineEnding ending);
 
     // At least 1: an empty document has one empty line.
     std::size_t lineCount() const;
@@ -190,7 +195,7 @@ public:
     // Drops every group (undo and redo); the text and modified() are unchanged.
     void clearHistory();
     // At least 1 (0 means 1); drops the oldest groups beyond it.
-    void setUndoLimit(std::size_t n);
+    TextDocument& setUndoLimit(std::size_t n);
     std::size_t undoLimit() const;
     // The bytes of removed and inserted text the undo and redo lists may hold. Past it the
     // oldest groups are dropped, but never the newest one, even when it alone is larger.

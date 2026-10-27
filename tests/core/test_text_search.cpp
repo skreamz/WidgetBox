@@ -524,7 +524,7 @@ TEST_CASE("zero-width work counts against the step budget") {
         CHECK(steps >= 100 * 1000);
         CHECK(steps <= 101 * SearchPattern::kMaxProgram);
 
-        const auto all = wb::findAll(doc, p, {.limit = wb::kMaxMatches, .budget = 1000000});
+        const auto all = wb::findAll(doc, p, {.limit = wb::SearchPattern::kMaxMatches, .budget = 1000000});
         CHECK(all.matches.empty());
         CHECK_FALSE(all.complete);
         CHECK_FALSE(wb::findNext(doc, p, {0, 0}, true, true, 1000000));
@@ -533,8 +533,8 @@ TEST_CASE("zero-width work counts against the step budget") {
     // A thread-heavy regex stops at the budget as well, and a large enough budget completes.
     const SearchPattern heavy("(?:a?){30}a{30}b", regexOptions());
     TextDocument rows("aaaaaaaaaa\naaaaaaaaaa\naaaaaaaaaa");
-    CHECK_FALSE(wb::findAll(rows, heavy, {.limit = wb::kMaxMatches, .budget = 500}).complete);
-    CHECK(wb::findAll(rows, heavy, {.limit = wb::kMaxMatches, .budget = 1000000}).complete);
+    CHECK_FALSE(wb::findAll(rows, heavy, {.limit = wb::SearchPattern::kMaxMatches, .budget = 500}).complete);
+    CHECK(wb::findAll(rows, heavy, {.limit = wb::SearchPattern::kMaxMatches, .budget = 1000000}).complete);
     // findNext finds within a sufficient budget.
     TextDocument ab("xx\nab");
     CHECK(wb::findNext(ab, SearchPattern("a.", regexOptions()), {0, 0}, true, true, 1000) ==
@@ -605,7 +605,9 @@ TEST_CASE("a state survives edits on other lines and is refused after an edit on
     std::vector<TextRange> found;
     while (true) {
         ++calls;
-        r = wb::findAll(doc, p, {.firstLine = line, .firstColumn = 0, .limit = SIZE_MAX, .budget = 1000,
+        // Each call hashes the line to accept the state (an edit came between): about 1600 steps
+        // of a 100 000-byte line, so the budget leaves room for the scan.
+        r = wb::findAll(doc, p, {.firstLine = line, .firstColumn = 0, .limit = SIZE_MAX, .budget = 5000,
                                  .resume = state.get()});
         found.insert(found.end(), r.matches.begin(), r.matches.end());
         if (r.complete) break;
@@ -623,4 +625,53 @@ TEST_CASE("a state survives edits on other lines and is refused after an edit on
     const auto after = wb::findAll(own, p, {.firstColumn = part.nextColumn, .limit = SIZE_MAX, .budget = UINT64_MAX,
                                             .resume = part.state.get()});
     CHECK(after.matches == std::vector<TextRange>{{{0, 1}, {0, 5001}}});
+}
+
+TEST_CASE("a state carries its line's hash across slices and hashing is charged to steps") {
+    // A megabyte of a's: "[ab]+c" never matches, so every slice runs out inside the line. A
+    // budget of 10 is smaller than hashing the line: a slice that hashes it spends the hash and
+    // scans one position; one that carries the hash spends about the budget.
+    const SearchPattern p("[ab]+c", regexOptions());
+    TextDocument doc("top\n" + std::string(std::size_t{1} << 20, 'a'));
+    // Hashing the line: one step per 64 bytes, and one. One scan step's work past the budget.
+    constexpr std::uint64_t kHash = (std::uint64_t{1} << 20) / 64 + 1;
+    constexpr std::uint64_t kSlack = 4 * SearchPattern::kMaxProgram + 16;
+    auto slice = [&](const wb::SearchResult& prev, std::uint64_t budget) {
+        return wb::findAll(doc, p, {.firstLine = 1, .firstColumn = prev.nextColumn, .limit = SIZE_MAX,
+                                    .budget = budget, .resume = prev.state.get()});
+    };
+    // The first slice hashes the line once, for the state it saves.
+    auto r = wb::findAll(doc, p, {.firstLine = 1, .limit = SIZE_MAX, .budget = 10});
+    REQUIRE_FALSE(r.complete);
+    REQUIRE(r.state);
+    CHECK(r.steps >= kHash);
+    CHECK(r.steps <= kHash + kSlack);
+    // Slices at the same revision carry the hash: none is charged.
+    for (int k = 0; k < 5; ++k) {
+        CAPTURE(k);
+        r = slice(r, 10);
+        REQUIRE_FALSE(r.complete);
+        REQUIRE(r.state);
+        CHECK(r.steps <= 10 + kSlack);
+    }
+    // After an edit elsewhere the line is hashed once, to accept the state, and the state saved
+    // carries that hash.
+    doc.replace({{0, 0}, {0, 0}}, "x");
+    r = slice(r, 10);
+    REQUIRE_FALSE(r.complete);
+    REQUIRE(r.state);
+    CHECK(r.steps >= kHash);
+    CHECK(r.steps <= kHash + kSlack);
+    r = slice(r, 10);
+    CHECK(r.steps <= 10 + kSlack);
+    // With a larger budget the hash is part of it: a slice that hashes stays within the budget.
+    doc.replace({{0, 0}, {0, 0}}, "x");
+    r = slice(r, 100000);
+    CHECK(r.steps >= 100000);
+    CHECK(r.steps <= 100000 + kSlack);
+    TextDocument fresh(std::string(std::size_t{1} << 20, 'a'));
+    const auto first = wb::findAll(fresh, p, {.limit = SIZE_MAX, .budget = 100000});
+    REQUIRE(first.state);
+    CHECK(first.steps >= 100000);
+    CHECK(first.steps <= 100000 + kSlack);
 }
