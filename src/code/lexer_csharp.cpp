@@ -7,7 +7,8 @@
 //     comment), bit 2 interpolated, bits 3-6 a raw string's quote count (3-15), bits 7-10 a raw
 //     interpolated string's '$' count (1-15: the braces that open and close a hole)
 //   a hole (bit 15 set): bit 14 in the format spec (after the top-level ':'), bits 0-13 the open
-//     brackets of the hole's code (saturating)
+//     brackets of the hole's code (exact up to 16 382; 16 383 means saturated, and a state with a
+//     saturated hole, or from a line where one saturated, is lossy)
 // A hole sits on the string it was opened in; a block comment opened in a hole is a frame too.
 //
 // State layout (LexState, 64 bits; 0 is code outside every string and comment):
@@ -17,7 +18,7 @@
 //   bits 32-62 with two or more frames, the LexContext id of the whole stack (bottom first)
 //   bit 63     kLexStateLossy, set when the line ends nested deeper than kMaxFrames (the state
 //              keeps the bottom kMaxFrames frames), or the context refuses the stack, or the id
-//              does not fit in 31 bits
+//              does not fit in 31 bits, or a hole's bracket depth saturated
 // Nesting deeper than kMaxFrames is lexed as one string span: the frames past the cap are kept
 // for the rest of the line only, so its closers on that line still pop them.
 //
@@ -27,8 +28,9 @@
 // line's end, leaving state 0.
 //
 // Preprocessor lines (preflight P8): the span covers '#', any blanks and the directive's name;
-// the rest is lexed as tokens: "..." as string, `//` comments as comment, and each identifier,
-// number or run of other punctuation as preprocessor.
+// after #region, #endregion, #error, #warning and #pragma the rest is one preprocessor span (a
+// message); after the others it is lexed as tokens: "..." as string, `//` comments as comment,
+// and each identifier, number or run of other punctuation as preprocessor.
 //
 // One forward pass per line: every step consumes at least one byte; the look-aheads (blanks
 // before '(', a run of '$', '"', '{' or '}', an escape) consume what they read or read at most 15
@@ -74,16 +76,25 @@ constexpr auto kKeywords = std::to_array<std::string_view>({
     "out", "override", "params", "private", "protected", "public", "readonly", "ref", "return", "sealed",
     "sizeof", "stackalloc", "static", "struct", "switch", "this", "throw", "try", "typeof", "unchecked",
     "unsafe", "using", "virtual", "volatile", "while"});
-// Contextual keywords coloured as keywords (not after a '.', where they are member names).
+// Contextual keywords coloured as keywords (not after a '.', where they are member names; file
+// only as a type modifier, and the accessors only before ';', '{' or '=>': see contextualApplies).
 constexpr auto kContextual = std::to_array<std::string_view>({
-    "async", "await", "dynamic", "file", "get", "init", "nameof", "partial", "record", "required", "scoped",
-    "set", "var", "when", "where", "with", "yield"});
+    "add", "and", "async", "await", "dynamic", "file", "get", "global", "init", "nameof", "not", "or", "partial",
+    "record", "remove", "required", "scoped", "set", "var", "when", "where", "with", "yield"});
+// What may follow `file` as a type modifier: a type keyword or another modifier.
+constexpr auto kFileFollowers = std::to_array<std::string_view>({
+    "abstract", "class", "delegate", "enum", "extern", "file", "interface", "internal", "new", "override",
+    "partial", "private", "protected", "public", "readonly", "record", "ref", "required", "sealed", "static",
+    "struct", "unsafe", "virtual", "volatile"});
+// Directives whose text after the name is a message, one span.
+constexpr auto kMessageDirectives =
+    std::to_array<std::string_view>({"endregion", "error", "pragma", "region", "warning"});
 constexpr auto kTypes = std::to_array<std::string_view>({
     "bool", "byte", "char", "decimal", "double", "float", "int", "long", "nint", "nuint", "object", "sbyte",
     "short", "string", "uint", "ulong", "ushort", "void"});
 constexpr auto kConstants = std::to_array<std::string_view>({"false", "null", "true"});
 static_assert(isSortedSet(kKeywords) && isSortedSet(kContextual) && isSortedSet(kTypes) &&
-              isSortedSet(kConstants));
+              isSortedSet(kConstants) && isSortedSet(kFileFollowers) && isSortedSet(kMessageDirectives));
 
 // Frame bits.
 using Frame = std::uint16_t;
@@ -197,11 +208,14 @@ private:
     }
 
     LexState encode(LexContext& ctx) const {
-        if (frames_.empty()) return 0;
+        const LexState saturated = saturated_ ? kLexStateLossy : 0;
+        if (frames_.empty()) return saturated;
         // Past the cap, the bottom kMaxFrames frames are kept and the state is lossy.
         const std::size_t kept = frames_.overCap() ? kMaxFrames : frames_.n;
-        LexState state = frames_.f[kept - 1] | (LexState{kept} << 16);
+        LexState state = frames_.f[kept - 1] | (LexState{kept} << 16) | saturated;
         if (frames_.overCap()) state |= kLexStateLossy;
+        for (std::size_t k = 0; k < kept; ++k)
+            if (isHole(frames_.f[k]) && (frames_.f[k] & kDepthMask) == kDepthMask) state |= kLexStateLossy;
         if (kept == 1) return state;
         std::array<char, kMaxFrames * 2> bytes{};
         for (std::size_t k = 0; k < kept; ++k) {
@@ -325,7 +339,12 @@ private:
             case '(':
             case '[':
             case '{':
-                if (depth < kDepthMask) ++hole;
+                if (depth + 1 < kDepthMask) {
+                    ++hole;
+                } else {
+                    hole |= kDepthMask;
+                    saturated_ = true;
+                }
                 ++i_;
                 return;
             case ')':
@@ -376,7 +395,7 @@ private:
                 afterTypeKeyword_ = word == "class" || word == "struct" || word == "interface" || word == "enum";
                 return;
             }
-            if (inSet(kContextual, word) && !(b > 0 && line_[b - 1] == '.')) {
+            if (inSet(kContextual, word) && !(b > 0 && line_[b - 1] == '.') && contextualApplies(word, e)) {
                 span(b, e, kKeyword);
                 afterTypeKeyword_ = word == "record";
                 return;
@@ -398,11 +417,31 @@ private:
         i_ = next;
     }
 
+    // Whether contextual keyword `word`, ending at `e`, is a keyword here: `file` before a type
+    // keyword or modifier, an accessor before ';', '{' or '=>'. (The look-ahead reads the next
+    // token once more.)
+    bool contextualApplies(std::string_view word, std::size_t e) const {
+        const std::size_t next = skipBlanks(line_, e);
+        if (word == "file") {
+            if (next >= n_ || !isIdentStart(static_cast<unsigned char>(line_[next]))) return false;
+            return inSet(kFileFollowers, line_.substr(next, identEnd(line_, next) - next));
+        }
+        if (word == "get" || word == "set" || word == "init" || word == "add" || word == "remove")
+            return next < n_ && (line_[next] == ';' || line_[next] == '{' ||
+                                 (line_[next] == '=' && next + 1 < n_ && line_[next + 1] == '>'));
+        return true;
+    }
+
     // A preprocessor line, '#' at i_.
     void directive() {
         const std::size_t b = skipBlanks(line_, i_ + 1);
         const std::size_t e = b < n_ && isIdentStart(static_cast<unsigned char>(line_[b])) ? identEnd(line_, b) : b;
         span(i_, e, kPreprocessor);
+        if (inSet(kMessageDirectives, line_.substr(b, e - b))) {
+            span(e, n_, kPreprocessor);
+            i_ = n_;
+            return;
+        }
         i_ = e;
         while (i_ < n_) {
             const auto c = static_cast<unsigned char>(line_[i_]);
@@ -622,6 +661,7 @@ private:
     bool firstToken_ = false;        // no token yet on a line entered in state 0
     bool afterTypeKeyword_ = false;  // the last token was class, struct, interface, enum or record
     std::size_t deepStart_ = 0;      // where the construct that went past kMaxFrames began
+    bool saturated_ = false;         // a hole's bracket depth saturated on this line
 };
 
 class CsharpLexer final : public Lexer {

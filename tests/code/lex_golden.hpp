@@ -236,3 +236,57 @@ inline void checkIncrementalLexing(const wb::code::Lexer& lexer, std::span<const
     CHECK(mismatches == 0);
     CHECK(earlyStops > 0);
 }
+
+// checkSpans and checkSpanEdges in one lex of `text` (hostile megabyte inputs are lexed once).
+inline void checkHostile(const wb::code::Lexer& lexer, std::string_view text) {
+    wb::code::LexContext ctx;
+    wb::code::LexState state = 0;
+    std::vector<wb::TextSpan> spans;
+    const std::size_t classCount = lexer.classes().size();
+    std::size_t badEdges = 0, lineNo = 0, firstLine = 0, firstBegin = 0, firstEnd = 0;
+    const auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    const auto high = [](char c) { return static_cast<unsigned char>(c) >= 0x80; };
+    for (const std::string_view line : wb::code::test::splitLines(text)) {
+        state = lexer.lexLine(line, state, ctx, spans);
+        std::size_t prevEnd = 0;
+        for (std::size_t i = 0; i < spans.size(); ++i) {
+            const wb::TextSpan& s = spans[i];
+            if (!(s.begin < s.end && s.end <= line.size() && s.begin >= prevEnd && s.cls >= 1 && s.cls <= classCount)) {
+                CAPTURE(lineNo);
+                CAPTURE(i);
+                CAPTURE(s.begin);
+                CAPTURE(s.end);
+                CAPTURE(s.cls);
+                REQUIRE(s.begin < s.end);
+                REQUIRE(s.end <= line.size());
+                REQUIRE(s.begin >= prevEnd);
+                REQUIRE(s.cls >= 1);
+                REQUIRE(s.cls <= classCount);
+            }
+            prevEnd = s.end;
+            const auto splits = [&](std::size_t b) { return b > 0 && b < line.size() && high(line[b - 1]) && high(line[b]); };
+            if (blank(line[s.begin]) || blank(line[s.end - 1]) || splits(s.begin) || splits(s.end)) {
+                if (badEdges == 0) {
+                    firstLine = lineNo;
+                    firstBegin = s.begin;
+                    firstEnd = s.end;
+                }
+                ++badEdges;
+            }
+        }
+        ++lineNo;
+    }
+    CAPTURE(firstLine);
+    CAPTURE(firstBegin);
+    CAPTURE(firstEnd);
+    CHECK(badEdges == 0);
+}
+
+// `unit` repeated until the text is at least `size` bytes (built by doubling, so megabyte
+// hostile lines are cheap to make in unoptimised sanitizer builds).
+inline std::string repeated(std::string_view unit, std::size_t size) {
+    std::string text(unit);
+    if (text.empty()) return text;
+    while (text.size() < size) text += text;
+    return text;
+}

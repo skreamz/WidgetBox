@@ -33,11 +33,8 @@ std::vector<LexState> statesAfter(std::string_view text) {
     return states;
 }
 
-// checkSpans plus checkSpanEdges.
-void hostile(std::string_view text) {
-    checkSpans(lua(), text);
-    checkSpanEdges(lua(), text);
-}
+// checkSpans plus checkSpanEdges, in one lex.
+void hostile(std::string_view text) { checkHostile(lua(), text); }
 
 }  // namespace
 
@@ -219,7 +216,6 @@ TEST_CASE("a lua long bracket of level 100000 still matches exactly") {
 }
 
 TEST_CASE("lua hostile input keeps spans in bounds") {
-    constexpr std::size_t kMB = 1 << 20;
     SUBCASE("every opener unterminated") {
         for (const std::string_view text :
              {"\"abc", "'abc", "[[abc", "[==[abc", "--[[abc", "--[=[", "\"\\u{48", "\"\\x", "\"\\", "'a\\z",
@@ -228,25 +224,6 @@ TEST_CASE("lua hostile input keeps spans in bounds") {
             CAPTURE(text);
             hostile(text);
         }
-    }
-    SUBCASE("megabyte lines") {
-        for (const char* unit : {"[", "\"", "'", "{", "--[==", "\"\"\"", "=", "]", "\\", "-", ":", "<", "0x",
-                                 "\xEF\xBF\xBD", "a ", "\t"}) {
-            CAPTURE(unit);
-            std::string line;
-            while (line.size() < kMB) line += unit;
-            hostile(line);
-        }
-        std::string nul(kMB, '\0');
-        hostile(nul);
-        // A long string whose body is a megabyte of near-closers.
-        std::string near = "[==[";
-        while (near.size() < kMB) near += "]=]===]]";
-        hostile(near + "\n" + near);
-        std::string escapes = "\"";
-        while (escapes.size() < kMB) escapes += "\\u{1234\\x4\\9";
-        hostile(escapes);
-        hostile("[" + std::string(kMB, '=') + "\n" + "[" + std::string(kMB, '=') + "[\n]" + std::string(kMB, '='));
     }
     SUBCASE("control bytes, invalid UTF-8 and U+FFFD") {
         static constexpr char kBytes[] = "a\0b\x01\x7F\xFF\xFE\xC3\x80\x80\xE2\x82 \"\xFF\\\xFF\" --\xC3";
@@ -266,6 +243,27 @@ TEST_CASE("lua hostile input keeps spans in bounds") {
         hostile(nested);
         hostile("x = \"a\\");
     }
+}
+
+TEST_CASE("lua megabyte lines keep spans in bounds") {
+    // Each unit fills a 1 MB line; the variants entered in a multi-line construct lex a 64 KB
+    // prefix of it (the same bytes, entered in another state), so the case stays fast under
+    // the sanitizers.
+    constexpr std::size_t kMB = 1 << 20;
+    for (const char* unit : {"[", "\"", "'", "{", "--[==", "\"\"\"", "=", "]", "\\", "-", ":", "<", "0x",
+                             "\xEF\xBF\xBD", "a ", "\t"}) {
+        CAPTURE(unit);
+        const std::string line = repeated(unit, kMB);
+        hostile(line);
+    }
+    std::string nul(kMB, '\0');
+    hostile(nul);
+    // A long string whose body is a megabyte of near-closers.
+    const std::string near = "[==[" + repeated("]=]===]]", kMB);
+    hostile(near + "\n" + near);
+    const std::string escapes = "\"" + repeated("\\u{1234\\x4\\9", kMB);
+    hostile(escapes);
+    hostile("[" + std::string(kMB, '=') + "\n" + "[" + std::string(kMB, '=') + "[\n]" + std::string(kMB, '='));
 }
 
 TEST_CASE("lua UTF-8 identifiers stay whole") {

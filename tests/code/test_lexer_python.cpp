@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -10,6 +11,9 @@
 #include "widgetbox/code.hpp"
 
 namespace {
+
+constexpr std::size_t kMB = 1 << 20;
+constexpr std::size_t kEntered = 64 << 10;
 
 using wb::code::LexContext;
 using wb::code::LexState;
@@ -33,11 +37,8 @@ std::vector<LexState> statesAfter(std::string_view text) {
     return states;
 }
 
-// checkSpans plus checkSpanEdges.
-void hostile(std::string_view text) {
-    checkSpans(py(), text);
-    checkSpanEdges(py(), text);
-}
+// checkSpans plus checkSpanEdges, in one lex.
+void hostile(std::string_view text) { checkHostile(py(), text); }
 
 // `depth` f-strings nested in each other's replacement fields around `inner`, all with '"'.
 std::string nestedFStrings(std::size_t depth, std::string_view inner) {
@@ -141,6 +142,16 @@ TEST_CASE("python string prefixes and triple quotes across lines") {
     CHECK(statesAfter("'''")[0] != statesAfter("\"\"\"")[0]);
     CHECK(statesAfter("r'''")[0] != statesAfter("'''")[0]);
     CHECK(statesAfter("f'''")[0] != statesAfter("'''")[0]);
+}
+
+TEST_CASE("a python string opener at the end of a line has its span") {
+    CHECK(golden(py(), "x = '''") == "string:'''");
+    CHECK(golden(py(), "x = \"") == "string:\"");
+    CHECK(golden(py(), "x = '") == "string:'");
+    CHECK(golden(py(), "f\"") == "string:f\"");
+    CHECK(golden(py(), "rb'''") == "string:rb'''");
+    CHECK(golden(py(), "def f():\n    \"\"\"\n    Doc.\n    \"\"\"") ==
+          "keyword:def function:f\nstring:\"\"\"\nstring:Doc.\nstring:\"\"\"");
 }
 
 TEST_CASE("python f-string fields nest quotes and braces") {
@@ -256,7 +267,6 @@ TEST_CASE("python decorators and class names") {
 }
 
 TEST_CASE("python hostile input keeps spans in bounds") {
-    constexpr std::size_t kMB = 1 << 20;
     SUBCASE("every opener unterminated") {
         for (const std::string_view text :
              {"\"abc", "'abc", "'''abc", "\"\"\"", "f\"{", "f\"{x:", "f\"{x!", "f\"{x:{", "rb\"", "f\"{'",
@@ -265,22 +275,6 @@ TEST_CASE("python hostile input keeps spans in bounds") {
             CAPTURE(text);
             hostile(text);
         }
-    }
-    SUBCASE("megabyte lines") {
-        for (const char* unit : {"[", "\"", "'", "{", "}", "--[==", "\"\"\"", "'''", "\\", "f\"{", "f\"", "rb'",
-                                 "\\N{", "#", "@", "0x", "\xEF\xBF\xBD", "a ", "\t", "{{", ":"}) {
-            CAPTURE(unit);
-            std::string line;
-            while (line.size() < kMB) line += unit;
-            hostile(line);
-            hostile("f\"{x:" + line);
-            hostile("'''\n" + line);  // entered inside a triple-quoted string
-        }
-        hostile(std::string(kMB, '\0'));
-        hostile("f\"{" + std::string(kMB, '(') + "\n" + std::string(kMB, ')') + "}\"");
-        std::string escapes = "\"";
-        while (escapes.size() < kMB) escapes += "\\N{LATIN SMALL\\u12\\x4\\";
-        hostile(escapes);
     }
     SUBCASE("nested f-strings 50 and 10000 deep") {
         hostile(nestedFStrings(50, "x"));
@@ -303,6 +297,35 @@ TEST_CASE("python hostile input keeps spans in bounds") {
         hostile("x = \"a\\");
         hostile("x = f'{a}\\");
     }
+}
+
+// Each unit fills a 1 MB line; the variants entered in a multi-line construct lex a 64 KB prefix
+// of it (the same bytes, entered in another state), so each case stays fast under the sanitizers.
+namespace {
+
+void megabyteLines(std::initializer_list<const char*> units) {
+    for (const char* unit : units) {
+        CAPTURE(unit);
+        const std::string line = repeated(unit, kMB);
+        hostile(line);
+        const std::string entered = line.substr(0, kEntered);
+        hostile("f\"{x:" + entered);
+        hostile("'''\n" + entered);  // entered inside a triple-quoted string
+    }
+}
+
+}  // namespace
+
+TEST_CASE("python megabyte lines keep spans in bounds") {
+    megabyteLines({"[", "\"", "'", "{", "}", "--[==", "\"\"\"", "'''", "\\", "f\"{", "f\""});
+}
+
+TEST_CASE("python more megabyte lines keep spans in bounds") {
+    megabyteLines({"rb'", "\\N{", "#", "@", "0x", "\xEF\xBF\xBD", "a ", "\t", "{{", ":"});
+    hostile(std::string(kMB, '\0'));
+    hostile("f\"{" + std::string(kMB, '(') + "\n" + std::string(kMB, ')') + "}\"");
+    const std::string escapes = "\"" + repeated("\\N{LATIN SMALL\\u12\\x4\\", kMB);
+    hostile(escapes);
 }
 
 TEST_CASE("python UTF-8 identifiers stay whole") {

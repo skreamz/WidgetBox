@@ -6,6 +6,8 @@
 //   bit 3      inside a preprocessor directive (continued by a backslash, or by a comment or
 //              literal the directive line left open)
 //   bit 4      inside an `#if 0` region (kind is then 0): every line is a comment
+//   bit 5      with bit 3: the directive's next token may still be a <header-name> (an include
+//              whose operand follows on the continuation line)
 //   bits 32-62 kind 3: the LexContext id of the raw string's delimiter (0 for the empty one);
 //              bit 4: the region's #if nesting depth, exact up to 2^31 - 1 (deeper saturates and
 //              sets kLexStateLossy, which then stays set until the region ends)
@@ -18,9 +20,13 @@
 // the rest of the directive is lexed as tokens: literals as string (and `<...>` after an
 // include-like directive), comments as comment, and each identifier, number or run of other
 // punctuation as preprocessor. A directive is the first token of a line entered in state 0.
-// `#if 0` starts a region that `#else`, `#elif...` (at depth 1) or the matching `#endif` ends;
-// nested `#if...` lines only count depth (preflight P7). The `#if 0` and `#endif` lines are part
-// of the region; an `#else`/`#elif` line ending it is lexed as a directive.
+// `#if 0` starts a region that `#else`, `#elifdef`, `#elifndef`, `#elif` (at depth 1, unless its
+// expression is the literal 0 or false, which keeps the region) or the matching `#endif` ends;
+// nested `#if...` lines only count depth (preflight P7 as amended). The `#if 0` and `#endif` lines
+// are part of the region; an `#else`/`#elif` line ending it is lexed as a directive.
+//
+// override and final are keywords where they are contextual: after a declarator's ')' (and the
+// const, volatile, noexcept, '&' or '&&' after it), and final after the name in a class head.
 //
 // A raw string's delimiter is at most 16 characters of the basic character set other than
 // space, '(', ')', '\\' and controls; an invalid one (longer, or with a forbidden byte, or with no
@@ -86,7 +92,7 @@ static_assert(isSortedSet(kKeywords) && isSortedSet(kTypes) && isSortedSet(kCons
               isSortedSet(kIncludeLike));
 
 enum Kind : unsigned { kCode = 0, kBlockComment, kLineComment, kRaw, kDqLiteral, kSqLiteral };
-constexpr LexState kKindMask = 0x7, kDirectiveBit = 0x8, kRegionBit = 0x10;
+constexpr LexState kKindMask = 0x7, kDirectiveBit = 0x8, kRegionBit = 0x10, kIncludeBit = 0x20;
 constexpr std::uint32_t kMaxHigh = 0x7FFFFFFF;
 constexpr std::size_t kMaxRawDelimiter = 16;
 constexpr std::size_t kMaxBracedEscape = 128;
@@ -95,17 +101,24 @@ constexpr std::size_t kMaxBracedEscape = 128;
 std::size_t escapeEnd(std::string_view line, std::size_t pos) {
     const std::size_t n = line.size();
     const auto at = [&](std::size_t k) -> unsigned char { return k < n ? static_cast<unsigned char>(line[k]) : 0; };
-    // A braced escape's "{...}" at k: just past it, or 0 (at most kMaxBracedEscape bytes).
-    const auto braced = [&](std::size_t k) -> std::size_t {
+    // A braced escape's "{...}" at k whose bytes satisfy `allowed`: just past it, or 0 (at most
+    // kMaxBracedEscape bytes).
+    const auto braced = [&](std::size_t k, auto allowed) -> std::size_t {
         if (at(k) != '{') return 0;
         std::size_t j = k + 1;
         while (j < n && j < k + 1 + kMaxBracedEscape) {
             const unsigned char c = at(j);
             if (c == '}') return j > k + 1 ? j + 1 : 0;
-            if (!(detail::isAsciiLetter(c) || isDigit(c) || c == ' ' || c == '-' || c == '_')) return 0;
+            if (!allowed(c)) return 0;
             ++j;
         }
         return 0;
+    };
+    const auto hex = [](unsigned char c) { return isHexDigit(c); };
+    const auto octal = [](unsigned char c) { return c >= '0' && c <= '7'; };
+    // \N{name}: letters, digits, spaces, hyphens (and '_' in aliases).
+    const auto nameByte = [](unsigned char c) {
+        return detail::isAsciiLetter(c) || isDigit(c) || c == ' ' || c == '-' || c == '_';
     };
     const auto hexRun = [&](std::size_t k, std::size_t count) -> std::size_t {
         for (std::size_t m = 0; m < count; ++m)
@@ -117,16 +130,17 @@ std::size_t escapeEnd(std::string_view line, std::size_t pos) {
         case 'v':
             return pos + 2;
         case 'x': {
-            if (at(pos + 2) == '{') return braced(pos + 2);
+            if (at(pos + 2) == '{') return braced(pos + 2, hex);
             std::size_t j = pos + 2;
             while (isHexDigit(at(j))) ++j;
             return j > pos + 2 ? j : 0;
         }
         case 'o':
+            return braced(pos + 2, octal);
         case 'N':
-            return braced(pos + 2);
+            return braced(pos + 2, nameByte);
         case 'u':
-            return at(pos + 2) == '{' ? braced(pos + 2) : hexRun(pos + 2, 4);
+            return at(pos + 2) == '{' ? braced(pos + 2, hex) : hexRun(pos + 2, 4);
         case 'U':
             return hexRun(pos + 2, 8);
         default: {
@@ -163,6 +177,10 @@ constexpr bool isDelimiterByte(unsigned char c) {
     return c > 0x20 && c < 0x7F && c != '(' && c != ')' && c != '\\';
 }
 
+// Where the last token left a class head: after class/struct/union (the name is next), or after
+// the name (final may be next).
+enum class ClassHead : std::uint8_t { kNone, kName, kAfterName };
+
 class CppLine {
 public:
     CppLine(std::string_view line, std::vector<TextSpan>& out) : line_(line), n_(line.size()), out_(out) {}
@@ -196,6 +214,7 @@ private:
         const auto kind = static_cast<unsigned>(in & kKindMask);
         kind_ = kind <= kSqLiteral ? static_cast<Kind>(kind) : kCode;
         directive_ = (in & kDirectiveBit) != 0;
+        includeOperand_ = directive_ && kind_ == kCode && (in & kIncludeBit) != 0;
         firstToken_ = in == 0;
         if (kind_ == kRaw) {
             // A lossy state, or an id this context never returned: the delimiter is unknown.
@@ -210,7 +229,8 @@ private:
         const LexState dir = directive_ ? kDirectiveBit : 0;
         switch (kind_) {
             case kCode:
-                return directive_ && continued_ ? kDirectiveBit : 0;
+                if (!directive_ || !continued_) return 0;
+                return kDirectiveBit | (includeContinues_ ? kIncludeBit : 0);
             case kBlockComment:
                 return kBlockComment | dir;
             case kLineComment:
@@ -240,7 +260,8 @@ private:
                     lossy_ = true;
                 else
                     ++regionDepth_;
-            } else if (name == "else" || name == "elif" || name == "elifdef" || name == "elifndef") {
+            } else if (name == "else" || name == "elifdef" || name == "elifndef" ||
+                       (name == "elif" && !deadExpression(nameEnd_, true))) {
                 if (regionDepth_ == 1) {
                     regionDepth_ = 0;
                     lossy_ = false;
@@ -264,23 +285,33 @@ private:
         return line_.substr(b, nameEnd_ - b);
     }
 
+    // Whether a directive's expression from `from` (just past its name) is the literal 0 (or,
+    // with `orFalse`, false) alone: blanks, the literal, then blanks and nothing or a comment.
+    bool deadExpression(std::size_t from, bool orFalse) const {
+        const std::size_t at = skipBlanks(line_, from);
+        if (at == from || at >= n_) return false;
+        std::size_t end = at;
+        if (line_[at] == '0')
+            end = at + 1;
+        else if (orFalse && isIdentStart(static_cast<unsigned char>(line_[at])) && line_.substr(at, identEnd(line_, at) - at) == "false")
+            end = at + 5;
+        else
+            return false;
+        const std::size_t rest = skipBlanks(line_, end);
+        return rest == n_ ||
+               (rest + 1 < n_ && line_[rest] == '/' && (line_[rest + 1] == '/' || line_[rest + 1] == '*'));
+    }
+
     // A directive's first token, '#' at i_.
     void directive() {
         const std::size_t hash = i_;
         const std::string_view name = directiveName(hash);
-        if (name == "if") {
-            // `#if 0`, then blanks and nothing or a comment: a region.
-            const std::size_t zero = skipBlanks(line_, nameEnd_);
-            if (zero > nameEnd_ && zero < n_ && line_[zero] == '0') {
-                const std::size_t rest = skipBlanks(line_, zero + 1);
-                const bool comment = rest + 1 < n_ && line_[rest] == '/' && (line_[rest + 1] == '/' || line_[rest + 1] == '*');
-                if (rest == n_ || comment) {
-                    regionDepth_ = 1;
-                    pushSpan(out_, line_, 0, n_, kComment);
-                    i_ = n_;
-                    return;
-                }
-            }
+        if (name == "if" && deadExpression(nameEnd_, false)) {
+            // `#if 0`: a region.
+            regionDepth_ = 1;
+            pushSpan(out_, line_, 0, n_, kComment);
+            i_ = n_;
+            return;
         }
         pushSpan(out_, line_, hash, nameEnd_, kPreprocessor);
         directive_ = true;
@@ -300,6 +331,10 @@ private:
         firstToken_ = false;
         const bool headerName = includeOperand_;
         includeOperand_ = false;
+        const bool declarator = afterDeclarator_;
+        afterDeclarator_ = false;
+        const ClassHead head = classHead_;
+        classHead_ = ClassHead::kNone;
         if (c == '#' && first) return directive();
         if (c == '/' && i_ + 1 < n_ && line_[i_ + 1] == '/') {
             pieceStart_ = i_;
@@ -321,7 +356,7 @@ private:
             i_ = e;
             return;
         }
-        if (isIdentStart(uc)) return identifier();
+        if (isIdentStart(uc)) return identifier(declarator, head);
         if (isDigit(uc) || (c == '.' && i_ + 1 < n_ && isDigit(static_cast<unsigned char>(line_[i_ + 1])))) {
             const std::size_t e = numberEnd(line_, i_);
             pushSpan(out_, line_, i_, e, directive_ ? kPreprocessor : kNumber);
@@ -329,6 +364,9 @@ private:
             return;
         }
         if (!directive_) {
+            // A declarator's ')' (and '&', '&&' after it) may be followed by override or final.
+            if (c == ')') afterDeclarator_ = true;
+            if (c == '&') afterDeclarator_ = declarator;
             ++i_;
             return;
         }
@@ -341,10 +379,14 @@ private:
             ++i_;
         }
         pushSpan(out_, line_, b, i_, kPreprocessor);
-        if (i_ == n_ && line_[n_ - 1] == '\\') continued_ = true;
+        if (i_ == n_ && line_[n_ - 1] == '\\') {
+            continued_ = true;
+            // A lone '\\' where a <header-name> may stand: it may stand on the next line.
+            includeContinues_ = headerName && b == n_ - 1;
+        }
     }
 
-    void identifier() {
+    void identifier(bool declarator, ClassHead head) {
         const std::size_t b = i_;
         const std::size_t e = identEnd(line_, b);
         const std::string_view word = line_.substr(b, e - b);
@@ -361,6 +403,15 @@ private:
         }
         if (inSet(kKeywords, word)) {
             pushSpan(out_, line_, b, e, kKeyword);
+            if (declarator && (word == "const" || word == "volatile" || word == "noexcept")) afterDeclarator_ = true;
+            if (word == "class" || word == "struct" || word == "union") classHead_ = ClassHead::kName;
+        } else if (head == ClassHead::kName) {
+            // The class's name (final and override among the possible ones).
+            classHead_ = ClassHead::kAfterName;
+        } else if ((declarator && (word == "override" || word == "final")) ||
+                   (head == ClassHead::kAfterName && word == "final")) {
+            pushSpan(out_, line_, b, e, kKeyword);
+            afterDeclarator_ = declarator;
         } else if (inSet(kConstants, word)) {
             pushSpan(out_, line_, b, e, kConstant);
         } else if (inSet(kTypes, word)) {
@@ -490,6 +541,9 @@ private:
     bool includeOperand_ = false;  // the next token may be a <header-name>
     bool firstToken_ = false;      // no token yet on a line entered in state 0
     bool continued_ = false;       // the line ends in a backslash continuing the construct
+    bool includeContinues_ = false;  // ...a directive whose <header-name> may follow
+    bool afterDeclarator_ = false; // after a declarator's ')' (override and final may follow)
+    ClassHead classHead_ = ClassHead::kNone;
     std::string_view delimiter_;   // the open raw string's delimiter
     bool rawUnknown_ = false;      // the open raw string's delimiter is unknown (a lossy state)
     std::uint32_t regionDepth_ = 0;  // inside an #if 0 region: its nesting depth

@@ -200,28 +200,9 @@ std::size_t numberEnd(std::string_view line, std::size_t pos) {
     return j;
 }
 
-// The frame stack of one line: the first kMaxFrames frames, which a state can carry, and the
-// frames past them (allocated only on a line nested that deep).
-struct Frames {
-    std::array<std::uint8_t, kMaxFrames> f{};
-    std::vector<std::uint8_t> deeper;
-    std::size_t n = 0;
-
-    bool empty() const { return n == 0; }
-    bool overCap() const { return n > kMaxFrames; }
-    std::uint8_t at(std::size_t k) const { return k < kMaxFrames ? f[k] : deeper[k - kMaxFrames]; }
-    std::uint8_t& top() { return n > kMaxFrames ? deeper.back() : f[n - 1]; }
-    void push(std::uint8_t frame) {
-        if (n < kMaxFrames)
-            f[n] = frame;
-        else
-            deeper.push_back(frame);
-        ++n;
-    }
-    void pop() {
-        if (n > kMaxFrames) deeper.pop_back();
-        --n;
-    }
+// The frame stack of one line (detail::FrameStack: the first kMaxFrames frames, which a state can
+// carry, and the frames past them for this line only).
+struct Frames : detail::FrameStack<std::uint8_t, kMaxFrames> {
     // The string frame a format spec at the top belongs to (the nearest string frame below it,
     // looking at most kMaxFrames down), or a plain '"' frame when there is none in reach.
     std::uint8_t ownerString() const {
@@ -307,7 +288,8 @@ private:
             out_.erase(out_.begin() + static_cast<std::ptrdiff_t>(softAt_));
     }
 
-    // Opens a string whose prefix starts at `begin` and whose quote is at `quoteAt`.
+    // Opens a string whose prefix starts at `begin` and whose quote is at `quoteAt`, and lexes its
+    // text.
     void openString(std::size_t begin, std::size_t quoteAt, std::uint8_t flags) {
         const char q = line_[quoteAt];
         std::uint8_t frame = flags | (q == '"' ? kDq : 0);
@@ -319,6 +301,7 @@ private:
         pushFrame(frame, begin);
         pieceStart_ = begin;
         i_ = textAt;
+        stringText();  // so an opener at the line's end has its span
     }
 
     // One token of code (outside strings, or in a replacement field).

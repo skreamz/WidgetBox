@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -11,6 +12,9 @@
 #include "widgetbox/code.hpp"
 
 namespace {
+
+constexpr std::size_t kMB = 1 << 20;
+constexpr std::size_t kEntered = 64 << 10;
 
 using wb::code::LexContext;
 using wb::code::LexState;
@@ -34,11 +38,8 @@ std::vector<LexState> statesAfter(std::string_view text) {
     return states;
 }
 
-// checkSpans plus checkSpanEdges.
-void hostile(std::string_view text) {
-    checkSpans(cpp(), text);
-    checkSpanEdges(cpp(), text);
-}
+// checkSpans plus checkSpanEdges, in one lex.
+void hostile(std::string_view text) { checkHostile(cpp(), text); }
 
 }  // namespace
 
@@ -77,7 +78,7 @@ TEST_CASE("cpp keywords, types, constants and functions") {
     CHECK(golden(cpp(), "contract_assert(x); consteval constinit") ==
           "keyword:contract_assert keyword:consteval keyword:constinit");
     // Contextual identifiers stay identifiers.
-    CHECK(golden(cpp(), "int pre = post; void g() override final;") == "type:int type:void function:g");
+    CHECK(golden(cpp(), "int pre = post; import module;") == "type:int");
     CHECK(golden(cpp(), "unsigned long long n = false;") == "type:unsigned type:long type:long constant:false");
     CHECK(golden(cpp(), "char8_t a; char16_t b; char32_t c; wchar_t d; signed short e; double f2; float g2;") ==
           "type:char8_t type:char16_t type:char32_t type:wchar_t type:signed type:short type:double type:float");
@@ -85,6 +86,18 @@ TEST_CASE("cpp keywords, types, constants and functions") {
     CHECK(golden(cpp(), "template <typename T> struct S : public B { this->x = 0; };") ==
           "keyword:template keyword:typename keyword:struct keyword:public keyword:this number:0");
     CHECK(golden(cpp(), "x = a # b;") == "");
+}
+
+TEST_CASE("cpp override and final are keywords where they are contextual") {
+    CHECK(golden(cpp(), "void g() override final;") == "type:void function:g keyword:override keyword:final");
+    CHECK(golden(cpp(), "void f() const override;") == "type:void function:f keyword:const keyword:override");
+    CHECK(golden(cpp(), "void g() noexcept final {}") == "type:void function:g keyword:noexcept keyword:final");
+    CHECK(golden(cpp(), "auto h() & override -> int;") == "type:auto function:h keyword:override type:int");
+    CHECK(golden(cpp(), "struct S final : B {};") == "keyword:struct keyword:final");
+    CHECK(golden(cpp(), "class C final {};") == "keyword:class keyword:final");
+    // Elsewhere they are identifiers, the class name among them.
+    CHECK(golden(cpp(), "int override = final; f(override);") == "type:int function:f");
+    CHECK(golden(cpp(), "struct final {}; S s final;") == "keyword:struct");
 }
 
 TEST_CASE("cpp preprocessor lines with includes and continuations") {
@@ -105,6 +118,13 @@ TEST_CASE("cpp preprocessor lines with includes and continuations") {
     CHECK(cont[0] != 0);
     CHECK(cont[1] == 0);
     CHECK(cont[2] == 0);
+    // An include's operand may follow on a continuation line (the state carries it).
+    CHECK(golden(cpp(), "#include \\\n  <vector>\nint x;") ==
+          "preprocessor:#include preprocessor:\\\nstring:<vector>\ntype:int");
+    CHECK(golden(cpp(), "#include \\\n\\\n<a>") == "preprocessor:#include preprocessor:\\\npreprocessor:\\\nstring:<a>");
+    CHECK(golden(cpp(), "#if X \\\n  < 2") ==
+          "preprocessor:#if preprocessor:X preprocessor:\\\npreprocessor:< preprocessor:2");
+    CHECK(statesAfter("#include \\")[0] != statesAfter("#define X \\")[0]);
     // A block comment and a string continued inside a directive keep it going.
     CHECK(golden(cpp(), "#define Y /* a\nb */ 2\nint z;") ==
           "preprocessor:#define preprocessor:Y comment:/* a\ncomment:b */ preprocessor:2\ntype:int");
@@ -133,6 +153,12 @@ TEST_CASE("#if 0 greys a nested block as a comment") {
           "comment:# if 0 // off\ncomment:#ifdef A\ncomment:#else\ncomment:#endif\npreprocessor:#elif "
           "preprocessor:B\ntype:int\npreprocessor:#endif");
     CHECK(golden(cpp(), "#if 0\n/* x\n#endif\nint d;") == "comment:#if 0\ncomment:/* x\ncomment:#endif\ntype:int");
+    // #elif 0 (or false) keeps the region dead; any other #elif ends it (Task 4 review amendment).
+    CHECK(golden(cpp(), "#if 0\nint a;\n#elif 0\nint b;\n#elif false // no\nint c;\n#elif X\nint d;\n#endif") ==
+          "comment:#if 0\ncomment:int a;\ncomment:#elif 0\ncomment:int b;\ncomment:#elif false // no\ncomment:int c;\n"
+          "preprocessor:#elif preprocessor:X\ntype:int\npreprocessor:#endif");
+    CHECK(golden(cpp(), "#if 0\n#elif 0x0\nint e;\n#endif") ==
+          "comment:#if 0\npreprocessor:#elif preprocessor:0x0\ntype:int\npreprocessor:#endif");
     // Not `#if 0`.
     CHECK(golden(cpp(), "#if 0x0\nint e;") == "preprocessor:#if preprocessor:0x0\ntype:int");
     CHECK(golden(cpp(), "#if 01\nint e;") == "preprocessor:#if preprocessor:01\ntype:int");
@@ -206,6 +232,9 @@ TEST_CASE("cpp strings and characters with prefixes and escapes") {
     CHECK(golden(cpp(), "\"\\u{1F600}\\N{SPACE}\\o{17}\\101\\u00e9\\U0001F600\\x{41}\\q\"") ==
           "string:\" escape:\\u{1F600} escape:\\N{SPACE} escape:\\o{17} escape:\\101 escape:\\u00e9 "
           "escape:\\U0001F600 escape:\\x{41} string:\\q\"");
+    // Braced \x, \o and \u take only their own digits.
+    CHECK(golden(cpp(), "\"\\x{zz}\\o{18}\\o{17}\\u{g}\\x{1F}\"") ==
+          "string:\"\\x{zz}\\o{18} escape:\\o{17} string:\\u{g} escape:\\x{1F} string:\"");
     // An unterminated literal ends at the line's end; a backslash there continues it.
     CHECK(golden(cpp(), "s = \"abc\nint x;") == "string:\"abc\ntype:int");
     CHECK(statesAfter("s = \"abc\nint x;") == std::vector<LexState>{0, 0});
@@ -244,7 +273,6 @@ TEST_CASE("cpp incremental re-lexing equals a full lex under random edits") {
 }
 
 TEST_CASE("cpp hostile input keeps spans in bounds") {
-    constexpr std::size_t kMB = 1 << 20;
     SUBCASE("every opener unterminated at the end of the file") {
         for (const std::string_view text :
              {"\"abc", "'a", "/*", "/* a\n", "// a\\", "R\"(", "R\"x(\n", "u8R\"abcdefghijklmnop(", "R\"", "LR\"ab",
@@ -254,27 +282,6 @@ TEST_CASE("cpp hostile input keeps spans in bounds") {
             CAPTURE(text);
             hostile(text);
         }
-    }
-    SUBCASE("megabyte lines") {
-        for (const char* unit : {"(", "\"", "'", "/*", "*/", "//", "\\", "R\"", "R\"(", ")\"", ")xy", "#", "0x1'",
-                                 "1e+", "\"\\x", "\"\\N{", "u8\"", "<", "\xEF\xBF\xBD", "a ", "\t", "'a'", "1'"}) {
-            CAPTURE(unit);
-            std::string line;
-            while (line.size() < kMB) line += unit;
-            hostile(line);
-            hostile("/*\n" + line);           // entered in a block comment
-            hostile("R\"xy(\n" + line);       // entered in a raw string
-            hostile("#define X " + line);     // inside a directive
-            hostile("#if 0\n" + line);        // inside an #if 0 region
-        }
-        hostile(std::string(kMB, '\0'));
-        std::string escapes = "\"";
-        while (escapes.size() < kMB) escapes += "\\N{LATIN\\u12\\x\\o{7\\";
-        hostile(escapes);
-        // A raw string whose body is a megabyte of near-closers.
-        std::string near = "R\"abcdefghijklmnop(";
-        while (near.size() < kMB) near += ")abcdefghijklmno\")abcdefghijklmnopq";
-        hostile(near + "\n" + near);
     }
     SUBCASE("raw delimiters of 16, 17 and 1000 characters and with forbidden characters") {
         const std::string d16(16, 'd'), d17(17, 'd'), d1000(1000, 'd');
@@ -314,6 +321,39 @@ TEST_CASE("cpp hostile input keeps spans in bounds") {
         // The other lexers' openers.
         hostile("s = [" + std::string(10000, '=') + "[\n\"\"\"\n$$\"\"\"{{\n@\"");
     }
+}
+
+// Each unit fills a 1 MB line; the variants entered in a multi-line construct lex a 64 KB prefix
+// of it (the same bytes, entered in another state), so each case stays fast under the sanitizers.
+namespace {
+
+void megabyteLines(std::initializer_list<const char*> units) {
+    for (const char* unit : units) {
+        CAPTURE(unit);
+        const std::string line = repeated(unit, kMB);
+        hostile(line);
+        const std::string entered = line.substr(0, kEntered);
+        hostile("/*\n" + entered);        // entered in a block comment
+        hostile("R\"xy(\n" + entered);    // entered in a raw string
+        hostile("#define X " + entered);  // inside a directive
+        hostile("#if 0\n" + entered);     // inside an #if 0 region
+    }
+}
+
+}  // namespace
+
+TEST_CASE("cpp megabyte lines keep spans in bounds") {
+    megabyteLines({"(", "\"", "'", "/*", "*/", "//", "\\", "R\"", "R\"(", ")\"", ")xy", "#"});
+}
+
+TEST_CASE("cpp more megabyte lines keep spans in bounds") {
+    megabyteLines({"0x1'", "1e+", "\"\\x", "\"\\N{", "u8\"", "<", "\xEF\xBF\xBD", "a ", "\t", "'a'", "1'"});
+    hostile(std::string(kMB, '\0'));
+    const std::string escapes = "\"" + repeated("\\N{LATIN\\u12\\x\\o{7\\", kMB);
+    hostile(escapes);
+    // A raw string whose body is a megabyte of near-closers.
+    const std::string near = "R\"abcdefghijklmnop(" + repeated(")abcdefghijklmno\")abcdefghijklmnopq", kMB);
+    hostile(near + "\n" + near);
 }
 
 TEST_CASE("cpp UTF-8 identifiers stay whole") {

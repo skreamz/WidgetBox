@@ -34,11 +34,8 @@ std::vector<LexState> statesAfter(std::string_view text) {
     return states;
 }
 
-// checkSpans plus checkSpanEdges.
-void hostile(std::string_view text) {
-    checkSpans(cs(), text);
-    checkSpanEdges(cs(), text);
-}
+// checkSpans plus checkSpanEdges, in one lex.
+void hostile(std::string_view text) { checkHostile(cs(), text); }
 
 // `depth` interpolated strings nested in each other's holes around `inner`.
 std::string nestedInterpolations(std::size_t depth, std::string_view inner) {
@@ -82,7 +79,7 @@ TEST_CASE("csharp keywords, types, constants and functions") {
     CHECK(golden(cs(), "x = null ?? true || false;") == "constant:null constant:true constant:false");
     CHECK(golden(cs(), "decimal a; nint b; object c; ushort d; void e(); sbyte f;") ==
           "type:decimal type:nint type:object type:ushort type:void function:e type:sbyte");
-    CHECK(golden(cs(), "typeof(int) is not null") == "keyword:typeof type:int keyword:is constant:null");
+    CHECK(golden(cs(), "typeof(int) is not null") == "keyword:typeof type:int keyword:is keyword:not constant:null");
 }
 
 TEST_CASE("csharp contextual keywords and value") {
@@ -95,6 +92,21 @@ TEST_CASE("csharp contextual keywords and value") {
     CHECK(golden(cs(), "dynamic d; file class F; scoped ref int r; required int X; a with { }; when") ==
           "keyword:dynamic keyword:file keyword:class type:F keyword:scoped keyword:ref type:int keyword:required "
           "type:int keyword:with keyword:when");
+    // file only as a type modifier; get, set, init, add and remove only before ';', '{' or '=>'
+    // (Task 4 review amendment).
+    CHECK(golden(cs(), "var file = new FileInfo(p);") == "keyword:var keyword:new function:FileInfo");
+    CHECK(golden(cs(), "foreach (var set in sets) add(set);") == "keyword:foreach keyword:var keyword:in function:add");
+    CHECK(golden(cs(), "public int X { get; set; }") == "keyword:public type:int keyword:get keyword:set");
+    CHECK(golden(cs(), "public int Y { get => 1; init { } }") == "keyword:public type:int keyword:get number:1 keyword:init");
+    CHECK(golden(cs(), "event E { add { } remove => x; }") == "keyword:event keyword:add keyword:remove");
+    CHECK(golden(cs(), "file sealed class G {} file record R; file delegate void D();") ==
+          "keyword:file keyword:sealed keyword:class type:G keyword:file keyword:record type:R keyword:file "
+          "keyword:delegate type:void function:D");
+    CHECK(golden(cs(), "int init = get + set + 1;") == "type:int number:1");
+    // Pattern combinators and global.
+    CHECK(golden(cs(), "if (x is not null and > 0 or < -1) {}") ==
+          "keyword:if keyword:is keyword:not constant:null keyword:and number:0 keyword:or number:1");
+    CHECK(golden(cs(), "global using System; global::System.X") == "keyword:global keyword:using keyword:global");
     // After a '.', a contextual keyword is a member name.
     CHECK(golden(cs(), "obj.get(1); obj.value = cfg.record;") == "function:get number:1");
 }
@@ -116,7 +128,7 @@ TEST_CASE("csharp verbatim, interpolated and raw strings") {
     CHECK(golden(cs(), "$\"x{a + \"y\"}z\"") == "string:$\"x string:\"y\" string:z\"");
     CHECK(golden(cs(), "$\"{{x}} {y,5:N2}\"") ==
           "string:$\" escape:{{ string:x escape:}} number:5 string:N2 string:\"");
-    CHECK(golden(cs(), "$\"{global::System.Math.PI}\"") == "string:$\" string:\"");
+    CHECK(golden(cs(), "$\"{global::System.Math.PI}\"") == "string:$\" keyword:global string:\"");
     CHECK(golden(cs(), "$@\"{a}\n{b}\" + 1") == "string:$@\"\nstring:\" number:1");
     CHECK(golden(cs(), "@$\"{a}\"\"\" + 1") == "string:@$\" escape:\"\" string:\" number:1");
     // C# 11: a hole spans lines in a regular interpolated string; holes nest other kinds.
@@ -197,12 +209,34 @@ TEST_CASE("csharp nesting past the frame cap still pops its closers") {
     checkSpans(cs(), open + "\n}\"}\" + 1\nz = 2");
 }
 
+TEST_CASE("csharp hole brackets past their cap make the state lossy") {
+    constexpr auto kLossy = wb::code::kLexStateLossy;
+    LexContext ctx;
+    std::vector<wb::TextSpan> spans;
+    const LexState under = cs().lexLine("$\"{" + std::string(16382, '('), 0, ctx, spans);
+    CHECK((under & kLossy) == 0);
+    const LexState over = cs().lexLine("$\"{" + std::string(16384, '('), 0, ctx, spans);
+    CHECK((over & kLossy) != 0);
+    CHECK_FALSE(wb::code::lexStatesMatch(over, over));
+    // A line entered in it stays lossy while the hole is open.
+    CHECK((cs().lexLine("x", over, ctx, spans) & kLossy) != 0);
+    // Saturated and closed on the same line: the closers were miscounted, so the state is lossy.
+    const LexState closed =
+        cs().lexLine("$\"{" + std::string(20000, '(') + std::string(20000, ')') + "}\" + 1", 0, ctx, spans);
+    CHECK((closed & kLossy) != 0);
+}
+
 TEST_CASE("csharp preprocessor and doc comments") {
     CHECK(golden(cs(), "#region X") == "preprocessor:#region preprocessor:X");
     CHECK(golden(cs(), "/// <summary>") == "comment:/// <summary>");
     CHECK(golden(cs(), "  #if DEBUG // c") == "preprocessor:#if preprocessor:DEBUG comment:// c");
-    CHECK(golden(cs(), "#pragma warning disable CS0168") ==
-          "preprocessor:#pragma preprocessor:warning preprocessor:disable preprocessor:CS0168");
+    // The text after #region, #endregion, #error, #warning and #pragma is one span (Task 4 review
+    // amendment).
+    CHECK(golden(cs(), "#pragma warning disable CS0168") == "preprocessor:#pragma preprocessor:warning disable CS0168");
+    CHECK(golden(cs(), "#region see http://x.y \"q") == "preprocessor:#region preprocessor:see http://x.y \"q");
+    CHECK(golden(cs(), "#error Don't // stop") == "preprocessor:#error preprocessor:Don't // stop");
+    CHECK(golden(cs(), "  #warning   x  ") == "preprocessor:#warning preprocessor:x");
+    CHECK(golden(cs(), "#endregion done") == "preprocessor:#endregion preprocessor:done");
     CHECK(golden(cs(), "#line 1 \"f.cs\"") == "preprocessor:#line preprocessor:1 string:\"f.cs\"");
     CHECK(golden(cs(), "#endregion\nint x;") == "preprocessor:#endregion\ntype:int");
     CHECK(statesAfter("#region \"open\n#if A /* x\nint x;") == std::vector<LexState>{0, 0, 0});
@@ -228,7 +262,6 @@ TEST_CASE("csharp incremental re-lexing equals a full lex under random edits") {
 }
 
 TEST_CASE("csharp hostile input keeps spans in bounds") {
-    constexpr std::size_t kMB = 1 << 20;
     SUBCASE("every opener unterminated at the end of the file") {
         for (const std::string_view text :
              {"\"abc", "@\"abc", "$\"", "$\"{", "$\"{x:", "$@\"{", "@$\"{\n", "\"\"\"", "\"\"\"\n", "$$\"\"\"{{",
@@ -237,24 +270,6 @@ TEST_CASE("csharp hostile input keeps spans in bounds") {
             CAPTURE(text);
             hostile(text);
         }
-    }
-    SUBCASE("megabyte lines") {
-        for (const char* unit : {"\"", "$", "{", "}", "$\"{", "@\"", "\"\"", "\"\"\"", "{{", "}}", "/*", "*/", "'",
-                                 "\\", "@", "0x", "$$\"\"\"{{", ":", "\xEF\xBF\xBD", "a ", "\t", "(", "//", "#"}) {
-            CAPTURE(unit);
-            std::string line;
-            while (line.size() < kMB) line += unit;
-            hostile(line);
-            hostile("@\"\n" + line);           // entered in a verbatim string
-            hostile("\"\"\"\n" + line);        // entered in a raw string
-            hostile("$$\"\"\"\n" + line);      // entered in a raw interpolated string
-            hostile("$\"{\n" + line);          // entered in a hole
-            hostile("$@\"{x:\n" + line);       // entered in a format spec
-        }
-        hostile(std::string(kMB, '\0'));
-        std::string escapes = "\"";
-        while (escapes.size() < kMB) escapes += "\\u12\\x\\U1234\\";
-        hostile(escapes);
     }
     SUBCASE("interpolations nested 50 and 10000 deep") {
         hostile(nestedInterpolations(50, "x"));
@@ -278,6 +293,29 @@ TEST_CASE("csharp hostile input keeps spans in bounds") {
         // The other lexers' openers.
         hostile("s = [" + std::string(10000, '=') + "[\nR\"x(\n#if 0\nf\"{");
     }
+}
+
+TEST_CASE("csharp megabyte lines keep spans in bounds") {
+    // Each unit fills a 1 MB line; the variants entered in a multi-line construct lex a 64 KB
+    // prefix of it (the same bytes, entered in another state), so the case stays fast under
+    // the sanitizers.
+    constexpr std::size_t kMB = 1 << 20;
+    constexpr std::size_t kEntered = 64 << 10;
+    for (const char* unit : {"\"", "$", "{", "}", "$\"{", "@\"", "\"\"", "\"\"\"", "{{", "}}", "/*", "*/", "'",
+                             "\\", "@", "0x", "$$\"\"\"{{", ":", "\xEF\xBF\xBD", "a ", "\t", "(", "//", "#"}) {
+        CAPTURE(unit);
+        const std::string line = repeated(unit, kMB);
+        hostile(line);
+        const std::string entered = line.substr(0, kEntered);
+        hostile("@\"\n" + entered);           // entered in a verbatim string
+        hostile("\"\"\"\n" + entered);        // entered in a raw string
+        hostile("$$\"\"\"\n" + entered);      // entered in a raw interpolated string
+        hostile("$\"{\n" + entered);          // entered in a hole
+        hostile("$@\"{x:\n" + entered);       // entered in a format spec
+    }
+    hostile(std::string(kMB, '\0'));
+    const std::string escapes = "\"" + repeated("\\u12\\x\\U1234\\", kMB);
+    hostile(escapes);
 }
 
 TEST_CASE("csharp UTF-8 identifiers stay whole") {
