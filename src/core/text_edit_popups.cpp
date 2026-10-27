@@ -314,6 +314,7 @@ TextEdit& TextEdit::setEditMenu(bool on) {
     d.menuFill.disconnect();
     Menu* m = std::exchange(d.menu, nullptr);
     if (contextMenu() == m) setContextMenu(nullptr);
+    if (m->isOpen()) m->close();  // closing returns focus; removing an open popup would not
     m->remove();
     return *this;
 }

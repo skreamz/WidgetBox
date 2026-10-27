@@ -900,6 +900,19 @@ TEST_CASE("setEditMenu(false) lets the host's and the ancestors' menus open over
     CHECK(f.te.contextMenu() == &host);
 }
 
+TEST_CASE("setEditMenu(false) while the own menu is open closes it and returns focus to the TextEdit") {
+    Fixture f("alpha beta");
+    wb::Menu* own = f.te.contextMenu();
+    REQUIRE(own != nullptr);
+    f.rightClick(cellMid(0, 2));
+    REQUIRE(own->isOpen());
+    f.te.setEditMenu(false);
+    f.ctx.update(0);
+    CHECK(f.te.hasFocus());
+    for (auto& c : f.win.overlay().children())
+        if (auto* m = dynamic_cast<wb::Menu*>(c.get())) CHECK_FALSE(m->isOpen());
+}
+
 TEST_CASE("a plug-in that consumes a secondary press stops that click's context menu") {
     struct TakesRight : wb::TextEditPlugin {
         bool take = true;
