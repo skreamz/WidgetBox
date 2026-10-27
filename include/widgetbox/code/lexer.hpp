@@ -110,6 +110,13 @@ public:
     virtual bool dedentsLine(std::string_view trimmedLine) const;
 };
 
+// The built-in Lua 5.4 lexer: name() "lua", extensions {".lua"}, config {"--", "--[[", "]]",
+// the default brackets, quotes "\"'"}. One shared instance.
+std::shared_ptr<const Lexer> luaLexer();
+// The built-in Python 3.12 lexer: name() "python", extensions {".py", ".pyi"}, config {"#", "",
+// "", the default brackets, quotes "\"'"}. One shared instance.
+std::shared_ptr<const Lexer> pythonLexer();
+
 // The built-in lexer for a language name ("lua", "python", "cpp" (also "c", "c++"), "csharp"
 // (also "cs", "c#"), ASCII case-insensitive), or null.
 std::shared_ptr<const Lexer> lexerForName(std::string_view name);

@@ -2,10 +2,15 @@
 // Scanning helpers shared by the lexers and the default indent rules (internal to
 // widgetbox::code).
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include "widgetbox/code/lexer.hpp"
 
@@ -22,6 +27,44 @@ constexpr bool isBlank(unsigned char c) { return c == ' ' || c == '\t'; }
 // one; digits may follow.
 constexpr bool isIdentStart(unsigned char c) { return isAsciiLetter(c) || c == '_' || c >= 0x80; }
 constexpr bool isIdentByte(unsigned char c) { return isIdentStart(c) || isDigit(c); }
+
+constexpr bool isHexDigit(unsigned char c) {
+    return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+// `line` from `pos`: the first position at or after it that is not a space or tab.
+constexpr std::size_t skipBlanks(std::string_view line, std::size_t pos) {
+    while (pos < line.size() && isBlank(static_cast<unsigned char>(line[pos]))) ++pos;
+    return pos;
+}
+
+// `line` from `pos`, where line[pos] starts an identifier: the position just past it.
+constexpr std::size_t identEnd(std::string_view line, std::size_t pos) {
+    while (pos < line.size() && isIdentByte(static_cast<unsigned char>(line[pos]))) ++pos;
+    return pos;
+}
+
+// A keyword set: sorted (static_assert(isSortedSet(set)) where it is defined), searched with
+// std::binary_search.
+template <std::size_t N>
+constexpr bool isSortedSet(const std::array<std::string_view, N>& set) {
+    return std::is_sorted(set.begin(), set.end()) && std::adjacent_find(set.begin(), set.end()) == set.end();
+}
+template <std::size_t N>
+bool inSet(const std::array<std::string_view, N>& set, std::string_view word) {
+    return std::binary_search(set.begin(), set.end(), word);
+}
+
+// Appends the span [begin, end) of class `cls` to `out`, trimmed of leading and trailing spaces
+// and tabs (no lexer span starts or ends with one); an empty or all-blank range adds nothing.
+// Lexers emit spans in order, so `out` stays sorted and non-overlapping.
+inline void pushSpan(std::vector<TextSpan>& out, std::string_view line, std::size_t begin, std::size_t end,
+                     std::uint16_t cls) {
+    while (begin < end && isBlank(static_cast<unsigned char>(line[begin]))) ++begin;
+    while (end > begin && isBlank(static_cast<unsigned char>(line[end - 1]))) --end;
+    if (begin >= end || end > std::numeric_limits<std::uint32_t>::max()) return;
+    out.push_back({static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(end), cls});
+}
 
 constexpr char asciiLower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
 

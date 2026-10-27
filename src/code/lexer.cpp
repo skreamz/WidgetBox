@@ -69,8 +69,8 @@ bool Lexer::dedentsLine(std::string_view trimmedLine) const {
 namespace detail {
 
 std::span<const std::shared_ptr<const Lexer>> builtinLexers() {
-    // Tasks 3-4 register luaLexer(), pythonLexer(), cppLexer() and csharpLexer() here.
-    static const std::vector<std::shared_ptr<const Lexer>> lexers;
+    // Task 4 adds cppLexer() and csharpLexer().
+    static const std::vector<std::shared_ptr<const Lexer>> lexers{luaLexer(), pythonLexer()};
     return lexers;
 }
 
