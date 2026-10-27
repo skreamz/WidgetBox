@@ -145,13 +145,20 @@ Color TextEdit::Impl::markerColor(const std::string& cls) {
 void TextEdit::Impl::mapMarkers(const TextChange& c) {
     const std::size_t first = c.before.start.line, last = c.before.end.line;
     const auto delta = static_cast<std::ptrdiff_t>(c.after.end.line) - static_cast<std::ptrdiff_t>(last);
+    // Line breaks inserted at a line's start (Enter there) move the whole line down: its marker
+    // goes with it, as an IDE's breakpoint does.
+    const bool splitAtStart = c.before.empty() && c.before.start.column == 0 && delta > 0;
     for (Gutter& g : gutters) {
         std::vector<GutterEntry>& v = g.markers;
         if (v.empty()) continue;
-        // The change's first line keeps its marker; those of its other (removed) lines go.
-        const auto lo = std::partition_point(v.begin(), v.end(), [first](const GutterEntry& e) { return e.line <= first; });
+        // The change's first line keeps its marker (unless split at its start); those of its other
+        // (removed) lines go.
+        const auto lo = std::partition_point(v.begin(), v.end(), [first, splitAtStart](const GutterEntry& e) {
+            return splitAtStart ? e.line < first : e.line <= first;
+        });
         auto hi = lo;
-        for (; hi != v.end() && hi->line <= last; ++hi) ++stats.markersMapped;
+        // (A split at a line's start removes nothing: its own marker moves below.)
+        for (; !splitAtStart && hi != v.end() && hi->line <= last; ++hi) ++stats.markersMapped;
         const auto at = v.erase(lo, hi);
         // Later markers move with their lines (only when the line count changed).
         if (delta == 0) continue;

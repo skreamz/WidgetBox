@@ -371,13 +371,16 @@ private:
 // when monochrome), else its text in that foreground, else a filled circle 0.6 of the smaller of
 // the column's width and the line height across, in that foreground. A marker's non-empty tooltip
 // answers tooltipAt over its cell. Mapping (before the document's changed is emitted): markers on
-// a change's removed lines are dropped, except that the change's first line keeps its own;
-// inserted lines have none; later markers move with their lines. A change keeping the line count
+// a change's removed lines are dropped, except that the change's first line keeps its own (a join
+// keeps the first line's); inserted lines have none; later markers move with their lines. Line
+// breaks inserted at a line's start (Enter at column 0, nothing removed) move that line's marker
+// down with its text, as an IDE's breakpoint; a split elsewhere leaves it on the first line. A change keeping the line count
 // visits only its own lines' markers; one adding or removing lines also every later marker
 // (O(markers after it)). The document's reset (setText) and setDocument drop every marker; the
 // columns and setLineNumbers are kept. Pointer: a mouse or pen press (any button) in a column on
 // a row, or a touch tap there (on lift, without moving the caret), emits gutterPressed with the
-// column's id ("line-numbers" for the line numbers) and the row's line, after selectionChanged; a
+// column's id ("line-numbers" for the line numbers) and the row's line, after selectionChanged
+// (also when a selectionChanged or edited handler throws: then before the exception); a
 // primary-button press on the line numbers first selects that line with its line break (Shift
 // extends from the primary selection's anchor by whole lines, and a drag extends by lines, as
 // after a triple click). Presses in the other columns leave the selections alone; a press below

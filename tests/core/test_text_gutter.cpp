@@ -58,11 +58,11 @@ struct Fixture {
     wb::test::FakePlatform platform;
     wb::Context ctx;
     std::shared_ptr<wb::Theme> theme = std::make_shared<wb::Theme>(*wb::themes::dark());
-    wb::Window& win = ctx.createWindow({.size{600, 400}});
+    wb::Window& win;
     wb::Column& col = win.root().add<wb::Column>();
     wb::TextEdit& te = col.add<wb::TextEdit>();
 
-    explicit Fixture(std::string_view text = {}) {
+    explicit Fixture(std::string_view text = {}, wb::Size size = {600, 400}) : win(ctx.createWindow({.size = size})) {
         ctx.setPlatform(&platform);
         theme->rule({"TextEdit"}, {.foreground = kBlue});
         theme->rule({"TextEdit", "", 0, "line-number"}, {.foreground = kGreen});
@@ -553,13 +553,19 @@ TEST_CASE("markers follow inserted lines and are dropped with removed ones") {
     f.te.document().replace({{2, 0}, {2, 0}}, "x");
     CHECK(f.te.stats().markersMapped <= 1);
     CHECK(markedLines(f.te, "g", 9) == std::vector<std::size_t>{2, 7});
-    // Enter at a marked line's start: the change's first line keeps its marker.
+    // Enter at a marked line's start: the marker moves down with the line's text.
     f.te.document().replace({{7, 0}, {7, 0}}, "\n");
-    CHECK(markedLines(f.te, "g", 10) == std::vector<std::size_t>{2, 7});
-    // Undo brings lines back without markers; the ones after move.
+    CHECK(markedLines(f.te, "g", 10) == std::vector<std::size_t>{2, 8});
+    CHECK(f.te.gutterMarker("g", 8)->tooltip == "at 8");
+    // Enter inside a marked line: the first line (holding the marked line's start) keeps it.
+    f.te.document().replace({{8, 2}, {8, 2}}, "\n");
+    CHECK(markedLines(f.te, "g", 11) == std::vector<std::size_t>{2, 8});
+    f.te.document().replace({{9, 0}, {8, 2}}, "");  // joined back
+    CHECK(markedLines(f.te, "g", 10) == std::vector<std::size_t>{2, 8});
+    // A line inserted at the top: the ones after move.
     f.te.resetStats();
     f.te.document().replace({{0, 0}, {0, 0}}, "top\n");
-    CHECK(markedLines(f.te, "g", 11) == std::vector<std::size_t>{3, 8});
+    CHECK(markedLines(f.te, "g", 11) == std::vector<std::size_t>{3, 9});
     CHECK(f.te.stats().markersMapped == 2);
     // The document's reset drops every marker and keeps the gutter.
     f.te.setText("new\ntext");
@@ -617,4 +623,46 @@ TEST_CASE("a marker past the last line is ignored") {
     f.te.addGutter("neg", -5);
     f.ctx.update(0);
     CHECK(f.te.gutterWidth() == doctest::Approx(16));
+}
+
+TEST_CASE("an edit keeping the line count visits no later marker") {
+    Fixture f(numberedLines(200));
+    f.te.addGutter("g", 16);
+    for (std::size_t l = 3; l < 200; ++l) f.te.setGutterMarker("g", l, dot("mark"));
+    f.te.setGutterMarker("g", 1, dot("note"));
+    // Typing on an unmarked line before them, and on a marked line among them.
+    f.te.resetStats();
+    f.te.document().replace({{2, 1}, {2, 1}}, "x");
+    CHECK(f.te.stats().markersMapped == 0);
+    f.te.document().replace({{1, 0}, {1, 2}}, "");
+    CHECK(f.te.stats().markersMapped == 0);
+    f.te.document().replace({{100, 3}, {100, 3}}, "yy");
+    CHECK(f.te.stats().markersMapped == 0);
+    CHECK(markedLines(f.te, "g", 200).size() == 198);
+    // A line-count change visits the later ones (O(after)).
+    f.te.document().replace({{150, 0}, {150, 0}}, "new\n");
+    CHECK(f.te.stats().markersMapped == 50);
+}
+
+TEST_CASE("a throwing selectionChanged handler does not lose gutterPressed") {
+    Fixture f("a\nb\nc");
+    f.te.setLineNumbers(true);
+    f.ctx.update(0);
+    std::vector<std::size_t> got;
+    f.te.onSelectionChanged([] { throw std::runtime_error("handler"); });
+    f.te.onGutterPressed([&](std::string_view, std::size_t line, const wb::PointerEvent&) { got.push_back(line); });
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, {kLeft + 10, rowTop(1) + 4},
+                                                  0, 0, 1, {}});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(got == std::vector<std::size_t>{1});
+    CHECK(f.te.selections() == std::vector<TextSelection>{{{1, 0}, {2, 0}}});
+}
+
+TEST_CASE("the gutter paints when the text box has no width") {
+    // 40 wide: the padding (16) and the line numbers (28.8) leave the text box nothing.
+    Fixture f("a\nb\nc", {40, 200});
+    f.te.setLineNumbers(true);
+    f.ctx.update(0);
+    REQUIRE(f.te.gutterWidth() > 0);
+    CHECK(numberQuads(f.paint()).size() == 3);
 }

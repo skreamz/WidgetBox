@@ -1325,9 +1325,15 @@ void TextEdit::Impl::paint(Painter& p) {
     flushSels();
     Context* ctx = self.context();
     const Rect box = textBox();
-    if (!ctx || !(box.w > 0) || !(box.h > 0) || layouts.empty()) return;
+    if (!ctx || !(box.h > 0) || layouts.empty()) return;
     syncKey();
     if (layouts.size() != doc->lineCount()) dropLayouts();
+    // A gutter as wide as the editor leaves the text box no width: the gutter alone.
+    if (!(box.w > 0)) {
+        const auto [first, last] = visibleRows();
+        paintGutter(p, first, last);
+        return;
+    }
     ++stamp;
     const float s = p.scale();
     const float lh = lineHeight();

@@ -1566,13 +1566,22 @@ bool TextEdit::handleEvent(const Event& e) {
     const bool wasEdited = std::exchange(d.editedPending, false);
     std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
     const std::weak_ptr<int> token = d.alive;
-    if (d.sels != before) {
-        d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
-        selectionChanged.emit();
+    // A gutter press, last (its handler may remove this editor); also when a handler before it
+    // throws (then before the exception propagates).
+    auto emitPress = [&] {
+        if (press && !token.expired()) gutterPressed.emit(press->id, press->line, press->event);
+    };
+    try {
+        if (d.sels != before) {
+            d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
+            selectionChanged.emit();
+        }
+        if (wasEdited) edited.emit();
+    } catch (...) {
+        emitPress();
+        throw;
     }
-    if (wasEdited) edited.emit();
-    // A gutter press, last (its handler may remove this editor).
-    if (press && !token.expired()) gutterPressed.emit(press->id, press->line, press->event);
+    emitPress();
     return consumed;
 }
 
