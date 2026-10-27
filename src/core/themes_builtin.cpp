@@ -167,6 +167,13 @@ void addRules(Theme& t) {
     t.rule({"FindToggle", "", Hovered}, {.backgroundMix = hoverMix});
     t.rule({"FindToggle", "", Checked}, {.background = highlight, .foreground = p.text});
     t.rule({"Label", "find-error"}, {.foreground = p.danger});
+    // TextEdit decorations by class (TextDecoration.<class>): diagnostics, range highlights, boxes.
+    t.rule({"TextDecoration", "error"}, {.foreground = p.danger});
+    t.rule({"TextDecoration", "warning"}, {.foreground = p.warning});
+    t.rule({"TextDecoration", "info"}, {.foreground = p.primary});
+    t.rule({"TextDecoration", "hint"}, {.foreground = p.textMuted});
+    t.rule({"TextDecoration", "highlight"}, {.background = highlight});
+    t.rule({"TextDecoration", "box"}, {.border = p.textMuted, .borderWidth = 1.f, .radius = k.radiusSm});
     // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
     t.rule({"NumberField", "", 0, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
     t.rule({"NumberField", "", 0, "fill"}, {.background = highlight});

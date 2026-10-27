@@ -170,6 +170,7 @@ void TextEdit::Impl::resetView() {
     maxWidth = 0;
     findRestart();  // every line is searched again
     clearAllSpans();
+    clearAllDecorations();
     visibleForce = true;  // visibleLinesChanged after the next layout, even when equal
     self.invalidateLayout();
     self.invalidatePaint();
@@ -212,6 +213,7 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
     }
     adjustLayouts(c);
     mapSpans(c);
+    mapDecorations(c);
     findAdjust(c);
     self.invalidateLayout();
     self.invalidatePaint();

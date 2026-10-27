@@ -1184,6 +1184,44 @@ std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
     return Rect{o.x + x0, y, kCaretWidth, lh};
 }
 
+void TextEdit::Impl::columnRects(const LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
+                                 std::vector<Rect>& out) {
+    out.clear();
+    if (sub >= L.rows) return;
+    const Vec2 o = origin();
+    const float lh = lineHeight();
+    const std::size_t len = lineLength(L);
+    if (from >= to) {
+        if (from >= len) {
+            // The line's end: a 4-unit box after its last row's text.
+            if (sub + 1 == L.rows) out.push_back({o.x + xOf(L, len, true), y, 4, lh});
+            return;
+        }
+        from = snapColumn(L, from);
+        to = nextStop(L, from).value_or(len);
+    }
+    const auto [lo, hi] = rowSegments(L, sub);
+    for (std::size_t i = lo; i < hi; ++i) {
+        const Segment& g = L.segments[i];
+        if (g.end <= from || g.begin >= to) continue;
+        const float xa = g.x + localX(L, g, std::max(from, g.begin) - g.begin);
+        const float xb = g.x + localX(L, g, std::min(to, g.end) - g.begin);
+        if (xa != xb) out.push_back({o.x + std::min(xa, xb), y, std::abs(xb - xa), lh});
+    }
+    // Touching rects join.
+    std::sort(out.begin(), out.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (n > 0 && out[i].x <= out[n - 1].x + out[n - 1].w + 0.01f) {
+            Rect& m = out[n - 1];
+            m.w = std::max(m.x + m.w, out[i].x + out[i].w) - m.x;
+            continue;
+        }
+        out[n++] = out[i];
+    }
+    out.resize(n);
+}
+
 // ---- measure, arrange, place --------------------------------------------------------------------
 
 void TextEdit::Impl::prepareArrange(Rect r) {
@@ -1372,6 +1410,11 @@ void TextEdit::Impl::paint(Painter& p) {
         return it->second;
     };
     const bool spanForegrounds = self.enabled();
+    // The decorations meeting the lines in view, with their looks.
+    std::vector<ShownDecoration> decos;
+    std::vector<Rect> decoRects;
+    if (first < last && anyDecorations())
+        collectDecorations(rows.lineAtRow(first).first, rows.lineAtRow(last - 1).first, decos);
     // Every row's backgrounds first: the current line, the span backgrounds, the find matches,
     // then the selections.
     for (std::size_t row = first; row < last; ++row) {
@@ -1379,6 +1422,8 @@ void TextEdit::Impl::paint(Painter& p) {
         LineLayout& L = shown(line);
         const float y = rowY(row);
         if (std::find(current.begin(), current.end(), row) != current.end()) p.fillRect({box.x, y, box.w, lh}, curBg);
+        if (!decos.empty())
+            paintDecorations(p, decos, DecorationKind::Highlight, line, L, static_cast<std::uint32_t>(sub), y, decoRects);
         if (sub < L.rows) {
             const auto [lo, hi] = rowSegments(L, static_cast<std::uint32_t>(sub));
             const std::vector<detail::StyleRun>& looks = stylesOf(line);
@@ -1481,6 +1526,16 @@ void TextEdit::Impl::paint(Painter& p) {
                 const float uy = std::round((y + lh) * s) - h;
                 if (x1 > x0) p.fillRect({x0 / s, uy / s, (x1 - x0) / s, h / s}, fg);
             }
+        }
+    }
+    // Then the decorations drawn over the text, row by row: Box, Underline, Squiggle, Strike.
+    if (!decos.empty()) {
+        for (std::size_t row = first; row < last; ++row) {
+            const auto [line, sub] = rows.lineAtRow(row);
+            const LineLayout& L = shown(line);
+            for (const DecorationKind kind :
+                 {DecorationKind::Box, DecorationKind::Underline, DecorationKind::Squiggle, DecorationKind::Strike})
+                paintDecorations(p, decos, kind, line, L, static_cast<std::uint32_t>(sub), rowY(row), decoRects);
         }
     }
     // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.

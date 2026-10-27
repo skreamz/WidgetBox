@@ -139,6 +139,13 @@ FindToggle { background: transparent; color: $text-muted; radius: $radius-sm; pa
 FindToggle:hover { background: mix($hover-tint, $hover-amount) }
 FindToggle:checked { background: alpha($primary, 20%); color: $text }
 Label.find-error { color: $danger }
+// TextEdit decorations by class (TextDecoration.<class>): diagnostics, range highlights, boxes.
+TextDecoration.error { color: $danger }
+TextDecoration.warning { color: $warning }
+TextDecoration.info { color: $primary }
+TextDecoration.hint { color: $text-muted }
+TextDecoration.highlight { background: alpha($primary, 20%) }
+TextDecoration.box { border-color: $text-muted; border-width: 1; radius: $radius-sm }
 // The prefix label, 6 from the value, and the value's fraction under the text.
 NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
 NumberField::fill { background: alpha($primary, 20%) }

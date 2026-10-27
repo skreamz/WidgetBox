@@ -592,6 +592,51 @@ struct TextEdit::Impl {
     // Drops every span (the document's reset, setDocument).
     void clearAllSpans();
 
+    // ---- decorations (text_edit_decorations.cpp) ----
+    struct DecorationLayer {
+        std::string name;
+        int priority = 0;
+        std::vector<TextDecoration> items;  // sorted by start
+        // At least every item's end.line - start.line (it only grows until the next
+        // setDecorations), so the items that may meet line L start at L - maxLines or later.
+        std::size_t maxLines = 0;
+    };
+    std::vector<DecorationLayer> decoLayers;          // by id
+    std::vector<DecorationLayerId> decoOrder;         // ids by ascending precedence (priority, then id)
+    // Each class's resolved look, for the theme object and generation it was resolved against.
+    struct DecorationLook {
+        Color background{0, 0, 0, 0}, foreground{0, 0, 0, 0}, border{0, 0, 0, 0};
+        float borderWidth = 0, radius = 0;
+    };
+    std::unordered_map<std::string, DecorationLook> decoLooks;
+    const Theme* decoTheme = nullptr;
+    std::uint64_t decoGeneration = 0;
+    // A decoration in view with its look (painting).
+    struct ShownDecoration {
+        const TextDecoration* d;
+        const DecorationLook* look;
+    };
+    // The class's look (resolved from the theme on first use, again after a theme change).
+    const DecorationLook& decorationLook(const std::string& cls);
+    // The index of a layer's first item that may meet line `line` or a later one.
+    static std::size_t firstDecorationFrom(const DecorationLayer& layer, std::size_t line);
+    // Moves every layer's decorations through one document change.
+    void mapDecorations(const TextChange& c);
+    // Drops every decoration (the document's reset, setDocument).
+    void clearAllDecorations();
+    bool anyDecorations() const;
+    // The decorations meeting lines [firstLine, lastLine] in ascending layer precedence, each
+    // layer's in document order, with their looks.
+    void collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownDecoration>& out);
+    // Paints the decorations of `kind` among `shown` on one row (`sub` of `line`, laid out as L,
+    // its top at y).
+    void paintDecorations(Painter& p, std::span<const ShownDecoration> shown, DecorationKind kind, std::size_t line,
+                          const detail::LineLayout& L, std::uint32_t sub, float y, std::vector<Rect>& scratch);
+    // The rects of the columns [from, to) (as shown) on row `sub` of L at y, one per run of
+    // touching segments; an empty range covers the cluster at `from`, or 4 units at the line's end.
+    void columnRects(const detail::LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
+                     std::vector<Rect>& out);
+
     // ---- find and replace (text_find_bar.cpp) ----
     struct Find {
         TextFindBar* bar = nullptr;
