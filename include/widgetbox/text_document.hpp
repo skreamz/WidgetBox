@@ -45,7 +45,13 @@ enum class LineEnding { Lf, CrLf };
 // How a recorded edit groups with the previous one in the undo history. Join adds the edit to
 // the newest group when setUndoSelectionsAfter could change it (the latest edit was recorded into
 // it and nothing came after), keeping a typing run in it open; otherwise it starts a group as
-// Never does. An input plug-in uses it to make its edit part of the step of the input it follows.
+// Never does. It joins the edits of one input event: TextEdit records every edit of an event after
+// the event's first with it (a pairer's closer, an edited hook's edit). Join joins even across a
+// caret jump (breakUndoMerge) or a beginUndoGroup since that newest edit, so it is only for an
+// edit that follows its step at once: TextEdit::applyEdits(..., Join) as an event's first edit, or
+// outside an input event, records as Never (a step of its own). A plug-in whose edit completes a
+// typing run (a completion's accept, at every caret) uses Typing instead, which joins the run only
+// while it is unbroken (no caret move, click, focus change or undo since).
 enum class EditMerge { Never, Typing, Deleting, Join };
 
 // One replacement for TextDocument::applyEdits.

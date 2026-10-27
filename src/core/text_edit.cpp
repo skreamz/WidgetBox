@@ -11,13 +11,15 @@
 #include "text_edit_detail.hpp"
 #include "text_segment.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/menu.hpp"
 
 namespace wb {
 
 namespace {
 
-constexpr std::array<std::string_view, 6> kParts{"thumb", "selection", "placeholder", "current-line",
-                                                 "find-match", "find-current"};
+constexpr std::array<std::string_view, 11> kParts{
+    "thumb",  "selection",   "placeholder",         "current-line", "find-match", "find-current",
+    "gutter", "line-number", "line-number-current", "fold-marker",  "fold"};
 
 // Where a position lands after a change: unchanged before it, moved with the text after it, the
 // change's start inside a removed range. At the exact insertion point of a pure insertion it
@@ -137,7 +139,14 @@ TextEdit::~TextEdit() {
         c->cancelTimer(std::exchange(impl_->autoTimer, TimerId::Invalid));
         c->cancelTimer(std::exchange(impl_->refineTimer, TimerId::Invalid));
     }
+    impl_->cancelHoverTimer();
     impl_->cancelFindTimers();
+    // Runs inside Widget::teardown's dispatch scope, so the menu's removal is deferred.
+    impl_->menuFill.disconnect();
+    if (impl_->menu) {
+        impl_->menuGone.disconnect();
+        std::exchange(impl_->menu, nullptr)->remove();
+    }
 }
 
 void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
@@ -169,6 +178,18 @@ void TextEdit::Impl::resetView() {
     if (wrapOn) estimateAll();
     maxWidth = 0;
     findRestart();  // every line is searched again
+    clearAllSpans();
+    if (anyDecorations() || anyMarkers()) self.tooltipSpotsChanged();
+    clearAllDecorations();
+    clearAllMarkers();
+    clearAllFolds();  // (the row map above shows every line)
+    visibleForce = true;  // visibleLinesChanged after the next layout, even when equal
+    // Every position moved: the tracked popups close and a rested hover ends, from the next
+    // afterLayout (no user code runs here, inside the document's reset).
+    ++viewGen;
+    ++textGen;
+    for (const auto& t : popups) t->lost = true;
+    endHover(false);
     self.invalidateLayout();
     self.invalidatePaint();
 }
@@ -183,6 +204,9 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
         if (c.before.start.line <= r.end.line && c.before.end.line >= r.start.line) abandonComposition();
     }
     window.line = static_cast<std::size_t>(-1);
+    ++viewGen;
+    ++textGen;
+    mapPopups(c);
     // The view keeps its first visible row where it is (scroll anchoring): captured before the
     // rows change, moved with the text.
     captureAnchor();
@@ -209,9 +233,27 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
         colLine = mapPosition({colLine, 0}, c, false).line;
     }
     adjustLayouts(c);
+    mapSpans(c);
+    if (anyDecorations()) {
+        mapDecorations(c);
+        self.tooltipSpotsChanged();  // a decoration tooltip shown may have moved away
+    }
+    if (anyMarkers()) {
+        mapMarkers(c);
+        self.tooltipSpotsChanged();  // a marker tooltip shown may have moved away
+    }
+    mapFolds(c);  // after adjustLayouts: the hidden lines' rows are in their new places
     findAdjust(c);
     self.invalidateLayout();
     self.invalidatePaint();
+}
+
+void TextEdit::Impl::mapPopups(const TextChange& c) {
+    for (const auto& t : popups) {
+        // A change touching its line may move the row break: the affinity goes.
+        if (t->pos.line >= c.before.start.line && t->pos.line <= c.before.end.line) t->trailing = false;
+        t->pos = mapPosition(t->pos, c, false);
+    }
 }
 
 void TextEdit::Impl::mapSelections(const TextChange& c) {
@@ -528,7 +570,7 @@ void TextEdit::userScrolled() { impl_->reveal.reset(); }
 std::span<const std::string_view> TextEdit::styleParts() const { return kParts; }
 
 PlatformBackend::Cursor TextEdit::cursor() const {
-    return impl_->overBar ? PlatformBackend::Cursor::Arrow : PlatformBackend::Cursor::IBeam;
+    return impl_->overBar || impl_->overGutter ? PlatformBackend::Cursor::Arrow : PlatformBackend::Cursor::IBeam;
 }
 
 // ---- selections -------------------------------------------------------------------------------
@@ -574,6 +616,8 @@ void TextEdit::Impl::normalize() {
         primary = outPrimary;
     }
     mergeSorted();
+    // No selection end stays in hidden lines: the regions hiding it unfold.
+    unfoldAtSelections();
 }
 
 void TextEdit::Impl::mergeSorted(std::size_t from, std::size_t to) {
@@ -615,7 +659,8 @@ void TextEdit::Impl::mergeSorted(std::size_t from, std::size_t to) {
     primary = outPrimary;
 }
 
-void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail) {
+void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail,
+                            bool keepRun) {
     abandonComposition();
     selQueue.clear();  // replaced: queued changes are already in the new selections' coordinates
     sels = std::move(s);
@@ -624,7 +669,7 @@ void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std:
     trailing.resize(sels.size(), 0);
     primary = prim;
     normalize();
-    doc->breakUndoMerge();
+    if (!keepRun) doc->breakUndoMerge();
     restartBlink();
     self.invalidatePaint();
 }
@@ -647,7 +692,13 @@ TextPosition TextEdit::caret() const {
 TextEdit& TextEdit::setSelection(TextSelection s) { return setSelections({s}, 0); }
 
 TextEdit& TextEdit::setSelections(std::vector<TextSelection> s, std::size_t primary) {
-    impl_->setAll(std::move(s), primary);
+    // After an edit of the current input event (a plug-in placing carets after its edit) the typing
+    // run goes on and the event's undo step's selections-after follow (when nothing came after its
+    // edit; TextDocument::setUndoSelectionsAfter), so redo restores these selections. Otherwise a
+    // caret move ends the run, as everywhere.
+    const bool inStep = impl_->eventDepth > 0 && impl_->eventRecorded;
+    impl_->setAll(std::move(s), primary, {}, inStep);
+    if (inStep) impl_->doc->setUndoSelectionsAfter(impl_->sels);
     impl_->refreshStatus();  // the find bar's "3 of 120" follows the primary selection
     return *this;
 }
@@ -746,32 +797,28 @@ void TextEdit::cut() {
     impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
-    impl_->cut();
-    impl_->flushEdited();
+    impl_->runEvent(false, [this] { impl_->cut(); });
 }
 
 void TextEdit::paste() {
     impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
-    impl_->paste();
-    impl_->flushEdited();
+    impl_->runEvent(false, [this] { impl_->paste(); });
 }
 
 void TextEdit::undo() {
     impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
-    impl_->undoRedo(false);
-    impl_->flushEdited();
+    impl_->runEvent(false, [this] { impl_->undoRedo(false); });
 }
 
 void TextEdit::redo() {
     impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
-    impl_->undoRedo(true);
-    impl_->flushEdited();
+    impl_->runEvent(false, [this] { impl_->undoRedo(true); });
 }
 
 // ---- editing ----------------------------------------------------------------------------------
@@ -808,7 +855,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     const std::shared_ptr<TextDocument> keep = doc;  // a handler may replace it (setDocument)
     const std::uint64_t revision = doc->revision();
     EditOptions options;
-    options.merge = merge;
+    options.merge = eventMerge(merge);  // an input event's later edits join its first
     options.selectionsBefore = sels;
     std::vector<TextRange> inserted;
     {
@@ -827,6 +874,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     }
     flushSels();
     if (doc->revision() == revision) return false;
+    noteRecorded();
     if (collapse && inserted.size() == edits.size()) {
         std::vector<TextSelection> next;
         next.reserve(inserted.size());
@@ -1045,20 +1093,35 @@ void TextEdit::Impl::clearPreedit() {
 }
 
 bool TextEdit::Impl::handleText(const TextInputEvent& t) {
+    endHover(true);
     if (!self.hasFocus() || readOnly) return false;
     // A commit may follow the composition's end (an empty TextEditingEvent) in the event before.
     const bool commit = !preedit.empty() || imeJustEnded;
     clearPreedit();
     const std::string text = cleanTyped(t.utf8);
     if (text.empty()) return true;
-    // An IME commit is an undo step of its own, before and after; typed text runs.
-    if (commit) doc->breakUndoMerge();
-    typeText(text, commit ? EditMerge::Never : EditMerge::Typing);
-    if (commit) doc->breakUndoMerge();
+    typed(text, commit);
     return true;
 }
 
+void TextEdit::Impl::typed(const std::string& text, bool commit) {
+    // An IME commit is an undo step of its own, before and after; typed text runs.
+    if (commit) doc->breakUndoMerge();
+    bool consumed = false;
+    if (!offerText(text, consumed)) return;  // the editor is gone
+    if (!consumed) typeText(text, commit ? EditMerge::Never : EditMerge::Typing);
+    if (commit) doc->breakUndoMerge();
+}
+
+void TextEdit::Impl::typePublic(std::string_view text) {
+    if (readOnly) return;
+    abandonComposition();
+    const std::string clean = cleanTyped(text);
+    if (!clean.empty()) typed(clean, false);
+}
+
 bool TextEdit::Impl::handleEditing(const TextEditingEvent& t) {
+    endHover(true);
     if (!self.hasFocus() || readOnly) return false;
     if (preedit.empty() && t.utf8.empty()) return true;  // no composition to end
     // A new composition ends the typing run, so its commit is an undo step of its own.
@@ -1117,7 +1180,13 @@ void TextEdit::Impl::vertical(long long by, bool extend) {
                 target = static_cast<long long>(rows.firstRow(c.line) + rowIn(L, c.column, trail)) + by;
             }
             if (target < 0) return TextPosition{};
-            if (static_cast<std::size_t>(target) >= rows.totalRows()) return doc->endPosition();
+            if (static_cast<std::size_t>(target) >= rows.totalRows()) {
+                // Past the last row: the document's end, or the last shown line's when hidden.
+                const TextPosition end = doc->endPosition();
+                if (!lineHidden(end.line)) return end;
+                const std::size_t line = rows.lineAtRow(rows.totalRows() - 1).first;
+                return TextPosition{line, doc->lineLength(line)};
+            }
             const std::size_t line = rows.lineAtRow(static_cast<std::size_t>(target)).first;
             const detail::LineLayout& L = measured(line);
             const std::size_t first = rows.firstRow(line);
@@ -1526,11 +1595,13 @@ void TextEdit::Impl::autoScrollStep() {
     if (!dragging || !ctx || !self.nearAutoScrollEdge(dragPos)) return;
     const double now = ctx->time();
     const double dt = std::min(now - autoLast, kAutoScrollMaxStep);
-    const std::vector<TextSelection> before = sels;
-    self.autoScroll(dragPos, static_cast<float>(dt));
-    dragAt(dragPos);  // the pointer leads, not the caret
-    armAutoScroll();
-    if (sels != before) self.selectionChanged.emit();
+    // An input event of its own: the selectionChanged hooks and signal when the drag moved the
+    // selections (a hook's edit counts as the event's: edited follows).
+    runEvent(true, [&] {
+        self.autoScroll(dragPos, static_cast<float>(dt));
+        dragAt(dragPos);  // the pointer leads, not the caret
+        armAutoScroll();
+    });
 }
 
 // ---- input ------------------------------------------------------------------------------------
@@ -1541,24 +1612,73 @@ bool TextEdit::handleEvent(const Event& e) {
     const std::vector<TextSelection> before = d.sels;
     // The composition ended in the event before this one (only).
     d.imeJustEnded = std::exchange(d.imeEnded, false);
+    const std::weak_ptr<int> token = d.alive;
+    const bool outer = d.eventDepth == 0;
     bool consumed = false;
-    if (auto* p = std::get_if<PointerEvent>(&e)) consumed = d.handlePointer(e, *p);
-    else if (auto* k = std::get_if<KeyEvent>(&e)) consumed = d.handleKey(*k);
-    else if (auto* t = std::get_if<TextInputEvent>(&e)) consumed = d.handleText(*t);
-    else if (auto* c = std::get_if<TextEditingEvent>(&e)) consumed = d.handleEditing(*c);
-    else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
-    // Gamepad input is not consumed.
-    const bool wasEdited = std::exchange(d.editedPending, false);
-    if (d.sels != before) {
-        d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
-        selectionChanged.emit();
+    bool selectionMoved = false;
+    try {
+        // The event: dispatch (the plug-ins' keyDown, textInput and pointerDown hooks run inside),
+        // then the edited hooks and the selectionChanged hooks; the signals follow below.
+        // A throw ends the event here; an edited it owes stays pending for the next one (2e-1),
+        // but a gutter press is emitted before the exception propagates (never at a later event).
+        Impl::EventScope scope(d);
+        if (auto* p = std::get_if<PointerEvent>(&e)) consumed = d.handlePointer(e, *p);
+        else if (auto* k = std::get_if<KeyEvent>(&e)) consumed = d.handleKey(*k);
+        else if (auto* t = std::get_if<TextInputEvent>(&e)) consumed = d.handleText(*t);
+        else if (auto* c = std::get_if<TextEditingEvent>(&e)) consumed = d.handleEditing(*c);
+        else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
+        // Gamepad input is not consumed.
+        if (token.expired()) return true;
+        if (!outer) return consumed;  // (an event delivered from a hook) the outer one ends it
+        if (!d.editedHooks()) return true;
+        d.flushSels();
+        if (d.sels != before) {
+            selectionMoved = true;
+            d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
+            if (!d.selectionHooks()) return true;
+        }
+    } catch (...) {
+        if (outer && !token.expired())
+            if (std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt))
+                gutterPressed.emit(press->id, press->line, press->event);
+        throw;
     }
-    if (wasEdited) edited.emit();
+    const bool wasEdited = std::exchange(d.editedPending, false);
+    const bool foldsInput = std::exchange(d.foldsInput, false);
+    std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
+    const bool hoverEnd = std::exchange(d.hoverEndNow, false);
+    // A gutter press, last (its handler may remove this editor); also when a handler before it
+    // throws (then before the exception propagates).
+    auto emitPress = [&] {
+        if (press && !token.expired()) gutterPressed.emit(press->id, press->line, press->event);
+    };
+    try {
+        if (hoverEnd) hoverEnded.emit();
+        if (!token.expired() && selectionMoved) selectionChanged.emit();
+        if (wasEdited && !token.expired()) edited.emit();
+        if (foldsInput && !token.expired()) foldsChanged.emit();
+    } catch (...) {
+        emitPress();
+        throw;
+    }
+    emitPress();
     return consumed;
 }
 
 bool TextEdit::Impl::handleKey(const KeyEvent& k) {
+    if (k.down) endHover(true);
     if (!k.down || !self.hasFocus()) return false;
+    // The plug-ins first (not while composing: the input method owns the keys then).
+    if (preedit.empty()) {
+        bool used = false;
+        if (!offerKey(k, used) || used) return true;
+    }
+    // The context-menu keys are declined, so the window opens the context menu (built now when
+    // no layout has built it yet).
+    if (!k.mods.ctrl && !k.mods.alt && !k.mods.super && (k.key == Key::Menu || (k.key == Key::F10 && k.mods.shift))) {
+        ensureMenu();
+        return false;
+    }
     if (!preedit.empty()) {
         // The input method owns the keys while composing: nothing edits or moves. Tab, Escape,
         // Back, PageUp and PageDown still bubble.
@@ -1587,9 +1707,9 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         moveCarets(
             [&](std::size_t i) {
                 const TextSelection& s = sels[i];
-                if (primaryMod) return wordLeft(s.caret);
+                if (primaryMod) return outOfFold(wordLeft(s.caret), false);
                 if (!s.empty() && !shift) return s.range().start;
-                return stepLeft(s.caret);
+                return outOfFold(stepLeft(s.caret), false);
             },
             shift);
         return true;
@@ -1597,9 +1717,9 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         moveCarets(
             [&](std::size_t i) {
                 const TextSelection& s = sels[i];
-                if (primaryMod) return wordRight(s.caret);
+                if (primaryMod) return outOfFold(wordRight(s.caret), true);
                 if (!s.empty() && !shift) return s.range().end;
-                return stepRight(s.caret);
+                return outOfFold(stepRight(s.caret), true);
             },
             shift);
         return true;
@@ -1672,6 +1792,12 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         if (!primaryMod) return false;
         self.openFind(!readOnly);
         return true;
+    case Key::LeftBracket:
+    case Key::RightBracket:
+        // Primary+Shift+[ folds the innermost region at the caret, Primary+Shift+] unfolds it.
+        if (!primaryMod || !shift) return false;
+        foldAtCaret(k.key == Key::LeftBracket);
+        return true;
     case Key::F3:
         if (anyMod || find.pattern.empty()) return false;
         findStep(!shift);
@@ -1701,6 +1827,32 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     const bool sameTap = tapPending && tapType == p.type && tapId == p.pointerId;
     switch (p.action) {
     case PointerAction::Down: {
+        endHover(true);
+        pressTookMenu = false;
+        // A mouse or pen press in the gutter (not on a scrollbar over it) belongs to the gutter:
+        // it never places the caret (the line numbers select their line).
+        if (!touch && !self.ScrollArea::claimsPointerAt(p.pos, p.type) && gutterBox().contains(p.pos)) {
+            syncKey();
+            if (const std::optional<GutterHit> hit = gutterAt(p.pos)) pressGutter(*hit, p);
+            return true;
+        }
+        // A press on the box after a folded line unfolds it (the caret stays).
+        if (!touch && p.button == 0 && !self.ScrollArea::claimsPointerAt(p.pos, p.type)) {
+            if (const std::optional<std::size_t> line = foldBoxAt(p.pos)) {
+                self.unfold(*line);
+                foldsInput = true;
+                return true;
+            }
+        }
+        // A mouse or pen press on the text is offered to the plug-ins first.
+        if (!touch && !plugins.empty() && !self.ScrollArea::claimsPointerAt(p.pos, p.type)) {
+            bool used = false;
+            if (!offerPress(p, positionAt(p.pos), used)) return true;
+            if (used) {
+                pressTookMenu = p.button == 2;  // the window's context click opens nothing
+                return true;
+            }
+        }
         // A press in the text drops the composition first (not one on the scrollbars).
         if (touch || (p.button == 0 && !self.ScrollArea::claimsPointerAt(p.pos, p.type))) abandonComposition();
         if (touch) {
@@ -1710,6 +1862,24 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             tapType = p.type;
             tapId = p.pointerId;
             return self.ScrollArea::handleEvent(e);
+        }
+        // A secondary press on the text outside every non-empty selection puts one caret there
+        // first; the window then opens the context menu (built now when no layout has yet).
+        if (p.button == 2 && !self.ScrollArea::claimsPointerAt(p.pos, p.type)) {
+            syncKey();
+            if (rows.totalRows() > 0 && !layouts.empty()) {
+                const TextPosition at = positionAt(p.pos);
+                const bool inside = std::any_of(sels.begin(), sels.end(), [&](const TextSelection& x) {
+                    const TextRange r = x.range();
+                    return !x.empty() && r.start <= at && at <= r.end;
+                });
+                if (!inside) {
+                    setAll({{at, at}}, 0);
+                    reveal.reset();
+                }
+            }
+            ensureMenu();
+            return true;
         }
         // A column selection: Alt+Shift with the primary button, or the middle button.
         const bool altKey = p.mods.alt && !p.mods.ctrl && !p.mods.super;
@@ -1780,10 +1950,13 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             return true;
         }
         if (!touch && !self.captureWithin(p)) {
+            hoverMove(p);
             // Hover: the cursor is an IBeam over the text, an arrow over the scrollbars.
             const bool bar = self.ScrollArea::claimsPointerAt(p.pos, p.type);
-            if (bar != overBar) {
+            const bool gutter = !bar && gutterBox().contains(p.pos);
+            if (bar != overBar || gutter != overGutter) {
                 overBar = bar;
+                overGutter = gutter;
                 self.refreshCursor();
             }
         }
@@ -1799,17 +1972,32 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         if (sameTap) {
             tapPending = false;
             if (!tapPanned && self.holdsCapture(p) && self.visibleBounds().contains(p.pos)) {
-                const TextPosition at = positionAt(p.pos);
-                setAll({{at, at}}, 0);
+                // A tap in the gutter reaches the host without moving the caret.
+                if (gutterBox().contains(p.pos)) {
+                    if (const std::optional<GutterHit> hit = gutterAt(p.pos)) {
+                        const GutterColumn colAt = gutterColumns()[hit->column];
+                        // A tap on a fold arrow toggles it.
+                        if (colAt.gutter == GutterColumn::kFolding && self.toggleFold(hit->line)) foldsInput = true;
+                        gutterPress = GutterPress{columnId(colAt), hit->line, p};
+                    }
+                } else if (const std::optional<std::size_t> line = foldBoxAt(p.pos)) {
+                    self.unfold(*line);
+                    foldsInput = true;
+                } else {
+                    const TextPosition at = positionAt(p.pos);
+                    setAll({{at, at}}, 0);
+                }
             }
         }
         return self.ScrollArea::handleEvent(e);
     }
     case PointerAction::Cancel:
+        endHover(true);
         if (sameTap) tapPending = false;
         if (sameDrag) endDrag();
         return self.ScrollArea::handleEvent(e);
     case PointerAction::Leave:
+        endHover(true);
         return self.ScrollArea::handleEvent(e);
     }
     return false;

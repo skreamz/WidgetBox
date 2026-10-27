@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -1323,6 +1324,21 @@ TEST_CASE("openNear closes when its anchor is hidden") {
     s.ctx.update(0);
     CHECK_FALSE(p.isOpen());
     CHECK(closed == 1);
+}
+
+TEST_CASE("moveNear sanitises its rect as openNear does") {
+    Setup s({400, 300});
+    auto& a = place(s.canvas.add<wb::Widget>(), 10, 10, 50, 30);
+    auto& p = s.popup(60, 40);
+    auto& q = s.popup(60, 40);
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    p.openNear(a, {100, 100, 30, 20});
+    q.openNear(a, {nan, inf, -5, nan});
+    s.ctx.update(0);
+    p.moveNear({nan, inf, -5, nan});
+    s.ctx.update(0);
+    CHECK(p.bounds() == q.bounds());
+    CHECK(p.bounds() == wb::Rect{0, 4, 60, 40});
 }
 
 TEST_CASE("openNear refuses and throws as open does") {

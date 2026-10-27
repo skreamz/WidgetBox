@@ -14,9 +14,11 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
+#include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/text_search.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -24,6 +26,7 @@ namespace wb {
 
 class Button;
 class Label;
+class Menu;
 class Row;
 class TextEdit;
 class TextField;
@@ -49,12 +52,23 @@ enum class WrapMode { Off, Viewport };
 // lineLengthsRead counts each line length the view asked the document for (to estimate wrapped
 // rows), and lineEntriesMoved each entry of the view's per-line tables (row counts, estimate
 // flags, line lengths, layout slots) moved or copied as lines are added or removed, plus each
-// line of the row map's prefix sums rebuilt (once after a batch of such changes).
+// line of the row map's prefix sums rebuilt (once after a batch of such changes); the span
+// layers' per-line tables count here too. spansMapped counts each span moved through a document
+// change one by one (those on the change's first and last lines; the later lines' spans move with
+// their lines). decorationsMapped counts each decoration moved through a document change (see
+// "Decorations": those that may meet the change's lines, plus every later one when the change
+// adds or removes lines), and decorationsPainted each decoration whose rects were made for a
+// row in view (decorations wholly outside the row's columns in view are skipped uncounted).
+// markersMapped counts each gutter marker a document change visits (see "Gutters": those on the
+// change's lines, plus every later one when the change adds or removes lines), and foldsMapped
+// each folding region (see "Folding": the regions holding the change's first line and those
+// starting on its lines, plus every later one when the change adds or removes lines).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
                   searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
-                  lineEntriesMoved = 0;
+                  lineEntriesMoved = 0, spansMapped = 0, decorationsMapped = 0,
+                  decorationsPainted = 0, markersMapped = 0, foldsMapped = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -124,9 +138,11 @@ private:
 // A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a
 // ScrollArea with no child per line: only the rows in the viewport are laid out and painted.
 //
-// Layout: the text box is bounds() inset by the style's padding; the padding is part of the
+// Layout: the text box is bounds() inset by the style's padding, and by the gutter's width (see
+// "Gutters") after the left padding; the padding is part of the
 // scrolled content, so at the largest offset the last row sits entirely above the bottom
-// padding. measure() is {kMinContentWidth, rows * lineHeight()} plus the padding, where rows is
+// padding. measure() is {kMinContentWidth, rows * lineHeight()} plus the padding and the
+// gutter's width, where rows is
 // the row count clamped to setHeightInLines(minLines, maxLines) (default 3, 3; maxLines 0 is
 // unbounded), and the height clamped to the available height. While wrapping is off the content
 // is as wide as the widest line laid out so far plus kCaretWidth (it grows as lines are seen;
@@ -135,7 +151,8 @@ private:
 // A line is laid out as chunks of at most kChunkBytes bytes (cut after the last space within the
 // final 256 bytes of a full chunk, else at a cluster boundary there chosen by the bytes around it,
 // so the cuts after an edit move with the text even in a line without spaces, else at the last
-// code-point boundary before the limit) and at every tab. Each chunk has its own
+// code-point boundary before the limit), at every tab, and where a span's font family starts or
+// ends (see "Styled ranges"; the chunk is measured and shaped in that family). Each chunk has its own
 // FontProvider::caretStops, and is shaped (TextCache::shape) only when it is first painted, so
 // painted glyphs and caret stops always agree. A tab is a chunk
 // of its own, never shaped: it advances to the next multiple of tabWidth() space advances
@@ -227,8 +244,9 @@ private:
 // A, C, V, X, Z and Y with Alt alone are not consumed; Space is consumed only plain or with Shift
 // (Ctrl, Cmd or Alt with Space reach the host's bindings); gamepad input is not consumed.
 // edited is emitted after each such edit by input and by the public edit commands (cut, paste,
-// undo, redo, replaceCurrent, replaceAll), once per event or call, after selectionChanged; never
-// for setText, appendText or edits made through the document by code.
+// undo, redo, replaceCurrent, replaceAll, typeText), once per event or call, after
+// selectionChanged; never for setText, appendText, applyEdits and insertText called by code or
+// edits made through the document by code.
 //
 // IME composition (TextEditingEvent, while focused), as in TextField: the preedit is drawn
 // inline in place of the primary selection (at its start when the selection spans lines, which
@@ -247,8 +265,8 @@ private:
 // every letter key without Primary); edits by code still apply. acceptsTextInput() is false, so
 // phones show no keyboard.
 //
-// Public calls that edit (setText, appendText, cut, paste, undo, redo) hold a
-// Context::DispatchGuard, so a document handler may remove the editor during them.
+// Public calls that edit (setText, appendText, cut, paste, undo, redo, applyEdits, insertText,
+// typeText) hold a Context::DispatchGuard, so a document handler may remove the editor during them.
 //
 // Logs and consoles: appendText adds text at the document's end without recording it, so the
 // undo history is kept (TextDocument's end-append rule); a caret at the end stays before the new
@@ -283,7 +301,208 @@ private:
 // composing, and the view reveals the caret inside it),
 // then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a Context timer while
 // focused, cancelled on blur and in the destructor). While the document is
-// empty the placeholder is drawn in the "placeholder" part's foreground.
+// empty the placeholder is drawn in the "placeholder" part's foreground. Span backgrounds (see
+// "Styled ranges") are filled after the current line and before the find matches, and span
+// foregrounds colour the glyphs (per glyph, by its cluster's first byte).
+//
+// Styled ranges: hosts push spans per line into layers (setLineSpans); the TextEdit stores them,
+// moves them through every document change and paints them. A span class's look is the theme's
+// rule for the virtual type "TextSpan" with the class as its tag (TextSpan.keyword), resolved as
+// theme().resolve("TextSpan", class, 0); a field equal to that of the class-less
+// resolve("TextSpan", "", 0) counts as unset (the TextEdit's own applies). Fields used:
+// foreground, background and fontFamily (weights by family name); setSpanStyle overrides them in
+// code. While the TextEdit is disabled, span foregrounds are ignored. Where spans overlap, each
+// field comes from the highest layer priority (ties: the later-created layer), and within a layer
+// from the later span (in lineSpans order) that sets it. A span's font family splits its line's
+// chunks (shaping restarts there; an edge inside a grapheme cluster moves to the cluster's end,
+// so the cluster keeps the family it starts in); spans that change only colours are painted without laying the
+// line out again. Mapping (before the document's changed is emitted, so every changed handler
+// sees them moved): inserted lines get none, removed lines lose theirs; on a change's lines a span
+// after the change moves with its text, one overlapping a removed range shrinks, one containing an
+// insertion grows with it, an insertion at a span's start moves it and one at its end leaves it
+// as it is; a change that leaves a span across a line break (Enter inside it) cuts it in two (the
+// inserted text belongs to neither part), and a joined line's tail keeps its spans, moved. The
+// document's reset (setText) and setDocument drop every span; classes, layers, priorities and
+// setSpanStyle overrides are kept. The composing line (IME) is painted without spans.
+//
+// Decorations: hosts push decorated ranges per layer (setDecorations replaces a layer's); the
+// TextEdit stores them, moves them through every document change and paints them. A decoration's
+// look is theme().resolve("TextDecoration", cls, 0) (a class without a rule gets the theme's
+// defaults: the text colour, the border colour, no background): Highlight fills `background`;
+// Underline (1 unit, at least 1 px, along the row's bottom), Squiggle (a zigzag of period 4 and
+// amplitude 1.5 units along the row's bottom, stroked 1 unit wide) and Strike (1 unit at
+// mid-height) use `foreground`; Box strokes `border`, `borderWidth` wide (at least 1 unit), with
+// `radius`, around each row's part. A decoration across lines draws on every row of the range
+// that is shown (wrapped rows included; hidden lines have none); Highlight, Box and Underline also
+// cover each line break the range continues past (one space advance past the line's last row, as
+// the selection shows it, so blank lines inside the range show it too). An empty range draws over
+// the cluster at its position, or 4 units wide at a line's end (LSP diagnostics are often empty).
+// Decorations paint whether the TextEdit is enabled or not (diagnostics are information; the
+// state does not restyle them). Only the decorations meeting a row's columns in view are painted.
+// Order per row: the current line, Highlight decorations (layer priority, low first), span
+// backgrounds, find matches, selection, glyphs, then Box, Underline, Squiggle and Strike
+// decorations (each kind by layer priority, low first), carets. Ranges are normalised when
+// pushed: reversed ends swapped, each end clamped to the document (a line past the last one to
+// its end), the start moved back and the end forward to code-point boundaries; a layer is kept
+// sorted by start (stably). Mapping (before the document's changed is emitted): both ends move
+// with the text; an insertion exactly at either end stays outside (a decoration never grows from
+// its edges; an empty one stays before the inserted text); one inside grows it; a deletion of the
+// whole range leaves an empty decoration at the cut, kept until the host replaces it (undo brings
+// the text back after it: the host re-pushes). A change visits each layer's decorations that
+// span lines and start before its first line (kept apart, so they are few) and those from its
+// first line on: up to the first one starting after its last line when it keeps the line count
+// (a keystroke: that line's), every later one when it adds or removes lines (O(decorations after
+// it)). The document's reset (setText) and setDocument drop
+// every decoration; layers and priorities are kept. Tooltips: tooltipAt over a decorated cluster
+// answers the non-empty tooltips of decorationsAt that cluster's position joined by "\n",
+// anchored at the cluster's rect (a line's end: its 4-unit box); elsewhere it does not answer, so
+// the TextEdit's own tooltip applies. The composing line (IME) has no decoration tooltips. A
+// decoration tooltip pending or shown hides when setDecorations, a document change or reset may
+// have changed it (Widget::tooltipSpotsChanged); the next pointer move asks again.
+//
+// Gutters: a strip between the left padding and the text box, gutterWidth() wide, scrolled
+// vertically with the text and never horizontally (the text scrolls under the text box's clip,
+// never over the gutter). Its columns, left to right by order (ties: in the order added, the
+// built-in columns counted as added first): the host's marker columns (addGutter, default order
+// -100), the line numbers (order 0, while setLineNumbers(true)), then the folding column (order
+// 100). Its background is the "gutter" part's. The line numbers' column is as wide as the digits
+// of the line count (at least 2) times the advance of "0" in the TextEdit's font, plus the
+// "gutter" part's left and right padding; each line's number (1-based) is drawn on its first row
+// only (a wrapped line's continuation rows have none), right-aligned before the right padding, in
+// the "line-number" part's foreground, or the "line-number-current" part's for a line holding a
+// selection's caret. A marker (setGutterMarker; one per line and column) is drawn centred in its
+// line's first row's cell (the column's width by the line height): its icon at the icon's size
+// (scaled down to fit the cell; tinted with theme().resolve("GutterMarker", cls, 0).foreground
+// when monochrome), else its text in that foreground, else a filled circle 0.6 of the smaller of
+// the column's width and the line height across, in that foreground. A marker's non-empty tooltip
+// answers tooltipAt over its cell. Mapping (before the document's changed is emitted): markers on
+// a change's removed lines are dropped, except that the change's first line keeps its own, or,
+// when it has none in that column, takes the change's last line's (whose text joins it: a join
+// keeps the first line's marker, else the second's); inserted lines have none; later markers move with their lines. Line
+// breaks inserted at a line's start (Enter at column 0, nothing removed) move that line's marker
+// down with its text, as an IDE's breakpoint; a split elsewhere leaves it on the first line. A change keeping the line count
+// visits only its own lines' markers; one adding or removing lines also every later marker
+// (O(markers after it)). The document's reset (setText) and setDocument drop every marker; the
+// columns and setLineNumbers are kept. Pointer: a mouse or pen press (any button) in a column on
+// a row, or a touch tap there (on lift, without moving the caret), emits gutterPressed with the
+// column's id ("line-numbers" for the line numbers, "folding" for the folding column) and the
+// row's line, after selectionChanged and foldsChanged (also when a selectionChanged or edited
+// handler throws: then before the exception); a
+// primary-button press on the line numbers first selects that line with its line break (Shift
+// extends from the primary selection's anchor by whole lines, and a drag extends by lines, as
+// after a triple click). Presses in the other columns leave the selections alone; a press below
+// the last row does nothing. The cursor over the gutter is Arrow.
+//
+// Folding: setFoldRegions sets the regions (FoldRegion: the start line stays shown, lines
+// startLine + 1 through endLine hide while folded), sorted by start line; a region with
+// endLine <= startLine or endLine past the last line, a second region on a start line (the
+// outermost is kept) and a region crossing an earlier kept one (starting inside it and ending
+// after it) are dropped; regions nest or are disjoint. A new region starting on the line of a
+// folded one stays folded. Hidden lines have no rows: painting, Up/Down, PageUp/PageDown, clicks
+// and every row geometry skip them, and Left/Right (by characters or words) step over them from
+// the start line's end to the next shown line. Down on the last shown row goes to that row's end
+// when the document's last lines are hidden. A selection placed or extended with an end in a
+// hidden line (by code, the find bar, undo, Primary+D, a drag) unfolds every region hiding it;
+// folding moves selection ends it hides to the end of the outermost folded region's start line.
+// A folded start line's last row is followed, one space advance after its text, by a box (the
+// "fold" part's background, radius and horizontal padding) showing U+2026 in the part's
+// foreground; a press on it unfolds that region. The box counts in the content's width (wrapping
+// off), and a folded start line wraps that much short of the edge (wrapping on, at most half the
+// row), so it is not clipped. The folding column (one line height wide) shows,
+// while there are regions and setFoldMarkers(true) (the default), an arrow on each region's start
+// line in the "fold-marker" part's foreground, pointing down while unfolded and right while
+// folded; a primary-button press (or a touch tap) toggles that region (gutterPressed reports
+// "folding"). Primary+Shift+[ folds the innermost region holding the primary caret's line and
+// Primary+Shift+] unfolds it. Copying a selection across a folded region copies the hidden text.
+// Mapping (before the document's changed is emitted): regions move with inserted and removed
+// lines (lines inserted at a start line's column 0 move the region down); a region whose start
+// line is removed (joined to the line before it, or removed whole with its line break, as by a
+// line limit's trim) is dropped; one whose hidden lines or whose start
+// line's line break a change touches (a line break inserted in the start line included) unfolds;
+// one left with endLine <= startLine is dropped. A change keeping the line count visits only the
+// regions holding its first line and those starting on its lines; one adding or removing lines
+// also every later region (O(regions after it)). The document's reset (setText) and setDocument
+// drop every region. foldsChanged is emitted after input that folded or unfolded a region (the
+// arrows, the box, the keys), and from afterLayout() when a selection or an edit unfolded one;
+// never for fold calls by code; an owed one is still emitted when a visibleLinesChanged handler
+// in the same afterLayout() throws.
+//
+// Lazy producers: visibleLines() is the half-open range of lines with a laid-out row in view, and
+// visibleLinesChanged reports it from afterLayout() whenever it changes (and once after the
+// document's reset or setDocument, even when equal), so a highlighter lexes what is shown first.
+//
+// Anchored pop-ups (completion lists, hover cards, signature hints): openPopupAt(popup, at)
+// opens a Popup of this window's overlay through Popup::openNear(*this, rectAt(at), placement)
+// (its refusals and throws apply; the popup's gap, align and flip-and-clamp rules place it). The
+// TextEdit tracks every popup it opened this way until the popup closes or is destroyed: it maps
+// the position through every document change (a change touching its line drops the affinity),
+// and from afterLayout() it re-places the popup (Popup::moveNear: no raise, the popup stack
+// stays as it is) whenever the position's rect moved (a scroll, an edit, wrapping, folding, a
+// resize, a font change), or closes it when the position is no longer on a visible row (scrolled
+// or folded away, the window shrunk) and when the document is reset or replaced (setText,
+// setDocument). A tracked popup found closed is dropped, never re-opened. The TextEdit never
+// focuses these popups, so typing goes on editing: a host keeps their contents unfocusable on
+// press and drives them by keys from a plug-in. Escape and Back go first to the topmost
+// dismissible popup (the window's rule), so a dismissible completion list closes before Escape
+// collapses carets or closes the find bar.
+//
+// Hover: a mouse or pen resting without a button held (no drag) over a cluster of the text for
+// kHoverSeconds emits hoverRested(position, the cluster's rect) from afterLayout() (the rest timer,
+// cancelled with the TextEdit, only requests it). Past a line's end, over the gutter, the
+// scrollbars or the padding there is no cluster, and nothing rests while an IME composition is
+// shown. After a hoverRested, hoverEnded is emitted once,
+// from the handler or the layout that ends the hover: the pointer moves to another cluster or
+// leaves the text box, a key, typed text or a button press reaches the TextEdit, the view
+// scrolls, the text changes, the view moves another cluster under the still pointer (a fold,
+// wrapping, a resize, a font change), or the document is reset or replaced. Touch never hovers.
+//
+// viewChanged is emitted from afterLayout() after a layout in which the text's positions on
+// screen may have moved: a scroll, an edit, a fold, wrapping, a resize or a font change (and
+// after the first layout).
+//
+// Context menu: in a window, the TextEdit keeps its own Menu in the window's overlay (built after
+// its first layout there, or by the first secondary press or context-menu key; moved along with
+// the TextEdit to another window; removed with it) and installs it with Widget::setContextMenu
+// unless the host has set another menu (after setContextMenu(nullptr) it is installed again by
+// the next context click or key, or the TextEdit's next layout). While it is on, a menu set on an
+// ancestor does not open over the text; setEditMenu(false) turns the own menu off, and then the
+// host's or the ancestors' menus open there as over any widget. It opens only
+// for the text itself: a context click in the gutter opens no menu at all (gutterPressed reports
+// it, so a host can open its own there), and one on the find bar is passed to the ancestors (see
+// contextMenuFor). A context click whose secondary press a plug-in's pointerDown consumed opens
+// no menu (that click only; the context-menu key still opens it). A mouse or pen secondary press
+// on the text outside every non-empty selection first puts one caret there (as input:
+// selectionChanged). Each time it opens,
+// the menu is refilled: Undo, Redo, a separator, Cut, Copy, Paste, a separator, Select All and
+// Find... (each enabled per state; read-only leaves out Undo, Redo, Cut, Paste and the first
+// separator), then contextMenuOpening(menu, primary caret) lets the host add items (2f's "Go to
+// Definition"). The items run as input: selectionChanged and edited follow their changes. A
+// host that sets its own menu with setContextMenu gets neither the refill nor the signal.
+//
+// Input plug-ins (TextEditPlugin, added with addPlugin): their keyDown, textInput and pointerDown
+// hooks see keys, typed text and presses before the TextEdit does and may consume them; edited
+// and selectionChanged follow the edits and selection changes of input (see TextEditPlugin). The
+// end of an input event (and of a public edit command, a find-bar or context-menu action) runs,
+// in order: the plug-ins' edited hooks (when it edited; they may edit), the plug-ins'
+// selectionChanged hooks and the selectionChanged signal (when the selections changed), then the
+// edited signal. Edit API (for plug-ins and hosts): applyEdits, insertText and typeText. Called
+// inside an input event (from a hook, or from a handler the event runs), their edits are part of
+// that event: one edited at its end, and one undo step, since every recorded edit after the
+// event's first is recorded with EditMerge::Join (so a pairer's ")" after a typed "(" and an
+// edited hook's edit after Enter join the event's step, while a run of typed letters still merges
+// into one step; events are not wrapped in undo groups, which would end typing runs). After an
+// edit of the current event, setSelection and setSelections do not end the typing run and replace
+// the event's undo step's selections-after (when nothing came after its edit), so a plug-in places
+// carets after its edit (auto-indent, a completion's accept) and redo restores them; one that
+// then jumps elsewhere and wants the next typing in a new step calls document().breakUndoMerge().
+// In an event that recorded no edit they end the run as any caret move does, so a pairer types
+// over its closer by retyping it (applyEdits replacing ")" with ")", EditMerge::Typing) and then
+// moving the caret past it: "f(x)y" stays one step. The auto-scroll of a drag is an event too.
+// Called by
+// code outside an event, applyEdits and insertText emit nothing (edits by code), and typeText,
+// the public typing command (an on-screen keyboard's), emits edited once after its hooks, as paste
+// does. Each of them, addPlugin and removePlugin hold a Context::DispatchGuard, and every hook
+// call checks that the TextEdit is still alive afterwards.
 class TextEdit : public ScrollArea {
 public:
     static constexpr float kMinContentWidth = 240, kCaretWidth = 1;
@@ -293,6 +512,7 @@ public:
     static constexpr float kFindBarWidth = 360, kFindBarMargin = 8;
     static constexpr double kFindDebounceSeconds = 0.15;
     static constexpr std::uint64_t kFindFrameSteps = 1000000;
+    static constexpr double kHoverSeconds = 0.5;
 
     TextEdit();
     explicit TextEdit(std::string_view text);
@@ -346,7 +566,8 @@ public:
     TextEdit& setSelection(TextSelection s);
     // Clamped, sorted, and merged where they overlap (or touch, when both are non-empty, or are
     // the same caret); the primary follows its selection. An empty list is one caret at {0, 0}.
-    // Emits nothing.
+    // Ends the typing run, except after an edit of the current input event, where it keeps it and
+    // updates that undo step's selections-after (see "Input plug-ins"). Emits nothing.
     TextEdit& setSelections(std::vector<TextSelection> s, std::size_t primary);
     // The selections' text joined by '\n'.
     std::string selectedText() const;
@@ -414,11 +635,149 @@ public:
     // read-only mode.
     std::size_t replaceAll(std::string_view replacement);
 
+    // ---- styled ranges (see "Styled ranges" above) ----
+    // Interns a span class name: the same id for the same name, 0 for the empty name. At most
+    // 65535 classes per TextEdit; past that it throws std::length_error.
+    std::uint16_t spanClass(std::string_view name);
+    // The class's name (empty for 0 or an unknown id).
+    std::string_view spanClassName(std::uint16_t cls) const;
+    // Creates the layer `name`, or finds it and sets its priority. Higher priorities win where
+    // layers overlap (ties: the later-created layer). Ids are never reused.
+    SpanLayerId spanLayer(std::string_view name, int priority = 0);
+    // Replaces a line's spans in a layer: clamped to the line, snapped outward to code-point
+    // boundaries, empty ones and those of class 0 or an unknown class dropped, then sorted by
+    // start (stably). An unknown layer or a line past the document does nothing. Emits nothing.
+    TextEdit& setLineSpans(SpanLayerId layer, std::size_t line, std::span<const TextSpan> spans);
+    // Drops a layer's spans on the lines [firstLine, lastLine) (half-open, as visibleLines()).
+    TextEdit& clearSpans(SpanLayerId layer, std::size_t firstLine = 0, std::size_t lastLine = SIZE_MAX);
+    // A line's spans in a layer, as stored and mapped (empty for an unknown layer or line).
+    std::span<const TextSpan> lineSpans(SpanLayerId layer, std::size_t line) const;
+    // Overrides the theme's look of a class (interning it); nullopt removes the override.
+    TextEdit& setSpanStyle(std::string_view cls, std::optional<TextSpanStyle> style);
+    // The lines [first, last) with a laid-out row in view; {0, 0} before the first layout.
+    std::pair<std::size_t, std::size_t> visibleLines() const;
+
+    // ---- gutters (see "Gutters" above) ----
+    // Shows or hides the line numbers' column (default false). Emits nothing.
+    TextEdit& setLineNumbers(bool on);
+    bool lineNumbers() const;
+    // Adds a marker column `width` layout units wide (a width that is not a finite positive number
+    // is 0) at `order`. Throws std::invalid_argument for an id already added, "line-numbers" or
+    // "folding". Emits nothing.
+    TextEdit& addGutter(std::string id, float width, int order = -100);
+    // Removes a marker column and its markers; returns whether there was one.
+    bool removeGutter(std::string_view id);
+    // Sets (or, with nullopt, removes) a line's marker in a column, replacing the one there. An
+    // unknown column or a line past the document does nothing. Emits nothing.
+    TextEdit& setGutterMarker(std::string_view gutter, std::size_t line, std::optional<GutterMarker> marker);
+    // Removes every marker of a column (an unknown one: nothing).
+    TextEdit& clearGutterMarkers(std::string_view gutter);
+    // A line's marker in a column as stored and mapped (null for none or an unknown column). Valid
+    // until the column's markers or the document change.
+    const GutterMarker* gutterMarker(std::string_view gutter, std::size_t line) const;
+    // The gutter's width in layout units (0 without columns).
+    float gutterWidth() const;
+
+    // ---- folding (see "Folding" above) ----
+    // Replaces the regions (normalised, see "Folding"); regions starting on a folded region's
+    // start line stay folded, selection ends the new folds hide move out. Emits nothing.
+    TextEdit& setFoldRegions(std::vector<FoldRegion> regions);
+    // The regions as stored and mapped, sorted by start line. Valid until the regions or the
+    // document change.
+    std::span<const FoldRegion> foldRegions() const;
+    // Fold or unfold the region starting on startLine; return whether its state changed (false
+    // when no region starts there). Emit nothing.
+    bool fold(std::size_t startLine);
+    bool unfold(std::size_t startLine);
+    // Flips the region starting on startLine; returns whether one starts there. Emits nothing.
+    bool toggleFold(std::size_t startLine);
+    TextEdit& foldAll();
+    TextEdit& unfoldAll();
+    // Whether a region starting on startLine is folded.
+    bool isFolded(std::size_t startLine) const;
+    // Whether a folded region hides the line.
+    bool isLineHidden(std::size_t line) const;
+    // Shows or hides the folding column's arrows (default true). Emits nothing.
+    TextEdit& setFoldMarkers(bool on);
+    bool foldMarkers() const;
+
+    // ---- decorations (see "Decorations" above) ----
+    // Creates the layer `name`, or finds it and sets its priority. Higher priorities paint later
+    // (over lower ones) and come first in decorationsAt (ties: the later-created layer). Ids are
+    // never reused. At most 65536 layers; past that it throws std::length_error.
+    DecorationLayerId decorationLayer(std::string_view name, int priority = 0);
+    // Replaces a layer's decorations (normalised and sorted, see "Decorations"). An unknown layer
+    // does nothing. Emits nothing.
+    TextEdit& setDecorations(DecorationLayerId layer, std::vector<TextDecoration> decorations);
+    // A layer's decorations as stored and mapped, sorted by start (empty for an unknown layer).
+    // Valid until the layer or the document changes.
+    std::span<const TextDecoration> decorations(DecorationLayerId layer) const;
+    // The decorations at p in every layer, highest priority first (each layer's in document
+    // order): those with start <= p < end, and the empty ones at p. Valid until a layer or the
+    // document changes.
+    std::vector<const TextDecoration*> decorationsAt(TextPosition p) const;
+    // Over a gutter marker's cell: its tooltip (see "Gutters"); over a decorated cluster: its
+    // decorations' tooltips (see "Decorations").
+    std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const override;
+
     // The nearest caret stop of the nearest row to a window point (clamped into the text box).
     TextPosition positionAt(Vec2 windowPoint) const;
     // Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
-    // end); nullopt when p's row is not in the viewport.
-    std::optional<Rect> rectAt(TextPosition p) const;
+    // end); nullopt when p's row is not in the viewport (or a fold hides its line). `trailing` is
+    // a caret's row affinity: at a wrapped row's break it gives a kCaretWidth box at the end of
+    // the earlier row (where End draws the caret); elsewhere it changes nothing.
+    std::optional<Rect> rectAt(TextPosition p, bool trailing = false) const;
+    // rectAt of the primary caret with its affinity: under the drawn caret.
+    std::optional<Rect> caretRect() const;
+
+    // ---- anchored pop-ups, hover and the context menu (see above) ----
+    // Opens `popup` next to the rect of `at` (clamped to the document; with the primary caret's
+    // affinity when `at` is that caret) through Popup::openNear, whose refusals and throws apply,
+    // and tracks it. Returns &popup, or null, opening nothing, when `at` is not on a laid-out
+    // visible row (or the popup refused to open). Opening a tracked popup again moves it to `at`.
+    // Emits nothing (the popup's own signals aside).
+    Popup* openPopupAt(Popup& popup, TextPosition at, Placement placement = Placement::Below);
+    // Closes every tracked popup (their closed handlers run; they may remove this TextEdit).
+    void closePopups();
+    // Whether the TextEdit keeps its own editing context menu (see "Context menu"; default on).
+    // Off: it removes the Menu it built (uninstalling it when installed), builds none, and context
+    // clicks and keys go to the menu the host sets with setContextMenu or to the ancestors' menus,
+    // as for any widget. A secondary press on the text still places the caret. Returns TextEdit&.
+    TextEdit& setEditMenu(bool on);
+    bool editMenu() const;
+
+    // ---- input plug-ins and the edit API (see "Input plug-ins" above) ----
+    // Adds a plug-in at `priority` (higher first; ties in the order added) and runs its attached
+    // hook. Throws std::logic_error when it is already added and std::invalid_argument for null.
+    // If attached throws, the plug-in is not added and the exception propagates.
+    TextEdit& addPlugin(std::shared_ptr<TextEditPlugin> plugin, int priority = 0);
+    // Removes a plug-in and runs its detached hook; returns whether it was added.
+    bool removePlugin(const TextEditPlugin& plugin);
+    // The plug-ins in the order their hooks are called.
+    std::vector<std::shared_ptr<TextEditPlugin>> plugins() const;
+    // One TextDocument::applyEdits of `edits` (passed through as given: overlapping ranges throw
+    // std::invalid_argument and change nothing), with this view's selections as the step's
+    // selections before, then the selections set to `selectionsAfter` (normalised; the primary
+    // keeps its index, clamped) or, when it is empty, the current selections mapped through the
+    // edits (a caret at an insertion point stays before the text). Does not end a typing run (a
+    // pairer keeps the closer in the typing step with EditMerge::Typing). Inside an input event
+    // the edit is part of the event (see above; the primary caret is revealed); outside one Join
+    // records as Never and nothing is emitted. To choose the primary, or to place carets from the
+    // returned ranges, call setSelections after it in the same event (it updates the undo step;
+    // see above); by code outside an event, pass selectionsAfter. Returns each inserted text's
+    // final range in the order given (as TextDocument::applyEdits); refused (returns empty) in
+    // read-only mode.
+    std::vector<TextRange> applyEdits(std::vector<TextReplace> edits,
+                                      std::vector<TextSelection> selectionsAfter = {},
+                                      EditMerge merge = EditMerge::Never);
+    // Typing's insertion of `text` (as given) at every selection, each becoming a caret after it,
+    // without the textInput hooks; as applyEdits otherwise (nothing in read-only mode).
+    void insertText(std::string_view text, EditMerge merge = EditMerge::Typing);
+    // The whole typing path, as typed text: control characters other than tab and line breaks
+    // dropped, the textInput hooks, then insertText (EditMerge::Typing). Ends a composition first.
+    // Outside an input event it emits edited once after its hooks (see above). Nothing in
+    // read-only mode. Throws std::logic_error from inside a textInput hook (recursion).
+    void typeText(std::string_view text);
     // The least scroll that shows p's row and x (inside the padding), applied at the next layout.
     TextEdit& revealPosition(TextPosition p);
     float lineHeight() const;
@@ -440,6 +799,41 @@ public:
         selectionChanged.connect(std::move(fn));
         return *this;
     }
+    // Connects fn to visibleLinesChanged.
+    TextEdit& onVisibleLinesChanged(std::function<void(std::size_t, std::size_t)> fn) {
+        visibleLinesChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to foldsChanged.
+    TextEdit& onFoldsChanged(std::function<void()> fn) {
+        foldsChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to gutterPressed.
+    TextEdit& onGutterPressed(std::function<void(std::string_view, std::size_t, const PointerEvent&)> fn) {
+        gutterPressed.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to hoverRested.
+    TextEdit& onHoverRested(std::function<void(TextPosition, Rect)> fn) {
+        hoverRested.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to hoverEnded.
+    TextEdit& onHoverEnded(std::function<void()> fn) {
+        hoverEnded.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to viewChanged.
+    TextEdit& onViewChanged(std::function<void()> fn) {
+        viewChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to contextMenuOpening.
+    TextEdit& onContextMenuOpening(std::function<void(Menu&, TextPosition)> fn) {
+        contextMenuOpening.connect(std::move(fn));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -458,16 +852,45 @@ public:
     Signal<> selectionChanged;
     // After each edit by a user gesture (typing, the editing keys, an IME commit, the find bar's
     // Replace and Replace All) and by the public edit commands (cut, paste, undo, redo,
-    // replaceCurrent, replaceAll), once per event or call; never for setText, appendText or
+    // replaceCurrent, replaceAll, typeText), once per event or call, after the plug-ins' edited
+    // hooks; never for setText, appendText or
     // edits made through the document by code (see Keys).
     Signal<> edited;
+    // From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.
+    Signal<std::size_t, std::size_t> visibleLinesChanged;
+    // From the pointer handler, after a press in a gutter column (see "Gutters"): the column's id
+    // ("line-numbers" for the line numbers, "folding" for the folding column), the line and the
+    // press (or, for a touch tap, the lift).
+    Signal<std::string_view, std::size_t, const PointerEvent&> gutterPressed;
+    // After input folded or unfolded a region, or from afterLayout() when a selection or an edit
+    // unfolded one (see "Folding").
+    Signal<> foldsChanged;
+    // From afterLayout() when the pointer rested on a cluster for kHoverSeconds: the cluster's
+    // position and its rect (see "Hover").
+    Signal<TextPosition, Rect> hoverRested;
+    // Once after each hoverRested, from the handler or afterLayout() that ended the hover.
+    Signal<> hoverEnded;
+    // From afterLayout() after a layout that may have moved the text on screen.
+    Signal<> viewChanged;
+    // From the TextEdit's own context menu's aboutToOpen, after it refilled the menu: the menu
+    // (add items to it) and the primary caret (after a secondary press moved it).
+    Signal<Menu&, TextPosition> contextMenuOpening;
 
 protected:
-    // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current"}.
+    // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current", "gutter",
+    // "line-number", "line-number-current", "fold-marker", "fold"}.
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
     void afterLayout() override;
+    // Moves the TextEdit's own context menu into the new window's overlay.
+    void windowChanged(Window* old) override;
+    // The pointer left: a hover ends (hoverEnded from the next afterLayout).
+    void hoverWithinChanged(bool inside) override;
+    // The TextEdit's own menu for the text itself; nothing for a click in the gutter (that press
+    // is gutterPressed's, whatever the menu); a target inside it (the find bar) is passed on to
+    // the ancestors. A host menu set with setContextMenu is opened as Widget's default does.
+    std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> windowPoint) override;
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }

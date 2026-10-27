@@ -129,6 +129,13 @@ TextEdit::placeholder { color: $text-muted }
 TextEdit::current-line { background: alpha($text, 6%) }
 TextEdit::find-match { background: alpha($primary, 20%) }
 TextEdit::find-current { background: alpha($warning, 40%) }
+// TextEdit's gutter: the line numbers (the current lines' brighter), the fold arrows, and the
+// box after a folded line.
+TextEdit::gutter { background: transparent; padding: 0 8 0 4 }
+TextEdit::line-number { color: $text-muted }
+TextEdit::line-number-current { color: $text }
+TextEdit::fold-marker { color: $text-muted }
+TextEdit::fold { background: alpha($primary, 20%); color: $text-muted; radius: $radius-sm; padding: 0 4 }
 // TextEdit's find bar: a raised card over the text, its option toggles, and its status line
 // showing a pattern's error.
 TextFindBar {
@@ -139,6 +146,18 @@ FindToggle { background: transparent; color: $text-muted; radius: $radius-sm; pa
 FindToggle:hover { background: mix($hover-tint, $hover-amount) }
 FindToggle:checked { background: alpha($primary, 20%); color: $text }
 Label.find-error { color: $danger }
+// TextEdit decorations by class (TextDecoration.<class>): diagnostics, range highlights, boxes.
+TextDecoration.error { color: $danger }
+TextDecoration.warning { color: $warning }
+TextDecoration.info { color: $primary }
+TextDecoration.hint { color: $text-muted }
+TextDecoration.highlight { background: alpha($primary, 20%) }
+TextDecoration.box { border-color: $text-muted; border-width: 1; radius: $radius-sm }
+// TextEdit gutter markers by class (GutterMarker.<class>): diagnostics and breakpoints.
+GutterMarker.error { color: $danger }
+GutterMarker.warning { color: $warning }
+GutterMarker.info { color: $primary }
+GutterMarker.breakpoint { color: $danger }
 // The prefix label, 6 from the value, and the value's fraction under the text.
 NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
 NumberField::fill { background: alpha($primary, 20%) }

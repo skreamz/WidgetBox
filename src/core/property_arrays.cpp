@@ -604,18 +604,18 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
 
 // ---- The row menu ----
 
-void PropertyGrid::fillArrayMenu(PropertyRow& row) {
-    if (!menu_) return;
+void PropertyGrid::fillArrayMenu(Menu& m, PropertyRow& row, const std::function<void()>& before) {
     const std::shared_ptr<bool> alive = alive_;
-    const auto run = [this, alive](Path p, Structural op) {
-        return [this, alive, path = std::move(p), op] {
+    const auto run = [this, alive, &before](Path p, Structural op) {
+        return [this, alive, before, path = std::move(p), op] {
+            if (before) before();
             if (!*alive || lost(alive)) return;
             structuralEdit(path, op);
         };
     };
     bool separated = false;
     const auto separate = [&] {
-        if (!std::exchange(separated, true)) menu_->addSeparator();
+        if (!std::exchange(separated, true)) m.addSeparator();
     };
     if (PropertyRow* array = row.arrayRow(); array && row.elementIndex_ && array->desc().array) {
         const PropertyArray& a = *array->desc().array;
@@ -625,24 +625,24 @@ void PropertyGrid::fillArrayMenu(PropertyRow& row) {
         const Path& p = array->path();
         if (a.insert) {
             separate();
-            menu_->addAction("Insert Element Above", run(p, Structural{Kind::Insert, false, i, 0})).setEnabled(editable);
+            m.addAction("Insert Element Above", run(p, Structural{Kind::Insert, false, i, 0})).setEnabled(editable);
         }
         if (a.remove) {
             separate();
-            menu_->addAction("Remove Element", run(p, Structural{Kind::Remove, false, i, 0})).setEnabled(editable);
+            m.addAction("Remove Element", run(p, Structural{Kind::Remove, false, i, 0})).setEnabled(editable);
         }
         if (a.move) {
             separate();
-            menu_->addAction("Move Up", run(p, Structural{Kind::Move, false, i, i > 0 ? i - 1 : 0}))
+            m.addAction("Move Up", run(p, Structural{Kind::Move, false, i, i > 0 ? i - 1 : 0}))
                 .setEnabled(editable && i > 0);
-            menu_->addAction("Move Down", run(p, Structural{Kind::Move, false, i, i + 1}))
+            m.addAction("Move Down", run(p, Structural{Kind::Move, false, i, i + 1}))
                 .setEnabled(editable && i + 1 < size);
         }
     }
     const PropertyDesc& d = row.desc();
     if (d.type == PropertyType::Array && row.expandable() && d.array && d.array->insert) {
         separate();
-        menu_->addAction("Add Element", run(row.path(), Structural{Kind::Insert, true, 0, 0}))
+        m.addAction("Add Element", run(row.path(), Structural{Kind::Insert, true, 0, 0}))
             .setEnabled(structureEditable(row));
     }
 }

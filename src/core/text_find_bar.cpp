@@ -85,16 +85,13 @@ bool focusWithin(const Widget& w) {
 
 }  // namespace
 
-// Runs a bar action as input of the editor: selectionChanged when the selections changed, then
-// edited.
+// Runs a bar action as an input event of the editor: the plug-ins' edited hooks, selectionChanged
+// (hooks, then the signal) when the selections changed, then edited.
 template <class F>
 void TextEdit::Impl::barAction(F&& f) {
     std::optional<Context::DispatchGuard> guard;  // a handler may remove this editor
     if (Context* c = self.context()) guard.emplace(*c);
-    const std::vector<TextSelection> before = sels;
-    f();
-    if (sels != before) self.selectionChanged.emit();
-    flushEdited();
+    runEvent(true, std::forward<F>(f));
 }
 
 // ---- the bar ----------------------------------------------------------------------------------
@@ -853,8 +850,8 @@ bool TextEdit::replaceCurrent(std::string_view replacement) {
     impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
-    const bool replaced = impl_->replaceCurrent(replacement);
-    impl_->flushEdited();
+    bool replaced = false;
+    impl_->runEvent(false, [&] { replaced = impl_->replaceCurrent(replacement); });
     return replaced;
 }
 
@@ -862,8 +859,8 @@ std::size_t TextEdit::replaceAll(std::string_view replacement) {
     impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
-    const std::size_t n = impl_->replaceAll(replacement);
-    impl_->flushEdited();
+    std::size_t n = 0;
+    impl_->runEvent(false, [&] { n = impl_->replaceAll(replacement); });
     return n;
 }
 

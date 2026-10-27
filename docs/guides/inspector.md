@@ -181,6 +181,7 @@ The built-in editor keys:
 | `"color"` | a ColorButton (`meta.alpha`, `meta.hdr`) |
 | `"vector"` | a NumberField per component, prefixed by `meta.componentLabels` |
 | `"path"` | a TextField and a "…" Button opening `openFileDialog` on `grid.fileSystem()` |
+| `"text"` | a multi-line TextEdit for String rows, chosen per property (`PropertyDesc::editor = "text"`, or `PropertyClass`'s `editor("text")`) |
 
 The path editor's dialog uses `meta.pathMode` and `meta.fileFilters`. It starts in the value's folder when the value is an absolute path, and its button is hidden without a file system: give the grid one with `grid.setFileSystem(app.fileSystem())`.
 
@@ -213,7 +214,22 @@ A `create` that throws leaves the row showing "Error: <what>", and the exception
 
 Built-in editors re-apply the meta whenever they refresh. An Enum or Flags editor whose items changed, a Vector editor whose component count changed, and a String editor whose suggestions appeared or went are built again by the same built-in factory, and keep focus.
 
-**What 2e plugs into.** A multi-line string editor (Layer 2e's `TextEdit`) registers under `"string"`, replacing the TextField for every String row, or under a key of its own that the host sets on the properties that need it. It drives its context like any other editor: `begin` when typing starts, `preview` while it goes on, and `commit` or `cancel` at its end.
+**The multi-line `"text"` editor** (Layer 2e-2). A String row whose editor key is `"text"` shows a `TextEdit` instead of a TextField:
+
+```cpp
+obj.field("description", &SceneObject::description).editor("text");  // PropertyClass
+desc.editor = "text";                                                  // or a hand-made PropertyDesc
+```
+
+- It wraps at the value column's width (`WrapMode::Viewport`) and is as tall as its text, from 1 to 8 rows, then scrolls. Enter inserts a line break; Tab and Shift+Tab leave it (`setTabMovesFocus(true)`).
+- It commits the text (`ctx.apply`, one edit labelled "Edit <label>", one `UndoStack` entry) on Primary+Enter, and when focus leaves the editor, if the text differs from the value it showed. Its own find bar and the popups anchored at it (its context menu, popups opened through `openPopupAt`) do not count as leaving: while one of them holds focus the gesture goes on, and the commit runs when it closes without focus coming back.
+- A commit keeps the caret, the selections and the editor's own history. While the editor is focused, Primary+Z undoes inside its text, so a host binding Primary+Z to its `UndoStack` reaches the committed edit only once focus is elsewhere (the editor shell's smoke run clicks the Hierarchy, then presses Primary+Z).
+- Escape with changed text restores the value and is consumed; otherwise it bubbles.
+- `refresh` leaves a focused editor holding changed text alone, as the `"string"` editor does.
+- Mixed values show an empty text with the em dash placeholder. A read-only row makes the editor read-only as well as disabled.
+- Its context menu (a context click on the text, or the Menu key) holds the TextEdit's editing items, a separator, then the row menu's items: "Copy Value", "Paste Value", "Reset to Default" and, for array elements, the array items. Each first commits the typed text.
+
+The `"string"` key keeps its single-line TextField, so a host sets `"text"` on the properties that need several lines. Like every built-in key, `"text"` can be replaced with `setEditor`.
 
 ## 6. Drops onto fields
 

@@ -152,6 +152,16 @@ void addRules(Theme& t) {
     Color findCurrent = p.warning;
     findCurrent.a = 0x66;
     t.rule({"TextEdit", "", 0, "find-current"}, {.background = findCurrent});
+    // TextEdit's gutter: the line numbers (the current lines' brighter), the fold arrows, and the
+    // box after a folded line.
+    t.rule({"TextEdit", "", 0, "gutter"}, {.background = Color{0, 0, 0, 0}, .padding = Insets{4, 0, 8, 0}});
+    t.rule({"TextEdit", "", 0, "line-number"}, {.foreground = p.textMuted});
+    t.rule({"TextEdit", "", 0, "line-number-current"}, {.foreground = p.text});
+    t.rule({"TextEdit", "", 0, "fold-marker"}, {.foreground = p.textMuted});
+    t.rule({"TextEdit", "", 0, "fold"}, {.background = highlight,
+                                         .foreground = p.textMuted,
+                                         .radius = k.radiusSm,
+                                         .padding = Insets{4, 0, 4, 0}});
     // TextEdit's find bar: a raised card over the text, its option toggles, and its status line
     // showing a pattern's error.
     t.rule({"TextFindBar"}, {.background = p.surfaceRaised,
@@ -167,6 +177,18 @@ void addRules(Theme& t) {
     t.rule({"FindToggle", "", Hovered}, {.backgroundMix = hoverMix});
     t.rule({"FindToggle", "", Checked}, {.background = highlight, .foreground = p.text});
     t.rule({"Label", "find-error"}, {.foreground = p.danger});
+    // TextEdit decorations by class (TextDecoration.<class>): diagnostics, range highlights, boxes.
+    t.rule({"TextDecoration", "error"}, {.foreground = p.danger});
+    t.rule({"TextDecoration", "warning"}, {.foreground = p.warning});
+    t.rule({"TextDecoration", "info"}, {.foreground = p.primary});
+    t.rule({"TextDecoration", "hint"}, {.foreground = p.textMuted});
+    t.rule({"TextDecoration", "highlight"}, {.background = highlight});
+    t.rule({"TextDecoration", "box"}, {.border = p.textMuted, .borderWidth = 1.f, .radius = k.radiusSm});
+    // TextEdit gutter markers by class (GutterMarker.<class>): diagnostics and breakpoints.
+    t.rule({"GutterMarker", "error"}, {.foreground = p.danger});
+    t.rule({"GutterMarker", "warning"}, {.foreground = p.warning});
+    t.rule({"GutterMarker", "info"}, {.foreground = p.primary});
+    t.rule({"GutterMarker", "breakpoint"}, {.foreground = p.danger});
     // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
     t.rule({"NumberField", "", 0, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
     t.rule({"NumberField", "", 0, "fill"}, {.background = highlight});

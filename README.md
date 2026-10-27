@@ -357,7 +357,7 @@ notes.setSearch("line", {.wholeWord = true});  // highlights the matches; Primar
 
 The `widgetbox_editor_shell` example's Console is a read-only TextEdit that receives its status messages, and its Notes panel (tabbed with Scene) is an editable one with the find bar; the `widgetbox_theme_switcher` example shows a TextEdit with its find bar open in both colour schemes, and the mobile smoke app builds and paints one on the device.
 
-Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. Touch never selects in TextEdit, as in TextField: long-press selection (with handles) is Layer 4, so until then a read-only log on a phone cannot be selected or copied by touch. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor follow in Layer 2e-2.
+Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. Touch never selects in TextEdit, as in TextField: long-press selection (with handles) is Layer 4, so until then a read-only log on a phone cannot be selected or copied by touch. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor came in Layer 2e-2 (below).
 
 Release notes (source changes for code written against Layer 2d-2):
 
@@ -366,6 +366,43 @@ Release notes (source changes for code written against Layer 2d-2):
 - TextField's word classes (what Primary+Left/Right and double clicks treat as a word) moved to the internal `src/core/text_segment.hpp`, shared with TextEdit and search, with no change in behaviour.
 - TextField: an IME commit is now an undo step of its own (typing right after it no longer merges into it), also when the commit arrives right after an empty composition.
 - The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for `TextEdit` (parts `thumb`, `selection`, `placeholder`, `current-line`, `find-match`, `find-current`), `TextFindBar`, `FindToggle` and the `Label` tag `find-error` ([theming](docs/guides/theming.md)).
+- `PlatformBackend` is unchanged: custom and embedded backends need no change.
+
+### Layer 2e-2: TextEdit's extension hooks
+
+Layer 2e-2 adds the public hooks a code editor is built from, on `TextEdit`, in `widgetbox::core`; Layer 2f's `widgetbox::code` (lexers, completion, diagnostics) is built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
+
+- **Push, not pull.** The host pushes data; the TextEdit stores it, moves it through every document change (before `changed`) and paints it. No host code runs in layout or paint. Everything is themed by class through the virtual types `TextSpan.<class>`, `TextDecoration.<class>` and `GutterMarker.<class>`.
+- **Styled ranges** (`spanClass`, `spanLayer`, `setLineSpans`, `setSpanStyle`): foreground, background and font family (weight) per span, in prioritised layers; `visibleLines()` and `visibleLinesChanged` let a highlighter lex what is shown first.
+- **Decorations** (`decorationLayer`, `setDecorations`): highlights, underlines, squiggles, strikes and boxes over document ranges, with tooltips.
+- **Gutters** (`setLineNumbers`, `addGutter`, `setGutterMarker`, `gutterPressed`): line numbers and host marker columns (icons, text or dots).
+- **Folding** (`setFoldRegions`, `fold`, `indentFoldRegions`): arrows in a folding column, Primary+Shift+`[` and `]`, a box after a folded line.
+- **Anchored pop-ups, hover and the context menu** (`openPopupAt`, `caretRect`, `hoverRested`/`hoverEnded`, `viewChanged`, `contextMenuOpening`): completion lists, hover cards and signature hints follow their position through scrolls and edits; the TextEdit has its own Undo/Cut/Copy/Paste/Select All/Find menu that hosts extend.
+- **Input plug-ins and the edit API** (`TextEditPlugin`, `addPlugin`, `applyEdits`, `insertText`, `typeText`): auto-indent, bracket pairing and completion keys see input first; their edits join the input's undo step.
+- **The property grid's `"text"` editor**: a multi-line TextEdit for String rows that set the editor key `"text"` (the [inspector guide](docs/guides/inspector.md), section 5).
+
+```cpp
+edit.setLineNumbers(true).addGutter("breakpoints", 14);
+const auto lsp = edit.decorationLayer("diagnostics");
+edit.setDecorations(lsp, {{{{4, 8}, {4, 13}}, "error", wb::DecorationKind::Squiggle, "undefined name"}});
+edit.setFoldRegions(wb::indentFoldRegions(edit.document()));
+edit.addPlugin(std::make_shared<BracketPairer>());  // a wb::TextEditPlugin of the host's
+```
+
+The `widgetbox_editor_shell` example's Notes panel shows line numbers, a bookmarks gutter (with a host rule `GutterMarker.bookmark`), indentation folding refreshed after edits, and a highlighted, coloured TODO with a tooltip; its inspector's Description is the `"text"` editor. The `widgetbox_theme_switcher` example's TextEdit shows line numbers, gutter markers, a squiggle of each diagnostic class, a highlight, a box and a folded region in both colour schemes.
+
+Known gaps: the line being composed by an IME is painted without spans (2f); inline widgets and hints between characters (inlay hints, code lens), a minimap, per-span font sizes and italics, sticky scroll and split views inside one TextEdit are out of scope.
+
+Release notes (source changes for code written against Layer 2e-1):
+
+- `Painter::glyphRun` gained an overload taking one colour per glyph (`std::span<const Color>`, of `run.dst.size()`; an alpha-0 colour skips its glyph). A call passing `{}` as the colour is now ambiguous: name the type.
+- The property grid's `"text"` editor key is built in: a host that registered its own `"text"` key now replaces the built-in editor, and an empty `create` restores the built-in instead of removing the key.
+- `Widget` gained the protected virtual `contextMenuFor(target, windowPoint)` (the window asks the target and its ancestors which menu a context click or key opens; the default answers `contextMenu()`, so nothing changes unless overridden) and the protected `tooltipSpotsChanged()` (a widget whose `tooltipAt` answers changed without the pointer moving hides the shown tooltip).
+- `Popup` gained `moveNear(windowRect)`: re-places a popup opened with `openNear` without raising it or emitting anything.
+- `TextEdit` now keeps its own context menu (a right click on the text opens it; a menu the host sets with `setContextMenu` still wins). A context menu set on an ancestor no longer opens over a TextEdit's text unless the TextEdit calls `setEditMenu(false)`, which turns its own menu off. Its `styleParts()` gained `gutter`, `line-number`, `line-number-current`, `fold-marker` and `fold`. `TextEdit::rectAt` gained a defaulted second parameter, `rectAt(p, bool trailing = false)`: calls compile unchanged, but code taking `&TextEdit::rectAt` sees a new member-function pointer type. `TextEditStats` gained `spansMapped`, `decorationsMapped`, `decorationsPainted`, `markersMapped` and `foldsMapped` (appended).
+- `EditMerge::Join` is documented to join across `breakUndoMerge` and `beginUndoGroup`; `TextEdit::applyEdits(..., Join)` outside an input event records as `Never`.
+- `<widgetbox/widgetbox.hpp>` includes the new `<widgetbox/text_edit_hooks.hpp>`.
+- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for TextEdit's new parts and for `TextDecoration.error`, `.warning`, `.info`, `.hint`, `.highlight`, `.box` and `GutterMarker.error`, `.warning`, `.info`, `.breakpoint` ([theming](docs/guides/theming.md)).
 - `PlatformBackend` is unchanged: custom and embedded backends need no change.
 
 ## Theming

@@ -158,17 +158,40 @@ struct Piece {
     bool tab;
 };
 
-// Cuts s[from, end) into chunks (detail::chunkEnd).
-void chunkLine(std::string_view s, std::size_t from, std::vector<Piece>& out) {
+// Cuts s[from, end) into chunks (detail::chunkEnd), also at every edge of a family run, moved
+// forward to the end of a cluster it falls inside (a cluster keeps the family it starts in, so
+// a caret never stops inside it).
+void chunkLine(std::string_view s, std::size_t from, std::span<const detail::FamilyRun> fams,
+               std::vector<Piece>& out) {
+    // The first family run ending after pos (fams is sorted and disjoint).
+    std::size_t fi = 0;
     for (std::size_t pos = from; pos < s.size();) {
-        const std::size_t end = detail::chunkEnd(s, pos, TextEdit::kChunkBytes);
+        while (fi < fams.size() && fams[fi].end <= pos) ++fi;
+        std::size_t end = detail::chunkEnd(s, pos, TextEdit::kChunkBytes);
+        if (fi < fams.size()) {
+            std::size_t edge = std::max<std::size_t>(fams[fi].begin > pos ? fams[fi].begin : fams[fi].end, pos + 1);
+            // Reads no further than the code point at the chunk's own end (fillLayout's reuse
+            // margin, kChunkBytes + 4).
+            auto inside = [&](std::size_t i) {
+                return (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80 || !detail::clusterBoundary(s, i);
+            };
+            while (edge < end && inside(edge)) ++edge;
+            end = std::min(end, edge);
+        }
         out.push_back({pos, end, s[pos] == '\t'});
         pos = end;
     }
 }
 
-std::uint64_t hashBytes(std::string_view s) {
-    std::uint64_t h = 0xcbf29ce484222325ull;
+// The family of the run holding byte b (0: none).
+std::uint16_t familyAt(std::span<const detail::FamilyRun> fams, std::size_t b) {
+    const auto it = std::upper_bound(fams.begin(), fams.end(), b,
+                                     [](std::size_t v, const detail::FamilyRun& r) { return v < r.end; });
+    return it != fams.end() && it->begin <= b ? it->family : 0;
+}
+
+std::uint64_t hashBytes(std::string_view s, std::uint16_t family = 0) {
+    std::uint64_t h = 0xcbf29ce484222325ull ^ (std::uint64_t{family} * 0xD6E8FEB86659FD93ull);
     for (char c : s) {
         h ^= static_cast<unsigned char>(c);
         h *= 0x100000001b3ull;
@@ -257,6 +280,38 @@ std::pair<std::size_t, std::size_t> rowSegments(const LineLayout& L, std::uint32
     return {static_cast<std::size_t>(lo - b), static_cast<std::size_t>(hi - b)};
 }
 
+// The segments of row r in view between x offX and offX + w (from the rows' origin), [lo, hi),
+// and inside the first and last of them the columns whose clusters reach into view, [c0, c1)
+// (by every stop, so right-to-left runs count too). nullopt when no segment is in view.
+struct RowInView {
+    std::size_t lo = 0, hi = 0, c0 = 0, c1 = 0;
+};
+std::optional<RowInView> rowInView(const LineLayout& L, std::uint32_t r, float offX, float w) {
+    const auto [lo, hi] = rowSegments(L, r);
+    const auto segFirst = L.segments.begin() + static_cast<std::ptrdiff_t>(lo);
+    const auto segLast = L.segments.begin() + static_cast<std::ptrdiff_t>(hi);
+    const auto vis0 = std::partition_point(segFirst, segLast, [&](const Segment& g) { return g.x + g.width < offX; });
+    const auto vis1 = std::partition_point(vis0, segLast, [&](const Segment& g) { return g.x <= offX + w; });
+    if (vis0 == vis1) return std::nullopt;
+    RowInView out;
+    out.lo = static_cast<std::size_t>(vis0 - L.segments.begin());
+    out.hi = static_cast<std::size_t>(vis1 - L.segments.begin());
+    auto inView = [&](const Segment& g, bool wantFirst) {
+        const std::size_t n = stopCount(g);
+        std::size_t col = wantFirst ? g.end : g.begin;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float xa = g.x + stopX(L, g, i), xb = i + 1 < n ? g.x + stopX(L, g, i + 1) : xa;
+            if (std::max(xa, xb) < offX || std::min(xa, xb) > offX + w) continue;
+            if (wantFirst) col = std::min(col, stopByte(L, g, i));
+            else col = std::max(col, stopByte(L, g, i + 1 < n ? i + 1 : i));
+        }
+        return col;
+    };
+    out.c0 = inView(L.segments[out.lo], true);
+    out.c1 = inView(L.segments[out.hi - 1], false);
+    return out;
+}
+
 std::uint64_t runKey(std::uint64_t hash, std::uint32_t a, std::uint32_t b) {
     return hash ^ (std::uint64_t{a} * 0x9E3779B97F4A7C15ull) ^ (std::uint64_t{b} * 0xC2B2AE3D27D4EB4Full);
 }
@@ -290,7 +345,11 @@ float TextEdit::Impl::lineHeight() const {
     return lh > 0 && std::isfinite(lh) ? lh : size * 1.2f;
 }
 
-Insets TextEdit::Impl::padding() const { return self.style().padding; }
+Insets TextEdit::Impl::padding() const {
+    Insets pad = self.style().padding;
+    pad.left += gutterWidth();  // the gutter sits between the left padding and the text
+    return pad;
+}
 
 Rect TextEdit::Impl::textBox() const {
     const Rect b = self.bounds().inset(padding());
@@ -309,8 +368,11 @@ bool TextEdit::Impl::syncKey() {
     const std::uint64_t fonts = provider ? provider->fontsGeneration() : 0;
     const std::string_view family = detail::fontFamilyOf(self);
     const float size = self.style().fontSize, sc = scale();
+    // A span class's family changed (the theme, an override or a layer's priority).
+    const bool looksChanged = refreshLooks();
+    const bool familiesChanged = std::exchange(familiesStale, false) || looksChanged;
     if (provider == keyProvider && fonts == keyFonts && family == keyFamily && size == keySize && sc == keyScale &&
-        tabWidth == keyTab)
+        tabWidth == keyTab && !familiesChanged)
         return false;
     captureAnchor();  // before the rows change
     keyProvider = provider;
@@ -334,6 +396,7 @@ bool TextEdit::Impl::syncKey() {
 }
 
 void TextEdit::Impl::dropLayouts() {
+    ++viewGen;  // every position may have moved (a font, tab width or wrapping change)
     composeLine.reset();
     layouts.reset(doc->lineCount());
     laidOut = 0;
@@ -355,11 +418,15 @@ std::pair<std::size_t, std::size_t> TextEdit::Impl::visibleRows() const {
 
 // ---- measuring a line -------------------------------------------------------------------------
 
-std::vector<CaretStop> TextEdit::Impl::measureStops(std::string_view text) {
+const std::string& TextEdit::Impl::familyName(std::uint16_t family) const {
+    return family > 0 && family < spanFamilies.size() ? spanFamilies[family] : keyFamily;
+}
+
+std::vector<CaretStop> TextEdit::Impl::measureStops(std::string_view text, std::uint16_t family) {
     Context* ctx = self.context();
     std::vector<CaretStop> out;
     if (ctx) {
-        out = ctx->fonts().caretStops(text, keyFamily, keySize, keyScale);
+        out = ctx->fonts().caretStops(text, familyName(family), keySize, keyScale);
         ++stats.chunksMeasured;
     }
     // A provider that breaks the contract (no stop at 0 or at the end) falls back to code points.
@@ -386,13 +453,14 @@ void TextEdit::Impl::layoutLine(std::size_t line) {
     doc->lineText(line, lineBuf);
     stats.textBytesRead += lineBuf.size();
     auto L = std::make_unique<LineLayout>();
-    fillLayout(*L, lineBuf, old.get());
+    fillLayout(*L, lineBuf, old.get(), lineFamilies(line));
     slot = std::move(L);
     ++laidOut;
     ++stats.linesLaidOut;
 }
 
-void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* old) {
+void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* old,
+                                std::span<const detail::FamilyRun> fams) {
     detail::RunCache runs;
     std::size_t keep = 0;
     if (old) {
@@ -401,7 +469,7 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
         while (keep < old->chunks.size()) {
             const Chunk& c = old->chunks[keep];
             const bool unchanged = c.tab ? c.begin < old->dirtyFrom : c.begin + kChunkBytes + 4 < old->dirtyFrom;
-            if (!unchanged || c.end > s.size()) break;
+            if (!unchanged || c.end > s.size() || (!c.tab && c.family != familyAt(fams, c.begin))) break;
             ++keep;
         }
         // The segments built from the kept chunks alone stay: wrapped, the rows whose wrapping
@@ -443,7 +511,7 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
         for (std::size_t i = keep; i < old->chunks.size(); ++i)
             if (!old->chunks[i].tab) reuse.emplace(old->chunks[i].hash, i);
     std::vector<Piece> pieces;
-    chunkLine(s, L.chunks.empty() ? 0 : L.chunks.back().end, pieces);
+    chunkLine(s, L.chunks.empty() ? 0 : L.chunks.back().end, fams, pieces);
     for (const Piece& p : pieces) {
         Chunk c;
         c.begin = p.begin;
@@ -455,11 +523,12 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
             c.firstCp = c.lastBase = U'\t';
         } else {
             const std::string_view bytes = s.substr(p.begin, p.end - p.begin);
-            c.hash = hashBytes(bytes);
+            c.family = familyAt(fams, p.begin);
+            c.hash = hashBytes(bytes, c.family);
             bool found = false;
             for (auto [it, end] = reuse.equal_range(c.hash); it != end; ++it) {
                 Chunk& o = old->chunks[it->second];
-                if (o.end - o.begin != bytes.size() || !stopsFit(o.stops, bytes)) continue;
+                if (o.family != c.family || o.end - o.begin != bytes.size() || !stopsFit(o.stops, bytes)) continue;
                 c.stops = std::move(o.stops);
                 c.flags = std::move(o.flags);
                 c.width = o.width;
@@ -471,7 +540,7 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
                 break;
             }
             if (!found) {
-                c.stops = measureStops(bytes);
+                c.stops = measureStops(bytes, c.family);
                 float w = 0, m = c.stops.empty() ? 0.f : c.stops[0].x;
                 for (const CaretStop& st : c.stops) {
                     w = std::max(w, st.x);
@@ -621,12 +690,12 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     else maxWidth = std::max(maxWidth, widest);
 }
 
-void TextEdit::Impl::rewrap(LineLayout& L) {
+void TextEdit::Impl::rewrap(LineLayout& L, float width) {
     detail::RunCache runs;
     saveRuns(L, runs);
     L.segments.clear();
     L.rowInfo.clear();
-    wrapLayout(L, wrapWidth(), &runs);
+    wrapLayout(L, std::isnan(width) ? wrapWidth() : width, &runs);
 }
 
 detail::LineLayout& TextEdit::Impl::layout(std::size_t line) {
@@ -634,7 +703,10 @@ detail::LineLayout& TextEdit::Impl::layout(std::size_t line) {
     LineLayout* L = layouts[line].get();
     if (!L || L->dirtyFrom != LineLayout::kClean) layoutLine(line);
     L = layouts[line].get();
-    if (L->wrapWidth != wrapWidth()) rewrap(*L);
+    // A folded start line wraps short of the edge, keeping room for its box.
+    if (const float w = lineWrapWidth(line); L->wrapWidth != w) rewrap(*L, w);
+    // Unwrapped, the box counts in the content's width.
+    if (!wrapOn && foldedStart(line)) maxWidth = std::max(maxWidth, L->width + foldExtent());
     L->lastUsed = stamp;
     return *L;
 }
@@ -718,20 +790,20 @@ void TextEdit::Impl::adjustLayouts(const TextChange& c) {
     }
 }
 
-void TextEdit::Impl::shape(detail::Segment& g, std::size_t line) {
+void TextEdit::Impl::shape(detail::Segment& g, std::size_t line, std::uint16_t family) {
     Context* ctx = self.context();
     if (!ctx || g.tab) return;
     // Only the segment's bytes (its ends are code-point boundaries).
     lineBuf = doc->text({{line, g.begin}, {line, g.end}});
     stats.textBytesRead += lineBuf.size();
-    shapeBytes(g, lineBuf);
+    shapeBytes(g, lineBuf, family);
 }
 
-void TextEdit::Impl::shapeBytes(detail::Segment& g, std::string_view bytes) {
+void TextEdit::Impl::shapeBytes(detail::Segment& g, std::string_view bytes, std::uint16_t family) {
     Context* ctx = self.context();
     if (!ctx || g.tab) return;
     g.atlasGeneration = ctx->fonts().atlasGeneration();
-    g.run = ctx->textCache().shape(ctx->fonts(), bytes, keyFamily, keySize, keyScale, {});
+    g.run = ctx->textCache().shape(ctx->fonts(), bytes, familyName(family), keySize, keyScale, {});
     ++stats.segmentsShaped;
 }
 
@@ -844,7 +916,8 @@ void TextEdit::Impl::refineBatch() {
             doc->lineText(line, lineBuf);
             stats.textBytesRead += lineBuf.size();
             LineLayout tmp;
-            fillLayout(tmp, lineBuf, nullptr);
+            fillLayout(tmp, lineBuf, nullptr, lineFamilies(line));
+            if (const float w = lineWrapWidth(line); tmp.wrapWidth != w) rewrap(tmp, w);
             r = tmp.rows;
         }
         setLineRows(line, r);
@@ -1129,7 +1202,7 @@ TextPosition TextEdit::Impl::positionAt(Vec2 w, bool* trailingOut) {
     return {rp.line, col};
 }
 
-std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
+std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p, bool trail) {
     syncKey();
     if (layouts.empty()) return std::nullopt;
     p = doc->clamp(p);
@@ -1139,17 +1212,70 @@ std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
     if (n == 0 || lineRow + n <= first || lineRow >= last) return std::nullopt;
     const LineLayout& L = layout(p.line);
     p.column = snapColumn(L, p.column);
-    const std::size_t row = lineRow + rowIn(L, p.column);
+    // A trailing caret at a row break is drawn at the end of the earlier row.
+    trail = trail && rowBreakAt(L, p.column);
+    const std::size_t row = lineRow + rowIn(L, p.column, trail);
     if (row < first || row >= last) return std::nullopt;
     const Vec2 o = origin();
     const float lh = lineHeight();
     const float y = o.y + static_cast<float>(static_cast<double>(row) * lh);
+    if (trail) return Rect{o.x + xOf(L, p.column, true), y, kCaretWidth, lh};
     const float x0 = xOf(L, p.column);
     if (const auto next = nextStop(L, p.column)) {
         const float x1 = xOf(L, *next, true);
         return Rect{o.x + std::min(x0, x1), y, std::abs(x1 - x0), lh};
     }
     return Rect{o.x + x0, y, kCaretWidth, lh};
+}
+
+std::pair<std::size_t, std::size_t> TextEdit::Impl::columnsInView(std::size_t line, const LineLayout& L,
+                                                                  std::uint32_t sub) {
+    if (composeOn(line)) return {0, std::numeric_limits<std::size_t>::max()};
+    const Rect box = textBox();
+    if (const std::optional<RowInView> v = rowInView(L, sub, self.scrollOffset().x, box.w)) return {v->c0, v->c1};
+    const std::size_t end = rowEndCol(L, sub);
+    return {end, end};
+}
+
+void TextEdit::Impl::columnRects(const LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
+                                 std::vector<Rect>& out, bool lineBreak) {
+    out.clear();
+    if (sub >= L.rows) return;
+    const Vec2 o = origin();
+    const float lh = lineHeight();
+    const std::size_t len = lineLength(L);
+    if (lineBreak && sub + 1 == L.rows) out.push_back({o.x + rowWidth(L, sub), y, spaceWidth(), lh});
+    if (lineBreak && from >= to) {
+        // Only the line break (the range starts at the line's end, or the line is blank).
+    } else if (from >= to) {
+        if (from >= len) {
+            // The line's end: a 4-unit box after its last row's text.
+            if (sub + 1 == L.rows) out.push_back({o.x + xOf(L, len, true), y, 4, lh});
+            return;
+        }
+        from = snapColumn(L, from);
+        to = nextStop(L, from).value_or(len);
+    }
+    const auto [lo, hi] = rowSegments(L, sub);
+    for (std::size_t i = lo; i < hi; ++i) {
+        const Segment& g = L.segments[i];
+        if (g.end <= from || g.begin >= to) continue;
+        const float xa = g.x + localX(L, g, std::max(from, g.begin) - g.begin);
+        const float xb = g.x + localX(L, g, std::min(to, g.end) - g.begin);
+        if (xa != xb) out.push_back({o.x + std::min(xa, xb), y, std::abs(xb - xa), lh});
+    }
+    // Touching rects join.
+    std::sort(out.begin(), out.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (n > 0 && out[i].x <= out[n - 1].x + out[n - 1].w + 0.01f) {
+            Rect& m = out[n - 1];
+            m.w = std::max(m.x + m.w, out[i].x + out[i].w) - m.x;
+            continue;
+        }
+        out[n++] = out[i];
+    }
+    out.resize(n);
 }
 
 // ---- measure, arrange, place --------------------------------------------------------------------
@@ -1207,9 +1333,15 @@ void TextEdit::Impl::paint(Painter& p) {
     flushSels();
     Context* ctx = self.context();
     const Rect box = textBox();
-    if (!ctx || !(box.w > 0) || !(box.h > 0) || layouts.empty()) return;
+    if (!ctx || !(box.h > 0) || layouts.empty()) return;
     syncKey();
     if (layouts.size() != doc->lineCount()) dropLayouts();
+    // A gutter as wide as the editor leaves the text box no width: the gutter alone.
+    if (!(box.w > 0)) {
+        const auto [first, last] = visibleRows();
+        paintGutter(p, first, last);
+        return;
+    }
     ++stamp;
     const float s = p.scale();
     const float lh = lineHeight();
@@ -1256,6 +1388,7 @@ void TextEdit::Impl::paint(Painter& p) {
         for (std::size_t i = selLo; i < selHi; ++i)
             if (sels[i].empty() && caretLineShown(i)) current.push_back(caretRow(i));
     std::vector<Rect> rects;
+    std::vector<Color> glyphColors;
     // The columns [from, to) (as shown) of a row as rects, per segment from its stops.
     auto spanRects = [&](const LineLayout& L, std::size_t lo, std::size_t hi, std::size_t from, std::size_t to,
                          float y) {
@@ -1282,29 +1415,12 @@ void TextEdit::Impl::paint(Painter& p) {
         // Only the matches meeting this row's segments in view (the composing line's columns
         // move: all of them).
         if (!composeOn(line)) {
-            const auto segFirst = L.segments.begin() + static_cast<std::ptrdiff_t>(lo);
-            const auto segLast = L.segments.begin() + static_cast<std::ptrdiff_t>(hi);
-            const auto vis0 = std::partition_point(segFirst, segLast, [&](const Segment& g) { return g.x + g.width < off.x; });
-            const auto vis1 = std::partition_point(vis0, segLast, [&](const Segment& g) { return g.x <= off.x + box.w; });
-            if (vis0 == vis1) return;
-            lo = static_cast<std::size_t>(vis0 - L.segments.begin());
-            hi = static_cast<std::size_t>(vis1 - L.segments.begin());
-            // Inside the first and last of them, the columns whose clusters reach into view
-            // (by every stop, so right-to-left runs count too).
-            auto inView = [&](const Segment& g, bool wantFirst) {
-                const std::size_t n = stopCount(g);
-                std::size_t out = wantFirst ? g.end : g.begin;
-                for (std::size_t i = 0; i < n; ++i) {
-                    const float xa = g.x + stopX(L, g, i), xb = i + 1 < n ? g.x + stopX(L, g, i + 1) : xa;
-                    if (std::max(xa, xb) < off.x || std::min(xa, xb) > off.x + box.w) continue;
-                    if (wantFirst) out = std::min(out, stopByte(L, g, i));
-                    else out = std::max(out, stopByte(L, g, i + 1 < n ? i + 1 : i));
-                }
-                return out;
-            };
-            const std::size_t c0 = inView(L.segments[lo], true), c1 = inView(L.segments[hi - 1], false);
-            a = std::partition_point(a, b, [&](const TextRange& m) { return m.end.column <= c0; });
-            b = std::partition_point(a, b, [&](const TextRange& m) { return m.start.column < c1; });
+            const std::optional<RowInView> v = rowInView(L, r32, off.x, box.w);
+            if (!v) return;
+            lo = v->lo;
+            hi = v->hi;
+            a = std::partition_point(a, b, [&](const TextRange& m) { return m.end.column <= v->c0; });
+            b = std::partition_point(a, b, [&](const TextRange& m) { return m.start.column < v->c1; });
         }
         std::optional<TextRange> cur;
         for (auto it = a; it != b; ++it) {
@@ -1325,12 +1441,51 @@ void TextEdit::Impl::paint(Painter& p) {
             for (const Rect& r : rects) p.fillRect(r, currentBg);
         }
     };
-    // Every row's backgrounds first: the current line, the find matches, then the selections.
+    // The spans' looks of each line in view, resolved once per paint (lines ascending; the
+    // composing line has none: its columns move).
+    std::vector<std::pair<std::size_t, std::vector<detail::StyleRun>>> styled;
+    const std::vector<detail::StyleRun> unstyled;
+    auto stylesOf = [&](std::size_t line) -> const std::vector<detail::StyleRun>& {
+        if (spanLayers.empty()) return unstyled;
+        auto it = std::lower_bound(styled.begin(), styled.end(), line,
+                                   [](const auto& e, std::size_t v) { return e.first < v; });
+        if (it != styled.end() && it->first == line) return it->second;
+        it = styled.emplace(it, line, std::vector<detail::StyleRun>{});
+        if (!composeOn(line)) resolveSpans(line, it->second, false);
+        return it->second;
+    };
+    const bool spanForegrounds = self.enabled();
+    // The decorations meeting the lines in view, with their looks.
+    std::vector<ShownLayer> decos;
+    std::vector<Rect> decoRects;
+    if (first < last && anyDecorations())
+        collectDecorations(rows.lineAtRow(first).first, rows.lineAtRow(last - 1).first, decos);
+    // Every row's backgrounds first: the current line, the Highlight decorations, the span
+    // backgrounds, the find matches, then the selections.
     for (std::size_t row = first; row < last; ++row) {
         const auto [line, sub] = rows.lineAtRow(row);
         LineLayout& L = shown(line);
         const float y = rowY(row);
         if (std::find(current.begin(), current.end(), row) != current.end()) p.fillRect({box.x, y, box.w, lh}, curBg);
+        if (!decos.empty() && sub < L.rows) {
+            const auto r32 = static_cast<std::uint32_t>(sub);
+            paintDecorations(p, decos, DecorationKind::Highlight, line, L, r32, y, columnsInView(line, L, r32),
+                             decoRects);
+        }
+        if (sub < L.rows) {
+            const auto [lo, hi] = rowSegments(L, static_cast<std::uint32_t>(sub));
+            const std::vector<detail::StyleRun>& looks = stylesOf(line);
+            for (std::size_t k = 0; k < looks.size(); ++k) {
+                const std::optional<Color> bg = looks[k].background;
+                if (!bg || bg->a == 0) continue;
+                // Touching runs with the same background (their foregrounds differ) fill as one.
+                const std::uint32_t from = looks[k].begin;
+                while (k + 1 < looks.size() && looks[k + 1].begin == looks[k].end && looks[k + 1].background == bg) ++k;
+                rects.clear();
+                spanRects(L, lo, hi, from, looks[k].end, y);
+                for (const Rect& r : rects) p.fillRect(r, *bg);
+            }
+        }
         paintMatches(line, sub, L, y);
         if (selBg.a <= 0 || sub >= L.rows) continue;
         const auto r32 = static_cast<std::uint32_t>(sub);
@@ -1369,15 +1524,36 @@ void TextEdit::Impl::paint(Painter& p) {
             if (sub >= L.rows) continue;
             const float y = rowY(row);
             const auto [lo, hi] = rowSegments(L, static_cast<std::uint32_t>(sub));
+            const std::vector<detail::StyleRun>& looks = stylesOf(line);
             for (std::size_t i = lo; i < hi; ++i) {
                 Segment& g = L.segments[i];
                 if (g.tab) continue;
                 if (g.x > off.x + box.w || g.x + g.width < off.x) continue;
+                const std::uint16_t family = L.chunks[g.chunk].family;
                 if (!g.run || g.atlasGeneration != atlas) {
-                    if (composed) shapeBytes(g, std::string_view(composeText).substr(g.begin, g.end - g.begin));
-                    else shape(g, line);
+                    if (composed) shapeBytes(g, std::string_view(composeText).substr(g.begin, g.end - g.begin), family);
+                    else shape(g, line, family);
                 }
-                if (g.run) p.glyphRun(*g.run, {o.x + g.x, y}, fg);
+                if (!g.run) continue;
+                // The span foregrounds meeting the segment colour its glyphs, by cluster byte.
+                auto sr = std::partition_point(looks.begin(), looks.end(),
+                                               [&](const detail::StyleRun& r) { return r.end <= g.begin; });
+                bool coloured = false;
+                for (auto it = sr; spanForegrounds && it != looks.end() && it->begin < g.end && !coloured; ++it)
+                    coloured = it->foreground.has_value();
+                const GlyphRun& run = *g.run;
+                if (!coloured || run.clusters.size() != run.dst.size()) {
+                    p.glyphRun(run, {o.x + g.x, y}, fg);
+                    continue;
+                }
+                glyphColors.assign(run.dst.size(), fg);
+                for (std::size_t k = 0; k < run.dst.size(); ++k) {
+                    const std::size_t col = g.begin + run.clusters[k];
+                    const auto at = std::partition_point(sr, looks.end(),
+                                                         [&](const detail::StyleRun& r) { return r.end <= col; });
+                    if (at != looks.end() && at->begin <= col && at->foreground) glyphColors[k] = *at->foreground;
+                }
+                p.glyphRun(run, {o.x + g.x, y}, std::span<const Color>(glyphColors));
             }
             // The preedit's underline on this row: 1 unit (at least 1 px) along the row's bottom,
             // snapped like the caret.
@@ -1400,6 +1576,21 @@ void TextEdit::Impl::paint(Painter& p) {
             }
         }
     }
+    // Then the decorations drawn over the text, row by row: Box, Underline, Squiggle, Strike.
+    if (!decos.empty()) {
+        for (std::size_t row = first; row < last; ++row) {
+            const auto [line, sub] = rows.lineAtRow(row);
+            const LineLayout& L = shown(line);
+            if (sub >= L.rows) continue;
+            const auto r32 = static_cast<std::uint32_t>(sub);
+            const std::pair<std::size_t, std::size_t> cols = columnsInView(line, L, r32);
+            for (const DecorationKind kind :
+                 {DecorationKind::Box, DecorationKind::Underline, DecorationKind::Squiggle, DecorationKind::Strike})
+                paintDecorations(p, decos, kind, line, L, r32, rowY(row), cols, decoRects);
+        }
+    }
+    // The boxes after folded lines.
+    paintFoldBoxes(p, first, last);
     // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.
     if (focused && caretOn && fg.a > 0 && s > 0) {
         for (std::size_t i = selLo; i < selHi; ++i) {
@@ -1416,6 +1607,7 @@ void TextEdit::Impl::paint(Painter& p) {
         }
     }
     p.popClip();
+    paintGutter(p, first, last);
     trimCache();
 }
 
@@ -1457,6 +1649,8 @@ void TextEdit::placeContent(Rect contentBox) {
     // scroll) is measured by a second layout round.
     d.layoutRows(d.visibleRows(v.y - contentBox.y, boxH));
     if (d.rowsPending) requestAfterLayout();
+    // visibleLinesChanged is owed (emitted after the layout pass).
+    if (d.visibleForce || d.visibleLines() != d.visibleReported) requestAfterLayout();
     // A line wider than the content measured: the content grows in a second layout round.
     if (!d.wrapOn && d.maxWidth + kCaretWidth + pad.left + pad.right > contentBox.w + 0.01f) {
         d.widthGrew = true;
@@ -1470,6 +1664,10 @@ void TextEdit::placeContent(Rect contentBox) {
         const float h = bar->measureCached({w, kInf}).h;
         bar->arrangeCached({v.x + v.w - kFindBarMargin - w, v.y + kFindBarMargin, w, h});
     }
+    // viewChanged and the tracked popups' re-placement are owed when the text may have moved; the
+    // context menu is built after the first layout in a window.
+    d.checkView();
+    if (d.viewOwed || !d.menu || !contextMenu() || d.hoverDue || d.hoverEndOwed) requestAfterLayout();
 }
 
 void TextEdit::afterLayout() {
@@ -1477,15 +1675,34 @@ void TextEdit::afterLayout() {
     const bool grew = std::exchange(d.widthGrew, false);
     const bool pending = std::exchange(d.rowsPending, false);
     const bool stale = std::exchange(d.measureStale, false);
+    const bool foldsOwed = std::exchange(d.foldsPending, false);
     if (grew || pending || stale) invalidateLayout();
+    // The visible lines are reported after ScrollArea's scrolled, unless its handler removed
+    // this editor.
+    const std::pair<std::size_t, std::size_t> vis = d.visibleLines();
+    const bool report = std::exchange(d.visibleForce, false) || vis != d.visibleReported;
+    d.visibleReported = vis;
+    const std::weak_ptr<int> token = d.alive;
     ScrollArea::afterLayout();
+    // A selection or an edit unfolded a region: foldsChanged after visibleLinesChanged, also
+    // when its handler throws (then before the exception propagates).
+    try {
+        if (report && !token.expired()) visibleLinesChanged.emit(vis.first, vis.second);
+    } catch (...) {
+        if (foldsOwed && !token.expired()) foldsChanged.emit();
+        if (!token.expired()) requestAfterLayout();  // the popups' part below is still owed
+        throw;
+    }
+    if (foldsOwed && !token.expired()) foldsChanged.emit();
+    // The tracked popups, the hover and viewChanged (text_edit_popups.cpp).
+    if (!token.expired()) d.popupsAfterLayout(token);
 }
 
 void TextEdit::paintContent(Painter& p) { impl_->paint(p); }
 
 TextPosition TextEdit::positionAt(Vec2 windowPoint) const { return impl_->positionAt(windowPoint); }
 
-std::optional<Rect> TextEdit::rectAt(TextPosition p) const { return impl_->rectAt(p); }
+std::optional<Rect> TextEdit::rectAt(TextPosition p, bool trailing) const { return impl_->rectAt(p, trailing); }
 
 std::optional<TextInputArea> TextEdit::textInputArea() const {
     Impl& d = *impl_;

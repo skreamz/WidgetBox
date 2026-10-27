@@ -543,7 +543,10 @@ PropertyGrid& PropertyGrid::setReadOnly(bool on) {
     if (on == readOnly_ || inTeardownHook_) return *this;
     readOnly_ = on;
     for (const auto& [path, row] : rows_) {
-        if (row->editor_) row->editor_->setEnabled(!row->ctx_.readOnly());
+        if (row->editor_) {
+            row->editor_->setEnabled(!row->ctx_.readOnly());
+            detail::propertyEditorReadOnlyChanged(*row->editor_, row->ctx_.readOnly());
+        }
         if (row->bar_) showArrayCount(*row);
         row->invalidatePaint();  // the grips
     }
@@ -1150,31 +1153,36 @@ void PropertyGrid::fillMenu(Widget& target) {
     if (!menu_) return;
     menu_->clear();
     PropertyRow* row = rowOf(&target);
-    PlatformBackend* platform = context() ? context()->platform() : nullptr;
     if (!row) {
         menu_->addAction("Copy", [] {}).setEnabled(false);
         menu_->addAction("Paste", [] {}).setEnabled(false);
         return;
     }
-    const PropertyEditorContext& c = row->ctx_;
+    fillRowItems(*menu_, *row, false, {});
+}
+
+void PropertyGrid::fillRowItems(Menu& m, PropertyRow& row, bool valueLabels, const std::function<void()>& before) {
+    PlatformBackend* platform = context() ? context()->platform() : nullptr;
+    const PropertyEditorContext& c = row.ctx_;
     const PropertyDesc& d = c.desc();
     const bool text = hasTextForm(d.type) && valueIndex(d.type) != std::variant_npos;
     const Path path = c.path();
     const std::shared_ptr<bool> alive = alive_;
-    // The row of `path` when the action runs, if the grid and the row are still there.
-    const auto rowNow = [this, alive, path]() -> PropertyRow* {
+    // The row of `path` when the action runs, after `before`, if the grid and the row are
+    // still there.
+    const auto rowNow = [this, alive, path, before]() -> PropertyRow* {
+        if (before) before();
         if (!*alive || lost(alive)) return nullptr;
         return rowFor(path);
     };
 
     const bool copyable = text && platform && !c.error_ && !c.mixed() && c.objectCount() > 0;
-    menu_->addAction("Copy", [this, rowNow] {
-              PropertyRow* r = rowNow();
-              PlatformBackend* pf = context() ? context()->platform() : nullptr;
-              if (!r || !pf) return;
-              pf->setClipboardText(propertyValueToText(r->desc(), r->ctx_.value()));
-          })
-        .setEnabled(copyable);
+    m.addAction(valueLabels ? "Copy Value" : "Copy", [this, rowNow] {
+         PropertyRow* r = rowNow();
+         PlatformBackend* pf = r && context() ? context()->platform() : nullptr;
+         if (!r || !pf) return;
+         pf->setClipboardText(propertyValueToText(r->desc(), r->ctx_.value()));
+     }).setEnabled(copyable);
 
     // Paste: the clipboard's text read as this property's value (a Vector keeps its size).
     const auto parsed = [](const PropertyEditorContext& ctx, const std::string& clip) -> std::optional<PropertyValue> {
@@ -1188,25 +1196,23 @@ void PropertyGrid::fillMenu(Widget& target) {
     };
     bool pasteable = false;
     if (text && platform && !c.readOnly() && !c.error_) pasteable = parsed(c, platform->clipboardText()).has_value();
-    menu_->addAction("Paste", [this, rowNow, parsed] {
-              PropertyRow* r = rowNow();
-              PlatformBackend* pf = context() ? context()->platform() : nullptr;
-              if (!r || !pf) return;
-              const std::optional<PropertyValue> v = parsed(r->ctx_, pf->clipboardText());
-              if (v) r->ctx_.applyWith(*v, "Paste " + labelOf(r->desc()));
-          })
-        .setEnabled(pasteable);
+    m.addAction(valueLabels ? "Paste Value" : "Paste", [this, rowNow, parsed] {
+         PropertyRow* r = rowNow();
+         PlatformBackend* pf = r && context() ? context()->platform() : nullptr;
+         if (!r || !pf) return;
+         const std::optional<PropertyValue> v = parsed(r->ctx_, pf->clipboardText());
+         if (v) r->ctx_.applyWith(*v, "Paste " + labelOf(r->desc()));
+     }).setEnabled(pasteable);
 
     if (d.meta.defaultValue) {
-        menu_->addAction("Reset to Default", [this, rowNow] {
-                  PropertyRow* r = rowNow();
-                  if (!r || !r->desc().meta.defaultValue) return;
-                  const PropertyValue v = *r->desc().meta.defaultValue;
-                  r->ctx_.applyWith(v, "Reset " + labelOf(r->desc()));
-              })
-            .setEnabled(!c.readOnly());
+        m.addAction("Reset to Default", [this, rowNow] {
+             PropertyRow* r = rowNow();
+             if (!r || !r->desc().meta.defaultValue) return;
+             const PropertyValue v = *r->desc().meta.defaultValue;
+             r->ctx_.applyWith(v, "Reset " + labelOf(r->desc()));
+         }).setEnabled(!c.readOnly());
     }
-    fillArrayMenu(*row);
+    fillArrayMenu(m, row, before);
 }
 
 // ---- Layout ----

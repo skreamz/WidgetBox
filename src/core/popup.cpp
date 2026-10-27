@@ -128,12 +128,24 @@ Popup& Popup::openAt(Widget& anchor, Vec2 windowPoint) {
     return openWith(anchor, placement_, windowPoint, std::nullopt);
 }
 
-Popup& Popup::openNear(Widget& anchor, Rect windowRect, Placement p) {
-    // Non-finite coordinates mean 0, and so do negative or non-finite sizes.
+namespace {
+// Non-finite coordinates mean 0, and so do negative or non-finite sizes.
+Rect saneRect(Rect r) {
     auto fin = [](float v) { return std::isfinite(v) ? v : 0.f; };
-    const Rect r{fin(windowRect.x), fin(windowRect.y), std::max(0.f, fin(windowRect.w)),
-                 std::max(0.f, fin(windowRect.h))};
-    return openWith(anchor, p, std::nullopt, r);
+    return {fin(r.x), fin(r.y), std::max(0.f, fin(r.w)), std::max(0.f, fin(r.h))};
+}
+}  // namespace
+
+Popup& Popup::openNear(Widget& anchor, Rect windowRect, Placement p) {
+    return openWith(anchor, p, std::nullopt, saneRect(windowRect));
+}
+
+Popup& Popup::moveNear(Rect windowRect) {
+    const Rect r = saneRect(windowRect);
+    if (!isOpen() || !nearRect_ || *nearRect_ == r) return *this;
+    nearRect_ = r;
+    invalidateLayout();
+    return *this;
 }
 
 Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, std::optional<Rect> rect) {
@@ -348,6 +360,7 @@ void Window::hideTooltip() {
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
     hideTooltip();
     tooltipSpot_.reset();
+    tooltipSpotStale_ = false;
     if (!hovered || k.type == PointerType::Touch || tearingDown_) return;
     const Vec2 p = hoverPos_ && hoverPos_->key == k ? hoverPos_->pos : hovered->bounds().center();
     std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
@@ -360,7 +373,8 @@ void Window::hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p) {
     if (!hovered || hover_ != hovered || k.type == PointerType::Touch || tearingDown_) return;
     std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
     if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
-    if (*spot == tooltipSpot_) return;
+    if (*spot == tooltipSpot_ && !tooltipSpotStale_) return;
+    tooltipSpotStale_ = false;
     hideTooltip();
     tooltipSpot_ = std::move(*spot);
     startTooltip(*hovered);

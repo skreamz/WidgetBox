@@ -64,12 +64,19 @@ public:
     // pixels once, then each glyph is offset by its rounded scaled position. Consecutive glyphs
     // on the same page (run.pages[i], or run.atlas when pages is empty) share one command.
     void glyphRun(const GlyphRun& run, Vec2 originLayout, Color c);
+    // As above with one colour per glyph (glyphColors[i] for run.dst[i]); a glyph whose colour
+    // has alpha 0 is skipped. Draws nothing unless glyphColors.size() == run.dst.size().
+    void glyphRun(const GlyphRun& run, Vec2 originLayout, std::span<const Color> glyphColors);
 
     void pushClip(Rect r);
     void popClip();
     float scale() const { return scale_; }
 
 private:
+    // The glyphRun loop: every glyph in `c`, or each in glyphColors[i] when it is not empty
+    // (alpha 0 skips the glyph).
+    void glyphQuads(const GlyphRun& run, Vec2 originLayout, Color c,
+                    std::span<const Color> glyphColors);
     void ensureCmd(TextureId tex, Effect effect);
     std::uint32_t addVertex(Vec2 pos, Vec2 uv, std::uint32_t color);
     void addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c);

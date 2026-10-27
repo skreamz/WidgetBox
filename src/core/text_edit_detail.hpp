@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -19,7 +20,9 @@
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/text_search.hpp"
+#include "widgetbox/theme.hpp"
 
 namespace wb::detail {
 
@@ -30,7 +33,8 @@ namespace wb::detail {
 // few elements before it instead and leaves the freed slots as a dead head (reused when the gap
 // grows), so a capped log (an append at the end plus an erase of the oldest lines) moves only
 // what it erases and appends. Every element moved, or copied when the gap grows, is counted into
-// the counter (when set).
+// the counter (when set). No element is ever assigned to itself (an empty gap is not moved), so
+// elements that own memory (std::vector, std::string) are safe.
 template <class T>
 class GapVector {
 public:
@@ -65,7 +69,8 @@ public:
         gapAt_ += n;
         gapLen_ -= n;
     }
-    void insert(std::size_t at, std::size_t n, const T& v) {
+    // `v` by value: it may be one of this vector's elements, which inserting can move.
+    void insert(std::size_t at, std::size_t n, T v) {
         insert(at, n);
         for (std::size_t i = 0; i < n; ++i) (*this)[std::min(at, size() - n) + i] = v;
     }
@@ -98,6 +103,12 @@ private:
     }
     // Puts the gap's start at logical index at.
     void moveGap(std::size_t at) {
+        // Without a gap there is nothing to move (moving would assign elements to themselves,
+        // which empties a std::vector or std::string).
+        if (gapLen_ == 0) {
+            gapAt_ = at;
+            return;
+        }
         const auto b = data_.begin() + static_cast<std::ptrdiff_t>(head_);
         if (at < gapAt_) {
             std::move_backward(b + static_cast<std::ptrdiff_t>(at), b + static_cast<std::ptrdiff_t>(gapAt_),
@@ -177,16 +188,34 @@ private:
     std::uint64_t* counter_ = nullptr;
 };
 
+// A run of a line's bytes [begin, end) that a span sets in font family `family` (an index into
+// TextEdit::Impl::spanFamilies, never 0).
+struct FamilyRun {
+    std::uint32_t begin = 0, end = 0;
+    std::uint16_t family = 0;
+    friend bool operator==(const FamilyRun&, const FamilyRun&) = default;
+};
+
+// The look spans give a run of a line's bytes [begin, end) (fields from the winning spans;
+// family 0: the TextEdit's own).
+struct StyleRun {
+    std::uint32_t begin = 0, end = 0;
+    std::optional<Color> foreground, background;
+    std::uint16_t family = 0;
+};
+
 // One measured piece of a line: at most TextEdit::kChunkBytes bytes, or a single tab. `stops`
 // are its own FontProvider::caretStops (bytes and x from the chunk's start; a tab's are set when
 // its row is placed: it advances from the row's start). flags[k] describes the cluster that
 // starts at stop k: kBlank (a space or tab: it may hang past the row's edge) and kBreak (a soft
-// break may come before it, detail::canBreakBetween). `hash` (of its bytes) lets an edited line
-// keep the chunks whose bytes did not change.
+// break may come before it, detail::canBreakBetween). `hash` (of its bytes and its family) lets an
+// edited line keep the chunks whose bytes did not change. `family` is the span font family it is
+// measured and shaped in (0: the TextEdit's own; see FamilyRun).
 struct Chunk {
     static constexpr std::uint8_t kBlank = 1, kBreak = 2;
     std::size_t begin = 0, end = 0;
     std::uint64_t hash = 0;
+    std::uint16_t family = 0;
     std::vector<CaretStop> stops;
     std::vector<std::uint8_t> flags;
     float width = 0;  // the widest stop's x
@@ -445,9 +474,10 @@ struct TextEdit::Impl {
     // Merges overlapping (or touching non-empty, or identical) neighbours among sels[from, to)
     // (sorted and valid) in one linear pass, keeping `primary` on its selection.
     void mergeSorted(std::size_t from = 0, std::size_t to = static_cast<std::size_t>(-1));
-    // Replaces the selections (abandoning a composition, ending the undo run); `trail` is each
-    // one's caret affinity (empty: none).
-    void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {});
+    // Replaces the selections (abandoning a composition, ending the undo run unless `keepRun`);
+    // `trail` is each one's caret affinity (empty: none).
+    void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {},
+                bool keepRun = false);
     // Applies a caret move to every selection (keeping the anchors when extending), then
     // normalizes, ends the undo run, restarts the blink and (revealCaret) reveals the primary caret.
     template <class F>
@@ -515,6 +545,403 @@ struct TextEdit::Impl {
     void abandonComposition();
     // Ends the composition without telling the platform.
     void clearPreedit();
+
+    // ---- input plug-ins and events (text_edit_plugins.cpp) ----
+    struct PluginEntry {
+        std::shared_ptr<TextEditPlugin> plugin;
+        int priority = 0;
+    };
+    // In call order: descending priority, ties in the order added.
+    std::vector<PluginEntry> plugins;
+    // Nested input events (handleEvent, the public edit commands, find-bar and menu actions);
+    // the outermost one ends the event.
+    int eventDepth = 0;
+    // The current event recorded an edit: every later one is recorded with EditMerge::Join.
+    bool eventRecorded = false;
+    // The current event's edited hooks ran (they run once per event).
+    bool editedHooksRan = false;
+    // textInput hooks running (typeText from one throws).
+    int textInputDepth = 0;
+    // Marks an input event (see eventDepth) for its lifetime; safe when the editor dies inside.
+    struct EventScope {
+        Impl& d;
+        std::weak_ptr<int> token;
+        bool outer;
+        explicit EventScope(Impl& impl);
+        ~EventScope();
+        EventScope(const EventScope&) = delete;
+        EventScope& operator=(const EventScope&) = delete;
+    };
+    // The merge an edit in progress is recorded with: Join after the event's first recorded edit;
+    // otherwise `merge`, with Join (nothing of this event to join) as Never.
+    EditMerge eventMerge(EditMerge merge) const;
+    // After an edit was recorded: later edits of the event join it.
+    void noteRecorded() {
+        if (eventDepth > 0) eventRecorded = true;
+    }
+    // Whether the plug-in is added.
+    bool hasPlugin(const TextEditPlugin& p) const;
+    // Calls `call(plugin)` for each plug-in of a snapshot still added, in order, under a
+    // DispatchGuard; returns true when one returned true (consumed) or the editor was destroyed
+    // (then the caller must not touch it).
+    template <class F>
+    bool offer(F&& call);
+    // The hooks (each returns false when the editor was destroyed).
+    bool offerKey(const KeyEvent& k, bool& consumed);
+    bool offerText(std::string_view text, bool& consumed);
+    bool offerPress(const PointerEvent& p, TextPosition at, bool& consumed);
+    // The edited hooks, once per event when it edited (outermost event only).
+    bool editedHooks();
+    // The selectionChanged hooks.
+    bool selectionHooks();
+    // Runs f as an input event of the editor (a public edit command, a find-bar or context-menu
+    // action). The outermost one ends it: the edited hooks; with `signalSelection`, when the
+    // selections changed, the selectionChanged hooks and signal; then edited. A nested one leaves
+    // that to the outer event.
+    template <class F>
+    void runEvent(bool signalSelection, F&& f);
+    // Typed text (cleaned): the textInput hooks, then typing at every selection; `commit` makes
+    // it an undo step of its own (an IME commit).
+    void typed(const std::string& text, bool commit);
+    // TextEdit::typeText's body.
+    void typePublic(std::string_view text);
+
+    // ---- styled ranges (text_edit_spans.cpp) ----
+    struct SpanLayer {
+        std::string name;
+        int priority = 0;
+        // One span vector per document line, or empty while the layer has never held spans.
+        detail::GapVector<std::vector<TextSpan>> lines;
+    };
+    std::vector<SpanLayer> spanLayers;           // by id
+    std::vector<SpanLayerId> layerOrder;         // ids by ascending precedence (priority, then id)
+    std::vector<std::string> spanClasses{""};   // by class id; 0 is "no class"
+    std::unordered_map<std::string, std::uint16_t> classIds;
+    std::vector<std::optional<TextSpanStyle>> spanOverrides{std::nullopt};  // by class id
+    // Each class's resolved look, for the theme object and generation it was resolved against.
+    struct SpanLook {
+        std::optional<Color> foreground, background;
+        std::uint16_t family = 0;
+    };
+    std::vector<SpanLook> spanLooks;
+    const Theme* lookTheme = nullptr;
+    std::uint64_t lookGeneration = 0;
+    bool looksValid = false;
+    bool anyFamily = false;           // some class's look sets a family
+    bool familiesStale = false;       // a layer's priority changed under family spans
+    std::vector<std::string> spanFamilies{""};  // interned family names; 0: the TextEdit's own
+    // visibleLines() as last reported by visibleLinesChanged; `visibleForce` reports it again.
+    std::pair<std::size_t, std::size_t> visibleReported{0, 0};
+    bool visibleForce = false;
+    // Re-resolves the looks when the theme changed (or a class or override did). Returns whether
+    // a family of an existing class changed (the layouts are then stale).
+    bool refreshLooks();
+    // refreshLooks, marking the layouts stale (for the next syncKey) when a family changed.
+    void ensureLooks();
+    std::uint16_t internFamily(const std::string& family);
+    // The looks of line's spans across the layers, merged by precedence: runs that set at least
+    // one field, sorted and disjoint. `familyOnly` resolves only the families. Reads the looks as
+    // last resolved (syncKey and the span calls refresh them), so painting and laying out change
+    // nothing here.
+    void resolveSpans(std::size_t line, std::vector<detail::StyleRun>& out, bool familyOnly) const;
+    // The line's family runs (empty while no class sets a family).
+    std::vector<detail::FamilyRun> lineFamilies(std::size_t line) const;
+    // Lays a line out again at its next use (its spans' families changed).
+    void relayoutLine(std::size_t line);
+    // Moves every layer's spans through one document change.
+    void mapSpans(const TextChange& c);
+    // Drops every span (the document's reset, setDocument).
+    void clearAllSpans();
+
+    // ---- decorations (text_edit_decorations.cpp) ----
+    struct DecorationLayer {
+        std::string name;
+        int priority = 0;
+        std::vector<TextDecoration> items;  // sorted by start
+        // The indices (ascending) of the items that span lines. The others meet only their start
+        // line, so the items meeting line L are the multi-line ones before the first item
+        // starting on L (scanned linearly: few), then the items from there (binary search).
+        std::vector<std::size_t> multi;
+    };
+    std::vector<DecorationLayer> decoLayers;          // by id
+    std::vector<DecorationLayerId> decoOrder;         // ids by ascending precedence (priority, then id)
+    // Each class's resolved look, for the theme object and generation it was resolved against.
+    struct DecorationLook {
+        Color background{0, 0, 0, 0}, foreground{0, 0, 0, 0}, border{0, 0, 0, 0};
+        float borderWidth = 0, radius = 0;
+    };
+    std::unordered_map<std::string, DecorationLook> decoLooks;
+    const Theme* decoTheme = nullptr;
+    std::uint64_t decoGeneration = 0;
+    // A decoration in view with its look (painting).
+    struct ShownDecoration {
+        const TextDecoration* d;
+        const DecorationLook* look;
+    };
+    // A layer's decorations meeting the lines in view: the multi-line ones, and the single-line
+    // ones sorted by start with the longest one's length (for culling by column).
+    struct ShownLayer {
+        std::vector<ShownDecoration> multi, single;
+        std::size_t maxLength = 0;
+    };
+    // The class's look (resolved from the theme on first use, again after a theme change).
+    const DecorationLook& decorationLook(const std::string& cls);
+    // The index of a layer's first item starting on line `line` or later.
+    static std::size_t firstStartingAt(const DecorationLayer& layer, std::size_t line);
+    // Moves every layer's decorations through one document change.
+    void mapDecorations(const TextChange& c);
+    // Drops every decoration (the document's reset, setDocument).
+    void clearAllDecorations();
+    bool anyDecorations() const;
+    // The decorations meeting lines [firstLine, lastLine], per layer in ascending precedence,
+    // with their looks.
+    void collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownLayer>& out);
+    // Paints the decorations of `kind` among `shown` on one row (`sub` of `line`, laid out as L,
+    // its top at y) that meet the shown columns [cols.first, cols.second] (the row's columns in
+    // view).
+    void paintDecorations(Painter& p, std::span<const ShownLayer> shown, DecorationKind kind, std::size_t line,
+                          const detail::LineLayout& L, std::uint32_t sub, float y,
+                          std::pair<std::size_t, std::size_t> cols, std::vector<Rect>& scratch);
+    // The rects of the columns [from, to) (as shown) on row `sub` of L at y, one per run of
+    // touching segments; an empty range covers the cluster at `from`, or 4 units at the line's end.
+    // `lineBreak` adds the line-break cell (one space advance past the line's last row), as the
+    // selection shows it.
+    void columnRects(const detail::LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
+                     std::vector<Rect>& out, bool lineBreak = false);
+    // The shown columns of row `sub` of L whose clusters are in the text box (all of them on the
+    // composing line; the row's end when no segment of the row is in view).
+    std::pair<std::size_t, std::size_t> columnsInView(std::size_t line, const detail::LineLayout& L,
+                                                     std::uint32_t sub);
+
+    // ---- gutters (text_edit_gutter.cpp) ----
+    struct GutterEntry {
+        std::size_t line = 0;
+        GutterMarker marker;
+    };
+    // A marker column: its markers sorted by line, one per line.
+    struct Gutter {
+        std::string id;
+        float width = 0;
+        int order = 0;
+        std::vector<GutterEntry> markers;
+    };
+    std::vector<Gutter> gutters;  // in the order added
+    bool lineNumbers = false;
+    // One column of the gutter as laid out: a marker column (`gutter` its index in gutters), the
+    // line numbers (kLineNumbers) or the folding column (kFolding), x from the gutter's left.
+    struct GutterColumn {
+        static constexpr std::size_t kLineNumbers = static_cast<std::size_t>(-1);
+        static constexpr std::size_t kFolding = static_cast<std::size_t>(-2);
+        std::size_t gutter = kLineNumbers;
+        float x = 0, width = 0;
+    };
+    // The columns left to right (rebuilt on use: few).
+    std::vector<GutterColumn> gutterColumns() const;
+    // The advance of "0" in the TextEdit's font, cached for what it was measured with.
+    mutable float digitAdvance = -1;
+    mutable const FontProvider* digitProvider = nullptr;
+    mutable std::uint64_t digitFonts = 0;
+    mutable std::string digitFamily;
+    mutable float digitSize = 0, digitScale = 0;
+    float digitWidth() const;
+    // The line numbers' column width (0 while they are off).
+    float lineNumbersWidth() const;
+    float gutterWidth() const;
+    // The gutter's strip: from the left padding, gutterWidth() wide, as high as the text box.
+    Rect gutterBox() const;
+    // Each marker class's foreground, for the theme object and generation it was resolved against.
+    std::unordered_map<std::string, Color> markerLooks;
+    const Theme* markerTheme = nullptr;
+    std::uint64_t markerGeneration = 0;
+    Color markerColor(const std::string& cls);
+    Gutter* findGutter(std::string_view id);
+    const Gutter* findGutter(std::string_view id) const;
+    bool anyMarkers() const;
+    // Moves every column's markers through one document change.
+    void mapMarkers(const TextChange& c);
+    // Drops every marker (the document's reset, setDocument).
+    void clearAllMarkers();
+    // The gutter column and the line under a window point on a row (nullopt off the gutter or
+    // below the last row). Needs the layouts sized.
+    struct GutterHit {
+        std::size_t column = 0;  // index into gutterColumns()
+        std::size_t line = 0;
+        Rect cell;               // the column's cell on the line's first row
+    };
+    std::optional<GutterHit> gutterAt(Vec2 windowPoint) const;
+    // The id gutterPressed reports for a column.
+    std::string columnId(const GutterColumn& c) const;
+    // A press in the gutter waiting for gutterPressed at the end of the event.
+    struct GutterPress {
+        std::string id;
+        std::size_t line = 0;
+        PointerEvent event;
+    };
+    std::optional<GutterPress> gutterPress;
+    bool overGutter = false;  // the mouse hovers the gutter (Arrow cursor)
+    // A mouse or pen press at a gutter hit: the line numbers select (button 0), every column
+    // queues gutterPressed.
+    void pressGutter(const GutterHit& hit, const PointerEvent& p);
+    // Paints the gutter's rows [first, last) (backgrounds, line numbers, markers).
+    void paintGutter(Painter& p, std::size_t first, std::size_t last);
+    std::optional<TooltipSpot> gutterTooltipAt(Vec2 windowPoint) const;
+
+    // ---- folding (text_edit_folding.cpp) ----
+    static constexpr std::size_t kNoFold = static_cast<std::size_t>(-1);
+    // The regions sorted by start line (one per start line, nested or disjoint), each one's folded
+    // flag, and its parent: the innermost region holding it (kNoFold at the top level). Every
+    // region holding a line L with a start before L is the region starting last before L or one
+    // of its ancestors, so the regions holding a line are found by walking parents.
+    std::vector<FoldRegion> folds;
+    std::vector<std::uint8_t> folded;
+    std::vector<std::size_t> foldParent;
+    bool foldMarkers = true;
+    // Input folded or unfolded a region (foldsChanged at the end of the event).
+    bool foldsInput = false;
+    // A selection or an edit unfolded one (foldsChanged from the next afterLayout).
+    bool foldsPending = false;
+    // A run of lines [first, last] (inclusive).
+    using LineSpan = std::pair<std::size_t, std::size_t>;
+    // The index of the region starting on `line` (kNoFold when none does).
+    std::size_t foldIndex(std::size_t line) const;
+    // The index of the first region starting on `line` or later.
+    std::size_t foldsFrom(std::size_t line) const;
+    // Sorts the regions (start ascending, the outermost first on one start) and drops the
+    // invalid ones (see TextEdit "Folding"), carrying their folded flags; the hidden lines of
+    // dropped folded regions go to `dirty` (when set). Rebuilds the parents.
+    void normalizeFolds(std::vector<LineSpan>* dirty);
+    void rebuildFoldParents();
+    // The lines the folded regions hide, as sorted disjoint spans.
+    std::vector<LineSpan> hiddenSpans() const;
+    // Gives each line of the spans (they may overlap or be out of order) the rows the folded
+    // regions now say: 0 when hidden, else its estimate (wrapping) or 1.
+    void syncHidden(std::span<const LineSpan> dirty);
+    bool lineHidden(std::size_t line) const { return line < rows.lineCount() && rows.rows(line) == 0; }
+    // The outermost folded region hiding a line (kNoFold when it is shown).
+    std::size_t outermostHiding(std::size_t line) const;
+    // Unfolds every folded region hiding a line, adding their lines to dirty.
+    void unfoldHiding(std::size_t line, std::vector<LineSpan>& dirty);
+    // Unfolds the regions hiding a selection's end (normalize; then foldsChanged is owed).
+    void unfoldAtSelections();
+    // Moves the selection ends hidden lines hold to the end of the outermost folded region's
+    // start line (after folding).
+    void evictSelections();
+    // A position a caret move landed on, moved out of hidden lines: forward to the next shown
+    // line's start, else back to the folded start line's end.
+    TextPosition outOfFold(TextPosition p, bool forward) const;
+    // Primary+Shift+[ and ]: folds (unfolds) the innermost region holding the primary caret's line.
+    void foldAtCaret(bool on);
+    // Moves the regions through one document change (see TextEdit "Folding").
+    void mapFolds(const TextChange& c);
+    // Drops every region (the document's reset, setDocument).
+    void clearAllFolds();
+    float foldColumnWidth() const;
+    // The box's width (the fold part's horizontal padding and U+2026), and the room a folded start
+    // line keeps for it after its text (one space advance and the box).
+    float foldBoxWidth() const;
+    float foldExtent();
+    // Whether `line` starts a folded region.
+    bool foldedStart(std::size_t line) const;
+    // The row width a line wraps to: wrapWidth(), less foldExtent() for a folded start line.
+    float lineWrapWidth(std::size_t line);
+    // A start line's fold state changed: its wrapped rows (which keep room for the box) become an
+    // estimate until it is laid out again.
+    void foldStartChanged(std::size_t line);
+    // The box after a folded start line's text (window units; needs the line laid out).
+    Rect foldBox(std::size_t line);
+    // The folded start line whose box is under a window point.
+    std::optional<std::size_t> foldBoxAt(Vec2 windowPoint);
+    // Paints the boxes of the folded start lines with a row in [first, last).
+    void paintFoldBoxes(Painter& p, std::size_t first, std::size_t last);
+
+    // ---- anchored pop-ups, hover and the context menu (text_edit_popups.cpp) ----
+    // A popup opened by openPopupAt: its position (mapped through every change) and affinity, the
+    // rect it was last placed against, and `lost` once the document was reset or replaced (it
+    // closes at the next afterLayout).
+    struct TrackedPopup {
+        Popup* popup = nullptr;
+        TextPosition pos;
+        bool trailing = false;
+        bool lost = false;
+        std::optional<Rect> placed;
+        ScopedConnection closedConn, goneConn;
+    };
+    std::vector<std::unique_ptr<TrackedPopup>> popups;
+    TrackedPopup* findTracked(const Popup* p);
+    void dropTracked(const Popup* p);
+    // Moves the tracked positions through one document change (text_edit.cpp).
+    void mapPopups(const TextChange& c);
+    // Re-places the tracked popups whose rect moved and closes those whose position left the
+    // view (or that were lost); drops the ones found closed. Runs user code (closed handlers).
+    void placePopups(const std::weak_ptr<int>& token);
+
+    // What placeContent compares to tell the text may have moved on screen: the rows' origin,
+    // the text box, the line height, the wrap width, the row count and viewGen (bumped by every
+    // document change, the document's reset and every dropped or re-laid-out line layout).
+    struct ViewKey {
+        Vec2 origin;
+        Rect box;
+        float lineHeight = 0, wrap = 0;
+        std::size_t rows = 0;
+        std::uint64_t gen = 0;
+        bool operator==(const ViewKey&) const = default;
+    };
+    std::optional<ViewKey> viewKey;
+    std::uint64_t viewGen = 0;
+    // Bumped by every document change and reset (a rested hover ends when it moves).
+    std::uint64_t textGen = 0;
+    // viewChanged (and the popups' re-placement) are owed to the next afterLayout.
+    bool viewOwed = false;
+    // placeContent: compares the view key, owing viewChanged when it differs.
+    void checkView();
+
+    // Hover: the cluster under a resting mouse or pen (set by a Move; the rest timer runs), where
+    // the pointer is, and the scroll offset and textGen it started at.
+    struct Hover {
+        TextPosition pos;
+        Vec2 point;
+        Vec2 offset;
+        std::uint64_t textGen = 0;
+    };
+    std::optional<Hover> hover;
+    bool hoverRestedNow = false;  // hoverRested was emitted for `hover`
+    bool hoverDue = false;        // the rest timer fired: hoverRested from the next afterLayout
+    bool hoverEndNow = false;     // hoverEnded at the end of the current event
+    bool hoverEndOwed = false;    // hoverEnded from the next afterLayout
+    TimerId hoverTimer = TimerId::Invalid;
+    // The cluster under a window point: its position, when the point is in the text box over a
+    // laid-out row's text (not past its end).
+    std::optional<TextPosition> clusterAt(Vec2 windowPoint);
+    // A mouse or pen Move without a drag: keeps, restarts or ends the hover.
+    void hoverMove(const PointerEvent& p);
+    // Ends the hover (cancelling the rest); after a rest, hoverEnded is owed to the end of the
+    // event (`fromHandler`) or to the next afterLayout.
+    void endHover(bool fromHandler);
+    // afterLayout: ends a rested hover the view or the text moved (a scroll, an edit, or a view
+    // change that put another cluster under the pointer), and emits hoverRested when due.
+    void restHover(const std::weak_ptr<int>& token);
+    void cancelHoverTimer();
+
+    // The TextEdit's own context menu (in its window's overlay; null until built) and its
+    // connections.
+    Menu* menu = nullptr;
+    ScopedConnection menuGone, menuFill;
+    // setEditMenu: whether the own menu is built and installed.
+    bool editMenuOn = true;
+    // A plug-in consumed the current click's secondary press: its context menu opens nothing
+    // (read once by contextMenuFor; cleared by the next press).
+    bool pressTookMenu = false;
+    // Builds the menu in the window's overlay when there is none, installing it as the context
+    // menu unless the host set another. No-op outside a window and while the own menu is off.
+    void ensureMenu();
+    // aboutToOpen: refills the menu and emits contextMenuOpening (only while it is the TextEdit's
+    // context menu, and only for the TextEdit itself as the target; otherwise it is left empty).
+    void menuOpening(Widget& target);
+    // Runs a menu action as input: selectionChanged when the selections changed, then edited.
+    template <class F>
+    void menuAction(F&& f);
+    // The afterLayout part of this section: popups, hover, viewChanged, and the menu.
+    void popupsAfterLayout(const std::weak_ptr<int>& token);
 
     // ---- find and replace (text_find_bar.cpp) ----
     struct Find {
@@ -625,6 +1052,7 @@ struct TextEdit::Impl {
     void dropLayouts();
     float scale() const;
     float lineHeight() const;
+    // The style's padding, its left grown by the gutter's width.
     Insets padding() const;
     // bounds() inset by the padding.
     Rect textBox() const;
@@ -640,18 +1068,22 @@ struct TextEdit::Impl {
     void layoutRows(std::pair<std::size_t, std::size_t> r);
     void trimCache();
     void adjustLayouts(const TextChange& c);
-    std::vector<CaretStop> measureStops(std::string_view text);
+    std::vector<CaretStop> measureStops(std::string_view text, std::uint16_t family = 0);
+    // The family name a chunk is measured and shaped in.
+    const std::string& familyName(std::uint16_t family) const;
     float spaceWidth();
-    void shape(detail::Segment& g, std::size_t line);
-    void shapeBytes(detail::Segment& g, std::string_view bytes);
-    // Lays s out into L's chunks and segments, keeping old's chunks whose bytes are unchanged
-    // (and their segments' runs).
-    void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old);
+    void shape(detail::Segment& g, std::size_t line, std::uint16_t family);
+    void shapeBytes(detail::Segment& g, std::string_view bytes, std::uint16_t family);
+    // Lays s out into L's chunks and segments, keeping old's chunks whose bytes (and family) are
+    // unchanged (and their segments' runs). `fams` are the line's family runs (chunks break at
+    // their edges).
+    void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old,
+                    std::span<const detail::FamilyRun> fams = {});
     // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs; it
     // continues after the segments (and rows) L already holds, a prefix kept by fillLayout.
     void wrapLayout(detail::LineLayout& L, float width, const detail::RunCache* runs);
-    // wrapLayout at the current width, keeping L's own runs.
-    void rewrap(detail::LineLayout& L);
+    // wrapLayout at `width` (NaN: the current wrapWidth()), keeping L's own runs.
+    void rewrap(detail::LineLayout& L, float width = kUnset);
 
     // ---- the composition as shown (text_edit_layout.cpp) ----
     // The primary selection's start line, and the columns [a, b) of it the preedit replaces.
@@ -704,10 +1136,40 @@ struct TextEdit::Impl {
     // Selection i's row ends for End and Home (P9).
     TextPosition rowEnd(std::size_t i);
     TextPosition rowHome(std::size_t i);
-    std::optional<Rect> rectAt(TextPosition p);
+    std::optional<Rect> rectAt(TextPosition p, bool trail = false);
     // Before ScrollArea::arrange: lays out the rows the viewport will show and applies a reveal.
     void prepareArrange(Rect r);
     void paint(Painter& p);
 };
+
+template <class F>
+void TextEdit::Impl::runEvent(bool signalSelection, F&& f) {
+    const std::weak_ptr<int> token = alive;
+    flushSels();
+    const bool outer = eventDepth == 0;
+    std::vector<TextSelection> before;
+    if (signalSelection && outer) before = sels;
+    bool selectionMoved = false;
+    {
+        EventScope scope(*this);
+        // A throw ends the event here; an edited it owes stays pending for the next one (2e-1).
+        f();
+        if (token.expired() || !outer) return;
+        if (!editedHooks()) return;
+        if (signalSelection) {
+            flushSels();
+            if (sels != before) {
+                selectionMoved = true;
+                refreshStatus();  // the find bar's "3 of 120" follows the primary selection
+                if (!selectionHooks()) return;
+            }
+        }
+    }
+    if (selectionMoved) {
+        self.selectionChanged.emit();
+        if (token.expired()) return;
+    }
+    flushEdited();
+}
 
 }  // namespace wb

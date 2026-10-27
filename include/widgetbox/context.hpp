@@ -275,8 +275,8 @@ private:
     // non-empty spot, or there is none and `hovered` or an ancestor has a tooltip().
     void hoverChangedForTooltip(Widget* hovered, PointerKey k);
     // Called on a mouse or pen Move that left the hover on `hovered`: asks again at `p`; an
-    // answer that differs from tooltipSpot_ hides and starts again as above, the same one
-    // changes nothing.
+    // answer that differs from tooltipSpot_ (or any answer while tooltipSpotStale_) hides and
+    // starts again as above, the same one changes nothing.
     void hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p);
     // The answer for `hovered` at p: the first tooltipAt answer of it and its ancestors
     // (innermost first; an empty text becomes TooltipSpot{} and ends the walk), else nullopt.
@@ -434,6 +434,10 @@ private:
     // tooltip() chain applies; an empty text: no tooltip there). Kept when the tooltip hides
     // (a key-down), so the same spot does not show it again; replaced on every hover change.
     std::optional<TooltipSpot> tooltipSpot_;
+    // Set when the widget that answered tooltipSpot_ says its answers changed
+    // (Widget::tooltipSpotsChanged): the next Move asks again and starts afresh even when the
+    // answer is the same.
+    bool tooltipSpotStale_ = false;
     TimerId tooltipTimer_ = TimerId::Invalid;
     std::vector<PointerCapture> captures_;
     // A mouse or pen whose drag was cancelled (Escape) while its button was held, or whose live

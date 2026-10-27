@@ -391,17 +391,31 @@ private:
 // - "path" a TextField (as "string") and a "..." Button (U+2026) that opens openFileDialog on
 //   fileSystem() (hidden without one) in meta.pathMode (OpenMultiple as Open) with
 //   meta.fileFilters, starting in the value's folder when the value is an absolute path; an
-//   accepted dialog applies its first path.
+//   accepted dialog applies its first path;
+// - "text" a multi-line TextEdit for String values (PropertyDesc::editor = "text", or
+//   PropertyClass's editor("text")): wrapping at the column's width (WrapMode::Viewport), as
+//   tall as its text from 1 to 8 rows (setHeightInLines(1, 8)), then scrolling; Tab and
+//   Shift+Tab leave it (setTabMovesFocus). Enter inserts a line break. It commits the text
+//   (apply, one edit "Edit <label>", one UndoStack entry) on blur and on Primary+Enter, when the
+//   text differs from the value shown. Blur means focus leaving the editor, its find bar and
+//   the popups anchored at it (its context menu, popups opened through openPopupAt): while such
+//   a popup holds focus the gesture goes on, and the commit runs when the popup closes without
+//   focus coming back. Escape with changed text restores the value (consumed), otherwise it
+//   bubbles. Its own Primary+Z undoes inside the text while it is focused; a commit keeps the
+//   caret, the selections and that history. Its context menu (a context click on the text, or
+//   the Menu key) holds the TextEdit's editing items, a separator, then the row menu's items
+//   ("Copy Value", "Paste Value", "Reset to Default", the array items), each of which first
+//   commits the typed text. Read-only rows make it read-only as well as disabled.
 // A reused row re-applies the meta to its editor; an enum or flags editor whose items changed, a
 // vector editor whose component count changed and a string editor whose suggestions appeared or
 // went are built again by the same built-in (focus inside the old editor moves to the new one).
-// Object, Array and Custom rows have no built-in editor (their key, when
-// set, puts one in the value column). With several objects a row whose
-// values differ shows the editor's mixed state (NumberField's dash, Checkbox's indeterminate
-// box, an empty TextField with an em dash as placeholder, a Dropdown with nothing selected and
-// the em dash, the flags Button's em dash, ColorButton's hatch). A NumberField holds finite values
-// only, so a non-finite Int or Float value (NaN, infinity) shows the same empty display with the
-// dash even when every object agrees (context().mixed() is false then). Read-only rows disable their editor.
+// Object, Array and Custom rows have no built-in editor (their key, when set, puts one in the
+// value column). With several objects a row whose values differ shows the editor's mixed state
+// (NumberField's dash, Checkbox's indeterminate box, an empty TextField or "text" editor with an
+// em dash as placeholder, a Dropdown with nothing selected and the em dash, the flags Button's
+// em dash, ColorButton's hatch). A NumberField holds finite values only, so a non-finite Int or
+// Float value (NaN, infinity) shows the same empty display with the dash even when every object
+// agrees (context().mixed() is false then). Read-only rows disable their editor.
 // A getter that throws (or answers another alternative) shows "Error: <what>" in a Label tagged
 // property-error until a later read succeeds.
 //
@@ -464,16 +478,17 @@ private:
 // read them again).
 //
 // refresh() re-reads every shown row's values and updates their editors, except an editor being
-// edited (its edit is open, its session runs, or a text field holds typed text that is focused
-// or owed by its blur: that commit runs before another edit begins and before the rows are laid
-// out again: setProperties, rebuild, an expansion or collapse, a category toggle, the filter,
-// setCategoriesShown, "Show 100 more" and the structural edits);
+// edited (its edit is open, its session runs, or a text field or "text" editor holds typed text
+// that is focused or owed by its blur: that commit runs before another edit begins and before
+// the rows are laid out again: setProperties, rebuild, an expansion or collapse, a category
+// toggle, the filter, setCategoriesShown, "Show 100 more" and the structural edits);
 // rebuild() also re-reads children. setRefreshInterval(s) refreshes every s seconds (0: off).
 //
 // The row menu (a context click, the Menu key): Copy (the value's text form, propertyValueToText,
 // to the platform clipboard), Paste (propertyValueFromText of the clipboard as one edit labelled
 // "Paste <label>"; disabled when the text does not read, or for a Vector whose component count
-// differs from the row's), Reset to Default (with meta.defaultValue; "Reset <label>").
+// differs from the row's), Reset to Default (with meta.defaultValue; "Reset <label>"). On a
+// "text" editor's text these items follow its editing items (see the built-in editors above).
 //
 // Custom editors: setEditor(key, factory) adds an editor key or replaces a built-in one; an empty
 // factory.create removes a custom key and restores a built-in one. Rows built afterwards use it:
@@ -624,6 +639,7 @@ private:
     friend class PropertyRow;
     friend class PropertyCategory;
     friend class detail::PropertyUndoCommand;
+    friend class detail::PropertyEditorAccess;
 
     static constexpr float kDefaultNameFraction = 0.4f;
     static constexpr std::size_t kSearchNodeLimit = 4096;
@@ -679,6 +695,11 @@ private:
     // Creates the row menu in the window's overlay (once).
     void ensureMenu();
     void fillMenu(Widget& target);
+    // The row's items (Copy, Paste, Reset to Default, the array items) appended to `m`. With
+    // valueLabels, Copy and Paste read "Copy Value" and "Paste Value". `before` (may be empty)
+    // runs first in every item's action (a "text" editor commits its typed text there).
+    void fillRowItems(Menu& m, PropertyRow& row, bool valueLabels,
+                      const std::function<void()>& before);
     // The row `w` is in, or null.
     PropertyRow* rowOf(Widget* w) const;
 
@@ -751,8 +772,8 @@ private:
     void remapElements(const Path& path, const std::function<std::optional<std::size_t>(std::size_t)>& map);
     // "Show 100 more" below the array `path`.
     void showMoreElements(const Path& path);
-    // The row menu's array items for `row`.
-    void fillArrayMenu(PropertyRow& row);
+    // The row menu's array items for `row` appended to `m` (`before` as in fillRowItems).
+    void fillArrayMenu(Menu& m, PropertyRow& row, const std::function<void()>& before);
     // The footer widget of a Node (a note or the "Show 100 more" button).
     Widget& makeFooter(const Node& n, std::size_t index);
 
