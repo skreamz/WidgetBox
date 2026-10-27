@@ -40,14 +40,21 @@ enum class WrapMode { Off, Viewport };
 // each TextCache::shape call for a segment (re-shapes after an atlas eviction included), and
 // textBytesRead the bytes the view copied out of the document (laying out, shaping, moving by
 // words and Home, searching for Primary+D), and selectionsMapped each selection moved through a
-// document change one by one (only those on the change's lines; the later ones just shift lines).
+// document change one by one (only those on the change's lines; the later ones just shift lines),
+// or, for this view's own edits (typing, deleting, pasting, undo, redo, Replace All), once per edit
+// for all its changes together (each selection at or after its first change).
 // Find: linesSearched counts each line searched to its end, searchSteps the search steps the
 // match highlights took (see findAll), findItemsMapped each match and pending piece moved through
 // a batch of document changes, and matchesPainted each match whose rectangles were painted.
+// lineLengthsRead counts each line length the view asked the document for (to estimate wrapped
+// rows), and lineEntriesMoved each entry of the view's per-line tables (row counts, estimate
+// flags, line lengths, layout slots) moved or copied as lines are added or removed, plus each
+// line of the row map's prefix sums rebuilt (once after a batch of such changes).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
-                  searchSteps = 0, findItemsMapped = 0, matchesPainted = 0;
+                  searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
+                  lineEntriesMoved = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -126,9 +133,11 @@ private:
 // setText and setDocument reset it).
 //
 // A line is laid out as chunks of at most kChunkBytes bytes (cut after the last space within the
-// final 256 bytes of a full chunk, else at the last code-point boundary before the limit) and at
-// every tab. Each chunk has its own FontProvider::caretStops, and is shaped (TextCache::shape)
-// only when it is first painted, so painted glyphs and caret stops always agree. A tab is a chunk
+// final 256 bytes of a full chunk, else at a cluster boundary there chosen by the bytes around it,
+// so the cuts after an edit move with the text even in a line without spaces, else at the last
+// code-point boundary before the limit) and at every tab. Each chunk has its own
+// FontProvider::caretStops, and is shaped (TextCache::shape) only when it is first painted, so
+// painted glyphs and caret stops always agree. A tab is a chunk
 // of its own, never shaped: it advances to the next multiple of tabWidth() space advances
 // strictly after the pen, measured from the row's start. Shaping and kerning restart at every
 // chunk. An edit lays its line out again, measuring only the chunks whose bytes changed. At most
@@ -145,9 +154,10 @@ private:
 // chunk's part on one row) is shaped on its own, and continuation rows start at x 0 (tabs then
 // align to the row's start). After a width, font or wrap-mode change every line's row count is
 // an estimate (ceil(bytes * 0.6 * fontSize / width), so the scrollbar is right on average at
-// once); the visible lines are measured exactly at each layout and the rest kWrapBatchLines per
-// update() on a 0-delay Context timer (by caret stops only, never shaped) until none is
-// estimated; the timer stops when wrapping is turned off and with the widget.
+// once; the view keeps every line's length while wrapping, so a width change asks the document
+// for none of them); the visible lines are measured exactly at each layout and the rest
+// kWrapBatchLines per update() on a 0-delay Context timer (by caret stops only, never shaped)
+// until none is estimated; the timer stops when wrapping is turned off and with the widget.
 //
 // Scroll anchoring: whenever row counts change above the first visible row (refined estimates, a
 // width change, an edit or an appendText trimming the oldest lines, with wrapping on or off), the

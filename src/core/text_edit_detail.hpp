@@ -1,6 +1,7 @@
 #pragma once
 // TextEdit's internals: the row map, line layouts and the widget's private state (not
 // installed; tests/core includes it for white-box tests).
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -22,8 +23,100 @@
 
 namespace wb::detail {
 
+// A vector with a movable gap (a gap buffer): inserting or erasing at index i moves only the
+// elements between i and the gap, which stays where the last insert or erase was. A batch of
+// changes made from the last line to the first (one TextDocument::applyEdits) so moves each
+// element at most about twice, however many changes it holds. Every element moved, or copied when
+// the gap grows, is counted into the counter (when set).
+template <class T>
+class GapVector {
+public:
+    std::size_t size() const { return data_.size() - gapLen_; }
+    bool empty() const { return size() == 0; }
+    T& operator[](std::size_t i) { return data_[i < gapAt_ ? i : i + gapLen_]; }
+    const T& operator[](std::size_t i) const { return data_[i < gapAt_ ? i : i + gapLen_]; }
+    void clear() {
+        data_.clear();
+        gapAt_ = gapLen_ = 0;
+    }
+    // n value-initialised elements.
+    void reset(std::size_t n) {
+        clear();
+        data_.resize(n);
+    }
+    void assign(std::size_t n, const T& v) {
+        clear();
+        data_.assign(n, v);
+    }
+    void assign(std::vector<T> v) {
+        data_ = std::move(v);
+        gapAt_ = gapLen_ = 0;
+    }
+    // n value-initialised elements before index at (clamped to size()).
+    void insert(std::size_t at, std::size_t n) {
+        at = std::min(at, size());
+        if (n == 0) return;
+        if (gapLen_ < n) grow(n);
+        moveGap(at);
+        for (std::size_t i = 0; i < n; ++i) data_[gapAt_ + i] = T{};
+        gapAt_ += n;
+        gapLen_ -= n;
+    }
+    void insert(std::size_t at, std::size_t n, const T& v) {
+        insert(at, n);
+        for (std::size_t i = 0; i < n; ++i) (*this)[std::min(at, size() - n) + i] = v;
+    }
+    // Erases [at, at + n) (clamped).
+    void erase(std::size_t at, std::size_t n) {
+        at = std::min(at, size());
+        n = std::min(n, size() - at);
+        if (n == 0) return;
+        moveGap(at + n);
+        for (std::size_t i = at; i < at + n; ++i) data_[i] = T{};  // release what they hold
+        gapAt_ = at;
+        gapLen_ += n;
+    }
+    void setCounter(std::uint64_t* counter) { counter_ = counter; }
+
+private:
+    void count(std::size_t n) {
+        if (counter_) *counter_ += n;
+    }
+    // Puts the gap's start at logical index at.
+    void moveGap(std::size_t at) {
+        if (at < gapAt_) {
+            std::move_backward(data_.begin() + static_cast<std::ptrdiff_t>(at),
+                               data_.begin() + static_cast<std::ptrdiff_t>(gapAt_),
+                               data_.begin() + static_cast<std::ptrdiff_t>(gapAt_ + gapLen_));
+            count(gapAt_ - at);
+        } else if (at > gapAt_) {
+            std::move(data_.begin() + static_cast<std::ptrdiff_t>(gapAt_ + gapLen_),
+                      data_.begin() + static_cast<std::ptrdiff_t>(at + gapLen_),
+                      data_.begin() + static_cast<std::ptrdiff_t>(gapAt_));
+            count(at - gapAt_);
+        }
+        gapAt_ = at;
+    }
+    // Room for n more: a new buffer with a gap of n plus half the size (amortised growth).
+    void grow(std::size_t n) {
+        const std::size_t len = size(), gap = n + len / 2 + 16;
+        std::vector<T> next(len + gap);
+        for (std::size_t i = 0; i < gapAt_; ++i) next[i] = std::move(data_[i]);
+        for (std::size_t i = gapAt_; i < len; ++i) next[i + gap] = std::move(data_[i + gapLen_]);
+        count(len);
+        data_ = std::move(next);
+        gapLen_ = gap;
+    }
+
+    std::vector<T> data_;
+    std::size_t gapAt_ = 0, gapLen_ = 0;
+    std::uint64_t* counter_ = nullptr;
+};
+
 // Each line's visual row count (0 for a hidden line), with prefix sums in a Fenwick tree.
-// setRows is O(log n); insertLines and eraseLines rebuild the tree in one linear pass.
+// setRows is O(log n) (O(1) while the sums are stale); insertLines and eraseLines move the gap of
+// a GapVector and mark the sums stale; the next query rebuilds them in one linear pass, so a batch
+// of line inserts and removes costs one rebuild.
 class RowMap {
 public:
     void reset(std::size_t lines, std::uint32_t rowsEach);
@@ -40,12 +133,21 @@ public:
     // The line holding visual row `row` and the row's index within it (hidden lines skipped).
     // A row past the end gives the last row of the last line with rows ({0, 0} when none has).
     std::pair<std::size_t, std::size_t> lineAtRow(std::size_t row) const;
+    // Where to count the entries moved and the prefix sums rebuilt (TextEditStats::
+    // lineEntriesMoved); may be null.
+    void setCounter(std::uint64_t* counter) {
+        counter_ = counter;
+        rows_.setCounter(counter);
+    }
 
 private:
-    void rebuild();
-    std::vector<std::uint32_t> rows_;
-    std::vector<std::size_t> tree_;  // 1-based Fenwick tree over rows_
+    // Rebuilds the prefix sums when stale.
+    void sync() const;
+    GapVector<std::uint32_t> rows_;
+    mutable std::vector<std::size_t> tree_;  // 1-based Fenwick tree over rows_
+    mutable bool stale_ = false;
     std::size_t total_ = 0;
+    std::uint64_t* counter_ = nullptr;
 };
 
 // One measured piece of a line: at most TextEdit::kChunkBytes bytes, or a single tab. `stops`
@@ -124,7 +226,12 @@ namespace wb {
 struct TextEdit::Impl {
     static constexpr float kUnset = std::numeric_limits<float>::quiet_NaN();
 
-    explicit Impl(TextEdit& self) : self(self) {}
+    explicit Impl(TextEdit& self) : self(self) {
+        rows.setCounter(&stats.lineEntriesMoved);
+        layouts.setCounter(&stats.lineEntriesMoved);
+        estimated.setCounter(&stats.lineEntriesMoved);
+        lineBytes.setCounter(&stats.lineEntriesMoved);
+    }
 
     TextEdit& self;
     std::shared_ptr<TextDocument> doc;
@@ -142,6 +249,18 @@ struct TextEdit::Impl {
     std::size_t primary = 0;
     // True while this view applies its own edit (a caret at the insertion point moves past it).
     bool editing = false;
+    // While this view's own edit runs (edit(), undo, redo), its changes are queued here instead of
+    // moving every selection per change (n carets on one line would cost n * n), and applied to
+    // the selections in one pass (flushSels) when the call returns, or earlier when anything reads
+    // them (a document handler calling this view). Each change is in the coordinates of the
+    // selections as they are: one applyEdits emits from the last change to the first.
+    bool batchSels = false;
+    struct SelChange {
+        TextRange before;
+        TextPosition afterEnd;
+        bool after = false;  // a caret at its insertion point moves past the text (`editing`)
+    };
+    std::vector<SelChange> selQueue;
 
     bool readOnly = false;
     bool indentSpaces = false;
@@ -160,7 +279,7 @@ struct TextEdit::Impl {
 
     // ---- layout (text_edit_layout.cpp) ----
     detail::RowMap rows;
-    std::vector<std::unique_ptr<detail::LineLayout>> layouts;  // one slot per line
+    detail::GapVector<std::unique_ptr<detail::LineLayout>> layouts;  // one slot per line
     std::size_t laidOut = 0;                                   // non-null slots
     std::uint64_t stamp = 0;
     float maxWidth = 0;      // the widest line laid out since setText (wrapping off)
@@ -177,7 +296,10 @@ struct TextEdit::Impl {
     float keyWrap = kUnset;
     // Per line: its row count is an estimate (refined kWrapBatchLines per update on a 0-delay
     // timer, or measured when shown).
-    std::vector<std::uint8_t> estimated;
+    detail::GapVector<std::uint8_t> estimated;
+    // While wrapping: every line's length in bytes (what estimates are made from), so a width or
+    // font change re-estimates without asking the document for each line. Empty otherwise.
+    detail::GapVector<std::uint32_t> lineBytes;
     std::size_t estimatedCount = 0, refineNext = 0;
     TimerId refineTimer = TimerId::Invalid;
     std::shared_ptr<int> alive = std::make_shared<int>(0);  // the refine timer's liveness token
@@ -279,11 +401,17 @@ struct TextEdit::Impl {
     // ---- document (text_edit.cpp) ----
     void attach(std::shared_ptr<TextDocument> d);
     void onAdjusting(const TextChange& c);
+    // Moves the selections through one change (those on its lines one by one, the later ones by
+    // its line delta) and merges around it.
+    void mapSelections(const TextChange& c);
     void onReset();
     // Collapses to {0, 0}, ends a drag, drops every layout.
     void resetView();
 
     // ---- selections (text_edit.cpp) ----
+    // Applies the queued changes (selQueue) to the selections: each position mapped once, then one
+    // merge pass.
+    void flushSels();
     // Clamps, sorts and merges sels (with sticky and trailing), keeping `primary` on its
     // selection.
     void normalize();
@@ -442,8 +570,11 @@ struct TextEdit::Impl {
     bool syncKey();
     // The row width lines wrap to (infinity when not wrapping).
     float wrapWidth() const;
-    // A line's estimated rows: ceil(bytes * 0.6 * fontSize / width), clamped to [1, bytes + 1].
-    std::uint32_t estimateRows(std::size_t line) const;
+    // A line's estimated rows: ceil(bytes * 0.6 * fontSize / width), clamped to [1, bytes + 1],
+    // from lineBytes (or the document when it is not kept).
+    std::uint32_t estimateRows(std::size_t line);
+    // Reads every line's length into lineBytes (one lookup per line).
+    void readLineBytes();
     // Every line's rows estimated (hidden lines kept), or 1 each when not wrapping.
     void estimateAll();
     void unwrapAll();

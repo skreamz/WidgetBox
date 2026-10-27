@@ -23,10 +23,12 @@ bool isClusterExtender(char32_t cp);
 
 // The end of a TextEdit chunk starting at s[pos] (pos < s.size()): pos + 1 for a tab; else the
 // next tab or the end of s when that comes within maxBytes; else the cut of a full chunk, which
-// never splits a cluster: after the last space in the final 256 bytes, else before the last
-// ASCII byte there, else at the last code-point boundary before the limit backed off over
-// cluster extenders (and never right after a ZWJ); only when all of those fail, at the
-// code-point boundary itself.
+// never splits a cluster: after the last space in the final 256 bytes; else before the last
+// cluster there whose three bytes up to its first hash to one value in 32 (chosen by content, so
+// an edit earlier in the line moves the cut with the text and the later chunks keep their bytes);
+// else before the last ASCII byte there; else at the last code-point boundary before the limit
+// backed off over cluster extenders (and never right after a ZWJ); only when all of those fail,
+// at the code-point boundary itself.
 std::size_t chunkEnd(std::string_view s, std::size_t pos, std::size_t maxBytes);
 
 }  // namespace wb::detail

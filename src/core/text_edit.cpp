@@ -145,6 +145,7 @@ void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
 void TextEdit::Impl::resetView() {
     abandonComposition();
     window.line = static_cast<std::size_t>(-1);
+    selQueue.clear();
     sels.assign(1, TextSelection{});
     sticky.assign(1, kUnset);
     trailing.assign(1, 0);
@@ -155,6 +156,7 @@ void TextEdit::Impl::resetView() {
     anchor.reset();
     rows.reset(doc->lineCount(), 1);
     estimated.assign(doc->lineCount(), 0);
+    lineBytes.clear();
     estimatedCount = 0;
     dropLayouts();
     if (wrapOn) estimateAll();
@@ -178,11 +180,37 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
     // rows change, moved with the text.
     captureAnchor();
     if (anchor) anchor->pos = mapPosition(anchor->pos, c, false);
+    const TextRange& b = c.before;
+    // This view's own edit: queued for one pass at its end (flushSels), while the changes come
+    // from the last to the first.
+    if (batchSels && (selQueue.empty() ||
+                      (b.end <= selQueue.back().before.start && selQueue.back().after == editing))) {
+        selQueue.push_back({b, c.after.end, editing});
+    } else {
+        flushSels();
+        mapSelections(c);
+    }
+    // A drag in progress keeps its origin and the selections an Alt press kept on their text.
+    if (dragging) {
+        dragOrigin = {mapPosition(dragOrigin.anchor, c, false), mapPosition(dragOrigin.caret, c, false)};
+        for (std::size_t i = 0; i < dragBase.size(); ++i) {
+            TextSelection& k = dragBase[i];
+            if (i < dragBaseTrailing.size() && k.caret.line >= b.start.line && k.caret.line <= b.end.line)
+                dragBaseTrailing[i] = 0;
+            k = {mapPosition(k.anchor, c, false), mapPosition(k.caret, c, false)};
+        }
+        colLine = mapPosition({colLine, 0}, c, false).line;
+    }
+    adjustLayouts(c);
+    findAdjust(c);
+    self.invalidateLayout();
+    self.invalidatePaint();
+}
+
+void TextEdit::Impl::mapSelections(const TextChange& c) {
     // Only the selections on the changed lines are mapped one by one (sels is sorted: found by
     // binary search); the ones on later lines move by the change's line delta, the earlier ones
-    // stay. An edit at n carets on n lines (typing) so costs O(log n) per change, plus O(n) when
-    // it adds or removes lines; mapping keeps the order, so merging around the change is all
-    // that is left.
+    // stay. Mapping keeps the order, so merging around the change is all that is left.
     const TextRange& b = c.before;
     const auto lo = static_cast<std::size_t>(
         std::partition_point(sels.begin(), sels.end(),
@@ -206,22 +234,104 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
             sels[i].caret.line = sels[i].caret.line - b.end.line + c.after.end.line;
         }
     }
-    // A drag in progress keeps its origin and the selections an Alt press kept on their text.
-    if (dragging) {
-        dragOrigin = {mapPosition(dragOrigin.anchor, c, false), mapPosition(dragOrigin.caret, c, false)};
-        for (std::size_t i = 0; i < dragBase.size(); ++i) {
-            TextSelection& k = dragBase[i];
-            if (i < dragBaseTrailing.size() && k.caret.line >= b.start.line && k.caret.line <= b.end.line)
-                dragBaseTrailing[i] = 0;
-            k = {mapPosition(k.anchor, c, false), mapPosition(k.caret, c, false)};
-        }
-        colLine = mapPosition({colLine, 0}, c, false).line;
-    }
-    adjustLayouts(c);
-    findAdjust(c);
     if (lo < hi) mergeSorted(lo > 0 ? lo - 1 : 0, hi + 1);
-    self.invalidateLayout();
-    self.invalidatePaint();
+}
+
+void TextEdit::Impl::flushSels() {
+    if (selQueue.empty()) return;
+    // From the first change in the document to the last. Every change's `before` is in the
+    // selections' coordinates (the ones queued before it all lie after it).
+    std::vector<SelChange> q = std::move(selQueue);
+    selQueue.clear();
+    std::reverse(q.begin(), q.end());
+    const std::size_t k = q.size();
+    // The changes applied in sequence (the last one in the document first) move a position that
+    // lies after changes [0, i] (and before the others) as one map: a position on line lastLine
+    // (the end line of change i) to line finalLine, its column shifted by colShift; one on a later
+    // line down by lineShift lines.
+    struct Map {
+        long long lineShift = 0, colShift = 0;
+        std::size_t lastLine = 0, finalLine = 0;
+    };
+    std::vector<Map> maps(k);
+    for (std::size_t i = 0; i < k; ++i) {
+        const SelChange& ch = q[i];
+        const auto dl = static_cast<long long>(ch.afterEnd.line) - static_cast<long long>(ch.before.end.line);
+        const auto dc = static_cast<long long>(ch.afterEnd.column) - static_cast<long long>(ch.before.end.column);
+        Map m{dl, dc, ch.before.end.line, ch.afterEnd.line};
+        if (i > 0) {
+            // Then map i - 1. When change i's text ends on change i - 1's end line, what follows
+            // it there moves with that line's columns too.
+            const Map& p = maps[i - 1];
+            const bool same = ch.afterEnd.line == p.lastLine;
+            m.lineShift += p.lineShift;
+            m.finalLine = same ? p.finalLine
+                               : static_cast<std::size_t>(static_cast<long long>(ch.afterEnd.line) + p.lineShift);
+            if (same) m.colShift += p.colShift;
+        }
+        maps[i] = m;
+    }
+    // The first and the last of a run of insertions at one position (they land in the order given).
+    auto joins = [&](std::size_t a, std::size_t b) {
+        return q[a].before.empty() && q[b].before.empty() && q[a].before.start == q[b].before.start;
+    };
+    std::vector<std::size_t> runStart(k), runEnd(k);
+    for (std::size_t i = 0; i < k; ++i) runStart[i] = i > 0 && joins(i - 1, i) ? runStart[i - 1] : i;
+    for (std::size_t i = k; i-- > 0;) runEnd[i] = i + 1 < k && joins(i, i + 1) ? runEnd[i + 1] : i;
+    // Map i (changes [0, i] applied; none when i is -1) for a position at or after change i's end.
+    auto through = [&](std::ptrdiff_t i, TextPosition r) -> TextPosition {
+        if (i < 0) return r;
+        const Map& m = maps[static_cast<std::size_t>(i)];
+        if (r.line == m.lastLine)
+            return {m.finalLine, static_cast<std::size_t>(static_cast<long long>(r.column) + m.colShift)};
+        return {static_cast<std::size_t>(static_cast<long long>(r.line) + m.lineShift), r.column};
+    };
+    // As mapPosition through every change in sequence.
+    auto map = [&](TextPosition p) -> TextPosition {
+        // The changes wholly before p (one ending at p moves it unless it is an insertion there).
+        const auto i = static_cast<std::ptrdiff_t>(
+            std::partition_point(q.begin(), q.end(),
+                                 [&](const SelChange& ch) {
+                                     return ch.before.end < p || (ch.before.end == p && !ch.before.empty());
+                                 }) -
+            q.begin());
+        if (static_cast<std::size_t>(i) < k) {
+            const SelChange& ch = q[static_cast<std::size_t>(i)];
+            if (ch.before.start < p) {
+                // Inside a removed range: to its start, which stays before any text inserted there
+                // by the changes just before it (unless carets move past insertions).
+                std::ptrdiff_t j = i - 1;
+                if (!ch.after && j >= 0 && q[static_cast<std::size_t>(j)].before.empty() &&
+                    q[static_cast<std::size_t>(j)].before.start == ch.before.start)
+                    j = static_cast<std::ptrdiff_t>(runStart[static_cast<std::size_t>(j)]) - 1;
+                return through(j, ch.before.start);
+            }
+            if (ch.before.empty() && ch.before.start == p && ch.after) {
+                // Past every text inserted there.
+                const std::size_t last = runEnd[static_cast<std::size_t>(i)];
+                return through(static_cast<std::ptrdiff_t>(last) - 1, q[last].afterEnd);
+            }
+        }
+        return through(i - 1, p);
+    };
+    // Whether a change touches the line (a trailing caret there loses its affinity).
+    auto touched = [&](std::size_t line) {
+        const auto it = std::partition_point(q.begin(), q.end(),
+                                             [&](const SelChange& ch) { return ch.before.end.line < line; });
+        return it != q.end() && it->before.start.line <= line;
+    };
+    const TextPosition first = q.front().before.start;
+    const auto from = static_cast<std::size_t>(
+        std::partition_point(sels.begin(), sels.end(), [&](const TextSelection& x) { return x.range().end < first; }) -
+        sels.begin());
+    for (std::size_t i = from; i < sels.size(); ++i) {
+        TextSelection& s = sels[i];
+        if (trailing[i] && touched(s.caret.line)) trailing[i] = 0;
+        s.anchor = map(s.anchor);
+        s.caret = map(s.caret);
+        ++stats.selectionsMapped;
+    }
+    mergeSorted(from > 0 ? from - 1 : 0);
 }
 
 TextEdit& TextEdit::setText(std::string_view text) {
@@ -465,6 +575,7 @@ void TextEdit::Impl::mergeSorted(std::size_t from, std::size_t to) {
 
 void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail) {
     abandonComposition();
+    selQueue.clear();  // replaced: queued changes are already in the new selections' coordinates
     sels = std::move(s);
     sticky.assign(sels.size(), kUnset);
     trailing = std::move(trail);
@@ -476,11 +587,20 @@ void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std:
     self.invalidatePaint();
 }
 
-const std::vector<TextSelection>& TextEdit::selections() const { return impl_->sels; }
+const std::vector<TextSelection>& TextEdit::selections() const {
+    impl_->flushSels();
+    return impl_->sels;
+}
 
-std::size_t TextEdit::primary() const { return impl_->primary; }
+std::size_t TextEdit::primary() const {
+    impl_->flushSels();
+    return impl_->primary;
+}
 
-TextPosition TextEdit::caret() const { return impl_->sels[impl_->primary].caret; }
+TextPosition TextEdit::caret() const {
+    impl_->flushSels();
+    return impl_->sels[impl_->primary].caret;
+}
 
 TextEdit& TextEdit::setSelection(TextSelection s) { return setSelections({s}, 0); }
 
@@ -491,6 +611,7 @@ TextEdit& TextEdit::setSelections(std::vector<TextSelection> s, std::size_t prim
 }
 
 std::string TextEdit::selectedText() const {
+    impl_->flushSels();
     std::string out;
     for (std::size_t i = 0; i < impl_->sels.size(); ++i) {
         if (i) out += '\n';
@@ -505,6 +626,7 @@ TextEdit& TextEdit::selectAll() {
 }
 
 TextEdit& TextEdit::addNextOccurrence() {
+    impl_->flushSels();
     impl_->addNextOccurrence();
     return *this;
 }
@@ -571,6 +693,7 @@ TextEdit::Impl::Copied TextEdit::Impl::collectCopy() const {
 }
 
 void TextEdit::copy() {
+    impl_->flushSels();
     Context* c = context();
     if (!c || !c->platform()) return;
     impl_->copied = impl_->collectCopy();
@@ -578,6 +701,7 @@ void TextEdit::copy() {
 }
 
 void TextEdit::cut() {
+    impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     impl_->cut();
@@ -585,6 +709,7 @@ void TextEdit::cut() {
 }
 
 void TextEdit::paste() {
+    impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     impl_->paste();
@@ -592,6 +717,7 @@ void TextEdit::paste() {
 }
 
 void TextEdit::undo() {
+    impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     impl_->undoRedo(false);
@@ -599,6 +725,7 @@ void TextEdit::undo() {
 }
 
 void TextEdit::redo() {
+    impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     impl_->undoRedo(true);
@@ -643,14 +770,17 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     options.selectionsBefore = sels;
     std::vector<TextRange> inserted;
     {
-        // This view's own edit: a caret at an insertion point ends after the text (collapse).
+        // This view's own edit: a caret at an insertion point ends after the text (collapse). The
+        // selections follow its changes in one pass at the end.
         FlagScope own(editing, collapse);
+        FlagScope batch(batchSels, true);
         inserted = doc->applyEdits(edits, options);
     }
     if (doc != keep) {
         editedPending = true;
         return true;
     }
+    flushSels();
     if (doc->revision() == revision) return false;
     if (collapse && inserted.size() == edits.size()) {
         std::vector<TextSelection> next;
@@ -818,7 +948,12 @@ bool TextEdit::Impl::undoRedo(bool redo) {
     if (readOnly) return false;
     lastDeleteDir = 0;
     const std::shared_ptr<TextDocument> keep = doc;
-    const auto restored = redo ? doc->redo() : doc->undo();
+    std::optional<std::vector<TextSelection>> restored;
+    {
+        FlagScope batch(batchSels, true);  // the selections follow in one pass at the end
+        restored = redo ? doc->redo() : doc->undo();
+    }
+    if (doc == keep) flushSels();
     if (!restored) return false;
     editedPending = true;
     if (doc != keep) return true;
@@ -1099,6 +1234,7 @@ void TextEdit::Impl::stopBlink() {
 
 void TextEdit::focusChanged(bool gained) {
     Impl& d = *impl_;
+    d.flushSels();
     if (!gained) d.abandonComposition();
     d.doc->breakUndoMerge();
     d.endDrag();
@@ -1356,6 +1492,7 @@ void TextEdit::Impl::autoScrollStep() {
 
 bool TextEdit::handleEvent(const Event& e) {
     Impl& d = *impl_;
+    d.flushSels();
     const std::vector<TextSelection> before = d.sels;
     // The composition ended in the event before this one (only).
     d.imeJustEnded = std::exchange(d.imeEnded, false);

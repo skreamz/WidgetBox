@@ -2,6 +2,7 @@
 #include "text_segment.hpp"
 
 #include <algorithm>
+#include <cstdint>
 
 #include "widgetbox/detail/text_layout.hpp"
 
@@ -98,7 +99,26 @@ std::size_t chunkEnd(std::string_view s, std::size_t pos, std::size_t maxBytes) 
     // After the last space in the final window (spaces end a row when wrapping).
     for (std::size_t i = limit; i > low; --i)
         if (s[i - 1] == ' ' && clusterBoundary(s, i)) return i;
-    // Before the last ASCII byte: no cluster continues into one (the document holds no CR).
+    // Before a cluster chosen by the bytes around it rather than by its distance from pos: the
+    // last cluster boundary in the window (before an ASCII byte, which no cluster continues into
+    // since the document holds no CR, or a clusterBoundary) whose three bytes up to the cluster's
+    // first hash to a multiple of kCutEvery. An insertion or deletion so moves the cuts after it
+    // with the text (as spaces do), and the chunks after an edit keep their bytes (and their
+    // measurements) even in a line without spaces (base64, minified code, CJK).
+    constexpr std::uint32_t kCutEvery = 32;
+    auto cutHere = [&](std::size_t i) {
+        std::uint32_t h = static_cast<unsigned char>(s[i - 2]) * 0x9E3779B1u;
+        h ^= static_cast<unsigned char>(s[i - 1]) * 0x85EBCA77u;
+        h ^= static_cast<unsigned char>(s[i]) * 0xC2B2AE3Du;
+        h ^= h >> 15;
+        return h % kCutEvery == 0;
+    };
+    for (std::size_t i = limit; i > low; --i) {
+        const auto b = static_cast<unsigned char>(s[i]);
+        if ((b & 0xC0) == 0x80 || !cutHere(i)) continue;
+        if (b < 0x80 || clusterBoundary(s, i)) return i;
+    }
+    // Else before the last ASCII byte.
     for (std::size_t i = limit; i > low; --i)
         if (static_cast<unsigned char>(s[i]) < 0x80) return i;
     // At a code-point boundary, backing off over combining marks, ZWJs, variation selectors and

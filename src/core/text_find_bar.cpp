@@ -748,6 +748,7 @@ void TextEdit::Impl::refreshStatus() {
 // ---- TextEdit's find API ----------------------------------------------------------------------
 
 TextEdit& TextEdit::openFind(bool withReplace) {
+    impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // focus handlers may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     Impl& d = *impl_;
@@ -833,13 +834,23 @@ const std::vector<TextRange>& TextEdit::searchMatches() const {
 
 bool TextEdit::searchComplete() const { return impl_->searchDone(); }
 
-std::optional<std::size_t> TextEdit::currentMatch() const { return impl_->currentMatch(); }
+std::optional<std::size_t> TextEdit::currentMatch() const {
+    impl_->flushSels();
+    return impl_->currentMatch();
+}
 
-bool TextEdit::findNext() { return impl_->findStep(true); }
+bool TextEdit::findNext() {
+    impl_->flushSels();
+    return impl_->findStep(true);
+}
 
-bool TextEdit::findPrevious() { return impl_->findStep(false); }
+bool TextEdit::findPrevious() {
+    impl_->flushSels();
+    return impl_->findStep(false);
+}
 
 bool TextEdit::replaceCurrent(std::string_view replacement) {
+    impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     const bool replaced = impl_->replaceCurrent(replacement);
@@ -848,6 +859,7 @@ bool TextEdit::replaceCurrent(std::string_view replacement) {
 }
 
 std::size_t TextEdit::replaceAll(std::string_view replacement) {
+    impl_->flushSels();
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     const std::size_t n = impl_->replaceAll(replacement);

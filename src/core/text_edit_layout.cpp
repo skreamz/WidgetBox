@@ -21,21 +21,25 @@ namespace detail {
 
 void RowMap::reset(std::size_t lines, std::uint32_t rowsEach) {
     rows_.assign(lines, rowsEach);
-    rebuild();
+    total_ = lines * rowsEach;
+    stale_ = true;
 }
 
 void RowMap::assign(std::vector<std::uint32_t> rows) {
-    rows_ = std::move(rows);
-    rebuild();
+    total_ = 0;
+    for (std::uint32_t r : rows) total_ += r;
+    rows_.assign(std::move(rows));
+    stale_ = true;
 }
 
-void RowMap::rebuild() {
+void RowMap::sync() const {
+    if (!stale_) return;
+    stale_ = false;
     const std::size_t n = rows_.size();
+    if (counter_) *counter_ += n;
     tree_.assign(n + 1, 0);
-    total_ = 0;
     for (std::size_t i = 1; i <= n; ++i) {
         tree_[i] += rows_[i - 1];
-        total_ += rows_[i - 1];
         const std::size_t parent = i + (i & (~i + 1));
         if (parent <= n) tree_[parent] += tree_[i];
     }
@@ -46,23 +50,26 @@ void RowMap::setRows(std::size_t line, std::uint32_t rows) {
     const std::uint32_t old = rows_[line];
     rows_[line] = rows;
     total_ = total_ - old + rows;
+    if (stale_) return;
     for (std::size_t i = line + 1; i < tree_.size(); i += i & (~i + 1)) tree_[i] = tree_[i] - old + rows;
 }
 
 void RowMap::insertLines(std::size_t at, std::size_t n, std::uint32_t rows) {
-    at = std::min(at, rows_.size());
-    rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(at), n, rows);
-    rebuild();
+    rows_.insert(at, n, rows);
+    total_ += n * rows;
+    stale_ = true;
 }
 
 void RowMap::eraseLines(std::size_t at, std::size_t n) {
     at = std::min(at, rows_.size());
     n = std::min(n, rows_.size() - at);
-    rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(at), rows_.begin() + static_cast<std::ptrdiff_t>(at + n));
-    rebuild();
+    for (std::size_t i = at; i < at + n; ++i) total_ -= rows_[i];
+    rows_.erase(at, n);
+    stale_ = true;
 }
 
 std::size_t RowMap::firstRow(std::size_t line) const {
+    sync();
     std::size_t sum = 0;
     for (std::size_t i = std::min(line, rows_.size()); i > 0; i -= i & (~i + 1)) sum += tree_[i];
     return sum;
@@ -70,6 +77,7 @@ std::size_t RowMap::firstRow(std::size_t line) const {
 
 std::pair<std::size_t, std::size_t> RowMap::lineAtRow(std::size_t row) const {
     if (total_ == 0) return {0, 0};
+    sync();
     if (row >= total_) {
         std::size_t last = rows_.size() - 1;
         while (last > 0 && rows_[last] == 0) --last;
@@ -293,8 +301,7 @@ bool TextEdit::Impl::syncKey() {
 
 void TextEdit::Impl::dropLayouts() {
     composeLine.reset();
-    layouts.clear();
-    layouts.resize(doc->lineCount());
+    layouts.reset(doc->lineCount());
     laidOut = 0;
 }
 
@@ -635,24 +642,31 @@ void TextEdit::Impl::adjustLayouts(const TextChange& c) {
             --laidOut;
         }
     };
+    // The per-line tables are gap buffers: the changes of one applyEdits, emitted from the last to
+    // the first, move each entry about twice in all.
     if (added > removed) {
-        const std::size_t n = added - removed, old = layouts.size();
+        const std::size_t n = added - removed;
         rows.insertLines(at + 1, n, 1);
-        estimated.insert(estimated.begin() + static_cast<std::ptrdiff_t>(std::min(at + 1, estimated.size())), n, 0);
-        layouts.resize(old + n);
-        std::rotate(layouts.begin() + static_cast<std::ptrdiff_t>(std::min(at + 1, old)),
-                    layouts.begin() + static_cast<std::ptrdiff_t>(old), layouts.end());
+        estimated.insert(at + 1, n, 0);
+        if (!lineBytes.empty()) lineBytes.insert(at + 1, n, 0);
+        layouts.insert(at + 1, n);
     } else if (removed > added) {
         const std::size_t n = removed - added;
         rows.eraseLines(at + 1, n);
         const std::size_t ef = std::min(at + 1, estimated.size()), et = std::min(at + 1 + n, estimated.size());
         for (std::size_t i = ef; i < et; ++i) estimatedCount -= estimated[i];
-        estimated.erase(estimated.begin() + static_cast<std::ptrdiff_t>(ef),
-                        estimated.begin() + static_cast<std::ptrdiff_t>(et));
+        estimated.erase(ef, et - ef);
+        if (!lineBytes.empty()) lineBytes.erase(at + 1, n);
         for (std::size_t i = at + 1; i < at + 1 + n; ++i) drop(i);
-        const std::size_t from = std::min(at + 1, layouts.size()), to = std::min(at + 1 + n, layouts.size());
-        layouts.erase(layouts.begin() + static_cast<std::ptrdiff_t>(from),
-                      layouts.begin() + static_cast<std::ptrdiff_t>(to));
+        layouts.erase(at + 1, n);
+    }
+    // The changed lines' lengths, for their estimates.
+    if (!lineBytes.empty()) {
+        for (std::size_t i = at; i <= at + added && i < lineBytes.size(); ++i) {
+            lineBytes[i] = static_cast<std::uint32_t>(
+                std::min<std::size_t>(doc->lineLength(i), std::numeric_limits<std::uint32_t>::max()));
+            ++stats.lineLengthsRead;
+        }
     }
     for (std::size_t i = at + 1; i <= at + added; ++i) drop(i);
     if (at < layouts.size() && layouts[at])
@@ -691,8 +705,24 @@ void TextEdit::Impl::shapeBytes(detail::Segment& g, std::string_view bytes) {
 
 float TextEdit::Impl::wrapWidth() const { return wrapOn && std::isfinite(keyWrap) ? keyWrap : kNoWrap; }
 
-std::uint32_t TextEdit::Impl::estimateRows(std::size_t line) const {
-    const std::size_t bytes = doc->lineLength(line);
+void TextEdit::Impl::readLineBytes() {
+    const std::size_t n = doc->lineCount();
+    std::vector<std::uint32_t> v(n);
+    for (std::size_t i = 0; i < n; ++i)
+        v[i] = static_cast<std::uint32_t>(
+            std::min<std::size_t>(doc->lineLength(i), std::numeric_limits<std::uint32_t>::max()));
+    stats.lineLengthsRead += n;
+    lineBytes.assign(std::move(v));
+}
+
+std::uint32_t TextEdit::Impl::estimateRows(std::size_t line) {
+    std::size_t bytes = 0;
+    if (line < lineBytes.size()) {
+        bytes = lineBytes[line];
+    } else {
+        bytes = doc->lineLength(line);
+        ++stats.lineLengthsRead;
+    }
     const double most = std::min<double>(static_cast<double>(bytes) + 1, std::numeric_limits<std::uint32_t>::max());
     if (!(keyWrap > 0)) return static_cast<std::uint32_t>(most);
     const double est =
@@ -702,6 +732,7 @@ std::uint32_t TextEdit::Impl::estimateRows(std::size_t line) const {
 
 void TextEdit::Impl::estimateAll() {
     const std::size_t n = doc->lineCount();
+    if (lineBytes.size() != n) readLineBytes();
     std::vector<std::uint32_t> v(n);
     estimated.assign(n, 1);
     estimatedCount = n;
@@ -726,6 +757,7 @@ void TextEdit::Impl::unwrapAll() {
     rows.assign(std::move(v));
     estimated.assign(n, 0);
     estimatedCount = 0;
+    lineBytes.clear();
     cancelRefine();
     rowsChanged = true;
 }
@@ -1089,6 +1121,7 @@ std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
 // ---- measure, arrange, place --------------------------------------------------------------------
 
 void TextEdit::Impl::prepareArrange(Rect r) {
+    flushSels();
     ScopedFlag inArrange(arranging, true);  // before syncKey: a key change here is arranged now
     syncKey();
     if (layouts.size() != doc->lineCount()) dropLayouts();
@@ -1137,6 +1170,7 @@ void TextEdit::Impl::prepareArrange(Rect r) {
 }
 
 void TextEdit::Impl::paint(Painter& p) {
+    flushSels();
     Context* ctx = self.context();
     const Rect box = textBox();
     if (!ctx || !(box.w > 0) || !(box.h > 0) || layouts.empty()) return;
@@ -1421,6 +1455,7 @@ std::optional<Rect> TextEdit::rectAt(TextPosition p) const { return impl_->rectA
 
 std::optional<TextInputArea> TextEdit::textInputArea() const {
     Impl& d = *impl_;
+    d.flushSels();
     d.syncKey();
     if (d.layouts.size() != d.doc->lineCount()) d.dropLayouts();
     if (d.layouts.empty()) return std::nullopt;
