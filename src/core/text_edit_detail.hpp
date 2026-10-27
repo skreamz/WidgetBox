@@ -652,6 +652,78 @@ struct TextEdit::Impl {
     std::pair<std::size_t, std::size_t> columnsInView(std::size_t line, const detail::LineLayout& L,
                                                      std::uint32_t sub);
 
+    // ---- gutters (text_edit_gutter.cpp) ----
+    struct GutterEntry {
+        std::size_t line = 0;
+        GutterMarker marker;
+    };
+    // A marker column: its markers sorted by line, one per line.
+    struct Gutter {
+        std::string id;
+        float width = 0;
+        int order = 0;
+        std::vector<GutterEntry> markers;
+    };
+    std::vector<Gutter> gutters;  // in the order added
+    bool lineNumbers = false;
+    // One column of the gutter as laid out: a marker column (`gutter` its index in gutters) or the
+    // line numbers (gutter npos), x from the gutter's left.
+    struct GutterColumn {
+        static constexpr std::size_t kLineNumbers = static_cast<std::size_t>(-1);
+        std::size_t gutter = kLineNumbers;
+        float x = 0, width = 0;
+    };
+    // The columns left to right (rebuilt on use: few).
+    std::vector<GutterColumn> gutterColumns() const;
+    // The advance of "0" in the TextEdit's font, cached for what it was measured with.
+    mutable float digitAdvance = -1;
+    mutable const FontProvider* digitProvider = nullptr;
+    mutable std::uint64_t digitFonts = 0;
+    mutable std::string digitFamily;
+    mutable float digitSize = 0, digitScale = 0;
+    float digitWidth() const;
+    // The line numbers' column width (0 while they are off).
+    float lineNumbersWidth() const;
+    float gutterWidth() const;
+    // The gutter's strip: from the left padding, gutterWidth() wide, as high as the text box.
+    Rect gutterBox() const;
+    // Each marker class's foreground, for the theme object and generation it was resolved against.
+    std::unordered_map<std::string, Color> markerLooks;
+    const Theme* markerTheme = nullptr;
+    std::uint64_t markerGeneration = 0;
+    Color markerColor(const std::string& cls);
+    Gutter* findGutter(std::string_view id);
+    const Gutter* findGutter(std::string_view id) const;
+    bool anyMarkers() const;
+    // Moves every column's markers through one document change.
+    void mapMarkers(const TextChange& c);
+    // Drops every marker (the document's reset, setDocument).
+    void clearAllMarkers();
+    // The gutter column and the line under a window point on a row (nullopt off the gutter or
+    // below the last row). Needs the layouts sized.
+    struct GutterHit {
+        std::size_t column = 0;  // index into gutterColumns()
+        std::size_t line = 0;
+        Rect cell;               // the column's cell on the line's first row
+    };
+    std::optional<GutterHit> gutterAt(Vec2 windowPoint) const;
+    // The id gutterPressed reports for a column.
+    std::string columnId(const GutterColumn& c) const;
+    // A press in the gutter waiting for gutterPressed at the end of the event.
+    struct GutterPress {
+        std::string id;
+        std::size_t line = 0;
+        PointerEvent event;
+    };
+    std::optional<GutterPress> gutterPress;
+    bool overGutter = false;  // the mouse hovers the gutter (Arrow cursor)
+    // A mouse or pen press at a gutter hit: the line numbers select (button 0), every column
+    // queues gutterPressed.
+    void pressGutter(const GutterHit& hit, const PointerEvent& p);
+    // Paints the gutter's rows [first, last) (backgrounds, line numbers, markers).
+    void paintGutter(Painter& p, std::size_t first, std::size_t last);
+    std::optional<TooltipSpot> gutterTooltipAt(Vec2 windowPoint) const;
+
     // ---- find and replace (text_find_bar.cpp) ----
     struct Find {
         TextFindBar* bar = nullptr;
@@ -761,6 +833,7 @@ struct TextEdit::Impl {
     void dropLayouts();
     float scale() const;
     float lineHeight() const;
+    // The style's padding, its left grown by the gutter's width.
     Insets padding() const;
     // bounds() inset by the padding.
     Rect textBox() const;

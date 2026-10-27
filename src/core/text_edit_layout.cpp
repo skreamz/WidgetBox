@@ -345,7 +345,11 @@ float TextEdit::Impl::lineHeight() const {
     return lh > 0 && std::isfinite(lh) ? lh : size * 1.2f;
 }
 
-Insets TextEdit::Impl::padding() const { return self.style().padding; }
+Insets TextEdit::Impl::padding() const {
+    Insets pad = self.style().padding;
+    pad.left += gutterWidth();  // the gutter sits between the left padding and the text
+    return pad;
+}
 
 Rect TextEdit::Impl::textBox() const {
     const Rect b = self.bounds().inset(padding());
@@ -1587,6 +1591,7 @@ void TextEdit::Impl::paint(Painter& p) {
         }
     }
     p.popClip();
+    paintGutter(p, first, last);
     trimCache();
 }
 

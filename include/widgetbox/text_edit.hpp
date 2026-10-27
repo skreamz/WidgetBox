@@ -57,12 +57,14 @@ enum class WrapMode { Off, Viewport };
 // "Decorations": those that may meet the change's lines, plus every later one when the change
 // adds or removes lines), and decorationsPainted each decoration whose rects were made for a
 // row in view (decorations wholly outside the row's columns in view are skipped uncounted).
+// markersMapped counts each gutter marker a document change visits (see "Gutters": those on the
+// change's lines, plus every later one when the change adds or removes lines).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
                   searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
                   lineEntriesMoved = 0, spansMapped = 0, decorationsMapped = 0,
-                  decorationsPainted = 0;
+                  decorationsPainted = 0, markersMapped = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -132,9 +134,11 @@ private:
 // A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a
 // ScrollArea with no child per line: only the rows in the viewport are laid out and painted.
 //
-// Layout: the text box is bounds() inset by the style's padding; the padding is part of the
+// Layout: the text box is bounds() inset by the style's padding, and by the gutter's width (see
+// "Gutters") after the left padding; the padding is part of the
 // scrolled content, so at the largest offset the last row sits entirely above the bottom
-// padding. measure() is {kMinContentWidth, rows * lineHeight()} plus the padding, where rows is
+// padding. measure() is {kMinContentWidth, rows * lineHeight()} plus the padding and the
+// gutter's width, where rows is
 // the row count clamped to setHeightInLines(minLines, maxLines) (default 3, 3; maxLines 0 is
 // unbounded), and the height clamped to the available height. While wrapping is off the content
 // is as wide as the widest line laid out so far plus kCaretWidth (it grows as lines are seen;
@@ -351,6 +355,34 @@ private:
 // decoration tooltip pending or shown hides when setDecorations, a document change or reset may
 // have changed it (Widget::tooltipSpotsChanged); the next pointer move asks again.
 //
+// Gutters: a strip between the left padding and the text box, gutterWidth() wide, scrolled
+// vertically with the text and never horizontally (the text scrolls under the text box's clip,
+// never over the gutter). Its columns, left to right by order (ties: in the order added, the
+// built-in columns counted as added first): the host's marker columns (addGutter, default order
+// -100), the line numbers (order 0, while setLineNumbers(true)), then the folding column (order
+// 100). Its background is the "gutter" part's. The line numbers' column is as wide as the digits
+// of the line count (at least 2) times the advance of "0" in the TextEdit's font, plus the
+// "gutter" part's left and right padding; each line's number (1-based) is drawn on its first row
+// only (a wrapped line's continuation rows have none), right-aligned before the right padding, in
+// the "line-number" part's foreground, or the "line-number-current" part's for a line holding a
+// selection's caret. A marker (setGutterMarker; one per line and column) is drawn centred in its
+// line's first row's cell (the column's width by the line height): its icon at the icon's size
+// (scaled down to fit the cell; tinted with theme().resolve("GutterMarker", cls, 0).foreground
+// when monochrome), else its text in that foreground, else a filled circle 0.6 of the smaller of
+// the column's width and the line height across, in that foreground. A marker's non-empty tooltip
+// answers tooltipAt over its cell. Mapping (before the document's changed is emitted): markers on
+// a change's removed lines are dropped, except that the change's first line keeps its own;
+// inserted lines have none; later markers move with their lines. A change keeping the line count
+// visits only its own lines' markers; one adding or removing lines also every later marker
+// (O(markers after it)). The document's reset (setText) and setDocument drop every marker; the
+// columns and setLineNumbers are kept. Pointer: a mouse or pen press (any button) in a column on
+// a row, or a touch tap there (on lift, without moving the caret), emits gutterPressed with the
+// column's id ("line-numbers" for the line numbers) and the row's line, after selectionChanged; a
+// primary-button press on the line numbers first selects that line with its line break (Shift
+// extends from the primary selection's anchor by whole lines, and a drag extends by lines, as
+// after a triple click). Presses in the other columns leave the selections alone; a press below
+// the last row does nothing. The cursor over the gutter is Arrow.
+//
 // Lazy producers: visibleLines() is the half-open range of lines with a laid-out row in view, and
 // visibleLinesChanged reports it from afterLayout() whenever it changes (and once after the
 // document's reset or setDocument, even when equal), so a highlighter lexes what is shown first.
@@ -506,6 +538,27 @@ public:
     // The lines [first, last) with a laid-out row in view; {0, 0} before the first layout.
     std::pair<std::size_t, std::size_t> visibleLines() const;
 
+    // ---- gutters (see "Gutters" above) ----
+    // Shows or hides the line numbers' column (default false). Emits nothing.
+    TextEdit& setLineNumbers(bool on);
+    bool lineNumbers() const;
+    // Adds a marker column `width` layout units wide (a width that is not a finite positive number
+    // is 0) at `order`. Throws std::invalid_argument for an id already added, "line-numbers" or
+    // "folding". Emits nothing.
+    TextEdit& addGutter(std::string id, float width, int order = -100);
+    // Removes a marker column and its markers; returns whether there was one.
+    bool removeGutter(std::string_view id);
+    // Sets (or, with nullopt, removes) a line's marker in a column, replacing the one there. An
+    // unknown column or a line past the document does nothing. Emits nothing.
+    TextEdit& setGutterMarker(std::string_view gutter, std::size_t line, std::optional<GutterMarker> marker);
+    // Removes every marker of a column (an unknown one: nothing).
+    TextEdit& clearGutterMarkers(std::string_view gutter);
+    // A line's marker in a column as stored and mapped (null for none or an unknown column). Valid
+    // until the column's markers or the document change.
+    const GutterMarker* gutterMarker(std::string_view gutter, std::size_t line) const;
+    // The gutter's width in layout units (0 without columns).
+    float gutterWidth() const;
+
     // ---- decorations (see "Decorations" above) ----
     // Creates the layer `name`, or finds it and sets its priority. Higher priorities paint later
     // (over lower ones) and come first in decorationsAt (ties: the later-created layer). Ids are
@@ -521,7 +574,8 @@ public:
     // order): those with start <= p < end, and the empty ones at p. Valid until a layer or the
     // document changes.
     std::vector<const TextDecoration*> decorationsAt(TextPosition p) const;
-    // Over a decorated cluster: its decorations' tooltips (see "Decorations").
+    // Over a gutter marker's cell: its tooltip (see "Gutters"); over a decorated cluster: its
+    // decorations' tooltips (see "Decorations").
     std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const override;
 
     // The nearest caret stop of the nearest row to a window point (clamped into the text box).
@@ -555,6 +609,11 @@ public:
         visibleLinesChanged.connect(std::move(fn));
         return *this;
     }
+    // Connects fn to gutterPressed.
+    TextEdit& onGutterPressed(std::function<void(std::string_view, std::size_t, const PointerEvent&)> fn) {
+        gutterPressed.connect(std::move(fn));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -578,9 +637,14 @@ public:
     Signal<> edited;
     // From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.
     Signal<std::size_t, std::size_t> visibleLinesChanged;
+    // From the pointer handler, after a press in a gutter column (see "Gutters"): the column's id
+    // ("line-numbers" for the line numbers), the line and the press (or, for a touch tap, the
+    // lift).
+    Signal<std::string_view, std::size_t, const PointerEvent&> gutterPressed;
 
 protected:
-    // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current"}.
+    // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current", "gutter",
+    // "line-number", "line-number-current", "fold-marker", "fold"}.
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;

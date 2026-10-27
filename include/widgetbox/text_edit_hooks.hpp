@@ -1,12 +1,13 @@
 #pragma once
-// The data hosts push into a TextEdit through its extension hooks (styled ranges and decorations
-// so far).
+// The data hosts push into a TextEdit through its extension hooks (styled ranges, decorations and
+// gutter markers so far).
 
 #include <cstdint>
 #include <optional>
 #include <string>
 
 #include "widgetbox/color.hpp"
+#include "widgetbox/command.hpp"
 #include "widgetbox/text_document.hpp"
 
 namespace wb {
@@ -48,5 +49,18 @@ struct TextDecoration {
 
 // A decoration layer (TextEdit::decorationLayer).
 using DecorationLayerId = std::uint16_t;
+
+// A mark in one line's cell of a gutter column (TextEdit::setGutterMarker), themed by the rule
+// for the virtual type "GutterMarker" with `cls` as its tag (GutterMarker.error). Drawn centred
+// in the cell: the icon (a monochrome one tinted with the class's foreground), else the text in
+// that foreground, else a filled circle. A non-empty tooltip answers TextEdit::tooltipAt over
+// the cell.
+struct GutterMarker {
+    std::string cls;
+    std::optional<Icon> icon{};
+    std::string text;
+    std::string tooltip;
+    friend bool operator==(const GutterMarker&, const GutterMarker&) = default;
+};
 
 }  // namespace wb

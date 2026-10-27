@@ -16,8 +16,9 @@ namespace wb {
 
 namespace {
 
-constexpr std::array<std::string_view, 6> kParts{"thumb", "selection", "placeholder", "current-line",
-                                                 "find-match", "find-current"};
+constexpr std::array<std::string_view, 11> kParts{
+    "thumb",  "selection",   "placeholder",         "current-line", "find-match", "find-current",
+    "gutter", "line-number", "line-number-current", "fold-marker",  "fold"};
 
 // Where a position lands after a change: unchanged before it, moved with the text after it, the
 // change's start inside a removed range. At the exact insertion point of a pure insertion it
@@ -170,8 +171,9 @@ void TextEdit::Impl::resetView() {
     maxWidth = 0;
     findRestart();  // every line is searched again
     clearAllSpans();
-    if (anyDecorations()) self.tooltipSpotsChanged();
+    if (anyDecorations() || anyMarkers()) self.tooltipSpotsChanged();
     clearAllDecorations();
+    clearAllMarkers();
     visibleForce = true;  // visibleLinesChanged after the next layout, even when equal
     self.invalidateLayout();
     self.invalidatePaint();
@@ -217,6 +219,10 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
     if (anyDecorations()) {
         mapDecorations(c);
         self.tooltipSpotsChanged();  // a decoration tooltip shown may have moved away
+    }
+    if (anyMarkers()) {
+        mapMarkers(c);
+        self.tooltipSpotsChanged();  // a marker tooltip shown may have moved away
     }
     findAdjust(c);
     self.invalidateLayout();
@@ -537,7 +543,7 @@ void TextEdit::userScrolled() { impl_->reveal.reset(); }
 std::span<const std::string_view> TextEdit::styleParts() const { return kParts; }
 
 PlatformBackend::Cursor TextEdit::cursor() const {
-    return impl_->overBar ? PlatformBackend::Cursor::Arrow : PlatformBackend::Cursor::IBeam;
+    return impl_->overBar || impl_->overGutter ? PlatformBackend::Cursor::Arrow : PlatformBackend::Cursor::IBeam;
 }
 
 // ---- selections -------------------------------------------------------------------------------
@@ -1558,11 +1564,15 @@ bool TextEdit::handleEvent(const Event& e) {
     else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
     // Gamepad input is not consumed.
     const bool wasEdited = std::exchange(d.editedPending, false);
+    std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
+    const std::weak_ptr<int> token = d.alive;
     if (d.sels != before) {
         d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
         selectionChanged.emit();
     }
     if (wasEdited) edited.emit();
+    // A gutter press, last (its handler may remove this editor).
+    if (press && !token.expired()) gutterPressed.emit(press->id, press->line, press->event);
     return consumed;
 }
 
@@ -1710,6 +1720,13 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     const bool sameTap = tapPending && tapType == p.type && tapId == p.pointerId;
     switch (p.action) {
     case PointerAction::Down: {
+        // A mouse or pen press in the gutter (not on a scrollbar over it) belongs to the gutter:
+        // it never places the caret (the line numbers select their line).
+        if (!touch && !self.ScrollArea::claimsPointerAt(p.pos, p.type) && gutterBox().contains(p.pos)) {
+            syncKey();
+            if (const std::optional<GutterHit> hit = gutterAt(p.pos)) pressGutter(*hit, p);
+            return true;
+        }
         // A press in the text drops the composition first (not one on the scrollbars).
         if (touch || (p.button == 0 && !self.ScrollArea::claimsPointerAt(p.pos, p.type))) abandonComposition();
         if (touch) {
@@ -1791,8 +1808,10 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         if (!touch && !self.captureWithin(p)) {
             // Hover: the cursor is an IBeam over the text, an arrow over the scrollbars.
             const bool bar = self.ScrollArea::claimsPointerAt(p.pos, p.type);
-            if (bar != overBar) {
+            const bool gutter = !bar && gutterBox().contains(p.pos);
+            if (bar != overBar || gutter != overGutter) {
                 overBar = bar;
+                overGutter = gutter;
                 self.refreshCursor();
             }
         }
@@ -1808,8 +1827,14 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         if (sameTap) {
             tapPending = false;
             if (!tapPanned && self.holdsCapture(p) && self.visibleBounds().contains(p.pos)) {
-                const TextPosition at = positionAt(p.pos);
-                setAll({{at, at}}, 0);
+                // A tap in the gutter reaches the host without moving the caret.
+                if (gutterBox().contains(p.pos)) {
+                    if (const std::optional<GutterHit> hit = gutterAt(p.pos))
+                        gutterPress = GutterPress{columnId(gutterColumns()[hit->column]), hit->line, p};
+                } else {
+                    const TextPosition at = positionAt(p.pos);
+                    setAll({{at, at}}, 0);
+                }
             }
         }
         return self.ScrollArea::handleEvent(e);

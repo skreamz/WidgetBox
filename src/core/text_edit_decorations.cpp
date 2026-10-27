@@ -322,8 +322,11 @@ std::vector<const TextDecoration*> TextEdit::decorationsAt(TextPosition p) const
 
 std::optional<TooltipSpot> TextEdit::tooltipAt(Vec2 w) const {
     Impl& d = *impl_;
-    if (!d.anyDecorations()) return std::nullopt;
+    if (!d.anyDecorations() && !d.anyMarkers()) return std::nullopt;
     d.syncKey();
+    // Over the gutter: a marker's tooltip, or none.
+    if (d.gutterBox().contains(w)) return d.gutterTooltipAt(w);
+    if (!d.anyDecorations()) return std::nullopt;
     if (d.layouts.empty() || d.layouts.size() != d.doc->lineCount() || d.rows.totalRows() == 0) return std::nullopt;
     const Rect box = d.textBox();
     if (!box.contains(w)) return std::nullopt;
