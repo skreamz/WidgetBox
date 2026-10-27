@@ -33,7 +33,8 @@ namespace wb::detail {
 // few elements before it instead and leaves the freed slots as a dead head (reused when the gap
 // grows), so a capped log (an append at the end plus an erase of the oldest lines) moves only
 // what it erases and appends. Every element moved, or copied when the gap grows, is counted into
-// the counter (when set).
+// the counter (when set). No element is ever assigned to itself (an empty gap is not moved), so
+// elements that own memory (std::vector, std::string) are safe.
 template <class T>
 class GapVector {
 public:
@@ -68,7 +69,8 @@ public:
         gapAt_ += n;
         gapLen_ -= n;
     }
-    void insert(std::size_t at, std::size_t n, const T& v) {
+    // `v` by value: it may be one of this vector's elements, which inserting can move.
+    void insert(std::size_t at, std::size_t n, T v) {
         insert(at, n);
         for (std::size_t i = 0; i < n; ++i) (*this)[std::min(at, size() - n) + i] = v;
     }
@@ -101,6 +103,12 @@ private:
     }
     // Puts the gap's start at logical index at.
     void moveGap(std::size_t at) {
+        // Without a gap there is nothing to move (moving would assign elements to themselves,
+        // which empties a std::vector or std::string).
+        if (gapLen_ == 0) {
+            gapAt_ = at;
+            return;
+        }
         const auto b = data_.begin() + static_cast<std::ptrdiff_t>(head_);
         if (at < gapAt_) {
             std::move_backward(b + static_cast<std::ptrdiff_t>(at), b + static_cast<std::ptrdiff_t>(gapAt_),
@@ -571,10 +579,12 @@ struct TextEdit::Impl {
     void ensureLooks();
     std::uint16_t internFamily(const std::string& family);
     // The looks of line's spans across the layers, merged by precedence: runs that set at least
-    // one field, sorted and disjoint. `familyOnly` resolves only the families.
-    void resolveSpans(std::size_t line, std::vector<detail::StyleRun>& out, bool familyOnly);
+    // one field, sorted and disjoint. `familyOnly` resolves only the families. Reads the looks as
+    // last resolved (syncKey and the span calls refresh them), so painting and laying out change
+    // nothing here.
+    void resolveSpans(std::size_t line, std::vector<detail::StyleRun>& out, bool familyOnly) const;
     // The line's family runs (empty while no class sets a family).
-    std::vector<detail::FamilyRun> lineFamilies(std::size_t line);
+    std::vector<detail::FamilyRun> lineFamilies(std::size_t line) const;
     // Lays a line out again at its next use (its spans' families changed).
     void relayoutLine(std::size_t line);
     // Moves every layer's spans through one document change.

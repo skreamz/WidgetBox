@@ -4,11 +4,13 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "test_support.hpp"
+#include "text_edit_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/text_document.hpp"
@@ -303,8 +305,10 @@ TEST_CASE("spans are clamped, sorted and resolved by layer priority") {
     const auto within = glyphColors(f.paint());
     CHECK(std::vector<std::uint32_t>(within.begin(), within.begin() + 5) ==
           std::vector<std::uint32_t>{r, bl, r, r, r});
-    // clearSpans takes a line range.
+    // clearSpans takes a half-open line range, as visibleLines() reports.
     f.te.clearSpans(a, 1, 1);
+    CHECK(f.te.lineSpans(a, 1).size() == 1);
+    f.te.clearSpans(a, 1, 2);
     CHECK(f.te.lineSpans(a, 1).empty());
     CHECK(f.te.lineSpans(a, 0).size() == 2);
 }
@@ -436,4 +440,193 @@ TEST_CASE("a host changed handler connected before the view sees spans already m
     f.te.setLineSpans(layer, 0, spans);
     doc->replace({{0, 0}, {0, 0}}, "xx");
     CHECK(sameSpans(inHandler, {{6, 9, kw}}));
+}
+
+TEST_CASE("GapVector of strings matches a plain vector through inserts, erases and an empty gap") {
+    std::mt19937 rng(7);
+    for (int round = 0; round < 50; ++round) {
+        wb::detail::GapVector<std::string> g;
+        std::vector<std::string> v;
+        const std::size_t n0 = rng() % 40;
+        g.reset(n0);  // no gap at all
+        v.assign(n0, std::string{});
+        int next = 0;
+        auto label = [&] { return "item-" + std::to_string(next++) + std::string(20, 'x'); };  // past SSO
+        for (std::size_t i = 0; i < n0; ++i) g[i] = v[i] = label();
+        for (int step = 0; step < 200; ++step) {
+            const auto op = rng() % 4;
+            if (op == 0) {
+                const std::size_t at = v.empty() ? 0 : rng() % (v.size() + 1), n = rng() % 4;
+                g.insert(at, n);
+                v.insert(v.begin() + static_cast<std::ptrdiff_t>(at), n, std::string{});
+                for (std::size_t i = at; i < at + n; ++i) g[i] = v[i] = label();
+            } else if (op == 1 && !v.empty()) {
+                const std::size_t at = rng() % v.size(), n = 1 + rng() % std::min<std::size_t>(5, v.size() - at);
+                g.erase(at, n);
+                v.erase(v.begin() + static_cast<std::ptrdiff_t>(at), v.begin() + static_cast<std::ptrdiff_t>(at + n));
+            } else if (op == 2) {
+                // Fill the gap exactly, so the next erase moves an empty gap.
+                const std::size_t at = rng() % (v.size() + 1);
+                g.insert(at, 1);
+                v.insert(v.begin() + static_cast<std::ptrdiff_t>(at), std::string{});
+                g[at] = v[at] = label();
+            } else if (!v.empty()) {
+                const std::size_t i = rng() % v.size();
+                g[i] = v[i] = label();
+            }
+            REQUIRE(g.size() == v.size());
+            for (std::size_t i = 0; i < v.size(); ++i) REQUIRE(g[i] == v[i]);
+        }
+        // A fresh table (no gap) erased and inserted in the middle.
+        g.reset(10);
+        v.assign(10, std::string{});
+        for (std::size_t i = 0; i < 10; ++i) g[i] = v[i] = label();
+        g.erase(6, 1);
+        v.erase(v.begin() + 6);
+        for (std::size_t i = 0; i < v.size(); ++i) REQUIRE(g[i] == v[i]);
+    }
+}
+
+TEST_CASE("a line join keeps the spans of the lines before it") {
+    std::string text;
+    for (int i = 0; i < 2000; ++i) text += "word " + std::to_string(i) + "\n";
+    Fixture f(text);
+    const auto kw = f.te.spanClass("keyword");
+    const auto layer = f.te.spanLayer("syntax");
+    const TextSpan spans[] = {{0, 4, kw}};
+    for (std::size_t line = 0; line < 2000; ++line) f.te.setLineSpans(layer, line, spans);
+    // Backspace at the start of line 1000 joins it to line 999.
+    f.te.document().replace({{999, 8}, {1000, 0}}, "");
+    for (std::size_t line : {std::size_t{0}, std::size_t{500}, std::size_t{998}, std::size_t{1000}, std::size_t{1998}})
+        CHECK(sameSpans(spansOf(f.te, layer, line), {{0, 4, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 999), {{0, 4, kw}, {8, 12, kw}}));
+    // And a split in the middle of a fresh table.
+    f.te.document().replace({{10, 2}, {10, 2}}, "\n");
+    CHECK(sameSpans(spansOf(f.te, layer, 9), {{0, 4, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 10), {{0, 2, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 11), {{0, 2, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 12), {{0, 4, kw}}));
+}
+
+TEST_CASE("undo and redo map spans like the edits they replay") {
+    Fixture f("abcdef");
+    const auto kw = f.te.spanClass("keyword");
+    const auto layer = f.te.spanLayer("syntax");
+    const TextSpan spans[] = {{0, 3, kw}};
+    f.te.setLineSpans(layer, 0, spans);
+    f.te.focus();
+    f.te.setSelection({{0, 1}, {0, 1}});
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"XY"});
+    f.ctx.update(0);
+    REQUIRE(f.te.text() == "aXYbcdef");
+    CHECK(sameSpans(spansOf(f.te, layer, 0), {{0, 5, kw}}));
+    f.te.undo();
+    CHECK(f.te.text() == "abcdef");
+    CHECK(sameSpans(spansOf(f.te, layer, 0), {{0, 3, kw}}));
+    f.te.redo();
+    CHECK(sameSpans(spansOf(f.te, layer, 0), {{0, 5, kw}}));
+    // Undoing a deletion brings the text back outside the span (the host re-pushes).
+    f.te.document().replace({{0, 0}, {0, 2}}, "");
+    CHECK(sameSpans(spansOf(f.te, layer, 0), {{0, 3, kw}}));
+    f.te.undo();
+    CHECK(sameSpans(spansOf(f.te, layer, 0), {{2, 5, kw}}));
+}
+
+TEST_CASE("typing at several carets maps every caret line's spans") {
+    Fixture f("abc\nabc\nabc");
+    const auto kw = f.te.spanClass("keyword");
+    const auto layer = f.te.spanLayer("syntax");
+    const TextSpan spans[] = {{0, 3, kw}};
+    for (std::size_t line = 0; line < 3; ++line) f.te.setLineSpans(layer, line, spans);
+    f.te.focus();
+    f.te.setSelections({{{0, 1}, {0, 1}}, {{1, 0}, {1, 0}}, {{2, 3}, {2, 3}}}, 0);
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"Z"});
+    f.ctx.update(0);
+    REQUIRE(f.te.text() == "aZbc\nZabc\nabcZ");
+    CHECK(sameSpans(spansOf(f.te, layer, 0), {{0, 4, kw}}));  // inside: grows
+    CHECK(sameSpans(spansOf(f.te, layer, 1), {{1, 4, kw}}));  // at its start: moves
+    CHECK(sameSpans(spansOf(f.te, layer, 2), {{0, 3, kw}}));  // at its end: unchanged
+    // Enter at every caret: each line's span is cut onto its new line.
+    f.te.setSelections({{{0, 2}, {0, 2}}, {{1, 2}, {1, 2}}}, 0);
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Enter, true, false, {}});
+    f.ctx.update(0);
+    REQUIRE(f.te.text() == "aZ\nbc\nZa\nbc\nabcZ");
+    CHECK(sameSpans(spansOf(f.te, layer, 0), {{0, 2, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 1), {{0, 2, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 2), {{1, 2, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 3), {{0, 2, kw}}));
+    CHECK(sameSpans(spansOf(f.te, layer, 4), {{0, 3, kw}}));
+}
+
+TEST_CASE("a chunk of the same bytes in another family is measured again") {
+    std::vector<std::string> stops;
+    Fixture f("abcd\nabcd");
+    auto font = std::make_unique<FamilyFont>();
+    font->stops = &stops;
+    f.ctx.setFontProvider(std::move(font));
+    f.ctx.update(0);
+    f.paint();
+    const auto layer = f.te.spanLayer("syntax");
+    const TextSpan spans[] = {{0, 4, f.te.spanClass("bold")}};
+    f.te.setLineSpans(layer, 0, spans);
+    f.te.resetStats();
+    stops.clear();
+    f.ctx.update(0);
+    f.paint();
+    CHECK(f.te.stats().chunksMeasured == 1);
+    CHECK(stops == std::vector<std::string>{"Bold"});
+    // The same bytes in the same family elsewhere are reused: moving the line's family span to
+    // line 1 measures line 1 in Bold and line 0 back in the TextEdit's own family.
+    f.te.clearSpans(layer);
+    f.te.setLineSpans(layer, 1, spans);
+    f.te.resetStats();
+    stops.clear();
+    f.ctx.update(0);
+    f.paint();
+    CHECK(f.te.stats().chunksMeasured == 2);
+    CHECK(std::count(stops.begin(), stops.end(), "Bold") == 1);
+}
+
+TEST_CASE("wrapping with mixed families keeps carets on the measured stops") {
+    std::vector<std::string> stops;
+    std::string text;
+    for (int i = 0; i < 40; ++i) text += "word" + std::to_string(i) + " ";
+    Fixture f(text);
+    auto font = std::make_unique<FamilyFont>();
+    font->stops = &stops;
+    f.ctx.setFontProvider(std::move(font));
+    f.te.setWrapMode(wb::WrapMode::Viewport);
+    f.ctx.update(0);
+    const auto layer = f.te.spanLayer("syntax");
+    const auto bold = f.te.spanClass("bold"), kw = f.te.spanClass("keyword");
+    // Family spans across row breaks, with a colour span over one of them.
+    const TextSpan spans[] = {{10, 90, bold}, {60, 70, kw}, {150, 220, bold}};
+    f.te.setLineSpans(layer, 0, spans);
+    stops.clear();
+    f.ctx.update(0);
+    f.paint();
+    CHECK(std::count(stops.begin(), stops.end(), "Bold") >= 2);
+    const std::size_t len = text.size();
+    std::size_t rowsSeen = 0;
+    for (std::size_t c = 0; c <= len; ++c) {
+        const auto r = f.te.rectAt({0, c});
+        REQUIRE(r);
+        rowsSeen = std::max(rowsSeen, static_cast<std::size_t>((r->y - 6) / kLine + 0.5f));
+        const auto back = f.te.positionAt({r->x + 0.01f, r->y + kLine / 2});
+        // At a row break the point lands on the earlier row's end or the column itself.
+        CHECK((back.column == c || f.te.rectAt({0, back.column})->y != r->y || back.column + 1 == c));
+    }
+    CHECK(rowsSeen >= 2);
+    // An edit inside the wrapped line keeps them agreeing.
+    f.te.document().replace({{0, 12}, {0, 12}}, "inserted ");
+    f.ctx.update(0);
+    f.paint();
+    for (std::size_t c = 0; c <= f.te.document().lineLength(0); c += 7) {
+        const auto r = f.te.rectAt({0, c});
+        REQUIRE(r);
+        CHECK(f.te.positionAt({r->x + 0.01f, r->y + kLine / 2}).column == c);
+    }
 }

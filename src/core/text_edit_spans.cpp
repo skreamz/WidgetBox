@@ -64,9 +64,8 @@ void TextEdit::Impl::ensureLooks() {
     }
 }
 
-void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, bool familyOnly) {
+void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, bool familyOnly) const {
     out.clear();
-    ensureLooks();
     struct Ref {
         const TextSpan* span;
         const SpanLook* look;
@@ -121,9 +120,8 @@ void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, 
     }
 }
 
-std::vector<FamilyRun> TextEdit::Impl::lineFamilies(std::size_t line) {
+std::vector<FamilyRun> TextEdit::Impl::lineFamilies(std::size_t line) const {
     std::vector<FamilyRun> out;
-    ensureLooks();
     if (!anyFamily) return out;
     std::vector<StyleRun> runs;
     resolveSpans(line, runs, true);
@@ -291,9 +289,9 @@ TextEdit& TextEdit::clearSpans(SpanLayerId layerId, std::size_t firstLine, std::
     if (layerId >= d.spanLayers.size()) return *this;
     Impl::SpanLayer& layer = d.spanLayers[layerId];
     if (layer.lines.empty()) return *this;
-    lastLine = std::min(lastLine, layer.lines.size() - 1);
+    lastLine = std::min(lastLine, layer.lines.size());
     d.ensureLooks();
-    for (std::size_t line = firstLine; line <= lastLine; ++line) {
+    for (std::size_t line = firstLine; line < lastLine; ++line) {
         if (layer.lines[line].empty()) continue;
         std::vector<FamilyRun> before;
         if (d.anyFamily) before = d.lineFamilies(line);

@@ -158,7 +158,9 @@ struct Piece {
     bool tab;
 };
 
-// Cuts s[from, end) into chunks (detail::chunkEnd), also at every edge of a family run.
+// Cuts s[from, end) into chunks (detail::chunkEnd), also at every edge of a family run, moved
+// forward to the end of a cluster it falls inside (a cluster keeps the family it starts in, so
+// a caret never stops inside it).
 void chunkLine(std::string_view s, std::size_t from, std::span<const detail::FamilyRun> fams,
                std::vector<Piece>& out) {
     // The first family run ending after pos (fams is sorted and disjoint).
@@ -167,8 +169,14 @@ void chunkLine(std::string_view s, std::size_t from, std::span<const detail::Fam
         while (fi < fams.size() && fams[fi].end <= pos) ++fi;
         std::size_t end = detail::chunkEnd(s, pos, TextEdit::kChunkBytes);
         if (fi < fams.size()) {
-            const std::size_t edge = fams[fi].begin > pos ? fams[fi].begin : fams[fi].end;
-            end = std::min(end, std::max(edge, pos + 1));
+            std::size_t edge = std::max<std::size_t>(fams[fi].begin > pos ? fams[fi].begin : fams[fi].end, pos + 1);
+            // Reads no further than the code point at the chunk's own end (fillLayout's reuse
+            // margin, kChunkBytes + 4).
+            auto inside = [&](std::size_t i) {
+                return (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80 || !detail::clusterBoundary(s, i);
+            };
+            while (edge < end && inside(edge)) ++edge;
+            end = std::min(end, edge);
         }
         out.push_back({pos, end, s[pos] == '\t'});
         pos = end;

@@ -75,16 +75,15 @@ std::size_t prevBoundary(std::string_view s, std::size_t i) {
     return i;
 }
 
-// Whether a chunk may end at byte i (a code-point boundary inside s): the code point there does
-// not extend the cluster before it, and the one before it is not a ZWJ.
+}  // namespace
+
 bool clusterBoundary(std::string_view s, std::size_t i) {
+    if (i == 0 || i >= s.size()) return true;
     std::size_t at = i;
     if (isClusterExtender(decodeUtf8(s, at))) return false;
     at = prevBoundary(s, i);
     return decodeUtf8(s, at) != 0x200D;
 }
-
-}  // namespace
 
 std::size_t chunkEnd(std::string_view s, std::size_t pos, std::size_t maxBytes) {
     constexpr std::size_t kWindow = 256;

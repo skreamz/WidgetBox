@@ -325,35 +325,29 @@ void Painter::glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const
 }
 
 void Painter::glyphRun(const GlyphRun& run, Vec2 originLayout, Color c) {
-    const std::size_t n = std::min(run.dst.size(), run.uv.size());
-    if (n == 0 || !std::isfinite(originLayout.x) || !std::isfinite(originLayout.y)) return;
-    const Effect effect = run.effect == Effect::SdfText ? Effect::SdfText : Effect::Textured;
-    const float ox = std::round(originLayout.x * scale_), oy = std::round(originLayout.y * scale_);
-    const std::uint32_t col = c.packABGR();
-    for (std::size_t i = 0; i < n; ++i) {
-        const Rect& d = run.dst[i];
-        const Rect px{ox + std::round(d.x * scale_), oy + std::round(d.y * scale_), d.w * scale_,
-                      d.h * scale_};
-        if (!validRect(px)) continue;
-        ensureCmd(i < run.pages.size() ? run.pages[i] : run.atlas, effect);
-        addQuadPx(px, run.uv[i], col);
-    }
+    glyphQuads(run, originLayout, c, {});
 }
 
 void Painter::glyphRun(const GlyphRun& run, Vec2 originLayout, std::span<const Color> glyphColors) {
     if (glyphColors.size() != run.dst.size()) return;
+    glyphQuads(run, originLayout, {}, glyphColors);
+}
+
+void Painter::glyphQuads(const GlyphRun& run, Vec2 originLayout, Color c,
+                         std::span<const Color> glyphColors) {
     const std::size_t n = std::min(run.dst.size(), run.uv.size());
     if (n == 0 || !std::isfinite(originLayout.x) || !std::isfinite(originLayout.y)) return;
     const Effect effect = run.effect == Effect::SdfText ? Effect::SdfText : Effect::Textured;
     const float ox = std::round(originLayout.x * scale_), oy = std::round(originLayout.y * scale_);
+    const std::uint32_t single = c.packABGR();
     for (std::size_t i = 0; i < n; ++i) {
-        if (glyphColors[i].a == 0) continue;
+        if (!glyphColors.empty() && glyphColors[i].a == 0) continue;
         const Rect& d = run.dst[i];
         const Rect px{ox + std::round(d.x * scale_), oy + std::round(d.y * scale_), d.w * scale_,
                       d.h * scale_};
         if (!validRect(px)) continue;
         ensureCmd(i < run.pages.size() ? run.pages[i] : run.atlas, effect);
-        addQuadPx(px, run.uv[i], glyphColors[i].packABGR());
+        addQuadPx(px, run.uv[i], glyphColors.empty() ? single : glyphColors[i].packABGR());
     }
 }
 

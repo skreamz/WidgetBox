@@ -301,7 +301,8 @@ private:
 // code. While the TextEdit is disabled, span foregrounds are ignored. Where spans overlap, each
 // field comes from the highest layer priority (ties: the later-created layer), and within a layer
 // from the later span (in lineSpans order) that sets it. A span's font family splits its line's
-// chunks (shaping restarts there); spans that change only colours are painted without laying the
+// chunks (shaping restarts there; an edge inside a grapheme cluster moves to the cluster's end,
+// so the cluster keeps the family it starts in); spans that change only colours are painted without laying the
 // line out again. Mapping (before the document's changed is emitted, so every changed handler
 // sees them moved): inserted lines get none, removed lines lose theirs; on a change's lines a span
 // after the change moves with its text, one overlapping a removed range shrinks, one containing an
@@ -457,7 +458,7 @@ public:
     // boundaries, empty ones and those of class 0 or an unknown class dropped, then sorted by
     // start (stably). An unknown layer or a line past the document does nothing. Emits nothing.
     TextEdit& setLineSpans(SpanLayerId layer, std::size_t line, std::span<const TextSpan> spans);
-    // Drops a layer's spans on the lines [firstLine, lastLine] (inclusive).
+    // Drops a layer's spans on the lines [firstLine, lastLine) (half-open, as visibleLines()).
     TextEdit& clearSpans(SpanLayerId layer, std::size_t firstLine = 0, std::size_t lastLine = SIZE_MAX);
     // A line's spans in a layer, as stored and mapped (empty for an unknown layer or line).
     std::span<const TextSpan> lineSpans(SpanLayerId layer, std::size_t line) const;

@@ -21,6 +21,11 @@ bool canBreakBetween(char32_t before, char32_t after);
 // that continue the cluster before them.
 bool isClusterExtender(char32_t cp);
 
+// Whether a chunk may start or end at byte i, a code-point boundary of s: the code point there
+// does not extend the cluster before it (isClusterExtender) and the one before it is not a ZWJ.
+// The ends of s are boundaries.
+bool clusterBoundary(std::string_view s, std::size_t i);
+
 // The end of a TextEdit chunk starting at s[pos] (pos < s.size()): pos + 1 for a tab; else the
 // next tab or the end of s when that comes within maxBytes; else the cut of a full chunk, which
 // never splits a cluster: after the last space in the final 256 bytes; else before the last
