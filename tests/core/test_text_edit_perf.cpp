@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <ostream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -184,24 +186,47 @@ std::uint64_t passes(wb::WrapMode mode) {
     return 3 * tables + 1;
 }
 
-// What one keystroke cost.
+// What one keystroke cost: every counter, so typing that costs more on a longer file (per-line
+// tables moved, line lengths read, bytes read, find upkeep) shows as a difference.
 struct KeyCost {
-    std::uint64_t laidOut, chunks, shaped, built, mapped, searched, wrapped, calls;
+    std::uint64_t laidOut, chunks, shaped, built, mapped, searched, wrapped, calls, entriesMoved, lengthsRead,
+        bytesRead, findMapped;
     friend bool operator==(const KeyCost&, const KeyCost&) = default;
+    friend std::ostream& operator<<(std::ostream& o, const KeyCost& c) {
+        return o << "{laidOut " << c.laidOut << ", chunks " << c.chunks << ", shaped " << c.shaped << ", built "
+                 << c.built << ", mapped " << c.mapped << ", searched " << c.searched << ", wrapped " << c.wrapped
+                 << ", calls " << c.calls << ", entriesMoved " << c.entriesMoved << ", lengthsRead "
+                 << c.lengthsRead << ", bytesRead " << c.bytesRead << ", findMapped " << c.findMapped << "}";
+    }
 };
 
 KeyCost costOf(const Perf& f) {
     const wb::TextEditStats& s = f.te.stats();
-    return {s.linesLaidOut,  s.chunksMeasured, s.segmentsShaped,    s.segmentsBuilt,
-            s.selectionsMapped, s.linesSearched, s.wrapLinesMeasured, f.font->calls()};
+    return {s.linesLaidOut,     s.chunksMeasured,    s.segmentsShaped,   s.segmentsBuilt,
+            s.selectionsMapped, s.linesSearched,     s.wrapLinesMeasured, f.font->calls(),
+            s.lineEntriesMoved, s.lineLengthsRead,   s.textBytesRead,    s.findItemsMapped};
 }
 
-// 100 keystrokes in the middle of the middle line, one update and paint each.
-std::vector<KeyCost> typeInTheMiddle(std::size_t lines) {
-    Perf f(generated(lines));
-    const TextPosition at{lines / 2, 20};
+// 100 keystrokes in the middle of the middle line (the same 60 bytes in every file), one update
+// and paint each.
+std::vector<KeyCost> typeInTheMiddle(std::size_t lines, wb::WrapMode mode) {
+    Perf f(generated(lines), mode);
+    const std::size_t mid = lines / 2;
+    std::string fixed;
+    while (fixed.size() < 60) fixed += "middle ";
+    fixed.resize(60);
+    f.te.document().replace({{mid, 0}, {mid, f.te.document().lineLength(mid)}}, fixed);
+    REQUIRE(f.te.document().lineLength(mid) == 60);
+    if (mode == wb::WrapMode::Viewport) f.settleWrap();
+    const TextPosition at{mid, 20};
     f.focusAt(at);
     REQUIRE(f.te.scrollOffset().y > 0);
+    // The typed line at the top of the text box in both files (wrapped, the rows above it would
+    // otherwise leave it at a different fraction of a row, and another row partly in view).
+    const auto top = f.te.rectAt({mid, 0});
+    REQUIRE(top);
+    f.te.setScrollOffset({0, f.te.scrollOffset().y + top->y - 6});
+    f.frame();
     std::vector<KeyCost> out;
     std::size_t pieces = 0;
     for (int k = 0; k < 100; ++k) {
@@ -210,16 +235,20 @@ std::vector<KeyCost> typeInTheMiddle(std::size_t lines) {
         f.type(std::string(1, static_cast<char>('a' + k % 26)));
         const KeyCost c = costOf(f);
         CHECK(c.laidOut <= 1);
-        // One TextCache miss (the typed line's segment) and its caret stops.
-        CHECK(c.calls <= 2);
+        // One TextCache miss (the typed line's segment) and its caret stops; wrapped, the line
+        // (up to 160 bytes, 69 cells a row) has up to three rows, each a segment shaped again.
+        CHECK(c.calls <= (mode == wb::WrapMode::Off ? 2u : 4u));
         CHECK(c.searched == 0);
-        CHECK(f.te.stats().textBytesRead <= 2 * (f.te.document().lineLength(at.line) + 1));
+        // No line added or removed: no per-line table moves; wrapped, the typed line's length only.
+        CHECK(c.entriesMoved == 0);
+        CHECK(c.lengthsRead == (mode == wb::WrapMode::Viewport ? 1u : 0u));
+        CHECK(c.bytesRead <= 2 * (f.te.document().lineLength(at.line) + 1));
         // The first keystroke splits the line's piece; the rest extend the piece it added.
         if (k == 0) pieces = f.te.document().pieceCount();
         CHECK(f.te.document().pieceCount() == pieces);
         out.push_back(c);
     }
-    CHECK(f.te.document().lineLength(at.line) >= 100);
+    CHECK(f.te.document().lineLength(at.line) == 160);
     CHECK(f.te.caret() == TextPosition{at.line, at.column + 100});
     return out;
 }
@@ -229,17 +258,23 @@ std::vector<KeyCost> typeInTheMiddle(std::size_t lines) {
 // ---- typing ------------------------------------------------------------------------------------
 
 TEST_CASE("typing in a 10k-line file costs only the visible rows") {
-    const std::vector<KeyCost> costs = typeInTheMiddle(10000);
-    CHECK(costs.size() == 100);
+    for (const auto mode : {wb::WrapMode::Off, wb::WrapMode::Viewport}) {
+        CAPTURE(static_cast<int>(mode));
+        const std::vector<KeyCost> costs = typeInTheMiddle(10000, mode);
+        CHECK(costs.size() == 100);
+    }
 }
 
 TEST_CASE("the same typing costs the same at 100k lines") {
-    const std::vector<KeyCost> small = typeInTheMiddle(10000);
-    const std::vector<KeyCost> large = typeInTheMiddle(100000);
-    REQUIRE(small.size() == large.size());
-    for (std::size_t k = 0; k < small.size(); ++k) {
-        CAPTURE(k);
-        CHECK(small[k] == large[k]);
+    for (const auto mode : {wb::WrapMode::Off, wb::WrapMode::Viewport}) {
+        CAPTURE(static_cast<int>(mode));
+        const std::vector<KeyCost> small = typeInTheMiddle(10000, mode);
+        const std::vector<KeyCost> large = typeInTheMiddle(100000, mode);
+        REQUIRE(small.size() == large.size());
+        for (std::size_t k = 0; k < small.size(); ++k) {
+            CAPTURE(k);
+            CHECK(small[k] == large[k]);
+        }
     }
 }
 
@@ -257,6 +292,10 @@ TEST_CASE("Enter in a 10k-line wrapped file measures no line outside the view") 
         CHECK(f.te.stats().wrapLinesMeasured <= kVisibleRows);
         CHECK(f.te.stats().linesLaidOut <= kVisibleRows);
         CHECK(f.te.stats().lineLengthsRead <= 2);
+        // The per-line tables: the first Enter may grow them (passes over the lines); later ones
+        // rebuild the prefix sums once and move their gaps a few entries.
+        const std::uint64_t lines = f.te.document().lineCount();
+        CHECK(f.te.stats().lineEntriesMoved <= (k == 0 ? passes(wb::WrapMode::Viewport) * lines : lines + 64));
     }
     CHECK(f.te.caret() == TextPosition{5020, 0});
 }
@@ -671,8 +710,12 @@ TEST_CASE("selections follow a batched edit as they follow each change") {
         f.te.setSelections(sels, rng() % sels.size());
         b.setSelections(sels, 0);
         REQUIRE(f.te.selections() == b.selections());
-        int mismatches = 0;
+        // Read at every change, or at every third one only (so the pass applies several queued
+        // changes at once).
+        const int period = round % 2 ? 3 : 1;
+        int mismatches = 0, seen = 0;
         wb::ScopedConnection probe = f.te.document().changed.connect([&](const wb::TextChange&) {
+            if (++seen % period) return;
             ++reads;
             if (f.te.selections() != b.selections()) ++mismatches;
         });
@@ -700,7 +743,7 @@ TEST_CASE("selections follow a batched edit as they follow each change") {
         CHECK(f.te.selections() == b.selections());
     }
     CHECK(replaced > 1000);
-    CHECK(reads >= replaced);
+    CHECK(reads >= replaced / 3);
     CHECK(multiLine > 20);
 }
 
@@ -741,4 +784,171 @@ TEST_CASE("a document handler reading the selections while several carets type s
     CHECK(emitted == n);
     CHECK(wrong == 0);
     CHECK(f.te.selections()[n - 2] == caretAt(0, 36 + 2 * (n - 1)));
+}
+
+TEST_CASE("undo of a host edit pairing a removal with a touching insertion keeps carets before the insertion") {
+    // A host's recorded edit {remove [1, 3), insert "XY" at 3} gives "aXYdef"; undoing it removes
+    // "XY" at 1 and puts "bc" back at 1. A caret after "XY" (at 3) goes to 1 at the removal, and
+    // stays before the reinserted "bc" (undo is no typing: carets stay before insertions), in this
+    // view (its own undo, one pass) as in a second view (change by change).
+    Perf f("abcdef");
+    TextEdit& b = f.col.add<TextEdit>();
+    b.setDocument(f.te.sharedDocument());
+    f.frame();
+    wb::TextDocument& d = f.te.document();
+    const std::vector<wb::TextReplace> edit{{{{0, 1}, {0, 3}}, ""}, {{{0, 3}, {0, 3}}, "XY"}};
+    d.applyEdits(edit);
+    REQUIRE(d.text() == "aXYdef");
+    f.te.setSelection(caretAt(0, 3));
+    b.setSelection(caretAt(0, 3));
+    f.te.undo();
+    CHECK(d.text() == "abcdef");
+    CHECK(b.caret() == TextPosition{0, 1});
+    CHECK(f.te.caret() == TextPosition{0, 1});
+    // And redo: the caret at 1 is at the start of the removed "bc", then before "XY".
+    f.te.redo();
+    CHECK(d.text() == "aXYdef");
+    CHECK(f.te.caret() == b.caret());
+}
+
+TEST_CASE("undo and redo of random host multi-edits move the selections as each change does") {
+    // Host edits (recorded, so undo restores no selections and the views' selections are mapped)
+    // made of removals, insertions and replacements that touch one another; the view's own undo
+    // and redo (one pass, read by a handler at every second change or not at all) against a second
+    // view following change by change.
+    std::mt19937 rng(0x2e9e);
+    int rounds = 0, touching = 0;
+    for (int round = 0; round < 300; ++round) {
+        CAPTURE(round);
+        std::string text;
+        for (int i = 0; i < 40; ++i) text += i % 13 == 12 ? '\n' : static_cast<char>('a' + rng() % 3);
+        Perf f(text);
+        TextEdit& b = f.col.add<TextEdit>();
+        b.setDocument(f.te.sharedDocument());
+        f.frame();
+        wb::TextDocument& d = f.te.document();
+        // Sorted, non-overlapping edits that often touch: each starts where the last ended or a
+        // little after, and is a removal, an insertion or a replacement (with line breaks).
+        std::vector<wb::TextReplace> edits;
+        std::size_t off = rng() % 3;
+        while (off < d.length() && edits.size() < 8) {
+            const int kind = static_cast<int>(rng() % 3);
+            const std::size_t len = kind == 1 ? 0 : 1 + rng() % 4;
+            const std::size_t end = std::min(d.length(), off + len);
+            static constexpr const char* kTexts[] = {"XY", "Q\nR", "\n", "Z"};
+            edits.push_back({{d.positionOf(off), d.positionOf(end)}, kind == 0 ? "" : kTexts[rng() % 4]});
+            if (edits.size() > 1 && edits[edits.size() - 2].range.end == edits.back().range.start) ++touching;
+            off = end + (rng() % 2 ? 0 : 1 + rng() % 3);
+        }
+        d.applyEdits(edits);
+        auto randomSels = [&] {
+            std::vector<TextSelection> out;
+            std::size_t at = rng() % 3;
+            while (at < d.length()) {
+                const std::size_t len = rng() % 3 == 0 ? 2 : 0;
+                const TextPosition a = d.positionOf(at), c = d.positionOf(std::min(d.length(), at + len));
+                out.push_back({a, c});
+                at += len + 1 + rng() % 4;
+            }
+            return out;
+        };
+        const int period = round % 3 == 0 ? 0 : 2;
+        int seen = 0, mismatches = 0;
+        wb::ScopedConnection probe = d.changed.connect([&](const wb::TextChange&) {
+            if (period == 0 || ++seen % period) return;
+            if (f.te.selections() != b.selections()) ++mismatches;
+        });
+        for (int step = 0; step < 2; ++step) {
+            const std::vector<TextSelection> sels = randomSels();
+            if (sels.empty()) break;
+            f.te.setSelections(sels, 0);
+            b.setSelections(sels, 0);
+            if (step == 0) f.te.undo();
+            else f.te.redo();
+            CHECK(f.te.selections() == b.selections());
+        }
+        CHECK(mismatches == 0);
+        ++rounds;
+    }
+    CHECK(rounds > 250);
+    CHECK(touching > 300);
+}
+
+TEST_CASE("selections merged during a batch stay merged so typing inserts once") {
+    // Replace All of "bcd" and "ef" by nothing: change by change, [2, 4) and the backward [6, 9)
+    // first touch (both non-empty: they merge, forward), then collapse to one forward selection.
+    // The one pass must not leave a caret on the other selection's caret.
+    Perf f("abcdefghijk");
+    TextEdit& b = f.col.add<TextEdit>();
+    b.setDocument(f.te.sharedDocument());
+    f.frame();
+    const std::vector<TextSelection> sels{{{0, 2}, {0, 4}}, {{0, 9}, {0, 6}}};
+    f.te.setSelections(sels, 0);
+    b.setSelections(sels, 0);
+    f.te.setSearch("bcd|ef", {.regex = true});
+    CHECK(f.te.replaceAll("") == 2);
+    CHECK(f.te.document().text() == "aghijk");
+    CHECK(b.selections() == std::vector<TextSelection>{{{0, 1}, {0, 4}}});
+    CHECK(f.te.selections() == b.selections());
+    f.te.focus();
+    f.type("Z");
+    CHECK(f.te.document().text() == "aZjk");
+}
+
+TEST_CASE("a document handler that throws during an own edit leaves no change pending") {
+    // The view's selections follow its own edit when the edit unwinds, not at the next read: a
+    // timer (auto-scroll) may write them without reading first.
+    Perf f("aaaa\nbbbb\ncccc");
+    std::vector<TextSelection> carets{caretAt(0, 1), caretAt(1, 1), caretAt(2, 1)};
+    f.te.focus();
+    f.te.setSelections(carets, 0);
+    f.frame();
+    f.type("x");
+    REQUIRE(f.te.document().text() == "axaaa\nbxbbb\ncxccc");
+    f.te.setSelections({caretAt(0, 4), caretAt(1, 4), caretAt(2, 4)}, 0);
+    bool fail = true;
+    wb::ScopedConnection thrower = f.te.document().changed.connect([&](const wb::TextChange&) {
+        if (fail) throw std::runtime_error("handler");
+    });
+    f.te.resetStats();
+    CHECK_THROWS_AS(f.te.undo(), std::runtime_error);
+    fail = false;
+    CHECK(f.te.document().text() == "aaaa\nbbbb\ncccc");
+    // Mapped already (stats() reads nothing that would apply them).
+    CHECK(f.te.stats().selectionsMapped == 3);
+}
+
+TEST_CASE("a multi-byte edit near the start of a long line without spaces re-measures more chunks the larger it is") {
+    // The cut after an edit moves with the text only while the edit is small next to the window
+    // the cut is chosen in (256 bytes): a larger paste or deletion shifts the later cuts like a
+    // random walk, and every chunk until they meet again is measured again. Measured on this
+    // seeded line: 1 chunk for 16 bytes, 13 for 300, 230 for 1000, 129 for a 300-byte
+    // deletion; the bounds allow about a quarter more (the guide states the limit).
+    std::mt19937 rng(0x2e9b);
+    constexpr std::string_view kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string line(std::size_t{1} << 20, 'A');
+    for (char& c : line) c = kAlphabet[rng() % kAlphabet.size()];
+    const std::size_t chunks = chunkCount(line);
+    struct Case {
+        std::size_t insert, erase;
+        std::uint64_t most;
+    };
+    for (const Case c : {Case{16, 0, 2}, Case{300, 0, 16}, Case{1000, 0, 288}, Case{0, 300, 160}}) {
+        CAPTURE(c.insert);
+        CAPTURE(c.erase);
+        Perf f(line);
+        f.focusAt({0, 30});
+        f.reset();
+        if (c.insert) {
+            std::string text(c.insert, 'x');
+            for (std::size_t i = 0; i < text.size(); ++i) text[i] = kAlphabet[(i * 7) % kAlphabet.size()];
+            f.te.document().replace({{0, 30}, {0, 30}}, text);
+        } else {
+            f.te.document().replace({{0, 30}, {0, 30 + c.erase}}, "");
+        }
+        f.frame();
+        CHECK(f.te.stats().linesLaidOut == 1);
+        CHECK(f.te.stats().chunksMeasured <= c.most);
+        CHECK(f.te.stats().chunksMeasured < chunks);
+    }
 }

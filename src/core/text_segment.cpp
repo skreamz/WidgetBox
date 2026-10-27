@@ -93,8 +93,9 @@ std::size_t chunkEnd(std::string_view s, std::size_t pos, std::size_t maxBytes) 
     std::size_t end = s.find('\t', pos);
     if (end == std::string_view::npos || end > limit) end = limit;
     if (end != limit || limit == s.size() || s[limit] == '\t') return end;
-    // Every byte read below lies in [limit - kWindow, limit], so a chunk's end depends only on
-    // s[pos, pos + maxBytes].
+    // Every byte read below lies in [limit - kWindow - 1, limit + 4): the hashed cut reads two
+    // bytes before a candidate, and decoding the code point at limit up to three after it. So a
+    // chunk's end depends only on s[pos, pos + maxBytes + 4), as TextEdit's chunk reuse assumes.
     const std::size_t low = limit - std::min(kWindow, limit - pos - 1);
     // After the last space in the final window (spaces end a row when wrapping).
     for (std::size_t i = limit; i > low; --i)

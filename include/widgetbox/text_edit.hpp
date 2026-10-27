@@ -291,7 +291,7 @@ public:
     static constexpr std::size_t kChunkBytes = 2048, kLayoutCacheLines = 1024, kWrapBatchLines = 512;
     static constexpr float kFindBarWidth = 360, kFindBarMargin = 8;
     static constexpr double kFindDebounceSeconds = 0.15;
-    static constexpr std::uint64_t kFindFrameSteps = 2000000;
+    static constexpr std::uint64_t kFindFrameSteps = 1000000;
 
     TextEdit();
     explicit TextEdit(std::string_view text);

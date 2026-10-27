@@ -102,6 +102,13 @@ std::vector<std::string> splitLines(std::string_view s) {
 }
 
 // Sets a flag for a scope (exceptions included).
+// Runs f when the scope ends, also when unwinding.
+template <class F>
+struct ScopeExit {
+    F f;
+    ~ScopeExit() { f(); }
+};
+
 struct FlagScope {
     bool& flag;
     bool old;
@@ -275,9 +282,16 @@ void TextEdit::Impl::flushSels() {
     auto joins = [&](std::size_t a, std::size_t b) {
         return q[a].before.empty() && q[b].before.empty() && q[a].before.start == q[b].before.start;
     };
-    std::vector<std::size_t> runStart(k), runEnd(k);
-    for (std::size_t i = 0; i < k; ++i) runStart[i] = i > 0 && joins(i - 1, i) ? runStart[i - 1] : i;
+    std::vector<std::size_t> runEnd(k);
     for (std::size_t i = k; i-- > 0;) runEnd[i] = i + 1 < k && joins(i, i + 1) ? runEnd[i + 1] : i;
+    // The first of a chain of pure removals each ending where the next starts (a position at the
+    // end of the last goes to the start of the first).
+    auto pureRemoval = [&](std::size_t i) { return !q[i].before.empty() && q[i].afterEnd == q[i].before.start; };
+    std::vector<std::size_t> chainStart(k);
+    for (std::size_t i = 0; i < k; ++i)
+        chainStart[i] = i > 0 && pureRemoval(i) && pureRemoval(i - 1) && q[i - 1].before.end == q[i].before.start
+                            ? chainStart[i - 1]
+                            : i;
     // Map i (changes [0, i] applied; none when i is -1) for a position at or after change i's end.
     auto through = [&](std::ptrdiff_t i, TextPosition r) -> TextPosition {
         if (i < 0) return r;
@@ -286,33 +300,39 @@ void TextEdit::Impl::flushSels() {
             return {m.finalLine, static_cast<std::size_t>(static_cast<long long>(r.column) + m.colShift)};
         return {static_cast<std::size_t>(static_cast<long long>(r.line) + m.lineShift), r.column};
     };
-    // As mapPosition through every change in sequence.
+    // As mapPosition through every change in sequence: a position inside a removed range, or at
+    // the end of a pure removal, goes to the removal's start and is mapped through the changes
+    // before it from there (so it stays before text inserted at that start, as carets do unless
+    // they move past insertions). At most three rounds: after a jump the position is a change's
+    // start, which no earlier change contains.
     auto map = [&](TextPosition p) -> TextPosition {
-        // The changes wholly before p (one ending at p moves it unless it is an insertion there).
-        const auto i = static_cast<std::ptrdiff_t>(
-            std::partition_point(q.begin(), q.end(),
-                                 [&](const SelChange& ch) {
-                                     return ch.before.end < p || (ch.before.end == p && !ch.before.empty());
-                                 }) -
-            q.begin());
-        if (static_cast<std::size_t>(i) < k) {
-            const SelChange& ch = q[static_cast<std::size_t>(i)];
-            if (ch.before.start < p) {
-                // Inside a removed range: to its start, which stays before any text inserted there
-                // by the changes just before it (unless carets move past insertions).
-                std::ptrdiff_t j = i - 1;
-                if (!ch.after && j >= 0 && q[static_cast<std::size_t>(j)].before.empty() &&
-                    q[static_cast<std::size_t>(j)].before.start == ch.before.start)
-                    j = static_cast<std::ptrdiff_t>(runStart[static_cast<std::size_t>(j)]) - 1;
-                return through(j, ch.before.start);
+        std::size_t lim = k;
+        for (;;) {
+            const auto i = static_cast<std::size_t>(
+                std::partition_point(q.begin(), q.begin() + static_cast<std::ptrdiff_t>(lim),
+                                     [&](const SelChange& ch) {
+                                         return ch.before.end < p || (ch.before.end == p && !ch.before.empty());
+                                     }) -
+                q.begin());
+            if (i < lim) {
+                const SelChange& ch = q[i];
+                if (ch.before.start < p) {  // inside a removed range: its start, through the earlier ones
+                    p = ch.before.start;
+                    lim = i;
+                    continue;
+                }
+                if (ch.before.empty() && ch.before.start == p && ch.after) {
+                    const std::size_t last = runEnd[i];
+                    return through(static_cast<std::ptrdiff_t>(last) - 1, q[last].afterEnd);
+                }
             }
-            if (ch.before.empty() && ch.before.start == p && ch.after) {
-                // Past every text inserted there.
-                const std::size_t last = runEnd[static_cast<std::size_t>(i)];
-                return through(static_cast<std::ptrdiff_t>(last) - 1, q[last].afterEnd);
+            if (i > 0 && q[i - 1].before.end == p && pureRemoval(i - 1)) {
+                lim = chainStart[i - 1];  // the end of pure removals: their start, through the earlier ones
+                p = q[lim].before.start;
+                continue;
             }
+            return through(static_cast<std::ptrdiff_t>(i) - 1, p);
         }
-        return through(i - 1, p);
     };
     // Whether a change touches the line (a trailing caret there loses its affinity).
     auto touched = [&](std::size_t line) {
@@ -324,12 +344,34 @@ void TextEdit::Impl::flushSels() {
     const auto from = static_cast<std::size_t>(
         std::partition_point(sels.begin(), sels.end(), [&](const TextSelection& x) { return x.range().end < first; }) -
         sels.begin());
+    const std::vector<TextSelection> old(sels.begin() + static_cast<std::ptrdiff_t>(from), sels.end());
+    const std::vector<std::uint8_t> oldTrailing(trailing.begin() + static_cast<std::ptrdiff_t>(from), trailing.end());
     for (std::size_t i = from; i < sels.size(); ++i) {
         TextSelection& s = sels[i];
         if (trailing[i] && touched(s.caret.line)) trailing[i] = 0;
         s.anchor = map(s.anchor);
         s.caret = map(s.caret);
         ++stats.selectionsMapped;
+    }
+    // Merging once at the end agrees with merging after each change, except where two selections
+    // came to touch while both were non-empty and one collapsed afterwards: change by change they
+    // merged (and must have: a caret left on the other's caret would type twice). Then (rarely)
+    // the changes are applied again one by one.
+    bool replay = false;
+    for (std::size_t i = from; i + 1 < sels.size() && !replay; ++i) {
+        const TextSelection &a = old[i - from], &b = old[i + 1 - from];
+        const TextRange ra = sels[i].range(), rb = sels[i + 1].range();
+        const bool met = a.range().end < b.range().start && ra.end == rb.start;
+        replay = met && ra.empty() != rb.empty() && !a.empty() && !b.empty();
+    }
+    if (replay) {
+        std::copy(old.begin(), old.end(), sels.begin() + static_cast<std::ptrdiff_t>(from));
+        std::copy(oldTrailing.begin(), oldTrailing.end(), trailing.begin() + static_cast<std::ptrdiff_t>(from));
+        for (auto it = q.rbegin(); it != q.rend(); ++it) {  // in the order they were emitted
+            FlagScope own(editing, it->after);
+            mapSelections(TextChange{it->before, {it->before.start, it->afterEnd}, {}, {}, 0});
+        }
+        return;
     }
     mergeSorted(from > 0 ? from - 1 : 0);
 }
@@ -774,6 +816,9 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
         // selections follow its changes in one pass at the end.
         FlagScope own(editing, collapse);
         FlagScope batch(batchSels, true);
+        // Applied when the edit ends, also when a document handler's exception unwinds it (a
+        // timer might otherwise write the selections with changes still pending).
+        ScopeExit flush{[this] { flushSels(); }};
         inserted = doc->applyEdits(edits, options);
     }
     if (doc != keep) {
@@ -951,9 +996,9 @@ bool TextEdit::Impl::undoRedo(bool redo) {
     std::optional<std::vector<TextSelection>> restored;
     {
         FlagScope batch(batchSels, true);  // the selections follow in one pass at the end
+        ScopeExit flush{[this] { flushSels(); }};  // also when a handler's exception unwinds
         restored = redo ? doc->redo() : doc->undo();
     }
-    if (doc == keep) flushSels();
     if (!restored) return false;
     editedPending = true;
     if (doc != keep) return true;
