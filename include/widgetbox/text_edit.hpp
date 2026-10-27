@@ -485,12 +485,15 @@ private:
 // that event: one edited at its end, and one undo step, since every recorded edit after the
 // event's first is recorded with EditMerge::Join (so a pairer's ")" after a typed "(" and an
 // edited hook's edit after Enter join the event's step, while a run of typed letters still merges
-// into one step; events are not wrapped in undo groups, which would end typing runs). Inside an
-// event, setSelection and setSelections do not end the typing run and replace the newest undo
-// step's selections-after (when nothing came after its edit), so a plug-in places carets after
-// its edit (auto-indent, a completion's accept) or skips over a closer and redo restores them, and
-// "f(x)y" typed with a pairer stays one step; a plug-in that jumps elsewhere and wants a new step
-// calls document().breakUndoMerge(). The auto-scroll of a drag is an event too. Called by
+// into one step; events are not wrapped in undo groups, which would end typing runs). After an
+// edit of the current event, setSelection and setSelections do not end the typing run and replace
+// the event's undo step's selections-after (when nothing came after its edit), so a plug-in places
+// carets after its edit (auto-indent, a completion's accept) and redo restores them; one that
+// then jumps elsewhere and wants the next typing in a new step calls document().breakUndoMerge().
+// In an event that recorded no edit they end the run as any caret move does, so a pairer types
+// over its closer by retyping it (applyEdits replacing ")" with ")", EditMerge::Typing) and then
+// moving the caret past it: "f(x)y" stays one step. The auto-scroll of a drag is an event too.
+// Called by
 // code outside an event, applyEdits and insertText emit nothing (edits by code), and typeText,
 // the public typing command (an on-screen keyboard's), emits edited once after its hooks, as paste
 // does. Each of them, addPlugin and removePlugin hold a Context::DispatchGuard, and every hook
@@ -558,8 +561,8 @@ public:
     TextEdit& setSelection(TextSelection s);
     // Clamped, sorted, and merged where they overlap (or touch, when both are non-empty, or are
     // the same caret); the primary follows its selection. An empty list is one caret at {0, 0}.
-    // Ends the typing run, except inside an input event, where it keeps it and updates the newest
-    // undo step's selections-after (see "Input plug-ins"). Emits nothing.
+    // Ends the typing run, except after an edit of the current input event, where it keeps it and
+    // updates that undo step's selections-after (see "Input plug-ins"). Emits nothing.
     TextEdit& setSelections(std::vector<TextSelection> s, std::size_t primary);
     // The selections' text joined by '\n'.
     std::string selectedText() const;

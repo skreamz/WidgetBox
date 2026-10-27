@@ -131,6 +131,9 @@ struct BracketPairer : wb::TextEditPlugin {
             return true;
         }
         if (text == ")" && pairOpen && te.document().text({c, {c.line, c.column + 1}}) == ")") {
+            // Typing over the closer: retyped (an edit of this event, so it joins the typing run),
+            // then the caret placed past it.
+            te.applyEdits({{{c, {c.line, c.column + 1}}, ")"}}, {}, EditMerge::Typing);
             te.setSelection(caretAt(c.line, c.column + 1));
             pairOpen = false;
             return true;
@@ -208,7 +211,7 @@ TEST_CASE("typing the closer over an auto-inserted one moves past it") {
     CHECK(f.te.text() == "(x))");
 }
 
-TEST_CASE("a skip-over by setSelection keeps the typing run one undo step") {
+TEST_CASE("a skip-over that retypes the closer keeps the typing run one undo step") {
     Fixture f;
     f.te.addPlugin(std::make_shared<BracketPairer>());
     f.focus();
@@ -615,6 +618,28 @@ TEST_CASE("an edit from a selectionChanged hook during auto-scroll is an event e
     CHECK(f.selectionChanges > selectionsBefore);
     CHECK(f.te.document().lineText(99) == "#line 99");
     CHECK(f.edits == 1);  // the auto-scroll step is an input event: its hook's edit emits edited
+}
+
+TEST_CASE("setSelections in an event that recorded no edit ends the typing run") {
+    Fixture f("");
+    auto h = std::make_shared<Hooks>();
+    h->onPress = [](TextEdit& te, const wb::PointerEvent& p, TextPosition) {
+        if (!p.mods.ctrl) return false;
+        te.setSelection(caretAt(0, 0));  // a plug-in's own caret move, no edit
+        return true;
+    };
+    f.te.addPlugin(h);
+    f.focus();
+    f.type("a");
+    f.type("b");
+    REQUIRE(f.te.document().undoCount() == 1);
+    f.press(cellMid(0, 1), ctrl());
+    CHECK(f.te.caret() == TextPosition{0, 0});
+    f.type("c");
+    CHECK(f.te.text() == "cab");
+    CHECK(f.te.document().undoCount() == 2);
+    f.key(Key::Z, ctrl());
+    CHECK(f.te.text() == "ab");
 }
 
 TEST_CASE("a plug-in removing itself from textInput is safe") {

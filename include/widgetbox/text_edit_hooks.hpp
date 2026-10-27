@@ -117,8 +117,8 @@ std::vector<FoldRegion> indentFoldRegions(const TextDocument& doc, int tabWidth 
 // Hooks may throw (the exception propagates out of the event, after the TextEdit's state is
 // consistent; the event's later hooks and signals are skipped, and an edited the event owes is
 // emitted at the end of the next event or edit command), edit through TextEdit::applyEdits and
-// insertText, change the selections (inside an event, setSelections keeps the typing run and
-// updates the undo step's selections-after: see TextEdit "Input plug-ins"), add or remove
+// insertText, change the selections (after an edit of the event, setSelections keeps the typing
+// run and updates the undo step's selections-after: see TextEdit "Input plug-ins"), add or remove
 // plug-ins, or remove the TextEdit.
 class TextEditPlugin {
 public:

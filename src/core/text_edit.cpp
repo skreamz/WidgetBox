@@ -692,12 +692,13 @@ TextPosition TextEdit::caret() const {
 TextEdit& TextEdit::setSelection(TextSelection s) { return setSelections({s}, 0); }
 
 TextEdit& TextEdit::setSelections(std::vector<TextSelection> s, std::size_t primary) {
-    // Inside an input event (a plug-in placing carets after its edit, or skipping over a closer)
-    // the typing run goes on and the newest undo step's selections-after follow (when nothing came
-    // after its edit; TextDocument::setUndoSelectionsAfter), so redo restores these selections.
-    const bool inEvent = impl_->eventDepth > 0;
-    impl_->setAll(std::move(s), primary, {}, inEvent);
-    if (inEvent) impl_->doc->setUndoSelectionsAfter(impl_->sels);
+    // After an edit of the current input event (a plug-in placing carets after its edit) the typing
+    // run goes on and the event's undo step's selections-after follow (when nothing came after its
+    // edit; TextDocument::setUndoSelectionsAfter), so redo restores these selections. Otherwise a
+    // caret move ends the run, as everywhere.
+    const bool inStep = impl_->eventDepth > 0 && impl_->eventRecorded;
+    impl_->setAll(std::move(s), primary, {}, inStep);
+    if (inStep) impl_->doc->setUndoSelectionsAfter(impl_->sels);
     impl_->refreshStatus();  // the find bar's "3 of 120" follows the primary selection
     return *this;
 }
