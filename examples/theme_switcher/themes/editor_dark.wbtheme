@@ -35,5 +35,17 @@
   hover-amount: 6%;
   press-tint: white;
   press-amount: 12%;
+  // Code syntax colours (TextSpan.<class> in widgets.wbtheme).
+  syntax-keyword: #569CD6;
+  syntax-type: #4EC9B0;
+  syntax-builtin: #DCDCAA;
+  syntax-constant: #569CD6;
+  syntax-function: #DCDCAA;
+  syntax-number: #B5CEA8;
+  syntax-string: #CE9178;
+  syntax-escape: #D7BA7D;
+  syntax-comment: #6A9955;
+  syntax-preprocessor: #C586C0;
+  syntax-decorator: #DCDCAA;
 }
 @import "widgets.wbtheme";

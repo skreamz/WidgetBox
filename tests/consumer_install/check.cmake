@@ -88,6 +88,21 @@ if(_targets MATCHES "widgetbox::wb_freetype")
   endif()
 endif()
 
+# 5b. widgetbox::code is installed whenever it is built (the consumer finds it as an optional
+# component, so this is what catches a lost install), with JetBrains Mono's licence when it
+# embeds the font (whenever text is built).
+file(STRINGS "${BIN}/CMakeCache.txt" _code_option REGEX "^WIDGETBOX_CODE:BOOL=")
+file(STRINGS "${BIN}/CMakeCache.txt" _text_option REGEX "^WIDGETBOX_TEXT:BOOL=")
+if(_code_option MATCHES "=ON$")
+  if(NOT _targets MATCHES "widgetbox::code")
+    message(FATAL_ERROR "WIDGETBOX_CODE is ON in ${BIN}, but widgetbox::code is not installed")
+  endif()
+  file(GLOB _mono_licence "${STAGE}/share/doc/WidgetBox/JetBrainsMono-OFL.txt")
+  if(_text_option MATCHES "=ON$" AND NOT _mono_licence)
+    message(FATAL_ERROR "widgetbox::code embeds JetBrains Mono, but ${STAGE}/share/doc/WidgetBox/JetBrainsMono-OFL.txt is missing")
+  endif()
+endif()
+
 # The test framework is not installed.
 if(EXISTS "${STAGE}/include/doctest")
   message(FATAL_ERROR "doctest was installed into ${STAGE}/include/doctest")

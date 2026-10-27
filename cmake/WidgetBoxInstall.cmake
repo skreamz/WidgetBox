@@ -1,5 +1,6 @@
 # Install rules and the WidgetBox CMake package: find_package(WidgetBox CONFIG COMPONENTS ...)
-# with the components core, text and sdl3 as widgetbox::core, widgetbox::text and widgetbox::sdl3.
+# with the components core, text, sdl3 and code as widgetbox::core, widgetbox::text,
+# widgetbox::sdl3 and widgetbox::code.
 # Included at the end of the root CMakeLists.txt when WIDGETBOX_INSTALL is ON.
 #
 # A dependency can be exported only if the installed package can provide it again:
@@ -126,6 +127,22 @@ if(TARGET widgetbox_sdl3)
   endif()
 endif()
 
+# code: links core, plus text (for the embedded code font) when text is built, so it is installed
+# only when text is installed whenever text is built. WB_CODE_LINKS_TEXT tells the config to find
+# text's dependencies for a code consumer.
+set(WB_CODE_LINKS_TEXT OFF)
+if(TARGET widgetbox_code)
+  if(TARGET widgetbox_text AND NOT "text" IN_LIST WB_INSTALLED_COMPONENTS)
+    message(STATUS "WidgetBox: not installing code: it links widgetbox::text, which is not installed")
+  else()
+    list(APPEND WB_INSTALLED_COMPONENTS code)
+    list(APPEND _wb_install_targets widgetbox_code)
+    if(TARGET widgetbox_text)
+      set(WB_CODE_LINKS_TEXT ON)
+    endif()
+  endif()
+endif()
+
 install(TARGETS ${_wb_install_targets} EXPORT WidgetBoxTargets
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/widgetbox"
@@ -152,6 +169,11 @@ endif()
 
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/third_party/inter/OFL.txt"
   DESTINATION "${_wb_doc_dir}")
+# JetBrains Mono (SIL OFL 1.1) is compiled into widgetbox::code when it links text.
+if(WB_CODE_LINKS_TEXT)
+  install(FILES "${PROJECT_SOURCE_DIR}/third_party/jetbrains-mono/OFL.txt"
+    DESTINATION "${_wb_doc_dir}" RENAME JetBrainsMono-OFL.txt)
+endif()
 # nanosvg is compiled into widgetbox::core (zlib licence). stb_image, also compiled in, is used
 # under its public-domain alternative and needs no notice.
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"

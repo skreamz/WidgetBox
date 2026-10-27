@@ -1,0 +1,106 @@
+#pragma once
+// widgetbox::code lexers: the public interface of a line-at-a-time incremental lexer, the
+// per-language editing configuration, and the built-in lexer lookup.
+//
+// A Lexer is a stateless const object. lexLine lexes one line from the state the line is entered
+// with and returns the state the next line is entered with, so a highlighter re-lexes from an
+// edited line only until a line's entering state matches the one it was lexed with before.
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/text_edit_hooks.hpp"
+
+namespace wb::code {
+
+// A lexer's state between lines. 0 is the start state (the first line, and any line outside
+// every multi-line construct); a lexer packs its own kind, depth and level bits, and the high 32
+// bits may hold a LexContext id.
+using LexState = std::uint64_t;
+
+// Strings a lexer needs to carry across lines but cannot pack into a LexState (a C++ raw-string
+// delimiter, a stack of open string frames), interned to 32-bit ids. Ids start at 1 and stay
+// valid for the context's life; interning the same text again returns the same id. One context
+// serves one highlighted document (Highlighter owns one), so states round-trip exactly.
+class LexContext {
+public:
+    // The longest string intern() accepts, in bytes.
+    static constexpr std::size_t kMaxInterned = 64;
+
+    LexContext();
+    ~LexContext();
+    LexContext(LexContext&&) noexcept;
+    LexContext& operator=(LexContext&&) noexcept;
+    LexContext(const LexContext&) = delete;
+    LexContext& operator=(const LexContext&) = delete;
+
+    // The id of `s` (from 1), interning it if it is new; 0 (nothing stored) when `s` is longer
+    // than kMaxInterned bytes.
+    std::uint32_t intern(std::string_view s);
+    // The text of an id intern() returned; empty for 0 and for ids this context never returned.
+    // The view stays valid for the context's life.
+    std::string_view text(std::uint32_t id) const;
+    // The number of interned strings.
+    std::size_t size() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// What editing plug-ins need to know about a language. `brackets` are (open, close) pairs;
+// `quotes` the characters that delimit strings; an empty comment string means the language has
+// no such comment.
+struct LanguageConfig {
+    std::string lineComment{}, blockCommentStart{}, blockCommentEnd{};
+    std::vector<std::pair<char, char>> brackets{{'(', ')'}, {'[', ']'}, {'{', '}'}};
+    std::string quotes{"\"'"};
+};
+
+// A language's lexer. The common span classes, themed as TextSpan.<class> by the built-in
+// themes, are keyword, type, builtin, constant, function, number, string, escape, comment,
+// preprocessor and decorator; a lexer may use any subset, and a host lexer any names (classes no
+// theme rule styles paint as plain text).
+class Lexer {
+public:
+    virtual ~Lexer() = default;
+
+    // The language id (the LSP languageId of the built-ins: "lua", "python", "cpp", "csharp").
+    virtual std::string_view name() const = 0;
+    // The file extensions this lexer is picked for by lexerForPath, each with its leading '.'
+    // (".lua"), in lower case.
+    virtual std::span<const std::string_view> extensions() const = 0;
+    // The span class names; a span's cls is a 1-based index into this list.
+    virtual std::span<const std::string_view> classes() const = 0;
+    // Lexes `line` (one line, without its '\n') entered in state `in`: clears `out`, fills it
+    // with spans whose cls is a 1-based index into classes(), sorted by begin, non-overlapping
+    // and inside the line, and returns the state the next line is entered with. It is a single
+    // forward pass over the bytes (linear in the line's length) and accepts any bytes.
+    virtual LexState lexLine(std::string_view line, LexState in, LexContext& ctx,
+                             std::vector<TextSpan>& out) const = 0;
+    virtual const LanguageConfig& config() const = 0;
+
+    // Auto-indent: the indent levels the line after `line` (entered in state `in`) gains. The
+    // default is +1 when the last non-blank byte outside quoted runs (config().quotes, with
+    // backslash escapes) and before config().lineComment is an opening bracket of
+    // config().brackets, else 0.
+    virtual int indentChange(std::string_view line, LexState in, LexContext& ctx) const;
+    // Auto-indent: whether a line reading `trimmedLine` (leading blanks are skipped) belongs one
+    // level left of the line before it. The default is true when it starts with a closing bracket
+    // of config().brackets.
+    virtual bool dedentsLine(std::string_view trimmedLine) const;
+};
+
+// The built-in lexer for a language name ("lua", "python", "cpp" (also "c", "c++"), "csharp"
+// (also "cs", "c#"), ASCII case-insensitive), or null.
+std::shared_ptr<const Lexer> lexerForName(std::string_view name);
+// The built-in lexer for a file path by its extension (ASCII case-insensitive), or null.
+std::shared_ptr<const Lexer> lexerForPath(std::string_view path);
+
+}  // namespace wb::code

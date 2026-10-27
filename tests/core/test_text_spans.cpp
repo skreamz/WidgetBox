@@ -148,7 +148,7 @@ TEST_CASE("a span colours its glyphs from the theme class") {
 TEST_CASE("an unthemed class paints like plain text") {
     Fixture f("int x");
     const auto layer = f.te.spanLayer("syntax");
-    const TextSpan spans[] = {{0, 5, f.te.spanClass("comment")}};
+    const TextSpan spans[] = {{0, 5, f.te.spanClass("no-theme-rule")}};
     f.te.setLineSpans(layer, 0, spans);
     f.ctx.update(0);
     const std::uint32_t fg = f.te.style().foreground.packABGR();
