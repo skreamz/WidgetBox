@@ -21,6 +21,11 @@
 //   and copy work, and Primary+C with nothing selected copies the caret's line. Notes is an
 //   editable TextEdit, wrapped: undo and redo of its own, several carets (Alt+click,
 //   Alt+Shift+drag for a column), and its find bar (Primary+F; Primary+H with the replace row).
+//   It shows TextEdit's Layer 2e-2 hooks: line numbers, a bookmarks gutter (a press toggles a
+//   marker, coloured by the shell's GutterMarker.bookmark rule), folding by indentation (the
+//   arrows, Primary+Shift+[ and Primary+Shift+]) and every TODO highlighted with the tooltip
+//   "Task marker" and coloured through a span class; the folds and the TODO marks are refreshed
+//   0.3 s after the last edit on a Context timer.
 // - Inspector, Console and Project are detachable: dropped off every target (outside the window
 //   too) they tear off into their own OS window where the platform has more than one (a
 //   window-sized ghost follows the pointer outside the windows), and their tabs drag back into
@@ -35,9 +40,10 @@
 //   docs/superpowers/notes/2026-10-21-layer1a-followups.md).
 // - Below it, the Layer 2d-2 property grid inspects the objects selected in the Hierarchy (a
 //   TreeView in Multi selection: Primary+click adds an object). Each item is a SceneObject
-//   described once with PropertyClass<SceneObject>: Name, Active, Layer (an Enum), Tags (an array
-//   of strings: "+" adds one, drag an element's grip to reorder it, right-click a row for its
-//   menu), then the Transform category (Position and Scale, the host's own Vec3 through
+//   described once with PropertyClass<SceneObject>: Name, Description (a multi-line "text"
+//   editor: Enter adds a line, Primary+Enter or leaving it sets the value), Active, Layer (an
+//   Enum), Tags (an array of strings: "+" adds one, drag an element's grip to reorder it,
+//   right-click a row for its menu), then the Transform category (Position and Scale, the host's own Vec3 through
 //   property(); Rotation, scrubbed by dragging its label), Rendering (Tint, Flags, Mesh (a Path:
 //   type it, browse with "...", or drop an asset from the Project panel on it) and a "curve"
 //   property drawn by a small host editor registered with setEditor) and Lighting (Light, a
@@ -196,6 +202,7 @@ struct SceneObject {
     std::vector<Light> lights;
     std::string mesh;
     Curve curve;
+    std::string description;  // a multi-line note (the "text" editor)
 };
 
 wb::PropertyValue vec3Value(const Vec3& v) {
@@ -306,6 +313,9 @@ wb::PropertyClass<SceneObject> sceneObjectClass(std::function<void(SceneObject&)
                o.name = std::get<std::string>(v);
                if (onRename) onRename(o);
            })
+        .field("description", &SceneObject::description,
+               {.tooltip = "Notes on the object: Enter adds a line, Primary+Enter sets it"})
+        .editor("text")
         .field("active", &SceneObject::active)
         .field("layer", &SceneObject::layer, {.enumItems = layers})
         .array("tags", &SceneObject::tags, wb::PropertyMeta{.tooltip = "Labels to find the object by"})
@@ -378,7 +388,17 @@ int main() try {
     wb::App app{"Editor shell", {1100, 720}};
     wb::Context& ctx = app.context();
     wb::Window& win = app.window();
-    ctx.setTheme(wb::themes::editorDark());
+    // Each built-in theme with the shell's own rules: Notes' bookmarks in the primary colour.
+    auto shellTheme = [](const std::shared_ptr<const wb::Theme>& base) -> std::shared_ptr<const wb::Theme> {
+        auto t = std::make_shared<wb::Theme>(*base);
+        t->rule({"GutterMarker", "bookmark"}, {.foreground = t->tokens().palette.primary});
+        return t;
+    };
+    const std::shared_ptr<const wb::Theme> darkTheme = shellTheme(wb::themes::dark()),
+                                           lightTheme = shellTheme(wb::themes::light()),
+                                           editorDarkTheme = shellTheme(wb::themes::editorDark()),
+                                           editorLightTheme = shellTheme(wb::themes::editorLight());
+    ctx.setTheme(editorDarkTheme);
 
     // Commands: menus, the toolbar and shortcuts all show and trigger these.
     wb::CommandRegistry& reg = ctx.commands();
@@ -399,19 +419,19 @@ int main() try {
     struct ThemeChoice {
         const char* id;
         const char* label;
-        std::shared_ptr<const wb::Theme> (*theme)();
+        std::shared_ptr<const wb::Theme> theme;
     };
     const ThemeChoice choices[] = {
-        {"view.theme.dark", "&Dark", wb::themes::dark},
-        {"view.theme.light", "Lig&ht", wb::themes::light},
-        {"view.theme.editor-dark", "&Editor Dark", wb::themes::editorDark},
-        {"view.theme.editor-light", "Ed&itor Light", wb::themes::editorLight},
+        {"view.theme.dark", "&Dark", darkTheme},
+        {"view.theme.light", "Lig&ht", lightTheme},
+        {"view.theme.editor-dark", "&Editor Dark", editorDarkTheme},
+        {"view.theme.editor-light", "Ed&itor Light", editorLightTheme},
     };
     std::vector<wb::Command*> themeCmds;
     for (const ThemeChoice& c : choices) {
         wb::Command& cmd = reg.add(c.id, c.label);
         cmd.setGroup("theme");
-        cmd.onTriggered([&ctx, theme = c.theme] { ctx.setTheme(theme()); });
+        cmd.onTriggered([&ctx, theme = c.theme] { ctx.setTheme(theme); });
         themeCmds.push_back(&cmd);
     }
     themeCmds[2]->setChecked(true);  // editor dark, set above
@@ -475,12 +495,57 @@ int main() try {
     gameView.add<wb::Label>("Game view");
 
     // Notes, tabbed with Scene and Game: an editable TextEdit, wrapped, with its find bar
-    // (Primary+F; Primary+H adds the replace row).
+    // (Primary+F; Primary+H adds the replace row) and the Layer 2e-2 hooks: line numbers, a
+    // bookmarks gutter (a press toggles a marker of class "bookmark", coloured by the shell's
+    // GutterMarker.bookmark rule), folding by indentation and a highlight with the tooltip "Task
+    // marker" on every TODO, coloured by the span class "todo". The folds and the TODO marks are
+    // refreshed 0.3 s after the last edit.
     wb::DockPanel& notes = space.addPanel("notes", "Notes", {"scene", wb::DockSide::Center});
     auto& notesEdit = notes.add<wb::TextEdit>();
     notesEdit.setWrapMode(wb::WrapMode::Viewport)
-        .setPlaceholder("Notes: Primary+F finds, Primary+H replaces, Alt+click adds a caret");
+        .setPlaceholder("Notes: Primary+F finds, Primary+H replaces, Alt+click adds a caret")
+        .setLineNumbers(true)
+        .addGutter("bookmarks", 12);
     notesEdit.layout().stretch = 1;
+    notesEdit.onGutterPressed([&notesEdit](std::string_view gutter, std::size_t line,
+                                           const wb::PointerEvent& e) {
+        if (gutter != "bookmarks" || e.button != 0) return;
+        if (notesEdit.gutterMarker(gutter, line))
+            notesEdit.setGutterMarker(gutter, line, std::nullopt);
+        else
+            notesEdit.setGutterMarker(gutter, line, wb::GutterMarker{.cls = "bookmark", .icon = std::nullopt, .text = {}, .tooltip = "Bookmark"});
+    });
+    const wb::DecorationLayerId todoLayer = notesEdit.decorationLayer("todo");
+    const wb::SpanLayerId todoSpans = notesEdit.spanLayer("todo");
+    const std::uint16_t todoClass = notesEdit.spanClass("todo");
+    notesEdit.setSpanStyle("todo", wb::TextSpanStyle{.foreground = wb::Color{0xF0, 0xA0, 0x30, 0xFF}});
+    // The folds by indentation, and each TODO's highlight and span (O(lines): notes are short).
+    auto refreshNotes = [&notesEdit, todoLayer, todoSpans, todoClass] {
+        const wb::TextDocument& doc = notesEdit.document();
+        notesEdit.setFoldRegions(wb::indentFoldRegions(doc, notesEdit.tabWidth()));
+        notesEdit.clearSpans(todoSpans);
+        std::vector<wb::TextDecoration> todos;
+        std::string text;
+        for (std::size_t line = 0; line < doc.lineCount(); ++line) {
+            doc.lineText(line, text);
+            std::vector<wb::TextSpan> spans;
+            for (std::size_t at = text.find("TODO"); at != std::string::npos; at = text.find("TODO", at + 4)) {
+                todos.push_back({{{line, at}, {line, at + 4}}, "highlight", wb::DecorationKind::Highlight,
+                                 "Task marker"});
+                spans.push_back({static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(at + 4), todoClass});
+            }
+            if (!spans.empty()) notesEdit.setLineSpans(todoSpans, line, spans);
+        }
+        notesEdit.setDecorations(todoLayer, std::move(todos));
+    };
+    wb::TimerId notesTimer = wb::TimerId::Invalid;
+    notesEdit.onEdited([&ctx, &notesTimer, refreshNotes] {
+        ctx.cancelTimer(notesTimer);
+        notesTimer = ctx.addTimer(0.3, [&notesTimer, refreshNotes] {
+            notesTimer = wb::TimerId::Invalid;
+            refreshNotes();
+        });
+    });
 
     wb::DockPanel& hierarchy =
         space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
@@ -503,6 +568,7 @@ int main() try {
     sun.rotation = 50;
     sun.flags = kStatic;
     sun.light = {1.5f, {1, 0.96f, 0.84f, 1}, true};
+    sun.description = "The key light";
     SceneObject& playerObject = addObject(sceneRoot, "Player");
     playerObject.layer = Layer::Player;
     playerObject.position = {0, 0.5f, 0};
@@ -799,8 +865,12 @@ int main() try {
     // system). Then the TextEdits by real input: Notes' tab clicked, text typed, Enter, Primary+Z,
     // a second caret by Alt+click, the find bar (Primary+F, a typed pattern, Enter, Escape); the
     // Console's tab clicked, Primary+End and Primary+C with nothing selected (the clipboard of the
-    // offscreen platform holds the newest message and its line break). Last Quit (the
-    // confirmation dialog stays open for the frames). A failed check returns 1.
+    // offscreen platform holds the newest message and its line break). Between them, Notes'
+    // hooks: an outline typed, a bookmark by a press on its gutter, a fold arrow pressed and
+    // Primary+Shift+] to unfold, the TODO tooltip after resting 0.6 s, the context menu by a
+    // right press; and the inspector's Description: a second line and Primary+Enter (one undo
+    // entry), a click on the Hierarchy, then Primary+Z through the shell's undo stack. Last Quit
+    // (the confirmation dialog stays open for the frames). A failed check returns 1.
     //
     // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
     // Command::trigger() rather than menu input: a menu item and its command share one path, and
@@ -945,9 +1015,9 @@ int main() try {
         check(light && editorDark, "the theme commands are missing");
         if (light && editorDark) {
             light->trigger();
-            check(&ctx.theme() == wb::themes::light().get(), "the Light theme was not applied");
+            check(&ctx.theme() == lightTheme.get(), "the Light theme was not applied");
             editorDark->trigger();
-            check(!light->checked() && &ctx.theme() == wb::themes::editorDark().get(),
+            check(!light->checked() && &ctx.theme() == editorDarkTheme.get(),
                   "the theme radio group did not switch back to Editor Dark");
         }
         ctx.update(0);
@@ -1678,6 +1748,114 @@ int main() try {
         sendKey(wb::Key::Escape, {});
         check(!notesEdit.findOpen() && notesEdit.hasFocus(),
               "Escape did not close the find bar back to Notes");
+        ctx.update(0);
+
+        // Notes' hooks by real input: Primary+A and an outline typed over the text (taller than
+        // the panel, so its content height shows hidden lines), Primary+Home, then 0.35 s (the
+        // fold regions and the TODO marks refresh 0.3 s after the last edit). A press on the
+        // bookmarks gutter on line 2 (a marker), on line 3's fold arrow (its lines hidden: the
+        // content is shorter), a click on line 3 and Primary+Shift+] (unfolded), the pointer
+        // resting on line 2's TODO for 0.6 s (the tooltip "Task marker"), a right press there
+        // (the menu has Copy) and Escape.
+        sendKey(wb::Key::A, primaryMods);
+        std::string outline = "Notes\nTODO: tidy the scene\nTasks\n    light the level\n    place the player\nDone";
+        for (int i = 1; i <= 60; ++i) outline += "\nLog entry " + std::to_string(i);
+        type(outline);
+        sendKey(wb::Key::Home, primaryMods);
+        ctx.update(0.35);
+        ctx.update(0);
+        check(notesEdit.foldRegions().size() == 1 && notesEdit.foldRegions()[0].startLine == 2 &&
+                  notesEdit.foldRegions()[0].endLine == 4,
+              "Notes did not refresh its indentation folds 0.3 s after the edit");
+        check(notesEdit.decorations(todoLayer).size() == 1 &&
+                  notesEdit.lineSpans(todoSpans, 1).size() == 1,
+              "Notes did not mark its TODO with a decoration and a span");
+        // A line's row in Notes, and the x where the gutter's columns end (the text box's left).
+        auto notesRow = [&](std::size_t line) {
+            return notesEdit.rectAt({line, 0}).value_or(wb::Rect{});
+        };
+        {
+            const wb::Rect row = notesRow(1);
+            const float gutterLeft = row.x - notesEdit.gutterWidth();
+            press({gutterLeft + 6, row.y + row.h / 2}, 0);  // the bookmarks column, 12 wide
+            const wb::GutterMarker* mark = notesEdit.gutterMarker("bookmarks", 1);
+            check(!row.empty() && mark && mark->cls == "bookmark",
+                  "a press on the bookmarks gutter of line 2 did not add a bookmark");
+        }
+        {
+            const float before = notesEdit.contentSize().h;
+            const wb::Rect row = notesRow(2);
+            press({row.x - notesEdit.lineHeight() / 2, row.y + row.h / 2}, 0);  // the folding column
+            ctx.update(0);
+            check(!row.empty() && notesEdit.isFolded(2) && notesEdit.isLineHidden(3) &&
+                      notesEdit.contentSize().h < before,
+                  "a press on line 3's fold arrow did not hide its lines");
+            const wb::Rect shown = notesRow(2);
+            press({shown.x + 8, shown.y + shown.h / 2}, 0);
+            wb::Modifiers unfoldMods = primaryMods;
+            unfoldMods.shift = true;
+            sendKey(wb::Key::RightBracket, unfoldMods);
+            ctx.update(0);
+            check(!notesEdit.isFolded(2) && !notesEdit.isLineHidden(3) &&
+                      notesEdit.contentSize().h == before,
+                  "Primary+Shift+] on line 3 did not unfold it");
+        }
+        {
+            auto shownTip = [&]() -> const wb::Widget* {
+                for (const auto& c : win.overlay().children())
+                    if (c->typeName() == "Tooltip")
+                        if (const auto* p = dynamic_cast<const wb::Popup*>(c.get()); p && p->isOpen())
+                            return p;
+                return nullptr;
+            };
+            const std::optional<wb::Rect> todo = notesEdit.rectAt({1, 1});
+            const wb::Vec2 at = todo ? centre(*todo) : wb::Vec2{};
+            pointer(wb::PointerAction::Move, at, 0);
+            ctx.update(0.6);
+            ctx.update(0);
+            const wb::Widget* tip = shownTip();
+            check(todo && tip && tip->label() == "Task marker",
+                  "resting on a TODO in Notes did not show the tooltip Task marker");
+            press(at, 2);
+            wb::Menu* menu = nullptr;
+            for (wb::Menu* m : widgetsIn<wb::Menu>(win.overlay()))
+                if (m->isOpen()) menu = m;
+            bool hasCopy = false;
+            if (menu)
+                for (const wb::MenuItem* item : widgetsIn<wb::MenuItem>(*menu))
+                    hasCopy = hasCopy || item->text() == "Copy";
+            check(menu && hasCopy, "a right press on Notes' text did not open its menu with Copy");
+            sendKey(wb::Key::Escape, {});
+            check(!(menu && menu->isOpen()), "Escape did not close Notes' context menu");
+        }
+        ctx.update(0);
+
+        // The inspector's Description (a "text" editor) by real input: a click into it,
+        // Primary+End, Enter and a second line, then Primary+Enter sets it as one undo entry
+        // ("Edit Description"). A click on the Hierarchy moves focus out of the editor (its own
+        // Primary+Z undoes inside its text, P15), then Primary+Z reaches the shell's undo stack
+        // and restores the description.
+        {
+            wb::PropertyRow* r = shownRow({"description"});
+            auto* editor = r ? dynamic_cast<wb::TextEdit*>(r->editor()) : nullptr;
+            const std::string before = sun.description;
+            const std::size_t entries = history.index();
+            if (editor) {
+                press(centreOf(*editor), 0);
+                sendKey(wb::Key::End, primaryMods);
+                sendKey(wb::Key::Enter, {});
+                type("Casts the shadows");
+                sendKey(wb::Key::Enter, primaryMods);
+            }
+            check(editor && sun.description == before + "\nCasts the shadows" &&
+                      history.index() == entries + 1 && history.undoLabel() == "Edit Description",
+                  "a second line and Primary+Enter in Description did not set it as one undo entry");
+            check(clickTreeRow(sun.key, {}) && tree.hasFocus(),
+                  "a click on the Hierarchy did not move focus out of the Description editor");
+            sendKey(wb::Key::Z, primaryMods);
+            check(sun.description == before && history.index() == entries,
+                  "Primary+Z after leaving Description did not restore it through the undo stack");
+        }
         ctx.update(0);
 
         // The Console by real input: its tab clicked, a click into it, Primary+End and Primary+C

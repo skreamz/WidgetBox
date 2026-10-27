@@ -2,8 +2,9 @@
 // loaded from hot-reloaded .wbtheme files, UI zoom, a scoped theme on one panel, and every
 // Layer 1 widget in both colour schemes, with one of each Layer 2d-1 editing widget (a
 // NumberField scrubbed by its DragLabel, a ComboBox, a ColorButton, an indeterminate Checkbox and
-// ProgressBar, a vertical Slider) and a Layer 2e-1 TextEdit with its find bar open, so the theme
-// files style them too.
+// ProgressBar, a vertical Slider) and a Layer 2e-1 TextEdit with its find bar open and the Layer
+// 2e-2 hooks shown (line numbers, gutter markers, a squiggle of each diagnostic class, a highlight,
+// a box and a folded region), so the theme files style them too.
 //
 // The themes live in themes/ next to this file (WB_THEME_DIR, or the WIDGETBOX_THEME_DIR
 // environment variable). Edit themes/dark.wbtheme, light.wbtheme, editor_dark.wbtheme,
@@ -18,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <SDL3/SDL_log.h>
@@ -104,10 +106,35 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     working.layout().crossAlign = wb::Align::Center;
 
     // A TextEdit (Layer 2e-1) with its find bar open on "line": the current line, the selection,
-    // the matches and the bar's toggles and status come from the theme files.
+    // the matches and the bar's toggles and status come from the theme files. Its Layer 2e-2
+    // hooks are styled by them too: the gutter's line numbers (TextEdit::line-number and
+    // ::line-number-current), a breakpoint and a warning marker (GutterMarker.breakpoint,
+    // .warning), a squiggle of each diagnostic class (TextDecoration.error, .warning, .info,
+    // .hint), a highlight and a box (TextDecoration.highlight, .box), and a folded region (its
+    // arrow, TextEdit::fold-marker, and the box after its line, TextEdit::fold).
     auto& editor = panel.add<wb::TextEdit>(
-        "A TextEdit: the first line\nthe second line, with a match\nthe third line\nthe fourth line");
+        "A TextEdit: the first line\nthe second line, with a match\nthe third line, folded\n"
+        "    hidden under the third\n    hidden too\nthe fourth: error warning info hint");
     editor.setWrapMode(wb::WrapMode::Viewport).setHeightInLines(4, 4).setTooltip("TextEdit");
+    editor.setLineNumbers(true).addGutter("marks", 12);
+    editor.setGutterMarker("marks", 0, wb::GutterMarker{.cls = "breakpoint", .icon = std::nullopt, .text = {},
+                                                        .tooltip = "GutterMarker.breakpoint"});
+    editor.setGutterMarker("marks", 5, wb::GutterMarker{.cls = "warning", .icon = std::nullopt, .text = {},
+                                                        .tooltip = "GutterMarker.warning"});
+    std::vector<wb::TextDecoration> decorations;
+    std::size_t col = std::string_view("the fourth: ").size();
+    for (const char* cls : {"error", "warning", "info", "hint"}) {
+        const std::size_t len = std::string_view(cls).size();
+        decorations.push_back({{{5, col}, {5, col + len}}, cls, wb::DecorationKind::Squiggle,
+                               std::string("TextDecoration.") + cls});
+        col += len + 1;
+    }
+    decorations.push_back({{{0, 2}, {0, 10}}, "highlight", wb::DecorationKind::Highlight,
+                           "TextDecoration.highlight"});
+    decorations.push_back({{{1, 4}, {1, 10}}, "box", wb::DecorationKind::Box, "TextDecoration.box"});
+    editor.setDecorations(editor.decorationLayer("samples"), std::move(decorations));
+    editor.setFoldRegions({{2, 4}});
+    editor.fold(2);
     editor.openFind();
     editor.setSearch("line", {});
     panel.add<wb::Separator>();
