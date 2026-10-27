@@ -403,7 +403,9 @@ private:
 // folding moves selection ends it hides to the end of the outermost folded region's start line.
 // A folded start line's last row is followed, one space advance after its text, by a box (the
 // "fold" part's background, radius and horizontal padding) showing U+2026 in the part's
-// foreground; a press on it unfolds that region. The folding column (one line height wide) shows,
+// foreground; a press on it unfolds that region. The box counts in the content's width (wrapping
+// off), and a folded start line wraps that much short of the edge (wrapping on, at most half the
+// row), so it is not clipped. The folding column (one line height wide) shows,
 // while there are regions and setFoldMarkers(true) (the default), an arrow on each region's start
 // line in the "fold-marker" part's foreground, pointing down while unfolded and right while
 // folded; a primary-button press (or a touch tap) toggles that region (gutterPressed reports
@@ -411,14 +413,16 @@ private:
 // Primary+Shift+] unfolds it. Copying a selection across a folded region copies the hidden text.
 // Mapping (before the document's changed is emitted): regions move with inserted and removed
 // lines (lines inserted at a start line's column 0 move the region down); a region whose start
-// line is removed (joined to the line before it) is dropped; one whose hidden lines or whose start
+// line is removed (joined to the line before it, or removed whole with its line break, as by a
+// line limit's trim) is dropped; one whose hidden lines or whose start
 // line's line break a change touches (a line break inserted in the start line included) unfolds;
 // one left with endLine <= startLine is dropped. A change keeping the line count visits only the
 // regions holding its first line and those starting on its lines; one adding or removing lines
 // also every later region (O(regions after it)). The document's reset (setText) and setDocument
 // drop every region. foldsChanged is emitted after input that folded or unfolded a region (the
 // arrows, the box, the keys), and from afterLayout() when a selection or an edit unfolded one;
-// never for fold calls by code.
+// never for fold calls by code; an owed one is still emitted when a visibleLinesChanged handler
+// in the same afterLayout() throws.
 //
 // Lazy producers: visibleLines() is the half-open range of lines with a laid-out row in view, and
 // visibleLinesChanged reports it from afterLayout() whenever it changes (and once after the
@@ -703,8 +707,8 @@ public:
     // From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.
     Signal<std::size_t, std::size_t> visibleLinesChanged;
     // From the pointer handler, after a press in a gutter column (see "Gutters"): the column's id
-    // ("line-numbers" for the line numbers), the line and the press (or, for a touch tap, the
-    // lift).
+    // ("line-numbers" for the line numbers, "folding" for the folding column), the line and the
+    // press (or, for a touch tap, the lift).
     Signal<std::string_view, std::size_t, const PointerEvent&> gutterPressed;
     // After input folded or unfolded a region, or from afterLayout() when a selection or an edit
     // unfolded one (see "Folding").

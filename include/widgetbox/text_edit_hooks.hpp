@@ -76,7 +76,7 @@ struct FoldRegion {
 // deeper starts a region ending at the last of those deeper lines. Blank lines (empty, or only
 // spaces and tabs) between them belong to the region; blank lines after its last deeper line do
 // not. Indentation counts a space as 1 column and a tab as tabWidth columns (at least 1). Reads
-// only each line's leading blanks: O(lines) plus the indentation bytes.
+// a window of at most 64 bytes per line (more only while it is blank): O(lines).
 std::vector<FoldRegion> indentFoldRegions(const TextDocument& doc, int tabWidth = 4);
 
 }  // namespace wb

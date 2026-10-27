@@ -775,6 +775,17 @@ struct TextEdit::Impl {
     // Drops every region (the document's reset, setDocument).
     void clearAllFolds();
     float foldColumnWidth() const;
+    // The box's width (the fold part's horizontal padding and U+2026), and the room a folded start
+    // line keeps for it after its text (one space advance and the box).
+    float foldBoxWidth() const;
+    float foldExtent();
+    // Whether `line` starts a folded region.
+    bool foldedStart(std::size_t line) const;
+    // The row width a line wraps to: wrapWidth(), less foldExtent() for a folded start line.
+    float lineWrapWidth(std::size_t line);
+    // A start line's fold state changed: its wrapped rows (which keep room for the box) become an
+    // estimate until it is laid out again.
+    void foldStartChanged(std::size_t line);
     // The box after a folded start line's text (window units; needs the line laid out).
     Rect foldBox(std::size_t line);
     // The folded start line whose box is under a window point.
@@ -921,8 +932,8 @@ struct TextEdit::Impl {
     // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs; it
     // continues after the segments (and rows) L already holds, a prefix kept by fillLayout.
     void wrapLayout(detail::LineLayout& L, float width, const detail::RunCache* runs);
-    // wrapLayout at the current width, keeping L's own runs.
-    void rewrap(detail::LineLayout& L);
+    // wrapLayout at `width` (NaN: the current wrapWidth()), keeping L's own runs.
+    void rewrap(detail::LineLayout& L, float width = kUnset);
 
     // ---- the composition as shown (text_edit_layout.cpp) ----
     // The primary selection's start line, and the columns [a, b) of it the preedit replaces.

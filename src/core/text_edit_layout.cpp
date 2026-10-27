@@ -689,12 +689,12 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     else maxWidth = std::max(maxWidth, widest);
 }
 
-void TextEdit::Impl::rewrap(LineLayout& L) {
+void TextEdit::Impl::rewrap(LineLayout& L, float width) {
     detail::RunCache runs;
     saveRuns(L, runs);
     L.segments.clear();
     L.rowInfo.clear();
-    wrapLayout(L, wrapWidth(), &runs);
+    wrapLayout(L, std::isnan(width) ? wrapWidth() : width, &runs);
 }
 
 detail::LineLayout& TextEdit::Impl::layout(std::size_t line) {
@@ -702,7 +702,10 @@ detail::LineLayout& TextEdit::Impl::layout(std::size_t line) {
     LineLayout* L = layouts[line].get();
     if (!L || L->dirtyFrom != LineLayout::kClean) layoutLine(line);
     L = layouts[line].get();
-    if (L->wrapWidth != wrapWidth()) rewrap(*L);
+    // A folded start line wraps short of the edge, keeping room for its box.
+    if (const float w = lineWrapWidth(line); L->wrapWidth != w) rewrap(*L, w);
+    // Unwrapped, the box counts in the content's width.
+    if (!wrapOn && foldedStart(line)) maxWidth = std::max(maxWidth, L->width + foldExtent());
     L->lastUsed = stamp;
     return *L;
 }
@@ -913,6 +916,7 @@ void TextEdit::Impl::refineBatch() {
             stats.textBytesRead += lineBuf.size();
             LineLayout tmp;
             fillLayout(tmp, lineBuf, nullptr, lineFamilies(line));
+            if (const float w = lineWrapWidth(line); tmp.wrapWidth != w) rewrap(tmp, w);
             r = tmp.rows;
         }
         setLineRows(line, r);
@@ -1672,8 +1676,14 @@ void TextEdit::afterLayout() {
     d.visibleReported = vis;
     const std::weak_ptr<int> token = d.alive;
     ScrollArea::afterLayout();
-    if (report && !token.expired()) visibleLinesChanged.emit(vis.first, vis.second);
-    // A selection or an edit unfolded a region.
+    // A selection or an edit unfolded a region: foldsChanged after visibleLinesChanged, also
+    // when its handler throws (then before the exception propagates).
+    try {
+        if (report && !token.expired()) visibleLinesChanged.emit(vis.first, vis.second);
+    } catch (...) {
+        if (foldsOwed && !token.expired()) foldsChanged.emit();
+        throw;
+    }
     if (foldsOwed && !token.expired()) foldsChanged.emit();
 }
 

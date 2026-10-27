@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -714,7 +715,7 @@ TEST_CASE("regions stay consistent through random edits, folds and selections") 
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
         return static_cast<std::size_t>((seed >> 33) % n);
     };
-    const char* pieces[] = {"", "x", "\n", "  y\n", "\n\n", "    z", "\n    w\n"};
+    const char* pieces[] = {"", "x", "\n", "  y\n", "\n\n", "    z", "\n    w\n", "1\n2\n3\n4\n5"};
     wb::TextDocument& doc = f.te.document();
     std::size_t foldedSteps = 0;
     for (int step = 0; step < 2000; ++step) {
@@ -741,7 +742,8 @@ TEST_CASE("regions stay consistent through random edits, folds and selections") 
             const TextPosition a = pos();
             TextPosition b = a;
             if (next(2) == 0) {
-                const std::size_t l = std::min(lines - 1, a.line + next(2));
+                // Into the next line, or (one time in three) across up to 5 lines.
+                const std::size_t l = std::min(lines - 1, a.line + (next(3) == 0 ? next(6) : next(2)));
                 b = TextPosition{l, next(doc.lineLength(l) + 1)};
                 if (b < a) b = a;
             }
@@ -763,7 +765,8 @@ TEST_CASE("regions stay consistent through random edits, folds and selections") 
             if (!open.empty()) REQUIRE(r[i].endLine <= open.back());
             open.push_back(r[i].endLine);
         }
-        // Hidden lines are exactly the folded regions' lines.
+        // Hidden lines are exactly the folded regions' lines (a line has 0 rows only inside a
+        // folded region, and every such line has none).
         std::vector<char> hidden(doc.lineCount(), 0);
         bool any = false;
         for (const FoldRegion& g : r) {
@@ -787,4 +790,101 @@ TEST_CASE("regions stay consistent through random edits, folds and selections") 
     // Folds were there to map (and edits unfolded some).
     CHECK(foldedSteps > 500);
     CHECK(f.foldsChanged > 10);
+}
+
+TEST_CASE("pasting more lines over a selection across a fold leaves no line hidden") {
+    for (const bool wrap : {false, true}) {
+        CAPTURE(wrap);
+        Fixture f("a {\n  b\n  c\n}\nd\ne");
+        if (wrap) f.te.setWrapMode(wb::WrapMode::Viewport);
+        f.te.setFoldRegions({{0, 2}});
+        f.te.fold(0);
+        f.focus();
+        f.te.setSelection({{0, 1}, {0, 1}});
+        f.key(Key::Down, {.shift = true});  // (0,1)-(3,1): across the fold
+        CHECK(f.te.selections()[0] == TextSelection{{0, 1}, {3, 1}});
+        f.platform.clipboard = "1\n2\n3\n4\n5";
+        f.key(Key::V, {.ctrl = true});
+        CHECK(f.te.text() == "a1\n2\n3\n4\n5\nd\ne");
+        for (std::size_t l = 0; l < 7; ++l) CHECK_FALSE(f.te.isLineHidden(l));
+        f.ctx.update(0);
+        CHECK(f.contentRows() == 7);
+    }
+}
+
+TEST_CASE("removing a whole start line drops its region") {
+    Fixture f(numberedLines(10));
+    f.te.setFoldRegions({{0, 2}, {5, 7}});
+    f.te.fold(0);
+    f.te.fold(5);
+    // Line 5 with its line break: the region goes and its lines show.
+    f.te.document().replace({{5, 0}, {6, 0}}, "");
+    CHECK(regionsOf(f.te) == std::vector<FoldRegion>{{0, 2}});
+    CHECK_FALSE(f.te.isLineHidden(5));
+    CHECK_FALSE(f.te.isLineHidden(6));
+    // A log's line limit trimming the start line off the front.
+    f.te.setLineLimit(9);
+    f.te.appendText("\nmore");
+    CHECK(f.te.foldRegions().empty());
+    for (std::size_t l = 0; l < f.te.document().lineCount(); ++l) CHECK_FALSE(f.te.isLineHidden(l));
+}
+
+TEST_CASE("the box after a folded line counts in the content width and the wrapped rows") {
+    SUBCASE("wrapping off: the widest line's box scrolls into view") {
+        Fixture f("x\n" + std::string(100, 'w') + "\n  in\nend");
+        f.te.setFoldRegions({{1, 2}});
+        f.te.fold(1);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        // The content holds the text, one space and the box.
+        const float textW = 100 * kCell + kCell + (4 + kCell + 4);
+        CHECK(f.te.contentSize().w >= kLeft + f.te.gutterWidth() + textW + 8 - 0.01f);
+        f.te.setScrollOffset({100000, 0});
+        f.ctx.update(0);
+        f.ctx.update(0);
+        const auto box = solidBox(f.paint(), kGreen);
+        REQUIRE(box);
+        CHECK(box->x + box->w <= 592 + 0.01f);
+        f.click(middle(*box));
+        CHECK_FALSE(f.te.isFolded(1));
+    }
+    SUBCASE("wrapping on: the start line wraps early so the box fits") {
+        // 567.2 / 8.4: 67 cells fit a row; 67 cells and the box do not.
+        Fixture f(std::string(67, 'w') + "\n  in\nend");
+        f.te.setWrapMode(wb::WrapMode::Viewport);
+        f.te.setFoldRegions({{0, 1}});
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(f.contentRows() == 3);
+        f.te.fold(0);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(f.contentRows() == 3);  // the start line on 2 rows, then "end"
+        const auto box = solidBox(f.paint(), kGreen);
+        REQUIRE(box);
+        CHECK(box->x + box->w <= 592 + 0.01f);
+        CHECK(near(box->y, rowTop(1)));
+        f.click(middle(*box));
+        CHECK_FALSE(f.te.isFolded(0));
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(f.contentRows() == 3);  // 1 row again, plus 2 lines
+    }
+}
+
+TEST_CASE("foldsChanged owed by a layout survives a throwing visibleLinesChanged handler") {
+    Fixture f(numberedLines(100));
+    f.te.setFoldRegions({{0, 50}});
+    f.te.fold(0);
+    f.ctx.update(0);
+    bool throwNext = true;
+    f.te.onVisibleLinesChanged([&](std::size_t, std::size_t) {
+        if (std::exchange(throwNext, false)) throw std::runtime_error("handler");
+    });
+    // Unfolds (foldsChanged owed) and changes the visible lines in the same layout.
+    f.te.setSelection({{10, 0}, {10, 0}});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(f.foldsChanged == 1);
+    f.ctx.update(0);
+    CHECK(f.foldsChanged == 1);
 }

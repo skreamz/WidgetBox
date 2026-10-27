@@ -1,6 +1,7 @@
 // TextEdit: folding regions (their state, the hidden lines' rows, mapping through edits, the
 // boxes after folded lines) and indentFoldRegions.
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -18,7 +19,7 @@ namespace {
 
 // styleParts() index of "fold".
 constexpr std::size_t kFoldPart = 10;
-constexpr std::string_view kEllipsis = "…";
+constexpr std::string_view kEllipsis = "\u2026";
 
 }  // namespace
 
@@ -27,8 +28,8 @@ constexpr std::string_view kEllipsis = "…";
 std::vector<FoldRegion> indentFoldRegions(const TextDocument& doc, int tabWidth) {
     const std::size_t tab = static_cast<std::size_t>(std::max(1, tabWidth));
     const std::size_t lines = doc.lineCount();
-    // Each line's indentation, or nullopt for a blank line: its leading blanks read a window at a
-    // time.
+    // Each line's indentation, or nullopt for a blank line: a window of at most 64 bytes per
+    // line, more only while it is blank.
     std::string buf;
     auto indentOf = [&](std::size_t line) -> std::optional<std::size_t> {
         const std::size_t len = doc.lineLength(line);
@@ -200,6 +201,7 @@ void TextEdit::Impl::unfoldHiding(std::size_t line, std::vector<LineSpan>& dirty
     for (std::size_t i = from > 0 ? from - 1 : kNoFold; i != kNoFold; i = foldParent[i]) {
         if (!folded[i] || folds[i].endLine < line) continue;
         folded[i] = 0;
+        foldStartChanged(folds[i].startLine);
         dirty.push_back({folds[i].startLine + 1, folds[i].endLine});
     }
 }
@@ -290,7 +292,19 @@ void TextEdit::Impl::mapFolds(const TextChange& c) {
         if (!folded[i]) return;
         folded[i] = 0;
         unfolded = true;
+        foldStartChanged(folds[i].startLine);
         dirty.push_back({folds[i].startLine + 1, folds[i].endLine});
+    };
+    // Its start line removed: dropped (normalizeFolds), its lines shown.
+    auto drop = [&](std::size_t i) {
+        FoldRegion& r = folds[i];
+        if (folded[i]) {
+            folded[i] = 0;
+            unfolded = true;
+            dirty.push_back({a, mapEnd(r.endLine)});
+        }
+        r.endLine = r.startLine;
+        structural = true;
     };
     const std::size_t from = foldsFrom(a);
     // The regions holding line a below their start (their hidden lines are touched): only when
@@ -322,6 +336,11 @@ void TextEdit::Impl::mapFolds(const TextChange& c) {
         }
         ++stats.foldsMapped;
         if (s == a) {
+            // The whole start line with its line break removed: dropped.
+            if (c.before.start.column == 0 && z > s) {
+                drop(i);
+                continue;
+            }
             // Within the start line, keeping the line count: unchanged. Otherwise the change
             // touches its line break (or inserts one) or its hidden lines.
             if (z == s && delta == 0) continue;
@@ -330,16 +349,12 @@ void TextEdit::Impl::mapFolds(const TextChange& c) {
             if (r.endLine <= s) structural = true;
             continue;
         }
-        // Its start line joined the line before it (removed): dropped, its lines shown.
-        if (folded[i]) {
-            folded[i] = 0;
-            unfolded = true;
-            dirty.push_back({a, mapEnd(r.endLine)});
-        }
-        r.endLine = r.startLine;
-        structural = true;
+        drop(i);
     }
     if (structural) normalizeFolds(&dirty);
+    // The replaced lines' row entries moved down with the lines inserted after line a (some may be
+    // a hidden line's 0): the lines a + 1 .. ae get the rows the regions now say.
+    if (ae > a) dirty.push_back({a + 1, ae});
     syncHidden(dirty);
     if (unfolded) {
         foldsPending = true;
@@ -351,18 +366,44 @@ void TextEdit::Impl::mapFolds(const TextChange& c) {
 
 float TextEdit::Impl::foldColumnWidth() const { return lineHeight(); }
 
+float TextEdit::Impl::foldBoxWidth() const {
+    const Style& st = self.partStyle(kFoldPart);
+    float tw = 0;
+    if (Context* ctx = self.context())
+        tw = ctx->textCache().measure(ctx->fonts(), kEllipsis, keyFamily, keySize, keyScale, {}).w;
+    return st.padding.left + tw + st.padding.right;
+}
+
+float TextEdit::Impl::foldExtent() { return spaceWidth() + foldBoxWidth(); }
+
+bool TextEdit::Impl::foldedStart(std::size_t line) const {
+    if (folds.empty()) return false;
+    const std::size_t i = foldIndex(line);
+    return i != kNoFold && folded[i] != 0;
+}
+
+float TextEdit::Impl::lineWrapWidth(std::size_t line) {
+    const float w = wrapWidth();
+    if (!std::isfinite(w) || !foldedStart(line)) return w;
+    // (At least half the width: a box wider than that may still be clipped.)
+    return std::max(w - foldExtent(), w * 0.5f);
+}
+
+void TextEdit::Impl::foldStartChanged(std::size_t line) {
+    if (wrapOn && line < estimated.size() && rows.rows(line) > 0 && !estimated[line]) {
+        estimated[line] = 1;
+        ++estimatedCount;
+    }
+    if (!arranging) self.invalidateLayout();
+}
+
 Rect TextEdit::Impl::foldBox(std::size_t line) {
     const detail::LineLayout& L = shown(line);
     const std::uint32_t sub = L.rows > 0 ? L.rows - 1 : 0;
     const Vec2 o = origin();
     const float lh = lineHeight();
-    const Style& st = self.partStyle(kFoldPart);
-    float tw = 0;
-    if (Context* ctx = self.context())
-        tw = ctx->textCache().measure(ctx->fonts(), kEllipsis, keyFamily, keySize, keyScale, {}).w;
     const auto row = static_cast<double>(rows.firstRow(line) + sub);
-    return {o.x + rowWidth(L, sub) + spaceWidth(), o.y + static_cast<float>(row * lh),
-            st.padding.left + tw + st.padding.right, lh};
+    return {o.x + rowWidth(L, sub) + spaceWidth(), o.y + static_cast<float>(row * lh), foldBoxWidth(), lh};
 }
 
 std::optional<std::size_t> TextEdit::Impl::foldBoxAt(Vec2 w) {
@@ -412,6 +453,10 @@ TextEdit& TextEdit::setFoldRegions(std::vector<FoldRegion> regions) {
     for (std::size_t i = 0; i < d.folds.size(); ++i)
         d.folded[i] = std::binary_search(wasFolded.begin(), wasFolded.end(), d.folds[i].startLine) ? 1 : 0;
     d.normalizeFolds(nullptr);
+    // The start lines folded before or now keep room for the box, or no longer do.
+    for (const std::size_t line : wasFolded) d.foldStartChanged(line);
+    for (std::size_t i = 0; i < d.folds.size(); ++i)
+        if (d.folded[i]) d.foldStartChanged(d.folds[i].startLine);
     const std::vector<Impl::LineSpan> now = d.hiddenSpans();
     dirty.insert(dirty.end(), now.begin(), now.end());
     d.syncHidden(dirty);
@@ -429,6 +474,7 @@ bool TextEdit::fold(std::size_t startLine) {
     const std::size_t i = d.foldIndex(startLine);
     if (i == Impl::kNoFold || d.folded[i]) return false;
     d.folded[i] = 1;
+    d.foldStartChanged(startLine);
     const Impl::LineSpan span{startLine + 1, d.folds[i].endLine};
     d.syncHidden({&span, 1});
     d.evictSelections();
@@ -441,6 +487,7 @@ bool TextEdit::unfold(std::size_t startLine) {
     const std::size_t i = d.foldIndex(startLine);
     if (i == Impl::kNoFold || !d.folded[i]) return false;
     d.folded[i] = 0;
+    d.foldStartChanged(startLine);
     const Impl::LineSpan span{startLine + 1, d.folds[i].endLine};
     d.syncHidden({&span, 1});
     invalidatePaint();
@@ -455,7 +502,11 @@ bool TextEdit::toggleFold(std::size_t startLine) {
 
 TextEdit& TextEdit::foldAll() {
     Impl& d = *impl_;
-    std::fill(d.folded.begin(), d.folded.end(), std::uint8_t{1});
+    for (std::size_t i = 0; i < d.folds.size(); ++i) {
+        if (d.folded[i]) continue;
+        d.folded[i] = 1;
+        d.foldStartChanged(d.folds[i].startLine);
+    }
     d.syncHidden(d.hiddenSpans());  // every line hidden before is hidden still
     d.evictSelections();
     invalidatePaint();
@@ -465,7 +516,11 @@ TextEdit& TextEdit::foldAll() {
 TextEdit& TextEdit::unfoldAll() {
     Impl& d = *impl_;
     const std::vector<Impl::LineSpan> was = d.hiddenSpans();
-    std::fill(d.folded.begin(), d.folded.end(), std::uint8_t{0});
+    for (std::size_t i = 0; i < d.folds.size(); ++i) {
+        if (!d.folded[i]) continue;
+        d.folded[i] = 0;
+        d.foldStartChanged(d.folds[i].startLine);
+    }
     d.syncHidden(was);
     invalidatePaint();
     return *this;
