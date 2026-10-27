@@ -216,6 +216,25 @@ TEST_CASE("nineSlice grid lines land on whole pixels") {
     }
 }
 
+TEST_CASE("glyphRun with per-glyph colours colours each glyph and skips transparent ones") {
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+    wb::GlyphRun run;
+    run.dst = {{0,0,4,4}, {4,0,4,4}, {8,0,4,4}}; run.uv = {{0,0,1,1}, {0,0,1,1}, {0,0,1,1}};
+    const wb::Color red{255,0,0,255}, blue{0,0,255,255};
+    const wb::Color colors[] = {red, {9,9,9,0}, blue};
+    p.glyphRun(run, {0, 0}, std::span<const wb::Color>(colors));
+    REQUIRE(dl.vertices.size() == 8);
+    CHECK(dl.indices.size() == 12);
+    for (int i = 0; i < 4; ++i) CHECK(dl.vertices[static_cast<std::size_t>(i)].color == red.packABGR());
+    for (int i = 4; i < 8; ++i) CHECK(dl.vertices[static_cast<std::size_t>(i)].color == blue.packABGR());
+    CHECK(dl.vertices[4].pos.x == 8);  // the third glyph's quad
+    // A colour count that differs from the glyph count draws nothing.
+    wb::DrawList dl2; wb::Painter p2(dl2, 1.0f, {0,0,100,100});
+    const wb::Color two[] = {red, blue};
+    p2.glyphRun(run, {0, 0}, std::span<const wb::Color>(two));
+    CHECK(dl2.vertices.empty());
+}
+
 TEST_CASE("glyphRun with pages A, B, A makes three commands") {
     wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
     wb::GlyphRun run;

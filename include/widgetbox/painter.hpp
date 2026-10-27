@@ -64,6 +64,9 @@ public:
     // pixels once, then each glyph is offset by its rounded scaled position. Consecutive glyphs
     // on the same page (run.pages[i], or run.atlas when pages is empty) share one command.
     void glyphRun(const GlyphRun& run, Vec2 originLayout, Color c);
+    // As above with one colour per glyph (glyphColors[i] for run.dst[i]); a glyph whose colour
+    // has alpha 0 is skipped. Draws nothing unless glyphColors.size() == run.dst.size().
+    void glyphRun(const GlyphRun& run, Vec2 originLayout, std::span<const Color> glyphColors);
 
     void pushClip(Rect r);
     void popClip();

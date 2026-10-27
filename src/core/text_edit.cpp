@@ -169,6 +169,8 @@ void TextEdit::Impl::resetView() {
     if (wrapOn) estimateAll();
     maxWidth = 0;
     findRestart();  // every line is searched again
+    clearAllSpans();
+    visibleForce = true;  // visibleLinesChanged after the next layout, even when equal
     self.invalidateLayout();
     self.invalidatePaint();
 }
@@ -209,6 +211,7 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
         colLine = mapPosition({colLine, 0}, c, false).line;
     }
     adjustLayouts(c);
+    mapSpans(c);
     findAdjust(c);
     self.invalidateLayout();
     self.invalidatePaint();

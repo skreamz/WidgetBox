@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -19,7 +20,9 @@
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/text_search.hpp"
+#include "widgetbox/theme.hpp"
 
 namespace wb::detail {
 
@@ -177,16 +180,34 @@ private:
     std::uint64_t* counter_ = nullptr;
 };
 
+// A run of a line's bytes [begin, end) that a span sets in font family `family` (an index into
+// TextEdit::Impl::spanFamilies, never 0).
+struct FamilyRun {
+    std::uint32_t begin = 0, end = 0;
+    std::uint16_t family = 0;
+    friend bool operator==(const FamilyRun&, const FamilyRun&) = default;
+};
+
+// The look spans give a run of a line's bytes [begin, end) (fields from the winning spans;
+// family 0: the TextEdit's own).
+struct StyleRun {
+    std::uint32_t begin = 0, end = 0;
+    std::optional<Color> foreground, background;
+    std::uint16_t family = 0;
+};
+
 // One measured piece of a line: at most TextEdit::kChunkBytes bytes, or a single tab. `stops`
 // are its own FontProvider::caretStops (bytes and x from the chunk's start; a tab's are set when
 // its row is placed: it advances from the row's start). flags[k] describes the cluster that
 // starts at stop k: kBlank (a space or tab: it may hang past the row's edge) and kBreak (a soft
-// break may come before it, detail::canBreakBetween). `hash` (of its bytes) lets an edited line
-// keep the chunks whose bytes did not change.
+// break may come before it, detail::canBreakBetween). `hash` (of its bytes and its family) lets an
+// edited line keep the chunks whose bytes did not change. `family` is the span font family it is
+// measured and shaped in (0: the TextEdit's own; see FamilyRun).
 struct Chunk {
     static constexpr std::uint8_t kBlank = 1, kBreak = 2;
     std::size_t begin = 0, end = 0;
     std::uint64_t hash = 0;
+    std::uint16_t family = 0;
     std::vector<CaretStop> stops;
     std::vector<std::uint8_t> flags;
     float width = 0;  // the widest stop's x
@@ -516,6 +537,51 @@ struct TextEdit::Impl {
     // Ends the composition without telling the platform.
     void clearPreedit();
 
+    // ---- styled ranges (text_edit_spans.cpp) ----
+    struct SpanLayer {
+        std::string name;
+        int priority = 0;
+        // One span vector per document line, or empty while the layer has never held spans.
+        detail::GapVector<std::vector<TextSpan>> lines;
+    };
+    std::vector<SpanLayer> spanLayers;           // by id
+    std::vector<SpanLayerId> layerOrder;         // ids by ascending precedence (priority, then id)
+    std::vector<std::string> spanClasses{""};   // by class id; 0 is "no class"
+    std::unordered_map<std::string, std::uint16_t> classIds;
+    std::vector<std::optional<TextSpanStyle>> spanOverrides{std::nullopt};  // by class id
+    // Each class's resolved look, for the theme object and generation it was resolved against.
+    struct SpanLook {
+        std::optional<Color> foreground, background;
+        std::uint16_t family = 0;
+    };
+    std::vector<SpanLook> spanLooks;
+    const Theme* lookTheme = nullptr;
+    std::uint64_t lookGeneration = 0;
+    bool looksValid = false;
+    bool anyFamily = false;           // some class's look sets a family
+    bool familiesStale = false;       // a layer's priority changed under family spans
+    std::vector<std::string> spanFamilies{""};  // interned family names; 0: the TextEdit's own
+    // visibleLines() as last reported by visibleLinesChanged; `visibleForce` reports it again.
+    std::pair<std::size_t, std::size_t> visibleReported{0, 0};
+    bool visibleForce = false;
+    // Re-resolves the looks when the theme changed (or a class or override did). Returns whether
+    // a family of an existing class changed (the layouts are then stale).
+    bool refreshLooks();
+    // refreshLooks, marking the layouts stale (for the next syncKey) when a family changed.
+    void ensureLooks();
+    std::uint16_t internFamily(const std::string& family);
+    // The looks of line's spans across the layers, merged by precedence: runs that set at least
+    // one field, sorted and disjoint. `familyOnly` resolves only the families.
+    void resolveSpans(std::size_t line, std::vector<detail::StyleRun>& out, bool familyOnly);
+    // The line's family runs (empty while no class sets a family).
+    std::vector<detail::FamilyRun> lineFamilies(std::size_t line);
+    // Lays a line out again at its next use (its spans' families changed).
+    void relayoutLine(std::size_t line);
+    // Moves every layer's spans through one document change.
+    void mapSpans(const TextChange& c);
+    // Drops every span (the document's reset, setDocument).
+    void clearAllSpans();
+
     // ---- find and replace (text_find_bar.cpp) ----
     struct Find {
         TextFindBar* bar = nullptr;
@@ -640,13 +706,17 @@ struct TextEdit::Impl {
     void layoutRows(std::pair<std::size_t, std::size_t> r);
     void trimCache();
     void adjustLayouts(const TextChange& c);
-    std::vector<CaretStop> measureStops(std::string_view text);
+    std::vector<CaretStop> measureStops(std::string_view text, std::uint16_t family = 0);
+    // The family name a chunk is measured and shaped in.
+    const std::string& familyName(std::uint16_t family) const;
     float spaceWidth();
-    void shape(detail::Segment& g, std::size_t line);
-    void shapeBytes(detail::Segment& g, std::string_view bytes);
-    // Lays s out into L's chunks and segments, keeping old's chunks whose bytes are unchanged
-    // (and their segments' runs).
-    void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old);
+    void shape(detail::Segment& g, std::size_t line, std::uint16_t family);
+    void shapeBytes(detail::Segment& g, std::string_view bytes, std::uint16_t family);
+    // Lays s out into L's chunks and segments, keeping old's chunks whose bytes (and family) are
+    // unchanged (and their segments' runs). `fams` are the line's family runs (chunks break at
+    // their edges).
+    void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old,
+                    std::span<const detail::FamilyRun> fams = {});
     // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs; it
     // continues after the segments (and rows) L already holds, a prefix kept by fillLayout.
     void wrapLayout(detail::LineLayout& L, float width, const detail::RunCache* runs);

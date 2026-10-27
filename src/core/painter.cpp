@@ -340,6 +340,23 @@ void Painter::glyphRun(const GlyphRun& run, Vec2 originLayout, Color c) {
     }
 }
 
+void Painter::glyphRun(const GlyphRun& run, Vec2 originLayout, std::span<const Color> glyphColors) {
+    if (glyphColors.size() != run.dst.size()) return;
+    const std::size_t n = std::min(run.dst.size(), run.uv.size());
+    if (n == 0 || !std::isfinite(originLayout.x) || !std::isfinite(originLayout.y)) return;
+    const Effect effect = run.effect == Effect::SdfText ? Effect::SdfText : Effect::Textured;
+    const float ox = std::round(originLayout.x * scale_), oy = std::round(originLayout.y * scale_);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (glyphColors[i].a == 0) continue;
+        const Rect& d = run.dst[i];
+        const Rect px{ox + std::round(d.x * scale_), oy + std::round(d.y * scale_), d.w * scale_,
+                      d.h * scale_};
+        if (!validRect(px)) continue;
+        ensureCmd(i < run.pages.size() ? run.pages[i] : run.atlas, effect);
+        addQuadPx(px, run.uv[i], glyphColors[i].packABGR());
+    }
+}
+
 void Painter::pushClip(Rect r) { clips_.push_back(clips_.back().intersect(scaled(r, scale_))); }
 
 void Painter::popClip() {

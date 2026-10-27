@@ -17,6 +17,7 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
+#include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/text_search.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -49,12 +50,15 @@ enum class WrapMode { Off, Viewport };
 // lineLengthsRead counts each line length the view asked the document for (to estimate wrapped
 // rows), and lineEntriesMoved each entry of the view's per-line tables (row counts, estimate
 // flags, line lengths, layout slots) moved or copied as lines are added or removed, plus each
-// line of the row map's prefix sums rebuilt (once after a batch of such changes).
+// line of the row map's prefix sums rebuilt (once after a batch of such changes); the span
+// layers' per-line tables count here too. spansMapped counts each span moved through a document
+// change one by one (those on the change's first and last lines; the later lines' spans move with
+// their lines).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
                   searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
-                  lineEntriesMoved = 0;
+                  lineEntriesMoved = 0, spansMapped = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -135,7 +139,8 @@ private:
 // A line is laid out as chunks of at most kChunkBytes bytes (cut after the last space within the
 // final 256 bytes of a full chunk, else at a cluster boundary there chosen by the bytes around it,
 // so the cuts after an edit move with the text even in a line without spaces, else at the last
-// code-point boundary before the limit) and at every tab. Each chunk has its own
+// code-point boundary before the limit), at every tab, and where a span's font family starts or
+// ends (see "Styled ranges"; the chunk is measured and shaped in that family). Each chunk has its own
 // FontProvider::caretStops, and is shaped (TextCache::shape) only when it is first painted, so
 // painted glyphs and caret stops always agree. A tab is a chunk
 // of its own, never shaped: it advances to the next multiple of tabWidth() space advances
@@ -283,7 +288,32 @@ private:
 // composing, and the view reveals the caret inside it),
 // then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a Context timer while
 // focused, cancelled on blur and in the destructor). While the document is
-// empty the placeholder is drawn in the "placeholder" part's foreground.
+// empty the placeholder is drawn in the "placeholder" part's foreground. Span backgrounds (see
+// "Styled ranges") are filled after the current line and before the find matches, and span
+// foregrounds colour the glyphs (per glyph, by its cluster's first byte).
+//
+// Styled ranges: hosts push spans per line into layers (setLineSpans); the TextEdit stores them,
+// moves them through every document change and paints them. A span class's look is the theme's
+// rule for the virtual type "TextSpan" with the class as its tag (TextSpan.keyword), resolved as
+// theme().resolve("TextSpan", class, 0); a field equal to that of the class-less
+// resolve("TextSpan", "", 0) counts as unset (the TextEdit's own applies). Fields used:
+// foreground, background and fontFamily (weights by family name); setSpanStyle overrides them in
+// code. While the TextEdit is disabled, span foregrounds are ignored. Where spans overlap, each
+// field comes from the highest layer priority (ties: the later-created layer), and within a layer
+// from the later span (in lineSpans order) that sets it. A span's font family splits its line's
+// chunks (shaping restarts there); spans that change only colours are painted without laying the
+// line out again. Mapping (before the document's changed is emitted, so every changed handler
+// sees them moved): inserted lines get none, removed lines lose theirs; on a change's lines a span
+// after the change moves with its text, one overlapping a removed range shrinks, one containing an
+// insertion grows with it, an insertion at a span's start moves it and one at its end leaves it
+// as it is; a change that leaves a span across a line break (Enter inside it) cuts it in two (the
+// inserted text belongs to neither part), and a joined line's tail keeps its spans, moved. The
+// document's reset (setText) and setDocument drop every span; classes, layers, priorities and
+// setSpanStyle overrides are kept. The composing line (IME) is painted without spans.
+//
+// Lazy producers: visibleLines() is the half-open range of lines with a laid-out row in view, and
+// visibleLinesChanged reports it from afterLayout() whenever it changes (and once after the
+// document's reset or setDocument, even when equal), so a highlighter lexes what is shown first.
 class TextEdit : public ScrollArea {
 public:
     static constexpr float kMinContentWidth = 240, kCaretWidth = 1;
@@ -414,6 +444,28 @@ public:
     // read-only mode.
     std::size_t replaceAll(std::string_view replacement);
 
+    // ---- styled ranges (see "Styled ranges" above) ----
+    // Interns a span class name: the same id for the same name, 0 for the empty name. At most
+    // 65535 classes per TextEdit; past that it throws std::length_error.
+    std::uint16_t spanClass(std::string_view name);
+    // The class's name (empty for 0 or an unknown id).
+    std::string_view spanClassName(std::uint16_t cls) const;
+    // Creates the layer `name`, or finds it and sets its priority. Higher priorities win where
+    // layers overlap (ties: the later-created layer). Ids are never reused.
+    SpanLayerId spanLayer(std::string_view name, int priority = 0);
+    // Replaces a line's spans in a layer: clamped to the line, snapped outward to code-point
+    // boundaries, empty ones and those of class 0 or an unknown class dropped, then sorted by
+    // start (stably). An unknown layer or a line past the document does nothing. Emits nothing.
+    TextEdit& setLineSpans(SpanLayerId layer, std::size_t line, std::span<const TextSpan> spans);
+    // Drops a layer's spans on the lines [firstLine, lastLine] (inclusive).
+    TextEdit& clearSpans(SpanLayerId layer, std::size_t firstLine = 0, std::size_t lastLine = SIZE_MAX);
+    // A line's spans in a layer, as stored and mapped (empty for an unknown layer or line).
+    std::span<const TextSpan> lineSpans(SpanLayerId layer, std::size_t line) const;
+    // Overrides the theme's look of a class (interning it); nullopt removes the override.
+    TextEdit& setSpanStyle(std::string_view cls, std::optional<TextSpanStyle> style);
+    // The lines [first, last) with a laid-out row in view; {0, 0} before the first layout.
+    std::pair<std::size_t, std::size_t> visibleLines() const;
+
     // The nearest caret stop of the nearest row to a window point (clamped into the text box).
     TextPosition positionAt(Vec2 windowPoint) const;
     // Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
@@ -440,6 +492,11 @@ public:
         selectionChanged.connect(std::move(fn));
         return *this;
     }
+    // Connects fn to visibleLinesChanged.
+    TextEdit& onVisibleLinesChanged(std::function<void(std::size_t, std::size_t)> fn) {
+        visibleLinesChanged.connect(std::move(fn));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -461,6 +518,8 @@ public:
     // replaceCurrent, replaceAll), once per event or call; never for setText, appendText or
     // edits made through the document by code (see Keys).
     Signal<> edited;
+    // From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.
+    Signal<std::size_t, std::size_t> visibleLinesChanged;
 
 protected:
     // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current"}.

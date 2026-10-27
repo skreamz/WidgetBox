@@ -41,6 +41,7 @@
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/text_search.hpp"
 #include "widgetbox/theme.hpp"
