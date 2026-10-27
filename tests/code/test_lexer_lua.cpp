@@ -87,6 +87,13 @@ TEST_CASE("lua keywords, constants, builtins and functions") {
     CHECK(golden(lua(), "local t <const> = 5") == "keyword:local keyword:<const> number:5");
     CHECK(golden(lua(), "local h < close > = f()") == "keyword:local keyword:< close > function:f");
     CHECK(golden(lua(), "if a < b then end") == "keyword:if keyword:then keyword:end");
+    // An attribute only follows a name in a local declaration (review fix round 1).
+    CHECK(golden(lua(), "if a<close>b then end") == "keyword:if keyword:then keyword:end");
+    CHECK(golden(lua(), "x = a <const> b") == "");
+    CHECK(golden(lua(), "local x <const>, y <close>, z = 1, 2") ==
+          "keyword:local keyword:<const> keyword:<close> number:1 number:2");
+    CHECK(golden(lua(), "local x = a <const> b") == "keyword:local");
+    CHECK(golden(lua(), "local <const> x") == "keyword:local");
     // Comments, and a `#!` line (only valid first) as a comment.
     CHECK(golden(lua(), "x = 1 -- one  ") == "number:1 comment:-- one");
     CHECK(golden(lua(), "#!/usr/bin/env lua") == "comment:#!/usr/bin/env lua");
@@ -110,6 +117,8 @@ TEST_CASE("lua escapes inside strings") {
           R"(string:' escape:\65 escape:\0 escape:\255 string:5 escape:\\ escape:\' string:')");
     CHECK(golden(lua(), R"(s = "\a\b\f\r\t\v\"")") ==
           R"(string:" escape:\a escape:\b escape:\f escape:\r escape:\t escape:\v escape:\" string:")");
+    // A decimal escape above 255 is malformed (luac rejects it): plain string text.
+    CHECK(golden(lua(), R"('\255\256\300')") == R"(string:' escape:\255 string:\256\300')");
     // Malformed escapes are plain string text.
     CHECK(golden(lua(), R"("\q\x4\u{}\u{12")") == R"(string:"\q\x4\u{}\u{12")");
     // A backslash before a non-ASCII byte does not split the code point.

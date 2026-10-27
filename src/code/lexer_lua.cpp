@@ -123,8 +123,10 @@ std::size_t escapeEnd(std::string_view line, std::size_t pos) {
         default:
             if (isDigit(static_cast<unsigned char>(d))) {
                 std::size_t j = pos + 1;
-                while (j < n && j < pos + 4 && isDigit(static_cast<unsigned char>(line[j]))) ++j;
-                return j;
+                unsigned value = 0;
+                while (j < n && j < pos + 4 && isDigit(static_cast<unsigned char>(line[j])))
+                    value = value * 10 + static_cast<unsigned>(line[j++] - '0');
+                return value <= 255 ? j : 0;  // above 255 is malformed, as luac says
             }
             return 0;
     }
@@ -244,6 +246,9 @@ LexState LuaLexer::lexLine(std::string_view line, LexState in, LexContext&, std:
     }
 
     bool afterFunction = false;  // the next name (through a dotted or method path) is defined
+    // In a `local` declaration's name list, and whether the last token was one of its names: an
+    // attribute (<const>, <close>) follows only a name there.
+    bool localNames = false, afterLocalName = false;
     while (i < n) {
         const char c = line[i];
         const auto uc = static_cast<unsigned char>(c);
@@ -253,6 +258,8 @@ LexState LuaLexer::lexLine(std::string_view line, LexState in, LexContext&, std:
         }
         const bool namePending = afterFunction;
         afterFunction = false;
+        const bool inLocalNames = localNames, attribAllowed = afterLocalName;
+        localNames = afterLocalName = false;
 
         if (isIdentStart(uc)) {
             const std::size_t b = i;
@@ -261,8 +268,10 @@ LexState LuaLexer::lexLine(std::string_view line, LexState in, LexContext&, std:
             if (inSet(kKeywords, word)) {
                 pushSpan(out, line, b, i, kKeyword);
                 afterFunction = word == "function";
+                localNames = word == "local";
                 continue;
             }
+            if (inLocalNames) localNames = afterLocalName = true;
             if (inSet(kConstants, word)) {
                 pushSpan(out, line, b, i, kConstant);
                 continue;
@@ -346,15 +355,20 @@ LexState LuaLexer::lexLine(std::string_view line, LexState in, LexContext&, std:
                 if (namePending) afterFunction = true;
                 ++i;
                 continue;
+            case ',':
+                localNames = inLocalNames;
+                ++i;
+                continue;
             case '<': {
-                // An attribute: <const> or <close>.
+                // An attribute, <const> or <close>, after a name in a local declaration.
                 const std::size_t nameAt = skipBlanks(line, i + 1);
-                if (nameAt < n && isIdentStart(static_cast<unsigned char>(line[nameAt]))) {
+                if (attribAllowed && nameAt < n && isIdentStart(static_cast<unsigned char>(line[nameAt]))) {
                     const std::size_t nameEnd = identEnd(line, nameAt);
                     const std::string_view word = line.substr(nameAt, nameEnd - nameAt);
                     const std::size_t close = skipBlanks(line, nameEnd);
                     if ((word == "const" || word == "close") && close < n && line[close] == '>') {
                         pushSpan(out, line, i, close + 1, kKeyword);
+                        localNames = true;
                         i = close + 1;
                         continue;
                     }

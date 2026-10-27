@@ -76,6 +76,16 @@ TEST_CASE("python keywords, soft keywords and builtins") {
     CHECK(golden(py(), "match.group(1)") == "function:group number:1");
     CHECK(golden(py(), "match(x)") == "function:match");
     CHECK(golden(py(), "match (x)") == "function:match");
+    // match and case: only when the line ends in a top-level ':' (review fix round 1).
+    CHECK(golden(py(), "match (x):") == "keyword:match");
+    CHECK(golden(py(), "match x:  # c") == "keyword:match comment:# c");
+    CHECK(golden(py(), "match -= 1") == "number:1");
+    CHECK(golden(py(), "match += 1") == "number:1");
+    CHECK(golden(py(), "match x") == "");
+    CHECK(golden(py(), "match = {1: 2}") == "number:1 number:2");
+    CHECK(golden(py(), "case {\"a\": 1}:") == "keyword:case string:\"a\" number:1");
+    CHECK(golden(py(), "case [a, b]:") == "keyword:case");
+    CHECK(golden(py(), "match(x):") == "keyword:match");
     CHECK(golden(py(), "    case _:") == "keyword:case");
     CHECK(golden(py(), "y = match x") == "");
     CHECK(golden(py(), "match") == "");
@@ -103,6 +113,8 @@ TEST_CASE("python numbers in every form") {
     CHECK(golden(py(), "0x_FF 0o17 0b1010 1_000 3.14 .5 1e-5 3j 1.5J 10. 1_0.0_1e1_0") ==
           "number:0x_FF number:0o17 number:0b1010 number:1_000 number:3.14 number:.5 number:1e-5 number:3j "
           "number:1.5J number:10. number:1_0.0_1e1_0");
+    // Binary and octal literals take only their own digits.
+    CHECK(golden(py(), "0b12 0o78 0B1_0 0O7_7") == "number:0b1 number:2 number:0o7 number:8 number:0B1_0 number:0O7_7");
     CHECK(golden(py(), "x1 = 2if y else 3") == "number:2 keyword:if keyword:else number:3");
     CHECK(golden(py(), "a.b ... 1") == "number:1");
 }
@@ -181,11 +193,41 @@ TEST_CASE("python nested string frames round-trip through the lex context") {
     CHECK(other.size() == 0);
 }
 
+TEST_CASE("python nesting past the frame cap still pops its closers") {
+    // 65 f-strings deep is 130 frames, past kMaxFrames: the deep part lexes as string text, and
+    // its closers on the same line bring the stack back to empty.
+    const std::string deep = "x = " + nestedFStrings(65, "y") + " + 1";
+    // Levels 1-32 fill the 64 frames; level 33 (with everything inside it) is one string span.
+    std::string expected;
+    for (int i = 0; i < 32; ++i) expected += "string:f\" ";
+    expected += "string:" + nestedFStrings(33, "y");
+    for (int i = 0; i < 32; ++i) expected += " string:\"";
+    expected += " number:1\nnumber:1\nkeyword:def function:g";
+    CHECK(golden(py(), deep + "\ny = 1\ndef g(a):") == expected);
+    CHECK(statesAfter(deep + "\ny = 1") == std::vector<LexState>{0, 0});
+    // Left open past the cap, the state keeps the first frames and is lossy.
+    LexContext ctx;
+    std::vector<wb::TextSpan> spans;
+    const LexState open = py().lexLine(nestedFStrings(65, "y").substr(0, 65 * 3), 0, ctx, spans);
+    CHECK((open & wb::code::kLexStateLossy) != 0);
+    CHECK_FALSE(wb::code::lexStatesMatch(open, open));
+    checkSpans(py(), nestedFStrings(65, "y").substr(0, 65 * 3) + "\n}\"}\" + 1\nz = 2");
+}
+
 TEST_CASE("python doubled braces are escapes") {
     CHECK(golden(py(), "f\"{{x}}\"") == "string:f\" escape:{{ string:x escape:}} string:\"");
     CHECK(golden(py(), "\"{{x}}\"") == "string:\"{{x}}\"");
     CHECK(golden(py(), "rf\"{{\"") == "string:rf\" escape:{{ string:\"");
     CHECK(golden(py(), "f\"a}b\"") == "string:f\"a}b\"");
+    // A backslash before a brace is no escape: the brace keeps its meaning (review fix round 1).
+    CHECK(golden(py(), "rf\"\\{x}\"") == "string:rf\"\\ string:\"");
+    CHECK(golden(py(), "f\"\\{x}\"") == "string:f\"\\ string:\"");
+    CHECK(golden(py(), "re.compile(rf\"\\{{(\\w+)\\}}\")") ==
+          "function:compile string:rf\"\\ escape:{{ string:(\\w+)\\ escape:}} string:\"");
+    CHECK(golden(py(), "f\"{x:\\{y}}\"") == "string:f\" string:\\ string:\"");
+    const std::string_view regex = "q = rf\"\\{{\"\nx: int = 1\ny = {1: 2}";
+    CHECK(golden(py(), regex) == "string:rf\"\\ escape:{{ string:\"\nbuiltin:int number:1\nnumber:1 number:2");
+    CHECK(statesAfter(regex) == std::vector<LexState>{0, 0, 0});
 }
 
 TEST_CASE("a backslash continues a single-quoted python string") {

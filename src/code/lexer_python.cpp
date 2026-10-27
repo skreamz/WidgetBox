@@ -15,9 +15,11 @@
 //   bits 8-15  the number of frames, 1 to kMaxFrames
 //   bits 16-31 0
 //   bits 32-62 with two or more frames, the LexContext id of the whole stack (bottom first)
-//   bit 63     kLexStateLossy, set when the context refuses the stack (it cannot: kMaxFrames is
-//              LexContext::kMaxInterned) or the id does not fit in 31 bits
-// Nesting deeper than kMaxFrames lexes the rest of the line as string text.
+//   bit 63     kLexStateLossy, set when the line ends nested deeper than kMaxFrames (the state
+//              keeps the bottom kMaxFrames frames), the context refuses the stack (it cannot:
+//              kMaxFrames is LexContext::kMaxInterned) or the id does not fit in 31 bits
+// Nesting deeper than kMaxFrames is lexed as one string span: the frames past the cap are kept
+// for the rest of the line only, so its closers on that line still pop them.
 //
 // At a line's end, a single-quoted string (not continued by a backslash) and a format spec of a
 // single-quoted f-string are unterminated and closed; triple-quoted strings and fields stay open.
@@ -25,6 +27,10 @@
 // One forward pass per line: every step consumes at least one byte, and the look-aheads (blanks
 // before '(', a soft keyword's next token, an escape, a decorator's name) consume or skip what
 // they read. Walking the stack for a format spec's string is bounded by kMaxFrames.
+//
+// The soft keywords match and case are keywords only on a line whose first token they are and
+// whose last code token is a ':' outside brackets; the span is pushed as a keyword and settled
+// (kept, re-classed or removed) at the line's end.
 
 #include <array>
 #include <cstddef>
@@ -168,44 +174,59 @@ std::size_t escapeEnd(std::string_view line, std::size_t pos, bool bytes) {
 std::size_t numberEnd(std::string_view line, std::size_t pos) {
     const std::size_t n = line.size();
     const auto at = [&](std::size_t k) -> unsigned char { return k < n ? static_cast<unsigned char>(line[k]) : 0; };
-    const auto digits = [&](std::size_t j, bool hex) {
-        while (j < n && (at(j) == '_' || (hex ? isHexDigit(at(j)) : isDigit(at(j)))))
-            ++j;
-        return j;
+    // Digits of `base` (2, 8, 10 or 16) and underscores.
+    const auto digits = [&](std::size_t j, unsigned base) {
+        for (;; ++j) {
+            const unsigned char c = at(j);
+            if (c == '_') continue;
+            if (base == 16 ? isHexDigit(c) : (isDigit(c) && static_cast<unsigned>(c - '0') < base)) continue;
+            return j;
+        }
     };
     if (at(pos) == '0') {
         const auto b = static_cast<unsigned char>(at(pos + 1) | 0x20);
-        if (b == 'x' || b == 'o' || b == 'b') return digits(pos + 2, true);
+        if (b == 'x') return digits(pos + 2, 16);
+        if (b == 'o') return digits(pos + 2, 8);
+        if (b == 'b') return digits(pos + 2, 2);
     }
-    std::size_t j = digits(pos, false);
-    if (at(j) == '.') j = digits(j + 1, false);
+    std::size_t j = digits(pos, 10);
+    if (at(j) == '.') j = digits(j + 1, 10);
     if ((at(j) | 0x20) == 'e') {
         std::size_t k = j + 1;
         if (at(k) == '+' || at(k) == '-') ++k;
-        if (isDigit(at(k))) j = digits(k, false);
+        if (isDigit(at(k))) j = digits(k, 10);
     }
     if ((at(j) | 0x20) == 'j') ++j;
     return j;
 }
 
-// The frame stack of one line.
+// The frame stack of one line: the first kMaxFrames frames, which a state can carry, and the
+// frames past them (allocated only on a line nested that deep).
 struct Frames {
     std::array<std::uint8_t, kMaxFrames> f{};
+    std::vector<std::uint8_t> deeper;
     std::size_t n = 0;
 
     bool empty() const { return n == 0; }
-    std::uint8_t& top() { return f[n - 1]; }
-    bool push(std::uint8_t frame) {
-        if (n == kMaxFrames) return false;
-        f[n++] = frame;
-        return true;
+    bool overCap() const { return n > kMaxFrames; }
+    std::uint8_t at(std::size_t k) const { return k < kMaxFrames ? f[k] : deeper[k - kMaxFrames]; }
+    std::uint8_t& top() { return n > kMaxFrames ? deeper.back() : f[n - 1]; }
+    void push(std::uint8_t frame) {
+        if (n < kMaxFrames)
+            f[n] = frame;
+        else
+            deeper.push_back(frame);
+        ++n;
     }
-    void pop() { --n; }
-    // The string frame a format spec at the top belongs to (the nearest string frame below it),
-    // or a plain '"' frame when the stack has none (a state no lexLine returns).
+    void pop() {
+        if (n > kMaxFrames) deeper.pop_back();
+        --n;
+    }
+    // The string frame a format spec at the top belongs to (the nearest string frame below it,
+    // looking at most kMaxFrames down), or a plain '"' frame when there is none in reach.
     std::uint8_t ownerString() const {
-        for (std::size_t k = n; k > 0; --k)
-            if (!isField(f[k - 1])) return f[k - 1];
+        for (std::size_t k = n; k > 0 && k + kMaxFrames > n; --k)
+            if (!isField(at(k - 1))) return at(k - 1);
         return kDq;
     }
 };
@@ -226,7 +247,9 @@ public:
             else
                 specText();
         }
-        if (!overflow_) closeAtLineEnd();
+        closeAtLineEnd();
+        if (frames_.overCap()) pushSpan(out_, line_, deepStart_, n_, kString);
+        settleSoftKeyword();
         return encode(ctx);
     }
 
@@ -234,32 +257,54 @@ private:
     void decode(LexState in, LexContext& ctx) {
         const std::size_t count = static_cast<std::size_t>((in >> 8) & 0xFF);
         if (count == 0 || count > kMaxFrames) return;
-        if (count >= 2 && (in & kLexStateLossy) == 0) {
+        if (count >= 2) {
             const std::string_view bytes = ctx.text(static_cast<std::uint32_t>((in >> 32) & 0x7FFFFFFF));
             if (bytes.size() == count) {
                 for (const char b : bytes) frames_.push(static_cast<std::uint8_t>(b));
                 return;
             }
         }
-        // One frame, or a stack the context does not hold (lossy): resume in the top frame.
+        // One frame, or a stack the context does not hold: resume in the top frame.
         frames_.push(static_cast<std::uint8_t>(in & 0xFF));
     }
 
     LexState encode(LexContext& ctx) const {
         if (frames_.empty()) return 0;
-        LexState state = frames_.f[frames_.n - 1] | (LexState{frames_.n} << 8);
-        if (frames_.n == 1) return state;
-        const std::string_view bytes(reinterpret_cast<const char*>(frames_.f.data()), frames_.n);
+        // Past the cap, the bottom kMaxFrames frames are kept and the state is lossy.
+        const std::size_t kept = frames_.overCap() ? kMaxFrames : frames_.n;
+        LexState state = frames_.f[kept - 1] | (LexState{kept} << 8);
+        if (frames_.overCap()) state |= kLexStateLossy;
+        if (kept == 1) return state;
+        const std::string_view bytes(reinterpret_cast<const char*>(frames_.f.data()), kept);
         const std::uint32_t id = ctx.intern(bytes);
         if (id == 0 || id > 0x7FFFFFFF) return state | kLexStateLossy;
         return state | (LexState{id} << 32);
     }
 
-    // Nesting too deep for the stack: the rest of the line, from `from`, is string text.
-    void overflow(std::size_t from) {
-        pushSpan(out_, line_, from, n_, kString);
-        i_ = n_;
-        overflow_ = true;
+    // Spans are dropped while the stack is past the cap; the deep part becomes one string span
+    // from `deepStart_` when its last frame pops (or at the line's end).
+    void span(std::size_t begin, std::size_t end, std::uint16_t cls) {
+        if (!frames_.overCap()) pushSpan(out_, line_, begin, end, cls);
+    }
+    // Pushes a frame whose construct starts at `start`.
+    void pushFrame(std::uint8_t frame, std::size_t start) {
+        frames_.push(frame);
+        if (frames_.n == kMaxFrames + 1) deepStart_ = start;
+    }
+    // Pops the top frame, with i_ just past its closer (or at what ends it).
+    void popFrame() {
+        frames_.pop();
+        if (frames_.n == kMaxFrames) pushSpan(out_, line_, deepStart_, i_, kString);
+    }
+
+    // match/case pushed as a keyword: kept when the line's last code token is a top-level ':',
+    // else given the class it would have had (or removed).
+    void settleSoftKeyword() {
+        if (softAt_ == kNoSoft || lastTopColon_) return;
+        if (softFallback_ != 0)
+            out_[softAt_].cls = softFallback_;
+        else
+            out_.erase(out_.begin() + static_cast<std::ptrdiff_t>(softAt_));
     }
 
     // Opens a string whose prefix starts at `begin` and whose quote is at `quoteAt`.
@@ -271,7 +316,7 @@ private:
             frame |= kTriple;
             textAt = quoteAt + 3;
         }
-        if (!frames_.push(frame)) return overflow(begin);
+        pushFrame(frame, begin);
         pieceStart_ = begin;
         i_ = textAt;
     }
@@ -286,6 +331,7 @@ private:
         }
         const bool first = firstToken_ && frames_.empty();
         firstToken_ = false;
+        if (c != '#') lastTopColon_ = false;
         const bool pendingDef = afterDef_, pendingClass = afterClass_;
         afterDef_ = afterClass_ = false;
 
@@ -300,13 +346,13 @@ private:
         }
         if (isDigit(uc) || (c == '.' && i_ + 1 < n_ && isDigit(static_cast<unsigned char>(line_[i_ + 1])))) {
             const std::size_t e = numberEnd(line_, i_);
-            pushSpan(out_, line_, i_, e, kNumber);
+            span(i_, e, kNumber);
             i_ = e;
             return;
         }
         if (c == '"' || c == '\'') return openString(i_, i_, 0);
         if (c == '#') {
-            pushSpan(out_, line_, i_, n_, kComment);
+            span(i_, n_, kComment);
             i_ = n_;
             return;
         }
@@ -320,12 +366,18 @@ private:
             } else {
                 e = i_ + 1;
             }
-            pushSpan(out_, line_, i_, e, kDecorator);
+            span(i_, e, kDecorator);
             i_ = e;
             return;
         }
         ++i_;
-        if (frames_.empty()) return;
+        if (frames_.empty()) {
+            // Top-level code: its brackets, and whether this ':' could end a match/case line.
+            if (c == '(' || c == '[' || c == '{') ++topDepth_;
+            if ((c == ')' || c == ']' || c == '}') && topDepth_ > 0) --topDepth_;
+            lastTopColon_ = c == ':' && topDepth_ == 0;
+            return;
+        }
         // In a replacement field: track its brackets; '}' and ':' at its top level end the code.
         std::uint8_t& field = frames_.top();
         const std::uint8_t depth = field & kDepthMask;
@@ -343,7 +395,7 @@ private:
                 if (depth > 0) {
                     --field;
                 } else {
-                    frames_.pop();
+                    popFrame();
                     pieceStart_ = i_;
                 }
                 break;
@@ -362,28 +414,36 @@ private:
                     bool pendingClass) {
         i_ = e;
         if (inSet(kKeywords, word)) {
-            pushSpan(out_, line_, b, e, kKeyword);
+            span(b, e, kKeyword);
             afterDef_ = word == "def";
             afterClass_ = word == "class";
             return;
         }
         const std::size_t next = skipBlanks(line_, e);
         const char after = next < n_ ? line_[next] : '\0';
-        // Soft keywords: a line's first token, then a space, then neither '=', '.' nor '('.
-        if (first && inSet(kSoftKeywords, word) && next > e && next < n_ && after != '=' && after != '.' &&
-            after != '(') {
-            pushSpan(out_, line_, b, e, kKeyword);
+        // match/case as a line's first token: a keyword when the line ends in a top-level ':'
+        // (settled at the line's end); a call otherwise when '(' follows.
+        if (first && (word == "match" || word == "case")) {
+            span(b, e, kKeyword);
+            softAt_ = out_.size() - 1;
+            softFallback_ = after == '(' ? kFunction : 0;
+            i_ = next;
+            return;
+        }
+        // type: a line's first token, then a space, then neither '=', '.' nor '('.
+        if (first && word == "type" && next > e && next < n_ && after != '=' && after != '.' && after != '(') {
+            span(b, e, kKeyword);
             i_ = next;
             return;
         }
         if (inSet(kConstants, word)) {
-            pushSpan(out_, line_, b, e, kConstant);
+            span(b, e, kConstant);
         } else if (!(b > 0 && line_[b - 1] == '.') && inSet(kBuiltins, word)) {
-            pushSpan(out_, line_, b, e, kBuiltin);
+            span(b, e, kBuiltin);
         } else if (pendingClass) {
-            pushSpan(out_, line_, b, e, kType);
+            span(b, e, kType);
         } else if (pendingDef || after == '(') {
-            pushSpan(out_, line_, b, e, kFunction);
+            span(b, e, kFunction);
         }
         i_ = next;
     }
@@ -398,8 +458,8 @@ private:
             if (c == '\\') {
                 if (i_ + 1 == n_) {  // backslash-newline: the string goes on
                     if (!raw) {
-                        pushSpan(out_, line_, pieceStart_, i_, kString);
-                        pushSpan(out_, line_, i_, n_, kEscape);
+                        span(pieceStart_, i_, kString);
+                        span(i_, n_, kEscape);
                         pieceStart_ = n_;
                     }
                     i_ = n_;
@@ -408,41 +468,43 @@ private:
                 }
                 if (!raw) {
                     if (const std::size_t e = escapeEnd(line_, i_, frame & kBytes)) {
-                        pushSpan(out_, line_, pieceStart_, i_, kString);
-                        pushSpan(out_, line_, i_, e, kEscape);
+                        span(pieceStart_, i_, kString);
+                        span(i_, e, kEscape);
                         i_ = pieceStart_ = e;
                         continue;
                     }
                 }
                 // Any other backslash keeps the next byte (a quote among them) in the string; a
-                // non-ASCII byte is left to the loop so the step stays on a code point boundary.
-                i_ += static_cast<unsigned char>(line_[i_ + 1]) < 0x80 ? 2 : 1;
+                // non-ASCII byte is left to the loop so the step stays on a code point boundary,
+                // and so is an f-string's brace, which keeps its meaning after a backslash.
+                const char next = line_[i_ + 1];
+                i_ += static_cast<unsigned char>(next) < 0x80 && !(f && (next == '{' || next == '}')) ? 2 : 1;
                 continue;
             }
             if (c == q && (!triple || (i_ + 2 < n_ && line_[i_ + 1] == q && line_[i_ + 2] == q))) {
                 i_ += triple ? 3 : 1;
-                pushSpan(out_, line_, pieceStart_, i_, kString);
+                span(pieceStart_, i_, kString);
                 pieceStart_ = i_;
-                frames_.pop();
+                popFrame();
                 return;
             }
             if (f && (c == '{' || c == '}')) {
                 if (i_ + 1 < n_ && line_[i_ + 1] == c) {  // {{ and }}
-                    pushSpan(out_, line_, pieceStart_, i_, kString);
-                    pushSpan(out_, line_, i_, i_ + 2, kEscape);
+                    span(pieceStart_, i_, kString);
+                    span(i_, i_ + 2, kEscape);
                     i_ = pieceStart_ = i_ + 2;
                     continue;
                 }
                 if (c == '{') {
-                    pushSpan(out_, line_, pieceStart_, i_, kString);
-                    if (!frames_.push(kField)) return overflow(i_);
+                    span(pieceStart_, i_, kString);
+                    pushFrame(kField, i_);
                     ++i_;
                     return;
                 }
             }
             ++i_;
         }
-        pushSpan(out_, line_, pieceStart_, n_, kString);
+        span(pieceStart_, n_, kString);
     }
 
     // A format spec's text up to a nested field, the field's '}', or the line's end.
@@ -453,28 +515,30 @@ private:
         while (i_ < n_) {
             const char c = line_[i_];
             if (c == '{' || c == '}') {
-                pushSpan(out_, line_, pieceStart_, i_, kString);
-                if (c == '{') {
-                    if (!frames_.push(kField)) return overflow(i_);
-                } else {
-                    frames_.pop();
-                }
-                pieceStart_ = ++i_;
+                span(pieceStart_, i_, kString);
+                ++i_;
+                if (c == '{')
+                    pushFrame(kField, i_ - 1);
+                else
+                    popFrame();
+                pieceStart_ = i_;
                 return;
             }
             if (c == q && (!triple || (i_ + 2 < n_ && line_[i_ + 1] == q && line_[i_ + 2] == q))) {
                 // The string ends inside the field: close the field and let the string close.
-                pushSpan(out_, line_, pieceStart_, i_, kString);
+                span(pieceStart_, i_, kString);
                 pieceStart_ = i_;
-                frames_.pop();
+                popFrame();
                 return;
             }
-            if (c == '\\' && i_ + 1 < n_ && static_cast<unsigned char>(line_[i_ + 1]) < 0x80)
+            // A backslash keeps an ASCII byte other than a brace in the spec.
+            if (c == '\\' && i_ + 1 < n_ && static_cast<unsigned char>(line_[i_ + 1]) < 0x80 &&
+                line_[i_ + 1] != '{' && line_[i_ + 1] != '}')
                 i_ += 2;
             else
                 ++i_;
         }
-        pushSpan(out_, line_, pieceStart_, n_, kString);
+        span(pieceStart_, n_, kString);
     }
 
     void closeAtLineEnd() {
@@ -485,7 +549,7 @@ private:
             } else if (!(top & kSpec) || (frames_.ownerString() & kTriple)) {
                 return;
             }
-            frames_.pop();
+            popFrame();
             continued_ = false;
         }
     }
@@ -499,7 +563,12 @@ private:
     bool firstToken_ = false;     // no token yet on a line entered in state 0
     bool afterDef_ = false, afterClass_ = false;
     bool continued_ = false;      // the line ended in a string with a backslash
-    bool overflow_ = false;
+    std::size_t deepStart_ = 0;   // where the construct that went past kMaxFrames began
+    static constexpr std::size_t kNoSoft = static_cast<std::size_t>(-1);
+    std::size_t softAt_ = kNoSoft;  // index in out_ of a provisional match/case keyword
+    std::uint16_t softFallback_ = 0;
+    std::size_t topDepth_ = 0;      // open brackets of top-level code on this line
+    bool lastTopColon_ = false;     // the last code token was a top-level ':'
 };
 
 class PythonLexer final : public Lexer {
