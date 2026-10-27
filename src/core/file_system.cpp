@@ -200,7 +200,9 @@ void MemoryFileSystem::listDirectory(std::string_view path, std::function<void(D
     }
     if (!done) return;
     if (deferred_) {
-        deferred_->post([done = std::move(done), listing = std::move(listing)]() mutable { done(std::move(listing)); });
+        deferred_->post([onDone = std::move(done), result = std::move(listing)]() mutable {
+            onDone(std::move(result));
+        });
     } else {
         done(std::move(listing));
     }

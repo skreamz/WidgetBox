@@ -12,6 +12,10 @@
 // Beside the dock space sit a NumberField and a ColorButton (Layer 2d-1), so the editing widgets
 // are built and painted on the device; the scripts inject no input into them.
 //
+// Beside them a read-only TextEdit (Layer 2e-1) of three lines, in the dock row (which keeps its
+// share of the height, so every tap target stays where it was): once it is laid out and the next
+// frame painted it, the app logs "textedit-ready" (once). No input is injected into it.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <charconv>
@@ -37,6 +41,7 @@
 #include <widgetbox/number_field.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/tab_bar.hpp>
+#include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -168,6 +173,11 @@ int runSmoke(const Flags& flags) {
     editors.setSpacing(8);
     editors.add<wb::NumberField>(1.5).setPrefix("X").setDecimals(2);
     editors.add<wb::ColorButton>(wb::ColorF{0.2f, 0.6f, 0.9f, 0.75f});
+    // Narrower than its measured width, so the dock space keeps room for its two tabs.
+    auto& textEdit = dockRow.add<wb::TextEdit>("TextEdit\nread-only\nthree lines");
+    textEdit.setReadOnly(true).setHeightInLines(3, 3);
+    textEdit.layout().preferred.w = 112;
+    textEdit.layout().stretch = 0;
     wb::DockPanel& panelA = space.addPanel("a", "Panel A");
     panelA.add<wb::Label>("A");
     wb::DockPanel& panelB = space.addPanel("b", "Panel B", {"a", wb::DockSide::Center});
@@ -232,6 +242,10 @@ int runSmoke(const Flags& flags) {
     });
 
     bool loggedFrame1 = false, loggedFrame10 = false;
+    // The frame count at which the TextEdit was first seen laid out (its first row has a
+    // rectangle); the marker follows on a later frame, which painted it.
+    std::optional<std::uint64_t> textEditLaidOutAt;
+    bool loggedTextEdit = false;
     std::string lastGeometry, lastDock;
     // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
     std::optional<ScreenOffset> screenAt;
@@ -244,6 +258,12 @@ int runSmoke(const Flags& flags) {
         if (frames >= 10 && !loggedFrame10) {
             loggedFrame10 = true;
             WB_SMOKE_LOG("frames=10");
+        }
+        if (!textEditLaidOutAt && !textEdit.bounds().empty() && textEdit.rectAt({0, 0}))
+            textEditLaidOutAt = frames;
+        if (!loggedTextEdit && textEditLaidOutAt && frames > *textEditLaidOutAt) {
+            loggedTextEdit = true;
+            WB_SMOKE_LOG("textedit-ready");
         }
         if (awaitResumeFrame && frames > framesAtResume) {
             awaitResumeFrame = false;

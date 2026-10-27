@@ -62,15 +62,16 @@ namespace wb {
 // IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
 // selection (at the caret when there is none), underlined, with the caret at the composition's
 // cursor (its end when unset). It is never part of text(), and `changed` never fires for it.
-// textInputArea() reports the caret inside the preedit. An empty composition and a
-// TextInputEvent (the commit, which then replaces the selection as typing does, as an undo step
-// of its own) clear it. Blur and a press in the field abandon it: the preedit is cleared and the
+// textInputArea() reports the caret inside the preedit. An empty composition and a TextInputEvent
+// (the commit, which then replaces the selection as an undo step of its own: typing before and
+// after it are separate steps, also when the commit arrives in the event right after an empty
+// composition) clear it. Blur and a press in the field abandon it: the preedit is cleared and the
 // platform is told to drop the composition (PlatformBackend::clearComposition). While composing,
-// keys belong to the input method: every key-down is consumed without effect except Tab,
-// Escape, Back, PageUp and PageDown, which bubble as usual. Escape and Back reach the field only
-// when no dismissible popup is open: otherwise the window closes the topmost one first (so
-// Escape while composing in a field inside a dismissible popup closes the popup, and blur then
-// drops the composition). Context::setPlatform ends a composition (an empty TextEditingEvent).
+// keys belong to the input method: every key-down is consumed without effect except Tab, Escape,
+// Back, PageUp and PageDown, which bubble as usual. Escape and Back reach the field only when no
+// dismissible popup is open: otherwise the window closes the topmost one first (so Escape while
+// composing in a field inside a dismissible popup closes the popup, and blur then drops the
+// composition). Context::setPlatform ends a composition (an empty TextEditingEvent).
 //
 // While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
 // glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
@@ -234,6 +235,9 @@ private:
 
     std::vector<Snapshot> undo_, redo_;
     EditKind lastEdit_ = EditKind::Idle;
+    // An empty TextEditingEvent ended a composition (imeEnded_, set by that event), so a
+    // TextInputEvent in the next event is its commit (imeJustEnded_, set for that event).
+    bool imeEnded_ = false, imeJustEnded_ = false;
 
     struct StopCache {
         const FontProvider* provider = nullptr;

@@ -868,12 +868,12 @@ FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialog
     if (fs->showSystemPicker(options, done)) return nullptr;
     auto& d = w.overlay().add<FileDialog>(std::move(fs), std::move(options));
     auto answered = std::make_shared<bool>(false);
-    d.onResultReady([&d, answered, done = std::move(done)](const FileDialogResult& r) {
+    d.onResultReady([&d, answered, onDone = std::move(done)](const FileDialogResult& r) {
         if (*answered) return;
         *answered = true;
         d.remove();  // deferred (resultReady runs in a dispatch scope); a no-op while being removed
-        if (done) {
-            const auto fn = done;  // the slot may go with the dialog
+        if (onDone) {
+            const auto fn = onDone;  // the slot may go with the dialog
             fn(r);
         }
     });

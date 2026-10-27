@@ -195,9 +195,10 @@ public:
                             std::function<void(T&, const PropertyValue&)> set, PropertyMeta meta = {},
                             std::string label = {}) {
         add(std::move(id), type, std::move(meta), std::move(label),
-            [get = std::move(get), set = std::move(set)](PropertyDesc& d, const Access& at) {
-                if (get) d.get = [at, get](std::size_t o) { return get(at(o)); };
-                if (set) d.set = [at, set](std::size_t o, const PropertyValue& v) { set(at(o), v); };
+            [getter = std::move(get), setter = std::move(set)](PropertyDesc& d, const Access& at) {
+                if (getter) d.get = [at, getter](std::size_t o) { return getter(at(o)); };
+                if (setter)
+                    d.set = [at, setter](std::size_t o, const PropertyValue& v) { setter(at(o), v); };
             });
         return *this;
     }
@@ -244,12 +245,12 @@ public:
             elementMeta.tooltip.clear();
             elementMeta.defaultValue.reset();
             add(std::move(id), PropertyType::Array, std::move(meta), std::move(label),
-                [member, elementType, elementMeta = std::move(elementMeta)](PropertyDesc& d, const Access& at) {
+                [member, elementType, metaOfElement = std::move(elementMeta)](PropertyDesc& d, const Access& at) {
                     auto a = arrayOps<E>(at, member);
-                    a->element = [at, member, elementType, elementMeta](std::size_t i) {
+                    a->element = [at, member, elementType, metaOfElement](std::size_t i) {
                         PropertyDesc e;
                         e.type = elementType;
-                        e.meta = elementMeta;
+                        e.meta = metaOfElement;
                         e.get = [at, member, i](std::size_t o) {
                             const std::vector<E>& v = at(o).*member;
                             return toValue<E>(v.at(i));

@@ -360,6 +360,58 @@ TEST_CASE("undo reverts a run of typing in one step and redo restores it") {
     CHECK(f.tf.text() == "new");
 }
 
+TEST_CASE("an IME commit is its own undo step before and after typing") {
+    Fixture f("x");
+    f.focusByClick();
+    f.type("a");
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"ka", -1, -1});
+    f.ctx.update(0);
+    f.type("K");  // the commit
+    f.type("b");  // plain typing after the commit starts a run of its own
+    f.type("c");
+    CHECK(f.tf.text() == "xaKbc");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "xaK");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "xa");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "x");
+}
+
+TEST_CASE("an IME commit right after an empty composition is still its own undo step") {
+    Fixture f("x");
+    f.focusByClick();
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"ka", -1, -1});
+    f.ctx.update(0);
+    // The composition ends with an empty preedit, and the commit follows in the next event.
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"", -1, -1});
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"K"});
+    f.ctx.update(0);
+    f.type("b");
+    CHECK(f.tf.text() == "xKb");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "xK");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "x");
+}
+
+TEST_CASE("typing after an ended composition and an unrelated key merges as usual") {
+    Fixture f("x");
+    f.focusByClick();
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"ka", -1, -1});
+    f.ctx.update(0);
+    // The composition ends with nothing committed; a key with no binding comes next, so the
+    // "commit follows" flag lasts no longer than that event.
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"", -1, -1});
+    f.ctx.update(0);
+    f.key(Key::F9);
+    f.type("a");
+    f.type("b");
+    CHECK(f.tf.text() == "xab");
+    f.key(Key::Z, ctrl());
+    CHECK(f.tf.text() == "x");
+}
+
 TEST_CASE("undo keeps at most 64 steps") {
     Fixture f;
     f.focusByClick();

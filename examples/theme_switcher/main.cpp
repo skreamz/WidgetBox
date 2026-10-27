@@ -2,7 +2,8 @@
 // loaded from hot-reloaded .wbtheme files, UI zoom, a scoped theme on one panel, and every
 // Layer 1 widget in both colour schemes, with one of each Layer 2d-1 editing widget (a
 // NumberField scrubbed by its DragLabel, a ComboBox, a ColorButton, an indeterminate Checkbox and
-// ProgressBar, a vertical Slider), so the theme files style them too.
+// ProgressBar, a vertical Slider) and a Layer 2e-1 TextEdit with its find bar open, so the theme
+// files style them too.
 //
 // The themes live in themes/ next to this file (WB_THEME_DIR, or the WIDGETBOX_THEME_DIR
 // environment variable). Edit themes/dark.wbtheme, light.wbtheme, editor_dark.wbtheme,
@@ -31,6 +32,7 @@
 #include <widgetbox/number_field.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/widgets.hpp>
@@ -100,6 +102,14 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     working.setIndeterminate(true).setTooltip("ProgressBar, indeterminate");
     working.layout().stretch = 1;
     working.layout().crossAlign = wb::Align::Center;
+
+    // A TextEdit (Layer 2e-1) with its find bar open on "line": the current line, the selection,
+    // the matches and the bar's toggles and status come from the theme files.
+    auto& editor = panel.add<wb::TextEdit>(
+        "A TextEdit: the first line\nthe second line, with a match\nthe third line\nthe fourth line");
+    editor.setWrapMode(wb::WrapMode::Viewport).setHeightInLines(4, 4).setTooltip("TextEdit");
+    editor.openFind();
+    editor.setSearch("line", {});
     panel.add<wb::Separator>();
 
     auto& list = panel.add<wb::ScrollArea>();

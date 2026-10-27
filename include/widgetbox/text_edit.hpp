@@ -1,0 +1,483 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "widgetbox/backend.hpp"
+#include "widgetbox/event.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/text_document.hpp"
+#include "widgetbox/text_search.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb {
+
+class Button;
+class Label;
+class Row;
+class TextEdit;
+class TextField;
+
+// How a TextEdit breaks long lines: Off scrolls horizontally, Viewport wraps rows to the text
+// box's width (vertical scrolling only).
+enum class WrapMode { Off, Viewport };
+
+// Counters for counted tests and profiling (TextEdit::stats). linesLaidOut counts each line
+// (re)laid out, wrapLinesMeasured each line split into wrapped rows (laid out, re-wrapped at a new
+// width, or measured by stops only to refine an estimate), chunksMeasured each
+// FontProvider::caretStops call for a chunk, segmentsBuilt each segment (a chunk's part on one
+// row) made by wrapping instead of kept from the line's previous layout, segmentsShaped
+// each TextCache::shape call for a segment (re-shapes after an atlas eviction included), and
+// textBytesRead the bytes the view copied out of the document (laying out, shaping, moving by
+// words and Home, searching for Primary+D), and selectionsMapped each selection moved through a
+// document change one by one (only those on the change's lines; the later ones just shift lines),
+// or, for this view's own edits (typing, deleting, pasting, undo, redo, Replace All), once per edit
+// for all its changes together (each selection at or after its first change).
+// Find: linesSearched counts each line searched to its end, searchSteps the search steps the
+// match highlights took (see findAll), findItemsMapped each match and pending piece moved through
+// a batch of document changes, and matchesPainted each match whose rectangles were painted.
+// lineLengthsRead counts each line length the view asked the document for (to estimate wrapped
+// rows), and lineEntriesMoved each entry of the view's per-line tables (row counts, estimate
+// flags, line lengths, layout slots) moved or copied as lines are added or removed, plus each
+// line of the row map's prefix sums rebuilt (once after a batch of such changes).
+struct TextEditStats {
+    std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
+                  chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
+                  searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
+                  lineEntriesMoved = 0;
+};
+
+// A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
+// first openFind() as its child, and placed over the viewport's top-right corner,
+// TextEdit::kFindBarMargin inside it (not scrolled). Its width is
+// min(viewport width - 2 * kFindBarMargin, max(TextEdit::kFindBarWidth, its measured width)).
+//
+// Rows: the find field (placeholder "Find"), the toggles "Aa" (match case), "W" (whole word) and
+// ".*" (regular expression) (typeName "FindToggle", Checked while on), and the close button; the
+// status Label ("3 of 120", "120 results", "No results", "120+ results" while the search is not
+// complete or stopped at SearchPattern::kMaxMatches, "? of 20000+" for a match Next found past that
+// limit, or the pattern's error, then tagged "find-error") with the Previous and Next buttons, at
+// the end of the first row when they fit and on a row of their own (the last) otherwise; and the
+// replace row (the replace field, placeholder "Replace", the "Replace" and "Replace All" buttons),
+// shown after Primary+H and never in read-only mode.
+//
+// Keys while the bar holds the focus: Enter in the find field finds the next match, Shift+Enter
+// the previous one; Enter in the replace field replaces the current match; Primary+Alt+Enter
+// replaces all; F3 and Shift+F3 find the next and previous; Alt+C, Alt+W and Alt+R flip the
+// toggles; Primary+F focuses the find field (selecting its text), Primary+H shows the replace row
+// and focuses it; Escape closes the bar (focus returns to the TextEdit). A press on the bar's
+// background is consumed (it never reaches the text). Editing the find text searches after
+// TextEdit::kFindDebounceSeconds; a toggle searches at once.
+class TextFindBar : public Widget {
+public:
+    class Passkey {
+        Passkey() = default;
+        friend class TextEdit;
+    };
+    TextFindBar(Passkey, TextEdit& owner);
+    ~TextFindBar() override;
+
+    TextField& findField() const { return *find_; }
+    TextField& replaceField() const { return *replace_; }
+    bool replaceShown() const { return replaceShown_; }
+    Label& status() const { return *status_; }
+
+    // The rows; the status and Previous/Next end the find row when the available width allows.
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+    // Widget::setTooltip, returning this type for fluent chains.
+    TextFindBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    std::string_view typeName() const override { return "TextFindBar"; }
+
+private:
+    friend class TextEdit;
+    // Shows or hides the replace row (never shown in read-only mode).
+    void showReplace(bool on);
+    // The toggles' Checked states from the options.
+    void showOptions(SearchOptions o);
+    SearchOptions options() const;
+    // Whether the status row fits at the end of the find row at this content width.
+    bool navInline(float contentWidth);
+
+    TextEdit& owner_;
+    Row* findRow_ = nullptr;
+    Row* navRow_ = nullptr;
+    Row* replaceRow_ = nullptr;
+    TextField* find_ = nullptr;
+    TextField* replace_ = nullptr;
+    Label* status_ = nullptr;
+    Button* toggles_[3] = {nullptr, nullptr, nullptr};  // case, whole word, regex
+    bool replaceShown_ = false;
+};
+
+// A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a
+// ScrollArea with no child per line: only the rows in the viewport are laid out and painted.
+//
+// Layout: the text box is bounds() inset by the style's padding; the padding is part of the
+// scrolled content, so at the largest offset the last row sits entirely above the bottom
+// padding. measure() is {kMinContentWidth, rows * lineHeight()} plus the padding, where rows is
+// the row count clamped to setHeightInLines(minLines, maxLines) (default 3, 3; maxLines 0 is
+// unbounded), and the height clamped to the available height. While wrapping is off the content
+// is as wide as the widest line laid out so far plus kCaretWidth (it grows as lines are seen;
+// setText and setDocument reset it).
+//
+// A line is laid out as chunks of at most kChunkBytes bytes (cut after the last space within the
+// final 256 bytes of a full chunk, else at a cluster boundary there chosen by the bytes around it,
+// so the cuts after an edit move with the text even in a line without spaces, else at the last
+// code-point boundary before the limit) and at every tab. Each chunk has its own
+// FontProvider::caretStops, and is shaped (TextCache::shape) only when it is first painted, so
+// painted glyphs and caret stops always agree. A tab is a chunk
+// of its own, never shaped: it advances to the next multiple of tabWidth() space advances
+// strictly after the pen, measured from the row's start. Shaping and kerning restart at every
+// chunk. An edit lays its line out again, measuring only the chunks whose bytes changed. At most
+// kLayoutCacheLines laid-out lines are kept (the least recently painted are dropped); a font,
+// scale, theme or tab-width change drops them all.
+//
+// Wrapping (setWrapMode): Off (the default) scrolls horizontally; Viewport breaks each line into
+// rows as wide as the text box and scrolls vertically only. Rows break, from each chunk's caret
+// stops, at a tailored subset of UAX #14: after a run of spaces or tabs (which hang past the
+// edge rather than start a row), after '-' or U+2010 before a letter or digit, before and after
+// ideographs, kana, Hangul syllables and fullwidth forms, never before closing brackets and
+// punctuation nor after opening brackets. A word wider than the row breaks at the last caret stop
+// that fits; every row holds at least one stop and every line at least one row. A segment (a
+// chunk's part on one row) is shaped on its own, and continuation rows start at x 0 (tabs then
+// align to the row's start). After a width, font or wrap-mode change every line's row count is
+// an estimate (ceil(bytes * 0.6 * fontSize / width), so the scrollbar is right on average at
+// once; the view keeps every line's length while wrapping, so a width change asks the document
+// for none of them); the visible lines are measured exactly at each layout and the rest
+// kWrapBatchLines per update() on a 0-delay Context timer (by caret stops only, never shaped)
+// until none is estimated; the timer stops when wrapping is turned off and with the widget.
+//
+// Scroll anchoring: whenever row counts change above the first visible row (refined estimates, a
+// width change, an edit or an appendText trimming the oldest lines, with wrapping on or off), the
+// next layout keeps the first visible row's text at the same y. setScrollOffset, a reveal and
+// following the tail on appendText take precedence; a scroll by input in between is kept.
+//
+// Selections: selections() is sorted, never overlapping and never empty (at least one
+// selection); primary() is the one scrolling and caret() follow. Programmatic changes emit
+// nothing; input emits selectionChanged once per event. Every change to the document, from any
+// source, maps the selections through it (a position after it moves with it, one inside a
+// removed range goes to its start, a caret at the exact insertion point of a change made by code
+// or by another view stays before the inserted text). The document's reset (setText) collapses
+// the selections to {0, 0} and ends a drag.
+//
+// Keys (while focused; Primary is Ctrl or Super/Cmd, without Alt, as in TextField):
+// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line
+// ends; Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's
+// first non-blank, then to column 0, and on a continuation row to the row's start; End goes to
+// the row's end (before the spaces hanging at a break at spaces; at the line's end on its last
+// row); PageUp/PageDown by the text box's whole rows minus one; Primary+Home/End to the
+// document's ends. A caret at a row break that End, Up/Down or a click past a row's end put there
+// is drawn (and moves on) at the end of the earlier row; typing there inserts before the break.
+// Shift extends the selection; without it Left/Right collapse a selection to its start or end.
+// Every move by key reveals the primary caret. With several selections every move applies to
+// each (each keeps its own sticky x and row affinity), and selections that meet merge.
+// Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
+// that restores the selections it began with, and reveals the primary caret):
+// - Typed text (TextInputEvent, its control characters dropped except tab and line breaks)
+//   replaces the selections; a run of it is one undo step
+//   (EditMerge::Typing), ended by any caret move, click, focus change or other edit.
+// - Backspace/Delete remove the selection, else one caret stop (a whole cluster) before or after
+//   the caret, joining lines at a line's ends (Primary: to the word's edge); with nothing to
+//   remove they still reveal the caret. A run of plain
+//   Backspaces, or of plain Deletes, is one undo step (EditMerge::Deleting).
+// - Enter (plain or with Shift) inserts "\n"; with Ctrl, Cmd or Alt it is left to the host.
+// - Tab inserts the indent unit ('\t', or indentWidth() spaces after setIndentUsingSpaces);
+//   when a selection spans lines it indents every line the selections touch (a selection ending
+//   at a line's start does not touch that line) and the selections stay over them. Shift+Tab
+//   removes a tab, or up to indentWidth() leading spaces, from each line the selections touch.
+//   Tab and Shift+Tab with Ctrl, Cmd or Alt are never consumed (Ctrl+Tab is the way out of a
+//   Tab-inserting editor), and setTabMovesFocus(true) leaves them all to the window.
+// - Primary+A selects all, +C copies, +X cuts, +V pastes (the clipboard of the context's
+//   PlatformBackend; without one, none of them does anything), +Z undoes, +Shift+Z and +Y redo.
+//   Enter, Tab, Shift+Tab, cut, paste and the word deletions are one undo step each.
+//   Copy and cut join the selections with '\n' (no separator after a whole line); an empty
+//   selection contributes its caret's whole line with its line break, each caret line once, a
+//   selection inside or across it taken with it, and cut removes the same text (the last line
+//   with the line break before it). Paste of this view's own copy puts one piece at each
+//   selection when there are as many, else one run of touching pieces at each when there are as
+//   many runs (so a cut then a paste restores the text); a piece of whole lines at a caret goes
+//   above the caret's line, the caret keeping its column (also at a single caret). Other text
+//   with as many lines as there are selections (split at line breaks; a final break ends the
+//   last line) goes one line each; otherwise the whole text goes to every selection.
+// After every edit the selections that meet merge (two carets that Backspace brings together
+// become one).
+//
+// Multiple cursors: Alt+click adds a caret (Alt+double click a word, Alt+triple click a line)
+// and Alt+drag adds a selection; the added one is the primary. Alt+click on one of several
+// carets removes it. Alt+Shift+drag, or a drag with
+// the middle button, is a column selection replacing the others: one selection per visual row
+// between the press and the pointer, from the press's x to the pointer's x on each row (by x,
+// so proportional fonts work; a row ending before the press's x gets a caret at its end), the
+// primary on the pointer's row. Shift+Alt+Up/Down add a caret on the row above the topmost
+// caret or below the bottommost one, at its sticky x (the new caret is the primary).
+// Primary+D is addNextOccurrence(). Escape first closes an open find bar (focus stays here),
+// else, with several selections, keeps only the primary (consumed); otherwise it bubbles.
+// A, C, V, X, Z and Y with Alt alone are not consumed; Space is consumed only plain or with Shift
+// (Ctrl, Cmd or Alt with Space reach the host's bindings); gamepad input is not consumed.
+// edited is emitted after each such edit by input and by the public edit commands (cut, paste,
+// undo, redo, replaceCurrent, replaceAll), once per event or call, after selectionChanged; never
+// for setText, appendText or edits made through the document by code.
+//
+// IME composition (TextEditingEvent, while focused), as in TextField: the preedit is drawn
+// inline in place of the primary selection (at its start when the selection spans lines, which
+// then shows nothing), underlined, with the primary caret at the composition's cursor; the other
+// selections show nothing until the commit. The commit (a TextInputEvent) is typed at every
+// selection as an undo step of its own (also when it arrives in the event right after an empty
+// composition). While composing, every key-down is consumed without effect except Tab, Escape,
+// Back, PageUp and PageDown, which bubble. textInputArea() is the primary caret's row across the
+// text box with the caret's x (inside the preedit). Blur, a press, setSelections, setDocument,
+// setText and a document change touching the lines of the primary selection abandon the
+// composition (the platform is told: PlatformBackend::clearComposition); a change elsewhere (an
+// appended log line) only moves it. An empty composition ends it.
+//
+// Read-only (setReadOnly(true)): moving, selecting, copying and scrolling work; typing, cut,
+// paste, undo, redo, Backspace, Delete, Enter and Tab are refused and their keys bubble (so does
+// every letter key without Primary); edits by code still apply. acceptsTextInput() is false, so
+// phones show no keyboard.
+//
+// Public calls that edit (setText, appendText, cut, paste, undo, redo) hold a
+// Context::DispatchGuard, so a document handler may remove the editor during them.
+//
+// Logs and consoles: appendText adds text at the document's end without recording it, so the
+// undo history is kept (TextDocument's end-append rule); a caret at the end stays before the new
+// text. When the view was scrolled to the bottom before the append, it stays at the bottom.
+// setLineLimit(n) (0, the default: none) removes the oldest lines past n in the same edit as an
+// append (an unrecorded edit that is not only an end-append, so the history is cleared).
+//
+// Pointer (Alt and the middle button: see "Multiple cursors"): a mouse or pen press puts the
+// caret at the nearest stop of the row under it (Shift extends), a drag selects (by words after
+// a double click, by lines after a triple click), auto-scrolling (ScrollArea::autoScroll, on a
+// kAutoScrollFrame Context timer) while the pointer is near or past the viewport's edge; a
+// double click selects the word, a triple click the line with its line break. Touch never
+// selects (long-press selection is Layer 4): a Down is not consumed, a pan scrolls, and a tap
+// that did not pan puts the caret where it lifts. The cursor is IBeam except over the scrollbars.
+//
+// Find and replace (TextFindBar above): Primary+F opens the bar (openFind), Primary+H opens it with
+// the replace row (find only in read-only mode), F3 and Shift+F3 find the next and previous match.
+// The matches are searched in slices of at most kFindFrameSteps search steps (see findAll; a long
+// line continues inside it in the next slice), one slice per update on a 0-delay Context timer, the
+// visible lines first, until every line is searched or SearchPattern::kMaxMatches are found; a
+// pattern edited in the bar is applied kFindDebounceSeconds after the last keystroke. After an edit
+// only the changed lines are searched again (the matches after them shift with the line delta; the
+// changes of one edit are applied to the matches together, in one pass).
+//
+// Painting, clipped to the text box: first every visible row's backgrounds (the "current-line"
+// part's background across the row of each caret with an empty selection while focused, then
+// the find matches in view in the "find-match" part's background and the current match in the
+// "find-current" part's, then
+// the "selection" part's background per row from its segments' stops, a selected line break
+// shown as one space advance past the end of the line's last row), then every row's glyphs in
+// the foreground colour and the preedit's underline (the preedit wraps with its line while
+// composing, and the view reveals the caret inside it),
+// then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a Context timer while
+// focused, cancelled on blur and in the destructor). While the document is
+// empty the placeholder is drawn in the "placeholder" part's foreground.
+class TextEdit : public ScrollArea {
+public:
+    static constexpr float kMinContentWidth = 240, kCaretWidth = 1;
+    static constexpr double kCaretBlinkSeconds = 0.53;
+    static constexpr std::size_t kChunkBytes = 2048, kLayoutCacheLines = 1024,
+                                 kWrapBatchLines = 512;
+    static constexpr float kFindBarWidth = 360, kFindBarMargin = 8;
+    static constexpr double kFindDebounceSeconds = 0.15;
+    static constexpr std::uint64_t kFindFrameSteps = 1000000;
+
+    TextEdit();
+    explicit TextEdit(std::string_view text);
+    ~TextEdit() override;
+
+    // Forward to the document (setText emits the document's reset, not changed).
+    TextEdit& setText(std::string_view text);
+    std::string text() const;
+    TextDocument& document() const;
+    const std::shared_ptr<TextDocument>& sharedDocument() const;
+    // Shows another document (null: a new empty one): the selections collapse to {0, 0}, a drag
+    // ends and the layouts are dropped. Emits nothing.
+    TextEdit& setDocument(std::shared_ptr<TextDocument> doc);
+
+    // Ends a composition when turned on. A focused editor starts or stops the platform's text
+    // input at once (acceptsTextInput).
+    TextEdit& setReadOnly(bool on);
+    bool readOnly() const;
+    // The unit Tab inserts and indents by: '\t' (default), or `width` spaces (clamped to [1, 16],
+    // default 4; Shift+Tab removes up to that many leading spaces in both modes).
+    TextEdit& setIndentUsingSpaces(bool on, int width = 4);
+    bool indentUsingSpaces() const;
+    int indentWidth() const;
+    // Leaves Tab and Shift+Tab to the window's focus navigation (default false).
+    TextEdit& setTabMovesFocus(bool on);
+    bool tabMovesFocus() const;
+    // Inserts text at the document's end without recording an undo step (see "Logs and
+    // consoles" above). Emits nothing.
+    TextEdit& appendText(std::string_view text);
+    // The most lines appendText keeps (0: unlimited, the default). Applies at the next append.
+    TextEdit& setLineLimit(std::size_t lines);
+    std::size_t lineLimit() const;
+    // Shown while the document is empty (default empty).
+    TextEdit& setPlaceholder(std::string text);
+    const std::string& placeholder() const;
+    // The rows measure() asks for: the row count clamped to [minLines, maxLines] (maxLines 0:
+    // unbounded). Default 3, 3.
+    TextEdit& setHeightInLines(std::size_t minLines, std::size_t maxLines);
+    // Off (default) or Viewport (see "Wrapping" above). Keeps the selections and the first
+    // visible row. Emits nothing.
+    TextEdit& setWrapMode(WrapMode mode);
+    WrapMode wrapMode() const;
+    // Tab stops every `columns` space advances, clamped to [1, 16] (default 4). Emits nothing.
+    TextEdit& setTabWidth(int columns);
+    int tabWidth() const;
+
+    const std::vector<TextSelection>& selections() const;
+    std::size_t primary() const;
+    TextPosition caret() const;
+    // Clamped to the document. Emits nothing.
+    TextEdit& setSelection(TextSelection s);
+    // Clamped, sorted, and merged where they overlap (or touch, when both are non-empty, or are
+    // the same caret); the primary follows its selection. An empty list is one caret at {0, 0}.
+    // Emits nothing.
+    TextEdit& setSelections(std::vector<TextSelection> s, std::size_t primary);
+    // The selections' text joined by '\n'.
+    std::string selectedText() const;
+    TextEdit& selectAll();
+    // Primary+D's action (public for menus): with an empty primary selection, selects the word
+    // at its caret (or the one just before it); otherwise adds the next occurrence of the
+    // primary selection's text after the last selection, wrapping to the document's start,
+    // skipping occurrences already selected, and makes it the primary (revealed at the next
+    // layout). The search is case-sensitive and matches whole words only while the selections
+    // are the ones a word selection by this action started. Emits nothing.
+    TextEdit& addNextOccurrence();
+    // Puts the selections' text joined by '\n' on the platform clipboard; an empty selection
+    // gives its caret's whole line with its line break (see "Editing" above).
+    void copy();
+    // Copies like copy() and removes what it copied (an empty selection's whole line included).
+    // Nothing without a platform or in read-only mode.
+    void cut();
+    // Replaces every selection with the clipboard's text, or with one piece each (see "Editing"
+    // above). Nothing without a platform, with an empty clipboard or in
+    // read-only mode.
+    void paste();
+    // Undo or redo the document's newest step and restore its selections. Nothing in read-only
+    // mode.
+    void undo();
+    void redo();
+    // Whether an IME composition is in progress (the keys then belong to the input method).
+    bool composing() const;
+
+    // Opens the find bar (created on first use) and focuses its find field, its text selected. A
+    // non-empty primary selection on one line, of at most 1000 bytes, becomes the find text
+    // (escaped when the regex toggle is on). withReplace shows the replace row (never in read-only
+    // mode); otherwise it is hidden. The matches are searched again. Emits nothing (focus signals
+    // aside).
+    TextEdit& openFind(bool withReplace = false);
+    // Hides the bar and the match highlights (the pattern is kept for F3 and the next openFind);
+    // focus returns to this editor when it was in the bar.
+    TextEdit& closeFind();
+    bool findOpen() const;
+    // Null until the first openFind.
+    TextFindBar* findBar() const;
+    // Searches for `pattern` (shown in the bar when it exists) and highlights the matches, with
+    // or without the bar. An invalid pattern finds nothing (the bar shows its error). Emits
+    // nothing.
+    TextEdit& setSearch(std::string pattern, SearchOptions options);
+    const std::string& searchPattern() const;
+    SearchOptions searchOptions() const;
+    // The matches found so far, in document order (all of them once the search is complete).
+    const std::vector<TextRange>& searchMatches() const;
+    // Whether every line has been searched (false also when stopped at SearchPattern::kMaxMatches).
+    bool searchComplete() const;
+    // The index in searchMatches() of the match the primary selection covers exactly.
+    std::optional<std::size_t> currentMatch() const;
+    // Select and reveal the next (previous) match after (before) the primary selection, wrapping,
+    // taken from searchMatches() so they cycle through it (a caret inside a match moves to the
+    // match after it). Return whether one was found. Emit nothing.
+    bool findNext();
+    bool findPrevious();
+    // Replaces the current match (when the primary selection is exactly it; a regex replacement
+    // expands $0-$9, $& and $$) as an undo step, then finds the next. Without a current match it
+    // only finds the next. Returns whether it replaced. Emits edited; nothing in read-only mode.
+    bool replaceCurrent(std::string_view replacement);
+    // Replaces every match in one undo step (one TextDocument::applyEdits; edited once) and returns
+    // the count. The search has no match limit, but stops at SearchPattern::kStepBudget: then what
+    // was found is replaced and the bar says "Replaced N (search stopped early)". Nothing in
+    // read-only mode.
+    std::size_t replaceAll(std::string_view replacement);
+
+    // The nearest caret stop of the nearest row to a window point (clamped into the text box).
+    TextPosition positionAt(Vec2 windowPoint) const;
+    // Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
+    // end); nullopt when p's row is not in the viewport.
+    std::optional<Rect> rectAt(TextPosition p) const;
+    // The least scroll that shows p's row and x (inside the padding), applied at the next layout.
+    TextEdit& revealPosition(TextPosition p);
+    float lineHeight() const;
+
+    const TextEditStats& stats() const;
+    void resetStats();
+
+    // ScrollArea::setScrollOffset, returning this type for fluent chains.
+    TextEdit& setScrollOffset(Vec2 offset);
+    // Widget::setTooltip, returning this type for fluent chains.
+    TextEdit& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    // Connects fn to edited.
+    TextEdit& onEdited(std::function<void()> fn) {
+        edited.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to selectionChanged.
+    TextEdit& onSelectionChanged(std::function<void()> fn) {
+        selectionChanged.connect(std::move(fn));
+        return *this;
+    }
+
+    Size measure(Size available) override;
+    void arrange(Rect r) override;
+    bool handleEvent(const Event& e) override;
+    bool focusable() const override { return true; }
+    // While enabled and not read-only.
+    bool acceptsTextInput() const override;
+    // The primary caret's row across the text box, with the caret's x (inside the preedit while
+    // composing).
+    std::optional<TextInputArea> textInputArea() const override;
+    PlatformBackend::Cursor cursor() const override;
+    std::string_view typeName() const override { return "TextEdit"; }
+    Role role() const override { return Role::TextEdit; }
+
+    // After input changed the selections (once per event).
+    Signal<> selectionChanged;
+    // After each edit by a user gesture (typing, the editing keys, an IME commit, the find bar's
+    // Replace and Replace All) and by the public edit commands (cut, paste, undo, redo,
+    // replaceCurrent, replaceAll), once per event or call; never for setText, appendText or
+    // edits made through the document by code (see Keys).
+    Signal<> edited;
+
+protected:
+    // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current"}.
+    std::span<const std::string_view> styleParts() const override;
+    void paintContent(Painter& p) override;
+    void focusChanged(bool gained) override;
+    void afterLayout() override;
+    Size measureContent(Size available) override;
+    void placeContent(Rect contentBox) override;
+    bool translatesOnScroll() const override { return false; }
+    void userScrolled() override;
+    void offsetRequested() override;
+
+private:
+    friend class TextFindBar;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace wb

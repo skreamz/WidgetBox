@@ -41,7 +41,7 @@ int main() try {
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-Four runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme), `build/examples/widgetbox_editor_shell` (the Layer 2a editor chrome: a menu bar, a context menu, a toolbar, splitters, a confirmation dialog, toasts and undo, at the editor density) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first three are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
+Four runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme), `build/examples/widgetbox_editor_shell` (the Layer 2a editor chrome: a menu bar, a context menu, a toolbar, splitters, a confirmation dialog, toasts and undo, at the editor density; later layers add docking, the property grid and TextEdits) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first three are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
 ## Widgets
 
@@ -224,7 +224,7 @@ space.addPanel("console", "Console", {"scene", wb::DockSide::Bottom, 0.3f}).add<
 std::string saved = space.saveLayout();  // later: space.restoreLayout(saved);
 ```
 
-The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
+The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console; Notes since 2e-1), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
 
 Release notes (source changes for code written against Layer 2b-2):
 
@@ -334,6 +334,39 @@ Release notes (source changes for code written against Layer 2d-1):
 - `UndoStack` gained `Signal<> destroyed`, emitted first in its destructor (handlers may read the stack but not change it), and `historyRevision()`, which counts the moves through the history (each `undo()` and `redo()` that acted, and each `clear()`; pushes, merges, macros and limit drops leave it), so an observer tells an undo or redo from a push.
 - `UndoBinding` fixes: a command removed from its registry while bound gets its bind-time label back (rebinding it no longer stacks the "Undo" prefix), and releasing a binding restores each command's label and enabled state in its own try, so a throwing `changed` handler on Undo no longer leaves Redo with a stale label.
 - The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for `PropertyGrid`, `PropertyCategory`, `PropertyRow` and the `Label` tags `property-error` and `property-note` ([theming](docs/guides/theming.md)).
+
+### Layer 2e-1: the text editor
+
+Layer 2e-1 adds a general multi-line text editor, usable on its own for logs, consoles, notes and descriptions, in `widgetbox::core`. The [TextEdit guide](docs/guides/text-edit.md) covers the document model, undo, the keys and gestures, read-only logs, wrapping, search syntax and its limits, the find bar and the statistics.
+
+- **TextDocument** (`<widgetbox/text_document.hpp>`): the text, stored in a piece table (a balanced tree of pieces over the loaded text and an append-only buffer, with line-start indexes), so edits cost O(log pieces) plus the bytes touched, also in large files. Positions are a line and a byte column in that line's UTF-8; lines end in `'\n'` (CR and CRLF are normalised on the way in, invalid UTF-8 becomes U+FFFD, and `textWithLineEndings()` writes the file's line ending back). Edits are batches of non-overlapping replacements (`applyEdits`), announced by `adjusting` (views map their selections) and then `changed`. It holds the undo history, with typing and deleting runs merged, explicit groups, a group limit and a byte limit; several views may share one document (`std::shared_ptr`) and its history.
+- **TextEdit** (`<widgetbox/text_edit.hpp>`): a virtual `ScrollArea` view of a document that lays out and paints only the rows in view. IME composition, the clipboard, multiple cursors (Alt+click, Primary+D, Shift+Alt+Up/Down) and column selection (Alt+Shift+drag), undo and redo restoring the selections, Tab indenting (Primary+Tab leaves the editor), soft wrapping at the viewport's width with a tailored UAX #14 subset (`setWrapMode(wb::WrapMode::Viewport)`), a configurable tab width, a placeholder, and read-only mode. For logs, `appendText` adds at the end without touching the undo history and follows the tail, and `setLineLimit` drops the oldest lines.
+- **Find and replace** (`<widgetbox/text_search.hpp>`, and TextEdit's find bar, `TextFindBar`): literal, case-sensitive, whole-word and regular-expression search. The regular expressions run on WidgetBox's own linear-time engine (a Pike VM: no backtracking, no recursion on the input, one line per match, a step budget), not `std::regex`. Primary+F opens the bar, Primary+H adds the replace row; the matches are found in budgeted slices across frames, the visible lines first; Replace All is one undo step. `findAll` and `findNext` also work on a document without a view.
+
+```cpp
+auto& console = panel.add<wb::TextEdit>();
+console.setReadOnly(true).setLineLimit(10000).setWrapMode(wb::WrapMode::Viewport);
+console.appendText("Build started");  // keeps the undo history; follows the tail when at the bottom
+console.appendText("\nCompiling 12 files");  // each later line starts with its '\n': the newest is last
+
+auto& notes = panel.add<wb::TextEdit>("first line\nsecond line");
+notes.setPlaceholder("Notes");
+notes.onEdited([&] { markDirty(); });  // user edits only: never appendText or setText
+notes.setSearch("line", {.wholeWord = true});  // highlights the matches; Primary+F opens the bar
+```
+
+The `widgetbox_editor_shell` example's Console is a read-only TextEdit that receives its status messages, and its Notes panel (tabbed with Scene) is an editable one with the find bar; the `widgetbox_theme_switcher` example shows a TextEdit with its find bar open in both colour schemes, and the mobile smoke app builds and paints one on the device.
+
+Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. Touch never selects in TextEdit, as in TextField: long-press selection (with handles) is Layer 4, so until then a read-only log on a phone cannot be selected or copied by touch. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor follow in Layer 2e-2.
+
+Release notes (source changes for code written against Layer 2d-2):
+
+- `Role` gained `TextEdit` (appended); exhaustive switches on `Role` must handle it.
+- `ScrollArea` gained the protected virtual `offsetRequested()` (called by `setScrollOffset` before it stores its request, so a subclass drops state the explicit offset replaces; it must run no user code). `Widget` gained the protected `refreshTextInput()`, for a widget whose `acceptsTextInput()` answer changes while it is focused.
+- TextField's word classes (what Primary+Left/Right and double clicks treat as a word) moved to the internal `src/core/text_segment.hpp`, shared with TextEdit and search, with no change in behaviour.
+- TextField: an IME commit is now an undo step of its own (typing right after it no longer merges into it), also when the commit arrives right after an empty composition.
+- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for `TextEdit` (parts `thumb`, `selection`, `placeholder`, `current-line`, `find-match`, `find-current`), `TextFindBar`, `FindToggle` and the `Label` tag `find-error` ([theming](docs/guides/theming.md)).
+- `PlatformBackend` is unchanged: custom and embedded backends need no change.
 
 ## Theming
 
