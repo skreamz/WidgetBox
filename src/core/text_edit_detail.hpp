@@ -474,9 +474,10 @@ struct TextEdit::Impl {
     // Merges overlapping (or touching non-empty, or identical) neighbours among sels[from, to)
     // (sorted and valid) in one linear pass, keeping `primary` on its selection.
     void mergeSorted(std::size_t from = 0, std::size_t to = static_cast<std::size_t>(-1));
-    // Replaces the selections (abandoning a composition, ending the undo run); `trail` is each
-    // one's caret affinity (empty: none).
-    void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {});
+    // Replaces the selections (abandoning a composition, ending the undo run unless `keepRun`);
+    // `trail` is each one's caret affinity (empty: none).
+    void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {},
+                bool keepRun = false);
     // Applies a caret move to every selection (keeping the anchors when extending), then
     // normalizes, ends the undo run, restarts the blink and (revealCaret) reveals the primary caret.
     template <class F>
@@ -1145,22 +1146,17 @@ void TextEdit::Impl::runEvent(bool signalSelection, F&& f) {
     bool selectionMoved = false;
     {
         EventScope scope(*this);
-        try {
-            f();
-            if (token.expired() || !outer) return;
-            if (!editedHooks()) return;
-            if (signalSelection) {
-                flushSels();
-                if (sels != before) {
-                    selectionMoved = true;
-                    refreshStatus();  // the find bar's "3 of 120" follows the primary selection
-                    if (!selectionHooks()) return;
-                }
+        // A throw ends the event here; an edited it owes stays pending for the next one (2e-1).
+        f();
+        if (token.expired() || !outer) return;
+        if (!editedHooks()) return;
+        if (signalSelection) {
+            flushSels();
+            if (sels != before) {
+                selectionMoved = true;
+                refreshStatus();  // the find bar's "3 of 120" follows the primary selection
+                if (!selectionHooks()) return;
             }
-        } catch (...) {
-            // The event ends here: nothing of it is owed to the next one.
-            if (outer && !token.expired()) editedPending = false;
-            throw;
         }
     }
     if (selectionMoved) {

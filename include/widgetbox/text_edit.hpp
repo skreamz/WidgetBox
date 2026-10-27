@@ -485,7 +485,12 @@ private:
 // that event: one edited at its end, and one undo step, since every recorded edit after the
 // event's first is recorded with EditMerge::Join (so a pairer's ")" after a typed "(" and an
 // edited hook's edit after Enter join the event's step, while a run of typed letters still merges
-// into one step; events are not wrapped in undo groups, which would end typing runs). Called by
+// into one step; events are not wrapped in undo groups, which would end typing runs). Inside an
+// event, setSelection and setSelections do not end the typing run and replace the newest undo
+// step's selections-after (when nothing came after its edit), so a plug-in places carets after
+// its edit (auto-indent, a completion's accept) or skips over a closer and redo restores them, and
+// "f(x)y" typed with a pairer stays one step; a plug-in that jumps elsewhere and wants a new step
+// calls document().breakUndoMerge(). The auto-scroll of a drag is an event too. Called by
 // code outside an event, applyEdits and insertText emit nothing (edits by code), and typeText,
 // the public typing command (an on-screen keyboard's), emits edited once after its hooks, as paste
 // does. Each of them, addPlugin and removePlugin hold a Context::DispatchGuard, and every hook
@@ -553,7 +558,8 @@ public:
     TextEdit& setSelection(TextSelection s);
     // Clamped, sorted, and merged where they overlap (or touch, when both are non-empty, or are
     // the same caret); the primary follows its selection. An empty list is one caret at {0, 0}.
-    // Emits nothing.
+    // Ends the typing run, except inside an input event, where it keeps it and updates the newest
+    // undo step's selections-after (see "Input plug-ins"). Emits nothing.
     TextEdit& setSelections(std::vector<TextSelection> s, std::size_t primary);
     // The selections' text joined by '\n'.
     std::string selectedText() const;
@@ -742,8 +748,11 @@ public:
     // edits (a caret at an insertion point stays before the text). Does not end a typing run (a
     // pairer keeps the closer in the typing step with EditMerge::Typing). Inside an input event
     // the edit is part of the event (see above; the primary caret is revealed); outside one Join
-    // records as Never and nothing is emitted. Returns each inserted text's final range in the
-    // order given (as TextDocument::applyEdits); refused (returns empty) in read-only mode.
+    // records as Never and nothing is emitted. To choose the primary, or to place carets from the
+    // returned ranges, call setSelections after it in the same event (it updates the undo step;
+    // see above); by code outside an event, pass selectionsAfter. Returns each inserted text's
+    // final range in the order given (as TextDocument::applyEdits); refused (returns empty) in
+    // read-only mode.
     std::vector<TextRange> applyEdits(std::vector<TextReplace> edits,
                                       std::vector<TextSelection> selectionsAfter = {},
                                       EditMerge merge = EditMerge::Never);

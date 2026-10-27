@@ -98,18 +98,28 @@ std::vector<FoldRegion> indentFoldRegions(const TextDocument& doc, int tabWidth 
 //   TextEdit::typeText's text, before it is inserted at every selection; true means the plug-in
 //   inserted, transformed or dropped it. Not called in read-only mode.
 // - pointerDown: a mouse or pen press (any button) on the text, with the position under it,
-//   before the composition ends, focus moves or the caret is placed (not for presses on the
-//   gutter, the scrollbars or a fold box). Also in read-only mode.
+//   before the composition ends or the caret is placed (not for presses on the gutter, the
+//   scrollbars or a fold box). The window has already focused the TextEdit (it focuses on press
+//   before dispatch), so a consumed press still focuses it. Also in read-only mode.
 // - edited: once at the end of each input event or public edit command that edited (the
 //   plug-ins' own edits included), before the edited signal. It may edit (the edit joins the
 //   event's undo step and edited is not called again); it should not edit after an undo or redo,
-//   since there is no step to join then (the edit starts a step and clears the redo list).
+//   since there is no step to join then (the edit starts a step and clears the redo list). The
+//   idiom to tell them apart: te.document().canRedo() is true after an undo or redo and false
+//   after any recorded edit.
 // - selectionChanged: before each selectionChanged signal. Also in read-only mode.
-// - attached and detached: from addPlugin and removePlugin (not when the TextEdit is destroyed).
+// - attached and detached: from addPlugin and removePlugin only. detached is not called when the
+//   TextEdit is destroyed: a plug-in holding resources tied to it (a popup, connections, a
+//   TextEdit&) connects to TextEdit::destroyed in attached and lets them go there. A plug-in the
+//   TextEdit solely owns is destroyed during the TextEdit's teardown, so its destructor must not
+//   touch the TextEdit.
 //
 // Hooks may throw (the exception propagates out of the event, after the TextEdit's state is
-// consistent; the event's later hooks and signals are skipped), edit through TextEdit::applyEdits
-// and insertText, change the selections, add or remove plug-ins, or remove the TextEdit.
+// consistent; the event's later hooks and signals are skipped, and an edited the event owes is
+// emitted at the end of the next event or edit command), edit through TextEdit::applyEdits and
+// insertText, change the selections (inside an event, setSelections keeps the typing run and
+// updates the undo step's selections-after: see TextEdit "Input plug-ins"), add or remove
+// plug-ins, or remove the TextEdit.
 class TextEditPlugin {
 public:
     virtual ~TextEditPlugin() = default;

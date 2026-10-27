@@ -208,6 +208,21 @@ TEST_CASE("typing the closer over an auto-inserted one moves past it") {
     CHECK(f.te.text() == "(x))");
 }
 
+TEST_CASE("a skip-over by setSelection keeps the typing run one undo step") {
+    Fixture f;
+    f.te.addPlugin(std::make_shared<BracketPairer>());
+    f.focus();
+    for (const char* s : {"f", "(", "x", ")", "y"}) f.type(s);
+    CHECK(f.te.text() == "f(x)y");
+    CHECK(f.te.caret() == TextPosition{0, 5});
+    CHECK(f.te.document().undoCount() == 1);
+    f.key(Key::Z, ctrl());
+    CHECK(f.te.text().empty());
+    f.key(Key::Y, ctrl());
+    CHECK(f.te.text() == "f(x)y");
+    CHECK(f.te.caret() == TextPosition{0, 5});
+}
+
 TEST_CASE("Backspace between a pair removes both") {
     Fixture f("a");
     f.te.addPlugin(std::make_shared<BracketPairer>());
@@ -239,6 +254,35 @@ TEST_CASE("an Enter plug-in keeps the indentation at every caret") {
     CHECK(f.edits == 1);
     f.key(Key::Z, ctrl());
     CHECK(f.te.text() == "  a\n\tb");
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 3), caretAt(1, 2)});
+    // Redo restores the carets the plug-in placed (its setSelections updated the step).
+    f.key(Key::Y, ctrl());
+    CHECK(f.te.text() == "  a\n  \n\tb\n\t");
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(1, 2), caretAt(3, 1)});
+}
+
+TEST_CASE("setSelections after an edit in the same event chooses the primary and the step's carets") {
+    Fixture f("ab\ncd");
+    auto h = std::make_shared<Hooks>();
+    h->onKey = [](TextEdit& te, const wb::KeyEvent& k) {
+        if (k.key != Key::F5) return false;
+        const std::vector<TextRange> done = te.applyEdits({{{{0, 2}, {0, 2}}, "X"}, {{{1, 2}, {1, 2}}, "Y"}});
+        te.setSelections({{done[0].end, done[0].end}, {done[1].end, done[1].end}}, 0);
+        return true;
+    };
+    f.te.addPlugin(h);
+    f.focus();
+    f.te.setSelections({caretAt(0, 0), caretAt(1, 0)}, 1);
+    f.key(Key::F5);
+    CHECK(f.te.text() == "abX\ncdY");
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 3), caretAt(1, 3)});
+    CHECK(f.te.primary() == 0);
+    CHECK(f.edits == 1);
+    CHECK(f.te.document().undoCount() == 1);
+    f.te.undo();
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 0), caretAt(1, 0)});
+    f.te.redo();
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 3), caretAt(1, 3)});
 }
 
 TEST_CASE("plug-ins run by priority and the first true consumes") {
@@ -543,11 +587,34 @@ TEST_CASE("a throwing keyDown propagates and the next key works") {
     CHECK(f.te.text() == "abdxc");
     CHECK(f.edits == 1);
     f.key(Key::Left);
-    CHECK(f.edits == 1);  // nothing owed from the failed event
+    CHECK(f.edits == 2);  // the failed event's edited is owed to the next event, not lost
     f.type("e");
-    CHECK(f.edits == 2);
+    CHECK(f.edits == 3);
     f.key(Key::Z, ctrl());
     CHECK(f.te.text() == "abdxc");
+}
+
+TEST_CASE("an edit from a selectionChanged hook during auto-scroll is an event edit") {
+    Fixture f(numberedLines(100));
+    auto h = std::make_shared<Hooks>();
+    bool armed = false;
+    h->onSelection = [&](TextEdit& te) {
+        if (!armed) return;
+        armed = false;
+        te.applyEdits({{{{99, 0}, {99, 0}}, "#"}});
+    };
+    f.te.addPlugin(h);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, cellMid(0, 1), 0, 0, 1, {}});
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, {kX + 3 * kCell, 396}, 0, 0, 0, {}});
+    f.ctx.update(0);
+    const int selectionsBefore = f.selectionChanges;
+    armed = true;
+    REQUIRE(f.ctx.timeUntilNextTimer());
+    for (int i = 0; i < 4; ++i) f.ctx.update(0.05);
+    CHECK(f.selectionChanges > selectionsBefore);
+    CHECK(f.te.document().lineText(99) == "#line 99");
+    CHECK(f.edits == 1);  // the auto-scroll step is an input event: its hook's edit emits edited
 }
 
 TEST_CASE("a plug-in removing itself from textInput is safe") {

@@ -659,7 +659,8 @@ void TextEdit::Impl::mergeSorted(std::size_t from, std::size_t to) {
     primary = outPrimary;
 }
 
-void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail) {
+void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail,
+                            bool keepRun) {
     abandonComposition();
     selQueue.clear();  // replaced: queued changes are already in the new selections' coordinates
     sels = std::move(s);
@@ -668,7 +669,7 @@ void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std:
     trailing.resize(sels.size(), 0);
     primary = prim;
     normalize();
-    doc->breakUndoMerge();
+    if (!keepRun) doc->breakUndoMerge();
     restartBlink();
     self.invalidatePaint();
 }
@@ -691,7 +692,12 @@ TextPosition TextEdit::caret() const {
 TextEdit& TextEdit::setSelection(TextSelection s) { return setSelections({s}, 0); }
 
 TextEdit& TextEdit::setSelections(std::vector<TextSelection> s, std::size_t primary) {
-    impl_->setAll(std::move(s), primary);
+    // Inside an input event (a plug-in placing carets after its edit, or skipping over a closer)
+    // the typing run goes on and the newest undo step's selections-after follow (when nothing came
+    // after its edit; TextDocument::setUndoSelectionsAfter), so redo restores these selections.
+    const bool inEvent = impl_->eventDepth > 0;
+    impl_->setAll(std::move(s), primary, {}, inEvent);
+    if (inEvent) impl_->doc->setUndoSelectionsAfter(impl_->sels);
     impl_->refreshStatus();  // the find bar's "3 of 120" follows the primary selection
     return *this;
 }
@@ -1588,12 +1594,13 @@ void TextEdit::Impl::autoScrollStep() {
     if (!dragging || !ctx || !self.nearAutoScrollEdge(dragPos)) return;
     const double now = ctx->time();
     const double dt = std::min(now - autoLast, kAutoScrollMaxStep);
-    const std::vector<TextSelection> before = sels;
-    self.autoScroll(dragPos, static_cast<float>(dt));
-    dragAt(dragPos);  // the pointer leads, not the caret
-    armAutoScroll();
-    if (sels == before) return;
-    if (selectionHooks()) self.selectionChanged.emit();
+    // An input event of its own: the selectionChanged hooks and signal when the drag moved the
+    // selections (a hook's edit counts as the event's: edited follows).
+    runEvent(true, [&] {
+        self.autoScroll(dragPos, static_cast<float>(dt));
+        dragAt(dragPos);  // the pointer leads, not the caret
+        armAutoScroll();
+    });
 }
 
 // ---- input ------------------------------------------------------------------------------------
@@ -1611,27 +1618,22 @@ bool TextEdit::handleEvent(const Event& e) {
     {
         // The event: dispatch (the plug-ins' keyDown, textInput and pointerDown hooks run inside),
         // then the edited hooks and the selectionChanged hooks; the signals follow below.
+        // A throw ends the event here; an edited it owes stays pending for the next one (2e-1).
         Impl::EventScope scope(d);
-        try {
-            if (auto* p = std::get_if<PointerEvent>(&e)) consumed = d.handlePointer(e, *p);
-            else if (auto* k = std::get_if<KeyEvent>(&e)) consumed = d.handleKey(*k);
-            else if (auto* t = std::get_if<TextInputEvent>(&e)) consumed = d.handleText(*t);
-            else if (auto* c = std::get_if<TextEditingEvent>(&e)) consumed = d.handleEditing(*c);
-            else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
-            // Gamepad input is not consumed.
-            if (token.expired()) return true;
-            if (!outer) return consumed;  // (an event delivered from a hook) the outer one ends it
-            if (!d.editedHooks()) return true;
-            d.flushSels();
-            if (d.sels != before) {
-                selectionMoved = true;
-                d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
-                if (!d.selectionHooks()) return true;
-            }
-        } catch (...) {
-            // The event ends here: nothing of it is owed to the next one.
-            if (outer && !token.expired()) d.editedPending = false;
-            throw;
+        if (auto* p = std::get_if<PointerEvent>(&e)) consumed = d.handlePointer(e, *p);
+        else if (auto* k = std::get_if<KeyEvent>(&e)) consumed = d.handleKey(*k);
+        else if (auto* t = std::get_if<TextInputEvent>(&e)) consumed = d.handleText(*t);
+        else if (auto* c = std::get_if<TextEditingEvent>(&e)) consumed = d.handleEditing(*c);
+        else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
+        // Gamepad input is not consumed.
+        if (token.expired()) return true;
+        if (!outer) return consumed;  // (an event delivered from a hook) the outer one ends it
+        if (!d.editedHooks()) return true;
+        d.flushSels();
+        if (d.sels != before) {
+            selectionMoved = true;
+            d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
+            if (!d.selectionHooks()) return true;
         }
     }
     const bool wasEdited = std::exchange(d.editedPending, false);
