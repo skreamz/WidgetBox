@@ -447,3 +447,36 @@ TEST_CASE("a line with more than kMaxSpansPerLine spans keeps the first ones") {
     CHECK(kept.front() == TextSpan{0, 1, f.cls});
     CHECK(kept.back() == TextSpan{65534, 65535, f.cls});
 }
+
+TEST_CASE("a span compaction cannot fire again straight after one") {
+    Bare f(1000, "abcdefghijklmnopqrstuvwxyz");
+    const auto five = f.spaced(5);
+    for (std::size_t line = 0; line < 1000; ++line) f.te.setLineSpans(f.layer, line, five);
+    f.te.resetStats();
+    f.te.clearSpans(f.layer, 0, 600);
+    REQUIRE(f.te.stats().spanCompactions == 1);
+    // Right after it: a line cleared, a line regrown into a larger class, and a line edit.
+    f.te.clearSpans(f.layer, 600, 601);
+    f.te.setLineSpans(f.layer, 700, f.spaced(9));
+    f.te.document().replace({{800, 0}, {800, 0}}, "x");
+    CHECK(f.te.stats().spanCompactions == 1);
+    // Freeing again needs more than half the rebuilt pool before the next one.
+    f.te.clearSpans(f.layer, 601, 700);
+    CHECK(f.te.stats().spanCompactions == 1);
+    f.te.clearSpans(f.layer, 701, 1000);
+    CHECK(f.te.stats().spanCompactions == 2);
+}
+
+TEST_CASE("churning a few lines of a sparse layer never compacts") {
+    // 10 lines with spans out of 100 000: their freed blocks are less than a span per 8 lines, so
+    // no pass over the 100 000 slots runs, however long the churn.
+    Bare f(100000, std::string(80, 'x'));
+    const auto one = f.spaced(1), many = f.spaced(30);
+    f.te.resetStats();
+    for (int round = 0; round < 500; ++round)
+        for (std::size_t line = 0; line < 100000; line += 10000)
+            f.te.setLineSpans(f.layer, line, round % 2 == 0 ? many : one);
+    CHECK(f.te.stats().spanCompactions == 0);
+    CHECK(f.lineIs(0, one));
+    CHECK(f.te.spanMemoryBytes() <= 8 * 100000 + 64 * 1024);
+}

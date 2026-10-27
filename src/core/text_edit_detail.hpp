@@ -204,7 +204,12 @@ public:
     std::size_t memoryBytes() const {
         return pool_.capacity() * sizeof(TextSpan) + lines_.capacity() * sizeof(SpanRef);
     }
-    void setCounter(std::uint64_t* counter) { lines_.setCounter(counter); }
+    // `moved` counts the slots moved as lines are added or removed, `compactions` each pass that
+    // rebuilds the pool.
+    void setCounters(std::uint64_t* moved, std::uint64_t* compactions) {
+        lines_.setCounter(moved);
+        compactions_ = compactions;
+    }
 
 private:
     // A line's block: count spans at pool_[offset], with room for capacity (0: no block).
@@ -229,6 +234,7 @@ private:
     std::vector<TextSpan> pool_;
     std::array<std::uint32_t, kSpanClassCount> freeHeads_ = emptyHeads();
     std::size_t live_ = 0;  // the spans the lines hold
+    std::uint64_t* compactions_ = nullptr;
 };
 
 // Each line's visual row count (0 for a hidden line), with prefix sums in a Fenwick tree.
@@ -741,6 +747,8 @@ struct TextEdit::Impl {
     void relayoutLine(std::size_t line);
     // Moves every layer's spans through one document change.
     void mapSpans(const TextChange& c);
+    // mapSpans' working copies (cleared per layer, capacity kept: a change allocates nothing).
+    std::vector<TextSpan> spanScratchFirst, spanScratchLast, spanScratchTop, spanScratchBottom;
     // Drops every span (the document's reset, setDocument).
     void clearAllSpans();
 

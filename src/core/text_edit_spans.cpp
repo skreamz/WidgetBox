@@ -84,6 +84,7 @@ void SpanStore::compactIfSparse() {
     }
     const std::size_t unused = pool_.size() - live_;
     if (unused <= pool_.size() / 2 || unused < lines_.size() / 8) return;
+    if (compactions_) ++*compactions_;
     std::size_t used = 0;
     for (std::size_t i = 0; i < lines_.size(); ++i)
         if (const std::uint16_t c = lines_[i].count; c > 0) used += kSpanCapacities[spanClassFor(c)];
@@ -267,19 +268,21 @@ void TextEdit::Impl::mapSpans(const TextChange& c) {
         detail::SpanStore& store = layer.spans;
         if (store.empty() || endLine >= store.size()) continue;
         const auto onFirst = store.line(at);
-        const std::vector<TextSpan> firstSpans(onFirst.begin(), onFirst.end());
-        std::vector<TextSpan> lastSpans;
+        spanScratchFirst.assign(onFirst.begin(), onFirst.end());
+        spanScratchLast.clear();
         if (endLine != at) {
             const auto onLast = store.line(endLine);
-            lastSpans.assign(onLast.begin(), onLast.end());
+            spanScratchLast.assign(onLast.begin(), onLast.end());
         }
         // The change's lines now: inserted lines get none, removed lines' spans are gone (line at
         // keeps its block for its new spans).
         for (std::size_t i = at + 1; i <= endLine; ++i) store.clearLine(i);
         if (added > removed) store.insertLines(at + 1, added - removed);
         else if (removed > added) store.eraseLines(at + 1, removed - added);
-        std::vector<TextSpan> top, bottomLine;
-        std::vector<TextSpan>& bottom = added == 0 ? top : bottomLine;
+        spanScratchTop.clear();
+        spanScratchBottom.clear();
+        std::vector<TextSpan>& top = spanScratchTop;
+        std::vector<TextSpan>& bottom = added == 0 ? spanScratchTop : spanScratchBottom;
         auto place = [&](const TextSpan& sp, std::size_t line) {
             const TextPosition s0 = mapBegin({line, sp.begin}), e0 = mapEnd({line, sp.end});
             ++stats.spansMapped;
@@ -296,11 +299,11 @@ void TextEdit::Impl::mapSpans(const TextChange& c) {
                 bottom.push_back(
                     {static_cast<std::uint32_t>(c.after.end.column), static_cast<std::uint32_t>(e0.column), sp.cls});
         };
-        for (const TextSpan& sp : firstSpans) place(sp, at);
-        for (const TextSpan& sp : lastSpans) place(sp, endLine);
+        for (const TextSpan& sp : spanScratchFirst) place(sp, at);
+        for (const TextSpan& sp : spanScratchLast) place(sp, endLine);
         // (A join past kMaxSpansPerLine keeps the first ones.)
-        store.set(at, top);
-        if (added > 0) store.set(at + added, bottomLine);
+        store.set(at, spanScratchTop);
+        if (added > 0) store.set(at + added, spanScratchBottom);
         store.compactIfSparse();
     }
 }
@@ -358,7 +361,7 @@ SpanLayerId TextEdit::spanLayer(std::string_view name, int priority) {
     Impl::SpanLayer& layer = d.spanLayers.emplace_back();
     layer.name.assign(name);
     layer.priority = priority;
-    for (Impl::SpanLayer& l : d.spanLayers) l.spans.setCounter(&d.stats.lineEntriesMoved);
+    for (Impl::SpanLayer& l : d.spanLayers) l.spans.setCounters(&d.stats.lineEntriesMoved, &d.stats.spanCompactions);
     order();
     return static_cast<SpanLayerId>(d.spanLayers.size() - 1);
 }

@@ -63,12 +63,15 @@ enum class WrapMode { Off, Viewport };
 // change's lines, plus every later one when the change adds or removes lines), and foldsMapped
 // each folding region (see "Folding": the regions holding the change's first line and those
 // starting on its lines, plus every later one when the change adds or removes lines).
+// spanCompactions counts each pass that rebuilds a span layer's pool (see "Styled ranges"; one
+// costs O(lines + spans), and only after more than half the pool, and at least a span per 8 lines,
+// went unused).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
                   searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
                   lineEntriesMoved = 0, spansMapped = 0, decorationsMapped = 0,
-                  decorationsPainted = 0, markersMapped = 0, foldsMapped = 0;
+                  decorationsPainted = 0, markersMapped = 0, foldsMapped = 0, spanCompactions = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -653,7 +656,9 @@ public:
     TextEdit& setLineSpans(SpanLayerId layer, std::size_t line, std::span<const TextSpan> spans);
     // Drops a layer's spans on the lines [firstLine, lastLine) (half-open, as visibleLines()).
     TextEdit& clearSpans(SpanLayerId layer, std::size_t firstLine = 0, std::size_t lastLine = SIZE_MAX);
-    // A line's spans in a layer, as stored and mapped (empty for an unknown layer or line).
+    // A line's spans in a layer, as stored and mapped (empty for an unknown layer or line). The
+    // span points into the layer's pool: it is valid until the next change to that layer's spans
+    // (setLineSpans or clearSpans on any line) or to the document; copy what must outlive that.
     std::span<const TextSpan> lineSpans(SpanLayerId layer, std::size_t line) const;
     // Overrides the theme's look of a class (interning it); nullopt removes the override.
     TextEdit& setSpanStyle(std::string_view cls, std::optional<TextSpanStyle> style);
