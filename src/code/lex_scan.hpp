@@ -66,6 +66,47 @@ inline void pushSpan(std::vector<TextSpan>& out, std::string_view line, std::siz
     out.push_back({static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(end), cls});
 }
 
+// `line` from `pos`: the position just past the run of `c` starting there (pos itself when
+// line[pos] is not `c`).
+constexpr std::size_t runEnd(std::string_view line, std::size_t pos, char c) {
+    while (pos < line.size() && line[pos] == c) ++pos;
+    return pos;
+}
+
+// `line` from `pos`: the position just past the run of `c` starting there, reading at most `max`
+// bytes (so a look-ahead for a closer of bounded length stays bounded).
+constexpr std::size_t runEnd(std::string_view line, std::size_t pos, char c, std::size_t max) {
+    const std::size_t stop = pos + std::min(max, line.size() - std::min(pos, line.size()));
+    while (pos < stop && line[pos] == c) ++pos;
+    return pos;
+}
+
+// A stack of string frames for one line (preflight P5): the first Cap frames, which a LexState
+// can carry (interned), and the frames past them, allocated only on a line nested that deep and
+// never carried in a state, so the closers on that line still pop them.
+template <class Frame, std::size_t Cap>
+struct FrameStack {
+    std::array<Frame, Cap> f{};
+    std::vector<Frame> deeper;
+    std::size_t n = 0;
+
+    bool empty() const { return n == 0; }
+    bool overCap() const { return n > Cap; }
+    Frame at(std::size_t k) const { return k < Cap ? f[k] : deeper[k - Cap]; }
+    Frame& top() { return n > Cap ? deeper.back() : f[n - 1]; }
+    void push(Frame frame) {
+        if (n < Cap)
+            f[n] = frame;
+        else
+            deeper.push_back(frame);
+        ++n;
+    }
+    void pop() {
+        if (n > Cap) deeper.pop_back();
+        --n;
+    }
+};
+
 constexpr char asciiLower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
 
 constexpr bool equalsIgnoreAsciiCase(std::string_view a, std::string_view b) {
