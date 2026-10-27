@@ -636,6 +636,9 @@ public:
     std::size_t replaceAll(std::string_view replacement);
 
     // ---- styled ranges (see "Styled ranges" above) ----
+    // The most spans a line keeps in one layer: setLineSpans keeps the first ones after sorting,
+    // and a line join the first ones in line order.
+    static constexpr std::size_t kMaxSpansPerLine = 65535;
     // Interns a span class name: the same id for the same name, 0 for the empty name. At most
     // 65535 classes per TextEdit; past that it throws std::length_error.
     std::uint16_t spanClass(std::string_view name);
@@ -656,6 +659,9 @@ public:
     TextEdit& setSpanStyle(std::string_view cls, std::optional<TextSpanStyle> style);
     // The lines [first, last) with a laid-out row in view; {0, 0} before the first layout.
     std::pair<std::size_t, std::size_t> visibleLines() const;
+    // The bytes the span layers hold: pools' capacity plus per-line slots; a diagnostic, like
+    // TextDocument::lineIndexBytes.
+    std::size_t spanMemoryBytes() const;
 
     // ---- gutters (see "Gutters" above) ----
     // Shows or hides the line numbers' column (default false). Emits nothing.

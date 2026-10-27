@@ -5,6 +5,106 @@
 
 #include "text_edit_detail.hpp"
 
+namespace wb::detail {
+
+// ---- span storage -----------------------------------------------------------------------------
+
+namespace {
+
+// The class whose capacity is the smallest at least n (n <= kMaxSpansPerLine).
+std::size_t spanClassFor(std::size_t n) {
+    return static_cast<std::size_t>(std::lower_bound(kSpanCapacities.begin(), kSpanCapacities.end(), n) -
+                                    kSpanCapacities.begin());
+}
+
+}  // namespace
+
+void SpanStore::release() {
+    lines_.release();
+    std::vector<TextSpan>().swap(pool_);
+    freeHeads_ = emptyHeads();
+    live_ = 0;
+}
+
+void SpanStore::freeBlock(SpanRef& r) {
+    if (r.capacity == 0) return;
+    std::uint32_t& head = freeHeads_[spanClassFor(r.capacity)];
+    pool_[r.offset].begin = head;
+    head = r.offset;
+    live_ -= r.count;
+    r = {};
+}
+
+SpanStore::SpanRef SpanStore::allocate(std::size_t n) {
+    const std::size_t cls = spanClassFor(n);
+    const std::uint16_t cap = kSpanCapacities[cls];
+    if (std::uint32_t& head = freeHeads_[cls]; head != kNoBlock) {
+        const std::uint32_t at = head;
+        head = pool_[at].begin;
+        return {at, 0, cap};
+    }
+    const std::size_t size = pool_.size();
+    if (size + cap >= kNoBlock) return {};  // (about 50 GB of spans)
+    // Explicit growth (not the vector's doubling), so the bytes per line are the same on every
+    // standard library.
+    if (size + cap > pool_.capacity()) pool_.reserve(std::max<std::size_t>(size + cap, size + size / 8 + 64));
+    pool_.resize(size + cap);
+    return {static_cast<std::uint32_t>(size), 0, cap};
+}
+
+void SpanStore::set(std::size_t i, std::span<const TextSpan> spans) {
+    const std::size_t n = std::min(spans.size(), TextEdit::kMaxSpansPerLine);
+    SpanRef& r = lines_[i];
+    if (n > r.capacity || n == 0) {
+        freeBlock(r);
+        if (n == 0) return;
+        r = allocate(n);
+        if (r.capacity == 0) return;
+    }
+    std::copy_n(spans.begin(), n, pool_.begin() + r.offset);
+    live_ = live_ - r.count + n;
+    r.count = static_cast<std::uint16_t>(n);
+}
+
+void SpanStore::eraseLines(std::size_t at, std::size_t n) {
+    at = std::min(at, lines_.size());
+    n = std::min(n, lines_.size() - at);
+    for (std::size_t i = at; i < at + n; ++i) freeBlock(lines_[i]);
+    lines_.erase(at, n);
+}
+
+void SpanStore::compactIfSparse() {
+    if (live_ == 0) {
+        // Every slot is empty (a line without spans holds no block).
+        if (pool_.capacity() > 0) {
+            std::vector<TextSpan>().swap(pool_);
+            freeHeads_ = emptyHeads();
+        }
+        return;
+    }
+    const std::size_t unused = pool_.size() - live_;
+    if (unused <= pool_.size() / 2 || unused < lines_.size() / 8) return;
+    std::size_t used = 0;
+    for (std::size_t i = 0; i < lines_.size(); ++i)
+        if (const std::uint16_t c = lines_[i].count; c > 0) used += kSpanCapacities[spanClassFor(c)];
+    std::vector<TextSpan> next;
+    next.reserve(used + used / 8);
+    for (std::size_t i = 0; i < lines_.size(); ++i) {
+        SpanRef& r = lines_[i];
+        if (r.count == 0) continue;
+        const std::uint16_t cap = kSpanCapacities[spanClassFor(r.count)];
+        const auto at = static_cast<std::uint32_t>(next.size());
+        const auto from = pool_.begin() + r.offset;
+        next.insert(next.end(), from, from + r.count);
+        next.resize(at + cap);
+        r = {at, r.count, cap};
+    }
+    pool_ = std::move(next);
+    freeHeads_ = emptyHeads();
+}
+
+}  // namespace wb::detail
+
 namespace wb {
 
 using detail::FamilyRun;
@@ -75,8 +175,8 @@ void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, 
     // In ascending precedence: the later a span here, the more it wins.
     for (const SpanLayerId id : layerOrder) {
         const SpanLayer& layer = spanLayers[id];
-        if (line >= layer.lines.size()) continue;
-        for (const TextSpan& sp : layer.lines[line]) {
+        if (line >= layer.spans.size()) continue;
+        for (const TextSpan& sp : layer.spans.line(line)) {
             if (sp.cls >= spanLooks.size()) continue;
             const SpanLook& lk = spanLooks[sp.cls];
             const bool used = familyOnly ? lk.family != 0 : (lk.foreground || lk.background || lk.family != 0);
@@ -164,16 +264,22 @@ void TextEdit::Impl::mapSpans(const TextChange& c) {
         return c.after.start;
     };
     for (SpanLayer& layer : spanLayers) {
-        if (layer.lines.empty() || endLine >= layer.lines.size()) continue;
-        std::vector<TextSpan> firstSpans = std::move(layer.lines[at]);
+        detail::SpanStore& store = layer.spans;
+        if (store.empty() || endLine >= store.size()) continue;
+        const auto onFirst = store.line(at);
+        const std::vector<TextSpan> firstSpans(onFirst.begin(), onFirst.end());
         std::vector<TextSpan> lastSpans;
-        if (endLine != at) lastSpans = std::move(layer.lines[endLine]);
-        if (added > removed) layer.lines.insert(at + 1, added - removed);
-        else if (removed > added) layer.lines.erase(at + 1, removed - added);
-        // The change's lines now: inserted lines get none, removed lines' spans are gone.
-        for (std::size_t i = at; i <= at + added && i < layer.lines.size(); ++i) layer.lines[i].clear();
-        std::vector<TextSpan>& top = layer.lines[at];
-        std::vector<TextSpan>& bottom = layer.lines[at + added];
+        if (endLine != at) {
+            const auto onLast = store.line(endLine);
+            lastSpans.assign(onLast.begin(), onLast.end());
+        }
+        // The change's lines now: inserted lines get none, removed lines' spans are gone (line at
+        // keeps its block for its new spans).
+        for (std::size_t i = at + 1; i <= endLine; ++i) store.clearLine(i);
+        if (added > removed) store.insertLines(at + 1, added - removed);
+        else if (removed > added) store.eraseLines(at + 1, removed - added);
+        std::vector<TextSpan> top, bottomLine;
+        std::vector<TextSpan>& bottom = added == 0 ? top : bottomLine;
         auto place = [&](const TextSpan& sp, std::size_t line) {
             const TextPosition s0 = mapBegin({line, sp.begin}), e0 = mapEnd({line, sp.end});
             ++stats.spansMapped;
@@ -192,11 +298,15 @@ void TextEdit::Impl::mapSpans(const TextChange& c) {
         };
         for (const TextSpan& sp : firstSpans) place(sp, at);
         for (const TextSpan& sp : lastSpans) place(sp, endLine);
+        // (A join past kMaxSpansPerLine keeps the first ones.)
+        store.set(at, top);
+        if (added > 0) store.set(at + added, bottomLine);
+        store.compactIfSparse();
     }
 }
 
 void TextEdit::Impl::clearAllSpans() {
-    for (SpanLayer& layer : spanLayers) layer.lines.clear();
+    for (SpanLayer& layer : spanLayers) layer.spans.release();
 }
 
 // ---- public API -------------------------------------------------------------------------------
@@ -248,7 +358,7 @@ SpanLayerId TextEdit::spanLayer(std::string_view name, int priority) {
     Impl::SpanLayer& layer = d.spanLayers.emplace_back();
     layer.name.assign(name);
     layer.priority = priority;
-    for (Impl::SpanLayer& l : d.spanLayers) l.lines.setCounter(&d.stats.lineEntriesMoved);
+    for (Impl::SpanLayer& l : d.spanLayers) l.spans.setCounter(&d.stats.lineEntriesMoved);
     order();
     return static_cast<SpanLayerId>(d.spanLayers.size() - 1);
 }
@@ -258,7 +368,7 @@ TextEdit& TextEdit::setLineSpans(SpanLayerId layerId, std::size_t line, std::spa
     const std::size_t lines = d.doc->lineCount();
     if (layerId >= d.spanLayers.size() || line >= lines) return *this;
     Impl::SpanLayer& layer = d.spanLayers[layerId];
-    if (layer.lines.size() != lines) layer.lines.reset(lines);
+    if (layer.spans.size() != lines) layer.spans.reset(lines);
     const std::size_t len = d.doc->lineLength(line);
     // The next code-point boundary at or after col (col <= len).
     auto up = [&](std::size_t col) {
@@ -279,7 +389,8 @@ TextEdit& TextEdit::setLineSpans(SpanLayerId layerId, std::size_t line, std::spa
     d.ensureLooks();
     std::vector<FamilyRun> before;
     if (d.anyFamily) before = d.lineFamilies(line);
-    layer.lines[line] = std::move(v);
+    layer.spans.set(line, v);  // the first kMaxSpansPerLine
+    layer.spans.compactIfSparse();
     if (d.anyFamily && d.lineFamilies(line) != before) d.relayoutLine(line);
     invalidatePaint();
     return *this;
@@ -289,16 +400,17 @@ TextEdit& TextEdit::clearSpans(SpanLayerId layerId, std::size_t firstLine, std::
     Impl& d = *impl_;
     if (layerId >= d.spanLayers.size()) return *this;
     Impl::SpanLayer& layer = d.spanLayers[layerId];
-    if (layer.lines.empty()) return *this;
-    lastLine = std::min(lastLine, layer.lines.size());
+    if (layer.spans.empty()) return *this;
+    lastLine = std::min(lastLine, layer.spans.size());
     d.ensureLooks();
     for (std::size_t line = firstLine; line < lastLine; ++line) {
-        if (layer.lines[line].empty()) continue;
+        if (layer.spans.line(line).empty()) continue;
         std::vector<FamilyRun> before;
         if (d.anyFamily) before = d.lineFamilies(line);
-        layer.lines[line].clear();
+        layer.spans.clearLine(line);
         if (d.anyFamily && d.lineFamilies(line) != before) d.relayoutLine(line);
     }
+    layer.spans.compactIfSparse();  // once, after the whole range
     invalidatePaint();
     return *this;
 }
@@ -307,8 +419,8 @@ std::span<const TextSpan> TextEdit::lineSpans(SpanLayerId layerId, std::size_t l
     const Impl& d = *impl_;
     if (layerId >= d.spanLayers.size()) return {};
     const Impl::SpanLayer& layer = d.spanLayers[layerId];
-    if (line >= layer.lines.size()) return {};
-    return layer.lines[line];
+    if (line >= layer.spans.size()) return {};
+    return layer.spans.line(line);
 }
 
 TextEdit& TextEdit::setSpanStyle(std::string_view cls, std::optional<TextSpanStyle> style) {
@@ -323,5 +435,11 @@ TextEdit& TextEdit::setSpanStyle(std::string_view cls, std::optional<TextSpanSty
 }
 
 std::pair<std::size_t, std::size_t> TextEdit::visibleLines() const { return impl_->visibleLines(); }
+
+std::size_t TextEdit::spanMemoryBytes() const {
+    std::size_t n = 0;
+    for (const Impl::SpanLayer& layer : impl_->spanLayers) n += layer.spans.memoryBytes();
+    return n;
+}
 
 }  // namespace wb

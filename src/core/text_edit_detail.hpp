@@ -2,6 +2,7 @@
 // TextEdit's internals: the row map, line layouts and the widget's private state (not
 // installed; tests/core includes it for white-box tests).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -46,6 +47,13 @@ public:
         data_.clear();
         head_ = gapAt_ = gapLen_ = 0;
     }
+    // clear, also releasing the buffer.
+    void release() {
+        std::vector<T>().swap(data_);
+        head_ = gapAt_ = gapLen_ = 0;
+    }
+    // The slots the buffer holds (the elements, the gap and the dead head).
+    std::size_t capacity() const { return data_.capacity(); }
     // n value-initialised elements.
     void reset(std::size_t n) {
         clear();
@@ -138,6 +146,89 @@ private:
     std::size_t head_ = 0;  // dead slots before the first element
     std::size_t gapAt_ = 0, gapLen_ = 0;
     std::uint64_t* counter_ = nullptr;
+};
+
+// The capacity classes of a line's block of spans in a SpanStore: 1, 2, 3, 4, 6, 8, 12, 16, then
+// x1.5 rounded up, ending at TextEdit::kMaxSpansPerLine.
+inline constexpr std::size_t kSpanClassCount = [] {
+    std::size_t n = 8;
+    for (std::size_t c = 16; c < TextEdit::kMaxSpansPerLine; ++n)
+        c = std::min<std::size_t>(c + (c + 1) / 2, TextEdit::kMaxSpansPerLine);
+    return n;
+}();
+inline constexpr std::array<std::uint16_t, kSpanClassCount> kSpanCapacities = [] {
+    std::array<std::uint16_t, kSpanClassCount> a{1, 2, 3, 4, 6, 8, 12, 16};
+    for (std::size_t i = 8; i < kSpanClassCount; ++i)
+        a[i] = static_cast<std::uint16_t>(
+            std::min<std::size_t>(a[i - 1] + (a[i - 1] + 1u) / 2, TextEdit::kMaxSpansPerLine));
+    return a;
+}();
+static_assert(kSpanCapacities.back() == TextEdit::kMaxSpansPerLine);
+
+// One span layer's spans: a SpanRef slot per line in a GapVector (moved as lines are added or
+// removed, and counted like every per-line table) into one pool of spans for the layer. A line's
+// spans are a block of the pool whose capacity is a class of kSpanCapacities; the block is reused
+// in place while the line's spans fit it, and a freed block waits on its class's free list (the
+// next free block's offset is kept in its first span's begin, so the lists cost nothing). The
+// pool grows to max(needed, size + size / 8 + 64) spans. compactIfSparse rebuilds it, every
+// block at its count's class, into a new vector of that size plus 1/8 once more than half of it
+// is unused (and at least one span per 8 lines, so the pass over the lines is paid for by the
+// spans freed since the last), and releases it once no line holds spans.
+class SpanStore {
+public:
+    std::size_t size() const { return lines_.size(); }
+    bool empty() const { return lines_.empty(); }
+    // n lines without spans (everything released first).
+    void reset(std::size_t n) {
+        release();
+        lines_.reset(n);
+    }
+    // No lines, and every buffer released.
+    void release();
+    std::span<const TextSpan> line(std::size_t i) const {
+        const SpanRef r = lines_[i];
+        if (r.count == 0) return {};
+        return {pool_.data() + r.offset, r.count};
+    }
+    // Replaces line i's spans with the first TextEdit::kMaxSpansPerLine of `spans` (which must
+    // not point into this store).
+    void set(std::size_t i, std::span<const TextSpan> spans);
+    void clearLine(std::size_t i) { freeBlock(lines_[i]); }
+    // n lines without spans before line at.
+    void insertLines(std::size_t at, std::size_t n) { lines_.insert(at, n); }
+    // Erases the lines [at, at + n) (clamped) with their spans.
+    void eraseLines(std::size_t at, std::size_t n);
+    // Compacts or releases the pool as described above; called after each whole operation.
+    void compactIfSparse();
+    // The pool's capacity plus the per-line slots, in bytes.
+    std::size_t memoryBytes() const {
+        return pool_.capacity() * sizeof(TextSpan) + lines_.capacity() * sizeof(SpanRef);
+    }
+    void setCounter(std::uint64_t* counter) { lines_.setCounter(counter); }
+
+private:
+    // A line's block: count spans at pool_[offset], with room for capacity (0: no block).
+    struct SpanRef {
+        std::uint32_t offset = 0;
+        std::uint16_t count = 0, capacity = 0;
+    };
+    static_assert(sizeof(SpanRef) == 8);
+    static constexpr std::uint32_t kNoBlock = 0xFFFFFFFFu;
+    static constexpr std::array<std::uint32_t, kSpanClassCount> emptyHeads() {
+        std::array<std::uint32_t, kSpanClassCount> a{};
+        a.fill(kNoBlock);
+        return a;
+    }
+    // Puts r's block on its class's free list and empties r.
+    void freeBlock(SpanRef& r);
+    // A block with room for n spans (1 <= n <= kMaxSpansPerLine), count 0; capacity 0 when the
+    // pool's 32-bit offsets are exhausted.
+    SpanRef allocate(std::size_t n);
+
+    GapVector<SpanRef> lines_;
+    std::vector<TextSpan> pool_;
+    std::array<std::uint32_t, kSpanClassCount> freeHeads_ = emptyHeads();
+    std::size_t live_ = 0;  // the spans the lines hold
 };
 
 // Each line's visual row count (0 for a hidden line), with prefix sums in a Fenwick tree.
@@ -610,8 +701,8 @@ struct TextEdit::Impl {
     struct SpanLayer {
         std::string name;
         int priority = 0;
-        // One span vector per document line, or empty while the layer has never held spans.
-        detail::GapVector<std::vector<TextSpan>> lines;
+        // One slot per document line, or none while the layer has never held spans.
+        detail::SpanStore spans;
     };
     std::vector<SpanLayer> spanLayers;           // by id
     std::vector<SpanLayerId> layerOrder;         // ids by ascending precedence (priority, then id)

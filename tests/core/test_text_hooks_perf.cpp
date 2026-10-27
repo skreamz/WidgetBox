@@ -350,3 +350,100 @@ TEST_CASE("scrolling with every hook loaded lays out only newly visible rows") {
     CHECK(f.font->calls() <= 3 * kVisibleRows);
     CHECK(f.lexer->linesLexed == 0);
 }
+
+// ---- span storage -----------------------------------------------------------------------------
+
+namespace {
+
+// A bare TextEdit over `lines` copies of `line`, for the span storage budgets.
+struct Bare {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{600, 800}});
+    wb::Column& col = win.root().add<wb::Column>();
+    TextEdit& te = col.add<TextEdit>();
+    std::uint16_t cls = 0;
+    wb::SpanLayerId layer = 0;
+
+    Bare(std::size_t lines, const std::string& line) {
+        ctx.setPlatform(&platform);
+        std::string text;
+        text.reserve(lines * (line.size() + 1));
+        for (std::size_t i = 0; i < lines; ++i) {
+            if (i > 0) text += '\n';
+            text += line;
+        }
+        te.setText(text);
+        cls = te.spanClass("keyword");
+        layer = te.spanLayer("syntax");
+    }
+    // Spans at begin, begin + 2, ... (one byte each).
+    std::vector<TextSpan> spaced(std::size_t count, std::uint32_t begin = 0) const {
+        std::vector<TextSpan> out;
+        for (std::size_t i = 0; i < count; ++i)
+            out.push_back({begin + static_cast<std::uint32_t>(2 * i), begin + static_cast<std::uint32_t>(2 * i + 1), cls});
+        return out;
+    }
+    bool lineIs(std::size_t line, const std::vector<TextSpan>& want) const {
+        const auto s = te.lineSpans(layer, line);
+        return std::vector<TextSpan>(s.begin(), s.end()) == want;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("span storage costs at most 90 bytes a line at five spans and 26 at one") {
+    {
+        Bare f(kLines, "abcdefghij");
+        const auto five = f.spaced(5);
+        for (std::size_t line = 0; line < kLines; ++line) f.te.setLineSpans(f.layer, line, five);
+        CHECK(f.lineIs(kLines - 1, five));
+        CHECK(f.te.spanMemoryBytes() >= kLines * 5 * sizeof(TextSpan));  // the spans are counted
+        CHECK(f.te.spanMemoryBytes() <= 90 * kLines);
+    }
+    {
+        Bare f(kLines, "abcdefghij");
+        const auto one = f.spaced(1);
+        for (std::size_t line = 0; line < kLines; ++line) f.te.setLineSpans(f.layer, line, one);
+        CHECK(f.lineIs(kLines - 1, one));
+        CHECK(f.te.spanMemoryBytes() >= kLines * sizeof(TextSpan));
+        CHECK(f.te.spanMemoryBytes() <= 26 * kLines);
+    }
+}
+
+TEST_CASE("re-pushing a line's spans of the same count allocates nothing new") {
+    Bare f(1000, "abcdefghijkl");
+    const auto five = f.spaced(5), other = f.spaced(5, 1);
+    for (std::size_t line = 0; line < 1000; ++line) f.te.setLineSpans(f.layer, line, five);
+    const std::size_t bytes = f.te.spanMemoryBytes();
+    for (std::size_t line = 0; line < 1000; ++line) f.te.setLineSpans(f.layer, line, other);
+    CHECK(f.te.spanMemoryBytes() == bytes);
+    CHECK(f.lineIs(0, other));
+    CHECK(f.lineIs(999, other));
+}
+
+TEST_CASE("clearing most spans compacts the pool") {
+    Bare f(kLines, "abcdefghij");
+    const auto five = f.spaced(5);
+    for (std::size_t line = 0; line < kLines; ++line) f.te.setLineSpans(f.layer, line, five);
+    f.te.clearSpans(f.layer, 0, 9000);
+    CHECK(f.te.spanMemoryBytes() <= 90 * 1000 + 8 * kLines);
+    CHECK(f.te.lineSpans(f.layer, 8999).empty());
+    for (std::size_t line = 9000; line < kLines; ++line) REQUIRE(f.lineIs(line, five));
+    // Clearing the rest leaves only the per-line slots.
+    f.te.clearSpans(f.layer);
+    CHECK(f.te.spanMemoryBytes() <= 8 * kLines);
+}
+
+TEST_CASE("a line with more than kMaxSpansPerLine spans keeps the first ones") {
+    static_assert(TextEdit::kMaxSpansPerLine == 65535);
+    Bare f(1, std::string(70000, 'x'));
+    // One-byte spans given last to first: the cut comes after sorting.
+    std::vector<TextSpan> spans;
+    for (std::uint32_t b = 70000; b-- > 0;) spans.push_back({b, b + 1, f.cls});
+    f.te.setLineSpans(f.layer, 0, spans);
+    const auto kept = f.te.lineSpans(f.layer, 0);
+    REQUIRE(kept.size() == 65535);
+    CHECK(kept.front() == TextSpan{0, 1, f.cls});
+    CHECK(kept.back() == TextSpan{65534, 65535, f.cls});
+}

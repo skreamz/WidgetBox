@@ -428,6 +428,9 @@ edit.setSpanStyle("keyword", wb::TextSpanStyle{.foreground = wb::Color{0x56, 0x9
 - `spanLayer(name, priority)` creates a layer, or finds it and sets its priority. Layer ids are never reused.
 - `setLineSpans(layer, line, spans)` replaces a line's spans in a layer. Spans are clamped to the line and snapped outward to code-point boundaries. Empty spans, class 0 and unknown classes are dropped, and the rest are sorted by start (stably). An unknown layer, or a line past the document, does nothing.
 - `clearSpans(layer, first, last)` drops a layer's spans on the half-open line range `[first, last)`, the same form as `visibleLines()`. `lineSpans(layer, line)` reads them back as stored and mapped.
+- A line keeps at most `TextEdit::kMaxSpansPerLine` (65 535) spans per layer: `setLineSpans` keeps the first ones after sorting, and a line join keeps the first ones in line order.
+
+**Storage.** Each layer keeps an 8-byte slot per line pointing into one pool of spans (12 bytes each) for the whole layer. A line's spans take a block of the pool sized to a capacity class (1, 2, 3, 4, 6, 8, 12, 16, then 1.5 times larger up to 65 535). Pushing spans that still fit the line's block reuses it, so a highlighter re-pushing a line allocates nothing; freed blocks are reused by lines of the same class. The pool grows by an eighth at a time, and it is compacted in one pass when more than half of it is unused (and the unused part is at least one span per 8 lines, so the pass is paid for by what was freed), and released when the layer holds no spans. With one layer at 5 spans a line, 10 000 lines cost at most 90 bytes a line; at one span, at most 26. `spanMemoryBytes()` reports the bytes the layers hold (the pools' capacity plus the per-line slots), a diagnostic like `TextDocument::lineIndexBytes()`.
 
 **Overlaps.** Each field (foreground, background, font family) is resolved on its own. Across layers the higher priority wins (ties: the later-created layer). Within a layer the later span in `lineSpans` order wins. So a semantic-token layer above a lexer layer can set only a foreground and keep the lexer's background.
 
@@ -679,5 +682,7 @@ Typing with every hook loaded (spans on every line, 2 000 decorations, 1 000 mar
 | `decorationsPainted` | each decoration whose rects were made for a row in view |
 | `markersMapped` | each gutter marker a document change visits (section 11) |
 | `foldsMapped` | each fold region a document change visits (section 12) |
+
+`TextEdit::spanMemoryBytes()` is a diagnostic of the same kind: the bytes the span layers hold (section 9).
 
 The header defines each counter exactly. Treat them as diagnostics, not API promises: their values may change from release to release as the implementation does.
