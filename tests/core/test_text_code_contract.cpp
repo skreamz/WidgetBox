@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "test_support.hpp"
+#include "text_code_toy.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
@@ -29,7 +30,9 @@
 
 // The code-module contract (design: "If widgetbox::code can't be built from the public hooks
 // alone, the hooks are incomplete"): each test builds one row of the plan's "What 2f needs" table
-// from public headers only, as 2f will (test_support.hpp is included for FakePlatform alone, P13).
+// from public headers only, as 2f will (test_support.hpp is included for FakePlatform alone, and
+// text_code_toy.hpp, the toy lexer, highlighter and completion shared with
+// test_text_hooks_perf.cpp, includes public headers only: P13 as amended).
 //
 // MonoTestFont at the theme's size 14: every code point advances 8.4 and a line is 16.8 high.
 // The editor's padding is {8, 6, 8, 6}, so in a 600 x 400 window the text box is
@@ -53,216 +56,15 @@ constexpr wb::Color kKeyword{255, 0, 0, 255}, kNumber{0, 0, 255, 255}, kString{0
     kComment{128, 128, 0, 255}, kSemantic{0, 200, 200, 255}, kError{250, 10, 10, 255},
     kWarning{240, 200, 0, 255}, kMarkError{200, 0, 200, 255};
 
+using toy::codeLines;
+using toy::Completion;
+using toy::CompletionList;
+using toy::isIdent;
+using toy::spansRight;
+using toy::wordAround;
+using ToyHighlighter = toy::Highlighter;
+
 TextSelection caretAt(std::size_t line, std::size_t column) { return {{line, column}, {line, column}}; }
-
-// ---- a toy C-like lexer: one state bit (inside a /* */ comment) ----------------------------
-
-struct ToyClasses {
-    std::uint16_t keyword = 0, number = 0, string = 0, comment = 0;
-};
-
-bool isIdentStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
-bool isDigit(char c) { return c >= '0' && c <= '9'; }
-bool isIdent(char c) { return isIdentStart(c) || isDigit(c); }
-bool isKeyword(std::string_view w) {
-    for (std::string_view k : {"if", "else", "while", "for", "return", "int", "void", "struct"})
-        if (w == k) return true;
-    return false;
-}
-
-// Lexes one line starting inside a comment or not; returns whether its end is inside one.
-bool lexLine(std::string_view s, bool inComment, const ToyClasses& k, std::vector<TextSpan>& out) {
-    out.clear();
-    const auto span = [&](std::size_t b, std::size_t e, std::uint16_t cls) {
-        out.push_back({static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(e), cls});
-    };
-    std::size_t i = 0;
-    if (inComment) {
-        const std::size_t close = s.find("*/");
-        if (close == std::string_view::npos) {
-            if (!s.empty()) span(0, s.size(), k.comment);
-            return true;
-        }
-        span(0, close + 2, k.comment);
-        i = close + 2;
-    }
-    while (i < s.size()) {
-        const char c = s[i];
-        if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
-            const std::size_t close = s.find("*/", i + 2);
-            if (close == std::string_view::npos) {
-                span(i, s.size(), k.comment);
-                return true;
-            }
-            span(i, close + 2, k.comment);
-            i = close + 2;
-        } else if (c == '/' && i + 1 < s.size() && s[i + 1] == '/') {
-            span(i, s.size(), k.comment);
-            return false;
-        } else if (c == '"') {
-            const std::size_t close = s.find('"', i + 1);
-            const std::size_t e = close == std::string_view::npos ? s.size() : close + 1;
-            span(i, e, k.string);
-            i = e;
-        } else if (isDigit(c)) {
-            std::size_t j = i;
-            while (j < s.size() && isIdent(s[j])) ++j;
-            span(i, j, k.number);
-            i = j;
-        } else if (isIdentStart(c)) {
-            std::size_t j = i;
-            while (j < s.size() && isIdent(s[j])) ++j;
-            if (isKeyword(s.substr(i, j - i))) span(i, j, k.keyword);
-            i = j;
-        } else {
-            ++i;
-        }
-    }
-    return false;
-}
-
-// An incremental highlighter over a TextEdit's public hooks (the 2f "Highlighters" row):
-// - per line, the lexer state it was lexed with and the state at its end, shifted through the
-//   document's changed (before/after give the first line and the line delta);
-// - lines [0, valid_) are lexed from the right state; a lexed line after them is still right when
-//   the state it was lexed with equals the previous line's end state (no lexing needed);
-// - changed re-lexes synchronously (P12) from the change's first line until a line's entering
-//   state matches the one it was lexed with, or until the view's end; the rest goes to the idle
-//   timer (a 0-delay Context timer, kIdleLines lexed per update);
-// - visibleLinesChanged lexes up to the view's end first; the document's reset starts over.
-class ToyHighlighter {
-public:
-    static constexpr std::size_t kIdleLines = 1000;
-
-    explicit ToyHighlighter(wb::TextEdit& te, int priority = 0) : te_(te) {
-        k_ = {te.spanClass("keyword"), te.spanClass("number"), te.spanClass("string"), te.spanClass("comment")};
-        layer_ = te.spanLayer("lexer", priority);
-        changed_ = te.document().changed.connect([this](const TextChange& c) { onChanged(c); });
-        reset_ = te.document().reset.connect([this] { onReset(); });
-        visible_ = te.visibleLinesChanged.connect([this](std::size_t, std::size_t last) {
-            lexTo(last);
-            schedule();
-        });
-        onReset();
-    }
-    ~ToyHighlighter() {
-        if (timer_ != wb::TimerId::Invalid)
-            if (wb::Context* c = te_.context()) c->cancelTimer(timer_);
-    }
-    ToyHighlighter(const ToyHighlighter&) = delete;
-    ToyHighlighter& operator=(const ToyHighlighter&) = delete;
-
-    const ToyClasses& classes() const { return k_; }
-    wb::SpanLayerId layer() const { return layer_; }
-    bool complete() const { return valid_ >= lines_.size(); }
-    // Lines lexed so far (each lexLine call), for counted tests.
-    std::uint64_t linesLexed = 0;
-
-private:
-    struct Line {
-        bool lexed = false, in = false, out = false;
-    };
-
-    bool entering(std::size_t line) const { return line > 0 && lines_[line - 1].out; }
-    bool consistent(std::size_t line) const { return lines_[line].lexed && lines_[line].in == entering(line); }
-    void lexOne(std::size_t line) {
-        const bool in = entering(line);
-        te_.document().lineText(line, text_);
-        const bool out = lexLine(text_, in, k_, spans_);
-        te_.setLineSpans(layer_, line, spans_);
-        lines_[line] = {true, in, out};
-        ++linesLexed;
-    }
-    // Makes [0, end) right.
-    void lexTo(std::size_t end) {
-        end = std::min(end, lines_.size());
-        for (; valid_ < end; ++valid_)
-            if (!consistent(valid_)) lexOne(valid_);
-    }
-    void onReset() {
-        lines_.assign(te_.document().lineCount(), Line{});
-        valid_ = 0;
-        lexTo(te_.visibleLines().second);
-        schedule();
-    }
-    void onChanged(const TextChange& c) {
-        const std::size_t first = c.before.start.line;
-        const std::size_t removed = c.before.end.line - first, added = c.after.end.line - first;
-        const auto at = lines_.begin() + static_cast<std::ptrdiff_t>(first + 1);
-        lines_.erase(at, at + static_cast<std::ptrdiff_t>(removed));
-        lines_.insert(lines_.begin() + static_cast<std::ptrdiff_t>(first + 1), added, Line{});
-        lines_[first].lexed = false;
-        const std::size_t n = lines_.size();
-        if (valid_ <= first) {  // outside what is lexed: the idle timer gets to it
-            schedule();
-            return;
-        }
-        // The lines that were right after the change stay right (shifted).
-        const std::size_t wasValid =
-            std::min(n, valid_ > first + removed ? valid_ - removed + added : first + added + 1);
-        valid_ = first;
-        const std::size_t viewEnd = te_.visibleLines().second;
-        for (std::size_t line = first; line < n;) {
-            lexOne(line);
-            valid_ = ++line;
-            if (line >= n || line <= first + added) continue;
-            if (consistent(line)) {  // the state matches: the rest is as it was
-                valid_ = std::max(line, wasValid);
-                break;
-            }
-            if (line >= viewEnd) break;  // outside the view: later
-        }
-        schedule();
-    }
-    void schedule() {
-        if (complete() || timer_ != wb::TimerId::Invalid) return;
-        wb::Context* ctx = te_.context();
-        if (!ctx) return;
-        timer_ = ctx->addTimer(0, [this] {
-            timer_ = wb::TimerId::Invalid;
-            const std::uint64_t until = linesLexed + kIdleLines;
-            for (; valid_ < lines_.size() && linesLexed < until; ++valid_)
-                if (!consistent(valid_)) lexOne(valid_);
-            schedule();
-        });
-    }
-
-    wb::TextEdit& te_;
-    ToyClasses k_;
-    wb::SpanLayerId layer_ = 0;
-    std::vector<Line> lines_;
-    std::size_t valid_ = 0;
-    wb::TimerId timer_ = wb::TimerId::Invalid;
-    std::string text_;
-    std::vector<TextSpan> spans_;
-    wb::ScopedConnection changed_, reset_, visible_;
-};
-
-// Whether the lexer layer's spans on [first, last) are those of a full lex from the top.
-bool spansRight(const wb::TextEdit& te, const ToyHighlighter& h, std::size_t first, std::size_t last) {
-    bool in = false;
-    std::vector<TextSpan> want;
-    for (std::size_t line = 0; line < last && line < te.document().lineCount(); ++line) {
-        in = lexLine(te.document().lineText(line), in, h.classes(), want);
-        if (line < first) continue;
-        const auto got = te.lineSpans(h.layer(), line);
-        if (!std::equal(got.begin(), got.end(), want.begin(), want.end())) return false;
-    }
-    return true;
-}
-
-// 20-line blocks: "if (nI > 0) {", 18 indented statements, "}". No "/*" or "*/" anywhere.
-std::string codeLines(std::size_t n) {
-    std::string s;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (i) s += '\n';
-        const std::string num = std::to_string(i);
-        if (i % 20 == 0) s += "if (n" + num + " > 0) {";
-        else if (i % 20 == 19) s += "}";
-        else s += "    int v" + num + " = " + num + " + \"s\"; // note";
-    }
-    return s;
-}
 
 // ---- the window ----------------------------------------------------------------------------
 
@@ -365,135 +167,6 @@ std::optional<std::uint32_t> glyphColorAt(const wb::DrawList& dl, float x, float
     return std::nullopt;
 }
 
-// The identifier around p on its line ([start, end) columns; empty when none).
-std::pair<std::size_t, std::size_t> wordAround(const wb::TextDocument& doc, TextPosition p) {
-    const std::string s = doc.lineText(p.line);
-    std::size_t b = std::min(p.column, s.size()), e = b;
-    while (b > 0 && isIdent(s[b - 1])) --b;
-    while (e < s.size() && isIdent(s[e])) ++e;
-    return {b, e};
-}
-
-// ---- the completion list (P13): a ListView that never takes focus ---------------------------
-
-class CompletionList final : public wb::ListView {
-public:
-    bool focusable() const override { return false; }
-    bool focusOnPress() const override { return false; }
-};
-
-// A completion plug-in: typing an identifier opens the list at the word's start (openPopupAt),
-// Up/Down/PageUp/PageDown move its highlight and Enter/Tab accept (keyDown routing while open),
-// Escape closes it through the popup's dismissal, moving the caret off the word closes it.
-// Positions inside a comment span of `commentLayer` offer nothing.
-class Completion final : public wb::TextEditPlugin {
-public:
-    Completion(wb::Popup& popup, CompletionList& list, std::vector<std::string> words)
-        : popup_(popup), list_(list), words_(std::move(words)) {
-        list_.setModel(model_);
-    }
-    void skipComments(wb::SpanLayerId layer, std::uint16_t comment) {
-        commentLayer_ = layer;
-        comment_ = comment;
-    }
-    bool isOpen() const { return popup_.isOpen(); }
-    TextPosition start() const { return start_; }
-    std::vector<std::string> shown() const { return shown_; }
-
-    bool keyDown(wb::TextEdit& te, const wb::KeyEvent& k) override {
-        if (!popup_.isOpen() || k.mods.ctrl || k.mods.alt || k.mods.super) return false;
-        switch (k.key) {
-            case Key::Down: return highlight(1);
-            case Key::Up: return highlight(-1);
-            case Key::PageDown: return highlight(4);
-            case Key::PageUp: return highlight(-4);
-            case Key::Enter:
-            case Key::Tab: accept(te); return true;
-            default: return false;
-        }
-    }
-    bool textInput(wb::TextEdit&, std::string_view) override {
-        typed_ = true;
-        return false;
-    }
-    void edited(wb::TextEdit& te) override {
-        if (typed_ || popup_.isOpen()) refresh(te);
-        typed_ = false;
-    }
-    void selectionChanged(wb::TextEdit& te) override {
-        if (!popup_.isOpen()) return;
-        const TextPosition c = te.caret();
-        if (c.line != start_.line || c.column < start_.column ||
-            wordAround(te.document(), c).first != start_.column)
-            popup_.close();
-    }
-
-private:
-    bool highlight(int by) {
-        const auto n = static_cast<long>(shown_.size());
-        if (n == 0) return false;
-        const long cur = static_cast<long>(list_.currentIndex().value_or(0));
-        const long to = std::clamp(cur + by, 0L, n - 1);
-        select(static_cast<std::size_t>(to));
-        return true;
-    }
-    void select(std::size_t row) {
-        list_.setCurrent(row);
-        wb::ItemSelection s;
-        s.add(row, row);
-        list_.setSelection(std::move(s));
-        list_.scrollToIndex(row);
-    }
-    bool inComment(const wb::TextEdit& te, TextPosition p) const {
-        if (!comment_ || p.column == 0) return false;
-        for (const TextSpan& s : te.lineSpans(commentLayer_, p.line))
-            if (s.cls == comment_ && s.begin < p.column && p.column <= s.end) return true;
-        return false;
-    }
-    void refresh(wb::TextEdit& te) {
-        const TextPosition c = te.caret();
-        if (!te.selections()[te.primary()].empty() || inComment(te, c)) return close();
-        const std::string line = te.document().lineText(c.line);
-        std::size_t ws = c.column;
-        while (ws > 0 && isIdent(line[ws - 1])) --ws;
-        const std::string prefix = line.substr(ws, c.column - ws);
-        if (prefix.empty() || !isIdentStart(prefix[0])) return close();
-        std::vector<std::string> matches;
-        for (const std::string& w : words_)
-            if (w.size() > prefix.size() && w.starts_with(prefix)) matches.push_back(w);
-        if (matches.empty()) return close();
-        if (matches != shown_) {
-            shown_ = matches;
-            model_->setRows(matches);
-            select(0);
-        }
-        const TextPosition at{c.line, ws};
-        if (!popup_.isOpen() || at != start_) te.openPopupAt(popup_, at);
-        start_ = at;
-    }
-    void close() {
-        if (popup_.isOpen()) popup_.close();
-    }
-    void accept(wb::TextEdit& te) {
-        const std::size_t row = list_.currentIndex().value_or(0);
-        const std::string word = shown_.at(row);
-        const TextPosition c = te.caret();
-        const TextPosition end{start_.line, start_.column + word.size()};
-        // Typing: the accept joins the typing run it completes (one undo step with it).
-        te.applyEdits({{{start_, c}, word}}, {caretAt(end.line, end.column)}, wb::EditMerge::Typing);
-        close();
-    }
-
-    wb::Popup& popup_;
-    CompletionList& list_;
-    std::vector<std::string> words_, shown_;
-    std::shared_ptr<wb::StringListModel> model_ = std::make_shared<wb::StringListModel>();
-    TextPosition start_;
-    bool typed_ = false;
-    wb::SpanLayerId commentLayer_ = 0;
-    std::uint16_t comment_ = 0;
-};
-
 // ---- auto-indent and bracket pairing ----------------------------------------------------------
 
 std::string leadingSpace(std::string_view s) {
@@ -536,21 +209,37 @@ public:
     }
 };
 
-// Signature help: a '(' opens the hint card above the caret after it is inserted.
+// Signature help: '(' opens the hint card above the caret (after it is inserted), ',' moves to
+// the next parameter and re-places it at the caret, ')' closes it.
 class SignatureHelp final : public wb::TextEditPlugin {
 public:
     explicit SignatureHelp(wb::Popup& card) : card_(card) {}
+    std::size_t parameter = 0;
     bool textInput(wb::TextEdit&, std::string_view text) override {
-        pending_ = text == "(" || text == ",";
+        pending_ = text == "(" || text == "," || text == ")" ? text.front() : 0;
         return false;
     }
     void edited(wb::TextEdit& te) override {
-        if (std::exchange(pending_, false)) te.openPopupAt(card_, te.caret(), wb::Placement::Above);
+        switch (std::exchange(pending_, char{0})) {
+            case '(':
+                parameter = 0;
+                te.openPopupAt(card_, te.caret(), wb::Placement::Above);
+                break;
+            case ',':
+                if (!card_.isOpen()) break;
+                ++parameter;
+                te.openPopupAt(card_, te.caret(), wb::Placement::Above);
+                break;
+            case ')':
+                if (card_.isOpen()) card_.close();
+                break;
+            default: break;
+        }
     }
 
 private:
     wb::Popup& card_;
-    bool pending_ = false;
+    char pending_ = 0;
 };
 
 // Go-to-definition by Primary-click and F12 (the context menu item is connected in the test).
@@ -700,6 +389,28 @@ TEST_CASE("an incremental highlighter re-lexes from the changed line until the s
         CHECK(h.linesLexed == 2 * opened);
         CHECK(spansRight(f.te, h, 0, 10000));
     }
+    SUBCASE("a backtick string spans lines until it is closed") {
+        f.caret({10, 4});
+        h.linesLexed = 0;
+        f.type("`");
+        for (int i = 0; i < 100 && !h.complete(); ++i) f.ctx.update(0);
+        CHECK(h.linesLexed == 10000 - 10);
+        CHECK(spansRight(f.te, h, 0, 10000));
+        const auto open = f.te.lineSpans(h.layer(), 9999);
+        REQUIRE(open.size() == 1);
+        CHECK(open[0].cls == h.classes().string);
+        // Closed on line 12: the lines from there on are code again.
+        f.caret({12, 4});
+        h.linesLexed = 0;
+        f.type("`");
+        for (int i = 0; i < 100 && !h.complete(); ++i) f.ctx.update(0);
+        CHECK(h.linesLexed == 10000 - 12);
+        CHECK(spansRight(f.te, h, 0, 10000));
+        const auto line11 = f.te.lineSpans(h.layer(), 11);
+        REQUIRE(line11.size() == 1);
+        CHECK(line11[0].cls == h.classes().string);
+        CHECK(f.te.lineSpans(h.layer(), 13).front().cls == h.classes().keyword);
+    }
     SUBCASE("multi-change edits re-lex each changed line") {
         f.caret({5000, 0});
         std::vector<TextSelection> carets;
@@ -710,6 +421,42 @@ TEST_CASE("an incremental highlighter re-lexes from the changed line until the s
         CHECK(h.linesLexed == carets.size());
         CHECK(spansRight(f.te, h, 5000, 5020));
     }
+}
+
+TEST_CASE("a jump far ahead of the lexed lines is highlighted within a per-update lex budget") {
+    Fixture f(codeLines(10000));
+    ToyHighlighter h(f.te);
+    REQUIRE_FALSE(h.complete());
+    // Jump to line 9000 at once: the view's lines are far past what is lexed, so they wait for
+    // the idle lexing (kIdleLines an update) instead of lexing 9 000 lines in one frame.
+    f.te.revealPosition({9000, 0});
+    const std::uint64_t budget = ToyHighlighter::kIdleLines + ToyHighlighter::kSyncLines;
+    std::uint64_t updates = 0;
+    std::pair<std::size_t, std::size_t> shown;
+    for (; updates < 100; ++updates) {
+        const std::uint64_t before = h.linesLexed;
+        f.ctx.update(0);
+        CAPTURE(updates);
+        CHECK(h.linesLexed - before <= budget);
+        if (updates == 0) {
+            shown = f.te.visibleLines();
+            REQUIRE(shown.first <= 9000);
+            REQUIRE(shown.second > 9000);
+            // The first frame there shows the lines without spans yet.
+            CHECK(f.te.lineSpans(h.layer(), 9000).empty());
+        }
+        if (spansRight(f.te, h, shown.first, shown.second) && !f.te.lineSpans(h.layer(), 9000).empty()) break;
+    }
+    // Highlighted a few frames later (about 9 000 / kIdleLines), and painted so.
+    CHECK(updates >= 8);
+    CHECK(updates <= 10);
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    const auto r = f.te.rectAt({9000, 0});
+    REQUIRE(r);
+    CHECK(glyphColorAt(dl, r->x, r->y) == kKeyword.packABGR());
+    for (int i = 0; i < 10 && !h.complete(); ++i) f.ctx.update(0);
+    CHECK(h.complete());
+    CHECK(h.linesLexed == 10000);
 }
 
 TEST_CASE("a highlighter re-lexes after setText") {
@@ -763,16 +510,42 @@ TEST_CASE("auto-indent and bracket pairing work as plug-ins") {
 
 // ---- Completion lists ---------------------------------------------------------------------------
 
-TEST_CASE("a completion list opens at the word start and takes its keys") {
+namespace {
+
+// A completion plug-in over `words` with its list (160 x 80) in a dismissible popup that passes
+// presses on the text through.
+struct Completing {
+    wb::Popup& popup;
+    CompletionList& list;
+    std::shared_ptr<Completion> plugin;
+    Completing(Fixture& f, std::vector<std::string> words, int priority = 0)
+        : popup(f.win.overlay().add<wb::Popup>()), list(popup.add<CompletionList>()) {
+        popup.setPassThrough(&f.te);
+        list.layout().preferred = wb::Size{160, 80};
+        plugin = std::make_shared<Completion>(popup, list, std::move(words));
+        f.te.addPlugin(plugin, priority);
+    }
+    // The middle of the list's row (rows start at the list's content top).
+    wb::Vec2 row(std::size_t r) const {
+        const wb::Rect b = list.bounds();
+        return {b.x + 20, b.y + list.rowHeight() * (static_cast<float>(r) + 0.5f)};
+    }
+};
+
+std::string numbered(int n) {
     std::string text;
-    for (int i = 0; i < 60; ++i) text += "line " + std::to_string(i) + "\n";
-    Fixture f(text);
-    auto& popup = f.win.overlay().add<wb::Popup>();
-    popup.setPassThrough(&f.te);
-    auto& list = popup.add<CompletionList>();
-    list.layout().preferred = wb::Size{160, 80};
-    auto plugin = std::make_shared<Completion>(popup, list, std::vector<std::string>{"repeat", "result", "return"});
-    f.te.addPlugin(plugin);
+    for (int i = 0; i < n; ++i) text += "line " + std::to_string(i) + "\n";
+    return text;
+}
+
+}  // namespace
+
+TEST_CASE("a completion list opens at the word start and takes its keys") {
+    Fixture f(numbered(60));
+    Completing c(f, {"repeat", "result", "return"});
+    wb::Popup& popup = c.popup;
+    CompletionList& list = c.list;
+    const auto& plugin = c.plugin;
     f.caret({5, 7});
     f.type(" ");
     f.type("r");
@@ -789,8 +562,9 @@ TEST_CASE("a completion list opens at the word start and takes its keys") {
     CHECK(list.currentIndex() == 1);
     CHECK(f.te.hasFocus());
     CHECK(f.te.caret() == TextPosition{5, 9});
-    // A press on the list neither takes the focus nor closes it.
-    f.click({popup.bounds().x + 20, popup.bounds().y + 2});
+    // A press on a row highlights it; it neither takes the focus nor closes the list.
+    f.click(c.row(2));
+    CHECK(list.currentIndex() == 2);
     CHECK(f.te.hasFocus());
     CHECK(popup.isOpen());
     // Typing filters; scrolling re-places it.
@@ -826,6 +600,262 @@ TEST_CASE("a completion list opens at the word start and takes its keys") {
     f.click(f.at({2, 2}));
     CHECK(f.te.caret() == TextPosition{2, 2});
     CHECK_FALSE(plugin->isOpen());
+}
+
+
+TEST_CASE("the completion list takes Up, Down, PageUp, PageDown and Tab while open") {
+    Fixture f(numbered(20));
+    std::vector<std::string> words;
+    for (char ch = 'a'; ch <= 'j'; ++ch) words.push_back(std::string("r") + ch);
+    Completing c(f, words);
+    f.caret({5, 6});
+    f.type(" ");
+    f.type("r");
+    REQUIRE(c.plugin->isOpen());
+    REQUIRE(c.plugin->shown().size() == 10);
+    CHECK(c.list.currentIndex() == 0);
+    f.key(Key::Down);
+    f.key(Key::Down);
+    CHECK(c.list.currentIndex() == 2);
+    f.key(Key::Up);
+    CHECK(c.list.currentIndex() == 1);
+    f.key(Key::PageDown);
+    CHECK(c.list.currentIndex() == 1 + Completion::kPage);
+    f.key(Key::PageDown);
+    f.key(Key::PageDown);
+    CHECK(c.list.currentIndex() == 9);  // clamped
+    f.key(Key::PageUp);
+    CHECK(c.list.currentIndex() == 9 - Completion::kPage);
+    // None of them moved the caret; Tab accepts (it neither indents nor moves the focus).
+    CHECK(f.te.caret() == TextPosition{5, 8});
+    f.key(Key::Tab);
+    CHECK_FALSE(c.plugin->isOpen());
+    CHECK(f.te.document().lineText(5) == "line 5 rf");
+    CHECK(f.te.caret() == TextPosition{5, 9});
+    CHECK(f.te.hasFocus());
+    // Closed, the keys are the TextEdit's again.
+    f.key(Key::Up);
+    CHECK(f.te.caret() == TextPosition{4, 6});
+}
+
+TEST_CASE("a double click on a completion row accepts it as one undo step with the typing") {
+    Fixture f(numbered(20));
+    Completing c(f, {"repeat", "result", "return"});
+    f.caret({5, 6});
+    f.type(" ");
+    f.type("r");
+    f.type("e");
+    REQUIRE(c.plugin->isOpen());
+    f.ctx.update(0);
+    // The press highlights the row; the double click is the list's activated, outside the
+    // TextEdit's input events: the accept (EditMerge::Typing) joins the typing run all the same.
+    f.click(c.row(1));
+    CHECK(c.list.currentIndex() == 1);
+    f.ptr(PointerAction::Down, c.row(1), 0, 2);
+    f.ptr(PointerAction::Up, c.row(1));
+    CHECK_FALSE(c.plugin->isOpen());
+    CHECK(f.te.document().lineText(5) == "line 5 result");
+    CHECK(f.te.caret() == TextPosition{5, 13});
+    CHECK(f.te.hasFocus());
+    f.key(Key::Z, {.ctrl = true});
+    CHECK(f.te.document().lineText(5) == "line 5");
+}
+
+TEST_CASE("the completion list closes when the TextEdit loses the focus") {
+    Fixture f(numbered(20));
+    auto& other = f.col.add<wb::Button>("other");
+    Completing c(f, {"repeat", "result", "return"});
+    f.caret({5, 6});
+    f.type(" ");
+    f.type("r");
+    REQUIRE(c.plugin->isOpen());
+    other.focus();
+    f.ctx.update(0);
+    CHECK_FALSE(c.plugin->isOpen());
+    // Focus back and typing opens it again.
+    f.te.focus();
+    f.type("e");
+    CHECK(c.plugin->isOpen());
+}
+
+namespace {
+// Accepts "result" for the word before each caret (or only the primary's) on Enter, with `merge`.
+struct AcceptOnEnter final : wb::TextEditPlugin {
+    wb::EditMerge merge;
+    bool everyCaret;
+    AcceptOnEnter(wb::EditMerge m, bool every) : merge(m), everyCaret(every) {}
+    bool keyDown(wb::TextEdit& te, const wb::KeyEvent& k) override {
+        if (k.key != Key::Enter) return false;
+        std::vector<wb::TextReplace> edits;
+        for (std::size_t i = 0; i < te.selections().size(); ++i) {
+            if (!everyCaret && i != te.primary()) continue;
+            const TextPosition c = te.selections()[i].caret;
+            edits.push_back({{{c.line, wordAround(te.document(), c).first}, c}, "result"});
+        }
+        te.applyEdits(std::move(edits), {}, merge);
+        return true;
+    }
+};
+}  // namespace
+
+TEST_CASE("a completion accept joins the typing with Typing at every caret, and Join is a step of its own") {
+    SUBCASE("Join as an event's first edit is a separate undo step") {
+        Fixture f("x");
+        f.te.addPlugin(std::make_shared<AcceptOnEnter>(wb::EditMerge::Join, true));
+        f.caret({0, 1});
+        f.type(" ");
+        f.type("r");
+        f.type("e");
+        f.key(Key::Enter);
+        CHECK(f.te.text() == "x result");
+        f.te.undo();
+        CHECK(f.te.text() == "x re");
+        f.te.undo();
+        CHECK(f.te.text() == "x");
+    }
+    SUBCASE("Typing joins the typing run") {
+        Fixture f("x");
+        f.te.addPlugin(std::make_shared<AcceptOnEnter>(wb::EditMerge::Typing, true));
+        f.caret({0, 1});
+        f.type(" ");
+        f.type("r");
+        f.type("e");
+        f.key(Key::Enter);
+        CHECK(f.te.text() == "x result");
+        f.te.undo();
+        CHECK(f.te.text() == "x");
+    }
+    SUBCASE("with several carets an accept at only the primary is a step of its own") {
+        Fixture f("x\nx");
+        f.te.addPlugin(std::make_shared<AcceptOnEnter>(wb::EditMerge::Typing, false));
+        f.caret({0, 1});
+        f.te.setSelections({caretAt(0, 1), caretAt(1, 1)}, 0);
+        f.type(" ");
+        f.type("r");
+        f.key(Key::Enter);
+        CHECK(f.te.text() == "x result\nx r");
+        f.te.undo();
+        CHECK(f.te.text() == "x r\nx r");
+    }
+    SUBCASE("the toy completion edits every caret, in the typing's step") {
+        Fixture f("x\nx");
+        Completing c(f, {"result"});
+        f.caret({0, 1});
+        f.te.setSelections({caretAt(0, 1), caretAt(1, 1)}, 0);
+        f.type(" ");
+        f.type("r");
+        REQUIRE(c.plugin->isOpen());
+        f.key(Key::Enter);
+        CHECK(f.te.text() == "x result\nx result");
+        CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 8), caretAt(1, 8)});
+        f.te.undo();
+        CHECK(f.te.text() == "x\nx");
+        f.te.redo();
+        CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(0, 8), caretAt(1, 8)});
+    }
+}
+
+TEST_CASE("a late completion source drops answers for an older revision") {
+    // A host source (a language server, an engine's symbol table) answers in a later update; an
+    // answer for an older document revision is dropped, as the text it completes has changed.
+    Fixture f(numbered(20));
+    auto& popup = f.win.overlay().add<wb::Popup>();
+    popup.setPassThrough(&f.te);
+    auto& list = popup.add<CompletionList>();
+    list.layout().preferred = wb::Size{160, 80};
+    struct Late final : wb::TextEditPlugin {
+        wb::Context& ctx;
+        wb::Popup& popup;
+        std::shared_ptr<wb::StringListModel> model = std::make_shared<wb::StringListModel>();
+        std::vector<std::string> rows;
+        TextPosition start;
+        int asked = 0, stale = 0, answered = 0;
+        Late(wb::Context& c, wb::Popup& p, CompletionList& l) : ctx(c), popup(p) { l.setModel(model); }
+        void edited(wb::TextEdit& te) override {
+            const std::uint64_t revision = te.document().revision();
+            const TextPosition c = te.caret();
+            const std::size_t ws = wordAround(te.document(), c).first;
+            const std::string prefix = te.document().lineText(c.line).substr(ws, c.column - ws);
+            if (prefix.empty()) return;  // no word to complete: nothing asked
+            ++asked;
+            ctx.addTimer(0, [this, &te, revision, c, ws, prefix] {
+                if (te.document().revision() != revision) {
+                    ++stale;
+                    return;
+                }
+                ++answered;
+                rows.clear();
+                for (std::string w : {"repeat", "result", "return"})
+                    if (w.starts_with(prefix)) rows.push_back(w);
+                model->setRows(rows);
+                start = {c.line, ws};
+                te.openPopupAt(popup, start);
+            });
+        }
+        bool keyDown(wb::TextEdit& te, const wb::KeyEvent& k) override {
+            if (!popup.isOpen() || k.key != Key::Enter || rows.empty()) return false;
+            const std::string w = rows.front();
+            te.applyEdits({{{start, te.caret()}, w}}, {caretAt(start.line, start.column + w.size())},
+                          wb::EditMerge::Typing);
+            popup.close();
+            return true;
+        }
+    };
+    auto late = std::make_shared<Late>(f.ctx, popup, list);
+    f.te.addPlugin(late);
+    f.caret({5, 6});
+    f.type(" ");
+    // Two keystrokes before the source answers: the first answer is stale.
+    f.te.typeText("r");
+    f.te.typeText("e");
+    CHECK(late->asked == 2);
+    CHECK_FALSE(popup.isOpen());
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(late->answered == 1);
+    CHECK(late->stale == 1);
+    REQUIRE(popup.isOpen());
+    CHECK(late->start == TextPosition{5, 7});
+    CHECK(late->rows == std::vector<std::string>{"repeat", "result", "return"});
+    f.key(Key::Enter);
+    CHECK(f.te.document().lineText(5) == "line 5 repeat");
+    f.key(Key::Z, {.ctrl = true});
+    CHECK(f.te.document().lineText(5) == "line 5");
+}
+
+TEST_CASE("competing plug-ins are ordered by priority") {
+    SUBCASE("signature help above pairing sees '(' first") {
+        for (const int priority : {0, 10}) {
+            CAPTURE(priority);
+            Fixture f("x");
+            auto& hint = f.card();
+            f.te.addPlugin(std::make_shared<BracketPairs>());
+            f.te.addPlugin(std::make_shared<SignatureHelp>(hint), priority);
+            f.caret({0, 1});
+            f.type("(");
+            CHECK(f.te.text() == "x()");
+            // At the same priority the pairer, added first, consumes '(' and the hint never sees it.
+            CHECK(hint.isOpen() == (priority > 0));
+        }
+    }
+    SUBCASE("completion above auto-indent takes Enter while open") {
+        for (const int priority : {10, -10}) {
+            CAPTURE(priority);
+            Fixture f("void f() {");
+            f.te.addPlugin(std::make_shared<AutoIndent>());
+            Completing c(f, {"result"}, priority);
+            f.caret({0, 10});
+            f.key(Key::Enter);
+            f.type("r");
+            REQUIRE(c.plugin->isOpen());
+            f.key(Key::Enter);
+            CHECK(f.te.document().lineText(1) == (priority > 0 ? "    result" : "    r"));
+            // Closed, Enter is auto-indent's in both orders.
+            if (c.plugin->isOpen()) c.popup.close();
+            f.key(Key::Enter);
+            CHECK(f.te.document().lineCount() == (priority > 0 ? 3u : 4u));
+        }
+    }
 }
 
 // ---- Diagnostics ---------------------------------------------------------------------------------
@@ -878,11 +908,33 @@ TEST_CASE("diagnostics draw squiggles, gutter markers and tooltips") {
     const auto mark = f.te.tooltipAt(cell(1).center());
     REQUIRE(mark);
     CHECK(mark->text == "expected ';'");
-    // A republish replaces them.
+    // An edit after publishing moves the squiggles, their tooltips and the markers with the text
+    // (a line inserted above, then a letter typed before the squiggle on its line).
+    f.caret({0, 0});
+    f.key(Key::Enter);
+    f.caret({2, 0});
+    f.type("y");
+    const auto moved = f.te.decorations(layer);
+    REQUIRE(moved.size() == 3);
+    CHECK(moved[0].range == TextRange{{1, 4}, {1, 5}});
+    CHECK(moved[1].range == TextRange{{2, 6}, {2, 6}});
+    CHECK(moved[2].range == TextRange{{3, 6}, {3, 6}});
+    const auto movedTip = f.te.tooltipAt(f.at({2, 6}));
+    REQUIRE(movedTip);
+    CHECK(movedTip->text == "expected ';'");
+    CHECK_FALSE(f.te.tooltipAt(f.at({1, 6})));  // where nothing is decorated now
+    REQUIRE(f.te.gutterMarker("diagnostics", 2));
+    CHECK(f.te.gutterMarker("diagnostics", 2)->tooltip == "expected ';'");
+    // The server answers for the new revision: the republish replaces them all.
+    f.te.setDecorations(layer, {{{f.te.document().fromUtf16(2, 4), f.te.document().fromUtf16(2, 4)}, "error",
+                                 wb::DecorationKind::Squiggle, "expected ';'"}});
+    CHECK(f.te.decorations(layer).size() == 1);
+    CHECK(f.te.decorations(layer)[0].range.start == TextPosition{2, 6});
+    // A republish with nothing clears them.
     f.te.setDecorations(layer, {});
     f.te.clearGutterMarkers("diagnostics");
-    CHECK_FALSE(f.te.tooltipAt(f.at({1, 5})));
-    CHECK(f.te.gutterMarker("diagnostics", 1) == nullptr);
+    CHECK_FALSE(f.te.tooltipAt(f.at({2, 6})));
+    CHECK(f.te.gutterMarker("diagnostics", 2) == nullptr);
 }
 
 // ---- Hover info and signature help ----------------------------------------------------------------
@@ -910,7 +962,8 @@ TEST_CASE("hover and signature help open anchored cards") {
     CHECK_FALSE(hover.isOpen());
 
     auto& hint = f.card();
-    f.te.addPlugin(std::make_shared<SignatureHelp>(hint));
+    auto signature = std::make_shared<SignatureHelp>(hint);
+    f.te.addPlugin(signature);
     f.caret({10, 4});
     f.type("(");
     REQUIRE(hint.isOpen());
@@ -919,6 +972,16 @@ TEST_CASE("hover and signature help open anchored cards") {
     CHECK(caret.x == doctest::Approx(8 + 5 * kCell));
     CHECK(hint.bounds().x == doctest::Approx(caret.x));
     CHECK(hint.bounds().y + hint.bounds().h == doctest::Approx(caret.y - hint.gap()));
+    // ',' moves to the next parameter and the card follows the caret; ')' closes it.
+    f.type("a");
+    f.type(",");
+    REQUIRE(hint.isOpen());
+    CHECK(signature->parameter == 1);
+    f.ctx.update(0);
+    CHECK(hint.bounds().x == doctest::Approx(8 + 7 * kCell));
+    f.type("b");
+    f.type(")");
+    CHECK_FALSE(hint.isOpen());
 }
 
 // ---- Go-to-definition -----------------------------------------------------------------------------
@@ -1025,7 +1088,9 @@ TEST_CASE("formatting edits apply as one undo step") {
     const std::string original = "int a=1;\nint  b =2;\nreturn a+b;";
     Fixture f(original);
     wb::TextDocument& doc = f.te.document();
-    f.caret({2, 0});
+    // The caret before the ';' of the last line, and a selection over "b" on the second.
+    f.caret({2, 10});
+    f.te.setSelections({{{1, 5}, {1, 6}}, caretAt(2, 10)}, 1);
     const std::size_t steps = doc.undoCount();
     // A server's format response: several edits in UTF-16 positions against the current text.
     struct LspEdit {
@@ -1041,10 +1106,16 @@ TEST_CASE("formatting edits apply as one undo step") {
     f.te.applyEdits(std::move(edits));
     CHECK(f.te.text() == "int a = 1;\nint b = 2;\nreturn a + b;");
     CHECK(doc.undoCount() == steps + 1);
+    // The selections moved with their text.
+    const std::vector<TextSelection> formatted{{{1, 4}, {1, 5}}, caretAt(2, 12)};
+    CHECK(f.te.selections() == formatted);
+    CHECK(f.te.primary() == 1);
     f.te.undo();
     CHECK(f.te.text() == original);
+    CHECK(f.te.selections() == std::vector<TextSelection>{{{1, 5}, {1, 6}}, caretAt(2, 10)});
     f.te.redo();
     CHECK(f.te.text() == "int a = 1;\nint b = 2;\nreturn a + b;");
+    CHECK(f.te.selections() == formatted);
 }
 
 // ---- Semantic tokens -----------------------------------------------------------------------------

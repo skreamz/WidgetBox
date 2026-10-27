@@ -1,15 +1,18 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "test_support.hpp"
+#include "text_code_toy.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/item_model.hpp"
@@ -28,9 +31,10 @@
 // lexed), never a time.
 //
 // The load: 10 000 lines in 20-line blocks, spans on every line from an incremental highlighter
-// (the toy of test_text_code_contract.cpp, over the same public hooks), 2 000 squiggles (one every
-// 5 lines), 1 000 gutter markers (one every 10 lines), the line numbers, 500 indentation folds of
-// which 100 are folded, and a completion plug-in attached.
+// (text_code_toy.hpp, shared with test_text_code_contract.cpp), a semantic span layer above it
+// (one identifier a line), 2 000 squiggles (one every 5 lines), 1 000 gutter markers (one every 10
+// lines), the line numbers, 500 indentation folds of which 100 are folded, and a completion
+// plug-in attached (130 words, so the list narrows key by key while it is open).
 //
 // MonoTestFont at the theme's size 14: every code point advances 8.4 and a line is 16.8 high. The
 // editor fills a 600 x 800 window: at most 48 rows are (partly) visible at any offset.
@@ -49,268 +53,12 @@ constexpr std::uint64_t kVisibleRows = 48;
 
 TextSelection caretAt(std::size_t line, std::size_t column) { return {{line, column}, {line, column}}; }
 
-// ---- the toy lexer and highlighter (as in test_text_code_contract.cpp) ------------------------
-
-struct ToyClasses {
-    std::uint16_t keyword = 0, number = 0, string = 0, comment = 0;
-};
-
-bool isIdentStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
-bool isDigit(char c) { return c >= '0' && c <= '9'; }
-bool isIdent(char c) { return isIdentStart(c) || isDigit(c); }
-bool isKeyword(std::string_view w) {
-    for (std::string_view k : {"if", "else", "while", "for", "return", "int", "void", "struct"})
-        if (w == k) return true;
-    return false;
-}
-
-bool lexLine(std::string_view s, bool inComment, const ToyClasses& k, std::vector<TextSpan>& out) {
-    out.clear();
-    const auto span = [&](std::size_t b, std::size_t e, std::uint16_t cls) {
-        out.push_back({static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(e), cls});
-    };
-    std::size_t i = 0;
-    if (inComment) {
-        const std::size_t close = s.find("*/");
-        if (close == std::string_view::npos) {
-            if (!s.empty()) span(0, s.size(), k.comment);
-            return true;
-        }
-        span(0, close + 2, k.comment);
-        i = close + 2;
-    }
-    while (i < s.size()) {
-        const char c = s[i];
-        if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
-            const std::size_t close = s.find("*/", i + 2);
-            if (close == std::string_view::npos) {
-                span(i, s.size(), k.comment);
-                return true;
-            }
-            span(i, close + 2, k.comment);
-            i = close + 2;
-        } else if (c == '/' && i + 1 < s.size() && s[i + 1] == '/') {
-            span(i, s.size(), k.comment);
-            return false;
-        } else if (c == '"') {
-            const std::size_t close = s.find('"', i + 1);
-            const std::size_t e = close == std::string_view::npos ? s.size() : close + 1;
-            span(i, e, k.string);
-            i = e;
-        } else if (isDigit(c)) {
-            std::size_t j = i;
-            while (j < s.size() && isIdent(s[j])) ++j;
-            span(i, j, k.number);
-            i = j;
-        } else if (isIdentStart(c)) {
-            std::size_t j = i;
-            while (j < s.size() && isIdent(s[j])) ++j;
-            if (isKeyword(s.substr(i, j - i))) span(i, j, k.keyword);
-            i = j;
-        } else {
-            ++i;
-        }
-    }
-    return false;
-}
-
-class ToyHighlighter {
-public:
-    static constexpr std::size_t kIdleLines = 1000;
-
-    explicit ToyHighlighter(TextEdit& te) : te_(te) {
-        k_ = {te.spanClass("keyword"), te.spanClass("number"), te.spanClass("string"), te.spanClass("comment")};
-        layer_ = te.spanLayer("lexer");
-        changed_ = te.document().changed.connect([this](const TextChange& c) { onChanged(c); });
-        reset_ = te.document().reset.connect([this] { onReset(); });
-        visible_ = te.visibleLinesChanged.connect([this](std::size_t, std::size_t last) {
-            lexTo(last);
-            schedule();
-        });
-        onReset();
-    }
-    ~ToyHighlighter() {
-        if (timer_ != wb::TimerId::Invalid)
-            if (wb::Context* c = te_.context()) c->cancelTimer(timer_);
-    }
-    ToyHighlighter(const ToyHighlighter&) = delete;
-    ToyHighlighter& operator=(const ToyHighlighter&) = delete;
-
-    const ToyClasses& classes() const { return k_; }
-    wb::SpanLayerId layer() const { return layer_; }
-    bool complete() const { return valid_ >= lines_.size(); }
-    std::uint64_t linesLexed = 0;
-
-private:
-    struct Line {
-        bool lexed = false, in = false, out = false;
-    };
-
-    bool entering(std::size_t line) const { return line > 0 && lines_[line - 1].out; }
-    bool consistent(std::size_t line) const { return lines_[line].lexed && lines_[line].in == entering(line); }
-    void lexOne(std::size_t line) {
-        const bool in = entering(line);
-        te_.document().lineText(line, text_);
-        const bool out = lexLine(text_, in, k_, spans_);
-        te_.setLineSpans(layer_, line, spans_);
-        lines_[line] = {true, in, out};
-        ++linesLexed;
-    }
-    void lexTo(std::size_t end) {
-        end = std::min(end, lines_.size());
-        for (; valid_ < end; ++valid_)
-            if (!consistent(valid_)) lexOne(valid_);
-    }
-    void onReset() {
-        lines_.assign(te_.document().lineCount(), Line{});
-        valid_ = 0;
-        lexTo(te_.visibleLines().second);
-        schedule();
-    }
-    void onChanged(const TextChange& c) {
-        const std::size_t first = c.before.start.line;
-        const std::size_t removed = c.before.end.line - first, added = c.after.end.line - first;
-        const auto at = lines_.begin() + static_cast<std::ptrdiff_t>(first + 1);
-        lines_.erase(at, at + static_cast<std::ptrdiff_t>(removed));
-        lines_.insert(lines_.begin() + static_cast<std::ptrdiff_t>(first + 1), added, Line{});
-        lines_[first].lexed = false;
-        const std::size_t n = lines_.size();
-        if (valid_ <= first) {
-            schedule();
-            return;
-        }
-        const std::size_t wasValid =
-            std::min(n, valid_ > first + removed ? valid_ - removed + added : first + added + 1);
-        valid_ = first;
-        const std::size_t viewEnd = te_.visibleLines().second;
-        for (std::size_t line = first; line < n;) {
-            lexOne(line);
-            valid_ = ++line;
-            if (line >= n || line <= first + added) continue;
-            if (consistent(line)) {
-                valid_ = std::max(line, wasValid);
-                break;
-            }
-            if (line >= viewEnd) break;
-        }
-        schedule();
-    }
-    void schedule() {
-        if (complete() || timer_ != wb::TimerId::Invalid) return;
-        wb::Context* ctx = te_.context();
-        if (!ctx) return;
-        timer_ = ctx->addTimer(0, [this] {
-            timer_ = wb::TimerId::Invalid;
-            const std::uint64_t until = linesLexed + kIdleLines;
-            for (; valid_ < lines_.size() && linesLexed < until; ++valid_)
-                if (!consistent(valid_)) lexOne(valid_);
-            schedule();
-        });
-    }
-
-    TextEdit& te_;
-    ToyClasses k_;
-    wb::SpanLayerId layer_ = 0;
-    std::vector<Line> lines_;
-    std::size_t valid_ = 0;
-    wb::TimerId timer_ = wb::TimerId::Invalid;
-    std::string text_;
-    std::vector<TextSpan> spans_;
-    wb::ScopedConnection changed_, reset_, visible_;
-};
-
-// ---- the completion plug-in (as in test_text_code_contract.cpp, keys and refresh only) ------
-
-class CompletionList final : public wb::ListView {
-public:
-    bool focusable() const override { return false; }
-    bool focusOnPress() const override { return false; }
-};
-
-class Completion final : public wb::TextEditPlugin {
-public:
-    Completion(wb::Popup& popup, CompletionList& list, std::vector<std::string> words, wb::SpanLayerId layer,
-               std::uint16_t comment)
-        : popup_(popup), list_(list), words_(std::move(words)), layer_(layer), comment_(comment) {
-        list_.setModel(model_);
-    }
-    std::uint64_t refreshes = 0;
-    bool isOpen() const { return popup_.isOpen(); }
-
-    bool keyDown(TextEdit&, const wb::KeyEvent& k) override {
-        if (!popup_.isOpen()) return false;
-        if (k.key == Key::Down || k.key == Key::Up) {
-            const std::size_t cur = list_.currentIndex().value_or(0);
-            const std::size_t to = k.key == Key::Down ? std::min(cur + 1, shown_.size() - 1) : cur - (cur > 0);
-            list_.setCurrent(to);
-            return true;
-        }
-        return false;
-    }
-    bool textInput(TextEdit&, std::string_view) override {
-        typed_ = true;
-        return false;
-    }
-    void edited(TextEdit& te) override {
-        if (typed_ || popup_.isOpen()) refresh(te);
-        typed_ = false;
-    }
-
-private:
-    bool inComment(const TextEdit& te, TextPosition p) const {
-        if (p.column == 0) return false;
-        for (const TextSpan& s : te.lineSpans(layer_, p.line))
-            if (s.cls == comment_ && s.begin < p.column && p.column <= s.end) return true;
-        return false;
-    }
-    void close() {
-        if (popup_.isOpen()) popup_.close();
-    }
-    void refresh(TextEdit& te) {
-        ++refreshes;
-        const TextPosition c = te.caret();
-        if (!te.selections()[te.primary()].empty() || inComment(te, c)) return close();
-        // Reads the caret's line up to the caret only.
-        const std::string line = te.document().text({{c.line, 0}, c});
-        std::size_t ws = line.size();
-        while (ws > 0 && isIdent(line[ws - 1])) --ws;
-        const std::string prefix = line.substr(ws);
-        if (prefix.empty() || !isIdentStart(prefix[0])) return close();
-        std::vector<std::string> matches;
-        for (const std::string& w : words_)
-            if (w.size() > prefix.size() && w.starts_with(prefix)) matches.push_back(w);
-        if (matches.empty()) return close();
-        if (matches != shown_) {
-            shown_ = matches;
-            model_->setRows(matches);
-            list_.setCurrent(0);
-        }
-        te.openPopupAt(popup_, {c.line, ws});
-    }
-
-    wb::Popup& popup_;
-    CompletionList& list_;
-    std::vector<std::string> words_, shown_;
-    std::shared_ptr<wb::StringListModel> model_ = std::make_shared<wb::StringListModel>();
-    wb::SpanLayerId layer_;
-    std::uint16_t comment_;
-    bool typed_ = false;
-};
+using toy::codeLines;
+using toy::Completion;
+using toy::CompletionList;
+using ToyHighlighter = toy::Highlighter;
 
 // ---- the load ---------------------------------------------------------------------------------
-
-// 20-line blocks: "if (nI > 0) {", 18 indented statements, "}". No "/*" or "*/" anywhere.
-std::string codeLines(std::size_t n) {
-    std::string s;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (i) s += '\n';
-        const std::string num = std::to_string(i);
-        if (i % 20 == 0) s += "if (n" + num + " > 0) {";
-        else if (i % 20 == 19) s += "}";
-        else s += "    int v" + num + " = " + num + " + \"s\"; // note";
-    }
-    return s;
-}
 
 // MonoTestFont counting the calls that do work: shape (a TextCache miss), measure and caretStops.
 struct CountingFont : wb::MonoTestFont {
@@ -347,6 +95,9 @@ struct Loaded {
     TextEdit& te;
     std::unique_ptr<ToyHighlighter> lexer;
     wb::DecorationLayerId diagnostics = 0;
+    wb::SpanLayerId semantic = 0;
+    wb::Popup* popup = nullptr;
+    CompletionList* list = nullptr;
     std::shared_ptr<Completion> completion;
 
     Loaded()
@@ -373,12 +124,28 @@ struct Loaded {
         te.setFoldRegions(wb::indentFoldRegions(te.document()));
         for (std::size_t b = 0; b < kLines / 20; ++b)
             if (foldedBlock(b)) te.fold(20 * b);
-        auto& popup = win.overlay().add<wb::Popup>();
-        popup.setPassThrough(&te);
-        auto& list = popup.add<CompletionList>();
-        list.layout().preferred = wb::Size{160, 80};
-        completion = std::make_shared<Completion>(popup, list, std::vector<std::string>{"note", "notes", "number"},
-                                                  lexer->layer(), lexer->classes().comment);
+        // Semantic tokens: the identifier after "int " (statements) or "(" (block starts).
+        semantic = te.spanLayer("semantic", 10);
+        const std::uint16_t var = te.spanClass("sem-var");
+        for (std::size_t line = 0; line < kLines; ++line) {
+            const std::string s = te.document().lineText(line);
+            const std::size_t b = s.starts_with("if (") ? 4 : s.starts_with("    int ") ? 8 : s.size();
+            std::size_t e = b;
+            while (e < s.size() && toy::isIdent(s[e])) ++e;
+            if (e > b) {
+                const wb::TextSpan span{static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(e), var};
+                te.setLineSpans(semantic, line, std::span<const wb::TextSpan>(&span, 1));
+            }
+        }
+        // 130 words: "qz", "qqz", ... (130 q's then z), so each typed q narrows the list by one.
+        std::vector<std::string> words{"note", "notes", "number"};
+        for (std::size_t n = 1; n <= 130; ++n) words.push_back(std::string(n, 'q') + "z");
+        popup = &win.overlay().add<wb::Popup>();
+        popup->setPassThrough(&te);
+        list = &popup->add<CompletionList>();
+        list->layout().preferred = wb::Size{160, 80};
+        completion = std::make_shared<Completion>(*popup, *list, std::move(words));
+        completion->skipComments(lexer->layer(), lexer->classes().comment);
         te.addPlugin(completion);
         frame();
         REQUIRE(te.decorations(diagnostics).size() == 2000);
@@ -413,6 +180,14 @@ struct Loaded {
         te.revealPosition(p);
         frame();
     }
+    // The decorations meeting the lines with a row in view: what one frame may paint.
+    std::size_t decorationsInView() const {
+        const auto [first, last] = te.visibleLines();
+        std::size_t n = 0;
+        for (const auto& d : te.decorations(diagnostics))
+            if (d.range.end.line >= first && d.range.start.line < last && !te.isLineHidden(d.range.start.line)) ++n;
+        return n;
+    }
     std::size_t decorationsOn(std::size_t line) const {
         std::size_t n = 0;
         for (const auto& d : te.decorations(diagnostics))
@@ -429,6 +204,9 @@ TEST_CASE("typing with every hook loaded costs the visible rows and one re-lexed
     // keystroke would shape its rows through the same font provider).
     const std::size_t line = 5000;
     f.te.document().replace({{line, 0}, {line, f.te.document().lineLength(line)}}, "if (n5000 > 0) { // middle");
+    // The server re-sends the line's semantic token (the replacement dropped it).
+    const wb::TextSpan token{4, 9, f.te.spanClass("sem-var")};
+    f.te.setLineSpans(f.semantic, line, std::span<const wb::TextSpan>(&token, 1));
     const TextPosition at{line, f.te.document().lineLength(line)};
     f.focusAt(at);
     // The typed line at the top of the text box.
@@ -437,8 +215,9 @@ TEST_CASE("typing with every hook loaded costs the visible rows and one re-lexed
     f.te.setScrollOffset({0, f.te.scrollOffset().y + top->y - 6});
     f.frame();
     REQUIRE_FALSE(f.te.isLineHidden(line));
-    const std::size_t spans = f.te.lineSpans(f.lexer->layer(), line).size();
-    REQUIRE(spans == 3);  // "if", "0" and the comment
+    const std::size_t spans =
+        f.te.lineSpans(f.lexer->layer(), line).size() + f.te.lineSpans(f.semantic, line).size();
+    REQUIRE(spans == 4);  // "if", "0" and the comment; the semantic "n5000"
     const std::size_t decorations = f.decorationsOn(line);
     REQUIRE(decorations == 1);
     for (int k = 0; k < 100; ++k) {
@@ -456,11 +235,46 @@ TEST_CASE("typing with every hook loaded costs the visible rows and one re-lexed
         CHECK(s.foldsMapped <= 1);
         CHECK(s.lineEntriesMoved == 0);
         CHECK(s.linesSearched == 0);
+        CHECK(s.decorationsPainted <= f.decorationsInView());
         CHECK_FALSE(f.completion->isOpen());
     }
     CHECK(f.completion->refreshes == 100);
     CHECK(f.te.caret() == TextPosition{line, at.column + 100});
     CHECK(f.te.lineSpans(f.lexer->layer(), line).back().end == at.column + 100);
+}
+
+TEST_CASE("typing with the completion list open and narrowing stays bounded") {
+    Loaded f;
+    // Line 5000 ends in code: each typed q narrows the 130 q-words by one, so the list is open on
+    // every key and its rows change each time.
+    const std::size_t line = 5000;
+    f.te.document().replace({{line, 0}, {line, f.te.document().lineLength(line)}}, "if (n5000 > 0) { x = ");
+    const TextPosition at{line, f.te.document().lineLength(line)};
+    f.focusAt(at);
+    const auto top = f.te.rectAt({line, 0});
+    REQUIRE(top);
+    f.te.setScrollOffset({0, f.te.scrollOffset().y + top->y - 6});
+    f.frame();
+    // The list's rows in view: its height over its row height, plus a partly shown one.
+    const auto listRows = static_cast<std::uint64_t>(std::ceil(80 / f.list->rowHeight())) + 1;
+    std::size_t lastShown = SIZE_MAX;
+    for (int k = 0; k < 100; ++k) {
+        CAPTURE(k);
+        f.reset();
+        f.type("q");
+        REQUIRE(f.completion->isOpen());
+        const std::size_t shown = f.completion->shown().size();
+        CHECK(shown == 130 - static_cast<std::size_t>(k));
+        CHECK(shown < lastShown);
+        lastShown = shown;
+        const wb::TextEditStats& s = f.te.stats();
+        CHECK(s.linesLaidOut <= 1);
+        CHECK(f.lexer->linesLexed == 1);
+        // The typed line (its segment and caret stops) and the list's rows in view.
+        CHECK(f.font->calls() <= 2 + listRows);
+        CHECK(s.decorationsPainted <= f.decorationsInView());
+    }
+    CHECK(f.completion->start() == TextPosition{line, at.column});
 }
 
 TEST_CASE("typing at 100 carets re-lexes at most 100 lines") {
@@ -525,6 +339,7 @@ TEST_CASE("scrolling with every hook loaded lays out only newly visible rows") {
         CHECK(f.te.stats().segmentsShaped <= 6);
         CHECK(f.font->calls() <= 12 + 6);
         CHECK(f.lexer->linesLexed == 0);
+        CHECK(f.te.stats().decorationsPainted <= f.decorationsInView());
     }
     // A jump far away: one screen.
     f.reset();
