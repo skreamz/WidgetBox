@@ -373,3 +373,8 @@ Preflight rulings and final-review fixes are recorded here as they are applied, 
 - The `edited` rule (2e-1 `text_edit.hpp`): user gestures and the public edit commands emit it, setText, appendText and document edits by code do not. Decisions "Edit API" now places the new calls: `typeText` emits it (a public typing command), `applyEdits` and `insertText` by code do not; Task 6 tests it.
 - Task 5 Step 1 carries the binding 2e-1 Task 5 ruling as its first test: `rectAt` honours caret affinity before `caretRect` and `openPopupAt` use it.
 - `visibleLines()` is half-open (first line, one past the last), as the code's `Impl::visibleLines`; Decisions "Styled ranges" said inclusive.
+
+Carried from the 2e-1 final re-review (2026-10-27), binding on 2e-2:
+
+- R1 (Task 6): `EditMerge::Join` joins the newest group even across a caret jump (`breakUndoMerge`) or a `beginUndoGroup`. State this in the `EditMerge` comment, and have `TextEdit::applyEdits(..., Join)` called outside an input event record as `Never`; one test.
+- R2 (Task 9 docs): when a search slice's budget is below a line's hash cost, the search advances one position per call (the find bar's 1,000,000-step slice reaches this only on a single line above about 64 MB); one sentence in the guide's limits.
