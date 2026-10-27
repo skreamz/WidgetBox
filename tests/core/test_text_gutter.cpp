@@ -666,3 +666,31 @@ TEST_CASE("the gutter paints when the text box has no width") {
     REQUIRE(f.te.gutterWidth() > 0);
     CHECK(numberQuads(f.paint()).size() == 3);
 }
+
+TEST_CASE("Enter then Backspace at a marked line's start keeps its marker") {
+    Fixture f(numberedLines(10));
+    f.te.addGutter("g", 16);
+    f.te.setGutterMarker("g", 7, dot("mark", "bp"));
+    f.te.focus();
+    f.te.setSelection({{7, 0}, {7, 0}});
+    f.ctx.update(0);
+    auto key = [&](wb::Key k) {
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{k, true, false, {}});
+        f.ctx.update(0);
+    };
+    key(wb::Key::Enter);
+    CHECK(markedLines(f.te, "g", 11) == std::vector<std::size_t>{8});
+    key(wb::Key::Backspace);
+    REQUIRE(f.te.text() == numberedLines(10));
+    CHECK(markedLines(f.te, "g", 10) == std::vector<std::size_t>{7});
+    CHECK(f.te.gutterMarker("g", 7)->tooltip == "bp");
+    // A join whose first line has no marker keeps the second line's (moved up).
+    f.te.document().replace({{6, 6}, {7, 0}}, "");
+    CHECK(markedLines(f.te, "g", 9) == std::vector<std::size_t>{6});
+    CHECK(f.te.gutterMarker("g", 6)->tooltip == "bp");
+    // Both marked: the first line's stays, the second's goes.
+    f.te.setGutterMarker("g", 5, dot("note", "first"));
+    f.te.document().replace({{5, 6}, {6, 0}}, "");
+    CHECK(markedLines(f.te, "g", 8) == std::vector<std::size_t>{5});
+    CHECK(f.te.gutterMarker("g", 5)->tooltip == "first");
+}

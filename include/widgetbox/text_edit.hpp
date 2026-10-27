@@ -371,8 +371,9 @@ private:
 // when monochrome), else its text in that foreground, else a filled circle 0.6 of the smaller of
 // the column's width and the line height across, in that foreground. A marker's non-empty tooltip
 // answers tooltipAt over its cell. Mapping (before the document's changed is emitted): markers on
-// a change's removed lines are dropped, except that the change's first line keeps its own (a join
-// keeps the first line's); inserted lines have none; later markers move with their lines. Line
+// a change's removed lines are dropped, except that the change's first line keeps its own, or,
+// when it has none in that column, takes the change's last line's (whose text joins it: a join
+// keeps the first line's marker, else the second's); inserted lines have none; later markers move with their lines. Line
 // breaks inserted at a line's start (Enter at column 0, nothing removed) move that line's marker
 // down with its text, as an IDE's breakpoint; a split elsewhere leaves it on the first line. A change keeping the line count
 // visits only its own lines' markers; one adding or removing lines also every later marker

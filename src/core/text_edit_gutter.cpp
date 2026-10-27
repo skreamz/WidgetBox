@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "text_edit_detail.hpp"
 #include "widget_text.hpp"
@@ -152,14 +153,26 @@ void TextEdit::Impl::mapMarkers(const TextChange& c) {
         std::vector<GutterEntry>& v = g.markers;
         if (v.empty()) continue;
         // The change's first line keeps its marker (unless split at its start); those of its other
-        // (removed) lines go.
-        const auto lo = std::partition_point(v.begin(), v.end(), [first, splitAtStart](const GutterEntry& e) {
-            return splitAtStart ? e.line < first : e.line <= first;
-        });
-        auto hi = lo;
+        // (removed) lines go, except that the last line's (whose tail joins the first line) takes
+        // the first line's place when it has none (Enter then Backspace at a line's start).
+        const auto lo = static_cast<std::size_t>(
+            std::partition_point(v.begin(), v.end(), [first, splitAtStart](const GutterEntry& e) {
+                return splitAtStart ? e.line < first : e.line <= first;
+            }) -
+            v.begin());
+        std::size_t hi = lo;
         // (A split at a line's start removes nothing: its own marker moves below.)
-        for (; !splitAtStart && hi != v.end() && hi->line <= last; ++hi) ++stats.markersMapped;
-        const auto at = v.erase(lo, hi);
+        for (; !splitAtStart && hi < v.size() && v[hi].line <= last; ++hi) ++stats.markersMapped;
+        std::size_t from = lo;
+        const bool firstMarked = lo > 0 && v[lo - 1].line == first;
+        if (!splitAtStart && !firstMarked && last > first && hi > lo && v[hi - 1].line == last) {
+            v[hi - 1].line = first;
+            // It becomes the range's first (never swapped with itself); the rest are erased.
+            if (hi - 1 != lo) std::swap(v[lo], v[hi - 1]);
+            from = lo + 1;
+        }
+        v.erase(v.begin() + static_cast<std::ptrdiff_t>(from), v.begin() + static_cast<std::ptrdiff_t>(hi));
+        const auto at = v.begin() + static_cast<std::ptrdiff_t>(from);
         // Later markers move with their lines (only when the line count changed).
         if (delta == 0) continue;
         for (auto it = at; it != v.end(); ++it) {
