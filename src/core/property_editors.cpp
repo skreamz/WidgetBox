@@ -25,6 +25,7 @@
 #include "widgetbox/file_dialog.hpp"
 #include "widgetbox/file_system.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/path.hpp"
 #include "widgetbox/popup.hpp"
@@ -50,6 +51,15 @@ public:
     }
     // The context's liveness token (false once it is destroyed).
     static std::shared_ptr<bool> token(const PropertyEditorContext& ctx) { return ctx.alive_; }
+    // Appends a separator and the row menu's items for ctx's row to `m` ("Copy Value", "Paste
+    // Value", "Reset to Default", the array items); `before` runs first in each item's action.
+    static void fillRowMenu(PropertyEditorContext& ctx, Menu& m, const std::function<void()>& before) {
+        PropertyGrid& g = ctx.grid();
+        PropertyRow* r = g.rowFor(ctx.path());
+        if (!r || &r->context() != &ctx) return;
+        m.addSeparator();
+        g.fillRowItems(m, *r, true, before);
+    }
 };
 
 namespace {
@@ -139,6 +149,14 @@ public:
             if (*alive) flushOwed();
         });
         addPlugin(std::make_shared<CommitKey>());
+        // The row's items follow the editing items, so the row menu is reachable from the text
+        // and from the Menu key; each one first commits the typed text (as a blur would).
+        contextMenuOpening.connect([this, ctxAlive = PropertyEditorAccess::token(ctx)](Menu& m, TextPosition) {
+            if (!*ctxAlive) return;
+            PropertyEditorAccess::fillRowMenu(ctx_, m, [this, alive = alive_] {
+                if (*alive) commit();
+            });
+        });
     }
     ~PropertyTextEditor() override { *alive_ = false; }
 
@@ -155,7 +173,7 @@ public:
     }
 
     // Whether the user is typing: text that differs from the value shown, with focus inside this
-    // editor (its find bar too) or owed by a blur.
+    // editor (its find bar too) or owed by a blur (also while a popup anchored here holds focus).
     bool typing() const { return (focusInside_ || commitOwed_) && text() != shown_; }
 
     bool handleEvent(const Event& e) override {
@@ -178,9 +196,15 @@ protected:
     void focusWithinChanged(bool inside) override {
         TextEdit::focusWithinChanged(inside);
         focusInside_ = inside;
-        if (inside || text() == shown_) return;
+        if (inside) {  // back (from a popup anchored here): the gesture goes on
+            commitOwed_ = false;
+            held_.disconnect();
+            return;
+        }
+        if (text() == shown_) return;
         // Focus left the editor (and its find bar), maybe by a removal or a hide: commit from
-        // afterLayout(). Moving into the find bar is no blur.
+        // afterLayout(), unless it went to a popup anchored here (see flushOwed). Moving into the
+        // find bar is no blur.
         commitOwed_ = true;
         requestAfterLayout();
     }
@@ -198,15 +222,47 @@ private:
     };
 
     void flushOwed() {
-        if (commitOwed_) commit();
+        if (!commitOwed_) return;
+        // Focus in a popup anchored at this editor (its context menu, a popup opened through
+        // openPopupAt) is still the same gesture: the commit stays owed until the popup closes.
+        // Focus returning here clears it (focusWithinChanged); otherwise it runs then.
+        if (Popup* p = holdingPopup()) {
+            held_ = p->closed.connect([this] { requestAfterLayout(); });
+            return;
+        }
+        commit();
+    }
+
+    // The popup nearest this editor on the way from the window's focused widget to this editor
+    // through parents and popup anchors (null: focus is not in a popup anchored here).
+    Popup* holdingPopup() const {
+        Window* w = window();
+        if (!w) return nullptr;
+        Popup* nearest = nullptr;
+        for (Widget* x = w->focusedWidget(); x;) {
+            if (x == this) return nearest;
+            if (auto* p = dynamic_cast<Popup*>(x); p && p->isOpen()) {
+                nearest = p;
+                x = p->anchor();
+            } else {
+                x = x->parent();
+            }
+        }
+        return nullptr;
     }
 
     void commit() {
         commitOwed_ = false;
+        held_.disconnect();
         if (text() == shown_ || !visible() || !enabled() || readOnly()) return;
         std::string t = text();
         shown_ = t;
-        ctx_.apply(PropertyValue(std::move(t)));  // the refresh after it shows the value set
+        // The refresh after the edit finds this value shown and keeps the caret, the selections
+        // and the undo history (a setter that changes the value shows its value instead).
+        shownValue_ = t;
+        shownMixed_ = false;
+        setPlaceholder("");  // every object gets the text: no longer mixed
+        ctx_.apply(PropertyValue(std::move(t)));
     }
 
     PropertyEditorContext& ctx_;
@@ -215,6 +271,7 @@ private:
     bool shownMixed_ = false;
     bool commitOwed_ = false;
     bool focusInside_ = false;
+    ScopedConnection held_;  // the closed of the popup holding focus while the commit is owed
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
