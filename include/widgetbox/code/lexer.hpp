@@ -21,8 +21,21 @@ namespace wb::code {
 
 // A lexer's state between lines. 0 is the start state (the first line, and any line outside
 // every multi-line construct); a lexer packs its own kind, depth and level bits, and the high 32
-// bits may hold a LexContext id.
+// bits may hold a LexContext id (below 2^31: bit 63 is kLexStateLossy).
 using LexState = std::uint64_t;
+
+// The bit a lexer sets in a state that cannot carry everything that affects later lines: most
+// often a string LexContext::intern refused (it returns 0 for a string over kMaxInterned bytes,
+// so two different over-long raw-string delimiters or frame stacks would otherwise pack the same
+// state). A lexer entered in a lossy state must still lex sensibly (say, as an unterminated
+// plain string), and it must never pack id 0 as if it were exact.
+inline constexpr LexState kLexStateLossy = LexState{1} << 63;
+
+// Whether a line entered in `a` is known to lex exactly as one entered in `b`: the states are
+// equal and not lossy. A lossy state matches no state, not even itself, so a highlighter that
+// re-lexes until a line's entering state matches the one it was lexed with never stops at one.
+// Compare states with this, not ==.
+constexpr bool lexStatesMatch(LexState a, LexState b) { return a == b && (a & kLexStateLossy) == 0; }
 
 // Strings a lexer needs to carry across lines but cannot pack into a LexState (a C++ raw-string
 // delimiter, a stack of open string frames), interned to 32-bit ids. Ids start at 1 and stay
@@ -41,7 +54,7 @@ public:
     LexContext& operator=(const LexContext&) = delete;
 
     // The id of `s` (from 1), interning it if it is new; 0 (nothing stored) when `s` is longer
-    // than kMaxInterned bytes.
+    // than kMaxInterned bytes, in which case the lexer's state is lossy (kLexStateLossy).
     std::uint32_t intern(std::string_view s);
     // The text of an id intern() returned; empty for 0 and for ids this context never returned.
     // The view stays valid for the context's life.

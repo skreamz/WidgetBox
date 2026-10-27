@@ -467,10 +467,10 @@ void addRules(Theme& t) {
     // syntax-* tokens in the theme files), and the embedded JetBrains Mono for code TextEdits
     // (tag "code") and code-only hover cards.
     struct Syntax { const char* cls; std::uint32_t dark, light; };
-    for (const Syntax& s : {Syntax{"keyword", 0x569CD6FF, 0x0000FFFF}, Syntax{"type", 0x4EC9B0FF, 0x267F99FF},
+    for (const Syntax& s : {Syntax{"keyword", 0x569CD6FF, 0x0000FFFF}, Syntax{"type", 0x4EC9B0FF, 0x247A93FF},
                             Syntax{"builtin", 0xDCDCAAFF, 0x795E26FF}, Syntax{"constant", 0x569CD6FF, 0x0000FFFF},
-                            Syntax{"function", 0xDCDCAAFF, 0x795E26FF}, Syntax{"number", 0xB5CEA8FF, 0x098658FF},
-                            Syntax{"string", 0xCE9178FF, 0xA31515FF}, Syntax{"escape", 0xD7BA7DFF, 0xEE0000FF},
+                            Syntax{"function", 0xDCDCAAFF, 0x795E26FF}, Syntax{"number", 0xB5CEA8FF, 0x098155FF},
+                            Syntax{"string", 0xCE9178FF, 0xA31515FF}, Syntax{"escape", 0xD7BA7DFF, 0xE40000FF},
                             Syntax{"comment", 0x6A9955FF, 0x008000FF},
                             Syntax{"preprocessor", 0xC586C0FF, 0xAF00DBFF},
                             Syntax{"decorator", 0xDCDCAAFF, 0x795E26FF}})

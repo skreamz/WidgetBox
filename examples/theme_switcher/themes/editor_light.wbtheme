@@ -37,13 +37,13 @@
   press-amount: 12%;
   // Code syntax colours (TextSpan.<class> in widgets.wbtheme).
   syntax-keyword: #0000FF;
-  syntax-type: #267F99;
+  syntax-type: #247A93;
   syntax-builtin: #795E26;
   syntax-constant: #0000FF;
   syntax-function: #795E26;
-  syntax-number: #098658;
+  syntax-number: #098155;
   syntax-string: #A31515;
-  syntax-escape: #EE0000;
+  syntax-escape: #E40000;
   syntax-comment: #008000;
   syntax-preprocessor: #AF00DB;
   syntax-decorator: #795E26;
