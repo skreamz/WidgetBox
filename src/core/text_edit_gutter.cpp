@@ -17,7 +17,19 @@ namespace {
 
 constexpr std::string_view kLineNumbersId = "line-numbers", kFoldingId = "folding";
 // styleParts() indices.
-constexpr std::size_t kGutterPart = 6, kLineNumberPart = 7, kLineNumberCurrentPart = 8;
+constexpr std::size_t kGutterPart = 6, kLineNumberPart = 7, kLineNumberCurrentPart = 8, kFoldMarkerPart = 9;
+
+// A chevron centred in `r`: pointing right while folded, down otherwise.
+void paintChevron(Painter& p, Rect r, bool right, Color c) {
+    const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
+    if (right) {
+        const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
+        p.strokePolyline(pts, 1.5f, c);
+    } else {
+        const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
+        p.strokePolyline(pts, 1.5f, c);
+    }
+}
 
 // Whether a marker entry is on a line before `line` (for partition_point).
 template <class E>
@@ -60,6 +72,7 @@ float TextEdit::Impl::lineNumbersWidth() const {
 float TextEdit::Impl::gutterWidth() const {
     float w = lineNumbersWidth();
     for (const Gutter& g : gutters) w += g.width;
+    if (foldMarkers && !folds.empty()) w += foldColumnWidth();
     return w;
 }
 
@@ -71,8 +84,9 @@ std::vector<TextEdit::Impl::GutterColumn> TextEdit::Impl::gutterColumns() const 
         GutterColumn col;
     };
     std::vector<Item> items;
-    items.reserve(gutters.size() + 1);
+    items.reserve(gutters.size() + 2);
     if (lineNumbers) items.push_back({0, {GutterColumn::kLineNumbers, 0, lineNumbersWidth()}});
+    if (foldMarkers && !folds.empty()) items.push_back({100, {GutterColumn::kFolding, 0, foldColumnWidth()}});
     for (std::size_t i = 0; i < gutters.size(); ++i) items.push_back({gutters[i].order, {i, 0, gutters[i].width}});
     std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.order < b.order; });
     std::vector<GutterColumn> out;
@@ -93,7 +107,9 @@ Rect TextEdit::Impl::gutterBox() const {
 }
 
 std::string TextEdit::Impl::columnId(const GutterColumn& c) const {
-    return c.gutter == GutterColumn::kLineNumbers ? std::string(kLineNumbersId) : gutters[c.gutter].id;
+    if (c.gutter == GutterColumn::kLineNumbers) return std::string(kLineNumbersId);
+    if (c.gutter == GutterColumn::kFolding) return std::string(kFoldingId);
+    return gutters[c.gutter].id;
 }
 
 std::optional<TextEdit::Impl::GutterHit> TextEdit::Impl::gutterAt(Vec2 w) const {
@@ -206,6 +222,8 @@ void TextEdit::Impl::pressGutter(const GutterHit& hit, const PointerEvent& p) {
         dragId = p.pointerId;
         dragPos = p.pos;
     }
+    // A primary press on a fold arrow toggles its region.
+    if (col.gutter == GutterColumn::kFolding && p.button == 0 && self.toggleFold(hit.line)) foldsInput = true;
     gutterPress = GutterPress{columnId(col), hit.line, p};
 }
 
@@ -214,7 +232,7 @@ std::optional<TooltipSpot> TextEdit::Impl::gutterTooltipAt(Vec2 w) const {
     const std::optional<GutterHit> hit = gutterAt(w);
     if (!hit || !hit->cell.contains(w)) return std::nullopt;
     const GutterColumn col = gutterColumns()[hit->column];
-    if (col.gutter == GutterColumn::kLineNumbers) return std::nullopt;
+    if (col.gutter == GutterColumn::kLineNumbers || col.gutter == GutterColumn::kFolding) return std::nullopt;
     const std::vector<GutterEntry>& v = gutters[col.gutter].markers;
     const auto it = std::partition_point(v.begin(), v.end(), [&](const GutterEntry& e) { return lineBefore(e, hit->line); });
     if (it == v.end() || it->line != hit->line || it->marker.tooltip.empty()) return std::nullopt;
@@ -266,6 +284,15 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
                 const auto run = cache.shape(fonts, num, keyFamily, keySize, keyScale, {});
                 p.glyphRun(*run, {right - run->size.w, *y}, c);
             }
+            continue;
+        }
+        if (col.gutter == GutterColumn::kFolding) {
+            // An arrow on each region's start line: down while unfolded, right while folded.
+            const Color c = self.partStyle(kFoldMarkerPart).foreground;
+            if (c.a == 0) continue;
+            for (std::size_t i = foldsFrom(firstLine); i < folds.size() && folds[i].startLine <= lastLine; ++i)
+                if (const std::optional<float> y = lineTop(folds[i].startLine))
+                    paintChevron(p, {x, *y, col.width, lh}, folded[i] != 0, c);
             continue;
         }
         if (!(col.width > 0)) continue;

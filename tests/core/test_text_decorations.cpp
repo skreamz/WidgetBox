@@ -233,7 +233,7 @@ TEST_CASE("an empty range draws over its cluster") {
     CHECK(marks[0].y == doctest::Approx(rowTop(1)));
 }
 
-TEST_CASE("a decoration across lines draws on every row it covers, wrapped rows included") {
+TEST_CASE("a decoration across lines draws on every row it covers, folded or wrapped rows included") {
     SUBCASE("lines") {
         Fixture f("abc\ndefgh\nij");
         const auto layer = f.te.decorationLayer("lsp");
@@ -252,6 +252,36 @@ TEST_CASE("a decoration across lines draws on every row it covers, wrapped rows 
         CHECK(marks[2].x == doctest::Approx(colX(0)));
         CHECK(marks[2].w == doctest::Approx(kCell));
         CHECK(marks[2].y == doctest::Approx(rowTop(2)));
+    }
+    SUBCASE("folded rows") {
+        // Lines 1 and 2 folded into line 0: a decoration on them draws nothing, and one across the
+        // fold draws on line 0 (with its line-break cell) and on line 3, now row 1.
+        Fixture f("abc\n  d\n  e\nfg");
+        f.te.setFoldRegions({{0, 2}});
+        f.te.fold(0);
+        const auto layer = f.te.decorationLayer("lsp");
+        f.te.setDecorations(layer, {deco({1, 2}, {2, 3}, "mark", DecorationKind::Highlight),
+                                    deco({0, 1}, {3, 1}, "under", DecorationKind::Underline)});
+        f.ctx.update(0);
+        const wb::DrawList& dl = f.paint();
+        CHECK(solidFills(dl, kGreen).empty());
+        auto unders = solidFills(dl, kBlue);
+        std::sort(unders.begin(), unders.end(), [](const wb::Rect& a, const wb::Rect& b) { return a.y < b.y; });
+        REQUIRE(unders.size() == 2);
+        const float left = colX(0) + f.te.gutterWidth();
+        CHECK(unders[0].x == doctest::Approx(left + kCell));
+        CHECK(unders[0].w == doctest::Approx(3 * kCell));
+        CHECK(unders[0].y > rowTop(0));
+        CHECK(unders[0].y < rowTop(1));
+        CHECK(unders[1].x == doctest::Approx(left));
+        CHECK(unders[1].w == doctest::Approx(kCell));
+        CHECK(unders[1].y > rowTop(1));
+        CHECK(unders[1].y < rowTop(2));
+        // Unfolded, the hidden lines' rows draw both again.
+        f.te.unfold(0);
+        f.ctx.update(0);
+        CHECK(solidFills(f.paint(), kGreen).size() == 2);
+        CHECK(solidFills(f.paint(), kBlue).size() == 4);
     }
     SUBCASE("wrapped rows") {
         // 584 / 8.4: 69 cells a row; 20 words of 5 cells wrap onto a second row.

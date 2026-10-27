@@ -174,6 +174,7 @@ void TextEdit::Impl::resetView() {
     if (anyDecorations() || anyMarkers()) self.tooltipSpotsChanged();
     clearAllDecorations();
     clearAllMarkers();
+    clearAllFolds();  // (the row map above shows every line)
     visibleForce = true;  // visibleLinesChanged after the next layout, even when equal
     self.invalidateLayout();
     self.invalidatePaint();
@@ -224,6 +225,7 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
         mapMarkers(c);
         self.tooltipSpotsChanged();  // a marker tooltip shown may have moved away
     }
+    mapFolds(c);  // after adjustLayouts: the hidden lines' rows are in their new places
     findAdjust(c);
     self.invalidateLayout();
     self.invalidatePaint();
@@ -589,6 +591,8 @@ void TextEdit::Impl::normalize() {
         primary = outPrimary;
     }
     mergeSorted();
+    // No selection end stays in hidden lines: the regions hiding it unfold.
+    unfoldAtSelections();
 }
 
 void TextEdit::Impl::mergeSorted(std::size_t from, std::size_t to) {
@@ -1132,7 +1136,13 @@ void TextEdit::Impl::vertical(long long by, bool extend) {
                 target = static_cast<long long>(rows.firstRow(c.line) + rowIn(L, c.column, trail)) + by;
             }
             if (target < 0) return TextPosition{};
-            if (static_cast<std::size_t>(target) >= rows.totalRows()) return doc->endPosition();
+            if (static_cast<std::size_t>(target) >= rows.totalRows()) {
+                // Past the last row: the document's end, or the last shown line's when hidden.
+                const TextPosition end = doc->endPosition();
+                if (!lineHidden(end.line)) return end;
+                const std::size_t line = rows.lineAtRow(rows.totalRows() - 1).first;
+                return TextPosition{line, doc->lineLength(line)};
+            }
             const std::size_t line = rows.lineAtRow(static_cast<std::size_t>(target)).first;
             const detail::LineLayout& L = measured(line);
             const std::size_t first = rows.firstRow(line);
@@ -1564,6 +1574,7 @@ bool TextEdit::handleEvent(const Event& e) {
     else if (std::holds_alternative<ScrollEvent>(e)) consumed = ScrollArea::handleEvent(e);
     // Gamepad input is not consumed.
     const bool wasEdited = std::exchange(d.editedPending, false);
+    const bool foldsInput = std::exchange(d.foldsInput, false);
     std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
     const std::weak_ptr<int> token = d.alive;
     // A gutter press, last (its handler may remove this editor); also when a handler before it
@@ -1577,6 +1588,7 @@ bool TextEdit::handleEvent(const Event& e) {
             selectionChanged.emit();
         }
         if (wasEdited) edited.emit();
+        if (foldsInput && !token.expired()) foldsChanged.emit();
     } catch (...) {
         emitPress();
         throw;
@@ -1615,9 +1627,9 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         moveCarets(
             [&](std::size_t i) {
                 const TextSelection& s = sels[i];
-                if (primaryMod) return wordLeft(s.caret);
+                if (primaryMod) return outOfFold(wordLeft(s.caret), false);
                 if (!s.empty() && !shift) return s.range().start;
-                return stepLeft(s.caret);
+                return outOfFold(stepLeft(s.caret), false);
             },
             shift);
         return true;
@@ -1625,9 +1637,9 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         moveCarets(
             [&](std::size_t i) {
                 const TextSelection& s = sels[i];
-                if (primaryMod) return wordRight(s.caret);
+                if (primaryMod) return outOfFold(wordRight(s.caret), true);
                 if (!s.empty() && !shift) return s.range().end;
-                return stepRight(s.caret);
+                return outOfFold(stepRight(s.caret), true);
             },
             shift);
         return true;
@@ -1700,6 +1712,12 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         if (!primaryMod) return false;
         self.openFind(!readOnly);
         return true;
+    case Key::LeftBracket:
+    case Key::RightBracket:
+        // Primary+Shift+[ folds the innermost region at the caret, Primary+Shift+] unfolds it.
+        if (!primaryMod || !shift) return false;
+        foldAtCaret(k.key == Key::LeftBracket);
+        return true;
     case Key::F3:
         if (anyMod || find.pattern.empty()) return false;
         findStep(!shift);
@@ -1735,6 +1753,14 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             syncKey();
             if (const std::optional<GutterHit> hit = gutterAt(p.pos)) pressGutter(*hit, p);
             return true;
+        }
+        // A press on the box after a folded line unfolds it (the caret stays).
+        if (!touch && p.button == 0 && !self.ScrollArea::claimsPointerAt(p.pos, p.type)) {
+            if (const std::optional<std::size_t> line = foldBoxAt(p.pos)) {
+                self.unfold(*line);
+                foldsInput = true;
+                return true;
+            }
         }
         // A press in the text drops the composition first (not one on the scrollbars).
         if (touch || (p.button == 0 && !self.ScrollArea::claimsPointerAt(p.pos, p.type))) abandonComposition();
@@ -1838,8 +1864,15 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             if (!tapPanned && self.holdsCapture(p) && self.visibleBounds().contains(p.pos)) {
                 // A tap in the gutter reaches the host without moving the caret.
                 if (gutterBox().contains(p.pos)) {
-                    if (const std::optional<GutterHit> hit = gutterAt(p.pos))
-                        gutterPress = GutterPress{columnId(gutterColumns()[hit->column]), hit->line, p};
+                    if (const std::optional<GutterHit> hit = gutterAt(p.pos)) {
+                        const GutterColumn colAt = gutterColumns()[hit->column];
+                        // A tap on a fold arrow toggles it.
+                        if (colAt.gutter == GutterColumn::kFolding && self.toggleFold(hit->line)) foldsInput = true;
+                        gutterPress = GutterPress{columnId(colAt), hit->line, p};
+                    }
+                } else if (const std::optional<std::size_t> line = foldBoxAt(p.pos)) {
+                    self.unfold(*line);
+                    foldsInput = true;
                 } else {
                     const TextPosition at = positionAt(p.pos);
                     setAll({{at, at}}, 0);

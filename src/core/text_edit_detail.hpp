@@ -666,10 +666,11 @@ struct TextEdit::Impl {
     };
     std::vector<Gutter> gutters;  // in the order added
     bool lineNumbers = false;
-    // One column of the gutter as laid out: a marker column (`gutter` its index in gutters) or the
-    // line numbers (gutter npos), x from the gutter's left.
+    // One column of the gutter as laid out: a marker column (`gutter` its index in gutters), the
+    // line numbers (kLineNumbers) or the folding column (kFolding), x from the gutter's left.
     struct GutterColumn {
         static constexpr std::size_t kLineNumbers = static_cast<std::size_t>(-1);
+        static constexpr std::size_t kFolding = static_cast<std::size_t>(-2);
         std::size_t gutter = kLineNumbers;
         float x = 0, width = 0;
     };
@@ -723,6 +724,63 @@ struct TextEdit::Impl {
     // Paints the gutter's rows [first, last) (backgrounds, line numbers, markers).
     void paintGutter(Painter& p, std::size_t first, std::size_t last);
     std::optional<TooltipSpot> gutterTooltipAt(Vec2 windowPoint) const;
+
+    // ---- folding (text_edit_folding.cpp) ----
+    static constexpr std::size_t kNoFold = static_cast<std::size_t>(-1);
+    // The regions sorted by start line (one per start line, nested or disjoint), each one's folded
+    // flag, and its parent: the innermost region holding it (kNoFold at the top level). Every
+    // region holding a line L with a start before L is the region starting last before L or one
+    // of its ancestors, so the regions holding a line are found by walking parents.
+    std::vector<FoldRegion> folds;
+    std::vector<std::uint8_t> folded;
+    std::vector<std::size_t> foldParent;
+    bool foldMarkers = true;
+    // Input folded or unfolded a region (foldsChanged at the end of the event).
+    bool foldsInput = false;
+    // A selection or an edit unfolded one (foldsChanged from the next afterLayout).
+    bool foldsPending = false;
+    // A run of lines [first, last] (inclusive).
+    using LineSpan = std::pair<std::size_t, std::size_t>;
+    // The index of the region starting on `line` (kNoFold when none does).
+    std::size_t foldIndex(std::size_t line) const;
+    // The index of the first region starting on `line` or later.
+    std::size_t foldsFrom(std::size_t line) const;
+    // Sorts the regions (start ascending, the outermost first on one start) and drops the
+    // invalid ones (see TextEdit "Folding"), carrying their folded flags; the hidden lines of
+    // dropped folded regions go to `dirty` (when set). Rebuilds the parents.
+    void normalizeFolds(std::vector<LineSpan>* dirty);
+    void rebuildFoldParents();
+    // The lines the folded regions hide, as sorted disjoint spans.
+    std::vector<LineSpan> hiddenSpans() const;
+    // Gives each line of the spans (they may overlap or be out of order) the rows the folded
+    // regions now say: 0 when hidden, else its estimate (wrapping) or 1.
+    void syncHidden(std::span<const LineSpan> dirty);
+    bool lineHidden(std::size_t line) const { return line < rows.lineCount() && rows.rows(line) == 0; }
+    // The outermost folded region hiding a line (kNoFold when it is shown).
+    std::size_t outermostHiding(std::size_t line) const;
+    // Unfolds every folded region hiding a line, adding their lines to dirty.
+    void unfoldHiding(std::size_t line, std::vector<LineSpan>& dirty);
+    // Unfolds the regions hiding a selection's end (normalize; then foldsChanged is owed).
+    void unfoldAtSelections();
+    // Moves the selection ends hidden lines hold to the end of the outermost folded region's
+    // start line (after folding).
+    void evictSelections();
+    // A position a caret move landed on, moved out of hidden lines: forward to the next shown
+    // line's start, else back to the folded start line's end.
+    TextPosition outOfFold(TextPosition p, bool forward) const;
+    // Primary+Shift+[ and ]: folds (unfolds) the innermost region holding the primary caret's line.
+    void foldAtCaret(bool on);
+    // Moves the regions through one document change (see TextEdit "Folding").
+    void mapFolds(const TextChange& c);
+    // Drops every region (the document's reset, setDocument).
+    void clearAllFolds();
+    float foldColumnWidth() const;
+    // The box after a folded start line's text (window units; needs the line laid out).
+    Rect foldBox(std::size_t line);
+    // The folded start line whose box is under a window point.
+    std::optional<std::size_t> foldBoxAt(Vec2 windowPoint);
+    // Paints the boxes of the folded start lines with a row in [first, last).
+    void paintFoldBoxes(Painter& p, std::size_t first, std::size_t last);
 
     // ---- find and replace (text_find_bar.cpp) ----
     struct Find {

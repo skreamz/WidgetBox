@@ -58,13 +58,15 @@ enum class WrapMode { Off, Viewport };
 // adds or removes lines), and decorationsPainted each decoration whose rects were made for a
 // row in view (decorations wholly outside the row's columns in view are skipped uncounted).
 // markersMapped counts each gutter marker a document change visits (see "Gutters": those on the
-// change's lines, plus every later one when the change adds or removes lines).
+// change's lines, plus every later one when the change adds or removes lines), and foldsMapped
+// each folding region (see "Folding": the regions holding the change's first line and those
+// starting on its lines, plus every later one when the change adds or removes lines).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
                   searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
                   lineEntriesMoved = 0, spansMapped = 0, decorationsMapped = 0,
-                  decorationsPainted = 0, markersMapped = 0;
+                  decorationsPainted = 0, markersMapped = 0, foldsMapped = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -380,12 +382,43 @@ private:
 // (O(markers after it)). The document's reset (setText) and setDocument drop every marker; the
 // columns and setLineNumbers are kept. Pointer: a mouse or pen press (any button) in a column on
 // a row, or a touch tap there (on lift, without moving the caret), emits gutterPressed with the
-// column's id ("line-numbers" for the line numbers) and the row's line, after selectionChanged
-// (also when a selectionChanged or edited handler throws: then before the exception); a
+// column's id ("line-numbers" for the line numbers, "folding" for the folding column) and the
+// row's line, after selectionChanged and foldsChanged (also when a selectionChanged or edited
+// handler throws: then before the exception); a
 // primary-button press on the line numbers first selects that line with its line break (Shift
 // extends from the primary selection's anchor by whole lines, and a drag extends by lines, as
 // after a triple click). Presses in the other columns leave the selections alone; a press below
 // the last row does nothing. The cursor over the gutter is Arrow.
+//
+// Folding: setFoldRegions sets the regions (FoldRegion: the start line stays shown, lines
+// startLine + 1 through endLine hide while folded), sorted by start line; a region with
+// endLine <= startLine or endLine past the last line, a second region on a start line (the
+// outermost is kept) and a region crossing an earlier kept one (starting inside it and ending
+// after it) are dropped; regions nest or are disjoint. A new region starting on the line of a
+// folded one stays folded. Hidden lines have no rows: painting, Up/Down, PageUp/PageDown, clicks
+// and every row geometry skip them, and Left/Right (by characters or words) step over them from
+// the start line's end to the next shown line. Down on the last shown row goes to that row's end
+// when the document's last lines are hidden. A selection placed or extended with an end in a
+// hidden line (by code, the find bar, undo, Primary+D, a drag) unfolds every region hiding it;
+// folding moves selection ends it hides to the end of the outermost folded region's start line.
+// A folded start line's last row is followed, one space advance after its text, by a box (the
+// "fold" part's background, radius and horizontal padding) showing U+2026 in the part's
+// foreground; a press on it unfolds that region. The folding column (one line height wide) shows,
+// while there are regions and setFoldMarkers(true) (the default), an arrow on each region's start
+// line in the "fold-marker" part's foreground, pointing down while unfolded and right while
+// folded; a primary-button press (or a touch tap) toggles that region (gutterPressed reports
+// "folding"). Primary+Shift+[ folds the innermost region holding the primary caret's line and
+// Primary+Shift+] unfolds it. Copying a selection across a folded region copies the hidden text.
+// Mapping (before the document's changed is emitted): regions move with inserted and removed
+// lines (lines inserted at a start line's column 0 move the region down); a region whose start
+// line is removed (joined to the line before it) is dropped; one whose hidden lines or whose start
+// line's line break a change touches (a line break inserted in the start line included) unfolds;
+// one left with endLine <= startLine is dropped. A change keeping the line count visits only the
+// regions holding its first line and those starting on its lines; one adding or removing lines
+// also every later region (O(regions after it)). The document's reset (setText) and setDocument
+// drop every region. foldsChanged is emitted after input that folded or unfolded a region (the
+// arrows, the box, the keys), and from afterLayout() when a selection or an edit unfolded one;
+// never for fold calls by code.
 //
 // Lazy producers: visibleLines() is the half-open range of lines with a laid-out row in view, and
 // visibleLinesChanged reports it from afterLayout() whenever it changes (and once after the
@@ -563,6 +596,29 @@ public:
     // The gutter's width in layout units (0 without columns).
     float gutterWidth() const;
 
+    // ---- folding (see "Folding" above) ----
+    // Replaces the regions (normalised, see "Folding"); regions starting on a folded region's
+    // start line stay folded, selection ends the new folds hide move out. Emits nothing.
+    TextEdit& setFoldRegions(std::vector<FoldRegion> regions);
+    // The regions as stored and mapped, sorted by start line. Valid until the regions or the
+    // document change.
+    std::span<const FoldRegion> foldRegions() const;
+    // Fold or unfold the region starting on startLine; return whether its state changed (false
+    // when no region starts there). Emit nothing.
+    bool fold(std::size_t startLine);
+    bool unfold(std::size_t startLine);
+    // Flips the region starting on startLine; returns whether one starts there. Emits nothing.
+    bool toggleFold(std::size_t startLine);
+    TextEdit& foldAll();
+    TextEdit& unfoldAll();
+    // Whether a region starting on startLine is folded.
+    bool isFolded(std::size_t startLine) const;
+    // Whether a folded region hides the line.
+    bool isLineHidden(std::size_t line) const;
+    // Shows or hides the folding column's arrows (default true). Emits nothing.
+    TextEdit& setFoldMarkers(bool on);
+    bool foldMarkers() const;
+
     // ---- decorations (see "Decorations" above) ----
     // Creates the layer `name`, or finds it and sets its priority. Higher priorities paint later
     // (over lower ones) and come first in decorationsAt (ties: the later-created layer). Ids are
@@ -613,6 +669,11 @@ public:
         visibleLinesChanged.connect(std::move(fn));
         return *this;
     }
+    // Connects fn to foldsChanged.
+    TextEdit& onFoldsChanged(std::function<void()> fn) {
+        foldsChanged.connect(std::move(fn));
+        return *this;
+    }
     // Connects fn to gutterPressed.
     TextEdit& onGutterPressed(std::function<void(std::string_view, std::size_t, const PointerEvent&)> fn) {
         gutterPressed.connect(std::move(fn));
@@ -645,6 +706,9 @@ public:
     // ("line-numbers" for the line numbers), the line and the press (or, for a touch tap, the
     // lift).
     Signal<std::string_view, std::size_t, const PointerEvent&> gutterPressed;
+    // After input folded or unfolded a region, or from afterLayout() when a selection or an edit
+    // unfolded one (see "Folding").
+    Signal<> foldsChanged;
 
 protected:
     // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current", "gutter",

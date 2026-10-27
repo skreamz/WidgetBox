@@ -1581,6 +1581,8 @@ void TextEdit::Impl::paint(Painter& p) {
                 paintDecorations(p, decos, kind, line, L, r32, rowY(row), cols, decoRects);
         }
     }
+    // The boxes after folded lines.
+    paintFoldBoxes(p, first, last);
     // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.
     if (focused && caretOn && fg.a > 0 && s > 0) {
         for (std::size_t i = selLo; i < selHi; ++i) {
@@ -1661,6 +1663,7 @@ void TextEdit::afterLayout() {
     const bool grew = std::exchange(d.widthGrew, false);
     const bool pending = std::exchange(d.rowsPending, false);
     const bool stale = std::exchange(d.measureStale, false);
+    const bool foldsOwed = std::exchange(d.foldsPending, false);
     if (grew || pending || stale) invalidateLayout();
     // The visible lines are reported after ScrollArea's scrolled, unless its handler removed
     // this editor.
@@ -1670,6 +1673,8 @@ void TextEdit::afterLayout() {
     const std::weak_ptr<int> token = d.alive;
     ScrollArea::afterLayout();
     if (report && !token.expired()) visibleLinesChanged.emit(vis.first, vis.second);
+    // A selection or an edit unfolded a region.
+    if (foldsOwed && !token.expired()) foldsChanged.emit();
 }
 
 void TextEdit::paintContent(Painter& p) { impl_->paint(p); }

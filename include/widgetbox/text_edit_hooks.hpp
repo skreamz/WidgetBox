@@ -1,10 +1,12 @@
 #pragma once
-// The data hosts push into a TextEdit through its extension hooks (styled ranges, decorations and
-// gutter markers so far).
+// The data hosts push into a TextEdit through its extension hooks (styled ranges, decorations,
+// gutter markers and folding regions so far).
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "widgetbox/color.hpp"
 #include "widgetbox/command.hpp"
@@ -62,5 +64,19 @@ struct GutterMarker {
     std::string tooltip;
     friend bool operator==(const GutterMarker&, const GutterMarker&) = default;
 };
+
+// A folding region (TextEdit::setFoldRegions): the start line stays shown, and the lines
+// startLine + 1 through endLine hide while it is folded.
+struct FoldRegion {
+    std::size_t startLine = 0, endLine = 0;
+    friend bool operator==(const FoldRegion&, const FoldRegion&) = default;
+};
+
+// Folding regions by indentation, sorted by start line: a non-blank line followed by lines indented
+// deeper starts a region ending at the last of those deeper lines. Blank lines (empty, or only
+// spaces and tabs) between them belong to the region; blank lines after its last deeper line do
+// not. Indentation counts a space as 1 column and a tab as tabWidth columns (at least 1). Reads
+// only each line's leading blanks: O(lines) plus the indentation bytes.
+std::vector<FoldRegion> indentFoldRegions(const TextDocument& doc, int tabWidth = 4);
 
 }  // namespace wb
