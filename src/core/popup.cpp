@@ -136,6 +136,13 @@ Popup& Popup::openNear(Widget& anchor, Rect windowRect, Placement p) {
     return openWith(anchor, p, std::nullopt, r);
 }
 
+Popup& Popup::moveNear(Rect windowRect) {
+    if (!isOpen() || !nearRect_ || *nearRect_ == windowRect) return *this;
+    nearRect_ = windowRect;
+    invalidateLayout();
+    return *this;
+}
+
 Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, std::optional<Rect> rect) {
     Window* win = window();
     // During teardown (destroyed handlers) the popup stays closed, and nothing here may throw.

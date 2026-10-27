@@ -100,6 +100,12 @@ public:
     // openAt()'s point); the anchor still supplies the theme, focus return and auto-close. A
     // later open() or openAt() drops it. The tooltip uses it for Widget::tooltipAt spots.
     Popup& openNear(Widget& anchor, Rect windowRect, Placement p = Placement::Below);
+    // Replaces the rect of a popup open through openNear() (a no-op unless open and placed by
+    // openNear()): it is placed against `windowRect` from the next layout, with the placement,
+    // gap, align and matchAnchorWidth() it has. Unlike openNear(), it does not raise the popup,
+    // leaves the window's popup stack as it is and emits nothing, so a popup that follows a moving
+    // position (TextEdit::openPopupAt) stays below a menu opened after it.
+    Popup& moveNear(Rect windowRect);
     // A no-op unless open. Records whether focus is inside the popup or a popup it owns, closes
     // the open popups it owns (deepest first, moving no focus), hides it, emits `closed`, then
     // focuses focusReturnTarget() (by default the anchor) when focus was inside. If a handler

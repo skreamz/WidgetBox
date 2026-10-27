@@ -11,6 +11,7 @@
 #include "text_edit_detail.hpp"
 #include "text_segment.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/menu.hpp"
 
 namespace wb {
 
@@ -138,7 +139,14 @@ TextEdit::~TextEdit() {
         c->cancelTimer(std::exchange(impl_->autoTimer, TimerId::Invalid));
         c->cancelTimer(std::exchange(impl_->refineTimer, TimerId::Invalid));
     }
+    impl_->cancelHoverTimer();
     impl_->cancelFindTimers();
+    // Runs inside Widget::teardown's dispatch scope, so the menu's removal is deferred.
+    impl_->menuFill.disconnect();
+    if (impl_->menu) {
+        impl_->menuGone.disconnect();
+        std::exchange(impl_->menu, nullptr)->remove();
+    }
 }
 
 void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
@@ -176,6 +184,12 @@ void TextEdit::Impl::resetView() {
     clearAllMarkers();
     clearAllFolds();  // (the row map above shows every line)
     visibleForce = true;  // visibleLinesChanged after the next layout, even when equal
+    // Every position moved: the tracked popups close and a rested hover ends, from the next
+    // afterLayout (no user code runs here, inside the document's reset).
+    ++viewGen;
+    ++textGen;
+    for (const auto& t : popups) t->lost = true;
+    endHover(false);
     self.invalidateLayout();
     self.invalidatePaint();
 }
@@ -190,6 +204,9 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
         if (c.before.start.line <= r.end.line && c.before.end.line >= r.start.line) abandonComposition();
     }
     window.line = static_cast<std::size_t>(-1);
+    ++viewGen;
+    ++textGen;
+    mapPopups(c);
     // The view keeps its first visible row where it is (scroll anchoring): captured before the
     // rows change, moved with the text.
     captureAnchor();
@@ -229,6 +246,14 @@ void TextEdit::Impl::onAdjusting(const TextChange& c) {
     findAdjust(c);
     self.invalidateLayout();
     self.invalidatePaint();
+}
+
+void TextEdit::Impl::mapPopups(const TextChange& c) {
+    for (const auto& t : popups) {
+        // A change touching its line may move the row break: the affinity goes.
+        if (t->pos.line >= c.before.start.line && t->pos.line <= c.before.end.line) t->trailing = false;
+        t->pos = mapPosition(t->pos, c, false);
+    }
 }
 
 void TextEdit::Impl::mapSelections(const TextChange& c) {
@@ -1064,6 +1089,7 @@ void TextEdit::Impl::clearPreedit() {
 }
 
 bool TextEdit::Impl::handleText(const TextInputEvent& t) {
+    endHover(true);
     if (!self.hasFocus() || readOnly) return false;
     // A commit may follow the composition's end (an empty TextEditingEvent) in the event before.
     const bool commit = !preedit.empty() || imeJustEnded;
@@ -1078,6 +1104,7 @@ bool TextEdit::Impl::handleText(const TextInputEvent& t) {
 }
 
 bool TextEdit::Impl::handleEditing(const TextEditingEvent& t) {
+    endHover(true);
     if (!self.hasFocus() || readOnly) return false;
     if (preedit.empty() && t.utf8.empty()) return true;  // no composition to end
     // A new composition ends the typing run, so its commit is an undo step of its own.
@@ -1576,6 +1603,7 @@ bool TextEdit::handleEvent(const Event& e) {
     const bool wasEdited = std::exchange(d.editedPending, false);
     const bool foldsInput = std::exchange(d.foldsInput, false);
     std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
+    const bool hoverEnd = std::exchange(d.hoverEndNow, false);
     const std::weak_ptr<int> token = d.alive;
     // A gutter press, last (its handler may remove this editor); also when a handler before it
     // throws (then before the exception propagates).
@@ -1583,11 +1611,12 @@ bool TextEdit::handleEvent(const Event& e) {
         if (press && !token.expired()) gutterPressed.emit(press->id, press->line, press->event);
     };
     try {
-        if (d.sels != before) {
+        if (hoverEnd) hoverEnded.emit();
+        if (!token.expired() && d.sels != before) {
             d.refreshStatus();  // the find bar's "3 of 120" follows the primary selection
             selectionChanged.emit();
         }
-        if (wasEdited) edited.emit();
+        if (wasEdited && !token.expired()) edited.emit();
         if (foldsInput && !token.expired()) foldsChanged.emit();
     } catch (...) {
         emitPress();
@@ -1598,7 +1627,14 @@ bool TextEdit::handleEvent(const Event& e) {
 }
 
 bool TextEdit::Impl::handleKey(const KeyEvent& k) {
+    if (k.down) endHover(true);
     if (!k.down || !self.hasFocus()) return false;
+    // The context-menu keys are declined, so the window opens the context menu (built now when
+    // no layout has built it yet).
+    if (!k.mods.ctrl && !k.mods.alt && !k.mods.super && (k.key == Key::Menu || (k.key == Key::F10 && k.mods.shift))) {
+        ensureMenu();
+        return false;
+    }
     if (!preedit.empty()) {
         // The input method owns the keys while composing: nothing edits or moves. Tab, Escape,
         // Back, PageUp and PageDown still bubble.
@@ -1747,6 +1783,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     const bool sameTap = tapPending && tapType == p.type && tapId == p.pointerId;
     switch (p.action) {
     case PointerAction::Down: {
+        endHover(true);
         // A mouse or pen press in the gutter (not on a scrollbar over it) belongs to the gutter:
         // it never places the caret (the line numbers select their line).
         if (!touch && !self.ScrollArea::claimsPointerAt(p.pos, p.type) && gutterBox().contains(p.pos)) {
@@ -1771,6 +1808,24 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             tapType = p.type;
             tapId = p.pointerId;
             return self.ScrollArea::handleEvent(e);
+        }
+        // A secondary press on the text outside every non-empty selection puts one caret there
+        // first; the window then opens the context menu (built now when no layout has yet).
+        if (p.button == 2 && !self.ScrollArea::claimsPointerAt(p.pos, p.type)) {
+            syncKey();
+            if (rows.totalRows() > 0 && !layouts.empty()) {
+                const TextPosition at = positionAt(p.pos);
+                const bool inside = std::any_of(sels.begin(), sels.end(), [&](const TextSelection& x) {
+                    const TextRange r = x.range();
+                    return !x.empty() && r.start <= at && at <= r.end;
+                });
+                if (!inside) {
+                    setAll({{at, at}}, 0);
+                    reveal.reset();
+                }
+            }
+            ensureMenu();
+            return true;
         }
         // A column selection: Alt+Shift with the primary button, or the middle button.
         const bool altKey = p.mods.alt && !p.mods.ctrl && !p.mods.super;
@@ -1841,6 +1896,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             return true;
         }
         if (!touch && !self.captureWithin(p)) {
+            hoverMove(p);
             // Hover: the cursor is an IBeam over the text, an arrow over the scrollbars.
             const bool bar = self.ScrollArea::claimsPointerAt(p.pos, p.type);
             const bool gutter = !bar && gutterBox().contains(p.pos);
@@ -1882,10 +1938,12 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         return self.ScrollArea::handleEvent(e);
     }
     case PointerAction::Cancel:
+        endHover(true);
         if (sameTap) tapPending = false;
         if (sameDrag) endDrag();
         return self.ScrollArea::handleEvent(e);
     case PointerAction::Leave:
+        endHover(true);
         return self.ScrollArea::handleEvent(e);
     }
     return false;

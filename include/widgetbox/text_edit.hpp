@@ -14,6 +14,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
@@ -25,6 +26,7 @@ namespace wb {
 
 class Button;
 class Label;
+class Menu;
 class Row;
 class TextEdit;
 class TextField;
@@ -427,6 +429,44 @@ private:
 // Lazy producers: visibleLines() is the half-open range of lines with a laid-out row in view, and
 // visibleLinesChanged reports it from afterLayout() whenever it changes (and once after the
 // document's reset or setDocument, even when equal), so a highlighter lexes what is shown first.
+//
+// Anchored pop-ups (completion lists, hover cards, signature hints): openPopupAt(popup, at)
+// opens a Popup of this window's overlay through Popup::openNear(*this, rectAt(at), placement)
+// (its refusals and throws apply; the popup's gap, align and flip-and-clamp rules place it). The
+// TextEdit tracks every popup it opened this way until the popup closes or is destroyed: it maps
+// the position through every document change (a change touching its line drops the affinity),
+// and from afterLayout() it re-places the popup (Popup::moveNear: no raise, the popup stack
+// stays as it is) whenever the position's rect moved (a scroll, an edit, wrapping, folding, a
+// resize, a font change), or closes it when the position is no longer on a visible row (scrolled
+// or folded away, the window shrunk) and when the document is reset or replaced (setText,
+// setDocument). A tracked popup found closed is dropped, never re-opened. The TextEdit never
+// focuses these popups, so typing goes on editing: a host keeps their contents unfocusable on
+// press and drives them by keys from a plug-in. Escape and Back go first to the topmost
+// dismissible popup (the window's rule), so a dismissible completion list closes before Escape
+// collapses carets or closes the find bar.
+//
+// Hover: a mouse or pen resting without a button held (no drag) over a cluster of the text for
+// kHoverSeconds emits hoverRested(position, the cluster's rect) from afterLayout() (the rest timer,
+// cancelled with the TextEdit, only requests it). Past a line's end, over the gutter, the
+// scrollbars or the padding there is no cluster. After a hoverRested, hoverEnded is emitted once,
+// from the handler or the layout that ends the hover: the pointer moves to another cluster or
+// leaves the text box, a key, typed text or a button press reaches the TextEdit, the view
+// scrolls, the text changes, or the document is reset or replaced. Touch never hovers.
+//
+// viewChanged is emitted from afterLayout() after a layout in which the text's positions on
+// screen may have moved: a scroll, an edit, a fold, wrapping, a resize or a font change (and
+// after the first layout).
+//
+// Context menu: in a window, the TextEdit keeps its own Menu in the window's overlay (built after
+// its first layout there, or by the first secondary press or context-menu key; moved along with
+// the TextEdit to another window; removed with it) and installs it with Widget::setContextMenu
+// unless the host has set another menu. A mouse or pen secondary press on the text outside every
+// non-empty selection first puts one caret there (as input: selectionChanged). Each time it opens,
+// the menu is refilled: Undo, Redo, a separator, Cut, Copy, Paste, a separator, Select All and
+// Find... (each enabled per state; read-only leaves out Undo, Redo, Cut, Paste and the first
+// separator), then contextMenuOpening(menu, primary caret) lets the host add items (2f's "Go to
+// Definition"). The items run as input: selectionChanged and edited follow their changes. A
+// host that sets its own menu with setContextMenu gets neither the refill nor the signal.
 class TextEdit : public ScrollArea {
 public:
     static constexpr float kMinContentWidth = 240, kCaretWidth = 1;
@@ -436,6 +476,7 @@ public:
     static constexpr float kFindBarWidth = 360, kFindBarMargin = 8;
     static constexpr double kFindDebounceSeconds = 0.15;
     static constexpr std::uint64_t kFindFrameSteps = 1000000;
+    static constexpr double kHoverSeconds = 0.5;
 
     TextEdit();
     explicit TextEdit(std::string_view text);
@@ -645,8 +686,22 @@ public:
     // The nearest caret stop of the nearest row to a window point (clamped into the text box).
     TextPosition positionAt(Vec2 windowPoint) const;
     // Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
-    // end); nullopt when p's row is not in the viewport.
-    std::optional<Rect> rectAt(TextPosition p) const;
+    // end); nullopt when p's row is not in the viewport (or a fold hides its line). `trailing` is
+    // a caret's row affinity: at a wrapped row's break it gives a kCaretWidth box at the end of
+    // the earlier row (where End draws the caret); elsewhere it changes nothing.
+    std::optional<Rect> rectAt(TextPosition p, bool trailing = false) const;
+    // rectAt of the primary caret with its affinity: under the drawn caret.
+    std::optional<Rect> caretRect() const;
+
+    // ---- anchored pop-ups, hover and the context menu (see above) ----
+    // Opens `popup` next to the rect of `at` (clamped to the document; with the primary caret's
+    // affinity when `at` is that caret) through Popup::openNear, whose refusals and throws apply,
+    // and tracks it. Returns &popup, or null, opening nothing, when `at` is not on a laid-out
+    // visible row (or the popup refused to open). Opening a tracked popup again moves it to `at`.
+    // Emits nothing (the popup's own signals aside).
+    Popup* openPopupAt(Popup& popup, TextPosition at, Placement placement = Placement::Below);
+    // Closes every tracked popup (their closed handlers run; they may remove this TextEdit).
+    void closePopups();
     // The least scroll that shows p's row and x (inside the padding), applied at the next layout.
     TextEdit& revealPosition(TextPosition p);
     float lineHeight() const;
@@ -683,6 +738,26 @@ public:
         gutterPressed.connect(std::move(fn));
         return *this;
     }
+    // Connects fn to hoverRested.
+    TextEdit& onHoverRested(std::function<void(TextPosition, Rect)> fn) {
+        hoverRested.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to hoverEnded.
+    TextEdit& onHoverEnded(std::function<void()> fn) {
+        hoverEnded.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to viewChanged.
+    TextEdit& onViewChanged(std::function<void()> fn) {
+        viewChanged.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to contextMenuOpening.
+    TextEdit& onContextMenuOpening(std::function<void(Menu&, TextPosition)> fn) {
+        contextMenuOpening.connect(std::move(fn));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -713,6 +788,16 @@ public:
     // After input folded or unfolded a region, or from afterLayout() when a selection or an edit
     // unfolded one (see "Folding").
     Signal<> foldsChanged;
+    // From afterLayout() when the pointer rested on a cluster for kHoverSeconds: the cluster's
+    // position and its rect (see "Hover").
+    Signal<TextPosition, Rect> hoverRested;
+    // Once after each hoverRested, from the handler or afterLayout() that ended the hover.
+    Signal<> hoverEnded;
+    // From afterLayout() after a layout that may have moved the text on screen.
+    Signal<> viewChanged;
+    // From the TextEdit's own context menu's aboutToOpen, after it refilled the menu: the menu
+    // (add items to it) and the primary caret (after a secondary press moved it).
+    Signal<Menu&, TextPosition> contextMenuOpening;
 
 protected:
     // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current", "gutter",
@@ -721,6 +806,10 @@ protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
     void afterLayout() override;
+    // Moves the TextEdit's own context menu into the new window's overlay.
+    void windowChanged(Window* old) override;
+    // The pointer left: a hover ends (hoverEnded from the next afterLayout).
+    void hoverWithinChanged(bool inside) override;
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }

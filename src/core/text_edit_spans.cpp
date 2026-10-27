@@ -130,6 +130,7 @@ std::vector<FamilyRun> TextEdit::Impl::lineFamilies(std::size_t line) const {
 }
 
 void TextEdit::Impl::relayoutLine(std::size_t line) {
+    ++viewGen;  // the line's clusters may move (another family)
     if (line < layouts.size() && layouts[line]) layouts[line]->dirtyFrom = 0;
     // Wrapped: its rows are an estimate until measured again (shown, or by the refine timer).
     if (wrapOn && line < estimated.size() && !estimated[line] && rows.rows(line) > 0) {

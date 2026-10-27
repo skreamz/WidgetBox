@@ -793,6 +793,89 @@ struct TextEdit::Impl {
     // Paints the boxes of the folded start lines with a row in [first, last).
     void paintFoldBoxes(Painter& p, std::size_t first, std::size_t last);
 
+    // ---- anchored pop-ups, hover and the context menu (text_edit_popups.cpp) ----
+    // A popup opened by openPopupAt: its position (mapped through every change) and affinity, the
+    // rect it was last placed against, and `lost` once the document was reset or replaced (it
+    // closes at the next afterLayout).
+    struct TrackedPopup {
+        Popup* popup = nullptr;
+        TextPosition pos;
+        bool trailing = false;
+        bool lost = false;
+        std::optional<Rect> placed;
+        ScopedConnection closedConn, goneConn;
+    };
+    std::vector<std::unique_ptr<TrackedPopup>> popups;
+    TrackedPopup* findTracked(const Popup* p);
+    void dropTracked(const Popup* p);
+    // Moves the tracked positions through one document change (text_edit.cpp).
+    void mapPopups(const TextChange& c);
+    // Re-places the tracked popups whose rect moved and closes those whose position left the
+    // view (or that were lost); drops the ones found closed. Runs user code (closed handlers).
+    void placePopups(const std::weak_ptr<int>& token);
+
+    // What placeContent compares to tell the text may have moved on screen: the rows' origin,
+    // the text box, the line height, the wrap width, the row count and viewGen (bumped by every
+    // document change, the document's reset and every dropped or re-laid-out line layout).
+    struct ViewKey {
+        Vec2 origin;
+        Rect box;
+        float lineHeight = 0, wrap = 0;
+        std::size_t rows = 0;
+        std::uint64_t gen = 0;
+        bool operator==(const ViewKey&) const = default;
+    };
+    std::optional<ViewKey> viewKey;
+    std::uint64_t viewGen = 0;
+    // Bumped by every document change and reset (a rested hover ends when it moves).
+    std::uint64_t textGen = 0;
+    // viewChanged (and the popups' re-placement) are owed to the next afterLayout.
+    bool viewOwed = false;
+    // placeContent: compares the view key, owing viewChanged when it differs.
+    void checkView();
+
+    // Hover: the cluster under a resting mouse or pen (set by a Move; the rest timer runs), where
+    // the pointer is, and the scroll offset and textGen it started at.
+    struct Hover {
+        TextPosition pos;
+        Vec2 point;
+        Vec2 offset;
+        std::uint64_t textGen = 0;
+    };
+    std::optional<Hover> hover;
+    bool hoverRestedNow = false;  // hoverRested was emitted for `hover`
+    bool hoverDue = false;        // the rest timer fired: hoverRested from the next afterLayout
+    bool hoverEndNow = false;     // hoverEnded at the end of the current event
+    bool hoverEndOwed = false;    // hoverEnded from the next afterLayout
+    TimerId hoverTimer = TimerId::Invalid;
+    // The cluster under a window point: its position, when the point is in the text box over a
+    // laid-out row's text (not past its end).
+    std::optional<TextPosition> clusterAt(Vec2 windowPoint);
+    // A mouse or pen Move without a drag: keeps, restarts or ends the hover.
+    void hoverMove(const PointerEvent& p);
+    // Ends the hover (cancelling the rest); after a rest, hoverEnded is owed to the end of the
+    // event (`fromHandler`) or to the next afterLayout.
+    void endHover(bool fromHandler);
+    // afterLayout: ends a rested hover the view or the text moved, and emits hoverRested when due.
+    void restHover(const std::weak_ptr<int>& token);
+    void cancelHoverTimer();
+
+    // The TextEdit's own context menu (in its window's overlay; null until built) and its
+    // connections.
+    Menu* menu = nullptr;
+    ScopedConnection menuGone, menuFill;
+    // Builds the menu in the window's overlay when there is none, installing it as the context
+    // menu unless the host set another. No-op outside a window.
+    void ensureMenu();
+    // aboutToOpen: refills the menu and emits contextMenuOpening (only while it is the TextEdit's
+    // context menu).
+    void menuOpening();
+    // Runs a menu action as input: selectionChanged when the selections changed, then edited.
+    template <class F>
+    void menuAction(F&& f);
+    // The afterLayout part of this section: popups, hover, viewChanged, and the menu.
+    void popupsAfterLayout(const std::weak_ptr<int>& token);
+
     // ---- find and replace (text_find_bar.cpp) ----
     struct Find {
         TextFindBar* bar = nullptr;
@@ -986,7 +1069,7 @@ struct TextEdit::Impl {
     // Selection i's row ends for End and Home (P9).
     TextPosition rowEnd(std::size_t i);
     TextPosition rowHome(std::size_t i);
-    std::optional<Rect> rectAt(TextPosition p);
+    std::optional<Rect> rectAt(TextPosition p, bool trail = false);
     // Before ScrollArea::arrange: lays out the rows the viewport will show and applies a reveal.
     void prepareArrange(Rect r);
     void paint(Painter& p);

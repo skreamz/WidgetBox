@@ -396,6 +396,7 @@ bool TextEdit::Impl::syncKey() {
 }
 
 void TextEdit::Impl::dropLayouts() {
+    ++viewGen;  // every position may have moved (a font, tab width or wrapping change)
     composeLine.reset();
     layouts.reset(doc->lineCount());
     laidOut = 0;
@@ -1201,7 +1202,7 @@ TextPosition TextEdit::Impl::positionAt(Vec2 w, bool* trailingOut) {
     return {rp.line, col};
 }
 
-std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
+std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p, bool trail) {
     syncKey();
     if (layouts.empty()) return std::nullopt;
     p = doc->clamp(p);
@@ -1211,11 +1212,14 @@ std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p) {
     if (n == 0 || lineRow + n <= first || lineRow >= last) return std::nullopt;
     const LineLayout& L = layout(p.line);
     p.column = snapColumn(L, p.column);
-    const std::size_t row = lineRow + rowIn(L, p.column);
+    // A trailing caret at a row break is drawn at the end of the earlier row.
+    trail = trail && rowBreakAt(L, p.column);
+    const std::size_t row = lineRow + rowIn(L, p.column, trail);
     if (row < first || row >= last) return std::nullopt;
     const Vec2 o = origin();
     const float lh = lineHeight();
     const float y = o.y + static_cast<float>(static_cast<double>(row) * lh);
+    if (trail) return Rect{o.x + xOf(L, p.column, true), y, kCaretWidth, lh};
     const float x0 = xOf(L, p.column);
     if (const auto next = nextStop(L, p.column)) {
         const float x1 = xOf(L, *next, true);
@@ -1660,6 +1664,10 @@ void TextEdit::placeContent(Rect contentBox) {
         const float h = bar->measureCached({w, kInf}).h;
         bar->arrangeCached({v.x + v.w - kFindBarMargin - w, v.y + kFindBarMargin, w, h});
     }
+    // viewChanged and the tracked popups' re-placement are owed when the text may have moved; the
+    // context menu is built after the first layout in a window.
+    d.checkView();
+    if (d.viewOwed || !d.menu || d.hoverDue || d.hoverEndOwed) requestAfterLayout();
 }
 
 void TextEdit::afterLayout() {
@@ -1682,16 +1690,19 @@ void TextEdit::afterLayout() {
         if (report && !token.expired()) visibleLinesChanged.emit(vis.first, vis.second);
     } catch (...) {
         if (foldsOwed && !token.expired()) foldsChanged.emit();
+        if (!token.expired()) requestAfterLayout();  // the popups' part below is still owed
         throw;
     }
     if (foldsOwed && !token.expired()) foldsChanged.emit();
+    // The tracked popups, the hover and viewChanged (text_edit_popups.cpp).
+    if (!token.expired()) d.popupsAfterLayout(token);
 }
 
 void TextEdit::paintContent(Painter& p) { impl_->paint(p); }
 
 TextPosition TextEdit::positionAt(Vec2 windowPoint) const { return impl_->positionAt(windowPoint); }
 
-std::optional<Rect> TextEdit::rectAt(TextPosition p) const { return impl_->rectAt(p); }
+std::optional<Rect> TextEdit::rectAt(TextPosition p, bool trailing) const { return impl_->rectAt(p, trailing); }
 
 std::optional<TextInputArea> TextEdit::textInputArea() const {
     Impl& d = *impl_;

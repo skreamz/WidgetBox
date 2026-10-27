@@ -14,6 +14,7 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
@@ -481,6 +482,11 @@ TEST_CASE("pressing a gutter emits gutterPressed with the line") {
     REQUIRE(got.size() == 2);
     CHECK(std::get<1>(got[1]) == 3);
     CHECK(std::get<2>(got[1]) == 2);
+    // (The window then opened the TextEdit's context menu; closed, so the tap is not a light
+    // dismiss.)
+    REQUIRE(f.te.contextMenu() != nullptr);
+    CHECK(f.te.contextMenu()->isOpen());
+    f.te.contextMenu()->close();
     // A touch tap: on lift, without moving the caret.
     f.ptr(PointerAction::Down, {kLeft + 4, rowTop(1) + 4}, 1, {}, PointerType::Touch);
     CHECK(got.size() == 2);
