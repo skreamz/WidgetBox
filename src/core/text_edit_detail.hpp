@@ -545,6 +545,66 @@ struct TextEdit::Impl {
     // Ends the composition without telling the platform.
     void clearPreedit();
 
+    // ---- input plug-ins and events (text_edit_plugins.cpp) ----
+    struct PluginEntry {
+        std::shared_ptr<TextEditPlugin> plugin;
+        int priority = 0;
+    };
+    // In call order: descending priority, ties in the order added.
+    std::vector<PluginEntry> plugins;
+    // Nested input events (handleEvent, the public edit commands, find-bar and menu actions);
+    // the outermost one ends the event.
+    int eventDepth = 0;
+    // The current event recorded an edit: every later one is recorded with EditMerge::Join.
+    bool eventRecorded = false;
+    // The current event's edited hooks ran (they run once per event).
+    bool editedHooksRan = false;
+    // textInput hooks running (typeText from one throws).
+    int textInputDepth = 0;
+    // Marks an input event (see eventDepth) for its lifetime; safe when the editor dies inside.
+    struct EventScope {
+        Impl& d;
+        std::weak_ptr<int> token;
+        bool outer;
+        explicit EventScope(Impl& impl);
+        ~EventScope();
+        EventScope(const EventScope&) = delete;
+        EventScope& operator=(const EventScope&) = delete;
+    };
+    // The merge an edit in progress is recorded with: Join after the event's first recorded edit;
+    // otherwise `merge`, with Join (nothing of this event to join) as Never.
+    EditMerge eventMerge(EditMerge merge) const;
+    // After an edit was recorded: later edits of the event join it.
+    void noteRecorded() {
+        if (eventDepth > 0) eventRecorded = true;
+    }
+    // Whether the plug-in is added.
+    bool hasPlugin(const TextEditPlugin& p) const;
+    // Calls `call(plugin)` for each plug-in of a snapshot still added, in order, under a
+    // DispatchGuard; returns true when one returned true (consumed) or the editor was destroyed
+    // (then the caller must not touch it).
+    template <class F>
+    bool offer(F&& call);
+    // The hooks (each returns false when the editor was destroyed).
+    bool offerKey(const KeyEvent& k, bool& consumed);
+    bool offerText(std::string_view text, bool& consumed);
+    bool offerPress(const PointerEvent& p, TextPosition at, bool& consumed);
+    // The edited hooks, once per event when it edited (outermost event only).
+    bool editedHooks();
+    // The selectionChanged hooks.
+    bool selectionHooks();
+    // Runs f as an input event of the editor (a public edit command, a find-bar or context-menu
+    // action). The outermost one ends it: the edited hooks; with `signalSelection`, when the
+    // selections changed, the selectionChanged hooks and signal; then edited. A nested one leaves
+    // that to the outer event.
+    template <class F>
+    void runEvent(bool signalSelection, F&& f);
+    // Typed text (cleaned): the textInput hooks, then typing at every selection; `commit` makes
+    // it an undo step of its own (an IME commit).
+    void typed(const std::string& text, bool commit);
+    // TextEdit::typeText's body.
+    void typePublic(std::string_view text);
+
     // ---- styled ranges (text_edit_spans.cpp) ----
     struct SpanLayer {
         std::string name;
@@ -1074,5 +1134,40 @@ struct TextEdit::Impl {
     void prepareArrange(Rect r);
     void paint(Painter& p);
 };
+
+template <class F>
+void TextEdit::Impl::runEvent(bool signalSelection, F&& f) {
+    const std::weak_ptr<int> token = alive;
+    flushSels();
+    const bool outer = eventDepth == 0;
+    std::vector<TextSelection> before;
+    if (signalSelection && outer) before = sels;
+    bool selectionMoved = false;
+    {
+        EventScope scope(*this);
+        try {
+            f();
+            if (token.expired() || !outer) return;
+            if (!editedHooks()) return;
+            if (signalSelection) {
+                flushSels();
+                if (sels != before) {
+                    selectionMoved = true;
+                    refreshStatus();  // the find bar's "3 of 120" follows the primary selection
+                    if (!selectionHooks()) return;
+                }
+            }
+        } catch (...) {
+            // The event ends here: nothing of it is owed to the next one.
+            if (outer && !token.expired()) editedPending = false;
+            throw;
+        }
+    }
+    if (selectionMoved) {
+        self.selectionChanged.emit();
+        if (token.expired()) return;
+    }
+    flushEdited();
+}
 
 }  // namespace wb

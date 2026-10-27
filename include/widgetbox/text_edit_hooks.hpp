@@ -1,18 +1,22 @@
 #pragma once
 // The data hosts push into a TextEdit through its extension hooks (styled ranges, decorations,
-// gutter markers and folding regions so far).
+// gutter markers and folding regions), and its input plug-ins (TextEditPlugin).
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "widgetbox/color.hpp"
 #include "widgetbox/command.hpp"
+#include "widgetbox/event.hpp"
 #include "widgetbox/text_document.hpp"
 
 namespace wb {
+
+class TextEdit;
 
 // A styled range of one line: the byte columns [begin, end) and a span class from
 // TextEdit::spanClass (0 is "no class" and paints nothing).
@@ -78,5 +82,44 @@ struct FoldRegion {
 // not. Indentation counts a space as 1 column and a tab as tabWidth columns (at least 1). Reads
 // a window of at most 64 bytes per line (more only while it is blank): O(lines).
 std::vector<FoldRegion> indentFoldRegions(const TextDocument& doc, int tabWidth = 4);
+
+// An input plug-in (TextEdit::addPlugin): auto-indent, bracket and quote pairing, completion
+// keys. Its hooks are called from the TextEdit's input handlers and public edit calls only (never
+// from layout or paint), in descending priority (ties in the order added), over a snapshot of the
+// plug-ins: one added or removed during a hook takes effect for the next event, and a removed one
+// is not called again. The first keyDown, textInput or pointerDown hook returning true consumes the
+// event (the TextEdit then does nothing with it, and the later plug-ins are not asked).
+//
+// - keyDown: every key-down (repeats included) while the TextEdit is focused and no IME
+//   composition is in progress, before the TextEdit's own keys (Up/Down/Enter/Tab/Escape reach a
+//   completion plug-in first; Escape reaches the focused TextEdit only when no dismissible popup
+//   is open). Also in read-only mode.
+// - textInput: typed text (control characters dropped, as typing does), an IME commit and
+//   TextEdit::typeText's text, before it is inserted at every selection; true means the plug-in
+//   inserted, transformed or dropped it. Not called in read-only mode.
+// - pointerDown: a mouse or pen press (any button) on the text, with the position under it,
+//   before the composition ends, focus moves or the caret is placed (not for presses on the
+//   gutter, the scrollbars or a fold box). Also in read-only mode.
+// - edited: once at the end of each input event or public edit command that edited (the
+//   plug-ins' own edits included), before the edited signal. It may edit (the edit joins the
+//   event's undo step and edited is not called again); it should not edit after an undo or redo,
+//   since there is no step to join then (the edit starts a step and clears the redo list).
+// - selectionChanged: before each selectionChanged signal. Also in read-only mode.
+// - attached and detached: from addPlugin and removePlugin (not when the TextEdit is destroyed).
+//
+// Hooks may throw (the exception propagates out of the event, after the TextEdit's state is
+// consistent; the event's later hooks and signals are skipped), edit through TextEdit::applyEdits
+// and insertText, change the selections, add or remove plug-ins, or remove the TextEdit.
+class TextEditPlugin {
+public:
+    virtual ~TextEditPlugin() = default;
+    virtual void attached(TextEdit&) {}
+    virtual void detached(TextEdit&) {}
+    virtual bool keyDown(TextEdit&, const KeyEvent&) { return false; }
+    virtual bool textInput(TextEdit&, std::string_view /*text*/) { return false; }
+    virtual bool pointerDown(TextEdit&, const PointerEvent&, TextPosition /*at*/) { return false; }
+    virtual void edited(TextEdit&) {}
+    virtual void selectionChanged(TextEdit&) {}
+};
 
 }  // namespace wb

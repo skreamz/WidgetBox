@@ -244,8 +244,9 @@ private:
 // A, C, V, X, Z and Y with Alt alone are not consumed; Space is consumed only plain or with Shift
 // (Ctrl, Cmd or Alt with Space reach the host's bindings); gamepad input is not consumed.
 // edited is emitted after each such edit by input and by the public edit commands (cut, paste,
-// undo, redo, replaceCurrent, replaceAll), once per event or call, after selectionChanged; never
-// for setText, appendText or edits made through the document by code.
+// undo, redo, replaceCurrent, replaceAll, typeText), once per event or call, after
+// selectionChanged; never for setText, appendText, applyEdits and insertText called by code or
+// edits made through the document by code.
 //
 // IME composition (TextEditingEvent, while focused), as in TextField: the preedit is drawn
 // inline in place of the primary selection (at its start when the selection spans lines, which
@@ -264,8 +265,8 @@ private:
 // every letter key without Primary); edits by code still apply. acceptsTextInput() is false, so
 // phones show no keyboard.
 //
-// Public calls that edit (setText, appendText, cut, paste, undo, redo) hold a
-// Context::DispatchGuard, so a document handler may remove the editor during them.
+// Public calls that edit (setText, appendText, cut, paste, undo, redo, applyEdits, insertText,
+// typeText) hold a Context::DispatchGuard, so a document handler may remove the editor during them.
 //
 // Logs and consoles: appendText adds text at the document's end without recording it, so the
 // undo history is kept (TextDocument's end-append rule); a caret at the end stays before the new
@@ -472,6 +473,23 @@ private:
 // separator), then contextMenuOpening(menu, primary caret) lets the host add items (2f's "Go to
 // Definition"). The items run as input: selectionChanged and edited follow their changes. A
 // host that sets its own menu with setContextMenu gets neither the refill nor the signal.
+//
+// Input plug-ins (TextEditPlugin, added with addPlugin): their keyDown, textInput and pointerDown
+// hooks see keys, typed text and presses before the TextEdit does and may consume them; edited
+// and selectionChanged follow the edits and selection changes of input (see TextEditPlugin). The
+// end of an input event (and of a public edit command, a find-bar or context-menu action) runs,
+// in order: the plug-ins' edited hooks (when it edited; they may edit), the plug-ins'
+// selectionChanged hooks and the selectionChanged signal (when the selections changed), then the
+// edited signal. Edit API (for plug-ins and hosts): applyEdits, insertText and typeText. Called
+// inside an input event (from a hook, or from a handler the event runs), their edits are part of
+// that event: one edited at its end, and one undo step, since every recorded edit after the
+// event's first is recorded with EditMerge::Join (so a pairer's ")" after a typed "(" and an
+// edited hook's edit after Enter join the event's step, while a run of typed letters still merges
+// into one step; events are not wrapped in undo groups, which would end typing runs). Called by
+// code outside an event, applyEdits and insertText emit nothing (edits by code), and typeText,
+// the public typing command (an on-screen keyboard's), emits edited once after its hooks, as paste
+// does. Each of them, addPlugin and removePlugin hold a Context::DispatchGuard, and every hook
+// call checks that the TextEdit is still alive afterwards.
 class TextEdit : public ScrollArea {
 public:
     static constexpr float kMinContentWidth = 240, kCaretWidth = 1;
@@ -707,6 +725,36 @@ public:
     Popup* openPopupAt(Popup& popup, TextPosition at, Placement placement = Placement::Below);
     // Closes every tracked popup (their closed handlers run; they may remove this TextEdit).
     void closePopups();
+
+    // ---- input plug-ins and the edit API (see "Input plug-ins" above) ----
+    // Adds a plug-in at `priority` (higher first; ties in the order added) and runs its attached
+    // hook. Throws std::logic_error when it is already added and std::invalid_argument for null.
+    // If attached throws, the plug-in is not added and the exception propagates.
+    TextEdit& addPlugin(std::shared_ptr<TextEditPlugin> plugin, int priority = 0);
+    // Removes a plug-in and runs its detached hook; returns whether it was added.
+    bool removePlugin(const TextEditPlugin& plugin);
+    // The plug-ins in the order their hooks are called.
+    std::vector<std::shared_ptr<TextEditPlugin>> plugins() const;
+    // One TextDocument::applyEdits of `edits` (passed through as given: overlapping ranges throw
+    // std::invalid_argument and change nothing), with this view's selections as the step's
+    // selections before, then the selections set to `selectionsAfter` (normalised; the primary
+    // keeps its index, clamped) or, when it is empty, the current selections mapped through the
+    // edits (a caret at an insertion point stays before the text). Does not end a typing run (a
+    // pairer keeps the closer in the typing step with EditMerge::Typing). Inside an input event
+    // the edit is part of the event (see above; the primary caret is revealed); outside one Join
+    // records as Never and nothing is emitted. Returns each inserted text's final range in the
+    // order given (as TextDocument::applyEdits); refused (returns empty) in read-only mode.
+    std::vector<TextRange> applyEdits(std::vector<TextReplace> edits,
+                                      std::vector<TextSelection> selectionsAfter = {},
+                                      EditMerge merge = EditMerge::Never);
+    // Typing's insertion of `text` (as given) at every selection, each becoming a caret after it,
+    // without the textInput hooks; as applyEdits otherwise (nothing in read-only mode).
+    void insertText(std::string_view text, EditMerge merge = EditMerge::Typing);
+    // The whole typing path, as typed text: control characters other than tab and line breaks
+    // dropped, the textInput hooks, then insertText (EditMerge::Typing). Ends a composition first.
+    // Outside an input event it emits edited once after its hooks (see above). Nothing in
+    // read-only mode. Throws std::logic_error from inside a textInput hook (recursion).
+    void typeText(std::string_view text);
     // The least scroll that shows p's row and x (inside the padding), applied at the next layout.
     TextEdit& revealPosition(TextPosition p);
     float lineHeight() const;
@@ -781,7 +829,8 @@ public:
     Signal<> selectionChanged;
     // After each edit by a user gesture (typing, the editing keys, an IME commit, the find bar's
     // Replace and Replace All) and by the public edit commands (cut, paste, undo, redo,
-    // replaceCurrent, replaceAll), once per event or call; never for setText, appendText or
+    // replaceCurrent, replaceAll, typeText), once per event or call, after the plug-ins' edited
+    // hooks; never for setText, appendText or
     // edits made through the document by code (see Keys).
     Signal<> edited;
     // From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.

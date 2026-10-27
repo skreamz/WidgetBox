@@ -245,18 +245,7 @@ void TextEdit::Impl::menuAction(F&& f) {
     Context* c = self.context();
     if (!c) return;
     Context::DispatchGuard guard(*c);  // document handlers may remove this TextEdit
-    flushSels();
-    const std::vector<TextSelection> before = sels;
-    const std::weak_ptr<int> token = alive;
-    f();
-    if (token.expired()) return;
-    flushSels();
-    if (sels != before) {
-        refreshStatus();
-        self.selectionChanged.emit();
-        if (token.expired()) return;
-    }
-    flushEdited();
+    runEvent(true, std::forward<F>(f));
 }
 
 void TextEdit::Impl::menuOpening(Widget& target) {
