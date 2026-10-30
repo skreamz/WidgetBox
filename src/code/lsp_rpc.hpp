@@ -65,7 +65,8 @@ struct RpcConfig {
     double shutdownGraceSeconds = 2;
     double exitGraceSeconds = 1;
     // The destructor's total wait for the I/O thread before it detaches it. Default equals
-    // RpcConnection::kTerminateWaitSeconds; tests shorten it.
+    // RpcConnection::kTerminateWaitSeconds; tests shorten it. Zero, negative or NaN: no wait (detach
+    // at once unless the thread already ended); 1e9 or more: no bound.
     double terminateWaitSeconds = 5;
     // The clock of every timeout and grace period above (called on the I/O thread, so it must be
     // thread-safe, and it may outlive the connection on a detached thread). Empty: steady_clock.

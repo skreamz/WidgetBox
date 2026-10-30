@@ -991,7 +991,9 @@ RpcConnection::~RpcConnection() {
         const double seconds = core.config.terminateWaitSeconds;
         std::unique_lock lock(end->m);
         const auto pred = [&] { return end->done; };
-        const bool done = seconds > 0 && seconds < 1e9
+        // Not positive (or NaN): do not wait at all; 1e9 s or more: wait without a bound.
+        const bool done = !(seconds > 0) ? pred()
+                          : seconds < 1e9
                               ? end->cv.wait_for(lock, std::chrono::duration<double>(seconds), pred)
                               : (end->cv.wait(lock, pred), true);
         lock.unlock();
