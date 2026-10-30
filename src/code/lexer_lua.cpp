@@ -14,6 +14,7 @@
 // (blanks before '(', a long bracket's '=' run, a label, an attribute, an escape) consume or skip
 // what they read, so each byte is read a bounded number of times.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -206,6 +207,8 @@ public:
     std::span<const std::string_view> classes() const override { return kClasses; }
     const LanguageConfig& config() const override { return config_; }
     LexState lexLine(std::string_view line, LexState in, LexContext& ctx, std::vector<TextSpan>& out) const override;
+    int indentChange(std::string_view line, LexState in, LexContext& ctx) const override;
+    bool dedentsLine(std::string_view trimmedLine) const override;
 
 private:
     static constexpr std::array<std::string_view, 1> kExtensions{".lua"};
@@ -382,6 +385,64 @@ LexState LuaLexer::lexLine(std::string_view line, LexState in, LexContext&, std:
         }
     }
     return 0;
+}
+
+// Auto-indent (Decisions "Editing plug-ins"): block openers minus closers outside strings and
+// comments. Closers before any other token of the line dedented the line itself (electric
+// dedent, or the user), so they do not count again: `end)` after a `f(function()` block is 0.
+int LuaLexer::indentChange(std::string_view line, LexState in, LexContext& ctx) const {
+    int depth = 0;
+    bool leading = true;  // no token but closers seen yet
+    const auto closer = [&] {
+        if (depth > 0 || !leading) --depth;
+    };
+    std::vector<TextSpan> spans;
+    detail::forEachCodeRun(*this, detail::nonCodeClasses(*this), line, in, ctx, spans, [&](std::size_t b, std::size_t e) {
+        std::size_t i = b;
+        while (i < e) {
+            const auto c = static_cast<unsigned char>(line[i]);
+            if (isBlank(c)) {
+                ++i;
+                continue;
+            }
+            if (detail::isIdentByte(c)) {  // a word, or a number with its suffix
+                const std::size_t j = std::min(identEnd(line, i), e);
+                const std::string_view word = line.substr(i, j - i);
+                if (word == "function" || word == "then" || word == "do" || word == "repeat") {
+                    ++depth;
+                    leading = false;
+                } else if (word == "else") {
+                    if (leading) ++depth;  // `else` opens the block after it; inside a line it is neutral
+                    leading = false;
+                } else if (word == "end" || word == "until") {
+                    closer();
+                } else {
+                    leading = false;
+                }
+                i = j;
+                continue;
+            }
+            if (c == '(' || c == '{') {
+                ++depth;
+                leading = false;
+            } else if (c == ')' || c == '}') {
+                closer();
+            } else {
+                leading = false;
+            }
+            ++i;
+        }
+    });
+    return detail::sign(depth);
+}
+
+bool LuaLexer::dedentsLine(std::string_view trimmedLine) const {
+    const std::size_t i = skipBlanks(trimmedLine, 0);
+    if (i < trimmedLine.size() && isIdentStart(static_cast<unsigned char>(trimmedLine[i]))) {
+        const std::string_view word = trimmedLine.substr(i, identEnd(trimmedLine, i) - i);
+        if (word == "end" || word == "else" || word == "elseif" || word == "until") return true;
+    }
+    return Lexer::dedentsLine(trimmedLine);
 }
 
 }  // namespace

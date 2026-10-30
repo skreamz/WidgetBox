@@ -677,7 +677,8 @@ public:
 
 private:
     static constexpr std::array<std::string_view, 1> kExtensions{".cs"};
-    LanguageConfig config_{.lineComment = "//", .blockCommentStart = "/*", .blockCommentEnd = "*/"};
+    LanguageConfig config_{
+        .lineComment = "//", .blockCommentStart = "/*", .blockCommentEnd = "*/", .tripleQuotes = true};
 };
 
 }  // namespace

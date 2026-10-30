@@ -75,11 +75,17 @@ private:
 
 // What editing plug-ins need to know about a language. `brackets` are (open, close) pairs;
 // `quotes` the characters that delimit strings; an empty comment string means the language has
-// no such comment.
+// no such comment. `stringPrefixes` are the identifiers that may stand right before a quote and
+// still open a string (Python's f, rb; C++'s u8, L), so a quote typed after one of them pairs
+// although it follows an identifier byte (case-sensitive: list each spelling). `tripleQuotes`:
+// a quote typed after two of it opens a triple-quoted string (Python, C# raw strings), which
+// pairing closes with three.
 struct LanguageConfig {
     std::string lineComment{}, blockCommentStart{}, blockCommentEnd{};
     std::vector<std::pair<char, char>> brackets{{'(', ')'}, {'[', ']'}, {'{', '}'}};
     std::string quotes{"\"'"};
+    std::vector<std::string> stringPrefixes{};
+    bool tripleQuotes = false;
 };
 
 // A language's lexer. The common span classes, themed as TextSpan.<class> by the built-in
@@ -105,29 +111,41 @@ public:
                              std::vector<TextSpan>& out) const = 0;
     virtual const LanguageConfig& config() const = 0;
 
-    // Auto-indent: the indent levels the line after `line` (entered in state `in`) gains. The
-    // default is +1 when the last non-blank byte outside quoted runs (config().quotes, with
-    // backslash escapes) and before config().lineComment is an opening bracket of
-    // config().brackets, else 0.
+    // Auto-indent: the indent levels the line after `line` (entered in state `in`, interning into
+    // `ctx` as lexLine does) gains; only its sign is used. The default is +1 when the last
+    // non-blank byte outside strings and comments is an opening bracket of config().brackets,
+    // else 0. Strings and comments are what lexLine spans with the classes "string", "escape"
+    // and "comment" when classes() names any of them (so block comments, and a line entered
+    // inside one, count); otherwise quoted runs (config().quotes, with backslash escapes) and
+    // the rest of the line from config().lineComment. The built-in Lua and Python lexers
+    // override it (see luaLexer, pythonLexer).
     virtual int indentChange(std::string_view line, LexState in, LexContext& ctx) const;
     // Auto-indent: whether a line reading `trimmedLine` (leading blanks are skipped) belongs one
     // level left of the line before it. The default is true when it starts with a closing bracket
-    // of config().brackets.
+    // of config().brackets. The Lua and Python lexers add their block keywords (whole words).
     virtual bool dedentsLine(std::string_view trimmedLine) const;
 };
 
 // The built-in Lua 5.4 lexer: name() "lua", extensions {".lua"}, config {"--", "--[[", "]]",
-// the default brackets, quotes "\"'"}. One shared instance.
+// the default brackets, quotes "\"'"}. One shared instance. indentChange: the sign of the block
+// openers (function, then, do, repeat, a leading else, '(' and '{') minus the closers (end,
+// until, ')' and '}') outside strings and comments, where closers before any other token (the
+// ones that dedented the line itself) do not count; dedentsLine: also a leading end, else,
+// elseif or until.
 std::shared_ptr<const Lexer> luaLexer();
 // The built-in Python 3.12 lexer: name() "python", extensions {".py", ".pyi"}, config {"#", "",
-// "", the default brackets, quotes "\"'"}. One shared instance.
+// "", the default brackets, quotes "\"'", the string prefixes (r, u, b, f and rb, br, fr, rf in
+// any case), triple quotes}. One shared instance. indentChange (outside strings and comments):
+// +1 after a line ending in ':' or leaving a bracket open, -1 after one closing a bracket opened
+// above (not at its start) or whose first token is return, pass, raise, break or continue;
+// dedentsLine: also a leading else, elif, except or finally.
 std::shared_ptr<const Lexer> pythonLexer();
 // The built-in C and C++26 lexer: name() "cpp", extensions {".c", ".cc", ".cpp", ".cxx", ".h",
 // ".hh", ".hpp", ".hxx", ".inl", ".ipp"}, config {"//", "/*", "*/", the default brackets, quotes
-// "\"'"}. One shared instance.
+// "\"'", the string prefixes L, u, U, u8, R, LR, uR, UR, u8R}. One shared instance.
 std::shared_ptr<const Lexer> cppLexer();
 // The built-in C# 12 lexer: name() "csharp", extensions {".cs"}, config {"//", "/*", "*/", the
-// default brackets, quotes "\"'"}. One shared instance.
+// default brackets, quotes "\"'", triple quotes (raw strings)}. One shared instance.
 std::shared_ptr<const Lexer> csharpLexer();
 
 // The built-in lexer for a language name ("lua", "python", "cpp" (also "c", "c++"), "csharp"

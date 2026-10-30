@@ -133,4 +133,44 @@ constexpr std::size_t skipQuoted(std::string_view line, std::size_t pos) {
     return line.size();
 }
 
+// The 1-based classes() indices of a lexer's "string", "escape" and "comment" classes (0 when it
+// has no such class): the spans that are not code, for the indent rules and pairing.
+struct NonCodeClasses {
+    std::uint16_t string = 0, escape = 0, comment = 0;
+    bool any() const { return string != 0 || escape != 0 || comment != 0; }
+    bool contains(std::uint16_t cls) const { return cls != 0 && (cls == string || cls == escape || cls == comment); }
+};
+
+inline NonCodeClasses nonCodeClasses(const Lexer& lexer) {
+    NonCodeClasses nc;
+    const auto classes = lexer.classes();
+    for (std::size_t i = 0; i < classes.size() && i < 0xFFFF; ++i) {
+        const auto cls = static_cast<std::uint16_t>(i + 1);
+        if (classes[i] == "string") nc.string = cls;
+        else if (classes[i] == "escape") nc.escape = cls;
+        else if (classes[i] == "comment") nc.comment = cls;
+    }
+    return nc;
+}
+
+// Lexes `line` entered in `in` (into `spans`) and calls fn(begin, end) for each maximal run of
+// bytes outside the spans of the classes in `nc`, in order; one pass over the line.
+template <class Fn>
+void forEachCodeRun(const Lexer& lexer, const NonCodeClasses& nc, std::string_view line, LexState in, LexContext& ctx,
+                    std::vector<TextSpan>& spans, Fn&& fn) {
+    lexer.lexLine(line, in, ctx, spans);
+    std::size_t pos = 0;
+    for (const TextSpan& sp : spans) {
+        if (!nc.contains(sp.cls)) continue;
+        const std::size_t b = std::min<std::size_t>(sp.begin, line.size());
+        const std::size_t e = std::min<std::size_t>(sp.end, line.size());
+        if (b > pos) fn(pos, b);
+        pos = std::max(pos, e);
+    }
+    if (pos < line.size()) fn(pos, line.size());
+}
+
+// The sign of n: -1, 0 or 1.
+constexpr int sign(int n) { return (n > 0) - (n < 0); }
+
 }  // namespace wb::code::detail

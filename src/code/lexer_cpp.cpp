@@ -565,7 +565,10 @@ public:
 private:
     static constexpr std::array<std::string_view, 10> kExtensions{".c",   ".cc",  ".cpp", ".cxx", ".h",
                                                                   ".hh",  ".hpp", ".hxx", ".inl", ".ipp"};
-    LanguageConfig config_{.lineComment = "//", .blockCommentStart = "/*", .blockCommentEnd = "*/"};
+    LanguageConfig config_{.lineComment = "//",
+                           .blockCommentStart = "/*",
+                           .blockCommentEnd = "*/",
+                           .stringPrefixes = {"L", "u", "U", "u8", "R", "LR", "uR", "UR", "u8R"}};
 };
 
 }  // namespace

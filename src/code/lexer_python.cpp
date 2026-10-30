@@ -32,11 +32,13 @@
 // whose last code token is a ':' outside brackets; the span is pushed as a keyword and settled
 // (kept, re-classed or removed) at the line's end.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -564,11 +566,86 @@ public:
         out.clear();
         return PythonLine(line, out).run(in, ctx);
     }
+    int indentChange(std::string_view line, LexState in, LexContext& ctx) const override;
+    bool dedentsLine(std::string_view trimmedLine) const override;
 
 private:
     static constexpr std::array<std::string_view, 2> kExtensions{".py", ".pyi"};
-    LanguageConfig config_{.lineComment = "#"};
+    // r, u, b, f and the two-letter rb, br, fr, rf, in every spelling of case.
+    static std::vector<std::string> stringPrefixes() {
+        std::vector<std::string> out;
+        for (const char* one : {"r", "u", "b", "f"}) {
+            out.emplace_back(one);
+            out.back()[0] = static_cast<char>(out.back()[0] - 'a' + 'A');
+            out.emplace_back(one);
+        }
+        for (const char* two : {"rb", "br", "fr", "rf"})
+            for (int mask = 0; mask < 4; ++mask) {
+                std::string p = two;
+                for (int k = 0; k < 2; ++k)
+                    if (mask & (1 << k)) p[k] = static_cast<char>(p[k] - 'a' + 'A');
+                out.push_back(std::move(p));
+            }
+        return out;
+    }
+    LanguageConfig config_{.lineComment = "#", .stringPrefixes = stringPrefixes(), .tripleQuotes = true};
 };
+
+// Auto-indent (Decisions "Editing plug-ins"), outside strings and comments: +1 after a line ending
+// in ':' or leaving a bracket open; -1 after one closing a bracket opened on an earlier line
+// (closers before any other token dedented the line itself and do not count) or whose first
+// token is return, pass, raise, break or continue.
+int PythonLexer::indentChange(std::string_view line, LexState in, LexContext& ctx) const {
+    int depth = 0;
+    bool leading = true;  // no token but closers seen yet
+    char last = 0;        // the last non-blank code byte
+    std::string_view first;  // the line's first token, when it is a word
+    bool firstSeen = false;
+    std::vector<TextSpan> spans;
+    detail::forEachCodeRun(*this, detail::nonCodeClasses(*this), line, in, ctx, spans, [&](std::size_t b, std::size_t e) {
+        std::size_t i = b;
+        while (i < e) {
+            const auto c = static_cast<unsigned char>(line[i]);
+            if (isBlank(c)) {
+                ++i;
+                continue;
+            }
+            if (detail::isIdentByte(c)) {
+                const std::size_t j = std::min(identEnd(line, i), e);
+                if (!firstSeen && i == skipBlanks(line, 0)) first = line.substr(i, j - i);
+                firstSeen = true;
+                leading = false;
+                last = line[j - 1];
+                i = j;
+                continue;
+            }
+            firstSeen = true;
+            last = static_cast<char>(c);
+            if (c == '(' || c == '[' || c == '{') {
+                ++depth;
+                leading = false;
+            } else if (c == ')' || c == ']' || c == '}') {
+                if (depth > 0 || !leading) --depth;
+            } else {
+                leading = false;
+            }
+            ++i;
+        }
+    });
+    if (last == ':' || depth > 0) return 1;
+    if (depth < 0) return -1;
+    if (first == "return" || first == "pass" || first == "raise" || first == "break" || first == "continue") return -1;
+    return 0;
+}
+
+bool PythonLexer::dedentsLine(std::string_view trimmedLine) const {
+    const std::size_t i = skipBlanks(trimmedLine, 0);
+    if (i < trimmedLine.size() && isIdentStart(static_cast<unsigned char>(trimmedLine[i]))) {
+        const std::string_view word = trimmedLine.substr(i, identEnd(trimmedLine, i) - i);
+        if (word == "else" || word == "elif" || word == "except" || word == "finally") return true;
+    }
+    return Lexer::dedentsLine(trimmedLine);
+}
 
 }  // namespace
 

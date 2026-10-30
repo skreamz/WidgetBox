@@ -42,20 +42,29 @@ void LexContext::clear() {
     impl_->strings.clear();
 }
 
-int Lexer::indentChange(std::string_view line, LexState, LexContext&) const {
+int Lexer::indentChange(std::string_view line, LexState in, LexContext& ctx) const {
     const LanguageConfig& cfg = config();
     char last = 0;
-    std::size_t i = 0;
-    while (i < line.size()) {
-        const char c = line[i];
-        if (!cfg.lineComment.empty() && line.substr(i).starts_with(cfg.lineComment)) break;
-        if (cfg.quotes.find(c) != std::string::npos) {
-            last = c;
-            i = detail::skipQuoted(line, i);
-            continue;
+    if (const detail::NonCodeClasses nc = detail::nonCodeClasses(*this); nc.any()) {
+        // The lexer knows its strings and comments (block comments, a line entered inside one).
+        std::vector<TextSpan> spans;
+        detail::forEachCodeRun(*this, nc, line, in, ctx, spans, [&](std::size_t b, std::size_t e) {
+            for (std::size_t i = b; i < e; ++i)
+                if (!detail::isBlank(static_cast<unsigned char>(line[i]))) last = line[i];
+        });
+    } else {
+        std::size_t i = 0;
+        while (i < line.size()) {
+            const char c = line[i];
+            if (!cfg.lineComment.empty() && line.substr(i).starts_with(cfg.lineComment)) break;
+            if (cfg.quotes.find(c) != std::string::npos) {
+                last = c;
+                i = detail::skipQuoted(line, i);
+                continue;
+            }
+            if (!detail::isBlank(static_cast<unsigned char>(c))) last = c;
+            ++i;
         }
-        if (!detail::isBlank(static_cast<unsigned char>(c))) last = c;
-        ++i;
     }
     for (const auto& [open, close] : cfg.brackets)
         if (last == open) return 1;
