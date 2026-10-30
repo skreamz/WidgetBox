@@ -154,6 +154,8 @@ bool CodeEditor::Impl::clearDiagnostics() {
     const bool had = !diags.empty();
     diags.clear();
     multi.clear();
+    markerRanges.clear();
+    markersAll = false;
     if (te) {
         te->setDecorations(diagLayer, {});
         if (gutterAdded) te->clearGutterMarkers(kGutterId);
@@ -174,6 +176,7 @@ void CodeEditor::Impl::pushDiagnostics() {
     decos.reserve(diags.size());
     for (const DiagRecord& r : diags)
         decos.push_back({r.d.range, classOf(r.d.severity), DecorationKind::Squiggle, detail::diagnosticText(r.d)});
+    stats.diagnosticsPushed += decos.size();
     te->setDecorations(diagLayer, std::move(decos));
     pushMarkers();
 }
@@ -181,6 +184,8 @@ void CodeEditor::Impl::pushDiagnostics() {
 // Per start line, the most severe diagnostic's class (hints alone: none) and every message of
 // the line joined by "\n".
 void CodeEditor::Impl::pushMarkers() {
+    markerRanges.clear();
+    markersAll = false;
     if (!gutterAdded || (diags.empty() && !markersShown)) return;
     te->clearGutterMarkers(kGutterId);
     markersShown = !diags.empty();
@@ -195,8 +200,77 @@ void CodeEditor::Impl::pushMarkers() {
             tip += d.message;
         }
         if (best > 3) continue;  // hints only
+        ++stats.markersSet;
         te->setGutterMarker(kGutterId, line, GutterMarker{classOf(static_cast<Severity>(best)), {}, {}, std::move(tip)});
     }
+}
+
+// TextEdit moves a marker with its line and the records move with their text, so the two can
+// only disagree on the lines a change leaves (its replaced lines collapse onto the inserted ones:
+// a join, a split at a line's start). Each change's inserted lines are noted, and the ranges
+// noted earlier in the edit call are moved through it the way lines move.
+void CodeEditor::Impl::noteMarkerLines(const TextChange& c) {
+    if (!gutterAdded || markersAll || (diags.empty() && !markersShown)) return;
+    const TextRange& b = c.before;
+    const TextRange& after = c.after;
+    auto map = [&](std::size_t line, bool high) {
+        if (line < b.start.line) return line;
+        if (line > b.end.line) return line - b.end.line + after.end.line;
+        return high ? after.end.line : after.start.line;
+    };
+    for (auto& [lo, hi] : markerRanges) {
+        lo = map(lo, false);
+        hi = map(hi, true);
+    }
+    markerRanges.emplace_back(after.start.line, after.end.line);
+    if (markerRanges.size() > kMaxMarkerRanges) {
+        markerRanges.clear();
+        markersAll = true;
+    }
+}
+
+void CodeEditor::Impl::pushChangedMarkers() {
+    if (markersAll) return pushMarkers();
+    if (markerRanges.empty()) return;
+    std::vector<std::pair<std::size_t, std::size_t>> ranges = std::move(markerRanges);
+    markerRanges.clear();
+    if (!gutterAdded) return;
+    std::sort(ranges.begin(), ranges.end());
+    const std::size_t lines = te->document().lineCount();
+    std::size_t next = 0;  // lines before it are done
+    std::size_t count = 0;
+    for (const auto& [lo, hi] : ranges) count += hi - lo + 1;
+    // More lines than records: one pass over the records is less work.
+    if (count > diags.size() + kMaxMarkerRanges) return pushMarkers();
+    for (const auto& [lo, hi] : ranges)
+        for (std::size_t line = std::max(lo, next); line <= hi && line < lines; ++line) {
+            setMarkerOf(line);
+            next = line + 1;
+        }
+}
+
+void CodeEditor::Impl::setMarkerOf(std::size_t line) {
+    auto it = std::partition_point(diags.begin(), diags.end(),
+                                   [line](const DiagRecord& r) { return r.d.range.start.line < line; });
+    int best = 5;
+    std::string tip;
+    for (; it != diags.end() && it->d.range.start.line == line; ++it) {
+        best = std::min(best, rankOf(it->d.severity));
+        if (!tip.empty()) tip += '\n';
+        tip += it->d.message;
+    }
+    const GutterMarker* now = te->gutterMarker(kGutterId, line);
+    if (best > 3) {  // none, or hints only
+        if (!now) return;
+        ++stats.markersSet;
+        te->setGutterMarker(kGutterId, line, std::nullopt);
+        return;
+    }
+    const std::string cls = classOf(static_cast<Severity>(best));
+    if (now && now->cls == cls && !now->icon && now->text.empty() && now->tooltip == tip) return;
+    ++stats.markersSet;
+    markersShown = true;
+    te->setGutterMarker(kGutterId, line, GutterMarker{cls, {}, {}, std::move(tip)});
 }
 
 void CodeEditor::Impl::refreshGutterWidth() {

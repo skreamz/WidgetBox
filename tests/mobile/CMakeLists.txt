@@ -1,6 +1,14 @@
 # The mobile smoke app: one app for the Android (Task 7) and iOS (Task 8) smoke scripts, which wait
 # for its "WB_SMOKE ..." log lines. On the desktop it runs headless as a ctest. Needs no doctest.
 wb_add_app(widgetbox_mobile_smoke SOURCES smoke_app.cpp _WB_INTERNAL_WARNINGS)
+# Its highlighted TextEdit uses widgetbox::code when it is built (WB_HAVE_CODE=1); without it the
+# app logs "code-ready" at once (0).
+if(TARGET widgetbox_code)
+  target_link_libraries(widgetbox_mobile_smoke PRIVATE widgetbox::code)
+  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_HAVE_CODE=1)
+else()
+  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_HAVE_CODE=0)
+endif()
 
 if(WIDGETBOX_BUILD_TESTS)
   # Linux-runnable check of the iOS Info.plist template text.

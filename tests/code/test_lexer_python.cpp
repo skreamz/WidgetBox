@@ -225,6 +225,28 @@ TEST_CASE("python nesting past the frame cap still pops its closers") {
     checkSpans(py(), nestedFStrings(65, "y").substr(0, 65 * 3) + "\n}\"}\" + 1\nz = 2");
 }
 
+TEST_CASE("python field brackets saturating at 63 make the state lossy") {
+    // 62 open brackets are counted exactly; the 63rd saturates the field's count, so the state
+    // the line ends in cannot say how many closers end the field, and matches no state.
+    const std::vector<LexState> exact = statesAfter("x = f\"{" + std::string(62, '(') + "\n");
+    CHECK((exact[0] & wb::code::kLexStateLossy) == 0);
+    CHECK(wb::code::lexStatesMatch(exact[0], exact[0]));
+    const std::vector<LexState> saturated = statesAfter("x = f\"{" + std::string(63, '(') + "\n");
+    CHECK((saturated[0] & wb::code::kLexStateLossy) != 0);
+    CHECK_FALSE(wb::code::lexStatesMatch(saturated[0], saturated[0]));
+    // Saturated on a line, then closed there: the count was lost, so whatever the line ends in
+    // is lossy (as C#'s saturated holes), and the next line is lexed again whatever it held.
+    for (const std::size_t closers : {std::size_t{0}, std::size_t{65}, std::size_t{70}}) {
+        CAPTURE(closers);
+        const std::vector<LexState> after =
+            statesAfter("x = f\"{" + std::string(70, '(') + std::string(closers, ')') + "}\"\ny = 1");
+        CHECK((after[0] & wb::code::kLexStateLossy) != 0);
+        if (closers >= 63) CHECK(after[1] == 0);  // closed: the next line starts in code
+    }
+    // Below the cap nothing is lost.
+    CHECK(statesAfter("x = f\"{" + std::string(62, '(') + std::string(62, ')') + "}\"")[0] == 0);
+}
+
 TEST_CASE("python doubled braces are escapes") {
     CHECK(golden(py(), "f\"{{x}}\"") == "string:f\" escape:{{ string:x escape:}} string:\"");
     CHECK(golden(py(), "\"{{x}}\"") == "string:\"{{x}}\"");

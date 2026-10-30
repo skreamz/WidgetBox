@@ -72,8 +72,9 @@ struct CodeOptions {
 //   severe diagnostic by start line ("error", "warning" or "info"; hints get none) whose tooltip
 //   is the line's messages joined by "\n". The diagnostics follow edits as decorations do
 //   (TextEdit "Decorations": an insertion at either end stays outside, a deletion of the whole
-//   range leaves it empty at the cut), and the markers are set again from them at the end of
-//   each edit call (TextEdit's own marker mapping follows lines, not ranges). A publish for an
+//   range leaves it empty at the cut), and at the end of each edit call the markers of the lines
+//   its changes left are set again from them (TextEdit's own marker mapping follows lines, not
+//   ranges, and agrees with them on every other line; Stats::markersSet). A publish for an
 //   older revision is mapped forward through the last DiagnosticSink::kMaxRevisionLag changes
 //   (older, or from before the document was opened: dropped); a publish made while an edit is
 //   still being delivered (for any revision) is applied at the end of that edit call, mapped to
@@ -307,10 +308,14 @@ public:
     // completion read (a bounded window before the caret per keystroke, never the caret's whole
     // line; a multi-line snippet's accept also reads each caret line's leading blanks), and the
     // snippet stops a session visited (mapping, selection checks, Tab, the layer: O(stops +
-    // carets) per edit call or key).
+    // carets) per edit call or key), the diagnostics pushed to the decoration layer (each one
+    // once per publish that changed them) and the gutter markers set or cleared one by one (per
+    // publish at most one per line holding a diagnostic; per edit call those on the lines it
+    // changed).
     struct Stats {
         std::uint64_t requests = 0, staleReplies = 0, completionItemsScored = 0, completionItemsDropped = 0,
-                      formatDropped = 0, completionBytesRead = 0, snippetStopsVisited = 0;
+                      formatDropped = 0, completionBytesRead = 0, snippetStopsVisited = 0, diagnosticsPushed = 0,
+                      markersSet = 0;
     };
     const Stats& stats() const;
     void resetStats();

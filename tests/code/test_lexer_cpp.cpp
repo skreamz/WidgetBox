@@ -95,6 +95,10 @@ TEST_CASE("cpp override and final are keywords where they are contextual") {
     CHECK(golden(cpp(), "auto h() & override -> int;") == "type:auto function:h keyword:override type:int");
     CHECK(golden(cpp(), "struct S final : B {};") == "keyword:struct keyword:final");
     CHECK(golden(cpp(), "class C final {};") == "keyword:class keyword:final");
+    // A qualified class name: final after its last part.
+    CHECK(golden(cpp(), "struct A::B final : C {};") == "keyword:struct keyword:final");
+    CHECK(golden(cpp(), "class a::b::C final {};") == "keyword:class keyword:final");
+    CHECK(golden(cpp(), "struct A :: B final {};") == "keyword:struct keyword:final");
     // Elsewhere they are identifiers, the class name among them.
     CHECK(golden(cpp(), "int override = final; f(override);") == "type:int function:f");
     CHECK(golden(cpp(), "struct final {}; S s final;") == "keyword:struct");

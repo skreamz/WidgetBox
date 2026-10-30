@@ -364,6 +364,12 @@ private:
             return;
         }
         if (!directive_) {
+            // A qualified class name (struct A::B final): the name goes on after "::".
+            if (head == ClassHead::kAfterName && c == ':' && i_ + 1 < n_ && line_[i_ + 1] == ':') {
+                classHead_ = ClassHead::kName;
+                i_ += 2;
+                return;
+            }
             // A declarator's ')' (and '&', '&&' after it) may be followed by override or final.
             if (c == ')') afterDeclarator_ = true;
             if (c == '&') afterDeclarator_ = declarator;

@@ -629,7 +629,7 @@ Edits made inside an input event (from a hook, or a handler the event runs) are 
 
 ## 15. Building a code module
 
-`widgetbox::code` (Layer 2f) adds lexers, highlighting, completion, diagnostics and the rest from these hooks. The contract test (`tests/core/test_text_code_contract.cpp`, with a toy lexer, highlighter and completion plug-in in `tests/core/text_code_toy.hpp` built from public headers only) builds each need below; a counted test types with every hook loaded on a 10 000-line file.
+`widgetbox::code` (Layer 2f) adds lexers, highlighting, completion, diagnostics and the rest from these hooks: the [code module guide](code.md) covers what it delivers and how to use it (its Highlighter, plug-ins, language services and `CodeEditor`). This section is the recipe for building such a module, and the contract it was built against. The contract test (`tests/core/test_text_code_contract.cpp`, with a toy lexer, highlighter and completion plug-in in `tests/core/text_code_toy.hpp` built from public headers only) builds each need below; a counted test types with every hook loaded on a 10 000-line file.
 
 | 2f need | Hook |
 |---|---|
@@ -651,9 +651,9 @@ Edits made inside an input event (from a hook, or a handler the event runs) are 
 **The highlighter pattern** (the toy in `text_code_toy.hpp`):
 
 - Keep, per line, the lexer state the line was lexed with and the state at its end. Shift the table through `changed` by its line delta.
-- In `changed`, re-lex synchronously from the change's first line until a line's entering state equals the one it was lexed with, or until the view's end. `setLineSpans` is not a document edit, so it is allowed there. `changed` fires once per change, last to first, with no end-of-batch signal, and a deferred re-lex would leave one stale frame. A hundred carets typing one letter re-lex at most a hundred lines, plus the lines whose state changed.
+- In `changed`, re-lex synchronously from the change's first line until a line's entering state equals the one it was lexed with, or until the view's end. `setLineSpans` is not a document edit, so it is allowed there. `changed` fires once per change, last to first; `TextChange::remaining` is 0 on the edit call's last change, so collect the touched lines and re-lex each once there (a deferred re-lex, after the call, would leave one stale frame). A hundred carets typing one letter re-lex at most a hundred lines, plus the lines whose state changed.
 - Lex far jumps lazily. From `visibleLinesChanged`, lex up to the view's end at once only when that is near what is already lexed. Leave a far jump to an idle 0-delay Context timer that lexes a fixed number of lines per update, so no update lexes thousands of lines. The shown lines get their spans a frame or two later.
-- On the document's reset, start over.
+- On the document's reset, start over; compare `spanGeneration()` in every handler too, since `setDocument` emits nothing.
 
 Typing with every hook loaded (spans on every line, 2 000 decorations, 1 000 markers, 500 folds, a re-lexing highlighter and a completion plug-in) costs the visible rows plus the re-lexed lines, with or without the completion list open (`tests/core/test_text_hooks_perf.cpp`).
 

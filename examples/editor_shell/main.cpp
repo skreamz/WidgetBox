@@ -26,6 +26,17 @@
 //   arrows, Primary+Shift+[ and Primary+Shift+]) and every TODO highlighted with the tooltip
 //   "Task marker" and coloured through a span class; the folds and the TODO marks are refreshed
 //   0.3 s after the last edit on a Context timer.
+// - Script (Layer 2f-1, when the example is built with widgetbox::code), tabbed with Notes: a Lua
+//   TextEdit made a code editor by wb::code::CodeEditor (syntax colours from the theme, the
+//   bundled JetBrains Mono, auto-indent, bracket and quote pairing, Alt+Up/Down to move lines,
+//   Primary+Shift+D to duplicate them, Primary+/ to comment them, line numbers, folding by
+//   indentation and a diagnostics gutter) with a host language service for the game's Engine API
+//   (EngineApiService below): typing "Engine." lists spawn, destroy, find and log as snippets
+//   (Enter inserts one with its first argument selected, Tab moves to the next), resting the
+//   pointer on a member shows its signature, typing its arguments shows the signature hint with
+//   the current one emphasised, F12 or Primary+click jumps to the member's name in the script's
+//   "local Engine = { ... }" line, and every unknown Engine.<name> gets a warning squiggle and
+//   gutter marker 0.3 s after the last edit.
 // - Inspector, Console and Project are detachable: dropped off every target (outside the window
 //   too) they tear off into their own OS window where the platform has more than one (a
 //   window-sized ghost follows the pointer outside the windows), and their tabs drag back into
@@ -119,6 +130,9 @@
 #include <widgetbox/tree_view.hpp>
 #include <widgetbox/undo.hpp>
 #include <widgetbox/widgets.hpp>
+#if WB_HAVE_CODE
+#include <widgetbox/code.hpp>
+#endif
 
 namespace {
 
@@ -161,6 +175,230 @@ wb::Button* buttonIn(const wb::Widget& w, std::string_view text) {
         if (b->text() == text) return b;
     return nullptr;
 }
+
+#if WB_HAVE_CODE
+// The Script panel's host language service (Layer 2f-1): what the game's scripts may call on the
+// Engine table, offered through widgetbox::code's LanguageService interface. It answers at once
+// (from inside each request) and works on the Lua text itself: no parser, so it reads one line
+// around the position (and, for go-to-definition, the line declaring the Engine table).
+//
+// - Completion: after "Engine." (also on its trigger character '.'), the members as snippets
+//   ("spawn(${1:name}, ${2:x}, ${3:y})": Enter selects the first argument, Tab the next).
+// - Hover: the member's signature and what it does.
+// - Signature help: inside an Engine member's call, its signature with the argument the caret is
+//   in.
+// - Go-to-definition: Engine.<member> (or Engine) to its name in the script's own
+//   "local Engine = { ... }" line.
+// - Diagnostics: a Warning "unknown Engine member" on every Engine.<name> not in the list (outside
+//   strings and comments), published when the document opens and again 0.3 s after the last edit
+//   (a Context timer).
+class EngineApiService final : public wb::code::LanguageService {
+public:
+    struct Member {
+        std::string_view name, params, snippet, doc;
+    };
+    static constexpr std::array<Member, 4> kMembers{{
+        {"spawn", "name, x, y", "spawn(${1:name}, ${2:x}, ${3:y})", "Spawns a named entity at x, y."},
+        {"destroy", "entity", "destroy(${1:entity})", "Destroys an entity."},
+        {"find", "name", "find(${1:name})", "The entity with this name, or nil."},
+        {"log", "message", "log(${1:message})", "Writes a line to the Console."},
+    }};
+    static constexpr double kPublishDelaySeconds = 0.3;
+
+    explicit EngineApiService(wb::Context& ctx) : ctx_(ctx) {}
+    ~EngineApiService() override { ctx_.cancelTimer(timer_); }
+
+    std::string_view name() const override { return "engine-api"; }
+    unsigned features() const override {
+        return wb::code::FeatureCompletion | wb::code::FeatureHover | wb::code::FeatureSignatureHelp |
+               wb::code::FeatureDefinition | wb::code::FeatureDiagnostics;
+    }
+    void open(const std::shared_ptr<const wb::code::DocumentInfo>& doc, wb::code::DiagnosticSink& sink) override {
+        doc_ = doc;
+        sink_ = &sink;
+        changed_ = doc->document->changed.connect([this](const wb::TextChange&) {
+            ctx_.cancelTimer(timer_);
+            timer_ = ctx_.addTimer(kPublishDelaySeconds, [this] {
+                timer_ = wb::TimerId::Invalid;
+                publish();
+            });
+        });
+        publish();
+    }
+    void close(const wb::code::DocumentInfo&) override {
+        ctx_.cancelTimer(timer_);
+        timer_ = wb::TimerId::Invalid;
+        changed_.disconnect();
+        sink_ = nullptr;
+        doc_.reset();
+    }
+    std::string completionTriggers(const wb::code::DocumentInfo&) const override { return "."; }
+
+    void complete(const wb::code::CompletionRequest& r, wb::code::Reply<wb::code::CompletionResult> reply) override {
+        wb::code::CompletionResult result;
+        const std::string line = r.doc->document->lineText(r.position.line);
+        const std::size_t end = std::min(r.position.column, line.size());
+        if (afterEngineDot(line, wordStart(line, end)))
+            for (const Member& m : kMembers)
+                result.items.push_back({.label = std::string(m.name),
+                                        .detail = signature(m),
+                                        .documentation = std::string(m.doc),
+                                        .insertText = std::string(m.snippet),
+                                        .snippet = true,
+                                        .kind = wb::code::CompletionKind::Function});
+        reply(std::move(result));
+    }
+    void hover(const wb::code::Request& r, wb::code::Reply<std::optional<wb::code::HoverInfo>> reply) override {
+        const std::string line = r.doc->document->lineText(r.position.line);
+        const auto [b, e] = wordAround(line, r.position.column);
+        std::optional<wb::code::HoverInfo> info;
+        if (const Member* m = afterEngineDot(line, b) ? member(std::string_view(line).substr(b, e - b)) : nullptr)
+            info = wb::code::HoverInfo{signature(*m) + "\n" + std::string(m->doc), {},
+                                       wb::TextRange{{r.position.line, b}, {r.position.line, e}}};
+        reply(std::move(info));
+    }
+    void signatureHelp(const wb::code::Request& r,
+                       wb::code::Reply<std::optional<wb::code::SignatureHelpInfo>> reply) override {
+        const std::string line = r.doc->document->lineText(r.position.line);
+        std::optional<wb::code::SignatureHelpInfo> help;
+        // The innermost call still open at the caret (strings skipped), and its commas.
+        std::vector<std::pair<std::size_t, std::size_t>> calls;  // '(' position, commas
+        const std::size_t end = std::min(r.position.column, line.size());
+        for (std::size_t i = 0; i < end; ++i) {
+            const char c = line[i];
+            if (c == '"' || c == '\'') {
+                for (++i; i < end && line[i] != c; ++i)
+                    if (line[i] == '\\') ++i;
+            } else if (c == '-' && i + 1 < end && line[i + 1] == '-') {
+                break;
+            } else if (c == '(') {
+                calls.push_back({i, 0});
+            } else if (c == ')' && !calls.empty()) {
+                calls.pop_back();
+            } else if (c == ',' && !calls.empty()) {
+                ++calls.back().second;
+            }
+        }
+        if (!calls.empty()) {
+            const std::size_t open = calls.back().first;
+            const std::size_t b = wordStart(line, open);
+            if (const Member* m = afterEngineDot(line, b) ? member(std::string_view(line).substr(b, open - b)) : nullptr) {
+                wb::code::SignatureInfo sig{.label = signature(*m), .documentation = std::string(m->doc)};
+                // Each parameter's byte range in the label.
+                std::size_t at = sig.label.find('(') + 1;
+                for (;;) {
+                    const std::size_t comma = sig.label.find(", ", at);
+                    const std::size_t stop = comma == std::string::npos ? sig.label.size() - 1 : comma;
+                    sig.parameters.push_back({at, stop, {}});
+                    if (comma == std::string::npos) break;
+                    at = comma + 2;
+                }
+                help = wb::code::SignatureHelpInfo{{std::move(sig)}, 0, calls.back().second};
+            }
+        }
+        reply(std::move(help));
+    }
+    void definition(const wb::code::Request& r, wb::code::Reply<std::vector<wb::code::Location>> reply) override {
+        const wb::TextDocument& doc = *r.doc->document;
+        const std::string line = doc.lineText(r.position.line);
+        const auto [b, e] = wordAround(line, r.position.column);
+        const std::string_view word = std::string_view(line).substr(b, e - b);
+        std::vector<wb::code::Location> found;
+        const bool table = word == "Engine";
+        if (table || (afterEngineDot(line, b) && member(word))) {
+            // The script's own "local Engine = { ... }" line, and the name in it.
+            std::string text;
+            for (std::size_t l = 0; l < doc.lineCount() && found.empty(); ++l) {
+                doc.lineText(l, text);
+                const std::size_t decl = text.find("local Engine");
+                if (decl == std::string::npos) continue;
+                const std::size_t at = table ? decl + 6 : findWord(text, word, text.find('{', decl));
+                if (at != std::string::npos)
+                    found.push_back({r.doc->uri, {{l, at}, {l, at + word.size()}}});
+            }
+        }
+        reply(std::move(found));
+    }
+
+private:
+    static bool isIdent(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    }
+    static std::size_t wordStart(std::string_view line, std::size_t end) {
+        while (end > 0 && isIdent(line[end - 1])) --end;
+        return end;
+    }
+    static std::pair<std::size_t, std::size_t> wordAround(std::string_view line, std::size_t at) {
+        at = std::min(at, line.size());
+        std::size_t e = at;
+        while (e < line.size() && isIdent(line[e])) ++e;
+        return {wordStart(line, at), e};
+    }
+    // Whether the word starting at `b` follows "Engine." (and Engine is a whole word).
+    static bool afterEngineDot(std::string_view line, std::size_t b) {
+        constexpr std::string_view kPrefix = "Engine.";
+        return b >= kPrefix.size() && line.substr(b - kPrefix.size(), kPrefix.size()) == kPrefix &&
+               (b == kPrefix.size() || !isIdent(line[b - kPrefix.size() - 1]));
+    }
+    // `word` as a whole word in `line` from `from` (npos when absent).
+    static std::size_t findWord(std::string_view line, std::string_view word, std::size_t from) {
+        for (std::size_t at = line.find(word, from); at != std::string_view::npos; at = line.find(word, at + 1))
+            if ((at == 0 || !isIdent(line[at - 1])) &&
+                (at + word.size() == line.size() || !isIdent(line[at + word.size()])))
+                return at;
+        return std::string_view::npos;
+    }
+    static const Member* member(std::string_view name) {
+        for (const Member& m : kMembers)
+            if (m.name == name) return &m;
+        return nullptr;
+    }
+    static std::string signature(const Member& m) {
+        return "Engine." + std::string(m.name) + "(" + std::string(m.params) + ")";
+    }
+
+    // Every Engine.<name> outside strings and comments whose name is not a member.
+    void publish() {
+        if (!sink_ || !doc_) return;
+        const wb::TextDocument& doc = *doc_->document;
+        std::vector<wb::code::Diagnostic> out;
+        std::string line;
+        for (std::size_t l = 0; l < doc.lineCount(); ++l) {
+            doc.lineText(l, line);
+            for (std::size_t i = 0; i < line.size(); ++i) {
+                const char c = line[i];
+                if (c == '"' || c == '\'') {
+                    for (++i; i < line.size() && line[i] != c; ++i)
+                        if (line[i] == '\\') ++i;
+                    continue;
+                }
+                if (c == '-' && i + 1 < line.size() && line[i + 1] == '-') break;
+                if (!isIdent(c) || (i > 0 && isIdent(line[i - 1]))) continue;
+                std::size_t e = i;
+                while (e < line.size() && isIdent(line[e])) ++e;
+                if (std::string_view(line).substr(i, e - i) == "Engine" && e < line.size() && line[e] == '.') {
+                    std::size_t m = e + 1;
+                    while (m < line.size() && isIdent(line[m])) ++m;
+                    if (m > e + 1 && !member(std::string_view(line).substr(e + 1, m - e - 1)))
+                        out.push_back({.range = {{l, e + 1}, {l, m}},
+                                       .severity = wb::code::Severity::Warning,
+                                       .message = "unknown Engine member",
+                                       .source = "engine-api"});
+                    e = m;
+                }
+                i = e - 1;
+            }
+        }
+        sink_->publish(std::move(out), doc.revision());
+    }
+
+    wb::Context& ctx_;
+    std::shared_ptr<const wb::code::DocumentInfo> doc_;
+    wb::code::DiagnosticSink* sink_ = nullptr;
+    wb::ScopedConnection changed_;
+    wb::TimerId timer_ = wb::TimerId::Invalid;
+};
+#endif
 
 // The scene the Hierarchy shows: one SceneObject per item, described for the inspector by
 // PropertyClass<SceneObject> (sceneObjectClass below).
@@ -548,6 +786,31 @@ int main() try {
         });
     });
 
+#if WB_HAVE_CODE
+    // Script, tabbed with Notes (Layer 2f-1): a Lua TextEdit made a code editor by
+    // widgetbox::code's CodeEditor (highlighting, auto-indent, pairing, line commands, line
+    // numbers, folding, the diagnostics gutter, the code font) with the host's EngineApiService:
+    // "Engine." offers the API as snippets, the pointer resting on a member shows its signature,
+    // typing its arguments shows the signature hint, F12 (or Primary+click) jumps to its name in
+    // the Engine table's line, and an unknown member is marked 0.3 s after the last edit.
+    wb::DockPanel& script = space.addPanel("script", "Script", {"scene", wb::DockSide::Center});
+    auto& scriptEdit = script.add<wb::TextEdit>(
+        "-- main.lua: the game's entry script (Engine API: spawn, destroy, find, log)\n"
+        "local Engine = { spawn = spawn, destroy = destroy, find = find, log = log }\n"
+        "\n"
+        "function update(dt)\n"
+        "    local hero = Engine.find(\"hero\")\n"
+        "    if hero then\n"
+        "        Engine.log(\"tick\")\n"
+        "    end\n"
+        "end\n");
+    scriptEdit.layout().stretch = 1;
+    auto engineApi = std::make_shared<EngineApiService>(ctx);
+    wb::code::CodeEditor scriptCode(
+        scriptEdit, wb::code::CodeOptions{.uri = "file:///shell/main.lua", .lexer = wb::code::luaLexer()});
+    scriptCode.addService(engineApi);
+#endif
+
     wb::DockPanel& hierarchy =
         space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
     hierarchy.layout().minSize.w = 120;
@@ -869,9 +1132,14 @@ int main() try {
     // offscreen platform holds the newest message and its line break). Between them, Notes'
     // hooks: an outline typed, a bookmark by a press on its gutter, a fold arrow pressed and
     // Primary+Shift+] to unfold, the TODO tooltip after resting 0.6 s, the context menu by a
-    // right press; and the inspector's Description: a second line and Primary+Enter (one undo
-    // entry), a click on the Hierarchy, then Primary+Z through the shell's undo stack. Last Quit
-    // (the confirmation dialog stays open for the frames). A failed check returns 1.
+    // right press; Script (built with widgetbox::code): a click past line 3's end, Engine.sp
+    // typed (the completion list shows spawn), Enter (the snippet), "hero", 1 and 2 typed into
+    // its stops with Tab, Enter and Engine.bogus() (the frames run until the gutter's warning
+    // marker shows, at most 5 s of App time), Alt+Up, Primary+/, F12 on Engine.find and the
+    // pointer resting on Engine.spawn (its hover card); and the inspector's Description: a second
+    // line and Primary+Enter (one undo entry), a click on the Hierarchy, then Primary+Z through
+    // the shell's undo stack. Last Quit (the confirmation dialog stays open for the frames). A
+    // failed check returns 1.
     //
     // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
     // Command::trigger() rather than menu input: a menu item and its command share one path, and
@@ -1830,6 +2098,85 @@ int main() try {
             check(!(menu && menu->isOpen()), "Escape did not close Notes' context menu");
         }
         ctx.update(0);
+
+#if WB_HAVE_CODE
+        // Script by real input (Layer 2f-1), each character typed as its own event: its tab
+        // clicked, a click past line 3's end, "Engine.sp" (the list shows spawn), Enter (the
+        // snippet: its name argument selected), "hero" in quotes, Tab, 1, Tab, 2, Tab (the line
+        // reads Engine.spawn("hero", 1, 2)), Enter and Engine.bogus() (the frames run until the
+        // diagnostics gutter marks that line with a warning, at most 5 s of App time), Alt+Up (the
+        // line moves up) and Primary+/ (it is commented out). Then F12 on Engine.find and the
+        // pointer resting on Engine.spawn.
+        {
+            auto typeChars = [&](std::string_view text) {
+                for (const char c : text) type(std::string(1, c));
+            };
+            check(clickTab(script) && !scriptEdit.visibleBounds().empty(),
+                  "a click on the Script tab did not show Script");
+            if (const std::optional<wb::Rect> end = scriptEdit.rectAt({2, 0})) {
+                press({end->x + 40, end->y + end->h / 2}, 0);
+            } else {
+                check(false, "Script rectAt({2, 0}) is not in view");
+            }
+            check(scriptEdit.hasFocus() && scriptEdit.caret() == wb::TextPosition{2, 0},
+                  "a click past line 3's end in Script did not put the caret there");
+            typeChars("Engine.sp");
+            const std::vector<std::string> labels = scriptCode.completionLabels();
+            check(scriptCode.completionOpen() && labels == std::vector<std::string>{"spawn"},
+                  "typing Engine.sp in Script did not show spawn in the completion list");
+            sendKey(wb::Key::Enter, {});
+            check(scriptEdit.document().lineText(2) == "Engine.spawn(name, x, y)" &&
+                      primaryText(scriptEdit) == "name",
+                  "Enter on spawn did not insert its snippet with the name argument selected");
+            typeChars("\"hero\"");
+            sendKey(wb::Key::Tab, {});
+            typeChars("1");
+            sendKey(wb::Key::Tab, {});
+            typeChars("2");
+            sendKey(wb::Key::Tab, {});
+            check(scriptEdit.document().lineText(2) == "Engine.spawn(\"hero\", 1, 2)" &&
+                      scriptEdit.caret() == wb::TextPosition{2, scriptEdit.document().lineLength(2)},
+                  "the snippet's stops did not take \"hero\", 1 and 2 (Tab to each, then to its end)");
+            sendKey(wb::Key::Enter, {});
+            typeChars("Engine.bogus()");
+            check(scriptEdit.document().lineText(3) == "Engine.bogus()",
+                  "typing Engine.bogus() on a new line in Script failed");
+            // The service publishes 0.3 s after the last edit: poll the frames, no fixed wait.
+            const wb::GutterMarker* warning = nullptr;
+            for (double t = 0; t < 5 && !warning; t += 0.05) {
+                ctx.update(0.05);
+                warning = scriptEdit.gutterMarker("diagnostics", 3);
+            }
+            check(warning && warning->cls == "warning" && warning->tooltip == "unknown Engine member",
+                  "Script's gutter did not mark Engine.bogus() with an unknown-member warning");
+            sendKey(wb::Key::Up, {.alt = true});
+            check(scriptEdit.document().lineText(2) == "Engine.bogus()" &&
+                      scriptEdit.document().lineText(3) == "Engine.spawn(\"hero\", 1, 2)",
+                  "Alt+Up in Script did not move the line up");
+            sendKey(wb::Key::Slash, primaryMods);
+            check(scriptEdit.document().lineText(2) == "-- Engine.bogus()",
+                  "Primary+/ in Script did not comment the line out");
+            // F12 on Engine.find (line 6) selects find in the Engine table's line; the pointer
+            // resting on Engine.spawn (line 4) shows its signature in the hover card.
+            const std::size_t findAt = scriptEdit.document().lineText(5).find("find");
+            scriptEdit.setSelection({{5, findAt + 1}, {5, findAt + 1}});
+            sendKey(wb::Key::F12, {});
+            const std::string declared = scriptEdit.document().lineText(1);
+            check(primaryText(scriptEdit) == "find" && scriptEdit.caret().line == 1 &&
+                      scriptEdit.selections()[scriptEdit.primary()].range().start.column ==
+                          declared.find("find ="),
+                  "F12 on Engine.find did not select find in the Engine table's line");
+            if (const std::optional<wb::Rect> spawnAt = scriptEdit.rectAt({3, 9})) {
+                pointer(wb::PointerAction::Move, centre(*spawnAt), 0);
+                ctx.update(0.6);
+                ctx.update(0);
+            }
+            check(scriptCode.hoverOpen(), "resting on Engine.spawn in Script did not show its hover card");
+            pointer(wb::PointerAction::Move, centreOf(scene), 0);
+            sendKey(wb::Key::Escape, {});
+        }
+        ctx.update(0);
+#endif
 
         // The inspector's Description (a "text" editor) by real input: a click into it,
         // Primary+End, Enter and a second line, then Primary+Enter sets it as one undo entry

@@ -370,7 +370,7 @@ Release notes (source changes for code written against Layer 2d-2):
 
 ### Layer 2e-2: TextEdit's extension hooks
 
-Layer 2e-2 adds the public hooks a code editor is built from, on `TextEdit`, in `widgetbox::core`; Layer 2f's `widgetbox::code` (lexers, completion, diagnostics) is built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
+Layer 2e-2 adds the public hooks a code editor is built from, on `TextEdit`, in `widgetbox::core`; Layer 2f's `widgetbox::code` (lexers, completion, diagnostics; below) is built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
 
 - **Push, not pull.** The host pushes data; the TextEdit stores it, moves it through every document change (before `changed`) and paints it. No host code runs in layout or paint. Everything is themed by class through the virtual types `TextSpan.<class>`, `TextDecoration.<class>` and `GutterMarker.<class>`.
 - **Styled ranges** (`spanClass`, `spanLayer`, `setLineSpans`, `setSpanStyle`): foreground, background and font family (weight) per span, in prioritised layers; `visibleLines()` and `visibleLinesChanged` let a highlighter lex what is shown first.
@@ -391,7 +391,7 @@ edit.addPlugin(std::make_shared<BracketPairer>());  // a wb::TextEditPlugin of t
 
 The `widgetbox_editor_shell` example's Notes panel shows line numbers, a bookmarks gutter (with a host rule `GutterMarker.bookmark`), indentation folding refreshed after edits, and a highlighted, coloured TODO with a tooltip; its inspector's Description is the `"text"` editor. The `widgetbox_theme_switcher` example's TextEdit shows line numbers, gutter markers, a squiggle of each diagnostic class, a highlight, a box and a folded region in both colour schemes.
 
-Known gaps: the line being composed by an IME is painted without spans (2f); inline widgets and hints between characters (inlay hints, code lens), a minimap, per-span font sizes and italics, sticky scroll and split views inside one TextEdit are out of scope.
+Known gaps: the line being composed by an IME is painted without spans (kept so by Layer 2f-1: it is drawn plain and underlined, as TextField draws it); inline widgets and hints between characters (inlay hints, code lens), a minimap, per-span font sizes and italics, sticky scroll and split views inside one TextEdit are out of scope.
 
 Release notes (source changes for code written against Layer 2e-1):
 
@@ -403,6 +403,36 @@ Release notes (source changes for code written against Layer 2e-1):
 - `EditMerge::Join` is documented to join across `breakUndoMerge` and `beginUndoGroup`; `TextEdit::applyEdits(..., Join)` outside an input event records as `Never`.
 - `<widgetbox/widgetbox.hpp>` includes the new `<widgetbox/text_edit_hooks.hpp>`.
 - The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for TextEdit's new parts and for `TextDecoration.error`, `.warning`, `.info`, `.hint`, `.highlight`, `.box` and `GutterMarker.error`, `.warning`, `.info`, `.breakpoint` ([theming](docs/guides/theming.md)).
+- `PlatformBackend` is unchanged: custom and embedded backends need no change.
+
+### Layer 2f-1: the code module
+
+Layer 2f-1 adds `widgetbox::code`, an optional library (`option(WIDGETBOX_CODE ... ON)`, the package component `code`) that turns a `TextEdit` into a code editor, built from Layer 2e-2's public hooks alone; the toolkit is complete without it. The [code module guide](docs/guides/code.md) covers the lexers, the highlighter's algorithm and budgets, the editing plug-ins, the language-service interface (with a host service walked through), `CodeEditor`, snippets, theming and the limits.
+
+- **Lexers** (`<widgetbox/code/lexer.hpp>`): hand-written, incremental, one line at a time (`lexLine(line, inState) -> outState`), for Lua 5.4, Python 3.12, C and C++26, and C# 12 (`luaLexer()`, `lexerForName("python")`, `lexerForPath("main.cpp")`); a public interface, so a variant such as Luau is the host's. No tree-sitter.
+- **Highlighter**: re-lexes from an edited line until the lexer state matches again, the view first and the rest in idle slices of bounded lines and bytes, so typing in a 100 000-line file lexes a line.
+- **Editing plug-ins**: auto-indent (with electric dedent), bracket and quote pairing, and line commands (Alt+Up/Down move, Primary+Shift+D duplicate, Primary+/ and Primary+Shift+/ comment toggles), each one undo step at every caret.
+- **Language services** (`<widgetbox/code/language_service.hpp>`): the host's own completion, diagnostics, hover, signature help, go-to-definition and formatting sources (engine API symbols, say), asynchronous through `Reply<T>` callbacks that go stale and never stall the UI thread. Layer 2f-2's LSP client plugs into the same interface.
+- **`CodeEditor`**: composes the above on a TextEdit with line numbers, folding by indentation, a completion list with LSP snippets and tab stops, squiggles and gutter markers, hover cards, a signature hint and the keys (Primary+Space, F12, Shift+Alt+F, F8). It embeds the monospace JetBrains Mono (SIL OFL 1.1) and registers it, so code looks right out of the box.
+
+```cpp
+#include <widgetbox/code.hpp>
+
+auto& script = panel.add<wb::TextEdit>(source);
+wb::code::CodeEditor code(script, {.uri = "file:///game/main.lua", .lexer = wb::code::luaLexer()});
+code.addService(std::make_shared<EngineApiService>(ctx));  // a wb::code::LanguageService of the host's
+```
+
+The `widgetbox_editor_shell` example's Script panel is a Lua editor with a host service for a game's Engine API (completion with snippets, hover, signature help, go-to-definition and an unknown-member warning), driven by its smoke run through real input. The `widgetbox_theme_switcher` example's TextEdit is a C++ sample coloured by the theme files, and the mobile smoke app highlights a line of Lua on the phone (`WB_SMOKE code-ready`). Everything here runs on Android and iOS.
+
+Known gaps: no semantic tokens, server folding ranges, code actions, rename, references, symbols, inlay hints or code lens (the hooks exist); no built-in formatter per language (formatting is a service's); the line being composed by an IME is drawn plain (as TextField draws it) and coloured again at the commit. The LSP client is Layer 2f-2.
+
+Release notes (source changes for code written against Layer 2e-2):
+
+- `TextChange` gained `remaining` (appended): the changes still to come in the same `applyEdits`, undo or redo call, so a `changed` handler can batch per call.
+- `TextEdit` gained `spanGeneration()` (changes whenever every span is dropped: `setDocument`, the document's reset), `runAsInputEvent(fn)` (runs host code as an input event), `spanMemoryBytes()` (the span layers' storage) and `kMaxSpansPerLine` (65 535 spans a line per layer; the rest are dropped after sorting). Span layers now keep their spans in one pool per layer (at most 26 bytes a line for one span, 90 for five), so the span `lineSpans` returns is valid only until the layer's spans or the document next change. `TextEditStats` gained `spanCompactions` (appended).
+- `wb::text::FontSystem` gained `hasFamily(family)`.
+- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for the eleven syntax classes (`TextSpan.keyword` ... `TextSpan.decorator`; `$syntax-*` custom tokens in the example files), `TextEdit.code` and `Label.code-hover-code` (`"JetBrains Mono"`), `TextDecoration.snippet`, `Label.active-parameter` and `Label.code-signature-doc` ([theming](docs/guides/theming.md)). A TextEdit tagged `code` now uses JetBrains Mono when `widgetbox::code` registered it, and the default family otherwise.
 - `PlatformBackend` is unchanged: custom and embedded backends need no change.
 
 ## Theming
@@ -537,12 +567,12 @@ find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`) and `sdl3` (`widgetbox::sdl3`, which links `text` when it was built). The editor kit (Layer 2: menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`; the `widgetbox::editor` target the design once reserved is retired. The optional code-editing module (Layer 2f) will be a separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
+- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`), `sdl3` (`widgetbox::sdl3`, which links `text` when it was built) and `code` (`widgetbox::code`, the optional code-editing module, which links `text` when it was built, for its embedded font). The editor kit (Layer 2: menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`; the `widgetbox::editor` target the design once reserved is retired. The optional code-editing module (Layer 2f) is the separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
 - WidgetBox libraries are always static, also with `BUILD_SHARED_LIBS` ON.
 - A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
 - A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.
 - `WIDGETBOX_INSTALL=OFF` generates no install rules. That is the default when WidgetBox is not the top-level project.
-- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), `nanosvg-LICENSE.txt` (nanosvg), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
+- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), `JetBrainsMono-OFL.txt` (JetBrains Mono, with `widgetbox::code` and text), `nanosvg-LICENSE.txt` (nanosvg), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
 
 ## Compiler minimums (C++26 mode)
 
@@ -557,6 +587,7 @@ CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clan
 ## Third-party notices
 
 - Inter 4.1 (embedded font, vendored in `third_party/inter/`): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
+- JetBrains Mono 2.304 Regular (embedded by `widgetbox::code`, vendored in `third_party/jetbrains-mono/`): SIL Open Font License 1.1, see `third_party/jetbrains-mono/OFL.txt`.
 - HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
 - SDL3 3.4.18: zlib license.
 - stb_image 2.30: public domain (or MIT), `third_party/stb/stb_image.h`. WidgetBox uses it under the public-domain alternative.

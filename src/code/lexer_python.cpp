@@ -6,7 +6,8 @@
 //   a string frame (bit 7 clear): bit 0 '"' (else '\''), bit 1 triple-quoted, bit 2 raw, bit 3 f,
 //     bit 4 bytes
 //   a replacement field (bit 7 set): bit 6 in the format spec (after the top-level ':'), bits 0-5
-//     the open brackets of the field's code (saturating at 63)
+//     the open brackets of the field's code (exact up to 62; 63 means saturated, and a state
+//     with a saturated field, or from a line where one saturated, is lossy)
 // A field frame sits on the string frame (or format-spec field) it was opened in; a string frame
 // sits on a field (or is the bottom frame).
 //
@@ -16,7 +17,8 @@
 //   bits 16-31 0
 //   bits 32-62 with two or more frames, the LexContext id of the whole stack (bottom first)
 //   bit 63     kLexStateLossy, set when the line ends nested deeper than kMaxFrames (the state
-//              keeps the bottom kMaxFrames frames), the context refuses the stack (it cannot:
+//              keeps the bottom kMaxFrames frames), a field's bracket count saturated (on the
+//              line, or in a frame the state keeps), the context refuses the stack (it cannot:
 //              kMaxFrames is LexContext::kMaxInterned) or the id does not fit in 31 bits
 // Nesting deeper than kMaxFrames is lexed as one string span: the frames past the cap are kept
 // for the rest of the line only, so its closers on that line still pop them.
@@ -252,11 +254,14 @@ private:
     }
 
     LexState encode(LexContext& ctx) const {
-        if (frames_.empty()) return 0;
+        const LexState saturated = saturated_ ? kLexStateLossy : 0;
+        if (frames_.empty()) return saturated;
         // Past the cap, the bottom kMaxFrames frames are kept and the state is lossy.
         const std::size_t kept = frames_.overCap() ? kMaxFrames : frames_.n;
-        LexState state = frames_.f[kept - 1] | (LexState{kept} << 8);
+        LexState state = frames_.f[kept - 1] | (LexState{kept} << 8) | saturated;
         if (frames_.overCap()) state |= kLexStateLossy;
+        for (std::size_t k = 0; k < kept; ++k)
+            if (isField(frames_.f[k]) && (frames_.f[k] & kDepthMask) == kDepthMask) state |= kLexStateLossy;
         if (kept == 1) return state;
         const std::string_view bytes(reinterpret_cast<const char*>(frames_.f.data()), kept);
         const std::uint32_t id = ctx.intern(bytes);
@@ -370,7 +375,12 @@ private:
             case '(':
             case '[':
             case '{':
-                if (depth < kDepthMask) ++field;
+                if (depth + 1 < kDepthMask) {
+                    ++field;
+                } else {
+                    field |= kDepthMask;
+                    saturated_ = true;
+                }
                 break;
             case ')':
             case ']':
@@ -554,6 +564,7 @@ private:
     std::uint16_t softFallback_ = 0;
     std::size_t topDepth_ = 0;      // open brackets of top-level code on this line
     bool lastTopColon_ = false;     // the last code token was a top-level ':'
+    bool saturated_ = false;        // a field's bracket count saturated on this line
 };
 
 class PythonLexer final : public Lexer {

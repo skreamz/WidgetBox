@@ -266,14 +266,15 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     knownRevision = c.revision;
     cardsDocumentChanged();
     mapDiagnostics(c);
+    noteMarkerLines(c);
     if (comp.active) mapCompletionStart(c);
     if (snip.active) snippetChange(c);
     changeLog.push_back({c.before, c.after});
     if (changeLog.size() > DiagnosticSink::kMaxRevisionLag) changeLog.pop_front();
     if (c.remaining != 0) return;
     // The end of the edit call: the snippet stops, the publishes made while it was in flight,
-    // then the markers from the records (TextEdit maps markers by its own, line-based rules),
-    // then the folds.
+    // then the markers of the changed lines from the records (TextEdit maps markers by its own,
+    // line-based rules, which agree with the records' elsewhere), then the folds.
     if (snip.active) {
         mapSnippet();
         pushSnippet();
@@ -281,7 +282,7 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     const auto a = alive;
     applyPending();
     if (!*a || !te) return;
-    pushMarkers();
+    pushChangedMarkers();
     if (opts.indentFolding) scheduleFolds();
     // The on-stale callbacks of the replies the change made stale and an owed diagnosticsChanged
     // run after the edit call returns: host code here could not edit, and a throw would hide the

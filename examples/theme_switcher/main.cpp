@@ -4,7 +4,10 @@
 // NumberField scrubbed by its DragLabel, a ComboBox, a ColorButton, an indeterminate Checkbox and
 // ProgressBar, a vertical Slider) and a Layer 2e-1 TextEdit with its find bar open and the Layer
 // 2e-2 hooks shown (line numbers, gutter markers, a squiggle of each diagnostic class, a highlight,
-// a box and a folded region), so the theme files style them too.
+// a box and a folded region), so the theme files style them too. The TextEdit holds a C++ sample
+// with a Layer 2f-1 CodeEditor (widgetbox::code, no language services): its syntax colours come
+// from the theme files' TextSpan.<class> rules (the $syntax-* tokens) and its font from
+// TextEdit.code.
 //
 // The themes live in themes/ next to this file (WB_THEME_DIR, or the WIDGETBOX_THEME_DIR
 // environment variable). Edit themes/dark.wbtheme, light.wbtheme, editor_dark.wbtheme,
@@ -38,6 +41,9 @@
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/widgets.hpp>
+#if WB_HAVE_CODE
+#include <widgetbox/code.hpp>
+#endif
 
 namespace {
 
@@ -46,7 +52,8 @@ std::string themeDir() {
     return WB_THEME_DIR;
 }
 
-wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset* logo) {
+// A sample panel; its TextEdit goes to `textEdit` (the caller attaches the code editor).
+wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset* logo, wb::TextEdit*& textEdit) {
     auto& panel = samples.add<wb::Panel>();
     panel.layout().stretch = 1;
     panel.setSpacing(8);
@@ -105,16 +112,24 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     working.layout().stretch = 1;
     working.layout().crossAlign = wb::Align::Center;
 
-    // A TextEdit (Layer 2e-1) with its find bar open on "line": the current line, the selection,
-    // the matches and the bar's toggles and status come from the theme files. Its Layer 2e-2
-    // hooks are styled by them too: the gutter's line numbers (TextEdit::line-number and
+    // A TextEdit (Layer 2e-1) of C++ with its find bar open on "line": the current line, the
+    // selection, the matches and the bar's toggles and status come from the theme files. Its Layer
+    // 2e-2 hooks are styled by them too: the gutter's line numbers (TextEdit::line-number and
     // ::line-number-current), a breakpoint and a warning marker (GutterMarker.breakpoint,
     // .warning), a squiggle of each diagnostic class (TextDecoration.error, .warning, .info,
     // .hint), a highlight and a box (TextDecoration.highlight, .box), and a folded region (its
-    // arrow, TextEdit::fold-marker, and the box after its line, TextEdit::fold).
+    // arrow, TextEdit::fold-marker, and the box after its line, TextEdit::fold). With the code
+    // module, main() attaches a CodeEditor: the syntax colours (TextSpan.<class>) and the code
+    // font (TextEdit.code) come from the theme files too.
     auto& editor = panel.add<wb::TextEdit>(
-        "A TextEdit: the first line\nthe second line, with a match\nthe third line, folded\n"
-        "    hidden under the third\n    hidden too\nthe fourth: error warning info hint");
+        "#include <string> // the first line\n"
+        "int main(int argc, char** argv) { // a line\n"
+        "    if (argc > 0x10) { // folded\n"
+        "        return 1;\n"
+        "    }\n"
+        "    return std::string(\"ok\\n\").size(); // error warning info hint\n"
+        "}");
+    textEdit = &editor;
     editor.setWrapMode(wb::WrapMode::Viewport).setHeightInLines(4, 4).setTooltip("TextEdit");
     editor.setLineNumbers(true).addGutter("marks", 12);
     editor.setGutterMarker("marks", 0, wb::GutterMarker{.cls = "breakpoint", .icon = std::nullopt, .text = {},
@@ -122,7 +137,7 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     editor.setGutterMarker("marks", 5, wb::GutterMarker{.cls = "warning", .icon = std::nullopt, .text = {},
                                                         .tooltip = "GutterMarker.warning"});
     std::vector<wb::TextDecoration> decorations;
-    std::size_t col = std::string_view("the fourth: ").size();
+    std::size_t col = editor.document().lineText(5).find("error");
     for (const char* cls : {"error", "warning", "info", "hint"}) {
         const std::size_t len = std::string_view(cls).size();
         decorations.push_back({{{5, col}, {5, col + len}}, cls, wb::DecorationKind::Squiggle,
@@ -131,7 +146,7 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     }
     decorations.push_back({{{0, 2}, {0, 10}}, "highlight", wb::DecorationKind::Highlight,
                            "TextDecoration.highlight"});
-    decorations.push_back({{{1, 4}, {1, 10}}, "box", wb::DecorationKind::Box, "TextDecoration.box"});
+    decorations.push_back({{{1, 4}, {1, 8}}, "box", wb::DecorationKind::Box, "TextDecoration.box"});
     editor.setDecorations(editor.decorationLayer("samples"), std::move(decorations));
     editor.setFoldRegions({{2, 4}});
     editor.fold(2);
@@ -236,9 +251,22 @@ int main() try {
     samples.setSpacing(16);
     samples.layout().stretch = 1;
     const wb::ImageAsset* logoPtr = logo && *logo ? &*logo : nullptr;
-    addSample(samples, "Context theme", logoPtr);
-    sampleRight = &addSample(samples, "Scoped theme (opposite)", logoPtr);
+    wb::TextEdit* leftEdit = nullptr;
+    wb::TextEdit* rightEdit = nullptr;
+    addSample(samples, "Context theme", logoPtr, leftEdit);
+    sampleRight = &addSample(samples, "Scoped theme (opposite)", logoPtr, rightEdit);
     sampleRight->setTheme(themeFor(false));
+#if WB_HAVE_CODE
+    // Each sample's C++ highlighted by a CodeEditor (no services, so no diagnostics gutter; the
+    // sample's own fold region stays). Destroyed before the App.
+    std::vector<std::unique_ptr<wb::code::CodeEditor>> codeEditors;
+    for (wb::TextEdit* te : {leftEdit, rightEdit})
+        codeEditors.push_back(std::make_unique<wb::code::CodeEditor>(
+            *te, wb::code::CodeOptions{.uri = "file:///theme_switcher/sample.cpp",
+                                       .lexer = wb::code::cppLexer(),
+                                       .indentFolding = false,
+                                       .diagnosticsGutter = false}));
+#endif
 
     return app.run();
 } catch (const std::exception& e) {

@@ -365,6 +365,12 @@ struct CodeEditor::Impl {
     bool installed = false;  // setUp got past the gutter column (the point a second editor fails)
     bool gutterAdded = false;
     bool markersShown = false;  // some marker may be in the column (pushMarkers clears it then)
+    // The lines whose markers the edit call being delivered may have changed (TextEdit maps the
+    // others as the records move): line ranges in the document's current lines, or, past
+    // kMaxMarkerRanges of them, every line (markersAll).
+    static constexpr std::size_t kMaxMarkerRanges = 64;
+    std::vector<std::pair<std::size_t, std::size_t>> markerRanges;
+    bool markersAll = false;
     float gutterWidth = 0;
     bool fontPending = true;
     Context* timerCtx = nullptr;
@@ -646,6 +652,12 @@ struct CodeEditor::Impl {
     void sortDiagnostics();
     void pushDiagnostics();
     void pushMarkers();
+    // Notes the lines a change may have changed the markers of (markerRanges), and sets the
+    // markers of those lines again from the records at the end of the edit call.
+    void noteMarkerLines(const TextChange& c);
+    void pushChangedMarkers();
+    // Sets line's marker from the records starting on it (none: cleared), unless it is so already.
+    void setMarkerOf(std::size_t line);
     void refreshGutterWidth();
     void mapDiagnostics(const TextChange& c);
     // TextEdit's decoration mapping of one range through one change.

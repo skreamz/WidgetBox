@@ -14,7 +14,8 @@
 #   hello   waits for "wb::App: first frame".
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): "WB_SMOKE frames=10" and
 #           "WB_SMOKE dock-ready" (its dock space laid out), "WB_SMOKE textedit-ready" (its
-#           TextEdit laid out and painted), then
+#           TextEdit laid out and painted), "WB_SMOKE code-ready" (its Lua TextEdit painted with
+#           the code module's highlighting), then
 #           launches Settings (the app is suspended: "lifecycle=DidEnterBackground suspended=1"),
 #           then relaunches the app ("frame-after-resume"), then terminates it.
 #
@@ -205,6 +206,8 @@ wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE dock-ready' "$MARKER_TIMEOUT"
 # The read-only TextEdit beside it was laid out and painted.
 wait_for 'WB_SMOKE textedit-ready' "$MARKER_TIMEOUT"
+# The one-line Lua TextEdit was painted with a keyword span from widgetbox::code's highlighter.
+wait_for 'WB_SMOKE code-ready' "$MARKER_TIMEOUT"
 
 # Another app to the front: the app is backgrounded and suspended. From here on the launcher's
 # console is not required to stay attached.
