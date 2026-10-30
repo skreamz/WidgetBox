@@ -115,7 +115,8 @@ public:
 
     // Emitted for every state, in order, from a posted job: Starting first (from the update after
     // start), then each change. A launch failure emits only Failed. Once Failed, nothing else
-    // reaches the host from the server: no message, log or reply.
+    // reaches the host from the server: no message, log or server answer (the requests still in
+    // flight are only answered empty, so the editor's rounds end).
     Signal<LspState> stateChanged;
     // window/showMessage (and showMessageRequest): LSP's MessageType (1 error .. 4 log) and text.
     Signal<int, std::string_view> messageShown;
@@ -139,16 +140,22 @@ public:
     // or fails, every open document's diagnostics are cleared.
     // Features: each request flushes its document's changes first; its answer is converted on the
     // UI thread and delivered through the Reply only while the client is Running and the reply is
-    // not stale (an error answer delivers an empty result; a request the client cannot send, as
-    // for a waiting document, is answered empty at once). Completion keeps at most
-    // CodeEditor::kMaxCompletionItems items (larger answers are cut on the I/O thread and marked
-    // incomplete), and item ranges and additional edits only when the document is still at the
-    // request's revision; formatting edits for an older revision are dropped. Every Reply's
-    // on-stale callback sends $/cancelRequest for its request, so the requests 2f-1 makes stale
-    // (superseded, ended sessions, moved carets, edits, a removed service, a destroyed editor) are
-    // cancelled. Signature help has no trigger in its Request: a server trigger character just
-    // before the position is sent as TriggerCharacter, else a retrigger (ContentChange) while the
-    // last answer for the document showed something, else Invoked.
+    // not stale. An error answer delivers an empty result to hover, definition and formatting,
+    // and nothing to completion and signature help (a list or hint already shown stays). A
+    // request the client cannot send (as for a waiting document) is answered empty at once; one
+    // in flight when the client fails, stops (from the update after shutdown()) or the request
+    // times out is answered empty then, so a round shared with other services ends and uses
+    // their answers. Completion keeps at most CodeEditor::kMaxCompletionItems items (larger
+    // answers are cut on the I/O thread and marked incomplete) and at most 100 additional edits
+    // per item (both counted in LspStats::truncated), and item ranges and additional edits only
+    // when the document is still at the request's revision; formatting edits for an older
+    // revision are dropped. Every Reply's on-stale callback sends $/cancelRequest for its
+    // request, so the requests 2f-1 makes stale (superseded, ended sessions, moved carets, edits,
+    // a removed service, a destroyed editor) are cancelled. Signature help has no trigger in its
+    // Request: a server trigger character just before the position is sent as TriggerCharacter,
+    // else a retrigger (ContentChange, isRetrigger) while the last answer for the document
+    // showed something on the request's line, else Invoked. The client cannot see the hint
+    // close: after Escape, a new request on the same line still counts as a retrigger.
     std::string_view name() const override;
     unsigned features() const override;
     bool handles(const DocumentInfo& doc) const override;

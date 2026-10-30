@@ -6,6 +6,7 @@
 // every position read goes through TextDocument::clamp. UI thread only (they read documents).
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -37,6 +38,8 @@ std::vector<Diagnostic> toDiagnostics(const Json& diagnostics, const std::vector
 std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::vector<const Json*>& positions,
                                            bool utf8);
 
+// The most additional text edits a completion item keeps (the rest are dropped).
+inline constexpr std::size_t kMaxAdditionalEdits = 100;
 // The most locations a definition answer keeps (the rest are dropped).
 inline constexpr std::size_t kMaxLocations = 1000;
 
@@ -46,9 +49,10 @@ inline constexpr std::size_t kMaxLocations = 1000;
 // made plain), sortText, filterText, the text (textEdit.newText, an InsertReplaceEdit's too, else
 // insertText), snippet (insertTextFormat 2), and, only when `sameRevision` (the document is
 // still at the request's revision), the textEdit's range (an InsertReplaceEdit's `insert`) and
-// additionalTextEdits.
+// additionalTextEdits (at most kMaxAdditionalEdits per item; the rest are dropped and counted in
+// *truncated when given).
 CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision,
-                              std::size_t maxItems);
+                              std::size_t maxItems, std::size_t* truncated = nullptr);
 // textDocument/hover's result: contents (MarkupContent, MarkedString or MarkedString[]) made
 // plain; a hover that is one code fence (or one {language, value}) only keeps its language. The
 // range only when `sameRevision`. Null, or empty contents: nullopt.
@@ -70,6 +74,12 @@ std::vector<TextReplace> toEdits(const TextDocument& doc, const Json& result, bo
 // are (the fence lines dropped) and stores the first fence's language in *fenceLanguage (when
 // given; empty when there is none). Trailing blank lines are dropped.
 std::string markdownToPlain(std::string_view markdown, std::string* fenceLanguage);
+
+// Test hooks (process-wide, relaxed): the bytes markdownToPlain read (every markdown conversion:
+// hovers and documentation), and the bytes fromLspPositions read and walked plus one per
+// position. Both grow linearly with their input.
+std::uint64_t markdownUnitsScanned();
+std::uint64_t positionUnitsScanned();
 
 // A line or character number from the server: negative, missing or non-numeric reads as 0.
 std::size_t lspNumber(const Json& v);

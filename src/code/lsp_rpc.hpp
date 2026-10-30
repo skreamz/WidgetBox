@@ -88,6 +88,9 @@ struct RpcHandlers {
     // The connection failed (framing error, outbox overflow, initialize timeout, an exception on
     // the I/O thread). The transport is terminated and pending callbacks are dropped. Final.
     std::function<void(std::string reason)> failed;
+    // A request timed out (requestTimeoutSeconds): its callback was dropped without running and
+    // $/cancelRequest was sent.
+    std::function<void(std::int64_t id)> timedOut;
     // The server exited (after stop(), or by itself); nullopt when no code was available.
     // Pending callbacks are dropped. Final.
     std::function<void(std::optional<int> code)> exited;

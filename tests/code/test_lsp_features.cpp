@@ -21,6 +21,7 @@
 #include "fake_transport.hpp"
 #include "lsp_convert.hpp"
 #include "lsp_fixture.hpp"
+#include "lsp_rpc.hpp"
 #include "test_support.hpp"
 #include "widgetbox/code.hpp"
 #include "widgetbox/context.hpp"
@@ -46,6 +47,7 @@ using wb::code::test::FakeLspServer;
 using wb::code::test::FakeServerLink;
 using wb::code::test::FakeTransport;
 using wb::code::test::pumpUntil;
+using wb::code::test::waitUntil;
 
 namespace {
 
@@ -224,22 +226,43 @@ struct Features {
 // ---- completion -----------------------------------------------------------------------------------
 
 TEST_CASE("server completion opens the list and accepts its text edit") {
-    Features f("x = 1\n\n");
+    Features f("x = 1\n()\n");
     f.caret({1, 0});
     f.type("a");
     REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().completionOpen(); }));
     CHECK(f.ed().completionLabels() == Labels{"alpha", "alphabet"});
     f.type("l");
     CHECK(f.ed().completionLabels() == Labels{"alpha", "alphabet"});
-    // Asked again at the current revision, so the answer keeps the items' text edits over "al".
+    // Asked again at the current revision, so the answer keeps the items' text edits. The fake's
+    // edits cover the word ("al"), so "()" stays; the next case uses edits wider than the word,
+    // which tell whether the range was used.
     REQUIRE(f.ed().triggerCompletion());
     REQUIRE(f.requested("textDocument/completion", 2));
-    const Json last = f.sent("textDocument/completion").back();
-    CHECK(last["position"] == pos(1, 2));
+    CHECK(f.sent("textDocument/completion").back()["position"] == pos(1, 2));
     REQUIRE(pumpUntil(f.ctx, [&] { return f.client->stats().itemsConverted >= 4; }));
     REQUIRE(f.ed().completionLabels() == Labels{"alpha", "alphabet"});
     f.key(Key::Enter);
-    CHECK(f.doc().lineText(1) == "alpha");
+    CHECK(f.doc().lineText(1) == "alpha()");
+    CHECK(f.te.caret() == TextPosition{1, 5});
+}
+
+TEST_CASE("a completion text edit wider than the word replaces its whole range") {
+    Features f("x = 1\n()\n", options(kHold));
+    f.caret({1, 0});
+    f.type("a");
+    f.type("l");
+    REQUIRE(f.requested("textDocument/completion", 1));
+    // Asked again at the current revision (the first request's answer would be older).
+    REQUIRE(f.ed().triggerCompletion());
+    REQUIRE(f.requested("textDocument/completion", 2));
+    Json items = Json::array();
+    for (const char* w : {"alpha", "alphabet"})
+        items.push(obj({{"label", w}, {"textEdit", obj({{"range", lspRange(1, 0, 1, 4)}, {"newText", w}})}}));
+    f.respond(f.ids("textDocument/completion")[1], obj({{"isIncomplete", false}, {"items", std::move(items)}}));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().completionOpen(); }));
+    CHECK(f.ed().completionLabels() == Labels{"alpha", "alphabet"});
+    f.key(Key::Enter);
+    CHECK(f.doc().lineText(1) == "alpha");  // "al()" replaced: the range was used
     CHECK(f.te.caret() == TextPosition{1, 5});
 }
 
@@ -314,20 +337,42 @@ TEST_CASE("removing the client's service cancels its in-flight requests") {
 }
 
 TEST_CASE("a late completion in the same word is filtered and its ranges dropped") {
-    Features f("\n");
+    {
+        // toCompletion keeps a text edit's range only at the request's revision.
+        wb::TextDocument d("al()\n");
+        Json items = Json(Json::Array{obj({{"label", "alpha"},
+                                           {"textEdit", obj({{"range", lspRange(0, 0, 0, 4)}, {"newText", "alpha"}})},
+                                           {"additionalTextEdits", Json(Json::Array{obj(
+                                                {{"range", lspRange(1, 0, 1, 0)}, {"newText", "x"}})})}})});
+        const auto same = wb::code::detail::toCompletion(d, items, false, true, 10);
+        REQUIRE(same.items.size() == 1);
+        CHECK(same.items[0].range == TextRange{{0, 0}, {0, 4}});
+        CHECK(same.items[0].additionalEdits.size() == 1);
+        const auto older = wb::code::detail::toCompletion(d, items, false, false, 10);
+        REQUIRE(older.items.size() == 1);
+        CHECK_FALSE(older.items[0].range);
+        CHECK(older.items[0].additionalEdits.empty());
+        CHECK(older.items[0].insertText == "alpha");
+    }
+    Features f("()\n", options(kHold));
     f.caret({0, 0});
     // Both characters before any answer (answers are delivered only by updates).
     f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"a"});
     f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"l"});
     f.ctx.update(0);
+    REQUIRE(f.requested("textDocument/completion", 1));
+    CHECK(f.sent("textDocument/completion")[0]["position"] == pos(0, 1));
+    // The answer to the "a" request: its edits would replace "al()" (a range 2f-1 accepts at
+    // the request's revision); asked at an older revision, they are dropped.
+    Json items = Json::array();
+    for (const char* w : {"alpha", "alphabet"})
+        items.push(obj({{"label", w}, {"textEdit", obj({{"range", lspRange(0, 0, 0, 4)}, {"newText", w}})}}));
+    f.respond(f.ids("textDocument/completion")[0], obj({{"isIncomplete", false}, {"items", std::move(items)}}));
     REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().completionOpen(); }));
     CHECK(f.ids("textDocument/completion").size() == 1);
-    CHECK(f.sent("textDocument/completion")[0]["position"] == pos(0, 1));
     CHECK(f.ed().completionLabels() == Labels{"alpha", "alphabet"});
-    // The answer's text edits cover "a" only; asked at an older revision they are dropped, and
-    // the accept replaces the word before the caret.
     f.key(Key::Enter);
-    CHECK(f.doc().lineText(0) == "alpha");
+    CHECK(f.doc().lineText(0) == "alpha()");  // only the word before the caret was replaced
     CHECK(f.te.caret() == TextPosition{0, 5});
 }
 
@@ -627,14 +672,19 @@ TEST_CASE("a format answer after an edit is dropped") {
 
 TEST_CASE("toEdits converts many edits on one long line in one sweep") {
     // 2 000 edits on a 36 000-byte line with astral characters: each lands where its UTF-16
-    // column says.
+    // column says, and the line is read and walked once (counted: a scan per position would be
+    // about 2 000 x 18 000 bytes).
     std::string line;
     for (int i = 0; i < 4000; ++i) line += "ab\xF0\x9F\x98\x80" "cd ";  // 9 bytes, 7 units
     wb::TextDocument d(line + "\n");
     Json edits = Json::array();
     for (int i = 1999; i >= 0; --i)
         edits.push(obj({{"range", lspRange(0, 7 * i + 4, 0, 7 * i + 5)}, {"newText", "X"}}));
+    const std::uint64_t before = wb::code::detail::positionUnitsScanned();
     const auto out = wb::code::detail::toEdits(d, edits, false);
+    const std::uint64_t scanned = wb::code::detail::positionUnitsScanned() - before;
+    CHECK(scanned <= 2 * line.size() + 2 * 4000);
+    CHECK(scanned >= line.size() / 2);  // it is counted
     REQUIRE(out.size() == 2000);
     CHECK(out[0].range == TextRange{{0, 9 * 1999 + 6}, {0, 9 * 1999 + 7}});
     CHECK(out[1999].range == TextRange{{0, 6}, {0, 7}});
@@ -671,4 +721,230 @@ TEST_CASE("destroying the CodeEditor with requests in flight drops their answers
         for (int i = 0; i < 20; ++i) f.ctx.update(0);
         CHECK(f.doc().text() == "alpha  \na\n");
     }
+}
+
+// ---- review round 1 -------------------------------------------------------------------------------
+
+namespace {
+
+Json errorAnswer(std::int64_t id, int code) {
+    return obj({{"jsonrpc", "2.0"}, {"id", id}, {"error", obj({{"code", code}, {"message", "content modified"}})}});
+}
+
+Json signatureAnswer(std::int64_t active) {
+    Json sig = obj({{"label", "fn(int a, int b)"},
+                    {"parameters", Json(Json::Array{obj({{"label", Json(Json::Array{Json(3), Json(8)})}}),
+                                                    obj({{"label", Json(Json::Array{Json(10), Json(15)})}})})}});
+    return obj({{"signatures", Json(Json::Array{sig})}, {"activeSignature", 0}, {"activeParameter", active}});
+}
+
+// Messages from the fake are delivered in order: a scripted window/logMessage after a message,
+// once logged, shows the earlier one was handled.
+struct Barrier {
+    Features& f;
+    int seen = 0;
+    wb::ScopedConnection conn;
+    explicit Barrier(Features& features) : f(features) {
+        conn = f.client->logged.connect([this](int, std::string_view m) {
+            if (m == "barrier") ++seen;
+        });
+    }
+    bool pass() {
+        const int want = seen + 1;
+        f.server.sendFromServer(obj({{"jsonrpc", "2.0"},
+                                     {"method", "window/logMessage"},
+                                     {"params", obj({{"type", 4}, {"message", "barrier"}})}}));
+        return pumpUntil(f.ctx, [&] { return seen >= want; });
+    }
+};
+
+// A host service offering definitions, answered by the test.
+struct DefinitionService final : wb::code::LanguageService {
+    std::vector<wb::code::Reply<std::vector<Location>>> replies;
+    std::string_view name() const override { return "host"; }
+    unsigned features() const override { return wb::code::FeatureDefinition; }
+    void definition(const wb::code::Request&, wb::code::Reply<std::vector<Location>> reply) override {
+        replies.push_back(std::move(reply));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("markdownToPlain stays linear on unclosed links and code spans") {
+    using wb::code::detail::markdownToPlain;
+    using wb::code::detail::markdownUnitsScanned;
+    const std::size_t n = std::size_t{1} << 20;
+    const auto linear = [](const std::string& in, std::string_view expected) {
+        const std::uint64_t before = markdownUnitsScanned();
+        const std::string out = markdownToPlain(in, nullptr);
+        const std::uint64_t scanned = markdownUnitsScanned() - before;
+        CHECK(scanned >= in.size());       // it is counted
+        CHECK(scanned <= 4 * in.size() + 16);  // a search per '[' would be about n * n / 2
+        CHECK(out == expected);
+    };
+    const std::string brackets(n, '[');
+    linear(brackets, brackets);
+    std::string empties;
+    while (empties.size() < n) empties += "[](";
+    linear(empties, empties);
+    // Backtick runs of growing lengths, none closed: dropped, the text between them kept.
+    std::string ticks, kept;
+    for (std::size_t len = 1; ticks.size() < n; ++len) {
+        ticks.append(len, '`');
+        ticks += 'a';
+        kept += 'a';
+    }
+    linear(ticks, kept);
+    // Closed spans and links still convert.
+    CHECK(markdownToPlain("`a` and ``b`c`` [x](y) [z", nullptr) == "a and b`c x [z");
+}
+
+TEST_CASE("an error answer keeps a shown completion list and signature hint") {
+    Features f("\n", options(kHold));
+    Barrier barrier(f);
+    f.caret({0, 0});
+    f.type("a");
+    REQUIRE(f.requested("textDocument/completion", 1));
+    f.respond(f.ids("textDocument/completion")[0], labelsList({"alpha", "alphabet"}, true));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().completionOpen(); }));
+    f.type("l");  // incomplete: asked again; the server answers ContentModified
+    REQUIRE(f.requested("textDocument/completion", 2));
+    f.server.sendFromServer(errorAnswer(f.ids("textDocument/completion")[1], -32801));
+    REQUIRE(barrier.pass());
+    CHECK(f.ed().completionOpen());
+    CHECK(f.ed().completionLabels() == Labels{"alpha", "alphabet"});
+    f.key(Key::Escape);
+    f.type("(");
+    REQUIRE(f.requested("textDocument/signatureHelp", 1));
+    f.respond(f.ids("textDocument/signatureHelp")[0], signatureAnswer(0));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().signatureOpen(); }));
+    f.type("1");  // asked again; the server answers with an error
+    REQUIRE(f.requested("textDocument/signatureHelp", 2));
+    f.server.sendFromServer(errorAnswer(f.ids("textDocument/signatureHelp")[1], -32801));
+    REQUIRE(barrier.pass());
+    CHECK(f.ed().signatureOpen());
+    CHECK(activeParameter(f.win) == "int a");
+    // Hover, definition and formatting errors still answer empty, so their rounds end.
+    REQUIRE(f.ed().formatDocument());
+    REQUIRE(f.requested("textDocument/formatting", 1));
+    f.server.sendFromServer(errorAnswer(f.ids("textDocument/formatting")[0], -32801));
+    REQUIRE(barrier.pass());
+    CHECK(f.doc().lineText(0) == "al(1");
+}
+
+TEST_CASE("a request in flight when the client fails ends a round shared with another service") {
+    wb::code::test::ManualClock clock;
+    wb::code::test::ConfigHook hook([&clock](wb::code::detail::RpcConfig& rc) {
+        rc.now = clock.fn();
+        rc.requestTimeoutSeconds = 5;
+    });
+    Features f("local alpha = 1\nprint(alpha)\n", options(kHold));
+    auto host = std::make_shared<DefinitionService>();
+    f.ed().addService(host, -1);  // below the client: its answer waits for the client's
+    f.caret({1, 8});
+    REQUIRE(f.ed().goToDefinition());
+    REQUIRE(f.requested("textDocument/definition", 1));
+    REQUIRE(host->replies.size() == 1);
+    host->replies[0](std::vector<Location>{{kUri, {{0, 6}, {0, 11}}}});
+    f.ctx.update(0);
+    CHECK(f.te.caret() == TextPosition{1, 8});  // still waiting for the client
+    const auto jumped = [&] { return f.te.selections() == std::vector<TextSelection>{{{0, 6}, {0, 11}}}; };
+    SUBCASE("the client fails") {
+        f.server.sendRawFromServer("Content-Length: abc\r\n\r\n{}");
+        REQUIRE(pumpUntil(f.ctx, [&] { return f.client->state() == LspState::Failed; }));
+        REQUIRE(pumpUntil(f.ctx, jumped));
+    }
+    SUBCASE("the request times out") {
+        clock.advance(6);
+        REQUIRE(pumpUntil(f.ctx, jumped));
+        CHECK(f.client->state() == LspState::Running);
+        CHECK(f.cancelSeen(f.ids("textDocument/definition")[0]));
+    }
+    SUBCASE("the client shuts down") {
+        f.client->shutdown();
+        CHECK(f.te.caret() == TextPosition{1, 8});  // not from inside the command
+        REQUIRE(pumpUntil(f.ctx, jumped));
+    }
+    SUBCASE("the editor went first") {
+        f.editor.reset();  // its replies are stale: nothing reaches it
+        f.server.sendRawFromServer("Content-Length: abc\r\n\r\n{}");
+        REQUIRE(pumpUntil(f.ctx, [&] { return f.client->state() == LspState::Failed; }));
+        f.ctx.update(0);
+    }
+}
+
+TEST_CASE("isRetrigger resets when the hint closes") {
+    Features f("\n\n", options(kHold));
+    f.caret({0, 0});
+    f.type("(");
+    REQUIRE(f.requested("textDocument/signatureHelp", 1));
+    f.respond(f.ids("textDocument/signatureHelp")[0], signatureAnswer(0));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().signatureOpen(); }));
+    f.type("1");  // the hint shows: a retrigger
+    REQUIRE(f.requested("textDocument/signatureHelp", 2));
+    CHECK(f.sent("textDocument/signatureHelp")[1]["context"]["isRetrigger"].asBool());
+    f.respond(f.ids("textDocument/signatureHelp")[1], signatureAnswer(0));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().signatureOpen(); }));
+    SUBCASE("Escape") {
+        f.key(Key::Escape);
+        CHECK_FALSE(f.ed().signatureOpen());
+        f.caret({1, 0});
+    }
+    SUBCASE("the caret leaves the line") {
+        f.key(Key::Down);
+        CHECK_FALSE(f.ed().signatureOpen());
+    }
+    f.type("g");
+    f.type("(");
+    REQUIRE(f.requested("textDocument/signatureHelp", 3));
+    const Json context = f.sent("textDocument/signatureHelp")[2]["context"];
+    CHECK(context == obj({{"triggerKind", 2}, {"triggerCharacter", "("}, {"isRetrigger", false}}));
+}
+
+TEST_CASE("additional edits past the per-item cap are dropped and counted") {
+    const auto item = [](std::size_t edits) {
+        Json extra = Json::array();
+        for (std::size_t k = 0; k < edits; ++k)
+            extra.push(obj({{"range", lspRange(1, 0, 1, 0)}, {"newText", "x"}}));
+        return obj({{"label", "alpha"}, {"additionalTextEdits", std::move(extra)}});
+    };
+    {
+        wb::TextDocument d("a\n\n");
+        std::size_t cut = 0;
+        const auto r = wb::code::detail::toCompletion(d, Json(Json::Array{item(150)}), false, true, 10, &cut);
+        REQUIRE(r.items.size() == 1);
+        CHECK(r.items[0].additionalEdits.size() == wb::code::detail::kMaxAdditionalEdits);
+        CHECK(cut == 150 - wb::code::detail::kMaxAdditionalEdits);
+    }
+    Features f("\n\n", options(kHold));
+    f.caret({0, 0});
+    f.type("a");
+    REQUIRE(f.requested("textDocument/completion", 1));
+    f.respond(f.ids("textDocument/completion")[0], Json(Json::Array{item(150)}));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().completionOpen(); }));
+    CHECK(f.client->stats().truncated == 150 - wb::code::detail::kMaxAdditionalEdits);
+}
+
+TEST_CASE("a newer request in the same session cancels the pending one") {
+    Features f("\n", options(kHold));
+    f.caret({0, 0});
+    f.type("a");
+    REQUIRE(f.requested("textDocument/completion", 1));
+    f.respond(f.ids("textDocument/completion")[0], labelsList({"alpha", "alphabet"}, true));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().completionOpen(); }));
+    f.type("l");  // incomplete: asked again, pending
+    REQUIRE(f.requested("textDocument/completion", 2));
+    const std::int64_t pending = f.ids("textDocument/completion")[1];
+    CHECK(f.client->stats().cancelled == 0);
+    const std::uint64_t stale = f.ed().stats().staleReplies;
+    // The next character asks again in the same session: the new request supersedes the
+    // pending one, whose on-stale callback sends the cancel within this keystroke.
+    f.type("p");
+    CHECK(f.client->stats().cancelled == 1);
+    CHECK(f.ed().stats().staleReplies == stale + 1);
+    CHECK(f.ed().completionOpen());  // the session goes on
+    REQUIRE(f.requested("textDocument/completion", 3));
+    const std::int64_t newer = f.ids("textDocument/completion")[2];
+    REQUIRE(f.cancelSeen(pending));
+    CHECK_FALSE(f.cancelled(newer));
 }

@@ -318,7 +318,8 @@ struct RpcConnection::State {
             break;
         }
         case InKind::TimedOut:
-            callbacks.erase(m.id);  // never run; destroyed here, on the UI thread
+            // Never run; destroyed here, on the UI thread.
+            if (callbacks.erase(m.id) != 0 && handlers.timedOut) handlers.timedOut(m.id);
             break;
         case InKind::Failed: {
             finished = true;

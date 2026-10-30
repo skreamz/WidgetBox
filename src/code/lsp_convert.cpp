@@ -2,8 +2,10 @@
 #include "lsp_convert.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -62,36 +64,83 @@ std::optional<Fence> fenceOf(std::string_view line) {
     return Fence{ch, n, trimmed(line.substr(i + n))};
 }
 
-// Inline markdown of one line as plain text (see markdownToPlain).
-void inlinePlain(std::string_view s, std::string& out) {
+std::atomic<std::uint64_t> g_markdownUnits{0};
+std::atomic<std::uint64_t> g_positionUnits{0};
+
+// Inline markdown of one line as plain text (see markdownToPlain), in time linear in the line:
+// backtick runs are found in one pass (a code span closes at the next run of the same length),
+// and once a search for a link's "](" or ")" fails no later '[' on the line can make a link, so
+// no further search is made. `scanned` counts the bytes read.
+void inlinePlain(std::string_view s, std::string& out, std::uint64_t& scanned) {
+    constexpr std::size_t npos = std::string_view::npos;
+    struct Run {
+        std::size_t pos, len, next;  // next: the index of the next run of the same length (npos)
+    };
+    std::vector<Run> runs;
+    for (std::size_t i = 0; i < s.size();) {
+        if (s[i] != '`') {
+            ++i;
+            continue;
+        }
+        std::size_t n = 0;
+        while (i + n < s.size() && s[i + n] == '`') ++n;
+        runs.push_back({i, n, npos});
+        i += n;
+    }
+    scanned += s.size();
+    if (!runs.empty()) {
+        std::unordered_map<std::size_t, std::size_t> later;  // length -> the next run's index
+        for (std::size_t k = runs.size(); k-- > 0;) {
+            const auto it = later.find(runs[k].len);
+            if (it != later.end()) runs[k].next = it->second;
+            later[runs[k].len] = k;
+        }
+    }
+    std::size_t r = 0;   // the first run not before i
+    bool links = true;   // false once no later '[' can make a link
     std::size_t i = 0;
     while (i < s.size()) {
+        ++scanned;
         const char c = s[i];
         if (c == '\\' && i + 1 < s.size() && isAsciiPunct(s[i + 1])) {
             out += s[i + 1];
             i += 2;
         } else if (c == '`') {
-            std::size_t n = 0;
-            while (i + n < s.size() && s[i + n] == '`') ++n;
-            const std::string_view ticks = s.substr(i, n);
-            const std::size_t close = s.find(ticks, i + n);
-            if (close == std::string_view::npos) {
-                i += n;  // an unmatched run: dropped
+            while (r < runs.size() && runs[r].pos < i) ++r;
+            if (r == runs.size() || runs[r].pos != i) {
+                // The rest of a run whose first backtick was escaped: dropped.
+                while (i < s.size() && s[i] == '`') ++i;
                 continue;
             }
-            out.append(s.substr(i + n, close - i - n));  // code: as it is
-            i = close + n;
+            const Run run = runs[r];
+            if (run.next == npos) {
+                i += run.len;  // an unmatched run: dropped
+                continue;
+            }
+            const std::size_t close = runs[run.next].pos;
+            out.append(s.substr(i + run.len, close - i - run.len));  // code: as it is
+            i = close + run.len;
         } else if ((c == '*' || c == '_') && i + 1 < s.size() && s[i + 1] == c) {
             i += 2;
         } else if (c == '[') {
-            const std::size_t mid = s.find("](", i + 1);
-            const std::size_t end = mid == std::string_view::npos ? mid : s.find(')', mid + 2);
-            if (end == std::string_view::npos) {
+            std::size_t mid = npos, end = npos;
+            if (links) {
+                mid = s.find("](", i + 1);
+                if (mid == npos) {
+                    scanned += s.size() - i;
+                    links = false;
+                } else {
+                    end = s.find(')', mid + 2);
+                    scanned += (end == npos ? s.size() : end) - i;
+                    if (end == npos) links = false;
+                }
+            }
+            if (end == npos) {
                 out += c;
                 ++i;
                 continue;
             }
-            inlinePlain(s.substr(i + 1, mid - i - 1), out);
+            inlinePlain(s.substr(i + 1, mid - i - 1), out, scanned);
             i = end + 1;
         } else {
             out += c;
@@ -106,6 +155,7 @@ std::string plainOf(std::string_view markdown, std::string* language, bool* only
     if (language) language->clear();
     bool sawFence = false, sawOther = false;
     std::optional<Fence> open;
+    std::uint64_t scanned = 0;
     std::size_t at = 0;
     while (at <= markdown.size()) {
         std::size_t nl = markdown.find('\n', at);
@@ -113,6 +163,7 @@ std::string plainOf(std::string_view markdown, std::string* language, bool* only
         std::string_view line = markdown.substr(at, nl - at);
         at = nl + 1;
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        scanned += line.size() + 1;
         if (open) {
             const std::optional<Fence> f = fenceOf(line);
             if (f && f->ch == open->ch && f->length >= open->length && f->info.empty()) {
@@ -142,7 +193,7 @@ std::string plainOf(std::string_view markdown, std::string* language, bool* only
         if (hashes >= 1 && hashes <= 6 && (i + hashes == line.size() || line[i + hashes] == ' ')) {
             line.remove_prefix(std::min(line.size(), i + hashes + 1));
         }
-        inlinePlain(line, out);
+        inlinePlain(line, out, scanned);
         out += '\n';
     }
     // Leading and trailing blank lines (and trailing blanks) go.
@@ -150,6 +201,7 @@ std::string plainOf(std::string_view markdown, std::string* language, bool* only
     const std::size_t first = out.find_first_not_of('\n');
     out.erase(0, first == std::string::npos ? out.size() : first);
     if (onlyFence) *onlyFence = sawFence && !sawOther;
+    g_markdownUnits.fetch_add(scanned, std::memory_order_relaxed);
     return out;
 }
 
@@ -286,6 +338,7 @@ std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::v
             continue;
         }
         doc.lineText(line, text);
+        g_positionUnits.fetch_add(text.size() + (j - i), std::memory_order_relaxed);
         std::size_t byte = 0, units = 0;
         for (std::size_t k = i; k < j; ++k) {
             // UTF-16 units, walked on from the previous target (inside a surrogate pair: rounded
@@ -297,6 +350,7 @@ std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::v
                 if (units + w > target) break;
                 units += w;
                 byte += len;
+                g_positionUnits.fetch_add(len, std::memory_order_relaxed);
             }
             out[items[k].slot] = doc.clamp({line, std::min(byte, text.size())});
         }
@@ -306,7 +360,7 @@ std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::v
 }
 
 CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision,
-                              std::size_t maxItems) {
+                              std::size_t maxItems, std::size_t* truncated) {
     CompletionResult out;
     const Json* list = nullptr;
     if (result.type() == Json::Type::Array) {
@@ -356,6 +410,10 @@ CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool 
         if (sameRevision) {
             for (const Json& extra : it["additionalTextEdits"].asArray()) {
                 if (extra.type() != Json::Type::Object || extra["range"].type() != Json::Type::Object) continue;
+                if (item.additionalEdits.size() >= kMaxAdditionalEdits) {
+                    if (truncated) ++*truncated;
+                    continue;
+                }
                 pending.push_back({out.items.size(), item.additionalEdits.size()});
                 item.additionalEdits.push_back({{}, std::string(extra["newText"].asString())});
                 positions.push_back(&extra["range"]["start"]);
@@ -529,6 +587,10 @@ std::vector<TextReplace> toEdits(const TextDocument& doc, const Json& result, bo
     for (std::size_t k = 0; k < out.size(); ++k) out[k].range = ordered(at[2 * k], at[2 * k + 1]);
     return out;
 }
+
+std::uint64_t markdownUnitsScanned() { return g_markdownUnits.load(std::memory_order_relaxed); }
+
+std::uint64_t positionUnitsScanned() { return g_positionUnits.load(std::memory_order_relaxed); }
 
 std::string markdownToPlain(std::string_view markdown, std::string* fenceLanguage) {
     return plainOf(markdown, fenceLanguage, nullptr);

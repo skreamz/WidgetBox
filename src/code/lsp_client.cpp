@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <map>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -145,10 +146,15 @@ struct LspClient::Impl {
     // State changes whose stateChanged is still to be emitted, and whether a job will.
     std::deque<LspState> pendingStates;
     bool emitPosted = false;
-    // UI-side counters (LspStats; the sync keeps stale and syncUnitsScanned).
-    std::uint64_t itemsConverted = 0;
-    // The document whose last signature help answer showed something (isRetrigger).
+    // UI-side counters (LspStats; the sync keeps stale and syncUnitsScanned; truncated adds the
+    // additional edits cut here to the I/O thread's count).
+    std::uint64_t itemsConverted = 0, truncated = 0;
+    // The document and line whose last signature help answer showed something (isRetrigger).
     std::weak_ptr<const DocumentInfo> signatureShown;
+    std::size_t signatureLine = 0;
+    // Each request in flight: answers its Reply with an empty result (the client failed, stopped
+    // or the request timed out, so a round shared with other services can end).
+    std::map<std::int64_t, std::function<void()>> inFlight;
 };
 
 LspClient::LspClient(Token, Context& ctx, LspServerConfig config)
@@ -191,6 +197,23 @@ struct LspClient::Ops {
 
     static bool isFinal(LspState s) { return s == LspState::Stopped || s == LspState::Failed; }
 
+    // Answers every request in flight with an empty result (each Reply at most once; a stale one,
+    // as after its editor went, does nothing). The caller holds a strong reference: a Reply's
+    // handler is host code and may drop every other one. The first exception propagates after
+    // all were answered.
+    static void answerInFlight(Impl& m, std::exception_ptr& error) {
+        while (!m.inFlight.empty()) {
+            const std::map<std::int64_t, std::function<void()>> pending = std::exchange(m.inFlight, {});
+            for (const auto& [id, answer] : pending) {
+                try {
+                    answer();
+                } catch (...) {
+                    if (!error) error = std::current_exception();
+                }
+            }
+        }
+    }
+
     // Fails the client: the reason (plus the server's last stderr line), the server stopped.
     static void fail(LspClient& c, Impl& m, std::string reason, bool fromHandler = true) {
         if (isFinal(m.state)) return;
@@ -204,7 +227,20 @@ struct LspClient::Ops {
         // queued notifications and answers are not delivered. The server is stopped.
         if (m.conn) m.conn->abandon();
         m.sync.stop();
-        finalState(c, m, LspState::Failed, fromHandler);
+        finish(c, m, LspState::Failed, fromHandler);
+    }
+
+    // finalState, then the requests in flight answered empty (each runs whatever the other
+    // throws; the first exception propagates).
+    static void finish(LspClient& c, Impl& m, LspState s, bool fromHandler) {
+        std::exception_ptr error;
+        try {
+            finalState(c, m, s, fromHandler);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        answerInFlight(m, error);
+        if (error) std::rethrow_exception(error);
     }
 
     // Enters Stopped or Failed: stateChanged, and the server's squiggles cleared whatever a host
@@ -285,7 +321,7 @@ struct LspClient::Ops {
     static void exited(LspClient& c, Impl& m, std::optional<int> code) {
         if (m.state == LspState::Stopping) {
             m.sync.stop();
-            finalState(c, m, LspState::Stopped, true);
+            finish(c, m, LspState::Stopped, true);
             return;
         }
         fail(c, m, code ? "server exited with code " + std::to_string(*code) : std::string("server exited"));
@@ -313,14 +349,18 @@ struct LspClient::Ops {
     // A feature request on `request`'s document (Decisions "Features"): the document's pending
     // changes are flushed first, then `method` is sent with `params` plus its textDocument. The
     // answer is converted (`convert`, UI thread) and delivered through `reply` only while the
-    // client runs and the reply is not stale (nullopt from convert: nothing is delivered); an
-    // error answer delivers an empty T. The reply's on-stale callback cancels the request
-    // ($/cancelRequest), so every request 2f-1 makes stale is cancelled. A request the client
-    // cannot send (not running, the feature not offered, a document waiting for its uri, the
-    // connection closed) is answered empty at once, so the editor never waits on it.
+    // client runs and the reply is not stale (nullopt from convert: nothing is delivered). An
+    // error answer delivers an empty T when `errorAnswersEmpty` (hover, definition, format: the
+    // round can end), else nothing (completion, signature help: a list or hint already shown
+    // stays, as servers answer ContentModified or cancel on their own while the user types).
+    // The reply's on-stale callback cancels the request ($/cancelRequest), so every request 2f-1
+    // makes stale is cancelled. A request the client cannot send (not running, the feature not
+    // offered, a document waiting for its uri, the connection closed) is answered empty at
+    // once, and one in flight when the client fails, stops or the request times out is answered
+    // empty then (answerInFlight), so the editor never waits on the client.
     template <class T, class Convert>
     static void ask(LspClient& c, unsigned feature, const Request& request, const Reply<T>& reply,
-                    const char* method, Json params, Convert convert) {
+                    const char* method, Json params, bool errorAnswersEmpty, Convert convert) {
         Impl& m = *c.impl_;
         if (reply.stale()) return;
         if (m.state != LspState::Running || !(m.features & feature) || !m.conn || !request.doc ||
@@ -330,23 +370,36 @@ struct LspClient::Ops {
         }
         params.set("textDocument", object({{"uri", request.doc->uri}}));
         const std::weak_ptr<LspClient> w = c.weak_from_this();
+        const auto idCell = std::make_shared<std::int64_t>(0);  // set once request() returns
         const std::int64_t id = m.conn->request(
             method, std::move(params),
-            [w, reply, doc = request.doc, revision = request.revision, conv = std::move(convert)](RpcResult r) {
-                // Nothing once the client is not Running (stopping: its answers are dropped).
+            [w, idCell, reply, errorAnswersEmpty, doc = request.doc, revision = request.revision,
+             conv = std::move(convert)](RpcResult r) {
                 const std::shared_ptr<LspClient> self = w.lock();
-                if (!self || self->impl_->state != LspState::Running || reply.stale()) return;
-                if (!r.ok) return reply(T{});
-                std::optional<T> value = conv(*self->impl_, doc, revision, r.value);
+                if (!self) return;
+                Impl& im = *self->impl_;
+                im.inFlight.erase(*idCell);
+                if (reply.stale()) return;
+                // Not Running (shutdown() was called): the round ends with an empty answer.
+                if (im.state != LspState::Running) return reply(T{});
+                if (!r.ok) {
+                    if (errorAnswersEmpty) reply(T{});
+                    return;
+                }
+                std::optional<T> value = conv(im, doc, revision, r.value);
                 if (value) reply(std::move(*value));
             });
         if (id == 0) {
             reply(T{});
             return;
         }
+        *idCell = id;
+        m.inFlight[id] = [reply] { reply(T{}); };
         reply.onStale([w, id] {
-            if (const std::shared_ptr<LspClient> self = w.lock())
+            if (const std::shared_ptr<LspClient> self = w.lock()) {
+                self->impl_->inFlight.erase(id);
                 if (self->impl_->conn) self->impl_->conn->cancel(id);
+            }
         });
     }
 
@@ -416,6 +469,13 @@ std::shared_ptr<LspClient> LspClient::start(Context& ctx, std::unique_ptr<LspTra
     h.exited = [w](std::optional<int> code) {
         if (const auto self = w.lock()) Ops::exited(*self, *self->impl_, code);
     };
+    h.timedOut = [w](std::int64_t id) {
+        // The round the request belongs to ends with an empty answer.
+        if (const auto self = w.lock()) {
+            auto node = self->impl_->inFlight.extract(id);
+            if (!node.empty()) node.mapped()();
+        }
+    };
     // stateChanged(Starting) comes first, from the next update (never from inside start).
     Ops::setState(*c, m, LspState::Starting, false);
     m.conn = std::make_unique<RpcConnection>(ctx, std::move(transport), std::move(rc), std::move(h));
@@ -443,6 +503,17 @@ void LspClient::shutdown() {
     m.sync.stop();  // nothing but shutdown and exit goes to the server now
     const bool initializing = m.state == LspState::Starting;
     Ops::setState(*this, m, LspState::Stopping, false);
+    // The requests in flight are answered empty from the next update (never from inside this
+    // command), so rounds shared with other services end.
+    if (!m.inFlight.empty()) {
+        m.ctx.post([w = weak_from_this()] {
+            if (const std::shared_ptr<LspClient> self = w.lock()) {
+                std::exception_ptr error;
+                Ops::answerInFlight(*self->impl_, error);
+                if (error) std::rethrow_exception(error);
+            }
+        });
+    }
     // Nothing but initialize may go to the server before its answer: while it is pending,
     // shutdown waits for it (or for its timeout, which fails the client).
     if (m.conn && !initializing) m.conn->stop(true);
@@ -469,6 +540,7 @@ LspStats LspClient::stats() const {
     }
     out.stale = m.sync.stale();
     out.itemsConverted = m.itemsConverted;
+    out.truncated += m.truncated;
     out.syncUnitsScanned = m.sync.unitsScanned();
     return out;
 }
@@ -520,20 +592,22 @@ void LspClient::complete(const CompletionRequest& request, Reply<CompletionResul
     if (request.trigger == TriggerKind::Character) context.set("triggerCharacter", request.triggerCharacter);
     Json params = Ops::positionParams(m, request);
     params.set("context", std::move(context));
-    Ops::ask(*this, FeatureCompletion, request, reply, "textDocument/completion", std::move(params),
+    Ops::ask(*this, FeatureCompletion, request, reply, "textDocument/completion", std::move(params), false,
              [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t revision,
                 const Json& result) -> std::optional<CompletionResult> {
                  const TextDocument& d = *doc->document;
+                 std::size_t cut = 0;
                  CompletionResult out = detail::toCompletion(d, result, im.sync.utf8(), d.revision() == revision,
-                                                             CodeEditor::kMaxCompletionItems);
+                                                             CodeEditor::kMaxCompletionItems, &cut);
                  im.itemsConverted += out.items.size();
+                 im.truncated += cut;
                  return out;
              });
 }
 
 void LspClient::hover(const Request& request, Reply<std::optional<HoverInfo>> reply) {
     Impl& m = *impl_;
-    Ops::ask(*this, FeatureHover, request, reply, "textDocument/hover", Ops::positionParams(m, request),
+    Ops::ask(*this, FeatureHover, request, reply, "textDocument/hover", Ops::positionParams(m, request), true,
              [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t revision,
                 const Json& result) -> std::optional<std::optional<HoverInfo>> {
                  const TextDocument& d = *doc->document;
@@ -544,8 +618,9 @@ void LspClient::hover(const Request& request, Reply<std::optional<HoverInfo>> re
 void LspClient::signatureHelp(const Request& request, Reply<std::optional<SignatureHelpInfo>> reply) {
     Impl& m = *impl_;
     // 2f-1's Request carries no trigger: a server trigger character just before the position is
-    // a TriggerCharacter; else, while the last answer for this document showed something, a
-    // ContentChange retrigger; else Invoked.
+    // a TriggerCharacter; else, while the last answer for this document showed something on the
+    // request's line, a ContentChange retrigger; else Invoked. A request on another line (the
+    // hint closes when the caret leaves its line) or after an empty answer is not a retrigger.
     std::string trigger;
     if (request.doc && request.doc->document && request.position.column > 0) {
         const TextDocument& d = *request.doc->document;
@@ -560,19 +635,20 @@ void LspClient::signatureHelp(const Request& request, Reply<std::optional<Signat
         if (!last.empty() && m.signatureTriggers.find(last) != std::string::npos) trigger = last;
     }
     const std::shared_ptr<const DocumentInfo> shown = m.signatureShown.lock();
-    const bool retrigger = shown && shown == request.doc;
+    const bool retrigger = shown && shown == request.doc && m.signatureLine == request.position.line;
     Json context = Json::object();
     context.set("triggerKind", !trigger.empty() ? 2 : retrigger ? 3 : 1);
     if (!trigger.empty()) context.set("triggerCharacter", trigger);
     context.set("isRetrigger", retrigger);
     Json params = Ops::positionParams(m, request);
     params.set("context", std::move(context));
-    Ops::ask(*this, FeatureSignatureHelp, request, reply, "textDocument/signatureHelp", std::move(params),
-             [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t,
-                const Json& result) -> std::optional<std::optional<SignatureHelpInfo>> {
+    Ops::ask(*this, FeatureSignatureHelp, request, reply, "textDocument/signatureHelp", std::move(params), false,
+             [line = request.position.line](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t,
+                                            const Json& result) -> std::optional<std::optional<SignatureHelpInfo>> {
                  std::optional<SignatureHelpInfo> h = detail::toSignatureHelp(result);
                  if (h) {
                      im.signatureShown = doc;
+                     im.signatureLine = line;
                  } else {
                      im.signatureShown.reset();
                  }
@@ -583,7 +659,7 @@ void LspClient::signatureHelp(const Request& request, Reply<std::optional<Signat
 void LspClient::definition(const Request& request, Reply<std::vector<Location>> reply) {
     Impl& m = *impl_;
     Ops::ask(*this, FeatureDefinition, request, reply, "textDocument/definition", Ops::positionParams(m, request),
-             [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t,
+             true, [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t,
                 const Json& result) -> std::optional<std::vector<Location>> {
                  return detail::toLocations(*doc->document, doc->uri, result, im.sync.utf8());
              });
@@ -593,7 +669,7 @@ void LspClient::format(const Request& request, Reply<std::vector<TextReplace>> r
     Json params = Json::object();
     if (request.doc)
         params.set("options", object({{"tabSize", request.doc->tabSize}, {"insertSpaces", request.doc->insertSpaces}}));
-    Ops::ask(*this, FeatureFormatting, request, reply, "textDocument/formatting", std::move(params),
+    Ops::ask(*this, FeatureFormatting, request, reply, "textDocument/formatting", std::move(params), true,
              [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t revision,
                 const Json& result) -> std::optional<std::vector<TextReplace>> {
                  // Edits for an older text are dropped (the editor made the reply stale already).
