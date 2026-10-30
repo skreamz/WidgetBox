@@ -79,13 +79,16 @@ private:
 // still open a string (Python's f, rb; C++'s u8, L), so a quote typed after one of them pairs
 // although it follows an identifier byte (case-sensitive: list each spelling). `tripleQuotes`:
 // a quote typed after two of it opens a triple-quoted string (Python, C# raw strings), which
-// pairing closes with three.
+// pairing closes with three. `compoundKeywords` are the words that start a statement whose
+// block may follow on the same line (Python's `if a: pass`): a dedenting line typed after a line
+// starting with one belongs at that line's indent, as after a line that opens a block.
 struct LanguageConfig {
     std::string lineComment{}, blockCommentStart{}, blockCommentEnd{};
     std::vector<std::pair<char, char>> brackets{{'(', ')'}, {'[', ']'}, {'{', '}'}};
     std::string quotes{"\"'"};
     std::vector<std::string> stringPrefixes{};
     bool tripleQuotes = false;
+    std::vector<std::string> compoundKeywords{};
 };
 
 // A language's lexer. The common span classes, themed as TextSpan.<class> by the built-in
@@ -112,9 +115,11 @@ public:
     virtual const LanguageConfig& config() const = 0;
 
     // Auto-indent: the indent levels the line after `line` (entered in state `in`, interning into
-    // `ctx` as lexLine does) gains; only its sign is used. The default is +1 when the last
-    // non-blank byte outside strings and comments is an opening bracket of config().brackets,
-    // else 0. Strings and comments are what lexLine spans with the classes "string", "escape"
+    // `ctx` as lexLine does) gains; only its sign is used. The default, outside strings and
+    // comments: +1 when the last non-blank byte is an opening bracket of config().brackets, else
+    // the sign of the brackets the line leaves open (`f(a,` +1) or closes from earlier lines
+    // (`    b);` -1), where closers before any other byte (the ones that dedented the line
+    // itself: `} else {`, `});`) do not count. Strings and comments are what lexLine spans with the classes "string", "escape"
     // and "comment" when classes() names any of them (so block comments, and a line entered
     // inside one, count); otherwise quoted runs (config().quotes, with backslash escapes) and
     // the rest of the line from config().lineComment. The built-in Lua and Python lexers
@@ -135,7 +140,8 @@ public:
 std::shared_ptr<const Lexer> luaLexer();
 // The built-in Python 3.12 lexer: name() "python", extensions {".py", ".pyi"}, config {"#", "",
 // "", the default brackets, quotes "\"'", the string prefixes (r, u, b, f and rb, br, fr, rf in
-// any case), triple quotes}. One shared instance. indentChange (outside strings and comments):
+// any case), triple quotes, the compound keywords (if, elif, else, for, while, try, except,
+// finally, with, def, class, async, match, case)}. One shared instance. indentChange (outside strings and comments):
 // +1 after a line ending in ':' or leaving a bracket open, -1 after one closing a bracket opened
 // above (not at its start) or whose first token is return, pass, raise, break or continue;
 // dedentsLine: also a leading else, elif, except or finally.

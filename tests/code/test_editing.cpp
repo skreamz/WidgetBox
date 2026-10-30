@@ -100,8 +100,8 @@ TEST_CASE("Enter keeps the indent and indents after an opener") {
         f.te.setIndentUsingSpaces(false);
         f.caret({0, 10});
         f.key(Key::Enter);
-        CHECK(f.te.text() == "  if (x) {\n  \t");
-        CHECK(f.te.caret() == TextPosition{1, 3});
+        CHECK(f.te.text() == "  if (x) {\n\t");  // not "  \t": one style
+        CHECK(f.te.caret() == TextPosition{1, 1});
     }
     SUBCASE("a selection is replaced") {
         f.te.setIndentUsingSpaces(true, 4);
@@ -633,21 +633,27 @@ TEST_CASE("block comment toggle wraps and unwraps a selection") {
     f.plugins(cppLexer());
     f.select({sel({0, 4}, {0, 7})});
     f.key(Key::Slash, kPrimaryShift);
-    CHECK(f.line(0) == "abc /*def*/");
-    CHECK(f.te.selections()[0] == sel({0, 6}, {0, 9}));
+    CHECK(f.line(0) == "abc /* def */");
+    CHECK(f.te.selections()[0] == sel({0, 7}, {0, 10}));
     f.key(Key::Slash, kPrimaryShift);
     CHECK(f.line(0) == "abc def");
     CHECK(f.te.selections()[0] == sel({0, 4}, {0, 7}));
     // A selection of the whole comment unwraps too.
     f.select({sel({0, 4}, {0, 7})});
     f.key(Key::Slash, kPrimaryShift);
+    f.select({sel({0, 4}, {0, 13})});
+    f.key(Key::Slash, kPrimaryShift);
+    CHECK(f.line(0) == "abc def");
+    // So does one without inner spaces.
+    f.te.setText("abc /*def*/\n  x = 1");
     f.select({sel({0, 4}, {0, 11})});
     f.key(Key::Slash, kPrimaryShift);
     CHECK(f.line(0) == "abc def");
+    f.select({sel({0, 4}, {0, 7})});
     // A caret wraps its line after the indent.
     f.select({caretAt(1, 3)});
     f.key(Key::Slash, kPrimaryShift);
-    CHECK(f.line(1) == "  /*x = 1*/");
+    CHECK(f.line(1) == "  /* x = 1 */");
     f.key(Key::Slash, kPrimaryShift);
     CHECK(f.line(1) == "  x = 1");
     // Python has no block comment.
@@ -815,4 +821,307 @@ TEST_CASE("the plug-ins outlive their TextEdit and Highlighter") {
     g.type("(");
     g.key(Key::Enter);
     CHECK(g.te.text() == "a(\n");
+}
+
+// ---- review fix round 1 --------------------------------------------------------------------------
+
+namespace {
+
+// A lexer that counts the bytes passed to lexLine, around a built-in one.
+class CountingLexer final : public Lexer {
+public:
+    explicit CountingLexer(std::shared_ptr<const Lexer> inner) : inner_(std::move(inner)) {}
+    std::string_view name() const override { return inner_->name(); }
+    std::span<const std::string_view> extensions() const override { return inner_->extensions(); }
+    std::span<const std::string_view> classes() const override { return inner_->classes(); }
+    wb::code::LexState lexLine(std::string_view line, wb::code::LexState in, LexContext& ctx,
+                               std::vector<wb::TextSpan>& out) const override {
+        bytes += line.size();
+        return inner_->lexLine(line, in, ctx, out);
+    }
+    const wb::code::LanguageConfig& config() const override { return inner_->config(); }
+    mutable std::size_t bytes = 0;
+
+private:
+    std::shared_ptr<const Lexer> inner_;
+};
+
+}  // namespace
+
+TEST_CASE("a keyword dedents once, right after the keyword") {
+    SUBCASE("Lua end with a comment after it") {
+        Ed f("    function f()");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(luaLexer());
+        f.caret({0, 16});
+        f.key(Key::Enter);
+        CHECK(f.line(1) == "        ");
+        f.typeEach("end -- f");
+        CHECK(f.line(1) == "    end -- f");
+    }
+    SUBCASE("Lua end then Enter") {
+        Ed f("    function f()");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(luaLexer());
+        f.caret({0, 16});
+        f.key(Key::Enter);
+        f.typeEach("end ");
+        f.key(Key::Enter);
+        CHECK(f.line(1) == "    end ");
+        CHECK(f.line(2) == "    ");
+    }
+    SUBCASE("Lua else with a comment after it") {
+        Ed f("    if a then");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(luaLexer());
+        f.caret({0, 13});
+        f.key(Key::Enter);
+        f.typeEach("else -- x");
+        CHECK(f.line(1) == "    else -- x");
+    }
+    SUBCASE("typing after a correctly indented else keeps it") {
+        Ed f("    if a then\n    else\n    end");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(luaLexer());
+        f.caret({1, 8});
+        f.typeEach(" -- n");
+        CHECK(f.line(1) == "    else -- n");
+        f.caret({1, 8});
+        f.key(Key::Enter);
+        CHECK(f.line(1) == "    else");
+    }
+    SUBCASE("Python else after a one-line if") {
+        Ed f("    if a: pass");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(pythonLexer());
+        f.caret({0, 14});
+        f.key(Key::Enter);
+        CHECK(f.line(1) == "    ");
+        f.typeEach("else: pass");
+        CHECK(f.line(1) == "    else: pass");
+    }
+}
+
+TEST_CASE("no dedent inside strings or comments") {
+    SUBCASE("a brace in a C++ block comment and in a raw string") {
+        Ed f("/*\n    x\n    ");
+        f.te.setIndentUsingSpaces(true, 4);
+        Highlighter h(f.te, cppLexer());
+        f.plugins(cppLexer(), &h);
+        f.finish(h);
+        f.caret({2, 4});
+        f.type("}");
+        CHECK(f.line(2) == "    }");
+        Ed g("s = R\"(\n    {\n    ");
+        g.te.setIndentUsingSpaces(true, 4);
+        Highlighter hg(g.te, cppLexer());
+        g.plugins(cppLexer(), &hg);
+        g.finish(hg);
+        g.caret({2, 4});
+        g.type("}");
+        CHECK(g.line(2) == "    }");
+    }
+    SUBCASE("a keyword in a Python docstring and a Lua long comment") {
+        Ed f("def f():\n    \"\"\"\n    x\n    ");
+        f.te.setIndentUsingSpaces(true, 4);
+        Highlighter h(f.te, pythonLexer());
+        f.plugins(pythonLexer(), &h);
+        f.finish(h);
+        f.caret({3, 4});
+        f.typeEach("else this");
+        CHECK(f.line(3) == "    else this");
+        Ed g("--[[\n    x\n    ");
+        g.te.setIndentUsingSpaces(true, 4);
+        Highlighter hg(g.te, luaLexer());
+        g.plugins(luaLexer(), &hg);
+        g.finish(hg);
+        g.caret({2, 4});
+        g.typeEach("end of story");
+        CHECK(g.line(2) == "    end of story");
+    }
+}
+
+TEST_CASE("line move and duplicate treat a folded region as one unit") {
+    SUBCASE("a folded header moves with its body") {
+        Ed f("z\nif a {\n  x\n  y\n}\nb");
+        f.plugins(cppLexer());
+        f.te.setFoldRegions({{1, 3}});
+        f.te.fold(1);
+        f.select({caretAt(1, 0)});
+        f.key(Key::Up, kAlt);
+        CHECK(f.te.text() == "if a {\n  x\n  y\nz\n}\nb");
+        CHECK(f.te.caret() == TextPosition{0, 0});
+        CHECK(f.te.isFolded(0));
+        CHECK(f.te.isLineHidden(2));
+        f.undo();
+        CHECK(f.te.text() == "z\nif a {\n  x\n  y\n}\nb");
+    }
+    SUBCASE("a line steps over a folded region") {
+        Ed f("z\nif a {\n  x\n  y\n}\nb");
+        f.plugins(cppLexer());
+        f.te.setFoldRegions({{1, 3}});
+        f.te.fold(1);
+        f.select({caretAt(0, 1)});
+        f.key(Key::Down, kAlt);
+        CHECK(f.te.text() == "if a {\n  x\n  y\nz\n}\nb");
+        CHECK(f.te.caret() == TextPosition{3, 1});
+        CHECK(f.te.isFolded(0));
+        f.key(Key::Up, kAlt);
+        CHECK(f.te.text() == "z\nif a {\n  x\n  y\n}\nb");
+        CHECK(f.te.caret() == TextPosition{0, 1});
+        CHECK(f.te.isFolded(1));
+    }
+    SUBCASE("duplicating a folded header copies the region") {
+        Ed f("if a {\n  x\n}");
+        f.plugins(cppLexer());
+        f.te.setFoldRegions({{0, 1}});
+        f.te.fold(0);
+        f.select({caretAt(0, 2)});
+        f.key(Key::D, kPrimaryShift);
+        CHECK(f.te.text() == "if a {\n  x\nif a {\n  x\n}");
+        CHECK(f.te.caret() == TextPosition{2, 2});
+        CHECK(f.te.isFolded(0));
+        CHECK(f.te.isFolded(2));
+    }
+}
+
+TEST_CASE("C and C# Enter after an unclosed bracket indents one unit") {
+    for (const auto& lexer : {cppLexer(), csharpLexer()}) {
+        Ed f("    f(a,");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(lexer);
+        f.caret({0, 8});
+        f.key(Key::Enter);
+        CHECK(f.line(1) == "        ");
+        f.typeEach("b);");
+        f.key(Key::Enter);
+        CHECK(f.line(2) == "    ");
+    }
+    CHECK(indentOf(*cppLexer(), "} else {") > 0);
+    CHECK(indentOf(*cppLexer(), "});") == 0);
+}
+
+TEST_CASE("pairing only before whitespace, the line end or a closing punctuation") {
+    Ed f("x = \"a\"");
+    f.plugins(cppLexer());
+    f.caret({0, 4});
+    f.type("\"");
+    CHECK(f.te.text() == "x = \"\"a\"");
+    f.te.setText("a.b");
+    f.caret({0, 1});
+    f.type("(");
+    CHECK(f.te.text() == "a().b");  // '.' is one of ;:.,=}])>
+    f.te.setText("x = 5");
+    f.caret({0, 4});
+    f.type("(");
+    CHECK(f.te.text() == "x = (5");
+    f.te.setText("f(x, y)");
+    f.caret({0, 4});
+    f.type("[");
+    CHECK(f.te.text() == "f(x,[] y)");
+}
+
+TEST_CASE("comment toggle measures indent in columns") {
+    Ed f("\ta\n    b");
+    f.plugins(cppLexer());
+    f.select({sel({0, 0}, {1, 5})});
+    f.key(Key::Slash, kPrimary);
+    CHECK(f.te.text() == "\t// a\n    // b");
+    f.key(Key::Slash, kPrimary);
+    CHECK(f.te.text() == "\ta\n    b");
+}
+
+TEST_CASE("a full-line selection covers the inserted markers") {
+    Ed f("a\nb\nc");
+    f.plugins(cppLexer());
+    f.select({sel({0, 0}, {2, 0})});
+    f.key(Key::Slash, kPrimary);
+    CHECK(f.te.text() == "// a\n// b\nc");
+    CHECK(f.te.selections()[0] == sel({0, 0}, {2, 0}));
+    f.key(Key::Slash, kPrimary);
+    CHECK(f.te.text() == "a\nb\nc");
+    CHECK(f.te.selections()[0] == sel({0, 0}, {2, 0}));
+}
+
+TEST_CASE("a Lua long comment line is not line-commented") {
+    Ed f("--[[ x ]]\n-- y");
+    f.plugins(luaLexer());
+    f.select({sel({0, 0}, {1, 4})});
+    f.key(Key::Slash, kPrimary);
+    CHECK(f.te.text() == "-- --[[ x ]]\n-- -- y");
+    f.key(Key::Slash, kPrimary);
+    CHECK(f.te.text() == "--[[ x ]]\n-- y");
+}
+
+TEST_CASE("auto-indent whitespace on a line left blank is removed") {
+    SUBCASE("by a second Enter") {
+        Ed f("if x:");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(pythonLexer());
+        f.caret({0, 5});
+        f.key(Key::Enter);
+        f.key(Key::Enter);
+        CHECK(f.te.text() == "if x:\n\n    ");
+        CHECK(f.te.caret() == TextPosition{2, 4});
+    }
+    SUBCASE("by a caret move") {
+        Ed f("if x:");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(pythonLexer());
+        f.caret({0, 5});
+        f.key(Key::Enter);
+        CHECK(f.line(1) == "    ");
+        f.key(Key::Up);
+        CHECK(f.te.text() == "if x:\n");
+        CHECK(f.te.caret().line == 0);
+    }
+    SUBCASE("typed text keeps it") {
+        Ed f("if x:");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(pythonLexer());
+        f.caret({0, 5});
+        f.key(Key::Enter);
+        f.type("y");
+        f.key(Key::Up);
+        CHECK(f.te.text() == "if x:\n    y");
+    }
+    SUBCASE("a tab indent with a space unit is not mixed") {
+        Ed f("\tif (x) {");
+        f.te.setIndentUsingSpaces(true, 4);
+        f.plugins(cppLexer());
+        f.caret({0, 9});
+        f.key(Key::Enter);
+        CHECK(f.line(1) == "        ");
+    }
+}
+
+TEST_CASE("Enter between braces inside a string does not split them") {
+    Ed f("s = \"{}\";");
+    f.plugins(cppLexer());
+    f.caret({0, 6});
+    f.key(Key::Enter);
+    CHECK(f.te.text() == "s = \"{\n}\";");
+}
+
+TEST_CASE("pairing at many carets on one long line lexes the line once") {
+    std::string line;
+    for (int i = 0; i < 10000; ++i) line += "x ";
+    Ed f(line);
+    auto lexer = std::make_shared<CountingLexer>(cppLexer());
+    Highlighter h(f.te, lexer);
+    f.plugins(lexer, &h);
+    f.finish(h);
+    std::vector<TextSelection> carets;
+    for (std::size_t c = 1; c < line.size(); c += 40) carets.push_back(caretAt(0, c));
+    f.select(carets);
+    lexer->bytes = 0;
+    h.resetStats();
+    f.type("(");
+    CHECK(f.te.document().lineLength(0) == line.size() + 2 * carets.size());
+    // The plug-ins' own lexing: what the lexer saw, less the Highlighter's re-lex of the edit
+    // (once per change: Task 5's budget, not the plug-ins').
+    const std::size_t plugins = lexer->bytes - h.stats().bytesLexed;
+    CAPTURE(lexer->bytes);
+    CAPTURE(plugins);
+    CHECK(plugins <= 2 * (line.size() + carets.size()));
 }

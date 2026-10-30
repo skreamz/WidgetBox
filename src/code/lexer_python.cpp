@@ -588,7 +588,11 @@ private:
             }
         return out;
     }
-    LanguageConfig config_{.lineComment = "#", .stringPrefixes = stringPrefixes(), .tripleQuotes = true};
+    LanguageConfig config_{.lineComment = "#",
+                           .stringPrefixes = stringPrefixes(),
+                           .tripleQuotes = true,
+                           .compoundKeywords = {"if", "elif", "else", "for", "while", "try", "except", "finally",
+                                                "with", "def", "class", "async", "match", "case"}};
 };
 
 // Auto-indent (Decisions "Editing plug-ins"), outside strings and comments: +1 after a line ending

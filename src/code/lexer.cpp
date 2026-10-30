@@ -45,12 +45,30 @@ void LexContext::clear() {
 int Lexer::indentChange(std::string_view line, LexState in, LexContext& ctx) const {
     const LanguageConfig& cfg = config();
     char last = 0;
+    int depth = 0;
+    bool leading = true;  // no byte but closers seen yet
+    const auto code = [&](char c) {
+        if (detail::isBlank(static_cast<unsigned char>(c))) return;
+        last = c;
+        for (const auto& [open, close] : cfg.brackets) {
+            if (c == open) {
+                ++depth;
+                leading = false;
+                return;
+            }
+            if (c == close) {
+                // A closer before any other byte dedented the line itself: it does not count again.
+                if (depth > 0 || !leading) --depth;
+                return;
+            }
+        }
+        leading = false;
+    };
     if (const detail::NonCodeClasses nc = detail::nonCodeClasses(*this); nc.any()) {
         // The lexer knows its strings and comments (block comments, a line entered inside one).
         std::vector<TextSpan> spans;
         detail::forEachCodeRun(*this, nc, line, in, ctx, spans, [&](std::size_t b, std::size_t e) {
-            for (std::size_t i = b; i < e; ++i)
-                if (!detail::isBlank(static_cast<unsigned char>(line[i]))) last = line[i];
+            for (std::size_t i = b; i < e; ++i) code(line[i]);
         });
     } else {
         std::size_t i = 0;
@@ -59,16 +77,17 @@ int Lexer::indentChange(std::string_view line, LexState in, LexContext& ctx) con
             if (!cfg.lineComment.empty() && line.substr(i).starts_with(cfg.lineComment)) break;
             if (cfg.quotes.find(c) != std::string::npos) {
                 last = c;
+                leading = false;
                 i = detail::skipQuoted(line, i);
                 continue;
             }
-            if (!detail::isBlank(static_cast<unsigned char>(c))) last = c;
+            code(c);
             ++i;
         }
     }
     for (const auto& [open, close] : cfg.brackets)
         if (last == open) return 1;
-    return 0;
+    return detail::sign(depth);
 }
 
 bool Lexer::dedentsLine(std::string_view trimmedLine) const {
