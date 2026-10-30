@@ -122,9 +122,16 @@ bool clash(const TextRange& a, const TextRange& b) {
     return (a.start < b.end && b.start < a.end) || a.start == b.start;
 }
 
-// The text an item inserts. Snippet expansion is Task 9's (the text goes in as written).
+// The text an item inserts (a snippet's source), its line breaks normalised.
 std::string insertTextOf(const CompletionItem& item) {
     return normalisedBreaks(item.insertText.empty() ? item.label : item.insertText);
+}
+
+// Where the byte `offset` of `text` (inserted at `at`) is; `breaks` are the offsets of its '\n's.
+TextPosition positionIn(TextPosition at, const std::vector<std::size_t>& breaks, std::size_t offset) {
+    const auto k = static_cast<std::size_t>(std::lower_bound(breaks.begin(), breaks.end(), offset) - breaks.begin());
+    if (k == 0) return {at.line, at.column + offset};
+    return {at.line + k, offset - (breaks[k - 1] + 1)};
 }
 
 }  // namespace
@@ -733,12 +740,19 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
         TextRange r;
         std::string text;
         std::size_t selection;  // the caret it places, or npos for an additional edit
+        std::vector<SnippetStop> stops{};  // a snippet's, in `text`
     };
     constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     const std::vector<TextSelection> sels = te->selections();
     const std::size_t primary = te->primary();
     const TextPosition caret = sels[primary].caret;
-    const std::string text = insertTextOf(item);
+    // A snippet item inserts its expansion (each line after the first indented as the caret's
+    // line), and a session walks its stops; a new snippet ends the session running.
+    std::vector<std::size_t> parents;
+    const Snippet expanded =
+        item.snippet ? detail::parseSnippet(insertTextOf(item), &parents) : Snippet{insertTextOf(item), {}};
+    if (item.snippet) endSnippet();
+    const std::string& text = expanded.text;
     // The primary's typed prefix.
     readBeforeCaret(caret);
     const std::string prefix =
@@ -746,7 +760,14 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
             ? comp.text.substr(start.column - comp.textFrom)
             : std::string();
     const TextRange word{{caret.line, caret.column - prefix.size()}, caret};
-    const std::string rest = text.starts_with(prefix) ? text.substr(prefix.size()) : text;
+    const Snippet rest = text.starts_with(prefix) ? detail::dropSnippetPrefix(expanded, prefix.size()) : expanded;
+    const bool multiline = item.snippet && text.find('\n') != std::string::npos;
+    // A caret's edit of `piece` at `r`: a multi-line snippet indented as r's line is.
+    const auto caretEdit = [&](TextRange r, const Snippet& piece, std::size_t i) {
+        if (!multiline) return Edit{r, piece.text, i, piece.stops};
+        Snippet indented = detail::indentSnippet(piece, indentBefore(r.start));
+        return Edit{r, std::move(indented.text), i, std::move(indented.stops)};
+    };
     std::vector<Edit> edits;
     edits.reserve(sels.size() + item.additionalEdits.size());
     for (std::size_t i = 0; i < sels.size(); ++i) {
@@ -759,15 +780,15 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
                     word.end <= given.end)
                     r = given;
             }
-            edits.push_back({r, text, i});
+            edits.push_back(caretEdit(r, expanded, i));
         } else if (!s.range().empty()) {
-            edits.push_back({s.range(), text, i});
+            edits.push_back(caretEdit(s.range(), expanded, i));
         } else {
             readBeforeCaret(s.caret);
             if (comp.text.size() >= prefix.size() && comp.text.ends_with(prefix))
-                edits.push_back({{{s.caret.line, s.caret.column - prefix.size()}, s.caret}, text, i});
+                edits.push_back(caretEdit({{s.caret.line, s.caret.column - prefix.size()}, s.caret}, expanded, i));
             else
-                edits.push_back({{s.caret, s.caret}, rest, i});
+                edits.push_back(caretEdit({s.caret, s.caret}, rest, i));
         }
     }
     std::stable_sort(edits.begin(), edits.end(), [](const Edit& x, const Edit& y) { return x.r.start < y.r.start; });
@@ -791,37 +812,82 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     }
     // Where each insertion ends in the final document (edits in order: each start moves by what
     // the earlier ones changed above it and, on the line where the previous one ended, by its
-    // column change).
+    // column change), and a snippet's stops there, per caret in document order (each insertion's
+    // end is its $0 when it has none).
     std::vector<TextSelection> after(sels.size());
     std::vector<TextReplace> replaces;
+    std::vector<TextRange> expected;
+    std::vector<SnippetRange> stops;
     replaces.reserve(edits.size());
+    expected.reserve(edits.size());
     long lineDelta = 0, colDelta = 0;
     std::size_t lastLine = kNone;
+    std::vector<std::size_t> breaks;
     for (Edit& e : edits) {
         TextPosition at{static_cast<std::size_t>(static_cast<long>(e.r.start.line) + lineDelta), e.r.start.column};
         if (e.r.start.line == lastLine) at.column = static_cast<std::size_t>(static_cast<long>(at.column) + colDelta);
-        std::size_t breaks = 0, lastBreak = 0;
+        breaks.clear();
         for (std::size_t i = 0; i < e.text.size(); ++i)
-            if (e.text[i] == '\n') {
-                ++breaks;
-                lastBreak = i + 1;
+            if (e.text[i] == '\n') breaks.push_back(i);
+        const TextPosition end = positionIn(at, breaks, e.text.size());
+        if (e.selection != kNone) {
+            after[e.selection] = {end, end};
+            if (item.snippet) {
+                const std::size_t base = stops.size();
+                bool final = false;
+                for (std::size_t j = 0; j < e.stops.size(); ++j) {
+                    const SnippetStop& st = e.stops[j];
+                    final = final || st.number == 0;
+                    SnippetRange r;
+                    r.number = st.number;
+                    r.range = {positionIn(at, breaks, st.begin), positionIn(at, breaks, st.end)};
+                    r.copy = e.selection;
+                    if (j < parents.size() && parents[j] != kNone) r.parent = base + parents[j];
+                    stops.push_back(r);
+                }
+                if (!final) {
+                    SnippetRange r;
+                    r.range = {end, end};
+                    r.copy = e.selection;
+                    stops.push_back(r);
+                }
             }
-        const TextPosition end = breaks == 0 ? TextPosition{at.line, at.column + e.text.size()}
-                                             : TextPosition{at.line + breaks, e.text.size() - lastBreak};
-        if (e.selection != kNone) after[e.selection] = {end, end};
-        lineDelta += static_cast<long>(breaks) - static_cast<long>(e.r.end.line - e.r.start.line);
+        }
+        lineDelta += static_cast<long>(breaks.size()) - static_cast<long>(e.r.end.line - e.r.start.line);
         lastLine = e.r.end.line;
         colDelta = static_cast<long>(end.column) - static_cast<long>(e.r.end.column);
+        expected.push_back({at, end});
         replaces.push_back({e.r, std::move(e.text)});
     }
+    std::vector<TextRange> got;
     try {
-        te->applyEdits(std::move(replaces), std::move(after), EditMerge::Typing);
+        got = te->applyEdits(std::move(replaces), std::move(after), EditMerge::Typing);
     } catch (...) {
         std::exception_ptr ignored;  // the edit's exception wins
         if (*a) flushStale(ignored);
         throw;
     }
+    // The session starts only on the text as inserted (host code in a change handler may have
+    // edited or replaced the document meanwhile).
+    if (*a && te && item.snippet && got == expected && Impl::current()) startSnippet(std::move(stops), primary);
     if (*a) flushOrThrow();
+}
+
+std::string CodeEditor::Impl::indentBefore(TextPosition at) {
+    const TextDocument& doc = te->document();
+    std::string ws;
+    std::size_t col = 0;
+    while (col < at.column) {
+        const std::size_t to = std::min(at.column, col + kWordWindow);
+        const std::string chunk = doc.text({{at.line, col}, {at.line, to}});
+        stats.completionBytesRead += chunk.size();
+        std::size_t n = 0;
+        while (n < chunk.size() && (chunk[n] == ' ' || chunk[n] == '\t')) ++n;
+        ws.append(chunk, 0, n);
+        if (n < chunk.size() || chunk.empty()) break;
+        col = to;
+    }
+    return ws;
 }
 
 }  // namespace wb::code

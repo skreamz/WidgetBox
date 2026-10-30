@@ -43,6 +43,7 @@ void CodeEditor::Impl::setUp() {
     taken.push_back(&t);
     registered = true;
     diagLayer = t.decorationLayer("diagnostics", kDiagnosticsLayerPriority);
+    snippetLayer = t.decorationLayer("snippet", kSnippetLayerPriority);
     refreshGutterWidth();  // throws, changing nothing, when the column is taken (a second editor)
     installed = true;
     goneConn = t.destroyed.connect([this] { onDestroyed(); });
@@ -79,6 +80,8 @@ void CodeEditor::Impl::setUp() {
     if (opts.lexer) highlighter = std::make_unique<Highlighter>(t, opts.lexer);
     plugin = std::make_shared<Plugin>(*this);
     t.addPlugin(plugin, kOwnPluginPriority);
+    snippetPlugin = std::make_shared<SnippetPlugin>(*this);
+    t.addPlugin(snippetPlugin, kSnippetPriority);
     installPlugins();
     if (opts.indentFolding) refreshFolds();
     installFont();
@@ -109,7 +112,9 @@ void CodeEditor::Impl::tearDown() {
         editedConn.disconnect();
         goneConn.disconnect();
         completionTearDown();
+        endSnippet();
         if (plugin) te->removePlugin(*plugin);
+        if (snippetPlugin) te->removePlugin(*snippetPlugin);
         removePlugins();  // before the Highlighter they use
         highlighter.reset();
         if (installed && opts.indentFolding) te->setFoldRegions({});
@@ -119,6 +124,7 @@ void CodeEditor::Impl::tearDown() {
         te = nullptr;  // inert from here: host code below meets an inert editor
     }
     if (plugin) plugin->ed = nullptr;
+    if (snippetPlugin) snippetPlugin->ed = nullptr;
     diags.clear();
     multi.clear();
     const auto a = alive;
@@ -144,7 +150,9 @@ void CodeEditor::Impl::onDestroyed() {
     goneConn.disconnect();
     completionTearDown();  // the popup (anchored here) goes with the TextEdit
     te = nullptr;
+    snip = {};
     if (plugin) plugin->ed = nullptr;
+    if (snippetPlugin) snippetPlugin->ed = nullptr;
     editing.clear();  // the TextEdit's to destroy; the Highlighter is inert on its own
     diags.clear();
     multi.clear();
@@ -198,6 +206,7 @@ void CodeEditor::Impl::reopen() {
     std::exception_ptr error;
     const bool had = clearDiagnostics();
     endCompletion();  // its replies go stale with the others (flushed by closeAll)
+    endSnippet();
     // The new DocumentInfo first: a request from host code below never pairs the old one with
     // the new document's revision.
     const std::shared_ptr<const DocumentInfo> next = makeInfo();
@@ -225,6 +234,7 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     knownRevision = c.revision;
     mapDiagnostics(c);
     if (comp.active) mapCompletionStart(c);
+    if (snip.active) mapSnippet(c);
     changeLog.push_back({c.before, c.after});
     if (changeLog.size() > DiagnosticSink::kMaxRevisionLag) changeLog.pop_front();
     if (c.remaining != 0) return;
@@ -234,6 +244,7 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     applyPending();
     if (!*a || !te) return;
     pushMarkers();
+    if (snip.active) pushSnippet();
     if (opts.indentFolding) scheduleFolds();
 }
 

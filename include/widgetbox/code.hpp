@@ -9,3 +9,4 @@
 #include "widgetbox/code/highlighter.hpp"
 #include "widgetbox/code/language_service.hpp"
 #include "widgetbox/code/lexer.hpp"
+#include "widgetbox/code/snippet.hpp"

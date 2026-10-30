@@ -35,8 +35,9 @@ struct CodeOptions {
 // the TextEdit is free again once its editor is destroyed.
 //
 // - Setup: a Highlighter on the "syntax" layer (while there is a lexer), the editing plug-ins the
-//   options enable (pairing 50, auto-indent 40, line commands 30; while there is a lexer) and a
-//   plug-in of its own (priority 100: completion, F8/Shift+F8), the line numbers, the tag, the
+//   options enable (pairing 50, auto-indent 40, line commands 30; while there is a lexer), a
+//   plug-in of its own (priority 100: completion, F8/Shift+F8) and the snippet session's
+//   (priority 90), a "snippet" decoration layer (priority 20), the line numbers, the tag, the
 //   code font (installCodeFont, at construction when the TextEdit is in a Context, else at its
 //   first visibleLinesChanged), a "diagnostics" decoration layer (priority 10) and, with
 //   diagnosticsGutter, a "diagnostics" gutter column one line height wide (added again at the new
@@ -120,6 +121,21 @@ struct CodeOptions {
 //   layout that moves the view, input or answer (an answer then counts as stale); a pending
 //   reply of a service that never answers goes stale (and its on-stale callback runs) at the
 //   session's next end.
+// - Snippets: an accepted item marked `snippet` inserts its parseSnippet expansion at every
+//   caret (each line after the first starting with the blanks that start the caret's line), in
+//   the accept's one undo step, and starts a session when it has a stop numbered above 0: every
+//   copy's lowest-numbered stop is selected (a mirror's every occurrence too, so typing edits them
+//   together), and the stops other than $0 are shown as Box decorations of class "snippet".
+//   Tab selects the next stop number at every copy, Shift+Tab the previous one (the first stays);
+//   Tab past the last selects the $0 stops (each copy's end when it has none) and ends the session.
+//   With the completion list open, Tab is the list's. The session keeps its own stop ranges
+//   through edits: typing at an edge of the active stop (or a placeholder it is nested in) grows
+//   it, the other stops move as decorations do, and a stop inside text an edit removed is dropped
+//   (Tab skips it). It ends on Escape (consumed), Tab past the last stop, a selection outside
+//   every stop (its edges included; also seen at the next Tab when code moved it), an edit
+//   touching no stop, undo and redo, read-only (at the next Tab), a document replacement, a new
+//   snippet accepted, and the editor's or the TextEdit's end. A snippet without stops above 0
+//   puts the carets at its $0 (or its end).
 // - Keys (its plug-in, while the TextEdit is focused): Primary+Space completion (left to the host
 //   when no service offers it), F8 and Shift+F8 nextDiagnostic.
 // - Host code: services, signal handlers and lexers may throw, re-enter or destroy the editor or

@@ -1,7 +1,8 @@
 #pragma once
 // CodeEditor's internals, shared by code_editor.cpp (setup, services, requests, document
-// replacement, folding, lifetime), code_diagnostics.cpp (the diagnostics layer and gutter) and
-// code_completion.cpp (the completion session, its list and the accept).
+// replacement, folding, lifetime), code_diagnostics.cpp (the diagnostics layer and gutter),
+// code_completion.cpp (the completion session, its list and the accept) and snippet.cpp (the
+// snippet parser and the tab-stop session).
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/code/language_service.hpp"
+#include "widgetbox/code/snippet.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/popup.hpp"
@@ -36,6 +38,16 @@ namespace detail {
 // (its first character, one after a non-alphanumeric such as '_', or an upper-case letter after
 // a lower-case one), 0 otherwise. An empty `typed` scores 3. O(candidate length).
 int scoreCompletion(std::string_view candidate, std::string_view typed);
+
+// parseSnippet, also giving each stop's parent: the index (in the result's stops) of the
+// placeholder it is nested in, or npos.
+Snippet parseSnippet(std::string_view source, std::vector<std::size_t>* parents);
+
+// The snippet with `indent` after each '\n' of its text (its stops moved with their text).
+Snippet indentSnippet(const Snippet& s, std::string_view indent);
+
+// The snippet without its first `n` bytes (a stop inside them starts, or ends, at 0).
+Snippet dropSnippetPrefix(const Snippet& s, std::size_t n);
 
 }  // namespace detail
 
@@ -105,6 +117,37 @@ struct CodeEditor::Impl {
         void selectionChanged(TextEdit& te) override;
     };
 
+    // The snippet session's plug-in (priority 90, under the completion list's keys): Tab,
+    // Shift+Tab and Escape while a session runs, and its end on undo, redo or a selection
+    // outside every stop. Forgets the editor as Plugin does.
+    struct SnippetPlugin final : TextEditPlugin {
+        Impl* ed;
+        explicit SnippetPlugin(Impl& e) : ed(&e) {}
+        bool keyDown(TextEdit& te, const KeyEvent& k) override;
+        void edited(TextEdit& te) override;
+        void selectionChanged(TextEdit& te) override;
+    };
+
+    // A tab stop of the session, as mapped through the edits since the accept: its number, its
+    // range, the insertion (caret) it belongs to, the stop it is nested in (an index in
+    // SnippetSession::stops, or npos), and whether an edit removed it.
+    struct SnippetRange {
+        std::size_t number = 0;
+        TextRange range;
+        std::size_t copy = 0;
+        std::size_t parent = static_cast<std::size_t>(-1);
+        bool dropped = false;
+        bool grows = false;  // the active stop or one it is nested in: an edit at its edge grows it
+    };
+    // The session after a snippet accept: every insertion's stops (in document order per
+    // insertion, insertions in order), the active number and the primary caret's insertion.
+    struct SnippetSession {
+        bool active = false;
+        std::size_t current = 0;
+        std::size_t primaryCopy = 0;
+        std::vector<SnippetRange> stops;
+    };
+
     // The bytes completion reads before a caret (its word and the character typed).
     static constexpr std::size_t kWordWindow = 256;
 
@@ -172,8 +215,9 @@ struct CodeEditor::Impl {
         }
     };
 
-    static constexpr int kOwnPluginPriority = 100, kPairingPriority = 50, kAutoIndentPriority = 40,
-                         kLineCommandsPriority = 30, kDiagnosticsLayerPriority = 10;
+    static constexpr int kOwnPluginPriority = 100, kSnippetPriority = 90, kPairingPriority = 50,
+                         kAutoIndentPriority = 40, kLineCommandsPriority = 30, kSnippetLayerPriority = 20,
+                         kDiagnosticsLayerPriority = 10;
 
     CodeEditor& self;
     TextEdit* te;  // null once inert (the TextEdit destroyed, or the editor tearing down)
@@ -183,6 +227,7 @@ struct CodeEditor::Impl {
     std::unique_ptr<Highlighter> highlighter;
     std::vector<std::shared_ptr<TextEditPlugin>> editing;  // the editing plug-ins added
     std::shared_ptr<Plugin> plugin;
+    std::shared_ptr<SnippetPlugin> snippetPlugin;
     std::shared_ptr<const DocumentInfo> info;  // the DocumentInfo the services are opened on
     // The document the editor follows, by identity, revision and the TextEdit's span generation
     // (the Highlighter's rule: setDocument emits nothing, and A-B-A keeps the id).
@@ -221,6 +266,8 @@ struct CodeEditor::Impl {
     // editor's state is consistent.
     std::vector<std::function<void()>> staleQueue;
     Completion comp;
+    SnippetSession snip;
+    DecorationLayerId snippetLayer = 0;
     ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn, blurConn;
 
     Impl(CodeEditor& s, TextEdit& edit, CodeOptions o) : self(s), te(&edit), opts(std::move(o)) {}
@@ -324,6 +371,8 @@ struct CodeEditor::Impl {
     void acceptCompletion(std::size_t row);
     // A removed service's answer leaves the list.
     void completionServiceGone(Service& s);
+    // The blanks (spaces and tabs) starting the line of `at`, up to `at` (counted as read).
+    std::string indentBefore(TextPosition at);
     // Reads at most kWordWindow bytes before `caret` on its line into comp.text (counted).
     void readBeforeCaret(TextPosition caret);
     // After readBeforeCaret: the column where the identifier ending at the caret starts (the
@@ -339,6 +388,26 @@ struct CodeEditor::Impl {
     void mapCompletionStart(const TextChange& c);
     // The editor's end or its TextEdit's: the popup removed, the session ended.
     void completionTearDown();
+
+    // ---- snippet.cpp ----
+    // Starts a session over `stops` (ended when it has no stop numbered above 0) and selects its
+    // lowest non-zero stop at every insertion; else puts the carets at the $0 stops. Called in
+    // the accept's input event, after its edit.
+    void startSnippet(std::vector<SnippetRange> stops, std::size_t primaryCopy);
+    // Ends the session and clears its layer. Runs no host code.
+    void endSnippet();
+    bool snippetKey(const KeyEvent& k);
+    void snippetEdited();
+    void snippetSelectionChanged();
+    // The session's stops through a document change (ends it when the change touches none).
+    void mapSnippet(const TextChange& c);
+    // Pushes the stops (all but $0) as Box decorations of class "snippet".
+    void pushSnippet();
+    // Selects every live range of stop `number` (true when there was one) and makes it the
+    // active one.
+    bool selectSnippetStop(std::size_t number);
+    // Whether every selection lies inside (or at an edge of) a live stop.
+    bool selectionsInSnippet() const;
 
     // ---- code_diagnostics.cpp ----
     void publish(const std::shared_ptr<Sink>& sink, std::vector<Diagnostic> in, std::uint64_t revision);

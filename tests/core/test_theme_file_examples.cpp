@@ -140,6 +140,7 @@ const Triples kBuiltinTriples = {
     {"TextEdit", "", "find-current"}, {"TextFindBar", "", ""}, {"FindToggle", "", ""}, {"Label", "find-error", ""},
     {"TextDecoration", "error", ""}, {"TextDecoration", "warning", ""}, {"TextDecoration", "info", ""},
     {"TextDecoration", "hint", ""}, {"TextDecoration", "highlight", ""}, {"TextDecoration", "box", ""},
+    {"TextDecoration", "snippet", ""},
     {"TextEdit", "", "gutter"}, {"TextEdit", "", "line-number"}, {"TextEdit", "", "line-number-current"},
     {"TextEdit", "", "fold-marker"}, {"TextEdit", "", "fold"},
     {"GutterMarker", "error", ""}, {"GutterMarker", "warning", ""}, {"GutterMarker", "info", ""},

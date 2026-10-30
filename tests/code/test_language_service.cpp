@@ -379,10 +379,11 @@ TEST_CASE("options install the plug-ins, line numbers, tag and folding") {
         CHECK(f.te.tag() == "code");
         CHECK(f.te.lineNumbers());
         const auto plugins = f.te.plugins();
-        REQUIRE(plugins.size() == 4);  // the editor's own (100), pairing, auto-indent, line commands
-        CHECK(std::dynamic_pointer_cast<PairingPlugin>(plugins[1]));
-        CHECK(std::dynamic_pointer_cast<AutoIndentPlugin>(plugins[2]));
-        CHECK(std::dynamic_pointer_cast<LineCommandsPlugin>(plugins[3]));
+        // The editor's own (100), its snippet session's (90), pairing, auto-indent, line commands.
+        REQUIRE(plugins.size() == 5);
+        CHECK(std::dynamic_pointer_cast<PairingPlugin>(plugins[2]));
+        CHECK(std::dynamic_pointer_cast<AutoIndentPlugin>(plugins[3]));
+        CHECK(std::dynamic_pointer_cast<LineCommandsPlugin>(plugins[4]));
         REQUIRE(ed.highlighter());
         CHECK(ed.highlighter()->lexer() == cppLexer());
         // The diagnostics gutter column is one line high.
@@ -416,20 +417,20 @@ TEST_CASE("options install the plug-ins, line numbers, tag and folding") {
         CHECK(f.te.foldRegions().empty());
         CHECK(f.te.gutterWidth() == 0);
         const auto plugins = f.te.plugins();
-        REQUIRE(plugins.size() == 2);
-        CHECK(std::dynamic_pointer_cast<AutoIndentPlugin>(plugins[1]));
+        REQUIRE(plugins.size() == 3);
+        CHECK(std::dynamic_pointer_cast<AutoIndentPlugin>(plugins[2]));
     }
     SUBCASE("without a lexer: no highlighter or editing plug-ins until one is set") {
         CodeFixture f(text);
         CodeEditor ed(f.te);
         CHECK(ed.highlighter() == nullptr);
-        CHECK(f.te.plugins().size() == 1);
+        CHECK(f.te.plugins().size() == 2);
         ed.setLexer(luaLexer());
         CHECK(ed.highlighter());
-        CHECK(f.te.plugins().size() == 4);
+        CHECK(f.te.plugins().size() == 5);
         ed.setLexer(cppLexer());
-        CHECK(f.te.plugins().size() == 4);
-        CHECK(std::dynamic_pointer_cast<PairingPlugin>(f.te.plugins()[1]));
+        CHECK(f.te.plugins().size() == 5);
+        CHECK(std::dynamic_pointer_cast<PairingPlugin>(f.te.plugins()[2]));
     }
     SUBCASE("a second editor on the same TextEdit throws and changes nothing") {
         // With or without the gutter column (the editor's plug-in marks the TextEdit taken).
@@ -450,7 +451,7 @@ TEST_CASE("options install the plug-ins, line numbers, tag and folding") {
         CHECK_THROWS_AS(CodeEditor(f.te, o), std::invalid_argument);
         CHECK(f.te.gutterWidth() == width);
         CHECK(f.te.tag() == "code");
-        CHECK(f.te.plugins().size() == 4);
+        CHECK(f.te.plugins().size() == 5);
         CHECK(f.te.foldRegions().size() == 1);
         CHECK(f.te.decorations(f.te.decorationLayer("diagnostics", 10)).size() == 1);
         CHECK(ed.diagnostics().size() == 1);
@@ -460,14 +461,14 @@ TEST_CASE("options install the plug-ins, line numbers, tag and folding") {
         CodeFixture f(text);
         {
             CodeEditor ed(f.te, cpp());
-            CHECK(f.te.plugins().size() == 4);
+            CHECK(f.te.plugins().size() == 5);
         }
         CHECK(f.te.plugins().empty());
         CHECK(f.te.foldRegions().empty());
         CHECK(f.te.lineSpans(f.te.spanLayer("syntax"), 0).empty());
         // A second editor can attach again.
         CodeEditor again(f.te, cpp());
-        CHECK(f.te.plugins().size() == 4);
+        CHECK(f.te.plugins().size() == 5);
     }
 }
 

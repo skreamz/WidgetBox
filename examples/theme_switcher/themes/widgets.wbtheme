@@ -155,6 +155,8 @@ TextDecoration.info { color: $primary }
 TextDecoration.hint { color: $text-muted }
 TextDecoration.highlight { background: alpha($primary, 20%) }
 TextDecoration.box { border-color: $text-muted; border-width: 1; radius: $radius-sm }
+// A snippet's tab stops (widgetbox::code).
+TextDecoration.snippet { border-color: alpha($primary, 40%); border-width: 1; radius: $radius-sm }
 // TextEdit gutter markers by class (GutterMarker.<class>): diagnostics and breakpoints.
 GutterMarker.error { color: $danger }
 GutterMarker.warning { color: $warning }

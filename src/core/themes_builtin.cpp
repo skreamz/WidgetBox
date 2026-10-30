@@ -184,6 +184,8 @@ void addRules(Theme& t) {
     t.rule({"TextDecoration", "hint"}, {.foreground = p.textMuted});
     t.rule({"TextDecoration", "highlight"}, {.background = highlight});
     t.rule({"TextDecoration", "box"}, {.border = p.textMuted, .borderWidth = 1.f, .radius = k.radiusSm});
+    // A snippet's tab stops (widgetbox::code).
+    t.rule({"TextDecoration", "snippet"}, {.border = selection, .borderWidth = 1.f, .radius = k.radiusSm});
     // TextEdit gutter markers by class (GutterMarker.<class>): diagnostics and breakpoints.
     t.rule({"GutterMarker", "error"}, {.foreground = p.danger});
     t.rule({"GutterMarker", "warning"}, {.foreground = p.warning});
