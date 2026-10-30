@@ -92,9 +92,11 @@ void CodeEditor::Impl::publish(const std::shared_ptr<Sink>& sinkRef, std::vector
     sync();
     if (!*a || !te || sink->closed) return;  // the document it was for is gone
     Service& s = *sink->owner;
-    if (revision > knownRevision) {
-        // Its change is still being delivered (a changed handler connected before this editor's
-        // published): kept until the editor has seen it. Past the document's revision: dropped.
+    if (knownRevision < announcedRevision || revision > knownRevision) {
+        // An edit is still being delivered (a changed handler connected before this editor's
+        // published): the layer has moved already and the records not yet, so every publish, for
+        // any revision, waits for the end of the edit call and is mapped from there. Past the
+        // document's revision: dropped.
         if (revision <= announcedRevision && revision <= te->document().revision())
             s.pending = PendingPublish{std::move(in), revision};
         return;

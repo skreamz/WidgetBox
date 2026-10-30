@@ -648,3 +648,42 @@ TEST_CASE("two editors on one document with a service publishing as the text cha
     }
     CHECK(shownMarkers(te2) == expectedMarkers(ed2.diagnostics()));
 }
+
+TEST_CASE("a publish for an older revision made while an edit is in flight is drawn where its text went") {
+    CodeFixture f("int a;\nint b;\nint c;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor* edp = nullptr;
+    std::uint64_t old = 0;
+    // Connected before the editor's handler: publishes, for the revision before the edit, an error
+    // at "c" (line 2 then).
+    wb::ScopedConnection conn = f.te.document().changed.connect([&](const wb::TextChange& c) {
+        if (edp && c.remaining == 0) svc->publish({diag(range(2, 4, 2, 5), Severity::Error, "e")}, old);
+    });
+    CodeEditor ed(f.te, cpp());
+    edp = &ed;
+    ed.addService(svc);
+    old = f.te.document().revision();
+    f.te.document().replace({{0, 0}, {0, 0}}, "// x\n");
+    const auto ds = ed.diagnostics();
+    REQUIRE(ds.size() == 1);
+    CHECK(ds[0].range == range(3, 4, 3, 5));
+    CHECK(ranges(layer(f.te)) == ranges(ds));  // the squiggle is where the record is
+    CHECK(ed.diagnosticsAt({3, 4}).size() == 1);
+    CHECK(ed.diagnosticsAt({2, 4}).empty());
+    REQUIRE(f.te.gutterMarker("diagnostics", 3));
+    CHECK(f.te.gutterMarker("diagnostics", 2) == nullptr);
+    f.caret({0, 0});
+    f.key(Key::F8);
+    CHECK(f.te.caret() == TextPosition{3, 4});
+    CHECK(svc->opens == 1);
+    // One that removes lines: {2,4} was "b" in "int b;" before it; it is mapped (then normalised),
+    // not clamped against the shortened document first.
+    old = f.te.document().revision();
+    f.te.document().replace({{0, 0}, {2, 0}}, "");
+    const auto after = ed.diagnostics();
+    REQUIRE(after.size() == 1);
+    CHECK(f.te.document().lineText(0) == "int b;");
+    CHECK(after[0].range == range(0, 4, 0, 5));
+    CHECK(ranges(layer(f.te)) == ranges(after));
+    CHECK(svc->opens == 1);
+}

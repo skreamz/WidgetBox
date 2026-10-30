@@ -32,10 +32,13 @@ bool CodeEditor::Impl::Plugin::keyDown(TextEdit&, const KeyEvent& k) {
 
 void CodeEditor::Impl::setUp() {
     TextEdit& t = *te;
-    // One editor per TextEdit: its plug-in marks the TextEdit taken (checked before any change).
-    for (const auto& p : t.plugins())
-        if (dynamic_cast<const Plugin*>(p.get()))
-            throw std::invalid_argument("CodeEditor: the TextEdit has a CodeEditor already");
+    // One editor per TextEdit, checked before any change. The entry is the editor's own (not its
+    // plug-in, which a host may remove), released by its end or the TextEdit's.
+    std::vector<const TextEdit*>& taken = registry();
+    if (std::find(taken.begin(), taken.end(), &t) != taken.end())
+        throw std::invalid_argument("CodeEditor: the TextEdit has a CodeEditor already");
+    taken.push_back(&t);
+    registered = true;
     diagLayer = t.decorationLayer("diagnostics", kDiagnosticsLayerPriority);
     refreshGutterWidth();  // throws, changing nothing, when the column is taken (a second editor)
     installed = true;
@@ -64,8 +67,20 @@ void CodeEditor::Impl::setUp() {
     info = makeInfo();
 }
 
+std::vector<const TextEdit*>& CodeEditor::Impl::registry() {
+    static std::vector<const TextEdit*> taken;
+    return taken;
+}
+
+void CodeEditor::Impl::unregister() {
+    if (!registered) return;
+    registered = false;
+    std::erase(registry(), te);
+}
+
 void CodeEditor::Impl::tearDown() {
     Guard g(te);
+    unregister();
     if (te) {
         cancelFoldTimer();
         adjustingConn.disconnect();
@@ -99,6 +114,7 @@ void CodeEditor::Impl::tearDown() {
 }
 
 void CodeEditor::Impl::onDestroyed() {
+    unregister();  // before te goes: a new TextEdit may take its address
     cancelFoldTimer();
     adjustingConn.disconnect();
     changedConn.disconnect();

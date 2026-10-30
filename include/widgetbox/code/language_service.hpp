@@ -190,8 +190,8 @@ enum Feature : unsigned {
 // `revision` is the document's TextDocument::revision() the diagnostics were computed for. The
 // editor maps older ones forward through the changes made since (kept for the last
 // kMaxRevisionLag changes; older ones, and revisions from before the document was opened, are
-// dropped), and keeps a revision not yet seen by the editor (a publish from a changed handler
-// that ran before the editor's own) until the editor has seen that change. A revision past the
+// dropped), and keeps a publish made while a change is still being delivered (from a changed
+// handler that ran before the editor's own; any revision) until the end of that edit call. A revision past the
 // document's is dropped.
 class DiagnosticSink {
 public:

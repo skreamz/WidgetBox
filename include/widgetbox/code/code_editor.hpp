@@ -31,7 +31,8 @@ struct CodeOptions {
 
 // A helper the host owns (not a widget), attached to one TextEdit for its life. It uses only the
 // TextEdit's public hooks. One per TextEdit: a second one throws std::invalid_argument and
-// changes nothing (whatever its options).
+// changes nothing (whatever its options, and even when a host removed the first one's plug-in);
+// the TextEdit is free again once its editor is destroyed.
 //
 // - Setup: a Highlighter on the "syntax" layer (while there is a lexer), the editing plug-ins the
 //   options enable (pairing 50, auto-indent 40, line commands 30; while there is a lexer) and a
@@ -69,8 +70,9 @@ struct CodeOptions {
 //   range leaves it empty at the cut), and the markers are set again from them at the end of
 //   each edit call (TextEdit's own marker mapping follows lines, not ranges). A publish for an
 //   older revision is mapped forward through the last DiagnosticSink::kMaxRevisionLag changes
-//   (older, or from before the document was opened: dropped); one for a revision still being
-//   delivered is applied at the end of the edit call that brings it. diagnosticsChanged is emitted after each publish that
+//   (older, or from before the document was opened: dropped); a publish made while an edit is
+//   still being delivered (for any revision) is applied at the end of that edit call, mapped to
+//   the document as it is then. diagnosticsChanged is emitted after each publish that
 //   changed the union (so also from addService, setUri, setLexer and removeService when a
 //   service publishes or is removed: these are commands, not setters).
 // - Keys (its plug-in, while the TextEdit is focused): F8 and Shift+F8 nextDiagnostic.

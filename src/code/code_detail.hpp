@@ -124,6 +124,7 @@ struct CodeEditor::Impl {
     std::vector<DiagRecord> diags;
     std::vector<std::size_t> multi;
     DecorationLayerId diagLayer = 0;
+    bool registered = false;  // this editor holds its TextEdit's entry in the one-editor registry
     bool installed = false;  // setUp got past the gutter column (the point a second editor fails)
     bool gutterAdded = false;
     bool markersShown = false;  // some marker may be in the column (pushMarkers clears it then)
@@ -146,6 +147,9 @@ struct CodeEditor::Impl {
     // constructor).
     void tearDown();
     void onDestroyed();
+    // The one-editor-per-TextEdit registry (UI thread only): TextEdits with a CodeEditor.
+    static std::vector<const TextEdit*>& registry();
+    void unregister();
     bool usable() const { return te != nullptr; }
     // Whether the editor still follows the TextEdit's document as it is now.
     bool current() const;

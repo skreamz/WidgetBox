@@ -637,3 +637,29 @@ TEST_CASE("removeService says the diagnostics changed even when close throws") {
     CHECK(ed.diagnostics().empty());
     CHECK(f.te.decorations(f.te.decorationLayer("diagnostics", 10)).empty());
 }
+
+TEST_CASE("the one-editor guard does not depend on the editor's plug-in") {
+    CodeFixture f("if (a) {\n    b;\n}\n");
+    CodeOptions o = cpp();
+    o.diagnosticsGutter = false;
+    auto ed = std::make_unique<CodeEditor>(f.te, o);
+    for (const auto& p : f.te.plugins()) f.te.removePlugin(*p);  // a host clearing every plug-in
+    CHECK(f.te.plugins().empty());
+    const auto regions = f.te.foldRegions().size();
+    CHECK_THROWS_AS(CodeEditor(f.te, o), std::invalid_argument);
+    CHECK(f.te.plugins().empty());
+    CHECK(f.te.foldRegions().size() == regions);
+    // Released by the editor's end (and by the TextEdit's): another one attaches then.
+    ed.reset();
+    CodeEditor again(f.te, o);
+    CHECK(again.textEdit() == &f.te);
+}
+
+TEST_CASE("a TextEdit destroyed under its editor releases the guard") {
+    CodeFixture f("x\n");
+    auto ed = std::make_unique<CodeEditor>(f.te);
+    f.te.remove();
+    auto& fresh = f.win.root().add<wb::TextEdit>();  // may reuse the address
+    CHECK_NOTHROW(CodeEditor{fresh});
+    ed.reset();
+}
