@@ -75,35 +75,51 @@ struct CodeOptions {
 //   the document as it is then. diagnosticsChanged is emitted after each publish that
 //   changed the union (so also from addService, setUri, setLexer and removeService when a
 //   service publishes or is removed: these are commands, not setters).
-// - Completion (its plug-in at priority 100, above pairing and auto-indent): typing an identifier
-//   character outside a session asks every service offering completion (TriggerKind::Invoked);
-//   typing a character in a service's completionTriggers asks those services (Character, the
-//   character) on an empty prefix after it; Primary+Space (and triggerCompletion) asks every one
-//   (Invoked) and shows on an empty prefix. Typing in the same word filters locally; only a
-//   service whose last answer was incomplete is asked again (Incomplete). Each answer keeps its
-//   first kMaxCompletionItems items (the rest counted in Stats::completionItemsDropped); answers
-//   are merged by priority (a later item with the same label and insert text is dropped; at most
-//   kMaxCompletionItems in all), filtered by the prefix before the primary caret (a
-//   case-insensitive subsequence of filterText, else label) and ordered by score (exact-case
-//   prefix, prefix, every typed character at a word start, other), then sortText (else label),
-//   then label. The list is a dismissible Popup tagged "code-completion" in the TextEdit's window
-//   overlay (created at the first answer to show, at least 240 wide, at most kCompletionRows
-//   rows; its press passes through to the TextEdit), opened at the word's start with
-//   TextEdit::openPopupAt, with a "code-completion-detail" Label showing the highlighted item's
-//   detail (hidden when empty). No match hides the list (the session goes on). While it is
-//   open: Up/Down, PageUp/PageDown (kCompletionRows - 1) move the highlight, Enter and Tab accept,
-//   Escape closes it; a press on a row highlights it and a double click accepts. The accept
-//   replaces, at every caret, the identifier before it (or its selection) with the item's text,
-//   the item's range at the primary caret instead (clamped to the document) together with its
-//   additionalEdits (those clashing with a replaced range dropped), in one
-//   applyEdits(EditMerge::Typing) with the carets after the insertions, so it is one undo step
-//   with the typing it completes. An answer asked at an older revision keeps no range and no
-//   additional edits (P11). The session ends (the list closes and its pending replies go stale,
-//   their on-stale callbacks called) on Escape, a press outside, the caret leaving the word or a
-//   non-empty primary selection (by input; a caret moved by code is seen when an answer comes,
-//   which is then counted stale), a non-identifier character, Backspace past an empty typed
-//   prefix, undo and redo, the TextEdit's blur, the word scrolled out of view, setText and
-//   setDocument, a new session (a newer request) and a request that throws.
+// - Completion (its plug-in at priority 100, above pairing and auto-indent; never in read-only):
+//   typing an identifier character outside a session (or in another word) asks every service
+//   offering completion (TriggerKind::Invoked); typing a character in a service's
+//   completionTriggers asks those services (Character, the character) on an empty prefix after
+//   it, and the first identifier character typed there asks the others (Invoked); typing inside
+//   a string or comment (the highlighter's spans) asks nothing. Primary+Space (and
+//   triggerCompletion) asks every one (Invoked) and shows on an empty prefix, in strings and
+//   comments too. Typing in the same word filters locally; only a service whose last answer was
+//   incomplete is asked again (Incomplete). Each answer keeps its first kMaxCompletionItems
+//   items (the rest counted in Stats::completionItemsDropped); answers are merged by priority (a
+//   later item with the same label and insert text is dropped; at most kMaxCompletionItems in
+//   all) and filtered by the prefix before the primary caret: the prefix's first character must
+//   match (ignoring case) at a word start of the item's filterText (else label: its start, after
+//   a non-alphanumeric such as '_' or '.', or a camelCase hump) and the rest in order after it.
+//   They are ordered by score (exact-case prefix, prefix, contiguous from a word start or every
+//   character at a word start, other), then sortText (else label), then label. The list is a
+//   dismissible Popup tagged "code-completion" in the TextEdit's window overlay (created at the
+//   first answer to show, at least 240 wide, at most kCompletionRows rows, flipped to the side of
+//   the word with more room and clamped to it, so it never covers the word's line; its press
+//   passes through to the TextEdit), opened at the word's start with TextEdit::openPopupAt, with
+//   a "code-completion-detail" Label showing the highlighted item's detail (hidden when empty).
+//   Typing highlights the best match; an answer or a caret move keeps the highlighted item. No
+//   match hides the list (the session goes on). While it is open: Up/Down, PageUp/PageDown
+//   (kCompletionRows - 1) move the highlight, Enter and Tab accept, Escape closes it; a press on
+//   a row highlights it and a double click accepts, as typing (TextEdit::typeText: an input event,
+//   so edited is emitted and the caret revealed as for Enter). Before a key or a double click acts
+//   on the list, the session is checked against the primary caret, so a caret moved by code
+//   closes it (the key then goes to the TextEdit) and never accepts at another word. The accept
+//   replaces the typed prefix at the primary caret with the item's text, or the item's range
+//   (clamped to the document) when it holds the prefix on the caret's line, together with its
+//   additionalEdits (those clashing with a replaced range dropped). At each other caret its
+//   selection is replaced, or the bytes before it when they are the primary's typed prefix;
+//   otherwise the text after that prefix is inserted. It is one applyEdits(EditMerge::Typing)
+//   with the carets after the insertions, so it is one undo step with the typing it completes.
+//   An answer asked at an older revision keeps no range and no additional edits (P11).
+//   Completion reads at most a 256-byte window before the caret per keystroke
+//   (Stats::completionBytesRead), never the caret's whole line. The session ends (the list
+//   closes and its pending replies go stale, their on-stale callbacks called) on Escape, a press
+//   outside, the caret leaving the word or a non-empty primary selection, a non-identifier
+//   character, Backspace past an empty typed prefix, undo and redo, the TextEdit's blur, the
+//   word scrolled out of view, setText and setDocument, a new session (a newer request) and a
+//   request that throws. No hook reports a caret moved by code: it is seen at the next key,
+//   layout that moves the view, input or answer (an answer then counts as stale); a pending
+//   reply of a service that never answers goes stale (and its on-stale callback runs) at the
+//   session's next end.
 // - Keys (its plug-in, while the TextEdit is focused): Primary+Space completion (left to the host
 //   when no service offers it), F8 and Shift+F8 nextDiagnostic.
 // - Host code: services, signal handlers and lexers may throw, re-enter or destroy the editor or
@@ -186,10 +202,11 @@ public:
     // Counted work: requests made, replies that went stale before they were answered (once each:
     // superseded, the service removed, the document replaced, the editor going; a call on a stale
     // reply never reaches the editor), completion items scored and dropped, format answers
-    // dropped.
+    // dropped, and the document bytes completion read (a bounded window before the caret per
+    // keystroke, never the caret's whole line).
     struct Stats {
         std::uint64_t requests = 0, staleReplies = 0, completionItemsScored = 0, completionItemsDropped = 0,
-                      formatDropped = 0;
+                      formatDropped = 0, completionBytesRead = 0;
     };
     const Stats& stats() const;
     void resetStats();

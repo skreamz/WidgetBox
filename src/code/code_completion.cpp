@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -31,6 +32,10 @@ constexpr bool isUpper(unsigned char c) { return c >= 'A' && c <= 'Z'; }
 constexpr bool isLower(unsigned char c) { return c >= 'a' && c <= 'z'; }
 constexpr bool isAlnum(unsigned char c) { return isAsciiLetter(c) || isDigit(c) || c >= 0x80; }
 
+bool same(char a, char b) { return lower(static_cast<unsigned char>(a)) == lower(static_cast<unsigned char>(b)); }
+
+// A word starts at the candidate's start, after a non-alphanumeric ('_', '.', other punctuation)
+// and at an upper-case letter after a lower-case one (a camelCase hump).
 bool wordStartAt(std::string_view s, std::size_t i) {
     if (i == 0) return true;
     const auto prev = static_cast<unsigned char>(s[i - 1]), c = static_cast<unsigned char>(s[i]);
@@ -41,22 +46,29 @@ bool wordStartAt(std::string_view s, std::size_t i) {
 
 int scoreCompletion(std::string_view candidate, std::string_view typed) {
     if (typed.empty()) return 3;
-    // A case-insensitive subsequence (greedy, so linear).
-    std::size_t j = 0;
-    for (std::size_t i = 0; i < candidate.size() && j < typed.size(); ++i)
-        if (lower(static_cast<unsigned char>(candidate[i])) == lower(static_cast<unsigned char>(typed[j]))) ++j;
+    // The first typed character at a word start (the earliest such one: the rest then has the
+    // most room), the others a case-insensitive subsequence after it.
+    std::size_t first = 0;
+    while (first < candidate.size() && !(wordStartAt(candidate, first) && same(candidate[first], typed[0]))) ++first;
+    if (first == candidate.size()) return -1;
+    std::size_t j = 1;
+    for (std::size_t i = first + 1; i < candidate.size() && j < typed.size(); ++i)
+        if (same(candidate[i], typed[j])) ++j;
     if (j < typed.size()) return -1;
     if (candidate.starts_with(typed)) return 3;
     bool prefix = typed.size() <= candidate.size();
-    for (std::size_t i = 0; prefix && i < typed.size(); ++i)
-        prefix = lower(static_cast<unsigned char>(candidate[i])) == lower(static_cast<unsigned char>(typed[i]));
+    for (std::size_t i = 0; prefix && i < typed.size(); ++i) prefix = same(candidate[i], typed[i]);
     if (prefix) return 2;
-    // Every typed character at a word start (greedy over the word starts: earliest is best).
+    // Contiguous from a word start, or every typed character at a word start.
+    for (std::size_t i = first; i + typed.size() <= candidate.size(); ++i) {
+        if (!wordStartAt(candidate, i) || !same(candidate[i], typed[0])) continue;
+        std::size_t k = 1;
+        while (k < typed.size() && same(candidate[i + k], typed[k])) ++k;
+        if (k == typed.size()) return 1;
+    }
     j = 0;
-    for (std::size_t i = 0; i < candidate.size() && j < typed.size(); ++i)
-        if (wordStartAt(candidate, i) &&
-            lower(static_cast<unsigned char>(candidate[i])) == lower(static_cast<unsigned char>(typed[j])))
-            ++j;
+    for (std::size_t i = first; i < candidate.size() && j < typed.size(); ++i)
+        if (wordStartAt(candidate, i) && same(candidate[i], typed[j])) ++j;
     return j == typed.size() ? 1 : 0;
 }
 
@@ -75,11 +87,10 @@ public:
 
 constexpr float kListWidth = 240;
 
-// The start column of the identifier that ends at `col` (`col` when there is none).
-std::size_t identStartBefore(std::string_view line, std::size_t col) {
-    col = std::min(col, line.size());
-    std::size_t b = col;
-    while (b > 0 && detail::isIdentByte(static_cast<unsigned char>(line[b - 1]))) --b;
+// The start of the identifier that ends at the end of `text` (text.size() when there is none).
+std::size_t identStartBefore(std::string_view text) {
+    std::size_t b = text.size();
+    while (b > 0 && detail::isIdentByte(static_cast<unsigned char>(text[b - 1]))) --b;
     return b;
 }
 
@@ -132,7 +143,13 @@ struct CodeEditor::Impl::CompletionModel final : ListModel {
 // ---- hooks ----------------------------------------------------------------------------------------
 
 bool CodeEditor::Impl::Plugin::textInput(TextEdit&, std::string_view) {
-    if (ed && ed->te) ed->comp.typed = true;
+    if (!ed || !ed->te) return false;
+    if (ed->comp.pendingAccept) {  // the typeText of a double click's accept
+        ed->comp.pendingAccept = false;
+        ed->acceptPending();
+        return true;
+    }
+    ed->comp.typed = true;
     return false;
 }
 
@@ -146,6 +163,15 @@ void CodeEditor::Impl::Plugin::selectionChanged(TextEdit&) {
 
 bool CodeEditor::Impl::completionKey(const KeyEvent& k) {
     comp.typed = false;  // a key starts a new event; its text input (if any) comes after
+    const auto a = alive;
+    if (te->readOnly()) {  // no completion in read-only (the keys are the host's)
+        if (comp.active) {
+            Guard g(te);
+            endCompletion();
+            flushOrThrow();
+        }
+        return false;
+    }
     const bool primaryMod = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
     if (k.key == Key::Space && primaryMod && !k.mods.shift) return self.triggerCompletion();
     if (!comp.active) return false;
@@ -161,19 +187,27 @@ bool CodeEditor::Impl::completionKey(const KeyEvent& k) {
     }
     if (!self.completionOpen() || k.mods.ctrl || k.mods.alt || k.mods.super || k.mods.shift) return false;
     const long page = static_cast<long>(kCompletionRows) - 1;
+    long by = 0;
     switch (k.key) {
-        case Key::Down: moveCompletionHighlight(1); return true;
-        case Key::Up: moveCompletionHighlight(-1); return true;
-        case Key::PageDown: moveCompletionHighlight(page); return true;
-        case Key::PageUp: moveCompletionHighlight(-page); return true;
+        case Key::Down: by = 1; break;
+        case Key::Up: by = -1; break;
+        case Key::PageDown: by = page; break;
+        case Key::PageUp: by = -page; break;
         case Key::Enter:
-        case Key::Tab: {
-            Guard g(te);
-            acceptCompletion(comp.list && comp.list->currentIndex() ? *comp.list->currentIndex() : 0);
-            return true;
-        }
+        case Key::Tab: break;
         default: return false;
     }
+    Guard g(te);
+    // A caret moved by code since (no hook saw it): the list closes, or follows the caret within
+    // the word, before a key acts on it; a closed list leaves the key to the TextEdit.
+    filterCompletion(false);
+    if (!*a || !te || !self.completionOpen()) return false;
+    if (by != 0) {
+        moveCompletionHighlight(by);
+        return true;
+    }
+    acceptCompletion(comp.list && comp.list->currentIndex() ? *comp.list->currentIndex() : 0);
+    return true;
 }
 
 void CodeEditor::Impl::completionEdited() {
@@ -190,21 +224,44 @@ void CodeEditor::Impl::completionEdited() {
         }
         return filterCompletion(true);
     }
+    const auto end = [this] {
+        if (!comp.active) return;
+        endCompletion();
+        flushOrThrow();
+    };
     const TextSelection& p = te->selections()[te->primary()];
-    if (!p.range().empty()) {
-        endCompletion();
-        return flushOrThrow();
-    }
+    if (!p.range().empty() || p.caret.column == 0) return end();
     const TextPosition caret = p.caret;
-    te->document().lineText(caret.line, comp.line);
-    const std::size_t col = std::min(caret.column, comp.line.size());
-    if (col == 0) {
-        endCompletion();
-        return flushOrThrow();
+    readBeforeCaret(caret);
+    if (comp.text.empty() || comp.textFrom + comp.text.size() != caret.column) return end();
+    const char last = comp.text.back();
+    const bool ident = detail::isIdentByte(static_cast<unsigned char>(last));
+    const std::size_t ws = wordStartRead();
+    const TextPosition start{caret.line, ws};
+    if (ident && comp.active && comp.start == start) {
+        // The same word: filtered locally (the best match highlighted); the services a trigger
+        // character did not ask are asked once, and those whose answer was incomplete again.
+        filterCompletion(false, true);
+        if (!*a || !te || !comp.active) return;
+        if (!comp.askedAll) {
+            comp.askedAll = true;
+            std::vector<const Service*> others;
+            for (const auto& e : services)
+                if (std::find(comp.triggered.begin(), comp.triggered.end(), e.get()) == comp.triggered.end())
+                    others.push_back(e.get());
+            if (!others.empty()) askCompletion(TriggerKind::Invoked, {}, &others);
+            if (!*a || !te || !comp.active) return;
+        }
+        std::vector<const Service*> again;
+        for (const auto& e : services)
+            if (e->answered && e->incomplete) again.push_back(e.get());
+        if (!again.empty()) askCompletion(TriggerKind::Incomplete, {}, &again);
+        return;
     }
-    const char last = comp.line[col - 1];
-    const std::uint64_t revision = te->document().revision();
+    // Typing inside a string or comment asks nothing (Primary+Space still does).
+    if (inStringOrComment({caret.line, caret.column - 1})) return end();
     // Trigger characters, read from each service now (P10): those services are asked.
+    const std::uint64_t revision = te->document().revision();
     std::vector<const Service*> triggered;
     const std::shared_ptr<const DocumentInfo> doc = info;
     const std::vector<std::shared_ptr<Service>> snapshot = services;
@@ -221,29 +278,14 @@ void CodeEditor::Impl::completionEdited() {
     if (te->caret() != caret || te->document().revision() != revision) return;  // host code moved on
     if (!triggered.empty()) {
         startCompletion(caret, true);
+        comp.askedAll = false;
+        comp.triggered = triggered;
         if (!askCompletion(TriggerKind::Character, std::string(1, last), &triggered) && *a && te) endCompletion();
         return;
     }
-    if (!detail::isIdentByte(static_cast<unsigned char>(last))) {
-        endCompletion();
-        return flushOrThrow();
-    }
-    const std::size_t ws = identStartBefore(comp.line, col);
-    if (detail::isDigit(static_cast<unsigned char>(comp.line[ws]))) {  // a number, not a word
-        endCompletion();
-        return flushOrThrow();
-    }
-    const TextPosition start{caret.line, ws};
-    if (comp.active && comp.start == start) {
-        // The same word: filtered locally; services whose answer was incomplete are asked again.
-        filterCompletion(false);
-        if (!*a || !te || !comp.active) return;
-        std::vector<const Service*> again;
-        for (const auto& e : services)
-            if (e->answered && e->incomplete) again.push_back(e.get());
-        if (!again.empty()) askCompletion(TriggerKind::Incomplete, {}, &again);
-        return;
-    }
+    if (!ident) return end();
+    if (ws >= comp.textFrom && detail::isDigit(static_cast<unsigned char>(comp.text[ws - comp.textFrom])))
+        return end();  // a number, not a word
     startCompletion(start, false);
     if (!askCompletion(TriggerKind::Invoked, {}, nullptr) && *a && te) endCompletion();
 }
@@ -257,10 +299,11 @@ void CodeEditor::Impl::completionSelectionChanged() {
 // ---- requests ---------------------------------------------------------------------------------------
 
 bool CodeEditor::Impl::invokeCompletion() {
+    if (te->readOnly()) return false;
     const auto a = alive;
     const TextPosition caret = te->caret();
-    te->document().lineText(caret.line, comp.line);
-    startCompletion({caret.line, identStartBefore(comp.line, caret.column)}, true);
+    readBeforeCaret(caret);
+    startCompletion({caret.line, wordStartRead()}, true);
     const bool asked = askCompletion(TriggerKind::Invoked, {}, nullptr);
     if (!asked && *a && te) endCompletion();
     return asked;
@@ -271,6 +314,8 @@ void CodeEditor::Impl::startCompletion(TextPosition start, bool invoked) {
     comp.active = true;
     comp.invoked = invoked;
     comp.start = start;
+    comp.askedAll = true;
+    comp.triggered.clear();
 }
 
 bool CodeEditor::Impl::askCompletion(TriggerKind kind, const std::string& character,
@@ -335,7 +380,7 @@ void CodeEditor::Impl::onCompletionAnswer(Service& s, std::uint64_t serial, std:
     // The caret left the word since the request (moved by code: no input saw it go): the answer
     // went stale before it came.
     const TextSelection& p = te->selections()[te->primary()];
-    te->document().lineText(p.caret.line, comp.line);
+    readBeforeCaret(p.caret);
     if (!p.range().empty() || !inCompletionWord(p.caret)) {
         ++stats.staleReplies;
         endCompletion();
@@ -348,10 +393,11 @@ void CodeEditor::Impl::onCompletionAnswer(Service& s, std::uint64_t serial, std:
     comp.entries.clear();  // they point into the answers
     s.items = std::move(r.items);
     s.itemsRevision = revision;
+    s.itemsGen = ++comp.gens;
     s.incomplete = r.incomplete;
     s.answered = true;
     mergeCompletion();
-    filterCompletion(false);
+    filterCompletion(false);  // the highlighted item stays highlighted
 }
 
 // By priority (the services' order): a later item with the label and insert text of an earlier
@@ -366,13 +412,14 @@ void CodeEditor::Impl::mergeCompletion() {
     seen.reserve(std::min(total, kMaxCompletionItems));
     for (const auto& e : services) {
         if (!e->answered) continue;
-        for (const CompletionItem& item : e->items) {
+        for (std::size_t i = 0; i < e->items.size(); ++i) {
+            const CompletionItem& item = e->items[i];
             if (comp.entries.size() >= kMaxCompletionItems) return;
             std::string key = item.label;
             key += '\0';
             key += item.insertText.empty() ? item.label : item.insertText;
             if (!seen.insert(std::move(key)).second) continue;
-            comp.entries.push_back({&item, e->itemsRevision});
+            comp.entries.push_back({&item, e->itemsRevision, e->itemsGen, i});
         }
     }
 }
@@ -387,29 +434,69 @@ void CodeEditor::Impl::completionServiceGone(Service& s) {
     filterCompletion(false);
 }
 
-// ---- filtering and the list -------------------------------------------------------------------------
+// ---- reading the document -----------------------------------------------------------------------
 
-bool CodeEditor::Impl::inCompletionWord(TextPosition caret) const {
-    return caret.line == comp.start.line && caret.column >= comp.start.column &&
-           caret.column <= comp.line.size() && identStartBefore(comp.line, caret.column) == comp.start.column;
+void CodeEditor::Impl::readBeforeCaret(TextPosition caret) {
+    const TextDocument& doc = te->document();
+    const std::size_t from = caret.column > kWordWindow ? caret.column - kWordWindow : 0;
+    const TextPosition start = doc.clamp({caret.line, from});  // a code-point boundary
+    comp.textFrom = start.column;
+    comp.text = doc.text({start, caret});
+    stats.completionBytesRead += comp.text.size();
 }
 
-void CodeEditor::Impl::filterCompletion(bool deletion) {
+std::size_t CodeEditor::Impl::wordStartRead() const { return comp.textFrom + identStartBefore(comp.text); }
+
+bool CodeEditor::Impl::inCompletionWord(TextPosition caret) const {
+    if (caret.line != comp.start.line || caret.column < comp.start.column) return false;
+    if (comp.textFrom + comp.text.size() != caret.column) return false;
+    const std::size_t ws = wordStartRead();
+    // A word longer than the window: its bytes in the window are all identifier bytes.
+    return ws == comp.start.column || (ws == comp.textFrom && comp.textFrom > comp.start.column);
+}
+
+bool CodeEditor::Impl::inStringOrComment(TextPosition p) const {
+    if (!highlighter) return false;
+    for (const TextSpan& sp : te->lineSpans(highlighter->layer(), p.line)) {
+        if (sp.begin > p.column) break;
+        if (p.column < sp.end) {
+            const std::string_view name = te->spanClassName(sp.cls);
+            return name == "string" || name == "escape" || name == "comment";
+        }
+    }
+    return false;
+}
+
+// ---- filtering and the list -------------------------------------------------------------------------
+
+std::size_t CodeEditor::Impl::shownRowOf(std::uint64_t gen, std::size_t index) const {
+    for (std::size_t r = 0; r < comp.shown.size(); ++r) {
+        const CompletionEntry& e = comp.entries[comp.shown[r].entry];
+        if (e.gen == gen && e.index == index) return r;
+    }
+    return static_cast<std::size_t>(-1);
+}
+
+void CodeEditor::Impl::filterCompletion(bool deletion, bool resetHighlight) {
     if (!comp.active || !te) return;
     const TextSelection& p = te->selections()[te->primary()];
     const TextPosition caret = p.caret;
-    te->document().lineText(caret.line, comp.line);
+    const std::uint64_t revision = te->document().revision();
+    if (p.range().empty() && comp.filtered && comp.filteredCaret == caret && comp.filteredRevision == revision &&
+        !resetHighlight)
+        return;  // nothing moved since the last filter: nothing read
+    readBeforeCaret(caret);
     if (!p.range().empty() || !inCompletionWord(caret)) {
         endCompletion();
         return flushOrThrow();
     }
-    const std::string_view typed(comp.line.data() + comp.start.column, caret.column - comp.start.column);
+    const std::string_view typed = comp.start.column >= comp.textFrom
+                                       ? std::string_view(comp.text).substr(comp.start.column - comp.textFrom)
+                                       : std::string_view(comp.text);  // a word longer than the window
     if (typed.empty() && deletion && !comp.invoked) {
         endCompletion();
         return flushOrThrow();
     }
-    const std::uint64_t revision = te->document().revision();
-    if (comp.filtered && comp.filteredCaret == caret && comp.filteredRevision == revision) return;
     comp.filtered = true;
     comp.filteredCaret = caret;
     comp.filteredRevision = revision;
@@ -431,20 +518,28 @@ void CodeEditor::Impl::filterCompletion(bool deletion) {
         if (const int c = a.label.compare(b.label); c != 0) return c < 0;
         return x.entry < y.entry;
     });
+    // The highlighted item stays highlighted (a late answer, a caret move), unless typing: then
+    // the best match is.
+    std::size_t row = 0;
+    if (!resetHighlight && comp.highlighted) {
+        const std::size_t r = shownRowOf(comp.highlightGen, comp.highlightIndex);
+        if (r < comp.shown.size()) row = r;
+    }
     if (comp.model) comp.model->changed();
     if (comp.shown.empty()) return hideCompletionList();  // the session goes on: more typing may match
     showCompletionList();
+    selectCompletionRow(row);
 }
 
 void CodeEditor::Impl::showCompletionList() {
     if (!ensureCompletionPopup()) return;
     comp.wantOpen = false;
-    selectCompletionRow(0);
-    updateCompletionDetail();
     if (!comp.popup->isOpen() && !te->openPopupAt(*comp.popup, comp.start)) {
         comp.wantOpen = true;  // the word's row is not laid out yet: retried after the layout
         return;
     }
+    // Popup flips to the side with more room and clamps its height to it on every layout, so
+    // the list never covers the word's line (the rows beyond are scrolled).
     const std::size_t rows = std::min(comp.shown.size(), kCompletionRows);
     if (rows != comp.rows) {
         comp.rows = rows;
@@ -500,11 +595,37 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
         flushOrThrow();
     });
     comp.activated = list.activated.connect([this](ItemKey key) {
-        if (!te || !self.completionOpen()) return;
+        // A double click: the accept runs as typing (TextEdit::typeText, whose textInput hook
+        // makes it), so it is an input event like the keyboard's (edited, the caret revealed).
+        if (!te || !self.completionOpen() || key >= comp.shown.size()) return;
         Guard g(te);
-        acceptCompletion(static_cast<std::size_t>(key));
+        const auto a = alive;
+        const CompletionEntry& e = comp.entries[comp.shown[static_cast<std::size_t>(key)].entry];
+        const std::uint64_t gen = e.gen;
+        const std::size_t index = e.index;
+        filterCompletion(false);  // a caret moved by code closes the list first
+        if (!*a || !te || !self.completionOpen()) return;
+        const std::size_t row = shownRowOf(gen, index);
+        if (row >= comp.shown.size()) return;
+        const std::string marker = comp.entries[comp.shown[row].entry].item->label;
+        comp.pendingAccept = true;
+        comp.pendingGen = gen;
+        comp.pendingIndex = index;
+        struct Reset {
+            bool& flag;
+            ~Reset() { flag = false; }
+        } reset{comp.pendingAccept};
+        te->typeText(marker.empty() ? std::string(" ") : marker);
     });
-    comp.current = list.currentChanged.connect([this](std::optional<ItemKey>) { updateCompletionDetail(); });
+    comp.current = list.currentChanged.connect([this](std::optional<ItemKey> key) {
+        if (key && *key < comp.shown.size()) {  // a key move, a row press, a selection by the editor
+            const CompletionEntry& e = comp.entries[comp.shown[static_cast<std::size_t>(*key)].entry];
+            comp.highlighted = true;
+            comp.highlightGen = e.gen;
+            comp.highlightIndex = e.index;
+        }
+        updateCompletionDetail();
+    });
     return true;
 }
 
@@ -526,12 +647,17 @@ void CodeEditor::Impl::removeCompletionPopup() {
 }
 
 void CodeEditor::Impl::selectCompletionRow(std::size_t row) {
-    if (!comp.list) return;
+    if (!comp.list || row >= comp.shown.size()) return;
     comp.list->setCurrent(row);
     ItemSelection s;
     s.add(row, row);
     comp.list->setSelection(std::move(s));
     comp.list->scrollToIndex(row);
+    const CompletionEntry& e = comp.entries[comp.shown[row].entry];
+    comp.highlighted = true;
+    comp.highlightGen = e.gen;
+    comp.highlightIndex = e.index;
+    updateCompletionDetail();
 }
 
 void CodeEditor::Impl::moveCompletionHighlight(long by) {
@@ -559,6 +685,9 @@ void CodeEditor::Impl::endCompletion() {
     comp.invoked = false;
     ++comp.serial;
     comp.filtered = false;
+    comp.highlighted = false;
+    comp.askedAll = true;
+    comp.triggered.clear();
     for (const auto& e : services) stale(e->completion);
     const bool shown = !comp.shown.empty();
     comp.shown.clear();
@@ -596,15 +725,24 @@ void CodeEditor::Impl::mapCompletionStart(const TextChange& c) {
 
 // ---- the accept -------------------------------------------------------------------------------------
 
-// At every caret, the item's text replaces the identifier before it (or the selection); at the
-// primary caret the item's range does instead when the answer is for the current revision (P11),
-// and only then do its additional edits apply (those clashing with a replacement are dropped).
-// One applyEdits with EditMerge::Typing: one undo step with the typing it completes.
+void CodeEditor::Impl::acceptPending() {
+    const std::size_t row = shownRowOf(comp.pendingGen, comp.pendingIndex);
+    if (row < comp.shown.size()) acceptCompletion(row);
+}
+
+// At the primary caret the item's text replaces the typed prefix, or the item's range when the
+// answer is for the current revision (P11) and the range holds the prefix (from the word start to
+// the caret, on its line); only then do its additional edits apply (those clashing with a
+// replacement are dropped). At each other caret: its selection is replaced by the text; else,
+// when the bytes before it are the primary's typed prefix, they are replaced; otherwise the text
+// after that prefix is inserted. One applyEdits with EditMerge::Typing: one undo step with the
+// typing it completes.
 void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     if (!te || !comp.active || row >= comp.shown.size()) return;
     const auto a = alive;
     const CompletionEntry entry = comp.entries[comp.shown[row].entry];
     const CompletionItem item = *entry.item;  // the session's end frees the answers
+    const TextPosition start = comp.start;
     const TextDocument& doc = te->document();
     const bool current = entry.revision == doc.revision();
     endCompletion();
@@ -617,22 +755,38 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     const std::vector<TextSelection> sels = te->selections();
     const std::size_t primary = te->primary();
+    const TextPosition caret = sels[primary].caret;
     const std::string text = insertTextOf(item);
+    // The primary's typed prefix.
+    readBeforeCaret(caret);
+    const std::string prefix =
+        start.line == caret.line && start.column >= comp.textFrom && start.column <= caret.column
+            ? comp.text.substr(start.column - comp.textFrom)
+            : std::string();
+    const TextRange word{{caret.line, caret.column - prefix.size()}, caret};
+    const std::string rest = text.starts_with(prefix) ? text.substr(prefix.size()) : text;
     std::vector<Edit> edits;
     edits.reserve(sels.size() + item.additionalEdits.size());
-    std::string line;
     for (std::size_t i = 0; i < sels.size(); ++i) {
         const TextSelection& s = sels[i];
-        TextRange r;
-        if (i == primary && current && item.range) {
-            r = clamped(*item.range, doc);
+        if (i == primary) {
+            TextRange r = word;
+            if (current && item.range) {
+                const TextRange given = clamped(*item.range, doc);
+                if (given.start.line == caret.line && given.end.line == caret.line && given.start <= word.start &&
+                    word.end <= given.end)
+                    r = given;
+            }
+            edits.push_back({r, text, i});
         } else if (!s.range().empty()) {
-            r = s.range();
+            edits.push_back({s.range(), text, i});
         } else {
-            doc.lineText(s.caret.line, line);
-            r = {{s.caret.line, identStartBefore(line, s.caret.column)}, s.caret};
+            readBeforeCaret(s.caret);
+            if (comp.text.size() >= prefix.size() && comp.text.ends_with(prefix))
+                edits.push_back({{{s.caret.line, s.caret.column - prefix.size()}, s.caret}, text, i});
+            else
+                edits.push_back({{s.caret, s.caret}, rest, i});
         }
-        edits.push_back({r, text, i});
     }
     std::stable_sort(edits.begin(), edits.end(), [](const Edit& x, const Edit& y) { return x.r.start < y.r.start; });
     for (std::size_t k = 1; k < edits.size(); ++k) {  // carets in one word: no overlapping replacements
@@ -662,16 +816,16 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     long lineDelta = 0, colDelta = 0;
     std::size_t lastLine = kNone;
     for (Edit& e : edits) {
-        TextPosition start{static_cast<std::size_t>(static_cast<long>(e.r.start.line) + lineDelta), e.r.start.column};
-        if (e.r.start.line == lastLine) start.column = static_cast<std::size_t>(static_cast<long>(start.column) + colDelta);
+        TextPosition at{static_cast<std::size_t>(static_cast<long>(e.r.start.line) + lineDelta), e.r.start.column};
+        if (e.r.start.line == lastLine) at.column = static_cast<std::size_t>(static_cast<long>(at.column) + colDelta);
         std::size_t breaks = 0, lastBreak = 0;
         for (std::size_t i = 0; i < e.text.size(); ++i)
             if (e.text[i] == '\n') {
                 ++breaks;
                 lastBreak = i + 1;
             }
-        const TextPosition end = breaks == 0 ? TextPosition{start.line, start.column + e.text.size()}
-                                             : TextPosition{start.line + breaks, e.text.size() - lastBreak};
+        const TextPosition end = breaks == 0 ? TextPosition{at.line, at.column + e.text.size()}
+                                             : TextPosition{at.line + breaks, e.text.size() - lastBreak};
         if (e.selection != kNone) after[e.selection] = {end, end};
         lineDelta += static_cast<long>(breaks) - static_cast<long>(e.r.end.line - e.r.start.line);
         lastLine = e.r.end.line;

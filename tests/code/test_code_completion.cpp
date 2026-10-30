@@ -104,8 +104,8 @@ TEST_CASE("typing an identifier asks once and filters locally") {
     CHECK_FALSE(ed.completionOpen());  // nothing to show yet
     svc->completionReplies[0](result({"return", "result", "repeat", "xr"}));
     REQUIRE(ed.completionOpen());
-    // Three prefix matches by label, then the subsequence match.
-    CHECK(ed.completionLabels() == Labels{"repeat", "result", "return", "xr"});
+    // Three prefix matches by label; "xr" has no "r" at a word start (Task 8 review).
+    CHECK(ed.completionLabels() == Labels{"repeat", "result", "return"});
     f.ctx.update(0);
     const wb::Rect word = *f.te.rectAt({1, 4});
     wb::Popup* popup = completionPopup(f.win);
@@ -150,7 +150,7 @@ TEST_CASE("a trigger character asks with its character") {
     // Typing filters the trigger's answer locally.
     f.type("s");
     CHECK(svc->completions.size() == 2);
-    CHECK(ed.completionLabels() == Labels{"size", "push"});  // the prefix match, then a subsequence
+    CHECK(ed.completionLabels() == Labels{"size"});  // "push" has no "s" at a word start
 }
 
 TEST_CASE("Primary+Space opens on an empty prefix") {
@@ -444,28 +444,29 @@ TEST_CASE("a hundred thousand items are capped and filtering stays bounded") {
 }
 
 TEST_CASE("ranges past the line are clamped") {
-    CodeFixture f("abcdefghij\n");
+    CodeFixture f("ab abcdefghij\n");
     auto svc = std::make_shared<HostService>();
     CodeEditor ed(f.te, cpp());
     ed.addService(svc);
-    f.caret({0, 10});
-    CHECK(ed.triggerCompletion());
+    f.caret({0, 9});
+    CHECK(ed.triggerCompletion());  // the word "abcdef" before the caret, "ghij" after it
     CompletionResult r;
-    r.items.push_back(CompletionItem{.label = "Z", .filterText = "abcdefghijZ", .range = TextRange{{0, 8}, {0, 500}}});
-    r.items.push_back(CompletionItem{.label = "Y", .filterText = "abcdefghijY", .range = TextRange{{7, 3}, {9, 0}}});
+    r.items.push_back(CompletionItem{.label = "Z", .filterText = "abcdefZ", .range = TextRange{{0, 3}, {0, 500}}});
+    r.items.push_back(CompletionItem{.label = "Y", .filterText = "abcdefY", .range = TextRange{{7, 3}, {9, 0}}});
     svc->completionReplies[0](std::move(r));
     REQUIRE(ed.completionLabels() == Labels{"Y", "Z"});
     f.key(Key::Down);
     f.key(Key::Enter);
-    CHECK(f.te.document().lineText(0) == "abcdefghZ");
-    CHECK(f.te.caret() == TextPosition{0, 9});
-    // Past the document: clamped to its end.
+    // Ending at column 500 of a 13-byte line: replaced to the line's end.
+    CHECK(f.te.document().lineText(0) == "ab Z");
+    CHECK(f.te.caret() == TextPosition{0, 4});
+    // Past the document: clamped to its end, which no longer holds the word: the word is replaced.
     CHECK(ed.triggerCompletion());
     r = {};
-    r.items.push_back(CompletionItem{.label = "Y", .filterText = "abcdefghZ", .range = TextRange{{7, 3}, {9, 0}}});
+    r.items.push_back(CompletionItem{.label = "Y", .filterText = "ZY", .range = TextRange{{7, 3}, {9, 0}}});
     svc->completionReplies[1](std::move(r));
     f.key(Key::Enter);
-    CHECK(f.te.text() == "abcdefghZ\nY");
+    CHECK(f.te.text() == "ab Y\n");
 }
 
 TEST_CASE("two services' items are merged without duplicates") {
@@ -864,4 +865,281 @@ TEST_CASE("the TextEdit moved to another window gets the list there") {
     CHECK(completionPopups(other) == 1);
     f.ctx.update(0);
     CHECK(completionPopups(f.win) == 0);
+}
+
+// ---- fix round 1 (Task 8 review) ----------------------------------------------------------------
+
+TEST_CASE("fuzzy matching starts at a word start and ranks contiguous and word-start matches first") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    f.type("g");
+    svc->completionReplies[0](result({"getValue", "gxvalue", "big_value", "gv", "agv", "get_value", "giveAway"}));
+    f.type("V");
+    // The case-insensitive prefix "gv" first, then every typed character at a word start
+    // (getValue's hump, get_value after '_'), then the other subsequences; "agv" and
+    // "big_value" have no "g" at a word start.
+    CHECK(ed.completionLabels() == Labels{"gv", "getValue", "get_value", "giveAway", "gxvalue"});
+}
+
+TEST_CASE("a caret moved by code with the list open: Enter does not accept there") {
+    CodeFixture f("int f() {\n    \n    foo\n}\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    f.type("r");
+    svc->completionReplies[0](result({"result"}));
+    REQUIRE(ed.completionOpen());
+    f.te.setSelection(caretAt(2, 7));
+    f.key(Key::Enter);
+    CHECK_FALSE(ed.completionOpen());
+    CHECK(f.te.document().lineText(1) == "    r");
+    CHECK(f.te.document().lineText(2) != "    result");
+    CHECK(f.te.document().lineText(2).starts_with("    foo"));
+    CHECK(ed.stats().staleReplies == 0);
+    SUBCASE("Tab and Down too") {
+        f.caret({1, 5});
+        f.type("e");
+        REQUIRE(svc->completionReplies.size() == 2);
+        svc->completionReplies[1](result({"result"}));
+        REQUIRE(ed.completionOpen());
+        f.te.setSelection(caretAt(2, 7));
+        f.key(Key::Down);
+        CHECK_FALSE(ed.completionOpen());
+        CHECK(f.te.caret().line == 3);  // the key went to the TextEdit
+    }
+}
+
+TEST_CASE("a late answer keeps the highlighted item") {
+    CodeFixture f(kBody);
+    auto a = std::make_shared<HostService>();
+    auto b = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(a, 1);
+    ed.addService(b);
+    f.caret({1, 4});
+    f.type("r");
+    a->completionReplies[0](result({"ra", "rb", "rc"}));
+    f.key(Key::Down);
+    f.key(Key::Down);
+    CHECK(completionList(f.win)->currentIndex() == 2);
+    b->completionReplies[0](result({"r0", "rz"}));  // r0 sorts first: rc moves to row 3
+    CHECK(ed.completionLabels() == Labels{"r0", "ra", "rb", "rc", "rz"});
+    CHECK(completionList(f.win)->currentIndex() == 3);
+    f.key(Key::Enter);
+    CHECK(f.te.document().lineText(1) == "    rc");
+    // Typing resets the highlight to the best match.
+    f.type(" ");
+    f.type("r");
+    a->completionReplies[1](result({"ra", "rb"}));
+    b->completionReplies[1](result({"rab"}));
+    f.key(Key::Down);
+    f.type("a");
+    CHECK(completionList(f.win)->currentIndex() == 0);
+}
+
+TEST_CASE("no completion in read-only") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    svc->synchronous = true;
+    svc->syncCompletion = result({"result"});
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    f.te.setReadOnly(true);
+    int hostKeys = 0;
+    struct Host final : wb::TextEditPlugin {
+        int* n;
+        explicit Host(int& c) : n(&c) {}
+        bool keyDown(wb::TextEdit&, const wb::KeyEvent& k) override {
+            if (k.key == Key::Space && k.mods.ctrl) ++*n;
+            return false;
+        }
+    };
+    f.te.addPlugin(std::make_shared<Host>(hostKeys), 0);
+    f.key(Key::Space, {.ctrl = true});
+    CHECK(svc->completions.empty());
+    CHECK(hostKeys == 1);  // not consumed
+    CHECK_FALSE(ed.triggerCompletion());
+    CHECK_FALSE(ed.completionOpen());
+}
+
+TEST_CASE("typing in comments and strings does not ask, Primary+Space still does") {
+    CodeFixture f("int f() {\n    \n}\n");
+    auto svc = std::make_shared<HostService>();
+    svc->triggers = ".";
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    f.type("/");
+    f.type("/");
+    f.type(" ");
+    f.type("h");
+    f.type(".");
+    CHECK(svc->completions.empty());
+    f.key(Key::Enter);
+    f.type("\"");
+    f.type("a");
+    f.type(".");
+    CHECK(svc->completions.empty());
+    f.key(Key::Space, {.ctrl = true});
+    CHECK(svc->completions.size() == 1);
+}
+
+TEST_CASE("an item range that does not hold the caret's word is replaced by the word range") {
+    CodeFixture f("abc defgh\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({0, 9});
+    CHECK(ed.triggerCompletion());
+    CompletionResult r;
+    r.items.push_back(CompletionItem{.label = "defghij", .range = TextRange{{0, 0}, {0, 3}}});
+    svc->completionReplies[0](std::move(r));
+    f.key(Key::Enter);
+    CHECK(f.te.document().lineText(0) == "abc defghij");
+    CHECK(f.te.caret() == TextPosition{0, 11});
+    // A range holding the word (and more after the caret) is used.
+    f.caret({0, 6});
+    CHECK(ed.triggerCompletion());
+    r = {};
+    r.items.push_back(CompletionItem{.label = "dexx", .range = TextRange{{0, 4}, {0, 11}}});
+    svc->completionReplies[1](std::move(r));
+    f.key(Key::Enter);
+    CHECK(f.te.document().lineText(0) == "abc dexx");
+}
+
+TEST_CASE("a double click accepts as an input event") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    f.type("r");
+    svc->completionReplies[0](result({"repeat", "result"}));
+    f.ctx.update(0);
+    int edited = 0;
+    wb::ScopedConnection c = f.te.edited.connect([&edited] { ++edited; });
+    wb::ListView* list = completionList(f.win);
+    const wb::Rect b = list->bounds();
+    const wb::Vec2 row1{b.x + 20, b.y + list->rowHeight() * 1.5f};
+    f.click(row1);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, row1, 0, 0, 2, {}});
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, row1, 0, 0, 0, {}});
+    f.ctx.update(0);
+    CHECK(f.te.document().lineText(1) == "    result");
+    CHECK(edited == 1);
+    CHECK(svc->completions.size() == 1);  // the accepted text asks nothing
+    CHECK_FALSE(ed.completionOpen());
+    f.key(Key::Z, {.ctrl = true});
+    CHECK(f.te.text() == kBody);
+}
+
+TEST_CASE("after a trigger character the next word asks every service") {
+    CodeFixture f(kBody);
+    auto dot = std::make_shared<HostService>();
+    dot->triggers = ".";
+    auto host = std::make_shared<HostService>();  // no triggers
+    CodeEditor ed(f.te, cpp());
+    ed.addService(dot, 1);
+    ed.addService(host);
+    f.caret({1, 4});
+    f.type("a");
+    f.type(".");
+    CHECK(dot->completions.size() == 2);
+    CHECK(host->completions.size() == 1);
+    dot->completionReplies[1](result({"size"}));
+    f.type("s");
+    REQUIRE(host->completions.size() == 2);
+    CHECK(host->completions[1].trigger == TriggerKind::Invoked);
+    CHECK(host->completions[1].position == TextPosition{1, 7});
+    CHECK(dot->completions.size() == 2);
+    host->completionReplies[1](result({"swap"}));
+    CHECK(ed.completionLabels() == Labels{"size", "swap"});
+    f.type("w");
+    CHECK(host->completions.size() == 2);  // asked once per word
+    // A session ended by Escape: the next word asks every service.
+    f.key(Key::Escape);
+    f.type(" ");
+    f.type("b");
+    CHECK(dot->completions.size() == 3);
+    CHECK(host->completions.size() == 3);
+}
+
+TEST_CASE("a multi-caret accept replaces a matching prefix and inserts the rest elsewhere") {
+    CodeFixture f("int f() {\n    re\n    xre\n    q\n}\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 6});
+    // Primary on line 1 (prefix "re"); line 2 ends in "re" too (inside "xre"); line 3 does not.
+    f.te.setSelections({caretAt(1, 6), caretAt(2, 7), caretAt(3, 5)}, 0);
+    CHECK(ed.triggerCompletion());
+    svc->completionReplies[0](result({"result"}));
+    f.key(Key::Enter);
+    CHECK(f.te.text() == "int f() {\n    result\n    xresult\n    qsult\n}\n");
+    CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(1, 10), caretAt(2, 11), caretAt(3, 9)});
+}
+
+TEST_CASE("the list fits beside the caret and flips above when that is larger") {
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "line " + std::to_string(i) + "\n";
+    CodeFixture f(text, {600, 200});
+    auto svc = std::make_shared<HostService>();
+    svc->synchronous = true;
+    for (int i = 0; i < 30; ++i) svc->syncCompletion.items.push_back({.label = "z" + std::to_string(100 + i)});
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    const auto [first, last] = f.te.visibleLines();
+    REQUIRE(last - first >= 8);
+    for (std::size_t line = first; line < last; ++line) {
+        CAPTURE(line);
+        f.caret({line, 0});
+        f.type("z");
+        REQUIRE(ed.completionOpen());
+        f.ctx.update(0);
+        f.ctx.update(0);
+        const auto check = [&] {
+            const wb::Rect row = *f.te.rectAt({line, 0});
+            const wb::Rect p = completionPopup(f.win)->bounds();
+            // Never over the typed line, on the side with more room.
+            const bool below = p.y >= row.y + row.h - 0.5f, above = p.y + p.h <= row.y + 0.5f;
+            CHECK((below || above));
+            const wb::Rect area = f.win.contentRect();
+            CHECK(above == (row.y - area.y > area.y + area.h - (row.y + row.h)));
+        };
+        check();
+        // Scrolled by a line (the popup follows its word): still beside it.
+        const float y = f.te.scrollOffset().y;
+        f.te.setScrollOffset({0, y + (line % 2 ? 1 : -1) * f.te.lineHeight()});
+        f.ctx.update(0);
+        f.ctx.update(0);
+        if (ed.completionOpen()) check();
+        f.te.setScrollOffset({0, y});
+        f.ctx.update(0);
+        f.key(Key::Escape);
+        f.key(Key::Backspace);
+    }
+}
+
+TEST_CASE("typing on a long line reads a bounded window around the caret") {
+    std::string line(1 << 18, 'x');
+    for (std::size_t i = 64; i < line.size(); i += 64) line[i] = ' ';
+    CodeFixture f("int f() {\n" + line + "\n}\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, line.size()});
+    for (const char* k : {" ", "a", "b", "c", " ", ";"}) {
+        CAPTURE(k);
+        ed.resetStats();
+        f.type(k);
+        CHECK(ed.stats().completionBytesRead <= 2 * 256);
+        if (std::string_view(k) == "b") CHECK(ed.stats().completionBytesRead > 0);  // it is counted
+    }
+    svc->completionReplies.back()(result({"abc"}));
 }

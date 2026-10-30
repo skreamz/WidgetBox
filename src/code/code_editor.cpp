@@ -53,8 +53,12 @@ void CodeEditor::Impl::setUp() {
         const auto a = alive;
         sync();
         if (*a && te) refreshGutterWidth();
-        // A list whose word was not laid out when it had items to show.
-        if (*a && te && comp.active && comp.wantOpen) showCompletionList();
+        if (*a && te && comp.active) {
+            // A caret moved by code (a reveal scrolled): the list closes or follows; one whose
+            // word was not laid out when it had items to show opens now.
+            filterCompletion(false);
+            if (*a && te && comp.active && comp.wantOpen) showCompletionList();
+        }
     });
     editedConn = t.edited.connect([this] {
         Guard g(te);

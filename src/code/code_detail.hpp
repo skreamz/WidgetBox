@@ -79,6 +79,7 @@ struct CodeEditor::Impl {
         // the revision it was asked at, and whether it was incomplete.
         std::vector<CompletionItem> items;
         std::uint64_t itemsRevision = 0;
+        std::uint64_t itemsGen = 0;  // unique per answer (Completion::gens): identifies its items
         bool answered = false, incomplete = false;
     };
 
@@ -104,6 +105,9 @@ struct CodeEditor::Impl {
         void selectionChanged(TextEdit& te) override;
     };
 
+    // The bytes completion reads before a caret (its word and the character typed).
+    static constexpr std::size_t kWordWindow = 256;
+
     // The completion list's model: the shown items' labels, read live (code_completion.cpp).
     struct CompletionModel;
 
@@ -111,6 +115,9 @@ struct CodeEditor::Impl {
     struct CompletionEntry {
         const CompletionItem* item = nullptr;
         std::uint64_t revision = 0;
+        // Its identity across merges: the answer's itemsGen and its index in that answer.
+        std::uint64_t gen = 0;
+        std::size_t index = 0;
     };
     // A shown item: its score and its index in `entries`.
     struct CompletionShown {
@@ -141,7 +148,23 @@ struct CodeEditor::Impl {
         TextPosition filteredCaret{};
         std::uint64_t filteredRevision = 0;
         bool typed = false;  // text was typed in the current input event (textInput)
-        std::string line;    // scratch: a line's text
+        // A trigger-character session: the services it asked; the first identifier character of
+        // its word asks the others (askedAll then).
+        bool askedAll = true;
+        std::vector<const Service*> triggered;
+        // The highlighted item, by identity (kept across answers; typing resets it).
+        bool highlighted = false;
+        std::uint64_t highlightGen = 0;
+        std::size_t highlightIndex = 0;
+        std::uint64_t gens = 0;  // the last itemsGen handed out
+        // A double click's accept, made from the textInput hook of a typeText call so it runs as
+        // an input event (edited, reveal).
+        bool pendingAccept = false;
+        std::uint64_t pendingGen = 0;
+        std::size_t pendingIndex = 0;
+        // Scratch: at most kWordWindow bytes before a caret (readBeforeCaret), from column textFrom.
+        std::string text;
+        std::size_t textFrom = 0;
     };
 
     // The scope every public mutator and handler runs in: a DispatchGuard while the TextEdit is in
@@ -289,7 +312,7 @@ struct CodeEditor::Impl {
     // Filters the merged items by the prefix before the primary caret and shows them; ends the
     // session when the caret left the word (or, after a deletion, the prefix of a typed session
     // is empty). Skips the work when nothing changed since the last filter.
-    void filterCompletion(bool deletion);
+    void filterCompletion(bool deletion, bool resetHighlight = false);
     // Ends the session: its replies stale (queued for flushStale), the answers dropped, the list
     // closed. Runs no host code.
     void endCompletion();
@@ -306,8 +329,19 @@ struct CodeEditor::Impl {
     void acceptCompletion(std::size_t row);
     // A removed service's answer leaves the list.
     void completionServiceGone(Service& s);
-    // Whether `caret` is in the session's word (comp.line holds its line).
+    // Reads at most kWordWindow bytes before `caret` on its line into comp.text (counted).
+    void readBeforeCaret(TextPosition caret);
+    // After readBeforeCaret: the column where the identifier ending at the caret starts (the
+    // window's start when it fills the window).
+    std::size_t wordStartRead() const;
+    // Whether `caret` is in the session's word (after readBeforeCaret(caret)).
     bool inCompletionWord(TextPosition caret) const;
+    // Whether the byte at `p` is inside a string or comment span of the highlighter.
+    bool inStringOrComment(TextPosition p) const;
+    // The shown row of an item identity (npos when not shown).
+    std::size_t shownRowOf(std::uint64_t gen, std::size_t index) const;
+    // A double click's accept (the textInput hook of the typeText it starts).
+    void acceptPending();
     // The session's start through a document change.
     void mapCompletionStart(const TextChange& c);
     // The editor's end or its TextEdit's: the popup removed, the session ended.
