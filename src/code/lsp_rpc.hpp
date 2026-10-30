@@ -4,20 +4,26 @@
 //
 // Threads and ownership:
 // - The UI thread (the Context's) constructs the connection and makes every public call. The I/O
-//   thread alone calls the transport, and it also destroys it, so a transport whose teardown
-//   blocks (a child stuck in the kernel) never blocks the UI thread: the destructor waits for
-//   the I/O loop to end (bounded: one turn, at most one idle wait or one message parse), then at
-//   most kTerminateWaitSeconds for the transport's teardown, then detaches the thread.
+//   thread alone calls the transport, and it also destroys it.
+// - The state both threads touch (outbox, inbox, counters, the stderr tail, the configuration) is
+//   a Core the I/O thread co-owns; it holds no UI object. Handlers and reply callbacks live in
+//   the UI-only State, so whatever they capture (a Reply, a DocumentInfo, a TextDocument) is
+//   created, run and destroyed on the UI thread. The I/O thread keeps {id, method, deadline} per
+//   pending request; a timeout comes back to the UI as an inbox entry and the UI erases the
+//   callback without running it.
 // - The two threads meet only in the outbox (UI -> I/O: serialised std::string frames; JSON is
 //   dumped on the UI thread), the inbox (I/O -> UI: parsed Json by move, drained by posted jobs)
 //   and the configuration, copied before the thread starts and never changed.
-// - Reply callbacks live only in a UI-side id -> callback map, so whatever they capture (a Reply,
-//   a DocumentInfo, a TextDocument) is created, run and destroyed on the UI thread. The I/O
-//   thread keeps {id, method, deadline} per pending request; a timeout comes back to the UI as an
-//   inbox entry and the UI erases the callback without running it.
 // - The I/O thread posts drain jobs to the Context with Context::post (the wake hook runs on the
-//   I/O thread). A posted job holds only a weak_ptr to the connection's state, copied from an
-//   immutable member; the I/O thread never creates, locks or destroys a strong reference.
+//   I/O thread), behind a gate the destructor closes. A posted job holds only a weak_ptr to the
+//   UI state, copied from an immutable member; the I/O thread never creates, locks or destroys a
+//   strong reference to it.
+// - Destruction never waits on the server for long: the destructor closes the post gate, asks
+//   the loop to stop, and waits in total at most RpcConfig::terminateWaitSeconds for the thread
+//   (loop, terminate and the transport's destructor) to finish; past that it detaches the
+//   thread, which from then on touches only the Core and the transport it co-owns (never the
+//   Context). A transport whose teardown blocks (a child stuck in the kernel) therefore never
+//   blocks the UI thread for longer than that bound.
 // - Lifetime: destroy the connection before its Context. The destructor ends the I/O thread's
 //   posting before it returns, and posted jobs that run later (or are dropped by ~Context) do
 //   nothing. Destroying the Context first is undefined: the I/O thread may post into it.
@@ -27,6 +33,7 @@
 // rest are delivered by later updates) and may destroy the connection (the drain stops).
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -57,6 +64,12 @@ struct RpcConfig {
     // exitGraceSeconds. Defaults equal kShutdownGraceSeconds and kExitGraceSeconds.
     double shutdownGraceSeconds = 2;
     double exitGraceSeconds = 1;
+    // The destructor's total wait for the I/O thread before it detaches it. Default equals
+    // RpcConnection::kTerminateWaitSeconds; tests shorten it.
+    double terminateWaitSeconds = 5;
+    // The clock of every timeout and grace period above (called on the I/O thread, so it must be
+    // thread-safe, and it may outlive the connection on a detached thread). Empty: steady_clock.
+    std::function<std::chrono::steady_clock::time_point()> now;
 };
 
 // A response: `value` holds the result when ok, else the error object.
@@ -112,14 +125,16 @@ public:
     static constexpr double kInitializeTimeoutSeconds = 20;
     static constexpr double kShutdownGraceSeconds = 2;
     static constexpr double kExitGraceSeconds = 1;
-    // How long the destructor waits for the transport's teardown on the I/O thread before it
-    // detaches the thread (a child that cannot be reaped never blocks the UI longer).
+    // The default of RpcConfig::terminateWaitSeconds (a child that cannot be reaped never blocks
+    // the UI longer).
     static constexpr double kTerminateWaitSeconds = 5;
     // The outbox bound: a push past it fails the connection ("server stopped reading its input").
     static constexpr std::size_t maxOutboxBytes(std::size_t maxMessageBytes) { return maxMessageBytes * 2; }
     static constexpr std::size_t kMaxOutboxBytes = kMaxMessageBytes * 2;  // with the default limit
 
-    // Starts the I/O thread. UI thread. A zero maxMessageBytes means kMaxMessageBytes.
+    // Starts the I/O thread. UI thread. A zero maxMessageBytes means kMaxMessageBytes. A null
+    // transport makes a connection that has failed ("no transport"; the failed handler runs from
+    // the next update).
     RpcConnection(Context& ctx, std::unique_ptr<LspTransport> t, RpcConfig config, RpcHandlers handlers);
     // Stops the I/O thread (exit if it fits, close input, terminate), never waiting on the server.
     // Callbacks never run afterwards and are destroyed here.
@@ -149,6 +164,7 @@ public:
     void openUri(std::string uri);
     void closeUri(const std::string& uri);
 
+    struct Core;
     struct State;
 
 private:

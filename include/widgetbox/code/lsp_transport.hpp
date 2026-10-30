@@ -13,6 +13,12 @@ namespace wb::code {
 // with it, every call (the destructor included) is made on the client's I/O thread only, one call
 // at a time. Every call is non-blocking, except terminate(), which may wait for the reap.
 //
+// Lifetime: when terminate() or the destructor blocks (a child that cannot be reaped), the client
+// stops waiting after a bound and detaches its I/O thread, which finishes the teardown later. So
+// a transport may outlive the client, its Context, the ProcessLauncher that made it and the App
+// (and with it the platform library, already shut down): it must own or co-own everything it
+// still uses in terminate() and its destructor, or touch nothing that those may have released.
+//
 // The IoResult contract of process.hpp holds: a result may carry bytes > 0 together with Closed
 // or Error, and the caller consumes the bytes first; on read and write, Error counts as closed.
 class LspTransport {

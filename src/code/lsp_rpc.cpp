@@ -16,9 +16,10 @@
 
 namespace wb::code::detail {
 
+using Clock = std::chrono::steady_clock;
+
 namespace {
 
-using Clock = std::chrono::steady_clock;
 
 std::atomic<std::uint64_t> gDrainJobsRun{0};
 
@@ -71,7 +72,8 @@ bool equalsAsciiNoCase(std::string_view a, std::string_view b) {
 }
 
 // The header block (without its final "\r\n\r\n"): Content-Length is required, decimal digits
-// only (no sign, no overflow: P9e); other headers are ignored.
+// only (no sign, no overflow: P9e); a repeated Content-Length must repeat the same value (two
+// different lengths are ambiguous framing); other headers are ignored.
 std::optional<std::uint64_t> contentLength(std::string_view block) {
     std::optional<std::uint64_t> length;
     while (!block.empty()) {
@@ -86,6 +88,7 @@ std::optional<std::uint64_t> contentLength(std::string_view block) {
         std::uint64_t n = 0;
         const auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), n);
         if (ec != std::errc{} || ptr != value.data() + value.size()) return std::nullopt;
+        if (length && *length != n) return std::nullopt;
         length = n;
     }
     return length;
@@ -120,34 +123,36 @@ struct InMsg {
 struct ThreadEnd {
     std::mutex m;
     std::condition_variable cv;
-    bool loopDone = false;
-    bool transportDone = false;
+    bool done = false;  // the loop ended and the transport was terminated and destroyed
 };
 
 }  // namespace
 
-struct RpcConnection::State {
-    State(Context& c, RpcConfig cfg, RpcHandlers h)
+// What both threads touch. Co-owned by the I/O thread, so a detached thread never dangles; it
+// holds no UI object (no handler, no callback), so destroying it on the I/O thread is harmless.
+struct RpcConnection::Core {
+    Core(Context& c, RpcConfig cfg)
         : ctx(c),
           config(std::move(cfg)),
           maxMessage(config.maxMessageBytes == 0 ? kMaxMessageBytes : config.maxMessageBytes),
-          outboxCap(maxOutboxBytes(maxMessage)),
-          handlers(std::move(h)) {}
+          outboxCap(maxOutboxBytes(maxMessage)) {}
 
-    // Immutable after construction (read by both threads).
+    // Immutable after construction (read by both threads). ctx is used by the I/O thread only for
+    // post(), and only while the post gate is open.
     Context& ctx;
     const RpcConfig config;
     const std::size_t maxMessage;
     const std::size_t outboxCap;
-    std::weak_ptr<State> self;  // set before the thread starts, never changed
-    const std::shared_ptr<ThreadEnd> end = std::make_shared<ThreadEnd>();
+    std::weak_ptr<State> drainTarget;  // set before the thread starts, never changed
+
+    // The clock of timeouts and grace periods.
+    Clock::time_point now() const { return config.now ? config.now() : Clock::now(); }
 
     // UI -> I/O, under outMx.
     std::mutex outMx;
     std::condition_variable cv;
     std::deque<OutFrame> outbox;
     bool wake = false;
-    bool gracefulStop = false;
     bool hardStop = false;
     bool destroying = false;
     std::optional<std::string> failRequest;
@@ -160,6 +165,11 @@ struct RpcConnection::State {
     std::set<std::string> openUris;
     bool drainPending = false;
 
+    // The post gate: the I/O thread posts only under postMx while it is open; the destructor
+    // closes it, so nothing is posted after the destructor returned.
+    std::mutex postMx;
+    bool postOpen = true;
+
     // The stderr tail, under errMx.
     mutable std::mutex errMx;
     std::string errTail;
@@ -171,15 +181,7 @@ struct RpcConnection::State {
     std::atomic<bool> failedFlag{false};
     std::atomic<bool> ioDone{false};
 
-    // UI thread only.
-    RpcHandlers handlers;
-    std::unordered_map<std::int64_t, std::function<void(RpcResult)>> callbacks;
-    std::int64_t nextId = 1;
-    bool closed = false;    // the connection was destroyed: a running drain stops
-    bool finished = false;  // Failed or Exited was delivered
-    bool stopping = false;
-
-    // Both threads (the counters are atomics; the outbox is under outMx).
+    // UI thread, under outMx: queues a frame.
     void queueFrame(OutFrame f) {
         const std::size_t size = f.bytes.size();
         outbox.push_back(std::move(f));
@@ -192,7 +194,7 @@ struct RpcConnection::State {
         {
             std::lock_guard lock(outMx);
             if (outboxBytes.load(std::memory_order_relaxed) + f.bytes.size() > outboxCap) {
-                if (!failRequest) failRequest = "server stopped reading its input";
+                if (!failRequest) failRequest = std::string(kOutboxFull);
                 failedFlag.store(true);
                 wake = true;
                 cv.notify_one();
@@ -205,70 +207,59 @@ struct RpcConnection::State {
         return true;
     }
 
-    bool acceptsOutput() const { return !finished && !stopping && !failedFlag.load() && !ioDone.load(); }
+    static constexpr std::string_view kOutboxFull = "server stopped reading its input";
+
+    // Either thread: queues a message for the UI under the inbox rules and posts a drain job when
+    // none is pending. May throw (Context::post through a throwing wake hook); the job is queued
+    // then (Context::post's contract), so drainPending stays right.
+    void deliver(InMsg m);
+};
+
+// The UI thread's side: handlers and callbacks. Owned by the connection and, while one runs, by
+// a drain job; never by the I/O thread, so it is always destroyed on the UI thread.
+struct RpcConnection::State {
+    State(std::shared_ptr<Core> c, RpcHandlers h) : core(std::move(c)), handlers(std::move(h)) {}
+
+    const std::shared_ptr<Core> core;
+    const std::shared_ptr<ThreadEnd> end = std::make_shared<ThreadEnd>();
+    RpcHandlers handlers;
+    std::unordered_map<std::int64_t, std::function<void(RpcResult)>> callbacks;
+    std::int64_t nextId = 1;
+    bool closed = false;    // the connection was destroyed: a running drain stops
+    bool finished = false;  // Failed or Exited was delivered
+    bool stopping = false;
+
+    bool acceptsOutput() const {
+        return !finished && !stopping && !core->failedFlag.load() && !core->ioDone.load();
+    }
 
     static void postDrain(Context& c, const std::weak_ptr<State>& w) {
         c.post([w] { drain(w); });
-    }
-
-    // I/O thread: queues a message for the UI under the inbox rules and posts a drain job when
-    // none is pending. May throw (Context::post through a throwing wake hook); the job is queued
-    // then (Context::post's contract), so drainPending stays right.
-    void deliver(InMsg m) {
-        bool post = false;
-        {
-            std::lock_guard lock(inMx);
-            const bool full = inbox.size() >= kMaxInboxMessages;
-            if (m.kind == InKind::Notification && m.method == kPublishDiagnostics) {
-                m.uri = std::string(m.value["uri"].asString());
-                if (auto it = queuedPublish.find(m.uri); it != queuedPublish.end()) {
-                    inbox[static_cast<std::size_t>(it->second - inbox.front().seq)].value = std::move(m.value);
-                    coalesced.fetch_add(1, std::memory_order_relaxed);
-                    return;
-                }
-                if (full && !openUris.contains(m.uri)) {
-                    dropped.fetch_add(1, std::memory_order_relaxed);
-                    return;
-                }
-            } else if (full && (m.kind == InKind::Notification || m.kind == InKind::ServerRequest)) {
-                // Responses, timeouts and the final entry are never dropped: they are bounded by
-                // our own requests.
-                dropped.fetch_add(1, std::memory_order_relaxed);
-                return;
-            }
-            m.seq = nextSeq++;
-            if (!m.uri.empty()) queuedPublish[m.uri] = m.seq;
-            inbox.push_back(std::move(m));
-            raiseMax(inboxPeak, inbox.size());
-            if (!drainPending) {
-                drainPending = true;
-                post = true;
-            }
-        }
-        if (post) postDrain(ctx, self);
     }
 
     // UI thread: one drain job.
     static void drain(const std::weak_ptr<State>& w) {
         const std::shared_ptr<State> s = w.lock();
         if (!s) return;
+        Core& core = *s->core;
         gDrainJobsRun.fetch_add(1, std::memory_order_relaxed);
-        s->drainJobs.fetch_add(1, std::memory_order_relaxed);
+        core.drainJobs.fetch_add(1, std::memory_order_relaxed);
         // Runs on return and on unwind (a handler threw): clears "pending" or re-posts while
         // messages remain, so the drain never stalls (P4).
         struct Guard {
             State& st;
             ~Guard() {
                 if (st.closed) return;
+                Core& c = *st.core;
                 bool more = false;
                 {
-                    std::lock_guard lock(st.inMx);
-                    more = !st.inbox.empty();
-                    if (!more) st.drainPending = false;
+                    std::lock_guard lock(c.inMx);
+                    more = !c.inbox.empty();
+                    if (!more) c.drainPending = false;
                 }
                 if (more) {
                     try {
-                        postDrain(st.ctx, st.self);
+                        postDrain(c.ctx, c.drainTarget);
                     } catch (...) {
                         // A throwing wake hook: the job is queued anyway (Context::post).
                     }
@@ -278,13 +269,13 @@ struct RpcConnection::State {
         for (std::size_t n = 0; n < kDrainMessagesPerUpdate && !s->closed; ++n) {
             InMsg m;
             {
-                std::lock_guard lock(s->inMx);
-                if (s->inbox.empty()) break;
-                m = std::move(s->inbox.front());
-                s->inbox.pop_front();
+                std::lock_guard lock(core.inMx);
+                if (core.inbox.empty()) break;
+                m = std::move(core.inbox.front());
+                core.inbox.pop_front();
                 if (!m.uri.empty()) {
-                    auto it = s->queuedPublish.find(m.uri);
-                    if (it != s->queuedPublish.end() && it->second == m.seq) s->queuedPublish.erase(it);
+                    auto it = core.queuedPublish.find(m.uri);
+                    if (it != core.queuedPublish.end() && it->second == m.seq) core.queuedPublish.erase(it);
                 }
             }
             s->handle(std::move(m));  // popped first: a throwing handler consumed its message
@@ -305,7 +296,7 @@ struct RpcConnection::State {
             auto it = callbacks.find(m.id);
             if (it == callbacks.end()) {
                 // Cancelled while its answer waited in the inbox.
-                lateAnswers.fetch_add(1, std::memory_order_relaxed);
+                core->lateAnswers.fetch_add(1, std::memory_order_relaxed);
                 break;
             }
             const auto callback = std::move(it->second);
@@ -332,30 +323,83 @@ struct RpcConnection::State {
     }
 };
 
-namespace {
-
-// The I/O thread's loop. Owns everything the I/O side keeps; touches the State only through its
-// mutexes, atomics and immutable members.
-class IoLoop {
-public:
-    IoLoop(RpcConnection::State& s, LspTransport& t) : s_(s), t_(t), chunk_(RpcConnection::kReadChunk) {}
-
-    void run() {
-        for (;;) {
-            try {
-                if (!turn()) return;
-            } catch (const std::exception& e) {
-                fail(e.what());
-                return;
-            } catch (...) {
-                fail("unknown exception on the LSP I/O thread");
+void RpcConnection::Core::deliver(InMsg m) {
+    bool post = false;
+    {
+        std::lock_guard lock(inMx);
+        const bool full = inbox.size() >= kMaxInboxMessages;
+        if (m.kind == InKind::Notification && m.method == kPublishDiagnostics) {
+            m.uri = std::string(m.value["uri"].asString());
+            if (auto it = queuedPublish.find(m.uri); it != queuedPublish.end()) {
+                inbox[static_cast<std::size_t>(it->second - inbox.front().seq)].value = std::move(m.value);
+                coalesced.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
+            if (full && !openUris.contains(m.uri)) {
+                dropped.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+        } else if (full && (m.kind == InKind::Notification || m.kind == InKind::ServerRequest)) {
+            // Responses, timeouts and the final entry are never dropped: they are bounded by our
+            // own requests.
+            dropped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        m.seq = nextSeq++;
+        if (!m.uri.empty()) queuedPublish[m.uri] = m.seq;
+        inbox.push_back(std::move(m));
+        raiseMax(inboxPeak, inbox.size());
+        if (!drainPending) {
+            drainPending = true;
+            post = true;
+        }
+    }
+    if (post) {
+        std::lock_guard gate(postMx);
+        if (postOpen) State::postDrain(ctx, drainTarget);
+    }
+}
+
+namespace {
+
+// The I/O thread's loop. Owns everything the I/O side keeps; touches the Core only through its
+// mutexes, atomics and immutable members, and never the UI State.
+class IoLoop {
+public:
+    IoLoop(RpcConnection::Core& s, LspTransport& t) : s_(s), t_(t) {}
+
+    // The thread body. Any exception fails the connection (P4); the thread's own try/catch also
+    // covers this object's construction.
+    void run() {
+        try {
+            chunk_.resize(RpcConnection::kReadChunk);
+            while (turn()) {
+            }
+        } catch (const std::exception& e) {
+            fail(e.what());
+        } catch (...) {
+            fail(std::string(kUnknownException));
+        }
+    }
+
+    static constexpr std::string_view kUnknownException = "unknown exception on the LSP I/O thread";
+
+    // Queues the final Failed entry (the UI hears it from the inbox). Never throws.
+    static void failCore(RpcConnection::Core& core, std::string reason) {
+        core.failedFlag.store(true);
+        try {
+            InMsg m;
+            m.kind = InKind::Failed;
+            m.reason = std::move(reason);
+            core.deliver(std::move(m));
+        } catch (...) {
+            // A throwing wake hook: the drain job and the entry are queued anyway (deliver queues
+            // before it posts, and Context::post queues before it calls the hook).
         }
     }
 
 private:
-    using State = RpcConnection::State;
+    using Core = RpcConnection::Core;
 
     enum class Phase : std::uint8_t { Running, ShutdownSent, ExitQueued, Terminated };
 
@@ -383,7 +427,8 @@ private:
             frames.swap(s_.outbox);
             s_.wake = false;
         }
-        const auto now = Clock::now();
+        const auto now = s_.now();         // timeouts and grace periods (RpcConfig::now)
+        const auto realNow = Clock::now();  // the exit drain's I/O bound
         for (OutFrame& f : frames) take(std::move(f), now);
         moved = moved || !frames.empty();
 
@@ -410,17 +455,17 @@ private:
 
         if (!exitCode_) {
             exitCode_ = t_.exitCode();
-            if (exitCode_) exitSeen_ = now;
+            if (exitCode_) exitSeen_ = realNow;
         }
         if (exitCode_ || phase_ == Phase::Terminated) {
             // P7: drain both streams to Closed/Error (one chunk each per turn) for at most
             // kIdleWaitMaxMs, so the last answer and the stderr tail are not lost to the reap.
             if (!exitCode_) {
                 // terminate() returned without a code: report what there is once drained.
-                if (exitSeen_ == Clock::time_point{}) exitSeen_ = now;
+                if (exitSeen_ == Clock::time_point{}) exitSeen_ = realNow;
             }
             const bool drained = outClosed_ && errClosed_;
-            if (drained || now - exitSeen_ >= std::chrono::milliseconds(RpcConnection::kIdleWaitMaxMs)) {
+            if (drained || realNow - exitSeen_ >= std::chrono::milliseconds(RpcConnection::kIdleWaitMaxMs)) {
                 InMsg m;
                 m.kind = InKind::Exited;
                 m.code = exitCode_;
@@ -478,13 +523,19 @@ private:
         writeQ_.push_back({std::move(f.bytes)});
     }
 
-    // A frame made on this thread (our answers, cancels for timeouts, exit).
-    void queueOwn(const Json& message) {
-        std::string bytes = frameOf(message);
+    // A frame made on this thread (our answers, cancels for timeouts, exit). It obeys the outbox
+    // cap as the UI's frames do: past it the connection fails (P9d). False then.
+    bool queueOwn(const Json& message) { return queueOwnFrame(frameOf(message)); }
+    bool queueOwnFrame(std::string bytes) {
         const std::size_t size = bytes.size();
+        if (s_.outboxBytes.load(std::memory_order_relaxed) + size > s_.outboxCap) {
+            fail(std::string(Core::kOutboxFull));
+            return false;
+        }
         writeQ_.push_back({std::move(bytes)});
         raiseMax(s_.outboxPeak, s_.outboxBytes.fetch_add(size, std::memory_order_relaxed) + size);
         s_.sent.fetch_add(1, std::memory_order_relaxed);
+        return true;
     }
 
     void dropWrites() {
@@ -663,15 +714,44 @@ private:
     }
 
     // Looks a dot-path section up in the settings (null when missing; all of them when empty).
-    Json section(std::string_view path) const {
+    const Json* section(std::string_view path) const {
         const Json* cur = &s_.config.settings;
-        while (!path.empty()) {
+        while (cur && !path.empty()) {
             const std::size_t dot = path.find('.');
             cur = cur->find(path.substr(0, dot));
-            if (!cur) return Json();
             path = dot == std::string_view::npos ? std::string_view{} : path.substr(dot + 1);
         }
-        return *cur;
+        return cur;
+    }
+
+    // The workspace/configuration answer, written straight into its frame so a small request
+    // cannot make an answer past the outbox room (a 6 KB request of empty sections against large
+    // settings would otherwise amplify without bound): past the room the connection fails, as
+    // for any frame past the cap. False then.
+    bool answerConfiguration(const Json& msg) {
+        const std::size_t used = s_.outboxBytes.load(std::memory_order_relaxed);
+        const std::size_t room = s_.outboxCap > used ? s_.outboxCap - used : 0;
+        std::string body = R"({"jsonrpc":"2.0","id":)";
+        msg["id"].dumpTo(body);
+        body += R"(,"result":[)";
+        bool first = true;
+        for (const Json& item : msg["params"]["items"].asArray()) {
+            if (!first) body += ',';
+            first = false;
+            if (const Json* value = section(item["section"].asString())) {
+                value->dumpTo(body);
+            } else {
+                body += "null";
+            }
+            if (body.size() > room) {
+                fail(std::string(Core::kOutboxFull));
+                return false;
+            }
+        }
+        body += "]}";
+        std::string bytes = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
+        bytes += body;
+        return queueOwnFrame(std::move(bytes));
     }
 
     // Answered here, from the configuration copied at start; then shown to the UI.
@@ -680,9 +760,7 @@ private:
         Json reply = envelope();
         reply.set("id", msg["id"]);
         if (method == "workspace/configuration") {
-            Json result = Json::array();
-            for (const Json& item : params["items"].asArray()) result.push(section(item["section"].asString()));
-            reply.set("result", std::move(result));
+            if (!answerConfiguration(msg)) return;
         } else if (method == "client/registerCapability" || method == "client/unregisterCapability" ||
                    method == "window/workDoneProgress/create" || method == "window/showMessageRequest") {
             reply.set("result", nullptr);
@@ -705,7 +783,7 @@ private:
             error.set("message", "Method not found");
             reply.set("error", std::move(error));
         }
-        queueOwn(reply);
+        if (method != "workspace/configuration" && !queueOwn(reply)) return;
 
         if (method == "window/showMessageRequest") {
             InMsg shown;
@@ -781,7 +859,7 @@ private:
             Json cancel = envelope();
             cancel.set("method", "$/cancelRequest");
             cancel.set("params", std::move(params));
-            queueOwn(cancel);
+            if (!queueOwn(cancel)) return;
             s_.cancelled.fetch_add(1, std::memory_order_relaxed);
             InMsg m;
             m.kind = InKind::TimedOut;
@@ -796,7 +874,7 @@ private:
         if (phase_ == Phase::ShutdownSent && (shutdownAnswered_ || now >= phaseDeadline_)) {
             Json exit = envelope();
             exit.set("method", "exit");
-            queueOwn(exit);
+            if (!queueOwn(exit)) return;
             phase_ = Phase::ExitQueued;
             phaseDeadline_ = deadlineAfter(now, s_.config.exitGraceSeconds);
             if (phaseDeadline_ == Clock::time_point::max()) phaseDeadline_ = now;
@@ -820,19 +898,10 @@ private:
     void fail(std::string reason) {
         if (failed_) return;
         failed_ = true;
-        s_.failedFlag.store(true);
-        try {
-            InMsg m;
-            m.kind = InKind::Failed;
-            m.reason = std::move(reason);
-            s_.deliver(std::move(m));
-        } catch (...) {
-            // A throwing wake hook: the drain job is queued anyway (Context::post), and so is
-            // the entry (deliver queues before it posts).
-        }
+        failCore(s_, std::move(reason));
     }
 
-    State& s_;
+    Core& s_;
     LspTransport& t_;
     std::vector<std::byte> chunk_;
     std::deque<WriteFrame> writeQ_;
@@ -864,28 +933,28 @@ std::uint64_t drainJobsRun() {
 }
 
 RpcConnection::RpcConnection(Context& ctx, std::unique_ptr<LspTransport> t, RpcConfig config, RpcHandlers handlers)
-    : state_(std::make_shared<State>(ctx, std::move(config), std::move(handlers))) {
-    state_->self = state_;
+    : state_(std::make_shared<State>(std::make_shared<Core>(ctx, std::move(config)), std::move(handlers))) {
+    Core& core = *state_->core;
+    core.drainTarget = state_;
     if (!t) {
-        state_->failedFlag.store(true);
-        state_->ioDone.store(true);
+        // Failed from the start; the failed handler runs from the next update.
+        core.ioDone.store(true);
+        IoLoop::failCore(core, "no transport");
         return;
     }
-    // The thread gets the State by pointer (it outlives the loop: the destructor waits for
-    // loopDone before releasing it), the end signal by shared_ptr (it may outlive the State if the
-    // thread is detached) and the transport by value (destroyed on this thread, never the UI's).
-    thread_ = std::thread([s = state_.get(), end = state_->end, transport = std::move(t)]() mutable {
-        {
-            IoLoop loop(*s, *transport);
+    // The thread co-owns the Core and the end signal (either may outlive the connection if the
+    // thread is detached) and owns the transport (destroyed on this thread, never the UI's). It
+    // never touches the UI State.
+    thread_ = std::thread([io = state_->core, end = state_->end, transport = std::move(t)]() mutable {
+        try {
+            IoLoop loop(*io, *transport);
             loop.run();
+        } catch (const std::exception& e) {
+            IoLoop::failCore(*io, e.what());  // the loop's own construction failed (P4)
+        } catch (...) {
+            IoLoop::failCore(*io, std::string(IoLoop::kUnknownException));
         }
-        s->ioDone.store(true);
-        {
-            std::lock_guard lock(end->m);
-            end->loopDone = true;
-        }
-        end->cv.notify_all();
-        // From here on the State may be gone: only the transport and `end` are touched.
+        io->ioDone.store(true);
         try {
             transport->terminate();
         } catch (...) {
@@ -893,7 +962,7 @@ RpcConnection::RpcConnection(Context& ctx, std::unique_ptr<LspTransport> t, RpcC
         transport.reset();
         {
             std::lock_guard lock(end->m);
-            end->transportDone = true;
+            end->done = true;
         }
         end->cv.notify_all();
     });
@@ -901,24 +970,37 @@ RpcConnection::RpcConnection(Context& ctx, std::unique_ptr<LspTransport> t, RpcC
 
 RpcConnection::~RpcConnection() {
     State& s = *state_;
+    Core& core = *s.core;
     s.closed = true;
     {
-        std::lock_guard lock(s.outMx);
-        s.destroying = true;
-        s.wake = true;
+        // Closes the post gate: once this returns, the I/O thread never posts to the Context again
+        // (a post in progress finishes first; post is non-blocking).
+        std::lock_guard gate(core.postMx);
+        core.postOpen = false;
     }
-    s.cv.notify_all();
+    {
+        std::lock_guard lock(core.outMx);
+        core.destroying = true;
+        core.wake = true;
+    }
+    core.cv.notify_all();
     if (thread_.joinable()) {
+        // One bound for everything the thread may still do: the loop's turn (a terminate() inside
+        // it included), the final terminate and the transport's destructor (F7, review F1).
         const std::shared_ptr<ThreadEnd> end = s.end;
+        const double seconds = core.config.terminateWaitSeconds;
         std::unique_lock lock(end->m);
-        end->cv.wait(lock, [&] { return end->loopDone; });
-        const bool done = end->cv.wait_for(lock, std::chrono::duration<double>(kTerminateWaitSeconds),
-                                           [&] { return end->transportDone; });
+        const auto pred = [&] { return end->done; };
+        const bool done = seconds > 0 && seconds < 1e9
+                              ? end->cv.wait_for(lock, std::chrono::duration<double>(seconds), pred)
+                              : (end->cv.wait(lock, pred), true);
         lock.unlock();
         if (done) {
             thread_.join();
         } else {
-            thread_.detach();  // the transport cannot be reaped; never block the UI on it
+            // The transport cannot be torn down now. The thread co-owns the Core and the
+            // transport and never posts again (the gate is closed): never block the UI on it.
+            thread_.detach();
         }
     }
     // state_ is released here, on the UI thread (or by a drain job still running a handler).
@@ -934,7 +1016,7 @@ std::int64_t RpcConnection::request(std::string method, Json params, std::functi
     if (!params.isNull()) msg.set("params", std::move(params));
     OutFrame f{frameOf(msg), OutKind::Request, id, std::move(method)};
     s.callbacks[id] = std::move(onReply);
-    if (!s.push(std::move(f))) {
+    if (!s.core->push(std::move(f))) {
         s.callbacks.erase(id);
         return 0;
     }
@@ -947,7 +1029,7 @@ void RpcConnection::notify(std::string method, Json params) {
     Json msg = envelope();
     msg.set("method", std::move(method));
     if (!params.isNull()) msg.set("params", std::move(params));
-    s.push(OutFrame{frameOf(msg), OutKind::Message, 0, {}});
+    s.core->push(OutFrame{frameOf(msg), OutKind::Message, 0, {}});
 }
 
 void RpcConnection::cancel(std::int64_t id) {
@@ -962,12 +1044,12 @@ void RpcConnection::cancel(std::int64_t id) {
     Json msg = envelope();
     msg.set("method", "$/cancelRequest");
     msg.set("params", std::move(params));
-    if (s.push(OutFrame{frameOf(msg), OutKind::Cancel, id, {}})) s.cancelled.fetch_add(1, std::memory_order_relaxed);
+    if (s.core->push(OutFrame{frameOf(msg), OutKind::Cancel, id, {}})) s.core->cancelled.fetch_add(1, std::memory_order_relaxed);
 }
 
 void RpcConnection::stop(bool graceful) {
     State& s = *state_;
-    if (s.finished || s.failedFlag.load() || s.ioDone.load()) return;
+    if (s.finished || s.core->failedFlag.load() || s.core->ioDone.load()) return;
     if (graceful) {
         if (s.stopping) return;
         s.stopping = true;
@@ -975,29 +1057,31 @@ void RpcConnection::stop(bool graceful) {
         Json msg = envelope();
         msg.set("id", id);
         msg.set("method", "shutdown");
-        s.push(OutFrame{frameOf(msg), OutKind::Shutdown, id, "shutdown"});
+        s.core->push(OutFrame{frameOf(msg), OutKind::Shutdown, id, "shutdown"});
         return;
     }
     s.stopping = true;
+    Core& core = *s.core;
     {
-        std::lock_guard lock(s.outMx);
-        s.hardStop = true;
-        s.wake = true;
+        std::lock_guard lock(core.outMx);
+        core.hardStop = true;
+        core.wake = true;
     }
-    s.cv.notify_one();
+    core.cv.notify_one();
 }
 
 bool RpcConnection::failed() const {
-    return state_->failedFlag.load();
+    return state_->core->failedFlag.load();
 }
 
 std::string RpcConnection::errorOutput() const {
-    std::lock_guard lock(state_->errMx);
-    return state_->errTail;
+    const Core& core = *state_->core;
+    std::lock_guard lock(core.errMx);
+    return core.errTail;
 }
 
 RpcStats RpcConnection::stats() const {
-    const State& s = *state_;
+    const Core& s = *state_->core;
     constexpr auto r = std::memory_order_relaxed;
     RpcStats out;
     out.sent = s.sent.load(r);
@@ -1017,13 +1101,15 @@ RpcStats RpcConnection::stats() const {
 }
 
 void RpcConnection::openUri(std::string uri) {
-    std::lock_guard lock(state_->inMx);
-    state_->openUris.insert(std::move(uri));
+    Core& core = *state_->core;
+    std::lock_guard lock(core.inMx);
+    core.openUris.insert(std::move(uri));
 }
 
 void RpcConnection::closeUri(const std::string& uri) {
-    std::lock_guard lock(state_->inMx);
-    state_->openUris.erase(uri);
+    Core& core = *state_->core;
+    std::lock_guard lock(core.inMx);
+    core.openUris.erase(uri);
 }
 
 }  // namespace wb::code::detail

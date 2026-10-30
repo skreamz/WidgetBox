@@ -168,7 +168,12 @@ void FakeLspServer::handle(const Json& message, std::string& out) {
     const Json* id = message.find("id");
     if (method.empty()) return;  // a response to one of our requests: recorded only
     if (!id) {
-        if (method == "initialized") {
+        if (method == "textDocument/didOpen") {
+            const Json& doc = message["params"]["textDocument"];
+            const std::string uri(doc["uri"].asString());
+            if (firstOpenUri_.empty()) firstOpenUri_ = uri;
+            mirror_[uri] = std::string(doc["text"].asString());
+        } else if (method == "initialized") {
             afterInitialized(out);
         } else if (method == "exit") {
             if (opt_.mode != "ignore-shutdown") exitNow(shutdown_ ? 0 : 1);
@@ -253,13 +258,14 @@ void FakeLspServer::afterInitialized(std::string& out) {
         out += frame(request);
         out += frame(logMessage(3, "fake server ready"));
     } else if (mode == "flood") {
+        const std::string floodTarget = firstOpenUri_.empty() ? std::string(floodUri()) : firstOpenUri_;
         for (std::size_t i = 0; i < opt_.floodCount; ++i) {
             out += frame(logMessage(4, "flood " + std::to_string(i)));
             if (i % 10 == 9) {
                 Json d = Json::object();
                 d.set("range", range(0, 0, 1));
                 d.set("message", "flood " + std::to_string(i));
-                out += frame(publish(floodUri(), static_cast<std::int64_t>(i / 10 + 1), Json(Json::Array{std::move(d)})));
+                out += frame(publish(floodTarget, static_cast<std::int64_t>(i / 10 + 1), Json(Json::Array{std::move(d)})));
             }
         }
     } else if (mode == "malformed-header") {

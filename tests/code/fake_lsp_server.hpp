@@ -13,7 +13,8 @@
 // (the LSP features join in later tasks).
 // Modes: "hang" (records, answers nothing), "ignore-shutdown" (ignores shutdown, exit and end of
 // input), "flood" (floodCount window/logMessage notifications and, after every tenth,
-// a publishDiagnostics for floodUri() with version i / 10 + 1, all written after `initialized`),
+// a publishDiagnostics with version i / 10 + 1 for the first uri opened with didOpen, or
+// floodUri() when none was, all written after `initialized`),
 // "malformed-json" (each hover request gets a body `{"jsonrpc":` framed with its true length,
 // then a normal answer), "malformed-header" (`Content-Length: abc` after `initialized`),
 // "oversize" (a publishDiagnostics of about 2 MB after `initialized`), "stderr-flood"
@@ -82,7 +83,7 @@ public:
     static std::string frame(const Json& message);
     // The bytes "stderr-flood" writes (1 MiB, ending with a distinctive line).
     static std::string stderrFlood();
-    // The uri "flood" publishes for.
+    // The uri "flood" publishes for when no document was opened.
     static constexpr std::string_view floodUri() { return "file:///flood.txt"; }
     // The id of the workspace/configuration request sent after `initialized`.
     static constexpr std::int64_t kConfigurationRequestId = 1000;
@@ -105,6 +106,7 @@ private:
     std::vector<std::string> injected_;  // framed
     std::vector<Held> held_;
     std::map<std::string, std::string> mirror_;
+    std::string firstOpenUri_;
     std::vector<std::string> methods_;
     std::vector<Json> messages_;
     bool shutdown_ = false;

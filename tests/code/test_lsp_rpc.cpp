@@ -3,12 +3,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,6 +42,19 @@ using wb::code::test::waitUntil;
 namespace {
 
 constexpr std::size_t kUnlimited = std::numeric_limits<std::size_t>::max();
+
+// An injected RpcConfig::now: time moves only when the test says so (shared, so it may outlive
+// the connection on its I/O thread).
+struct TestClock {
+    std::shared_ptr<std::atomic<std::int64_t>> ns = std::make_shared<std::atomic<std::int64_t>>(0);
+    std::function<std::chrono::steady_clock::time_point()> fn() const {
+        return [n = ns] {
+            return std::chrono::steady_clock::time_point(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::nanoseconds(n->load())));
+        };
+    }
+    void advance(double seconds) const { ns->fetch_add(static_cast<std::int64_t>(seconds * 1e9)); }
+};
 
 FakeLspServer::Options mode(std::string m) {
     FakeLspServer::Options o;
@@ -242,8 +259,10 @@ TEST_CASE("a response with an unknown id is dropped and counted") {
 }
 
 TEST_CASE("a request past its timeout is cancelled without a callback") {
+    TestClock clock;
     RpcConfig cfg;
-    cfg.requestTimeoutSeconds = 0.05;
+    cfg.requestTimeoutSeconds = 30;
+    cfg.now = clock.fn();
     Harness h(mode("hang"), cfg);
     // Records the thread its destructor runs on: the callback (and what it captures) must die on
     // the UI thread.
@@ -260,6 +279,10 @@ TEST_CASE("a request past its timeout is cancelled without a callback") {
     const std::int64_t id =
         h.conn->request("textDocument/hover", Json::object(), [p = std::move(probe), &ran](RpcResult) { ran = true; });
     REQUIRE(probe == nullptr);
+    // The fake has the request, so the I/O thread registered its deadline: now pass it.
+    REQUIRE(waitUntil([&] { return h.received("textDocument/hover"); }));
+    CHECK(h.conn->stats().cancelled == 0);
+    clock.advance(31);
     REQUIRE(pumpUntil(h.ctx, [&] { return destroyedOn.load() != std::thread::id{}; }));
     CHECK(destroyedOn.load() == std::this_thread::get_id());
     CHECK_FALSE(ran);
@@ -274,7 +297,9 @@ TEST_CASE("a flood is coalesced and drained within the per-update budget") {
     FakeLspServer::Options o = mode("flood");
     o.floodCount = 20000;
     Harness h(o);
-    h.conn->openUri(std::string(FakeLspServer::floodUri()));
+    // The fake floods the first document opened.
+    const std::string uri = "file:///first.py";
+    h.conn->openUri(uri);
     std::size_t perUpdate = 0;
     std::int64_t lastVersion = 0;
     std::size_t publishes = 0;
@@ -283,9 +308,12 @@ TEST_CASE("a flood is coalesced and drained within the per-update budget") {
         if (method == "textDocument/publishDiagnostics") {
             ++publishes;
             lastVersion = params["version"].asInt();
+            CHECK(params["uri"].asString() == uri);
         }
     };
     h.conn->request("initialize", Json::object(), [&](RpcResult) { ++perUpdate; });
+    h.conn->notify("textDocument/didOpen",
+                   obj({{"textDocument", obj({{"uri", uri}, {"languageId", "python"}, {"version", 1}, {"text", "x"}})}}));
     h.conn->notify("initialized", Json::object());
     // Read the whole flood before draining anything: the inbox fills, logs are dropped past its
     // capacity, and publishes for the one uri coalesce.
@@ -501,7 +529,12 @@ TEST_CASE("an outbox past its cap fails the connection") {
 }
 
 TEST_CASE("graceful stop sends shutdown then exit") {
-    Harness h(FakeLspServer::Options{});
+    // A frozen clock: no grace period can pass, so exit follows shutdown's answer and the server
+    // exits by itself, however slow the machine.
+    TestClock clock;
+    RpcConfig cfg;
+    cfg.now = clock.fn();
+    Harness h(FakeLspServer::Options{}, cfg);
     h.startServer();
     h.conn->stop(true);
     REQUIRE(pumpUntil(h.ctx, [&] { return !h.exits.empty(); }));
@@ -517,12 +550,18 @@ TEST_CASE("graceful stop sends shutdown then exit") {
 }
 
 TEST_CASE("shutdown ignored is followed by exit and a kill") {
+    TestClock clock;
     RpcConfig cfg;
-    cfg.shutdownGraceSeconds = 0.05;
-    cfg.exitGraceSeconds = 0.05;
+    cfg.now = clock.fn();  // the default graces (2 s, then 1 s), passed by hand
     Harness h(mode("ignore-shutdown"), cfg);
     h.startServer();
     h.conn->stop(true);
+    REQUIRE(waitUntil([&] { return h.received("shutdown"); }));
+    CHECK_FALSE(h.received("exit"));
+    clock.advance(RpcConnection::kShutdownGraceSeconds + 1);
+    REQUIRE(waitUntil([&] { return h.received("exit"); }));
+    CHECK(h.exits.empty());
+    clock.advance(RpcConnection::kExitGraceSeconds + 1);
     REQUIRE(pumpUntil(h.ctx, [&] { return !h.exits.empty(); }));
     CHECK(h.exits == std::vector<std::optional<int>>{FakeTransport::kKilledCode});
     const auto m = h.methods();
@@ -565,4 +604,139 @@ TEST_CASE("a drain job after destruction does nothing") {
     CHECK(h.notes.empty());
     CHECK_FALSE(ran);
     CHECK(wb::code::detail::drainJobsRun() == before);
+}
+
+TEST_CASE("answers made on the I/O thread obey the outbox cap") {
+    RpcConfig cfg;
+    cfg.maxMessageBytes = std::size_t{64} << 10;  // the outbox cap is 128 KiB
+    Harness h(mode("stop-reading"), cfg, std::size_t{64} << 10);
+    h.startServer();
+    REQUIRE(waitUntil([&] { return h.received("initialized"); }));
+    // The server stopped reading but keeps asking: each answer is queued on the I/O thread.
+    for (int i = 0; i < 5000; ++i)
+        h.server.sendFromServer(obj({{"jsonrpc", "2.0"}, {"id", 10000 + i}, {"method", "custom/unknown"}}));
+    REQUIRE(pumpUntil(h.ctx, [&] { return !h.failures.empty(); }, 60));
+    CHECK(h.failures == std::vector<std::string>{"server stopped reading its input"});
+    CHECK(h.conn->stats().outboxPeakBytes <= RpcConnection::maxOutboxBytes(cfg.maxMessageBytes));
+}
+
+TEST_CASE("a configuration answer past the outbox cap fails the connection") {
+    RpcConfig cfg;
+    cfg.maxMessageBytes = std::size_t{1} << 20;  // the outbox cap is 2 MiB
+    cfg.settings = obj({{"big", std::string(std::size_t{50} << 10, 's')}});
+    Harness h(mode("hang"), cfg);
+    // 2000 items without a section each ask for all the settings: about 100 MB from 30 KB.
+    Json items = Json::array();
+    for (int i = 0; i < 2000; ++i) items.push(Json::object());
+    h.server.sendFromServer(obj({{"jsonrpc", "2.0"},
+                                 {"id", 1},
+                                 {"method", "workspace/configuration"},
+                                 {"params", obj({{"items", items}})}}));
+    REQUIRE(pumpUntil(h.ctx, [&] { return !h.failures.empty(); }));
+    CHECK(h.failures == std::vector<std::string>{"server stopped reading its input"});
+    CHECK(h.conn->stats().outboxPeakBytes <= RpcConnection::maxOutboxBytes(cfg.maxMessageBytes));
+}
+
+TEST_CASE("a repeated Content-Length must agree") {
+    {
+        Harness h(mode("hang"));
+        h.server.sendRawFromServer("Content-Length: 2\r\nContent-Length: 3\r\n\r\n{} ");
+        REQUIRE(pumpUntil(h.ctx, [&] { return !h.failures.empty(); }));
+        CHECK(h.failures == std::vector<std::string>{"malformed message header"});
+    }
+    {
+        Harness h(mode("hang"));
+        const std::string body = R"({"jsonrpc":"2.0","method":"test/n","params":{"i":2}})";
+        const std::string length = std::to_string(body.size());
+        h.server.sendRawFromServer("Content-Length: " + length + "\r\nContent-Length: " + length + "\r\n\r\n" + body);
+        REQUIRE(pumpUntil(h.ctx, [&] { return h.notes.size() == 1; }));
+        CHECK(h.notes[0].second["i"].asInt() == 2);
+        CHECK(h.failures.empty());
+    }
+}
+
+TEST_CASE("a null transport fails the connection through the failed handler") {
+    wb::Context ctx;
+    std::vector<std::string> failures;
+    RpcHandlers handlers;
+    handlers.failed = [&](std::string reason) { failures.push_back(std::move(reason)); };
+    RpcConnection conn(ctx, nullptr, RpcConfig{}, std::move(handlers));
+    CHECK(conn.failed());
+    CHECK(conn.request("initialize", Json::object(), [](RpcResult) {}) == 0);
+    REQUIRE(pumpUntil(ctx, [&] { return !failures.empty(); }));
+    CHECK(failures == std::vector<std::string>{"no transport"});
+}
+
+namespace {
+
+// A transport whose terminate() blocks until the test releases it (a child stuck in the kernel).
+struct Gate {
+    std::mutex m;
+    std::condition_variable cv;
+    bool released = false;
+    std::atomic<bool> entered{false};
+    std::atomic<bool> destroyed{false};
+    void release() {
+        {
+            std::lock_guard lock(m);
+            released = true;
+        }
+        cv.notify_all();
+    }
+};
+
+class BlockingTransport final : public wb::code::LspTransport {
+public:
+    explicit BlockingTransport(std::shared_ptr<Gate> g) : g_(std::move(g)) {}
+    ~BlockingTransport() override { g_->destroyed.store(true); }
+    wb::IoResult read(std::span<std::byte>) override { return {0, wb::IoStatus::NotReady}; }
+    wb::IoResult write(std::span<const std::byte> in) override { return {in.size(), wb::IoStatus::Ok}; }
+    void closeInput() override {}
+    void terminate() override {
+        g_->entered.store(true);
+        std::unique_lock lock(g_->m);
+        g_->cv.wait(lock, [&] { return g_->released; });
+    }
+    std::optional<int> exitCode() override {
+        std::lock_guard lock(g_->m);
+        return g_->released ? std::optional<int>(0) : std::nullopt;
+    }
+
+private:
+    std::shared_ptr<Gate> g_;
+};
+
+}  // namespace
+
+TEST_CASE("the destructor returns while terminate blocks") {
+    for (const bool graceful : {false, true}) {
+        CAPTURE(graceful);
+        auto gate = std::make_shared<Gate>();
+        auto ctx = std::make_unique<wb::Context>();
+        RpcConfig cfg;
+        cfg.terminateWaitSeconds = 0.05;
+        cfg.shutdownGraceSeconds = 0;  // exit at once, then terminate at once (inside the loop)
+        cfg.exitGraceSeconds = 0;
+        int handlerCalls = 0;
+        RpcHandlers handlers;
+        handlers.exited = [&](std::optional<int>) { ++handlerCalls; };
+        handlers.failed = [&](std::string) { ++handlerCalls; };
+        auto conn = std::make_unique<RpcConnection>(*ctx, std::make_unique<BlockingTransport>(gate), cfg,
+                                                    std::move(handlers));
+        conn->stop(graceful);
+        REQUIRE(waitUntil([&] { return gate->entered.load(); }));
+        conn.reset();  // returns although the loop is inside terminate()
+        CHECK_FALSE(gate->destroyed.load());
+        bool released = false;
+        {
+            std::lock_guard lock(gate->m);
+            released = gate->released;
+        }
+        CHECK_FALSE(released);
+        // The Context goes too; the detached thread never posts into it.
+        ctx.reset();
+        gate->release();
+        REQUIRE(waitUntil([&] { return gate->destroyed.load(); }));
+        CHECK(handlerCalls == 0);
+    }
 }
