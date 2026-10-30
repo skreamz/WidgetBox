@@ -633,8 +633,9 @@ public:
 //     under the same lock, so a released child destroyed meanwhile never races it.
 //   - After closeInput() no SDL call is made for the input. releaseThreadResources() finishes
 //     the child (kill, reap, destroy) and then frees the SDL per-thread state (its error
-//     buffer) of the calling thread, unless that is the main thread: SDL never frees it for
-//     a thread it did not create. The LSP client's I/O thread calls it as it ends.
+//     buffer) of the calling thread, unless that is the main thread while SDL is initialized:
+//     SDL never frees it for a thread it did not create. The LSP client's I/O thread calls it
+//     as it ends; wrappers around these children must forward it.
 // On Android and iOS supported() is false and start() returns null with a message. start() may
 // be called from any thread (calls are serialized by a launcher-wide mutex, since SDL creates
 // pipes before marking them close-on-exec; a process spawned by host code at the same moment

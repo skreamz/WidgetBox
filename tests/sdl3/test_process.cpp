@@ -260,3 +260,27 @@ TEST_CASE("a child outliving the App stays safe to use and destroy") {
   });
   other.join();
 }
+
+TEST_CASE("releaseThreadResources frees a host thread's SDL state with SDL never initialized") {
+  // No App: SDL has no main thread recorded (run alone, as ctest does, SDL was never started).
+  // A write to an exited child sets an SDL error on the host thread; releasing frees it.
+  sdl3::ProcessLauncher launcher;
+  for (int i = 0; i < 3; ++i) {
+    std::thread host([&] {
+      ProcessSpec spec;
+      spec.args = {WB_TEST_CHILD, "--exit", "0"};
+      auto child = launcher.start(spec);
+      REQUIRE(child);
+      CHECK(waitExit(*child).has_value());
+      std::byte b[4]{};
+      for (int k = 0; k < 3; ++k) CHECK(child->write(b).status == IoStatus::Error);  // EPIPE
+      child->releaseThreadResources();
+      CHECK(child->write(b).status == IoStatus::Error);
+      CHECK(child->read(b).status == IoStatus::Closed);
+      child->closeInput();
+      child->kill(true);
+      CHECK(child->exitCode() == 0);
+    });
+    host.join();
+  }
+}

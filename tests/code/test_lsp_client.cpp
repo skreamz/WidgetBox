@@ -574,3 +574,44 @@ TEST_CASE("shutdown while initializing waits for the initialize answer") {
     REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 3; }));
     CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Stopping, LspState::Stopped});
 }
+
+TEST_CASE("shutdown while initializing gives up after the grace without an initialize deadline") {
+    ManualClock clock;
+    ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
+    LspServerConfig cfg = fakeConfig();
+    cfg.initializeTimeoutSeconds = 0;  // no deadline
+    ClientHarness h(mode("hang"), cfg);
+    REQUIRE(waitUntil([&] { return h.received("initialize"); }));
+    h.client->shutdown();
+    for (int i = 0; i < 10; ++i) h.ctx.update(0);
+    clock.advance(1.5);  // within the shutdown grace: still waiting
+    for (int i = 0; i < 10; ++i) h.ctx.update(0);
+    CHECK(h.client->state() == LspState::Stopping);
+    CHECK_FALSE(h.terminated->load());
+    clock.advance(1.0);  // past it: killed unanswered
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Stopped; }));
+    CHECK(h.terminated->load());
+    CHECK(h.client->failure().empty());
+    CHECK_FALSE(h.received("shutdown"));  // never sent before initialize's answer (exit may be)
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 3; }));
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Stopping, LspState::Stopped});
+}
+
+TEST_CASE("shutdown while initializing ends Failed when initialize times out") {
+    ManualClock clock;
+    ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
+    LspServerConfig cfg = fakeConfig();
+    cfg.initializeTimeoutSeconds = 0.1;
+    ClientHarness h(mode("hang"), cfg);
+    REQUIRE(waitUntil([&] { return h.received("initialize"); }));
+    h.client->shutdown();
+    for (int i = 0; i < 5; ++i) h.ctx.update(0);
+    CHECK(h.client->state() == LspState::Stopping);
+    clock.advance(0.2);
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Failed; }));
+    CHECK(h.client->failure().find("initialize timed out") != std::string::npos);
+    REQUIRE(waitUntil([&] { return h.terminated->load(); }));
+    CHECK_FALSE(h.received("shutdown"));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 3; }));
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Stopping, LspState::Failed});
+}

@@ -105,7 +105,9 @@ public:
     std::string_view positionEncoding() const;
     // Asks the server to shut down and exit: the state becomes Stopping at once and Stopped when
     // the server has exited (it is killed after a grace period). While initialize is pending,
-    // shutdown is sent only after its answer (its timeout fails the client instead).
+    // shutdown is sent only after its answer (its timeout fails the client instead; with no
+    // initialize timeout, the server is killed after the shutdown grace, 2 s, and the client
+    // ends Stopped).
     // stateChanged(Stopping) is emitted from the next update, never from inside this call.
     // Nothing once Stopping, Stopped or Failed.
     void shutdown();

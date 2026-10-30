@@ -61,10 +61,11 @@ public:
     // child terminated by the system is backend-defined (a negative number on POSIX).
     virtual std::optional<int> exitCode() = 0;
     // Ends this child's use of the calling thread, for a thread the caller created (never the
-    // main thread, nor one it does not own) that is about to finish: the child is killed (force)
-    // if still running, reaped and released now, and per-thread state the backend keeps for
-    // that thread is freed. Afterwards the object only needs destroying (its other calls report
-    // the stream Closed or Error). The default releases nothing.
+    // main thread, nor one it does not own) that is about to finish. A backend may finish the
+    // child here (kill it if running, reap it, release it; its other calls then report the
+    // stream Closed or Error) and free per-thread state it keeps for that thread; the SDL
+    // backend does both. The default does nothing. A ChildProcess or LspTransport that wraps
+    // another must forward the call, or the wrapped backend's per-thread state is never freed.
     virtual void releaseThreadResources() {}
 };
 

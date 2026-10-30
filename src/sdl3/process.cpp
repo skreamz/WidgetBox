@@ -125,11 +125,14 @@ public:
 
   // For a thread the caller owns, as its last use of this child: kill, reap and destroy now,
   // then free the SDL per-thread state (the error buffer) SDL keeps for this thread, which a
-  // thread SDL did not create never frees otherwise. Never on the main thread, whose SDL state
-  // belongs to the App.
+  // thread SDL did not create never frees otherwise. Not on the main thread while SDL is up,
+  // whose SDL state belongs to the App. With SDL not initialized every thread counts as SDL's
+  // main thread (none is recorded), so the state is freed then too. Under the registry lock, so
+  // neither SDL_Init nor SDL_Quit changes what these read meanwhile.
   void releaseThreadResources() override {
     finish();
-    if (!SDL_IsMainThread()) SDL_CleanupTLS();
+    const std::lock_guard<std::mutex> lock(registry().m);
+    if (!SDL_IsMainThread() || SDL_WasInit(0) == 0) SDL_CleanupTLS();
   }
 
 private:

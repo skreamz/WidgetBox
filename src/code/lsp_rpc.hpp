@@ -160,6 +160,10 @@ public:
     // callback now, delivers no more notifications, server requests or responses, and stops the
     // server as stop(false) does. The exited (or failed) handler still runs. Idempotent.
     void abandon();
+    // A hard stop (as stop(false)) once `seconds` of the connection's clock have passed (zero,
+    // NaN or a non-finite bound: at once); a negative value cancels a pending one. Unlike
+    // stop(), this sends nothing now and leaves the connection open for requests meanwhile.
+    void stopAfter(double seconds);
     // True once the connection failed (also before the failed handler ran).
     bool failed() const;
     // The tail of the server's stderr (at most kStderrKeepBytes).

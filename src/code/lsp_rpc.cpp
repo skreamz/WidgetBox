@@ -155,6 +155,9 @@ struct RpcConnection::Core {
     std::deque<OutFrame> outbox;
     bool wake = false;
     bool hardStop = false;
+    // stopAfter(): a hard stop due after this many seconds of the connection's clock (taken
+    // by the I/O thread; negative cancels a pending one).
+    std::optional<double> stopAfter;
     bool destroying = false;
     std::optional<std::string> failRequest;
 
@@ -419,18 +422,25 @@ private:
     bool turn() {
         bool moved = false;
         bool destroying = false, hard = false;
+        std::optional<double> stopAfter;
         std::optional<std::string> failRequest;
         std::deque<OutFrame> frames;
         {
             std::lock_guard lock(s_.outMx);
             destroying = s_.destroying;
             hard = s_.hardStop;
+            stopAfter = std::exchange(s_.stopAfter, std::nullopt);
             failRequest = std::move(s_.failRequest);
             s_.failRequest.reset();
             frames.swap(s_.outbox);
             s_.wake = false;
         }
         const auto now = s_.now();         // timeouts and grace periods (RpcConfig::now)
+        if (stopAfter) {
+            stopDeadline_ = *stopAfter < 0 ? Clock::time_point::max() : deadlineAfter(now, *stopAfter);
+            if (*stopAfter >= 0 && stopDeadline_ == Clock::time_point::max()) stopDeadline_ = now;
+        }
+        if (now >= stopDeadline_) hard = true;
         const auto realNow = Clock::now();  // the exit drain's I/O bound
         for (OutFrame& f : frames) take(std::move(f), now);
         moved = moved || !frames.empty();
@@ -930,6 +940,7 @@ private:
     std::optional<int> exitCode_;
     Clock::time_point exitSeen_{};
     Phase phase_ = Phase::Running;
+    Clock::time_point stopDeadline_ = Clock::time_point::max();  // stopAfter()
     Clock::time_point phaseDeadline_{};
     int backoffMs_ = RpcConnection::kIdleWaitMinMs;
 };
@@ -1086,6 +1097,18 @@ void RpcConnection::stop(bool graceful) {
     {
         std::lock_guard lock(core.outMx);
         core.hardStop = true;
+        core.wake = true;
+    }
+    core.cv.notify_one();
+}
+
+void RpcConnection::stopAfter(double seconds) {
+    State& s = *state_;
+    if (s.finished || s.core->failedFlag.load() || s.core->ioDone.load()) return;
+    Core& core = *s.core;
+    {
+        std::lock_guard lock(core.outMx);
+        core.stopAfter = seconds;
         core.wake = true;
     }
     core.cv.notify_one();

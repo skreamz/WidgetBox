@@ -41,7 +41,8 @@ public:
     virtual std::optional<int> exitCode() = 0;
     // Called once on the I/O thread as it finishes, after terminate() and right before the
     // transport is destroyed there: frees what the backend keeps for that thread (see
-    // ChildProcess::releaseThreadResources). The default does nothing.
+    // ChildProcess::releaseThreadResources). The default does nothing; a transport that wraps a
+    // ChildProcess or another transport must forward it.
     virtual void releaseThreadResources() {}
 };
 

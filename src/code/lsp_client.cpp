@@ -155,6 +155,10 @@ struct LspClient::Impl {
     int syncKind = 0;         // textDocumentSync: 0 none, 1 full, 2 incremental
     bool openClose = false;   // textDocumentSync.openClose
     std::unique_ptr<RpcConnection> conn;
+    // From the connection's configuration: whether initialize has a deadline, and the shutdown
+    // grace (a shutdown() while initialize is pending waits that long when it has none).
+    bool initializeDeadline = true;
+    double shutdownGraceSeconds = RpcConnection::kShutdownGraceSeconds;
     // State changes whose stateChanged is still to be emitted, and whether a job will.
     std::deque<LspState> pendingStates;
     bool emitPosted = false;
@@ -220,7 +224,8 @@ struct LspClient::Ops {
     static void initialized(LspClient& c, Impl& m, RpcResult r) {
         if (m.state == LspState::Stopping) {
             // shutdown() came while initialize was pending: only now may shutdown be sent.
-            m.conn->stop(r.ok);  // a failed initialize: no shutdown, just exit and the kill
+            m.conn->stopAfter(-1);  // the bound on the wait for this answer is no longer needed
+            m.conn->stop(r.ok);     // a failed initialize: no shutdown, just exit and the kill
             return;
         }
         if (m.state != LspState::Starting) return;
@@ -338,6 +343,8 @@ std::shared_ptr<LspClient> LspClient::start(Context& ctx, std::unique_ptr<LspTra
     rc.requestTimeoutSeconds = m.config.requestTimeoutSeconds;
     rc.initializeTimeoutSeconds = m.config.initializeTimeoutSeconds;
     if (const auto& hook = detail::lspClientConfigHook()) hook(rc);
+    m.initializeDeadline = rc.initializeTimeoutSeconds > 0 && rc.initializeTimeoutSeconds <= 1e9;
+    m.shutdownGraceSeconds = rc.shutdownGraceSeconds;
 
     // Every handler holds the client only weakly, and strongly while it runs (a signal handler
     // may drop the last other reference).
@@ -381,6 +388,9 @@ void LspClient::shutdown() {
     // Nothing but initialize may go to the server before its answer: while it is pending,
     // shutdown waits for it (or for its timeout, which fails the client).
     if (m.conn && !initializing) m.conn->stop(true);
+    // Without an initialize deadline that wait is bounded by the shutdown grace: then the
+    // server is stopped (killed) unanswered.
+    if (m.conn && initializing && !m.initializeDeadline) m.conn->stopAfter(m.shutdownGraceSeconds);
 }
 
 LspStats LspClient::stats() const {
