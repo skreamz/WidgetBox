@@ -3,7 +3,7 @@
 // The test child's behaviours, shared by widgetbox_test_child and (later) widgetbox_fake_lsp.
 // Standard C++ only. runChildMode returns -1 when argv holds none of the flags (the caller then
 // goes on with its own work), else the process exit code.
-//   --echo          copy stdin to stdout until end of file, exit 0
+//   --echo          copy stdin to stdout line by line (flushed per line) until end of file, exit 0
 //   --exit N        exit with code N
 //   --stderr N      write N bytes to stderr (and echo stdin to stdout when --echo is also given)
 //   --env NAME      print the value of NAME, or "<unset>"
@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 #ifdef _WIN32
@@ -67,17 +68,24 @@ inline int runChildMode(int argc, char** argv) {
     std::fflush(stdout);
   }
   if (fileName) {
-    std::FILE* f = std::fopen(fileName, "rb");
-    std::fputs(f ? "yes" : "no", stdout);
-    if (f) std::fclose(f);
+    std::ifstream f(fileName, std::ios::binary);
+    std::fputs(f.good() ? "yes" : "no", stdout);
     std::fflush(stdout);
   }
   if (echo) {
-    char buf[4096];
-    for (;;) {
-      const std::size_t n = std::fread(buf, 1, sizeof buf, stdin);
-      if (n == 0) break;
-      std::fwrite(buf, 1, n, stdout);
+    // Line by line, flushed after each line, so a parent can write and read back before it
+    // closes the input; a final partial line is copied at end of file.
+    std::string line;
+    for (int c; (c = std::getc(stdin)) != EOF;) {
+      line += static_cast<char>(c);
+      if (c == '\n') {
+        std::fwrite(line.data(), 1, line.size(), stdout);
+        std::fflush(stdout);
+        line.clear();
+      }
+    }
+    if (!line.empty()) {
+      std::fwrite(line.data(), 1, line.size(), stdout);
       std::fflush(stdout);
     }
   }

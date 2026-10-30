@@ -25,7 +25,9 @@ struct IoResult {
 };
 
 // What to launch. `args[0]` is the program, looked up on PATH by the implementation.
-// `environment` holds NAME=value entries added to the inherited environment. Without
+// `environment` holds NAME=value entries added to the inherited environment (an entry without
+// '=' or with an empty name is ignored; the exact inherited set is the backend's, see its
+// header). Without
 // `captureStderr` the child's stderr is discarded. An empty `workingDirectory` inherits ours.
 struct ProcessSpec {
     std::vector<std::string> args;
@@ -36,7 +38,10 @@ struct ProcessSpec {
 
 // A running child process with piped standard streams. Every call is non-blocking. A
 // ChildProcess is used by one thread at a time. The destructor kills a running child (force)
-// and reaps it.
+// and reaps it, and signals only that child, not its descendants. kill() is not a cross-thread
+// cancel: it must not run concurrently with any other call on the same object. The host must
+// not reap children it did not start (SIGCHLD ignored, waitpid(-1)), or exitCode() may never
+// report an exit.
 class ChildProcess {
 public:
     virtual ~ChildProcess() = default;
@@ -52,8 +57,8 @@ public:
     virtual void closeInput() = 0;
     // Asks the child to stop (force: terminate at once). Does not wait.
     virtual void kill(bool force) = 0;
-    // The exit code once the child has exited (a negative signal number when it was killed by
-    // a signal), else nullopt. Reaps the child.
+    // The exit code once the child has exited, else nullopt. Reaps the child. The value for a
+    // child terminated by the system is backend-defined (a negative number on POSIX).
     virtual std::optional<int> exitCode() = 0;
 };
 
@@ -62,7 +67,7 @@ class ProcessLauncher {
 public:
     virtual ~ProcessLauncher() = default;
     virtual bool supported() const = 0;
-    // Null on failure, with a message in `*error` when given. Thread-safe.
+    // Null on failure, with a message in `*error` when given. May be called from any thread.
     virtual std::unique_ptr<ChildProcess> start(const ProcessSpec& spec, std::string* error = nullptr) = 0;
 };
 

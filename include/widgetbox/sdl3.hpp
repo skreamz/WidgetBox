@@ -604,15 +604,32 @@ public:
 };
 
 // Child processes through SDL_CreateProcessWithProperties (see process.hpp for the contract).
-//   - start(): args[0] is looked up on PATH; the child gets a copy of our environment plus
-//     spec.environment; stdin and stdout are SDL's non-blocking pipes, stderr a pipe only with
-//     captureStderr (else discarded). A failed launch returns null with SDL's message.
+//   - start(): args[0] is looked up on PATH; stdin and stdout are SDL's non-blocking pipes,
+//     stderr a pipe only with captureStderr (else discarded). A failed launch returns null with
+//     SDL's message. The child's environment is SDL_CreateEnvironment(true) taken at each start:
+//     the C library's environment (setenv/putenv values reach the child), NOT the table behind
+//     SDL_GetEnvironment() (SDL_SetEnvironmentVariable on that table does not). spec.environment
+//     entries are added on top and override; an entry without '=' or with an empty name is
+//     silently dropped.
 //   - Reads map SDL_ReadIO: 0 bytes with SDL_IO_STATUS_NOT_READY is NotReady, end of file is
 //     Closed (carrying any bytes read with it), an I/O error is Error. A write to an exited
-//     child is Error (SDL ignores SIGPIPE, so EPIPE comes back).
+//     child is Error because EPIPE comes back instead of a signal. SIGPIPE: SDL itself, inside
+//     the first start() (no App needed), sets SIGPIPE to SIG_IGN for the whole process,
+//     permanently, but only when it is still SIG_DFL; a handler the host installed is kept (and
+//     is called on each write to a dead child, which still returns Error). Children inherit the
+//     ignored SIGPIPE. A host that relies on dying of SIGPIPE sees that change after its first
+//     launch.
+//   - kill() and the destructor signal only the direct child (SIGKILL when forced), never its
+//     descendants: a server's own subprocesses can outlive it, and nothing kills the child if
+//     the host crashes (a well-behaved server exits at end of its input).
+//   - Reaping: exitCode() is SDL_WaitProcess(non-blocking). The host must not set SIGCHLD to
+//     SIG_IGN or reap children it did not start (waitpid(-1)), or exitCode() never arrives.
 //   - The destructor kills the child (force), waits for it and destroys the SDL process.
-// On Android and iOS supported() is false and start() returns null with a message. start() is
-// thread-safe; a ChildProcess is for one thread at a time. No SDL subsystem needs initializing.
+// On Android and iOS supported() is false and start() returns null with a message. start() may
+// be called from any thread (calls are serialized by a launcher-wide mutex, since SDL creates
+// pipes before marking them close-on-exec; a process spawned by host code at the same moment
+// is not covered). A ChildProcess is for one thread at a time. No SDL subsystem needs
+// initializing.
 class ProcessLauncher final : public wb::ProcessLauncher {
 public:
     ProcessLauncher() = default;

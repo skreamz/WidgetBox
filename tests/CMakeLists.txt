@@ -140,6 +140,11 @@ if(TARGET widgetbox_sdl3)
   add_executable(widgetbox_test_child tools/test_child_main.cpp)
   target_include_directories(widgetbox_test_child PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common")
   wb_set_warnings(widgetbox_test_child)
+  if(MSVC)
+    # test_child.hpp uses std::getenv (C4996 under /W4 /WX). The fake server (Task 7,
+    # widgetbox_fake_lsp, which calls runChildMode) needs the same definition.
+    target_compile_definitions(widgetbox_test_child PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
   add_dependencies(widgetbox_sdl3_tests widgetbox_test_child)
   target_compile_definitions(widgetbox_sdl3_tests PRIVATE WB_TEST_CHILD="$<TARGET_FILE:widgetbox_test_child>")
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")

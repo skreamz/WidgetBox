@@ -1,7 +1,7 @@
 #include <widgetbox/sdl3.hpp>
 
-#include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -109,6 +109,7 @@ std::unique_ptr<wb::ChildProcess> ProcessLauncher::start(const wb::ProcessSpec& 
     return nullptr;
   };
 #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+  (void)spec;
   return fail("child processes are not available on this platform");
 #else
   if (spec.args.empty() || spec.args.front().empty()) return fail("no program to start");
@@ -142,7 +143,14 @@ std::unique_ptr<wb::ChildProcess> ProcessLauncher::start(const wb::ProcessSpec& 
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER,
                         spec.captureStderr ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL);
-  SDL_Process* process = SDL_CreateProcessWithProperties(props);
+  SDL_Process* process = nullptr;
+  {
+    // SDL makes each pipe with pipe() and only then sets close-on-exec: two concurrent starts
+    // could leak one child's pipe ends into the other (its input would never see end of file).
+    static std::mutex creationMutex;
+    const std::lock_guard<std::mutex> lock(creationMutex);
+    process = SDL_CreateProcessWithProperties(props);
+  }
   std::string message = process ? std::string() : std::string(SDL_GetError());
   SDL_DestroyProperties(props);
   if (!process) return fail(message.empty() ? std::string("could not start the process") : message);

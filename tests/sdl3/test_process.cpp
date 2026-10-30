@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <cerrno>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -12,6 +13,10 @@
 #include <widgetbox/sdl3.hpp>
 
 #include "scratch.hpp"
+
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 using namespace wb;
 
@@ -70,8 +75,21 @@ std::optional<int> waitExit(ChildProcess& child) {
 TEST_CASE("a child echoes its input until the input closes") {
   auto child = launch({"--echo"});
   CHECK(child->write(bytesOf("hello\n")).bytes == 6);
+  {
+    // The echo arrives before the input closes (line-buffered child).
+    std::string early;
+    std::byte buf[16];
+    const Uint64 deadline = SDL_GetTicks() + kDeadlineMs;
+    while (early.size() < 6 && SDL_GetTicks() < deadline) {
+      const IoResult r = child->read(buf);
+      early.append(reinterpret_cast<const char*>(buf), r.bytes);
+      if (r.status == IoStatus::NotReady) SDL_Delay(1);
+      else if (r.status != IoStatus::Ok) break;
+    }
+    CHECK(early == "hello\n");
+  }
   child->closeInput();
-  CHECK(readAll(*child) == "hello\n");
+  CHECK(readAll(*child).empty());
   CHECK(waitExit(*child) == 0);
 }
 
@@ -88,7 +106,7 @@ TEST_CASE("the exit code is reported") {
   CHECK(waitExit(*child) == 7);
 }
 
-TEST_CASE("a write to an exited child reports Error without killing the process") {
+TEST_CASE("a write to an exited child reports Error, never blocking") {
   auto child = launch({"--exit", "0"});
   REQUIRE(waitExit(*child) == 0);
   const IoResult r = child->write(bytesOf("x"));
@@ -125,11 +143,12 @@ TEST_CASE("stderr is captured only when asked") {
 TEST_CASE("environment entries and the working directory reach the child") {
   {
     auto child = launch({"--env", "WB_X"}, false, {"WB_X=42"});
+    CHECK_FALSE(SDL_getenv("WB_X"));  // the entry never reaches our own environment
     CHECK(readAll(*child) == "42");
   }
   {
-    auto child = launch({"--env", "WB_X"});
-    CHECK(readAll(*child) == "<unset>");  // the entry did not leak into our own environment
+    auto child = launch({"--env", "WB_X_UNSET_BY_TEST"});
+    CHECK(readAll(*child) == "<unset>");
   }
   {
     const std::string dir = wb::test::scratchPath("proc-cwd");
@@ -138,9 +157,9 @@ TEST_CASE("environment entries and the working directory reach the child") {
     SDL_IOStream* f = SDL_IOFromFile(marker.c_str(), "wb");
     REQUIRE(f);
     SDL_CloseIO(f);
-    auto child = launch({"--has-file", "marker.txt"}, false, {}, dir);
+    auto child = launch({"--has-file", "marker.txt"}, false, {}, dir);  // dir is absolute (under WB_TEST_TMP_DIR)
     CHECK(readAll(*child) == "yes");
-    auto other = launch({"--has-file", "marker.txt"});
+    auto other = launch({"--has-file", "marker.txt"});  // our own cwd has none
     CHECK(readAll(*other) == "no");
     SDL_RemovePath(marker.c_str());
     SDL_RemovePath(dir.c_str());
@@ -165,7 +184,14 @@ TEST_CASE("kill and destruction reap a running child") {
   REQUIRE(code.has_value());
   CHECK(*code != 0);
   auto another = launch({"--echo"});
-  another.reset();  // returns: the destructor kills and reaps
+  another.reset();
+#ifndef _WIN32
+  // Destruction reaped it: this process has no child left, running or zombie (every other case
+  // destroys its children too), so waitpid reports ECHILD.
+  int status = 0;
+  CHECK(waitpid(-1, &status, WNOHANG) == -1);
+  CHECK(errno == ECHILD);
+#endif
 }
 
 TEST_CASE("a full input pipe makes write partial or NotReady, never blocking") {
