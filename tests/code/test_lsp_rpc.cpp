@@ -397,6 +397,27 @@ TEST_CASE("diagnostics for many uris stay bounded") {
     h.conn->closeUri("file:///open/a.py");
 }
 
+TEST_CASE("past the inbox capacity a publish for an open path written differently still queues") {
+    Harness h(mode("hang"));
+    h.conn->openUri("file:///C:/open/a.py");
+    for (int i = 0; i < 12000; ++i) h.server.sendFromServer(publish("file:///other/" + std::to_string(i) + ".py", 1, 0));
+    REQUIRE(waitUntil([&] { return h.conn->stats().received == 12000; }, 60));
+    h.server.sendFromServer(publish("file:///c%3A/open/a.py", 7, 1));  // canonicalised by the server
+    h.server.sendFromServer(publish("file:///c%3A/open/b.py", 8, 1));  // not open: dropped
+    // received counts a message as it is framed, dropped once the inbox refused it.
+    REQUIRE(waitUntil([&] {
+        return h.conn->stats().dropped >= 12000 - RpcConnection::kMaxInboxMessages + 1;
+    }));
+    CHECK(h.conn->stats().received == 12002);
+    REQUIRE(pumpUntil(h.ctx, [&] {
+        return std::any_of(h.notes.begin(), h.notes.end(),
+                           [](const auto& n) { return n.second["uri"].asString() == "file:///c%3A/open/a.py"; });
+    }));
+    CHECK(std::none_of(h.notes.begin(), h.notes.end(),
+                       [](const auto& n) { return n.second["uri"].asString() == "file:///c%3A/open/b.py"; }));
+    h.conn->closeUri("file:///C:/open/a.py");
+}
+
 TEST_CASE("a publish over the per-publish cap is truncated") {
     Harness h(mode("hang"));
     h.server.sendFromServer(publish("file:///a.py", 1, 15000));

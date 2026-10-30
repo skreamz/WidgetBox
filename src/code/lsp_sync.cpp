@@ -2,6 +2,7 @@
 #include "lsp_sync.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -38,6 +39,7 @@ struct DocumentSync::Entry {
     };
 
     std::string uri, languageId;
+    std::optional<std::string> path;  // uriToPath(uri), for publishes naming the uri differently
     std::shared_ptr<TextDocument> doc;
     std::uint64_t docId = 0;
     std::vector<Open> opens;    // on the bound document
@@ -126,6 +128,7 @@ void DocumentSync::open(const std::shared_ptr<const DocumentInfo>& doc, Diagnost
     auto entry = std::make_unique<Entry>();
     Entry& e = *entry;
     e.uri = doc->uri;
+    e.path = uriToPath(e.uri);
     e.opens.push_back({doc, &sink});
     bind(e, doc);
     entries_.emplace(e.uri, std::move(entry));
@@ -377,45 +380,105 @@ bool DocumentSync::prepareRequest(const DocumentInfo& doc) {
     return true;
 }
 
-// A server position of `revision` as a position of that revision's document: the line as given;
-// the column converted on that line's text as it is now (its start found through the log of the
-// changes since), so it is exact for a line that was not edited.
-TextPosition DocumentSync::fromServer(const Entry& e, std::uint64_t revision, const Json& pos) const {
-    const std::size_t line = lspNumber(pos["line"]);
-    const std::size_t character = lspNumber(pos["character"]);
-    TextPosition at{line, 0};
-    for (const Entry::Logged& c : e.log)
-        if (c.revision > revision) at = mapForward(at, c.beforeStart, c.beforeEnd, c.afterEnd);
+namespace {
+std::atomic<std::uint64_t> g_diagnosticUnits{0};
+}
+
+std::uint64_t diagnosticUnitsScanned() { return g_diagnosticUnits.load(std::memory_order_relaxed); }
+
+// Every position of a publish (two per diagnostic object, in order), converted in one sweep per
+// line: the positions are sorted by (line, character) and each line's text is read and walked
+// once, so a publish costs O(the lines' lengths + positions log positions) in either encoding.
+// With `since` (an older revision whose changes the log holds) a position is one of that
+// revision's document: the line as given, the column found on that old line's text as it is now
+// (its start mapped forward through the log), exact for a line that was not edited. Without it,
+// a position of the current document (a line past the last: the end).
+std::vector<TextPosition> DocumentSync::convertPositions(const Entry& e, const Json& diagnostics,
+                                                         std::optional<std::uint64_t> since) const {
+    struct Item {
+        std::size_t line, character, slot;
+    };
+    std::vector<Item> items;
+    for (const Json& d : diagnostics.asArray()) {
+        if (d.type() != Json::Type::Object) continue;
+        for (const char* end : {"start", "end"}) {
+            const Json& pos = d["range"][end];
+            items.push_back({lspNumber(pos["line"]), lspNumber(pos["character"]), items.size()});
+        }
+    }
+    std::sort(items.begin(), items.end(), [](const Item& x, const Item& y) {
+        return x.line != y.line ? x.line < y.line : x.character < y.character;
+    });
     const TextDocument& doc = *e.doc;
-    if (at.line >= doc.lineCount()) return {line, character};  // past the end: the sink clamps it
-    const std::string text = doc.lineText(at.line);
-    std::size_t i = std::min(at.column, text.size());
-    if (utf8_) {
-        std::size_t end = std::min(text.size(), i + character);
-        while (end > i && end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
-        return {line, end - std::min(at.column, end)};
+    std::vector<TextPosition> out(items.size());
+    std::string text;
+    std::size_t i = 0;
+    while (i < items.size()) {
+        const std::size_t line = items[i].line;
+        std::size_t j = i;
+        while (j < items.size() && items[j].line == line) ++j;
+        // Where that line's text starts now, and its current line.
+        TextPosition at{line, 0};
+        if (since) {
+            for (const Entry::Logged& c : e.log)
+                if (c.revision > *since) at = mapForward(at, c.beforeStart, c.beforeEnd, c.afterEnd);
+        }
+        if (at.line >= doc.lineCount()) {
+            // Past the end: the document's end now; for an older revision as given (the sink
+            // clamps it after mapping).
+            for (std::size_t k = i; k < j; ++k)
+                out[items[k].slot] = since ? TextPosition{line, items[k].character} : doc.endPosition();
+            i = j;
+            continue;
+        }
+        doc.lineText(at.line, text);
+        const std::size_t from = std::min(at.column, text.size());
+        std::size_t byte = from, units = 0;
+        for (std::size_t k = i; k < j; ++k) {
+            const std::size_t target = items[k].character;
+            if (utf8_) {
+                // Bytes: the target column, snapped back to its code point's first byte.
+                std::size_t b = target > text.size() - from ? text.size() : from + target;
+                while (b > from && b < text.size() && (static_cast<unsigned char>(text[b]) & 0xC0) == 0x80) --b;
+                g_diagnosticUnits.fetch_add(b > byte ? b - byte : 0, std::memory_order_relaxed);
+                byte = std::max(byte, b);
+                out[items[k].slot] = {line, b - from};
+            } else {
+                // UTF-16 units, walked on from the previous target (a unit inside a surrogate
+                // pair rounds down; past the end: the line's end).
+                std::size_t walked = 0;
+                while (byte < text.size()) {
+                    const auto c = static_cast<unsigned char>(text[byte]);
+                    const std::size_t len = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+                    const std::size_t w = len == 4 ? 2 : 1;
+                    if (units + w > target) break;
+                    units += w;
+                    byte += len;
+                    walked += len;
+                }
+                g_diagnosticUnits.fetch_add(walked, std::memory_order_relaxed);
+                out[items[k].slot] = {line, byte - from};
+            }
+        }
+        g_diagnosticUnits.fetch_add(text.size() + (j - i), std::memory_order_relaxed);
+        if (!since) {
+            for (std::size_t k = i; k < j; ++k) out[items[k].slot] = doc.clamp({at.line, out[items[k].slot].column});
+        }
+        i = j;
     }
-    std::size_t units = 0;
-    while (i < text.size()) {
-        const auto b = static_cast<unsigned char>(text[i]);
-        const std::size_t len = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4;
-        const std::size_t w = len == 4 ? 2 : 1;
-        if (units + w > character) break;
-        units += w;
-        i += len;
-    }
-    return {line, i - std::min(at.column, i)};
+    return out;
 }
 
 void DocumentSync::publishDiagnostics(const Json& params) {
     const std::string uri(params["uri"].asString());
     Entry* found = find(uri);
     if (!found) {
-        // A server may canonicalise the uri ("file:///c%3A/x" for "file:///C:/x").
+        // A server may canonicalise the uri ("file:///c%3A/x" for "file:///C:/x"): compared as
+        // paths, each entry's computed once when it was made.
         const std::optional<std::string> path = uriToPath(uri);
         if (!path) return;
         for (auto& [key, entry] : entries_) {
-            if (uriToPath(key) == path) {
+            if (entry->path == path) {
                 found = entry.get();
                 break;
             }
@@ -445,12 +508,9 @@ void DocumentSync::publishDiagnostics(const Json& params) {
     // forward by the sink. Otherwise (a reset or a missed change between): the current document.
     const bool logged = revision == now || (!e.log.empty() && e.log.front().revision <= revision + 1 &&
                                             e.log.back().revision == now);
-    if (revision == now || !logged) {
-        deliver(e.uri, e.docId, toDiagnostics(*e.doc, diagnostics, utf8_), now);
-        return;
-    }
-    const std::vector<Diagnostic> ds =
-        toDiagnostics(diagnostics, [&](const Json& pos) { return fromServer(e, revision, pos); });
+    const std::optional<std::uint64_t> since = revision == now || !logged ? std::nullopt : std::optional(revision);
+    const std::vector<Diagnostic> ds = toDiagnostics(diagnostics, convertPositions(e, diagnostics, since));
+    if (!since) revision = now;
     deliver(e.uri, e.docId, ds, revision);
 }
 

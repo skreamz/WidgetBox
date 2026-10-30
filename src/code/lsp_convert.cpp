@@ -2,7 +2,6 @@
 #include "lsp_convert.hpp"
 
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,17 +43,25 @@ TextRange fromLspRange(const TextDocument& doc, const Json& range, bool utf8) {
 }
 
 std::vector<Diagnostic> toDiagnostics(const TextDocument& doc, const Json& diagnostics, bool utf8) {
-    return toDiagnostics(diagnostics, [&](const Json& pos) { return fromLspPosition(doc, pos, utf8); });
+    std::vector<TextPosition> positions;
+    for (const Json& d : diagnostics.asArray()) {
+        if (d.type() != Json::Type::Object) continue;
+        positions.push_back(fromLspPosition(doc, d["range"]["start"], utf8));
+        positions.push_back(fromLspPosition(doc, d["range"]["end"], utf8));
+    }
+    return toDiagnostics(diagnostics, positions);
 }
 
-std::vector<Diagnostic> toDiagnostics(const Json& diagnostics, const std::function<TextPosition(const Json&)>& position) {
+std::vector<Diagnostic> toDiagnostics(const Json& diagnostics, const std::vector<TextPosition>& positions) {
     std::vector<Diagnostic> out;
     out.reserve(diagnostics.asArray().size());
+    std::size_t k = 0;
     for (const Json& d : diagnostics.asArray()) {
         if (d.type() != Json::Type::Object) continue;
         Diagnostic x;
-        TextPosition a = position(d["range"]["start"]);
-        TextPosition b = position(d["range"]["end"]);
+        TextPosition a = k < positions.size() ? positions[k] : TextPosition{};
+        TextPosition b = k + 1 < positions.size() ? positions[k + 1] : a;
+        k += 2;
         if (b < a) std::swap(a, b);
         x.range = {a, b};
         const std::int64_t severity = d["severity"].asInt(1);

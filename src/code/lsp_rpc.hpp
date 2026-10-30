@@ -170,7 +170,9 @@ public:
     // The tail of the server's stderr (at most kStderrKeepBytes).
     std::string errorOutput() const;
     RpcStats stats() const;
-    // The open-uri set: past the inbox capacity, publishDiagnostics for these uris still queue.
+    // The open-uri set: past the inbox capacity, publishDiagnostics for these uris still queue,
+    // and so do those whose uri names the same path (uriToPath: percent-decoded, the drive letter
+    // in either case), as DocumentSync matches them.
     void openUri(std::string uri);
     void closeUri(const std::string& uri);
 

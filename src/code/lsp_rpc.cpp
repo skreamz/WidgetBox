@@ -7,12 +7,15 @@
 #include <deque>
 #include <exception>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <set>
 #include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "widgetbox/code/uri.hpp"
 
 namespace wb::code::detail {
 
@@ -167,6 +170,9 @@ struct RpcConnection::Core {
     std::uint64_t nextSeq = 0;
     std::unordered_map<std::string, std::uint64_t> queuedPublish;  // uri -> seq in the inbox
     std::set<std::string> openUris;
+    // The open uris' paths (uriToPath), counted per uri in openUris: a publish whose uri the
+    // server wrote differently ("file:///c%3A/x" for "file:///C:/x") still counts as open.
+    std::map<std::string, int> openPaths;
     bool drainPending = false;
 
     // The post gate: the I/O thread posts only under postMx while it is open; the destructor
@@ -217,6 +223,7 @@ struct RpcConnection::Core {
     // none is pending. May throw (Context::post through a throwing wake hook); the job is queued
     // then (Context::post's contract), so drainPending stays right.
     void deliver(InMsg m);
+    bool openPathOf(const std::string& uri) const;
 };
 
 // The UI thread's side: handlers and callbacks. Owned by the connection and, while one runs, by
@@ -329,6 +336,13 @@ struct RpcConnection::State {
     }
 };
 
+// Under inMx: whether `uri` names an open document's path.
+bool RpcConnection::Core::openPathOf(const std::string& uri) const {
+    if (openPaths.empty()) return false;
+    const std::optional<std::string> path = uriToPath(uri);
+    return path && openPaths.contains(*path);
+}
+
 void RpcConnection::Core::deliver(InMsg m) {
     bool post = false;
     {
@@ -341,7 +355,7 @@ void RpcConnection::Core::deliver(InMsg m) {
                 coalesced.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
-            if (full && !openUris.contains(m.uri)) {
+            if (full && !openUris.contains(m.uri) && !openPathOf(m.uri)) {
                 dropped.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
@@ -1167,14 +1181,18 @@ RpcStats RpcConnection::stats() const {
 
 void RpcConnection::openUri(std::string uri) {
     Core& core = *state_->core;
+    const std::optional<std::string> path = uriToPath(uri);
     std::lock_guard lock(core.inMx);
-    core.openUris.insert(std::move(uri));
+    if (core.openUris.insert(std::move(uri)).second && path) ++core.openPaths[*path];
 }
 
 void RpcConnection::closeUri(const std::string& uri) {
     Core& core = *state_->core;
+    const std::optional<std::string> path = uriToPath(uri);
     std::lock_guard lock(core.inMx);
-    core.openUris.erase(uri);
+    if (core.openUris.erase(uri) == 0 || !path) return;
+    const auto it = core.openPaths.find(*path);
+    if (it != core.openPaths.end() && --it->second <= 0) core.openPaths.erase(it);
 }
 
 }  // namespace wb::code::detail

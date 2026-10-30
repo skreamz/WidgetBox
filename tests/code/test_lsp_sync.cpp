@@ -21,6 +21,7 @@
 #include "fake_lsp_server.hpp"
 #include "fake_transport.hpp"
 #include "lsp_fixture.hpp"
+#include "lsp_sync.hpp"
 #include "test_support.hpp"
 #include "widgetbox/code.hpp"
 #include "widgetbox/context.hpp"
@@ -810,8 +811,9 @@ TEST_CASE("a throwing stateChanged handler still clears the squiggles") {
         } else {
             s.client->shutdown();
         }
+        // Every update may throw the handler's exception (pumpUntil's own would not be caught).
         int thrown = 0;
-        REQUIRE(pumpUntil(s.ctx, [&] {
+        REQUIRE(waitUntil([&] {
             try {
                 s.ctx.update(0);
             } catch (const std::runtime_error&) {
@@ -876,4 +878,42 @@ TEST_CASE("publishes match the uri as a path") {
         const auto ds = s.editor->diagnostics();
         return ds.size() == 1 && ds[0].message == "last";
     }));
+}
+
+TEST_CASE("converting many diagnostics on one long line reads the line once") {
+    // 2 000 groups of "ab", an emoji and a space: 5 UTF-16 units, 7 bytes each.
+    std::string line;
+    for (int i = 0; i < 2000; ++i) line += "ab\xF0\x9F\x98\x80 ";
+    for (const char* encoding : {"utf-16", "utf-8"}) {
+        for (const bool older : {false, true}) {
+            CAPTURE(encoding);
+            CAPTURE(older);
+            // A fake that keeps its mirror but publishes nothing of its own (no publish of a
+            // later version replaces the scripted one).
+            FakeLspServer::Options o = options(encoding);
+            o.mode = "ignore-shutdown";
+            Sync s(line + "\nend\n", o);
+            REQUIRE(s.running());
+            REQUIRE(s.synced());
+            const std::int64_t v = s.lastVersion();
+            // An older version: one edit since, on another line (its columns are found through
+            // the change log, then the sink maps them forward).
+            if (older) s.doc().replace(range(1, 0, 1, 0), "x");
+            Json diagnostics = Json::array();
+            for (int k = 1999; k >= 0; --k) {  // unsorted on purpose
+                const int c = encoding == std::string("utf-16") ? 5 * k : 7 * k;
+                diagnostics.push(diagnostic(lspRange(0, c, 0, c + 2), "d" + std::to_string(k)));
+            }
+            const std::uint64_t scanned = wb::code::detail::diagnosticUnitsScanned();
+            s.server.sendFromServer(publish(kUri, v, std::move(diagnostics)));
+            REQUIRE(pumpUntil(s.ctx, [&] { return s.editor->diagnostics().size() == 2000; }));
+            const std::uint64_t used = wb::code::detail::diagnosticUnitsScanned() - scanned;
+            CHECK(used <= 3 * (line.size() + 4000));
+            const auto ds = s.editor->diagnostics();
+            for (std::size_t k = 0; k < ds.size(); k += 250) {
+                CAPTURE(k);
+                CHECK(ds[k].range == range(0, 7 * k, 0, 7 * k + 2));
+            }
+        }
+    }
 }

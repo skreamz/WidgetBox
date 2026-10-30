@@ -38,6 +38,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -99,7 +100,8 @@ private:
     void queueFull(Entry& e);
     Json rangedChange(Entry& e, const TextChange& c);
     std::size_t startUnits(Entry& e, const TextChange& c, std::size_t removedUnits, bool removedOneLine);
-    TextPosition fromServer(const Entry& e, std::uint64_t revision, const Json& pos) const;
+    std::vector<TextPosition> convertPositions(const Entry& e, const Json& diagnostics,
+                                               std::optional<std::uint64_t> since) const;
     void schedule();
     void flush(Entry& e);
     void flushAll();
@@ -119,5 +121,9 @@ private:
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::uint64_t stale_ = 0, scanned_ = 0;
 };
+
+// Test hook (process-wide, relaxed): the bytes read and walked converting published diagnostic
+// positions (each line's text once, plus one per position).
+std::uint64_t diagnosticUnitsScanned();
 
 }  // namespace wb::code::detail
