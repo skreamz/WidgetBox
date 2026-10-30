@@ -5,6 +5,10 @@ include(WidgetBoxEmbed)
 
 # Later tasks add .cpp files here; CONFIGURE_DEPENDS picks them up.
 file(GLOB WB_CODE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
+# The LSP client (lsp_*.cpp) is desktop only (WIDGETBOX_CODE_LSP; forced OFF on Android and iOS).
+if(NOT WIDGETBOX_CODE_LSP)
+  list(FILTER WB_CODE_SOURCES EXCLUDE REGEX "/lsp_[^/]*$")
+endif()
 
 # The code font: JetBrains Mono Regular 2.304 (SIL OFL 1.1), copied byte-exact with its OFL text
 # from the JetBrains Runtime's lib/fonts. Embedded only when widgetbox::text is built, because
@@ -42,6 +46,14 @@ if(TARGET widgetbox_text)
   target_compile_definitions(widgetbox_code PUBLIC WB_CODE_HAS_FONT=1)
 else()
   target_compile_definitions(widgetbox_code PUBLIC WB_CODE_HAS_FONT=0)
+endif()
+if(WIDGETBOX_CODE_LSP)
+  # One I/O thread per language server.
+  find_package(Threads REQUIRED)
+  target_link_libraries(widgetbox_code PUBLIC Threads::Threads)
+  target_compile_definitions(widgetbox_code PUBLIC WB_CODE_HAS_LSP=1)
+else()
+  target_compile_definitions(widgetbox_code PUBLIC WB_CODE_HAS_LSP=0)
 endif()
 target_compile_options(widgetbox_code PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 wb_set_warnings(widgetbox_code)

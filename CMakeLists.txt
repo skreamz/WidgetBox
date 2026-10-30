@@ -16,6 +16,7 @@ option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
 option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
 option(WIDGETBOX_CODE "Build widgetbox::code (lexers, highlighting and language services for TextEdit)" ON)
+option(WIDGETBOX_CODE_LSP "Build the LSP client in widgetbox::code (desktop only)" ON)
 option(WIDGETBOX_INSTALL "Generate install rules and the WidgetBox CMake package" ${_wb_top})
 option(WIDGETBOX_BUILD_MOBILE_SMOKE "Build the mobile smoke app" ${WIDGETBOX_BUILD_TESTS})
 
@@ -149,6 +150,13 @@ endforeach()
 if(WIDGETBOX_TEXT)
   include(WidgetBoxTextDeps)
   add_subdirectory(src/text)
+endif()
+
+# Language servers are child processes, which Android and iOS do not allow: the code module builds
+# there without its LSP client (JSON stays).
+if(WIDGETBOX_CODE_LSP AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+  message(STATUS "WidgetBox: WIDGETBOX_CODE_LSP forced OFF (no child processes on ${CMAKE_SYSTEM_NAME})")
+  set(WIDGETBOX_CODE_LSP OFF CACHE BOOL "Build the LSP client in widgetbox::code (desktop only)" FORCE)
 endif()
 
 # After text: widgetbox::code links it (for the embedded code font) when it is built. It never

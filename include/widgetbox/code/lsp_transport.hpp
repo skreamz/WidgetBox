@@ -1,0 +1,36 @@
+#pragma once
+// widgetbox::code: the byte stream an LSP client talks over. The stdio adapter over a ChildProcess
+// is one implementation; a named-pipe transport can be another, with no change to the client.
+
+#include <optional>
+#include <span>
+
+#include "widgetbox/process.hpp"
+
+namespace wb::code {
+
+// A duplex byte stream to one language server plus its lifetime. After the client is constructed
+// with it, every call (the destructor included) is made on the client's I/O thread only, one call
+// at a time. Every call is non-blocking, except terminate(), which may wait for the reap.
+//
+// The IoResult contract of process.hpp holds: a result may carry bytes > 0 together with Closed
+// or Error, and the caller consumes the bytes first; on read and write, Error counts as closed.
+class LspTransport {
+public:
+    virtual ~LspTransport() = default;
+    // The server's messages (its standard output).
+    virtual IoResult read(std::span<std::byte> out) = 0;
+    // The server's diagnostic text (its standard error). Closed when there is none.
+    virtual IoResult readError(std::span<std::byte> /*out*/) { return {0, IoStatus::Closed}; }
+    // Our messages to the server (its standard input). May take fewer bytes than offered, or
+    // none (NotReady) when the server is not reading.
+    virtual IoResult write(std::span<const std::byte> in) = 0;
+    // Signals end of input to the server. Idempotent.
+    virtual void closeInput() = 0;
+    // Force-stops the server and reaps it. Idempotent; exitCode() reports a value afterwards.
+    virtual void terminate() = 0;
+    // The server's exit code once it has exited, else nullopt.
+    virtual std::optional<int> exitCode() = 0;
+};
+
+}  // namespace wb::code

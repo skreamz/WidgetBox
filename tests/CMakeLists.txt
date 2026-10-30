@@ -48,21 +48,27 @@ add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 
 if(TARGET widgetbox_code)
   file(GLOB WB_CODE_TEST_SOURCES CONFIGURE_DEPENDS code/*.cpp)
+  # Without the LSP client, its tests and the fake server (fake_lsp_server.cpp) go too.
+  if(NOT WIDGETBOX_CODE_LSP)
+    list(FILTER WB_CODE_TEST_SOURCES EXCLUDE REGEX "/(fake_lsp_|test_lsp_)[^/]*$")
+  endif()
   wb_reject_semicolon_test_names(${WB_CODE_TEST_SOURCES})
 
   add_executable(widgetbox_code_tests ${WB_CODE_TEST_SOURCES})
   target_link_libraries(widgetbox_code_tests PRIVATE widgetbox::code doctest::doctest)
-  # Public headers only: test_support.hpp (FakePlatform, MonoTestFont) and the scratch helpers,
-  # never src/core or src/code.
+  # test_support.hpp (FakePlatform, MonoTestFont) and the scratch helpers; src/code only for the
+  # white-box LSP tests (lsp_rpc.hpp), never src/core.
   target_include_directories(widgetbox_code_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
-    "${CMAKE_CURRENT_SOURCE_DIR}/core")
+    "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/code")
   wb_set_warnings(widgetbox_code_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_code_tests PRIVATE "-Wno-#warnings")
   endif()
-  doctest_discover_tests(widgetbox_code_tests TEST_PREFIX "code: ")
+  # The LSP cases run threads: a deadlock fails at the TIMEOUT instead of hanging the run.
+  doctest_discover_tests(widgetbox_code_tests TEST_PREFIX "code: " PROPERTIES TIMEOUT 120)
   add_test(NAME widgetbox_code_all COMMAND widgetbox_code_tests)
+  set_tests_properties(widgetbox_code_all PROPERTIES TIMEOUT 600)
 endif()
 
 if(TARGET widgetbox_text)
