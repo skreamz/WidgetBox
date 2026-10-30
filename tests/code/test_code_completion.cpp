@@ -568,8 +568,10 @@ TEST_CASE("the list closes on Escape, blur, caret moves and setText, and setText
         const auto staleBefore = ed.stats().staleReplies;
         f.te.setText("int x;\n");
         CHECK_FALSE(ed.completionOpen());
-        CHECK(cancelled == 1);
         CHECK(slow->completionReplies.back().stale());
+        CHECK(cancelled == 0);  // its on-stale callback runs after the call
+        f.ctx.update(0);
+        CHECK(cancelled == 1);
         CHECK(ed.stats().staleReplies == staleBefore + 1);
         f.ctx.update(0);
         CHECK_FALSE(ed.completionOpen());
@@ -579,6 +581,7 @@ TEST_CASE("the list closes on Escape, blur, caret moves and setText, and setText
         int first = 0;
         svc->completionReplies.back().onStale([&first] { ++first; });
         f.te.setText("int x;\n");
+        f.ctx.update(0);
         CHECK(first == 1);
         svc->completionReplies.back()(result({"result"}));
         CHECK_FALSE(ed.completionOpen());

@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -207,8 +209,12 @@ bool CodeEditor::Impl::current() const {
     return r == knownRevision || (r > knownRevision && r <= announcedRevision);  // changes in flight
 }
 
+// An owed reopen (a reset or a replacement seen inside the document's signals) runs first, so no
+// request reaches a service before it was closed and opened again on the new DocumentInfo.
 void CodeEditor::Impl::sync() {
-    if (te && !current()) reopen();
+    const auto a = alive;
+    while (*a && te && reopenOwed) finishReopen();
+    if (*a && te && !current()) reopen();
 }
 
 void CodeEditor::Impl::followDocument() {
@@ -226,49 +232,84 @@ void CodeEditor::Impl::followDocument() {
     changeLog.clear();
 }
 
-// The document was replaced, reset or changed unseen: every service is closed (its replies
-// stale), the diagnostics dropped, and the services opened again on a new DocumentInfo. Every
-// service is told even when one (or a diagnosticsChanged handler) throws; the first exception is
-// rethrown at the end, with the editor on the new document.
+// The document was replaced, reset or changed unseen (from a call or a handler outside the
+// document's signals): both halves at once. The first exception (a service's close or open, an
+// on-stale callback, a diagnosticsChanged handler) is rethrown at the end, with the editor on the
+// new document.
 void CodeEditor::Impl::reopen() {
+    beginReopen();
+    finishReopen();
+}
+
+// The half of a reopen that runs no host code, safe inside TextDocument::reset and changed: the
+// editor follows the new document on a new DocumentInfo (each service keeps the one it was
+// opened with, for its close), the diagnostics are dropped (diagnosticsChanged owed when there
+// were some), the sessions and cards end, every pending reply goes stale (its on-stale callback
+// queued), and every sink is closed (a publish for the old document is dropped). The rest is owed
+// (finishReopen).
+void CodeEditor::Impl::beginReopen() {
     followDocument();
-    const std::uint64_t mine = ++epoch;
-    const auto a = alive;
-    std::exception_ptr error;
-    const bool had = clearDiagnostics();
-    endCompletion();  // its replies go stale with the others (flushed by closeAll)
+    ++epoch;
+    if (clearDiagnostics()) diagOwed = true;
+    endCompletion();
     endSnippet();
     endCards();
-    // The new DocumentInfo first: a request from host code below never pairs the old one with
-    // the new document's revision.
-    const std::shared_ptr<const DocumentInfo> next = makeInfo();
-    info = next;
+    for (const auto& e : services) {
+        staleAll(*e);
+        e->pending.reset();
+        if (e->sink) e->sink->closed = true;
+    }
+    info = makeInfo();
+    reopenOwed = true;
+    foldsFull = true;
+}
+
+// The host-visible half: every service is closed (with the DocumentInfo it was opened on; the
+// queued on-stale callbacks first), diagnosticsChanged when owed, every service opened again on
+// the new DocumentInfo, the folds recomputed. Every service is told even when one throws; the
+// first exception is rethrown at the end. A nested reopen (host code here resetting the document)
+// takes over: this one stops, and the owed one runs next.
+void CodeEditor::Impl::finishReopen() {
+    reopenOwed = false;
+    const std::uint64_t mine = epoch;
+    const auto a = alive;
+    std::exception_ptr error;
     closeAll(error);
-    if (*a && te && epoch == mine && had) {
+    if (*a && te && epoch == mine && std::exchange(diagOwed, false)) {
         try {
             emitDiagnosticsChanged();
         } catch (...) {
             if (!error) error = std::current_exception();
         }
     }
-    if (*a && te && epoch == mine) openAll(error);  // else gone, or a nested reopen took over
+    if (*a && te && epoch == mine) openAll(error);
     if (*a && te && epoch == mine && opts.indentFolding) refreshFolds();
+    if (*a && te && epoch == mine) flushStale(error);
     if (error) std::rethrow_exception(error);
+}
+
+// Inside the document's reset or changed: the host-visible half runs after the edit call, from a
+// job posted to the Context (or at the next call or handler, sync), so a throw from it hides the
+// change from no later listener and an on-stale callback may edit.
+void CodeEditor::Impl::owedReopen() {
+    beginReopen();
+    postFlush();
 }
 
 void CodeEditor::Impl::onChanged(const TextChange& c) {
     if (!te) return;
     Guard g(te);
-    if (te->document().id() != docId) return reopen();  // a change to a document no longer shown
+    if (te->document().id() != docId) return owedReopen();  // a change to a document no longer shown
     if (c.revision <= knownRevision) return;  // a reopen while it was in flight took it in already
     // A change missed (an earlier handler threw), or every span dropped meanwhile (A-B-A).
-    if (c.revision != knownRevision + 1 || te->spanGeneration() != spanGen) return reopen();
+    if (c.revision != knownRevision + 1 || te->spanGeneration() != spanGen) return owedReopen();
     knownRevision = c.revision;
     cardsDocumentChanged();
     mapDiagnostics(c);
     noteMarkerLines(c);
     if (comp.active) mapCompletionStart(c);
     if (snip.active) snippetChange(c);
+    if (opts.indentFolding) noteFoldLines(c);
     changeLog.push_back({c.before, c.after});
     if (changeLog.size() > DiagnosticSink::kMaxRevisionLag) changeLog.pop_front();
     if (c.remaining != 0) return;
@@ -290,14 +331,15 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     if (!staleQueue.empty() || diagOwed) postFlush();
 }
 
-// setText. TextEdit's own reset handler, which drops the decorations and markers and changes
+// setText: the services' close and open, the on-stale callbacks and diagnosticsChanged are owed
+// (owedReopen). TextEdit's own reset handler, which drops the decorations and markers and changes
 // spanGeneration(), normally runs first (it connected first); when it runs after this one (a
 // document shown again by setDocument before this editor saw the swap), the next sync opens
 // everything once more, which is harmless.
 void CodeEditor::Impl::onReset() {
     if (!te) return;
     Guard g(te);
-    reopen();
+    owedReopen();
 }
 
 void CodeEditor::Impl::onVisible() {
@@ -401,6 +443,7 @@ void CodeEditor::Impl::postFlush() {
         flushPosted = false;
         if (!te) return;
         Guard g(te);
+        if (reopenOwed) return finishReopen();  // it says diagnosticsChanged and flushes the queue too
         if (std::exchange(diagOwed, false) && !emitDiagnosticsChanged()) return;
         flushOrThrow();
     });
@@ -465,10 +508,128 @@ void CodeEditor::Impl::installFont() {
     }
 }
 
+namespace {
+
+// indentFoldRegions over lines [from, to) only, `from` being 0 or a non-blank line without
+// indentation and `to` the line count or such a line (so no region crosses either edge), with
+// the same window per line; counts the lines read in `scanned`.
+struct FoldScan {
+    const TextDocument& doc;
+    std::size_t tab;
+    std::uint64_t& scanned;
+    std::string buf;
+
+    std::optional<std::size_t> indentOf(std::size_t line) {
+        ++scanned;
+        const std::size_t len = doc.lineLength(line);
+        std::size_t col = 0;
+        for (std::size_t at = 0; at < len;) {
+            const std::size_t end = std::min(len, at + 64);
+            buf = doc.text({{line, at}, {line, end}});
+            for (const char ch : buf) {
+                if (ch == ' ') ++col;
+                else if (ch == '\t') col += tab;
+                else return col;
+            }
+            if (buf.empty()) break;
+            at += buf.size();
+        }
+        return std::nullopt;
+    }
+
+    void regions(std::size_t from, std::size_t to, std::vector<FoldRegion>& out) {
+        struct Open {
+            std::size_t line, indent;
+        };
+        std::vector<Open> open;
+        std::vector<FoldRegion> found;  // in closing order
+        std::size_t lastNonBlank = 0;
+        auto close = [&](std::size_t indent) {
+            while (!open.empty() && open.back().indent >= indent) {
+                if (lastNonBlank > open.back().line) found.push_back({open.back().line, lastNonBlank});
+                open.pop_back();
+            }
+        };
+        for (std::size_t line = from; line < to; ++line) {
+            const std::optional<std::size_t> indent = indentOf(line);
+            if (!indent) continue;
+            close(*indent);
+            open.push_back({line, *indent});
+            lastNonBlank = line;
+        }
+        close(0);
+        std::sort(found.begin(), found.end(),
+                  [](const FoldRegion& a, const FoldRegion& b) { return a.startLine < b.startLine; });
+        out.insert(out.end(), found.begin(), found.end());
+    }
+};
+
+}  // namespace
+
+// The whole document at attach, after a reset or a replacement, and when the tab width changed;
+// else the top-level blocks the changes since the last refresh touched: from the last line
+// without indentation before them (whose region, and every earlier one, ends before it) to the
+// first one after them (where every region the blocks hold has ended), the other regions as
+// TextEdit mapped them.
 void CodeEditor::Impl::refreshFolds() {
     foldsDirty = false;
     cancelFoldTimer();
-    te->setFoldRegions(indentFoldRegions(te->document(), te->tabWidth()));
+    const TextDocument& doc = te->document();
+    const std::size_t lines = doc.lineCount();
+    const int tabWidth = te->tabWidth();
+    FoldScan scan{doc, static_cast<std::size_t>(std::max(1, tabWidth)), stats.foldLinesScanned, {}};
+    const bool full = foldsFull || tabWidth != foldTab;
+    const bool touched = foldFirst <= foldLast;
+    const std::size_t first = std::min(foldFirst, lines - 1), last = std::min(foldLast, lines - 1);
+    foldsFull = false;
+    foldTab = tabWidth;
+    foldFirst = 1;
+    foldLast = 0;
+    std::vector<FoldRegion> out;
+    if (full) {
+        scan.regions(0, lines, out);
+        te->setFoldRegions(std::move(out));
+        return;
+    }
+    if (!touched) return;
+    std::size_t from = 0;
+    for (std::size_t line = first; line-- > 0;)
+        if (scan.indentOf(line) == std::optional<std::size_t>(0)) {
+            from = line;
+            break;
+        }
+    std::size_t to = lines;
+    for (std::size_t line = last + 1; line < lines; ++line)
+        if (scan.indentOf(line) == std::optional<std::size_t>(0)) {
+            to = line;
+            break;
+        }
+    const std::span<const FoldRegion> now = te->foldRegions();
+    for (const FoldRegion& r : now)
+        if (r.startLine < from && r.endLine < from) out.push_back(r);
+    scan.regions(from, to, out);
+    for (const FoldRegion& r : now)
+        if (r.startLine >= to) out.push_back(r);
+    if (std::equal(out.begin(), out.end(), now.begin(), now.end())) return;
+    te->setFoldRegions(std::move(out));
+}
+
+void CodeEditor::Impl::noteFoldLines(const TextChange& c) {
+    const std::size_t start = c.before.start.line, beforeEnd = c.before.end.line, afterEnd = c.after.end.line;
+    if (foldFirst > foldLast) {
+        foldFirst = start;
+        foldLast = afterEnd;
+        return;
+    }
+    // The lines noted so far, moved by the change (a line inside the replaced range goes to its
+    // edge in the new text).
+    auto map = [&](std::size_t line, bool end) {
+        if (line < start) return line;
+        if (line > beforeEnd) return line - beforeEnd + afterEnd;
+        return end ? afterEnd : start;
+    };
+    foldFirst = std::min(map(foldFirst, false), start);
+    foldLast = std::max(map(foldLast, true), afterEnd);
 }
 
 void CodeEditor::Impl::scheduleFolds() {

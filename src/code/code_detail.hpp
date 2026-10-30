@@ -283,6 +283,7 @@ struct CodeEditor::Impl {
         Context* timerCtx = nullptr;
         TimerId timer = TimerId::Invalid;
         bool wantOpen = false;
+        bool left = false;  // the pointer left the range after the hover ended: closing
         TextSelection diagSel{};
         std::uint64_t diagRevision = 0;
     };
@@ -376,6 +377,11 @@ struct CodeEditor::Impl {
     Context* timerCtx = nullptr;
     TimerId foldTimer = TimerId::Invalid;
     bool foldsDirty = false;
+    bool foldsFull = true;  // the next refreshFolds scans the whole document
+    // The lines (first, last, in the current document) the changes since the last fold refresh
+    // touched (none: first > last), and the tab width the regions were computed with.
+    std::size_t foldFirst = 1, foldLast = 0;
+    int foldTab = 0;
     Stats stats;
     // The services' on-stale callbacks of replies gone stale, called (flushStale) once the
     // editor's state is consistent.
@@ -390,10 +396,12 @@ struct CodeEditor::Impl {
     std::uint64_t typedSerial = 0;
     // Work a document change owes, run after the edit call returns (a posted job): the on-stale
     // callbacks it queued and diagnosticsChanged for the publishes applied at its end.
-    bool flushPosted = false, diagOwed = false;
+    // reopenOwed: a reset or a replacement seen inside the document's signals owes finishReopen
+    // (run by the posted job or the next sync).
+    bool flushPosted = false, diagOwed = false, reopenOwed = false;
     DecorationLayerId snippetLayer = 0;
     ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn, blurConn,
-        restedConn, hoverEndedConn, menuConn, scrollConn;
+        restedConn, hoverEndedConn, pointerConn, menuConn, scrollConn;
 
     Impl(CodeEditor& s, TextEdit& edit, CodeOptions o) : self(s), te(&edit), opts(std::move(o)) {}
 
@@ -413,7 +421,12 @@ struct CodeEditor::Impl {
     // changed unseen.
     void sync();
     void followDocument();
+    // reopen = beginReopen (no host code) + finishReopen (the services' close and open, the
+    // on-stale callbacks, diagnosticsChanged); owedReopen = beginReopen + the rest posted.
     void reopen();
+    void beginReopen();
+    void finishReopen();
+    void owedReopen();
     void onChanged(const TextChange& c);
     void onReset();
     void onVisible();
@@ -433,6 +446,8 @@ struct CodeEditor::Impl {
     void removePlugins();
     void installFont();
     void refreshFolds();
+    // Widens the lines the next fold refresh recomputes by a change (mapping them through it).
+    void noteFoldLines(const TextChange& c);
     void scheduleFolds();
     void cancelFoldTimer();
     Request request(TextPosition at) const;
@@ -590,6 +605,7 @@ struct CodeEditor::Impl {
 
     void onHoverRested(TextPosition at);
     void onHoverEnded();
+    void onPointerMoved(std::optional<TextPosition> at);
     void onHoverAnswer(const Service& s, std::uint64_t serial, std::optional<HoverInfo>&& info);
     // Whether `p` is in the shown card's range: the first answer's range, else the identifier at
     // the hovered position.

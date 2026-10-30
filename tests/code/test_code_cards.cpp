@@ -273,12 +273,11 @@ TEST_CASE("the card stays open while the pointer is over it and closes after kHo
         CHECK_FALSE(ed.hoverOpen());
     }
     SUBCASE("the pointer moves on over the text") {
-        // No pointer positions come from the TextEdit: the card waits for a rest that could keep
-        // it, then closes.
+        // Off the card's range (TextEdit::pointerMoved): it closes kHoverCloseSeconds later.
         f.move({590, 390});
-        f.ctx.update(wb::TextEdit::kHoverSeconds);
+        f.ctx.update(CodeEditor::kHoverCloseSeconds / 2);
         CHECK(ed.hoverOpen());
-        f.ctx.update(CodeEditor::kHoverCloseSeconds + 0.05);
+        f.ctx.update(CodeEditor::kHoverCloseSeconds / 2 + 0.05);
         CHECK_FALSE(ed.hoverOpen());
         CHECK_FALSE(card->isOpen());
     }
@@ -775,6 +774,8 @@ TEST_CASE("a document replacement closes the cards and stales their replies") {
     f.te.setText("int g();\n");
     CHECK_FALSE(ed.hoverOpen());
     CHECK_FALSE(ed.signatureOpen());
+    CHECK(cancelled == 0);  // the on-stale callbacks run after the call
+    f.ctx.update(0);
     CHECK(cancelled == 2);
 }
 
@@ -1200,4 +1201,76 @@ TEST_CASE("typed text is forgotten when its event ends") {
     f.te.runAsInputEvent([&] { f.te.insertText("f"); });
     CHECK(f.te.document().lineText(2) == "    f");
     CHECK(svc->signatures.empty());
+}
+
+TEST_CASE("the hover card closes soon after the pointer leaves its range") {
+    CodeFixture f("int value = 1;\nint other = value;\nint third = other;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({2, 0});
+    rest(f, {0, 4});
+    REQUIRE(svc->hovers.size() == 1);
+    HoverInfo h = hoverText("int value");
+    h.range = TextRange{{0, 4}, {0, 9}};
+    svc->hoverReplies[0](h);
+    REQUIRE(ed.hoverOpen());
+    SUBCASE("moving out of the range over the text") {
+        f.move(f.at({0, 12}));  // the same line, past the range
+        f.ctx.update(0.05);
+        f.move(f.at({0, 13}));  // moving on does not put the close off
+        f.ctx.update(CodeEditor::kHoverCloseSeconds - 0.05 + 0.02);
+        CHECK_FALSE(ed.hoverOpen());
+        CHECK(svc->hovers.size() == 1);
+    }
+    SUBCASE("moving within the range keeps it until a rest") {
+        f.move(f.at({0, 6}));
+        f.ctx.update(0.2);
+        f.move(f.at({0, 7}));
+        f.ctx.update(0.2);
+        f.move(f.at({0, 8}));
+        f.ctx.update(CodeEditor::kHoverCloseSeconds + 0.1);
+        CHECK(ed.hoverOpen());
+        f.ctx.update(0.15);  // the rest comes, inside the range
+        CHECK(ed.hoverOpen());
+        f.ctx.update(1);
+        CHECK(ed.hoverOpen());
+        CHECK(svc->hovers.size() == 1);
+    }
+    SUBCASE("moving out and onto the card in time keeps it") {
+        f.move(f.at({0, 12}));
+        f.ctx.update(0.05);
+        wb::Popup* card = popupTagged(f.win, "code-hover");
+        REQUIRE(card);
+        f.move(card->bounds().center());
+        f.ctx.update(1);
+        CHECK(ed.hoverOpen());
+    }
+}
+
+TEST_CASE("a definition in this document given in UTF-16 columns is converted to bytes") {
+    CodeFixture f("int caf\xC3\xA9 = 1; int z = 0;\nint w = z;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    std::vector<Location> found;
+    ed.onDefinitionsFound([&found](const std::vector<Location>& ls) { found = ls; });
+    std::vector<Location> requested;
+    ed.onDefinitionRequested([&requested](const Location& l) { requested.push_back(l); });
+    f.caret({1, 8});
+    REQUIRE(ed.goToDefinition());
+    CHECK(Location{}.columns == wb::code::ColumnUnits::Utf8Bytes);  // the default
+    // 'z' is UTF-16 column 18, byte column 19 (the e-acute is two bytes).
+    const TextRange other{{3, 2}, {3, 4}};
+    svc->definitionReplies[0](std::vector<Location>{{"file:///b.cpp", other, wb::code::ColumnUnits::Utf16},
+                                                    {kUri, {{0, 18}, {0, 19}}, wb::code::ColumnUnits::Utf16}});
+    CHECK(f.te.selections() == std::vector<TextSelection>{{{0, 19}, {0, 20}}});
+    REQUIRE(found.size() == 2);
+    CHECK(found[0].uri == kUri);
+    CHECK(found[0].range == TextRange{{0, 19}, {0, 20}});
+    CHECK(found[0].columns == wb::code::ColumnUnits::Utf8Bytes);
+    // Another document's location reaches the host as the service gave it.
+    CHECK(found[1].range == other);
+    CHECK(found[1].columns == wb::code::ColumnUnits::Utf16);
+    CHECK(requested.empty());
 }

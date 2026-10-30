@@ -115,6 +115,7 @@ void CodeEditor::Impl::connectCards() {
     TextEdit& t = *te;
     restedConn = t.hoverRested.connect([this](TextPosition at, Rect) { onHoverRested(at); });
     hoverEndedConn = t.hoverEnded.connect([this] { onHoverEnded(); });
+    pointerConn = t.pointerMoved.connect([this](std::optional<TextPosition> at) { onPointerMoved(at); });
     scrollConn = t.scrolled.connect([this](Vec2) {
         // A scroll moves the text from under the pointer: the hover card closes at once.
         if (!te || hov.mode != CardMode::Hover) return;
@@ -138,6 +139,7 @@ void CodeEditor::Impl::connectCards() {
 void CodeEditor::Impl::disconnectCards() {
     restedConn.disconnect();
     hoverEndedConn.disconnect();
+    pointerConn.disconnect();
     scrollConn.disconnect();
     menuConn.disconnect();
 }
@@ -411,6 +413,7 @@ void CodeEditor::Impl::onHoverRested(TextPosition at) {
     }
     closeHoverCard();  // a previous round's replies stale
     hov.mode = CardMode::Hover;
+    hov.left = false;
     hov.resting = true;
     hov.at = at;
     hov.word = identifierAround(at);
@@ -431,11 +434,12 @@ void CodeEditor::Impl::onHoverRested(TextPosition at) {
         still, [this] { closeHoverCard(); });
 }
 
-// The hover ended (TextEdit reports no pointer positions). With the card shown and the pointer
-// still over the text, the round goes on: a rest inside the card's range keeps it, a rest
-// elsewhere replaces it, and without a rest it closes once a rest would have come. Otherwise the
-// pending replies go stale and the card closes kHoverCloseSeconds later unless the pointer is
-// over it (then kHoverCloseSeconds after it leaves).
+// The hover ended. With the card shown and the pointer still over the text, the round goes on:
+// the pointer's moves (onPointerMoved) decide, a rest inside the card's range keeps it, a rest
+// elsewhere replaces it, and without a rest or a move (the view moved under a still pointer) it
+// closes once a rest would have come. Otherwise the pending replies go stale and the card closes
+// kHoverCloseSeconds later unless the pointer is over it (then kHoverCloseSeconds after it
+// leaves).
 void CodeEditor::Impl::onHoverEnded() {
     if (!te || hov.mode != CardMode::Hover) return;  // nextDiagnostic's card is not the hover's
     Guard g(te);
@@ -449,6 +453,25 @@ void CodeEditor::Impl::onHoverEnded() {
     for (const auto& e : services) stale(e->hover);
     if (!self.hoverOpen()) closeHoverCard();
     else if (!overCard) scheduleHoverClose(kHoverCloseSeconds);
+    flushOrThrow();
+}
+
+// The pointer moved to another cluster (TextEdit::pointerMoved, after hoverEnded) while the card
+// of an ended hover is shown: inside the card's range the card waits for a rest (closing
+// kHoverSeconds + kHoverCloseSeconds after the last such move without one); off it (or off the
+// text) the round ends, its pending replies stale, and the card closes kHoverCloseSeconds later
+// unless the pointer reaches the card first. Runs no host code but the on-stale callbacks.
+void CodeEditor::Impl::onPointerMoved(std::optional<TextPosition> at) {
+    if (!te || hov.mode != CardMode::Hover || hov.resting || hov.left || !self.hoverOpen()) return;
+    Guard g(te);
+    if (at && inHoverRange(*at)) {
+        scheduleHoverClose(TextEdit::kHoverSeconds + kHoverCloseSeconds);
+        return;
+    }
+    hov.left = true;
+    ++hov.serial;
+    for (const auto& e : services) stale(e->hover);
+    if (!(hov.card && hov.card->pointerOver())) scheduleHoverClose(kHoverCloseSeconds);
     flushOrThrow();
 }
 
@@ -566,6 +589,7 @@ void CodeEditor::Impl::closeHoverCard() {
     hov.mode = CardMode::Off;
     hov.resting = false;
     hov.wantOpen = false;
+    hov.left = false;
     hov.reposition = true;
     hov.word.reset();
     ++hov.serial;
@@ -843,6 +867,14 @@ void CodeEditor::Impl::goTo(std::vector<Location> locations) {
     const auto a = alive;
     const std::string uri = info ? info->uri : std::string();
     std::stable_partition(locations.begin(), locations.end(), [&uri](const Location& l) { return l.uri == uri; });
+    // This document's UTF-16 ranges in bytes (the others are the host's to convert).
+    const TextDocument& doc = te->document();
+    for (Location& l : locations)
+        if (l.uri == uri && l.columns == ColumnUnits::Utf16) {
+            l.range = {doc.fromUtf16(l.range.start.line, l.range.start.column),
+                       doc.fromUtf16(l.range.end.line, l.range.end.column)};
+            l.columns = ColumnUnits::Utf8Bytes;
+        }
     self.definitionsFound.emit(locations);
     if (!*a || !te) return;
     const Location& first = locations.front();

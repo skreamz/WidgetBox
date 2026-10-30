@@ -145,8 +145,14 @@ endif()
 
 install(TARGETS ${_wb_install_targets} EXPORT WidgetBoxTargets
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+# The code module's headers go only with its library (-DWIDGETBOX_CODE=OFF, or code skipped
+# above), so a consumer never includes <widgetbox/code.hpp> only to fail at link time.
+set(_wb_header_excludes "")
+if(NOT "code" IN_LIST WB_INSTALLED_COMPONENTS)
+  set(_wb_header_excludes PATTERN "code" EXCLUDE PATTERN "code.hpp" EXCLUDE)
+endif()
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/widgetbox"
-  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" ${_wb_header_excludes})
 install(EXPORT WidgetBoxTargets NAMESPACE widgetbox:: DESTINATION "${_wb_cmake_dir}")
 
 configure_package_config_file("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxConfig.cmake.in"

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "code_fixture.hpp"
+#include "highlight_fixture.hpp"
 #include "widgetbox/code.hpp"
 
 // The language-service interface (Reply, DocumentInfo, open/close) and CodeEditor's core: options,
@@ -155,6 +156,9 @@ TEST_CASE("services open and close with the document") {
         CHECK(ed.triggerCompletion());
         const auto first = svc->doc;
         f.te.setText("int y;\n");
+        CHECK(svc->closes == 0);  // after the call
+        CHECK(svc->completionReplies[0].stale());
+        f.ctx.update(0);
         CHECK(svc->closes == 1);
         CHECK(svc->opens == 2);
         CHECK(svc->doc != first);
@@ -518,6 +522,7 @@ TEST_CASE("a reply's on-stale callback runs once when it goes stale") {
         CHECK(ed->removeService(*logged));
         CHECK(removed == 1);
         f.te.setText("int x;\n");
+        f.ctx.update(0);
         CHECK(replaced == 1);
         f.caret({0, 4});
         CHECK(ed->triggerCompletion());
@@ -610,7 +615,8 @@ TEST_CASE("a service throwing from close or open while the document is replaced 
     }
     SUBCASE("close throws during setText") {
         t->throwClose = true;
-        CHECK_THROWS_AS(f.te.setText("int c;\n"), std::runtime_error);
+        CHECK_NOTHROW(f.te.setText("int c;\n"));  // the services are told after the call
+        CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
         CHECK(other->opens == 2);
         CHECK(t->opens == 2);
         CHECK(ed.triggerCompletion());
@@ -663,4 +669,149 @@ TEST_CASE("a TextEdit destroyed under its editor releases the guard") {
     auto& fresh = f.win.root().add<wb::TextEdit>();  // may reuse the address
     CHECK_NOTHROW(CodeEditor{fresh});
     ed.reset();
+}
+
+// ---- the final review: host code after a reset or a replacement, never inside it ----------------
+
+namespace {
+
+struct ThrowingOpenClose : HostService {
+    bool throwOpen = false, throwClose = false;
+    void open(const std::shared_ptr<const wb::code::DocumentInfo>& d, wb::code::DiagnosticSink& s) override {
+        HostService::open(d, s);
+        if (std::exchange(throwOpen, false)) throw std::runtime_error("open");
+    }
+    void close(const wb::code::DocumentInfo& d) override {
+        HostService::close(d);
+        if (std::exchange(throwClose, false)) throw std::runtime_error("close");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a service throwing from open during setText leaves a second view consistent") {
+    CodeFixture f("int x;\nint y;\n");
+    CodeEditor c0(f.te, cpp());
+    auto s0 = std::make_shared<ThrowingOpenClose>();
+    c0.addService(s0);
+    // A second view on the same document, opened after the first one's editor: its handlers come
+    // later in the document's signals.
+    wb::TextEdit& t1 = f.win.root().add<wb::TextEdit>();
+    t1.setDocument(f.te.sharedDocument());
+    CodeEditor c1(t1, cpp());
+    auto s1 = std::make_shared<HostService>();
+    c1.addService(s1);
+    f.ctx.update(0);
+    s1->publish({diag(1, 0, 3, "e")});
+    REQUIRE(c1.diagnostics().size() == 1);
+    const auto layer1 = t1.decorationLayer("diagnostics", 10);
+    REQUIRE(t1.decorations(layer1).size() == 1);
+    REQUIRE(t1.gutterMarker("diagnostics", 1));
+    const auto gen1 = t1.spanGeneration();
+    int later = 0;
+    wb::ScopedConnection laterConn = f.te.document().reset.connect([&later] { ++later; });
+    s0->throwOpen = true;
+    CHECK_NOTHROW(f.te.setText("// a comment\n"));
+    // Every later reset listener ran: the second view's TextEdit, Highlighter and editor.
+    CHECK(later == 1);
+    CHECK(t1.spanGeneration() != gen1);
+    CHECK(t1.decorations(layer1).empty());
+    CHECK(t1.gutterMarker("diagnostics", 1) == nullptr);
+    CHECK(c1.diagnostics().empty());
+    // The services' close and open run after the call: the throw surfaces from the update.
+    CHECK(s0->closes == 0);
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    f.ctx.update(0);
+    CHECK(s0->closes == 1);
+    CHECK(s0->opens == 2);
+    CHECK(s1->closes == 1);
+    CHECK(s1->opens == 2);
+    CHECK(s1->doc == c1.documentInfo());
+    REQUIRE(c1.highlighter());  // it started over on the new text
+    CHECK(wb::code::test::spansRight(t1, *c1.highlighter(), 0, 2));
+}
+
+TEST_CASE("an on-stale callback made stale by setText may edit") {
+    CodeFixture f("int x;\n");
+    CodeEditor ed(f.te, cpp());
+    auto svc = std::make_shared<HostService>();
+    ed.addService(svc);
+    f.caret({0, 4});
+    REQUIRE(ed.triggerCompletion());
+    int ran = 0;
+    svc->completionReplies[0].onStale([&] {
+        ++ran;
+        f.te.document().replace({{0, 0}, {0, 0}}, "// ");
+    });
+    CHECK_NOTHROW(f.te.setText("int y;\n"));
+    CHECK(ran == 0);  // after the call
+    CHECK_NOTHROW(f.ctx.update(0));
+    CHECK(ran == 1);
+    CHECK(f.te.document().lineText(0) == "// int y;");
+    CHECK(svc->opens == 2);
+    CHECK(svc->doc == ed.documentInfo());
+}
+
+TEST_CASE("a throwing on-stale callback or diagnosticsChanged during setText hides the reset from no listener") {
+    CodeFixture f("int x;\n");
+    CodeEditor ed(f.te, cpp());
+    auto svc = std::make_shared<HostService>();
+    ed.addService(svc);
+    svc->publish({diag(0, 0, 3, "e")});
+    int later = 0;
+    wb::ScopedConnection laterConn = f.te.document().reset.connect([&later] { ++later; });
+    SUBCASE("on-stale") {
+        f.caret({0, 4});
+        REQUIRE(ed.triggerCompletion());
+        svc->completionReplies[0].onStale([] { throw std::runtime_error("cancel failed"); });
+    }
+    SUBCASE("diagnosticsChanged") {
+        ed.onDiagnosticsChanged([] { throw std::runtime_error("handler"); });
+    }
+    CHECK_NOTHROW(f.te.setText("int y;\n"));
+    CHECK(later == 1);
+    CHECK(ed.diagnostics().empty());
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    // Every service was told even so.
+    CHECK(svc->closes == 1);
+    CHECK(svc->opens == 2);
+    CHECK_NOTHROW(f.ctx.update(0));
+}
+
+TEST_CASE("a replacement noticed in a change runs the services after the edit call") {
+    CodeFixture f("int x;\n");
+    CodeEditor ed(f.te, cpp());
+    auto svc = std::make_shared<ThrowingOpenClose>();
+    ed.addService(svc);
+    const auto old = f.te.sharedDocument();
+    auto other = std::make_shared<wb::TextDocument>("int z;\n");
+    f.te.setDocument(other);  // emits nothing: seen at the old document's next change
+    int later = 0;
+    wb::ScopedConnection laterConn = old->changed.connect([&later](const wb::TextChange&) { ++later; });
+    svc->throwClose = true;
+    CHECK_NOTHROW(old->replace({{0, 0}, {0, 0}}, "x"));
+    CHECK(later == 1);
+    CHECK(ed.documentInfo()->document == other);
+    CHECK(svc->closes == 0);
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(svc->closes == 1);
+    CHECK(svc->opens == 2);
+    CHECK(svc->doc->document == other);
+}
+
+TEST_CASE("a command after setText runs the owed reopen first") {
+    CodeFixture f("int x;\n");
+    CodeEditor ed(f.te, cpp());
+    auto svc = std::make_shared<HostService>();
+    ed.addService(svc);
+    f.caret({0, 4});
+    f.te.setText("int y;\n");
+    f.te.setSelection({{0, 4}, {0, 4}});  // no update in between
+    REQUIRE(ed.triggerCompletion());
+    CHECK(svc->closes == 1);
+    CHECK(svc->opens == 2);
+    CHECK(svc->completions.back().doc == ed.documentInfo());
+    CHECK(svc->completions.back().revision == f.te.document().revision());
+    f.ctx.update(0);  // the posted job finds nothing owed
+    CHECK(svc->opens == 2);
 }

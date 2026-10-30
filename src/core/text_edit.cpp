@@ -1647,6 +1647,8 @@ bool TextEdit::handleEvent(const Event& e) {
     const bool foldsInput = std::exchange(d.foldsInput, false);
     std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
     const bool hoverEnd = std::exchange(d.hoverEndNow, false);
+    const bool pointerMove = std::exchange(d.pointerMovedNow, false);
+    const std::optional<TextPosition> pointerAt = d.pointerAt;
     // A gutter press, last (its handler may remove this editor); also when a handler before it
     // throws (then before the exception propagates).
     auto emitPress = [&] {
@@ -1654,6 +1656,7 @@ bool TextEdit::handleEvent(const Event& e) {
     };
     try {
         if (hoverEnd) hoverEnded.emit();
+        if (!token.expired() && pointerMove) pointerMoved.emit(pointerAt);
         if (!token.expired() && selectionMoved) selectionChanged.emit();
         if (wasEdited && !token.expired()) edited.emit();
         if (foldsInput && !token.expired()) foldsChanged.emit();

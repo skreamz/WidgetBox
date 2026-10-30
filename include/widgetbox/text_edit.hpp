@@ -458,6 +458,9 @@ private:
 // leaves the text box, a key, typed text or a button press reaches the TextEdit, the view
 // scrolls, the text changes, the view moves another cluster under the still pointer (a fold,
 // wrapping, a resize, a font change), or the document is reset or replaced. Touch never hovers.
+// pointerMoved reports, from the same handler and after hoverEnded, each change of the cluster
+// under a mouse or pen moving without a drag (nullopt off the clusters), so a host can follow the
+// pointer between rests (a hover card closing as the pointer leaves its range).
 //
 // viewChanged is emitted from afterLayout() after a layout in which the text's positions on
 // screen may have moved: a scroll, an edit, a fold, wrapping, a resize or a font change (and
@@ -852,6 +855,11 @@ public:
         hoverEnded.connect(std::move(fn));
         return *this;
     }
+    // Connects fn to pointerMoved.
+    TextEdit& onPointerMoved(std::function<void(std::optional<TextPosition>)> fn) {
+        pointerMoved.connect(std::move(fn));
+        return *this;
+    }
     // Connects fn to viewChanged.
     TextEdit& onViewChanged(std::function<void()> fn) {
         viewChanged.connect(std::move(fn));
@@ -898,6 +906,13 @@ public:
     Signal<TextPosition, Rect> hoverRested;
     // Once after each hoverRested, from the handler or afterLayout() that ended the hover.
     Signal<> hoverEnded;
+    // From the pointer handler (after hoverEnded) when a mouse or pen moving without a drag over
+    // the TextEdit comes over another cluster of the text (see "Hover"): its position, or nullopt
+    // when it is over none (past a line's end, the gutter, the scrollbars, the padding, or while
+    // an IME composition is shown). Reported once per change; after the pointer leaves the
+    // TextEdit (nothing is emitted then: hoverEnded follows a rest), the first move back reports
+    // again. Touch never reports.
+    Signal<std::optional<TextPosition>> pointerMoved;
     // From afterLayout() after a layout that may have moved the text on screen.
     Signal<> viewChanged;
     // From the TextEdit's own context menu's aboutToOpen, after it refilled the menu: the menu

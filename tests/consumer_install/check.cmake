@@ -90,7 +90,8 @@ endif()
 
 # 5b. widgetbox::code is installed whenever it is built (the consumer finds it as an optional
 # component, so this is what catches a lost install), with JetBrains Mono's licence when it
-# embeds the font (whenever text is built).
+# embeds the font (whenever text is built). Its headers are installed exactly when it is: a
+# -DWIDGETBOX_CODE=OFF install (the nocode CI job) has no widgetbox/code.hpp or widgetbox/code/.
 file(STRINGS "${BIN}/CMakeCache.txt" _code_option REGEX "^WIDGETBOX_CODE:BOOL=")
 file(STRINGS "${BIN}/CMakeCache.txt" _text_option REGEX "^WIDGETBOX_TEXT:BOOL=")
 if(_code_option MATCHES "=ON$")
@@ -100,6 +101,17 @@ if(_code_option MATCHES "=ON$")
   file(GLOB _mono_licence "${STAGE}/share/doc/WidgetBox/JetBrainsMono-OFL.txt")
   if(_text_option MATCHES "=ON$" AND NOT _mono_licence)
     message(FATAL_ERROR "widgetbox::code embeds JetBrains Mono, but ${STAGE}/share/doc/WidgetBox/JetBrainsMono-OFL.txt is missing")
+  endif()
+endif()
+if(_targets MATCHES "widgetbox::code")
+  if(NOT EXISTS "${STAGE}/include/widgetbox/code.hpp" OR NOT EXISTS "${STAGE}/include/widgetbox/code/code_editor.hpp")
+    message(FATAL_ERROR "widgetbox::code is installed, but its headers are not in ${STAGE}/include/widgetbox")
+  endif()
+else()
+  if(_targets MATCHES "widgetbox_code" OR EXISTS "${STAGE}/include/widgetbox/code.hpp"
+     OR EXISTS "${STAGE}/include/widgetbox/code")
+    message(FATAL_ERROR "widgetbox::code is not installed, but ${STAGE} has its target or headers "
+                        "(include/widgetbox/code.hpp, include/widgetbox/code/)")
   endif()
 endif()
 

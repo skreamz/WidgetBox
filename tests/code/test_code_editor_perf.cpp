@@ -262,7 +262,9 @@ TEST_CASE("a service that never replies leaves typing unchanged in cost") {
     // The anti-goal "completion stalls the UI thread": requests are made and nothing waits for
     // them. Two editors take the same keystrokes, one with no service answering requests (its
     // diagnostics come from a service offering only them), one with a second service that offers
-    // completion, hover and signature help and never replies. Every keystroke costs both the same.
+    // completion, hover and signature help and never replies. Every few keys the pointer rests
+    // on the line in both (a hover request to the silent service), and the next key ends that
+    // hover. Every keystroke costs both the same.
     Loaded quiet({}, false);
     Loaded silent({}, false);
     auto never = std::make_shared<HostService>();
@@ -281,6 +283,20 @@ TEST_CASE("a service that never replies leaves typing unchanged in cost") {
         const std::string ch(1, keys[k]);
         KeyCost cost[2];
         Loaded* runs[2] = {&quiet, &silent};
+        const std::size_t hoversBefore = never->hovers.size();
+        if (k % 12 == 5)
+            for (Loaded* f : runs) {
+                f->ctx.update(CodeEditor::kFoldRefreshSeconds + 0.1);  // the fold refresh would end a rest
+                f->frame();
+                const auto at = f->te.rectAt({line, f->te.caret().column - 2});  // in view
+                REQUIRE(at);
+                f->ctx.queueEvent(f->win.id(), wb::PointerEvent{wb::PointerAction::Move, wb::PointerType::Mouse,
+                                                                at->center(), 0, 0, 0, {}});
+                f->frame();
+                f->ctx.update(TextEdit::kHoverSeconds + 0.1);
+                f->frame();
+            }
+        if (k % 12 == 5) REQUIRE(never->hovers.size() == hoversBefore + 1);
         for (int r = 0; r < 2; ++r) {
             Loaded& f = *runs[r];
             f.reset();
@@ -295,12 +311,17 @@ TEST_CASE("a service that never replies leaves typing unchanged in cost") {
         CHECK(cost[1].linesLexed <= 1);
         CHECK_FALSE(silent.ed->completionOpen());
         CHECK_FALSE(silent.ed->signatureOpen());
+        CHECK_FALSE(silent.ed->hoverOpen());
+        CHECK_FALSE(quiet.ed->hoverOpen());
     }
     CHECK(quiet.te.text() == silent.te.text());
     // Requests were made (completion for each word and after '.', signature help at '(' and ','),
     // none was answered, and the superseded ones went stale without blocking anything.
     CHECK(never->completions.size() >= 6);
     CHECK(never->signatures.size() >= 4);
+    CHECK(never->hovers.size() >= 4);
+    for (const auto& reply : never->hoverReplies) CHECK(reply.stale());  // every hover ended
+    // (the hover requests were made between the measured keys)
     CHECK(requests[1] == never->completions.size() + never->signatures.size());
     CHECK(stale > 0);
     CHECK(requests[0] == 0);
@@ -344,5 +365,96 @@ TEST_CASE("publishing 2 000 diagnostics touches each once") {
     for (std::size_t l = 0; l < kLines; ++l) {
         CAPTURE(l);
         CHECK((f.te.gutterMarker("diagnostics", l) != nullptr) == (marked.count(l) == 1));
+    }
+}
+
+// ---- the final review: folding refreshes only the block an edit touched ------------------------
+
+namespace {
+
+// `blocks` top-level C++ functions of six lines each (three fold regions apiece).
+std::string foldBlocks(std::size_t blocks) {
+    std::string s;
+    for (std::size_t i = 0; i < blocks; ++i)
+        s += "void f" + std::to_string(i) + "() {\n    int a = 1;\n    if (a) {\n        a = 2;\n    }\n}\n";
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("a fold refresh after a small edit scans the enclosing block, not the document") {
+    wb::code::test::CodeFixture f(foldBlocks(17000));  // 102 000 lines
+    CodeEditor ed(f.te, wb::code::CodeOptions{.lexer = wb::code::cppLexer()});
+    REQUIRE(f.te.document().lineCount() > 100000);
+    CHECK(std::vector<wb::FoldRegion>(f.te.foldRegions().begin(), f.te.foldRegions().end()) ==
+          wb::indentFoldRegions(f.te.document(), f.te.tabWidth()));
+    auto settle = [&f] { f.ctx.update(CodeEditor::kFoldRefreshSeconds + 0.1); };
+    auto right = [&f] {
+        return std::vector<wb::FoldRegion>(f.te.foldRegions().begin(), f.te.foldRegions().end()) ==
+               wb::indentFoldRegions(f.te.document(), f.te.tabWidth());
+    };
+    settle();
+    const std::size_t block = 6000 * 6;  // a block in the middle
+    SUBCASE("a character typed") {
+        ed.resetStats();
+        f.te.document().replace({{block + 1, 8}, {block + 1, 8}}, "x");
+        settle();
+        CHECK(ed.stats().foldLinesScanned > 0);
+        CHECK(ed.stats().foldLinesScanned <= 3 * 6 + 2);
+        CHECK(right());
+    }
+    SUBCASE("a line dedented to the top level splits the block") {
+        ed.resetStats();
+        f.te.document().replace({{block + 3, 0}, {block + 3, 8}}, "");
+        settle();
+        CHECK(ed.stats().foldLinesScanned <= 3 * 6 + 2);
+        CHECK(right());
+    }
+    SUBCASE("edits in two blocks between refreshes") {
+        ed.resetStats();
+        f.te.document().replace({{block + 1, 0}, {block + 1, 0}}, "    {\n");
+        f.te.document().replace({{block + 61, 0}, {block + 61, 0}}, "\n\n");
+        settle();
+        CHECK(ed.stats().foldLinesScanned <= 13 * 6);
+        CHECK(right());
+    }
+    SUBCASE("a reset scans everything once") {
+        f.te.setText(foldBlocks(10));
+        ed.resetStats();
+        f.ctx.update(0);
+        CHECK(ed.stats().foldLinesScanned >= 60);
+        CHECK(right());
+    }
+}
+
+TEST_CASE("incremental fold refreshes agree with a full scan through random edits") {
+    std::uint64_t seed = 12345;
+    auto next = [&seed](std::size_t n) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<std::size_t>((seed >> 33) % n);
+    };
+    std::string text;
+    for (int i = 0; i < 200; ++i) text += std::string(next(4) * 2, ' ') + (next(6) ? "x" : "") + "\n";
+    wb::code::test::CodeFixture f(text);
+    CodeEditor ed(f.te, wb::code::CodeOptions{.lexer = wb::code::cppLexer()});
+    for (int step = 0; step < 300; ++step) {
+        wb::TextDocument& d = f.te.document();
+        const int edits = 1 + static_cast<int>(next(3));
+        for (int e = 0; e < edits; ++e) {
+            const std::size_t line = next(d.lineCount());
+            const std::size_t len = d.lineLength(line);
+            switch (next(4)) {
+            case 0: d.replace({{line, 0}, {line, 0}}, std::string(next(3) * 2, ' ') + "y\n"); break;
+            case 1:
+                if (line + 1 < d.lineCount()) d.replace({{line, 0}, {line + 1, 0}}, "");
+                break;
+            case 2: d.replace({{line, 0}, {line, std::min<std::size_t>(len, 2)}}, ""); break;
+            default: d.replace({{line, len}, {line, len}}, next(2) ? "\n  z" : "\n"); break;
+            }
+        }
+        f.ctx.update(CodeEditor::kFoldRefreshSeconds + 0.1);
+        INFO("step " << step);
+        REQUIRE(std::vector<wb::FoldRegion>(f.te.foldRegions().begin(), f.te.foldRegions().end()) ==
+                wb::indentFoldRegions(d, f.te.tabWidth()));
     }
 }

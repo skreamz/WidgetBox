@@ -1008,6 +1008,15 @@ struct TextEdit::Impl {
     bool hoverDue = false;        // the rest timer fired: hoverRested from the next afterLayout
     bool hoverEndNow = false;     // hoverEnded at the end of the current event
     bool hoverEndOwed = false;    // hoverEnded from the next afterLayout
+    // pointerMoved: the cluster last reported (nullopt: none, or the pointer left), and whether a
+    // move changed it in the current event (emitted at its end).
+    std::optional<TextPosition> pointerAt;
+    bool pointerMovedNow = false;
+    void notePointer(std::optional<TextPosition> at) {
+        if (at == pointerAt) return;
+        pointerAt = at;
+        pointerMovedNow = true;
+    }
     TimerId hoverTimer = TimerId::Invalid;
     // The cluster under a window point: its position, when the point is in the text box over a
     // laid-out row's text (not past its end).

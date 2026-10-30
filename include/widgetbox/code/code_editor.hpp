@@ -45,7 +45,10 @@ struct CodeOptions {
 //   diagnosticsGutter, a "diagnostics" gutter column one line height wide (added again at the new
 //   height when the line height changes). With indentFolding, the fold regions are
 //   indentFoldRegions(document, tabWidth()), set at construction and kFoldRefreshSeconds after
-//   the last change to the document (a Context timer).
+//   the last change to the document (a Context timer). A refresh recomputes only the top-level
+//   blocks the changes since the last one touched (from the last line before them with no
+//   indentation to the first one after them) and keeps the other regions as TextEdit mapped
+//   them; after a reset, a replacement or a tabWidth() change it scans the whole document.
 // - Services (addService): each is opened on the document (LanguageService::open with a new
 //   DocumentInfo and a sink of its own) when it handles() it. When the TextEdit's document is
 //   reset (setText) or replaced (setDocument, seen by the document's identity and revision and
@@ -54,16 +57,26 @@ struct CodeOptions {
 //   goes stale. setUri and setLexer (when it changes the language id) do the same. Changes still
 //   being delivered (announced by the document's adjusting, the editor's own changed handler
 //   still to come, as when a host changed handler connected first reaches the editor) are not a
-//   replacement. Every service is told even when one throws from close or open (it counts as
-//   closed, or as open: it still gets its close); the first exception propagates after the
+//   replacement. When the editor sees the reset or the replacement inside the document's reset
+//   or changed signal (setText; a change to a document no longer shown; a missed change), it
+//   only follows the new document there (documentInfo() is the new one, the diagnostics, the
+//   completion list, the snippet session and the cards are gone, every pending reply is stale and
+//   every sink closed) and runs no host code: the services' close and open, the on-stale
+//   callbacks and diagnosticsChanged run after the edit call, from a job posted to the Context,
+//   or first thing in the editor's next call or handler, whichever comes first. So a throw there
+//   hides the reset from no other listener (a second view, the Highlighter, the plug-ins, the
+//   host) and those callbacks may edit. Every service is told even when one throws from close or
+//   open (it counts as closed, or as open: it still gets its close); the first exception
+//   propagates (from the call, the posted job's Context::update, or the next call) after the
 //   editor follows the new document, so no request pairs the old DocumentInfo with the new
 //   document's revision.
 // - Requests: each request to a service makes that service's previous reply of the same kind
 //   stale; a service removed, the document replaced or the editor or its TextEdit gone make
 //   every pending reply stale; its Reply::onStale callback is then called once (before the new
-//   request, for a superseded one). The callbacks of replies a document change made stale run
-//   after the edit call returns (a job posted to the Context), never inside
-//   TextDocument::changed, so they may edit and a throw hides the change from no other listener.
+//   request, for a superseded one). The callbacks of replies a document change or reset made
+//   stale run after the edit call returns (a job posted to the Context, or the editor's next call
+//   or handler), never inside TextDocument::changed or reset, so they may edit and a throw hides
+//   the change from no other listener.
 //   A service's features() and trigger strings are read at each decision, never cached.
 // - Diagnostics: each service's sink replaces that service's diagnostics; the union, clamped to
 //   the document as TextEdit::setDecorations normalises ranges, is shown as Squiggle decorations
@@ -161,12 +174,15 @@ struct CodeOptions {
 //   primary caret is on a later line (and as Popup flips when there is no room), so it never
 //   covers the hovered line; an empty card does not open. Its range is the first answer's
 //   HoverInfo::range, else the identifier hovered. When the hover ends (TextEdit::hoverEnded)
-//   with the card shown and the pointer still over the text, the round goes on: a new rest
-//   inside the range keeps the card and asks nothing, a rest elsewhere is a new hover, and with
-//   no rest the card closes kHoverSeconds + kHoverCloseSeconds after the hover ended (TextEdit
-//   reports no pointer positions in between). Otherwise the pending answers go stale and the
-//   card closes kHoverCloseSeconds later unless the pointer is over it (then kHoverCloseSeconds
-//   after it leaves). It closes at once on a key (Escape included), typing, a scroll, blur, a
+//   with the card shown and the pointer still over the text, the round goes on, following the
+//   pointer (TextEdit::pointerMoved): while it moves inside the range the card stays, a new rest
+//   there keeps it and asks nothing, and with no rest it closes kHoverSeconds +
+//   kHoverCloseSeconds after the last move (or after the hover ended, when the view moved under
+//   a still pointer); as soon as it moves off the range (or off the text) the pending answers go
+//   stale and the card closes kHoverCloseSeconds later unless the pointer reaches it first (a
+//   rest elsewhere is a new hover). Otherwise (the pointer left the TextEdit) the pending answers
+//   go stale and the card closes kHoverCloseSeconds later unless the pointer is over it (then
+//   kHoverCloseSeconds after it leaves). It closes at once on a key (Escape included), typing, a scroll, blur, a
 //   document replacement and the editor's end. No hover is asked while the completion list is
 //   open. nextDiagnostic shows the messages at the diagnostic it moved to in the same card, which
 //   closes at the next key, edit or selection change.
@@ -311,11 +327,13 @@ public:
     // carets) per edit call or key), the diagnostics pushed to the decoration layer (each one
     // once per publish that changed them) and the gutter markers set or cleared one by one (per
     // publish at most one per line holding a diagnostic; per edit call those on the lines it
-    // changed).
+    // changed), and the lines the fold refreshes read (every line at attach, after a reset or a
+    // replacement and when tabWidth() changed; else the top-level blocks the changes since the
+    // last refresh touched, with the top-level lines bounding them).
     struct Stats {
         std::uint64_t requests = 0, staleReplies = 0, completionItemsScored = 0, completionItemsDropped = 0,
                       formatDropped = 0, completionBytesRead = 0, snippetStopsVisited = 0, diagnosticsPushed = 0,
-                      markersSet = 0;
+                      markersSet = 0, foldLinesScanned = 0;
     };
     const Stats& stats() const;
     void resetStats();

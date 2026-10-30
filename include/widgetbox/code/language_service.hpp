@@ -80,10 +80,21 @@ struct SignatureHelpInfo {
     std::size_t activeSignature = 0, activeParameter = 0;
 };
 
-// A place in a document, by uri.
+// The units of a Location's columns: UTF-8 bytes, as every TextRange of this interface, or
+// UTF-16 code units (LSP's default position encoding).
+enum class ColumnUnits : std::uint8_t { Utf8Bytes, Utf16 };
+
+// A place in a document, by uri. `columns` says what range's columns count: Utf8Bytes (the
+// default) everywhere a service can convert, and Utf16 only for a range in a document the
+// service could not convert (another uri it has not loaded, as an LSP client answering with
+// the server's UTF-16 positions). CodeEditor converts a Utf16 location in its own document
+// (TextDocument::fromUtf16) before definitionsFound and the jump; one in another document
+// reaches definitionsFound and definitionRequested as given, so the host converts it with
+// fromUtf16 once it has opened that document.
 struct Location {
     std::string uri{};
     TextRange range{};
+    ColumnUnits columns = ColumnUnits::Utf8Bytes;
 };
 
 // The document a service is opened on: its uri, language id (a lexer's name(), the LSP language
@@ -159,11 +170,12 @@ public:
     // It is never called for a reply that was answered. On a reply that is stale already (and not
     // answered: a default Reply too) it is called at once; on an answered one it is dropped. A
     // later call replaces an earlier callback. The editor calls it from its own calls and
-    // handlers (after its state is consistent), or, when a document change made the reply stale,
-    // from a job posted to the Context after the edit call (never inside TextDocument::changed),
-    // so it may re-enter the editor and edit; an exception from it propagates from that call (or
-    // Context::update), except while the editor or its TextEdit is being destroyed, where it is
-    // dropped.
+    // handlers (after its state is consistent), or, when a document change or reset (setText,
+    // a replacement seen in a change) made the reply stale, after the edit call: from a job
+    // posted to the Context, or first thing in the editor's next call or handler, whichever comes
+    // first (never inside TextDocument::changed or reset). So it may re-enter the editor and
+    // edit. An exception from it propagates from that call (or Context::update), except while
+    // the editor or its TextEdit is being destroyed, where it is dropped.
     void onStale(std::function<void()> fn) const {
         if (!fn) return;
         if (slot_ && slot_->done) return;

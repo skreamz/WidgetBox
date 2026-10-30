@@ -9,7 +9,8 @@
 #
 # The nocode job builds the toolkit twice without parts of it: -DWIDGETBOX_CODE=OFF with SDL3 and
 # the examples (so the WB_HAVE_CODE=0 paths of the examples and the mobile smoke app compile, and
-# every core, text and SDL test passes without widgetbox::code), into BUILD_DIR; and
+# every core, text and SDL test passes without widgetbox::code; its consumer-install check asserts
+# the install has neither the code component nor its headers), into BUILD_DIR; and
 # -DWIDGETBOX_TEXT=OFF with widgetbox::code on (the module without its embedded font), into
 # BUILD_DIR-notext, whose tests include the consumer-install check of that configuration.
 #
@@ -226,6 +227,9 @@ elseif(JOB STREQUAL "nocode")
   # 1. Without widgetbox::code: everything else, the examples and the mobile smoke app included.
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
   wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -LE "gpu|consumer" --output-on-failure --no-tests=error -j 4)
+  # The install of that build omits the code component and its headers (check.cmake 5b).
+  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -R "^widgetbox_consumer_find_package$" --output-on-failure
+    --no-tests=error)
   # 2. widgetbox::code without widgetbox::text (no embedded font): its tests and the
   # consumer-install check of that install (check.cmake 5b's text-off branch).
   wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}-notext" --no-warn-unused-cli ${_release}

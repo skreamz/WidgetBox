@@ -313,6 +313,9 @@ TEST_CASE("diagnosticsChanged fires once per changing publish") {
     CHECK(s.changed == 4);
     // setText drops them: one change, then the services are open again on the new text.
     s.f.te.setText("x\n");
+    CHECK(s.changed == 4);  // after the call
+    CHECK(s.ed.diagnostics().empty());
+    s.f.ctx.update(0);
     CHECK(s.changed == 6);  // dropped, then other's open published again
     CHECK(s.ed.diagnostics().size() == 1);
     // A handler that removes the publisher is safe.
@@ -354,6 +357,7 @@ TEST_CASE("a publish while the document closes is dropped") {
     int changed = 0;
     ed.onDiagnosticsChanged([&changed] { ++changed; });
     f.te.setText("int b;\n");
+    f.ctx.update(0);
     CHECK(svc->closes == 1);
     CHECK(ed.diagnostics().empty());
     CHECK(changed == 0);
