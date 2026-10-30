@@ -135,6 +135,13 @@ if(TARGET widgetbox_sdl3)
   target_include_directories(widgetbox_sdl3_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${CMAKE_CURRENT_SOURCE_DIR}/common" "${PROJECT_SOURCE_DIR}/src/sdl3")
   wb_set_warnings(widgetbox_sdl3_tests)
+  # The child the process-launcher tests start. Its main is under tests/tools, which no glob picks
+  # up (the sdl3 tests already have a main).
+  add_executable(widgetbox_test_child tools/test_child_main.cpp)
+  target_include_directories(widgetbox_test_child PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common")
+  wb_set_warnings(widgetbox_test_child)
+  add_dependencies(widgetbox_sdl3_tests widgetbox_test_child)
+  target_compile_definitions(widgetbox_sdl3_tests PRIVATE WB_TEST_CHILD="$<TARGET_FILE:widgetbox_test_child>")
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_sdl3_tests PRIVATE "-Wno-#warnings")

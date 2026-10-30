@@ -14,6 +14,7 @@
 namespace wb {
 
 class FileSystem;
+class ProcessLauncher;
 
 namespace sdl3 {
 class Platform;
@@ -222,6 +223,9 @@ public:
     // The desktop file system (an sdl3::FileSystem, created on the first call); every call
     // returns the same instance. File dialogs take it (see file_dialog.hpp).
     std::shared_ptr<wb::FileSystem> fileSystem();
+    // The child-process launcher (an sdl3::ProcessLauncher, created on the first call); every
+    // call returns the same instance. supported() is false on Android and iOS.
+    std::shared_ptr<wb::ProcessLauncher> processLauncher();
     // Null when headless.
     sdl3::Renderer* renderer();
     // Number of frames the App rendered: frames with a redraw requested while the Context was

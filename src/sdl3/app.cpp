@@ -156,6 +156,7 @@ struct App::Impl {
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
+  std::shared_ptr<wb::ProcessLauncher> processLauncher;  // App::processLauncher, likewise
   // Device loss (see sdl3.hpp): the policy, the failure count seen by the last step, and when
   // the pending re-creation attempt is due (nowSeconds()), which caps the loop's wait.
   detail::DeviceLossPolicy deviceLoss;
@@ -609,6 +610,11 @@ sdl3::Platform& App::platform() { return *impl_->platform; }
 std::shared_ptr<wb::FileSystem> App::fileSystem() {
   if (!impl_->fileSystem) impl_->fileSystem = std::make_shared<sdl3::FileSystem>();
   return impl_->fileSystem;
+}
+
+std::shared_ptr<wb::ProcessLauncher> App::processLauncher() {
+  if (!impl_->processLauncher) impl_->processLauncher = std::make_shared<sdl3::ProcessLauncher>();
+  return impl_->processLauncher;
 }
 
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }

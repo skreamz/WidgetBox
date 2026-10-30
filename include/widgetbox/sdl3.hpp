@@ -18,6 +18,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/file_system.hpp"
+#include "widgetbox/process.hpp"
 #include "widgetbox/theme_file.hpp"  // kDefaultMaxFileBytes
 
 namespace wb::sdl3 {
@@ -600,6 +601,24 @@ public:
     // afterwards, false when a file is.
     bool makeDirectory(std::string_view path) override;
     std::string formatTime(std::int64_t unixSeconds) const override;
+};
+
+// Child processes through SDL_CreateProcessWithProperties (see process.hpp for the contract).
+//   - start(): args[0] is looked up on PATH; the child gets a copy of our environment plus
+//     spec.environment; stdin and stdout are SDL's non-blocking pipes, stderr a pipe only with
+//     captureStderr (else discarded). A failed launch returns null with SDL's message.
+//   - Reads map SDL_ReadIO: 0 bytes with SDL_IO_STATUS_NOT_READY is NotReady, end of file is
+//     Closed (carrying any bytes read with it), an I/O error is Error. A write to an exited
+//     child is Error (SDL ignores SIGPIPE, so EPIPE comes back).
+//   - The destructor kills the child (force), waits for it and destroys the SDL process.
+// On Android and iOS supported() is false and start() returns null with a message. start() is
+// thread-safe; a ChildProcess is for one thread at a time. No SDL subsystem needs initializing.
+class ProcessLauncher final : public wb::ProcessLauncher {
+public:
+    ProcessLauncher() = default;
+
+    bool supported() const override;
+    std::unique_ptr<wb::ChildProcess> start(const wb::ProcessSpec& spec, std::string* error = nullptr) override;
 };
 
 }  // namespace wb::sdl3

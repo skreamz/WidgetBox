@@ -29,6 +29,7 @@
 #include "widgetbox/painter.hpp"
 #include "widgetbox/path.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/process.hpp"
 #include "widgetbox/property.hpp"
 #include "widgetbox/property_class.hpp"
 #include "widgetbox/property_grid.hpp"
