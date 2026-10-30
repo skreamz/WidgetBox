@@ -1,0 +1,541 @@
+// LspClient's lifecycle and failures over FakeTransport (an in-process FakeLspServer on its own
+// thread), and stdioTransport over an in-memory ChildProcess. Every wait is counted or a hang guard
+// (pumpUntil / waitUntil); timeouts and grace periods run on an injected clock.
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include "fake_lsp_server.hpp"
+#include "fake_transport.hpp"
+#include "lsp_fixture.hpp"
+#include "lsp_rpc.hpp"
+#include "test_support.hpp"
+#include "widgetbox/code.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/text_edit.hpp"
+#include "widgetbox/widgets.hpp"
+
+using wb::code::Json;
+using wb::code::LspClient;
+using wb::code::LspServerConfig;
+using wb::code::LspState;
+using wb::code::test::FakeLspServer;
+using wb::code::test::FakeServerLink;
+using wb::code::test::FakeTransport;
+using wb::code::test::ManualClock;
+using wb::code::test::pumpUntil;
+using wb::code::test::waitUntil;
+
+namespace {
+
+FakeLspServer::Options mode(std::string m) {
+    FakeLspServer::Options o;
+    o.mode = std::move(m);
+    return o;
+}
+
+Json obj(std::initializer_list<std::pair<std::string, Json>> members) {
+    Json j = Json::object();
+    for (const auto& [k, v] : members) j.set(k, v);
+    return j;
+}
+
+Json note(std::string method, Json params) {
+    return obj({{"jsonrpc", "2.0"}, {"method", std::move(method)}, {"params", std::move(params)}});
+}
+
+// Adjusts the RpcConfig of the clients started while it lives (on this thread).
+struct ConfigHook {
+    std::function<void(wb::code::detail::RpcConfig&)> previous;
+    explicit ConfigHook(std::function<void(wb::code::detail::RpcConfig&)> f)
+        : previous(std::exchange(wb::code::detail::lspClientConfigHook(), std::move(f))) {}
+    ~ConfigHook() { wb::code::detail::lspClientConfigHook() = std::move(previous); }
+    ConfigHook(const ConfigHook&) = delete;
+    ConfigHook& operator=(const ConfigHook&) = delete;
+};
+
+LspServerConfig fakeConfig() {
+    LspServerConfig c;
+    c.name = "fake";
+    c.languageIds = {"lua"};
+    return c;
+}
+
+// A client over a FakeTransport, recording its signals.
+struct ClientHarness {
+    wb::Context ctx;
+    FakeServerLink server;
+    std::shared_ptr<const std::atomic<bool>> terminated;
+    std::shared_ptr<LspClient> client;
+    std::vector<LspState> states;
+    std::vector<std::pair<int, std::string>> shown, logs;
+
+    explicit ClientHarness(FakeLspServer::Options o, LspServerConfig cfg = fakeConfig())
+        : ClientHarness(std::make_unique<FakeTransport>(std::move(o)), std::move(cfg)) {}
+    ClientHarness(std::unique_ptr<FakeTransport> t, LspServerConfig cfg)
+        : server(t->link()), terminated(t->terminatedFlag()) {
+        client = LspClient::start(ctx, std::move(t), std::move(cfg));
+        client->onStateChanged([this](LspState s) { states.push_back(s); })
+            .onMessageShown([this](int type, std::string_view text) { shown.emplace_back(type, std::string(text)); })
+            .onLogged([this](int type, std::string_view text) { logs.emplace_back(type, std::string(text)); });
+    }
+    ~ClientHarness() { client.reset(); }
+
+    std::vector<std::string> methods() const {
+        return server.withServer([](const FakeLspServer& s) { return s.methods(); });
+    }
+    std::vector<Json> messages() const {
+        return server.withServer([](const FakeLspServer& s) { return s.messages(); });
+    }
+    bool received(std::string_view method) const {
+        const auto m = methods();
+        return std::find(m.begin(), m.end(), method) != m.end();
+    }
+    bool running() { return pumpUntil(ctx, [&] { return client->state() == LspState::Running; }); }
+};
+
+// A launcher that records the spec and fails (or hands out a prepared child).
+struct RecordingLauncher final : wb::ProcessLauncher {
+    std::vector<wb::ProcessSpec> specs;
+    std::unique_ptr<wb::ChildProcess> next;
+    std::string error = "no such file";
+    bool supported() const override { return true; }
+    std::unique_ptr<wb::ChildProcess> start(const wb::ProcessSpec& spec, std::string* err) override {
+        specs.push_back(spec);
+        if (!next && err) *err = error;
+        return std::move(next);
+    }
+};
+
+// An in-memory child: scripted output, recorded input. Its script is shared with the test.
+struct ChildScript {
+    std::mutex m;
+    std::string out, err, in;
+    bool inputClosed = false;
+    bool outEnded = false;
+    std::vector<bool> kills;
+    std::optional<int> code;
+};
+
+class FakeChildProcess final : public wb::ChildProcess {
+public:
+    explicit FakeChildProcess(std::shared_ptr<ChildScript> s) : s_(std::move(s)) {}
+    wb::IoResult read(std::span<std::byte> out) override { return take(s_->out, out); }
+    wb::IoResult readError(std::span<std::byte> out) override { return take(s_->err, out); }
+    wb::IoResult write(std::span<const std::byte> in) override {
+        std::lock_guard lock(s_->m);
+        if (s_->inputClosed || s_->code) return {0, wb::IoStatus::Error};
+        s_->in.append(reinterpret_cast<const char*>(in.data()), in.size());
+        return {in.size(), wb::IoStatus::Ok};
+    }
+    void closeInput() override {
+        std::lock_guard lock(s_->m);
+        s_->inputClosed = true;
+    }
+    void kill(bool force) override {
+        std::lock_guard lock(s_->m);
+        s_->kills.push_back(force);
+        if (force && !s_->code) s_->code = -9;
+    }
+    std::optional<int> exitCode() override {
+        std::lock_guard lock(s_->m);
+        return s_->code;
+    }
+
+private:
+    wb::IoResult take(std::string& q, std::span<std::byte> out) {
+        std::lock_guard lock(s_->m);
+        const std::size_t n = std::min(out.size(), q.size());
+        std::copy_n(reinterpret_cast<const std::byte*>(q.data()), n, out.data());
+        q.erase(0, n);
+        if (q.empty() && (s_->code || s_->outEnded)) return {n, wb::IoStatus::Closed};
+        return {n, n > 0 ? wb::IoStatus::Ok : wb::IoStatus::NotReady};
+    }
+    std::shared_ptr<ChildScript> s_;
+};
+
+std::string readAll(wb::code::LspTransport& t) {
+    std::string got;
+    std::byte buf[4];
+    for (;;) {
+        const wb::IoResult r = t.read(buf);
+        got.append(reinterpret_cast<const char*>(buf), r.bytes);
+        if (r.status != wb::IoStatus::Ok) return got;
+    }
+}
+
+}  // namespace
+
+TEST_CASE("initialize negotiates capabilities and the position encoding") {
+    FakeLspServer::Options o;
+    o.encoding = "utf-8";
+    ClientHarness h(o);
+    CHECK(h.client->state() == LspState::Starting);
+    CHECK(h.client->positionEncoding() == "utf-16");
+    CHECK(h.client->name() == "fake");
+    REQUIRE(h.running());
+    CHECK(h.client->positionEncoding() == "utf-8");
+    CHECK(h.client->serverCapabilities()["hoverProvider"].asBool());
+    CHECK(h.states == std::vector<LspState>{LspState::Running});
+
+    const auto sent = h.messages();
+    REQUIRE(sent.size() >= 1);
+    const Json& init = sent[0];
+    CHECK(init["method"].asString() == "initialize");
+    const Json& params = init["params"];
+    CHECK(params.find("processId") != nullptr);
+    CHECK(params["processId"].isNull());
+    CHECK(params["clientInfo"]["name"].asString() == "WidgetBox");
+    CHECK_FALSE(params["clientInfo"]["version"].asString().empty());
+    CHECK(params.find("rootUri") != nullptr);
+    CHECK(params["rootUri"].isNull());
+    CHECK(params["rootPath"].isNull());
+    CHECK(params["workspaceFolders"].isNull());
+    const Json& caps = params["capabilities"];
+    CHECK(caps["general"]["positionEncodings"] == Json(Json::Array{Json("utf-8"), Json("utf-16")}));
+    CHECK(caps["textDocument"]["synchronization"]["dynamicRegistration"].type() == Json::Type::Bool);
+    CHECK(caps["textDocument"]["completion"]["completionItem"]["snippetSupport"].asBool());
+    CHECK(caps["textDocument"]["completion"]["contextSupport"].asBool());
+    CHECK(caps["textDocument"]["hover"]["contentFormat"] == Json(Json::Array{Json("plaintext"), Json("markdown")}));
+    CHECK(caps["textDocument"]["signatureHelp"]["signatureInformation"]["parameterInformation"]["labelOffsetSupport"]
+              .asBool());
+    CHECK(caps["textDocument"]["definition"]["linkSupport"].asBool());
+    CHECK(caps["textDocument"]["formatting"].type() == Json::Type::Object);
+    CHECK(caps["textDocument"]["publishDiagnostics"]["versionSupport"].asBool());
+    CHECK(caps["workspace"]["configuration"].asBool());
+    CHECK(caps["workspace"]["workspaceFolders"].asBool());
+    CHECK(caps["window"]["workDoneProgress"].asBool());
+
+    // initialized follows the result.
+    REQUIRE(waitUntil([&] { return h.received("initialized"); }));
+    const auto methods = h.methods();
+    CHECK(methods[0] == "initialize");
+    CHECK(std::find(methods.begin(), methods.end(), "initialized") > methods.begin());
+
+    using namespace wb::code;
+    const unsigned f = h.client->features();
+    CHECK((f & FeatureCompletion) != 0);
+    CHECK((f & FeatureHover) != 0);
+    CHECK((f & FeatureSignatureHelp) != 0);
+    CHECK((f & FeatureDefinition) != 0);
+    CHECK((f & FeatureDiagnostics) != 0);
+    CHECK((f & FeatureFormatting) != 0);
+    DocumentInfo lua{.uri = "file:///a.lua", .languageId = "lua"};
+    DocumentInfo py{.uri = "file:///a.py", .languageId = "python"};
+    CHECK(h.client->handles(lua));
+    CHECK_FALSE(h.client->handles(py));
+    CHECK(h.client->completionTriggers(lua) == ".");
+    CHECK(h.client->signatureTriggers(lua) == "(,");
+}
+
+TEST_CASE("features are empty until Running") {
+    ClientHarness h(mode("hang"));
+    wb::code::DocumentInfo doc{.uri = "file:///a.lua", .languageId = "lua"};
+    REQUIRE(waitUntil([&] { return h.received("initialize"); }));
+    for (int i = 0; i < 5; ++i) h.ctx.update(0);
+    CHECK(h.client->state() == LspState::Starting);
+    CHECK(h.client->features() == 0);
+    CHECK(h.client->completionTriggers(doc).empty());
+    CHECK(h.client->signatureTriggers(doc).empty());
+    CHECK(h.client->serverCapabilities().isNull());
+    CHECK(h.states.empty());
+
+    // A normal server: still nothing before the update that delivers the answer.
+    ClientHarness n(FakeLspServer::Options{});
+    REQUIRE(waitUntil([&] { return n.client->stats().received >= 1; }));
+    CHECK(n.client->features() == 0);
+    REQUIRE(n.running());
+    CHECK(n.client->features() != 0);
+}
+
+TEST_CASE("a server exiting during initialize fails with its exit code and stderr") {
+    ClientHarness h(mode("crash-on-initialize"));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Failed; }));
+    CHECK(h.client->failure().find("exited with code 3") != std::string::npos);
+    CHECK(h.client->failure().find("boom") != std::string::npos);
+    CHECK(h.client->errorOutput().find("boom") != std::string::npos);
+    CHECK(h.client->features() == 0);
+    REQUIRE(pumpUntil(h.ctx, [&] { return !h.states.empty(); }));
+    CHECK(h.states == std::vector<LspState>{LspState::Failed});
+}
+
+TEST_CASE("initialize timing out fails and kills the server") {
+    ManualClock clock;
+    ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
+    LspServerConfig cfg = fakeConfig();
+    cfg.initializeTimeoutSeconds = 0.1;
+    ClientHarness h(mode("hang"), cfg);
+    REQUIRE(waitUntil([&] { return h.received("initialize"); }));
+    for (int i = 0; i < 5; ++i) h.ctx.update(0);
+    CHECK(h.client->state() == LspState::Starting);  // the clock has not moved
+    clock.advance(0.2);
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Failed; }));
+    CHECK(h.client->failure().find("initialize timed out") != std::string::npos);
+    REQUIRE(waitUntil([&] { return h.terminated->load(); }));
+    REQUIRE(pumpUntil(h.ctx, [&] { return !h.states.empty(); }));
+    CHECK(h.states == std::vector<LspState>{LspState::Failed});
+}
+
+TEST_CASE("shutdown goes Stopping then Stopped") {
+    ManualClock clock;  // frozen: the server must exit by itself (no grace period runs out)
+    ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
+    ClientHarness h(FakeLspServer::Options{});
+    REQUIRE(h.running());
+    h.states.clear();
+    h.client->shutdown();
+    CHECK(h.client->state() == LspState::Stopping);
+    CHECK(h.states.empty());  // never from inside the call
+    CHECK(h.client->features() == 0);
+    h.client->shutdown();  // again: nothing
+    h.ctx.update(0);
+    REQUIRE(!h.states.empty());
+    CHECK(h.states.front() == LspState::Stopping);
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Stopped; }));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 2; }));
+    CHECK(h.states == std::vector<LspState>{LspState::Stopping, LspState::Stopped});
+    CHECK(h.client->failure().empty());
+    const auto methods = h.methods();
+    const auto shutdownAt = std::find(methods.begin(), methods.end(), "shutdown");
+    REQUIRE(shutdownAt != methods.end());
+    CHECK(std::find(shutdownAt, methods.end(), "exit") != methods.end());
+    CHECK(h.server.withServer([](const FakeLspServer& s) { return s.exitCode(); }) == 0);
+}
+
+TEST_CASE("shutdown ignored is followed by exit and a kill") {
+    ManualClock clock;
+    ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
+    ClientHarness h(mode("ignore-shutdown"));
+    REQUIRE(h.running());
+    h.client->shutdown();
+    REQUIRE(waitUntil([&] { return h.received("shutdown"); }));
+    for (int i = 0; i < 5; ++i) h.ctx.update(0);
+    CHECK(h.client->state() == LspState::Stopping);
+    CHECK_FALSE(h.received("exit"));
+    clock.advance(2.5);  // past the shutdown grace: exit and close input
+    REQUIRE(waitUntil([&] { return h.received("exit"); }));
+    CHECK(h.client->state() == LspState::Stopping);
+    clock.advance(1.5);  // past the exit grace: the kill
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Stopped; }));
+    CHECK(h.terminated->load());
+    CHECK(h.client->failure().empty());
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 3; }));
+    CHECK(h.states == std::vector<LspState>{LspState::Running, LspState::Stopping, LspState::Stopped});
+}
+
+TEST_CASE("the launcher gets the root as working directory and stderr captured") {
+    wb::Context ctx;
+    RecordingLauncher launcher;
+    LspServerConfig cfg;
+    cfg.command = {"fake-server", "--stdio"};
+    cfg.rootPath = "/tmp/wb-no-such-root";  // only a string: nothing is created or entered
+    cfg.environment = {"WB_A=1", "WB_B=two"};
+    auto client = LspClient::start(ctx, launcher, cfg);
+    REQUIRE(launcher.specs.size() == 1);
+    CHECK(launcher.specs[0].args == cfg.command);
+    CHECK(launcher.specs[0].workingDirectory == cfg.rootPath);
+    CHECK(launcher.specs[0].environment == cfg.environment);
+    CHECK(launcher.specs[0].captureStderr);
+
+    cfg.rootPath.clear();
+    auto other = LspClient::start(ctx, launcher, cfg);
+    REQUIRE(launcher.specs.size() == 2);
+    CHECK(launcher.specs[1].workingDirectory.empty());
+    CHECK(launcher.specs[1].captureStderr);
+}
+
+TEST_CASE("a launch failure returns a failed client") {
+    wb::Context ctx;
+    RecordingLauncher launcher;
+    const std::uint64_t threads = wb::code::detail::ioThreadsStarted();
+    auto client = LspClient::start(ctx, launcher, {.command = {"widgetbox-no-such-program"}});
+    REQUIRE(client);
+    CHECK(client->state() == LspState::Failed);
+    CHECK(client->failure().find("could not start 'widgetbox-no-such-program'") != std::string::npos);
+    CHECK(client->failure().find("no such file") != std::string::npos);
+    CHECK(client->features() == 0);
+    CHECK(client->errorOutput().empty());
+    CHECK(client->name() == "widgetbox-no-such-program");
+    CHECK(wb::code::detail::ioThreadsStarted() == threads);  // no thread was started
+    std::vector<LspState> states;
+    client->onStateChanged([&](LspState s) { states.push_back(s); });
+    client->shutdown();  // nothing: Failed is final
+    CHECK(client->state() == LspState::Failed);
+    ctx.update(0);
+    CHECK(states == std::vector<LspState>{LspState::Failed});
+    ctx.update(0);
+    CHECK(states.size() == 1);
+
+    // No command at all, and a null transport, fail the same way.
+    auto none = LspClient::start(ctx, launcher, {});
+    CHECK(none->state() == LspState::Failed);
+    CHECK(none->failure().find("could not start") != std::string::npos);
+    auto nothing = LspClient::start(ctx, std::unique_ptr<wb::code::LspTransport>(), {});
+    CHECK(nothing->state() == LspState::Failed);
+    CHECK(nothing->failure() == "no transport");
+    CHECK(wb::code::detail::ioThreadsStarted() == threads);
+}
+
+TEST_CASE("showMessage and logMessage reach the signals") {
+    ClientHarness h(mode("hang"));
+    h.server.sendFromServer(note("window/showMessage", obj({{"type", 1}, {"message", "an error"}})));
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 3}, {"message", "some info"}})));
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 4}, {"message", "a log line"}})));
+    h.server.sendFromServer(obj({{"jsonrpc", "2.0"},
+                                 {"id", 77},
+                                 {"method", "window/showMessageRequest"},
+                                 {"params", obj({{"type", 2}, {"message", "a question"}})}}));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.shown.size() == 2 && h.logs.size() == 2; }));
+    CHECK(h.shown[0] == std::pair<int, std::string>{1, "an error"});
+    CHECK(h.shown[1] == std::pair<int, std::string>{2, "a question"});
+    CHECK(h.logs[0] == std::pair<int, std::string>{3, "some info"});
+    CHECK(h.logs[1] == std::pair<int, std::string>{4, "a log line"});
+}
+
+TEST_CASE("destroying the client from its own stateChanged handler is safe") {
+    wb::Context ctx;
+    auto t = std::make_unique<FakeTransport>(mode("crash-on-initialize"));
+    const auto terminated = t->terminatedFlag();
+    std::shared_ptr<LspClient> client = LspClient::start(ctx, std::move(t), fakeConfig());
+    std::weak_ptr<LspClient> weak = client;
+    int calls = 0;
+    client->onStateChanged([&](LspState s) {
+        ++calls;
+        if (s == LspState::Failed) client.reset();  // the last strong reference
+    });
+    REQUIRE(pumpUntil(ctx, [&] { return weak.expired(); }));
+    CHECK(calls == 1);
+    CHECK(terminated->load());
+    for (int i = 0; i < 5; ++i) ctx.update(0);
+    CHECK(calls == 1);
+}
+
+TEST_CASE("a client destroyed before its Context leaves nothing posted behind") {
+    auto ctx = std::make_unique<wb::Context>();
+    auto t = std::make_unique<FakeTransport>(mode("hang"));
+    const FakeServerLink server = t->link();
+    const auto terminated = t->terminatedFlag();
+    auto client = LspClient::start(*ctx, std::move(t), fakeConfig());
+    int states = 0, shown = 0, logs = 0;
+    client->onStateChanged([&](LspState) { ++states; })
+        .onMessageShown([&](int, std::string_view) { ++shown; })
+        .onLogged([&](int, std::string_view) { ++logs; });
+    for (int i = 0; i < 50; ++i) {
+        server.sendFromServer(note("window/logMessage", obj({{"type", 4}, {"message", "x"}})));
+        server.sendFromServer(note("window/showMessage", obj({{"type", 4}, {"message", "y"}})));
+    }
+    client->shutdown();  // a Stopping signal is posted too
+    // Delivered to the inbox (and a drain job posted) with no update in between.
+    REQUIRE(waitUntil([&] { return client->stats().received >= 100; }));
+    client.reset();
+    CHECK(terminated->load());
+    const std::uint64_t drains = wb::code::detail::drainJobsRun();
+    for (int i = 0; i < 5; ++i) ctx->update(0);
+    CHECK(states == 0);
+    CHECK(shown == 0);
+    CHECK(logs == 0);
+    CHECK(wb::code::detail::drainJobsRun() == drains);
+    ctx.reset();
+}
+
+TEST_CASE("a client owned only by a CodeEditor is destroyed safely by ~Context") {
+    wb::test::FakePlatform platform;
+    auto ctx = std::make_unique<wb::Context>();
+    ctx->setPlatform(&platform);
+    wb::Window& win = ctx->createWindow({.size = {400, 300}});
+    wb::TextEdit& te = win.root().add<wb::Column>().add<wb::TextEdit>();
+    te.setText("local x = 1\n");
+    auto editor = std::make_unique<wb::code::CodeEditor>(te, wb::code::CodeOptions{.uri = "file:///a.lua",
+                                                                                   .languageId = "lua"});
+    auto t = std::make_unique<FakeTransport>(mode("hang"));  // initialize stays in flight
+    const FakeServerLink server = t->link();
+    const auto terminated = t->terminatedFlag();
+    auto client = LspClient::start(*ctx, std::move(t), fakeConfig());
+    editor->addService(client);
+    const std::weak_ptr<LspClient> weak = client;
+    client.reset();
+    ctx->update(0);
+    REQUIRE(waitUntil([&] { return server.withServer([](const FakeLspServer& s) { return s.methods().size(); }) >= 1; }));
+    server.sendFromServer(note("window/logMessage", obj({{"type", 4}, {"message", "queued"}})));
+    REQUIRE(waitUntil([&] {
+        const auto c = weak.lock();
+        return c && c->stats().received >= 1;
+    }));
+    CHECK_FALSE(weak.expired());
+    ctx.reset();  // the TextEdit goes in the window teardown: the editor releases the client
+    CHECK(weak.expired());
+    CHECK(terminated->load());
+    editor.reset();  // inert by now
+}
+
+TEST_CASE("stdioTransport adapts a ChildProcess") {
+    auto script = std::make_shared<ChildScript>();
+    script->out = "Content-Length: 2\r\n\r\n{}";
+    script->err = "warning: x\n";
+    RecordingLauncher launcher;
+    launcher.next = std::make_unique<FakeChildProcess>(script);
+    wb::ProcessSpec spec;
+    spec.args = {"server", "--stdio"};
+    spec.workingDirectory = "/w";
+    spec.captureStderr = true;
+    std::string error;
+    auto t = wb::code::stdioTransport(launcher, spec, &error);
+    REQUIRE(t);
+    CHECK(error.empty());
+    REQUIRE(launcher.specs.size() == 1);
+    CHECK(launcher.specs[0].args == spec.args);
+    CHECK(launcher.specs[0].workingDirectory == "/w");
+
+    CHECK(readAll(*t) == "Content-Length: 2\r\n\r\n{}");
+    std::byte buf[64];
+    const wb::IoResult e = t->readError(buf);
+    CHECK(std::string(reinterpret_cast<const char*>(buf), e.bytes) == "warning: x\n");
+    const std::string msg = "hello";
+    const wb::IoResult w = t->write(std::as_bytes(std::span(msg.data(), msg.size())));
+    CHECK(w.bytes == 5);
+    CHECK(w.status == wb::IoStatus::Ok);
+    CHECK(t->exitCode() == std::nullopt);
+    t->closeInput();
+    {
+        std::lock_guard lock(script->m);
+        CHECK(script->in == "hello");
+        CHECK(script->inputClosed);
+        CHECK(script->kills.empty());
+    }
+    t->terminate();
+    CHECK(t->exitCode() == -9);
+    t->terminate();  // idempotent
+    {
+        std::lock_guard lock(script->m);
+        CHECK(script->kills == std::vector<bool>{true});
+    }
+    CHECK(t->read(buf).status == wb::IoStatus::Closed);
+
+    // A child that already exited is reaped, not killed.
+    auto done = std::make_shared<ChildScript>();
+    done->code = 7;
+    launcher.next = std::make_unique<FakeChildProcess>(done);
+    auto t2 = wb::code::stdioTransport(launcher, spec);
+    REQUIRE(t2);
+    t2->terminate();
+    CHECK(t2->exitCode() == 7);
+    CHECK(done->kills.empty());
+
+    // A launch failure: null, with the launcher's message.
+    auto none = wb::code::stdioTransport(launcher, spec, &error);
+    CHECK_FALSE(none);
+    CHECK(error == "no such file");
+}

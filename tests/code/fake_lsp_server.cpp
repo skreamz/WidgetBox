@@ -190,6 +190,16 @@ void FakeLspServer::handle(const Json& message, std::string& out) {
         }
         return;
     }
+    if (method == "initialize" && opt_.mode == "crash-on-initialize") {
+        err_ += "starting\nboom\n";
+        exitNow(3);
+        return;
+    }
+    if (method == "textDocument/completion" && opt_.mode == "crash-on-completion") {
+        err_ += "crashed in completion\n";
+        exitNow(4);
+        return;
+    }
     if (method == "initialize" || method == "shutdown" || opt_.replyDelayMs <= 0) {
         answer(message, out);
         return;

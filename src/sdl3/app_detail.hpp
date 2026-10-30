@@ -20,6 +20,15 @@ namespace wb::sdl3 {
 class Renderer;
 }
 
+namespace wb::sdl3::detail {
+
+// Runs quit (SDL_Quit) with every live child process's pipes closed first and no ChildProcess
+// call into SDL in progress, so a child that outlives SDL (its transport finishing on a
+// detached thread) never touches what SDL_Quit released (process.cpp).
+void quitWithChildProcesses(const std::function<void()>& quit);
+
+}  // namespace wb::sdl3::detail
+
 namespace wb::detail {
 
 // Installs wb::text as ctx's font provider when it is built (app_text.cpp); otherwise a no-op

@@ -3,8 +3,11 @@
 // happen "before the answer" is done with no update in between (P6). The real-time deadlines here
 // are hang guards only, never performance bounds.
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <thread>
 
 #include "widgetbox/context.hpp"
@@ -33,5 +36,18 @@ inline bool waitUntil(const std::function<bool()>& done, double seconds = 10) {
     }
     return true;
 }
+
+// A clock for RpcConfig::now that moves only when the test says so. Shared, so it may outlive
+// the connection on its I/O thread.
+struct ManualClock {
+    std::shared_ptr<std::atomic<std::int64_t>> ns = std::make_shared<std::atomic<std::int64_t>>(0);
+    std::function<std::chrono::steady_clock::time_point()> fn() const {
+        return [n = ns] {
+            return std::chrono::steady_clock::time_point(
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(n->load())));
+        };
+    }
+    void advance(double seconds) const { ns->fetch_add(static_cast<std::int64_t>(seconds * 1e9)); }
+};
 
 }  // namespace wb::code::test

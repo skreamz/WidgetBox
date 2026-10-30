@@ -625,6 +625,11 @@ public:
 //   - Reaping: exitCode() is SDL_WaitProcess(non-blocking). The host must not set SIGCHLD to
 //     SIG_IGN or reap children it did not start (waitpid(-1)), or exitCode() never arrives.
 //   - The destructor kills the child (force), waits for it and destroys the SDL process.
+//   - SDL_Quit: a child may outlive the App (an LSP client's transport finishing on a detached
+//     thread). wb::App closes the pipes of every child still alive right before it calls
+//     SDL_Quit; afterwards that child's reads report Closed and its writes Error, while kill(),
+//     exitCode() and the destructor still work and touch nothing SDL_Quit released. A host that
+//     calls SDL_Quit itself must destroy its children first.
 // On Android and iOS supported() is false and start() returns null with a message. start() may
 // be called from any thread (calls are serialized by a launcher-wide mutex, since SDL creates
 // pipes before marking them close-on-exec; a process spawned by host code at the same moment

@@ -11,7 +11,9 @@
 // initialize and shutdown is held when replyDelayMs > 0 (tests use 60000: a hold, answered only
 // by its $/cancelRequest, with error -32800); any other request is answered with null for now
 // (the LSP features join in later tasks).
-// Modes: "hang" (records, answers nothing), "ignore-shutdown" (ignores shutdown, exit and end of
+// Modes: "crash-on-initialize" (writes "starting" and "boom" to stderr and exits with code 3
+// when initialize arrives), "crash-on-completion" (exits with code 4 at a completion request),
+// "hang" (records, answers nothing), "ignore-shutdown" (ignores shutdown, exit and end of
 // input), "flood" (floodCount window/logMessage notifications and, after every tenth,
 // a publishDiagnostics with version i / 10 + 1 for the first uri opened with didOpen, or
 // floodUri() when none was, all written after `initialized`),

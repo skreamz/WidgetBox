@@ -1,10 +1,14 @@
 #include <widgetbox/sdl3.hpp>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "app_detail.hpp"
 
 namespace wb::sdl3 {
 
@@ -27,32 +31,73 @@ IoResult mapRead(SDL_IOStream* io, std::span<std::byte> out) {
   }
 }
 
+class SdlChildProcess;
+
+// Every live SdlChildProcess, so quitWithChildProcesses can end their use of SDL before SDL_Quit.
+// The mutex also serializes process creation (SDL makes each pipe with pipe() and only then sets
+// close-on-exec: two concurrent starts could leak one child's pipe ends into the other, whose
+// input would then never see end of file) and SDL_DestroyProcess against SDL_Quit. Never
+// destroyed: a detached thread may still destroy a child while the process exits.
+struct Registry {
+  std::mutex m;
+  std::unordered_set<SdlChildProcess*> live;
+};
+
+Registry& registry() {
+  static Registry* const r = new Registry;
+  return *r;
+}
+
+// The pipes are SDL_IOStreams found through the process's properties, which SDL_Quit destroys
+// (leaking the streams, and racing with any thread that looks them up meanwhile). So each child
+// takes its own mutex for every stream call, and before SDL_Quit the App closes the pipes of
+// every child still alive (release()): from then on reads report Closed, writes Error, and only
+// kill, the reap and SDL_DestroyProcess remain, none of which needs what SDL_Quit released.
 class SdlChildProcess final : public wb::ChildProcess {
 public:
-  explicit SdlChildProcess(SDL_Process* process) : process_(process) {}
+  // Called with the registry mutex held.
+  explicit SdlChildProcess(SDL_Process* process) : process_(process) { registry().live.insert(this); }
 
   ~SdlChildProcess() override {
-    if (!process_) return;
     if (!exited_) {
+      // Blocks only on the child (outside every lock): a child that cannot be reaped holds up
+      // only this thread.
       SDL_KillProcess(process_, true);
       SDL_WaitProcess(process_, true, nullptr);
     }
-    SDL_DestroyProcess(process_);  // closes the pipes it still owns
+    Registry& r = registry();
+    const std::lock_guard<std::mutex> lock(r.m);
+    r.live.erase(this);
+    bool released = false;
+    {
+      const std::lock_guard<std::mutex> own(m_);
+      released = released_;
+    }
+    SDL_DestroyProcess(process_);  // closes the pipes it still owns (none once released)
+    // After SDL_Quit, SDL_DestroyProcess sets SDL errors (its properties are gone), which SDL
+    // keeps in this thread's storage; a thread SDL did not create (a detached LSP I/O thread)
+    // never frees it, so free it now. SDL re-creates it when this thread sets an error again.
+    if (released) SDL_CleanupTLS();
   }
 
   SdlChildProcess(const SdlChildProcess&) = delete;
   SdlChildProcess& operator=(const SdlChildProcess&) = delete;
 
-  IoResult read(std::span<std::byte> out) override { return mapRead(SDL_GetProcessOutput(process_), out); }
+  IoResult read(std::span<std::byte> out) override {
+    const std::lock_guard<std::mutex> lock(m_);
+    if (released_) return {0, IoStatus::Closed};
+    return mapRead(SDL_GetProcessOutput(process_), out);
+  }
 
   IoResult readError(std::span<std::byte> out) override {
-    // Null (not captured) reads as an ended stream.
-    auto* io = static_cast<SDL_IOStream*>(
-        SDL_GetPointerProperty(SDL_GetProcessProperties(process_), SDL_PROP_PROCESS_STDERR_POINTER, nullptr));
-    return mapRead(io, out);
+    const std::lock_guard<std::mutex> lock(m_);
+    if (released_) return {0, IoStatus::Closed};
+    return mapRead(errorStream(), out);
   }
 
   IoResult write(std::span<const std::byte> in) override {
+    const std::lock_guard<std::mutex> lock(m_);
+    if (released_) return {0, IoStatus::Error};
     SDL_IOStream* io = SDL_GetProcessInput(process_);  // null after closeInput
     if (!io) return {0, IoStatus::Error};
     if (in.empty()) return {0, IoStatus::Ok};
@@ -66,11 +111,9 @@ public:
   }
 
   void closeInput() override {
-    SDL_IOStream* io = SDL_GetProcessInput(process_);
-    if (!io) return;
-    // SDL clears the process's input property when the stream closes (its cleanup hook), so
-    // the later destroy does not close it twice.
-    SDL_CloseIO(io);
+    const std::lock_guard<std::mutex> lock(m_);
+    if (released_) return;
+    closeStream(SDL_GetProcessInput(process_));
   }
 
   void kill(bool force) override {
@@ -87,8 +130,32 @@ public:
     return code_;
   }
 
+  // Before SDL_Quit (registry mutex held): closes every pipe; later stream calls touch no SDL.
+  void release() {
+    const std::lock_guard<std::mutex> lock(m_);
+    if (released_) return;
+    released_ = true;
+    closeStream(SDL_GetProcessInput(process_));
+    closeStream(SDL_GetProcessOutput(process_));
+    closeStream(errorStream());
+  }
+
 private:
+  SDL_IOStream* errorStream() const {
+    // Null (not captured) reads as an ended stream.
+    return static_cast<SDL_IOStream*>(
+        SDL_GetPointerProperty(SDL_GetProcessProperties(process_), SDL_PROP_PROCESS_STDERR_POINTER, nullptr));
+  }
+
+  static void closeStream(SDL_IOStream* io) {
+    // SDL clears the process's property when its stream closes (a cleanup hook on the stream),
+    // so SDL_DestroyProcess never closes it twice.
+    if (io) SDL_CloseIO(io);
+  }
+
   SDL_Process* process_;
+  std::mutex m_;  // the streams and released_
+  bool released_ = false;
   bool exited_ = false;
   int code_ = 0;
 };
@@ -143,19 +210,42 @@ std::unique_ptr<wb::ChildProcess> ProcessLauncher::start(const wb::ProcessSpec& 
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER,
                         spec.captureStderr ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL);
-  SDL_Process* process = nullptr;
+  std::unique_ptr<wb::ChildProcess> child;
+  std::string message;
   {
-    // SDL makes each pipe with pipe() and only then sets close-on-exec: two concurrent starts
-    // could leak one child's pipe ends into the other (its input would never see end of file).
-    static std::mutex creationMutex;
-    const std::lock_guard<std::mutex> lock(creationMutex);
-    process = SDL_CreateProcessWithProperties(props);
+    // Serialized with every other start (close-on-exec, see Registry) and with SDL_Quit.
+    Registry& r = registry();
+    const std::lock_guard<std::mutex> lock(r.m);
+    SDL_Process* process = SDL_CreateProcessWithProperties(props);
+    if (process) {
+      try {
+        child = std::make_unique<SdlChildProcess>(process);
+      } catch (...) {
+        SDL_KillProcess(process, true);
+        SDL_WaitProcess(process, true, nullptr);
+        SDL_DestroyProcess(process);
+        SDL_DestroyProperties(props);
+        throw;
+      }
+    } else {
+      message = SDL_GetError();
+    }
   }
-  std::string message = process ? std::string() : std::string(SDL_GetError());
   SDL_DestroyProperties(props);
-  if (!process) return fail(message.empty() ? std::string("could not start the process") : message);
-  return std::make_unique<SdlChildProcess>(process);
+  if (!child) return fail(message.empty() ? std::string("could not start the process") : message);
+  return child;
 #endif
 }
+
+namespace detail {
+
+void quitWithChildProcesses(const std::function<void()>& quit) {
+  Registry& r = registry();
+  const std::lock_guard<std::mutex> lock(r.m);
+  for (SdlChildProcess* child : r.live) child->release();
+  quit();
+}
+
+}  // namespace detail
 
 }  // namespace wb::sdl3

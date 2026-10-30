@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <widgetbox/app.hpp>
@@ -214,4 +215,44 @@ TEST_CASE("App provides the launcher") {
   REQUIRE(launcher);
   CHECK(launcher->supported());
   CHECK(app.processLauncher() == launcher);
+}
+
+TEST_CASE("a child outliving the App stays safe to use and destroy") {
+  // A transport can outlive the App on a detached thread (an LSP client gave up waiting for a
+  // child it could not reap). After SDL_Quit the child's pipes read as ended, writes fail, and
+  // kill, the reap and the destructor touch nothing SDL released.
+  std::unique_ptr<ChildProcess> child;
+  {
+    AppOptions options;
+    options.headless = true;
+    App app(options);
+    ProcessSpec spec;
+    spec.args = {WB_TEST_CHILD, "--echo"};
+    spec.captureStderr = true;
+    child = app.processLauncher()->start(spec);
+    REQUIRE(child);
+    REQUIRE(child->write(bytesOf("before\n")).status == IoStatus::Ok);
+    std::string got;
+    const Uint64 deadline = SDL_GetTicks() + kDeadlineMs;
+    while (got.find('\n') == std::string::npos && SDL_GetTicks() < deadline) {
+      std::byte buf[64];
+      const IoResult r = child->read(buf);
+      got.append(reinterpret_cast<const char*>(buf), r.bytes);
+      if (r.bytes == 0) SDL_Delay(1);
+    }
+    CHECK(got == "before\n");
+  }  // ~App: SDL_Quit with the child still running
+  std::thread other([&] {
+    std::byte buf[16];
+    const IoResult r = child->read(buf);
+    CHECK(r.bytes == 0);
+    CHECK(r.status == IoStatus::Closed);
+    CHECK(child->readError(buf).status == IoStatus::Closed);
+    CHECK(child->write(bytesOf("after\n")).status == IoStatus::Error);
+    child->closeInput();
+    child->kill(true);
+    CHECK(waitExit(*child).has_value());
+    child.reset();
+  });
+  other.join();
 }

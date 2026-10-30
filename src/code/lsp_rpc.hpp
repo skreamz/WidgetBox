@@ -175,5 +175,10 @@ private:
 
 // Test hook (process-wide, relaxed): drain-job bodies that got past their weak_ptr check.
 std::uint64_t drainJobsRun();
+// Test hook (process-wide, relaxed): I/O threads started by connections.
+std::uint64_t ioThreadsStarted();
+// Test hook (this thread): adjusts the RpcConfig of every LspClient started on this thread
+// afterwards (an injected clock, a shorter destructor wait). Empty: none.
+std::function<void(RpcConfig&)>& lspClientConfigHook();
 
 }  // namespace wb::code::detail

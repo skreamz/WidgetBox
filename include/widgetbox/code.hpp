@@ -11,3 +11,6 @@
 #include "widgetbox/code/language_service.hpp"
 #include "widgetbox/code/lexer.hpp"
 #include "widgetbox/code/snippet.hpp"
+#if defined(WB_CODE_HAS_LSP) && WB_CODE_HAS_LSP
+#include "widgetbox/code/lsp_client.hpp"
+#endif

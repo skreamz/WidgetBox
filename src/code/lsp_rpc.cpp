@@ -22,6 +22,7 @@ namespace {
 
 
 std::atomic<std::uint64_t> gDrainJobsRun{0};
+std::atomic<std::uint64_t> gIoThreadsStarted{0};
 
 constexpr std::string_view kPublishDiagnostics = "textDocument/publishDiagnostics";
 
@@ -932,6 +933,10 @@ std::uint64_t drainJobsRun() {
     return gDrainJobsRun.load(std::memory_order_relaxed);
 }
 
+std::uint64_t ioThreadsStarted() {
+    return gIoThreadsStarted.load(std::memory_order_relaxed);
+}
+
 RpcConnection::RpcConnection(Context& ctx, std::unique_ptr<LspTransport> t, RpcConfig config, RpcHandlers handlers)
     : state_(std::make_shared<State>(std::make_shared<Core>(ctx, std::move(config)), std::move(handlers))) {
     Core& core = *state_->core;
@@ -945,6 +950,7 @@ RpcConnection::RpcConnection(Context& ctx, std::unique_ptr<LspTransport> t, RpcC
     // The thread co-owns the Core and the end signal (either may outlive the connection if the
     // thread is detached) and owns the transport (destroyed on this thread, never the UI's). It
     // never touches the UI State.
+    gIoThreadsStarted.fetch_add(1, std::memory_order_relaxed);
     thread_ = std::thread([io = state_->core, end = state_->end, transport = std::move(t)]() mutable {
         try {
             IoLoop loop(*io, *transport);

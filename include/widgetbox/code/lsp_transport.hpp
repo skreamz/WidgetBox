@@ -2,8 +2,10 @@
 // widgetbox::code: the byte stream an LSP client talks over. The stdio adapter over a ChildProcess
 // is one implementation; a named-pipe transport can be another, with no change to the client.
 
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
 
 #include "widgetbox/process.hpp"
 
@@ -38,5 +40,13 @@ public:
     // The server's exit code once it has exited, else nullopt.
     virtual std::optional<int> exitCode() = 0;
 };
+
+// The stdio transport: a thin adapter over the ChildProcess `launcher` starts for `spec` (the
+// server's standard output, error and input). Null on failure, with the launcher's message in
+// `*error` when given. terminate() kills the child (force) and waits for its exit code. It owns
+// only the ChildProcess, so it outlives the launcher safely; the ChildProcess must stay valid
+// after its launcher and backend went (wb::sdl3's does).
+std::unique_ptr<LspTransport> stdioTransport(ProcessLauncher& launcher, const ProcessSpec& spec,
+                                             std::string* error = nullptr);
 
 }  // namespace wb::code

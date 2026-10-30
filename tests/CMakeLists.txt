@@ -162,6 +162,29 @@ if(TARGET widgetbox_sdl3)
   # The whole suite under TSan can exceed the per-case 120 s.
   set_tests_properties(widgetbox_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
 
+  # The LSP client over real child processes (widgetbox::code with widgetbox::sdl3). The fake
+  # LSP executable joins in later; for now the cases use widgetbox_test_child.
+  if(TARGET widgetbox_code AND WIDGETBOX_CODE_LSP)
+    file(GLOB WB_CODE_SDL3_TEST_SOURCES CONFIGURE_DEPENDS code_sdl3/*.cpp)
+    wb_reject_semicolon_test_names(${WB_CODE_SDL3_TEST_SOURCES})
+    add_executable(widgetbox_code_sdl3_tests ${WB_CODE_SDL3_TEST_SOURCES})
+    target_link_libraries(widgetbox_code_sdl3_tests PRIVATE widgetbox::code widgetbox::sdl3 doctest::doctest)
+    target_compile_definitions(widgetbox_code_sdl3_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp"
+      WB_TEST_CHILD="$<TARGET_FILE:widgetbox_test_child>")
+    # FakePlatform (tests/core), lsp_fixture.hpp (tests/code) and the white-box lsp_rpc.hpp.
+    target_include_directories(widgetbox_code_sdl3_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+      "${CMAKE_CURRENT_SOURCE_DIR}/core" "${CMAKE_CURRENT_SOURCE_DIR}/code" "${PROJECT_SOURCE_DIR}/src/code")
+    wb_set_warnings(widgetbox_code_sdl3_tests)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+      target_compile_options(widgetbox_code_sdl3_tests PRIVATE "-Wno-#warnings")
+    endif()
+    add_dependencies(widgetbox_code_sdl3_tests widgetbox_test_child)
+    doctest_discover_tests(widgetbox_code_sdl3_tests TEST_PREFIX "code-sdl3: " ${_wb_sdl3_test_props})
+    add_test(NAME widgetbox_code_sdl3_all COMMAND widgetbox_code_sdl3_tests)
+    set_tests_properties(widgetbox_code_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
+  endif()
+
   # GPU pixel tests: a separate executable that exits 77 (skipped) without an SDL_GPU device,
   # or fails when WB_REQUIRE_GPU is set. Listing its tests needs no GPU.
   file(GLOB WB_SDL3_GPU_TEST_SOURCES CONFIGURE_DEPENDS sdl3/gpu/*.cpp)

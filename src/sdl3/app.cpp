@@ -190,7 +190,9 @@ struct App::Impl {
     if (sdlUp) {
       // Only what App initialized: a host that also uses SDL (audio, say) keeps its subsystems.
       SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
-      if (SDL_WasInit(0) == 0) SDL_Quit();
+      // Child processes still alive (a language server's transport finishing on a detached
+      // thread) lose their pipes first: SDL_Quit destroys what those are found through.
+      if (SDL_WasInit(0) == 0) sdl3::detail::quitWithChildProcesses([] { SDL_Quit(); });
     }
   }
 

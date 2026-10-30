@@ -52,6 +52,9 @@ if(WIDGETBOX_CODE_LSP)
   find_package(Threads REQUIRED)
   target_link_libraries(widgetbox_code PUBLIC Threads::Threads)
   target_compile_definitions(widgetbox_code PUBLIC WB_CODE_HAS_LSP=1)
+  # The clientInfo.version the LSP client sends in initialize.
+  set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/lsp_client.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+    WB_CODE_VERSION="${PROJECT_VERSION}")
 else()
   target_compile_definitions(widgetbox_code PUBLIC WB_CODE_HAS_LSP=0)
 endif()
