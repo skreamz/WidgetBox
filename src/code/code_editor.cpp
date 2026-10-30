@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,6 +32,10 @@ bool CodeEditor::Impl::Plugin::keyDown(TextEdit&, const KeyEvent& k) {
 
 void CodeEditor::Impl::setUp() {
     TextEdit& t = *te;
+    // One editor per TextEdit: its plug-in marks the TextEdit taken (checked before any change).
+    for (const auto& p : t.plugins())
+        if (dynamic_cast<const Plugin*>(p.get()))
+            throw std::invalid_argument("CodeEditor: the TextEdit has a CodeEditor already");
     diagLayer = t.decorationLayer("diagnostics", kDiagnosticsLayerPriority);
     refreshGutterWidth();  // throws, changing nothing, when the column is taken (a second editor)
     installed = true;
@@ -62,6 +68,7 @@ void CodeEditor::Impl::tearDown() {
     Guard g(te);
     if (te) {
         cancelFoldTimer();
+        adjustingConn.disconnect();
         changedConn.disconnect();
         resetConn.disconnect();
         visibleConn.disconnect();
@@ -80,7 +87,12 @@ void CodeEditor::Impl::tearDown() {
     if (plugin) plugin->ed = nullptr;
     diags.clear();
     multi.clear();
-    closeAll(true);
+    const auto a = alive;
+    std::exception_ptr dropped;  // a destructor cannot propagate it
+    closeAll(dropped);
+    if (!*a) return;
+    flushStale(dropped);
+    if (!*a) return;
     services.clear();
     info.reset();
     *alive = false;
@@ -88,6 +100,7 @@ void CodeEditor::Impl::tearDown() {
 
 void CodeEditor::Impl::onDestroyed() {
     cancelFoldTimer();
+    adjustingConn.disconnect();
     changedConn.disconnect();
     resetConn.disconnect();
     visibleConn.disconnect();
@@ -100,8 +113,12 @@ void CodeEditor::Impl::onDestroyed() {
     diags.clear();
     multi.clear();
     gutterAdded = false;
+    changeLog.clear();
     // From inside ~TextEdit: an exception from a service's close cannot propagate.
-    closeAll(true);
+    const auto a = alive;
+    std::exception_ptr dropped;
+    closeAll(dropped);
+    if (!*a) return;
     services.clear();
     info.reset();
 }
@@ -110,7 +127,9 @@ void CodeEditor::Impl::onDestroyed() {
 
 bool CodeEditor::Impl::current() const {
     const TextDocument& d = te->document();
-    return d.id() == docId && d.revision() == knownRevision && te->spanGeneration() == spanGen;
+    if (d.id() != docId || te->spanGeneration() != spanGen) return false;
+    const std::uint64_t r = d.revision();
+    return r == knownRevision || (r > knownRevision && r <= announcedRevision);  // changes in flight
 }
 
 void CodeEditor::Impl::sync() {
@@ -121,39 +140,63 @@ void CodeEditor::Impl::followDocument() {
     TextDocument& d = te->document();
     if (d.id() != docId) {
         docId = d.id();
+        adjustingConn = d.adjusting.connect([this](const TextChange& c) {
+            if (c.revision > announcedRevision) announcedRevision = c.revision;
+        });
         changedConn = d.changed.connect([this](const TextChange& c) { onChanged(c); });
         resetConn = d.reset.connect([this] { onReset(); });
     }
-    knownRevision = d.revision();
+    knownRevision = announcedRevision = d.revision();
     spanGen = te->spanGeneration();
+    changeLog.clear();
 }
 
 // The document was replaced, reset or changed unseen: every service is closed (its replies
-// stale), the diagnostics dropped, and the services opened again on a new DocumentInfo.
+// stale), the diagnostics dropped, and the services opened again on a new DocumentInfo. Every
+// service is told even when one (or a diagnosticsChanged handler) throws; the first exception is
+// rethrown at the end, with the editor on the new document.
 void CodeEditor::Impl::reopen() {
     followDocument();
     const std::uint64_t mine = ++epoch;
     const auto a = alive;
+    std::exception_ptr error;
     const bool had = clearDiagnostics();
-    closeAll(false);
-    if (!*a || !te || epoch != mine) return;  // gone, or a nested reopen took over
-    info = makeInfo();
-    if (had && !emitDiagnosticsChanged()) return;
-    if (epoch != mine) return;
-    openAll();
-    if (!*a || !te || epoch != mine) return;
-    if (opts.indentFolding) refreshFolds();
+    // The new DocumentInfo first: a request from host code below never pairs the old one with
+    // the new document's revision.
+    const std::shared_ptr<const DocumentInfo> next = makeInfo();
+    info = next;
+    closeAll(error);
+    if (*a && te && epoch == mine && had) {
+        try {
+            emitDiagnosticsChanged();
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
+    }
+    if (*a && te && epoch == mine) openAll(error);  // else gone, or a nested reopen took over
+    if (*a && te && epoch == mine && opts.indentFolding) refreshFolds();
+    if (error) std::rethrow_exception(error);
 }
 
 void CodeEditor::Impl::onChanged(const TextChange& c) {
     if (!te) return;
     Guard g(te);
     if (te->document().id() != docId) return reopen();  // a change to a document no longer shown
+    if (c.revision <= knownRevision) return;  // a reopen while it was in flight took it in already
     // A change missed (an earlier handler threw), or every span dropped meanwhile (A-B-A).
     if (c.revision != knownRevision + 1 || te->spanGeneration() != spanGen) return reopen();
     knownRevision = c.revision;
     mapDiagnostics(c);
-    if (c.remaining == 0 && opts.indentFolding) scheduleFolds();
+    changeLog.push_back({c.before, c.after});
+    if (changeLog.size() > DiagnosticSink::kMaxRevisionLag) changeLog.pop_front();
+    if (c.remaining != 0) return;
+    // The end of the edit call: the publishes made while it was in flight, then the markers from
+    // the records (TextEdit maps markers by its own, line-based rules), then the folds.
+    const auto a = alive;
+    applyPending();
+    if (!*a || !te) return;
+    pushMarkers();
+    if (opts.indentFolding) scheduleFolds();
 }
 
 // setText. TextEdit's own reset handler, which drops the decorations and markers and changes
@@ -204,51 +247,75 @@ std::shared_ptr<CodeEditor::Impl::Service> CodeEditor::Impl::find(const Language
     return nullptr;
 }
 
-void CodeEditor::Impl::openService(Service& s) {
+// A service that handles the document is marked open before its open() runs, so one that throws
+// from open() still gets its close().
+void CodeEditor::Impl::openService(Service& s, std::exception_ptr& error) {
     if (s.open || s.removed || !info) return;
     const std::shared_ptr<LanguageService> svc = s.service;  // kept for the call
     const std::shared_ptr<const DocumentInfo> doc = info;
-    if (!svc->handles(*doc)) return;
-    if (s.open || s.removed || info != doc) return;  // handles() re-entered the editor
-    s.sink = std::make_shared<Sink>(*this, s);
-    s.openedWith = doc;
-    s.open = true;
-    svc->open(doc, *s.sink);
+    try {
+        if (!svc->handles(*doc)) return;
+        if (s.open || s.removed || info != doc) return;  // handles() re-entered the editor
+        s.sink = std::make_shared<Sink>(*this, s);
+        s.openedWith = doc;
+        s.open = true;
+        svc->open(doc, *s.sink);
+    } catch (...) {
+        if (!error) error = std::current_exception();
+    }
 }
 
-void CodeEditor::Impl::closeService(Service& s, bool dropErrors) {
+void CodeEditor::Impl::closeService(Service& s, std::exception_ptr& error) {
     staleAll(s);
+    s.pending.reset();
+    if (!flushStale(error)) return;
     if (!s.open) return;
     s.open = false;
     const std::shared_ptr<Sink> sink = std::move(s.sink);
     sink->closed = true;
     const std::shared_ptr<const DocumentInfo> doc = std::move(s.openedWith);
     const std::shared_ptr<LanguageService> svc = s.service;
-    if (!dropErrors) return svc->close(*doc);
     try {
         svc->close(*doc);
     } catch (...) {
-        // Dropped: the editor or its TextEdit is being destroyed.
+        if (!error) error = std::current_exception();
     }
 }
 
-void CodeEditor::Impl::openAll() {
+void CodeEditor::Impl::openAll(std::exception_ptr& error) {
     const auto a = alive;
     const std::uint64_t mine = epoch;
     const std::vector<std::shared_ptr<Service>> snapshot = services;
     for (const auto& e : snapshot) {
-        openService(*e);
+        openService(*e, error);
         if (!*a || !te || epoch != mine) return;
     }
 }
 
-void CodeEditor::Impl::closeAll(bool dropErrors) {
+void CodeEditor::Impl::closeAll(std::exception_ptr& error) {
     const auto a = alive;
     const std::vector<std::shared_ptr<Service>> snapshot = services;
     for (const auto& e : snapshot) {
-        closeService(*e, dropErrors);
+        closeService(*e, error);
         if (!*a) return;
     }
+}
+
+bool CodeEditor::Impl::flushStale(std::exception_ptr& error) {
+    const auto a = alive;
+    while (*a && !staleQueue.empty()) {
+        const std::vector<std::function<void()>> calls = std::move(staleQueue);
+        staleQueue.clear();
+        for (const auto& fn : calls) {
+            try {
+                fn();
+            } catch (...) {
+                if (!error) error = std::current_exception();
+            }
+            if (!*a) return false;
+        }
+    }
+    return *a;
 }
 
 void CodeEditor::Impl::staleAll(Service& s) {
@@ -374,7 +441,9 @@ CodeEditor& CodeEditor::addService(std::shared_ptr<LanguageService> service, int
     const auto at = std::find_if(d.services.begin(), d.services.end(),
                                  [priority](const auto& s) { return s->priority < priority; });
     d.services.insert(at, e);
-    d.openService(*e);
+    std::exception_ptr error;
+    d.openService(*e, error);
+    if (error) std::rethrow_exception(error);
     return *this;
 }
 
@@ -387,8 +456,16 @@ bool CodeEditor::removeService(const LanguageService& service) {
     e->removed = true;
     std::erase(d.services, e);
     const bool had = d.dropDiagnostics(*e);
-    d.closeService(*e, false);
-    if (*a && d.te && had) d.emitDiagnosticsChanged();
+    std::exception_ptr error;
+    d.closeService(*e, error);
+    if (*a && d.te && had) {  // also when close threw: the diagnostics are gone either way
+        try {
+            d.emitDiagnosticsChanged();
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
+    }
+    if (error) std::rethrow_exception(error);
     return true;
 }
 
@@ -424,6 +501,10 @@ bool CodeEditor::triggerCompletion() {
         // No list yet: the answer is taken and dropped.
         Reply<CompletionResult> reply = d.makeReply<CompletionResult>(e->completion, [](CompletionResult&&) {});
         asked = true;
+        std::exception_ptr error;  // the superseded reply's on-stale callback, before the request
+        if (!d.flushStale(error)) return asked;
+        if (error) std::rethrow_exception(error);
+        if (!d.te || d.info != req.doc || e->removed || !e->open) return asked;
         svc->complete(req, std::move(reply));
         if (!*a || !d.te || d.info != req.doc) return asked;
     }

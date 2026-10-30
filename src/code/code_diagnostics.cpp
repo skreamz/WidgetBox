@@ -78,19 +78,39 @@ bool CodeEditor::Impl::before(const DiagRecord& a, const DiagRecord& b) {
 
 bool CodeEditor::Impl::spansLines(const DiagRecord& r) { return r.d.range.end.line != r.d.range.start.line; }
 
-void CodeEditor::Impl::Sink::publish(std::vector<Diagnostic> diagnostics) {
+void CodeEditor::Impl::Sink::publish(std::vector<Diagnostic> diagnostics, std::uint64_t revision) {
     if (closed || !ed) return;
-    ed->publish(owner->sink, std::move(diagnostics));
+    ed->publish(owner->sink, std::move(diagnostics), revision);
 }
 
-void CodeEditor::Impl::publish(const std::shared_ptr<Sink>& sinkRef, std::vector<Diagnostic> in) {
+void CodeEditor::Impl::publish(const std::shared_ptr<Sink>& sinkRef, std::vector<Diagnostic> in,
+                               std::uint64_t revision) {
     const std::shared_ptr<Sink> sink = sinkRef;  // kept through the handlers below
     if (!te || !sink) return;
     Guard g(te);
     const auto a = alive;
     sync();
     if (!*a || !te || sink->closed) return;  // the document it was for is gone
-    const Service& s = *sink->owner;
+    Service& s = *sink->owner;
+    if (revision > knownRevision) {
+        // Its change is still being delivered (a changed handler connected before this editor's
+        // published): kept until the editor has seen it. Past the document's revision: dropped.
+        if (revision <= announcedRevision && revision <= te->document().revision())
+            s.pending = PendingPublish{std::move(in), revision};
+        return;
+    }
+    s.pending.reset();  // superseded
+    applyPublish(s, std::move(in), revision);
+}
+
+void CodeEditor::Impl::applyPublish(Service& s, std::vector<Diagnostic> in, std::uint64_t revision) {
+    const std::uint64_t lag = knownRevision - revision;
+    if (lag > changeLog.size()) return;  // before the log (or the document's opening): dropped
+    for (std::size_t i = changeLog.size() - static_cast<std::size_t>(lag); i < changeLog.size(); ++i)
+        for (Diagnostic& d : in) {
+            if (d.range.end < d.range.start) std::swap(d.range.start, d.range.end);
+            mapRange(d.range, changeLog[i].before, changeLog[i].after);
+        }
     const TextDocument& doc = te->document();
     for (Diagnostic& d : in) d.range = normalised(d.range, doc);
     // Unchanged (the same list again, as mapped since): nothing to do.
@@ -108,6 +128,18 @@ void CodeEditor::Impl::publish(const std::shared_ptr<Sink>& sinkRef, std::vector
     emitDiagnosticsChanged();
 }
 
+void CodeEditor::Impl::applyPending() {
+    const auto a = alive;
+    const std::vector<std::shared_ptr<Service>> snapshot = services;
+    for (const auto& e : snapshot) {
+        if (!e->open || !e->pending || e->pending->revision > knownRevision) continue;
+        PendingPublish p = std::move(*e->pending);
+        e->pending.reset();
+        applyPublish(*e, std::move(p.diagnostics), p.revision);
+        if (!*a || !te) return;
+    }
+}
+
 bool CodeEditor::Impl::dropDiagnostics(const Service& s) {
     const std::size_t n = std::erase_if(diags, [&s](const DiagRecord& r) { return r.owner == &s; });
     if (n == 0) return false;
@@ -123,6 +155,7 @@ bool CodeEditor::Impl::clearDiagnostics() {
     if (te) {
         te->setDecorations(diagLayer, {});
         if (gutterAdded) te->clearGutterMarkers(kGutterId);
+        markersShown = false;
     }
     return had;
 }
@@ -146,8 +179,9 @@ void CodeEditor::Impl::pushDiagnostics() {
 // Per start line, the most severe diagnostic's class (hints alone: none) and every message of
 // the line joined by "\n".
 void CodeEditor::Impl::pushMarkers() {
-    if (!gutterAdded) return;
+    if (!gutterAdded || (diags.empty() && !markersShown)) return;
     te->clearGutterMarkers(kGutterId);
+    markersShown = !diags.empty();
     for (std::size_t i = 0; i < diags.size();) {
         const std::size_t line = diags[i].d.range.start.line;
         int best = 5;
@@ -180,42 +214,45 @@ void CodeEditor::Impl::refreshGutterWidth() {
 // the whole range leaves it empty at the cut. A change keeping the line count visits the
 // multi-line records starting before its line and the records on its lines; one adding or
 // removing lines also every later record.
+void CodeEditor::Impl::mapRange(TextRange& r, const TextRange& b, const TextRange& after) {
+    auto shift = [&](TextPosition p) -> TextPosition {
+        if (p.line == b.end.line) return {after.end.line, after.end.column + (p.column - b.end.column)};
+        return {p.line - b.end.line + after.end.line, p.column};
+    };
+    // A start: an insertion at it moves it; inside a removed range it goes to the change's end.
+    auto mapStart = [&](TextPosition p) {
+        if (p < b.start) return p;
+        if (p >= b.end) return shift(p);
+        return after.end;
+    };
+    // An end: an insertion at it leaves it; inside a removed range it goes to the change's start.
+    auto mapEnd = [&](TextPosition p) {
+        if (p <= b.start) return p;
+        if (p >= b.end) return shift(p);
+        return after.start;
+    };
+    TextPosition s0 = mapStart(r.start);
+    const TextPosition e0 = mapEnd(r.end);
+    if (e0 < s0) s0 = e0;  // an empty range at an insertion point stays before the text
+    r = {s0, e0};
+}
+
 void CodeEditor::Impl::mapDiagnostics(const TextChange& c) {
     if (diags.empty()) return;
     const TextRange& b = c.before;
     const bool sameLines = c.after.end.line - c.after.start.line == b.end.line - b.start.line;
-    auto shift = [&](TextPosition p) -> TextPosition {
-        if (p.line == b.end.line) return {c.after.end.line, c.after.end.column + (p.column - b.end.column)};
-        return {p.line - b.end.line + c.after.end.line, p.column};
-    };
-    auto mapStart = [&](TextPosition p) {
-        if (p < b.start) return p;
-        if (p >= b.end) return shift(p);
-        return c.after.end;
-    };
-    auto mapEnd = [&](TextPosition p) {
-        if (p <= b.start) return p;
-        if (p >= b.end) return shift(p);
-        return c.after.start;
-    };
-    auto mapOne = [&](TextRange& r) {
-        TextPosition s0 = mapStart(r.start);
-        const TextPosition e0 = mapEnd(r.end);
-        if (e0 < s0) s0 = e0;
-        r = {s0, e0};
-    };
     const auto lo = static_cast<std::size_t>(
         std::partition_point(diags.begin(), diags.end(),
                              [&b](const DiagRecord& r) { return r.d.range.start.line < b.start.line; }) -
         diags.begin());
     std::size_t m = 0;
-    for (; m < multi.size() && multi[m] < lo; ++m) mapOne(diags[multi[m]].d.range);
+    for (; m < multi.size() && multi[m] < lo; ++m) mapRange(diags[multi[m]].d.range, b, c.after);
     bool unsorted = false;
     std::size_t i = lo;
     for (; i < diags.size(); ++i) {
         TextRange& r = diags[i].d.range;
         if (sameLines && r.start.line > b.end.line) break;
-        mapOne(r);
+        mapRange(r, b, c.after);
         if (i > lo && before(diags[i], diags[i - 1])) unsorted = true;
     }
     if (unsorted)

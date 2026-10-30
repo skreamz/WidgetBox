@@ -432,16 +432,29 @@ TEST_CASE("options install the plug-ins, line numbers, tag and folding") {
         CHECK(std::dynamic_pointer_cast<PairingPlugin>(f.te.plugins()[1]));
     }
     SUBCASE("a second editor on the same TextEdit throws and changes nothing") {
+        // With or without the gutter column (the editor's plug-in marks the TextEdit taken).
+      for (const bool gutter : {true, false}) {
+        CAPTURE(gutter);
         CodeFixture f(text);
-        CodeEditor ed(f.te, cpp());
+        CodeOptions o = cpp();
+        o.diagnosticsGutter = gutter;
+        CodeEditor ed(f.te, o);
         auto svc = std::make_shared<HostService>();
         ed.addService(svc);
         svc->publish({{{{0, 0}, {0, 2}}, Severity::Error, "x", {}, {}}});
-        CHECK_THROWS_AS(CodeEditor(f.te, cpp()), std::invalid_argument);
+        const float width = f.te.gutterWidth();
+        CodeOptions second = cpp();
+        second.diagnosticsGutter = false;
+        second.tag = "other";
+        CHECK_THROWS_AS(CodeEditor(f.te, second), std::invalid_argument);
+        CHECK_THROWS_AS(CodeEditor(f.te, o), std::invalid_argument);
+        CHECK(f.te.gutterWidth() == width);
+        CHECK(f.te.tag() == "code");
         CHECK(f.te.plugins().size() == 4);
         CHECK(f.te.foldRegions().size() == 1);
         CHECK(f.te.decorations(f.te.decorationLayer("diagnostics", 10)).size() == 1);
         CHECK(ed.diagnostics().size() == 1);
+      }
     }
     SUBCASE("destroying the editor removes what it added") {
         CodeFixture f(text);
@@ -456,4 +469,171 @@ TEST_CASE("options install the plug-ins, line numbers, tag and folding") {
         CodeEditor again(f.te, cpp());
         CHECK(f.te.plugins().size() == 4);
     }
+}
+
+// ---- Task 7 review ----------------------------------------------------------------------------------
+
+TEST_CASE("a reply's on-stale callback runs once when it goes stale") {
+    CodeFixture f("int abc;\n");
+    auto svc = std::make_shared<HostService>();
+    auto ed = std::make_unique<CodeEditor>(f.te, cpp());
+    ed->addService(svc);
+    f.caret({0, 7});
+    std::vector<std::string> events;
+    struct Logged : HostService {
+        std::vector<std::string>* log = nullptr;
+        void complete(const wb::code::CompletionRequest& r, Reply<CompletionResult> reply) override {
+            log->push_back("request " + std::to_string(completions.size()));
+            HostService::complete(r, reply);
+        }
+    };
+    auto logged = std::make_shared<Logged>();
+    logged->log = &events;
+    ed->addService(logged);
+
+    SUBCASE("a newer request stales it before the new request is made") {
+        CHECK(ed->triggerCompletion());
+        logged->completionReplies[0].onStale([&] { events.push_back("stale 0"); });
+        CHECK(ed->triggerCompletion());
+        CHECK(events == std::vector<std::string>{"request 0", "stale 0", "request 1"});
+        CHECK(ed->triggerCompletion());  // called once only
+        CHECK(events.size() == 4);
+    }
+    SUBCASE("an answered reply never calls it") {
+        CHECK(ed->triggerCompletion());
+        int n = 0;
+        logged->completionReplies[0].onStale([&n] { ++n; });
+        logged->completionReplies[0](CompletionResult{});
+        CHECK(ed->triggerCompletion());
+        CHECK(n == 0);
+        logged->completionReplies[0].onStale([&n] { ++n; });  // answered: dropped
+        CHECK(n == 0);
+    }
+    SUBCASE("removal, a document replacement and the editor's end stale it") {
+        CHECK(ed->triggerCompletion());
+        int removed = 0, replaced = 0, gone = 0;
+        logged->completionReplies[0].onStale([&removed] { ++removed; });
+        svc->completionReplies[0].onStale([&replaced] { ++replaced; });
+        CHECK(ed->removeService(*logged));
+        CHECK(removed == 1);
+        f.te.setText("int x;\n");
+        CHECK(replaced == 1);
+        f.caret({0, 4});
+        CHECK(ed->triggerCompletion());
+        svc->completionReplies[1].onStale([&gone] { ++gone; });
+        ed.reset();
+        CHECK(gone == 1);
+        CHECK(removed == 1);
+        CHECK(replaced == 1);
+    }
+    SUBCASE("on a stale or empty reply it runs at once") {
+        int n = 0;
+        Reply<CompletionResult>().onStale([&n] { ++n; });
+        CHECK(n == 1);
+        CHECK(ed->triggerCompletion());
+        CHECK(ed->triggerCompletion());
+        svc->completionReplies[0].onStale([&n] { ++n; });
+        CHECK(n == 2);
+    }
+    SUBCASE("a throwing callback propagates from the call that staled it, which still went on") {
+        CHECK(ed->triggerCompletion());
+        svc->completionReplies[0].onStale([] { throw std::runtime_error("cancel failed"); });
+        CHECK_THROWS_AS(ed->triggerCompletion(), std::runtime_error);
+        CHECK(ed->triggerCompletion());
+        CHECK_FALSE(svc->completionReplies.back().stale());
+    }
+    SUBCASE("a callback that re-enters the editor") {
+        CHECK(ed->triggerCompletion());
+        logged->completionReplies[0].onStale([&] { ed->removeService(*svc); });
+        CHECK(ed->triggerCompletion());
+        CHECK(svc->closes == 1);
+        CHECK(logged->completions.size() == 2);
+    }
+}
+
+TEST_CASE("a service throwing from close or open while the document is replaced leaves the editor on the new one") {
+    struct Throwing : HostService {
+        bool throwClose = false, throwOpen = false;
+        void open(const std::shared_ptr<const wb::code::DocumentInfo>& d, wb::code::DiagnosticSink& s) override {
+            HostService::open(d, s);
+            if (throwOpen) {
+                throwOpen = false;
+                throw std::runtime_error("open");
+            }
+        }
+        void close(const wb::code::DocumentInfo& d) override {
+            HostService::close(d);
+            if (throwClose) {
+                throwClose = false;
+                throw std::runtime_error("close");
+            }
+        }
+    };
+    CodeFixture f("int a;\n");
+    CodeEditor ed(f.te, cpp());
+    auto t = std::make_shared<Throwing>();
+    auto other = std::make_shared<HostService>();
+    ed.addService(t, 10);
+    ed.addService(other, 0);
+    f.caret({0, 1});
+
+    SUBCASE("close throws during setDocument") {
+        t->throwClose = true;
+        auto replacement = std::make_shared<wb::TextDocument>("int b;\n");
+        f.te.setDocument(replacement);
+        CHECK_THROWS_AS(ed.triggerCompletion(), std::runtime_error);
+        CHECK(ed.documentInfo()->document == replacement);
+        CHECK(t->isOpen);
+        CHECK(other->isOpen);
+        CHECK(t->doc->document == replacement);
+        CHECK(other->doc->document == replacement);
+        CHECK(ed.triggerCompletion());
+        CHECK(t->completions.back().doc->document == replacement);
+        CHECK(t->completions.back().revision == replacement->revision());
+        CHECK(t->opens == 2);
+        CHECK(other->opens == 2);
+    }
+    SUBCASE("open throws during setUri") {
+        t->throwOpen = true;
+        CHECK_THROWS_AS(ed.setUri("file:///b.cpp"), std::runtime_error);
+        CHECK(other->isOpen);
+        CHECK(other->doc->uri == "file:///b.cpp");
+        CHECK(t->isOpen);  // told, even though it threw
+        f.ctx.update(0);
+        CHECK(other->opens == 2);
+        CHECK(ed.triggerCompletion());
+        CHECK(other->completions.back().doc->uri == "file:///b.cpp");
+        // It still gets its close.
+        CHECK(ed.removeService(*t));
+        CHECK(t->closes == 2);
+    }
+    SUBCASE("close throws during setText") {
+        t->throwClose = true;
+        CHECK_THROWS_AS(f.te.setText("int c;\n"), std::runtime_error);
+        CHECK(other->opens == 2);
+        CHECK(t->opens == 2);
+        CHECK(ed.triggerCompletion());
+        CHECK(other->completions.back().revision == f.te.document().revision());
+        CHECK(other->completions.back().doc == ed.documentInfo());
+    }
+}
+
+TEST_CASE("removeService says the diagnostics changed even when close throws") {
+    struct ThrowClose : HostService {
+        void close(const wb::code::DocumentInfo& d) override {
+            HostService::close(d);
+            throw std::runtime_error("close");
+        }
+    };
+    CodeFixture f("int a;\n");
+    CodeEditor ed(f.te, cpp());
+    auto svc = std::make_shared<ThrowClose>();
+    ed.addService(svc);
+    svc->publish({{{{0, 0}, {0, 3}}, Severity::Error, "x", {}, {}}});
+    int changed = 0;
+    ed.onDiagnosticsChanged([&changed] { ++changed; });
+    CHECK_THROWS_AS(ed.removeService(*svc), std::runtime_error);
+    CHECK(changed == 1);
+    CHECK(ed.diagnostics().empty());
+    CHECK(f.te.decorations(f.te.decorationLayer("diagnostics", 10)).empty());
 }

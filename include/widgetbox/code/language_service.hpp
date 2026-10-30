@@ -117,11 +117,14 @@ struct CompletionRequest : Request {
 namespace detail {
 
 // A Reply's shared state: the editor sets `deliver` when it makes the request and clears it when
-// the reply goes stale; `done` is set by the first call.
+// the reply goes stale; `done` is set by the first call. `onStale` is the service's (see
+// Reply::onStale): the editor takes it out and calls it when it clears `deliver`; the first call
+// drops it.
 template <class T>
 struct ReplySlot {
     std::function<void(T&&)> deliver;
     bool done = false;
+    std::function<void()> onStale;
 };
 
 }  // namespace detail
@@ -145,10 +148,26 @@ public:
         s->done = true;
         const std::function<void(T&&)> fn = std::move(s->deliver);
         s->deliver = nullptr;
+        s->onStale = nullptr;  // answered: it never goes stale
         fn(std::move(value));
     }
     // Whether calling it would do nothing (answered, stale, or empty).
     bool stale() const { return !slot_ || slot_->done || !slot_->deliver; }
+    // Sets the callback the editor calls once, on the UI thread, when this reply goes stale for any
+    // reason (a newer request, the caret or document moving on, the service removed, the editor
+    // or its TextEdit gone), so a service can cancel exactly this request (LSP $/cancelRequest).
+    // It is never called for a reply that was answered. On a reply that is stale already (and not
+    // answered: a default Reply too) it is called at once; on an answered one it is dropped. A
+    // later call replaces an earlier callback. The editor calls it from its own calls and
+    // handlers (after its state is consistent), so it may re-enter the editor; an exception from
+    // it propagates from that call, except while the editor or its TextEdit is being destroyed,
+    // where it is dropped.
+    void onStale(std::function<void()> fn) const {
+        if (!fn) return;
+        if (slot_ && slot_->done) return;
+        if (!slot_ || !slot_->deliver) return fn();
+        slot_->onStale = std::move(fn);
+    }
 
 private:
     std::shared_ptr<detail::ReplySlot<T>> slot_;
@@ -167,10 +186,19 @@ enum Feature : unsigned {
 // Where a service publishes its diagnostics for one document: one per service and document, UI
 // thread only. Each call replaces that service's diagnostics for the document (an empty list
 // clears them). Valid from LanguageService::open until close returns.
+//
+// `revision` is the document's TextDocument::revision() the diagnostics were computed for. The
+// editor maps older ones forward through the changes made since (kept for the last
+// kMaxRevisionLag changes; older ones, and revisions from before the document was opened, are
+// dropped), and keeps a revision not yet seen by the editor (a publish from a changed handler
+// that ran before the editor's own) until the editor has seen that change. A revision past the
+// document's is dropped.
 class DiagnosticSink {
 public:
+    // The most changes a publish may lag behind the document and still be mapped forward.
+    static constexpr std::size_t kMaxRevisionLag = 256;
     virtual ~DiagnosticSink() = default;
-    virtual void publish(std::vector<Diagnostic> diagnostics) = 0;
+    virtual void publish(std::vector<Diagnostic> diagnostics, std::uint64_t revision) = 0;
 };
 
 // A source of language intelligence for the documents a CodeEditor shows. Every member may be

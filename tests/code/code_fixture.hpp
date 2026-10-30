@@ -5,6 +5,7 @@
 // in-process LanguageService that records every request and its reply.
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -107,9 +108,10 @@ public:
     // Diagnostics to publish from inside the next open (nullopt: none).
     std::optional<std::vector<Diagnostic>> publishOnOpen;
 
-    void publish(std::vector<Diagnostic> d) {
+    // Publishes for `revision`, by default the opened document's revision now.
+    void publish(std::vector<Diagnostic> d, std::optional<std::uint64_t> revision = std::nullopt) {
         REQUIRE(sink_);
-        sink_->publish(std::move(d));
+        sink_->publish(std::move(d), revision ? *revision : doc->document->revision());
     }
 
     std::string_view name() const override { return serviceName; }
@@ -119,7 +121,7 @@ public:
         doc = d;
         isOpen = true;
         sink_ = &sink;
-        if (publishOnOpen) sink.publish(*publishOnOpen);
+        if (publishOnOpen) sink.publish(*publishOnOpen, d->document->revision());
     }
     void close(const DocumentInfo& d) override {
         CHECK(doc.get() == &d);

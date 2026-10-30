@@ -30,8 +30,8 @@ struct CodeOptions {
 };
 
 // A helper the host owns (not a widget), attached to one TextEdit for its life. It uses only the
-// TextEdit's public hooks. One per TextEdit: with diagnosticsGutter, a second one throws
-// std::invalid_argument (the column's id is taken) and changes nothing.
+// TextEdit's public hooks. One per TextEdit: a second one throws std::invalid_argument and
+// changes nothing (whatever its options).
 //
 // - Setup: a Highlighter on the "syntax" layer (while there is a lexer), the editing plug-ins the
 //   options enable (pairing 50, auto-indent 40, line commands 30; while there is a lexer) and a
@@ -47,10 +47,17 @@ struct CodeOptions {
 //   reset (setText) or replaced (setDocument, seen by the document's identity and revision and
 //   TextEdit::spanGeneration(), in every handler and call), every service is closed and opened
 //   again with a new DocumentInfo (same uri), the diagnostics are dropped and every pending reply
-//   goes stale. setUri and setLexer (when it changes the language id) do the same.
+//   goes stale. setUri and setLexer (when it changes the language id) do the same. Changes still
+//   being delivered (announced by the document's adjusting, the editor's own changed handler
+//   still to come, as when a host changed handler connected first reaches the editor) are not a
+//   replacement. Every service is told even when one throws from close or open (it counts as
+//   closed, or as open: it still gets its close); the first exception propagates after the
+//   editor follows the new document, so no request pairs the old DocumentInfo with the new
+//   document's revision.
 // - Requests: each request to a service makes that service's previous reply of the same kind
 //   stale; a service removed, the document replaced or the editor or its TextEdit gone make
-//   every pending reply stale. A service's features() and trigger strings are read at each
+//   every pending reply stale; its Reply::onStale callback is then called once (before the new
+//   request, for a superseded one). A service's features() and trigger strings are read at each
 //   decision, never cached.
 // - Diagnostics: each service's sink replaces that service's diagnostics; the union, clamped to
 //   the document as TextEdit::setDecorations normalises ranges, is shown as Squiggle decorations
@@ -59,7 +66,11 @@ struct CodeOptions {
 //   severe diagnostic by start line ("error", "warning" or "info"; hints get none) whose tooltip
 //   is the line's messages joined by "\n". The diagnostics follow edits as decorations do
 //   (TextEdit "Decorations": an insertion at either end stays outside, a deletion of the whole
-//   range leaves it empty at the cut). diagnosticsChanged is emitted after each publish that
+//   range leaves it empty at the cut), and the markers are set again from them at the end of
+//   each edit call (TextEdit's own marker mapping follows lines, not ranges). A publish for an
+//   older revision is mapped forward through the last DiagnosticSink::kMaxRevisionLag changes
+//   (older, or from before the document was opened: dropped); one for a revision still being
+//   delivered is applied at the end of the edit call that brings it. diagnosticsChanged is emitted after each publish that
 //   changed the union (so also from addService, setUri, setLexer and removeService when a
 //   service publishes or is removed: these are commands, not setters).
 // - Keys (its plug-in, while the TextEdit is focused): F8 and Shift+F8 nextDiagnostic.
@@ -136,8 +147,10 @@ public:
         return *this;
     }
 
-    // Counted work: requests made, replies that went stale before they were answered (or were
-    // dropped on arrival), completion items scored and dropped, format answers dropped.
+    // Counted work: requests made, replies that went stale before they were answered (once each:
+    // superseded, the service removed, the document replaced, the editor going; a call on a stale
+    // reply never reaches the editor), completion items scored and dropped, format answers
+    // dropped.
     struct Stats {
         std::uint64_t requests = 0, staleReplies = 0, completionItemsScored = 0, completionItemsDropped = 0,
                       formatDropped = 0;

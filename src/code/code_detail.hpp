@@ -4,6 +4,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -31,7 +33,15 @@ struct CodeEditor::Impl {
         Service* owner;
         bool closed = false;
         Sink(Impl& e, Service& s) : ed(&e), owner(&s) {}
-        void publish(std::vector<Diagnostic> diagnostics) override;
+        void publish(std::vector<Diagnostic> diagnostics, std::uint64_t revision) override;
+    };
+
+    // A publish for a revision the editor has not seen yet (its change is still being delivered:
+    // a changed handler connected before the editor's published), applied at the end of the edit
+    // call that brings it.
+    struct PendingPublish {
+        std::vector<Diagnostic> diagnostics;
+        std::uint64_t revision = 0;
     };
 
     // An added service: its priority and the order it was added (ties), whether its document is
@@ -43,6 +53,7 @@ struct CodeEditor::Impl {
         bool open = false, removed = false;
         std::shared_ptr<const DocumentInfo> openedWith;
         std::shared_ptr<Sink> sink;
+        std::optional<PendingPublish> pending;
         std::shared_ptr<detail::ReplySlot<CompletionResult>> completion;
         std::shared_ptr<detail::ReplySlot<std::optional<HoverInfo>>> hover;
         std::shared_ptr<detail::ReplySlot<std::optional<SignatureHelpInfo>>> signature;
@@ -92,7 +103,17 @@ struct CodeEditor::Impl {
     std::shared_ptr<const DocumentInfo> info;  // the DocumentInfo the services are opened on
     // The document the editor follows, by identity, revision and the TextEdit's span generation
     // (the Highlighter's rule: setDocument emits nothing, and A-B-A keeps the id).
-    std::uint64_t docId = 0, knownRevision = 0, spanGen = 0;
+    // `announcedRevision` is the newest revision the document's adjusting announced: the changes
+    // after knownRevision up to it are in flight (their changed handlers are running, the editor's
+    // own still to come), so the document is still the one followed.
+    std::uint64_t docId = 0, knownRevision = 0, spanGen = 0, announcedRevision = 0;
+    // The changes since the document was opened, the last DiagnosticSink::kMaxRevisionLag of
+    // them: entry i took the document to revision knownRevision - changeLog.size() + 1 + i. A
+    // publish for an older revision is mapped forward through them.
+    struct LoggedChange {
+        TextRange before, after;
+    };
+    std::deque<LoggedChange> changeLog;
     // Bumped by every reopen, so one interrupted by a nested reopen (host code in close or open)
     // stops.
     std::uint64_t epoch = 0;
@@ -105,13 +126,17 @@ struct CodeEditor::Impl {
     DecorationLayerId diagLayer = 0;
     bool installed = false;  // setUp got past the gutter column (the point a second editor fails)
     bool gutterAdded = false;
+    bool markersShown = false;  // some marker may be in the column (pushMarkers clears it then)
     float gutterWidth = 0;
     bool fontPending = true;
     Context* timerCtx = nullptr;
     TimerId foldTimer = TimerId::Invalid;
     bool foldsDirty = false;
     Stats stats;
-    ScopedConnection changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn;
+    // The services' on-stale callbacks of replies gone stale, called (flushStale) once the
+    // editor's state is consistent.
+    std::vector<std::function<void()>> staleQueue;
+    ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn;
 
     Impl(CodeEditor& s, TextEdit& edit, CodeOptions o) : self(s), te(&edit), opts(std::move(o)) {}
 
@@ -133,11 +158,16 @@ struct CodeEditor::Impl {
     void onReset();
     void onVisible();
     std::shared_ptr<const DocumentInfo> makeInfo() const;
-    void openService(Service& s);
-    void closeService(Service& s, bool dropErrors);
-    void openAll();
-    void closeAll(bool dropErrors);
+    // Each catches what the service (or an on-stale callback) throws into `error` (the first one
+    // kept) and goes on, so every service is told; the caller rethrows it or, while being
+    // destroyed, drops it.
+    void openService(Service& s, std::exception_ptr& error);
+    void closeService(Service& s, std::exception_ptr& error);
+    void openAll(std::exception_ptr& error);
+    void closeAll(std::exception_ptr& error);
     void staleAll(Service& s);
+    // Calls the queued on-stale callbacks (those they queue too); false when the editor went.
+    bool flushStale(std::exception_ptr& error);
     std::shared_ptr<Service> find(const LanguageService& s) const;
     void installPlugins();
     void removePlugins();
@@ -152,6 +182,8 @@ struct CodeEditor::Impl {
         if (slot && !slot->done && slot->deliver) {
             slot->deliver = nullptr;
             ++stats.staleReplies;
+            if (slot->onStale) staleQueue.push_back(std::move(slot->onStale));
+            slot->onStale = nullptr;
         }
         slot.reset();
     }
@@ -166,7 +198,12 @@ struct CodeEditor::Impl {
     }
 
     // ---- code_diagnostics.cpp ----
-    void publish(const std::shared_ptr<Sink>& sink, std::vector<Diagnostic> in);
+    void publish(const std::shared_ptr<Sink>& sink, std::vector<Diagnostic> in, std::uint64_t revision);
+    // Replaces a service's diagnostics with `in`, computed for `revision` (<= knownRevision):
+    // mapped forward through the change log, or dropped when the log does not reach it.
+    void applyPublish(Service& s, std::vector<Diagnostic> in, std::uint64_t revision);
+    // Applies the pending publishes the editor has now seen the revision of.
+    void applyPending();
     // Drops a service's diagnostics; returns whether there were any (the layer and the gutter
     // are pushed again when the TextEdit is alive).
     bool dropDiagnostics(const Service& s);
@@ -180,6 +217,8 @@ struct CodeEditor::Impl {
     void pushMarkers();
     void refreshGutterWidth();
     void mapDiagnostics(const TextChange& c);
+    // TextEdit's decoration mapping of one range through one change.
+    static void mapRange(TextRange& r, const TextRange& before, const TextRange& after);
     bool nextDiagnostic(bool forward);
     // Emits diagnosticsChanged; false when the editor went (or went inert) under a handler.
     bool emitDiagnosticsChanged();
