@@ -1,0 +1,153 @@
+#pragma once
+// widgetbox::code's composition helper: CodeEditor turns a TextEdit into a code editor
+// (highlighting, the editing plug-ins, line numbers, indentation folding, the code font) and
+// connects it to language services (diagnostics, completion, hover, signature help,
+// go-to-definition, formatting).
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "widgetbox/code/highlighter.hpp"
+#include "widgetbox/code/language_service.hpp"
+#include "widgetbox/code/lexer.hpp"
+#include "widgetbox/signal.hpp"
+#include "widgetbox/text_edit.hpp"
+
+namespace wb::code {
+
+// What a CodeEditor sets up. `languageId` empty means the lexer's name(); `tag` is set on the
+// TextEdit only when its tag is empty (the built-in themes give TextEdit.code the code font).
+struct CodeOptions {
+    std::string uri{}, languageId{};
+    std::shared_ptr<const Lexer> lexer{};
+    std::string tag = "code";
+    bool autoIndent = true, pairing = true, lineCommands = true, lineNumbers = true, indentFolding = true,
+         diagnosticsGutter = true;
+};
+
+// A helper the host owns (not a widget), attached to one TextEdit for its life. It uses only the
+// TextEdit's public hooks. One per TextEdit: with diagnosticsGutter, a second one throws
+// std::invalid_argument (the column's id is taken) and changes nothing.
+//
+// - Setup: a Highlighter on the "syntax" layer (while there is a lexer), the editing plug-ins the
+//   options enable (pairing 50, auto-indent 40, line commands 30; while there is a lexer) and a
+//   plug-in of its own (priority 100: completion, F8/Shift+F8), the line numbers, the tag, the
+//   code font (installCodeFont, at construction when the TextEdit is in a Context, else at its
+//   first visibleLinesChanged), a "diagnostics" decoration layer (priority 10) and, with
+//   diagnosticsGutter, a "diagnostics" gutter column one line height wide (added again at the new
+//   height when the line height changes). With indentFolding, the fold regions are
+//   indentFoldRegions(document, tabWidth()), set at construction and kFoldRefreshSeconds after
+//   the last change to the document (a Context timer).
+// - Services (addService): each is opened on the document (LanguageService::open with a new
+//   DocumentInfo and a sink of its own) when it handles() it. When the TextEdit's document is
+//   reset (setText) or replaced (setDocument, seen by the document's identity and revision and
+//   TextEdit::spanGeneration(), in every handler and call), every service is closed and opened
+//   again with a new DocumentInfo (same uri), the diagnostics are dropped and every pending reply
+//   goes stale. setUri and setLexer (when it changes the language id) do the same.
+// - Requests: each request to a service makes that service's previous reply of the same kind
+//   stale; a service removed, the document replaced or the editor or its TextEdit gone make
+//   every pending reply stale. A service's features() and trigger strings are read at each
+//   decision, never cached.
+// - Diagnostics: each service's sink replaces that service's diagnostics; the union, clamped to
+//   the document as TextEdit::setDecorations normalises ranges, is shown as Squiggle decorations
+//   of class "error", "warning", "info" or "hint" with the tooltip "message (source code)" (or
+//   "(source)", "(code)", or the message alone), and, per line, a gutter marker of the line's most
+//   severe diagnostic by start line ("error", "warning" or "info"; hints get none) whose tooltip
+//   is the line's messages joined by "\n". The diagnostics follow edits as decorations do
+//   (TextEdit "Decorations": an insertion at either end stays outside, a deletion of the whole
+//   range leaves it empty at the cut). diagnosticsChanged is emitted after each publish that
+//   changed the union (so also from addService, setUri, setLexer and removeService when a
+//   service publishes or is removed: these are commands, not setters).
+// - Keys (its plug-in, while the TextEdit is focused): F8 and Shift+F8 nextDiagnostic.
+// - Host code: services, signal handlers and lexers may throw, re-enter or destroy the editor or
+//   the TextEdit; every call holds a Context::DispatchGuard (when the TextEdit is in a Context)
+//   and checks it is still alive after host code. An exception propagates with the editor
+//   consistent.
+// - Lifetime: after TextEdit::destroyed it closes every service's document and is inert (every
+//   command returns false, every query is empty). Its destructor, while the TextEdit is alive,
+//   removes its plug-ins, its decorations, fold regions and gutter column and closes the
+//   documents.
+class CodeEditor {
+public:
+    // The most completion items kept per answer (after merging).
+    static constexpr std::size_t kMaxCompletionItems = 2000;
+    // Seconds after the last change before indentation folding is recomputed.
+    static constexpr double kFoldRefreshSeconds = 0.3;
+    // Seconds after the hover ends before the hover card closes.
+    static constexpr double kHoverCloseSeconds = 0.3;
+
+    explicit CodeEditor(TextEdit& edit, CodeOptions options = {});
+    ~CodeEditor();
+    CodeEditor(const CodeEditor&) = delete;
+    CodeEditor& operator=(const CodeEditor&) = delete;
+
+    // The TextEdit (null once it is destroyed).
+    TextEdit* textEdit() const;
+    // The highlighter (null without a lexer or once inert).
+    Highlighter* highlighter() const;
+    // Switches the lexer: the highlighter and the editing plug-ins follow; when the language id
+    // comes from the lexer, the services are closed and opened again. The same lexer does nothing.
+    CodeEditor& setLexer(std::shared_ptr<const Lexer> lexer);
+    // Adds a service at `priority` (higher first; ties in the order added) and opens the document
+    // in it when it handles it. Adding one already added (or null) does nothing.
+    CodeEditor& addService(std::shared_ptr<LanguageService> service, int priority = 0);
+    // Closes the document in the service, drops its diagnostics and stales its replies; false
+    // when it was not added.
+    bool removeService(const LanguageService& service);
+    // The document the services are opened on now (null once inert).
+    const std::shared_ptr<const DocumentInfo>& documentInfo() const;
+    // Changes the uri: the services are closed and opened again. The same uri does nothing.
+    CodeEditor& setUri(std::string uri);
+
+    // Asks every service offering completion (TriggerKind::Invoked at the primary caret);
+    // returns whether one was asked.
+    bool triggerCompletion();
+    bool triggerSignatureHelp();
+    bool goToDefinition();
+    bool goToDefinition(TextPosition at);
+    bool formatDocument();
+    // Puts the caret at the start of the next (previous) diagnostic after (before) the primary
+    // caret, wrapping, and reveals it; false without diagnostics.
+    bool nextDiagnostic(bool forward = true);
+    // Every service's diagnostics, as mapped through the edits since they were published, by
+    // start (ties: higher service priority first, then as published).
+    std::vector<Diagnostic> diagnostics() const;
+    // Those at p: start <= p < end, or empty at p.
+    std::vector<Diagnostic> diagnosticsAt(TextPosition p) const;
+    bool completionOpen() const;
+    std::vector<std::string> completionLabels() const;
+    bool hoverOpen() const;
+    bool signatureOpen() const;
+
+    // A definition in another document (the host opens it).
+    Signal<const Location&> definitionRequested;
+    // After a publish (or a service's removal) changed diagnostics().
+    Signal<> diagnosticsChanged;
+    CodeEditor& onDefinitionRequested(std::function<void(const Location&)> fn) {
+        definitionRequested.connect(std::move(fn));
+        return *this;
+    }
+    CodeEditor& onDiagnosticsChanged(std::function<void()> fn) {
+        diagnosticsChanged.connect(std::move(fn));
+        return *this;
+    }
+
+    // Counted work: requests made, replies that went stale before they were answered (or were
+    // dropped on arrival), completion items scored and dropped, format answers dropped.
+    struct Stats {
+        std::uint64_t requests = 0, staleReplies = 0, completionItemsScored = 0, completionItemsDropped = 0,
+                      formatDropped = 0;
+    };
+    const Stats& stats() const;
+    void resetStats();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace wb::code

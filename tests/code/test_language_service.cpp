@@ -1,0 +1,459 @@
+#include <doctest/doctest.h>
+
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "code_fixture.hpp"
+#include "widgetbox/code.hpp"
+
+// The language-service interface (Reply, DocumentInfo, open/close) and CodeEditor's core: options,
+// services, document replacement, reply staleness and lifetime.
+
+namespace {
+
+using wb::TextPosition;
+using wb::code::AutoIndentPlugin;
+using wb::code::CodeEditor;
+using wb::code::CodeOptions;
+using wb::code::CompletionResult;
+using wb::code::cppLexer;
+using wb::code::Diagnostic;
+using wb::code::LineCommandsPlugin;
+using wb::code::luaLexer;
+using wb::code::PairingPlugin;
+using wb::code::Reply;
+using wb::code::Severity;
+using wb::code::TriggerKind;
+using wb::code::test::CodeFixture;
+using wb::code::test::HostService;
+
+CodeOptions cpp() {
+    CodeOptions o;
+    o.uri = "file:///a.cpp";
+    o.lexer = cppLexer();
+    return o;
+}
+
+Diagnostic diag(std::size_t line, std::size_t from, std::size_t to, std::string msg) {
+    return {{{line, from}, {line, to}}, Severity::Error, std::move(msg), {}, {}};
+}
+
+}  // namespace
+
+TEST_CASE("a reply delivers once and later calls do nothing") {
+    auto slot = std::make_shared<wb::code::detail::ReplySlot<int>>();
+    std::vector<int> got;
+    slot->deliver = [&got](int&& v) { got.push_back(v); };
+    const Reply<int> reply(slot);
+    const Reply<int> copy = reply;
+    CHECK_FALSE(reply.stale());
+    copy(7);
+    CHECK(got == std::vector<int>{7});
+    CHECK(reply.stale());
+    CHECK(copy.stale());
+    reply(8);
+    copy(9);
+    CHECK(got == std::vector<int>{7});
+    // Cleared by the editor: stale, and a call does nothing.
+    auto cleared = std::make_shared<wb::code::detail::ReplySlot<int>>();
+    cleared->deliver = [&got](int&& v) { got.push_back(v); };
+    const Reply<int> r2(cleared);
+    cleared->deliver = nullptr;
+    CHECK(r2.stale());
+    r2(1);
+    CHECK(got.size() == 1);
+    // A default Reply has no editor.
+    const Reply<int> none;
+    CHECK(none.stale());
+    none(3);
+    // A delivery that makes another call (re-entrant) is not delivered twice.
+    auto slot3 = std::make_shared<wb::code::detail::ReplySlot<int>>();
+    Reply<int> r3(slot3);
+    int calls = 0;
+    slot3->deliver = [&](int&&) {
+        ++calls;
+        r3(2);
+    };
+    r3(1);
+    CHECK(calls == 1);
+}
+
+TEST_CASE("a reply after the editor is gone is a no-op") {
+    CodeFixture f("int x;\n");
+    auto svc = std::make_shared<HostService>();
+    Reply<CompletionResult> kept;
+    {
+        CodeEditor ed(f.te, cpp());
+        ed.addService(svc);
+        f.caret({0, 4});
+        CHECK(ed.triggerCompletion());
+        REQUIRE(svc->completionReplies.size() == 1);
+        kept = svc->completionReplies[0];
+        CHECK_FALSE(kept.stale());
+    }
+    CHECK(svc->closes == 1);
+    CHECK(kept.stale());
+    kept(CompletionResult{{{.label = "x"}}, false});  // nothing to deliver to: ASan-clean
+    svc->completionReplies.clear();
+    kept(CompletionResult{});
+    CHECK(f.te.plugins().empty());
+}
+
+TEST_CASE("a newer request makes the older reply stale") {
+    CodeFixture f("int abc;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({0, 7});
+    CHECK(ed.triggerCompletion());
+    CHECK(ed.triggerCompletion());
+    REQUIRE(svc->completionReplies.size() == 2);
+    CHECK(svc->completionReplies[0].stale());
+    CHECK_FALSE(svc->completionReplies[1].stale());
+    CHECK(ed.stats().requests == 2);
+    CHECK(ed.stats().staleReplies == 1);
+    svc->completionReplies[0](CompletionResult{});  // a no-op
+    CHECK_FALSE(svc->completionReplies[1].stale());
+    // The request: Invoked at the primary caret, at the document's revision, on the open document.
+    const auto& req = svc->completions[1];
+    CHECK(req.trigger == TriggerKind::Invoked);
+    CHECK(req.triggerCharacter.empty());
+    CHECK(req.position == TextPosition{0, 7});
+    CHECK(req.revision == f.te.document().revision());
+    CHECK(req.doc == ed.documentInfo());
+    svc->completionReplies[1](CompletionResult{});
+    CHECK(svc->completionReplies[1].stale());
+    CHECK(ed.stats().staleReplies == 1);
+    ed.resetStats();
+    CHECK(ed.stats().requests == 0);
+}
+
+TEST_CASE("services open and close with the document") {
+    CodeFixture f("int x;\n");
+    f.te.setIndentUsingSpaces(true, 2);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    CHECK(svc->opens == 0);
+    ed.addService(svc);
+    CHECK(svc->opens == 1);
+    CHECK(svc->closes == 0);
+    REQUIRE(svc->doc);
+    CHECK(svc->doc == ed.documentInfo());
+    CHECK(svc->doc->uri == "file:///a.cpp");
+    CHECK(svc->doc->languageId == "cpp");
+    CHECK(svc->doc->document == f.te.sharedDocument());
+    CHECK(svc->doc->insertSpaces);
+    CHECK(svc->doc->tabSize == 2);
+    ed.addService(svc);  // already added: nothing
+    CHECK(svc->opens == 1);
+
+    SUBCASE("setText closes and opens again with a new DocumentInfo") {
+        f.caret({0, 4});
+        CHECK(ed.triggerCompletion());
+        const auto first = svc->doc;
+        f.te.setText("int y;\n");
+        CHECK(svc->closes == 1);
+        CHECK(svc->opens == 2);
+        CHECK(svc->doc != first);
+        CHECK(svc->doc == ed.documentInfo());
+        CHECK(svc->doc->uri == first->uri);
+        CHECK(svc->completionReplies[0].stale());
+    }
+    SUBCASE("setDocument then an edit before any update is seen at the next call") {
+        f.caret({0, 4});
+        CHECK(ed.triggerCompletion());
+        auto other = std::make_shared<wb::TextDocument>("local y = 1\n");
+        f.te.setDocument(other);
+        other->replace({{0, 0}, {0, 0}}, "-- x\n");  // by code, before any update
+        CHECK(svc->opens == 1);                      // setDocument emits nothing
+        f.ctx.update(0);                             // seen through visibleLinesChanged
+        CHECK(svc->closes == 1);
+        CHECK(svc->opens == 2);
+        CHECK(svc->doc->document == other);
+        CHECK(svc->completionReplies[0].stale());
+        // Seen by a command too, without an update.
+        auto third = std::make_shared<wb::TextDocument>("z\n");
+        f.te.setDocument(third);
+        CHECK(ed.triggerCompletion());
+        CHECK(svc->opens == 3);
+        CHECK(svc->completions.back().doc->document == third);
+    }
+    SUBCASE("setDocument away and back in one go is a replacement") {
+        const auto mine = f.te.sharedDocument();
+        f.te.setDocument(std::make_shared<wb::TextDocument>("b\n"));
+        f.te.setDocument(mine);
+        f.ctx.update(0);
+        CHECK(svc->closes == 1);
+        CHECK(svc->opens == 2);
+        CHECK(svc->doc->document == mine);
+    }
+    SUBCASE("removeService and destruction close it") {
+        CHECK(ed.removeService(*svc));
+        CHECK(svc->closes == 1);
+        CHECK_FALSE(ed.removeService(*svc));
+        auto second = std::make_shared<HostService>();
+        {
+            CodeFixture g("int z;\n");
+            CodeEditor ed2(g.te, cpp());
+            ed2.addService(second);
+            CHECK(second->opens == 1);
+        }
+        CHECK(second->closes == 1);
+    }
+    SUBCASE("setUri and a lexer of another language open it again") {
+        ed.setUri("file:///a.cpp");  // the same: nothing
+        CHECK(svc->opens == 1);
+        ed.setUri("file:///b.cpp");
+        CHECK(svc->closes == 1);
+        CHECK(svc->opens == 2);
+        CHECK(svc->doc->uri == "file:///b.cpp");
+        ed.setLexer(cppLexer());  // the same lexer
+        CHECK(svc->opens == 2);
+        ed.setLexer(luaLexer());
+        CHECK(svc->closes == 2);
+        CHECK(svc->opens == 3);
+        CHECK(svc->doc->languageId == "lua");
+        REQUIRE(ed.highlighter());
+        CHECK(ed.highlighter()->lexer() == luaLexer());
+        ed.setLexer(nullptr);
+        CHECK(ed.highlighter() == nullptr);
+        CHECK(svc->doc->languageId.empty());
+    }
+    SUBCASE("an explicit languageId stays") {
+        auto svc2 = std::make_shared<HostService>();
+        CodeOptions o = cpp();
+        o.languageId = "objective-cpp";
+        CodeFixture g("x\n");
+        CodeEditor e2(g.te, o);
+        e2.addService(svc2);
+        CHECK(svc2->doc->languageId == "objective-cpp");
+        e2.setLexer(luaLexer());
+        CHECK(svc2->opens == 1);
+    }
+}
+
+TEST_CASE("a service that does not handle the document is not opened") {
+    struct Picky : HostService {
+        bool handles(const wb::code::DocumentInfo& d) const override { return d.languageId == "lua"; }
+    };
+    CodeFixture f("x\n");
+    auto svc = std::make_shared<Picky>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    CHECK(svc->opens == 0);
+    f.caret({0, 1});
+    CHECK_FALSE(ed.triggerCompletion());
+    ed.setLexer(luaLexer());
+    CHECK(svc->opens == 1);
+    CHECK(ed.triggerCompletion());
+}
+
+TEST_CASE("a service whose features change is asked by its current features") {
+    CodeFixture f("int abc;\n");
+    auto svc = std::make_shared<HostService>();
+    svc->featureSet = 0;
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({0, 7});
+    CHECK_FALSE(ed.triggerCompletion());
+    CHECK(svc->completions.empty());
+    svc->featureSet = wb::code::FeatureCompletion;
+    CHECK(ed.triggerCompletion());
+    CHECK(svc->completions.size() == 1);
+    // Diagnostics are accepted whatever features() says.
+    svc->featureSet = 0;
+    svc->publish({diag(0, 4, 7, "unused")});
+    CHECK(ed.diagnostics().size() == 1);
+}
+
+TEST_CASE("a throwing service propagates and the next request works") {
+    CodeFixture f("int abc;\n");
+    auto svc = std::make_shared<HostService>();
+    auto low = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc, 10);
+    ed.addService(low, 0);
+    f.caret({0, 7});
+    svc->throwOnNext = true;
+    CHECK_THROWS_AS(ed.triggerCompletion(), std::runtime_error);
+    CHECK(svc->completions.empty());
+    CHECK(low->completions.empty());  // the exception stopped the round
+    CHECK(ed.triggerCompletion());
+    REQUIRE(svc->completionReplies.size() == 1);
+    REQUIRE(low->completionReplies.size() == 1);
+    CHECK_FALSE(svc->completionReplies[0].stale());
+    CHECK_FALSE(low->completionReplies[0].stale());
+    // The editor still works: typing, diagnostics.
+    f.type("d");
+    CHECK(f.te.document().lineText(0) == "int abcd;");
+    svc->publish({diag(0, 0, 3, "e")});
+    CHECK(ed.diagnostics().size() == 1);
+}
+
+TEST_CASE("removing a service while its request is pending stales its reply") {
+    CodeFixture f("int abc;\n");
+    auto svc = std::make_shared<HostService>();
+    auto other = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    ed.addService(other);
+    f.caret({0, 7});
+    CHECK(ed.triggerCompletion());
+    CHECK(ed.removeService(*svc));
+    CHECK(svc->completionReplies[0].stale());
+    CHECK_FALSE(other->completionReplies[0].stale());
+    CHECK(ed.stats().staleReplies == 1);
+    svc->completionReplies[0](CompletionResult{});  // a no-op
+    // A service removing itself from inside its request.
+    struct SelfRemoving : HostService {
+        CodeEditor* ed = nullptr;
+        void complete(const wb::code::CompletionRequest& r, Reply<CompletionResult> reply) override {
+            HostService::complete(r, reply);
+            ed->removeService(*this);
+        }
+    };
+    auto self = std::make_shared<SelfRemoving>();
+    self->ed = &ed;
+    ed.addService(self, 5);
+    CHECK(ed.triggerCompletion());
+    CHECK(self->closes == 1);
+    CHECK(self->completionReplies[0].stale());
+    CHECK(other->completionReplies.size() == 2);  // the round went on
+}
+
+TEST_CASE("destroying the TextEdit first leaves the CodeEditor inert") {
+    CodeFixture f("int abc;\nint d;\n");
+    auto svc = std::make_shared<HostService>();
+    auto ed = std::make_unique<CodeEditor>(f.te, cpp());
+    ed->addService(svc);
+    svc->publish({diag(0, 4, 7, "e"), diag(1, 4, 5, "f")});
+    f.caret({0, 7});
+    CHECK(ed->triggerCompletion());
+    const Reply<CompletionResult> pending = svc->completionReplies[0];
+    int changed = 0;
+    ed->onDiagnosticsChanged([&changed] { ++changed; });
+
+    f.te.remove();
+    f.ctx.update(0);
+    CHECK(svc->closes == 1);
+    CHECK(pending.stale());
+    pending(CompletionResult{});
+    CHECK(ed->textEdit() == nullptr);
+    CHECK(ed->highlighter() == nullptr);
+    CHECK(ed->documentInfo() == nullptr);
+    CHECK_FALSE(ed->triggerCompletion());
+    CHECK_FALSE(ed->triggerSignatureHelp());
+    CHECK_FALSE(ed->goToDefinition());
+    CHECK_FALSE(ed->goToDefinition({0, 0}));
+    CHECK_FALSE(ed->formatDocument());
+    CHECK_FALSE(ed->nextDiagnostic());
+    CHECK_FALSE(ed->nextDiagnostic(false));
+    CHECK(ed->diagnostics().empty());
+    CHECK(ed->diagnosticsAt({0, 5}).empty());
+    CHECK_FALSE(ed->completionOpen());
+    CHECK(ed->completionLabels().empty());
+    CHECK_FALSE(ed->hoverOpen());
+    CHECK_FALSE(ed->signatureOpen());
+    CHECK_FALSE(ed->removeService(*svc));
+    auto late = std::make_shared<HostService>();
+    ed->addService(late);
+    CHECK(late->opens == 0);
+    ed->setLexer(luaLexer());
+    ed->setUri("file:///z");
+    CHECK(changed == 0);
+    ed.reset();  // clean (ASan)
+    CHECK(svc->closes == 1);
+}
+
+TEST_CASE("options install the plug-ins, line numbers, tag and folding") {
+    const std::string text = "if (a) {\n    b;\n}\nc;\n";
+    SUBCASE("defaults") {
+        CodeFixture f(text);
+        CHECK(f.te.tag().empty());
+        CHECK_FALSE(f.te.lineNumbers());
+        CodeEditor ed(f.te, cpp());
+        CHECK(ed.textEdit() == &f.te);
+        CHECK(f.te.tag() == "code");
+        CHECK(f.te.lineNumbers());
+        const auto plugins = f.te.plugins();
+        REQUIRE(plugins.size() == 4);  // the editor's own (100), pairing, auto-indent, line commands
+        CHECK(std::dynamic_pointer_cast<PairingPlugin>(plugins[1]));
+        CHECK(std::dynamic_pointer_cast<AutoIndentPlugin>(plugins[2]));
+        CHECK(std::dynamic_pointer_cast<LineCommandsPlugin>(plugins[3]));
+        REQUIRE(ed.highlighter());
+        CHECK(ed.highlighter()->lexer() == cppLexer());
+        // The diagnostics gutter column is one line high.
+        CHECK(f.te.gutterWidth() > 0);
+        // Folding by indentation: at once, then kFoldRefreshSeconds after the last change.
+        REQUIRE(f.te.foldRegions().size() == 1);
+        CHECK(f.te.foldRegions()[0] == wb::FoldRegion{0, 1});
+        f.te.document().replace({{3, 2}, {3, 2}}, "\n    d;");
+        f.ctx.update(0);
+        CHECK(f.te.foldRegions().size() == 1);
+        f.ctx.update(CodeEditor::kFoldRefreshSeconds * 0.6);
+        f.te.document().replace({{4, 6}, {4, 6}}, " ");  // restarts the delay
+        f.ctx.update(CodeEditor::kFoldRefreshSeconds * 0.6);
+        CHECK(f.te.foldRegions().size() == 1);
+        f.ctx.update(CodeEditor::kFoldRefreshSeconds * 0.6);
+        REQUIRE(f.te.foldRegions().size() == 2);
+        CHECK(f.te.foldRegions()[1] == wb::FoldRegion{3, 4});
+    }
+    SUBCASE("a host tag is kept and options turn parts off") {
+        CodeFixture f(text);
+        f.te.setTag("mine");
+        CodeOptions o = cpp();
+        o.pairing = false;
+        o.lineCommands = false;
+        o.lineNumbers = false;
+        o.indentFolding = false;
+        o.diagnosticsGutter = false;
+        CodeEditor ed(f.te, o);
+        CHECK(f.te.tag() == "mine");
+        CHECK_FALSE(f.te.lineNumbers());
+        CHECK(f.te.foldRegions().empty());
+        CHECK(f.te.gutterWidth() == 0);
+        const auto plugins = f.te.plugins();
+        REQUIRE(plugins.size() == 2);
+        CHECK(std::dynamic_pointer_cast<AutoIndentPlugin>(plugins[1]));
+    }
+    SUBCASE("without a lexer: no highlighter or editing plug-ins until one is set") {
+        CodeFixture f(text);
+        CodeEditor ed(f.te);
+        CHECK(ed.highlighter() == nullptr);
+        CHECK(f.te.plugins().size() == 1);
+        ed.setLexer(luaLexer());
+        CHECK(ed.highlighter());
+        CHECK(f.te.plugins().size() == 4);
+        ed.setLexer(cppLexer());
+        CHECK(f.te.plugins().size() == 4);
+        CHECK(std::dynamic_pointer_cast<PairingPlugin>(f.te.plugins()[1]));
+    }
+    SUBCASE("a second editor on the same TextEdit throws and changes nothing") {
+        CodeFixture f(text);
+        CodeEditor ed(f.te, cpp());
+        auto svc = std::make_shared<HostService>();
+        ed.addService(svc);
+        svc->publish({{{{0, 0}, {0, 2}}, Severity::Error, "x", {}, {}}});
+        CHECK_THROWS_AS(CodeEditor(f.te, cpp()), std::invalid_argument);
+        CHECK(f.te.plugins().size() == 4);
+        CHECK(f.te.foldRegions().size() == 1);
+        CHECK(f.te.decorations(f.te.decorationLayer("diagnostics", 10)).size() == 1);
+        CHECK(ed.diagnostics().size() == 1);
+    }
+    SUBCASE("destroying the editor removes what it added") {
+        CodeFixture f(text);
+        {
+            CodeEditor ed(f.te, cpp());
+            CHECK(f.te.plugins().size() == 4);
+        }
+        CHECK(f.te.plugins().empty());
+        CHECK(f.te.foldRegions().empty());
+        CHECK(f.te.lineSpans(f.te.spanLayer("syntax"), 0).empty());
+        // A second editor can attach again.
+        CodeEditor again(f.te, cpp());
+        CHECK(f.te.plugins().size() == 4);
+    }
+}

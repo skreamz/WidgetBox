@@ -148,6 +148,24 @@ TEST_CASE("unknown family uses the default, bad font data is rejected, no fonts 
     CHECK(empty.metrics("Inter", 16, 1).lineHeight == 0);
 }
 
+TEST_CASE("hasFamily tells a registered family from the default fallback") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    CHECK(fs.hasFamily("Inter"));
+    CHECK(fs.hasFamily("Inter SemiBold"));
+    CHECK_FALSE(fs.hasFamily("NoSuchFamily"));
+    CHECK_FALSE(fs.hasFamily(""));
+    std::byte junk[10]{};
+    CHECK(fs.addFont("Junk", junk) == -1);
+    CHECK_FALSE(fs.hasFamily("Junk"));  // a rejected face adds no family
+    const auto hebrew = wb::test::hebrewFont();
+    REQUIRE_FALSE(hebrew.empty());
+    CHECK(fs.addFont("Hebrew", hebrew) >= 0);
+    CHECK(fs.hasFamily("Hebrew"));
+    wb::text::FontSystem empty(ctx, {.embeddedInter = false});
+    CHECK_FALSE(empty.hasFamily("Inter"));
+}
+
 TEST_CASE("bad size or scale gives an empty line and zero metrics") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
