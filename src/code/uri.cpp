@@ -1,0 +1,107 @@
+// file: URIs (built with or without the LSP client).
+#include "widgetbox/code/uri.hpp"
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace wb::code {
+
+namespace {
+
+bool isAlpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+bool isUnreserved(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+           c == '_' || c == '~';
+}
+
+int hexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Percent-decodes `s`; nullopt when a '%' is not followed by two hex digits.
+std::optional<std::string> decode(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '%') {
+            out += s[i];
+            continue;
+        }
+        const int hi = i + 1 < s.size() ? hexValue(s[i + 1]) : -1;
+        const int lo = i + 2 < s.size() ? hexValue(s[i + 2]) : -1;
+        if (hi < 0 || lo < 0) return std::nullopt;
+        out += static_cast<char>(hi * 16 + lo);
+        i += 2;
+    }
+    return out;
+}
+
+bool equalsIgnoringCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = static_cast<char>(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = static_cast<char>(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::string pathToUri(std::string_view absolutePath) {
+    std::string p(absolutePath);
+    for (char& c : p)
+        if (c == '\\') c = '/';
+    const bool unc = p.starts_with("//");
+    const bool drive = p.size() >= 2 && p[1] == ':' && isAlpha(p[0]);
+    // "file:" + "//server/share"; "file:///" + "C:/x"; "file://" + "/a/b".
+    std::string out = unc ? "file:" : (drive || !p.starts_with('/')) ? "file:///" : "file://";
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        const auto c = static_cast<unsigned char>(p[i]);
+        if (isUnreserved(c) || c == '/' || (drive && i == 1)) {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += kHex[c >> 4];
+            out += kHex[c & 15];
+        }
+    }
+    return out;
+}
+
+std::optional<std::string> uriToPath(std::string_view uri) {
+    if (uri.size() < 5 || !equalsIgnoringCase(uri.substr(0, 5), "file:")) return std::nullopt;
+    std::string_view rest = uri.substr(5);
+    rest = rest.substr(0, rest.find_first_of("?#"));  // a query or fragment is not part of the path
+    std::string_view authority;
+    if (rest.starts_with("//")) {
+        rest.remove_prefix(2);
+        const std::size_t slash = rest.find('/');
+        authority = rest.substr(0, slash);
+        rest = slash == std::string_view::npos ? std::string_view() : rest.substr(slash);
+    }
+    const std::optional<std::string> host = decode(authority);
+    std::optional<std::string> path = decode(rest);
+    if (!host || !path) return std::nullopt;
+    if (!host->empty() && !equalsIgnoringCase(*host, "localhost")) {
+        return "//" + *host + (path->empty() ? std::string("/") : *path);
+    }
+    std::string& out = *path;
+    // "/C:/x" and "/c:" are drive paths.
+    if (out.size() >= 3 && out[0] == '/' && isAlpha(out[1]) && out[2] == ':' && (out.size() == 3 || out[3] == '/')) {
+        out.erase(0, 1);
+        if (out[0] >= 'a' && out[0] <= 'z') out[0] = static_cast<char>(out[0] - 'a' + 'A');
+    }
+    if (out.empty()) out = "/";
+    return out;
+}
+
+}  // namespace wb::code

@@ -5,9 +5,12 @@
 // on its own thread under a mutex, and tests reach it only through FakeTransport::withServer.
 //
 // Behaviour (Options::mode "normal"): `initialize` is answered with capabilities from the
-// options; after `initialized` the server sends a workspace/configuration request for
-// configurationSection and a window/logMessage; `shutdown` is answered with null; `exit` exits
-// (code 0 after shutdown, else 1); end of input exits likewise. A request other than
+// options; it keeps a mirror per uri through didOpen, didChange (ranges in its encoding) and
+// didClose, and after each didOpen and didChange publishes one Warning "bad word" on each `bad`
+// of that document with its version (other modes keep the mirror but publish nothing); after
+// `initialized` the server sends a workspace/configuration request for configurationSection and
+// a window/logMessage; `shutdown` is answered with null; `exit` exits (code 0 after shutdown,
+// else 1); end of input exits likewise. A request other than
 // initialize and shutdown is held when replyDelayMs > 0 (tests use 60000: a hold, answered only
 // by its $/cancelRequest, with error -32800); any other request is answered with null for now
 // (the LSP features join in later tasks).
@@ -73,7 +76,8 @@ public:
     // The stderr bytes written since the last call.
     std::string errorOutput();
 
-    // Text per uri (didOpen/didChange; later tasks).
+    // Text per open uri (didOpen sets it, didChange applies its changes in the options' encoding,
+    // didClose drops it).
     const std::map<std::string, std::string>& mirror() const { return mirror_; }
     // The method of every message received, in order (responses record "").
     const std::vector<std::string>& methods() const { return methods_; }
@@ -95,6 +99,11 @@ private:
     void answer(const Json& request, std::string& out);
     void afterInitialized(std::string& out);
     void exitNow(int code);
+    // Applies one didChange content change (ranged in the options' encoding, or the full text).
+    void applyChange(std::string& text, const Json& change) const;
+    // Mode "normal": one Warning "bad word" (source "fake") on each `bad` of the uri's mirror,
+    // published with the uri's version.
+    void publishBadWords(const std::string& uri, std::string& out) const;
 
     struct Held {
         std::chrono::steady_clock::time_point due;
@@ -108,6 +117,7 @@ private:
     std::vector<std::string> injected_;  // framed
     std::vector<Held> held_;
     std::map<std::string, std::string> mirror_;
+    std::map<std::string, std::int64_t> versions_;
     std::string firstOpenUri_;
     std::vector<std::string> methods_;
     std::vector<Json> messages_;

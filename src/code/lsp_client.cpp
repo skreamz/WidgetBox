@@ -1,5 +1,6 @@
 // LspClient: the lifecycle (initialize, shutdown, failure) over one RpcConnection, and the
-// LanguageService surface. Document sync and the features join in lsp_sync.cpp and later.
+// LanguageService surface. Document sync and diagnostics live in lsp_sync.cpp (DocumentSync);
+// the features join later.
 #include "widgetbox/code/lsp_client.hpp"
 
 #include <algorithm>
@@ -14,7 +15,10 @@
 #include <utility>
 #include <vector>
 
+#include "lsp_convert.hpp"
 #include "lsp_rpc.hpp"
+#include "lsp_sync.hpp"
+#include "widgetbox/code/uri.hpp"
 #include "widgetbox/context.hpp"
 
 #ifndef WB_CODE_VERSION
@@ -49,31 +53,6 @@ Json object(std::initializer_list<std::pair<std::string_view, Json>> members) {
     Json o = Json::object();
     for (const auto& [k, v] : members) o.set(std::string(k), v);
     return o;
-}
-
-// A file: URI for the workspace root (an absolute path; `\` as `/`, a drive letter kept, other
-// bytes outside the unreserved set percent-encoded).
-std::string rootUriOf(std::string_view path) {
-    std::string p(path);
-    std::replace(p.begin(), p.end(), '\\', '/');
-    const bool unc = p.starts_with("//");
-    const bool drive = p.size() >= 2 && p[1] == ':' &&
-                       ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'));
-    std::string out = unc ? "file:" : drive ? "file:///" : "file://";
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    for (std::size_t i = 0; i < p.size(); ++i) {
-        const auto c = static_cast<unsigned char>(p[i]);
-        const bool keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
-                          c == '.' || c == '_' || c == '~' || c == '/' || (drive && i == 1);
-        if (keep) {
-            out += static_cast<char>(c);
-        } else {
-            out += '%';
-            out += kHex[c >> 4];
-            out += kHex[c & 15];
-        }
-    }
-    return out;
 }
 
 // The last path component (the workspace folder's name).
@@ -137,7 +116,7 @@ Json clientCapabilities() {
 }  // namespace
 
 struct LspClient::Impl {
-    Impl(Context& c, LspServerConfig cfg) : ctx(c), config(std::move(cfg)) {
+    Impl(Context& c, LspServerConfig cfg) : ctx(c), config(std::move(cfg)), sync(c) {
         displayName = !config.name.empty()      ? config.name
                       : !config.command.empty() ? config.command.front()
                                                 : std::string("language server");
@@ -155,6 +134,8 @@ struct LspClient::Impl {
     int syncKind = 0;         // textDocumentSync: 0 none, 1 full, 2 incremental
     bool openClose = false;   // textDocumentSync.openClose
     std::unique_ptr<RpcConnection> conn;
+    // The open documents (destroyed after conn is reset: it sends nothing then).
+    detail::DocumentSync sync;
     // From the connection's configuration: whether initialize has a deadline, and the shutdown
     // grace (a shutdown() while initialize is pending waits that long when it has none).
     bool initializeDeadline = true;
@@ -162,8 +143,8 @@ struct LspClient::Impl {
     // State changes whose stateChanged is still to be emitted, and whether a job will.
     std::deque<LspState> pendingStates;
     bool emitPosted = false;
-    // UI-side counters (LspStats).
-    std::uint64_t stale = 0, itemsConverted = 0, syncUnitsScanned = 0;
+    // UI-side counters (LspStats; the sync keeps stale and syncUnitsScanned).
+    std::uint64_t itemsConverted = 0;
 };
 
 LspClient::LspClient(Token, Context& ctx, LspServerConfig config)
@@ -218,7 +199,10 @@ struct LspClient::Ops {
         // Nothing more reaches the host from this server: pending replies are dropped now, and
         // queued notifications and answers are not delivered. The server is stopped.
         if (m.conn) m.conn->abandon();
+        m.sync.stop();
         setState(c, m, LspState::Failed, fromHandler);
+        // The server's squiggles go with it.
+        m.sync.clearDiagnostics();
     }
 
     static void initialized(LspClient& c, Impl& m, RpcResult r) {
@@ -261,12 +245,17 @@ struct LspClient::Ops {
         appendTriggers(m.signatureTriggers, cap["signatureHelpProvider"]["triggerCharacters"]);
         appendTriggers(m.signatureTriggers, cap["signatureHelpProvider"]["retriggerCharacters"]);
         m.conn->notify("initialized", Json::object());
+        // didOpen for the documents opened meanwhile.
+        m.sync.start(*m.conn, m.syncKind, m.openClose, m.encoding == "utf-8");
         setState(c, m, LspState::Running, true);
     }
 
     static void notification(LspClient& c, std::string_view method, const Json& params) {
-        if (isFinal(c.impl_->state)) return;
-        if (method == "window/showMessage") {
+        Impl& m = *c.impl_;
+        if (isFinal(m.state)) return;
+        if (method == "textDocument/publishDiagnostics") {
+            if (m.state == LspState::Running || m.state == LspState::Stopping) m.sync.publishDiagnostics(params);
+        } else if (method == "window/showMessage") {
             c.messageShown.emit(static_cast<int>(params["type"].asInt(4)), params["message"].asString());
         } else if (method == "window/logMessage") {
             c.logged.emit(static_cast<int>(params["type"].asInt(4)), params["message"].asString());
@@ -275,7 +264,9 @@ struct LspClient::Ops {
 
     static void exited(LspClient& c, Impl& m, std::optional<int> code) {
         if (m.state == LspState::Stopping) {
+            m.sync.stop();
             setState(c, m, LspState::Stopped, true);
+            m.sync.clearDiagnostics();
             return;
         }
         fail(c, m, code ? "server exited with code " + std::to_string(*code) : std::string("server exited"));
@@ -290,7 +281,7 @@ struct LspClient::Ops {
             params.set("rootUri", nullptr);
             params.set("workspaceFolders", nullptr);
         } else {
-            const std::string uri = rootUriOf(config.rootPath);
+            const std::string uri = pathToUri(config.rootPath);
             params.set("rootPath", config.rootPath);
             params.set("rootUri", uri);
             params.set("workspaceFolders", Json(Json::Array{object({{"uri", uri}, {"name", baseName(config.rootPath)}})}));
@@ -338,7 +329,7 @@ std::shared_ptr<LspClient> LspClient::start(Context& ctx, std::unique_ptr<LspTra
 
     RpcConfig rc;
     rc.settings = m.config.settings;
-    rc.rootUri = m.config.rootPath.empty() ? std::string() : rootUriOf(m.config.rootPath);
+    rc.rootUri = m.config.rootPath.empty() ? std::string() : pathToUri(m.config.rootPath);
     rc.maxMessageBytes = m.config.maxMessageBytes;
     rc.requestTimeoutSeconds = m.config.requestTimeoutSeconds;
     rc.initializeTimeoutSeconds = m.config.initializeTimeoutSeconds;
@@ -383,6 +374,7 @@ void LspClient::shutdown() {
     Context::DispatchGuard guard(m.ctx);
     if (m.state != LspState::Starting && m.state != LspState::Running) return;
     m.features = 0;
+    m.sync.stop();  // nothing but shutdown and exit goes to the server now
     const bool initializing = m.state == LspState::Starting;
     Ops::setState(*this, m, LspState::Stopping, false);
     // Nothing but initialize may go to the server before its answer: while it is pending,
@@ -409,9 +401,9 @@ LspStats LspClient::stats() const {
         out.unknownIds = r.unknownIds;
         out.drainJobs = r.drainJobs;
     }
-    out.stale = m.stale;
+    out.stale = m.sync.stale();
     out.itemsConverted = m.itemsConverted;
-    out.syncUnitsScanned = m.syncUnitsScanned;
+    out.syncUnitsScanned = m.sync.unitsScanned();
     return out;
 }
 
@@ -436,12 +428,15 @@ unsigned LspClient::features() const { return impl_->state == LspState::Running 
 
 bool LspClient::handles(const DocumentInfo& doc) const {
     const auto& ids = impl_->config.languageIds;
-    return ids.empty() || std::find(ids.begin(), ids.end(), doc.languageId) != ids.end();
+    if (!ids.empty() && std::find(ids.begin(), ids.end(), doc.languageId) == ids.end()) return false;
+    return impl_->sync.serves(doc);  // not a uri open on another TextDocument (P8)
 }
 
-void LspClient::open(const std::shared_ptr<const DocumentInfo>&, DiagnosticSink&) {}
+void LspClient::open(const std::shared_ptr<const DocumentInfo>& doc, DiagnosticSink& sink) {
+    impl_->sync.open(doc, sink);
+}
 
-void LspClient::close(const DocumentInfo&) {}
+void LspClient::close(const DocumentInfo& doc) { impl_->sync.close(doc); }
 
 std::string LspClient::completionTriggers(const DocumentInfo&) const {
     return impl_->state == LspState::Running ? impl_->completionTriggers : std::string();
@@ -451,7 +446,23 @@ std::string LspClient::signatureTriggers(const DocumentInfo&) const {
     return impl_->state == LspState::Running ? impl_->signatureTriggers : std::string();
 }
 
-void LspClient::complete(const CompletionRequest&, Reply<CompletionResult>) {}
+// For now only the request, after the document's pending changes (the answer is Task 6's).
+void LspClient::complete(const CompletionRequest& request, Reply<CompletionResult>) {
+    Impl& m = *impl_;
+    if (m.state != LspState::Running || !(m.features & FeatureCompletion) || !request.doc || !m.conn) return;
+    const DocumentInfo& doc = *request.doc;
+    if (!m.sync.prepareRequest(doc)) return;
+    Json context = Json::object();
+    context.set("triggerKind", request.trigger == TriggerKind::Character    ? 2
+                               : request.trigger == TriggerKind::Incomplete ? 3
+                                                                            : 1);
+    if (request.trigger == TriggerKind::Character) context.set("triggerCharacter", request.triggerCharacter);
+    Json params = Json::object();
+    params.set("textDocument", object({{"uri", doc.uri}}));
+    params.set("position", detail::toLspPosition(*doc.document, request.position, m.sync.utf8()));
+    params.set("context", std::move(context));
+    m.conn->request("textDocument/completion", std::move(params), [](RpcResult) {});
+}
 
 void LspClient::hover(const Request&, Reply<std::optional<HoverInfo>>) {}
 

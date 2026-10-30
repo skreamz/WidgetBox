@@ -126,7 +126,14 @@ public:
     LspClient& onLogged(std::function<void(int, std::string_view)> fn);
 
     // LanguageService. features() is 0 until Running, then what the server offers (Diagnostics
-    // always); handles() matches config.languageIds; the trigger strings are the server's.
+    // always); the trigger strings are the server's. handles() matches config.languageIds, and is
+    // false for a uri already open on a different TextDocument (two TextEdits with their own
+    // documents under one uri): that editor gets no LSP. Several CodeEditors on one document share
+    // the uri's didOpen and all show its diagnostics; the last close sends didClose.
+    // Documents are synced as Decisions "Document sync" says: one didChange per update (on a
+    // 0-delay Context timer, or before a request) with the changes in order, in the server's
+    // position encoding; a reset or a missed change sends the whole text. When the client stops
+    // or fails, every open document's diagnostics are cleared.
     std::string_view name() const override;
     unsigned features() const override;
     bool handles(const DocumentInfo& doc) const override;

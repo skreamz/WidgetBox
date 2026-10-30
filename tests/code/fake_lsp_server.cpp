@@ -1,5 +1,6 @@
 #include "fake_lsp_server.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <optional>
@@ -64,7 +65,76 @@ Json publish(std::string_view uri, std::int64_t version, Json diagnostics) {
     return notification("textDocument/publishDiagnostics", std::move(p));
 }
 
+// The byte offset of an LSP position in `text`, its character counted in UTF-16 units or bytes
+// (a line past the last: the end; a character past the line's end: the line's end).
+std::size_t offsetOf(std::string_view text, std::int64_t line, std::int64_t character, bool utf8) {
+    std::size_t at = 0;
+    for (std::int64_t l = 0; l < line; ++l) {
+        const std::size_t nl = text.find('\n', at);
+        if (nl == std::string_view::npos) return text.size();
+        at = nl + 1;
+    }
+    std::int64_t units = 0;
+    while (at < text.size() && text[at] != '\n' && units < character) {
+        const auto b = static_cast<unsigned char>(text[at]);
+        const std::size_t len = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4;
+        units += utf8 ? static_cast<std::int64_t>(len) : (len == 4 ? 2 : 1);
+        at += len;
+    }
+    return std::min(at, text.size());
+}
+
+// The LSP character of byte `at` on its line.
+std::int64_t characterOf(std::string_view text, std::size_t lineStart, std::size_t at, bool utf8) {
+    if (utf8) return static_cast<std::int64_t>(at - lineStart);
+    std::int64_t units = 0;
+    for (std::size_t i = lineStart; i < at; ++i) {
+        const auto b = static_cast<unsigned char>(text[i]);
+        if ((b & 0xC0) != 0x80) units += b >= 0xF0 ? 2 : 1;
+    }
+    return units;
+}
+
 }  // namespace
+
+void FakeLspServer::applyChange(std::string& text, const Json& change) const {
+    const Json* r = change.find("range");
+    if (!r) {
+        text = std::string(change["text"].asString());
+        return;
+    }
+    const bool utf8 = opt_.encoding == "utf-8";
+    const Json& s = (*r)["start"];
+    const Json& e = (*r)["end"];
+    const std::size_t a = offsetOf(text, s["line"].asInt(), s["character"].asInt(), utf8);
+    const std::size_t b = std::max(a, offsetOf(text, e["line"].asInt(), e["character"].asInt(), utf8));
+    text.replace(a, b - a, change["text"].asString());
+}
+
+void FakeLspServer::publishBadWords(const std::string& uri, std::string& out) const {
+    if (opt_.mode != "normal") return;
+    const std::string& text = mirror_.at(uri);
+    const bool utf8 = opt_.encoding == "utf-8";
+    Json diagnostics = Json::array();
+    std::size_t lineStart = 0;
+    std::int64_t line = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n') {
+            ++line;
+            lineStart = i + 1;
+            continue;
+        }
+        if (text.compare(i, 3, "bad") != 0) continue;
+        const std::int64_t c0 = characterOf(text, lineStart, i, utf8);
+        Json d = Json::object();
+        d.set("range", range(static_cast<int>(line), static_cast<int>(c0), static_cast<int>(c0 + 3)));
+        d.set("severity", 2);
+        d.set("source", "fake");
+        d.set("message", "bad word");
+        diagnostics.push(std::move(d));
+    }
+    out += frame(publish(uri, versions_.at(uri), std::move(diagnostics)));
+}
 
 FakeLspServer::FakeLspServer(Options o) : opt_(std::move(o)) {}
 
@@ -173,6 +243,20 @@ void FakeLspServer::handle(const Json& message, std::string& out) {
             const std::string uri(doc["uri"].asString());
             if (firstOpenUri_.empty()) firstOpenUri_ = uri;
             mirror_[uri] = std::string(doc["text"].asString());
+            versions_[uri] = doc["version"].asInt();
+            publishBadWords(uri, out);
+        } else if (method == "textDocument/didChange") {
+            const Json& params = message["params"];
+            const std::string uri(params["textDocument"]["uri"].asString());
+            const auto it = mirror_.find(uri);
+            if (it == mirror_.end()) return;  // not open: ignored
+            for (const Json& change : params["contentChanges"].asArray()) applyChange(it->second, change);
+            versions_[uri] = params["textDocument"]["version"].asInt();
+            publishBadWords(uri, out);
+        } else if (method == "textDocument/didClose") {
+            const std::string uri(message["params"]["textDocument"]["uri"].asString());
+            mirror_.erase(uri);
+            versions_.erase(uri);
         } else if (method == "initialized") {
             afterInitialized(out);
         } else if (method == "exit") {
