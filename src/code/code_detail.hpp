@@ -1,6 +1,7 @@
 #pragma once
 // CodeEditor's internals, shared by code_editor.cpp (setup, services, requests, document
-// replacement, folding, lifetime) and code_diagnostics.cpp (the diagnostics layer and gutter).
+// replacement, folding, lifetime), code_diagnostics.cpp (the diagnostics layer and gutter) and
+// code_completion.cpp (the completion session, its list and the accept).
 
 #include <cstddef>
 #include <cstdint>
@@ -10,18 +11,33 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/code/language_service.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/list_view.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_edit_hooks.hpp"
+#include "widgetbox/widgets.hpp"
 
 namespace wb::code {
+
+namespace detail {
+
+// How well `typed` matches a completion candidate (its filterText, else its label): -1 when
+// `typed` is not a case-insensitive subsequence of it; else 3 for an exact-case prefix, 2 for a
+// case-insensitive prefix, 1 when every typed character matches at a word start of the candidate
+// (its first character, one after a non-alphanumeric such as '_', or an upper-case letter after
+// a lower-case one), 0 otherwise. An empty `typed` scores 3. O(candidate length).
+int scoreCompletion(std::string_view candidate, std::string_view typed);
+
+}  // namespace detail
 
 struct CodeEditor::Impl {
     struct Service;
@@ -59,6 +75,11 @@ struct CodeEditor::Impl {
         std::shared_ptr<detail::ReplySlot<std::optional<SignatureHelpInfo>>> signature;
         std::shared_ptr<detail::ReplySlot<std::vector<Location>>> definition;
         std::shared_ptr<detail::ReplySlot<std::vector<TextReplace>>> format;
+        // Its last completion answer in the current session (at most kMaxCompletionItems items),
+        // the revision it was asked at, and whether it was incomplete.
+        std::vector<CompletionItem> items;
+        std::uint64_t itemsRevision = 0;
+        bool answered = false, incomplete = false;
     };
 
     // A published diagnostic, as mapped through the edits since: its service (for replacing only
@@ -71,12 +92,56 @@ struct CodeEditor::Impl {
         std::size_t seq = 0;
     };
 
-    // The editor's own plug-in (priority 100): F8 and Shift+F8. It forgets the editor when the
-    // editor goes (`ed` null), so a copy kept by the host is harmless.
+    // The editor's own plug-in (priority 100): completion (typing, its keys, Primary+Space) and
+    // F8/Shift+F8. It forgets the editor when the editor goes (`ed` null), so a copy kept by the
+    // host is harmless.
     struct Plugin final : TextEditPlugin {
         Impl* ed;
         explicit Plugin(Impl& e) : ed(&e) {}
         bool keyDown(TextEdit& te, const KeyEvent& k) override;
+        bool textInput(TextEdit& te, std::string_view text) override;
+        void edited(TextEdit& te) override;
+        void selectionChanged(TextEdit& te) override;
+    };
+
+    // The completion list's model: the shown items' labels, read live (code_completion.cpp).
+    struct CompletionModel;
+
+    // A merged completion item: in its service's answer, with the revision it was asked at.
+    struct CompletionEntry {
+        const CompletionItem* item = nullptr;
+        std::uint64_t revision = 0;
+    };
+    // A shown item: its score and its index in `entries`.
+    struct CompletionShown {
+        int score = 0;
+        std::uint32_t entry = 0;
+    };
+    // The completion session: the word being completed (its start, where the list opens), whether
+    // it was invoked (Primary+Space, triggerCompletion, a trigger character: it shows on an empty
+    // prefix), the answers merged and the items shown, and the list's popup (created lazily in
+    // the TextEdit's window overlay, forgotten when destroyed). `serial` changes with every
+    // session, so a reply of an earlier one is never taken for this one.
+    struct Completion {
+        bool active = false, invoked = false;
+        TextPosition start{};
+        std::uint64_t serial = 0;
+        std::vector<CompletionEntry> entries;
+        std::vector<CompletionShown> shown;
+        std::shared_ptr<CompletionModel> model;
+        Popup* popup = nullptr;
+        ListView* list = nullptr;
+        Label* detail = nullptr;
+        std::size_t rows = 0;  // the rows the list is sized for
+        ScopedConnection popupGone, popupClosed, activated, current;
+        bool selfClosing = false;  // the editor is closing the popup (its closed is not a dismissal)
+        bool wantOpen = false;     // openPopupAt refused (the word's row not laid out): retried on viewChanged
+        // What the shown items were filtered for (the primary caret and the document revision).
+        bool filtered = false;
+        TextPosition filteredCaret{};
+        std::uint64_t filteredRevision = 0;
+        bool typed = false;  // text was typed in the current input event (textInput)
+        std::string line;    // scratch: a line's text
     };
 
     // The scope every public mutator and handler runs in: a DispatchGuard while the TextEdit is in
@@ -137,7 +202,8 @@ struct CodeEditor::Impl {
     // The services' on-stale callbacks of replies gone stale, called (flushStale) once the
     // editor's state is consistent.
     std::vector<std::function<void()>> staleQueue;
-    ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn;
+    Completion comp;
+    ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn, blurConn;
 
     Impl(CodeEditor& s, TextEdit& edit, CodeOptions o) : self(s), te(&edit), opts(std::move(o)) {}
 
@@ -200,6 +266,52 @@ struct CodeEditor::Impl {
         ++stats.requests;
         return Reply<T>(slot);
     }
+
+    // Flushes the on-stale queue and rethrows the first exception from it.
+    void flushOrThrow();
+
+    // ---- code_completion.cpp ----
+    // Hooks: Primary+Space and the list's keys (true: consumed); the end of an input event that
+    // edited (typing asks, filters or closes; other edits filter or close); input that moved the
+    // carets (filters, or closes off the word).
+    bool completionKey(const KeyEvent& k);
+    void completionEdited();
+    void completionSelectionChanged();
+    // triggerCompletion: a session invoked at the primary caret's word.
+    bool invokeCompletion();
+    // A new session at `start`: the previous one ends (its replies stale, queued for flushStale).
+    void startCompletion(TextPosition start, bool invoked);
+    // Asks the services offering completion (only those in `only` when given) for the current
+    // session; flushes the on-stale queue first. Returns whether one was asked.
+    bool askCompletion(TriggerKind kind, const std::string& character, const std::vector<const Service*>* only);
+    void onCompletionAnswer(Service& s, std::uint64_t serial, std::uint64_t revision, CompletionResult&& r);
+    void mergeCompletion();
+    // Filters the merged items by the prefix before the primary caret and shows them; ends the
+    // session when the caret left the word (or, after a deletion, the prefix of a typed session
+    // is empty). Skips the work when nothing changed since the last filter.
+    void filterCompletion(bool deletion);
+    // Ends the session: its replies stale (queued for flushStale), the answers dropped, the list
+    // closed. Runs no host code.
+    void endCompletion();
+    void showCompletionList();
+    void hideCompletionList();
+    bool ensureCompletionPopup();
+    // Drops the popup's connections and pointers (the popup is destroyed or being removed).
+    void forgetCompletionPopup();
+    // Removes the popup from its window (the editor's end, or a TextEdit moved to another window).
+    void removeCompletionPopup();
+    void selectCompletionRow(std::size_t row);
+    void moveCompletionHighlight(long by);
+    void updateCompletionDetail();
+    void acceptCompletion(std::size_t row);
+    // A removed service's answer leaves the list.
+    void completionServiceGone(Service& s);
+    // Whether `caret` is in the session's word (comp.line holds its line).
+    bool inCompletionWord(TextPosition caret) const;
+    // The session's start through a document change.
+    void mapCompletionStart(const TextChange& c);
+    // The editor's end or its TextEdit's: the popup removed, the session ended.
+    void completionTearDown();
 
     // ---- code_diagnostics.cpp ----
     void publish(const std::shared_ptr<Sink>& sink, std::vector<Diagnostic> in, std::uint64_t revision);

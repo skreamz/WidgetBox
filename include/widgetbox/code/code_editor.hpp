@@ -75,7 +75,37 @@ struct CodeOptions {
 //   the document as it is then. diagnosticsChanged is emitted after each publish that
 //   changed the union (so also from addService, setUri, setLexer and removeService when a
 //   service publishes or is removed: these are commands, not setters).
-// - Keys (its plug-in, while the TextEdit is focused): F8 and Shift+F8 nextDiagnostic.
+// - Completion (its plug-in at priority 100, above pairing and auto-indent): typing an identifier
+//   character outside a session asks every service offering completion (TriggerKind::Invoked);
+//   typing a character in a service's completionTriggers asks those services (Character, the
+//   character) on an empty prefix after it; Primary+Space (and triggerCompletion) asks every one
+//   (Invoked) and shows on an empty prefix. Typing in the same word filters locally; only a
+//   service whose last answer was incomplete is asked again (Incomplete). Each answer keeps its
+//   first kMaxCompletionItems items (the rest counted in Stats::completionItemsDropped); answers
+//   are merged by priority (a later item with the same label and insert text is dropped; at most
+//   kMaxCompletionItems in all), filtered by the prefix before the primary caret (a
+//   case-insensitive subsequence of filterText, else label) and ordered by score (exact-case
+//   prefix, prefix, every typed character at a word start, other), then sortText (else label),
+//   then label. The list is a dismissible Popup tagged "code-completion" in the TextEdit's window
+//   overlay (created at the first answer to show, at least 240 wide, at most kCompletionRows
+//   rows; its press passes through to the TextEdit), opened at the word's start with
+//   TextEdit::openPopupAt, with a "code-completion-detail" Label showing the highlighted item's
+//   detail (hidden when empty). No match hides the list (the session goes on). While it is
+//   open: Up/Down, PageUp/PageDown (kCompletionRows - 1) move the highlight, Enter and Tab accept,
+//   Escape closes it; a press on a row highlights it and a double click accepts. The accept
+//   replaces, at every caret, the identifier before it (or its selection) with the item's text,
+//   the item's range at the primary caret instead (clamped to the document) together with its
+//   additionalEdits (those clashing with a replaced range dropped), in one
+//   applyEdits(EditMerge::Typing) with the carets after the insertions, so it is one undo step
+//   with the typing it completes. An answer asked at an older revision keeps no range and no
+//   additional edits (P11). The session ends (the list closes and its pending replies go stale,
+//   their on-stale callbacks called) on Escape, a press outside, the caret leaving the word or a
+//   non-empty primary selection (by input; a caret moved by code is seen when an answer comes,
+//   which is then counted stale), a non-identifier character, Backspace past an empty typed
+//   prefix, undo and redo, the TextEdit's blur, the word scrolled out of view, setText and
+//   setDocument, a new session (a newer request) and a request that throws.
+// - Keys (its plug-in, while the TextEdit is focused): Primary+Space completion (left to the host
+//   when no service offers it), F8 and Shift+F8 nextDiagnostic.
 // - Host code: services, signal handlers and lexers may throw, re-enter or destroy the editor or
 //   the TextEdit; every call holds a Context::DispatchGuard (when the TextEdit is in a Context)
 //   and checks it is still alive after host code. An exception propagates with the editor
@@ -88,6 +118,8 @@ class CodeEditor {
 public:
     // The most completion items kept per answer (after merging).
     static constexpr std::size_t kMaxCompletionItems = 2000;
+    // The most rows the completion list shows at once (PageUp/PageDown move by one less).
+    static constexpr std::size_t kCompletionRows = 10;
     // Seconds after the last change before indentation folding is recomputed.
     static constexpr double kFoldRefreshSeconds = 0.3;
     // Seconds after the hover ends before the hover card closes.
@@ -116,8 +148,9 @@ public:
     // Changes the uri: the services are closed and opened again. The same uri does nothing.
     CodeEditor& setUri(std::string uri);
 
-    // Asks every service offering completion (TriggerKind::Invoked at the primary caret);
-    // returns whether one was asked.
+    // Starts a completion session at the primary caret's word and asks every service offering
+    // completion (TriggerKind::Invoked at the caret); the list shows on an empty prefix. Returns
+    // whether one was asked.
     bool triggerCompletion();
     bool triggerSignatureHelp();
     bool goToDefinition();
@@ -131,6 +164,7 @@ public:
     std::vector<Diagnostic> diagnostics() const;
     // Those at p: start <= p < end, or empty at p.
     std::vector<Diagnostic> diagnosticsAt(TextPosition p) const;
+    // Whether the completion list is open, and its labels in the order shown (empty when closed).
     bool completionOpen() const;
     std::vector<std::string> completionLabels() const;
     bool hoverOpen() const;

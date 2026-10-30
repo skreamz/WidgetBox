@@ -24,6 +24,9 @@ namespace wb::code {
 
 bool CodeEditor::Impl::Plugin::keyDown(TextEdit&, const KeyEvent& k) {
     if (!ed || !ed->te) return false;
+    const auto a = ed->alive;
+    if (ed->completionKey(k)) return true;
+    if (!*a || !ed || !ed->te) return false;
     if (k.key != Key::F8 || k.mods.ctrl || k.mods.alt || k.mods.super) return false;
     return ed->self.nextDiagnostic(!k.mods.shift);
 }
@@ -50,10 +53,21 @@ void CodeEditor::Impl::setUp() {
         const auto a = alive;
         sync();
         if (*a && te) refreshGutterWidth();
+        // A list whose word was not laid out when it had items to show.
+        if (*a && te && comp.active && comp.wantOpen) showCompletionList();
     });
     editedConn = t.edited.connect([this] {
         Guard g(te);
         sync();
+    });
+    blurConn = t.blurred.connect([this] {
+        // Focus left (another widget, a removal): the list closes. A blur runs inside focus
+        // changes and removals, which cannot propagate, so an on-stale exception is dropped.
+        if (!te || !comp.active) return;
+        Guard g(te);
+        endCompletion();
+        std::exception_ptr dropped;
+        flushStale(dropped);
     });
     if (t.tag().empty()) t.setTag(opts.tag);
     if (opts.lineNumbers) t.setLineNumbers(true);
@@ -90,6 +104,7 @@ void CodeEditor::Impl::tearDown() {
         viewConn.disconnect();
         editedConn.disconnect();
         goneConn.disconnect();
+        completionTearDown();
         if (plugin) te->removePlugin(*plugin);
         removePlugins();  // before the Highlighter they use
         highlighter.reset();
@@ -123,6 +138,7 @@ void CodeEditor::Impl::onDestroyed() {
     viewConn.disconnect();
     editedConn.disconnect();
     goneConn.disconnect();
+    completionTearDown();  // the popup (anchored here) goes with the TextEdit
     te = nullptr;
     if (plugin) plugin->ed = nullptr;
     editing.clear();  // the TextEdit's to destroy; the Highlighter is inert on its own
@@ -177,6 +193,7 @@ void CodeEditor::Impl::reopen() {
     const auto a = alive;
     std::exception_ptr error;
     const bool had = clearDiagnostics();
+    endCompletion();  // its replies go stale with the others (flushed by closeAll)
     // The new DocumentInfo first: a request from host code below never pairs the old one with
     // the new document's revision.
     const std::shared_ptr<const DocumentInfo> next = makeInfo();
@@ -203,6 +220,7 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     if (c.revision != knownRevision + 1 || te->spanGeneration() != spanGen) return reopen();
     knownRevision = c.revision;
     mapDiagnostics(c);
+    if (comp.active) mapCompletionStart(c);
     changeLog.push_back({c.before, c.after});
     if (changeLog.size() > DiagnosticSink::kMaxRevisionLag) changeLog.pop_front();
     if (c.remaining != 0) return;
@@ -315,6 +333,12 @@ void CodeEditor::Impl::closeAll(std::exception_ptr& error) {
         closeService(*e, error);
         if (!*a) return;
     }
+}
+
+void CodeEditor::Impl::flushOrThrow() {
+    std::exception_ptr error;
+    flushStale(error);
+    if (error) std::rethrow_exception(error);
 }
 
 bool CodeEditor::Impl::flushStale(std::exception_ptr& error) {
@@ -474,6 +498,7 @@ bool CodeEditor::removeService(const LanguageService& service) {
     const bool had = d.dropDiagnostics(*e);
     std::exception_ptr error;
     d.closeService(*e, error);
+    if (*a) d.completionServiceGone(*e);
     if (*a && d.te && had) {  // also when close threw: the diagnostics are gone either way
         try {
             d.emitDiagnosticsChanged();
@@ -503,28 +528,7 @@ bool CodeEditor::triggerCompletion() {
     const auto a = d.alive;
     d.sync();
     if (!*a || !d.te) return false;
-    CompletionRequest req;
-    static_cast<Request&>(req) = d.request(d.te->caret());
-    req.trigger = TriggerKind::Invoked;
-    const std::vector<std::shared_ptr<Impl::Service>> snapshot = d.services;
-    bool asked = false;
-    for (const auto& e : snapshot) {
-        if (e->removed || !e->open) continue;
-        const std::shared_ptr<LanguageService> svc = e->service;
-        const bool offers = (svc->features() & FeatureCompletion) != 0;
-        if (!*a || !d.te || d.info != req.doc) return asked;
-        if (!offers || e->removed || !e->open) continue;
-        // No list yet: the answer is taken and dropped.
-        Reply<CompletionResult> reply = d.makeReply<CompletionResult>(e->completion, [](CompletionResult&&) {});
-        asked = true;
-        std::exception_ptr error;  // the superseded reply's on-stale callback, before the request
-        if (!d.flushStale(error)) return asked;
-        if (error) std::rethrow_exception(error);
-        if (!d.te || d.info != req.doc || e->removed || !e->open) return asked;
-        svc->complete(req, std::move(reply));
-        if (!*a || !d.te || d.info != req.doc) return asked;
-    }
-    return asked;
+    return d.invokeCompletion();
 }
 
 bool CodeEditor::triggerSignatureHelp() { return false; }
@@ -537,9 +541,19 @@ bool CodeEditor::formatDocument() { return false; }
 
 bool CodeEditor::nextDiagnostic(bool forward) { return impl_->nextDiagnostic(forward); }
 
-bool CodeEditor::completionOpen() const { return false; }
+bool CodeEditor::completionOpen() const {
+    const Impl& d = *impl_;
+    return d.te && d.comp.popup && d.comp.popup->isOpen();
+}
 
-std::vector<std::string> CodeEditor::completionLabels() const { return {}; }
+std::vector<std::string> CodeEditor::completionLabels() const {
+    const Impl& d = *impl_;
+    std::vector<std::string> labels;
+    if (!completionOpen()) return labels;
+    labels.reserve(d.comp.shown.size());
+    for (const auto& s : d.comp.shown) labels.push_back(d.comp.entries[s.entry].item->label);
+    return labels;
+}
 
 bool CodeEditor::hoverOpen() const { return false; }
 
