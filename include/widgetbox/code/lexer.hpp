@@ -39,8 +39,9 @@ constexpr bool lexStatesMatch(LexState a, LexState b) { return a == b && (a & kL
 
 // Strings a lexer needs to carry across lines but cannot pack into a LexState (a C++ raw-string
 // delimiter, a stack of open string frames), interned to 32-bit ids. Ids start at 1 and stay
-// valid for the context's life; interning the same text again returns the same id. One context
-// serves one highlighted document (Highlighter owns one), so states round-trip exactly.
+// valid until clear() or the context's end; interning the same text again returns the same id.
+// One context serves one highlighted document (Highlighter owns one), so states round-trip
+// exactly.
 class LexContext {
 public:
     // The longest string intern() accepts, in bytes.
@@ -57,10 +58,15 @@ public:
     // than kMaxInterned bytes, in which case the lexer's state is lossy (kLexStateLossy).
     std::uint32_t intern(std::string_view s);
     // The text of an id intern() returned; empty for 0 and for ids this context never returned.
-    // The view stays valid for the context's life.
+    // The view stays valid until clear() or the context's end.
     std::string_view text(std::uint32_t id) const;
     // The number of interned strings.
     std::size_t size() const;
+    // Forgets every interned string: ids start from 1 again, and every id and text() view handed
+    // out before is invalid (so are the states holding them). A Highlighter clears its context
+    // whenever it starts over (a new text, document or lexer), so the context holds only what the
+    // current document's states need.
+    void clear();
 
 private:
     struct Impl;

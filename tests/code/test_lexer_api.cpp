@@ -80,6 +80,13 @@ TEST_CASE("LexContext interns strings and round-trips their ids") {
     CHECK(ctx.text(abc) == "abc");
     CHECK(ctx.intern("abc") == abc);
     CHECK(ctx.size() == 1003);
+    // clear() forgets everything: ids start from 1 again.
+    ctx.clear();
+    CHECK(ctx.size() == 0);
+    CHECK(ctx.text(abc).empty());
+    CHECK(ctx.intern("xyz") == 1);
+    CHECK(ctx.intern("abc") == 2);
+    CHECK(ctx.text(1) == "xyz");
 }
 
 TEST_CASE("the golden renderer shows each line's classes") {

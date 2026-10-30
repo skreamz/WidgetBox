@@ -37,6 +37,11 @@ std::string_view LexContext::text(std::uint32_t id) const {
 
 std::size_t LexContext::size() const { return impl_->strings.size(); }
 
+void LexContext::clear() {
+    impl_->ids.clear();  // its keys view the strings: drop them first
+    impl_->strings.clear();
+}
+
 int Lexer::indentChange(std::string_view line, LexState, LexContext&) const {
     const LanguageConfig& cfg = config();
     char last = 0;
