@@ -207,12 +207,13 @@ std::optional<std::vector<TextSelection>> TextDocument::undo() {
     {
         Impl::BusyGuard guard(d.busy, alive);
         std::string scratch;
+        std::size_t remaining = g.editCount();
         for (std::size_t s = g.steps.size(); s-- > 0 && *alive;) {
             const auto& es = g.steps[s].edits;
             for (std::size_t i = es.size(); i-- > 0;) {
                 const Impl::Edit& e = es[i];
                 if (!d.change(*this, alive, e.after, e.after + e.inserted.size(), e.removedText(),
-                              scratch, first))
+                              scratch, first, --remaining))
                     break;
             }
         }
@@ -246,12 +247,13 @@ std::optional<std::vector<TextSelection>> TextDocument::redo() {
     {
         Impl::BusyGuard guard(d.busy, alive);
         std::string scratch;
+        std::size_t remaining = g.editCount();
         for (std::size_t s = 0; s < g.steps.size() && *alive; ++s) {
             const auto& es = g.steps[s].edits;
             for (std::size_t i = es.size(); i-- > 0;) {
                 const Impl::Edit& e = es[i];
                 if (!d.change(*this, alive, e.before, e.before + e.removedSize(), e.inserted,
-                              scratch, first))
+                              scratch, first, --remaining))
                     break;
             }
         }

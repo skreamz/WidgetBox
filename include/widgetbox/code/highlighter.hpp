@@ -22,12 +22,14 @@ namespace wb::code {
 // - Per line it keeps the state the line was lexed with and the state at its end (16 bytes per
 //   line), shifted through the document's changed by the line delta. The lines [0, prefix) (the
 //   right prefix) are lexed from the top with matching states.
-// - Edits (the document's changed): re-lexed at once from the change's first line until a line's
-//   entering state matches the one it was lexed with (lexStatesMatch: a lossy state never
-//   matches, so re-lexing goes on past it) or the view's end (inserted lines are not exempt: a
-//   10 000-line paste lexes at most the view now); an edit above the view re-lexes at most
-//   kSyncLines lines at once, and one below it only its first line. The rest goes to the idle
-//   timer.
+// - Edits (the document's changed), once per edit call: each change of an applyEdits, undo or
+//   redo shifts the states and marks its first line; at the call's last change
+//   (TextChange::remaining 0) the marked lines are re-lexed at once, in order and each line once
+//   (500 carets on one line lex it once), from each until a line's entering state matches the
+//   one it was lexed with (lexStatesMatch: a lossy state never matches, so re-lexing goes on
+//   past it) or the view's end (inserted lines are not exempt: a 10 000-line paste lexes at most
+//   the view now); a run above the view re-lexes at most kSyncLines lines at once, and one below
+//   it only its first line. The rest goes to the idle timer.
 // - Convergence: lines past the re-lexed ones keep their old spans until the right prefix
 //   reaches them. So shown lines below a state change made off-screen (an edit above the view,
 //   in another view of the document, or on the document directly) take on the change over

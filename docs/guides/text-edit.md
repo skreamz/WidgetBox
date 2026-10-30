@@ -53,7 +53,7 @@ Each change is announced twice:
 1. `adjusting`: views map their selections (and, in 2e-2, their anchored data) here, so every `changed` handler sees every view consistent.
 2. `changed`: host code (a highlighter, a dirty flag) uses this one.
 
-A `TextChange` holds the replaced range before the change, the inserted range after it, views of the removed and inserted text (valid during the emission only), and the document's new `revision()`. `setText` emits `reset` instead (no `changed`). An edit, `setText`, `undo`, `redo` or `compact` from inside an `adjusting`, `changed` or `reset` handler throws `std::logic_error`. A handler may throw (the change is still applied and emitted; the first exception is rethrown at the end of the call) or destroy the document (the call stops touching it and returns an empty result).
+A `TextChange` holds the replaced range before the change, the inserted range after it, views of the removed and inserted text (valid during the emission only), the document's new `revision()`, and `remaining`: how many changes the same `applyEdits`, `undo` or `redo` call emits after this one (0 on its last). A handler whose work is per line, not per change (a highlighter re-lexing a line that 500 carets edited), collects what the changes touch and does the work once at `remaining == 0`. `setText` emits `reset` instead (no `changed`). An edit, `setText`, `undo`, `redo` or `compact` from inside an `adjusting`, `changed` or `reset` handler throws `std::logic_error`. A handler may throw (the change is still applied and emitted; the first exception is rethrown at the end of the call) or destroy the document (the call stops touching it and returns an empty result).
 
 ### The piece table and its costs
 

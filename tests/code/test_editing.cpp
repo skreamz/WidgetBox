@@ -1118,10 +1118,11 @@ TEST_CASE("pairing at many carets on one long line lexes the line once") {
     h.resetStats();
     f.type("(");
     CHECK(f.te.document().lineLength(0) == line.size() + 2 * carets.size());
-    // The plug-ins' own lexing: what the lexer saw, less the Highlighter's re-lex of the edit
-    // (once per change: Task 5's budget, not the plug-ins').
-    const std::size_t plugins = lexer->bytes - h.stats().bytesLexed;
+    // Everything the lexer saw for the keystroke: the plug-ins' own lexing (about the line once)
+    // and the Highlighter's re-lex of the edit (the edited line once per edit call, however many
+    // carets), so about twice the edited line, not once per caret.
     CAPTURE(lexer->bytes);
-    CAPTURE(plugins);
-    CHECK(plugins <= 2 * (line.size() + carets.size()));
+    CAPTURE(h.stats().bytesLexed);
+    CHECK(h.stats().bytesLexed == f.te.document().lineLength(0));  // the one line, once
+    CHECK(lexer->bytes <= 2 * f.te.document().lineLength(0) + carets.size());
 }

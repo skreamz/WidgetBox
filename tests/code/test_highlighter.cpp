@@ -424,6 +424,51 @@ TEST_CASE("a hundred carets re-lex at most a hundred lines plus the state change
     CHECK(spansRight(f.te, h, 0, f.te.document().lineCount()));
 }
 
+TEST_CASE("one edit call re-lexes each touched line once however many changes it holds") {
+    SUBCASE("500 carets on one 20 000-byte line") {
+        std::string line;
+        while (line.size() < 20000) line += "int a = b + c; ";
+        Fixture f(line + "\n" + cLines(1000));
+        Highlighter h(f.te, wb::code::cppLexer());
+        f.finish(h);
+        std::vector<TextSelection> carets;
+        for (std::size_t c = 0; c < 500; ++c) carets.push_back(caretAt(0, c * 40));
+        f.te.setSelections(carets, 0);
+        h.resetStats();
+        f.te.typeText("x");
+        REQUIRE(f.te.document().lineLength(0) == line.size() + 500);
+        // Line 0 once (and the line after it, to see the state match), not once per change.
+        CHECK(h.stats().linesLexed <= 2);
+        CHECK(h.stats().bytesLexed <= 2 * f.te.document().lineLength(0));
+        CHECK(spansRight(f.te, h, 0, f.te.visibleLines().second));
+        // Its undo is one call too.
+        h.resetStats();
+        f.te.undo();
+        CHECK(h.stats().bytesLexed <= 2 * f.te.document().lineLength(0));
+        CHECK(spansRight(f.te, h, 0, f.te.visibleLines().second));
+    }
+    SUBCASE("100 carets on 100 lines") {
+        Fixture f(cLines(1000));
+        Highlighter h(f.te, wb::code::cppLexer());
+        f.finish(h);
+        std::vector<TextSelection> carets;
+        for (std::size_t l = 1; l < 200; l += 2) carets.push_back(caretAt(l, 4));
+        f.te.setSelections(carets, 0);
+        h.resetStats();
+        f.te.typeText("x");
+        std::uint64_t bytes = 0;
+        for (const TextSelection& c : carets) bytes += f.te.document().lineLength(c.caret.line);
+        CHECK(h.stats().linesLexed == 100);
+        CHECK(h.stats().bytesLexed == bytes);
+        // A line break at each: every changed line once, plus the lines it inserted.
+        h.resetStats();
+        f.te.typeText("\n");
+        CHECK(h.stats().linesLexed <= 200 + 1);
+        f.finish(h);
+        CHECK(spansRight(f.te, h, 0, f.te.document().lineCount()));
+    }
+}
+
 TEST_CASE("setText and setDocument start over") {
     Fixture f("auto s = R\"abc(\nraw\n)abc\";\n" + cLines(3000));
     Highlighter h(f.te, wb::code::cppLexer());

@@ -42,6 +42,10 @@ struct Highlighter::Impl {
     std::vector<std::uint16_t> classMap;  // lexer class index - 1 -> TextEdit class
     std::vector<LineState> lines;       // one per document line; empty without a lexer
     std::size_t prefix = 0;             // the lines [0, prefix) are lexed and right
+    // The edit call in progress (TextChange::remaining > 0 until its last change): the first
+    // lines of its changes, and the right prefix as it was before it, shifted through them.
+    std::vector<std::size_t> dirty;
+    std::size_t batchRight = 0;
     bool awaitingView = false;          // a start-over's first idle update is skipped
     LexContext lexCtx;
     Stats stats;
@@ -177,6 +181,7 @@ struct Highlighter::Impl {
         lexCtx.clear();
         lines.assign(lexer ? d.lineCount() : 0, LineState{});
         prefix = 0;
+        dirty.clear();
         te->clearSpans(layer);
         spanGen = te->spanGeneration();
         if (!lexer) {
@@ -191,6 +196,9 @@ struct Highlighter::Impl {
         schedule();
     }
 
+    // Per edit call (TextChange::remaining): each change shifts the states and records its first
+    // line as dirty; the last change re-lexes the dirty lines once each (flush), so typing at 500
+    // carets on one line lexes it once, not 500 times.
     void onChanged(const TextChange& c) {
         if (!te) return;
         if (te->document().id() != docId) return startOver(true);  // a change to a replaced one
@@ -209,31 +217,57 @@ struct Highlighter::Impl {
         else if (removed > added) lines.erase(at, at + static_cast<std::ptrdiff_t>(removed - added));
         std::fill_n(lines.begin() + static_cast<std::ptrdiff_t>(first), added + 1, LineState{});
         const std::size_t n = lines.size();
-        // When the change is inside the right prefix, the prefix's lines after it stay right
-        // (shifted) and are what a matching state may resume.
-        const bool inPrefix = prefix > first;
-        std::size_t wasRight = 0;
-        if (inPrefix) {
-            wasRight = std::min(n, prefix > first + removed ? prefix - removed + added : first + added + 1);
-            prefix = first;
-        }
-        // Re-lex at once from the change's first line until a line's entering state matches the
-        // one it was lexed with, or the view's end; above the view at most kSyncLines lines.
+        // The right prefix before the call, shifted: the lines below it that no change touched stay
+        // right, and are what a matching state may resume.
+        if (dirty.empty()) batchRight = prefix;
+        if (batchRight > first + removed) batchRight = batchRight - removed + added;
+        else if (batchRight > first) batchRight = std::min(n, first + added + 1);
+        prefix = std::min(prefix, first);
+        // The dirty lines move with the change; those it replaced become its first line.
+        for (std::size_t& d : dirty)
+            if (d > first + removed) d = d - removed + added;
+            else if (d > first) d = first;
+        dirty.push_back(first);
+        if (c.remaining == 0) flush();
+    }
+
+    // Re-lexes from each dirty line (ascending, each line once) until a line's entering state
+    // matches the one it was lexed with, or the view's end; above the view at most kSyncLines
+    // lines a run.
+    void flush() {
+        std::vector<std::size_t> starts = std::move(dirty);
+        dirty.clear();
+        std::sort(starts.begin(), starts.end());
+        starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+        const std::size_t n = lines.size();
         const auto [viewFirst, viewLast] = view();
         const Run r = run();
         const std::shared_ptr<const Lexer> lx = lexer;
-        std::size_t line = first;
-        for (std::size_t count = 1;; ++count) {
-            if (!lexOne(r, *lx, line, entering(line))) return;
-            ++line;
-            if (inPrefix) prefix = line;
-            if (line >= n) break;
-            if (lexStatesMatch(lines[line].in, lines[line - 1].out)) {  // the rest is as it was
-                if (inPrefix) prefix = std::max(line, wasRight);
-                break;
+        std::size_t lexedTo = 0;
+        for (std::size_t i = 0; i < starts.size(); ++i) {
+            const std::size_t start = starts[i];
+            if (start >= n || start < lexedTo) continue;  // a run before re-lexed it already
+            const bool extendsPrefix = prefix == start;
+            std::size_t line = start;
+            bool matched = false;
+            for (std::size_t count = 1;; ++count) {
+                if (!lexOne(r, *lx, line, entering(line))) return;
+                ++line;
+                if (extendsPrefix) prefix = line;
+                if (line >= n) break;
+                if (lexStatesMatch(lines[line].in, lines[line - 1].out)) {  // the rest is as it was
+                    matched = true;
+                    break;
+                }
+                if (line >= viewLast) break;                        // past the view: later
+                if (line < viewFirst && count >= kSyncLines) break;  // far above it: later
             }
-            if (line >= viewLast) break;                        // past the view: later
-            if (line < viewFirst && count >= kSyncLines) break;  // far above it: later
+            lexedTo = line;
+            if (extendsPrefix && matched) {
+                // Right up to the next dirty line, within what was right before the call.
+                const auto next = std::upper_bound(starts.begin(), starts.end(), line);
+                prefix = std::max(line, std::min(next == starts.end() ? n : *next, batchRight));
+            }
         }
         schedule();
     }
