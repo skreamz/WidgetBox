@@ -144,11 +144,6 @@ struct CodeEditor::Impl::CompletionModel final : ListModel {
 
 bool CodeEditor::Impl::Plugin::textInput(TextEdit&, std::string_view) {
     if (!ed || !ed->te) return false;
-    if (ed->comp.pendingAccept) {  // the typeText of a double click's accept
-        ed->comp.pendingAccept = false;
-        ed->acceptPending();
-        return true;
-    }
     ed->comp.typed = true;
     return false;
 }
@@ -595,8 +590,8 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
         flushOrThrow();
     });
     comp.activated = list.activated.connect([this](ItemKey key) {
-        // A double click: the accept runs as typing (TextEdit::typeText, whose textInput hook
-        // makes it), so it is an input event like the keyboard's (edited, the caret revealed).
+        // A double click: the accept runs as an input event (TextEdit::runAsInputEvent), like
+        // the keyboard's (edited, the caret revealed, one undo step with the typing).
         if (!te || !self.completionOpen() || key >= comp.shown.size()) return;
         Guard g(te);
         const auto a = alive;
@@ -607,15 +602,7 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
         if (!*a || !te || !self.completionOpen()) return;
         const std::size_t row = shownRowOf(gen, index);
         if (row >= comp.shown.size()) return;
-        const std::string marker = comp.entries[comp.shown[row].entry].item->label;
-        comp.pendingAccept = true;
-        comp.pendingGen = gen;
-        comp.pendingIndex = index;
-        struct Reset {
-            bool& flag;
-            ~Reset() { flag = false; }
-        } reset{comp.pendingAccept};
-        te->typeText(marker.empty() ? std::string(" ") : marker);
+        te->runAsInputEvent([this, row] { acceptCompletion(row); });
     });
     comp.current = list.currentChanged.connect([this](std::optional<ItemKey> key) {
         if (key && *key < comp.shown.size()) {  // a key move, a row press, a selection by the editor
@@ -724,11 +711,6 @@ void CodeEditor::Impl::mapCompletionStart(const TextChange& c) {
 }
 
 // ---- the accept -------------------------------------------------------------------------------------
-
-void CodeEditor::Impl::acceptPending() {
-    const std::size_t row = shownRowOf(comp.pendingGen, comp.pendingIndex);
-    if (row < comp.shown.size()) acceptCompletion(row);
-}
 
 // At the primary caret the item's text replaces the typed prefix, or the item's range when the
 // answer is for the current revision (P11) and the range holds the prefix (from the word start to

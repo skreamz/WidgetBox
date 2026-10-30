@@ -1143,3 +1143,38 @@ TEST_CASE("typing on a long line reads a bounded window around the caret") {
     }
     svc->completionReplies.back()(result({"abc"}));
 }
+
+TEST_CASE("a double click accept shows no typed text to plug-ins") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    struct Spy final : wb::TextEditPlugin {
+        std::vector<std::string> seen;
+        int edits = 0;
+        bool textInput(wb::TextEdit&, std::string_view t) override {
+            seen.emplace_back(t);
+            return false;
+        }
+        void edited(wb::TextEdit&) override { ++edits; }
+    };
+    auto spy = std::make_shared<Spy>();
+    f.te.addPlugin(spy, 200);
+    f.caret({1, 4});
+    f.type("r");
+    svc->completionReplies[0](result({"repeat", "result"}));
+    f.ctx.update(0);
+    spy->seen.clear();
+    spy->edits = 0;
+    wb::ListView* list = completionList(f.win);
+    const wb::Rect b = list->bounds();
+    const wb::Vec2 row1{b.x + 20, b.y + list->rowHeight() * 1.5f};
+    f.click(row1);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, row1, 0, 0, 2, {}});
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, row1, 0, 0, 0, {}});
+    f.ctx.update(0);
+    CHECK(f.te.document().lineText(1) == "    result");
+    CHECK(spy->seen.empty());
+    CHECK(spy->edits == 1);  // the hooks still see an input event's edit
+}

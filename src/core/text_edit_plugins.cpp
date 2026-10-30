@@ -1,6 +1,7 @@
 // TextEdit's input plug-ins and its public edit API (see "Input plug-ins" in text_edit.hpp).
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -243,6 +244,13 @@ void TextEdit::typeText(std::string_view text) {
     std::optional<Context::DispatchGuard> guard;  // a hook or handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     d.runEvent(false, [&] { d.typePublic(text); });
+}
+
+void TextEdit::runAsInputEvent(const std::function<void()>& fn) {
+    if (!fn) return;
+    std::optional<Context::DispatchGuard> guard;  // fn may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
+    impl_->runEvent(true, [&] { fn(); });
 }
 
 }  // namespace wb

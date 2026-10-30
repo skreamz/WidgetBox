@@ -157,11 +157,6 @@ struct CodeEditor::Impl {
         std::uint64_t highlightGen = 0;
         std::size_t highlightIndex = 0;
         std::uint64_t gens = 0;  // the last itemsGen handed out
-        // A double click's accept, made from the textInput hook of a typeText call so it runs as
-        // an input event (edited, reveal).
-        bool pendingAccept = false;
-        std::uint64_t pendingGen = 0;
-        std::size_t pendingIndex = 0;
         // Scratch: at most kWordWindow bytes before a caret (readBeforeCaret), from column textFrom.
         std::string text;
         std::size_t textFrom = 0;
@@ -340,8 +335,6 @@ struct CodeEditor::Impl {
     bool inStringOrComment(TextPosition p) const;
     // The shown row of an item identity (npos when not shown).
     std::size_t shownRowOf(std::uint64_t gen, std::size_t index) const;
-    // A double click's accept (the textInput hook of the typeText it starts).
-    void acceptPending();
     // The session's start through a document change.
     void mapCompletionStart(const TextChange& c);
     // The editor's end or its TextEdit's: the popup removed, the session ended.

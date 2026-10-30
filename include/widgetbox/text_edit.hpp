@@ -794,6 +794,18 @@ public:
     // Outside an input event it emits edited once after its hooks (see above). Nothing in
     // read-only mode. Throws std::logic_error from inside a textInput hook (recursion).
     void typeText(std::string_view text);
+    // Runs `fn` as an input event of this TextEdit, for host and plug-in code reacting to input
+    // the TextEdit does not see (a completion list's double click): edits made inside by
+    // applyEdits and insertText follow the in-event rules (after the event's first recorded edit
+    // later ones join it; setSelections after an edit keeps the typing run and updates the step's
+    // selections-after; the primary caret is revealed), and at the end, when something changed,
+    // the plug-ins' edited and selectionChanged hooks run, then selectionChanged and edited are
+    // emitted once each. No textInput or keyDown hook is called. A call nested in an event (a
+    // hook, a handler the event runs, another runAsInputEvent) joins that event. Holds a
+    // Context::DispatchGuard, so fn may remove the TextEdit (nothing more is done then). An
+    // exception from fn propagates after the TextEdit's state is consistent (an edited it owes
+    // is emitted at the end of the next event). An empty fn does nothing.
+    void runAsInputEvent(const std::function<void()>& fn);
     // The least scroll that shows p's row and x (inside the padding), applied at the next layout.
     TextEdit& revealPosition(TextPosition p);
     float lineHeight() const;
