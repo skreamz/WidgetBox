@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "highlight_fixture.hpp"
@@ -197,48 +199,54 @@ TEST_CASE("closing the opener stops at the first matching line") {
     CHECK(spansRight(f.te, h, 0, 10000));
 }
 
-TEST_CASE("each lexer's multi-line opener on line 10 of 100 000 lines re-lexes to the view's end and idles") {
-    struct Opener {
-        std::shared_ptr<const wb::code::Lexer> lexer;
-        std::string_view text;
-    } o;
-    SUBCASE("C++ block comment") { o = {wb::code::cppLexer(), "/*"}; }
-    SUBCASE("Python triple quote") { o = {wb::code::pythonLexer(), "\"\"\""}; }
-    SUBCASE("Lua long comment") { o = {wb::code::luaLexer(), "--[==["}; }
-    SUBCASE("C++ raw string") { o = {wb::code::cppLexer(), "R\"x("}; }
-    SUBCASE("C# verbatim string") { o = {wb::code::csharpLexer(), "@\""}; }
-    {
-        REQUIRE(o.lexer);
-        // No quotes in the file, so each opener runs to its end.
-        Fixture f(sourceLines(*o.lexer, 100000, false));
-        Highlighter h(f.te, o.lexer);
-        f.ctx.update(0);
-        const auto [a, b] = f.te.visibleLines();
-        REQUIRE(a == 0);
-        h.resetStats();
-        typeAt(f.te, {10, 4}, o.text);
-        CHECK(h.stats().linesLexed == b - 10);
-        CHECK(spansRight(f.te, h, 0, b));
-        finishWithin(f, h, kIdle, 100);
-        CHECK(h.stats().linesLexed == 100000 - 10);
-        // Every later line is inside the opened comment or string (as a full lex says, without
-        // paying for one: the whole-file comparison runs once, after the deletion).
-        const std::uint16_t cls = f.te.lineSpans(h.layer(), 99999).front().cls;
-        CHECK((cls == f.te.spanClass("comment") || cls == f.te.spanClass("string")));
-        std::size_t outside = 0;
-        for (std::size_t line = 11; line < 100000; ++line)
-            if (!allOfClass(f.te, h.layer(), line, cls)) ++outside;
-        CHECK(outside == 0);
+// P17: a multi-line opener typed on line 10 of a 100 000-line file re-lexes to the view's end
+// at once and the rest in idle slices; deleting it restores every line within the same budgets.
+void checkOpener(const std::shared_ptr<const wb::code::Lexer>& lexer, std::string_view opener) {
+    // No quotes in the file, so each opener runs to its end.
+    Fixture f(sourceLines(*lexer, 100000, false));
+    Highlighter h(f.te, lexer);
+    f.ctx.update(0);
+    const auto [a, b] = f.te.visibleLines();
+    REQUIRE(a == 0);
+    h.resetStats();
+    typeAt(f.te, {10, 4}, opener);
+    CHECK(h.stats().linesLexed == b - 10);
+    CHECK(spansRight(f.te, h, 0, b));
+    finishWithin(f, h, kIdle, 100);
+    CHECK(h.stats().linesLexed == 100000 - 10);
+    // Every later line is inside the opened comment or string (as a full lex says, without
+    // paying for one: the whole-file comparison runs once, after the deletion).
+    const std::uint16_t cls = f.te.lineSpans(h.layer(), 99999).front().cls;
+    CHECK((cls == f.te.spanClass("comment") || cls == f.te.spanClass("string")));
+    std::size_t outside = 0;
+    for (std::size_t line = 11; line < 100000; ++line)
+        if (!allOfClass(f.te, h.layer(), line, cls)) ++outside;
+    CHECK(outside == 0);
 
-        // Deleting the opener restores every line within the budgets.
-        h.resetStats();
-        eraseAt(f.te, {10, 4}, o.text.size());
-        CHECK(h.stats().linesLexed == b - 10);
-        CHECK(spansRight(f.te, h, 0, b));
-        finishWithin(f, h, kIdle, 100);
-        CHECK(h.stats().linesLexed == 100000 - 10);
-        CHECK(spansRight(f.te, h, 0, 100000));
-    }
+    // Deleting the opener restores every line within the budgets.
+    h.resetStats();
+    eraseAt(f.te, {10, 4}, opener.size());
+    CHECK(h.stats().linesLexed == b - 10);
+    CHECK(spansRight(f.te, h, 0, b));
+    finishWithin(f, h, kIdle, 100);
+    CHECK(h.stats().linesLexed == 100000 - 10);
+    CHECK(spansRight(f.te, h, 0, 100000));
+}
+
+TEST_CASE("a C++ block comment opened on line 10 of 100 000 lines re-lexes to the view's end and idles") {
+    checkOpener(wb::code::cppLexer(), "/*");
+}
+TEST_CASE("a Python triple quote opened on line 10 of 100 000 lines re-lexes to the view's end and idles") {
+    checkOpener(wb::code::pythonLexer(), "\"\"\"");
+}
+TEST_CASE("a Lua long comment opened on line 10 of 100 000 lines re-lexes to the view's end and idles") {
+    checkOpener(wb::code::luaLexer(), "--[==[");
+}
+TEST_CASE("a C++ raw string opened on line 10 of 100 000 lines re-lexes to the view's end and idles") {
+    checkOpener(wb::code::cppLexer(), "R\"x(");
+}
+TEST_CASE("a C# verbatim string opened on line 10 of 100 000 lines re-lexes to the view's end and idles") {
+    checkOpener(wb::code::csharpLexer(), "@\"");
 }
 
 TEST_CASE("a far jump is lexed lazily within the per-update budget") {
@@ -271,12 +279,58 @@ TEST_CASE("a far jump is lexed lazily within the per-update budget") {
         CHECK(shownAfter > 10);
         CHECK(h.stats().linesLexed <= f.te.document().lineCount() + 2 * view);
     } else {
-        // Shown right in the update after the jump's (the jump's own slice ran before the
-        // layout that moved the view), and never lexed again: the speculation was right.
-        CHECK(shownAfter >= 0);
-        CHECK(shownAfter <= 1);
+        // Shown right in the jump's own frame (the view pass in visibleLinesChanged), and never
+        // lexed again: the speculation was right.
+        CHECK(shownAfter == 0);
         CHECK(h.stats().linesLexed == 100000);
     }
+}
+
+TEST_CASE("a far jump in a fresh file shows every visible line lexed in its own frame") {
+    Fixture f(cLines(100000));
+    Highlighter h(f.te, wb::code::cppLexer());
+    f.te.revealPosition({90000, 0});
+    h.resetStats();
+    f.ctx.update(0);
+    const auto [a, b] = f.te.visibleLines();
+    REQUIRE(a <= 90000);
+    REQUIRE(b > 90000);
+    CHECK(spansRight(f.te, h, a, b));
+    CHECK(h.stats().linesLexed <= (b - a) + kSync);
+    CHECK_FALSE(h.stateAt(a).has_value());  // speculative until the prefix arrives
+}
+
+TEST_CASE("a paste that moves the view shows every visible line lexed in its own frame") {
+    Fixture f(cLines(10000));
+    Highlighter h(f.te, wb::code::cppLexer());
+    f.finish(h);
+    const auto [a0, b0] = f.te.visibleLines();
+    f.platform.clipboard = cLines(10000) + "\n";
+    f.te.focus();
+    f.te.setSelection(caretAt(5, 0));
+    h.resetStats();
+    f.te.paste();
+    CHECK(h.stats().linesLexed <= b0 - a0);
+    const std::uint64_t pasted = h.stats().linesLexed;
+    // The paste's frame: the view follows the caret to the paste's end, far past the prefix.
+    f.ctx.update(0);
+    auto [a, b] = f.te.visibleLines();
+    REQUIRE(a > 5000);
+    CHECK(spansRight(f.te, h, a, b));
+    // The idle slice (before the layout) plus the view pass.
+    CHECK(h.stats().linesLexed - pasted <= kIdle + (b - a) + kSync);
+    f.finish(h);
+    CHECK(spansRight(f.te, h, 0, 20000));
+
+    // Undo scrolls back to line 5: right in its own frame too.
+    f.te.undo();
+    REQUIRE(f.te.document().lineCount() == 10000);
+    f.ctx.update(0);
+    std::tie(a, b) = f.te.visibleLines();
+    REQUIRE(a < 10);
+    CHECK(spansRight(f.te, h, a, b));
+    f.finish(h);
+    CHECK(spansRight(f.te, h, 0, 10000));
 }
 
 TEST_CASE("pasting 10 000 lines lexes at most the view now") {
@@ -344,6 +398,29 @@ TEST_CASE("a hundred carets re-lex at most a hundred lines plus the state change
         finishWithin(f, h, kIdle);
         CHECK(h.stats().linesLexed <= 100 + 10000);
     }
+    SUBCASE("an opener at each with the view at their end") {
+        // Most carets are above the view. Each change re-lexes its line, the next one (now in
+        // the comment) and the next caret's line (entered in the comment), then the state
+        // matches: at most three lines a caret, plus the view.
+        f.te.revealPosition({1200, 0});
+        f.ctx.update(0);
+        f.finish(h);
+        const auto [va, vb] = f.te.visibleLines();
+        REQUIRE(va > 1001);
+        REQUIRE(vb <= 1300);
+        f.te.setSelections(carets, 0);
+        h.resetStats();
+        f.te.typeText("/*");
+        CHECK(h.stats().linesLexed <= 3 * carets.size() + (vb - va));
+        CHECK(spansRight(f.te, h, va, vb));
+        finishWithin(f, h, kIdle);
+        CHECK(spansRight(f.te, h, 0, 10000));
+        // Its undo: the same bound.
+        h.resetStats();
+        f.te.undo();
+        CHECK(h.stats().linesLexed <= 3 * carets.size() + (vb - va));
+        finishWithin(f, h, kIdle);
+    }
     CHECK(spansRight(f.te, h, 0, f.te.document().lineCount()));
 }
 
@@ -360,15 +437,14 @@ TEST_CASE("setText and setDocument start over") {
         // The context is cleared: nothing interned from the old text survives.
         CHECK(h.context().size() == 0);
         CHECK_FALSE(h.complete());
-        // The view is lexed at once, from the top of the new text.
-        const auto shown = f.te.visibleLines().second;
-        CHECK(h.stats().linesLexed == shown);
-        CHECK(*h.stateAt(2) != 0);
-        CHECK_FALSE(h.stateAt(shown).has_value());
+        // Nothing is lexed inside the reset (TextEdit's own reset handler may run after this
+        // one and drop the spans): the view is lexed in the next frame, from visibleLinesChanged.
+        CHECK(h.stats().linesLexed == 0);
         f.ctx.update(0);
         const auto [a, b] = f.te.visibleLines();
         CHECK(h.stats().linesLexed <= b + kSync);
         CHECK(spansRight(f.te, h, a, b));
+        CHECK(*h.stateAt(2) != 0);
         finishWithin(f, h, kIdle);
         CHECK(spansRight(f.te, h, 0, 5003));
     }
@@ -390,6 +466,33 @@ TEST_CASE("setText and setDocument start over") {
         CHECK(spansRight(f.te, h, 0, 10));
         f.finish(h);
         CHECK(spansRight(f.te, h, 0, 5003));
+    }
+    SUBCASE("setDocument away and back before any update") {
+        // TextEdit drops every span on each setDocument, though the document is the same one.
+        auto mine = f.te.sharedDocument();
+        f.te.setDocument(std::make_shared<wb::TextDocument>("other"));
+        f.te.setDocument(mine);
+        f.ctx.update(0);
+        const auto [a, b] = f.te.visibleLines();
+        CHECK(spansRight(f.te, h, a, b));
+        f.finish(h);
+        CHECK(spansRight(f.te, h, 0, 3003));
+        // TextEdit now listens to the document's reset after the Highlighter: a later setText
+        // still leaves the view coloured.
+        f.te.setText("int a;\n/* b\nc */ int d;\n" + cLines(2000));
+        f.ctx.update(0);
+        CHECK(spansRight(f.te, h, 0, f.te.visibleLines().second));
+        f.finish(h);
+        CHECK(spansRight(f.te, h, 0, 2003));
+    }
+    SUBCASE("setDocument away and back, then an edit, before any update") {
+        auto mine = f.te.sharedDocument();
+        f.te.setDocument(std::make_shared<wb::TextDocument>("other"));
+        f.te.setDocument(mine);
+        typeAt(f.te, {5, 4}, "x");
+        CHECK(spansRight(f.te, h, 0, f.te.visibleLines().second));
+        f.finish(h);
+        CHECK(spansRight(f.te, h, 0, 3003));
     }
     SUBCASE("a document swapped then edited before any update") {
         auto doc = std::make_shared<wb::TextDocument>(cLines(3000));
@@ -589,4 +692,23 @@ TEST_CASE("a throwing lexer propagates and the highlighter resumes") {
     typeAt(f.te, {0, 0}, " ");
     f.finish(h);
     CHECK(spansRight(f.te, h, 0, 5000));
+}
+
+TEST_CASE("a change the highlighter missed is seen by the revision and starts over") {
+    Fixture f(cLines(3000));
+    // A handler connected before the Highlighter's: when it throws, the document skips the later
+    // handlers of that emission, so the Highlighter never sees that change.
+    bool armed = false;
+    wb::ScopedConnection thrower = f.te.document().changed.connect([&](const wb::TextChange&) {
+        if (std::exchange(armed, false)) throw std::runtime_error("host");
+    });
+    Highlighter h(f.te, wb::code::cppLexer());
+    f.finish(h);
+    armed = true;
+    CHECK_THROWS_AS(typeAt(f.te, {3, 4}, "/*"), std::runtime_error);
+    // Another edit before any update: its revision is not the next one the Highlighter expects.
+    typeAt(f.te, {20, 4}, "x");
+    CHECK(spansRight(f.te, h, 0, f.te.visibleLines().second));
+    f.finish(h);
+    CHECK(spansRight(f.te, h, 0, 3000));
 }

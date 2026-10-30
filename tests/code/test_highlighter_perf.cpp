@@ -75,3 +75,25 @@ TEST_CASE("highlighting a 10 000-line file completes in one pass") {
         CHECK(spansRight(f.te, h, 0, 10000));
     }
 }
+
+TEST_CASE("idle slices are bounded in bytes as well as lines") {
+    // 160 lines of 16 KiB: a line budget alone would lex all of them in one slice.
+    std::string line;
+    while (line.size() < 16 * 1024) line += "int a = 1; ";
+    std::string text;
+    for (int i = 0; i < 160; ++i) text += line + "\n";
+    Fixture f(text);
+    Highlighter h(f.te, wb::code::cppLexer());
+    std::uint64_t most = 0;
+    for (int i = 0; i < 200 && !h.complete(); ++i) {
+        const std::uint64_t before = h.stats().bytesLexed;
+        f.ctx.update(0);
+        most = std::max(most, h.stats().bytesLexed - before);
+    }
+    CHECK(h.complete());
+    CHECK(most > 0);
+    // A slice stops once it has lexed kIdleBytes (always at least one line).
+    CHECK(most <= Highlighter::kIdleBytes + line.size());
+    CHECK(h.stats().idleSlices >= (160 * line.size()) / (Highlighter::kIdleBytes + line.size()) - 1);
+    CHECK(spansRight(f.te, h, 0, 161));
+}

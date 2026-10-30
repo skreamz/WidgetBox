@@ -20,28 +20,40 @@ namespace wb::code {
 //   of the lexer becomes the TextEdit class of that name); the spans go to the layer
 //   spanLayer("syntax", priority). One Highlighter per TextEdit.
 // - Per line it keeps the state the line was lexed with and the state at its end (16 bytes per
-//   line), shifted through the document's changed by the line delta. The lines [0, prefix) are
-//   right: lexed from the top with matching states.
+//   line), shifted through the document's changed by the line delta. The lines [0, prefix) (the
+//   right prefix) are lexed from the top with matching states.
 // - Edits (the document's changed): re-lexed at once from the change's first line until a line's
 //   entering state matches the one it was lexed with (lexStatesMatch: a lossy state never
 //   matches, so re-lexing goes on past it) or the view's end (inserted lines are not exempt: a
-//   10 000-line paste lexes at most the view now); above the view at most kSyncLines lines.
-//   The rest goes to the idle timer.
-// - Scrolling (TextEdit::visibleLinesChanged): the view is lexed at once when its end is at most
-//   kSyncLines past the right prefix; farther (a jump), it is left to the idle timer.
-// - The idle timer, a 0-delay Context timer, lexes at most kIdleLines lines per update. Visible
-//   lines first: when the view is past the right prefix, the slice first lexes the shown lines
-//   speculatively (the first from the stored state of the line before it, or 0), so they are
-//   coloured long before the prefix reaches them; those lines are counted, and are re-lexed when
-//   the prefix arrives only if their entering state turns out different. Then the slice extends
-//   the prefix.
+//   10 000-line paste lexes at most the view now); an edit above the view re-lexes at most
+//   kSyncLines lines at once, and one below it only its first line. The rest goes to the idle
+//   timer.
+// - Convergence: lines past the re-lexed ones keep their old spans until the right prefix
+//   reaches them. So shown lines below a state change made off-screen (an edit above the view,
+//   in another view of the document, or on the document directly) take on the change over
+//   later idle updates, about (distance / kIdleLines) of them; they never show a state they
+//   were not lexed with.
+// - View moves (TextEdit::visibleLinesChanged: a scroll, a jump, a paste or an undo that moved
+//   the view): the view is lexed at once, as the right prefix when its end is at most kSyncLines
+//   past it, else speculatively (its first kSyncLines lines), so no shown line is painted
+//   unlexed in the frame that shows it.
+// - The idle timer, a 0-delay Context timer, lexes per update at most kIdleLines lines and stops
+//   after the line that reaches kIdleBytes bytes. Visible lines first: when the view is past the
+//   right prefix, the slice first lexes the shown lines speculatively (the first from the stored
+//   end state of the line before it, or 0; a line already lexed from that state is left
+//   alone); they are re-lexed when the prefix arrives only if their entering state turns out
+//   different. Then the slice extends the prefix.
 // - Starting over (construction, the document's reset (setText), TextEdit::setDocument and
-//   setLexer): the layer and the LexContext are cleared, the view is lexed at once (when it
-//   ends within kSyncLines of the top) and the idle timer restarts, skipping its first update,
-//   so the frame that shows a newly opened file lexes only what it shows. setDocument emits
-//   nothing, so the Highlighter compares TextEdit::sharedDocument() with the document it lexes
-//   in every handler (the document's signals, TextEdit::edited, visibleLinesChanged, the timer)
-//   and starts over on a mismatch.
+//   setLexer): the layer and the LexContext are cleared, the view is lexed (at once, or for a
+//   reset in the next frame from the visibleLinesChanged TextEdit owes after it, because
+//   TextEdit's own reset handler may run after the Highlighter's and drop the spans) and the
+//   idle timer restarts, skipping its first update, so the frame that shows a newly opened file
+//   lexes only what it shows.
+// - Replacement: setDocument emits nothing, so in every handler (the document's signals,
+//   TextEdit::edited, visibleLinesChanged, the timer) the Highlighter checks the document's
+//   identity (TextDocument::id()), its revision (a change it missed, say because an earlier
+//   changed handler threw) and that a line it knows holds spans in the layer still does (an
+//   A-B-A setDocument keeps the document but drops the spans), and starts over when one fails.
 // - A null lexer clears the layer and lexes nothing.
 // - Host code: a Lexer is host code. An exception from lexLine propagates (from the edit, the
 //   command or Context::update) with the Highlighter consistent: the line it was lexing counts
@@ -53,12 +65,15 @@ class Highlighter {
 public:
     // Lines one idle update lexes at most.
     static constexpr std::size_t kIdleLines = 2000;
-    // How far past the right prefix a newly shown view may end and still be lexed at once; also
-    // the most lines an edit above the view re-lexes at once.
+    // Bytes one idle update lexes at most (it stops after the line that reaches it, so it lexes
+    // at least one line): long lines cannot make a slice large.
+    static constexpr std::size_t kIdleBytes = 256 * 1024;
+    // How far past the right prefix a newly shown view may end and still be lexed at once as the
+    // prefix (farther, this many of its lines are lexed speculatively); also the most lines an
+    // edit above the view re-lexes at once.
     static constexpr std::size_t kSyncLines = 200;
 
-    // Starts highlighting `edit` with `lexer` (null: nothing). Lexes the view at once when it ends
-    // within kSyncLines of the top.
+    // Starts highlighting `edit` with `lexer` (null: nothing). Lexes the view at once.
     Highlighter(TextEdit& edit, std::shared_ptr<const Lexer> lexer, int priority = 0);
     ~Highlighter();
     Highlighter(const Highlighter&) = delete;
