@@ -96,6 +96,7 @@ std::vector<wb::TextDecoration> layer(wb::TextEdit& te) {
 // A window with a TextEdit, a CodeEditor on kUri (language "lua") and an LspClient over a
 // FakeTransport added to it as a service.
 struct Sync {
+    std::string uri = kUri;
     wb::test::FakePlatform platform;
     wb::Context ctx;
     wb::Window& win;
@@ -105,10 +106,12 @@ struct Sync {
     FakeServerLink server;
     std::shared_ptr<LspClient> client;
 
-    explicit Sync(std::string_view text, FakeLspServer::Options o = options(), LspServerConfig cfg = fakeConfig())
-        : Sync(text, std::make_unique<FakeTransport>(std::move(o)), std::move(cfg)) {}
-    Sync(std::string_view text, std::unique_ptr<FakeTransport> t, LspServerConfig cfg)
-        : win(ctx.createWindow({.size = {600, 400}})),
+    explicit Sync(std::string_view text, FakeLspServer::Options o = options(), LspServerConfig cfg = fakeConfig(),
+                  std::string documentUri = kUri)
+        : Sync(text, std::make_unique<FakeTransport>(std::move(o)), std::move(cfg), std::move(documentUri)) {}
+    Sync(std::string_view text, std::unique_ptr<FakeTransport> t, LspServerConfig cfg, std::string documentUri)
+        : uri(std::move(documentUri)),
+          win(ctx.createWindow({.size = {600, 400}})),
           column(win.root().add<wb::Column>()),
           te(column.add<wb::TextEdit>()),
           server(t->link()) {
@@ -116,7 +119,7 @@ struct Sync {
         te.setText(text);
         te.layout().stretch = 1;
         ctx.update(0);
-        editor = std::make_unique<CodeEditor>(te, CodeOptions{.uri = kUri, .languageId = "lua"});
+        editor = std::make_unique<CodeEditor>(te, CodeOptions{.uri = uri, .languageId = "lua"});
         client = LspClient::start(ctx, std::move(t), std::move(cfg));
         editor->addService(client);
     }
@@ -130,7 +133,7 @@ struct Sync {
     wb::TextDocument& doc() { return te.document(); }
     bool running() { return pumpUntil(ctx, [&] { return client->state() == LspState::Running; }); }
 
-    std::optional<std::string> mirror(const std::string& uri = kUri) const {
+    std::optional<std::string> mirror() const {
         return server.withServer([&](const FakeLspServer& s) -> std::optional<std::string> {
             const auto it = s.mirror().find(uri);
             if (it == s.mirror().end()) return std::nullopt;
@@ -197,7 +200,7 @@ struct Sync {
         v.te = &column.add<wb::TextEdit>();
         v.te->setDocument(std::move(document));
         v.te->layout().stretch = 1;
-        v.editor = std::make_unique<CodeEditor>(*v.te, CodeOptions{.uri = kUri, .languageId = "lua"});
+        v.editor = std::make_unique<CodeEditor>(*v.te, CodeOptions{.uri = uri, .languageId = "lua"});
         v.editor->addService(client);
         ctx.update(0);
         return v;
@@ -420,20 +423,70 @@ TEST_CASE("a second document under an open uri is not served") {
     Sync s("one\n");
     REQUIRE(s.running());
     REQUIRE(s.synced());
-    auto other = std::make_shared<wb::TextDocument>("two\n");
+    auto other = std::make_shared<wb::TextDocument>("bad two\n");
     auto second = s.view(other);
-    CHECK_FALSE(s.client->handles(*second.editor->documentInfo()));
-    CHECK(s.client->handles(*s.editor->documentInfo()));
-    // Its CodeEditor gets no requests from it and its edits send nothing.
+    // Its open waits while the uri is bound to the first document: its CodeEditor's requests
+    // reach no server, its edits send nothing and it gets no diagnostics.
     const std::size_t completions = s.count("textDocument/completion");
-    CHECK_FALSE(second.editor->triggerCompletion());
+    second.editor->triggerCompletion();
     other->replace(range(0, 0, 0, 0), "ZZZ");
     s.doc().replace(range(1, 0, 1, 0), "x");
     REQUIRE(s.synced());
     REQUIRE(s.barrier());
     CHECK(s.count("textDocument/completion") == completions + 1);  // the barrier's own
     CHECK(s.count("textDocument/didOpen") == 1);
+    CHECK(second.editor->diagnostics().empty());
     for (const Json& m : s.messages()) CHECK(m.dump().find("ZZZ") == std::string::npos);
+    // setText on the first editor closes and reopens it at once: the uri stays on its document.
+    s.te.setText("reset\n");
+    REQUIRE(s.synced());
+    s.doc().replace(range(1, 0, 1, 0), "y");
+    other->replace(range(0, 0, 0, 0), "Q");
+    REQUIRE(s.synced());
+    CHECK(second.editor->diagnostics().empty());
+    // When the first document's editor goes, the uri follows the waiting document.
+    s.editor.reset();
+    REQUIRE(pumpUntil(s.ctx, [&] { return s.mirror() == other->text(); }));
+    CHECK(s.syncMethods().back() == "textDocument/didOpen");
+    CHECK(s.count("textDocument/didClose") == 2);
+    REQUIRE(pumpUntil(s.ctx, [&] { return hasWarningOn(*second.editor, *second.te, range(0, 4, 0, 7)); }));
+}
+
+TEST_CASE("two editors on one document that both switch to a new document stay synced") {
+    for (const bool firstEditorFirst : {true, false}) {
+        CAPTURE(firstEditorFirst);
+        Sync s("old\n");
+        REQUIRE(s.running());
+        auto second = s.view(s.te.sharedDocument());
+        REQUIRE(s.synced());
+        auto fresh = std::make_shared<wb::TextDocument>("new bad\n");
+        if (firstEditorFirst) {
+            s.te.setDocument(fresh);
+            second.te->setDocument(fresh);
+        } else {
+            second.te->setDocument(fresh);
+            s.te.setDocument(fresh);
+        }
+        REQUIRE(pumpUntil(s.ctx, [&] { return s.mirror() == "new bad\n"; }));
+        CHECK(s.client->handles(*s.editor->documentInfo()));
+        CHECK(s.client->handles(*second.editor->documentInfo()));
+        // Both are served: both show the squiggle, and edits reach the server.
+        REQUIRE(pumpUntil(s.ctx, [&] {
+            return hasWarningOn(*s.editor, s.te, range(0, 4, 0, 7)) &&
+                   hasWarningOn(*second.editor, *second.te, range(0, 4, 0, 7));
+        }));
+        fresh->replace(range(1, 0, 1, 0), "more");
+        REQUIRE(s.synced());
+        // didClose only with the last editor.
+        const std::size_t closes = s.count("textDocument/didClose");
+        s.editor.reset();
+        fresh->replace(range(1, 4, 1, 4), "!");
+        REQUIRE(s.synced(*second.te));
+        CHECK(s.count("textDocument/didClose") == closes);
+        second.editor.reset();
+        REQUIRE(pumpUntil(s.ctx, [&] { return s.count("textDocument/didClose") == closes + 1; }));
+        CHECK_FALSE(s.mirror());
+    }
 }
 
 TEST_CASE("both editors on one uri show the server's squiggles") {
@@ -480,7 +533,11 @@ TEST_CASE("a utf-8 server column inside a code point snaps back") {
 TEST_CASE("Replace All of 1 000 matches is one didChange and the mirror matches") {
     std::string line = "\xF0\x9F\x98\x80 ";  // an astral character first: 2 UTF-16 units
     for (int i = 0; i < 1000; ++i) line += "ab";
-    Sync s(line + "\nend\n");
+    // The rest of the document is large enough that 1 000 ranged changes stay cheaper than the
+    // text (else the queue becomes one full-text change; see the next case).
+    std::string padding;
+    for (int i = 0; i < 1000; ++i) padding += std::string(99, 'p') + "\n";
+    Sync s(line + "\nend\n" + padding);
     REQUIRE(s.running());
     REQUIRE(s.synced());
     s.te.setSearch("ab", wb::SearchOptions{.caseSensitive = true});
@@ -695,4 +752,128 @@ TEST_CASE("a client that stops or fails clears its squiggles") {
         s.ctx.update(0);
         CHECK(s.client->state() == LspState::Failed);
     }
+}
+
+TEST_CASE("ranged changes costing more than the text become one full-text change") {
+    // 1 000 lines of "a,a,a,a,a,a": 12 KB and 5 000 commas; a 64 KiB message limit.
+    std::string text;
+    for (int i = 0; i < 1000; ++i) text += "a,a,a,a,a,a\n";
+    LspServerConfig cfg = fakeConfig();
+    cfg.maxMessageBytes = std::size_t{64} << 10;
+    Sync s(text, options(), cfg);
+    REQUIRE(s.running());
+    REQUIRE(s.synced());
+    s.te.setSearch(",", wb::SearchOptions{});
+    REQUIRE(pumpUntil(s.ctx, [&] { return s.te.searchComplete(); }));
+    const std::size_t changes = s.count("textDocument/didChange");
+    CHECK(s.te.replaceAll(";") == 5000);
+    REQUIRE(s.synced());
+    CHECK(s.client->state() == LspState::Running);
+    REQUIRE(s.count("textDocument/didChange") == changes + 1);
+    const Json cc = s.sent("textDocument/didChange").back()["contentChanges"];
+    REQUIRE(cc.size() == 1);
+    CHECK_FALSE(cc[0].find("range"));
+    CHECK(s.client->stats().sent < 100);  // no flood of messages either
+}
+
+TEST_CASE("a missed last change is flushed without another edit") {
+    Sync s("abc\n");
+    REQUIRE(s.running());
+    REQUIRE(s.synced());
+    int throws = 1;
+    wb::ScopedConnection host = s.doc().changed.connect([&](const wb::TextChange&) {
+        if (throws > 0) {
+            --throws;
+            throw std::runtime_error("host handler");
+        }
+    });
+    s.editor->removeService(*s.client);  // opened again after the host handler
+    s.editor->addService(s.client);
+    REQUIRE(pumpUntil(s.ctx, [&] { return s.count("textDocument/didOpen") == 2 && s.mirror() == s.te.text(); }));
+    // The edit's only change never reaches the client's changed handler.
+    CHECK_THROWS_AS(s.doc().replace(range(0, 3, 0, 3), "!"), std::runtime_error);
+    REQUIRE(s.synced());  // no further edit or request
+    CHECK(s.mirror() == "abc!\n");
+}
+
+TEST_CASE("a throwing stateChanged handler still clears the squiggles") {
+    for (const LspState end : {LspState::Failed, LspState::Stopped}) {
+        CAPTURE(static_cast<int>(end));
+        Sync s("bad\n");
+        REQUIRE(s.running());
+        REQUIRE(pumpUntil(s.ctx, [&] { return hasWarningOn(*s.editor, s.te, range(0, 0, 0, 3)); }));
+        s.client->onStateChanged([end](LspState st) {
+            if (st == end) throw std::runtime_error("host stateChanged");
+        });
+        if (end == LspState::Failed) {
+            s.server.sendRawFromServer("Content-Length: abc\r\n\r\n");
+        } else {
+            s.client->shutdown();
+        }
+        int thrown = 0;
+        REQUIRE(pumpUntil(s.ctx, [&] {
+            try {
+                s.ctx.update(0);
+            } catch (const std::runtime_error&) {
+                ++thrown;
+            }
+            return s.client->state() == end && thrown == 1;
+        }));
+        CHECK(s.editor->diagnostics().empty());
+        CHECK(layer(s.te).empty());
+    }
+}
+
+TEST_CASE("an older version's publish lands on the same text after a line was inserted above") {
+    Sync s("top\nxx bad bad\n");
+    REQUIRE(s.running());
+    REQUIRE(pumpUntil(s.ctx, [&] { return s.editor->diagnostics().size() == 2; }));
+    const std::int64_t v = s.lastVersion();
+    // Enter at the start of line 1 while the server works on version v.
+    s.te.focus();
+    s.te.setSelection({{1, 0}, {1, 0}});
+    s.ctx.update(0);
+    s.ctx.queueEvent(s.win.id(), wb::KeyEvent{wb::Key::Enter, true, false, {}});
+    s.ctx.queueEvent(s.win.id(), wb::KeyEvent{wb::Key::Enter, false, false, {}});
+    const auto posts = std::make_shared<std::atomic<int>>(0);
+    s.ctx.update(0);  // the Enter (its flush timer fires in this update too)
+    REQUIRE(s.te.text() == "top\n\nxx bad bad\n");
+    s.ctx.setWakeHook([posts] { posts->fetch_add(1); });
+    s.server.sendFromServer(publish(kUri, v, Json(Json::Array{diagnostic(lspRange(1, 7, 1, 10), "old")})));
+    REQUIRE(waitUntil([&] { return posts->load() >= 1; }));
+    s.ctx.setWakeHook({});
+    std::vector<std::vector<Diagnostic>> seen;
+    s.editor->onDiagnosticsChanged([&] { seen.push_back(s.editor->diagnostics()); });
+    REQUIRE(pumpUntil(s.ctx, [&] {
+        return std::any_of(seen.begin(), seen.end(), [](const std::vector<Diagnostic>& ds) {
+            return ds.size() == 1 && ds[0].message == "old";
+        });
+    }));
+    const auto old = std::find_if(seen.begin(), seen.end(), [](const std::vector<Diagnostic>& ds) {
+        return ds.size() == 1 && ds[0].message == "old";
+    });
+    CHECK((*old)[0].range == range(2, 7, 2, 10));  // on the second `bad`, moved down a line
+    CHECK(s.client->stats().stale == 0);
+}
+
+TEST_CASE("publishes match the uri as a path") {
+    Sync s("x\n", options(), fakeConfig(), "file:///C:/src/a.lua");
+    REQUIRE(s.running());
+    REQUIRE(s.synced());
+    for (const char* uri : {"file:///c%3A/src/a.lua", "file:///c:/src/a.lua", "file:///C%3a/src/a.lua"}) {
+        CAPTURE(uri);
+        const std::string message = std::string("from ") + uri;
+        s.server.sendFromServer(publish(uri, -1, Json(Json::Array{diagnostic(lspRange(0, 0, 0, 1), message)})));
+        REQUIRE(pumpUntil(s.ctx, [&] {
+            const auto ds = s.editor->diagnostics();
+            return ds.size() == 1 && ds[0].message == message;
+        }));
+    }
+    // Another path is not this document.
+    s.server.sendFromServer(publish("file:///C:/src/b.lua", -1, Json(Json::Array{diagnostic(lspRange(0, 0, 0, 1), "other")})));
+    s.server.sendFromServer(publish("file:///C:/src/a.lua", -1, Json(Json::Array{diagnostic(lspRange(0, 0, 0, 1), "last")})));
+    REQUIRE(pumpUntil(s.ctx, [&] {
+        const auto ds = s.editor->diagnostics();
+        return ds.size() == 1 && ds[0].message == "last";
+    }));
 }

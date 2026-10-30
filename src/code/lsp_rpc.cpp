@@ -155,9 +155,9 @@ struct RpcConnection::Core {
     std::deque<OutFrame> outbox;
     bool wake = false;
     bool hardStop = false;
-    // stopAfter(): a hard stop due after this many seconds of the connection's clock (taken
-    // by the I/O thread; negative cancels a pending one).
-    std::optional<double> stopAfter;
+    // stopAfter(): the time point (of the connection's clock, taken by the caller at the call)
+    // of a pending hard stop; time_point::max() cancels a pending one.
+    std::optional<Clock::time_point> stopAfter;
     bool destroying = false;
     std::optional<std::string> failRequest;
 
@@ -422,7 +422,7 @@ private:
     bool turn() {
         bool moved = false;
         bool destroying = false, hard = false;
-        std::optional<double> stopAfter;
+        std::optional<Clock::time_point> stopAfter;
         std::optional<std::string> failRequest;
         std::deque<OutFrame> frames;
         {
@@ -436,10 +436,7 @@ private:
             s_.wake = false;
         }
         const auto now = s_.now();         // timeouts and grace periods (RpcConfig::now)
-        if (stopAfter) {
-            stopDeadline_ = *stopAfter < 0 ? Clock::time_point::max() : deadlineAfter(now, *stopAfter);
-            if (*stopAfter >= 0 && stopDeadline_ == Clock::time_point::max()) stopDeadline_ = now;
-        }
+        if (stopAfter) stopDeadline_ = *stopAfter;
         if (now >= stopDeadline_) hard = true;
         const auto realNow = Clock::now();  // the exit drain's I/O bound
         for (OutFrame& f : frames) take(std::move(f), now);
@@ -1106,9 +1103,17 @@ void RpcConnection::stopAfter(double seconds) {
     State& s = *state_;
     if (s.finished || s.core->failedFlag.load() || s.core->ioDone.load()) return;
     Core& core = *s.core;
+    // The deadline is taken now, on the caller's thread, so the clock's moves after this call
+    // count (not only those after the I/O thread next wakes).
+    Clock::time_point due = Clock::time_point::max();
+    if (!(seconds < 0)) {
+        const Clock::time_point now = core.now();
+        due = deadlineAfter(now, seconds);
+        if (due == Clock::time_point::max()) due = now;  // zero, NaN or no bound: at once
+    }
     {
         std::lock_guard lock(core.outMx);
-        core.stopAfter = seconds;
+        core.stopAfter = due;
         core.wake = true;
     }
     core.cv.notify_one();

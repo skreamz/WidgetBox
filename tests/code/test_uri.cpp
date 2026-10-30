@@ -51,6 +51,25 @@ TEST_CASE("uriToPath decodes and rejects other schemes and bad escapes") {
     CHECK_FALSE(uriToPath("file://ser%4/x"));
 }
 
+TEST_CASE("uriToPath rejects what a host should not open") {
+    CHECK_FALSE(uriToPath("file:///a%00b"));        // an encoded NUL
+    CHECK_FALSE(uriToPath("file:///a%2Fb"));        // an encoded '/' inside a segment
+    CHECK_FALSE(uriToPath("file:///a%2fb"));
+    CHECK_FALSE(uriToPath("file:///a%5Cb"));        // an encoded '\\'
+    CHECK_FALSE(uriToPath("file://%2F%2Fevil/x"));  // in the authority too
+    CHECK_FALSE(uriToPath("file:x"));               // relative
+    CHECK_FALSE(uriToPath("file:x/y"));
+    CHECK_FALSE(uriToPath("file:///a%C3"));         // invalid UTF-8
+    CHECK_FALSE(uriToPath("file:///a%C0%AF"));      // an overlong '/'
+    CHECK_FALSE(uriToPath("file:///a%ED%A0%80"));   // a surrogate
+    // ".." is kept, not resolved.
+    CHECK(uriToPath("file:///%2e%2e/etc") == std::optional<std::string>("/../etc"));
+    CHECK(uriToPath("file:///a/../b") == std::optional<std::string>("/a/../b"));
+    // A lower-case drive letter comes back upper-case.
+    CHECK(pathToUri("c:/lower") == "file:///c:/lower");
+    CHECK(uriToPath(pathToUri("c:/lower")) == std::optional<std::string>("C:/lower"));
+}
+
 TEST_CASE("round trips over a table of 12 paths") {
     const char* const paths[] = {
         "/",

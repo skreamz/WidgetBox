@@ -14,6 +14,7 @@
 
 #include "lsp_convert.hpp"
 #include "lsp_rpc.hpp"
+#include "widgetbox/code/uri.hpp"
 #include "widgetbox/signal.hpp"
 
 namespace wb::code::detail {
@@ -30,18 +31,29 @@ struct DocumentSync::Entry {
         std::uint64_t revision = 0;
         std::size_t line = 0, column = 0, units = 0;
     };
+    // One applied change, for mapping an older revision's lines forward.
+    struct Logged {
+        std::uint64_t revision = 0;
+        TextPosition beforeStart, beforeEnd, afterEnd;
+    };
 
     std::string uri, languageId;
     std::shared_ptr<TextDocument> doc;
     std::uint64_t docId = 0;
-    std::vector<Open> opens;
+    std::vector<Open> opens;    // on the bound document
+    std::vector<Open> waiting;  // on other documents (served once the entry is rebound to theirs)
+    // The bound document's last open closed while others wait: the next open binds the uri to
+    // its document, else a posted job binds it to the first waiting one.
+    bool unbound = false;
     bool announced = false;     // didOpen sent (or due: the version counted)
     std::uint64_t lastSeen = 0; // the last revision the queue (or the server) has
     bool full = false;          // the next flush sends the whole text
     Json changes = Json::array();
+    std::size_t queuedBytes = 0;
     std::deque<std::pair<std::int64_t, std::uint64_t>> versions;  // version -> revision, oldest first
+    std::deque<Logged> log;  // consecutive revisions, at most kMaxRevisionLag
     ColumnCache cache;
-    ScopedConnection changedConn, resetConn;
+    ScopedConnection adjustingConn, changedConn, resetConn;
 };
 
 namespace {
@@ -50,6 +62,17 @@ Json member(std::initializer_list<std::pair<std::string_view, Json>> members) {
     Json o = Json::object();
     for (const auto& [k, v] : members) o.set(std::string(k), v);
     return o;
+}
+
+// `p` (a position of the document before the change) in the document after it; a position inside
+// the replaced text goes to the end of the inserted text.
+TextPosition mapForward(TextPosition p, TextPosition beforeStart, TextPosition beforeEnd, TextPosition afterEnd) {
+    if (p < beforeStart) return p;
+    if (p >= beforeEnd) {
+        if (p.line == beforeEnd.line) return {afterEnd.line, p.column - beforeEnd.column + afterEnd.column};
+        return {p.line - beforeEnd.line + afterEnd.line, p.column};
+    }
+    return afterEnd;
 }
 
 }  // namespace
@@ -61,29 +84,50 @@ DocumentSync::~DocumentSync() {
     if (timer_ != TimerId::Invalid) ctx_.cancelTimer(timer_);
 }
 
-bool DocumentSync::serves(const DocumentInfo& doc) const {
-    const auto it = entries_.find(doc.uri);
-    if (it == entries_.end()) return true;
-    return doc.document && doc.document->id() == it->second->docId;
+DocumentSync::Entry* DocumentSync::find(const std::string& uri) {
+    const auto it = entries_.find(uri);
+    return it == entries_.end() ? nullptr : it->second.get();
+}
+
+// Binds the entry to doc's document (a new entry, or a rebind after the last open of the old one
+// closed): fresh sync state, connections to the new document.
+void DocumentSync::bind(Entry& e, const std::shared_ptr<const DocumentInfo>& doc) {
+    e.unbound = false;
+    e.languageId = doc->languageId;
+    e.doc = doc->document;
+    e.docId = e.doc->id();
+    e.announced = false;
+    e.full = false;
+    e.changes = Json::array();
+    e.queuedBytes = 0;
+    e.versions.clear();
+    e.log.clear();
+    e.cache.valid = false;
+    e.adjustingConn = e.doc->adjusting.connect([this, &e](const TextChange& c) { onAdjusting(e, c); });
+    e.changedConn = e.doc->changed.connect([this, &e](const TextChange& c) { onChanged(e, c); });
+    e.resetConn = e.doc->reset.connect([this, &e] { onReset(e); });
 }
 
 void DocumentSync::open(const std::shared_ptr<const DocumentInfo>& doc, DiagnosticSink& sink) {
     if (!doc || !doc->document) return;
-    const auto it = entries_.find(doc->uri);
-    if (it != entries_.end()) {
-        Entry& e = *it->second;
-        if (e.docId == doc->document->id()) e.opens.push_back({doc, &sink});
+    if (Entry* existing = find(doc->uri)) {
+        if (existing->unbound) {
+            // Reopened (setText, setDocument, a service re-added) right after the last close:
+            // the uri follows this document, with the opens waiting on it.
+            existing->opens.push_back({doc, &sink});
+            rebind(*existing, doc);
+        } else if (existing->docId == doc->document->id()) {
+            existing->opens.push_back({doc, &sink});
+        } else {
+            existing->waiting.push_back({doc, &sink});
+        }
         return;
     }
     auto entry = std::make_unique<Entry>();
     Entry& e = *entry;
     e.uri = doc->uri;
-    e.languageId = doc->languageId;
-    e.doc = doc->document;
-    e.docId = e.doc->id();
     e.opens.push_back({doc, &sink});
-    e.changedConn = e.doc->changed.connect([this, &e](const TextChange& c) { onChanged(e, c); });
-    e.resetConn = e.doc->reset.connect([this, &e] { onReset(e); });
+    bind(e, doc);
     entries_.emplace(e.uri, std::move(entry));
     if (active_) announce(e);
 }
@@ -92,25 +136,63 @@ void DocumentSync::close(const DocumentInfo& doc) {
     const auto it = entries_.find(doc.uri);
     if (it == entries_.end()) return;
     Entry& e = *it->second;
-    const auto open = std::find_if(e.opens.begin(), e.opens.end(), [&](const Entry::Open& o) { return o.info.get() == &doc; });
+    const auto same = [&](const Entry::Open& o) { return o.info.get() == &doc; };
+    if (const auto w = std::find_if(e.waiting.begin(), e.waiting.end(), same); w != e.waiting.end()) {
+        e.waiting.erase(w);
+        if (e.unbound && e.waiting.empty()) entries_.erase(it);
+        return;
+    }
+    const auto open = std::find_if(e.opens.begin(), e.opens.end(), same);
     if (open == e.opens.end()) return;
     e.opens.erase(open);
     if (!e.opens.empty()) return;
-    // The last close: the queue is dropped (no didChange), didClose goes out.
+    // The bound document's last close: its queue is dropped (no didChange), didClose goes out.
     if (e.announced && conn_) {
         if (active_ && openClose_) {
             conn_->notify("textDocument/didClose", member({{"textDocument", member({{"uri", e.uri}})}}));
         }
         conn_->closeUri(e.uri);
     }
-    entries_.erase(it);
+    if (e.waiting.empty()) {
+        entries_.erase(it);
+        return;
+    }
+    // Opens wait on another document. A reopen in the same call (CodeEditor closes and opens
+    // again after setText and setDocument) binds the uri to its document; otherwise, from the
+    // next update, the uri follows the first waiting document.
+    e.unbound = true;
+    e.announced = false;
+    e.changes = Json::array();
+    e.queuedBytes = 0;
+    e.full = false;
+    e.adjustingConn.disconnect();
+    e.changedConn.disconnect();
+    e.resetConn.disconnect();
+    ctx_.post([this, alive = std::weak_ptr<bool>(alive_), uri = e.uri] {
+        if (alive.expired()) return;
+        Entry* x = find(uri);
+        if (!x || !x->unbound) return;
+        const std::shared_ptr<const DocumentInfo> next = x->waiting.front().info;
+        rebind(*x, next);
+    });
 }
 
-void DocumentSync::start(RpcConnection& conn, int syncKind, bool openClose, bool utf8) {
+// Binds an unbound entry to `doc`'s document: every waiting open on it joins, didOpen follows.
+void DocumentSync::rebind(Entry& e, const std::shared_ptr<const DocumentInfo>& doc) {
+    const std::uint64_t id = doc->document->id();
+    std::vector<Entry::Open> still;
+    for (Entry::Open& o : e.waiting) (o.info->document->id() == id ? e.opens : still).push_back(std::move(o));
+    e.waiting = std::move(still);
+    bind(e, doc);
+    if (active_) announce(e);
+}
+
+void DocumentSync::start(RpcConnection& conn, int syncKind, bool openClose, bool utf8, std::size_t maxMessageBytes) {
     conn_ = &conn;
     sync_ = syncKind == 1 || syncKind == 2 ? syncKind : 0;
     openClose_ = openClose;
     utf8_ = utf8;
+    maxMessageBytes_ = maxMessageBytes;
     active_ = true;
     for (auto& [uri, e] : entries_) announce(*e);
 }
@@ -120,6 +202,7 @@ void DocumentSync::stop() {
     for (auto& [uri, e] : entries_) {
         e->full = false;
         e->changes = Json::array();
+        e->queuedBytes = 0;
     }
     if (timer_ != TimerId::Invalid) {
         ctx_.cancelTimer(timer_);
@@ -134,6 +217,7 @@ void DocumentSync::announce(Entry& e) {
     e.lastSeen = e.doc->revision();
     e.full = false;
     e.changes = Json::array();
+    e.queuedBytes = 0;
     e.cache.valid = false;
     e.versions.clear();
     e.versions.emplace_back(version, e.lastSeen);
@@ -150,8 +234,18 @@ void DocumentSync::announce(Entry& e) {
 void DocumentSync::queueFull(Entry& e) {
     e.full = true;
     e.changes = Json::array();
+    e.queuedBytes = 0;
     e.lastSeen = e.doc->revision();
     e.cache.valid = false;
+}
+
+// Before every changed handler (hosts use changed): the change is logged, and the flush is
+// scheduled even if an earlier changed handler throws and hides the change from onChanged.
+void DocumentSync::onAdjusting(Entry& e, const TextChange& c) {
+    if (!e.log.empty() && e.log.back().revision + 1 != c.revision) e.log.clear();
+    e.log.push_back({c.revision, c.before.start, c.before.end, c.after.end});
+    if (e.log.size() > DiagnosticSink::kMaxRevisionLag) e.log.pop_front();
+    if (e.announced && active_) schedule();
 }
 
 void DocumentSync::onChanged(Entry& e, const TextChange& c) {
@@ -166,12 +260,20 @@ void DocumentSync::onChanged(Entry& e, const TextChange& c) {
         queueFull(e);
     } else {
         e.lastSeen = c.revision;
-        e.changes.push(rangedChange(e, c));
+        e.queuedBytes += c.inserted.size() + kChangeOverheadBytes;
+        const std::size_t limit =
+            std::min(std::max(e.doc->length(), kMinFullTextBytes), std::max<std::size_t>(maxMessageBytes_ / 4, 1));
+        if (e.queuedBytes > limit) {
+            queueFull(e);  // the ranges would cost more than the text (or near the message limit)
+        } else {
+            e.changes.push(rangedChange(e, c));
+        }
     }
     schedule();
 }
 
 void DocumentSync::onReset(Entry& e) {
+    e.log.clear();
     if (!e.announced || !active_) return;
     queueFull(e);
     schedule();
@@ -252,6 +354,7 @@ void DocumentSync::flush(Entry& e) {
         contentChanges = std::move(e.changes);
     }
     e.changes = Json::array();
+    e.queuedBytes = 0;
     e.full = false;
     const std::int64_t version = ++versions_[e.uri];
     e.versions.emplace_back(version, e.doc->revision());
@@ -266,19 +369,60 @@ void DocumentSync::flushAll() {
 }
 
 bool DocumentSync::prepareRequest(const DocumentInfo& doc) {
-    const auto it = entries_.find(doc.uri);
-    if (it == entries_.end() || !doc.document || doc.document->id() != it->second->docId) return false;
-    Entry& e = *it->second;
-    const bool opened = std::any_of(e.opens.begin(), e.opens.end(), [&](const Entry::Open& o) { return o.info.get() == &doc; });
+    Entry* e = find(doc.uri);
+    if (!e || !doc.document || doc.document->id() != e->docId) return false;
+    const bool opened = std::any_of(e->opens.begin(), e->opens.end(), [&](const Entry::Open& o) { return o.info.get() == &doc; });
     if (!opened) return false;
-    flush(e);
+    flush(*e);
     return true;
 }
 
+// A server position of `revision` as a position of that revision's document: the line as given;
+// the column converted on that line's text as it is now (its start found through the log of the
+// changes since), so it is exact for a line that was not edited.
+TextPosition DocumentSync::fromServer(const Entry& e, std::uint64_t revision, const Json& pos) const {
+    const std::size_t line = lspNumber(pos["line"]);
+    const std::size_t character = lspNumber(pos["character"]);
+    TextPosition at{line, 0};
+    for (const Entry::Logged& c : e.log)
+        if (c.revision > revision) at = mapForward(at, c.beforeStart, c.beforeEnd, c.afterEnd);
+    const TextDocument& doc = *e.doc;
+    if (at.line >= doc.lineCount()) return {line, character};  // past the end: the sink clamps it
+    const std::string text = doc.lineText(at.line);
+    std::size_t i = std::min(at.column, text.size());
+    if (utf8_) {
+        std::size_t end = std::min(text.size(), i + character);
+        while (end > i && end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+        return {line, end - std::min(at.column, end)};
+    }
+    std::size_t units = 0;
+    while (i < text.size()) {
+        const auto b = static_cast<unsigned char>(text[i]);
+        const std::size_t len = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4;
+        const std::size_t w = len == 4 ? 2 : 1;
+        if (units + w > character) break;
+        units += w;
+        i += len;
+    }
+    return {line, i - std::min(at.column, i)};
+}
+
 void DocumentSync::publishDiagnostics(const Json& params) {
-    const auto it = entries_.find(std::string(params["uri"].asString()));
-    if (it == entries_.end()) return;
-    Entry& e = *it->second;
+    const std::string uri(params["uri"].asString());
+    Entry* found = find(uri);
+    if (!found) {
+        // A server may canonicalise the uri ("file:///c%3A/x" for "file:///C:/x").
+        const std::optional<std::string> path = uriToPath(uri);
+        if (!path) return;
+        for (auto& [key, entry] : entries_) {
+            if (uriToPath(key) == path) {
+                found = entry.get();
+                break;
+            }
+        }
+        if (!found) return;
+    }
+    Entry& e = *found;
     if (!e.announced || e.versions.empty()) return;
     std::uint64_t revision = e.versions.back().second;
     const Json& version = params["version"];
@@ -296,23 +440,39 @@ void DocumentSync::publishDiagnostics(const Json& params) {
         ++stale_;  // the sink could not map it forward
         return;
     }
-    const std::vector<Diagnostic> ds = toDiagnostics(*e.doc, params["diagnostics"], utf8_);
+    const Json& diagnostics = params["diagnostics"];
+    // The log covers every change since `revision`: positions in that revision's terms, mapped
+    // forward by the sink. Otherwise (a reset or a missed change between): the current document.
+    const bool logged = revision == now || (!e.log.empty() && e.log.front().revision <= revision + 1 &&
+                                            e.log.back().revision == now);
+    if (revision == now || !logged) {
+        deliver(e.uri, e.docId, toDiagnostics(*e.doc, diagnostics, utf8_), now);
+        return;
+    }
+    const std::vector<Diagnostic> ds =
+        toDiagnostics(diagnostics, [&](const Json& pos) { return fromServer(e, revision, pos); });
     deliver(e.uri, e.docId, ds, revision);
 }
 
 void DocumentSync::clearDiagnostics() {
     std::vector<std::pair<std::string, std::uint64_t>> uris;
     for (const auto& [uri, e] : entries_) uris.emplace_back(uri, e->docId);
+    std::exception_ptr error;
     for (const auto& [uri, docId] : uris) {
         const auto it = entries_.find(uri);
         if (it == entries_.end() || it->second->docId != docId) continue;
-        deliver(uri, docId, {}, it->second->doc->revision());
+        try {
+            deliver(uri, docId, {}, it->second->doc->revision());
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
     }
+    if (error) std::rethrow_exception(error);
 }
 
-// Publishes through every sink open on the uri now. A sink's publish runs host code (the
-// editor's diagnosticsChanged), which may close documents or remove the client: each sink is
-// looked up again before its call, and the first exception is rethrown after the others.
+// Publishes through every sink open on the uri's bound document now. A sink's publish runs host
+// code (the editor's diagnosticsChanged), which may close documents or remove the client: each
+// sink is looked up again before its call, and the first exception is rethrown after the others.
 void DocumentSync::deliver(const std::string& uri, std::uint64_t docId, const std::vector<Diagnostic>& ds,
                            std::uint64_t revision) {
     std::vector<DiagnosticSink*> sinks;

@@ -17,7 +17,11 @@ std::string pathToUri(std::string_view absolutePath);
 // The path of a file: URI (the scheme is case-insensitive), percent-decoded; a query or fragment
 // is dropped. An empty authority or "localhost" is local; another authority gives "//host/path".
 // A drive path comes back without the leading '/' and with an upper-case letter: "file:///C:/x"
-// and "file:///c%3A/x" both give "C:/x". nullopt for another scheme or an invalid escape.
+// and "file:///c%3A/x" both give "C:/x", so a path with a lower-case drive letter does not
+// round-trip ("c:/x" -> "file:///c:/x" -> "C:/x"). A uri from a server is untrusted: nullopt for
+// another scheme, an invalid escape, an encoded NUL, an encoded '/' or '\' (%2F, %5C), a
+// relative path ("file:x") or text that is not valid UTF-8. ".." segments are kept as they are
+// (not resolved): a host that must stay inside a folder checks the path itself.
 std::optional<std::string> uriToPath(std::string_view uri);
 
 }  // namespace wb::code

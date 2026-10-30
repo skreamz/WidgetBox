@@ -2,6 +2,7 @@
 #include "widgetbox/code/uri.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -40,6 +41,49 @@ std::optional<std::string> decode(std::string_view s) {
         i += 2;
     }
     return out;
+}
+
+// Whether `s` holds %2F or %5C (an encoded '/' or '\\'), in either case.
+bool hasEncodedSeparator(std::string_view s) {
+    for (std::size_t i = 0; i + 2 < s.size(); ++i) {
+        if (s[i] != '%') continue;
+        const char a = s[i + 1], b = s[i + 2];
+        if ((a == '2' && (b == 'F' || b == 'f')) || (a == '5' && (b == 'C' || b == 'c'))) return true;
+    }
+    return false;
+}
+
+// Valid UTF-8 (no overlong forms, surrogates or code points past U+10FFFF) with no NUL.
+bool validPathText(std::string_view s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const auto b = static_cast<unsigned char>(s[i]);
+        if (b == 0) return false;
+        if (b < 0x80) {
+            ++i;
+            continue;
+        }
+        std::size_t n = 0;
+        std::uint32_t cp = 0, min = 0;
+        if ((b & 0xE0) == 0xC0) {
+            n = 1, cp = b & 0x1F, min = 0x80;
+        } else if ((b & 0xF0) == 0xE0) {
+            n = 2, cp = b & 0x0F, min = 0x800;
+        } else if ((b & 0xF8) == 0xF0) {
+            n = 3, cp = b & 0x07, min = 0x10000;
+        } else {
+            return false;
+        }
+        if (i + n >= s.size()) return false;
+        for (std::size_t k = 1; k <= n; ++k) {
+            const auto c = static_cast<unsigned char>(s[i + k]);
+            if ((c & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (c & 0x3F);
+        }
+        if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+        i += n + 1;
+    }
+    return true;
 }
 
 bool equalsIgnoringCase(std::string_view a, std::string_view b) {
@@ -81,16 +125,20 @@ std::optional<std::string> uriToPath(std::string_view uri) {
     if (uri.size() < 5 || !equalsIgnoringCase(uri.substr(0, 5), "file:")) return std::nullopt;
     std::string_view rest = uri.substr(5);
     rest = rest.substr(0, rest.find_first_of("?#"));  // a query or fragment is not part of the path
+    // An encoded separator would make one segment two (or a host part of the path).
+    if (hasEncodedSeparator(rest)) return std::nullopt;
     std::string_view authority;
     if (rest.starts_with("//")) {
         rest.remove_prefix(2);
         const std::size_t slash = rest.find('/');
         authority = rest.substr(0, slash);
         rest = slash == std::string_view::npos ? std::string_view() : rest.substr(slash);
+    } else if (!rest.starts_with('/')) {
+        return std::nullopt;  // "file:x" is relative
     }
     const std::optional<std::string> host = decode(authority);
     std::optional<std::string> path = decode(rest);
-    if (!host || !path) return std::nullopt;
+    if (!host || !path || !validPathText(*host) || !validPathText(*path)) return std::nullopt;
     if (!host->empty() && !equalsIgnoringCase(*host, "localhost")) {
         return "//" + *host + (path->empty() ? std::string("/") : *path);
     }

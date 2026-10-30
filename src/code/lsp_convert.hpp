@@ -6,6 +6,7 @@
 // every position read goes through TextDocument::clamp. UI thread only (they read documents).
 
 #include <cstddef>
+#include <functional>
 #include <string_view>
 #include <vector>
 
@@ -24,7 +25,11 @@ TextRange fromLspRange(const TextDocument& doc, const Json& range, bool utf8);
 // textDocument/publishDiagnostics' `diagnostics` array: range, severity (Error when missing or
 // outside 1..4), message, source, and code (a string, or a number written in decimal).
 std::vector<Diagnostic> toDiagnostics(const TextDocument& doc, const Json& diagnostics, bool utf8);
+// The same with each server position converted by `position` (ranges ordered start <= end).
+std::vector<Diagnostic> toDiagnostics(const Json& diagnostics, const std::function<TextPosition(const Json&)>& position);
 
+// A line or character number from the server: negative, missing or non-numeric reads as 0.
+std::size_t lspNumber(const Json& v);
 // UTF-16 code units in valid UTF-8 `text` (a code point above U+FFFF counts 2).
 std::size_t utf16Units(std::string_view text);
 

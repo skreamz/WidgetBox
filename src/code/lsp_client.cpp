@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -200,9 +201,24 @@ struct LspClient::Ops {
         // queued notifications and answers are not delivered. The server is stopped.
         if (m.conn) m.conn->abandon();
         m.sync.stop();
-        setState(c, m, LspState::Failed, fromHandler);
-        // The server's squiggles go with it.
-        m.sync.clearDiagnostics();
+        finalState(c, m, LspState::Failed, fromHandler);
+    }
+
+    // Enters Stopped or Failed: stateChanged, and the server's squiggles cleared whatever a host
+    // handler throws from either (the first exception propagates after both ran).
+    static void finalState(LspClient& c, Impl& m, LspState s, bool fromHandler) {
+        std::exception_ptr error;
+        try {
+            setState(c, m, s, fromHandler);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        try {
+            m.sync.clearDiagnostics();
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
+        if (error) std::rethrow_exception(error);
     }
 
     static void initialized(LspClient& c, Impl& m, RpcResult r) {
@@ -246,7 +262,8 @@ struct LspClient::Ops {
         appendTriggers(m.signatureTriggers, cap["signatureHelpProvider"]["retriggerCharacters"]);
         m.conn->notify("initialized", Json::object());
         // didOpen for the documents opened meanwhile.
-        m.sync.start(*m.conn, m.syncKind, m.openClose, m.encoding == "utf-8");
+        m.sync.start(*m.conn, m.syncKind, m.openClose, m.encoding == "utf-8",
+                     m.config.maxMessageBytes != 0 ? m.config.maxMessageBytes : RpcConnection::kMaxMessageBytes);
         setState(c, m, LspState::Running, true);
     }
 
@@ -265,8 +282,7 @@ struct LspClient::Ops {
     static void exited(LspClient& c, Impl& m, std::optional<int> code) {
         if (m.state == LspState::Stopping) {
             m.sync.stop();
-            setState(c, m, LspState::Stopped, true);
-            m.sync.clearDiagnostics();
+            finalState(c, m, LspState::Stopped, true);
             return;
         }
         fail(c, m, code ? "server exited with code " + std::to_string(*code) : std::string("server exited"));
@@ -428,8 +444,7 @@ unsigned LspClient::features() const { return impl_->state == LspState::Running 
 
 bool LspClient::handles(const DocumentInfo& doc) const {
     const auto& ids = impl_->config.languageIds;
-    if (!ids.empty() && std::find(ids.begin(), ids.end(), doc.languageId) == ids.end()) return false;
-    return impl_->sync.serves(doc);  // not a uri open on another TextDocument (P8)
+    return ids.empty() || std::find(ids.begin(), ids.end(), doc.languageId) != ids.end();
 }
 
 void LspClient::open(const std::shared_ptr<const DocumentInfo>& doc, DiagnosticSink& sink) {
