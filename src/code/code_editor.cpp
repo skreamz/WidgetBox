@@ -24,11 +24,35 @@ namespace wb::code {
 
 bool CodeEditor::Impl::Plugin::keyDown(TextEdit&, const KeyEvent& k) {
     if (!ed || !ed->te) return false;
-    const auto a = ed->alive;
-    if (ed->completionKey(k)) return true;
-    if (!*a || !ed || !ed->te) return false;
+    Impl* d = ed;
+    const auto a = d->alive;
+    if (d->hov.mode == CardMode::Diagnostic) {  // nextDiagnostic's card closes at the next key
+        Guard g(d->te);
+        d->closeHoverCard();
+        d->flushOrThrow();
+        if (!*a || !d->te) return false;
+    }
+    if (d->completionKey(k)) return true;
+    if (!*a || !d->te) return false;
+    if (d->cardsKey(k)) return true;
+    if (!*a || !d->te) return false;
     if (k.key != Key::F8 || k.mods.ctrl || k.mods.alt || k.mods.super) return false;
-    return ed->self.nextDiagnostic(!k.mods.shift);
+    return d->self.nextDiagnostic(!k.mods.shift);
+}
+
+// Primary+click on an identifier asks for its definition while a service offers definitions
+// (read now: P10); otherwise the press is the TextEdit's.
+bool CodeEditor::Impl::Plugin::pointerDown(TextEdit&, const PointerEvent& e, TextPosition at) {
+    if (!ed || !ed->te) return false;
+    if (e.button != 0 || !(e.mods.ctrl || e.mods.super) || e.mods.alt || e.mods.shift) return false;
+    Impl* d = ed;
+    Guard g(d->te);
+    const auto a = d->alive;
+    d->sync();
+    if (!*a || !d->te || !d->identifierAt(at)) return false;
+    if (!d->anyService(FeatureDefinition) || !*a || !d->te) return false;
+    d->askDefinition(at);
+    return true;
 }
 
 // ---- setup and lifetime ---------------------------------------------------------------------------
@@ -60,20 +84,25 @@ void CodeEditor::Impl::setUp() {
             filterCompletion(false);
             if (*a && te && comp.active && comp.wantOpen) showCompletionList();
         }
+        if (*a && te) cardsViewChanged();
     });
     editedConn = t.edited.connect([this] {
         Guard g(te);
         sync();
     });
     blurConn = t.blurred.connect([this] {
-        // Focus left (another widget, a removal): the list closes. A blur runs inside focus
-        // changes and removals, which cannot propagate, so an on-stale exception is dropped.
-        if (!te || !comp.active) return;
+        // Focus left (another widget, a removal): the list, the hover card and the signature hint
+        // close. A blur runs inside focus changes and removals, which cannot propagate, so an
+        // on-stale exception is dropped.
+        if (!te) return;
         Guard g(te);
-        endCompletion();
+        if (comp.active) endCompletion();
+        closeHoverCard();
+        endSignature();
         std::exception_ptr dropped;
         flushStale(dropped);
     });
+    connectCards();
     if (t.tag().empty()) t.setTag(opts.tag);
     if (opts.lineNumbers) t.setLineNumbers(true);
     followDocument();
@@ -112,6 +141,7 @@ void CodeEditor::Impl::tearDown() {
         editedConn.disconnect();
         goneConn.disconnect();
         completionTearDown();
+        cardsTearDown();
         endSnippet();
         if (plugin) te->removePlugin(*plugin);
         if (snippetPlugin) te->removePlugin(*snippetPlugin);
@@ -149,6 +179,7 @@ void CodeEditor::Impl::onDestroyed() {
     editedConn.disconnect();
     goneConn.disconnect();
     completionTearDown();  // the popup (anchored here) goes with the TextEdit
+    cardsTearDown();
     te = nullptr;
     snip = {};
     if (plugin) plugin->ed = nullptr;
@@ -207,6 +238,7 @@ void CodeEditor::Impl::reopen() {
     const bool had = clearDiagnostics();
     endCompletion();  // its replies go stale with the others (flushed by closeAll)
     endSnippet();
+    endCards();
     // The new DocumentInfo first: a request from host code below never pairs the old one with
     // the new document's revision.
     const std::shared_ptr<const DocumentInfo> next = makeInfo();
@@ -232,6 +264,7 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     // A change missed (an earlier handler threw), or every span dropped meanwhile (A-B-A).
     if (c.revision != knownRevision + 1 || te->spanGeneration() != spanGen) return reopen();
     knownRevision = c.revision;
+    cardsDocumentChanged();
     mapDiagnostics(c);
     if (comp.active) mapCompletionStart(c);
     if (snip.active) snippetChange(c);
@@ -250,6 +283,7 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     if (!*a || !te) return;
     pushMarkers();
     if (opts.indentFolding) scheduleFolds();
+    flushOrThrow();  // the definition and format replies the change made stale
 }
 
 // setText. TextEdit's own reset handler, which drops the decorations and markers and changes
@@ -518,6 +552,7 @@ bool CodeEditor::removeService(const LanguageService& service) {
     std::exception_ptr error;
     d.closeService(*e, error);
     if (*a) d.completionServiceGone(*e);
+    if (*a) d.cardsServiceGone(*e);
     if (*a && d.te && had) {  // also when close threw: the diagnostics are gone either way
         try {
             d.emitDiagnosticsChanged();
@@ -550,14 +585,6 @@ bool CodeEditor::triggerCompletion() {
     return d.invokeCompletion();
 }
 
-bool CodeEditor::triggerSignatureHelp() { return false; }
-
-bool CodeEditor::goToDefinition() { return false; }
-
-bool CodeEditor::goToDefinition(TextPosition) { return false; }
-
-bool CodeEditor::formatDocument() { return false; }
-
 bool CodeEditor::nextDiagnostic(bool forward) { return impl_->nextDiagnostic(forward); }
 
 bool CodeEditor::completionOpen() const {
@@ -573,10 +600,6 @@ std::vector<std::string> CodeEditor::completionLabels() const {
     for (const auto& s : d.comp.shown) labels.push_back(d.comp.entries[s.entry].item->label);
     return labels;
 }
-
-bool CodeEditor::hoverOpen() const { return false; }
-
-bool CodeEditor::signatureOpen() const { return false; }
 
 const CodeEditor::Stats& CodeEditor::stats() const { return impl_->stats; }
 

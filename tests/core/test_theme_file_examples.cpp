@@ -179,6 +179,7 @@ const Triples kBuiltinTriples = {
     {"TextSpan", "string", ""}, {"TextSpan", "escape", ""}, {"TextSpan", "comment", ""},
     {"TextSpan", "preprocessor", ""}, {"TextSpan", "decorator", ""},
     {"TextEdit", "code", ""}, {"Label", "code-hover-code", ""},
+    {"Label", "active-parameter", ""}, {"Label", "code-signature-doc", ""},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an

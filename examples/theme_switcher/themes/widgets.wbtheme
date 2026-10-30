@@ -399,6 +399,9 @@ TextSpan.preprocessor { color: $syntax-preprocessor }
 TextSpan.decorator { color: $syntax-decorator }
 TextEdit.code { font-family: "JetBrains Mono" }
 Label.code-hover-code { font-family: "JetBrains Mono" }
+// The signature hint: the active parameter, and the signature's and parameter's documentation.
+Label.active-parameter { color: $primary; font-family: "Inter SemiBold" }
+Label.code-signature-doc { color: $text-muted }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

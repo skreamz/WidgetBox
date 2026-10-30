@@ -39,18 +39,6 @@ std::string classOf(Severity s) {
     }
 }
 
-// "message (source code)", "message (source)", "message (code)" or "message".
-std::string tooltipOf(const Diagnostic& d) {
-    std::string t = d.message;
-    if (d.source.empty() && d.code.empty()) return t;
-    t += " (";
-    t += d.source;
-    if (!d.source.empty() && !d.code.empty()) t += ' ';
-    t += d.code;
-    t += ')';
-    return t;
-}
-
 // TextEdit::setDecorations' normalisation: ends in order, the start clamped to the document, the
 // end clamped and moved forward to a code-point boundary.
 TextRange normalised(TextRange r, const TextDocument& doc) {
@@ -68,6 +56,17 @@ TextRange normalised(TextRange r, const TextDocument& doc) {
 }
 
 }  // namespace
+
+std::string detail::diagnosticText(const Diagnostic& d) {
+    std::string t = d.message;
+    if (d.source.empty() && d.code.empty()) return t;
+    t += " (";
+    t += d.source;
+    if (!d.source.empty() && !d.code.empty()) t += ' ';
+    t += d.code;
+    t += ')';
+    return t;
+}
 
 bool CodeEditor::Impl::before(const DiagRecord& a, const DiagRecord& b) {
     if (a.d.range.start != b.d.range.start) return a.d.range.start < b.d.range.start;
@@ -173,7 +172,7 @@ void CodeEditor::Impl::pushDiagnostics() {
     std::vector<TextDecoration> decos;
     decos.reserve(diags.size());
     for (const DiagRecord& r : diags)
-        decos.push_back({r.d.range, classOf(r.d.severity), DecorationKind::Squiggle, tooltipOf(r.d)});
+        decos.push_back({r.d.range, classOf(r.d.severity), DecorationKind::Squiggle, detail::diagnosticText(r.d)});
     te->setDecorations(diagLayer, std::move(decos));
     pushMarkers();
 }
@@ -289,7 +288,10 @@ bool CodeEditor::Impl::nextDiagnostic(bool forward) {
         target = it != diags.begin() ? std::prev(it)->d.range.start : diags.back().d.range.start;
     }
     te->setSelection({target, target});
+    if (!*a || !te) return true;
     te->revealPosition(target);
+    showDiagnosticCard(target);  // its messages, until the next key, edit or selection change
+    if (*a && te) flushOrThrow();
     return true;
 }
 

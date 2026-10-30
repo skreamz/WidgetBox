@@ -479,6 +479,9 @@ void addRules(Theme& t) {
         t.rule({"TextSpan", s.cls}, {.foreground = Color::fromHex(k.isLight ? s.light : s.dark)});
     t.rule({"TextEdit", "code"}, {.fontFamily = "JetBrains Mono"});
     t.rule({"Label", "code-hover-code"}, {.fontFamily = "JetBrains Mono"});
+    // The signature hint: the active parameter, and the signature's and parameter's documentation.
+    t.rule({"Label", "active-parameter"}, {.foreground = p.primary, .fontFamily = "Inter SemiBold"});
+    t.rule({"Label", "code-signature-doc"}, {.foreground = p.textMuted});
 }
 
 }  // namespace

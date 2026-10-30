@@ -1,8 +1,9 @@
 #pragma once
 // CodeEditor's internals, shared by code_editor.cpp (setup, services, requests, document
 // replacement, folding, lifetime), code_diagnostics.cpp (the diagnostics layer and gutter),
-// code_completion.cpp (the completion session, its list and the accept) and snippet.cpp (the
-// snippet parser and the tab-stop session).
+// code_completion.cpp (the completion session, its list and the accept), snippet.cpp (the
+// snippet parser and the tab-stop session) and code_cards.cpp (the hover card, signature help,
+// go-to-definition and formatting).
 
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,7 @@
 #include "widgetbox/code/language_service.hpp"
 #include "widgetbox/code/snippet.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/signal.hpp"
@@ -51,6 +53,27 @@ Snippet indentSnippet(const Snippet& s, std::string_view indent, std::string_vie
 
 // The snippet without its first `n` bytes (a stop inside them starts, or ends, at 0).
 Snippet dropSnippetPrefix(const Snippet& s, std::size_t n);
+
+// A diagnostic's tooltip and hover-card text: "message (source code)", "(source)", "(code)" or
+// the message alone (code_diagnostics.cpp).
+std::string diagnosticText(const Diagnostic& d);
+
+// The hover card: a Popup that reports when the pointer enters or leaves it (onPointer), so the
+// editor keeps it open while the pointer is over it. onPointer runs no host code.
+class HoverCard final : public Popup {
+public:
+    std::function<void(bool)> onPointer;
+    bool pointerOver() const { return over_; }
+
+protected:
+    void hoverWithinChanged(bool inside) override {
+        over_ = inside;
+        if (onPointer) onPointer(inside);
+    }
+
+private:
+    bool over_ = false;
+};
 
 }  // namespace detail
 
@@ -116,6 +139,7 @@ struct CodeEditor::Impl {
         explicit Plugin(Impl& e) : ed(&e) {}
         bool keyDown(TextEdit& te, const KeyEvent& k) override;
         bool textInput(TextEdit& te, std::string_view text) override;
+        bool pointerDown(TextEdit& te, const PointerEvent& e, TextPosition at) override;
         void edited(TextEdit& te) override;
         void selectionChanged(TextEdit& te) override;
     };
@@ -224,6 +248,66 @@ struct CodeEditor::Impl {
         std::size_t textFrom = 0;
     };
 
+    // One service's part of a request round (hover, signature help, definition): asked in
+    // priority order, answered or not, and its answer.
+    template <class T>
+    struct Answer {
+        const Service* service = nullptr;
+        bool answered = false;
+        T value{};
+    };
+
+    // The hover card: what it shows (Hover: the diagnostics at `at` and the answers of the round
+    // `serial`; Diagnostic: nextDiagnostic's messages, until the selection `diagSel` or the
+    // revision `diagRevision` changes), the popup (created lazily in the window overlay,
+    // forgotten when destroyed), whether the hover is still resting, the close timer, and
+    // `wantOpen` when openPopupAt was refused (the row not laid out yet: retried on viewChanged).
+    enum class CardMode : std::uint8_t { Off, Hover, Diagnostic };
+    struct HoverState {
+        CardMode mode = CardMode::Off;
+        bool resting = false;
+        TextPosition at{};
+        Placement placement = Placement::Below;
+        std::uint64_t serial = 0;
+        std::vector<std::string> diagnostics;
+        std::vector<Answer<std::optional<HoverInfo>>> answers;
+        detail::HoverCard* card = nullptr;
+        Column* column = nullptr;
+        std::vector<Label*> labels;  // reused: those past what is shown are hidden
+        bool reposition = false;     // `at` or the placement changed: openPopupAt again
+        ScopedConnection cardGone;
+        Context* timerCtx = nullptr;
+        TimerId timer = TimerId::Invalid;
+        bool wantOpen = false;
+        TextSelection diagSel{};
+        std::uint64_t diagRevision = 0;
+    };
+
+    // The signature-help session: the line it runs on, its round, and the hint's popup and
+    // Labels. `typed` is the last byte typed in the current input event (0: none).
+    struct SignatureState {
+        bool active = false;
+        std::size_t line = 0;
+        std::uint64_t serial = 0;
+        std::vector<Answer<std::optional<SignatureHelpInfo>>> answers;
+        Popup* popup = nullptr;
+        Label *before = nullptr, *param = nullptr, *after = nullptr, *doc = nullptr, *paramDoc = nullptr;
+        ScopedConnection popupGone;
+        bool shown = false;     // an answer is shown (the hint may be hidden by ')')
+        bool wantOpen = false;  // openPopupAt refused: retried on viewChanged
+        char typed = 0;
+    };
+
+    // A go-to-definition round: the selections and revision it was asked at (a change of either
+    // makes it stale) and the answers.
+    struct DefinitionState {
+        bool pending = false;
+        std::uint64_t serial = 0;
+        std::vector<TextSelection> sels;
+        std::uint64_t revision = 0;
+        std::vector<Answer<std::vector<Location>>> answers;
+    };
+
     // The scope every public mutator and handler runs in: a DispatchGuard while the TextEdit is in
     // a Context.
     struct Guard {
@@ -286,8 +370,13 @@ struct CodeEditor::Impl {
     std::vector<std::function<void()>> staleQueue;
     Completion comp;
     SnippetSession snip;
+    HoverState hov;
+    SignatureState sig;
+    DefinitionState def;
+    bool formatPending = false;  // a format reply is pending (it goes stale at the next change)
     DecorationLayerId snippetLayer = 0;
-    ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn, blurConn;
+    ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn, blurConn,
+        restedConn, hoverEndedConn, menuConn;
 
     Impl(CodeEditor& s, TextEdit& edit, CodeOptions o) : self(s), te(&edit), opts(std::move(o)) {}
 
@@ -437,6 +526,67 @@ struct CodeEditor::Impl {
     bool selectSnippetStop(std::size_t number);
     // Whether every selection lies inside (or at an edge of) a live stop.
     bool selectionsInSnippet() const;
+
+    // ---- code_cards.cpp ----
+    // Connects hoverRested, hoverEnded and contextMenuOpening (setUp).
+    void connectCards();
+    void disconnectCards();
+    // The keys of the cards, definition and formatting (true: consumed): Escape (the hover card,
+    // then the signature hint), Primary+Shift+Space, F12, Shift+Alt+F; any key closes the
+    // nextDiagnostic card first.
+    bool cardsKey(const KeyEvent& k);
+    // The end of an input event that edited (`typed`: text was typed, its last byte `ch`).
+    void cardsEdited(bool typed, char ch);
+    void cardsSelectionChanged();
+    // viewChanged: a refused open retried, a caret moved by code seen.
+    void cardsViewChanged();
+    // Blur, a document replacement: every card closes, the sessions end (their replies stale,
+    // queued for flushStale). Runs no host code.
+    void endCards();
+    // The editor's end or its TextEdit's: endCards, the popups removed (te alive) or forgotten,
+    // the timer cancelled.
+    void cardsTearDown();
+    // A removed service leaves the rounds (a lower answer may show now).
+    void cardsServiceGone(const Service& s);
+    // A document change: the definition and format replies go stale (queued).
+    void cardsDocumentChanged();
+    bool anyService(unsigned feature) const;
+
+    void onHoverRested(TextPosition at);
+    void onHoverEnded();
+    void onHoverAnswer(const Service& s, std::uint64_t serial, std::optional<HoverInfo>&& info);
+    // Builds the card's Labels for the current mode and opens (or closes, when empty) it.
+    void showHoverCard();
+    bool ensureHoverCard();
+    void closeHoverCard();
+    void scheduleHoverClose();
+    void cancelHoverTimer();
+    void forgetHoverCard();
+    void showDiagnosticCard(TextPosition at);
+
+    bool startSignature(char trigger);
+    // Asks for the session: the services offering signature help (those whose triggers hold
+    // `trigger`, when not 0). Returns whether one was asked.
+    bool askSignature(char trigger);
+    void onSignatureAnswer(const Service& s, std::uint64_t serial, std::optional<SignatureHelpInfo>&& info);
+    void evaluateSignature();
+    void showSignature(const SignatureHelpInfo& help);
+    void hideSignature();
+    void endSignature();
+    bool ensureSignaturePopup();
+    void forgetSignaturePopup();
+    void openSignaturePopup();
+
+    bool askDefinition(TextPosition at);
+    void onDefinitionAnswer(const Service& s, std::uint64_t serial, std::vector<Location>&& locations);
+    void evaluateDefinition();
+    void endDefinition();
+    void goTo(const std::vector<Location>& locations);
+    // Whether the byte at `at` or the one before it is an identifier byte.
+    bool identifierAt(TextPosition at) const;
+
+    bool askFormat();
+    void onFormatAnswer(std::uint64_t revision, std::vector<TextReplace>&& edits);
 
     // ---- code_diagnostics.cpp ----
     void publish(const std::shared_ptr<Sink>& sink, std::vector<Diagnostic> in, std::uint64_t revision);
