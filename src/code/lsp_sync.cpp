@@ -214,7 +214,7 @@ void DocumentSync::stop() {
 }
 
 void DocumentSync::announce(Entry& e) {
-    if (!active_ || sync_ == 0 || e.announced) return;
+    if (!active_ || sync_ == 0 || e.announced || e.unbound) return;  // unbound: its bind announces
     const std::int64_t version = ++versions_[e.uri];
     e.announced = true;
     e.lastSeen = e.doc->revision();

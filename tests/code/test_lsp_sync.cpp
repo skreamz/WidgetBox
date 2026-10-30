@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -106,6 +107,9 @@ struct Sync {
     std::unique_ptr<CodeEditor> editor;
     FakeServerLink server;
     std::shared_ptr<LspClient> client;
+    // Jobs posted from other threads (the client's I/O thread: drain jobs), counted by the
+    // Context's wake hook from before the client starts (a test that sets its own hook stops it).
+    std::shared_ptr<std::atomic<int>> ioPosts = std::make_shared<std::atomic<int>>(0);
 
     explicit Sync(std::string_view text, FakeLspServer::Options o = options(), LspServerConfig cfg = fakeConfig(),
                   std::string documentUri = kUri)
@@ -121,6 +125,9 @@ struct Sync {
         te.layout().stretch = 1;
         ctx.update(0);
         editor = std::make_unique<CodeEditor>(te, CodeOptions{.uri = uri, .languageId = "lua"});
+        ctx.setWakeHook([n = ioPosts, ui = std::this_thread::get_id()] {
+            if (std::this_thread::get_id() != ui) n->fetch_add(1);
+        });
         client = LspClient::start(ctx, std::move(t), std::move(cfg));
         editor->addService(client);
     }
@@ -916,4 +923,30 @@ TEST_CASE("converting many diagnostics on one long line reads the line once") {
             }
         }
     }
+}
+
+TEST_CASE("an open waiting when the bound editor closes before Running gets one didOpen") {
+    Sync s("one\n");
+    // Still Starting (no update since start): the uri is bound to the first document, not sent.
+    auto d2 = std::make_shared<wb::TextDocument>("two\n");
+    wb::TextEdit& te2 = s.column.add<wb::TextEdit>();
+    te2.setDocument(d2);
+    auto editor2 = std::make_unique<CodeEditor>(te2, CodeOptions{.uri = kUri, .languageId = "lua"});
+    editor2->addService(s.client);  // waits: the uri is bound to the first document
+    // The initialize answer is in the inbox and its drain job posted ...
+    REQUIRE(waitUntil([&] { return s.ioPosts->load() >= 1; }));
+    // ... before the bound editor goes: the bind job is posted after it, so Running comes first.
+    s.editor.reset();
+    s.ctx.update(0);  // the drain (initialize: Running, didOpen for what is bound), then the bind job
+    REQUIRE(s.client->state() == LspState::Running);
+    REQUIRE(pumpUntil(s.ctx, [&] { return s.mirror() == "two\n"; }));
+    REQUIRE(s.barrier(*editor2));  // everything sent so far has reached the server
+    CHECK(s.syncMethods() == std::vector<std::string>{"textDocument/didOpen"});
+    const auto opens = s.sent("textDocument/didOpen");
+    REQUIRE(opens.size() == 1);
+    CHECK(opens[0]["textDocument"]["text"].asString() == "two\n");
+    CHECK(opens[0]["textDocument"]["version"].asInt() == 1);
+    editor2.reset();
+    REQUIRE(pumpUntil(s.ctx, [&] { return !s.mirror(); }));
+    CHECK(s.syncMethods() == std::vector<std::string>{"textDocument/didOpen", "textDocument/didClose"});
 }
