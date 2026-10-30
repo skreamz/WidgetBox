@@ -137,6 +137,18 @@ public:
     // 0-delay Context timer, or before a request) with the changes in order, in the server's
     // position encoding; a reset or a missed change sends the whole text. When the client stops
     // or fails, every open document's diagnostics are cleared.
+    // Features: each request flushes its document's changes first; its answer is converted on the
+    // UI thread and delivered through the Reply only while the client is Running and the reply is
+    // not stale (an error answer delivers an empty result; a request the client cannot send, as
+    // for a waiting document, is answered empty at once). Completion keeps at most
+    // CodeEditor::kMaxCompletionItems items (larger answers are cut on the I/O thread and marked
+    // incomplete), and item ranges and additional edits only when the document is still at the
+    // request's revision; formatting edits for an older revision are dropped. Every Reply's
+    // on-stale callback sends $/cancelRequest for its request, so the requests 2f-1 makes stale
+    // (superseded, ended sessions, moved carets, edits, a removed service, a destroyed editor) are
+    // cancelled. Signature help has no trigger in its Request: a server trigger character just
+    // before the position is sent as TriggerCharacter, else a retrigger (ContentChange) while the
+    // last answer for the document showed something, else Invoked.
     std::string_view name() const override;
     unsigned features() const override;
     bool handles(const DocumentInfo& doc) const override;

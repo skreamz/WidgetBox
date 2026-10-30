@@ -95,6 +95,15 @@ std::int64_t characterOf(std::string_view text, std::size_t lineStart, std::size
     return units;
 }
 
+bool isIdent(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+std::size_t lineStartOf(std::string_view text, std::size_t at) {
+    const std::size_t nl = at == 0 ? std::string_view::npos : text.rfind('\n', at - 1);
+    return nl == std::string_view::npos ? 0 : nl + 1;
+}
+
 }  // namespace
 
 void FakeLspServer::applyChange(std::string& text, const Json& change) const {
@@ -334,7 +343,133 @@ void FakeLspServer::answer(const Json& request, std::string& out) {
         out += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
         out += body;
     }
-    out += frame(response(id, nullptr));
+    out += frame(response(id, featureAnswer(method, request["params"])));
+}
+
+Json FakeLspServer::featureAnswer(const std::string& method, const Json& params) const {
+    const std::string uri(params["textDocument"]["uri"].asString());
+    const auto it = mirror_.find(uri);
+    if (it == mirror_.end()) return nullptr;
+    const std::string& text = it->second;
+    const bool utf8 = opt_.encoding == "utf-8";
+    const std::int64_t line = params["position"]["line"].asInt();
+    const std::size_t at = offsetOf(text, line, params["position"]["character"].asInt(), utf8);
+    const std::size_t lineStart = lineStartOf(text, at);
+    // The identifier before the position, and the whole word around it.
+    std::size_t start = at;
+    while (start > lineStart && isIdent(text[start - 1])) --start;
+    std::size_t end = at;
+    while (end < text.size() && isIdent(text[end])) ++end;
+    const std::string prefix = text.substr(start, at - start);
+    const std::string word = text.substr(start, end - start);
+    const int c0 = static_cast<int>(characterOf(text, lineStart, start, utf8));
+    const int c1 = static_cast<int>(characterOf(text, lineStart, at, utf8));
+    if (method == "textDocument/completion") {
+        Json items = Json::array();
+        const auto item = [&](const std::string& label, int kind, std::string newText, bool snippet) {
+            Json edit = Json::object();
+            edit.set("range", range(static_cast<int>(line), c0, c1));
+            edit.set("newText", std::move(newText));
+            Json i = Json::object();
+            i.set("label", label);
+            i.set("kind", kind);
+            if (snippet) i.set("insertTextFormat", 2);
+            i.set("textEdit", std::move(edit));
+            items.push(std::move(i));
+        };
+        for (const std::string& w : opt_.words)
+            if (w.starts_with(prefix)) item(w, 6, w, false);
+        if (opt_.snippetItem && std::string_view("snip").starts_with(prefix)) item("snip", 15, "snip(${1:x})$0", true);
+        char label[32];
+        for (std::size_t k = 0; k < opt_.completionCount; ++k) {
+            std::snprintf(label, sizeof label, "w%05zu", k);
+            Json i = Json::object();
+            i.set("label", label);
+            i.set("insertText", label);
+            items.push(std::move(i));
+        }
+        Json list = Json::object();
+        list.set("isIncomplete", false);
+        list.set("items", std::move(items));
+        return list;
+    }
+    if (method == "textDocument/hover") {
+        if (word.empty()) return nullptr;
+        Json contents = Json::object();
+        contents.set("kind", "markdown");
+        contents.set("value", "**" + word + "**\n```lua\nlocal " + word + "\n```");
+        Json h = Json::object();
+        h.set("contents", std::move(contents));
+        return h;
+    }
+    if (method == "textDocument/signatureHelp") {
+        const std::size_t open = text.rfind('(', at == 0 ? 0 : at - 1);
+        if (at == 0 || open == std::string::npos || open < lineStart) return nullptr;
+        const auto commas = std::count(text.begin() + static_cast<std::ptrdiff_t>(open),
+                                       text.begin() + static_cast<std::ptrdiff_t>(at), ',');
+        const auto param = [](int a, int b) {
+            Json p = Json::object();
+            p.set("label", Json(Json::Array{Json(a), Json(b)}));
+            return p;
+        };
+        Json sig = Json::object();
+        sig.set("label", "fn(int a, int b)");
+        sig.set("parameters", Json(Json::Array{param(3, 8), param(10, 15)}));
+        Json h = Json::object();
+        h.set("signatures", Json(Json::Array{std::move(sig)}));
+        h.set("activeSignature", 0);
+        h.set("activeParameter", static_cast<std::int64_t>(commas));
+        return h;
+    }
+    if (method == "textDocument/definition") {
+        if (word.empty()) return nullptr;
+        Json loc = Json::object();
+        if (!opt_.definitionUri.empty()) {
+            loc.set("uri", opt_.definitionUri);
+            loc.set("range", range(1, 4, 9));
+            return loc;
+        }
+        // The first occurrence of the word as a whole word.
+        std::size_t found = 0;
+        for (;;) {
+            found = text.find(word, found);
+            if (found == std::string::npos) return nullptr;
+            const bool before = found == 0 || !isIdent(text[found - 1]);
+            const bool after = found + word.size() >= text.size() || !isIdent(text[found + word.size()]);
+            if (before && after) break;
+            ++found;
+        }
+        const std::size_t ls = lineStartOf(text, found);
+        const auto l = static_cast<int>(std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(found), '\n'));
+        loc.set("uri", uri);
+        loc.set("range", range(l, static_cast<int>(characterOf(text, ls, found, utf8)),
+                               static_cast<int>(characterOf(text, ls, found + word.size(), utf8))));
+        return loc;
+    }
+    if (method == "textDocument/formatting") {
+        // An edit removing each line's trailing spaces and tabs.
+        Json edits = Json::array();
+        std::size_t ls = 0;
+        int l = 0;
+        for (;;) {
+            std::size_t le = text.find('\n', ls);
+            if (le == std::string::npos) le = text.size();
+            std::size_t t = le;
+            while (t > ls && (text[t - 1] == ' ' || text[t - 1] == '\t')) --t;
+            if (t < le) {
+                Json e = Json::object();
+                e.set("range", range(l, static_cast<int>(characterOf(text, ls, t, utf8)),
+                                     static_cast<int>(characterOf(text, ls, le, utf8))));
+                e.set("newText", "");
+                edits.push(std::move(e));
+            }
+            if (le == text.size()) break;
+            ls = le + 1;
+            ++l;
+        }
+        return edits;
+    }
+    return nullptr;
 }
 
 void FakeLspServer::afterInitialized(std::string& out) {

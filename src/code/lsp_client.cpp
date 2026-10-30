@@ -1,6 +1,7 @@
 // LspClient: the lifecycle (initialize, shutdown, failure) over one RpcConnection, and the
-// LanguageService surface. Document sync and diagnostics live in lsp_sync.cpp (DocumentSync);
-// the features join later.
+// LanguageService surface: completion, hover, signature help, definition and formatting (each
+// answer converted in lsp_convert.cpp). Document sync and diagnostics live in lsp_sync.cpp
+// (DocumentSync).
 #include "widgetbox/code/lsp_client.hpp"
 
 #include <algorithm>
@@ -146,6 +147,8 @@ struct LspClient::Impl {
     bool emitPosted = false;
     // UI-side counters (LspStats; the sync keeps stale and syncUnitsScanned).
     std::uint64_t itemsConverted = 0;
+    // The document whose last signature help answer showed something (isRetrigger).
+    std::weak_ptr<const DocumentInfo> signatureShown;
 };
 
 LspClient::LspClient(Token, Context& ctx, LspServerConfig config)
@@ -307,6 +310,53 @@ struct LspClient::Ops {
         return params;
     }
 
+    // A feature request on `request`'s document (Decisions "Features"): the document's pending
+    // changes are flushed first, then `method` is sent with `params` plus its textDocument. The
+    // answer is converted (`convert`, UI thread) and delivered through `reply` only while the
+    // client runs and the reply is not stale (nullopt from convert: nothing is delivered); an
+    // error answer delivers an empty T. The reply's on-stale callback cancels the request
+    // ($/cancelRequest), so every request 2f-1 makes stale is cancelled. A request the client
+    // cannot send (not running, the feature not offered, a document waiting for its uri, the
+    // connection closed) is answered empty at once, so the editor never waits on it.
+    template <class T, class Convert>
+    static void ask(LspClient& c, unsigned feature, const Request& request, const Reply<T>& reply,
+                    const char* method, Json params, Convert convert) {
+        Impl& m = *c.impl_;
+        if (reply.stale()) return;
+        if (m.state != LspState::Running || !(m.features & feature) || !m.conn || !request.doc ||
+            !request.doc->document || !m.sync.prepareRequest(*request.doc)) {
+            reply(T{});
+            return;
+        }
+        params.set("textDocument", object({{"uri", request.doc->uri}}));
+        const std::weak_ptr<LspClient> w = c.weak_from_this();
+        const std::int64_t id = m.conn->request(
+            method, std::move(params),
+            [w, reply, doc = request.doc, revision = request.revision, conv = std::move(convert)](RpcResult r) {
+                // Nothing once the client is not Running (stopping: its answers are dropped).
+                const std::shared_ptr<LspClient> self = w.lock();
+                if (!self || self->impl_->state != LspState::Running || reply.stale()) return;
+                if (!r.ok) return reply(T{});
+                std::optional<T> value = conv(*self->impl_, doc, revision, r.value);
+                if (value) reply(std::move(*value));
+            });
+        if (id == 0) {
+            reply(T{});
+            return;
+        }
+        reply.onStale([w, id] {
+            if (const std::shared_ptr<LspClient> self = w.lock())
+                if (self->impl_->conn) self->impl_->conn->cancel(id);
+        });
+    }
+
+    static Json positionParams(Impl& m, const Request& request) {
+        Json params = Json::object();
+        if (request.doc && request.doc->document)
+            params.set("position", detail::toLspPosition(*request.doc->document, request.position, m.sync.utf8()));
+        return params;
+    }
+
     // A client that failed before any thread started; stateChanged(Failed) follows from a job.
     static std::shared_ptr<LspClient> failedClient(Context& ctx, LspServerConfig config, std::string reason) {
         auto c = std::make_shared<LspClient>(Token{}, ctx, std::move(config));
@@ -461,30 +511,95 @@ std::string LspClient::signatureTriggers(const DocumentInfo&) const {
     return impl_->state == LspState::Running ? impl_->signatureTriggers : std::string();
 }
 
-// For now only the request, after the document's pending changes (the answer is Task 6's).
-void LspClient::complete(const CompletionRequest& request, Reply<CompletionResult>) {
+void LspClient::complete(const CompletionRequest& request, Reply<CompletionResult> reply) {
     Impl& m = *impl_;
-    if (m.state != LspState::Running || !(m.features & FeatureCompletion) || !request.doc || !m.conn) return;
-    const DocumentInfo& doc = *request.doc;
-    if (!m.sync.prepareRequest(doc)) return;
     Json context = Json::object();
     context.set("triggerKind", request.trigger == TriggerKind::Character    ? 2
                                : request.trigger == TriggerKind::Incomplete ? 3
                                                                             : 1);
     if (request.trigger == TriggerKind::Character) context.set("triggerCharacter", request.triggerCharacter);
-    Json params = Json::object();
-    params.set("textDocument", object({{"uri", doc.uri}}));
-    params.set("position", detail::toLspPosition(*doc.document, request.position, m.sync.utf8()));
+    Json params = Ops::positionParams(m, request);
     params.set("context", std::move(context));
-    m.conn->request("textDocument/completion", std::move(params), [](RpcResult) {});
+    Ops::ask(*this, FeatureCompletion, request, reply, "textDocument/completion", std::move(params),
+             [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t revision,
+                const Json& result) -> std::optional<CompletionResult> {
+                 const TextDocument& d = *doc->document;
+                 CompletionResult out = detail::toCompletion(d, result, im.sync.utf8(), d.revision() == revision,
+                                                             CodeEditor::kMaxCompletionItems);
+                 im.itemsConverted += out.items.size();
+                 return out;
+             });
 }
 
-void LspClient::hover(const Request&, Reply<std::optional<HoverInfo>>) {}
+void LspClient::hover(const Request& request, Reply<std::optional<HoverInfo>> reply) {
+    Impl& m = *impl_;
+    Ops::ask(*this, FeatureHover, request, reply, "textDocument/hover", Ops::positionParams(m, request),
+             [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t revision,
+                const Json& result) -> std::optional<std::optional<HoverInfo>> {
+                 const TextDocument& d = *doc->document;
+                 return detail::toHover(d, result, im.sync.utf8(), d.revision() == revision);
+             });
+}
 
-void LspClient::signatureHelp(const Request&, Reply<std::optional<SignatureHelpInfo>>) {}
+void LspClient::signatureHelp(const Request& request, Reply<std::optional<SignatureHelpInfo>> reply) {
+    Impl& m = *impl_;
+    // 2f-1's Request carries no trigger: a server trigger character just before the position is
+    // a TriggerCharacter; else, while the last answer for this document showed something, a
+    // ContentChange retrigger; else Invoked.
+    std::string trigger;
+    if (request.doc && request.doc->document && request.position.column > 0) {
+        const TextDocument& d = *request.doc->document;
+        const TextPosition at = d.clamp(request.position);
+        const std::string before = d.text({d.clamp({at.line, at.column >= 4 ? at.column - 4 : 0}), at});
+        std::size_t start = before.size();
+        while (start > 0) {
+            --start;
+            if ((static_cast<unsigned char>(before[start]) & 0xC0) != 0x80) break;
+        }
+        const std::string last = before.substr(start);
+        if (!last.empty() && m.signatureTriggers.find(last) != std::string::npos) trigger = last;
+    }
+    const std::shared_ptr<const DocumentInfo> shown = m.signatureShown.lock();
+    const bool retrigger = shown && shown == request.doc;
+    Json context = Json::object();
+    context.set("triggerKind", !trigger.empty() ? 2 : retrigger ? 3 : 1);
+    if (!trigger.empty()) context.set("triggerCharacter", trigger);
+    context.set("isRetrigger", retrigger);
+    Json params = Ops::positionParams(m, request);
+    params.set("context", std::move(context));
+    Ops::ask(*this, FeatureSignatureHelp, request, reply, "textDocument/signatureHelp", std::move(params),
+             [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t,
+                const Json& result) -> std::optional<std::optional<SignatureHelpInfo>> {
+                 std::optional<SignatureHelpInfo> h = detail::toSignatureHelp(result);
+                 if (h) {
+                     im.signatureShown = doc;
+                 } else {
+                     im.signatureShown.reset();
+                 }
+                 return h;
+             });
+}
 
-void LspClient::definition(const Request&, Reply<std::vector<Location>>) {}
+void LspClient::definition(const Request& request, Reply<std::vector<Location>> reply) {
+    Impl& m = *impl_;
+    Ops::ask(*this, FeatureDefinition, request, reply, "textDocument/definition", Ops::positionParams(m, request),
+             [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t,
+                const Json& result) -> std::optional<std::vector<Location>> {
+                 return detail::toLocations(*doc->document, doc->uri, result, im.sync.utf8());
+             });
+}
 
-void LspClient::format(const Request&, Reply<std::vector<TextReplace>>) {}
+void LspClient::format(const Request& request, Reply<std::vector<TextReplace>> reply) {
+    Json params = Json::object();
+    if (request.doc)
+        params.set("options", object({{"tabSize", request.doc->tabSize}, {"insertSpaces", request.doc->insertSpaces}}));
+    Ops::ask(*this, FeatureFormatting, request, reply, "textDocument/formatting", std::move(params),
+             [](Impl& im, const std::shared_ptr<const DocumentInfo>& doc, std::uint64_t revision,
+                const Json& result) -> std::optional<std::vector<TextReplace>> {
+                 // Edits for an older text are dropped (the editor made the reply stale already).
+                 if (doc->document->revision() != revision) return std::nullopt;
+                 return detail::toEdits(*doc->document, result, im.sync.utf8());
+             });
+}
 
 }  // namespace wb::code

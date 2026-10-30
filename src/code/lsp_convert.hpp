@@ -6,6 +6,8 @@
 // every position read goes through TextDocument::clamp. UI thread only (they read documents).
 
 #include <cstddef>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -27,6 +29,47 @@ std::vector<Diagnostic> toDiagnostics(const TextDocument& doc, const Json& diagn
 // The same with the positions converted already: two per diagnostic object (start, end), in
 // order (ranges ordered start <= end).
 std::vector<Diagnostic> toDiagnostics(const Json& diagnostics, const std::vector<TextPosition>& positions);
+
+// Many server positions of `doc` at once (as fromLspPosition each): they are sorted by line and
+// character, and each line's text is read and walked once, so a batch costs O(the lines' lengths
+// + positions log positions) in either encoding, never O(line length) per position (thousands of
+// completion items or formatting edits on one long line).
+std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::vector<const Json*>& positions,
+                                           bool utf8);
+
+// The most locations a definition answer keeps (the rest are dropped).
+inline constexpr std::size_t kMaxLocations = 1000;
+
+// textDocument/completion's result (CompletionItem[] or CompletionList): at most `maxItems`
+// items are converted (`incomplete` set when more came, or when the list says so). Per item:
+// label, kind (outside 1..25: Text), detail, documentation (a string or MarkupContent, markdown
+// made plain), sortText, filterText, the text (textEdit.newText, an InsertReplaceEdit's too, else
+// insertText), snippet (insertTextFormat 2), and, only when `sameRevision` (the document is
+// still at the request's revision), the textEdit's range (an InsertReplaceEdit's `insert`) and
+// additionalTextEdits.
+CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision,
+                              std::size_t maxItems);
+// textDocument/hover's result: contents (MarkupContent, MarkedString or MarkedString[]) made
+// plain; a hover that is one code fence (or one {language, value}) only keeps its language. The
+// range only when `sameRevision`. Null, or empty contents: nullopt.
+std::optional<HoverInfo> toHover(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision);
+// textDocument/signatureHelp's result: labels, documentation, parameters (a [start, end) UTF-16
+// offset pair into the label, converted to bytes, or a string: its first occurrence), the
+// active signature and parameter (a signature's own activeParameter wins). Null or no
+// signatures: nullopt.
+std::optional<SignatureHelpInfo> toSignatureHelp(const Json& result);
+// textDocument/definition's result (Location, Location[] or LocationLink[]): a location in `uri`
+// (this document) is converted with `doc` (ColumnUnits::Utf8Bytes); one in another uri keeps the
+// server's line and character, in ColumnUnits::Utf8Bytes when `utf8`, else Utf16. At most
+// kMaxLocations.
+std::vector<Location> toLocations(const TextDocument& doc, std::string_view uri, const Json& result, bool utf8);
+// textDocument/formatting's TextEdit[] as replacements in `doc`.
+std::vector<TextReplace> toEdits(const TextDocument& doc, const Json& result, bool utf8);
+// Markdown as plain text: drops `**`, `__`, the backticks of inline code (its text kept as is),
+// heading `#`s and link targets ([text](url) becomes text); keeps fenced code's lines as they
+// are (the fence lines dropped) and stores the first fence's language in *fenceLanguage (when
+// given; empty when there is none). Trailing blank lines are dropped.
+std::string markdownToPlain(std::string_view markdown, std::string* fenceLanguage);
 
 // A line or character number from the server: negative, missing or non-numeric reads as 0.
 std::size_t lspNumber(const Json& v);

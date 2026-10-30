@@ -1181,3 +1181,53 @@ TEST_CASE("a double click accept shows no typed text to plug-ins") {
     CHECK(spy->seen.empty());
     CHECK(spy->edits == 1);  // the hooks still see an input event's edit
 }
+
+// ---- 2f-2 Task 6 (P2): a superseded reply's on-stale callback that edits ------------------------
+
+namespace {
+
+// A host service whose requests must be at the document's revision now and inside the document.
+class CurrentRevisionService : public HostService {
+public:
+    void complete(const wb::code::CompletionRequest& r, wb::code::Reply<CompletionResult> reply) override {
+        REQUIRE(r.doc);
+        CHECK(r.revision == r.doc->document->revision());
+        CHECK(r.doc->document->clamp(r.position) == r.position);
+        HostService::complete(r, std::move(reply));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("an editing onStale makes the next request at the document's revision") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<CurrentRevisionService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    f.type("r");
+    REQUIRE(svc->completions.size() == 1);
+    svc->completionReplies[0](result({"ra", "rab", "rb"}, true));
+    f.type("a");  // the answer was incomplete: asked again, pending
+    REQUIRE(svc->completions.size() == 2);
+    int edits = 0;
+    svc->completionReplies[1].onStale([&] {
+        ++edits;
+        f.te.document().replace({{1, 0}, {1, 0}}, "x");  // before the caret, on its line
+    });
+    f.type("b");  // asks again: the pending reply is superseded and its callback edits first
+    CHECK(edits == 1);
+    CHECK(f.te.document().lineText(1) == "x    rab");
+    REQUIRE(svc->completions.size() == 3);
+    CHECK(svc->completions[2].trigger == TriggerKind::Incomplete);
+    CHECK(svc->completions[2].revision == f.te.document().revision());
+    CHECK(svc->completions[2].position == f.te.caret());
+    CHECK(f.te.caret() == TextPosition{1, 8});
+    // The rebuilt request's answer is current: it keeps its range.
+    CompletionResult r;
+    r.items.push_back(CompletionItem{.label = "rabbit", .range = TextRange{{1, 5}, {1, 8}}});
+    svc->completionReplies[2](std::move(r));
+    REQUIRE(ed.completionLabels() == Labels{"rabbit"});
+    f.key(Key::Enter);
+    CHECK(f.te.document().lineText(1) == "x    rabbit");
+}

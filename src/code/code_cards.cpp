@@ -184,12 +184,14 @@ bool CodeEditor::Impl::offering(unsigned feature,
 template <class T>
 bool CodeEditor::Impl::askEach(const std::vector<std::shared_ptr<Service>>& asked,
                                std::shared_ptr<detail::ReplySlot<T>> Service::*slot,
-                               void (LanguageService::*call)(const Request&, Reply<T>), const Request& req,
+                               void (LanguageService::*call)(const Request&, Reply<T>), const Request& request0,
                                const std::function<void(const Service&, T&&)>& deliver,
-                               const std::function<bool()>& still, const std::function<void()>& abort) {
+                               const std::function<bool()>& still, const std::function<void()>& abort,
+                               const std::function<void(Request&)>& rebuild) {
     const auto a = alive;
     std::exception_ptr error;
     bool any = false;
+    Request req = request0;
     for (const auto& e : asked) {
         if (e->removed || !e->open) continue;
         const Service* raw = e.get();
@@ -197,6 +199,17 @@ bool CodeEditor::Impl::askEach(const std::vector<std::shared_ptr<Service>>& aske
         any = true;
         if (!flushStale(error)) break;  // the superseded reply's callback, before the request
         if (!te || info != req.doc || !still() || e->removed || !e->open) break;
+        if (te->document().revision() != req.revision) {
+            // An on-stale callback (or an earlier service's request) edited the document: no
+            // service gets a request older than it. Signature help asks again where the caret is
+            // now; the other rounds end (their answers would be stale anyway).
+            if (!rebuild) {
+                abort();
+                flushStale(error);
+                break;
+            }
+            rebuild(req);
+        }
         const std::shared_ptr<LanguageService> svc = e->service;
         try {
             ((*svc).*call)(req, std::move(reply));
@@ -662,7 +675,8 @@ bool CodeEditor::Impl::askSignature(char trigger) {
         [this, serial](const Service& s, std::optional<SignatureHelpInfo>&& v) {
             onSignatureAnswer(s, serial, std::move(v));
         },
-        [this, serial] { return sig.active && sig.serial == serial; }, [this] { endSignature(); });
+        [this, serial] { return sig.active && sig.serial == serial; }, [this] { endSignature(); },
+        [this](Request& r) { r = request(te->caret()); });
 }
 
 void CodeEditor::Impl::onSignatureAnswer(const Service& s, std::uint64_t serial, std::optional<SignatureHelpInfo>&& v) {

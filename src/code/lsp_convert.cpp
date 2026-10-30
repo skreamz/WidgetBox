@@ -1,13 +1,178 @@
 // LSP JSON <-> widgetbox::code types.
 #include "lsp_convert.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "widgetbox/code/uri.hpp"
+
 namespace wb::code::detail {
+
+namespace {
+
+std::size_t utf8Length(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; }
+
+// The byte offset `units` UTF-16 code units into valid UTF-8 `text` (inside a surrogate pair:
+// rounded down; past the end: its size).
+std::size_t byteOfUtf16(std::string_view text, std::size_t units) {
+    std::size_t byte = 0, n = 0;
+    while (byte < text.size()) {
+        const std::size_t len = utf8Length(static_cast<unsigned char>(text[byte]));
+        const std::size_t w = len == 4 ? 2 : 1;
+        if (n + w > units) break;
+        n += w;
+        byte += len;
+    }
+    return std::min(byte, text.size());
+}
+
+std::string_view trimmed(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' || s.front() == '\r'))
+        s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' || s.back() == '\r'))
+        s.remove_suffix(1);
+    return s;
+}
+
+bool isAsciiPunct(char c) {
+    return (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~');
+}
+
+// A fence line (up to three spaces, then three or more backticks or tildes): its character and
+// length, and the info string after it.
+struct Fence {
+    char ch = 0;
+    std::size_t length = 0;
+    std::string_view info;
+};
+
+std::optional<Fence> fenceOf(std::string_view line) {
+    std::size_t i = 0;
+    while (i < line.size() && i < 3 && line[i] == ' ') ++i;
+    if (i >= line.size() || (line[i] != '`' && line[i] != '~')) return std::nullopt;
+    const char ch = line[i];
+    std::size_t n = 0;
+    while (i + n < line.size() && line[i + n] == ch) ++n;
+    if (n < 3) return std::nullopt;
+    return Fence{ch, n, trimmed(line.substr(i + n))};
+}
+
+// Inline markdown of one line as plain text (see markdownToPlain).
+void inlinePlain(std::string_view s, std::string& out) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const char c = s[i];
+        if (c == '\\' && i + 1 < s.size() && isAsciiPunct(s[i + 1])) {
+            out += s[i + 1];
+            i += 2;
+        } else if (c == '`') {
+            std::size_t n = 0;
+            while (i + n < s.size() && s[i + n] == '`') ++n;
+            const std::string_view ticks = s.substr(i, n);
+            const std::size_t close = s.find(ticks, i + n);
+            if (close == std::string_view::npos) {
+                i += n;  // an unmatched run: dropped
+                continue;
+            }
+            out.append(s.substr(i + n, close - i - n));  // code: as it is
+            i = close + n;
+        } else if ((c == '*' || c == '_') && i + 1 < s.size() && s[i + 1] == c) {
+            i += 2;
+        } else if (c == '[') {
+            const std::size_t mid = s.find("](", i + 1);
+            const std::size_t end = mid == std::string_view::npos ? mid : s.find(')', mid + 2);
+            if (end == std::string_view::npos) {
+                out += c;
+                ++i;
+                continue;
+            }
+            inlinePlain(s.substr(i + 1, mid - i - 1), out);
+            i = end + 1;
+        } else {
+            out += c;
+            ++i;
+        }
+    }
+}
+
+// markdownToPlain, also telling whether the text is one fenced block and nothing else.
+std::string plainOf(std::string_view markdown, std::string* language, bool* onlyFence) {
+    std::string out;
+    if (language) language->clear();
+    bool sawFence = false, sawOther = false;
+    std::optional<Fence> open;
+    std::size_t at = 0;
+    while (at <= markdown.size()) {
+        std::size_t nl = markdown.find('\n', at);
+        if (nl == std::string_view::npos) nl = markdown.size();
+        std::string_view line = markdown.substr(at, nl - at);
+        at = nl + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (open) {
+            const std::optional<Fence> f = fenceOf(line);
+            if (f && f->ch == open->ch && f->length >= open->length && f->info.empty()) {
+                open.reset();
+                continue;
+            }
+            out.append(line);
+            out += '\n';
+            continue;
+        }
+        if (const std::optional<Fence> f = fenceOf(line); f && (f->ch == '~' || f->info.find('`') == std::string_view::npos)) {
+            if (sawFence) sawOther = true;  // a second block
+            if (!sawFence && language) {
+                const std::size_t sp = f->info.find_first_of(" \t{");
+                *language = std::string(f->info.substr(0, sp));
+            }
+            sawFence = true;
+            open = f;
+            continue;
+        }
+        if (!trimmed(line).empty()) sawOther = true;
+        // A heading's '#'s (and the space after them).
+        std::size_t i = 0;
+        while (i < line.size() && i < 3 && line[i] == ' ') ++i;
+        std::size_t hashes = 0;
+        while (i + hashes < line.size() && line[i + hashes] == '#') ++hashes;
+        if (hashes >= 1 && hashes <= 6 && (i + hashes == line.size() || line[i + hashes] == ' ')) {
+            line.remove_prefix(std::min(line.size(), i + hashes + 1));
+        }
+        inlinePlain(line, out);
+        out += '\n';
+    }
+    // Leading and trailing blank lines (and trailing blanks) go.
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' ' || out.back() == '\t')) out.pop_back();
+    const std::size_t first = out.find_first_not_of('\n');
+    out.erase(0, first == std::string::npos ? out.size() : first);
+    if (onlyFence) *onlyFence = sawFence && !sawOther;
+    return out;
+}
+
+// A string (plain) or MarkupContent (markdown made plain) documentation.
+std::string documentationOf(const Json& doc) {
+    if (doc.type() == Json::Type::String) return std::string(doc.asString());
+    if (doc.type() != Json::Type::Object) return {};
+    const std::string_view value = doc["value"].asString();
+    if (doc["kind"].asString() == "markdown") return plainOf(value, nullptr, nullptr);
+    return std::string(value);
+}
+
+bool sameUri(std::string_view a, std::string_view b) {
+    if (a == b) return true;
+    const std::optional<std::string> pa = uriToPath(a);
+    if (!pa) return false;
+    const std::optional<std::string> pb = uriToPath(b);
+    return pb && *pa == *pb;
+}
+
+TextRange ordered(TextPosition a, TextPosition b) { return b < a ? TextRange{b, a} : TextRange{a, b}; }
+
+}  // namespace
 
 
 std::size_t utf16Units(std::string_view text) {
@@ -88,6 +253,285 @@ std::size_t lspNumber(const Json& v) {
     }
     const std::int64_t i = v.asInt(0);
     return i < 0 ? 0 : static_cast<std::size_t>(i);
+}
+
+std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::vector<const Json*>& positions,
+                                           bool utf8) {
+    struct Item {
+        std::size_t line, character, slot;
+    };
+    std::vector<Item> items;
+    items.reserve(positions.size());
+    for (std::size_t k = 0; k < positions.size(); ++k)
+        items.push_back({lspNumber((*positions[k])["line"]), lspNumber((*positions[k])["character"]), k});
+    std::sort(items.begin(), items.end(), [](const Item& x, const Item& y) {
+        return x.line != y.line ? x.line < y.line : x.character < y.character;
+    });
+    std::vector<TextPosition> out(items.size());
+    std::string text;
+    std::size_t i = 0;
+    while (i < items.size()) {
+        const std::size_t line = items[i].line;
+        std::size_t j = i;
+        while (j < items.size() && items[j].line == line) ++j;
+        if (line >= doc.lineCount()) {
+            for (std::size_t k = i; k < j; ++k) out[items[k].slot] = doc.endPosition();
+            i = j;
+            continue;
+        }
+        if (utf8) {
+            // The byte column, clamped to the line and snapped back to a code point.
+            for (std::size_t k = i; k < j; ++k) out[items[k].slot] = doc.clamp({line, items[k].character});
+            i = j;
+            continue;
+        }
+        doc.lineText(line, text);
+        std::size_t byte = 0, units = 0;
+        for (std::size_t k = i; k < j; ++k) {
+            // UTF-16 units, walked on from the previous target (inside a surrogate pair: rounded
+            // down; past the end: the line's end).
+            const std::size_t target = items[k].character;
+            while (byte < text.size()) {
+                const std::size_t len = utf8Length(static_cast<unsigned char>(text[byte]));
+                const std::size_t w = len == 4 ? 2 : 1;
+                if (units + w > target) break;
+                units += w;
+                byte += len;
+            }
+            out[items[k].slot] = doc.clamp({line, std::min(byte, text.size())});
+        }
+        i = j;
+    }
+    return out;
+}
+
+CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision,
+                              std::size_t maxItems) {
+    CompletionResult out;
+    const Json* list = nullptr;
+    if (result.type() == Json::Type::Array) {
+        list = &result;
+    } else if (result.type() == Json::Type::Object) {
+        list = &result["items"];
+        out.incomplete = result["isIncomplete"].asBool(false);
+    } else {
+        return out;
+    }
+    const Json::Array& items = list->asArray();
+    const std::size_t n = std::min(items.size(), maxItems);
+    if (items.size() > maxItems) out.incomplete = true;
+    out.items.reserve(n);
+    // Ranges are converted in one batch: [item index, edit index or npos for the textEdit, start
+    // position, end position], then filled in.
+    struct Pending {
+        std::size_t item, edit;
+    };
+    std::vector<Pending> pending;
+    std::vector<const Json*> positions;
+    constexpr std::size_t kMain = static_cast<std::size_t>(-1);
+    for (std::size_t k = 0; k < n; ++k) {
+        const Json& it = items[k];
+        if (it.type() != Json::Type::Object) continue;
+        CompletionItem item;
+        item.label = std::string(it["label"].asString());
+        const std::int64_t kind = it["kind"].asInt(1);
+        item.kind = kind >= 1 && kind <= 25 ? static_cast<CompletionKind>(kind) : CompletionKind::Text;
+        item.detail = std::string(it["detail"].asString());
+        item.documentation = documentationOf(it["documentation"]);
+        item.sortText = std::string(it["sortText"].asString());
+        item.filterText = std::string(it["filterText"].asString());
+        item.snippet = it["insertTextFormat"].asInt(1) == 2;
+        const Json& edit = it["textEdit"];
+        if (edit.type() == Json::Type::Object) {
+            item.insertText = std::string(edit["newText"].asString());
+            const Json& range = edit["range"].type() == Json::Type::Object ? edit["range"] : edit["insert"];
+            if (sameRevision && range.type() == Json::Type::Object) {
+                pending.push_back({out.items.size(), kMain});
+                positions.push_back(&range["start"]);
+                positions.push_back(&range["end"]);
+            }
+        } else {
+            item.insertText = std::string(it["insertText"].asString());
+        }
+        if (sameRevision) {
+            for (const Json& extra : it["additionalTextEdits"].asArray()) {
+                if (extra.type() != Json::Type::Object || extra["range"].type() != Json::Type::Object) continue;
+                pending.push_back({out.items.size(), item.additionalEdits.size()});
+                item.additionalEdits.push_back({{}, std::string(extra["newText"].asString())});
+                positions.push_back(&extra["range"]["start"]);
+                positions.push_back(&extra["range"]["end"]);
+            }
+        }
+        out.items.push_back(std::move(item));
+    }
+    const std::vector<TextPosition> at = fromLspPositions(doc, positions, utf8);
+    for (std::size_t k = 0; k < pending.size(); ++k) {
+        const TextRange r = ordered(at[2 * k], at[2 * k + 1]);
+        CompletionItem& item = out.items[pending[k].item];
+        if (pending[k].edit == kMain) {
+            item.range = r;
+        } else {
+            item.additionalEdits[pending[k].edit].range = r;
+        }
+    }
+    return out;
+}
+
+std::optional<HoverInfo> toHover(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision) {
+    if (result.type() != Json::Type::Object) return std::nullopt;
+    const Json& contents = result["contents"];
+    // The contents as markdown (plaintext MarkupContent is taken as it is).
+    std::string markdown;
+    bool plain = false;
+    const auto marked = [&markdown](const Json& m) {
+        if (!markdown.empty()) markdown += "\n";
+        if (m.type() == Json::Type::String) {
+            markdown += m.asString();
+        } else if (m.type() == Json::Type::Object) {
+            markdown += "```";
+            markdown += m["language"].asString();
+            markdown += "\n";
+            markdown += m["value"].asString();
+            markdown += "\n```";
+        }
+    };
+    if (contents.type() == Json::Type::Object && contents.find("kind")) {
+        if (contents["kind"].asString() == "markdown") {
+            markdown = std::string(contents["value"].asString());
+        } else {
+            markdown = std::string(contents["value"].asString());
+            plain = true;
+        }
+    } else if (contents.type() == Json::Type::Array) {
+        for (const Json& m : contents.asArray()) marked(m);
+    } else {
+        marked(contents);
+    }
+    HoverInfo h;
+    if (plain) {
+        h.text = std::string(trimmed(markdown));
+    } else {
+        std::string language;
+        bool onlyFence = false;
+        h.text = plainOf(markdown, &language, &onlyFence);
+        if (onlyFence) h.language = std::move(language);
+    }
+    if (trimmed(h.text).empty()) return std::nullopt;
+    const Json& range = result["range"];
+    if (sameRevision && range.type() == Json::Type::Object) {
+        const std::vector<TextPosition> at = fromLspPositions(doc, {&range["start"], &range["end"]}, utf8);
+        h.range = ordered(at[0], at[1]);
+    }
+    return h;
+}
+
+std::optional<SignatureHelpInfo> toSignatureHelp(const Json& result) {
+    if (result.type() != Json::Type::Object) return std::nullopt;
+    const Json::Array& sigs = result["signatures"].asArray();
+    SignatureHelpInfo out;
+    for (const Json& sj : sigs) {
+        if (sj.type() != Json::Type::Object) continue;
+        SignatureInfo s;
+        s.label = std::string(sj["label"].asString());
+        s.documentation = documentationOf(sj["documentation"]);
+        for (const Json& pj : sj["parameters"].asArray()) {
+            if (pj.type() != Json::Type::Object) continue;
+            ParameterInfo p;
+            const Json& label = pj["label"];
+            if (label.type() == Json::Type::Array) {
+                const std::size_t a = byteOfUtf16(s.label, lspNumber(label[0]));
+                const std::size_t b = byteOfUtf16(s.label, lspNumber(label[1]));
+                p.begin = std::min(a, b);
+                p.end = std::max(a, b);
+            } else {
+                const std::string_view text = label.asString();
+                const std::size_t at = text.empty() ? std::string::npos : s.label.find(text);
+                if (at != std::string::npos) {
+                    p.begin = at;
+                    p.end = at + text.size();
+                }
+            }
+            p.documentation = documentationOf(pj["documentation"]);
+            s.parameters.push_back(std::move(p));
+        }
+        out.signatures.push_back(std::move(s));
+    }
+    if (out.signatures.empty()) return std::nullopt;
+    // The active signature (only signatures that were objects count, as converted).
+    out.activeSignature = std::min(lspNumber(result["activeSignature"]), out.signatures.size() - 1);
+    const Json* own = nullptr;
+    std::size_t k = 0;
+    for (const Json& sj : sigs) {
+        if (sj.type() != Json::Type::Object) continue;
+        if (k++ == out.activeSignature) {
+            own = sj.find("activeParameter");
+            break;
+        }
+    }
+    out.activeParameter = lspNumber(own && !own->isNull() ? *own : result["activeParameter"]);
+    return out;
+}
+
+std::vector<Location> toLocations(const TextDocument& doc, std::string_view uri, const Json& result, bool utf8) {
+    std::vector<const Json*> entries;
+    if (result.type() == Json::Type::Object) {
+        entries.push_back(&result);
+    } else {
+        for (const Json& e : result.asArray()) {
+            if (entries.size() >= kMaxLocations) break;
+            if (e.type() == Json::Type::Object) entries.push_back(&e);
+        }
+    }
+    std::vector<Location> out;
+    std::vector<std::size_t> here;  // indices of this document's locations
+    std::vector<const Json*> positions;
+    for (const Json* e : entries) {
+        Location l;
+        const Json* range;
+        if (e->find("targetUri")) {
+            l.uri = std::string((*e)["targetUri"].asString());
+            range = (*e)["targetSelectionRange"].type() == Json::Type::Object ? &(*e)["targetSelectionRange"]
+                                                                               : &(*e)["targetRange"];
+        } else {
+            l.uri = std::string((*e)["uri"].asString());
+            range = &(*e)["range"];
+        }
+        if (l.uri.empty()) continue;
+        if (sameUri(l.uri, uri)) {
+            l.uri = std::string(uri);
+            here.push_back(out.size());
+            positions.push_back(&(*range)["start"]);
+            positions.push_back(&(*range)["end"]);
+        } else {
+            const Json& s = (*range)["start"];
+            const Json& t = (*range)["end"];
+            l.range = ordered({lspNumber(s["line"]), lspNumber(s["character"])},
+                              {lspNumber(t["line"]), lspNumber(t["character"])});
+            l.columns = utf8 ? ColumnUnits::Utf8Bytes : ColumnUnits::Utf16;
+        }
+        out.push_back(std::move(l));
+    }
+    const std::vector<TextPosition> at = fromLspPositions(doc, positions, utf8);
+    for (std::size_t k = 0; k < here.size(); ++k) out[here[k]].range = ordered(at[2 * k], at[2 * k + 1]);
+    return out;
+}
+
+std::vector<TextReplace> toEdits(const TextDocument& doc, const Json& result, bool utf8) {
+    std::vector<TextReplace> out;
+    std::vector<const Json*> positions;
+    for (const Json& e : result.asArray()) {
+        if (e.type() != Json::Type::Object || e["range"].type() != Json::Type::Object) continue;
+        out.push_back({{}, std::string(e["newText"].asString())});
+        positions.push_back(&e["range"]["start"]);
+        positions.push_back(&e["range"]["end"]);
+    }
+    const std::vector<TextPosition> at = fromLspPositions(doc, positions, utf8);
+    for (std::size_t k = 0; k < out.size(); ++k) out[k].range = ordered(at[2 * k], at[2 * k + 1]);
+    return out;
+}
+
+std::string markdownToPlain(std::string_view markdown, std::string* fenceLanguage) {
+    return plainOf(markdown, fenceLanguage, nullptr);
 }
 
 }  // namespace wb::code::detail

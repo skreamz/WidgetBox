@@ -12,8 +12,17 @@
 // a window/logMessage; `shutdown` is answered with null; `exit` exits (code 0 after shutdown,
 // else 1); end of input exits likewise. A request other than
 // initialize and shutdown is held when replyDelayMs > 0 (tests use 60000: a hold, answered only
-// by its $/cancelRequest, with error -32800); any other request is answered with null for now
-// (the LSP features join in later tasks).
+// by its $/cancelRequest, with error -32800). Feature answers come from the mirror of the
+// request's uri, positions in the options' encoding: `completion` is a CompletionList (not
+// incomplete) of the words starting with the identifier before the position, each with a
+// textEdit over that identifier (kind 6), plus `snip` (insertTextFormat 2, "snip(${1:x})$0") when
+// snippetItem and it matches, plus completionCount generated items w00000, w00001, ... (always,
+// with an insertText only); `hover` is markdown "**<word>**\n```lua\nlocal <word>\n```" for the
+// word at the position (null off a word); `signatureHelp` is "fn(int a, int b)" with the [3,8]
+// and [10,15] label offsets and activeParameter the commas since the last '(' on the line (null
+// without one); `definition` is the first whole-word occurrence of the word in that uri, or,
+// with definitionUri, a location there (line 1, characters 4-9); `formatting` is an edit
+// removing each line's trailing spaces and tabs; anything else is answered with null.
 // Modes: "crash-on-initialize" (writes "starting" and "boom" to stderr and exits with code 3
 // when initialize arrives), "crash-on-completion" (exits with code 4 at a completion request),
 // "hang" (records, answers nothing), "ignore-shutdown" (ignores shutdown, exit and end of
@@ -97,6 +106,9 @@ public:
 private:
     void handle(const Json& message, std::string& out);
     void answer(const Json& request, std::string& out);
+    // The result of a feature request (completion, hover, signatureHelp, definition, formatting)
+    // from the mirror of its uri; null for anything else.
+    Json featureAnswer(const std::string& method, const Json& params) const;
     void afterInitialized(std::string& out);
     void exitNow(int code);
     // Applies one didChange content change (ranged in the options' encoding, or the full text).

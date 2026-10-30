@@ -595,13 +595,16 @@ struct CodeEditor::Impl {
     // Asks each of `asked` (a round): a new reply in its `slot` (the previous one stale, its
     // on-stale callback flushed before the request) delivering to `deliver`, then `call`. Stops
     // when the editor went or `still` turns false; a throwing request ends the round (`abort`)
-    // and propagates. Returns whether one was asked.
+    // and propagates. When the document's revision moved past the request's before a service is
+    // asked (an on-stale callback edited), `rebuild` makes the request again (signature help, at
+    // the primary caret), or, when empty, the round ends (`abort`): no service ever gets a
+    // request older than the document. Returns whether one was asked.
     template <class T>
     bool askEach(const std::vector<std::shared_ptr<Service>>& asked,
                  std::shared_ptr<detail::ReplySlot<T>> Service::*slot,
                  void (LanguageService::*call)(const Request&, Reply<T>), const Request& req,
                  const std::function<void(const Service&, T&&)>& deliver, const std::function<bool()>& still,
-                 const std::function<void()>& abort);
+                 const std::function<void()>& abort, const std::function<void(Request&)>& rebuild = {});
 
     void onHoverRested(TextPosition at);
     void onHoverEnded();
