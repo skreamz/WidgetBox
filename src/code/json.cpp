@@ -473,7 +473,7 @@ private:
                     v = exp10 >= 0 ? static_cast<double>(m) * kPow10[exp10]
                                    : static_cast<double>(m) / kPow10[-exp10];
                 } else {
-                    // Correctly rounded through the C++ stream in the classic locale.
+                    // Rounded (to at most 40 significant digits) through the C++ stream in the classic locale.
                     std::string text(kept, static_cast<std::size_t>(digits));
                     if (truncated) text.push_back('1');  // sticky: only the rounding direction matters
                     text += 'e';
