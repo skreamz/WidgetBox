@@ -797,6 +797,10 @@ TEST_CASE("markdownToPlain stays linear on unclosed links and code spans") {
     linear(ticks, kept);
     // Closed spans and links still convert.
     CHECK(markdownToPlain("`a` and ``b`c`` [x](y) [z", nullptr) == "a and b`c x [z");
+    // A run whose first backtick is escaped: the rest of it opens a code span (CommonMark).
+    CHECK(markdownToPlain("\\``**x**`", nullptr) == "`**x**");
+    CHECK(markdownToPlain("\\``[l](u)`", nullptr) == "`[l](u)");
+    CHECK(markdownToPlain("\\```a``b", nullptr) == "`ab");
 }
 
 TEST_CASE("an error answer keeps a shown completion list and signature hint") {
@@ -947,4 +951,82 @@ TEST_CASE("a newer request in the same session cancels the pending one") {
     const std::int64_t newer = f.ids("textDocument/completion")[2];
     REQUIRE(f.cancelSeen(pending));
     CHECK_FALSE(f.cancelled(newer));
+}
+
+// ---- review round 2 -------------------------------------------------------------------------------
+
+namespace {
+
+// A host service offering signature help, answered by the test.
+struct SignatureService final : wb::code::LanguageService {
+    std::vector<wb::code::Reply<std::optional<wb::code::SignatureHelpInfo>>> replies;
+    std::string_view name() const override { return "host"; }
+    unsigned features() const override { return wb::code::FeatureSignatureHelp; }
+    std::string signatureTriggers(const wb::code::DocumentInfo&) const override { return "(,"; }
+    void signatureHelp(const wb::code::Request&,
+                       wb::code::Reply<std::optional<wb::code::SignatureHelpInfo>> reply) override {
+        replies.push_back(std::move(reply));
+    }
+    void answer() {
+        wb::code::SignatureHelpInfo info;
+        info.signatures.push_back({});
+        info.signatures.back().label = "host(x)";
+        replies.back()(std::move(info));
+    }
+};
+
+std::string hintText(wb::Window& w) {
+    wb::Popup* p = popupTagged(w, "code-signature");
+    if (!p || !p->isOpen()) return {};
+    std::string all;
+    for (const std::string& t : shownTexts(*p)) all += t;
+    return all;
+}
+
+}  // namespace
+
+TEST_CASE("an error answer with nothing of the client's showing lets another service's answer show") {
+    Features f("\n\n", options(kHold));
+    Barrier barrier(f);
+    auto host = std::make_shared<SignatureService>();
+    f.ed().addService(host, -1);  // below the client: its hint waits for the client's answer
+    f.caret({0, 0});
+    f.type("(");
+    REQUIRE(f.requested("textDocument/signatureHelp", 1));
+    REQUIRE(host->replies.size() == 1);
+    host->answer();
+    f.ctx.update(0);
+    CHECK_FALSE(f.ed().signatureOpen());  // waiting for the client
+    // Nothing of the client's shows: its error answer is an empty one, and the host's hint shows.
+    f.server.sendFromServer(errorAnswer(f.ids("textDocument/signatureHelp")[0], -32801));
+    REQUIRE(barrier.pass());
+    CHECK(f.ed().signatureOpen());
+    CHECK(hintText(f.win).find("host(x)") != std::string::npos);
+}
+
+TEST_CASE("an error answer while the client's hint shows stays in flight until the client fails") {
+    Features f("\n\n", options(kHold));
+    Barrier barrier(f);
+    auto host = std::make_shared<SignatureService>();
+    f.ed().addService(host, -1);
+    f.caret({0, 0});
+    f.type("(");
+    REQUIRE(f.requested("textDocument/signatureHelp", 1));
+    host->answer();
+    f.respond(f.ids("textDocument/signatureHelp")[0], signatureAnswer(0));
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.ed().signatureOpen(); }));
+    CHECK(activeParameter(f.win) == "int a");  // the client's hint (higher priority)
+    f.type("1");  // both asked again; the host answers, the client answers an error
+    REQUIRE(f.requested("textDocument/signatureHelp", 2));
+    REQUIRE(host->replies.size() == 2);
+    host->answer();
+    f.server.sendFromServer(errorAnswer(f.ids("textDocument/signatureHelp")[1], -32801));
+    REQUIRE(barrier.pass());
+    CHECK(f.ed().signatureOpen());
+    CHECK(activeParameter(f.win) == "int a");  // the client's hint stays
+    // The client fails: its request still in flight is answered empty, so the round ends with
+    // the host's hint.
+    f.server.sendRawFromServer("Content-Length: abc\r\n\r\n{}");
+    REQUIRE(pumpUntil(f.ctx, [&] { return f.client->state() == LspState::Failed; }));
+    REQUIRE(pumpUntil(f.ctx, [&] { return hintText(f.win).find("host(x)") != std::string::npos; }));
 }

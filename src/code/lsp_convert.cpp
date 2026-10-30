@@ -68,7 +68,8 @@ std::atomic<std::uint64_t> g_markdownUnits{0};
 std::atomic<std::uint64_t> g_positionUnits{0};
 
 // Inline markdown of one line as plain text (see markdownToPlain), in time linear in the line:
-// backtick runs are found in one pass (a code span closes at the next run of the same length),
+// backtick runs are found in one pass (a code span closes at the next run of the same length; a
+// run whose first backtick is escaped opens with the rest of it, as in CommonMark),
 // and once a search for a link's "](" or ")" fails no later '[' on the line can make a link, so
 // no further search is made. `scanned` counts the bytes read.
 void inlinePlain(std::string_view s, std::string& out, std::uint64_t& scanned) {
@@ -96,6 +97,7 @@ void inlinePlain(std::string_view s, std::string& out, std::uint64_t& scanned) {
             later[runs[k].len] = k;
         }
     }
+    std::unordered_map<std::size_t, std::vector<std::size_t>> byLen;  // run indices by length (built on use)
     std::size_t r = 0;   // the first run not before i
     bool links = true;   // false once no later '[' can make a link
     std::size_t i = 0;
@@ -107,19 +109,30 @@ void inlinePlain(std::string_view s, std::string& out, std::uint64_t& scanned) {
             i += 2;
         } else if (c == '`') {
             while (r < runs.size() && runs[r].pos < i) ++r;
-            if (r == runs.size() || runs[r].pos != i) {
-                // The rest of a run whose first backtick was escaped: dropped.
-                while (i < s.size() && s[i] == '`') ++i;
+            std::size_t len = 0, next = npos;
+            if (r < runs.size() && runs[r].pos == i) {
+                len = runs[r].len;
+                next = runs[r].next;
+            } else {
+                // The rest of a run whose first backtick was escaped (CommonMark): a run of its
+                // own, closed by the next run of its length (rare: looked up by length).
+                const std::size_t k = r - 1;  // the run holding i
+                len = runs[k].pos + runs[k].len - i;
+                if (byLen.empty())
+                    for (std::size_t q = 0; q < runs.size(); ++q) byLen[runs[q].len].push_back(q);
+                const auto it = byLen.find(len);
+                if (it != byLen.end()) {
+                    const auto after = std::upper_bound(it->second.begin(), it->second.end(), k);
+                    if (after != it->second.end()) next = *after;
+                }
+            }
+            if (next == npos) {
+                i += len;  // an unmatched run: dropped
                 continue;
             }
-            const Run run = runs[r];
-            if (run.next == npos) {
-                i += run.len;  // an unmatched run: dropped
-                continue;
-            }
-            const std::size_t close = runs[run.next].pos;
-            out.append(s.substr(i + run.len, close - i - run.len));  // code: as it is
-            i = close + run.len;
+            const std::size_t close = runs[next].pos;
+            out.append(s.substr(i + len, close - i - len));  // code: as it is
+            i = close + len;
         } else if ((c == '*' || c == '_') && i + 1 < s.size() && s[i + 1] == c) {
             i += 2;
         } else if (c == '[') {
@@ -338,7 +351,7 @@ std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::v
             continue;
         }
         doc.lineText(line, text);
-        g_positionUnits.fetch_add(text.size() + (j - i), std::memory_order_relaxed);
+        std::uint64_t scanned = text.size() + (j - i);  // added once per line
         std::size_t byte = 0, units = 0;
         for (std::size_t k = i; k < j; ++k) {
             // UTF-16 units, walked on from the previous target (inside a surrogate pair: rounded
@@ -350,10 +363,11 @@ std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::v
                 if (units + w > target) break;
                 units += w;
                 byte += len;
-                g_positionUnits.fetch_add(len, std::memory_order_relaxed);
+                scanned += len;
             }
             out[items[k].slot] = doc.clamp({line, std::min(byte, text.size())});
         }
+        g_positionUnits.fetch_add(scanned, std::memory_order_relaxed);
         i = j;
     }
     return out;

@@ -140,8 +140,10 @@ public:
     // or fails, every open document's diagnostics are cleared.
     // Features: each request flushes its document's changes first; its answer is converted on the
     // UI thread and delivered through the Reply only while the client is Running and the reply is
-    // not stale. An error answer delivers an empty result to hover, definition and formatting,
-    // and nothing to completion and signature help (a list or hint already shown stays). A
+    // not stale. An error answer delivers an empty result (so a round shared with other services
+    // ends with theirs), except to completion and signature help while this client's earlier
+    // answer for the document shows (its list in the current session, its hint on that line):
+    // then nothing is delivered, so the list or hint stays, and the request stays in flight. A
     // request the client cannot send (as for a waiting document) is answered empty at once; one
     // in flight when the client fails, stops (from the update after shutdown()) or the request
     // times out is answered empty then, so a round shared with other services ends and uses
