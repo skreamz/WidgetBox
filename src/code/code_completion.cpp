@@ -231,6 +231,7 @@ void CodeEditor::Impl::completionEdited() {
         endCompletion();
         flushOrThrow();
     };
+    if (comp.choice) endCompletion();  // typing over a choice: completion as anywhere
     const TextSelection& p = te->selections()[te->primary()];
     if (!p.range().empty() || p.caret.column == 0) return end();
     const TextPosition caret = p.caret;
@@ -482,6 +483,11 @@ std::size_t CodeEditor::Impl::shownRowOf(std::uint64_t gen, std::size_t index) c
 void CodeEditor::Impl::filterCompletion(bool deletion, bool resetHighlight) {
     if (!comp.active || !te) return;
     const TextSelection& p = te->selections()[te->primary()];
+    if (comp.choice) {  // a snippet choice's list: until the selection or the text changes
+        if (p == comp.choiceSel && te->document().revision() == comp.choiceRevision) return;
+        endCompletion();
+        return flushOrThrow();
+    }
     const TextPosition caret = p.caret;
     const std::uint64_t revision = te->document().revision();
     if (p.range().empty() && comp.filtered && comp.filteredCaret == caret && comp.filteredRevision == revision &&
@@ -687,6 +693,8 @@ void CodeEditor::Impl::endCompletion() {
     comp.shown.clear();
     comp.entries.clear();
     if (shown && comp.model) comp.model->changed();  // before the answers they point into go
+    comp.choice = false;
+    comp.choiceItems.clear();
     for (const auto& e : services) {
         e->items.clear();
         e->answered = e->incomplete = false;
@@ -731,6 +739,7 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     const auto a = alive;
     const CompletionEntry entry = comp.entries[comp.shown[row].entry];
     const CompletionItem item = *entry.item;  // the session's end frees the answers
+    const bool choice = comp.choice;            // a snippet choice: its own undo step
     const TextPosition start = comp.start;
     const TextDocument& doc = te->document();
     const bool current = entry.revision == doc.revision();
@@ -749,8 +758,9 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     // A snippet item inserts its expansion (each line after the first indented as the caret's
     // line), and a session walks its stops; a new snippet ends the session running.
     std::vector<std::size_t> parents;
-    const Snippet expanded =
-        item.snippet ? detail::parseSnippet(insertTextOf(item), &parents) : Snippet{insertTextOf(item), {}};
+    std::vector<std::pair<std::size_t, std::vector<std::string>>> choices;
+    const Snippet expanded = item.snippet ? detail::parseSnippet(insertTextOf(item), &parents, &choices)
+                                          : Snippet{insertTextOf(item), {}};
     if (item.snippet) endSnippet();
     const std::string& text = expanded.text;
     // The primary's typed prefix.
@@ -762,10 +772,13 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     const TextRange word{{caret.line, caret.column - prefix.size()}, caret};
     const Snippet rest = text.starts_with(prefix) ? detail::dropSnippetPrefix(expanded, prefix.size()) : expanded;
     const bool multiline = item.snippet && text.find('\n') != std::string::npos;
-    // A caret's edit of `piece` at `r`: a multi-line snippet indented as r's line is.
+    // A caret's edit of `piece` at `r`: a multi-line snippet indented as r's line is, its later
+    // lines' leading tabs in the editor's indent unit.
+    const std::string unit = te->indentUsingSpaces() ? std::string(static_cast<std::size_t>(te->indentWidth()), ' ')
+                                                     : std::string("\t");
     const auto caretEdit = [&](TextRange r, const Snippet& piece, std::size_t i) {
         if (!multiline) return Edit{r, piece.text, i, piece.stops};
-        Snippet indented = detail::indentSnippet(piece, indentBefore(r.start));
+        Snippet indented = detail::indentSnippet(piece, indentBefore(r.start), unit);
         return Edit{r, std::move(indented.text), i, std::move(indented.stops)};
     };
     std::vector<Edit> edits;
@@ -860,6 +873,7 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
         replaces.push_back({e.r, std::move(e.text)});
     }
     std::vector<TextRange> got;
+    if (choice) te->document().breakUndoMerge();
     try {
         got = te->applyEdits(std::move(replaces), std::move(after), EditMerge::Typing);
     } catch (...) {
@@ -869,7 +883,7 @@ void CodeEditor::Impl::acceptCompletion(std::size_t row) {
     }
     // The session starts only on the text as inserted (host code in a change handler may have
     // edited or replaced the document meanwhile).
-    if (*a && te && item.snippet && got == expected && Impl::current()) startSnippet(std::move(stops), primary);
+    if (*a && te && item.snippet && got == expected && Impl::current()) startSnippet(std::move(stops), primary, std::move(choices));
     if (*a) flushOrThrow();
 }
 
@@ -888,6 +902,40 @@ std::string CodeEditor::Impl::indentBefore(TextPosition at) {
         col = to;
     }
     return ws;
+}
+
+// A snippet choice stop entered: its options, shown in order (no request, no filtering).
+void CodeEditor::Impl::openChoiceList(const std::vector<std::string>& options) {
+    if (options.empty() || te->readOnly()) return;
+    endCompletion();
+    const TextSelection& p = te->selections()[te->primary()];
+    const TextRange r = p.range();
+    if (r.start.line != r.end.line) return;  // the list replaces a stop on one line
+    comp.active = comp.invoked = comp.choice = true;
+    comp.start = r.start;
+    comp.choiceSel = p;
+    comp.choiceRevision = te->document().revision();
+    const std::size_t n = std::min(options.size(), kMaxCompletionItems);
+    comp.choiceItems.clear();
+    comp.choiceItems.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        CompletionItem item;
+        item.label = options[i];
+        item.insertText = options[i];
+        item.range = r;
+        comp.choiceItems.push_back(std::move(item));
+    }
+    const std::uint64_t gen = ++comp.gens;
+    for (std::size_t i = 0; i < n; ++i) {
+        comp.entries.push_back({&comp.choiceItems[i], comp.choiceRevision, gen, i});
+        comp.shown.push_back({0, static_cast<std::uint32_t>(i)});
+    }
+    comp.filtered = true;
+    comp.filteredCaret = p.caret;
+    comp.filteredRevision = comp.choiceRevision;
+    if (comp.model) comp.model->changed();
+    showCompletionList();
+    if (comp.active && comp.list) selectCompletionRow(0);
 }
 
 }  // namespace wb::code

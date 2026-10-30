@@ -112,7 +112,9 @@ struct CodeOptions {
 //   with the carets after the insertions, so it is one undo step with the typing it completes.
 //   An answer asked at an older revision keeps no range and no additional edits (P11).
 //   Completion reads at most a 256-byte window before the caret per keystroke
-//   (Stats::completionBytesRead), never the caret's whole line. The session ends (the list
+//   (Stats::completionBytesRead), never the caret's whole line; the one exception is a
+//   multi-line snippet's accept, which also reads each caret line's leading blanks (all of them,
+//   in 256-byte pieces). The session ends (the list
 //   closes and its pending replies go stale, their on-stale callbacks called) on Escape, a press
 //   outside, the caret leaving the word or a non-empty primary selection, a non-identifier
 //   character, Backspace past an empty typed prefix, undo and redo, the TextEdit's blur, the
@@ -122,20 +124,27 @@ struct CodeOptions {
 //   reply of a service that never answers goes stale (and its on-stale callback runs) at the
 //   session's next end.
 // - Snippets: an accepted item marked `snippet` inserts its parseSnippet expansion at every
-//   caret (each line after the first starting with the blanks that start the caret's line), in
-//   the accept's one undo step, and starts a session when it has a stop numbered above 0: every
-//   copy's lowest-numbered stop is selected (a mirror's every occurrence too, so typing edits them
-//   together), and the stops other than $0 are shown as Box decorations of class "snippet".
-//   Tab selects the next stop number at every copy, Shift+Tab the previous one (the first stays);
-//   Tab past the last selects the $0 stops (each copy's end when it has none) and ends the session.
-//   With the completion list open, Tab is the list's. The session keeps its own stop ranges
-//   through edits: typing at an edge of the active stop (or a placeholder it is nested in) grows
+//   caret (each line after the first starting with the blanks that start the caret's line, the
+//   snippet's own leading tabs on those lines turned into the indent unit: indentWidth() spaces
+//   after setIndentUsingSpaces, else a tab), in the accept's one undo step, and starts a session
+//   when it has a stop numbered above 0: every copy's lowest-numbered stop is selected (a
+//   mirror's every occurrence too, so typing edits them together; a mirror of a placeholder holds
+//   copies of its nested stops), and the stops other than $0 are shown as Box decorations of
+//   class "snippet". Tab selects the next stop number at every copy, Shift+Tab the previous one
+//   (the first stays); Tab past the last selects the $0 stops (each copy's end when it has none)
+//   and ends the session. With the completion list open, Tab is the list's. Entering a choice
+//   stop opens the completion list with its options (no request, no filtering); accepting one
+//   replaces the stop's text at every copy as an undo step of its own, and the session goes on;
+//   any selection or text change closes that list. The session keeps its own stop ranges
+//   through edits, mapped once per edit call (O(stops + changes), at most kMaxSnippetStops stops
+//   per snippet): typing at an edge of the active stop (or a placeholder it is nested in) grows
 //   it, the other stops move as decorations do, and a stop inside text an edit removed is dropped
-//   (Tab skips it). It ends on Escape (consumed), Tab past the last stop, a selection outside
-//   every stop (its edges included; also seen at the next Tab when code moved it), an edit
-//   touching no stop, undo and redo, read-only (at the next Tab), a document replacement, a new
-//   snippet accepted, and the editor's or the TextEdit's end. A snippet without stops above 0
-//   puts the carets at its $0 (or its end).
+//   (Tab skips it). Edits elsewhere (other views, host or service edits, an accept's additional
+//   edits) only move the stops. It ends on Escape (consumed), Tab past the last stop, a
+//   selection outside every stop (its edges included; also seen at the next Tab when code moved
+//   it), undo and redo, read-only (at the next Tab), a document replacement, a new snippet
+//   accepted, and the editor's or the TextEdit's end. A snippet without stops above 0 puts the
+//   carets at its $0 (or its end).
 // - Keys (its plug-in, while the TextEdit is focused): Primary+Space completion (left to the host
 //   when no service offers it), F8 and Shift+F8 nextDiagnostic.
 // - Host code: services, signal handlers and lexers may throw, re-enter or destroy the editor or
@@ -218,11 +227,13 @@ public:
     // Counted work: requests made, replies that went stale before they were answered (once each:
     // superseded, the service removed, the document replaced, the editor going; a call on a stale
     // reply never reaches the editor), completion items scored and dropped, format answers
-    // dropped, and the document bytes completion read (a bounded window before the caret per
-    // keystroke, never the caret's whole line).
+    // dropped, the document bytes completion read (a bounded window before the caret per
+    // keystroke, never the caret's whole line; a multi-line snippet's accept also reads each
+    // caret line's leading blanks), and the snippet stops a session visited (mapping, selection
+    // checks, Tab, the layer: O(stops + carets) per edit call or key).
     struct Stats {
         std::uint64_t requests = 0, staleReplies = 0, completionItemsScored = 0, completionItemsDropped = 0,
-                      formatDropped = 0, completionBytesRead = 0;
+                      formatDropped = 0, completionBytesRead = 0, snippetStopsVisited = 0;
     };
     const Stats& stats() const;
     void resetStats();

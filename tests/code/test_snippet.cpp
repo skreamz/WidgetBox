@@ -65,7 +65,6 @@ void accept(CodeFixture& f, CodeEditor& ed, HostService& svc, CompletionItem ite
     svc.completionReplies.back()(std::move(r));
     REQUIRE(ed.completionOpen());
     f.key(Key::Enter);
-    REQUIRE_FALSE(ed.completionOpen());
 }
 
 constexpr const char* kBody = "void g() {\n    \n    \n}\n";
@@ -102,6 +101,25 @@ TEST_CASE("nested placeholders and variables") {
     // A placeholder mirroring itself, and two mirroring each other: no recursion.
     CHECK(parseSnippet("${1:a$1}").text == "a");
     CHECK(parseSnippet("${1:a$2}${2:b$1}").text == "abba");
+    // A mirror of a placeholder with nested stops copies them too (Task 9 review).
+    const Snippet m = parseSnippet("${1:a${2:b}c} = $1;");
+    CHECK(m.text == "abc = abc;");
+    CHECK(m.stops == Stops{{1, 0, 3}, {2, 1, 2}, {1, 6, 9}, {2, 7, 8}});
+    // A transform degrades to a plain mirror.
+    const Snippet t = parseSnippet("${1:x} ${1/(.*)/${1:/upcase}/g}!");
+    CHECK(t.text == "x x!");
+    CHECK(t.stops == Stops{{1, 0, 1}, {1, 2, 3}});
+}
+
+TEST_CASE("a snippet keeps at most kMaxSnippetStops stops") {
+    static_assert(wb::code::kMaxSnippetStops == 1024);
+    std::string src = "${1:v}";
+    for (int i = 0; i < 2000; ++i) src += " $1";
+    const Snippet s = parseSnippet(src);
+    CHECK(s.stops.size() == wb::code::kMaxSnippetStops);
+    std::string text = "v";
+    for (int i = 0; i < 2000; ++i) text += " v";
+    CHECK(s.text == text);  // the stops past the cap are plain text
 }
 
 TEST_CASE("escapes and malformed input stay literal") {
@@ -157,7 +175,7 @@ TEST_CASE("hostile snippets expand in linear size") {
         for (int i = 0; i < 100000; ++i) src += "$1";
         const Snippet s = parseSnippet(src);
         CHECK(s.text.size() <= 2 * src.size() + wb::code::kMaxSnippetMirrorBytes);
-        CHECK(s.stops.size() == 100001);
+        CHECK(s.stops.size() == wb::code::kMaxSnippetStops);
     }
     SUBCASE("mirrors nested in mirrored placeholders") {
         // Each level doubles the previous one's text: bounded by the mirror budget.
@@ -421,13 +439,18 @@ TEST_CASE("an edit outside the stops or a document replacement ends the session"
     CodeEditor ed(f.te, cpp());
     ed.addService(svc);
     f.caret({1, 4});
-    SUBCASE("an edit by code elsewhere") {
+    SUBCASE("an edit by code elsewhere keeps it (Task 9 review)") {
         accept(f, ed, *svc, snippetItem("f", "f(${1:x}, ${2:y})$0"));
-        f.te.applyEdits({{{{0, 0}, {0, 0}}, "// c\n"}});
-        CHECK(snippetLayer(f.te).empty());
-        f.te.setSelection(sel(2, 6, 2, 7));
+        f.te.applyEdits({{{{0, 0}, {0, 0}}, "// c\n"}, {{{3, 0}, {3, 0}}, "// d\n"}});
+        CHECK(snippetLayer(f.te).size() == 2);
+        CHECK(f.te.selections() == Sels{sel(2, 6, 2, 7)});
         f.key(Key::Tab);
-        CHECK(f.te.document().lineText(2) == "    f(\t, y)");
+        CHECK(f.te.selections() == Sels{sel(2, 9, 2, 10)});
+        // An edit in another view of the document too.
+        f.te.document().replace({{0, 0}, {0, 0}}, "\n");
+        f.key(Key::Tab);
+        CHECK(f.te.selections() == Sels{caretAt(3, 11)});
+        CHECK(snippetLayer(f.te).empty());
     }
     SUBCASE("an edit by code at the active stop's end grows it") {
         accept(f, ed, *svc, snippetItem("f", "f(${1:x}, ${2:y})$0"));
@@ -624,4 +647,155 @@ TEST_CASE("a snippet accepted inside a session starts a new one") {
     CHECK(snippetLayer(f.te).empty());
     f.key(Key::Tab);  // the first session is over too
     CHECK(f.te.document().lineText(1) == "    f(g()\t, y)");
+}
+
+TEST_CASE("a session with 1024 mirrors stays linear per keystroke") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    std::string src = "${1:v}";
+    for (int i = 1; i < 1024; ++i) src += " $1";
+    REQUIRE(ed.triggerCompletion());
+    CompletionResult r;
+    r.items.push_back(snippetItem("v", src));
+    svc->completionReplies.back()(std::move(r));
+    REQUIRE(ed.completionOpen());
+    ed.resetStats();
+    f.key(Key::Enter);
+    REQUIRE(f.te.selections().size() == 1024);
+    // stops (1024 and the end) plus carets, a small constant times: never stops x carets.
+    const std::uint64_t bound = 8 * (1025 + 1024);
+    CHECK(ed.stats().snippetStopsVisited > 0);
+    CHECK(ed.stats().snippetStopsVisited <= bound);
+    ed.resetStats();
+    f.type("x");
+    CHECK(f.te.document().lineText(1).substr(0, 11) == "    x x x x");
+    CHECK(ed.stats().snippetStopsVisited > 0);
+    CHECK(ed.stats().snippetStopsVisited <= bound);
+    ed.resetStats();
+    f.key(Key::Backspace);
+    CHECK(ed.stats().snippetStopsVisited <= bound);
+    CHECK(snippetLayer(f.te).size() == 1024);
+}
+
+TEST_CASE("an auto-import completion inside a stop keeps the session") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    accept(f, ed, *svc, snippetItem("f", "f(${1:x}, ${2:y})$0"));
+    f.type("r");
+    CompletionResult r;
+    CompletionItem it;
+    it.label = "result";
+    it.additionalEdits = {{{{0, 0}, {0, 0}}, "#include <r>\n"}};
+    r.items.push_back(std::move(it));
+    svc->completionReplies.back()(std::move(r));
+    REQUIRE(ed.completionOpen());
+    f.key(Key::Enter);
+    CHECK(f.te.document().lineText(0) == "#include <r>");
+    CHECK(f.te.document().lineText(2) == "    f(result, y)");
+    f.key(Key::Tab);
+    CHECK(f.te.selections() == Sels{sel(2, 14, 2, 15)});
+    f.key(Key::Tab);
+    CHECK(f.te.selections() == Sels{caretAt(2, 16)});
+}
+
+TEST_CASE("a multi-line snippet's leading tabs become the editor's indent unit") {
+    CodeFixture f("void g() {\n    \n}\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    SUBCASE("spaces") {
+        f.te.setIndentUsingSpaces(true, 4);
+        f.caret({1, 4});
+        accept(f, ed, *svc, snippetItem("if", "if (${1:c}) {\n\t${2:x}\n\t\t$0\n}"));
+        CHECK(f.te.text() == "void g() {\n    if (c) {\n        x\n            \n    }\n}\n");
+        f.key(Key::Tab);
+        CHECK(f.te.selections() == Sels{sel(2, 8, 2, 9)});
+        f.key(Key::Tab);
+        CHECK(f.te.selections() == Sels{caretAt(3, 12)});
+    }
+    SUBCASE("two spaces") {
+        f.te.setIndentUsingSpaces(true, 2);
+        f.caret({1, 4});
+        accept(f, ed, *svc, snippetItem("if", "if (${1:c}) {\n\t$0\n}"));
+        CHECK(f.te.text() == "void g() {\n    if (c) {\n      \n    }\n}\n");
+    }
+    SUBCASE("tabs stay tabs") {
+        f.caret({1, 4});
+        accept(f, ed, *svc, snippetItem("if", "if (${1:c}) {\n\t$0\n}"));
+        CHECK(f.te.text() == "void g() {\n    if (c) {\n    \t\n    }\n}\n");
+    }
+}
+
+TEST_CASE("mirrors of a placeholder with nested stops follow the whole placeholder") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    accept(f, ed, *svc, snippetItem("a", "${1:a${2:b}c} = $1;"));
+    CHECK(f.te.selections() == Sels{sel(1, 4, 1, 7), sel(1, 10, 1, 13)});
+    f.key(Key::Tab);
+    CHECK(f.te.selections() == Sels{sel(1, 5, 1, 6), sel(1, 11, 1, 12)});
+    f.type("X");
+    CHECK(f.te.document().lineText(1) == "    aXc = aXc;");
+    f.key(Key::Tab, {.shift = true});
+    CHECK(f.te.selections() == Sels{sel(1, 4, 1, 7), sel(1, 10, 1, 13)});
+}
+
+TEST_CASE("a choice stop opens the completion list with its options") {
+    CodeFixture f(kBody);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 4});
+    SUBCASE("the first stop, accepted with Enter") {
+        accept(f, ed, *svc, snippetItem("f", "f(${1|a,bb,c|}) = $1;"));
+        CHECK(f.te.selections() == Sels{sel(1, 6, 1, 7), sel(1, 11, 1, 12)});
+        REQUIRE(ed.completionOpen());
+        CHECK(ed.completionLabels() == std::vector<std::string>{"a", "bb", "c"});
+        CHECK(svc->completions.size() == 1);  // the options are no request
+        f.key(Key::Down);
+        f.key(Key::Enter);
+        CHECK_FALSE(ed.completionOpen());
+        CHECK(f.te.document().lineText(1) == "    f(bb) = bb;");
+        CHECK(f.te.selections() == Sels{caretAt(1, 8), caretAt(1, 14)});
+        // One undo step.
+        f.key(Key::Z, {.ctrl = true});
+        CHECK(f.te.document().lineText(1) == "    f(a) = a;");
+    }
+    SUBCASE("reached with Tab, the session goes on after the accept") {
+        accept(f, ed, *svc, snippetItem("f", "f(${1:x}, ${2|p,q|})$0"));
+        CHECK_FALSE(ed.completionOpen());
+        f.key(Key::Tab);
+        CHECK(f.te.selections() == Sels{sel(1, 9, 1, 10)});
+        REQUIRE(ed.completionOpen());
+        CHECK(ed.completionLabels() == std::vector<std::string>{"p", "q"});
+        f.key(Key::Down);
+        f.key(Key::Tab);  // the list's
+        CHECK(f.te.document().lineText(1) == "    f(x, q)");
+        f.key(Key::Tab, {.shift = true});
+        CHECK(f.te.selections() == Sels{sel(1, 6, 1, 7)});
+        CHECK_FALSE(ed.completionOpen());
+        f.key(Key::Tab);
+        REQUIRE(ed.completionOpen());
+        f.key(Key::Escape);  // closes the list only
+        CHECK_FALSE(ed.completionOpen());
+        f.key(Key::Tab);
+        CHECK(f.te.selections() == Sels{caretAt(1, 11)});
+    }
+    SUBCASE("typing over the choice closes the list") {
+        accept(f, ed, *svc, snippetItem("f", "f(${1|a,b|})"));
+        REQUIRE(ed.completionOpen());
+        f.type("z");
+        CHECK(f.te.document().lineText(1) == "    f(z)");
+        CHECK(ed.completionLabels() != std::vector<std::string>{"a", "b"});
+        f.key(Key::Tab);
+        CHECK(f.te.selections() == Sels{caretAt(1, 8)});
+    }
 }

@@ -39,12 +39,15 @@ namespace detail {
 // a lower-case one), 0 otherwise. An empty `typed` scores 3. O(candidate length).
 int scoreCompletion(std::string_view candidate, std::string_view typed);
 
-// parseSnippet, also giving each stop's parent: the index (in the result's stops) of the
-// placeholder it is nested in, or npos.
-Snippet parseSnippet(std::string_view source, std::vector<std::size_t>* parents);
+// parseSnippet, also giving each stop's parent (the index, in the result's stops, of the
+// placeholder or mirror it is nested in, or npos) and the options of each number whose first
+// placeholder is a choice.
+Snippet parseSnippet(std::string_view source, std::vector<std::size_t>* parents,
+                     std::vector<std::pair<std::size_t, std::vector<std::string>>>* choices);
 
-// The snippet with `indent` after each '\n' of its text (its stops moved with their text).
-Snippet indentSnippet(const Snippet& s, std::string_view indent);
+// The snippet with `indent` after each '\n' of its text and each tab in the blanks starting a
+// later line replaced by `unit` (its stops moved with their text).
+Snippet indentSnippet(const Snippet& s, std::string_view indent, std::string_view unit);
 
 // The snippet without its first `n` bytes (a stop inside them starts, or ends, at 0).
 Snippet dropSnippetPrefix(const Snippet& s, std::size_t n);
@@ -140,12 +143,22 @@ struct CodeEditor::Impl {
         bool grows = false;  // the active stop or one it is nested in: an edit at its edge grows it
     };
     // The session after a snippet accept: every insertion's stops (in document order per
-    // insertion, insertions in order), the active number and the primary caret's insertion.
+    // insertion, insertions in order: `parent` indices point into it, so it is never reordered),
+    // the active number and the primary caret's insertion, and the choices' options by number.
+    // `byStart` lists the live stops sorted by start (stably, so ties keep the snippet's order),
+    // `rank` each stop's place in it, `maxEnd` the largest end up to each place (a selection is
+    // inside a stop when the last stop starting at or before it reaches its end), and `active`
+    // the live stops of the current number by start. `pending` holds the changes of the edit call
+    // being delivered, mapped together at its end (TextChange::remaining 0).
     struct SnippetSession {
         bool active = false;
         std::size_t current = 0;
         std::size_t primaryCopy = 0;
         std::vector<SnippetRange> stops;
+        std::vector<std::pair<std::size_t, std::vector<std::string>>> choices;
+        std::vector<std::uint32_t> byStart, rank, actives;
+        std::vector<TextPosition> maxEnd;
+        std::vector<std::pair<TextRange, TextRange>> pending;  // before, after
     };
 
     // The bytes completion reads before a caret (its word and the character typed).
@@ -200,6 +213,12 @@ struct CodeEditor::Impl {
         std::uint64_t highlightGen = 0;
         std::size_t highlightIndex = 0;
         std::uint64_t gens = 0;  // the last itemsGen handed out
+        // A snippet choice's list (opened on entering a choice stop): its items, and the primary
+        // selection and revision it is for (any change closes it).
+        bool choice = false;
+        std::vector<CompletionItem> choiceItems;
+        TextSelection choiceSel{};
+        std::uint64_t choiceRevision = 0;
         // Scratch: at most kWordWindow bytes before a caret (readBeforeCaret), from column textFrom.
         std::string text;
         std::size_t textFrom = 0;
@@ -393,14 +412,24 @@ struct CodeEditor::Impl {
     // Starts a session over `stops` (ended when it has no stop numbered above 0) and selects its
     // lowest non-zero stop at every insertion; else puts the carets at the $0 stops. Called in
     // the accept's input event, after its edit.
-    void startSnippet(std::vector<SnippetRange> stops, std::size_t primaryCopy);
+    void startSnippet(std::vector<SnippetRange> stops, std::size_t primaryCopy,
+                      std::vector<std::pair<std::size_t, std::vector<std::string>>> choices);
     // Ends the session and clears its layer. Runs no host code.
     void endSnippet();
     bool snippetKey(const KeyEvent& k);
     void snippetEdited();
     void snippetSelectionChanged();
-    // The session's stops through a document change (ends it when the change touches none).
-    void mapSnippet(const TextChange& c);
+    // A document change for the session: kept with the call's others while they share the
+    // document they were made in (each before the previous one), else the kept ones are mapped
+    // first.
+    void snippetChange(const TextChange& c);
+    // Maps the stops through the pending changes in one pass (O(stops log changes + changes)).
+    void mapSnippet();
+    // Rebuilds byStart, rank, maxEnd and actives (O(stops log stops)).
+    void indexSnippet();
+    // Opens the completion list with a choice stop's options at the primary selection
+    // (code_completion.cpp).
+    void openChoiceList(const std::vector<std::string>& options);
     // Pushes the stops (all but $0) as Box decorations of class "snippet".
     void pushSnippet();
     // Selects every live range of stop `number` (true when there was one) and makes it the

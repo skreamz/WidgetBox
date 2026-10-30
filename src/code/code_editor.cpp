@@ -234,17 +234,21 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     knownRevision = c.revision;
     mapDiagnostics(c);
     if (comp.active) mapCompletionStart(c);
-    if (snip.active) mapSnippet(c);
+    if (snip.active) snippetChange(c);
     changeLog.push_back({c.before, c.after});
     if (changeLog.size() > DiagnosticSink::kMaxRevisionLag) changeLog.pop_front();
     if (c.remaining != 0) return;
-    // The end of the edit call: the publishes made while it was in flight, then the markers from
-    // the records (TextEdit maps markers by its own, line-based rules), then the folds.
+    // The end of the edit call: the snippet stops, the publishes made while it was in flight,
+    // then the markers from the records (TextEdit maps markers by its own, line-based rules),
+    // then the folds.
+    if (snip.active) {
+        mapSnippet();
+        pushSnippet();
+    }
     const auto a = alive;
     applyPending();
     if (!*a || !te) return;
     pushMarkers();
-    if (snip.active) pushSnippet();
     if (opts.indentFolding) scheduleFolds();
 }
 
