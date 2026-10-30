@@ -740,3 +740,23 @@ TEST_CASE("the destructor returns while terminate blocks") {
         CHECK(handlerCalls == 0);
     }
 }
+
+TEST_CASE("abandon drops every callback and delivers only the end") {
+    FakeLspServer::Options o;
+    o.replyDelayMs = 60000;  // a hold: never answered unless cancelled
+    Harness h(o);
+    bool ran = false;
+    REQUIRE(h.conn->request("textDocument/hover", Json::object(), [&](RpcResult) { ran = true; }) != 0);
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 3}, {"message", "queued"}})));
+    REQUIRE(waitUntil([&] { return h.conn->stats().received >= 1; }));  // in the inbox, undelivered
+    h.conn->abandon();
+    h.conn->abandon();  // idempotent
+    CHECK(h.conn->request("textDocument/hover", Json::object(), [&](RpcResult) { ran = true; }) == 0);
+    REQUIRE(pumpUntil(h.ctx, [&] { return !h.exits.empty(); }));
+    for (int i = 0; i < 5; ++i) h.ctx.update(0);
+    CHECK_FALSE(ran);
+    CHECK(h.notes.empty());
+    CHECK(h.failures.empty());
+    CHECK(h.exits.size() == 1);
+    CHECK(h.terminated->load());
+}

@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <doctest/doctest.h>
 
@@ -22,6 +23,8 @@
 
 using wb::code::LspClient;
 using wb::code::LspState;
+using wb::code::test::ConfigHook;
+using wb::code::test::ManualClock;
 using wb::code::test::pumpUntil;
 using wb::code::test::waitUntil;
 
@@ -76,6 +79,7 @@ public:
         if (!gate_->isOpen()) return std::nullopt;
         return inner_->exitCode();
     }
+    void releaseThreadResources() override { inner_->releaseThreadResources(); }
 
 private:
     std::unique_ptr<wb::ChildProcess> inner_;
@@ -100,8 +104,7 @@ TEST_CASE("a client destroyed with a stuck child, then the App, tears down safel
     // The client's destructor gives up on the stuck child at once and detaches its I/O thread,
     // which then owns the transport. The App (and SDL) goes next; only then is the child let go,
     // so the real child's kill, reap and destruction run after SDL_Quit.
-    std::function<void(wb::code::detail::RpcConfig&)> previous = std::exchange(
-        wb::code::detail::lspClientConfigHook(), [](wb::code::detail::RpcConfig& c) { c.terminateWaitSeconds = 0.05; });
+    const ConfigHook hook([](wb::code::detail::RpcConfig& c) { c.terminateWaitSeconds = 0.05; });
     auto gate = std::make_shared<Gate>();
     {
         wb::AppOptions options;
@@ -121,5 +124,50 @@ TEST_CASE("a client destroyed with a stuck child, then the App, tears down safel
     }
     gate->release();
     CHECK(waitUntil([&] { return gate->destroyed.load(); }));
-    wb::code::detail::lspClientConfigHook() = std::move(previous);
+}
+
+// The I/O thread's SDL calls that can set an SDL error (a write to an exited child, the reap)
+// leave nothing behind: the thread frees SDL's per-thread state as it ends. These two run in
+// build-asan-sdl3 with LeakSanitizer on, and no suppression.
+TEST_CASE("a server ignoring shutdown over a real pipe stops cleanly") {
+    wb::AppOptions options;
+    options.headless = true;
+    wb::App app(options);
+    ManualClock clock;
+    wb::code::detail::RpcConfig cfg;
+    cfg.now = clock.fn();
+    wb::ProcessSpec spec;
+    spec.args = {WB_TEST_CHILD, "--hang"};  // reads its input, answers nothing, never exits
+    spec.captureStderr = true;
+    std::string error;
+    auto transport = wb::code::stdioTransport(*app.processLauncher(), spec, &error);
+    REQUIRE(transport);
+    std::vector<std::optional<int>> exits;
+    wb::code::detail::RpcHandlers handlers;
+    handlers.exited = [&](std::optional<int> code) { exits.push_back(code); };
+    {
+        wb::code::detail::RpcConnection conn(app.context(), std::move(transport), cfg, handlers);
+        conn.notify("initialized", wb::code::Json::object());
+        conn.stop(true);  // shutdown, never answered
+        REQUIRE(waitUntil([&] { return conn.stats().outboxBytes == 0; }));
+        clock.advance(2.5);  // exit and close the input
+        REQUIRE(waitUntil([&] { return conn.stats().sent >= 3 && conn.stats().outboxBytes == 0; }));
+        clock.advance(1.5);  // the kill
+        REQUIRE(pumpUntil(app.context(), [&] { return !exits.empty(); }));
+    }
+    REQUIRE(exits.size() == 1);
+    CHECK(exits[0].has_value());
+}
+
+TEST_CASE("a server crashing at start over a real pipe fails the client cleanly") {
+    wb::AppOptions options;
+    options.headless = true;
+    wb::App app(options);
+    wb::code::LspServerConfig cfg;
+    cfg.command = {WB_TEST_CHILD, "--stderr", "5", "--exit", "3"};  // gone before or after initialize
+    auto client = LspClient::start(app.context(), *app.processLauncher(), cfg);
+    REQUIRE(pumpUntil(app.context(), [&] { return client->state() == LspState::Failed; }));
+    CHECK(client->failure().find("exited with code 3") != std::string::npos);
+    CHECK(client->failure().find("eeeee") != std::string::npos);
+    client.reset();
 }

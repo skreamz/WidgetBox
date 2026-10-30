@@ -8,12 +8,15 @@
 //   --stderr N      write N bytes to stderr (and echo stdin to stdout when --echo is also given)
 //   --env NAME      print the value of NAME, or "<unset>"
 //   --has-file NAME print "yes" or "no" for a file relative to the working directory
+//   --hang          read and discard stdin until end of file, then wait forever (until killed)
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <thread>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -22,6 +25,7 @@
 
 inline int runChildMode(int argc, char** argv) {
   bool echo = false;
+  bool hang = false;
   bool any = false;
   bool haveExit = false;
   int exitCode = 0;
@@ -33,6 +37,8 @@ inline int runChildMode(int argc, char** argv) {
     const bool more = i + 1 < argc;
     if (std::strcmp(a, "--echo") == 0) {
       echo = any = true;
+    } else if (std::strcmp(a, "--hang") == 0) {
+      hang = any = true;
     } else if (std::strcmp(a, "--exit") == 0 && more) {
       haveExit = any = true;
       exitCode = std::atoi(argv[++i]);
@@ -88,6 +94,11 @@ inline int runChildMode(int argc, char** argv) {
       std::fwrite(line.data(), 1, line.size(), stdout);
       std::fflush(stdout);
     }
+  }
+  if (hang) {
+    while (std::getc(stdin) != EOF) {
+    }
+    for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
   }
   return haveExit ? exitCode : 0;
 }

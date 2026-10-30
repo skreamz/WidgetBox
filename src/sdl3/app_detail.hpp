@@ -26,6 +26,9 @@ namespace wb::sdl3::detail {
 // call into SDL in progress, so a child that outlives SDL (its transport finishing on a
 // detached thread) never touches what SDL_Quit released (process.cpp).
 void quitWithChildProcesses(const std::function<void()>& quit);
+// Runs init (SDL_Init and the hints before it) under the same lock, so no released child's
+// SDL_DestroyProcess runs while SDL creates its global state again.
+void initWithChildProcesses(const std::function<void()>& init);
 
 }  // namespace wb::sdl3::detail
 

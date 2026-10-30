@@ -35,6 +35,7 @@ using wb::code::LspServerConfig;
 using wb::code::LspState;
 using wb::code::test::FakeLspServer;
 using wb::code::test::FakeServerLink;
+using wb::code::test::ConfigHook;
 using wb::code::test::FakeTransport;
 using wb::code::test::ManualClock;
 using wb::code::test::pumpUntil;
@@ -57,16 +58,6 @@ Json obj(std::initializer_list<std::pair<std::string, Json>> members) {
 Json note(std::string method, Json params) {
     return obj({{"jsonrpc", "2.0"}, {"method", std::move(method)}, {"params", std::move(params)}});
 }
-
-// Adjusts the RpcConfig of the clients started while it lives (on this thread).
-struct ConfigHook {
-    std::function<void(wb::code::detail::RpcConfig&)> previous;
-    explicit ConfigHook(std::function<void(wb::code::detail::RpcConfig&)> f)
-        : previous(std::exchange(wb::code::detail::lspClientConfigHook(), std::move(f))) {}
-    ~ConfigHook() { wb::code::detail::lspClientConfigHook() = std::move(previous); }
-    ConfigHook(const ConfigHook&) = delete;
-    ConfigHook& operator=(const ConfigHook&) = delete;
-};
 
 LspServerConfig fakeConfig() {
     LspServerConfig c;
@@ -190,7 +181,7 @@ TEST_CASE("initialize negotiates capabilities and the position encoding") {
     REQUIRE(h.running());
     CHECK(h.client->positionEncoding() == "utf-8");
     CHECK(h.client->serverCapabilities()["hoverProvider"].asBool());
-    CHECK(h.states == std::vector<LspState>{LspState::Running});
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Running});
 
     const auto sent = h.messages();
     REQUIRE(sent.size() >= 1);
@@ -207,7 +198,7 @@ TEST_CASE("initialize negotiates capabilities and the position encoding") {
     CHECK(params["workspaceFolders"].isNull());
     const Json& caps = params["capabilities"];
     CHECK(caps["general"]["positionEncodings"] == Json(Json::Array{Json("utf-8"), Json("utf-16")}));
-    CHECK(caps["textDocument"]["synchronization"]["dynamicRegistration"].type() == Json::Type::Bool);
+    CHECK(caps["textDocument"]["synchronization"]["dynamicRegistration"] == Json(false));
     CHECK(caps["textDocument"]["completion"]["completionItem"]["snippetSupport"].asBool());
     CHECK(caps["textDocument"]["completion"]["contextSupport"].asBool());
     CHECK(caps["textDocument"]["hover"]["contentFormat"] == Json(Json::Array{Json("plaintext"), Json("markdown")}));
@@ -252,7 +243,7 @@ TEST_CASE("features are empty until Running") {
     CHECK(h.client->completionTriggers(doc).empty());
     CHECK(h.client->signatureTriggers(doc).empty());
     CHECK(h.client->serverCapabilities().isNull());
-    CHECK(h.states.empty());
+    CHECK(h.states == std::vector<LspState>{LspState::Starting});
 
     // A normal server: still nothing before the update that delivers the answer.
     ClientHarness n(FakeLspServer::Options{});
@@ -269,8 +260,8 @@ TEST_CASE("a server exiting during initialize fails with its exit code and stder
     CHECK(h.client->failure().find("boom") != std::string::npos);
     CHECK(h.client->errorOutput().find("boom") != std::string::npos);
     CHECK(h.client->features() == 0);
-    REQUIRE(pumpUntil(h.ctx, [&] { return !h.states.empty(); }));
-    CHECK(h.states == std::vector<LspState>{LspState::Failed});
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 2; }));
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Failed});
 }
 
 TEST_CASE("initialize timing out fails and kills the server") {
@@ -286,8 +277,8 @@ TEST_CASE("initialize timing out fails and kills the server") {
     REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Failed; }));
     CHECK(h.client->failure().find("initialize timed out") != std::string::npos);
     REQUIRE(waitUntil([&] { return h.terminated->load(); }));
-    REQUIRE(pumpUntil(h.ctx, [&] { return !h.states.empty(); }));
-    CHECK(h.states == std::vector<LspState>{LspState::Failed});
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 2; }));
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Failed});
 }
 
 TEST_CASE("shutdown goes Stopping then Stopped") {
@@ -315,7 +306,7 @@ TEST_CASE("shutdown goes Stopping then Stopped") {
     CHECK(h.server.withServer([](const FakeLspServer& s) { return s.exitCode(); }) == 0);
 }
 
-TEST_CASE("shutdown ignored is followed by exit and a kill") {
+TEST_CASE("the client: shutdown ignored is followed by exit and a kill") {
     ManualClock clock;
     ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
     ClientHarness h(mode("ignore-shutdown"));
@@ -332,8 +323,9 @@ TEST_CASE("shutdown ignored is followed by exit and a kill") {
     REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Stopped; }));
     CHECK(h.terminated->load());
     CHECK(h.client->failure().empty());
-    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 3; }));
-    CHECK(h.states == std::vector<LspState>{LspState::Running, LspState::Stopping, LspState::Stopped});
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 4; }));
+    CHECK(h.states ==
+          std::vector<LspState>{LspState::Starting, LspState::Running, LspState::Stopping, LspState::Stopped});
 }
 
 TEST_CASE("the launcher gets the root as working directory and stderr captured") {
@@ -417,10 +409,10 @@ TEST_CASE("destroying the client from its own stateChanged handler is safe") {
         if (s == LspState::Failed) client.reset();  // the last strong reference
     });
     REQUIRE(pumpUntil(ctx, [&] { return weak.expired(); }));
-    CHECK(calls == 1);
+    CHECK(calls == 2);  // Starting, then Failed
     CHECK(terminated->load());
     for (int i = 0; i < 5; ++i) ctx.update(0);
-    CHECK(calls == 1);
+    CHECK(calls == 2);
 }
 
 TEST_CASE("a client destroyed before its Context leaves nothing posted behind") {
@@ -538,4 +530,47 @@ TEST_CASE("stdioTransport adapts a ChildProcess") {
     auto none = wb::code::stdioTransport(launcher, spec, &error);
     CHECK_FALSE(none);
     CHECK(error == "no such file");
+}
+
+TEST_CASE("after a failure the client detects itself nothing more reaches the host") {
+    // initialize answered with an error, and the server goes on talking: the host sees
+    // stateChanged(Failed) and then nothing from this server.
+    ClientHarness h(mode("hang"));
+    REQUIRE(waitUntil([&] { return h.received("initialize"); }));
+    h.server.sendFromServer(obj({{"jsonrpc", "2.0"},
+                                 {"id", 1},
+                                 {"error", obj({{"code", -32603}, {"message", "no workspace"}})}}));
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 3}, {"message", "after failure"}})));
+    h.server.sendFromServer(note("window/showMessage", obj({{"type", 1}, {"message", "after failure too"}})));
+    // All three are read before any update, so they reach the inbox together.
+    REQUIRE(waitUntil([&] { return h.client->stats().received >= 3; }));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Failed; }));
+    CHECK(h.client->failure().find("initialize failed: no workspace") != std::string::npos);
+    REQUIRE(waitUntil([&] { return h.terminated->load(); }));
+    for (int i = 0; i < 10; ++i) h.ctx.update(0);
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Failed});
+    CHECK(h.logs.empty());
+    CHECK(h.shown.empty());
+}
+
+TEST_CASE("shutdown while initializing waits for the initialize answer") {
+    ManualClock clock;
+    ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
+    ClientHarness h(mode("hang"));  // answers nothing by itself
+    REQUIRE(waitUntil([&] { return h.received("initialize"); }));
+    h.client->shutdown();
+    CHECK(h.client->state() == LspState::Stopping);
+    for (int i = 0; i < 10; ++i) h.ctx.update(0);
+    CHECK(h.methods() == std::vector<std::string>{"initialize"});  // no shutdown yet
+    // The answer comes: shutdown follows it, and initialized is never sent.
+    h.server.sendFromServer(obj({{"jsonrpc", "2.0"}, {"id", 1}, {"result", obj({{"capabilities", Json::object()}})}}));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.received("shutdown"); }));
+    CHECK_FALSE(h.received("initialized"));
+    CHECK(h.client->features() == 0);
+    clock.advance(2.5);  // the hanging server never answers shutdown: exit, then the kill
+    REQUIRE(waitUntil([&] { return h.received("exit"); }));
+    clock.advance(1.5);
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.client->state() == LspState::Stopped; }));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 3; }));
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Stopping, LspState::Stopped});
 }

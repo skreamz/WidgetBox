@@ -60,6 +60,12 @@ public:
     // The exit code once the child has exited, else nullopt. Reaps the child. The value for a
     // child terminated by the system is backend-defined (a negative number on POSIX).
     virtual std::optional<int> exitCode() = 0;
+    // Ends this child's use of the calling thread, for a thread the caller created (never the
+    // main thread, nor one it does not own) that is about to finish: the child is killed (force)
+    // if still running, reaped and released now, and per-thread state the backend keeps for
+    // that thread is freed. Afterwards the object only needs destroying (its other calls report
+    // the stream Closed or Error). The default releases nothing.
+    virtual void releaseThreadResources() {}
 };
 
 // Starts child processes. Desktop backends launch; mobile ones report supported() == false.

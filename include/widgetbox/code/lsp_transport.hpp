@@ -39,6 +39,10 @@ public:
     virtual void terminate() = 0;
     // The server's exit code once it has exited, else nullopt.
     virtual std::optional<int> exitCode() = 0;
+    // Called once on the I/O thread as it finishes, after terminate() and right before the
+    // transport is destroyed there: frees what the backend keeps for that thread (see
+    // ChildProcess::releaseThreadResources). The default does nothing.
+    virtual void releaseThreadResources() {}
 };
 
 // The stdio transport: a thin adapter over the ChildProcess `launcher` starts for `spec` (the

@@ -629,7 +629,12 @@ public:
 //     thread). wb::App closes the pipes of every child still alive right before it calls
 //     SDL_Quit; afterwards that child's reads report Closed and its writes Error, while kill(),
 //     exitCode() and the destructor still work and touch nothing SDL_Quit released. A host that
-//     calls SDL_Quit itself must destroy its children first.
+//     calls SDL_Quit itself must destroy its children first. App also starts SDL (SDL_Init)
+//     under the same lock, so a released child destroyed meanwhile never races it.
+//   - After closeInput() no SDL call is made for the input. releaseThreadResources() finishes
+//     the child (kill, reap, destroy) and then frees the SDL per-thread state (its error
+//     buffer) of the calling thread, unless that is the main thread: SDL never frees it for
+//     a thread it did not create. The LSP client's I/O thread calls it as it ends.
 // On Android and iOS supported() is false and start() returns null with a message. start() may
 // be called from any thread (calls are serialized by a launcher-wide mutex, since SDL creates
 // pipes before marking them close-on-exec; a process spawned by host code at the same moment

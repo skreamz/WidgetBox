@@ -104,13 +104,16 @@ public:
     // "utf-8" or "utf-16" (the default until the server chooses).
     std::string_view positionEncoding() const;
     // Asks the server to shut down and exit: the state becomes Stopping at once and Stopped when
-    // the server has exited (it is killed after a grace period). stateChanged(Stopping) is
-    // emitted from the next update, never from inside this call. Nothing once Stopping, Stopped
-    // or Failed.
+    // the server has exited (it is killed after a grace period). While initialize is pending,
+    // shutdown is sent only after its answer (its timeout fails the client instead).
+    // stateChanged(Stopping) is emitted from the next update, never from inside this call.
+    // Nothing once Stopping, Stopped or Failed.
     void shutdown();
     LspStats stats() const;
 
-    // Emitted for every state change (from a posted job).
+    // Emitted for every state, in order, from a posted job: Starting first (from the update after
+    // start), then each change. A launch failure emits only Failed. Once Failed, nothing else
+    // reaches the host from the server: no message, log or reply.
     Signal<LspState> stateChanged;
     // window/showMessage (and showMessageRequest): LSP's MessageType (1 error .. 4 log) and text.
     Signal<int, std::string_view> messageShown;

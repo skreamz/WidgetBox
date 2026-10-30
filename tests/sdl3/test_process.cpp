@@ -252,6 +252,10 @@ TEST_CASE("a child outliving the App stays safe to use and destroy") {
     child->closeInput();
     child->kill(true);
     CHECK(waitExit(*child).has_value());
+    // This thread is the test's own: it ends its use of SDL (reaping after SDL_Quit sets SDL
+    // errors here, which only this frees).
+    child->releaseThreadResources();
+    CHECK(child->read(buf).status == IoStatus::Closed);
     child.reset();
   });
   other.join();

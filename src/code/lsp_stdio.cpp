@@ -38,6 +38,8 @@ public:
         }
     }
 
+    void releaseThreadResources() override { child_->releaseThreadResources(); }
+
     std::optional<int> exitCode() override {
         if (!code_) code_ = child_->exitCode();
         return code_;

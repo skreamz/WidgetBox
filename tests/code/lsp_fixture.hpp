@@ -9,6 +9,9 @@
 #include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
+
+#include "lsp_rpc.hpp"
 
 #include "widgetbox/context.hpp"
 
@@ -36,6 +39,17 @@ inline bool waitUntil(const std::function<bool()>& done, double seconds = 10) {
     }
     return true;
 }
+
+// Adjusts the RpcConfig of the LspClients started on this thread while it lives (the test-only
+// lspClientConfigHook), and restores the previous hook however the scope ends.
+struct ConfigHook {
+    std::function<void(wb::code::detail::RpcConfig&)> previous;
+    explicit ConfigHook(std::function<void(wb::code::detail::RpcConfig&)> f)
+        : previous(std::exchange(wb::code::detail::lspClientConfigHook(), std::move(f))) {}
+    ~ConfigHook() { wb::code::detail::lspClientConfigHook() = std::move(previous); }
+    ConfigHook(const ConfigHook&) = delete;
+    ConfigHook& operator=(const ConfigHook&) = delete;
+};
 
 // A clock for RpcConfig::now that moves only when the test says so. Shared, so it may outlive
 // the connection on its I/O thread.

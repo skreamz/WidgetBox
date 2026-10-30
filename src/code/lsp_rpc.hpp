@@ -156,6 +156,10 @@ public:
     // then terminate after exitGraceSeconds more. Not graceful: exit if it fits now, close input,
     // terminate. Either way `exited` follows. Idempotent; a hard stop overrides a graceful one.
     void stop(bool graceful);
+    // The UI gave up on the server (it failed by the client's own rules): drops every pending
+    // callback now, delivers no more notifications, server requests or responses, and stops the
+    // server as stop(false) does. The exited (or failed) handler still runs. Idempotent.
+    void abandon();
     // True once the connection failed (also before the failed handler ran).
     bool failed() const;
     // The tail of the server's stderr (at most kStderrKeepBytes).
@@ -177,8 +181,9 @@ private:
 std::uint64_t drainJobsRun();
 // Test hook (process-wide, relaxed): I/O threads started by connections.
 std::uint64_t ioThreadsStarted();
-// Test hook (this thread): adjusts the RpcConfig of every LspClient started on this thread
-// afterwards (an injected clock, a shorter destructor wait). Empty: none.
+// Test-only hook (this thread; the library never sets it): adjusts the RpcConfig of every
+// LspClient started on this thread afterwards (an injected clock, a shorter destructor wait).
+// Empty: none.
 std::function<void(RpcConfig&)>& lspClientConfigHook();
 
 }  // namespace wb::code::detail

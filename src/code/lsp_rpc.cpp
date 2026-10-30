@@ -229,9 +229,10 @@ struct RpcConnection::State {
     bool closed = false;    // the connection was destroyed: a running drain stops
     bool finished = false;  // Failed or Exited was delivered
     bool stopping = false;
+    bool abandoned = false;  // abandon(): only Failed and Exited are still delivered
 
     bool acceptsOutput() const {
-        return !finished && !stopping && !core->failedFlag.load() && !core->ioDone.load();
+        return !finished && !stopping && !abandoned && !core->failedFlag.load() && !core->ioDone.load();
     }
 
     static void postDrain(Context& c, const std::weak_ptr<State>& w) {
@@ -286,6 +287,7 @@ struct RpcConnection::State {
     // UI thread.
     void handle(InMsg m) {
         if (finished) return;
+        if (abandoned && m.kind != InKind::Failed && m.kind != InKind::Exited) return;
         switch (m.kind) {
         case InKind::Notification:
             if (handlers.notification) handlers.notification(m.method, m.value);
@@ -581,13 +583,16 @@ private:
         stoppedNow_ = true;
         const bool between = writeOffset_ == 0;
         dropWrites();
-        if (!inputDead_ && between) {
+        // Nothing is written or closed once the input is closed (a backend may report each such
+        // call as an error).
+        if (!inputDead_ && !inputClosed_ && between) {
             Json exit = envelope();
             exit.set("method", "exit");
             const std::string bytes = frameOf(exit);
             (void)t_.write(std::as_bytes(std::span(bytes.data(), bytes.size())));
         }
-        t_.closeInput();
+        if (!inputClosed_) t_.closeInput();
+        inputClosed_ = true;
         inputDead_ = true;
     }
 
@@ -885,6 +890,8 @@ private:
             if ((writeQ_.empty() || inputDead_) && !inputClosed_) {
                 t_.closeInput();
                 inputClosed_ = true;
+                inputDead_ = true;  // later frames (our answers, cancels) are dropped, not written
+                dropWrites();
             }
             if (now >= phaseDeadline_) {
                 stopNow();
@@ -963,6 +970,12 @@ RpcConnection::RpcConnection(Context& ctx, std::unique_ptr<LspTransport> t, RpcC
         io->ioDone.store(true);
         try {
             transport->terminate();
+        } catch (...) {
+        }
+        try {
+            // This thread is the library's own: the transport may free the backend's per-thread
+            // state now (its last use of it), before it is destroyed here.
+            transport->releaseThreadResources();
         } catch (...) {
         }
         transport.reset();
@@ -1068,6 +1081,22 @@ void RpcConnection::stop(bool graceful) {
         s.core->push(OutFrame{frameOf(msg), OutKind::Shutdown, id, "shutdown"});
         return;
     }
+    s.stopping = true;
+    Core& core = *s.core;
+    {
+        std::lock_guard lock(core.outMx);
+        core.hardStop = true;
+        core.wake = true;
+    }
+    core.cv.notify_one();
+}
+
+void RpcConnection::abandon() {
+    State& s = *state_;
+    if (s.abandoned) return;
+    s.abandoned = true;
+    const auto dropping = std::exchange(s.callbacks, {});  // destroyed here, on the UI thread
+    if (s.finished || s.core->failedFlag.load() || s.core->ioDone.load()) return;
     s.stopping = true;
     Core& core = *s.core;
     {

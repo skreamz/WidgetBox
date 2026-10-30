@@ -211,12 +211,19 @@ struct LspClient::Ops {
         }
         m.failure = std::move(reason);
         m.features = 0;
+        // Nothing more reaches the host from this server: pending replies are dropped now, and
+        // queued notifications and answers are not delivered. The server is stopped.
+        if (m.conn) m.conn->abandon();
         setState(c, m, LspState::Failed, fromHandler);
-        if (m.conn) m.conn->stop(false);  // a no-op when the connection already ended
     }
 
     static void initialized(LspClient& c, Impl& m, RpcResult r) {
-        if (m.state != LspState::Starting) return;  // shutdown() came first
+        if (m.state == LspState::Stopping) {
+            // shutdown() came while initialize was pending: only now may shutdown be sent.
+            m.conn->stop(r.ok);  // a failed initialize: no shutdown, just exit and the kill
+            return;
+        }
+        if (m.state != LspState::Starting) return;
         if (!r.ok) {
             std::string reason = "initialize failed";
             const std::string_view message = r.value["message"].asString();
@@ -253,6 +260,7 @@ struct LspClient::Ops {
     }
 
     static void notification(LspClient& c, std::string_view method, const Json& params) {
+        if (isFinal(c.impl_->state)) return;
         if (method == "window/showMessage") {
             c.messageShown.emit(static_cast<int>(params["type"].asInt(4)), params["message"].asString());
         } else if (method == "window/logMessage") {
@@ -344,6 +352,8 @@ std::shared_ptr<LspClient> LspClient::start(Context& ctx, std::unique_ptr<LspTra
     h.exited = [w](std::optional<int> code) {
         if (const auto self = w.lock()) Ops::exited(*self, *self->impl_, code);
     };
+    // stateChanged(Starting) comes first, from the next update (never from inside start).
+    Ops::setState(*c, m, LspState::Starting, false);
     m.conn = std::make_unique<RpcConnection>(ctx, std::move(transport), std::move(rc), std::move(h));
     m.conn->request("initialize", Ops::initializeParams(m.config), [w](RpcResult r) {
         if (const auto self = w.lock()) Ops::initialized(*self, *self->impl_, std::move(r));
@@ -366,8 +376,11 @@ void LspClient::shutdown() {
     Context::DispatchGuard guard(m.ctx);
     if (m.state != LspState::Starting && m.state != LspState::Running) return;
     m.features = 0;
+    const bool initializing = m.state == LspState::Starting;
     Ops::setState(*this, m, LspState::Stopping, false);
-    if (m.conn) m.conn->stop(true);
+    // Nothing but initialize may go to the server before its answer: while it is pending,
+    // shutdown waits for it (or for its timeout, which fails the client).
+    if (m.conn && !initializing) m.conn->stop(true);
 }
 
 LspStats LspClient::stats() const {
