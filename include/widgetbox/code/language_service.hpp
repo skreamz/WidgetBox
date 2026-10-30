@@ -159,9 +159,11 @@ public:
     // It is never called for a reply that was answered. On a reply that is stale already (and not
     // answered: a default Reply too) it is called at once; on an answered one it is dropped. A
     // later call replaces an earlier callback. The editor calls it from its own calls and
-    // handlers (after its state is consistent), so it may re-enter the editor; an exception from
-    // it propagates from that call, except while the editor or its TextEdit is being destroyed,
-    // where it is dropped.
+    // handlers (after its state is consistent), or, when a document change made the reply stale,
+    // from a job posted to the Context after the edit call (never inside TextDocument::changed),
+    // so it may re-enter the editor and edit; an exception from it propagates from that call (or
+    // Context::update), except while the editor or its TextEdit is being destroyed, where it is
+    // dropped.
     void onStale(std::function<void()> fn) const {
         if (!fn) return;
         if (slot_ && slot_->done) return;

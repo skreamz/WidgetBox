@@ -104,7 +104,7 @@ void CodeEditor::Impl::publish(const std::shared_ptr<Sink>& sinkRef, std::vector
     applyPublish(s, std::move(in), revision);
 }
 
-void CodeEditor::Impl::applyPublish(Service& s, std::vector<Diagnostic> in, std::uint64_t revision) {
+void CodeEditor::Impl::applyPublish(Service& s, std::vector<Diagnostic> in, std::uint64_t revision, bool emitNow) {
     const std::uint64_t lag = knownRevision - revision;
     if (lag > changeLog.size()) return;  // before the log (or the document's opening): dropped
     for (std::size_t i = changeLog.size() - static_cast<std::size_t>(lag); i < changeLog.size(); ++i)
@@ -126,7 +126,8 @@ void CodeEditor::Impl::applyPublish(Service& s, std::vector<Diagnostic> in, std:
     for (std::size_t i = 0; i < in.size(); ++i) diags.push_back({std::move(in[i]), &s, s.priority, s.order, i});
     sortDiagnostics();
     pushDiagnostics();
-    emitDiagnosticsChanged();
+    if (emitNow) emitDiagnosticsChanged();
+    else diagOwed = true;  // inside the document's change signal: emitted after the edit call
 }
 
 void CodeEditor::Impl::applyPending() {
@@ -136,7 +137,7 @@ void CodeEditor::Impl::applyPending() {
         if (!e->open || !e->pending || e->pending->revision > knownRevision) continue;
         PendingPublish p = std::move(*e->pending);
         e->pending.reset();
-        applyPublish(*e, std::move(p.diagnostics), p.revision);
+        applyPublish(*e, std::move(p.diagnostics), p.revision, false);
         if (!*a || !te) return;
     }
 }

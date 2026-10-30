@@ -40,8 +40,8 @@ bool CodeEditor::Impl::Plugin::keyDown(TextEdit&, const KeyEvent& k) {
     return d->self.nextDiagnostic(!k.mods.shift);
 }
 
-// Primary+click on an identifier asks for its definition while a service offers definitions
-// (read now: P10); otherwise the press is the TextEdit's.
+// Primary+click on an identifier under the pointer asks for its definition while a service
+// offers definitions (read now: P10); otherwise the press is the TextEdit's.
 bool CodeEditor::Impl::Plugin::pointerDown(TextEdit&, const PointerEvent& e, TextPosition at) {
     if (!ed || !ed->te) return false;
     if (e.button != 0 || !(e.mods.ctrl || e.mods.super) || e.mods.alt || e.mods.shift) return false;
@@ -49,7 +49,7 @@ bool CodeEditor::Impl::Plugin::pointerDown(TextEdit&, const PointerEvent& e, Tex
     Guard g(d->te);
     const auto a = d->alive;
     d->sync();
-    if (!*a || !d->te || !d->identifierAt(at)) return false;
+    if (!*a || !d->te || !d->identifierUnder(at, e.pos)) return false;
     if (!d->anyService(FeatureDefinition) || !*a || !d->te) return false;
     d->askDefinition(at);
     return true;
@@ -283,7 +283,10 @@ void CodeEditor::Impl::onChanged(const TextChange& c) {
     if (!*a || !te) return;
     pushMarkers();
     if (opts.indentFolding) scheduleFolds();
-    flushOrThrow();  // the definition and format replies the change made stale
+    // The on-stale callbacks of the replies the change made stale and an owed diagnosticsChanged
+    // run after the edit call returns: host code here could not edit, and a throw would hide the
+    // change from the later changed handlers.
+    if (!staleQueue.empty() || diagOwed) postFlush();
 }
 
 // setText. TextEdit's own reset handler, which drops the decorations and markers and changes
@@ -386,6 +389,20 @@ void CodeEditor::Impl::closeAll(std::exception_ptr& error) {
         closeService(*e, error);
         if (!*a) return;
     }
+}
+
+void CodeEditor::Impl::postFlush() {
+    Context* c = te ? te->context() : nullptr;
+    if (!c || flushPosted) return;
+    flushPosted = true;
+    c->post([this, a = alive] {
+        if (!*a) return;  // the editor went
+        flushPosted = false;
+        if (!te) return;
+        Guard g(te);
+        if (std::exchange(diagOwed, false) && !emitDiagnosticsChanged()) return;
+        flushOrThrow();
+    });
 }
 
 void CodeEditor::Impl::flushOrThrow() {

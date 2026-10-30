@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,6 +14,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -91,22 +93,16 @@ std::vector<std::string> texts(const std::vector<wb::Label*>& ls) {
     return out;
 }
 
-// The signature hint's Row of three Labels.
+// The signature hint's three label parts: the active parameter's Label and its siblings.
 std::vector<wb::Label*> signatureRow(wb::Window& w) {
     wb::Popup* p = popupTagged(w, "code-signature");
     REQUIRE(p);
-    std::vector<wb::Label*> out;
-    std::vector<const wb::Widget*> stack{p};
-    while (!stack.empty()) {
-        const wb::Widget* x = stack.back();
-        stack.pop_back();
-        if (dynamic_cast<const wb::Row*>(x)) {
-            for (const auto& c : x->children())
-                if (auto* l = dynamic_cast<wb::Label*>(c.get())) out.push_back(l);
-            return out;
-        }
-        for (const auto& c : x->children()) stack.push_back(c.get());
-    }
+    std::vector<wb::Label*> all, out;
+    collectLabels(*p, all);
+    for (wb::Label* l : all)
+        if (l->tag() == "active-parameter")
+            for (const auto& c : l->parent()->children())
+                if (auto* x = dynamic_cast<wb::Label*>(c.get())) out.push_back(x);
     return out;
 }
 
@@ -276,11 +272,13 @@ TEST_CASE("the card stays open while the pointer is over it and closes after kHo
         f.ctx.update(CodeEditor::kHoverCloseSeconds / 2 + 0.05);
         CHECK_FALSE(ed.hoverOpen());
     }
-    SUBCASE("the pointer leaves elsewhere") {
+    SUBCASE("the pointer moves on over the text") {
+        // No pointer positions come from the TextEdit: the card waits for a rest that could keep
+        // it, then closes.
         f.move({590, 390});
-        f.ctx.update(CodeEditor::kHoverCloseSeconds / 2);
+        f.ctx.update(wb::TextEdit::kHoverSeconds);
         CHECK(ed.hoverOpen());
-        f.ctx.update(CodeEditor::kHoverCloseSeconds / 2 + 0.05);
+        f.ctx.update(CodeEditor::kHoverCloseSeconds + 0.05);
         CHECK_FALSE(ed.hoverOpen());
         CHECK_FALSE(card->isOpen());
     }
@@ -556,7 +554,11 @@ TEST_CASE("a stale definition reply after a caret move does nothing") {
         CHECK(cancelled == 1);
     }
     SUBCASE("a caret moved by code") { f.te.setSelection(caretAt(150, 12)); }
-    SUBCASE("an edit") { f.te.applyEdits({{{{150, 0}, {150, 0}}, " "}}); CHECK(cancelled == 1); }
+    SUBCASE("an edit") {
+        f.te.applyEdits({{{{150, 0}, {150, 0}}, " "}});
+        f.ctx.update(0);  // the on-stale callback runs after the edit call (posted)
+        CHECK(cancelled == 1);
+    }
     const std::vector<TextSelection> before = f.te.selections();
     svc->definitionReplies[0](std::vector<Location>{{kUri, kDef}});
     CHECK(f.te.selections() == before);
@@ -858,4 +860,344 @@ TEST_CASE("synchronous answers open the cards in the same event") {
     f.key(Key::F, {.shift = true, .alt = true});
     CHECK(f.te.document().lineText(0) == "// x");
     CHECK(ed.stats().formatDropped == 0);
+}
+
+// ---- fix round 1 (the Task 10 review) -------------------------------------------------------------
+
+TEST_CASE("an onStale fired by an edit may edit the document") {
+    CodeFixture f("int a=1;\nint b;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 0});
+    REQUIRE(ed.formatDocument());
+    REQUIRE(ed.goToDefinition());
+    int ran = 0;
+    svc->formatReplies[0].onStale([&] {
+        ++ran;
+        f.te.applyEdits({{{{0, 0}, {0, 0}}, "// "}});
+    });
+    svc->definitionReplies[0].onStale([&] {
+        ++ran;
+        f.te.document().replace({{0, 0}, {0, 0}}, "/");
+    });
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"x"});
+    CHECK_NOTHROW(f.ctx.update(0));
+    CHECK(ran == 2);
+    CHECK(f.te.document().lineText(0) == "/// int a=1;");
+    CHECK(f.te.document().lineText(1) == "xint b;");
+}
+
+TEST_CASE("an onStale exception does not hide the change from later listeners") {
+    CodeFixture f("int a=1;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    int seen = 0;
+    wb::ScopedConnection later = f.te.document().changed.connect([&seen](const wb::TextChange&) { ++seen; });
+    f.caret({0, 0});
+    REQUIRE(ed.formatDocument());
+    svc->formatReplies[0].onStale([] { throw std::runtime_error("cancel failed"); });
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"x"});
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(seen == 1);
+    CHECK(f.te.document().lineText(0) == "xint a=1;");
+    // The editor goes on.
+    f.ctx.update(0);
+    CHECK(ed.formatDocument());
+}
+
+TEST_CASE("diagnosticsChanged for a publish seen during an edit runs after the edit call") {
+    CodeFixture f("int a;\nint b;\n");
+    CodeEditor* edp = nullptr;
+    auto svc = std::make_shared<HostService>();
+    wb::ScopedConnection conn = f.te.document().changed.connect([&](const wb::TextChange&) {
+        if (edp && f.te.document().lineText(0) == "xint a;")
+            svc->publish({Diagnostic{{{1, 4}, {1, 5}}, Severity::Warning, "lint", {}, {}}});
+    });
+    CodeEditor ed(f.te, cpp());
+    edp = &ed;
+    ed.addService(svc);
+    int changed = 0;
+    ed.onDiagnosticsChanged([&] {
+        ++changed;
+        f.te.document().replace({{1, 0}, {1, 0}}, "/");  // edits: only outside the change signal
+    });
+    f.te.document().replace({{0, 0}, {0, 0}}, "x");
+    CHECK(changed == 0);  // posted
+    REQUIRE(ed.diagnostics().size() == 1);
+    CHECK_NOTHROW(f.ctx.update(0));
+    CHECK(changed == 1);
+    CHECK(f.te.document().lineText(1) == "/int b;");
+}
+
+TEST_CASE("moving within the hovered word keeps the card") {
+    CodeFixture f("int value = 1;\nint other = value;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 0});
+    rest(f, {0, 4});
+    REQUIRE(svc->hovers.size() == 1);
+    SUBCASE("with the answer's range") {
+        HoverInfo h = hoverText("int value");
+        h.range = TextRange{{0, 4}, {0, 9}};
+        svc->hoverReplies[0](h);
+    }
+    SUBCASE("without one: the word") { svc->hoverReplies[0](hoverText("int value")); }
+    REQUIRE(ed.hoverOpen());
+    f.move(f.at({0, 7}));
+    f.ctx.update(CodeEditor::kHoverCloseSeconds + 0.05);
+    CHECK(ed.hoverOpen());
+    f.ctx.update(wb::TextEdit::kHoverSeconds - CodeEditor::kHoverCloseSeconds);  // the rest comes
+    CHECK(ed.hoverOpen());
+    CHECK(svc->hovers.size() == 1);  // a rest inside the range asks nothing
+    f.ctx.update(1);
+    CHECK(ed.hoverOpen());
+    // A rest outside it is a new hover (right of the card, which lies over line 1).
+    f.move(f.at({1, 15}));
+    f.ctx.update(wb::TextEdit::kHoverSeconds + 0.1);
+    CHECK(svc->hovers.size() == 2);
+    // A hover that ended over the text with no rest after it closes.
+    svc->hoverReplies[1](hoverText("int other"));
+    REQUIRE(ed.hoverOpen());
+    f.move({590, 300});
+    f.ctx.update(wb::TextEdit::kHoverSeconds + CodeEditor::kHoverCloseSeconds + 0.1);
+    CHECK_FALSE(ed.hoverOpen());
+}
+
+TEST_CASE("the hover card closes at once on scroll") {
+    std::string text;
+    for (int i = 0; i < 200; ++i) text += "int v" + std::to_string(i) + " = 1;\n";
+    CodeFixture f(text);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({0, 0});
+    rest(f, {3, 4});
+    svc->hoverReplies[0](hoverText("int v3"));
+    REQUIRE(ed.hoverOpen());
+    f.te.setScrollOffset({0, 20});
+    f.ctx.update(0);
+    CHECK_FALSE(ed.hoverOpen());
+}
+
+TEST_CASE("long hover content scrolls within a capped card") {
+    CodeFixture f(kHoverText);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({0, 0});
+    rest(f, {1, 4});
+    std::string many;
+    for (int i = 0; i < 400; ++i) many += "line " + std::to_string(i) + "\n";
+    svc->hoverReplies[0](hoverText(many));
+    f.ctx.update(0);
+    wb::Popup* card = popupTagged(f.win, "code-hover");
+    REQUIRE(card);
+    REQUIRE(card->isOpen());
+    CHECK(card->bounds().h <= CodeEditor::kCardMaxHeight);
+    wb::ScrollArea* area = nullptr;
+    for (const auto& c : card->children())
+        if (auto* s = dynamic_cast<wb::ScrollArea*>(c.get())) area = s;
+    REQUIRE(area);
+    CHECK(area->contentSize().h > area->viewportSize().h);
+    area->setScrollOffset({0, 1e6f});
+    f.ctx.update(0);
+    CHECK(area->scrollOffset().y > 0);
+    CHECK(ed.hoverOpen());
+}
+
+TEST_CASE("a long signature keeps every part at its full width") {
+    CodeFixture f(kCallText);
+    auto svc = signatureService();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({2, 4});
+    REQUIRE(ed.triggerSignatureHelp());
+    SignatureHelpInfo h;
+    SignatureInfo s;
+    s.label = "f(";
+    std::vector<std::pair<std::size_t, std::size_t>> params;
+    while (s.label.size() < 110) {
+        const std::size_t b = s.label.size();
+        s.label += "int parameter" + std::to_string(params.size());
+        params.emplace_back(b, s.label.size());
+        s.label += ", ";
+    }
+    s.label += "int last)";
+    REQUIRE(s.label.size() >= 120);
+    for (const auto& [b, e] : params) s.parameters.push_back(ParameterInfo{b, e, {}});
+    h.signatures.push_back(s);
+    h.activeParameter = 3;
+    svc->signatureReplies[0](h);
+    f.ctx.update(0);
+    wb::Popup* hint = popupTagged(f.win, "code-signature");
+    REQUIRE(hint);
+    REQUIRE(hint->isOpen());
+    CHECK(hint->bounds().x >= 0);
+    CHECK(hint->bounds().x + hint->bounds().w <= 600.5f);
+    std::vector<wb::Label*> labels;
+    collectLabels(*hint, labels);
+    std::string joined;
+    for (wb::Label* l : labels) {
+        if (!l->visible()) continue;
+        if (l->tag() != "code-signature-doc") joined += l->text();
+        const wb::Rect b = l->bounds();
+        const wb::Size need = l->measure({b.w, 1e6f});
+        CAPTURE(l->text());
+        CHECK(b.h + 0.01f >= need.h);  // every line of it is shown
+        if (l->tag() == "active-parameter") CHECK(b.w + 0.01f >= l->measure({1e6f, 1e6f}).w);
+    }
+    CHECK(joined == s.label);
+}
+
+TEST_CASE("signature help asks again when the caret crosses a comma or leaves the call") {
+    CodeFixture f(kCallText);
+    auto svc = signatureService();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({2, 4});
+    f.type("f");
+    f.type("(");
+    f.type("1");
+    f.type(",");
+    f.type("2");
+    svc->signatureReplies.back()(twoInts(1));
+    REQUIRE(ed.signatureOpen());
+    const std::size_t asked = svc->signatures.size();
+    f.key(Key::Left);  // over '2': no request
+    CHECK(svc->signatures.size() == asked);
+    f.key(Key::Left);  // over ','
+    REQUIRE(svc->signatures.size() == asked + 1);
+    svc->signatureReplies.back()(twoInts(0));
+    CHECK(signatureRow(f.win)[1]->text() == "int a");
+    f.key(Key::Home);  // out of the call
+    REQUIRE(svc->signatures.size() == asked + 2);
+    svc->signatureReplies.back()(std::nullopt);
+    CHECK_FALSE(ed.signatureOpen());
+}
+
+TEST_CASE("signature help survives Enter inside a multi-line call") {
+    CodeFixture f(kCallText);
+    auto svc = signatureService();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({2, 4});
+    f.type("f");
+    f.type("(");
+    f.type("1");
+    f.type(",");
+    svc->signatureReplies.back()(twoInts(1));
+    REQUIRE(ed.signatureOpen());
+    const std::size_t asked = svc->signatures.size();
+    f.key(Key::Enter);
+    CHECK(f.te.caret().line == 3);
+    REQUIRE(svc->signatures.size() == asked + 1);
+    svc->signatureReplies.back()(twoInts(1));
+    CHECK(ed.signatureOpen());
+    f.type("2");
+    CHECK(svc->signatures.size() == asked + 2);
+}
+
+TEST_CASE("a format reply is applied as minimal edits") {
+    std::string text;
+    for (int i = 0; i < 20; ++i) text += "int v" + std::to_string(i) + "=1;\n";
+    CodeFixture f(text);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({15, 3});
+    int changes = 0;
+    wb::ScopedConnection conn = f.te.document().changed.connect([&changes](const wb::TextChange&) { ++changes; });
+    SUBCASE("one whole-document replacement") {
+        REQUIRE(ed.formatDocument());
+        std::string formatted = text;
+        formatted.replace(formatted.find("int v2=1;"), 9, "int v2 = 1;");
+        svc->formatReplies[0](std::vector<wb::TextReplace>{{{{0, 0}, f.te.document().endPosition()}, formatted}});
+        CHECK(f.te.text() == formatted);
+        CHECK(f.te.caret() == TextPosition{15, 3});  // the caret keeps its place
+        CHECK(changes == 1);
+        f.key(Key::Z, {.ctrl = true});
+        CHECK(f.te.text() == text);
+    }
+    SUBCASE("more than 1000 edits become one replacement") {
+        REQUIRE(ed.formatDocument());
+        f.ctx.update(1);  // the highlighter idles out
+        ed.highlighter()->resetStats();
+        std::vector<wb::TextReplace> edits;
+        for (std::size_t i = 0; i < 1500; ++i) edits.push_back({{{2, 0}, {2, 0}}, i == 0 ? "/" : ""});
+        edits.push_back({{{3, 0}, {3, 0}}, "/"});
+        svc->formatReplies[0](edits);
+        CHECK(f.te.document().lineText(2) == "/int v2=1;");
+        CHECK(f.te.document().lineText(3) == "/int v3=1;");
+        CHECK(changes == 1);
+        CHECK(f.te.caret() == TextPosition{15, 3});
+        CAPTURE(ed.highlighter()->stats().linesLexed);
+        CHECK(ed.highlighter()->stats().linesLexed <= 2 + 1);
+        f.key(Key::Z, {.ctrl = true});
+        CHECK(f.te.text() == text);
+    }
+    SUBCASE("an edit that changes nothing is dropped") {
+        REQUIRE(ed.formatDocument());
+        svc->formatReplies[0](std::vector<wb::TextReplace>{{{{0, 0}, f.te.document().endPosition()}, text}});
+        CHECK(changes == 0);
+        CHECK(f.te.text() == text);
+    }
+}
+
+TEST_CASE("Primary+click past a line's end asks for no definition") {
+    CodeFixture f("int target\nint other;\n");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({1, 0});
+    const wb::Rect end = *f.te.rectAt({0, 10});
+    f.click({end.x + 100, end.y + end.h / 2}, {.ctrl = true});
+    CHECK(svc->definitions.empty());
+    CHECK(f.te.caret() == TextPosition{0, 10});
+    f.click(f.at({0, 6}), {.ctrl = true});
+    CHECK(svc->definitions.size() == 1);
+}
+
+TEST_CASE("every definition location reaches the host, this document's first") {
+    CodeFixture f(definitionText());
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    std::vector<Location> found;
+    ed.onDefinitionsFound([&found](const std::vector<Location>& ls) { found = ls; });
+    f.caret({150, 11});
+    f.key(Key::F12);
+    const Location a{"file:///b.hpp", {{1, 0}, {1, 1}}}, here{kUri, kDef}, c{"file:///c.hpp", {{2, 0}, {2, 1}}};
+    svc->definitionReplies[0](std::vector<Location>{a, here, c});
+    REQUIRE(found.size() == 3);
+    CHECK(found[0].uri == kUri);
+    CHECK(found[1].uri == a.uri);
+    CHECK(found[2].uri == c.uri);
+    CHECK(f.te.selections() == std::vector<TextSelection>{{kDef.start, kDef.end}});
+}
+
+namespace {
+
+// Drops '(' without editing (a host plug-in under the editor's).
+struct DropParen final : wb::TextEditPlugin {
+    bool textInput(wb::TextEdit&, std::string_view t) override { return t == "("; }
+};
+
+}  // namespace
+
+TEST_CASE("typed text is forgotten when its event ends") {
+    CodeFixture f(kCallText);
+    auto svc = signatureService();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.te.addPlugin(std::make_shared<DropParen>(), 60);  // under the editor's, over pairing
+    f.caret({2, 4});
+    f.type("(");  // dropped: nothing edited
+    CHECK(f.te.document().lineText(2) == "    ");
+    // A later edit made as input by code is not typing.
+    f.te.runAsInputEvent([&] { f.te.insertText("f"); });
+    CHECK(f.te.document().lineText(2) == "    f");
+    CHECK(svc->signatures.empty());
 }

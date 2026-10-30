@@ -149,10 +149,20 @@ struct CodeEditor::Impl::CompletionModel final : ListModel {
 
 // ---- hooks ----------------------------------------------------------------------------------------
 
-bool CodeEditor::Impl::Plugin::textInput(TextEdit&, std::string_view text) {
+bool CodeEditor::Impl::Plugin::textInput(TextEdit& edit, std::string_view text) {
     if (!ed || !ed->te) return false;
-    ed->comp.typed = true;
-    ed->sig.typed = text.empty() ? 0 : text.back();  // a signature trigger, ')'
+    Impl* d = ed;
+    d->comp.typed = true;
+    d->sig.typed = text.empty() ? 0 : text.back();  // a signature trigger, ')'
+    // Forgotten when the event ends (a later plug-in may consume the text without editing; an
+    // edit made as input afterwards is not typing). Posted jobs run after the events are routed.
+    const std::uint64_t serial = ++d->typedSerial;
+    if (Context* c = edit.context())
+        c->post([d, a = d->alive, serial] {
+            if (!*a || d->typedSerial != serial) return;
+            d->comp.typed = false;
+            d->sig.typed = 0;
+        });
     return false;
 }
 

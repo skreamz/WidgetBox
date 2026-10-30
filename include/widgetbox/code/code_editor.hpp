@@ -61,8 +61,10 @@ struct CodeOptions {
 // - Requests: each request to a service makes that service's previous reply of the same kind
 //   stale; a service removed, the document replaced or the editor or its TextEdit gone make
 //   every pending reply stale; its Reply::onStale callback is then called once (before the new
-//   request, for a superseded one). A service's features() and trigger strings are read at each
-//   decision, never cached.
+//   request, for a superseded one). The callbacks of replies a document change made stale run
+//   after the edit call returns (a job posted to the Context), never inside
+//   TextDocument::changed, so they may edit and a throw hides the change from no other listener.
+//   A service's features() and trigger strings are read at each decision, never cached.
 // - Diagnostics: each service's sink replaces that service's diagnostics; the union, clamped to
 //   the document as TextEdit::setDecorations normalises ranges, is shown as Squiggle decorations
 //   of class "error", "warning", "info" or "hint" with the tooltip "message (source code)" (or
@@ -75,9 +77,10 @@ struct CodeOptions {
 //   older revision is mapped forward through the last DiagnosticSink::kMaxRevisionLag changes
 //   (older, or from before the document was opened: dropped); a publish made while an edit is
 //   still being delivered (for any revision) is applied at the end of that edit call, mapped to
-//   the document as it is then. diagnosticsChanged is emitted after each publish that
-//   changed the union (so also from addService, setUri, setLexer and removeService when a
-//   service publishes or is removed: these are commands, not setters).
+//   the document as it is then, and its diagnosticsChanged is emitted after the edit call returns
+//   (posted). diagnosticsChanged is emitted after each publish that changed the union (so also
+//   from addService, setUri, setLexer and removeService when a service publishes or is removed:
+//   these are commands, not setters).
 // - Completion (its plug-in at priority 100, above pairing and auto-indent; never in read-only):
 //   typing an identifier character outside a session (or in another word) asks every service
 //   offering completion (TriggerKind::Invoked); typing a character in a service's
@@ -149,42 +152,52 @@ struct CodeOptions {
 //   carets at its $0 (or its end).
 // - Hover: when the pointer rests on the text (TextEdit::hoverRested), every service offering
 //   hover is asked at that position, and the hover card (a Popup tagged "code-hover" in the
-//   window overlay, not dismissible, at most kCardMaxWidth wide) shows at once the messages of the
-//   diagnostics there ("code-hover-diagnostic" Labels, as their tooltips), then each answer's
-//   text as it comes, in service priority order (a code-only answer, with a language, in a
-//   "code-hover-code" Label; the others plain; all wrapped). It opens below the hovered word, or
-//   above it when the primary caret is on a later line (and as Popup flips when there is no
-//   room), so it never covers the hovered line; an empty card does not open. When the hover ends
-//   (TextEdit::hoverEnded: the pointer moves on, a key, typing, a press, a scroll, an edit) the
-//   pending answers go stale and the card closes kHoverCloseSeconds later unless the pointer is
-//   over it (then kHoverCloseSeconds after it leaves). It closes at once on Escape, blur, a
-//   document replacement, and the editor's end. No hover is asked while the completion list is
+//   window overlay, not dismissible, at most kCardMaxWidth by kCardMaxHeight, taller content
+//   scrolling inside it) shows at once the messages of the diagnostics there
+//   ("code-hover-diagnostic" Labels, as their tooltips), then each answer's text as it comes, in
+//   service priority order (a code-only answer, with a language, in a "code-hover-code" Label;
+//   the others plain; all wrapped). It opens below the hovered word, or above it when the
+//   primary caret is on a later line (and as Popup flips when there is no room), so it never
+//   covers the hovered line; an empty card does not open. Its range is the first answer's
+//   HoverInfo::range, else the identifier hovered. When the hover ends (TextEdit::hoverEnded)
+//   with the card shown and the pointer still over the text, the round goes on: a new rest
+//   inside the range keeps the card and asks nothing, a rest elsewhere is a new hover, and with
+//   no rest the card closes kHoverSeconds + kHoverCloseSeconds after the hover ended (TextEdit
+//   reports no pointer positions in between). Otherwise the pending answers go stale and the
+//   card closes kHoverCloseSeconds later unless the pointer is over it (then kHoverCloseSeconds
+//   after it leaves). It closes at once on a key (Escape included), typing, a scroll, blur, a
+//   document replacement and the editor's end. No hover is asked while the completion list is
 //   open. nextDiagnostic shows the messages at the diagnostic it moved to in the same card, which
 //   closes at the next key, edit or selection change.
 // - Signature help: typing a character of a service's signatureTriggers (default "(,"; outside
 //   strings and comments) asks those services, and Primary+Shift+Space (and triggerSignatureHelp)
 //   asks every service offering it; that starts a session on the caret's line. The hint (a Popup
-//   tagged "code-signature": a Row of three Labels, the label before the active parameter, the
-//   active parameter tagged "active-parameter", the rest; then the signature's and the
-//   parameter's documentation in "code-signature-doc" Labels, hidden when empty) opens above the
-//   primary caret (Placement::Above). It shows the highest-priority non-empty answer (a lower one
-//   only when every higher one answered empty). While the session runs, every edit asks every
-//   service again (the newer request makes the older replies stale); ')' typed hides the hint at
-//   once until an answer shows it again. The session ends (its replies stale, the hint closed) on
-//   an answer where every service answered empty, Escape, the caret leaving the line, blur, a
-//   document replacement and the editor's end.
-// - Go-to-definition: F12, Primary+click on an identifier (consumed only while a service offers
-//   definitions; otherwise the click is TextEdit's) and a "Go to Definition" item added to the
-//   TextEdit's context menu (contextMenuOpening, while a service offers definitions) ask every
-//   service offering it. The highest-priority non-empty answer is used: the first location in
-//   this document's uri is selected (start to end) and revealed, as input; else the first
-//   location is emitted through definitionRequested (the host opens it). The replies go stale
-//   when the selections or the document change before they come.
+//   tagged "code-signature": the label before the active parameter, the active parameter tagged
+//   "active-parameter" and the rest, as running text that wraps; then the signature's and the
+//   parameter's documentation in "code-signature-doc" Labels, hidden when empty) sizes to its
+//   text up to the window's width and opens above the primary caret (Placement::Above). It
+//   shows the highest-priority non-empty answer (a lower one only when every higher one answered
+//   empty). While the session runs, every edit asks every service again (the newer request makes
+//   the older replies stale; an edit that moves the caret to another line, Enter in a multi-line
+//   call, moves the session there), and so does a caret move on the line across ',', '(' or ')';
+//   ')' typed hides the hint at once until an answer shows it again. The session ends (its
+//   replies stale, the hint closed) on an answer where every service answered empty, Escape, a
+//   caret move to another line, blur, a document replacement and the editor's end.
+// - Go-to-definition: F12, Primary+click with an identifier under the pointer (consumed only
+//   while a service offers definitions; otherwise the click is TextEdit's) and a "Go to
+//   Definition" item added to the TextEdit's context menu (contextMenuOpening, while a service
+//   offers definitions) ask every service offering it. The highest-priority non-empty answer is
+//   used: every location is emitted through definitionsFound (this document's first); then the
+//   first location in this document's uri is selected (start to end) and revealed, as input,
+//   or, with none, the first location is emitted through definitionRequested (the host opens
+//   it). The replies go stale when the selections or the document change before they come.
 // - Formatting: Shift+Alt+F (and formatDocument) asks the highest-priority service offering it.
-//   Its edits apply, as input, in one applyEdits (EditMerge::Never: one undo step) with the
-//   selections mapped through them, when the document is still at the request's revision; the
-//   reply goes stale at the document's next change (counted in Stats::formatDropped), and a reply
-//   with overlapping edits is dropped whole (counted too).
+//   Its edits, cut down to the lines they change (more than 1000 edits first joined into one
+//   replacement of the range they span), apply as input in one applyEdits (EditMerge::Never: one
+//   undo step) with the selections mapped through them, so a caret on a line the formatter left
+//   alone keeps its place, when the document is still at the request's revision; the reply goes
+//   stale at the document's next change (counted in Stats::formatDropped), and a reply with
+//   overlapping edits is dropped whole (counted too).
 // - Escape order: the completion list (a dismissible popup takes Escape first), then the hover
 //   card, then the signature hint, then the snippet session, then the TextEdit's own Escape; each
 //   press closes one.
@@ -210,8 +223,9 @@ public:
     static constexpr double kFoldRefreshSeconds = 0.3;
     // Seconds after the hover ends before the hover card closes.
     static constexpr double kHoverCloseSeconds = 0.3;
-    // The widest a hover card or signature hint grows (layout units; longer text wraps).
-    static constexpr float kCardMaxWidth = 480;
+    // The widest and tallest a hover card grows (layout units; longer text wraps, taller content
+    // scrolls inside it).
+    static constexpr float kCardMaxWidth = 480, kCardMaxHeight = 320;
 
     explicit CodeEditor(TextEdit& edit, CodeOptions options = {});
     ~CodeEditor();
@@ -268,10 +282,17 @@ public:
 
     // A definition in another document (the host opens it).
     Signal<const Location&> definitionRequested;
+    // Every location of a go-to-definition answer, this document's first (then as answered),
+    // before the editor jumps or emits definitionRequested (a host may show them all).
+    Signal<const std::vector<Location>&> definitionsFound;
     // After a publish (or a service's removal) changed diagnostics().
     Signal<> diagnosticsChanged;
     CodeEditor& onDefinitionRequested(std::function<void(const Location&)> fn) {
         definitionRequested.connect(std::move(fn));
+        return *this;
+    }
+    CodeEditor& onDefinitionsFound(std::function<void(const std::vector<Location>&)> fn) {
+        definitionsFound.connect(std::move(fn));
         return *this;
     }
     CodeEditor& onDiagnosticsChanged(std::function<void()> fn) {
@@ -282,10 +303,11 @@ public:
     // Counted work: requests made, replies that went stale before they were answered (once each:
     // superseded, the service removed, the document replaced, the editor going; a call on a stale
     // reply never reaches the editor), completion items scored and dropped, format answers
-    // dropped (gone stale by a change to the document, or with overlapping edits), the document bytes completion read (a bounded window before the caret per
-    // keystroke, never the caret's whole line; a multi-line snippet's accept also reads each
-    // caret line's leading blanks), and the snippet stops a session visited (mapping, selection
-    // checks, Tab, the layer: O(stops + carets) per edit call or key).
+    // dropped (stale after a document change, or with overlapping edits), the document bytes
+    // completion read (a bounded window before the caret per keystroke, never the caret's whole
+    // line; a multi-line snippet's accept also reads each caret line's leading blanks), and the
+    // snippet stops a session visited (mapping, selection checks, Tab, the layer: O(stops +
+    // carets) per edit call or key).
     struct Stats {
         std::uint64_t requests = 0, staleReplies = 0, completionItemsScored = 0, completionItemsDropped = 0,
                       formatDropped = 0, completionBytesRead = 0, snippetStopsVisited = 0;

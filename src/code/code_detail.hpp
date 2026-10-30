@@ -24,6 +24,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
@@ -260,7 +261,8 @@ struct CodeEditor::Impl {
     // The hover card: what it shows (Hover: the diagnostics at `at` and the answers of the round
     // `serial`; Diagnostic: nextDiagnostic's messages, until the selection `diagSel` or the
     // revision `diagRevision` changes), the popup (created lazily in the window overlay,
-    // forgotten when destroyed), whether the hover is still resting, the close timer, and
+    // forgotten when destroyed; its Labels in a ScrollArea), whether the hover is still resting,
+    // the identifier at `at` (the card's range when no answer gives one), the close timer, and
     // `wantOpen` when openPopupAt was refused (the row not laid out yet: retried on viewChanged).
     enum class CardMode : std::uint8_t { Off, Hover, Diagnostic };
     struct HoverState {
@@ -271,7 +273,9 @@ struct CodeEditor::Impl {
         std::uint64_t serial = 0;
         std::vector<std::string> diagnostics;
         std::vector<Answer<std::optional<HoverInfo>>> answers;
+        std::optional<TextRange> word;
         detail::HoverCard* card = nullptr;
+        ScrollArea* area = nullptr;
         Column* column = nullptr;
         std::vector<Label*> labels;  // reused: those past what is shown are hidden
         bool reposition = false;     // `at` or the placement changed: openPopupAt again
@@ -283,11 +287,13 @@ struct CodeEditor::Impl {
         std::uint64_t diagRevision = 0;
     };
 
-    // The signature-help session: the line it runs on, its round, and the hint's popup and
-    // Labels. `typed` is the last byte typed in the current input event (0: none).
+    // The signature-help session: the line it runs on and the caret it last saw, its round, and
+    // the hint's popup and Labels. `typed` is the last byte typed in the current input event (0:
+    // none).
     struct SignatureState {
         bool active = false;
         std::size_t line = 0;
+        TextPosition caret{};
         std::uint64_t serial = 0;
         std::vector<Answer<std::optional<SignatureHelpInfo>>> answers;
         Popup* popup = nullptr;
@@ -374,9 +380,14 @@ struct CodeEditor::Impl {
     SignatureState sig;
     DefinitionState def;
     bool formatPending = false;  // a format reply is pending (it goes stale at the next change)
+    // Typed text is the current input event's only: a job posted at each textInput forgets it.
+    std::uint64_t typedSerial = 0;
+    // Work a document change owes, run after the edit call returns (a posted job): the on-stale
+    // callbacks it queued and diagnosticsChanged for the publishes applied at its end.
+    bool flushPosted = false, diagOwed = false;
     DecorationLayerId snippetLayer = 0;
     ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn, blurConn,
-        restedConn, hoverEndedConn, menuConn;
+        restedConn, hoverEndedConn, menuConn, scrollConn;
 
     Impl(CodeEditor& s, TextEdit& edit, CodeOptions o) : self(s), te(&edit), opts(std::move(o)) {}
 
@@ -442,6 +453,10 @@ struct CodeEditor::Impl {
 
     // Flushes the on-stale queue and rethrows the first exception from it.
     void flushOrThrow();
+    // Posts (once) a job flushing the on-stale queue and emitting an owed diagnosticsChanged, for
+    // work queued inside TextDocument::changed (whose handlers may not edit, and whose later
+    // handlers a throw would skip). Without a Context the queue waits for the next flush.
+    void postFlush();
 
     // ---- code_completion.cpp ----
     // Hooks: Primary+Space and the list's keys (true: consumed); the end of an input event that
@@ -552,14 +567,32 @@ struct CodeEditor::Impl {
     void cardsDocumentChanged();
     bool anyService(unsigned feature) const;
 
+    // The services offering `feature` now (read now: host code) and accepted by `accept` (when
+    // given), in priority order. False when the editor went or `still` turned false meanwhile.
+    bool offering(unsigned feature, const std::function<bool(LanguageService&, const DocumentInfo&)>& accept,
+                  const std::function<bool()>& still, std::vector<std::shared_ptr<Service>>& out);
+    // Asks each of `asked` (a round): a new reply in its `slot` (the previous one stale, its
+    // on-stale callback flushed before the request) delivering to `deliver`, then `call`. Stops
+    // when the editor went or `still` turns false; a throwing request ends the round (`abort`)
+    // and propagates. Returns whether one was asked.
+    template <class T>
+    bool askEach(const std::vector<std::shared_ptr<Service>>& asked,
+                 std::shared_ptr<detail::ReplySlot<T>> Service::*slot,
+                 void (LanguageService::*call)(const Request&, Reply<T>), const Request& req,
+                 const std::function<void(const Service&, T&&)>& deliver, const std::function<bool()>& still,
+                 const std::function<void()>& abort);
+
     void onHoverRested(TextPosition at);
     void onHoverEnded();
     void onHoverAnswer(const Service& s, std::uint64_t serial, std::optional<HoverInfo>&& info);
+    // Whether `p` is in the shown card's range: the first answer's range, else the identifier at
+    // the hovered position.
+    bool inHoverRange(TextPosition p) const;
     // Builds the card's Labels for the current mode and opens (or closes, when empty) it.
     void showHoverCard();
     bool ensureHoverCard();
     void closeHoverCard();
-    void scheduleHoverClose();
+    void scheduleHoverClose(double seconds);
     void cancelHoverTimer();
     void forgetHoverCard();
     void showDiagnosticCard(TextPosition at);
@@ -581,18 +614,25 @@ struct CodeEditor::Impl {
     void onDefinitionAnswer(const Service& s, std::uint64_t serial, std::vector<Location>&& locations);
     void evaluateDefinition();
     void endDefinition();
-    void goTo(const std::vector<Location>& locations);
-    // Whether the byte at `at` or the one before it is an identifier byte.
-    bool identifierAt(TextPosition at) const;
+    void goTo(std::vector<Location> locations);
+    // Whether the cluster under the window point `pos` (at `at`, the nearest caret stop, or the one
+    // before it) starts with an identifier byte.
+    bool identifierUnder(TextPosition at, Vec2 pos) const;
+    // The identifier around `at` (at most kWordWindow bytes each way), or nullopt.
+    std::optional<TextRange> identifierAround(TextPosition at) const;
 
+    // A reply of more than kMaxFormatEdits edits is applied as one replacement.
+    static constexpr std::size_t kMaxFormatEdits = 1000;
     bool askFormat();
     void onFormatAnswer(std::uint64_t revision, std::vector<TextReplace>&& edits);
 
     // ---- code_diagnostics.cpp ----
     void publish(const std::shared_ptr<Sink>& sink, std::vector<Diagnostic> in, std::uint64_t revision);
     // Replaces a service's diagnostics with `in`, computed for `revision` (<= knownRevision):
-    // mapped forward through the change log, or dropped when the log does not reach it.
-    void applyPublish(Service& s, std::vector<Diagnostic> in, std::uint64_t revision);
+    // mapped forward through the change log, or dropped when the log does not reach it. A change
+    // emits diagnosticsChanged, or (emitNow false: inside the document's change signal) owes it
+    // to postFlush.
+    void applyPublish(Service& s, std::vector<Diagnostic> in, std::uint64_t revision, bool emitNow = true);
     // Applies the pending publishes the editor has now seen the revision of.
     void applyPending();
     // Drops a service's diagnostics; returns whether there were any (the layer and the gutter
