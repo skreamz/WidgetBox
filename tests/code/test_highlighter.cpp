@@ -507,6 +507,34 @@ TEST_CASE("setText and setDocument start over") {
     }
 }
 
+TEST_CASE("setDocument away and back is seen with no span in the view or near the top") {
+    // 300 lines that lex to no span (identifiers alone), then code with spans.
+    std::string text;
+    for (int i = 0; i < 300; ++i) text += "abc def\n";
+    text += cLines(2000);
+    Fixture f(text);
+    Highlighter h(f.te, wb::code::cppLexer());
+    f.finish(h);
+    REQUIRE(f.te.lineSpans(h.layer(), 0).empty());
+    REQUIRE_FALSE(f.te.lineSpans(h.layer(), 1000).empty());
+    // The first line with spans becomes one without: no line near the top or in view has any.
+    f.te.applyEdits({{{{300, 0}, {300, f.te.document().lineLength(300)}}, "abc"}});
+    REQUIRE(f.te.lineSpans(h.layer(), 300).empty());
+    auto mine = f.te.sharedDocument();
+    f.te.setDocument(std::make_shared<wb::TextDocument>("other"));
+    f.te.setDocument(mine);
+    f.ctx.update(0);
+    CHECK_FALSE(h.complete());
+    f.finish(h);
+    // Scrolled there later: coloured.
+    f.caret({1000, 0});
+    const auto [a, b] = f.te.visibleLines();
+    REQUIRE(a <= 1000);
+    CHECK_FALSE(f.te.lineSpans(h.layer(), 1000).empty());
+    CHECK(spansRight(f.te, h, a, b));
+    CHECK(spansRight(f.te, h, 0, 2300));
+}
+
 TEST_CASE("two views sharing a document each stay right") {
     Fixture f(cLines(2000));
     auto& te2 = f.col.add<wb::TextEdit>();

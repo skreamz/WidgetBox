@@ -29,8 +29,6 @@ struct LineState {
 }  // namespace
 
 struct Highlighter::Impl {
-    static constexpr std::size_t kNoLine = SIZE_MAX;
-
     TextEdit* te;  // null once the TextEdit is destroyed (inert)
     std::shared_ptr<const Lexer> lexer;
     SpanLayerId layer = 0;
@@ -38,11 +36,9 @@ struct Highlighter::Impl {
     // document at a freed one's address is not taken for it) and the revision last seen (a gap
     // means a change was missed).
     std::uint64_t docId = 0, knownRevision = 0;
-    // A line whose spans in the layer are known to be non-empty (kNoLine: none known). TextEdit
-    // drops every span on setDocument and on the document's reset; an empty canary is how a
-    // replacement that leaves the same document (setDocument(B) then setDocument(A) in one
-    // event) is seen. It moves with the lines and is re-picked when its line is re-lexed empty.
-    std::size_t canary = kNoLine;
+    // TextEdit::spanGeneration() when the layer was last cleared here: it changes whenever
+    // TextEdit drops every span (setDocument, also A-B-A in one event; the document's reset).
+    std::uint64_t spanGen = 0;
     std::vector<std::uint16_t> classMap;  // lexer class index - 1 -> TextEdit class
     std::vector<LineState> lines;       // one per document line; empty without a lexer
     std::size_t prefix = 0;             // the lines [0, prefix) are lexed and right
@@ -75,13 +71,10 @@ struct Highlighter::Impl {
 
     explicit Impl(TextEdit& edit) : te(&edit) {}
 
-    bool canaryDropped() const {
-        return canary != kNoLine && (canary >= lines.size() || te->lineSpans(layer, canary).empty());
-    }
     // Whether the states and the layer are still those of the TextEdit's document.
     bool documentCurrent() const {
         const TextDocument& d = te->document();
-        return d.id() == docId && d.revision() == knownRevision && !canaryDropped();
+        return d.id() == docId && d.revision() == knownRevision && te->spanGeneration() == spanGen;
     }
     LexState entering(std::size_t line) const { return line > 0 ? lines[line - 1].out : 0; }
     bool consistent(std::size_t line) const { return lexStatesMatch(lines[line].in, entering(line)); }
@@ -90,18 +83,6 @@ struct Highlighter::Impl {
         const std::size_t n = lines.size();
         return {std::min(first, n), std::min(last, n)};
     }
-    bool hasSpans(std::size_t line) const { return !te->lineSpans(layer, line).empty(); }
-    // Picks a canary when none is known: a shown line with spans, else one of the first
-    // kSyncLines lines (bounded: a file with spans on neither keeps none until a lex finds one).
-    void ensureCanary() {
-        if (canary != kNoLine || !te) return;
-        const auto [first, last] = view();
-        for (std::size_t line = first; line < last; ++line)
-            if (lines[line].in != kUnlexed && hasSpans(line)) return void(canary = line);
-        for (std::size_t line = 0; line < std::min(lines.size(), kSyncLines); ++line)
-            if (lines[line].in != kUnlexed && hasSpans(line)) return void(canary = line);
-    }
-
     // Lexes `line` entered in `in` into the layer. False when the Highlighter was destroyed or
     // started over meanwhile (then nothing of it may be touched, or nothing more done).
     bool lexOne(const Run& r, const Lexer& lx, std::size_t line, LexState in, Budget* budget = nullptr) {
@@ -113,8 +94,6 @@ struct Highlighter::Impl {
             s.cls = s.cls >= 1 && s.cls <= classMap.size() ? classMap[s.cls - 1] : std::uint16_t{0};
         te->setLineSpans(layer, line, spans);
         lines[line] = {in, out};
-        if (canary == kNoLine ? hasSpans(line) : canary == line && !hasSpans(line))
-            canary = canary == kNoLine ? line : kNoLine;
         ++stats.linesLexed;
         stats.bytesLexed += text.size();
         if (budget) {
@@ -198,8 +177,8 @@ struct Highlighter::Impl {
         lexCtx.clear();
         lines.assign(lexer ? d.lineCount() : 0, LineState{});
         prefix = 0;
-        canary = kNoLine;
         te->clearSpans(layer);
+        spanGen = te->spanGeneration();
         if (!lexer) {
             cancelTimer();
             awaitingView = false;
@@ -209,7 +188,6 @@ struct Highlighter::Impl {
         const Run r = run();
         if (lexView && !showView()) return;
         if (!r.ok(*this)) return;
-        ensureCanary();
         schedule();
     }
 
@@ -219,19 +197,17 @@ struct Highlighter::Impl {
         const bool gap = c.revision != knownRevision + 1;
         knownRevision = c.revision;
         if (!lexer) return;
-        if (gap) return startOver(true);
+        // A missed change, or every span dropped (setDocument away and back) since the last.
+        if (gap || te->spanGeneration() != spanGen) return startOver(true);
         const std::size_t first = c.before.start.line;
         const std::size_t removed = c.before.end.line - first, added = c.after.end.line - first;
         if (first >= lines.size() || lines.size() - removed + added != te->document().lineCount())
             return startOver(true);
-        // Shift the states (and the canary) by the line delta; the change's lines are not lexed.
+        // Shift the states by the line delta; the change's lines are not lexed.
         const auto at = lines.begin() + static_cast<std::ptrdiff_t>(first + 1);
         if (added > removed) lines.insert(at, added - removed, LineState{});
         else if (removed > added) lines.erase(at, at + static_cast<std::ptrdiff_t>(removed - added));
         std::fill_n(lines.begin() + static_cast<std::ptrdiff_t>(first), added + 1, LineState{});
-        if (canary != kNoLine && canary >= first)
-            canary = canary <= first + removed ? kNoLine : canary - removed + added;
-        if (canaryDropped()) return startOver(true);  // the layer was dropped (setDocument A-B-A)
         const std::size_t n = lines.size();
         // When the change is inside the right prefix, the prefix's lines after it stay right
         // (shifted) and are what a matching state may resume.
@@ -259,7 +235,6 @@ struct Highlighter::Impl {
             if (line >= viewLast) break;                        // past the view: later
             if (line < viewFirst && count >= kSyncLines) break;  // far above it: later
         }
-        ensureCanary();
         schedule();
     }
 
@@ -270,7 +245,6 @@ struct Highlighter::Impl {
         awaitingView = false;
         const Run r = run();
         if (!showView() || !r.ok(*this)) return;
-        ensureCanary();
         schedule();
     }
 
@@ -288,7 +262,6 @@ struct Highlighter::Impl {
         Budget budget{kIdleLines, kIdleBytes};
         if (!speculateView(budget) || !extendPrefix(lines.size(), budget)) return;
         if (!r.ok(*this)) return;
-        ensureCanary();
         schedule();
     }
 
@@ -303,7 +276,6 @@ struct Highlighter::Impl {
         goneConn.disconnect();
         lines = {};
         prefix = 0;
-        canary = kNoLine;
     }
 
     void setLexer(std::shared_ptr<const Lexer> l) {

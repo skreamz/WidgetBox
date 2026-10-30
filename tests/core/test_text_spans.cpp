@@ -422,6 +422,47 @@ TEST_CASE("setText clears spans and reports the visible lines again") {
     CHECK(seen.size() == 2);
 }
 
+TEST_CASE("spanGeneration changes when every span is dropped and only then") {
+    Fixture f("one\ntwo\nthree");
+    const auto kw = f.te.spanClass("keyword");
+    const auto layer = f.te.spanLayer("syntax");
+    const TextSpan spans[] = {{0, 3, kw}};
+    std::uint64_t g = f.te.spanGeneration();
+    // Ordinary edits and span calls keep it.
+    f.te.setLineSpans(layer, 0, spans);
+    f.te.clearSpans(layer, 0, 1);
+    f.te.setLineSpans(layer, 1, spans);
+    f.te.setSelection({{0, 3}, {0, 3}});
+    f.te.typeText("x\n");
+    f.te.applyEdits({{{{1, 0}, {2, 0}}, ""}});
+    f.te.undo();
+    f.te.document().applyEdits(std::vector<wb::TextReplace>{{{{0, 0}, {0, 0}}, "a"}});
+    f.ctx.update(0);
+    CHECK(f.te.spanGeneration() == g);
+    // The same document again is no change.
+    f.te.setDocument(f.te.sharedDocument());
+    CHECK(f.te.spanGeneration() == g);
+    // setText (the document's reset) and setDocument drop every span: it changes.
+    f.te.setText("uno\ndos");
+    CHECK(f.te.spanGeneration() != g);
+    g = f.te.spanGeneration();
+    auto mine = f.te.sharedDocument();
+    f.te.setDocument(std::make_shared<wb::TextDocument>("x"));
+    CHECK(f.te.spanGeneration() != g);
+    g = f.te.spanGeneration();
+    // Back to the first document: still a change (its spans were dropped).
+    f.te.setDocument(mine);
+    CHECK(f.te.spanGeneration() != g);
+    g = f.te.spanGeneration();
+    // A reset of a document shared with another view changes this view's too.
+    auto& other = f.col.add<wb::TextEdit>();
+    other.setDocument(mine);
+    const std::uint64_t og = other.spanGeneration();
+    mine->setText("shared");
+    CHECK(f.te.spanGeneration() != g);
+    CHECK(other.spanGeneration() != og);
+}
+
 TEST_CASE("a host changed handler connected before the view sees spans already mapped") {
     auto doc = std::make_shared<wb::TextDocument>("abc def");
     std::vector<TextSpan> inHandler;

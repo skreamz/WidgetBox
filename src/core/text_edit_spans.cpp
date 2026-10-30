@@ -310,6 +310,7 @@ void TextEdit::Impl::mapSpans(const TextChange& c) {
 
 void TextEdit::Impl::clearAllSpans() {
     for (SpanLayer& layer : spanLayers) layer.spans.release();
+    ++spanGeneration;
 }
 
 // ---- public API -------------------------------------------------------------------------------
@@ -438,6 +439,8 @@ TextEdit& TextEdit::setSpanStyle(std::string_view cls, std::optional<TextSpanSty
 }
 
 std::pair<std::size_t, std::size_t> TextEdit::visibleLines() const { return impl_->visibleLines(); }
+
+std::uint64_t TextEdit::spanGeneration() const { return impl_->spanGeneration; }
 
 std::size_t TextEdit::spanMemoryBytes() const {
     std::size_t n = 0;

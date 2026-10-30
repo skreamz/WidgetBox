@@ -36,7 +36,10 @@ namespace wb::code {
 // - View moves (TextEdit::visibleLinesChanged: a scroll, a jump, a paste or an undo that moved
 //   the view): the view is lexed at once, as the right prefix when its end is at most kSyncLines
 //   past it, else speculatively (its first kSyncLines lines), so no shown line is painted
-//   unlexed in the frame that shows it.
+//   unlexed in the frame that shows it. A frame that moves the view after an edit (a paste
+//   whose caret is revealed far away) runs the idle slice the edit scheduled first (timers run
+//   before layout), so it lexes at most kIdleLines + its view + kSyncLines lines; a jump in a
+//   file just opened, whose first idle update is skipped, at most its view + kSyncLines.
 // - The idle timer, a 0-delay Context timer, lexes per update at most kIdleLines lines and stops
 //   after the line that reaches kIdleBytes bytes. Visible lines first: when the view is past the
 //   right prefix, the slice first lexes the shown lines speculatively (the first from the stored
@@ -52,8 +55,8 @@ namespace wb::code {
 // - Replacement: setDocument emits nothing, so in every handler (the document's signals,
 //   TextEdit::edited, visibleLinesChanged, the timer) the Highlighter checks the document's
 //   identity (TextDocument::id()), its revision (a change it missed, say because an earlier
-//   changed handler threw) and that a line it knows holds spans in the layer still does (an
-//   A-B-A setDocument keeps the document but drops the spans), and starts over when one fails.
+//   changed handler threw) and TextEdit::spanGeneration() (every span dropped: an A-B-A
+//   setDocument keeps the document but drops the spans), and starts over when one differs.
 // - A null lexer clears the layer and lexes nothing.
 // - Host code: a Lexer is host code. An exception from lexLine propagates (from the edit, the
 //   command or Context::update) with the Highlighter consistent: the line it was lexing counts

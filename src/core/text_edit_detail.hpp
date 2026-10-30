@@ -711,6 +711,7 @@ struct TextEdit::Impl {
         detail::SpanStore spans;
     };
     std::vector<SpanLayer> spanLayers;           // by id
+    std::uint64_t spanGeneration = 0;            // clearAllSpans calls (TextEdit::spanGeneration)
     std::vector<SpanLayerId> layerOrder;         // ids by ascending precedence (priority, then id)
     std::vector<std::string> spanClasses{""};   // by class id; 0 is "no class"
     std::unordered_map<std::string, std::uint16_t> classIds;

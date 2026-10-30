@@ -325,8 +325,8 @@ private:
 // insertion grows with it, an insertion at a span's start moves it and one at its end leaves it
 // as it is; a change that leaves a span across a line break (Enter inside it) cuts it in two (the
 // inserted text belongs to neither part), and a joined line's tail keeps its spans, moved. The
-// document's reset (setText) and setDocument drop every span; classes, layers, priorities and
-// setSpanStyle overrides are kept. The composing line (IME) is painted without spans.
+// document's reset (setText) and setDocument drop every span (spanGeneration() changes);
+// classes, layers, priorities and setSpanStyle overrides are kept. The composing line (IME) is painted without spans.
 //
 // Decorations: hosts push decorated ranges per layer (setDecorations replaces a layer's); the
 // TextEdit stores them, moves them through every document change and paints them. A decoration's
@@ -667,6 +667,11 @@ public:
     // The bytes the span layers hold: pools' capacity plus per-line slots; a diagnostic, like
     // TextDocument::lineIndexBytes.
     std::size_t spanMemoryBytes() const;
+    // Changes (by one) whenever the TextEdit drops every span of every layer at once: on
+    // setDocument with another document (even one shown before: A, B, then A again) and on the
+    // document's reset (setText). Edits, setLineSpans and clearSpans never change it. A producer
+    // that pushes spans records it and starts over when it differs (setDocument emits nothing).
+    std::uint64_t spanGeneration() const;
 
     // ---- gutters (see "Gutters" above) ----
     // Shows or hides the line numbers' column (default false). Emits nothing.

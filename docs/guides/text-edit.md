@@ -448,7 +448,7 @@ edit.setSpanStyle("keyword", wb::TextSpanStyle{.foreground = wb::Color{0x56, 0x9
 
 The host re-lexes afterwards and pushes the right spans (section 15).
 
-**Lazy producers.** `visibleLines()` is the half-open range of lines with a laid-out row in view, `{0, 0}` before the first layout. `visibleLinesChanged(first, last)` is emitted from `afterLayout()` when that range changes, and once after the document's reset or `setDocument`. A highlighter lexes the shown lines first and the rest in idle slices.
+**Lazy producers.** `visibleLines()` is the half-open range of lines with a laid-out row in view, `{0, 0}` before the first layout. `visibleLinesChanged(first, last)` is emitted from `afterLayout()` when that range changes, and once after the document's reset or `setDocument`. A highlighter lexes the shown lines first and the rest in idle slices. `spanGeneration()` changes whenever the TextEdit drops every span at once: on the document's reset and on `setDocument` with another document, even one shown before (A, then B, then A again in one event). Edits, `setLineSpans` and `clearSpans` never change it. `setDocument` emits nothing, so a producer records the value when it starts and starts over when it differs.
 
 ## 10. Decorations
 
