@@ -15,6 +15,7 @@ option(WIDGETBOX_BUILD_TESTS "Build WidgetBox tests" ${_wb_top})
 option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
 option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
+option(WIDGETBOX_CODE "Build widgetbox::code (lexers, highlighting and language services for TextEdit)" ON)
 option(WIDGETBOX_INSTALL "Generate install rules and the WidgetBox CMake package" ${_wb_top})
 option(WIDGETBOX_BUILD_MOBILE_SMOKE "Build the mobile smoke app" ${WIDGETBOX_BUILD_TESTS})
 
@@ -148,6 +149,12 @@ endforeach()
 if(WIDGETBOX_TEXT)
   include(WidgetBoxTextDeps)
   add_subdirectory(src/text)
+endif()
+
+# After text: widgetbox::code links it (for the embedded code font) when it is built. It never
+# needs SDL3.
+if(WIDGETBOX_CODE)
+  add_subdirectory(src/code)
 endif()
 
 if(WIDGETBOX_BACKEND_SDL3)

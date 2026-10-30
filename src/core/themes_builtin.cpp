@@ -184,6 +184,8 @@ void addRules(Theme& t) {
     t.rule({"TextDecoration", "hint"}, {.foreground = p.textMuted});
     t.rule({"TextDecoration", "highlight"}, {.background = highlight});
     t.rule({"TextDecoration", "box"}, {.border = p.textMuted, .borderWidth = 1.f, .radius = k.radiusSm});
+    // A snippet's tab stops (widgetbox::code).
+    t.rule({"TextDecoration", "snippet"}, {.border = selection, .borderWidth = 1.f, .radius = k.radiusSm});
     // TextEdit gutter markers by class (GutterMarker.<class>): diagnostics and breakpoints.
     t.rule({"GutterMarker", "error"}, {.foreground = p.danger});
     t.rule({"GutterMarker", "warning"}, {.foreground = p.warning});
@@ -463,6 +465,23 @@ void addRules(Theme& t) {
     // A property's read error, and its notes ("No editor for ...").
     t.rule({"Label", "property-error"}, {.foreground = p.danger});
     t.rule({"Label", "property-note"}, {.foreground = p.textMuted});
+    // Code (widgetbox::code, 2f): the syntax classes' colours (TextSpan.<class>, the custom
+    // syntax-* tokens in the theme files), and the embedded JetBrains Mono for code TextEdits
+    // (tag "code") and code-only hover cards.
+    struct Syntax { const char* cls; std::uint32_t dark, light; };
+    for (const Syntax& s : {Syntax{"keyword", 0x569CD6FF, 0x0000FFFF}, Syntax{"type", 0x4EC9B0FF, 0x247A93FF},
+                            Syntax{"builtin", 0xDCDCAAFF, 0x795E26FF}, Syntax{"constant", 0x569CD6FF, 0x0000FFFF},
+                            Syntax{"function", 0xDCDCAAFF, 0x795E26FF}, Syntax{"number", 0xB5CEA8FF, 0x098155FF},
+                            Syntax{"string", 0xCE9178FF, 0xA31515FF}, Syntax{"escape", 0xD7BA7DFF, 0xE40000FF},
+                            Syntax{"comment", 0x6A9955FF, 0x008000FF},
+                            Syntax{"preprocessor", 0xC586C0FF, 0xAF00DBFF},
+                            Syntax{"decorator", 0xDCDCAAFF, 0x795E26FF}})
+        t.rule({"TextSpan", s.cls}, {.foreground = Color::fromHex(k.isLight ? s.light : s.dark)});
+    t.rule({"TextEdit", "code"}, {.fontFamily = "JetBrains Mono"});
+    t.rule({"Label", "code-hover-code"}, {.fontFamily = "JetBrains Mono"});
+    // The signature hint: the active parameter, and the signature's and parameter's documentation.
+    t.rule({"Label", "active-parameter"}, {.foreground = p.primary, .fontFamily = "Inter SemiBold"});
+    t.rule({"Label", "code-signature-doc"}, {.foreground = p.textMuted});
 }
 
 }  // namespace

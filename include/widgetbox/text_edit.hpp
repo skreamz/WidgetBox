@@ -63,12 +63,15 @@ enum class WrapMode { Off, Viewport };
 // change's lines, plus every later one when the change adds or removes lines), and foldsMapped
 // each folding region (see "Folding": the regions holding the change's first line and those
 // starting on its lines, plus every later one when the change adds or removes lines).
+// spanCompactions counts each pass that rebuilds a span layer's pool (see "Styled ranges"; one
+// costs O(lines + spans), and only after more than half the pool, and at least a span per 8 lines,
+// went unused).
 struct TextEditStats {
     std::uint64_t linesLaidOut = 0, segmentsShaped = 0, wrapLinesMeasured = 0, linesSearched = 0,
                   chunksMeasured = 0, textBytesRead = 0, segmentsBuilt = 0, selectionsMapped = 0,
                   searchSteps = 0, findItemsMapped = 0, matchesPainted = 0, lineLengthsRead = 0,
                   lineEntriesMoved = 0, spansMapped = 0, decorationsMapped = 0,
-                  decorationsPainted = 0, markersMapped = 0, foldsMapped = 0;
+                  decorationsPainted = 0, markersMapped = 0, foldsMapped = 0, spanCompactions = 0;
 };
 
 // A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
@@ -322,8 +325,8 @@ private:
 // insertion grows with it, an insertion at a span's start moves it and one at its end leaves it
 // as it is; a change that leaves a span across a line break (Enter inside it) cuts it in two (the
 // inserted text belongs to neither part), and a joined line's tail keeps its spans, moved. The
-// document's reset (setText) and setDocument drop every span; classes, layers, priorities and
-// setSpanStyle overrides are kept. The composing line (IME) is painted without spans.
+// document's reset (setText) and setDocument drop every span (spanGeneration() changes);
+// classes, layers, priorities and setSpanStyle overrides are kept. The composing line (IME) is painted without spans.
 //
 // Decorations: hosts push decorated ranges per layer (setDecorations replaces a layer's); the
 // TextEdit stores them, moves them through every document change and paints them. A decoration's
@@ -455,6 +458,9 @@ private:
 // leaves the text box, a key, typed text or a button press reaches the TextEdit, the view
 // scrolls, the text changes, the view moves another cluster under the still pointer (a fold,
 // wrapping, a resize, a font change), or the document is reset or replaced. Touch never hovers.
+// pointerMoved reports, from the same handler and after hoverEnded, each change of the cluster
+// under a mouse or pen moving without a drag (nullopt off the clusters), so a host can follow the
+// pointer between rests (a hover card closing as the pointer leaves its range).
 //
 // viewChanged is emitted from afterLayout() after a layout in which the text's positions on
 // screen may have moved: a scroll, an edit, a fold, wrapping, a resize or a font change (and
@@ -636,6 +642,9 @@ public:
     std::size_t replaceAll(std::string_view replacement);
 
     // ---- styled ranges (see "Styled ranges" above) ----
+    // The most spans a line keeps in one layer: setLineSpans keeps the first ones after sorting,
+    // and a line join the first ones in line order.
+    static constexpr std::size_t kMaxSpansPerLine = 65535;
     // Interns a span class name: the same id for the same name, 0 for the empty name. At most
     // 65535 classes per TextEdit; past that it throws std::length_error.
     std::uint16_t spanClass(std::string_view name);
@@ -650,12 +659,22 @@ public:
     TextEdit& setLineSpans(SpanLayerId layer, std::size_t line, std::span<const TextSpan> spans);
     // Drops a layer's spans on the lines [firstLine, lastLine) (half-open, as visibleLines()).
     TextEdit& clearSpans(SpanLayerId layer, std::size_t firstLine = 0, std::size_t lastLine = SIZE_MAX);
-    // A line's spans in a layer, as stored and mapped (empty for an unknown layer or line).
+    // A line's spans in a layer, as stored and mapped (empty for an unknown layer or line). The
+    // span points into the layer's pool: it is valid until the next change to that layer's spans
+    // (setLineSpans or clearSpans on any line) or to the document; copy what must outlive that.
     std::span<const TextSpan> lineSpans(SpanLayerId layer, std::size_t line) const;
     // Overrides the theme's look of a class (interning it); nullopt removes the override.
     TextEdit& setSpanStyle(std::string_view cls, std::optional<TextSpanStyle> style);
     // The lines [first, last) with a laid-out row in view; {0, 0} before the first layout.
     std::pair<std::size_t, std::size_t> visibleLines() const;
+    // The bytes the span layers hold: pools' capacity plus per-line slots; a diagnostic, like
+    // TextDocument::lineIndexBytes.
+    std::size_t spanMemoryBytes() const;
+    // Changes (by one) whenever the TextEdit drops every span of every layer at once: on
+    // setDocument with another document (even one shown before: A, B, then A again) and on the
+    // document's reset (setText). Edits, setLineSpans and clearSpans never change it. A producer
+    // that pushes spans records it and starts over when it differs (setDocument emits nothing).
+    std::uint64_t spanGeneration() const;
 
     // ---- gutters (see "Gutters" above) ----
     // Shows or hides the line numbers' column (default false). Emits nothing.
@@ -778,6 +797,18 @@ public:
     // Outside an input event it emits edited once after its hooks (see above). Nothing in
     // read-only mode. Throws std::logic_error from inside a textInput hook (recursion).
     void typeText(std::string_view text);
+    // Runs `fn` as an input event of this TextEdit, for host and plug-in code reacting to input
+    // the TextEdit does not see (a completion list's double click): edits made inside by
+    // applyEdits and insertText follow the in-event rules (after the event's first recorded edit
+    // later ones join it; setSelections after an edit keeps the typing run and updates the step's
+    // selections-after; the primary caret is revealed), and at the end, when something changed,
+    // the plug-ins' edited and selectionChanged hooks run, then selectionChanged and edited are
+    // emitted once each. No textInput or keyDown hook is called. A call nested in an event (a
+    // hook, a handler the event runs, another runAsInputEvent) joins that event. Holds a
+    // Context::DispatchGuard, so fn may remove the TextEdit (nothing more is done then). An
+    // exception from fn propagates after the TextEdit's state is consistent (an edited it owes
+    // is emitted at the end of the next event). An empty fn does nothing.
+    void runAsInputEvent(const std::function<void()>& fn);
     // The least scroll that shows p's row and x (inside the padding), applied at the next layout.
     TextEdit& revealPosition(TextPosition p);
     float lineHeight() const;
@@ -822,6 +853,11 @@ public:
     // Connects fn to hoverEnded.
     TextEdit& onHoverEnded(std::function<void()> fn) {
         hoverEnded.connect(std::move(fn));
+        return *this;
+    }
+    // Connects fn to pointerMoved.
+    TextEdit& onPointerMoved(std::function<void(std::optional<TextPosition>)> fn) {
+        pointerMoved.connect(std::move(fn));
         return *this;
     }
     // Connects fn to viewChanged.
@@ -870,6 +906,13 @@ public:
     Signal<TextPosition, Rect> hoverRested;
     // Once after each hoverRested, from the handler or afterLayout() that ended the hover.
     Signal<> hoverEnded;
+    // From the pointer handler (after hoverEnded) when a mouse or pen moving without a drag over
+    // the TextEdit comes over another cluster of the text (see "Hover"): its position, or nullopt
+    // when it is over none (past a line's end, the gutter, the scrollbars, the padding, or while
+    // an IME composition is shown). Reported once per change; after the pointer leaves the
+    // TextEdit (nothing is emitted then: hoverEnded follows a rest), the first move back reports
+    // again. Touch never reports.
+    Signal<std::optional<TextPosition>> pointerMoved;
     // From afterLayout() after a layout that may have moved the text on screen.
     Signal<> viewChanged;
     // From the TextEdit's own context menu's aboutToOpen, after it refilled the menu: the menu

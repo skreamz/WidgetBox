@@ -11,6 +11,8 @@
 // specificity apply in file order. The custom tokens hover-tint, hover-amount, press-tint and
 // press-amount (set by the importing file) carry the theme's direction: hover and press tint
 // toward white in the dark theme and toward black in the light one.
+// The custom tokens syntax-keyword ... syntax-decorator (also set by the importing file) are the
+// code syntax colours, one set for dark themes and one for light.
 
 // A card.
 Panel { background: $surface; radius: $radius-md; padding: $panel-pad }
@@ -153,6 +155,8 @@ TextDecoration.info { color: $primary }
 TextDecoration.hint { color: $text-muted }
 TextDecoration.highlight { background: alpha($primary, 20%) }
 TextDecoration.box { border-color: $text-muted; border-width: 1; radius: $radius-sm }
+// A snippet's tab stops (widgetbox::code).
+TextDecoration.snippet { border-color: alpha($primary, 40%); border-width: 1; radius: $radius-sm }
 // TextEdit gutter markers by class (GutterMarker.<class>): diagnostics and breakpoints.
 GutterMarker.error { color: $danger }
 GutterMarker.warning { color: $warning }
@@ -379,6 +383,25 @@ PropertyRow.drop { background: alpha($primary, 20%) }
 // A property's read error, and its notes ("No editor for ...").
 Label.property-error { color: $danger }
 Label.property-note { color: $text-muted }
+// Code (widgetbox::code, 2f): the syntax classes' colours (the token files set the syntax-*
+// tokens), and the embedded JetBrains Mono for code TextEdits (tag "code") and code-only hover
+// cards.
+TextSpan.keyword { color: $syntax-keyword }
+TextSpan.type { color: $syntax-type }
+TextSpan.builtin { color: $syntax-builtin }
+TextSpan.constant { color: $syntax-constant }
+TextSpan.function { color: $syntax-function }
+TextSpan.number { color: $syntax-number }
+TextSpan.string { color: $syntax-string }
+TextSpan.escape { color: $syntax-escape }
+TextSpan.comment { color: $syntax-comment }
+TextSpan.preprocessor { color: $syntax-preprocessor }
+TextSpan.decorator { color: $syntax-decorator }
+TextEdit.code { font-family: "JetBrains Mono" }
+Label.code-hover-code { font-family: "JetBrains Mono" }
+// The signature hint: the active parameter, and the signature's and parameter's documentation.
+Label.active-parameter { color: $primary; font-family: "Inter SemiBold" }
+Label.code-signature-doc { color: $text-muted }
 
 // The example's own styles (not built in).
 Label.muted { color: $text-muted }

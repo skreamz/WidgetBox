@@ -57,13 +57,14 @@ void TextDocument::Impl::normalise(std::string_view in, std::string& out, bool* 
 
 bool TextDocument::Impl::change(TextDocument& self, const std::shared_ptr<bool>& token,
                                 std::size_t start, std::size_t end, std::string_view text,
-                                std::string& removedOut, std::exception_ptr& first) {
+                                std::string& removedOut, std::exception_ptr& first,
+                                std::size_t remaining) {
     removedOut = slice(start, end);
     const TextRange before{positionOf(start), positionOf(end)};
     edit(start, end - start, text);
     ++revision;
     const TextChange c{before, {before.start, positionOf(start + text.size())}, removedOut, text,
-                       revision};
+                       revision, remaining};
     // A handler may destroy the document: stop touching it at once.
     emitKeeping(first, self.adjusting, c);
     if (!*token) return false;
@@ -222,6 +223,7 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
     // insertion at the end (an append, which keeps the history when unrecorded).
     std::vector<std::size_t> finalStart(prep.size());
     bool anyChange = false, append = true;
+    std::size_t changes = 0;  // the edits that change something (TextChange::remaining)
     {
         const std::size_t length = d.length();
         std::ptrdiff_t delta = 0;
@@ -232,6 +234,7 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
                      static_cast<std::ptrdiff_t>(p.end - p.start);
             if (p.start == p.end && p.text.empty()) continue;
             anyChange = true;
+            ++changes;
             if (p.start != p.end || p.start != length) append = false;
         }
     }
@@ -243,7 +246,7 @@ std::vector<TextRange> TextDocument::applyEdits(std::span<const TextReplace> edi
         for (std::size_t i = prep.size(); i-- > 0;) {
             Prepared& p = prep[i];
             if (p.start == p.end && p.text.empty()) continue;
-            if (!d.change(*this, alive, p.start, p.end, p.text, p.removed, first)) break;
+            if (!d.change(*this, alive, p.start, p.end, p.text, p.removed, first, --changes)) break;
         }
     }
     if (!*alive) {

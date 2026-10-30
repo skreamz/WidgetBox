@@ -178,10 +178,12 @@ void TextEdit::Impl::hoverMove(const PointerEvent& p) {
     // Nothing rests while a composition is shown (its candidates own the pointer's attention).
     if (!preedit.empty()) {
         endHover(true);
+        notePointer(std::nullopt);
         return;
     }
     const bool off = self.ScrollArea::claimsPointerAt(p.pos, p.type) || gutterBox().contains(p.pos);
     const std::optional<TextPosition> at = off ? std::nullopt : clusterAt(p.pos);
+    notePointer(at);
     // Still over the same cluster: the rest goes on.
     if (hover && at && hover->pos == *at) {
         hover->point = p.pos;
@@ -338,7 +340,10 @@ std::optional<Menu*> TextEdit::contextMenuFor(Widget& target, std::optional<Vec2
 
 void TextEdit::hoverWithinChanged(bool inside) {
     ScrollArea::hoverWithinChanged(inside);
-    if (!inside) impl_->endHover(false);  // no user code here: hoverEnded from afterLayout
+    if (inside) return;
+    impl_->endHover(false);  // no user code here: hoverEnded from afterLayout
+    impl_->pointerAt.reset();  // reported again when the pointer comes back
+    impl_->pointerMovedNow = false;
 }
 
 // ---- afterLayout --------------------------------------------------------------------------------

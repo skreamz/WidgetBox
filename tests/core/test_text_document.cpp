@@ -202,6 +202,35 @@ TEST_CASE("a no-op edit emits nothing and keeps the revision") {
     CHECK(doc.text() == "abc");
 }
 
+TEST_CASE("each change counts the changes still to come in its call") {
+    TextDocument doc("abc\ndef\nghi");
+    std::vector<std::size_t> adjusting, changed;
+    doc.adjusting.connect([&](const TextChange& c) { adjusting.push_back(c.remaining); });
+    doc.onChanged([&](const TextChange& c) { changed.push_back(c.remaining); });
+    // Three edits and a no-op (which emits nothing and is not counted).
+    const std::vector<TextReplace> edits{{{{0, 0}, {0, 0}}, "x"},
+                                         {{{1, 1}, {1, 1}}, ""},
+                                         {{{1, 2}, {1, 2}}, "y"},
+                                         {{{2, 0}, {2, 3}}, "z\nw"}};
+    doc.applyEdits(edits);
+    CHECK(changed == std::vector<std::size_t>{2, 1, 0});
+    CHECK(adjusting == changed);
+    // A single edit is the last of its call.
+    changed.clear();
+    doc.replace({{0, 0}, {0, 0}}, "q");
+    CHECK(changed == std::vector<std::size_t>{0});
+    // Undo and redo replay a group as one call (here two: the replace, then the three edits).
+    changed.clear();
+    doc.undo();
+    CHECK(changed == std::vector<std::size_t>{0});
+    changed.clear();
+    doc.undo();
+    CHECK(changed == std::vector<std::size_t>{2, 1, 0});
+    changed.clear();
+    doc.redo();
+    CHECK(changed == std::vector<std::size_t>{2, 1, 0});
+}
+
 TEST_CASE("changed carries removed and inserted text and the revision") {
     TextDocument doc("hello\nworld");
     std::string removed, inserted;

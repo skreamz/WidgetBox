@@ -135,6 +135,23 @@ jobs:
       - name: Build and test
         run: cmake -DJOB=lavapipe -DCC=clang-23 -DCXX=clang++-23 -P tools/ci/run.cmake
 
+  # The toolkit without parts of it (README's minimum Clang, preinstalled): -DWIDGETBOX_CODE=OFF
+  # with SDL3 and the examples, then widgetbox::code with -DWIDGETBOX_TEXT=OFF through the
+  # consumer-install check. Verified on first push.
+  linux-nocode:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install SDL packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $SDL_PACKAGES
+      - name: Build and test
+        run: cmake -DJOB=nocode -DCC=clang-20 -DCXX=clang++-20 -P tools/ci/run.cmake
+
   linux-tsan:
     runs-on: ubuntu-26.04
     timeout-minutes: 90

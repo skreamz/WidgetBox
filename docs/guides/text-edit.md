@@ -53,7 +53,7 @@ Each change is announced twice:
 1. `adjusting`: views map their selections (and, in 2e-2, their anchored data) here, so every `changed` handler sees every view consistent.
 2. `changed`: host code (a highlighter, a dirty flag) uses this one.
 
-A `TextChange` holds the replaced range before the change, the inserted range after it, views of the removed and inserted text (valid during the emission only), and the document's new `revision()`. `setText` emits `reset` instead (no `changed`). An edit, `setText`, `undo`, `redo` or `compact` from inside an `adjusting`, `changed` or `reset` handler throws `std::logic_error`. A handler may throw (the change is still applied and emitted; the first exception is rethrown at the end of the call) or destroy the document (the call stops touching it and returns an empty result).
+A `TextChange` holds the replaced range before the change, the inserted range after it, views of the removed and inserted text (valid during the emission only), the document's new `revision()`, and `remaining`: how many changes the same `applyEdits`, `undo` or `redo` call emits after this one (0 on its last). A handler whose work is per line, not per change (a highlighter re-lexing a line that 500 carets edited), collects what the changes touch and does the work once at `remaining == 0`. `setText` emits `reset` instead (no `changed`). An edit, `setText`, `undo`, `redo` or `compact` from inside an `adjusting`, `changed` or `reset` handler throws `std::logic_error`. A handler may throw (the change is still applied and emitted; the first exception is rethrown at the end of the call) or destroy the document (the call stops touching it and returns an empty result).
 
 ### The piece table and its costs
 
@@ -428,6 +428,9 @@ edit.setSpanStyle("keyword", wb::TextSpanStyle{.foreground = wb::Color{0x56, 0x9
 - `spanLayer(name, priority)` creates a layer, or finds it and sets its priority. Layer ids are never reused.
 - `setLineSpans(layer, line, spans)` replaces a line's spans in a layer. Spans are clamped to the line and snapped outward to code-point boundaries. Empty spans, class 0 and unknown classes are dropped, and the rest are sorted by start (stably). An unknown layer, or a line past the document, does nothing.
 - `clearSpans(layer, first, last)` drops a layer's spans on the half-open line range `[first, last)`, the same form as `visibleLines()`. `lineSpans(layer, line)` reads them back as stored and mapped.
+- A line keeps at most `TextEdit::kMaxSpansPerLine` (65 535) spans per layer: `setLineSpans` keeps the first ones after sorting, and a line join keeps the first ones in line order.
+
+**Storage.** Each layer keeps an 8-byte slot per line pointing into one pool of spans (12 bytes each) for the whole layer. A line's spans take a block of the pool sized to a capacity class (1, 2, 3, 4, 6, 8, 12, 16, then 1.5 times larger up to 65 535). Pushing spans that still fit the line's block reuses it, so a highlighter re-pushing a line allocates nothing; freed blocks are reused by lines of the same class. The pool grows by an eighth at a time, and it is compacted in one pass when more than half of it is unused (and the unused part is at least one span per 8 lines, so the pass is paid for by what was freed), and released when the layer holds no spans. A freshly highlighted layer of 10 000 lines at 5 spans a line costs at most 90 bytes a line, and at one span at most 26. Edits add slack: an edit that adds lines opens a gap in the per-line slots of about half their count (one line inserted into that 5-span layer brings it to about 93 bytes a line), and freed blocks wait for reuse until the next compaction. `lineSpans` points into the pool, so the span it returns is valid only until the layer's spans or the document next change. `spanMemoryBytes()` reports the bytes the layers hold (the pools' capacity plus the per-line slots), a diagnostic like `TextDocument::lineIndexBytes()`.
 
 **Overlaps.** Each field (foreground, background, font family) is resolved on its own. Across layers the higher priority wins (ties: the later-created layer). Within a layer the later span in `lineSpans` order wins. So a semantic-token layer above a lexer layer can set only a foreground and keep the lexer's background.
 
@@ -445,7 +448,7 @@ edit.setSpanStyle("keyword", wb::TextSpanStyle{.foreground = wb::Color{0x56, 0x9
 
 The host re-lexes afterwards and pushes the right spans (section 15).
 
-**Lazy producers.** `visibleLines()` is the half-open range of lines with a laid-out row in view, `{0, 0}` before the first layout. `visibleLinesChanged(first, last)` is emitted from `afterLayout()` when that range changes, and once after the document's reset or `setDocument`. A highlighter lexes the shown lines first and the rest in idle slices.
+**Lazy producers.** `visibleLines()` is the half-open range of lines with a laid-out row in view, `{0, 0}` before the first layout. `visibleLinesChanged(first, last)` is emitted from `afterLayout()` when that range changes, and once after the document's reset or `setDocument`. A highlighter lexes the shown lines first and the rest in idle slices. `spanGeneration()` changes whenever the TextEdit drops every span at once: on the document's reset and on `setDocument` with another document, even one shown before (A, then B, then A again in one event). Edits, `setLineSpans` and `clearSpans` never change it. `setDocument` emits nothing, so a producer records the value when it starts and starts over when it differs.
 
 ## 10. Decorations
 
@@ -610,6 +613,7 @@ The end of an input event (and of a public edit command, a find-bar or context-m
 - `applyEdits(edits, selectionsAfter, merge)`: one `TextDocument::applyEdits` with this view's selections before. Overlapping ranges throw `std::invalid_argument` and change nothing. With `selectionsAfter` empty, the current selections are mapped through the edits. It returns each inserted text's final range, and is refused (returns empty) in read-only mode.
 - `insertText(text, merge)`: typing's insertion at every selection, without the `textInput` hooks.
 - `typeText(text)`: the whole typing path, hooks included, for hosts, tests and on-screen keyboards. From inside a `textInput` hook it throws `std::logic_error` (recursion).
+- `runAsInputEvent(fn)`: runs `fn` as an input event of the TextEdit, for code reacting to input the TextEdit does not see, such as a completion list's double click. Edits inside follow the in-event rules below. At the end, when something changed, the `edited` and `selectionChanged` hooks run and each signal is emitted once. No `textInput` or `keyDown` hook is called. A nested call joins the outer event, and `fn` may remove the TextEdit.
 
 Edits made inside an input event (from a hook, or a handler the event runs) are part of that event: one `edited` at its end and one undo step. Every recorded edit after the event's first is recorded with `EditMerge::Join`, so a pairer's `)` after a typed `(` and an `edited` hook's edit after Enter join the event's step, while a run of typed letters still merges into one. Called by code outside an event, `applyEdits` and `insertText` emit nothing, and `Join` there records as `Never`. `typeText` outside an event emits `edited` once, as `paste` does.
 
@@ -625,7 +629,7 @@ Edits made inside an input event (from a hook, or a handler the event runs) are 
 
 ## 15. Building a code module
 
-`widgetbox::code` (Layer 2f) adds lexers, highlighting, completion, diagnostics and the rest from these hooks. The contract test (`tests/core/test_text_code_contract.cpp`, with a toy lexer, highlighter and completion plug-in in `tests/core/text_code_toy.hpp` built from public headers only) builds each need below; a counted test types with every hook loaded on a 10 000-line file.
+`widgetbox::code` (Layer 2f) adds lexers, highlighting, completion, diagnostics and the rest from these hooks: the [code module guide](code.md) covers what it delivers and how to use it (its Highlighter, plug-ins, language services and `CodeEditor`). This section is the recipe for building such a module, and the contract it was built against. The contract test (`tests/core/test_text_code_contract.cpp`, with a toy lexer, highlighter and completion plug-in in `tests/core/text_code_toy.hpp` built from public headers only) builds each need below; a counted test types with every hook loaded on a 10 000-line file.
 
 | 2f need | Hook |
 |---|---|
@@ -647,9 +651,9 @@ Edits made inside an input event (from a hook, or a handler the event runs) are 
 **The highlighter pattern** (the toy in `text_code_toy.hpp`):
 
 - Keep, per line, the lexer state the line was lexed with and the state at its end. Shift the table through `changed` by its line delta.
-- In `changed`, re-lex synchronously from the change's first line until a line's entering state equals the one it was lexed with, or until the view's end. `setLineSpans` is not a document edit, so it is allowed there. `changed` fires once per change, last to first, with no end-of-batch signal, and a deferred re-lex would leave one stale frame. A hundred carets typing one letter re-lex at most a hundred lines, plus the lines whose state changed.
+- In `changed`, re-lex synchronously from the change's first line until a line's entering state equals the one it was lexed with, or until the view's end. `setLineSpans` is not a document edit, so it is allowed there. `changed` fires once per change, last to first; `TextChange::remaining` is 0 on the edit call's last change, so collect the touched lines and re-lex each once there (a deferred re-lex, after the call, would leave one stale frame). A hundred carets typing one letter re-lex at most a hundred lines, plus the lines whose state changed.
 - Lex far jumps lazily. From `visibleLinesChanged`, lex up to the view's end at once only when that is near what is already lexed. Leave a far jump to an idle 0-delay Context timer that lexes a fixed number of lines per update, so no update lexes thousands of lines. The shown lines get their spans a frame or two later.
-- On the document's reset, start over.
+- On the document's reset, start over; compare `spanGeneration()` in every handler too, since `setDocument` emits nothing.
 
 Typing with every hook loaded (spans on every line, 2 000 decorations, 1 000 markers, 500 folds, a re-lexing highlighter and a completion plug-in) costs the visible rows plus the re-lexed lines, with or without the completion list open (`tests/core/test_text_hooks_perf.cpp`).
 
@@ -679,5 +683,8 @@ Typing with every hook loaded (spans on every line, 2 000 decorations, 1 000 mar
 | `decorationsPainted` | each decoration whose rects were made for a row in view |
 | `markersMapped` | each gutter marker a document change visits (section 11) |
 | `foldsMapped` | each fold region a document change visits (section 12) |
+| `spanCompactions` | each pass that rebuilds a span layer's pool (section 9) |
+
+`TextEdit::spanMemoryBytes()` is a diagnostic of the same kind: the bytes the span layers hold (section 9).
 
 The header defines each counter exactly. Treat them as diagnostics, not API promises: their values may change from release to release as the implementation does.

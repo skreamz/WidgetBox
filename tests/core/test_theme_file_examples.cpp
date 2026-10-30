@@ -140,6 +140,7 @@ const Triples kBuiltinTriples = {
     {"TextEdit", "", "find-current"}, {"TextFindBar", "", ""}, {"FindToggle", "", ""}, {"Label", "find-error", ""},
     {"TextDecoration", "error", ""}, {"TextDecoration", "warning", ""}, {"TextDecoration", "info", ""},
     {"TextDecoration", "hint", ""}, {"TextDecoration", "highlight", ""}, {"TextDecoration", "box", ""},
+    {"TextDecoration", "snippet", ""},
     {"TextEdit", "", "gutter"}, {"TextEdit", "", "line-number"}, {"TextEdit", "", "line-number-current"},
     {"TextEdit", "", "fold-marker"}, {"TextEdit", "", "fold"},
     {"GutterMarker", "error", ""}, {"GutterMarker", "warning", ""}, {"GutterMarker", "info", ""},
@@ -173,6 +174,12 @@ const Triples kBuiltinTriples = {
     {"PropertyRow", "", ""}, {"PropertyRow", "", "arrow"}, {"PropertyRow", "", "grip"},
     {"PropertyRow", "", "insert"}, {"PropertyRow", "drop", ""}, {"Label", "property-error", ""},
     {"Label", "property-note", ""},
+    {"TextSpan", "keyword", ""}, {"TextSpan", "type", ""}, {"TextSpan", "builtin", ""},
+    {"TextSpan", "constant", ""}, {"TextSpan", "function", ""}, {"TextSpan", "number", ""},
+    {"TextSpan", "string", ""}, {"TextSpan", "escape", ""}, {"TextSpan", "comment", ""},
+    {"TextSpan", "preprocessor", ""}, {"TextSpan", "decorator", ""},
+    {"TextEdit", "code", ""}, {"Label", "code-hover-code", ""},
+    {"Label", "active-parameter", ""}, {"Label", "code-signature-doc", ""},
 };
 
 // Checked besides the built-in triples: the example's two Label rules, an unknown tag and an
@@ -302,6 +309,9 @@ TEST_CASE("widgets.wbtheme follows every token like the built-in rules") {
   font-family: "Test Sans"; elevation-1: 1 2 5 #01020340; elevation-2: 2 6 14 #04050650;
   transition: 0.2; light: false;
   hover-tint: white; hover-amount: 6%; press-tint: white; press-amount: 12%;
+  syntax-keyword: #569CD6; syntax-type: #4EC9B0; syntax-builtin: #DCDCAA; syntax-constant: #569CD6;
+  syntax-function: #DCDCAA; syntax-number: #B5CEA8; syntax-string: #CE9178; syntax-escape: #D7BA7D;
+  syntax-comment: #6A9955; syntax-preprocessor: #C586C0; syntax-decorator: #DCDCAA;
 }
 @import "widgets.wbtheme";
 )";

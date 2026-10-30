@@ -83,6 +83,9 @@ public:
     /// Copies `data` and appends the face to `family`'s chain. Returns the face index, or -1 if
     /// FreeType or HarfBuzz rejects the data. A face added increases fontsGeneration() by one.
     int addFont(std::string_view family, std::span<const std::byte> data);
+    /// Whether `family` has a face (added, or one of the embedded Inter families). An unknown
+    /// family falls back to the default one when shaping; this tells them apart.
+    bool hasFamily(std::string_view family) const;
 
     /// Shapes one line (no wrapping, no newline handling). Glyphs are in visual order within
     /// each script run; runs are in logical order. There is no UAX #9 bidi: a mixed line such as

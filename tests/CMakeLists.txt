@@ -46,6 +46,25 @@ doctest_discover_tests(widgetbox_core_tests)
 # Backstop: the whole suite as one ctest entry, so a case discovery misses still runs.
 add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 
+if(TARGET widgetbox_code)
+  file(GLOB WB_CODE_TEST_SOURCES CONFIGURE_DEPENDS code/*.cpp)
+  wb_reject_semicolon_test_names(${WB_CODE_TEST_SOURCES})
+
+  add_executable(widgetbox_code_tests ${WB_CODE_TEST_SOURCES})
+  target_link_libraries(widgetbox_code_tests PRIVATE widgetbox::code doctest::doctest)
+  # Public headers only: test_support.hpp (FakePlatform, MonoTestFont) and the scratch helpers,
+  # never src/core or src/code.
+  target_include_directories(widgetbox_code_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/core")
+  wb_set_warnings(widgetbox_code_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_code_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_code_tests TEST_PREFIX "code: ")
+  add_test(NAME widgetbox_code_all COMMAND widgetbox_code_tests)
+endif()
+
 if(TARGET widgetbox_text)
   # Test-only fallback font (Hebrew), not shipped.
   FetchContent_Declare(wb_noto_hebrew

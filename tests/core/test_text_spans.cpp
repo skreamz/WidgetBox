@@ -148,7 +148,7 @@ TEST_CASE("a span colours its glyphs from the theme class") {
 TEST_CASE("an unthemed class paints like plain text") {
     Fixture f("int x");
     const auto layer = f.te.spanLayer("syntax");
-    const TextSpan spans[] = {{0, 5, f.te.spanClass("comment")}};
+    const TextSpan spans[] = {{0, 5, f.te.spanClass("no-theme-rule")}};
     f.te.setLineSpans(layer, 0, spans);
     f.ctx.update(0);
     const std::uint32_t fg = f.te.style().foreground.packABGR();
@@ -422,6 +422,47 @@ TEST_CASE("setText clears spans and reports the visible lines again") {
     CHECK(seen.size() == 2);
 }
 
+TEST_CASE("spanGeneration changes when every span is dropped and only then") {
+    Fixture f("one\ntwo\nthree");
+    const auto kw = f.te.spanClass("keyword");
+    const auto layer = f.te.spanLayer("syntax");
+    const TextSpan spans[] = {{0, 3, kw}};
+    std::uint64_t g = f.te.spanGeneration();
+    // Ordinary edits and span calls keep it.
+    f.te.setLineSpans(layer, 0, spans);
+    f.te.clearSpans(layer, 0, 1);
+    f.te.setLineSpans(layer, 1, spans);
+    f.te.setSelection({{0, 3}, {0, 3}});
+    f.te.typeText("x\n");
+    f.te.applyEdits({{{{1, 0}, {2, 0}}, ""}});
+    f.te.undo();
+    f.te.document().applyEdits(std::vector<wb::TextReplace>{{{{0, 0}, {0, 0}}, "a"}});
+    f.ctx.update(0);
+    CHECK(f.te.spanGeneration() == g);
+    // The same document again is no change.
+    f.te.setDocument(f.te.sharedDocument());
+    CHECK(f.te.spanGeneration() == g);
+    // setText (the document's reset) and setDocument drop every span: it changes.
+    f.te.setText("uno\ndos");
+    CHECK(f.te.spanGeneration() != g);
+    g = f.te.spanGeneration();
+    auto mine = f.te.sharedDocument();
+    f.te.setDocument(std::make_shared<wb::TextDocument>("x"));
+    CHECK(f.te.spanGeneration() != g);
+    g = f.te.spanGeneration();
+    // Back to the first document: still a change (its spans were dropped).
+    f.te.setDocument(mine);
+    CHECK(f.te.spanGeneration() != g);
+    g = f.te.spanGeneration();
+    // A reset of a document shared with another view changes this view's too.
+    auto& other = f.col.add<wb::TextEdit>();
+    other.setDocument(mine);
+    const std::uint64_t og = other.spanGeneration();
+    mine->setText("shared");
+    CHECK(f.te.spanGeneration() != g);
+    CHECK(other.spanGeneration() != og);
+}
+
 TEST_CASE("a host changed handler connected before the view sees spans already mapped") {
     auto doc = std::make_shared<wb::TextDocument>("abc def");
     std::vector<TextSpan> inHandler;
@@ -629,4 +670,201 @@ TEST_CASE("wrapping with mixed families keeps carets on the measured stops") {
         REQUIRE(r);
         CHECK(f.te.positionAt({r->x + 0.01f, r->y + kLine / 2}).column == c);
     }
+}
+
+TEST_CASE("joining lines past kMaxSpansPerLine keeps the first ones") {
+    const std::string line(40000, 'x');
+    Fixture f(line + "\n" + line);
+    const auto kw = f.te.spanClass("keyword");
+    const auto layer = f.te.spanLayer("syntax");
+    std::vector<TextSpan> spans;
+    for (std::uint32_t b = 0; b < 40000; ++b) spans.push_back({b, b + 1, kw});
+    f.te.setLineSpans(layer, 0, spans);
+    f.te.setLineSpans(layer, 1, spans);
+    f.te.document().replace({{0, 40000}, {1, 0}}, "");
+    const auto joined = f.te.lineSpans(layer, 0);
+    REQUIRE(joined.size() == wb::TextEdit::kMaxSpansPerLine);
+    CHECK(joined[39999] == TextSpan{39999, 40000, kw});
+    CHECK(joined[40000] == TextSpan{40000, 40001, kw});  // the tail's first span, moved
+    CHECK(joined.back() == TextSpan{65534, 65535, kw});
+}
+
+namespace {
+
+// The 2e-2 span storage, one vector per line, with its mapping: the reference the pooled
+// storage is compared against.
+struct SpanModel {
+    std::vector<std::vector<TextSpan>> lines;  // empty while the layer has never held spans
+
+    void set(const wb::TextDocument& doc, std::size_t classes, std::size_t line, const std::vector<TextSpan>& raw) {
+        if (line >= doc.lineCount()) return;
+        if (lines.size() != doc.lineCount()) lines.assign(doc.lineCount(), {});
+        const std::size_t len = doc.lineLength(line);  // ASCII text: no snapping
+        std::vector<TextSpan> v;
+        for (const TextSpan& s : raw) {
+            if (s.cls == 0 || s.cls >= classes) continue;
+            const auto b = std::min<std::size_t>(s.begin, len), e = std::min<std::size_t>(s.end, len);
+            if (b >= e) continue;
+            v.push_back({static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(e), s.cls});
+        }
+        std::stable_sort(v.begin(), v.end(), [](const TextSpan& a, const TextSpan& b) { return a.begin < b.begin; });
+        if (v.size() > wb::TextEdit::kMaxSpansPerLine) v.resize(wb::TextEdit::kMaxSpansPerLine);
+        lines[line] = std::move(v);
+    }
+    void clear(std::size_t first, std::size_t last) {
+        for (std::size_t i = first; i < std::min(last, lines.size()); ++i) lines[i].clear();
+    }
+    void map(const wb::TextChange& c) {
+        const wb::TextRange& b = c.before;
+        const std::size_t at = b.start.line, endLine = b.end.line;
+        const std::size_t removed = endLine - at, added = c.after.end.line - c.after.start.line;
+        if (lines.empty() || endLine >= lines.size()) return;
+        auto shifted = [&](TextPosition p) {
+            return TextPosition{c.after.end.line, c.after.end.column + (p.column - b.end.column)};
+        };
+        auto mapBegin = [&](TextPosition p) {
+            if (p < b.start) return p;
+            if (p >= b.end) return shifted(p);
+            return c.after.end;
+        };
+        auto mapEnd = [&](TextPosition p) {
+            if (p <= b.start) return p;
+            if (p >= b.end) return shifted(p);
+            return c.after.start;
+        };
+        std::vector<TextSpan> firstSpans = std::move(lines[at]), lastSpans;
+        if (endLine != at) lastSpans = std::move(lines[endLine]);
+        const auto pos = lines.begin() + static_cast<std::ptrdiff_t>(at + 1);
+        if (added > removed) lines.insert(pos, added - removed, {});
+        else if (removed > added) lines.erase(pos, pos + static_cast<std::ptrdiff_t>(removed - added));
+        for (std::size_t i = at; i <= at + added; ++i) lines[i].clear();
+        std::vector<TextSpan>& top = lines[at];
+        std::vector<TextSpan>& bottom = lines[at + added];
+        auto place = [&](const TextSpan& sp, std::size_t line) {
+            const TextPosition s0 = mapBegin({line, sp.begin}), e0 = mapEnd({line, sp.end});
+            if (!(s0 < e0)) return;
+            if (s0.line == e0.line) {
+                (s0.line == at ? top : bottom)
+                    .push_back({static_cast<std::uint32_t>(s0.column), static_cast<std::uint32_t>(e0.column), sp.cls});
+                return;
+            }
+            if (s0.column < b.start.column)
+                top.push_back({static_cast<std::uint32_t>(s0.column), static_cast<std::uint32_t>(b.start.column), sp.cls});
+            if (c.after.end.column < e0.column)
+                bottom.push_back(
+                    {static_cast<std::uint32_t>(c.after.end.column), static_cast<std::uint32_t>(e0.column), sp.cls});
+        };
+        for (const TextSpan& sp : firstSpans) place(sp, at);
+        for (const TextSpan& sp : lastSpans) place(sp, endLine);
+        for (std::size_t i : {at, at + added})
+            if (lines[i].size() > wb::TextEdit::kMaxSpansPerLine) lines[i].resize(wb::TextEdit::kMaxSpansPerLine);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("pooled span storage matches the per-line model through random edits") {
+    std::mt19937 rng(20261027);
+    auto pick = [&](std::size_t n) { return n == 0 ? std::size_t{0} : static_cast<std::size_t>(rng() % n); };
+    auto randomText = [&](std::size_t maxLen, bool breaks) {
+        std::string s;
+        const std::size_t n = pick(maxLen + 1);
+        for (std::size_t i = 0; i < n; ++i) s += breaks && pick(5) == 0 ? '\n' : static_cast<char>('a' + pick(26));
+        return s;
+    };
+    std::string text;
+    for (int i = 0; i < 30; ++i) text += randomText(20, false) + "\n";
+    auto doc = std::make_shared<wb::TextDocument>(text);
+    Fixture f;
+    f.te.setDocument(doc);
+    // A second view on the same document, with a layer of its own.
+    wb::TextEdit& other = f.col.add<wb::TextEdit>();
+    other.setDocument(doc);
+    const std::uint16_t kw = f.te.spanClass("keyword"), blue = f.te.spanClass("blue");
+    const std::uint16_t otherKw = other.spanClass("keyword");
+    REQUIRE((kw == 1 && blue == 2 && otherKw == 1));  // the ids are every class there is
+    struct Layer {
+        wb::TextEdit* te;
+        wb::SpanLayerId id;
+        std::uint16_t classes[2];
+        SpanModel model;
+    };
+    std::vector<Layer> layers;
+    layers.push_back({&f.te, f.te.spanLayer("syntax"), {kw, blue}, {}});
+    layers.push_back({&f.te, f.te.spanLayer("semantic", 5), {blue, kw}, {}});
+    layers.push_back({&other, other.spanLayer("syntax"), {otherKw, otherKw}, {}});
+    doc->onChanged([&](const wb::TextChange& c) {
+        for (Layer& l : layers) l.model.map(c);
+    });
+    auto randomSpans = [&](const Layer& l, std::size_t lineLen) {
+        // Counts across the capacity classes 1, 2, 3, 4, 6, 8, 12, 16 and 24.
+        const std::size_t n = pick(5) == 0 ? pick(25) : pick(7);
+        std::vector<TextSpan> out;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto b = static_cast<std::uint32_t>(pick(lineLen + 3));
+            const auto e = static_cast<std::uint32_t>(b + pick(6));
+            const std::size_t k = pick(10);
+            const std::uint16_t cls = k == 0 ? std::uint16_t{0} : k == 1 ? std::uint16_t{999} : l.classes[k % 2];
+            out.push_back({b, e, cls});
+        }
+        return out;
+    };
+    auto randomPos = [&] {
+        const std::size_t line = pick(doc->lineCount());
+        return TextPosition{line, pick(doc->lineLength(line) + 1)};
+    };
+    std::size_t minLines = doc->lineCount(), maxLines = 0;
+    for (int step = 0; step < 3000; ++step) {
+        CAPTURE(step);
+        const std::size_t op = pick(20);
+        if (op < 8) {
+            Layer& l = layers[pick(layers.size())];
+            const std::size_t line = pick(doc->lineCount() + 1);  // sometimes past the end
+            const auto spans = randomSpans(l, line < doc->lineCount() ? doc->lineLength(line) : 4);
+            l.te->setLineSpans(l.id, line, spans);
+            l.model.set(*doc, std::size_t{std::max(l.classes[0], l.classes[1])} + 1, line, spans);
+        } else if (op < 9) {
+            Layer& l = layers[pick(layers.size())];
+            const std::size_t first = pick(doc->lineCount() + 1), last = first + pick(12);
+            l.te->clearSpans(l.id, first, last);
+            l.model.clear(first, last);
+        } else if (op < 15) {
+            // An insertion, or a replacement reaching up to two lines down.
+            const TextPosition a = randomPos();
+            TextPosition b = a;
+            if (pick(3) != 0) {
+                const std::size_t line = std::min(a.line + pick(3), doc->lineCount() - 1);
+                b = {line, pick(doc->lineLength(line) + 1)};
+                if (b < a) b = a;
+            }
+            // (A short document gets a line break more, so it stays tens of lines long.)
+            doc->replace({a, b}, randomText(pick(4) == 0 ? 12 : 3, true) + (doc->lineCount() < 20 ? "\n" : ""));
+        } else if (op < 17) {
+            // Two edits on different lines in one applyEdits (several carets).
+            if (doc->lineCount() < 2) continue;
+            const std::size_t l1 = pick(doc->lineCount() - 1), l2 = l1 + 1 + pick(doc->lineCount() - l1 - 1);
+            const TextPosition p1{l1, pick(doc->lineLength(l1) + 1)}, p2{l2, pick(doc->lineLength(l2) + 1)};
+            const wb::TextReplace edits[] = {{{p1, p1}, randomText(3, true)}, {{p2, p2}, randomText(3, false)}};
+            doc->applyEdits(edits);
+        } else if (op < 19) {
+            if (pick(2) == 0) doc->undo();
+            else doc->redo();
+        } else {
+            // A join: the line break before a random line goes.
+            if (doc->lineCount() < 10) continue;
+            const std::size_t line = 1 + pick(doc->lineCount() - 1);
+            doc->replace({{line - 1, doc->lineLength(line - 1)}, {line, 0}}, "");
+        }
+        minLines = std::min(minLines, doc->lineCount());
+        maxLines = std::max(maxLines, doc->lineCount());
+        for (const Layer& l : layers) {
+            for (std::size_t line = 0; line < doc->lineCount(); ++line) {
+                const std::vector<TextSpan> want =
+                    line < l.model.lines.size() ? l.model.lines[line] : std::vector<TextSpan>{};
+                REQUIRE(sameSpans(spansOf(*l.te, l.id, line), want));
+            }
+        }
+    }
+    CHECK(minLines >= 5);  // the edits kept a document of many lines
+    CHECK(maxLines <= 200);
 }

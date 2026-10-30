@@ -16,6 +16,11 @@
 // share of the height, so every tap target stays where it was): once it is laid out and the next
 // frame painted it, the app logs "textedit-ready" (once). No input is injected into it.
 //
+// Under the NumberField and the ColorButton a one-line read-only TextEdit of Lua, coloured by a
+// widgetbox::code Highlighter over luaLexer() (Layer 2f-1): once a frame painted it with a
+// "keyword" span on line 0, the app logs "code-ready" (once). Built without widgetbox::code
+// (WB_HAVE_CODE 0), it logs "code-ready" at the first frame, so the scripts' wait holds.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <charconv>
@@ -44,6 +49,9 @@
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
+#if WB_HAVE_CODE
+#include <widgetbox/code.hpp>
+#endif
 
 #ifdef __ANDROID__
 #include <jni.h>
@@ -173,6 +181,21 @@ int runSmoke(const Flags& flags) {
     editors.setSpacing(8);
     editors.add<wb::NumberField>(1.5).setPrefix("X").setDecimals(2);
     editors.add<wb::ColorButton>(wb::ColorF{0.2f, 0.6f, 0.9f, 0.75f});
+    // One line of Lua, coloured by the code module's highlighter. As wide as the column the other
+    // two make (its own width would narrow the dock space).
+    auto& codeEdit = editors.add<wb::TextEdit>("local x = 1");
+    codeEdit.setReadOnly(true).setHeightInLines(1, 1);
+    codeEdit.layout().preferred.w = 0;
+#if WB_HAVE_CODE
+    wb::code::Highlighter highlighter(codeEdit, wb::code::luaLexer());
+    const std::uint16_t keywordClass = codeEdit.spanClass("keyword");
+    // Whether line 0 holds a keyword span ("local").
+    auto codeColoured = [&] {
+        for (const wb::TextSpan& span : codeEdit.lineSpans(highlighter.layer(), 0))
+            if (span.cls == keywordClass) return true;
+        return false;
+    };
+#endif
     // Narrower than its measured width, so the dock space keeps room for its two tabs.
     auto& textEdit = dockRow.add<wb::TextEdit>("TextEdit\nread-only\nthree lines");
     textEdit.setReadOnly(true).setHeightInLines(3, 3);
@@ -246,6 +269,9 @@ int runSmoke(const Flags& flags) {
     // rectangle); the marker follows on a later frame, which painted it.
     std::optional<std::uint64_t> textEditLaidOutAt;
     bool loggedTextEdit = false;
+    // The same for the highlighted TextEdit, once it also holds its keyword span.
+    std::optional<std::uint64_t> codeColouredAt;
+    bool loggedCode = false;
     std::string lastGeometry, lastDock;
     // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
     std::optional<ScreenOffset> screenAt;
@@ -264,6 +290,16 @@ int runSmoke(const Flags& flags) {
         if (!loggedTextEdit && textEditLaidOutAt && frames > *textEditLaidOutAt) {
             loggedTextEdit = true;
             WB_SMOKE_LOG("textedit-ready");
+        }
+#if WB_HAVE_CODE
+        if (!codeColouredAt && !codeEdit.bounds().empty() && codeEdit.rectAt({0, 0}) && codeColoured())
+            codeColouredAt = frames;
+#else
+        if (!codeColouredAt && frames >= 1) codeColouredAt = 0;  // nothing to wait for
+#endif
+        if (!loggedCode && codeColouredAt && frames > *codeColouredAt) {
+            loggedCode = true;
+            WB_SMOKE_LOG("code-ready");
         }
         if (awaitResumeFrame && frames > framesAtResume) {
             awaitResumeFrame = false;

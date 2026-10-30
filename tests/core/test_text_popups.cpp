@@ -989,3 +989,46 @@ TEST_CASE("a rested hover ends when the view moves other text under the pointer"
     g.ctx.update(0);
     CHECK(gEnded == 1);
 }
+
+TEST_CASE("pointerMoved reports the cluster under a hovering pointer as it changes") {
+    Fixture f(numberedLines(10));
+    std::vector<std::optional<TextPosition>> moves;
+    f.te.onPointerMoved([&](std::optional<TextPosition> at) { moves.push_back(at); });
+    f.move(cellMid(1, 4));
+    REQUIRE(moves.size() == 1);
+    CHECK(moves[0] == TextPosition{1, 4});
+    f.move({kX + 4.8f * kCell, rowMid(1)});  // the same cluster: nothing
+    CHECK(moves.size() == 1);
+    f.move(cellMid(1, 5));
+    REQUIRE(moves.size() == 2);
+    CHECK(moves[1] == TextPosition{1, 5});
+    // Past a line's end: no cluster, reported once.
+    f.move({kX + 30 * kCell, rowMid(2)});
+    f.move({kX + 31 * kCell, rowMid(2)});
+    REQUIRE(moves.size() == 3);
+    CHECK_FALSE(moves[2].has_value());
+    // From inside the handler, so a hover rest that moves on is reported after hoverEnded.
+    f.move(cellMid(3, 1));
+    f.ctx.update(0.6);
+    {
+        std::vector<std::string> order;
+        wb::ScopedConnection ended = f.te.hoverEnded.connect([&] { order.push_back("ended"); });
+        wb::ScopedConnection moved =
+            f.te.pointerMoved.connect([&](std::optional<TextPosition>) { order.push_back("moved"); });
+        f.move(cellMid(3, 2));
+        CHECK(order == std::vector<std::string>{"ended", "moved"});
+    }
+    // Not during a drag, and touch never reports.
+    const std::size_t n = moves.size();
+    f.ptr(PointerAction::Down, cellMid(0, 0), 0, 1);
+    f.move(cellMid(3, 4));
+    f.ptr(PointerAction::Up, cellMid(3, 4));
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Touch, cellMid(4, 1)});
+    f.ctx.update(0);
+    CHECK(moves.size() == n);
+    // A handler removing the TextEdit is safe.
+    f.te.onPointerMoved([&](std::optional<TextPosition>) { f.te.remove(); });
+    f.move(cellMid(5, 1));
+    CHECK(f.col.children().empty());
+    f.ctx.update(0);
+}

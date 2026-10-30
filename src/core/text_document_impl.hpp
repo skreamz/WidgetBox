@@ -127,6 +127,12 @@ struct TextDocument::Impl {
         std::vector<Step> steps;
         std::vector<TextSelection> selectionsBefore, selectionsAfter;
         std::size_t bytes = 0;  // the steps' stepBytes
+        // The changes undo or redo emit for it (TextChange::remaining).
+        std::size_t editCount() const {
+            std::size_t n = 0;
+            for (const Step& st : steps) n += st.edits.size();
+            return n;
+        }
     };
 
     static constexpr std::uint64_t kUnreachable = 0;  // a mark no position ever has
@@ -544,9 +550,10 @@ struct TextDocument::Impl {
     // Replaces [start, end) with `text` (normalised) and emits the change (text_document.cpp).
     // `removedOut` receives the replaced bytes. Returns false when a handler destroyed the
     // document (checked through `token`, a copy of `alive`; nothing may touch it then).
+    // `remaining` is the changes the call emits after this one (TextChange::remaining).
     bool change(TextDocument& self, const std::shared_ptr<bool>& token, std::size_t start,
                 std::size_t end, std::string_view text, std::string& removedOut,
-                std::exception_ptr& first);
+                std::exception_ptr& first, std::size_t remaining = 0);
 
     // Emits modifiedChanged when modified() differs from what was last reported. Must run
     // outside the busy guard; `token` (a copy of `alive`) is checked first.

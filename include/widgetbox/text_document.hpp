@@ -69,6 +69,9 @@ struct TextChange {
     TextRange after;
     std::string_view removed, inserted;
     std::uint64_t revision = 0;
+    // The changes still to come in the same applyEdits, undo or redo call after this one (0: the
+    // last), so a handler can batch work per call instead of per change.
+    std::size_t remaining = 0;
 };
 
 // Options for TextDocument::applyEdits, for the undo history. `merge` joins the call to the

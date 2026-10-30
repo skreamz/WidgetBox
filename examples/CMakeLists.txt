@@ -24,7 +24,8 @@ target_compile_definitions(widgetbox_theme_switcher PRIVATE
 # described with PropertyClass<SceneObject>: mixed values, nested objects and arrays, a host
 # "curve" editor, a Mesh path field that takes assets dragged from the Project list, search,
 # collapsible categories, and one undo entry per gesture (the smoke run browses an in-memory
-# file system, never the user's folders).
+# file system, never the user's folders). Layer 2f-1: a Script panel, a Lua TextEdit with
+# widgetbox::code's CodeEditor and a host language service for the game's Engine API.
 add_executable(widgetbox_editor_shell editor_shell/main.cpp)
 target_link_libraries(widgetbox_editor_shell PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_editor_shell)
@@ -34,6 +35,17 @@ wb_set_warnings(widgetbox_editor_shell)
 add_executable(widgetbox_data_views data_views/main.cpp)
 target_link_libraries(widgetbox_data_views PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_data_views)
+
+# The editor shell's Script panel and the theme switcher's code sample use widgetbox::code when
+# it is built (WB_HAVE_CODE=1); with -DWIDGETBOX_CODE=OFF they build without them (0).
+foreach(_wb_ex IN ITEMS widgetbox_theme_switcher widgetbox_editor_shell)
+  if(TARGET widgetbox_code)
+    target_link_libraries(${_wb_ex} PRIVATE widgetbox::code)
+    target_compile_definitions(${_wb_ex} PRIVATE WB_HAVE_CODE=1)
+  else()
+    target_compile_definitions(${_wb_ex} PRIVATE WB_HAVE_CODE=0)
+  endif()
+endforeach()
 
 if(WIDGETBOX_BUILD_TESTS)
   foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell data_views)

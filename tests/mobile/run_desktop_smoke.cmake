@@ -16,12 +16,14 @@ set(_wb_errors "")
 if(NOT _wb_rc STREQUAL "0")
   list(APPEND _wb_errors "exit code ${_wb_rc}, expected 0")
 endif()
-# Whole lines: the first frame, the geometry it logs, the TextEdit laid out and painted, and the
-# final marker.
+# Whole lines: the first frame, the geometry it logs, the TextEdit laid out and painted, the
+# highlighted TextEdit painted with its keyword (at once without widgetbox::code), and the final
+# marker.
 foreach(_wb_marker IN ITEMS
     "WB_SMOKE frames=1"
     "WB_SMOKE size=[0-9]+x[0-9]+ dpi=[0-9.]+ safe=[0-9]+,[0-9]+,[0-9]+,[0-9]+"
     "WB_SMOKE textedit-ready"
+    "WB_SMOKE code-ready"
     "WB_SMOKE quit code=0")
   if(NOT _wb_out MATCHES "${_wb_marker}(\r?\n|$)")
     list(APPEND _wb_errors "no line matching '${_wb_marker}'")

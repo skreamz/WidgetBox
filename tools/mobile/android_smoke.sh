@@ -15,7 +15,8 @@
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, a swipe over
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
-#           read-only TextEdit painted ("textedit-ready"), keyboard, Back to close the keyboard and
+#           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
+#           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
 #           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
 #           "WB_SMOKE ..." markers.
 #
@@ -345,6 +346,9 @@ wait_for 'WB_SMOKE list-scrolled' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE dock-ready [0-9]+ [0-9]+ [0-9]+ [0-9]+' "$MARKER_TIMEOUT"
 # The read-only TextEdit beside the dock space was laid out and painted (no input goes to it).
 wait_for 'WB_SMOKE textedit-ready' "$MARKER_TIMEOUT"
+# The one-line Lua TextEdit was painted with a keyword span from widgetbox::code's highlighter
+# (logged at once when the app was built without the module).
+wait_for 'WB_SMOKE code-ready' "$MARKER_TIMEOUT"
 dock_points() {
     logs | tr -d '\r' | sed -n 's/.*WB_SMOKE dock-ready \([0-9]* [0-9]* [0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1
 }

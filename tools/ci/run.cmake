@@ -2,10 +2,17 @@
 #
 #   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake
 #
-# JOB is one of default, shaders, lavapipe, tsan, msvc, macos, android, ios (see
+# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, android, ios (see
 # .github/workflows/ci.yml for which runner uses which). BUILD_DIR defaults to build-ci-<JOB>; a
 # relative BUILD_DIR resolves against the repository root. CC/CXX select the compilers for the
 # Ninja jobs. Every command is echoed before it runs, and the first non-zero exit stops the job.
+#
+# The nocode job builds the toolkit twice without parts of it: -DWIDGETBOX_CODE=OFF with SDL3 and
+# the examples (so the WB_HAVE_CODE=0 paths of the examples and the mobile smoke app compile, and
+# every core, text and SDL test passes without widgetbox::code; its consumer-install check asserts
+# the install has neither the code component nor its headers), into BUILD_DIR; and
+# -DWIDGETBOX_TEXT=OFF with widgetbox::code on (the module without its embedded font), into
+# BUILD_DIR-notext, whose tests include the consumer-install check of that configuration.
 #
 # The phone jobs build both mobile apps (the hello world and widgetbox_mobile_smoke) and then run
 # them on a device the job starts and stops itself; -DSKIP_DEVICE=ON builds only.
@@ -70,6 +77,8 @@ elseif(JOB STREQUAL "shaders")
   set(_configure ${_release} -DWIDGETBOX_CHECK_SHADERS=ON ${_compilers})
 elseif(JOB STREQUAL "lavapipe")
   set(_configure -G Ninja -DCMAKE_BUILD_TYPE=Debug -DWIDGETBOX_USE_SYSTEM_DEPS=ON ${_compilers})
+elseif(JOB STREQUAL "nocode")
+  set(_configure ${_release} -DWIDGETBOX_CODE=OFF ${_compilers})
 elseif(JOB STREQUAL "tsan")
   set(_configure -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
     -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread
@@ -85,7 +94,7 @@ elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
     message(FATAL_ERROR "[ci:${JOB}] CC/CXX are not used: the ${JOB} job uses the platform toolchain")
   endif()
 else()
-  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, msvc, macos, android, ios)")
+  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, android, ios)")
 endif()
 
 set(_mobile_apps widgetbox_hello_world widgetbox_mobile_smoke)
@@ -214,6 +223,19 @@ elseif(JOB STREQUAL "tsan")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
   wb_ci_run("${CMAKE_COMMAND}" -E env TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
     "${_ctest}" --test-dir "${BUILD_DIR}" -LE "gpu|consumer" --output-on-failure --no-tests=error -j 4)
+elseif(JOB STREQUAL "nocode")
+  # 1. Without widgetbox::code: everything else, the examples and the mobile smoke app included.
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
+  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -LE "gpu|consumer" --output-on-failure --no-tests=error -j 4)
+  # The install of that build omits the code component and its headers (check.cmake 5b).
+  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -R "^widgetbox_consumer_find_package$" --output-on-failure
+    --no-tests=error)
+  # 2. widgetbox::code without widgetbox::text (no embedded font): its tests and the
+  # consumer-install check of that install (check.cmake 5b's text-off branch).
+  wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}-notext" --no-warn-unused-cli ${_release}
+    -DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BUILD_EXAMPLES=OFF ${_compilers})
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}-notext")
+  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}-notext" ${_ctest_default})
 else()
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
   wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})

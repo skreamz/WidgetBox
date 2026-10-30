@@ -133,6 +133,11 @@ int FontSystem::addFont(std::string_view family, std::span<const std::byte> data
     return face;
 }
 
+bool FontSystem::hasFamily(std::string_view family) const {
+    const auto it = impl_->families.find(family);
+    return it != impl_->families.end() && !it->second.empty();
+}
+
 std::vector<ShapedGlyph> FontSystem::shapeLine(std::string_view utf8, std::string_view family, float size,
                                                float scale) {
     const float px = sanitizePx(size, scale);

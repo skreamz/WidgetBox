@@ -820,3 +820,50 @@ TEST_CASE("adding a plug-in twice throws") {
     CHECK_THROWS_AS(f.te.addPlugin(std::make_shared<Refuses>()), std::runtime_error);
     CHECK(f.te.plugins().size() == 1);
 }
+
+TEST_CASE("runAsInputEvent runs code as an input event") {
+    SUBCASE("one edited, joined to the typing run with Typing, the caret revealed") {
+        std::string text;
+        for (int i = 0; i < 100; ++i) text += "line\n";
+        Fixture f(text);
+        f.focus();
+        f.te.setSelection(caretAt(0, 4));
+        f.type(" ");
+        f.type("r");
+        f.type("e");
+        REQUIRE(f.edits == 3);
+        const int selections = f.selectionChanges;
+        f.te.runAsInputEvent([&] {
+            f.te.applyEdits({{{{0, 5}, {0, 7}}, "result"}}, {caretAt(0, 11)}, EditMerge::Typing);
+            f.te.runAsInputEvent([&] {  // nested: the same event
+                f.te.applyEdits({{{{90, 0}, {90, 0}}, "x"}}, {caretAt(90, 1)}, EditMerge::Typing);
+            });
+        });
+        CHECK(f.edits == 4);
+        CHECK(f.selectionChanges == selections + 1);
+        CHECK(f.te.document().lineText(0) == "line result");
+        f.ctx.update(0);
+        CHECK(f.te.rectAt({90, 1}).has_value());  // revealed
+        // The accept joined the typing run (the nested edit joined the event's step).
+        f.te.undo();
+        CHECK(f.te.document().lineText(0) == "line");
+        CHECK(f.te.document().lineText(90) == "line");
+    }
+    SUBCASE("nothing changed: nothing emitted") {
+        Fixture f("abc");
+        f.te.runAsInputEvent([] {});
+        CHECK(f.edits == 0);
+        f.te.runAsInputEvent({});  // empty: a no-op
+        CHECK(f.edits == 0);
+    }
+    SUBCASE("the TextEdit removed inside is safe") {
+        Fixture f("abc");
+        f.focus();
+        f.te.runAsInputEvent([&] {
+            f.te.applyEdits({{{{0, 0}, {0, 0}}, "x"}}, {caretAt(0, 1)}, EditMerge::Typing);
+            f.te.remove();
+        });
+        f.ctx.update(0);
+        CHECK(f.col.children().empty());
+    }
+}
