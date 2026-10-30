@@ -6,7 +6,9 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <locale>
 #include <numeric>
+#include <sstream>
 
 namespace wb::code {
 
@@ -24,32 +26,9 @@ const Json kNull;
 const Json::Array kNoArray;
 const Json::Object kNoObject;
 
-// 10^0 .. 10^308 as correctly rounded doubles.
-constexpr double kPow10[309] = {
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-    1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23, 1e24, 1e25, 1e26, 1e27, 1e28, 1e29, 1e30, 1e31, 1e32,
-    1e33, 1e34, 1e35, 1e36, 1e37, 1e38, 1e39, 1e40, 1e41, 1e42, 1e43, 1e44, 1e45, 1e46, 1e47, 1e48,
-    1e49, 1e50, 1e51, 1e52, 1e53, 1e54, 1e55, 1e56, 1e57, 1e58, 1e59, 1e60, 1e61, 1e62, 1e63, 1e64,
-    1e65, 1e66, 1e67, 1e68, 1e69, 1e70, 1e71, 1e72, 1e73, 1e74, 1e75, 1e76, 1e77, 1e78, 1e79, 1e80,
-    1e81, 1e82, 1e83, 1e84, 1e85, 1e86, 1e87, 1e88, 1e89, 1e90, 1e91, 1e92, 1e93, 1e94, 1e95, 1e96,
-    1e97, 1e98, 1e99, 1e100, 1e101, 1e102, 1e103, 1e104, 1e105, 1e106, 1e107, 1e108, 1e109, 1e110,
-    1e111, 1e112, 1e113, 1e114, 1e115, 1e116, 1e117, 1e118, 1e119, 1e120, 1e121, 1e122, 1e123,
-    1e124, 1e125, 1e126, 1e127, 1e128, 1e129, 1e130, 1e131, 1e132, 1e133, 1e134, 1e135, 1e136,
-    1e137, 1e138, 1e139, 1e140, 1e141, 1e142, 1e143, 1e144, 1e145, 1e146, 1e147, 1e148, 1e149,
-    1e150, 1e151, 1e152, 1e153, 1e154, 1e155, 1e156, 1e157, 1e158, 1e159, 1e160, 1e161, 1e162,
-    1e163, 1e164, 1e165, 1e166, 1e167, 1e168, 1e169, 1e170, 1e171, 1e172, 1e173, 1e174, 1e175,
-    1e176, 1e177, 1e178, 1e179, 1e180, 1e181, 1e182, 1e183, 1e184, 1e185, 1e186, 1e187, 1e188,
-    1e189, 1e190, 1e191, 1e192, 1e193, 1e194, 1e195, 1e196, 1e197, 1e198, 1e199, 1e200, 1e201,
-    1e202, 1e203, 1e204, 1e205, 1e206, 1e207, 1e208, 1e209, 1e210, 1e211, 1e212, 1e213, 1e214,
-    1e215, 1e216, 1e217, 1e218, 1e219, 1e220, 1e221, 1e222, 1e223, 1e224, 1e225, 1e226, 1e227,
-    1e228, 1e229, 1e230, 1e231, 1e232, 1e233, 1e234, 1e235, 1e236, 1e237, 1e238, 1e239, 1e240,
-    1e241, 1e242, 1e243, 1e244, 1e245, 1e246, 1e247, 1e248, 1e249, 1e250, 1e251, 1e252, 1e253,
-    1e254, 1e255, 1e256, 1e257, 1e258, 1e259, 1e260, 1e261, 1e262, 1e263, 1e264, 1e265, 1e266,
-    1e267, 1e268, 1e269, 1e270, 1e271, 1e272, 1e273, 1e274, 1e275, 1e276, 1e277, 1e278, 1e279,
-    1e280, 1e281, 1e282, 1e283, 1e284, 1e285, 1e286, 1e287, 1e288, 1e289, 1e290, 1e291, 1e292,
-    1e293, 1e294, 1e295, 1e296, 1e297, 1e298, 1e299, 1e300, 1e301, 1e302, 1e303, 1e304, 1e305,
-    1e306, 1e307, 1e308,
-};
+// 10^0 .. 10^22: exactly representable doubles.
+constexpr double kPow10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                               1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
 constexpr std::string_view kReplacement = "\xEF\xBF\xBD";
 
@@ -106,7 +85,8 @@ void appendUtf8(std::string& out, std::uint32_t cp) {
 
 class Parser {
 public:
-    Parser(std::string_view text, const JsonLimits& limits) : s_(text), limits_(limits) {}
+    Parser(std::string_view text, const JsonLimits& limits)
+        : s_(text), limits_(limits), maxDepth_(std::min(limits.maxDepth, kMaxJsonDepth)) {}
 
     bool parseDocument(Json& out) {
         if (s_.size() > limits_.maxBytes) return fail(limits_.maxBytes, "input too large");
@@ -142,6 +122,7 @@ private:
     }
 
     bool parseValue(Json& out, std::size_t depth) {
+        if (++values_ > limits_.maxValues) return fail(pos_, "too many values");
         if (pos_ >= s_.size()) return fail(pos_, "unexpected end of input");
         const char c = s_[pos_];
         switch (c) {
@@ -174,7 +155,7 @@ private:
     }
 
     bool parseArray(Json& out, std::size_t depth) {
-        if (depth >= limits_.maxDepth) return fail(pos_, "nested too deeply");
+        if (depth >= maxDepth_) return fail(pos_, "nested too deeply");
         ++pos_;  // [
         Json::Array items;
         skipSpace();
@@ -205,7 +186,7 @@ private:
     }
 
     bool parseObject(Json& out, std::size_t depth) {
-        if (depth >= limits_.maxDepth) return fail(pos_, "nested too deeply");
+        if (depth >= maxDepth_) return fail(pos_, "nested too deeply");
         ++pos_;  // {
         Json::Object members;
         skipSpace();
@@ -257,13 +238,15 @@ private:
             any = true;
         };
         if (n <= 8) {
+            std::uint64_t comparisons = 0;
             for (std::size_t i = 0; i < n; ++i) {
                 if (drop[i]) continue;
                 for (std::size_t j = i + 1; j < n; ++j) {
-                    detail::g_keyComparisons.fetch_add(1, std::memory_order_relaxed);
+                    ++comparisons;
                     if (!drop[j] && m[i].first == m[j].first) merge(i, j);
                 }
             }
+            detail::g_keyComparisons.fetch_add(comparisons, std::memory_order_relaxed);
         } else {
             std::vector<std::size_t> order(n);
             std::iota(order.begin(), order.end(), std::size_t{0});
@@ -440,30 +423,34 @@ private:
             }
         }
 
-        // Own decimal routine: up to 19 significant digits, the rest only moves the exponent.
-        std::uint64_t mantissa = 0;
+        // A decimal: up to 40 significant digits and a decimal exponent (more digits only move the
+        // exponent, so a long literal costs O(length) and never reaches the stream unbounded).
+        constexpr int kKeepDigits = 40;
+        char kept[kKeepDigits];
         int digits = 0;
+        bool truncated = false;
         std::int64_t exp10 = 0;
+        auto addDigit = [&](char d) {
+            if (digits == 0 && d == '0') return false;  // a leading zero is not significant
+            if (digits < kKeepDigits) {
+                kept[digits++] = d;
+                return true;
+            }
+            truncated = truncated || d != '0';
+            return false;
+        };
         for (std::size_t i = intBegin; i < intEnd; ++i) {
-            const int d = s_[i] - '0';
-            if (digits < 19) {
-                if (digits > 0 || d != 0) {
-                    mantissa = mantissa * 10 + static_cast<std::uint64_t>(d);
-                    ++digits;
-                }
-            } else {
-                ++exp10;
+            if (!addDigit(s_[i])) {
+                if (digits >= kKeepDigits) ++exp10;
             }
         }
         for (std::size_t i = fracBegin; i < fracEnd; ++i) {
-            const int d = s_[i] - '0';
-            if (digits < 19) {
-                if (digits > 0 || d != 0) {
-                    mantissa = mantissa * 10 + static_cast<std::uint64_t>(d);
-                    ++digits;
-                }
-                --exp10;
+            if (digits >= kKeepDigits) {
+                truncated = truncated || s_[i] != '0';
+                continue;
             }
+            addDigit(s_[i]);
+            --exp10;
         }
         std::int64_t expValue = 0;
         for (std::size_t i = expBegin; i < expEnd; ++i) {
@@ -472,27 +459,45 @@ private:
         exp10 += expNegative ? -expValue : expValue;
 
         double v = 0;
-        if (mantissa != 0) {
-            if (exp10 > 400) return fail(start, "number out of range");
-            if (exp10 >= -400) v = scale(static_cast<double>(mantissa), exp10);
-            if (std::isinf(v)) return fail(start, "number out of range");
+        if (digits != 0) {
+            // The value is 0.d1d2...dn * 10^(digits + exp10).
+            const std::int64_t magnitude = static_cast<std::int64_t>(digits) + exp10;
+            if (magnitude > 310) return fail(start, "number out of range");
+            if (magnitude >= -330) {
+                std::uint64_t m = 0;
+                if (digits <= 19) {
+                    for (int i = 0; i < digits; ++i) m = m * 10 + static_cast<std::uint64_t>(kept[i] - '0');
+                }
+                if (digits <= 19 && m <= (std::uint64_t{1} << 53) && exp10 >= -22 && exp10 <= 22) {
+                    // One correctly rounded operation on exact operands.
+                    v = exp10 >= 0 ? static_cast<double>(m) * kPow10[exp10]
+                                   : static_cast<double>(m) / kPow10[-exp10];
+                } else {
+                    // Correctly rounded through the C++ stream in the classic locale.
+                    std::string text(kept, static_cast<std::size_t>(digits));
+                    if (truncated) text.push_back('1');  // sticky: only the rounding direction matters
+                    text += 'e';
+                    text += std::to_string(truncated ? exp10 - 1 : exp10);
+                    std::istringstream in(text);
+                    in.imbue(std::locale::classic());
+                    in >> v;
+                    // Overflow sets failbit and stores the largest double or infinity; underflow may
+                    // set failbit with the right (denormal or zero) value.
+                    if (in.fail() && std::fabs(v) >= std::numeric_limits<double>::max()) {
+                        return fail(start, "number out of range");
+                    }
+                    if (std::isinf(v)) return fail(start, "number out of range");
+                }
+            }
         }
         out = Json(negative ? -v : v);
         return true;
     }
 
-    static double scale(double m, std::int64_t e) {
-        if (e >= 0) {
-            if (e <= 308) return m * kPow10[e];
-            return (m * kPow10[308]) * kPow10[e - 308];
-        }
-        const std::int64_t n = -e;
-        if (n <= 308) return m / kPow10[n];
-        return (m / kPow10[308]) / kPow10[n - 308];
-    }
-
     std::string_view s_;
     const JsonLimits& limits_;
+    std::size_t maxDepth_;
+    std::size_t values_ = 0;
     std::size_t pos_ = 0;
     std::size_t errorOffset_ = 0;
     std::string errorMessage_;
@@ -549,11 +554,11 @@ void dumpDouble(double v, std::string& out) {
         out += std::to_string(static_cast<std::int64_t>(v));
         return;
     }
-    char buf[40];
-    const int n = std::snprintf(buf, sizeof buf, "%.17g", v);
-    for (int i = 0; i < n && i < static_cast<int>(sizeof buf); ++i) {
-        out.push_back(buf[i] == ',' ? '.' : buf[i]);
-    }
+    std::ostringstream o;
+    o.imbue(std::locale::classic());
+    o.precision(17);
+    o << v;
+    out += o.str();
 }
 
 }  // namespace
@@ -563,44 +568,58 @@ void dumpDouble(double v, std::string& out) {
 
 Json::Json() = default;
 Json::Json(std::nullptr_t) {}
-Json::Json(bool value) : type_(Type::Bool), bool_(value) {}
-Json::Json(double value) : type_(Type::Double), double_(value) {}
-Json::Json(std::string value) : type_(Type::String), string_(std::move(value)) {}
-Json::Json(std::string_view value) : type_(Type::String), string_(value) {}
-Json::Json(const char* value) : type_(Type::String), string_(value != nullptr ? value : "") {}
-Json::Json(Array value) : type_(Type::Array), array_(std::move(value)) {}
-Json::Json(Object value) : type_(Type::Object), object_(std::move(value)) {}
+Json::Json(bool value) : v_(value) {}
+Json::Json(double value) : v_(value) {}
+Json::Json(std::string value) : v_(std::move(value)) {}
+Json::Json(std::string_view value) : v_(std::string(value)) {}
+Json::Json(const char* value) : v_(std::string(value != nullptr ? value : "")) {}
+Json::Json(Array value) : v_(std::move(value)) {}
+Json::Json(Object value) : v_(std::move(value)) {}
 
 Json Json::array() { return Json(Array{}); }
 Json Json::object() { return Json(Object{}); }
 
-bool Json::asBool(bool fallback) const { return type_ == Type::Bool ? bool_ : fallback; }
+bool Json::asBool(bool fallback) const {
+    const bool* p = std::get_if<bool>(&v_);
+    return p != nullptr ? *p : fallback;
+}
 
 std::int64_t Json::asInt(std::int64_t fallback) const {
-    if (type_ == Type::Int) return int_;
-    if (type_ == Type::Double && std::isfinite(double_) && double_ == std::trunc(double_) &&
-        double_ >= -9223372036854775808.0 && double_ < 9223372036854775808.0) {
-        return static_cast<std::int64_t>(double_);
+    if (const auto* i = std::get_if<std::int64_t>(&v_)) return *i;
+    if (const auto* d = std::get_if<double>(&v_)) {
+        if (std::isfinite(*d) && *d == std::trunc(*d) && *d >= -9223372036854775808.0 &&
+            *d < 9223372036854775808.0) {
+            return static_cast<std::int64_t>(*d);
+        }
     }
     return fallback;
 }
 
 double Json::asDouble(double fallback) const {
-    if (type_ == Type::Double) return double_;
-    if (type_ == Type::Int) return static_cast<double>(int_);
+    if (const auto* d = std::get_if<double>(&v_)) return *d;
+    if (const auto* i = std::get_if<std::int64_t>(&v_)) return static_cast<double>(*i);
     return fallback;
 }
 
 std::string_view Json::asString(std::string_view fallback) const {
-    return type_ == Type::String ? std::string_view(string_) : fallback;
+    const auto* s = std::get_if<std::string>(&v_);
+    return s != nullptr ? std::string_view(*s) : fallback;
 }
 
-const Json::Array& Json::asArray() const { return type_ == Type::Array ? array_ : kNoArray; }
-const Json::Object& Json::asObject() const { return type_ == Type::Object ? object_ : kNoObject; }
+const Json::Array& Json::asArray() const {
+    const auto* a = std::get_if<Array>(&v_);
+    return a != nullptr ? *a : kNoArray;
+}
+
+const Json::Object& Json::asObject() const {
+    const auto* o = std::get_if<Object>(&v_);
+    return o != nullptr ? *o : kNoObject;
+}
 
 const Json* Json::find(std::string_view key) const {
-    if (type_ != Type::Object) return nullptr;
-    for (const auto& m : object_) {
+    const auto* o = std::get_if<Object>(&v_);
+    if (o == nullptr) return nullptr;
+    for (const auto& m : *o) {
         if (m.first == key) return &m.second;
     }
     return nullptr;
@@ -612,31 +631,33 @@ const Json& Json::operator[](std::string_view key) const {
 }
 
 const Json& Json::operator[](std::size_t index) const {
-    if (type_ != Type::Array || index >= array_.size()) return kNull;
-    return array_[index];
+    const auto* a = std::get_if<Array>(&v_);
+    if (a == nullptr || index >= a->size()) return kNull;
+    return (*a)[index];
 }
 
 Json& Json::set(std::string key, Json value) {
-    if (type_ != Type::Object) *this = Json::object();
-    for (auto& m : object_) {
+    if (!std::holds_alternative<Object>(v_)) v_.emplace<Object>();
+    auto& o = std::get<Object>(v_);
+    for (auto& m : o) {
         if (m.first == key) {
             m.second = std::move(value);
             return *this;
         }
     }
-    object_.emplace_back(std::move(key), std::move(value));
+    o.emplace_back(std::move(key), std::move(value));
     return *this;
 }
 
 Json& Json::push(Json value) {
-    if (type_ != Type::Array) *this = Json::array();
-    array_.push_back(std::move(value));
+    if (!std::holds_alternative<Array>(v_)) v_.emplace<Array>();
+    std::get<Array>(v_).push_back(std::move(value));
     return *this;
 }
 
 std::size_t Json::size() const {
-    if (type_ == Type::Array) return array_.size();
-    if (type_ == Type::Object) return object_.size();
+    if (const auto* a = std::get_if<Array>(&v_)) return a->size();
+    if (const auto* o = std::get_if<Object>(&v_)) return o->size();
     return 0;
 }
 
@@ -647,16 +668,16 @@ std::string Json::dump() const {
 }
 
 void Json::dumpTo(std::string& out) const {
-    switch (type_) {
+    switch (type()) {
         case Type::Null: out += "null"; break;
-        case Type::Bool: out += bool_ ? "true" : "false"; break;
-        case Type::Int: out += std::to_string(int_); break;
-        case Type::Double: dumpDouble(double_, out); break;
-        case Type::String: dumpString(string_, out); break;
+        case Type::Bool: out += std::get<bool>(v_) ? "true" : "false"; break;
+        case Type::Int: out += std::to_string(std::get<std::int64_t>(v_)); break;
+        case Type::Double: dumpDouble(std::get<double>(v_), out); break;
+        case Type::String: dumpString(std::get<std::string>(v_), out); break;
         case Type::Array: {
             out.push_back('[');
             bool first = true;
-            for (const auto& v : array_) {
+            for (const auto& v : std::get<Array>(v_)) {
                 if (!first) out.push_back(',');
                 first = false;
                 v.dumpTo(out);
@@ -667,7 +688,7 @@ void Json::dumpTo(std::string& out) const {
         case Type::Object: {
             out.push_back('{');
             bool first = true;
-            for (const auto& m : object_) {
+            for (const auto& m : std::get<Object>(v_)) {
                 if (!first) out.push_back(',');
                 first = false;
                 dumpString(m.first, out);
@@ -681,21 +702,16 @@ void Json::dumpTo(std::string& out) const {
 }
 
 bool operator==(const Json& a, const Json& b) {
-    const bool aNum = a.type_ == Json::Type::Int || a.type_ == Json::Type::Double;
-    const bool bNum = b.type_ == Json::Type::Int || b.type_ == Json::Type::Double;
+    const bool aNum = a.type() == Json::Type::Int || a.type() == Json::Type::Double;
+    const bool bNum = b.type() == Json::Type::Int || b.type() == Json::Type::Double;
     if (aNum && bNum) {
-        if (a.type_ == Json::Type::Int && b.type_ == Json::Type::Int) return a.int_ == b.int_;
+        if (a.type() == Json::Type::Int && b.type() == Json::Type::Int) {
+            return std::get<std::int64_t>(a.v_) == std::get<std::int64_t>(b.v_);
+        }
         return a.asDouble() == b.asDouble();
     }
-    if (a.type_ != b.type_) return false;
-    switch (a.type_) {
-        case Json::Type::Null: return true;
-        case Json::Type::Bool: return a.bool_ == b.bool_;
-        case Json::Type::String: return a.string_ == b.string_;
-        case Json::Type::Array: return a.array_ == b.array_;
-        case Json::Type::Object: return a.object_ == b.object_;
-        default: return false;
-    }
+    if (a.v_.index() != b.v_.index()) return false;
+    return a.v_ == b.v_;
 }
 
 std::optional<Json> parseJson(std::string_view text, JsonError* error, const JsonLimits& limits) {

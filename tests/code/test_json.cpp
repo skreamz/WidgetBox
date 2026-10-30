@@ -1,6 +1,9 @@
 #include <doctest/doctest.h>
 
 #include <clocale>
+#include <cstdio>
+#include <cstring>
+#include <random>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +36,13 @@ void expectError(std::string_view text, std::size_t offset) {
     CHECK_MESSAGE(!parse(text, &e).has_value(), text);
     CHECK_MESSAGE(e.offset == offset, text);
     CHECK_MESSAGE(!e.message.empty(), text);
+}
+
+// The six characters of a \uXXXX escape.
+std::string uesc(unsigned cp) {
+    char buf[8];
+    std::snprintf(buf, sizeof buf, "%cu%04x", 92, cp);
+    return buf;
 }
 
 std::string str(std::string_view text) {
@@ -145,17 +155,24 @@ TEST_CASE("number edge cases") {
 }
 
 TEST_CASE("escapes and surrogate pairs decode to UTF-8") {
-    CHECK(str(R"("😀")") == "\xF0\x9F\x98\x80");
-    CHECK(str(R"("\ud800")") == "\xEF\xBF\xBD");
-    CHECK(str(R"("A\n")") == "A\n");
-    CHECK(str(R"("é€\/\b\f\r\t\"\\")") == "\xC3\xA9\xE2\x82\xAC/\b\f\r\t\"\\");
+    // Escapes are built at run time so the source never holds a decodable backslash-u sequence.
+    CHECK(str("\"" + uesc(0xD83D) + uesc(0xDE00) + "\"") == "\xF0\x9F\x98\x80");
+    CHECK(str("\"" + uesc(0xD83D) + uesc(0xDC4D) + "\"") == "\xF0\x9F\x91\x8D");
+    CHECK(str("\"" + uesc(0xD800) + "\"") == "\xEF\xBF\xBD");
+    CHECK(str("\"" + uesc(0x41) + "\\n\"") == "A\n");
+    CHECK(str("\"" + uesc(0xE9) + "\"") == "\xC3\xA9");              // two bytes
+    CHECK(str("\"" + uesc(0x20AC) + "\"") == "\xE2\x82\xAC");          // three bytes
+    CHECK(str("\"" + uesc(0x7FF) + uesc(0x800) + uesc(0xFFFF) + "\"") ==
+          "\xDF\xBF\xE0\xA0\x80\xEF\xBF\xBF");                      // the length boundaries
+    CHECK(str("\"" + uesc(0xDBFF) + uesc(0xDFFF) + "\"") == "\xF4\x8F\xBF\xBF");  // U+10FFFF
+    CHECK(str("\"" + uesc(0xD800) + uesc(0xDC00) + "\"") == "\xF0\x90\x80\x80");  // U+10000
+    CHECK(str(R"("\/\b\f\r\t\"\\")") == "/\b\f\r\t\"\\");
 }
 
 TEST_CASE("escape and surrogate edge cases") {
     CHECK(str(R"("\ud800A")") == "\xEF\xBF\xBD" "A");
     CHECK(str(R"("\udc00")") == "\xEF\xBF\xBD");
     CHECK(str(R"("\ud800\ud800")") == "\xEF\xBF\xBD\xEF\xBF\xBD");
-    CHECK(str(R"("\ud800A")") == "\xEF\xBF\xBD" "A");
     expectError(R"("\u12G4")", 5);
     expectError(R"("\u12")", 5);
     expectError(R"("\x")", 2);
@@ -213,7 +230,7 @@ TEST_CASE("dump of large integral doubles") {
     const std::string big = Json(1e300).dump();
     auto back = parse(big);
     REQUIRE(back.has_value());
-    CHECK(std::fabs(back->asDouble() / 1e300 - 1.0) < 1e-14);
+    CHECK(back->asDouble() == 1e300);
     CHECK(big.find('e') != std::string::npos);
     CHECK(Json(9007199254740991.0).dump() == "9007199254740991");
     CHECK(Json(-9007199254740991.0).dump() == "-9007199254740991");
@@ -222,6 +239,34 @@ TEST_CASE("dump of large integral doubles") {
     CHECK(Json(std::numeric_limits<double>::infinity()).dump() == "null");
     CHECK(Json(std::nan("")).dump() == "null");
     CHECK(Json(1e19).dump().find("e+19") != std::string::npos);
+}
+
+TEST_CASE("doubles round-trip exactly and extreme literals parse") {
+    std::mt19937_64 rng(12345);
+    int checked = 0;
+    while (checked < 10000) {
+        const std::uint64_t bits = rng();
+        double x;
+        std::memcpy(&x, &bits, sizeof x);
+        if (!std::isfinite(x)) continue;
+        auto back = parse(Json(x).dump());
+        REQUIRE(back.has_value());
+        REQUIRE(back->asDouble() == x);
+        ++checked;
+    }
+    auto max = parse("1.7976931348623158e308");
+    REQUIRE(max.has_value());
+    CHECK(max->asDouble() == std::numeric_limits<double>::max());
+    JsonError e;
+    CHECK(!parse("1.8e308", &e).has_value());
+    CHECK(e.message == "number out of range");
+    auto denorm = parse("5e-324");
+    REQUIRE(denorm.has_value());
+    CHECK(denorm->asDouble() == std::numeric_limits<double>::denorm_min());
+    CHECK(parse("0.1")->asDouble() == 0.1);
+    CHECK(parse("123456789.123456789e-3")->asDouble() == 123456.789123456789);
+    // A very long mantissa rounds like the exact value.
+    CHECK(parse("0." + std::string(60, '3'))->asDouble() == 1.0 / 3.0);
 }
 
 TEST_CASE("strict grammar errors report their offset") {
@@ -251,6 +296,11 @@ TEST_CASE("depth and size limits are errors, not crashes") {
     for (int i = 0; i < 10000; ++i) nestedObjects += "{\"a\":";
     CHECK(!parse(nestedObjects, &e).has_value());
     CHECK(e.message == "nested too deeply");
+    // maxDepth is clamped: a host asking for 30 000 still gets an error, not a stack overflow.
+    JsonLimits huge;
+    huge.maxDepth = 30000;
+    CHECK(!parseJson(std::string(20000, '['), &e, huge).has_value());
+    CHECK(e.message == "nested too deeply");
     // Exactly at the limit is fine.
     JsonLimits lim;
     lim.maxDepth = 3;
@@ -261,6 +311,28 @@ TEST_CASE("depth and size limits are errors, not crashes") {
     CHECK(!parseJson("\"0123456789\"", &e, small).has_value());
     CHECK(e.message == "input too large");
     CHECK(parseJson("\"012345\"", nullptr, small).has_value());
+}
+
+TEST_CASE("the value budget bounds hostile input") {
+    JsonError e;
+    JsonLimits lim;
+    lim.maxValues = 5;
+    CHECK(parseJson("[1,2,3,4]", nullptr, lim).has_value());  // five values
+    CHECK(!parseJson("[1,2,3,4,5]", &e, lim).has_value());
+    CHECK(e.message == "too many values");
+    CHECK(!parseJson(R"({"a":[1,2],"b":{"c":3}})", &e, lim).has_value());
+    // A completion-shaped answer of 50 000 items fits the default budget.
+    std::string text = "[";
+    for (int i = 0; i < 50000; ++i) {
+        if (i != 0) text += ',';
+        text += R"({"label":"item)" + std::to_string(i) +
+                R"(","kind":3,"detail":"d","textEdit":{"newText":"x","range":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}}}})";
+    }
+    text += "]";
+    auto j = parse(text, &e);
+    REQUIRE(j.has_value());
+    CHECK(j->size() == 50000);
+    CHECK(sizeof(Json) <= 48);
 }
 
 TEST_CASE("dump escapes controls and keeps UTF-8") {

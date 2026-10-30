@@ -10,6 +10,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace wb::code {
@@ -26,18 +27,17 @@ public:
     Json(std::nullptr_t);
     Json(bool value);
     // Any integral type except bool: an Int, or a Double when an unsigned value is above INT64_MAX.
+    // Note that char types are integral too: Json('x') is the Int 120, not a string.
     template <std::integral T>
         requires(!std::same_as<T, bool>)
     Json(T value) {
         if constexpr (std::is_unsigned_v<T>) {
             if (value > static_cast<std::uint64_t>(INT64_MAX)) {
-                type_ = Type::Double;
-                double_ = static_cast<double>(value);
+                v_.template emplace<double>(static_cast<double>(value));
                 return;
             }
         }
-        type_ = Type::Int;
-        int_ = static_cast<std::int64_t>(value);
+        v_.template emplace<std::int64_t>(static_cast<std::int64_t>(value));
     }
     Json(double value);
     Json(std::string value);
@@ -49,8 +49,8 @@ public:
     static Json array();
     static Json object();
 
-    Type type() const { return type_; }
-    bool isNull() const { return type_ == Type::Null; }
+    Type type() const { return static_cast<Type>(v_.index()); }
+    bool isNull() const { return v_.index() == 0; }
 
     bool asBool(bool fallback = false) const;
     // An Int, or a Double holding an integer within int64 range; anything else is the fallback.
@@ -77,27 +77,30 @@ public:
     std::size_t size() const;
 
     // Compact JSON: strings escaped (invalid UTF-8 written as U+FFFD), integral numbers as
-    // integers (a Double only when integral and below 2^53 in magnitude), other Doubles with 17
-    // significant digits, non-finite Doubles as null. Independent of the C locale.
+    // integers (a Double only when integral and below 2^53 in magnitude, so -0.0 is written 0 and
+    // reads back as the Int 0), other Doubles with 17 significant digits (parse(dump(x)) is x
+    // exactly), non-finite Doubles as null (they never round-trip). Independent of the C locale.
     std::string dump() const;
     void dumpTo(std::string& out) const;
 
-    // Numbers compare by value across Int and Double.
+    // Numbers compare by value across Int and Double (through double, so 2^53 + 1 equals 2^53.0);
+    // objects compare member by member in order ({"a":1,"b":2} differs from {"b":2,"a":1}); a NaN
+    // Double equals nothing, itself included (a parsed value never holds one).
     friend bool operator==(const Json& a, const Json& b);
 
 private:
-    Type type_ = Type::Null;
-    bool bool_ = false;
-    std::int64_t int_ = 0;
-    double double_ = 0;
-    std::string string_;
-    Array array_;
-    Object object_;
+    // The alternatives are in Type order, so type() is the index.
+    std::variant<std::monostate, bool, std::int64_t, double, std::string, Array, Object> v_;
 };
 
+// The deepest nesting parseJson will ever accept, whatever JsonLimits::maxDepth says: recursion
+// (parsing, dump and destruction) uses a few hundred bytes of stack per level.
+inline constexpr std::size_t kMaxJsonDepth = 512;
+
 struct JsonLimits {
-    std::size_t maxDepth = 128;
-    std::size_t maxBytes = std::size_t{64} << 20;
+    std::size_t maxDepth = 128;                    // clamped to kMaxJsonDepth
+    std::size_t maxBytes = std::size_t{64} << 20;  // input beyond this is an error
+    std::size_t maxValues = 2'000'000;             // values parsed (every element and member)
 };
 
 struct JsonError {
@@ -106,10 +109,12 @@ struct JsonError {
 };
 
 // Strict RFC 8259: one value with surrounding whitespace. Trailing commas, comments, NaN, leading
-// zeros and unescaped control characters are errors; so are nesting beyond limits.maxDepth and input
-// beyond limits.maxBytes. \u escapes decode (a lone surrogate becomes U+FFFD) and invalid UTF-8 in
+// zeros and unescaped control characters are errors; so are nesting beyond limits.maxDepth (at most
+// kMaxJsonDepth), input beyond limits.maxBytes and more than limits.maxValues values ("too many
+// values"; a value costs about 40 bytes plus its container's growth). \u escapes decode (a lone surrogate becomes U+FFFD) and invalid UTF-8 in
 // strings becomes U+FFFD, one per invalid byte. An integer literal within int64 is an Int, any
-// other number a Double (a literal beyond the double range is the error "number out of range").
+// other number a Double, correctly rounded (a literal beyond the double range is the error
+// "number out of range").
 // Cost is O(bytes); recursion is bounded by maxDepth.
 std::optional<Json> parseJson(std::string_view text, JsonError* error = nullptr,
                               const JsonLimits& limits = {});
