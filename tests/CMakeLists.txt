@@ -147,8 +147,8 @@ if(TARGET widgetbox_sdl3)
   target_include_directories(widgetbox_test_child PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common")
   wb_set_warnings(widgetbox_test_child)
   if(MSVC)
-    # test_child.hpp uses std::getenv (C4996 under /W4 /WX). The fake server (Task 7,
-    # widgetbox_fake_lsp, which calls runChildMode) needs the same definition.
+    # test_child.hpp uses std::getenv (C4996 under /W4 /WX). widgetbox_fake_lsp, which calls
+    # runChildMode, has the same definition.
     target_compile_definitions(widgetbox_test_child PRIVATE _CRT_SECURE_NO_WARNINGS)
   endif()
   add_dependencies(widgetbox_sdl3_tests widgetbox_test_child)
@@ -162,15 +162,27 @@ if(TARGET widgetbox_sdl3)
   # The whole suite under TSan can exceed the per-case 120 s.
   set_tests_properties(widgetbox_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
 
-  # The LSP client over real child processes (widgetbox::code with widgetbox::sdl3). The fake
-  # LSP executable joins in later; for now the cases use widgetbox_test_child.
+  # The LSP client over real child processes (widgetbox::code with widgetbox::sdl3), against the
+  # fake LSP server executable and widgetbox_test_child.
   if(TARGET widgetbox_code AND WIDGETBOX_CODE_LSP)
+    # FakeLspServer over stdio. Its main is under tests/tools, which no glob picks up; it calls
+    # runChildMode (tests/common/test_child.hpp) first.
+    add_executable(widgetbox_fake_lsp tools/fake_lsp_main.cpp code/fake_lsp_server.cpp)
+    target_link_libraries(widgetbox_fake_lsp PRIVATE widgetbox::code)
+    target_include_directories(widgetbox_fake_lsp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+      "${CMAKE_CURRENT_SOURCE_DIR}/code")
+    wb_set_warnings(widgetbox_fake_lsp)
+    if(MSVC)
+      # test_child.hpp uses std::getenv (C4996 under /W4 /WX).
+      target_compile_definitions(widgetbox_fake_lsp PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+
     file(GLOB WB_CODE_SDL3_TEST_SOURCES CONFIGURE_DEPENDS code_sdl3/*.cpp)
     wb_reject_semicolon_test_names(${WB_CODE_SDL3_TEST_SOURCES})
     add_executable(widgetbox_code_sdl3_tests ${WB_CODE_SDL3_TEST_SOURCES})
     target_link_libraries(widgetbox_code_sdl3_tests PRIVATE widgetbox::code widgetbox::sdl3 doctest::doctest)
     target_compile_definitions(widgetbox_code_sdl3_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp"
-      WB_TEST_CHILD="$<TARGET_FILE:widgetbox_test_child>")
+      WB_TEST_CHILD="$<TARGET_FILE:widgetbox_test_child>" WB_FAKE_LSP="$<TARGET_FILE:widgetbox_fake_lsp>")
     # FakePlatform (tests/core), lsp_fixture.hpp (tests/code) and the white-box lsp_rpc.hpp.
     target_include_directories(widgetbox_code_sdl3_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
       "${CMAKE_CURRENT_SOURCE_DIR}/core" "${CMAKE_CURRENT_SOURCE_DIR}/code" "${PROJECT_SOURCE_DIR}/src/code")
@@ -179,7 +191,7 @@ if(TARGET widgetbox_sdl3)
       # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
       target_compile_options(widgetbox_code_sdl3_tests PRIVATE "-Wno-#warnings")
     endif()
-    add_dependencies(widgetbox_code_sdl3_tests widgetbox_test_child)
+    add_dependencies(widgetbox_code_sdl3_tests widgetbox_test_child widgetbox_fake_lsp)
     doctest_discover_tests(widgetbox_code_sdl3_tests TEST_PREFIX "code-sdl3: " ${_wb_sdl3_test_props})
     add_test(NAME widgetbox_code_sdl3_all COMMAND widgetbox_code_sdl3_tests)
     set_tests_properties(widgetbox_code_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
