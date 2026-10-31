@@ -455,6 +455,34 @@ TEST_CASE("destroyTexture releases the GPU texture and its pending uploads") {
   CHECK(f.gpuWarnings == 0);
 }
 
+TEST_CASE("a shadow rotated 90 degrees by a Painter transform is the rotated shadow") {
+  GpuFixture f;
+  const wb::Rect r{12, 27, 40, 10};  // 40 x 10, centred on (32, 32)
+  const wb::Vec2 c = r.center();
+  wb::DrawList plain;
+  {
+    wb::Painter p(plain, 1, kFull);
+    p.shadow(r, 0, 4, {0, 0}, {255, 255, 255, 255});
+  }
+  wb::DrawList turned;
+  {
+    wb::Painter p(turned, 1, kFull);
+    p.pushTransform(wb::Affine2::translation(c) * wb::Affine2::rotation(90) *
+                    wb::Affine2::translation({-c.x, -c.y}));
+    p.shadow(r, 0, 4, {0, 0}, {255, 255, 255, 255});
+  }
+  const auto a = f.renderList(plain);
+  const auto b = f.renderList(turned);
+  const Px right = f.px(a, 44, 32);
+  CHECK(right[0] > 128);  // inside the unrotated shadow
+  WB_CHECK_PX(f.px(b, 32, 44), right, 1);
+  const Px outside = f.px(b, 44, 32);
+  CHECK(outside[0] <= 2);
+  CHECK(outside[1] <= 2);
+  CHECK(outside[2] <= 2);
+  CHECK(f.gpuWarnings == 0);
+}
+
 TEST_CASE("createBorrowing rejects a null device") {
   GpuFixture f;
   CHECK(wb::sdl3::Renderer::createBorrowing(nullptr) == nullptr);

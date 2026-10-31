@@ -8,6 +8,7 @@
 #include <memory>
 #include <utility>
 
+#include "animation_detail.hpp"
 #include "overlay.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -35,7 +36,8 @@ public:
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
     : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
-      detached_(desc.detached), title_(desc.title), kind_(desc.kind), overlay_(detail::makeOverlay()),
+      detached_(desc.detached), title_(desc.title), kind_(desc.kind),
+      painterScratch_(detail::makePainterScratch()), overlay_(detail::makeOverlay()),
       root_(std::make_unique<RootWidget>()) {
     layoutEpoch_ = ctx.nextLayoutEpoch_++;
     overlayPtr_ = overlay_.get();
@@ -459,7 +461,8 @@ void Context::layoutWindows() {
         }
     };
     checkFonts();
-    round(std::vector<Window*>(windowPtrs_), true);  // a copy: a hook may create a window
+    layoutRound_.assign(windowPtrs_.begin(), windowPtrs_.end());  // a copy: a hook may create a window
+    round(layoutRound_, true);
     checkFonts();
     auto alive = [&](Window* w) {
         return std::find(pendingWindows_.begin(), pendingWindows_.end(), w) == pendingWindows_.end();

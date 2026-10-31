@@ -19,6 +19,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/painter.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/theme.hpp"
@@ -393,6 +394,8 @@ private:
     std::function<void()> closeHandler_;
     bool tearingDown_ = false;
     DrawList drawList_;
+    // The Painter stacks and tessellation scratch Context::paintWindow reuses frame to frame.
+    std::unique_ptr<detail::PainterScratch, detail::PainterScratchDeleter> painterScratch_;
     // Created before the root. Both raw pointers stay valid while destroyed handlers run during
     // teardown (the overlay's until its own step ends).
     Widget* overlayPtr_;
@@ -835,6 +838,10 @@ private:
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;
     std::vector<Window*> windowPtrs_;
+    // layoutWindows' round-1 list (a copy of windowPtrs_, since a hook may create a window),
+    // reused so a steady-state update allocates nothing. update() is not re-entrant and runs
+    // layout once.
+    std::vector<Window*> layoutRound_;
     // Internal (detail::DragEndHook): emitted when a drag session ends by any path except the
     // Context's teardown, after its cleanup and before the source's finished. Its slots are
     // internal and run no user code.

@@ -7,7 +7,8 @@
 //   1 TextureRGBA      vertex colour x texture; the texture is premultiplied on upload
 //   2 TextureCoverage  R8 coverage multiplies alpha
 //   3 Sdf              R8 distance field, 0.5 is the edge
-//   4 Shadow           analytic blurred rounded rect, see shadow()
+//   4 Shadow           analytic blurred rounded rect, see shadow(), evaluated at vUv (the
+//                      offset from the shadow's centre) against shadowRect's size centred at 0
 // flags.y != 0 (outputLinear): the colour is converted sRGB -> linear before premultiplying,
 // for render targets with an _SRGB format, which re-encode on store.
 // Output is premultiplied: vec4(rgb * a, a), blended with ONE, ONE_MINUS_SRC_ALPHA.
@@ -64,7 +65,10 @@ void main() {
         float d = texture(tex, vUv).r;
         c.a *= clamp((d - 0.5) / max(fwidth(d), 1e-4) + 0.5, 0.0, 1.0);
     } else if (mode == 4) {
-        c.a *= shadow(shadowRect.xy, shadowRect.zw, vPos, max(params.y, 0.5), params.x);
+        // The shadow is evaluated in its own frame: vUv is the offset from its centre, so a
+        // Painter transform that rotates the quad rotates the shadow with it.
+        vec2 h = (shadowRect.zw - shadowRect.xy) * 0.5;
+        c.a *= shadow(-h, h, vUv, max(params.y, 0.5), params.x);
     }
     if (flags.y != 0) {
         c.rgb = toLinear(c.rgb);

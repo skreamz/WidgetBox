@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <memory>
 #include <numbers>
+#include <vector>
 
+#include "animation_detail.hpp"
 #include "widgetbox/font.hpp"
 
 namespace wb {
@@ -21,13 +24,15 @@ bool sameRect(Rect a, Rect b) { return a.x == b.x && a.y == b.y && a.w == b.w &&
 
 std::uint32_t transparent(std::uint32_t abgr) { return abgr & 0x00FFFFFFu; }
 
-// Clockwise (y-down) outline of a rounded rect, with duplicate points removed.
-std::vector<Vec2> roundedOutline(Rect r, float radius) {
-    std::vector<Vec2> pts;
+// Clockwise (y-down) outline of a rounded rect, with duplicate points removed, into `out`
+// (`pts` is scratch).
+void roundedOutline(Rect r, float radius, std::vector<Vec2>& pts, std::vector<Vec2>& out) {
+    pts.clear();
+    out.clear();
     radius = std::min(radius, std::min(r.w, r.h) * 0.5f);
     if (radius <= 0.f) {
-        pts = {{r.x, r.y}, {r.x + r.w, r.y}, {r.x + r.w, r.y + r.h}, {r.x, r.y + r.h}};
-        return pts;
+        out.insert(out.end(), {{r.x, r.y}, {r.x + r.w, r.y}, {r.x + r.w, r.y + r.h}, {r.x, r.y + r.h}});
+        return;
     }
     int seg = std::clamp(static_cast<int>(std::ceil(radius / 2.f)), 2, 16);
     const Vec2 centers[4] = {{r.x + radius, r.y + radius},
@@ -42,7 +47,6 @@ std::vector<Vec2> roundedOutline(Rect r, float radius) {
             pts.push_back({centers[c].x + std::cos(a) * radius, centers[c].y + std::sin(a) * radius});
         }
     }
-    std::vector<Vec2> out;
     for (Vec2 p : pts) {
         if (out.empty() || (p - out.back()).x * (p - out.back()).x + (p - out.back()).y * (p - out.back()).y > 1e-6f)
             out.push_back(p);
@@ -52,20 +56,19 @@ std::vector<Vec2> roundedOutline(Rect r, float radius) {
         if (d.x * d.x + d.y * d.y > 1e-6f) break;
         out.pop_back();
     }
-    return out;
 }
 
 // Per-point offset vector such that moving a point by `normal * d` moves the outline
-// by d perpendicular to its edges (miter, bounded).
-std::vector<Vec2> outwardNormals(const std::vector<Vec2>& pts) {
+// by d perpendicular to its edges (miter, bounded), into `out` (`edgeN` is scratch).
+void outwardNormals(std::span<const Vec2> pts, std::vector<Vec2>& edgeN, std::vector<Vec2>& out) {
     const std::size_t n = pts.size();
-    std::vector<Vec2> edgeN(n);  // normal of edge i -> i+1
+    edgeN.resize(n);  // normal of edge i -> i+1
     for (std::size_t i = 0; i < n; ++i) {
         Vec2 d = pts[(i + 1) % n] - pts[i];
         float len = std::sqrt(d.x * d.x + d.y * d.y);
         edgeN[i] = len > 0.f ? Vec2{d.y / len, -d.x / len} : Vec2{};
     }
-    std::vector<Vec2> out(n);
+    out.resize(n);
     for (std::size_t i = 0; i < n; ++i) {
         Vec2 a = edgeN[(i + n - 1) % n], b = edgeN[i];
         Vec2 m = (a + b) * 0.5f;
@@ -73,27 +76,107 @@ std::vector<Vec2> outwardNormals(const std::vector<Vec2>& pts) {
         float k = l2 > 1e-6f ? std::min(1.f / l2, 4.f) : 1.f;
         out[i] = m * k;
     }
-    return out;
 }
 
 }  // namespace
 
+void detail::PainterScratchDeleter::operator()(PainterScratch* s) const noexcept { delete s; }
+
+std::unique_ptr<detail::PainterScratch, detail::PainterScratchDeleter> detail::makePainterScratch() {
+    return std::unique_ptr<PainterScratch, PainterScratchDeleter>(new PainterScratch());
+}
+
 Painter::Painter(DrawList& list, float scale, Rect viewport)
-    : list_(&list), scale_(scale), clips_{scaled(viewport, scale)} {}
+    : list_(&list), base_(scale), scale_(scale), owned_(detail::makePainterScratch()),
+      scratch_(owned_.get()) {
+    start(viewport);
+}
+
+Painter::Painter(DrawList& list, float scale, Rect viewport, detail::PainterScratch& scratch)
+    : list_(&list), base_(scale), scale_(scale), scratch_(&scratch) {
+    start(viewport);
+}
+
+void Painter::start(Rect viewport) {
+    scratch_->clips.clear();
+    scratch_->transforms.clear();
+    scratch_->opacities.clear();
+    scratch_->clips.push_back(scaled(viewport, base_));
+}
+
+float Painter::rasterStep(float s) {
+    if (!(s > 0.f) || !std::isfinite(s)) return 0.f;
+    const double l = 4.0 * std::log2(static_cast<double>(s));
+    const double nearest = std::round(l), at = std::exp2(nearest / 4.0);
+    double e = std::abs(static_cast<double>(s) - at) <= 1e-4 * at ? nearest : std::ceil(l);
+    e = std::clamp(e, -16.0, 16.0);
+    return static_cast<float>(std::exp2(e / 4.0));
+}
+
+void Painter::pushTransform(const Affine2& m) {
+    scratch_->transforms.push_back(transform_ * m);
+    updateTransform();
+}
+
+void Painter::popTransform() {
+    if (scratch_->transforms.empty()) return;
+    scratch_->transforms.pop_back();
+    updateTransform();
+}
+
+void Painter::updateTransform() {
+    transform_ = scratch_->transforms.empty() ? Affine2{} : scratch_->transforms.back();
+    degenerate_ = !transform_.inverted().has_value();
+    if (degenerate_) return;  // nothing is emitted; the raster scale is left as it was
+    const float step = rasterStep(transform_.maxScale());
+    scale_ = base_ * step;
+    const Affine2& m = transform_;
+    residual_ = {m.a / step, m.b / step, m.c / step, m.d / step, base_ * m.tx, base_ * m.ty};
+    rotating_ = residual_.b != 0.f || residual_.c != 0.f;
+    if (residual_.isTranslation()) {
+        // A slide stays pixel-aligned.
+        residual_.tx = std::round(residual_.tx);
+        residual_.ty = std::round(residual_.ty);
+        residualKind_ = residual_.isIdentity() ? Residual::Identity : Residual::Translation;
+    } else {
+        residualKind_ = Residual::Linear;
+    }
+}
+
+void Painter::pushOpacity(float alpha) {
+    const float a = std::isnan(alpha) ? 1.f : std::clamp(alpha, 0.f, 1.f);
+    scratch_->opacities.push_back(opacity_ * a);
+    opacity_ = scratch_->opacities.back();
+}
+
+void Painter::popOpacity() {
+    if (scratch_->opacities.empty()) return;
+    scratch_->opacities.pop_back();
+    opacity_ = scratch_->opacities.empty() ? 1.f : scratch_->opacities.back();
+}
+
+Rect Painter::clip() const { return scratch_->clips.back(); }
 
 void Painter::ensureCmd(TextureId tex, Effect effect) {
-    const Rect clip = clips_.back();
+    const Rect c = clip();
     if (!list_->commands.empty()) {
         const DrawCmd& last = list_->commands.back();
         if (last.texture == tex && last.effect == effect && effect != Effect::Shadow &&
-            sameRect(last.clip, clip))
+            sameRect(last.clip, c))
             return;
     }
     list_->commands.push_back(
-        {tex, effect, clip, static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}});
+        {tex, effect, c, static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}});
 }
 
+// The residual and the opacity are applied here, so every primitive is generated exactly as
+// without a transform.
 std::uint32_t Painter::addVertex(Vec2 pos, Vec2 uv, std::uint32_t color) {
+    if (residualKind_ != Residual::Identity) pos = residual_.map(pos);
+    if (opacity_ < 1.f) {
+        const auto a = static_cast<std::uint32_t>(std::lround(static_cast<float>(color >> 24) * opacity_));
+        color = (color & 0x00FFFFFFu) | (a << 24);
+    }
     list_->vertices.push_back({pos, uv, color});
     return static_cast<std::uint32_t>(list_->vertices.size() - 1);
 }
@@ -113,17 +196,27 @@ void Painter::addQuadPx(Rect px, Rect uv, std::uint32_t color) {
 }
 
 void Painter::fillRect(Rect r, Color c) {
+    if (degenerate_) return;
     Rect px = scaled(r, scale_);
     if (!validRect(px)) return;
+    if (rotating_) {
+        // Rotated edges are anti-aliased.
+        auto& pts = scratch_->outline;
+        pts.clear();
+        pts.insert(pts.end(), {{px.x, px.y}, {px.x + px.w, px.y}, {px.x + px.w, px.y + px.h}, {px.x, px.y + px.h}});
+        fillPolygon(pts, std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
+        return;
+    }
     ensureCmd(TextureId::Invalid, Effect::Solid);
     addQuadPx(px, {}, c.packABGR());
 }
 
-void Painter::fillPolygon(const std::vector<Vec2>& pts, float insetPx, Color c) {
+void Painter::fillPolygon(std::span<const Vec2> pts, float insetPx, Color c) {
     const std::size_t n = pts.size();
     if (n < 3) return;
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
-    const auto normals = outwardNormals(pts);
+    outwardNormals(pts, scratch_->edges, scratch_->normals);
+    const auto& normals = scratch_->normals;
     ensureCmd(TextureId::Invalid, Effect::Solid);
     const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
     for (std::size_t i = 0; i < n; ++i) addVertex(pts[i] - normals[i] * insetPx, {}, solid);
@@ -137,6 +230,7 @@ void Painter::fillPolygon(const std::vector<Vec2>& pts, float insetPx, Color c) 
 }
 
 void Painter::fillGradient(Rect r, Color topLeft, Color topRight, Color bottomLeft, Color bottomRight) {
+    if (degenerate_) return;
     const Rect px = scaled(r, scale_);
     if (!validRect(px)) return;
     ensureCmd(TextureId::Invalid, Effect::Solid);
@@ -149,14 +243,17 @@ void Painter::fillGradient(Rect r, Color topLeft, Color topRight, Color bottomLe
 }
 
 void Painter::fillRoundedRect(Rect r, float radius, Color c) {
+    if (degenerate_) return;
     Rect px = scaled(r, scale_);
     if (!validRect(px)) return;
     float rad = std::isfinite(radius) ? radius * scale_ : 0.f;
     if (rad <= 0.f) return fillRect(r, c);
-    fillPolygon(roundedOutline(px, rad), std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
+    roundedOutline(px, rad, scratch_->arc, scratch_->outline);
+    fillPolygon(scratch_->outline, std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
 }
 
 void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
+    if (degenerate_) return;
     Rect px = scaled(r, scale_);
     if (!validRect(px) || !(width > 0.f) || !std::isfinite(width)) return;
     float wpx = width * scale_;
@@ -169,10 +266,12 @@ void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
     // The inner fringe ring has radius rad - (hw + 0.5); if that is <= 0 the inner arcs would
     // invert, so use sharp corners.
     if (rad - (hw + kFringe) <= 0.f) rad = 0.f;
-    const auto pts = roundedOutline(path, rad);
+    roundedOutline(path, rad, scratch_->arc, scratch_->outline);
+    const auto& pts = scratch_->outline;
     const std::size_t n = pts.size();
     if (n < 3) return;
-    const auto normals = outwardNormals(pts);
+    outwardNormals(pts, scratch_->edges, scratch_->normals);
+    const auto& normals = scratch_->normals;
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
     const float offs[4] = {-(hw + kFringe), -(hw - kFringe), hw - kFringe, hw + kFringe};
     const std::uint32_t cols[4] = {clear, solid, solid, clear};
@@ -193,10 +292,10 @@ void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
 }
 
 void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c) {
-    if (pts.size() < 2 || !(width > 0.f) || !std::isfinite(width)) return;
+    if (degenerate_ || pts.size() < 2 || !(width > 0.f) || !std::isfinite(width)) return;
     auto len2 = [](Vec2 v) { return v.x * v.x + v.y * v.y; };
-    std::vector<Vec2> p;  // physical pixels, repeated points dropped
-    p.reserve(pts.size());
+    auto& p = scratch_->polyline;  // physical pixels, repeated points dropped
+    p.clear();
     for (Vec2 v : pts) {
         if (!std::isfinite(v.x) || !std::isfinite(v.y)) return;
         const Vec2 q = v * scale_;
@@ -213,7 +312,8 @@ void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c) {
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
     const std::uint32_t cols[4] = {clear, solid, solid, clear};
     // Unit normal of segment i (p[i] -> p[i + 1]).
-    std::vector<Vec2> n(p.size() - 1);
+    auto& n = scratch_->segments;
+    n.resize(p.size() - 1);
     for (std::size_t i = 0; i + 1 < p.size(); ++i) {
         const Vec2 d = p[i + 1] - p[i];
         const float len = std::sqrt(len2(d));
@@ -262,19 +362,29 @@ void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c) {
 }
 
 void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {
+    if (degenerate_) return;
     Rect px = scaled({r.x + offset.x, r.y + offset.y, r.w, r.h}, scale_);
     if (!validRect(px) || !std::isfinite(radius) || !std::isfinite(blur)) return;
     const float radiusPx = std::max(radius, 0.f) * scale_, blurPx = std::max(blur, 0.f) * scale_;
     ensureCmd(TextureId::Invalid, Effect::Shadow);
     list_->commands.back().shadowParams = {radiusPx, blurPx};
-    list_->commands.back().shadowRect = px;
+    const Vec2 ctr = px.center();
+    // The uv carry each vertex's offset from the centre in the shadow's own (untransformed)
+    // frame, so the residual moves positions only and the shadow turns with them. shadowRect
+    // keeps that frame's size, centred where the centre lands.
+    if (residualKind_ == Residual::Identity) {
+        list_->commands.back().shadowRect = px;
+    } else {
+        const Vec2 at = residual_.map(ctr);
+        list_->commands.back().shadowRect = {at.x - px.w * 0.5f, at.y - px.h * 0.5f, px.w, px.h};
+    }
     const float e = 1.5f * blurPx;  // 3 sigma, sigma = blur / 2
     const Rect q{px.x - e, px.y - e, px.w + 2 * e, px.h + 2 * e};
-    const Vec2 ctr = px.center();
     addQuadPx(q, {q.x - ctr.x, q.y - ctr.y, q.w, q.h}, c.packABGR());
 }
 
 void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint) {
+    if (degenerate_) return;
     Rect px = scaled(dst, scale_);
     if (!validRect(px)) return;
     ensureCmd(tex, Effect::Textured);
@@ -286,6 +396,7 @@ void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) 
 }
 
 void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Rect region, Color tint) {
+    if (degenerate_) return;
     Rect px = scaled(dst, scale_);
     if (!validRect(px) || !(ts.w > 0.f) || !(ts.h > 0.f) || !std::isfinite(ts.w) || !std::isfinite(ts.h)) return;
     if (!validRect(region)) region = {0.f, 0.f, ts.w, ts.h};
@@ -314,7 +425,7 @@ void Painter::glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const
     assert(effect == Effect::Textured || effect == Effect::SdfText);
     if (effect != Effect::SdfText) effect = Effect::Textured;
     const std::size_t n = std::min(dst.size(), uv.size());
-    if (n == 0) return;
+    if (n == 0 || degenerate_) return;
     ensureCmd(atlas, effect);
     for (std::size_t i = 0; i < n; ++i) {
         Rect px = scaled(dst[i], scale_);
@@ -336,7 +447,7 @@ void Painter::glyphRun(const GlyphRun& run, Vec2 originLayout, std::span<const C
 void Painter::glyphQuads(const GlyphRun& run, Vec2 originLayout, Color c,
                          std::span<const Color> glyphColors) {
     const std::size_t n = std::min(run.dst.size(), run.uv.size());
-    if (n == 0 || !std::isfinite(originLayout.x) || !std::isfinite(originLayout.y)) return;
+    if (n == 0 || degenerate_ || !std::isfinite(originLayout.x) || !std::isfinite(originLayout.y)) return;
     const Effect effect = run.effect == Effect::SdfText ? Effect::SdfText : Effect::Textured;
     const float ox = std::round(originLayout.x * scale_), oy = std::round(originLayout.y * scale_);
     const std::uint32_t single = c.packABGR();
@@ -351,10 +462,21 @@ void Painter::glyphQuads(const GlyphRun& run, Vec2 originLayout, Color c,
     }
 }
 
-void Painter::pushClip(Rect r) { clips_.push_back(clips_.back().intersect(scaled(r, scale_))); }
+// Under a residual the clip is the axis-aligned box of the mapped rect. Under a singular
+// transform it is empty (nothing is drawn there anyway).
+void Painter::pushClip(Rect r) {
+    auto& clips = scratch_->clips;
+    if (degenerate_) {
+        clips.push_back({clip().x, clip().y, 0.f, 0.f});
+        return;
+    }
+    Rect px = scaled(r, scale_);
+    if (residualKind_ != Residual::Identity) px = residual_.mapBounds(px);
+    clips.push_back(clip().intersect(px));
+}
 
 void Painter::popClip() {
-    if (clips_.size() > 1) clips_.pop_back();
+    if (scratch_->clips.size() > 1) scratch_->clips.pop_back();
 }
 
 }  // namespace wb

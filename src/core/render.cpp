@@ -89,7 +89,7 @@ const DrawList& Context::paintWindow(Window& w) {
         Size sz = w.layoutSize();
         if (sz.w > 0.f && sz.h > 0.f) {
             Rect view{0, 0, sz.w, sz.h};
-            Painter p(dl, w.dpiScale() * userScale(), view);
+            Painter p(dl, w.dpiScale() * userScale(), view, *w.painterScratch_);
             if (w.clearBackground_) p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
             Widget::paintTree(*w.rootPtr_, p, view);
             Widget::paintTree(*w.overlayPtr_, p, view);  // the view is the overlay's only clip

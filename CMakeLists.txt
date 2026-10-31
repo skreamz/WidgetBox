@@ -27,6 +27,7 @@ include(WidgetBoxWarnings)
 set(WIDGETBOX_CORE_SOURCES
   src/core/color.cpp
   src/core/painter.cpp
+  src/core/transform.cpp
   src/core/widget.cpp
   src/core/context.cpp
   src/core/layout.cpp
