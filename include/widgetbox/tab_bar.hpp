@@ -299,6 +299,8 @@ private:
 // out of step. Removing or moving the bar itself leaves the view without tabs: bar() then returns
 // a hidden, empty TabBar outside the tree (it shows nothing and gets no events), current() is
 // nullopt, the page calls change no tabs, and the old bar's gestures no longer reach the view.
+// A page that becomes current plays its (and its visible descendants') on-appear animation (a
+// page switch is a real appearance); the page it replaces is hidden without an exit.
 class TabView : public Widget {
 public:
     TabView();

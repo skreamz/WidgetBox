@@ -69,7 +69,9 @@ Rect unite(Rect a, Rect b) {
 
 // ---- ViewItem ----
 
-ViewItem::ViewItem(Passkey, std::string_view type) : type_(type) {}
+// Created hidden and shown by bindOne without the appear trigger: a row the view adds while
+// scrolling is not a new appearance (rows appear only with their view).
+ViewItem::ViewItem(Passkey, std::string_view type) : type_(type) { setVisible(false, RemoveMode::Immediate); }
 
 ViewItem::~ViewItem() {
     if (view_) view_->forget(*this);
@@ -570,7 +572,7 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     }
     item.stale_ = false;
     syncRow(item);  // the looks before the delegate's bind, which may read them
-    if (!item.visible()) item.setVisible(true);
+    if (!item.visible()) item.setVisible(true, RemoveMode::Immediate);  // a recycled row: no appear
     const std::uint64_t gen = gen_;
     bindItem(item, index);  // user code
     if (interrupted(gen)) {

@@ -244,7 +244,10 @@ public:
     // first values are applied, and a host setter that throws there leaves a plain hide, its
     // error rethrown by the next Context::update().
     // A widget that becomes effectively visible plays its appear trigger, and every newly visible
-    // descendant its own (see AnimationTriggers).
+    // descendant its own (see AnimationTriggers). setVisible(true, RemoveMode::Immediate) shows
+    // without playing them: the virtualized views (ListView, TreeView, TableView, GridView) re-show
+    // recycled rows and cells that way, so scrolling never replays on-appear; a TabView page
+    // switch uses setVisible(true) and plays the page's appear.
     void setVisible(bool v);
     void setVisible(bool v, RemoveMode mode);
     bool visible() const { return visible_; }

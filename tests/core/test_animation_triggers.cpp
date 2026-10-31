@@ -21,6 +21,7 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/property_grid.hpp"
+#include "widgetbox/tab_bar.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
@@ -819,4 +820,45 @@ TEST_CASE("moving a hide's ghost ends its exit, and destroying its window mid-ex
     CHECK(destroyed == 2);
     s.ctx.update(6);
     CHECK(s.ctx.animator().running() == 0);
+}
+
+TEST_CASE("recycled list rows do not replay on-appear, a tab page switch does") {
+    auto t = darkCopy();
+    t->rule({"ListRow"}, {.onAppear = fade()});
+    t->rule({"Panel", "page"}, {.onAppear = fade()});
+    wb::Context ctx;
+    ctx.setTheme(t);
+    auto& win = ctx.createWindow({.size{300, 400}});
+    auto& col = win.root().add<wb::Column>();
+    auto& list = col.add<wb::ListView>();
+    list.layout().preferred = wb::Size{300, 200};
+    list.setRowHeight(20);
+    std::vector<std::string> rows;
+    for (int i = 0; i < 1000; ++i) rows.push_back("r" + std::to_string(i));
+    list.setModel(std::make_shared<wb::StringListModel>(rows));
+    ctx.update(0);
+    CHECK(ctx.animator().running() > 0);  // the first rows appear
+    ctx.update(1);
+    REQUIRE(ctx.animator().running() == 0);
+    const auto started = ctx.animator().stats().instancesStarted;
+    for (std::size_t i = 100; i <= 900; i += 100) {
+        list.scrollToIndex(i);
+        ctx.update(0);
+    }
+    REQUIRE(list.itemAt(900));  // rows were recycled for far rows
+    CHECK(ctx.animator().stats().instancesStarted == started);
+    CHECK(ctx.animator().running() == 0);
+
+    auto& tabs = col.add<wb::TabView>();
+    tabs.layout().preferred = wb::Size{300, 150};
+    tabs.addPage<wb::Panel>(wb::TabInfo{.text = "a"}).setTag("page");
+    auto& second = tabs.addPage<wb::Panel>(wb::TabInfo{.text = "b"});
+    second.setTag("page");
+    ctx.update(0);
+    ctx.update(1);
+    REQUIRE(ctx.animator().running() == 0);
+    tabs.setCurrent(1);
+    ctx.update(0);
+    CHECK(ctx.animator().running() == 1);
+    CHECK(second.opacity() == 0);
 }

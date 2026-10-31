@@ -295,6 +295,10 @@ struct ItemDelegate {
 //   place that is gone or refused now refuses the drop, without asking the filter again) and emits
 //   dropped(event, position, action) from the drop hook; the host changes the model (a tree's host
 //   with TreeStore::move, which keeps expansion and selection through childMoved).
+// - Animation triggers: rows (and the TableView cell widgets bound with them) play a theme's
+//   on-appear only as part of their view appearing, never when the view creates, re-shows or
+//   recycles one for another row (scrolling does not replay it); rows the view parks or removes
+//   play no on-disappear.
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;

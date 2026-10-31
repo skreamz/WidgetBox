@@ -429,7 +429,7 @@ void Widget::setVisible(bool v, RemoveMode mode) {
         if (visible_) return;  // a setter showed it
         visible_ = true;
         invalidateLayout();
-        if (shownInWindow()) queueAppear();  // it appears again
+        if (mode == RemoveMode::Animated && shownInWindow()) queueAppear();  // it appears again
         return;
     }
     if (visible_ == v) return;
@@ -446,7 +446,8 @@ void Widget::setVisible(bool v, RemoveMode mode) {
     visible_ = v;
     invalidateLayout();
     if (v) {
-        if (shownInWindow()) queueAppear();
+        // Immediate: a toolkit re-show (a recycled view row) that is not a new appearance.
+        if (mode == RemoveMode::Animated && shownInWindow()) queueAppear();
         return;
     }
     // Last: its handlers (blurred, a Dialog's finished) may remove this widget.

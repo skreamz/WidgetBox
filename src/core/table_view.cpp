@@ -291,7 +291,7 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
                     w = &made;
                 }
             }
-            if (w && !w->visible()) w->setVisible(true);
+            if (w && !w->visible()) w->setVisible(true, RemoveMode::Immediate);  // recycled: no appear
             cell.widget = w;
         } else if (hasRow) {
             cell.text = m->text(static_cast<std::size_t>(key), c.modelColumn);  // user code
