@@ -39,6 +39,7 @@ struct DragHooks;
 struct DragHooksDeleter {
     void operator()(DragHooks* h) const noexcept;
 };
+struct AnimatorCore;
 struct WidgetVisual;
 struct WidgetVisualDeleter {
     void operator()(WidgetVisual* v) const noexcept;
@@ -422,6 +423,15 @@ public:
     Signal<> focused, blurred;
 
 protected:
+    // Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
+    // animation step, inside a DispatchGuard, with dt * Animator::timeScale(); not while the
+    // time scale is 0) until it returns false, and each update in which a tick ran requests a
+    // redraw. Idempotent while ticking; call it again to tick again after tick returned false.
+    // Does nothing for a widget in no window (call it once the widget is in one). A destroyed
+    // widget is never ticked. tick is user code: it may remove widgets (deferred), start
+    // animations and throw (the exception propagates from update()).
+    void startTicking();
+    virtual bool tick(float /*dt*/) { return false; }
     // For a widget whose tooltipAt answers changed without the pointer moving (its data was
     // replaced or moved): when the window's tooltip, pending or shown, is a tooltipAt spot (not
     // the tooltip() chain) for this widget or a descendant, it hides, and the next pointer Move
@@ -615,6 +625,7 @@ private:
     friend class Context;
     friend class CommandRegistry;  // rejects scope widgets that are being destroyed
     friend struct TestAccess;
+    friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);

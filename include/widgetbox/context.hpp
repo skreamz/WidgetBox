@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/animation.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/draw.hpp"
@@ -507,8 +508,10 @@ public:
     // reference is. Whatever a hook uses must outlive any concurrent post(), so own it through
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
-    // Order inside update(): route events, posted jobs, timers, styles, layout, a stored
-    // deferred-flush error is rethrown, then each window's caret rectangle
+    // Order inside update(): route events, posted jobs, timers, animations (Animator: widget
+    // ticks, then animation instances, then due onFinish callbacks; time there is dt *
+    // animator().timeScale()), styles, layout, a stored deferred-flush error is rethrown, then
+    // each window's caret rectangle
     // (PlatformBackend::setTextInputArea, while text input is active; a throw from it
     // propagates). A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
@@ -547,7 +550,10 @@ public:
     TimerId addTimer(double delaySeconds, std::function<void()> fn);
     // Ignores unknown or already-fired ids.
     void cancelTimer(TimerId id);
-    // Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers.
+    // Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers
+    // and no animation work. Animations count too: a delayed instance's start (its remaining
+    // delay / timeScale; none while the time scale is 0), and 0 while an instance runs past its
+    // delay or an onFinish callback is due. So a host may sleep until then.
     std::optional<double> timeUntilNextTimer() const;
     // Firing a timer does not by itself request a redraw; a timer that changes what is shown
     // must call requestRedraw() (or change widget state, which does).
@@ -680,6 +686,10 @@ public:
 
     bool dispatching() const { return dispatchDepth_ > 0; }
 
+    // The animation runtime (animation.hpp), advanced by update().
+    Animator& animator() { return animator_; }
+    const Animator& animator() const { return animator_; }
+
     // Drag and drop (drag_drop.hpp has the session's rules). Whether a drag runs: from its start
     // until it has ended (false again inside `finished`).
     bool dragActive() const { return drag_ != nullptr; }
@@ -722,6 +732,7 @@ private:
     friend struct detail::DragEndHook;
     friend struct detail::PlatformChangeHook;
     friend struct detail::WindowGoingHook;
+    friend struct detail::AnimatorCore;
 
     struct Texture {
         TextureDesc desc;
@@ -834,6 +845,8 @@ private:
 
     // Declared before windows_ so it outlives widget destructors.
     CommandRegistry commands_;
+    // Before windows_ too: ~Widget tells it (Context::forget).
+    Animator animator_{*this};
     std::vector<Widget*> pendingWidgets_;
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;

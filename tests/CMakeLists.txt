@@ -48,6 +48,10 @@ add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 
 # Allocation counting: alloc_counter.cpp replaces the global operator new/delete for this
 # executable only, so each case can prove a steady-state frame allocates nothing.
+# Not under ThreadSanitizer: Clang links its runtime's operator new/delete with
+# --whole-archive, so a replacement cannot link (multiple definitions); TSan trees check threads,
+# not allocation counts.
+if(NOT "${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
 file(GLOB WB_ALLOC_TEST_SOURCES CONFIGURE_DEPENDS alloc/*.cpp)
 wb_reject_semicolon_test_names(${WB_ALLOC_TEST_SOURCES})
 
@@ -62,6 +66,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 doctest_discover_tests(widgetbox_alloc_tests TEST_PREFIX "alloc: ")
 add_test(NAME widgetbox_alloc_all COMMAND widgetbox_alloc_tests)
+endif()
 
 if(TARGET widgetbox_code)
   file(GLOB WB_CODE_TEST_SOURCES CONFIGURE_DEPENDS code/*.cpp)

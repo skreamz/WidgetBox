@@ -322,10 +322,12 @@ void Context::cancelTimer(TimerId id) {
 }
 
 std::optional<double> Context::timeUntilNextTimer() const {
-    if (timers_.empty()) return std::nullopt;
+    std::optional<double> next = animator_.core().nextWork();
+    if (timers_.empty()) return next;
     double due = timers_.front().due;
     for (const Timer& t : timers_) due = std::min(due, t.due);
-    return std::max(0.0, due - time_);
+    const double timer = std::max(0.0, due - time_);
+    return next ? std::min(*next, timer) : timer;
 }
 
 void Context::update(double dtSeconds) {
@@ -368,6 +370,8 @@ void Context::update(double dtSeconds) {
             fn();
         }
     }
+    // Animations (with their own DispatchGuard): widget ticks, instances, then due callbacks.
+    animator_.core().step(dtSeconds);
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
     {
@@ -511,6 +515,7 @@ void Context::deferRemove(Widget& w) {
 void Context::forget(Widget& w) {
     if (w.pendingRemoval_) std::erase(pendingWidgets_, &w);
     dragForget(w);
+    animator_.core().widgetGone(w);
     if (w.window_) w.window_->onSubtreeUnavailable(w, true);
 }
 

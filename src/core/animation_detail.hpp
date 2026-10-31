@@ -1,16 +1,20 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
 
+#include "widgetbox/animation.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/transform.hpp"
 
 namespace wb {
+class Context;
 class Widget;
 }  // namespace wb
 
@@ -34,11 +38,109 @@ struct PainterScratch {
 
 std::unique_ptr<PainterScratch, PainterScratchDeleter> makePainterScratch();
 
+// The properties an animation instance can own on a widget: every AnimProperty but Custom.
+inline constexpr std::size_t kOwnedProperties = static_cast<std::size_t>(AnimProperty::Custom);
+
+// Which animation instance drives a property: a slot of AnimatorCore and its generation
+// (generation 0: none).
+struct AnimOwner {
+    std::uint32_t slot = 0;
+    std::uint32_t generation = 0;
+};
+
 // A widget's visual state beyond its style (Widget::visual_, allocated on first use): the render
-// transform and opacity. Later tasks add the animation bookkeeping here.
+// transform and opacity, and the animation bookkeeping.
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
+    // The instance driving each property (the newest wins; AnimatorCore).
+    std::array<AnimOwner, kOwnedProperties> owners{};
+    // How many pooled instances (running or awaiting their callback) list this widget among
+    // their targets: ~Widget scans the pool only when it is not 0.
+    std::uint32_t animTargets = 0;
+    // In AnimatorCore::ticks (Widget::startTicking).
+    bool ticking = false;
+};
+
+// The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;
+// handles hold weak_ptrs, so they answer safely after the Context is gone.
+struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
+    explicit AnimatorCore(Context& c) : ctx(c) {}
+
+    // One track of the animation on one concrete widget.
+    struct Run {
+        std::uint32_t track = 0;    // index into Animation::tracks
+        std::uint16_t target = 0;   // index into Instance::targets
+        AnimProperty property = AnimProperty::Opacity;
+        bool live = true;           // false once taken by a newer instance or its target died
+        float offset = 0;           // stagger: seconds after the instance's delay
+        float before = 0;           // the property's value at the start (fromCurrent, Revert)
+    };
+    enum class State : std::uint8_t { Free, Running, Ended };
+    struct Instance {
+        std::uint32_t generation = 1;  // bumped when the slot is freed
+        State state = State::Free;
+        bool paused = false;
+        bool fresh = false;      // started during the step: advances from the next update
+        bool orphaned = false;   // a target died: never calls back
+        AnimationEnd end = AnimationEnd::Completed;
+        double elapsed = 0;      // seconds since the start (the delay included)
+        // Cleaned timings of `animation`, cached at start.
+        double delay = 0, iteration = 0, maxOffset = 0;
+        int repeat = 0;          // -1 forever
+        std::shared_ptr<const Animation> animation;
+        std::vector<Widget*> targets;  // null once destroyed (or never valid)
+        std::vector<Run> runs;
+        std::function<void(AnimationEnd)> onFinish;
+    };
+
+    Context& ctx;
+    // Stable addresses: a setter may start animations (growing the pool) while one is evaluated.
+    std::vector<std::unique_ptr<Instance>> slots;
+    std::vector<std::uint32_t> freeSlots;
+    // Ended instances awaiting their onFinish, in end order: (slot, generation).
+    std::vector<AnimOwner> due;
+    std::vector<Widget*> ticks;  // null entries are compacted after the tick phase
+    float timeScale = 1;
+    bool stepping = false;       // ticks and the advance loop run (starts are fresh)
+    Animator::Stats stats{};
+
+    // Context::update's animation step (inside its own DispatchGuard).
+    void step(double dt);
+    // ~Widget (Context::forget): drops w's ticks and tracks; instances it was a target of are
+    // orphaned. Runs no user code.
+    void widgetGone(Widget& w);
+    void addTick(Widget& w);
+    // The earliest moment, in real seconds from now, at which an update has animation work:
+    // the earliest delayed start, or 0 when an instance runs past its delay or a callback is
+    // due. Nullopt when nothing waits (or the time scale is 0 and no callback is due).
+    std::optional<double> nextWork() const;
+
+    AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation,
+                          Animator::StartOptions options);
+    void stopAll(Widget& target);
+    std::size_t runningCount() const;
+
+    // Handle operations: null when (slot, generation) is not a running instance.
+    Instance* find(std::uint32_t slot, std::uint32_t generation) const;
+    void pause(std::uint32_t slot, std::uint32_t generation, bool on);
+    void stop(std::uint32_t slot, std::uint32_t generation);
+    void finish(std::uint32_t slot, std::uint32_t generation);
+    void seek(std::uint32_t slot, std::uint32_t generation, double seconds);
+
+    // Internals (animator.cpp).
+    bool writable(const Widget* w) const;
+    // Applies every live run's value at the instance's elapsed time. Returns false when user
+    // code (a setter) ended or recycled the instance meanwhile.
+    bool evaluate(std::uint32_t slot, bool atEnd);
+    // Ends a running instance: the fill applies (Revert restores), its properties are released,
+    // and its callback is queued (or the slot freed).
+    void end(std::uint32_t slot, AnimationEnd how, bool revert);
+    void freeSlot(std::uint32_t slot);
+    void releaseOwners(std::uint32_t slot);
+    // Total seconds of the instance (delay, the largest stagger offset and every iteration);
+    // infinite for repeat -1 with a positive iteration.
+    double total(const Instance& in) const;
 };
 
 // Input follows what is drawn (widget_visual.cpp).
