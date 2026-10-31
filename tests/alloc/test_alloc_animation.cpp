@@ -5,8 +5,10 @@
 #include <doctest/doctest.h>
 
 #include "alloc_counter.hpp"
+#include "test_support.hpp"
 #include "widgetbox/animation.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -74,11 +76,18 @@ TEST_CASE("restarting a shared animation on a warm pool allocates nothing") {
 
 TEST_CASE("style colour, radius and host property tracks allocate nothing per frame") {
     wb::Context ctx;
+    // A long hover transition runs underneath the overrides through the measured frames.
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"Button"}, {.transitionSeconds = 5});
+    theme->rule({"Button", "", wb::Hovered}, {.border = wb::Color{0, 0, 255, 255}, .radius = 3, .transitionSeconds = 5});
+    ctx.setTheme(theme);
     auto& win = ctx.createWindow({.size{400, 300}});
     auto& grid = win.root().add<wb::Panel>();
     float sink = 0;
+    std::vector<wb::Button*> buttons;
     for (int i = 0; i < 20; ++i) {
         auto& b = grid.add<wb::Button>("OK");
+        buttons.push_back(&b);
         b.setAnimatableProperty("glow", [&sink](float v) { sink += v; }, [] { return 0.f; });
         wb::animate(b)
             .duration(0.4f)
@@ -99,12 +108,20 @@ TEST_CASE("style colour, radius and host property tracks allocate nothing per fr
         return ctx.paintWindow(win).vertices.size();
     };
     for (int i = 0; i < 30; ++i) frame();
+    for (std::size_t i = 0; i < buttons.size(); i += 2) wb::test::setState(*buttons[i], wb::Hovered);
+    frame();  // resolves the hovered styles and starts their transitions
     const auto evalsBefore = ctx.animator().stats().trackEvaluations;
     const std::size_t before = wb::test::allocations();
     for (int i = 0; i < 120; ++i) frame();
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
     CHECK(ctx.animator().stats().trackEvaluations - evalsBefore >= 120u * 20u * 5u);
+    // The hover transition ran underneath the overrides and is still running: with them
+    // cleared, the border is part way to blue.
+    buttons[0]->clearAnimatedStyle();
+    const wb::Color mid = buttons[0]->style().border;
+    CHECK(mid != wb::Color{0, 0, 255, 255});
+    CHECK(mid != theme->resolve("Button", "", 0).border);
     CHECK(ctx.animator().running() == 20);
     CHECK(sink > 0);
 }

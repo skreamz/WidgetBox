@@ -22,6 +22,8 @@ namespace detail {
 // How many matrix inversions hit-testing and mapping have run (widget_visual.cpp). Declared here
 // so that test_support.hpp needs no src/core header.
 std::uint64_t transformInversions();
+// How many host property entries w's visual block holds, removed ones included (widget_visual.cpp).
+std::size_t hostPropertyEntries(const Widget& w);
 }  // namespace detail
 struct TestAccess {
     static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
@@ -47,6 +49,7 @@ struct TestAccess {
 };
 namespace test {
 inline std::uint64_t transformInversions() { return ::wb::detail::transformInversions(); }
+inline std::size_t hostPropertyCount(const Widget& w) { return ::wb::detail::hostPropertyEntries(w); }
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }

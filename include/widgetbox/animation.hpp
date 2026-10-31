@@ -205,8 +205,8 @@ public:
     // at once, Completed: the handle is not running and its onFinish runs in the next update.
     // Starting reads a host getter for a Custom track that starts from the current value (or
     // has a Revert fill) and applies the first values through the host setters: an exception
-    // either throws propagates from start() (a getter's ends the instance without calling
-    // back; a setter's leaves it running).
+    // either throws ends the instance without calling back (no revert) and propagates from
+    // start().
     // (Two overloads rather than `StartOptions options = {}`: GCC rejects a default argument of
     // a nested class with member initialisers inside its enclosing class.)
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation, StartOptions options);
@@ -254,42 +254,55 @@ class AnimationBuilder;
 //     animate(rows, 0.04f).slideFrom(Edge::Bottom, 20).fade(0, 1); // staggered
 //     auto h = animate(w).duration(2).ease(Ease::Linear).rotate(0, 360).repeat(-1).start();
 //
-// The targets must outlive the builder (it is meant to be a temporary). See AnimationBuilder.
+// The targets must outlive the builder (it is meant to be a temporary). Do not keep a reference
+// to it: in `auto& b = animate(w).fade(0, 1);` the temporary has already started the animation
+// and been destroyed at the ';', so `b` dangles; write `auto b = animate(w); b.fade(0, 1);`.
+// See AnimationBuilder.
 AnimationBuilder animate(Widget& target);
 // One builder for several targets: every track is added once per target, target i offset by
 // i * stagger seconds (a NaN, infinite or negative stagger counts as 0). Null entries are
-// skipped. The first target is the started widget, the others its extra targets.
+// skipped. The first target is the started widget, the others its extra targets. A then() after
+// staggered tracks starts after the last target's tracks end (the step follows everything so
+// far), so with a stagger, put each target's whole sequence in one step (delay() offsets
+// within it) when every target should run its steps back to back.
 AnimationBuilder animate(std::span<Widget* const> targets, float stagger = 0);
 
 // Builds an Animation step by step.
 //
-// - duration (default 0.25 s), ease (default Ease::OutCubic) and delay (default 0) apply to the
-//   tracks added after them, in this step and the later ones (so write
-//   `duration(2).rotate(0, 360)`, not `rotate(0, 360).duration(2)`). The easing shapes each
-//   track's segment from its first key to its last. NaN, infinite or negative times count as 0.
+// - duration (default 0.25 s) and ease (default Ease::OutCubic) apply to the tracks added after
+//   them, in this step and the later ones (so write `duration(2).rotate(0, 360)`, not
+//   `rotate(0, 360).duration(2)`); delay (default 0) applies to the tracks added after it in the
+//   current step (then() resets it to 0; with() keeps it). The easing shapes each track's
+//   segment from its first key to its last. NaN, infinite or negative times count as 0.
 // - Tracks go into the current step, at the step's start plus delay. then() opens a step that
 //   starts where everything so far ends; with(w) sends the tracks added after it to w (its own
 //   target; with() on a builder over several targets sends them to w alone).
 // - The two-value forms go from `from` to `to`. The ...To forms start from the property's value
-//   when the animation starts, or, when an earlier track of this builder already animates the
-//   property on that target, from where that track ends (so `scaleTo(1.1).then().scaleTo(1)`
-//   goes 1 -> 1.1 -> 1).
+//   when the animation starts, or, when a track of an earlier step (before the latest then())
+//   already animates the property on that target, from where the one ending last ends (so
+//   `scaleTo(1.1).then().scaleTo(1)` goes 1 -> 1.1 -> 1). Two To forms in one step both start
+//   from the current value.
 // - slideFrom(edge) translates from one own width (Left: -width, Right: +width) or height (Top,
 //   Bottom) away to 0, read at every update; slideFrom(edge, distance) from `distance` layout
 //   units away; slideTo(edge) from the current translation to one own size away. scale writes
 //   ScaleX and ScaleY, translate TranslateX and TranslateY. origin is a zero-length pair of
 //   OriginX/OriginY tracks at the step's start. color/colorTo take Background, Foreground or
-//   BorderColor (any other property is ignored). property animates a host property
-//   (Widget::setAnimatableProperty). keys adds a track with the given keys (none: ignored).
+//   BorderColor (any other property is ignored). radius/radiusTo animate the style's radius.
+//   property/propertyTo animate a host property (Widget::setAnimatableProperty; propertyTo
+//   starts from its getter). keys adds a track with the given keys (none: ignored).
 // - repeat, yoyo, fill and startDelay (Animation::delay) apply to the whole animation;
-//   onFinish runs when the started instance ends (Animator::StartOptions::onFinish).
+//   onFinish runs when a started instance ends (Animator::StartOptions::onFinish). Animation
+//   holds no callback, so build() leaves it out: it reaches only start() and the destructor's
+//   start.
 // - build() returns the data and marks the builder built (a second build() returns the same
-//   data); start() starts it on the first target and returns the handle.
+//   data); start() starts it on the first target and returns the handle. Each start() starts a
+//   new instance with its own copy of onFinish (the newest takes the properties).
 // - The destructor starts the animation unless start() or build() ran, the builder was moved
 //   from, or an exception is unwinding (std::uncaught_exceptions() grew since the builder was
 //   made). Starting applies the first values and may call host setters: an exception thrown
 //   during the destructor's start is stored and rethrown from the next Context::update();
-//   start() propagates it.
+//   start() propagates it. Either way the instance has ended (without calling onFinish), as
+//   with Animator::start.
 // - A moved-from builder is inert: its calls do nothing and its destructor starts nothing.
 class AnimationBuilder {
 public:
@@ -317,7 +330,9 @@ public:
     AnimationBuilder& color(AnimProperty p, Color from, Color to);
     AnimationBuilder& colorTo(AnimProperty p, Color to);
     AnimationBuilder& radius(float from, float to);
+    AnimationBuilder& radiusTo(float to);
     AnimationBuilder& property(std::string name, float from, float to);
+    AnimationBuilder& propertyTo(std::string name, float to);
     AnimationBuilder& keys(AnimProperty p, std::vector<AnimationKey> keys);
     AnimationBuilder& then();
     AnimationBuilder& with(Widget& other);

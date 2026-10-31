@@ -53,7 +53,8 @@ struct AnimOwner {
 // A host property (Widget::setAnimatableProperty). The callables are shared so that a call keeps
 // them alive while the property is replaced or removed from inside it (a copy of the shared_ptr
 // does not allocate). Entries are never erased (an empty `set` marks a removed one), so the
-// index a running track holds stays valid.
+// index a running track holds stays valid; a removed entry no instance owns is reused by the
+// next new name.
 struct HostProperty {
     std::string name;
     std::shared_ptr<std::function<void(float)>> set;
@@ -207,6 +208,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
 std::optional<Affine2> invertCounted(const Affine2& m);
 // How many inversions invertCounted has run, process-wide (tests read differences).
 std::uint64_t transformInversions();
+// How many host property entries w's visual block holds, removed ones included (tests).
+std::size_t hostPropertyEntries(const Widget& w);
 // Whether w or an ancestor has a render transform other than the identity. O(depth).
 bool chainTransformed(const Widget& w);
 // w.handleEvent(e) with e in w's own frame: a pointer or scroll event is copied with its window

@@ -471,6 +471,7 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
             in.orphaned = true;
             end(slot, AnimationEnd::Stopped, false);
         }
+        bury();
         throw;
     }
     const AnimationHandle handle{weak_from_this(), slot, generation};
@@ -487,8 +488,19 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         end(slot, AnimationEnd::Completed, false);
     } else {
         linkSequences(in);
-        // Every track's first value applies now, so the first frame already shows it.
-        evaluate(slot, false);
+        // Every track's first value applies now, so the first frame already shows it. A
+        // throwing setter ends the instance as a throwing getter does (the caller never gets
+        // its handle): no callback, no revert.
+        try {
+            evaluate(slot, false);
+        } catch (...) {
+            if (alive()) {
+                in.orphaned = true;
+                end(slot, AnimationEnd::Stopped, false);
+            }
+            bury();
+            throw;
+        }
     }
     bury();  // displaced instances' callables, now that this one is complete
     return handle;

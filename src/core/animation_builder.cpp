@@ -36,15 +36,18 @@ struct AnimationBuilder::Impl {
     Easing easing{Ease::OutCubic};
     float delay = 0;
     float stepStart = 0;
+    std::size_t stepFirstTrack = 0;  // anim.tracks before this index belong to earlier steps
     std::function<void(AnimationEnd)> onFinish;
     bool done = false;  // build() or start() ran
     int uncaught = std::uncaught_exceptions();
 
-    // The earlier track this builder made for (target, p, custom) that ends last (ties: the
-    // later one); null when there is none.
+    // The track of an earlier step for (target, p, custom) that ends last (ties: the later
+    // one); null when there is none. Tracks of the current step may overlap the new one, so
+    // they are not continued from.
     const AnimationTrack* previous(std::uint16_t target, AnimProperty p, const std::string& custom) const {
         const AnimationTrack* best = nullptr;
-        for (const AnimationTrack& t : anim.tracks) {
+        for (std::size_t i = 0; i < stepFirstTrack; ++i) {
+            const AnimationTrack& t = anim.tracks[i];
             if (t.target != target || t.property != p || t.custom != custom || t.keys.empty()) continue;
             if (!best || t.start + t.duration >= best->start + best->duration) best = &t;
         }
@@ -232,6 +235,17 @@ AnimationBuilder& AnimationBuilder::radius(float from, float to) {
     impl_->fromTo(AnimProperty::Radius, from, to);
     return *this;
 }
+AnimationBuilder& AnimationBuilder::radiusTo(float to) {
+    if (!impl_) return *this;  // moved from: inert
+    impl_->toValue(AnimProperty::Radius, to);
+    return *this;
+}
+AnimationBuilder& AnimationBuilder::propertyTo(std::string name, float to) {
+    if (!impl_) return *this;  // moved from: inert
+    impl_->add(AnimProperty::Custom, std::move(name), {{.at = 0, .fromCurrent = true, .easing = impl_->easing}, key(1, to)},
+               impl_->dur);
+    return *this;
+}
 AnimationBuilder& AnimationBuilder::property(std::string name, float from, float to) {
     if (!impl_) return *this;  // moved from: inert
     impl_->add(AnimProperty::Custom, std::move(name), {key(0, from, impl_->easing), key(1, to)}, impl_->dur);
@@ -245,6 +259,8 @@ AnimationBuilder& AnimationBuilder::keys(AnimProperty p, std::vector<AnimationKe
 AnimationBuilder& AnimationBuilder::then() {
     if (!impl_) return *this;  // moved from: inert
     impl_->stepStart = impl_->anim.iterationSeconds();
+    impl_->stepFirstTrack = impl_->anim.tracks.size();
+    impl_->delay = 0;  // a delay offsets tracks within its step only
     return *this;
 }
 AnimationBuilder& AnimationBuilder::with(Widget& other) {
@@ -299,7 +315,7 @@ AnimationHandle AnimationBuilder::start() {
     if (!ctx) return {};
     Animator::StartOptions options;
     options.extraTargets.assign(impl_->targets.begin() + 1, impl_->targets.end());
-    options.onFinish = std::move(impl_->onFinish);
+    options.onFinish = impl_->onFinish;  // every start gets its own copy
     return ctx->animator().start(*first, std::make_shared<const Animation>(impl_->anim), std::move(options));
 }
 

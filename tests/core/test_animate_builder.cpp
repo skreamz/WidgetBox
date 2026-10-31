@@ -3,6 +3,7 @@
 #include <array>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -356,11 +357,8 @@ TEST_CASE("host properties drive their setters") {
     f.anim.stopAll(f.panel);
 
     seen.clear();
-    // The getter feeds a fromCurrent key.
-    auto a = std::make_shared<wb::Animation>();
-    a->tracks.push_back({.property = AnimProperty::Custom, .custom = "fill", .duration = 1,
-                         .keys = {{.at = 0, .fromCurrent = true}, {.at = 1, .value = 1}}});
-    f.anim.start(f.panel, a);
+    // The getter feeds the To form's start.
+    wb::animate(f.panel).ease(wb::Ease::Linear).duration(1).propertyTo("fill", 1);
     CHECK(seen.back() == Approx(0.2));
     f.ctx.update(0.5);
     CHECK(seen.back() == Approx(0.6));
@@ -453,4 +451,102 @@ TEST_CASE("builder options reach the animation") {
     CHECK_FALSE(wb::animate(loose).fade(0, 1).start().running());
     // An empty target list builds nothing.
     CHECK(wb::animate(std::span<wb::Widget* const>{}, 0.1f).fade(0, 1).build().tracks.empty());
+}
+
+TEST_CASE("then() resets the delay and adds no extra gap") {
+    Fixture f;
+    const wb::Animation a =
+        wb::animate(f.panel).delay(0.5f).fade(0, 1).then().scale(1, 2).then().rotate(0, 90).build();
+    const auto* sx = findTrack(a, AnimProperty::ScaleX);
+    const auto* sy = findTrack(a, AnimProperty::ScaleY);
+    const auto* r = findTrack(a, AnimProperty::Rotate);
+    REQUIRE(sx);
+    REQUIRE(sy);
+    REQUIRE(r);
+    CHECK(sx->start == Approx(0.75));
+    CHECK(sy->start == Approx(0.75));
+    CHECK(r->start == Approx(1.0));
+    CHECK(a.iterationSeconds() == Approx(1.25));
+}
+
+TEST_CASE("propertyTo and radiusTo start from the current value") {
+    Fixture f;
+    std::vector<float> seen;
+    f.panel.setAnimatableProperty("fill", [&seen](float v) { seen.push_back(v); }, [] { return 0.2f; });
+    wb::animate(f.panel).ease(wb::Ease::Linear).duration(1).propertyTo("fill", 1);
+    REQUIRE_FALSE(seen.empty());
+    CHECK(seen.back() == Approx(0.2));
+    f.ctx.update(0.5);
+    CHECK(seen.back() == Approx(0.6));
+    f.ctx.update(0.5);
+    CHECK(seen.back() == Approx(1));
+
+    auto& button = f.row.add<wb::Button>("OK");
+    f.ctx.update(0);
+    const float themeRadius = button.style().radius;
+    wb::animate(button).ease(wb::Ease::Linear).duration(1).radiusTo(themeRadius + 10);
+    f.ctx.update(0.5);
+    CHECK(button.style().radius == Approx(themeRadius + 5));
+}
+
+TEST_CASE("then continues a host property from where the previous step ended") {
+    Fixture f;
+    std::vector<float> seen;
+    f.panel.setAnimatableProperty("fill", [&seen](float v) { seen.push_back(v); }, [] { return 0.2f; });
+    wb::animate(f.panel).ease(wb::Ease::Linear).duration(1).propertyTo("fill", 1).then().propertyTo("fill", 0);
+    f.ctx.update(0.5);
+    CHECK(seen.back() == Approx(0.6));
+    f.ctx.update(0.5);
+    CHECK(seen.back() == Approx(1));
+    f.ctx.update(0.5);
+    CHECK(seen.back() == Approx(0.5));
+    f.ctx.update(0.5);
+    CHECK(seen.back() == Approx(0));
+}
+
+TEST_CASE("a To form continues only from an earlier step") {
+    Fixture f;
+    // Same step: both start from the current value (the newer sequence step wins once started).
+    const wb::Animation a = wb::animate(f.panel).fadeTo(0.5f).fadeTo(1).build();
+    REQUIRE(a.tracks.size() == 2);
+    CHECK(a.tracks[0].keys.front().fromCurrent);
+    CHECK(a.tracks[1].keys.front().fromCurrent);
+    const wb::Animation b = wb::animate(f.panel).fadeTo(0.5f).then().fadeTo(1).build();
+    REQUIRE(b.tracks.size() == 2);
+    CHECK_FALSE(b.tracks[1].keys.front().fromCurrent);
+    CHECK(b.tracks[1].keys.front().value == 0.5f);
+}
+
+TEST_CASE("start() keeps onFinish for every start and a throwing first setter ends the instance") {
+    Fixture f;
+    int ends = 0;
+    auto b = wb::animate(f.panel);
+    b.fade(0, 1).onFinish([&](AnimationEnd) { ++ends; });
+    b.start();
+    b.start();  // the second takes the property: the first ends Stopped
+    f.ctx.update(1);
+    CHECK(ends == 2);
+
+    int called = 0;
+    f.panel.setAnimatableProperty("x", [](float) { throw std::runtime_error("setter"); }, [] { return 0.f; });
+    auto c = wb::animate(f.panel);
+    c.fade(0, 1).property("x", 0, 1).onFinish([&](AnimationEnd) { ++called; });
+    CHECK_THROWS_AS(c.start(), std::runtime_error);
+    CHECK(f.anim.running() == 0);
+    f.ctx.update(0.5);
+    CHECK(called == 0);
+}
+
+TEST_CASE("a removed host property's entry is reused by a new name") {
+    Fixture f;
+    float got = 0;
+    for (int i = 0; i < 50; ++i) {
+        const std::string name = "p" + std::to_string(i);
+        f.panel.setAnimatableProperty(name, [&got](float v) { got = v; }, {});
+        wb::animate(f.panel).duration(0).property(name, 0, 1);
+        f.ctx.update(0.1);
+        f.panel.setAnimatableProperty(name, {}, {});
+    }
+    CHECK(got == 1);
+    CHECK(wb::test::hostPropertyCount(f.panel) == 1);
 }

@@ -25,6 +25,11 @@ std::optional<Affine2> invertCounted(const Affine2& m) {
 
 std::uint64_t transformInversions() { return inversions.load(std::memory_order_relaxed); }
 
+std::size_t hostPropertyEntries(const Widget& w) {
+    const WidgetVisual* v = AnimatorCore::visualOf(w);
+    return v ? v->hostProperties.size() : 0;
+}
+
 bool chainTransformed(const Widget& w) {
     for (const Widget* x = &w; x; x = x->parent())
         if (!x->renderTransform().isIdentity()) return true;
@@ -202,6 +207,13 @@ void Widget::setAnimatableProperty(std::string name, std::function<void(float)> 
     }
     auto s = std::make_shared<std::function<void(float)>>(std::move(set));
     auto g = get ? std::make_shared<std::function<float()>>(std::move(get)) : nullptr;
+    if (it == props.end()) {
+        // Reuse a removed entry no instance drives (a live track always owns its entry), so a
+        // widget that registers and removes many names keeps a bounded list.
+        it = std::find_if(props.begin(), props.end(),
+                          [](const detail::HostProperty& h) { return !h.set && h.owner.generation == 0; });
+        if (it != props.end()) it->name = std::move(name);
+    }
     if (it != props.end()) {
         it->set = std::move(s);
         it->get = std::move(g);
