@@ -491,13 +491,13 @@ void DockDropOverlay::afterLayout() {
     if (forMove_) {
         if (mover_) return;  // its frame removes it at the move's end
         clear();
-        remove();
+        remove(RemoveMode::Immediate);
         return;
     }
     Context* c = context();
     if (!ended_ && c && c->dragActive()) return;
     clear();
-    remove();
+    remove(RemoveMode::Immediate);
 }
 
 void DockDropOverlay::windowChanged(Window*) {

@@ -433,7 +433,7 @@ PropertyGrid::~PropertyGrid() {
     menuOpen_.disconnect();
     if (menu_) {
         menuGone_.disconnect();
-        std::exchange(menu_, nullptr)->remove();
+        std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
     }
 }
 
@@ -914,9 +914,9 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     for (const auto& [path, row] : rows_)
         if (auto it = newRows.find(path); it == newRows.end() || it->second != row) dropRow(*row);  // gone or replaced
     for (const auto& [name, c] : categories_)
-        if (!newCats.contains(name)) c->remove();
+        if (!newCats.contains(name)) c->remove(RemoveMode::Immediate);
     for (const auto& [p, f] : footers_)
-        if (auto it = newFooters.find(p); it == newFooters.end() || it->second.widget != f.widget) f.widget->remove();
+        if (auto it = newFooters.find(p); it == newFooters.end() || it->second.widget != f.widget) f.widget->remove(RemoveMode::Immediate);
     rows_ = std::move(newRows);
     // Each element row's array row (painting asks for it every frame).
     for (const auto& [p, row] : rows_) {
@@ -1000,7 +1000,7 @@ void PropertyGrid::dropRow(PropertyRow& row) {
     row.ctx_.orphaned_ = true;
     row.arrayRow_ = nullptr;
     if (openEdit_ == &row.ctx_) openEdit_ = nullptr;
-    row.remove();
+    row.remove(RemoveMode::Immediate);
 }
 
 // ---- Values ----
@@ -1048,12 +1048,12 @@ bool PropertyGrid::showError(PropertyRow& row) {
         row.error_->setText(*error);
         row.error_->setVisible(true);
         for (Widget* w : {row.editor_, row.bar_, static_cast<Widget*>(row.note_)})
-            if (w) w->setVisible(false);
+            if (w) w->setVisible(false, RemoveMode::Immediate);
         row.invalidateLayout();
         return true;
     }
     if (row.error_ && row.error_->visible()) {
-        row.error_->setVisible(false);
+        row.error_->setVisible(false, RemoveMode::Immediate);
         row.invalidateLayout();
     }
     for (Widget* w : {row.editor_, row.bar_, static_cast<Widget*>(row.note_)})
@@ -1077,7 +1077,7 @@ bool PropertyGrid::showValues(PropertyRow& row) {
             for (Widget* w = win->focusedWidget(); w && !hadFocus; w = w->parent()) hadFocus = w == old;
         c.flush_ = nullptr;
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_); dl && dl->target() == old) dl->setTarget(nullptr);
-        old->remove();
+        old->remove(RemoveMode::Immediate);
         if (std::exception_ptr e = buildEditor(row, row.factory_)) std::rethrow_exception(e);
         if (lost(alive) || !*token || c.orphaned_) return !lost(alive);
         if (!row.editor_) return true;
@@ -1252,7 +1252,7 @@ void PropertyGrid::windowChanged(Window* /*old*/) {
         menuGone_.disconnect();
         menuOpen_.disconnect();
         setContextMenu(nullptr);
-        std::exchange(menu_, nullptr)->remove();
+        std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
     }
 }
 

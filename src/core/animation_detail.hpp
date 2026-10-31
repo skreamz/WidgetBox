@@ -86,6 +86,15 @@ struct WidgetVisual {
     std::uint32_t animTargets = 0;
     // In AnimatorCore::ticks (Widget::startTicking).
     bool ticking = false;
+    // Triggers (Style::triggers): how many running instances a trigger started on this widget
+    // (theme restarts look for them), and whether a style snap asked to restart them.
+    std::uint32_t triggerInstances = 0;
+    bool restartPending = false;
+    // An exit (Widget::remove, setVisible(false)): the instance playing it, and whether the
+    // widget is removed when it ends. In AnimatorCore::exits while `exiting`.
+    bool exiting = false;
+    bool exitRemoves = false;
+    AnimOwner exit{};
 };
 
 // The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;
@@ -120,6 +129,10 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         bool paused = false;
         bool fresh = false;      // started during the step: advances from the next update
         bool orphaned = false;   // a target died: never calls back
+        bool exit = false;       // an exit: always reverts, ends by kMaxExitSeconds
+        // The widget whose style trigger started it (theme restarts); null for code starts and
+        // once that widget is destroyed.
+        Widget* trigger = nullptr;
         AnimationEnd end = AnimationEnd::Completed;
         double elapsed = 0;      // seconds since the start (the delay included)
         // Cleaned timings of `animation`, cached at start.
@@ -146,6 +159,17 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     std::vector<std::function<void(AnimationEnd)>> graveyard;
     // start(): run indices sorted into sequences (kept for its capacity).
     std::vector<std::uint32_t> order;
+    // Triggers. Every list keeps its capacity, and a destroyed widget's entries are nulled
+    // (widgetGone), so a list being walked never dangles.
+    struct TriggerStart {
+        Widget* widget = nullptr;
+        std::shared_ptr<const Animation> animation;
+    };
+    std::vector<TriggerStart> triggerStarts;  // enter and leave, queued by the style walk
+    std::vector<Widget*> restarts;            // widgets whose trigger instances restart
+    std::vector<Widget*> appears;             // subtrees that became visible (appearQueued_)
+    std::vector<Widget*> appearing;           // runAppears' scratch: the widgets to start
+    std::vector<Widget*> exits;               // exiting widgets
     float timeScale = 1;
     bool stepping = false;       // ticks and the advance loop run (starts are fresh)
     Animator::Stats stats{};
@@ -165,6 +189,25 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
                           Animator::StartOptions options);
     void stopAll(Widget& target);
     std::size_t runningCount() const;
+
+    // Triggers (animator.cpp). Starts `animation` on w as w's trigger (a theme restart finds it);
+    // `exit` marks an exit. Returns the instance (slot, generation), generation 0 when it is not
+    // running (nothing to animate, or w cannot animate).
+    AnimOwner startTrigger(Widget& w, std::shared_ptr<const Animation> animation, bool exit);
+    // The style phase (Context::updateStyles, and layoutWindows' styles between rounds): starts
+    // the queued enter and leave triggers and restarts the instances of re-snapped widgets.
+    void runStyleTriggers();
+    // Each running trigger instance of w: replaced by w's theme's animation of the same name at
+    // the same elapsed time, kept when w's style still names it, else stopped with Revert.
+    void restart(Widget& w);
+    // The appear phase (Context::update, after layout): starts the appear triggers of the
+    // queued subtrees' visible widgets.
+    void runAppears();
+    // Ends the exits whose instance is no longer running: the ghost goes, and a removal
+    // waiting for it happens (deferred to the caller's dispatch scope).
+    void settleExits();
+    // Stops w's exit now (values restored) and forgets it.
+    void cancelExit(Widget& w);
 
     // Handle operations: null when (slot, generation) is not a running instance.
     Instance* find(std::uint32_t slot, std::uint32_t generation) const;

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -274,6 +275,9 @@ void AnimatorCore::freeSlot(std::uint32_t slot) {
     for (Widget* w : in.targets)
         if (w && w->visual_ && w->visual_->animTargets > 0) --w->visual_->animTargets;
     if (Widget* o = in.origin; o && o->visual_ && o->visual_->animTargets > 0) --o->visual_->animTargets;
+    if (Widget* t = in.trigger; t && t->visual_ && t->visual_->triggerInstances > 0) --t->visual_->triggerInstances;
+    in.trigger = nullptr;
+    in.exit = false;
     in.targets.clear();  // the vectors keep their capacity for the next start
     in.runs.clear();
     // The callable's captures are user code: destroyed later, by bury().
@@ -291,6 +295,10 @@ void AnimatorCore::freeSlot(std::uint32_t slot) {
 void AnimatorCore::end(std::uint32_t slot, AnimationEnd how, bool revert) {
     Instance& in = *slots[slot];
     if (in.state != State::Running) return;
+    // An exit always restores what it changed (the widget is hidden or gone afterwards, so the
+    // next show starts clean). (startTrigger flags it after its start, so a throwing start,
+    // which ends without a revert, never has the flag.)
+    revert = revert || in.exit;
     in.state = State::Ended;  // first: a setter called below sees it ended
     in.end = how;
     const std::uint32_t generation = in.generation;
@@ -542,11 +550,16 @@ void AnimatorCore::step(double dt) {
                 animating = true;
                 if (!evaluate(slot, false)) continue;
             }
-            if (in.state == State::Running && in.elapsed >= total(in))
+            // An exit ends by kMaxExitSeconds of animation time (an endless one included).
+            if (in.state == State::Running &&
+                (in.elapsed >= total(in) || (in.exit && in.elapsed >= Animator::kMaxExitSeconds)))
                 end(slot, AnimationEnd::Completed, in.animation->fill == AnimFill::Revert);
         }
     }
     std::erase(ticks, nullptr);
+    // The exits that ended (also by a stop or a newer instance) let their ghosts go; their
+    // removals happen when this scope ends.
+    settleExits();
     if (animating) ctx.requestRedraw();
     // Callbacks of the instances that ended, in end order. Those queued meanwhile wait for the
     // next update; after a throw the rest stay queued.
@@ -601,8 +614,18 @@ void AnimatorCore::linkSequences(Instance& in) {
 }
 
 void AnimatorCore::widgetGone(Widget& w) {
+    // Queued triggers: nulled, so a list being walked never dangles.
+    if (w.appearQueued_) std::replace(appears.begin(), appears.end(), &w, static_cast<Widget*>(nullptr));
+    std::replace(appearing.begin(), appearing.end(), &w, static_cast<Widget*>(nullptr));
+    for (TriggerStart& t : triggerStarts)
+        if (t.widget == &w) t.widget = nullptr;
     WidgetVisual* v = w.visual_.get();
     if (!v) return;
+    if (!restarts.empty()) std::replace(restarts.begin(), restarts.end(), &w, static_cast<Widget*>(nullptr));
+    if (v->exiting) {
+        std::replace(exits.begin(), exits.end(), &w, static_cast<Widget*>(nullptr));
+        v->exiting = v->exitRemoves = false;
+    }
     if (v->ticking) {
         // While ticks run, nulled (the step compacts); otherwise erased, so the list never grows
         // (also while the time scale is 0).
@@ -615,6 +638,7 @@ void AnimatorCore::widgetGone(Widget& w) {
         Instance& in = *slots[s];
         if (in.state == State::Free) continue;
         if (in.origin == &w) in.origin = nullptr;  // not orphaned: its targets may live on
+        if (in.trigger == &w) in.trigger = nullptr;
         bool hit = false;
         for (std::size_t t = 0; t < in.targets.size(); ++t) {
             if (in.targets[t] != &w) continue;
@@ -633,6 +657,157 @@ void AnimatorCore::widgetGone(Widget& w) {
 }
 
 void AnimatorCore::addTick(Widget& w) { ticks.push_back(&w); }
+
+// ---- Triggers ----
+
+AnimOwner AnimatorCore::startTrigger(Widget& w, std::shared_ptr<const Animation> animation, bool exit) {
+    const AnimationHandle h = start(w, std::move(animation), {});
+    Instance* in = find(h.slot_, h.generation_);
+    if (!in) return {};
+    in->exit = exit;
+    if (!in->trigger && writable(&w)) {
+        in->trigger = &w;  // counted among the instance's targets (or its origin): widgetGone nulls it
+        ++w.visual().triggerInstances;
+    }
+    return {h.slot_, h.generation_};
+}
+
+void AnimatorCore::runStyleTriggers() {
+    if (restarts.empty() && triggerStarts.empty()) return;
+    Context::DispatchGuard guard(ctx);
+    // Entries queued meanwhile (by setters) wait for the next style phase; after a throw the
+    // rest stay queued.
+    const std::size_t nRestarts = restarts.size();
+    std::size_t i = 0;
+    try {
+        for (; i < nRestarts; ++i)
+            if (Widget* w = restarts[i]) restart(*w);
+    } catch (...) {
+        restarts.erase(restarts.begin(), restarts.begin() + static_cast<std::ptrdiff_t>(i + 1));
+        throw;
+    }
+    restarts.erase(restarts.begin(), restarts.begin() + static_cast<std::ptrdiff_t>(nRestarts));
+    const std::size_t nStarts = triggerStarts.size();
+    i = 0;
+    try {
+        for (; i < nStarts; ++i) {
+            TriggerStart& t = triggerStarts[i];
+            Widget* w = t.widget;
+            auto a = std::move(t.animation);
+            // A hidden widget or a ghost plays no enter or leave.
+            if (w && w->shownInWindow() && !ctx.removalPending(*w)) startTrigger(*w, std::move(a), false);
+        }
+    } catch (...) {
+        triggerStarts.erase(triggerStarts.begin(), triggerStarts.begin() + static_cast<std::ptrdiff_t>(i + 1));
+        throw;
+    }
+    triggerStarts.erase(triggerStarts.begin(), triggerStarts.begin() + static_cast<std::ptrdiff_t>(nStarts));
+    settleExits();  // an exit a restart stopped
+}
+
+void AnimatorCore::restart(Widget& w) {
+    WidgetVisual* v = w.visual_.get();
+    if (!v || v->triggerInstances == 0 || !writable(&w)) return;
+    const std::size_t n = slots.size();
+    for (std::size_t s = 0; s < n && writable(&w); ++s) {
+        Instance& in = *slots[s];
+        if (in.state != State::Running || in.trigger != &w) continue;
+        const std::shared_ptr<const Animation> now = in.animation;
+        // Looked up each time: a setter run by the previous restart may have changed the theme.
+        std::shared_ptr<const Animation> next = now->name.empty() ? nullptr : w.theme().animation(now->name);
+        if (next == now) continue;
+        if (!next) {
+            // Still named by the widget's style (a code theme's unnamed animation): it runs on.
+            const AnimationTriggers& t = w.style().triggers;
+            if (t.appear == now || t.disappear == now || t.enter == now || t.leave == now) continue;
+        }
+        const auto slot = static_cast<std::uint32_t>(s);
+        const std::uint32_t generation = in.generation;
+        const double elapsed = in.elapsed;
+        const bool exit = in.exit;
+        // Restores the values from before it started, so the replacement starts from them.
+        end(slot, AnimationEnd::Stopped, true);
+        if (!next || !writable(&w)) continue;
+        const AnimOwner o = startTrigger(w, std::move(next), exit);
+        if (o.generation == 0) continue;
+        seek(o.slot, o.generation, elapsed);
+        if (exit && v->exiting && sameOwner(v->exit, slot, generation)) v->exit = o;
+    }
+}
+
+void AnimatorCore::runAppears() {
+    if (appears.empty()) return;
+    Context::DispatchGuard guard(ctx);
+    const std::size_t n = appears.size();
+    // A queued widget inside another queued subtree is covered by that subtree's walk. Its flag
+    // is cleared at once; the roots keep theirs until they are taken.
+    for (std::size_t i = 0; i < n; ++i) {
+        Widget* w = appears[i];
+        if (!w) continue;
+        for (const Widget* x = w->parent_; x; x = x->parent_)
+            if (x->appearQueued_) {
+                w->appearQueued_ = false;
+                appears[i] = nullptr;
+                break;
+            }
+    }
+    appearing.clear();
+    auto collect = [&](auto& self, Widget& w) -> void {
+        if (w.style().triggers.appear) appearing.push_back(&w);  // capacity kept between updates
+        for (const auto& c : w.children_)
+            if (c->visible_) self(self, *c);
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        Widget* w = appears[i];
+        if (!w) continue;
+        w->appearQueued_ = false;
+        appears[i] = nullptr;
+        if (w->shownInWindow() && !ctx.removalPending(*w)) collect(collect, *w);
+    }
+    appears.erase(appears.begin(), appears.begin() + static_cast<std::ptrdiff_t>(n));
+    // Starting runs setters (user code): removals wait for this scope, so every widget collected
+    // stays alive; one a setter hid or removed meanwhile is skipped. A throw drops the rest.
+    struct Clear {
+        std::vector<Widget*>& v;
+        ~Clear() { v.clear(); }
+    } clear{appearing};
+    for (std::size_t i = 0; i < appearing.size(); ++i) {
+        Widget* w = appearing[i];
+        if (!w || !w->shownInWindow() || ctx.removalPending(*w)) continue;
+        if (auto a = w->style().triggers.appear) startTrigger(*w, std::move(a), false);
+    }
+}
+
+void AnimatorCore::settleExits() {
+    if (exits.empty()) return;
+    Context::DispatchGuard guard(ctx);  // the removals below happen when it ends
+    for (std::size_t i = 0; i < exits.size(); ++i) {
+        Widget* w = exits[i];
+        if (!w) continue;
+        WidgetVisual& v = *w->visual_;
+        if (v.exiting && find(v.exit.slot, v.exit.generation)) continue;
+        exits[i] = nullptr;
+        const bool removes = v.exitRemoves;
+        v.exiting = v.exitRemoves = false;
+        v.exit = {};
+        ctx.requestRedraw();  // the ghost goes
+        if (removes) w->remove(RemoveMode::Immediate);
+    }
+    std::erase(exits, nullptr);
+}
+
+void AnimatorCore::cancelExit(Widget& w) {
+    WidgetVisual* v = w.visual_.get();
+    if (!v || !v->exiting) return;
+    const AnimOwner o = v->exit;
+    v->exiting = v->exitRemoves = false;
+    v->exit = {};
+    std::replace(exits.begin(), exits.end(), &w, static_cast<Widget*>(nullptr));
+    ctx.requestRedraw();
+    if (!find(o.slot, o.generation)) return;
+    Context::DispatchGuard guard(ctx);
+    end(o.slot, AnimationEnd::Stopped, true);
+}
 
 std::optional<double> AnimatorCore::nextWork() const {
     if (!due.empty()) return 0.0;

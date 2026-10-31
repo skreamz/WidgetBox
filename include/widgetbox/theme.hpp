@@ -2,6 +2,8 @@
 
 #include <bit>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -10,9 +12,12 @@
 
 #include "widgetbox/color.hpp"
 #include "widgetbox/draw.hpp"
+#include "widgetbox/easing.hpp"
 #include "widgetbox/geometry.hpp"
 
 namespace wb {
+
+struct Animation;  // animation.hpp
 
 struct Shadow {
     Vec2 offset{};
@@ -68,6 +73,20 @@ struct ThemeTokens {
     bool isLight = false;
 };
 
+// The animations a widget's style plays (theme and code alike; see Widget::remove and
+// Theme::setAnimation):
+// - appear: when the widget becomes effectively visible in a window (added under visible
+//   ancestors, setVisible(true), moved from under a hidden parent or from another window),
+//   started after that update's layout, before anything paints.
+// - disappear: when the widget's own setVisible(false) or remove() runs while it is effectively
+//   visible in a window; it is painted as a ghost (exiting()) until the animation ends.
+// - enter, leave: on a state change, the new style's enter starts when it differs from the old
+//   style's, and the old style's leave starts when it differs from the new style's.
+struct AnimationTriggers {
+    std::shared_ptr<const Animation> appear{}, disappear{}, enter{}, leave{};
+    friend bool operator==(const AnimationTriggers&, const AnimationTriggers&) = default;
+};
+
 // The resolved look of one widget in one state.
 struct Style {
     Color background{0, 0, 0, 0}, foreground, border{0, 0, 0, 0};
@@ -77,16 +96,21 @@ struct Style {
     std::optional<NineSlice> skin;
     float fontSize = 14;
     float transitionSeconds = 0;
+    // The curve of the state transitions into this style (over transitionSeconds).
+    Easing transitionEase{Ease::Smoothstep};
     FocusRing focusRing;
     // The family passed to the FontProvider; empty means the theme's tokens.fontFamily.
     // Weights are picked by family name ("Inter SemiBold").
     std::string fontFamily;
+    // Read from the resolved style of the widget's state (never an interpolated one).
+    AnimationTriggers triggers{};
     friend bool operator==(const Style&, const Style&) = default;
 };
 
 // Every Style field, optional. A set field overrides the style it is applied to.
 // shadow/skin are removed with clearShadow/clearSkin, which win over a value set in the
-// same patch. The mixes are relative: they run after every absolute field and tint the colour
+// same patch. The triggers (onAppear, onDisappear, onEnter, onLeave) set that animation; an
+// engaged null clears one a lower-specificity rule set. The mixes are relative: they run after every absolute field and tint the colour
 // the style holds at that point (so a state rule's mix tints whatever lower-specificity rules
 // produced). Member initializers keep partial designated initialization warning-free.
 struct StylePatch {
@@ -98,16 +122,18 @@ struct StylePatch {
     bool clearShadow = false, clearSkin = false;
     std::optional<float> fontSize{};
     std::optional<float> transitionSeconds{};
+    std::optional<Easing> transitionEase{};
     std::optional<ColorMix> backgroundMix{}, foregroundMix{}, borderMix{};
     std::optional<FocusRing> focusRing{};
     std::optional<std::string> fontFamily{};
+    std::optional<std::shared_ptr<const Animation>> onAppear{}, onDisappear{}, onEnter{}, onLeave{};
 
     void applyTo(Style& s) const;
 };
 
 // Colors and floats (the focus ring's colour, width and offset included) interpolate (t clamped
 // to [0, 1], NaN means 0, as for Color's lerp and ColorMix amounts); the optionals and
-// fontFamily snap at t >= 0.5.
+// fontFamily, transitionEase and the triggers snap at t >= 0.5.
 Style lerp(const Style& a, const Style& b, float t);
 
 struct Selector {
@@ -141,8 +167,8 @@ public:
     ~Theme() = default;
 
     const ThemeTokens& tokens() const { return tokens_; }
-    // Process-unique. Renewed by construction, copying, rule(), setTokens(), clearRules() and
-    // assign().
+    // Process-unique. Renewed by construction, copying, rule(), setTokens(), clearRules(),
+    // setAnimation() and assign().
     std::uint64_t generation() const { return generation_; }
 
     Theme& rule(Selector sel, StylePatch patch);
@@ -152,7 +178,20 @@ public:
     void clearRules();
     // Every rule's selector, in insertion order (read-only; for tools and tests).
     std::vector<Selector> selectors() const;
-    // Replaces the tokens and rules with `other`'s, keeping this object's identity, so every
+
+    // Named animations (a theme file's @animation blocks). Keyed by a->name; a null animation or
+    // an empty name is ignored; the same name replaces. Renews the generation. When the theme a
+    // widget resolves against changes (hot reload, setTheme, setTag), each running animation one
+    // of its triggers started is restarted, in the next update, with this theme's animation of
+    // the same name at the same elapsed time; without one it stops with its values reverted
+    // (unless the widget's new style still names that very animation: it runs on). Code-started
+    // animations are untouched.
+    Theme& setAnimation(std::shared_ptr<const Animation> a);
+    // Null when there is none.
+    std::shared_ptr<const Animation> animation(std::string_view name) const;
+    // Sorted.
+    std::vector<std::string> animationNames() const;
+    // Replaces the tokens, rules and animations with `other`'s, keeping this object's identity, so every
     // widget that uses this theme re-resolves (hot reload).
     void assign(const Theme& other);
 
@@ -166,6 +205,7 @@ private:
     struct Rule { Selector selector; StylePatch patch; };
     ThemeTokens tokens_;
     std::vector<Rule> rules_;
+    std::map<std::string, std::shared_ptr<const Animation>, std::less<>> animations_;
     std::uint64_t generation_;
 };
 

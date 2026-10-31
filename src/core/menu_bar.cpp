@@ -53,7 +53,7 @@ MenuBarItem::MenuBarItem(Passkey, std::string text, Menu& menu) : menu_(&menu) {
 MenuBarItem::~MenuBarItem() {
     if (Menu* m = menu_) {
         dropMenu();
-        m->remove();
+        m->remove(RemoveMode::Immediate);
     }
 }
 
@@ -396,7 +396,7 @@ void MenuBar::windowChanged(Window* /*old*/) {
         if (!m || m->window() == win) continue;
         if (!m->moveTo(win->overlay())) {  // the menu is being removed: forget it
             t->dropMenu();
-            m->remove();
+            m->remove(RemoveMode::Immediate);
         }
     }
     rebind();

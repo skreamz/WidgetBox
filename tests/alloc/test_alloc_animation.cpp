@@ -125,3 +125,48 @@ TEST_CASE("style colour, radius and host property tracks allocate nothing per fr
     CHECK(ctx.animator().running() == 20);
     CHECK(sink > 0);
 }
+
+TEST_CASE("exits and trigger animations allocate nothing per frame") {
+    wb::Context ctx;
+    auto pulse = std::make_shared<wb::Animation>();
+    pulse->name = "pulse";
+    pulse->tracks = {track(wb::AnimProperty::ScaleX, 1, 1.1f, 0.3f), track(wb::AnimProperty::Opacity, 1, 0.8f, 0.4f)};
+    pulse->repeat = -1;
+    pulse->yoyo = true;
+    auto out = std::make_shared<wb::Animation>();
+    out->name = "out";
+    out->tracks = {track(wb::AnimProperty::Opacity, 1, 0.2f, 0.5f), track(wb::AnimProperty::TranslateY, 0, 10, 0.5f)};
+    out->repeat = -1;  // cut at Animator::kMaxExitSeconds, after the measured frames
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->setAnimation(pulse);
+    theme->rule({"Button", "", wb::Hovered}, {.onEnter = pulse});
+    theme->rule({"Panel", "ghost"}, {.onDisappear = out});
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& grid = win.root().add<wb::Panel>();
+    std::vector<wb::Panel*> ghosts;
+    std::vector<wb::Button*> buttons;
+    for (int i = 0; i < 10; ++i) {
+        buttons.push_back(&grid.add<wb::Button>("OK"));
+        auto& g = grid.add<wb::Panel>();
+        g.setTag("ghost");
+        ghosts.push_back(&g);
+    }
+    ctx.update(0);
+    for (wb::Button* b : buttons) wb::test::setState(*b, wb::Hovered);  // starts each enter
+    for (std::size_t i = 0; i < ghosts.size(); ++i) {
+        if (i % 2) ghosts[i]->remove();
+        else ghosts[i]->setVisible(false);
+    }
+    auto frame = [&] {
+        ctx.update(1.0 / 60);
+        return ctx.paintWindow(win).vertices.size();
+    };
+    for (int i = 0; i < 30; ++i) frame();
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 120; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(ctx.animator().running() == 20);
+    for (wb::Panel* g : ghosts) CHECK(g->exiting());
+}

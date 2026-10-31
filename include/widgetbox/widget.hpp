@@ -129,6 +129,11 @@ struct TooltipSpot {
     friend bool operator==(const TooltipSpot&, const TooltipSpot&) = default;
 };
 
+// How Widget::remove and Widget::setVisible(false) treat the widget's on-disappear animation
+// (Style::triggers.disappear): Animated plays it (the widget exits as a ghost first), Immediate
+// skips it. The toolkit's own removals and hides are Immediate.
+enum class RemoveMode : std::uint8_t { Animated, Immediate };
+
 class Widget {
 public:
     Widget() = default;
@@ -187,7 +192,14 @@ public:
     bool moveTo(Widget& newParent, std::size_t index = npos);
 
     // Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
-    void remove();
+    // RemoveMode::Animated (the default), on a widget that is effectively visible in a window and
+    // whose style has a disappear trigger: it is hidden at once as setVisible(false) hides it,
+    // plays the exit as a ghost (exiting()), and counts as awaiting removal (removalPendingFor is
+    // true, moveTo refuses); the removal follows when the exit ends, at most
+    // Animator::kMaxExitSeconds of animation time later. Calling remove() again, remove(Immediate),
+    // setVisible(true), removing an ancestor, or destroying its window or the Context removes it
+    // at once. RemoveMode::Immediate never plays the exit.
+    void remove(RemoveMode mode = RemoveMode::Animated);
 
     Widget* parent() const { return parent_; }
     std::span<const std::unique_ptr<Widget>> children() const { return children_; }
@@ -218,8 +230,19 @@ public:
     // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
     // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
     // capture state for it and its descendants.
+    // setVisible(v) is setVisible(v, RemoveMode::Animated). Hiding a widget that is effectively
+    // visible in a window and whose style has a disappear trigger plays that animation: visible()
+    // is false at once, the subtree becomes unavailable as above and leaves the layout, and the
+    // widget is painted (never hit, focused or laid out) at its last bounds while exiting(); the
+    // exit restores the values it changed when it ends. setVisible(true) during the exit stops it
+    // (values restored) and plays the appear trigger again; setVisible(false, Immediate) ends it.
+    // A widget that becomes effectively visible plays its appear trigger, and every newly visible
+    // descendant its own (see AnimationTriggers).
     void setVisible(bool v);
+    void setVisible(bool v, RemoveMode mode);
     bool visible() const { return visible_; }
+    // Whether an exit animation (remove() or setVisible(false)) is playing.
+    bool exiting() const;
     // enabled() is effective: false if any ancestor is disabled.
     void setEnabled(bool e);
     bool enabled() const;
@@ -595,7 +618,8 @@ protected:
     // Whether e's pointer is captured by this widget or a descendant right now (live, not
     // dropped). Runs no user code.
     bool captureWithin(const PointerEvent& e) const;
-    // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching).
+    // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching, or
+    // remove() waiting for its exit animation).
     // False outside a context.
     bool removalPendingFor(const Widget& w) const;
     // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
@@ -642,7 +666,20 @@ private:
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
     detail::WidgetVisual& visual();
-    void attach(std::unique_ptr<Widget> child, std::size_t index);
+    // appear: queue the child's appear trigger (a new child; moveTo decides for itself).
+    void attach(std::unique_ptr<Widget> child, std::size_t index, bool appear = true);
+    // Whether this widget and every ancestor are visible, in a window, with none dying.
+    bool shownInWindow() const;
+    // Queues this subtree's appear triggers for the next appear phase (Context::update).
+    void queueAppear();
+    // Whether remove() or setVisible(false) would play an exit: in a window of a live Context,
+    // shown, not exiting or awaiting removal, with a disappear trigger.
+    bool canExit() const;
+    // Starts the disappear trigger as an exit (remove() when `removes`). False when there is
+    // none to play (then nothing changed).
+    bool startExit(bool removes);
+    // Ends a running exit at once: stops its animation (values restored) and forgets it.
+    void cancelExit();
     // Why moveTo(newParent) may not run: nullptr when it may. `refused` is set for the cases
     // that return false (dying or awaiting removal) rather than throw.
     const char* moveRefusal(const Widget& newParent, bool& refused) const;
@@ -694,6 +731,7 @@ private:
     bool enabled_ = true;
     bool dying_ = false;
     bool pendingRemoval_ = false;  // queued by Context::deferRemove, cleared by its flush
+    bool appearQueued_ = false;    // in AnimatorCore::appears
     bool moving_ = false;          // inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored

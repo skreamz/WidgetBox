@@ -306,7 +306,7 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
             const bool shown = std::any_of(cols.begin(), cols.end(), [&](const Col& c) { return c.id == cw->column; });
             if (!shown && cw->widget && cw->widget->visible()) hide.push_back(cw->widget);
         }
-        for (Widget* w : hide) w->setVisible(false);  // may run user code (blurred)
+        for (Widget* w : hide) w->setVisible(false, RemoveMode::Immediate);  // may run user code (blurred)
     }
     item.setText(!cells.empty() ? cells.front().text : std::string());
     item.setIcon(!cells.empty() ? cells.front().icon : std::nullopt);
@@ -346,7 +346,7 @@ void TableBody::dropCellWidgets() {
         for (const auto& cw : row.cells)
             if (cw->widget) drop.push_back(cw->widget);
     cellWidgets_.clear();
-    for (Widget* w : drop) w->remove();  // deferred while dispatching
+    for (Widget* w : drop) w->remove(RemoveMode::Immediate);  // deferred while dispatching
 }
 
 // ---- TableView ----

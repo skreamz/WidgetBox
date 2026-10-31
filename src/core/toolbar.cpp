@@ -241,7 +241,7 @@ Toolbar::~Toolbar() {
     menuFill_.disconnect();
     if (!menu_) return;
     menuGone_.disconnect();
-    std::exchange(menu_, nullptr)->remove();
+    std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
 }
 
 ToolButton& Toolbar::addCommand(Command& c) { return add<ToolButton>(c); }
@@ -403,7 +403,7 @@ void Toolbar::afterLayout() {
             if (!target) target = first;
             if (target) target->focus();  // user code: `more` stays alive (dispatch scope)
         }
-        if (overflow_ == more && more->visible() && !overflowNeeded_) more->setVisible(false);
+        if (overflow_ == more && more->visible() && !overflowNeeded_) more->setVisible(false, RemoveMode::Immediate);
         return;
     }
     if (removalPendingFor(*this)) return;
@@ -480,7 +480,7 @@ void Toolbar::windowChanged(Window* /*old*/) {
     if (!menu_->moveTo(win->overlay())) {  // the menu is being removed: forget it
         menuGone_.disconnect();
         menuFill_.disconnect();
-        std::exchange(menu_, nullptr)->remove();
+        std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
     }
 }
 

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <utility>
 
+#include "widgetbox/animation.hpp"
+
 namespace wb {
 
 namespace {
@@ -34,8 +36,13 @@ void StylePatch::applyTo(Style& s) const {
     if (clearSkin) s.skin.reset();
     if (fontSize) s.fontSize = *fontSize;
     if (transitionSeconds) s.transitionSeconds = *transitionSeconds;
+    if (transitionEase) s.transitionEase = *transitionEase;
     if (focusRing) s.focusRing = *focusRing;
     if (fontFamily) s.fontFamily = *fontFamily;
+    if (onAppear) s.triggers.appear = *onAppear;
+    if (onDisappear) s.triggers.disappear = *onDisappear;
+    if (onEnter) s.triggers.enter = *onEnter;
+    if (onLeave) s.triggers.leave = *onLeave;
     // Relative: after every absolute field.
     s.background = applyMix(s.background, backgroundMix);
     s.foreground = applyMix(s.foreground, foregroundMix);
@@ -57,16 +64,19 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.skin = snap.skin;
     r.fontSize = mix(a.fontSize, b.fontSize, t);
     r.transitionSeconds = mix(a.transitionSeconds, b.transitionSeconds, t);
+    r.transitionEase = snap.transitionEase;
     r.focusRing = {lerp(a.focusRing.color, b.focusRing.color, t), mix(a.focusRing.width, b.focusRing.width, t),
                    mix(a.focusRing.offset, b.focusRing.offset, t)};
     r.fontFamily = snap.fontFamily;
+    r.triggers = snap.triggers;
     return r;
 }
 
 Theme::Theme(ThemeTokens tokens) : tokens_(std::move(tokens)), generation_(nextGeneration()) {}
 
 Theme::Theme(const Theme& other)
-    : tokens_(other.tokens_), rules_(other.rules_), generation_(nextGeneration()) {}
+    : tokens_(other.tokens_), rules_(other.rules_), animations_(other.animations_),
+      generation_(nextGeneration()) {}
 
 Theme& Theme::operator=(const Theme& other) {
     assign(other);
@@ -77,6 +87,7 @@ void Theme::assign(const Theme& other) {
     if (this != &other) {
         tokens_ = other.tokens_;
         rules_ = other.rules_;
+        animations_ = other.animations_;
     }
     generation_ = nextGeneration();
 }
@@ -96,6 +107,26 @@ std::vector<Selector> Theme::selectors() const {
     std::vector<Selector> out;
     out.reserve(rules_.size());
     for (const Rule& r : rules_) out.push_back(r.selector);
+    return out;
+}
+
+Theme& Theme::setAnimation(std::shared_ptr<const Animation> a) {
+    if (!a || a->name.empty()) return *this;
+    const std::string name = a->name;
+    animations_.insert_or_assign(name, std::move(a));
+    generation_ = nextGeneration();
+    return *this;
+}
+
+std::shared_ptr<const Animation> Theme::animation(std::string_view name) const {
+    const auto it = animations_.find(name);
+    return it == animations_.end() ? nullptr : it->second;
+}
+
+std::vector<std::string> Theme::animationNames() const {
+    std::vector<std::string> out;
+    out.reserve(animations_.size());
+    for (const auto& [name, a] : animations_) out.push_back(name);
     return out;
 }
 

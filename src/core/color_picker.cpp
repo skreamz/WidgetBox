@@ -516,11 +516,11 @@ ColorPicker::ColorPicker() {
     intensityField_->onEditBegun([this] { editBegun.emit(); })
         .onValueChanged([this](double v) { channelChanged(4, v); })
         .onEditEnded([this](bool c) { editEnded.emit(c); });
-    intensityRow_->setVisible(false);
+    intensityRow_->setVisible(false, RemoveMode::Immediate);
 
     swatchRow_ = &root_->add<Row>();
     swatchRow_->setSpacing(4);
-    swatchRow_->setVisible(false);
+    swatchRow_->setVisible(false, RemoveMode::Immediate);
 
     configureFields();
     syncControls(nullptr);
@@ -806,7 +806,7 @@ ColorPicker& ColorPicker::setSwatches(std::vector<ColorF> swatches) {
     swatches_ = std::move(swatches);
     std::vector<Widget*> old;
     for (const auto& c : swatchRow_->children()) old.push_back(c.get());
-    for (Widget* w : old) w->remove();
+    for (Widget* w : old) w->remove(RemoveMode::Immediate);
     for (const ColorF& c : swatches_) {
         auto& b = swatchRow_->add<detail::SwatchButton>(c);
         b.onClick([this, c] {
@@ -869,7 +869,7 @@ void ColorButton::forgetPopup() {
     pickerChanged_.disconnect();
     popupGone_.disconnect();
     picker_ = nullptr;
-    std::exchange(popup_, nullptr)->remove();
+    std::exchange(popup_, nullptr)->remove(RemoveMode::Immediate);
 }
 
 ColorButton& ColorButton::setColor(ColorF c) {

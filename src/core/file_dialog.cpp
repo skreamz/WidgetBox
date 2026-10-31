@@ -871,7 +871,7 @@ FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialog
     d.onResultReady([&d, answered, onDone = std::move(done)](const FileDialogResult& r) {
         if (*answered) return;
         *answered = true;
-        d.remove();  // deferred (resultReady runs in a dispatch scope); a no-op while being removed
+        d.remove(RemoveMode::Immediate);  // deferred (resultReady runs in a dispatch scope); a no-op while being removed
         if (onDone) {
             const auto fn = onDone;  // the slot may go with the dialog
             fn(r);
@@ -883,7 +883,7 @@ FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialog
         // Nothing is owed to `done`; the dialog leaves the modal stack now and the overlay soon.
         *answered = true;
         d.reject();
-        d.remove();
+        d.remove(RemoveMode::Immediate);
         throw;
     }
     // Not opened: nothing would ever finish or remove it.

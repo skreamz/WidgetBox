@@ -554,7 +554,7 @@ void Context::dragMoveTo(DragSession& s, DragSpot spot) {
         // caller's hit test).
         if (detail::DragPreview* pv = std::exchange(s.preview, nullptr)) {
             s.previewGone.disconnect();
-            pv->remove();
+            pv->remove(RemoveMode::Immediate);
         }
         s.current = spot.window;
         s.current->hideTooltip();
@@ -627,7 +627,7 @@ void Context::dragPlaceGhost(DragSession& s) {
     // The overlay preview gives way to the window.
     if (detail::DragPreview* old = std::exchange(s.preview, nullptr)) {
         s.previewGone.disconnect();
-        old->remove();
+        old->remove(RemoveMode::Immediate);
     }
 }
 
@@ -802,7 +802,7 @@ void Context::dragStickyPointer(Window& from, const PointerEvent& e) {
         if (s->timer != TimerId::Invalid) cancelTimer(std::exchange(s->timer, TimerId::Invalid));
         if (detail::DragPreview* pv = std::exchange(s->preview, nullptr)) {
             s->previewGone.disconnect();
-            pv->remove();
+            pv->remove(RemoveMode::Immediate);
         }
         s->action = DropAction::Ignore;
         if (Widget* const t = std::exchange(s->target, nullptr)) {
@@ -967,7 +967,7 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     s->target = nullptr;
     if (detail::DragPreview* pv = std::exchange(s->preview, nullptr)) {
         s->previewGone.disconnect();
-        pv->remove();
+        pv->remove(RemoveMode::Immediate);
     }
     dragDropGhost(*s);
     dragReleaseCapture(*s);

@@ -126,7 +126,7 @@ MenuItem::~MenuItem() {
     if (owner_ && icon_) owner_->iconsChanged();
     if (!submenu_) return;
     submenuGone_.disconnect();
-    std::exchange(submenu_, nullptr)->remove();
+    std::exchange(submenu_, nullptr)->remove(RemoveMode::Immediate);
 }
 
 void MenuItem::setMarkup(const std::string& markup) {
@@ -379,7 +379,7 @@ void Menu::clear() {
         focus();
     std::vector<Widget*> kids;
     for (const auto& c : list_->children()) kids.push_back(c.get());
-    for (Widget* w : kids) w->remove();
+    for (Widget* w : kids) w->remove(RemoveMode::Immediate);
 }
 
 Menu& Menu::showBelow(Widget& anchor, bool fromKeyboard) {
@@ -779,7 +779,7 @@ void Menu::windowChanged(Window* /*old*/) {
         if (!sub || sub->window() == win) continue;
         if (!sub->moveTo(win->overlay())) {  // the submenu is being removed: forget it
             it->submenuGone_.disconnect();
-            std::exchange(it->submenu_, nullptr)->remove();
+            std::exchange(it->submenu_, nullptr)->remove(RemoveMode::Immediate);
         }
     }
 }

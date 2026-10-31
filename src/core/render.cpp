@@ -68,10 +68,11 @@ void Widget::paint(Painter& p) {
 // `clip` is in the frame of w's parent. A transformed widget is culled against the clip mapped
 // into its own frame (the bounding box of the inverse-mapped clip), and its subtree is painted
 // in that frame with the transform pushed; a singular transform culls the subtree. An effective
-// opacity of 0 culls it too.
+// opacity of 0 culls it too. An exiting widget (a ghost) is painted although it is hidden.
 void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
-    if (!w.visible()) return;
     const detail::WidgetVisual* v = w.visual_.get();
+    // A ghost (an exit playing) is painted at its last bounds although it is hidden.
+    if (!w.visible() && !(v && v->exiting)) return;
     const bool transformed = v && !v->transform.isIdentity();
     const bool translucent = v && v->opacity < 1;
     if (!transformed && !translucent) {

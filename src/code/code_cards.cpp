@@ -361,8 +361,8 @@ void CodeEditor::Impl::cardsTearDown() {
     forgetHoverCard();
     forgetSignaturePopup();
     if (te) {  // an open popup removed closes without emitting closed
-        if (card) card->remove();
-        if (hint) hint->remove();
+        if (card) card->remove(RemoveMode::Immediate);
+        if (hint) hint->remove(RemoveMode::Immediate);
     }
 }
 
@@ -546,7 +546,7 @@ void CodeEditor::Impl::showHoverCard() {
         if (!l.visible()) l.setVisible(true);
     }
     for (std::size_t i = lines.size(); i < hov.labels.size(); ++i)
-        if (hov.labels[i]->visible()) hov.labels[i]->setVisible(false);
+        if (hov.labels[i]->visible()) hov.labels[i]->setVisible(false, RemoveMode::Immediate);
     if (hov.card->isOpen() && !hov.reposition) return;
     if (!te->openPopupAt(*hov.card, hov.at, hov.placement)) {
         hov.wantOpen = true;  // the row is not laid out yet: retried on viewChanged
@@ -562,7 +562,7 @@ bool CodeEditor::Impl::ensureHoverCard() {
     if (hov.card && hov.card->window() != w) {  // the TextEdit moved to another window
         detail::HoverCard* old = hov.card;
         forgetHoverCard();
-        old->remove();
+        old->remove(RemoveMode::Immediate);
     }
     if (hov.card) return true;
     auto& card = w->overlay().add<detail::HoverCard>();
@@ -766,7 +766,7 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
     if (sig.popup && sig.popup->window() != w) {  // the TextEdit moved to another window
         Popup* old = sig.popup;
         forgetSignaturePopup();
-        old->remove();
+        old->remove(RemoveMode::Immediate);
     }
     if (sig.popup) return true;
     Popup& popup = w->overlay().add<Popup>();
@@ -783,7 +783,7 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
     for (Label* l : {sig.doc, sig.paramDoc}) {
         l->setTag("code-signature-doc");
         l->setWrap(true);
-        l->setVisible(false);
+        l->setVisible(false, RemoveMode::Immediate);
     }
     sig.popupGone = popup.destroyed.connect([this] { forgetSignaturePopup(); });
     sig.popup = &popup;

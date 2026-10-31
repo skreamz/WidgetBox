@@ -23,7 +23,7 @@ namespace detail {
 class DockParking final : public Widget {
 public:
     explicit DockParking(DockSpace& s) : space_(&s) {
-        setVisible(false);
+        setVisible(false, RemoveMode::Immediate);
         setHitTestVisible(false);
     }
     std::string_view typeName() const override { return "DockParking"; }
@@ -360,13 +360,13 @@ DockSpace::~DockSpace() {
         if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w);
             o && o->area() && (o->area()->space() == this || o->area()->space() == nullptr)) {
             o->clear();
-            o->remove();
+            o->remove(RemoveMode::Immediate);
         }
     // Its frames and its tab menu live in the window's overlay.
-    for (DockFrame* f : frames) f->remove();
+    for (DockFrame* f : frames) f->remove(RemoveMode::Immediate);
     tabMenuOpen_.disconnect();
     tabMenuGone_.disconnect();
-    if (Menu* m = std::exchange(tabMenu_, nullptr)) m->remove();
+    if (Menu* m = std::exchange(tabMenu_, nullptr)) m->remove(RemoveMode::Immediate);
     // Its OS windows go (their panels with them; under ~Context no platform call is made).
     std::vector<std::unique_ptr<OsFloat>> os = std::exchange(osFloats_, {});
     for (auto& o : os) dropOsFloat(*o);
@@ -874,8 +874,8 @@ void DockSpace::reconcile() {
         bool inDead = false;
         for (const Widget* a = w->parent(); a && a != this && !inDead; a = a->parent()) inDead = deadSet.count(a) != 0;
         if (inDead) continue;  // goes with its dead ancestor
-        if (w->visible()) w->setVisible(false);
-        w->remove();
+        if (w->visible()) w->setVisible(false, RemoveMode::Immediate);
+        w->remove(RemoveMode::Immediate);
     }
 
     // 6. The active stack follows its panel; else (its stack is gone) the maximised panel's, else

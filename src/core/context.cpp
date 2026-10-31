@@ -374,6 +374,10 @@ void Context::update(double dtSeconds) {
     animator_.core().step(dtSeconds);
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
+    // Appear triggers of what became visible, now that it is laid out (its first paint shows
+    // the first values) and before the hover refresh (a widget appearing under a resting
+    // pointer is hovered in this update).
+    animator_.core().runAppears();
     {
         // The refresh asks Widget::tooltipAt (user code): removals wait until every window's
         // hover is refreshed.
@@ -393,6 +397,9 @@ void Context::updateStyles(float dt) {
         animating |= Widget::updateStyleTree(*w->overlayPtr_, dt);
     }
     if (animating) requestRedraw();
+    // The enter and leave triggers the walk queued, and the theme restarts (inside a
+    // DispatchGuard).
+    animator_.core().runStyleTriggers();
 }
 
 void Context::setTheme(std::shared_ptr<const Theme> t) {
@@ -483,6 +490,7 @@ void Context::layoutWindows() {
         animating |= Widget::updateStyleTree(*w->overlayPtr_, 0.f);
     }
     if (animating) requestRedraw();
+    animator_.core().runStyleTriggers();  // what those style updates queued
     std::vector<Window*> again;
     for (Window* w : windowPtrs_)
         if (runsAgain(w)) again.push_back(w);
@@ -522,7 +530,7 @@ void Context::forget(Widget& w) {
 // O(depth): each queued widget carries its own flag.
 bool Context::removalPending(const Widget& w) const {
     for (const Widget* x = &w; x; x = x->parent_)
-        if (x->pendingRemoval_) return true;
+        if (x->pendingRemoval_ || (x->visual_ && x->visual_->exitRemoves)) return true;
     return false;
 }
 

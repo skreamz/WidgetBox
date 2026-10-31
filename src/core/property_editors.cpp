@@ -449,7 +449,7 @@ public:
     ~PropertyFlagsButton() override {
         if (!popup_) return;
         popupGone_.disconnect();
-        std::exchange(popup_, nullptr)->remove();
+        std::exchange(popup_, nullptr)->remove(RemoveMode::Immediate);
     }
     const std::vector<EnumItem>& enumItems() const { return items_; }
     Popup* popup() const { return popup_; }
@@ -471,7 +471,7 @@ protected:
         if (!popup_->moveTo(win->overlay())) {  // the popup is being removed: forget it
             popupGone_.disconnect();
             boxes_.clear();
-            std::exchange(popup_, nullptr)->remove();
+            std::exchange(popup_, nullptr)->remove(RemoveMode::Immediate);
         }
     }
 

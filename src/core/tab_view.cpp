@@ -37,7 +37,7 @@ TabView::TabView() {
 TabBar& TabView::spareBar() const {
     if (!spare_) {
         spare_ = std::make_unique<TabBar>();
-        spare_->setVisible(false);
+        spare_->setVisible(false, RemoveMode::Immediate);
     }
     return *spare_;
 }
@@ -134,7 +134,7 @@ void TabView::syncPages(bool focusBar) {
     const std::vector<Widget*> pages = pages_;  // a focus handler may change pages_
     for (Widget* p : pages)
         if (p != currentPage() && indexOfPage(*p) != npos && p->visible()) {
-            p->setVisible(false);
+            p->setVisible(false, RemoveMode::Immediate);
             changed = true;
         }
     if (changed) invalidateLayout();

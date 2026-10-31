@@ -222,7 +222,8 @@ public:
     void setTimeScale(float s);
     float timeScale() const;
 
-    // The longest an exit animation may run (Layer 3a's exits; see Widget::remove).
+    // The longest an exit animation (Widget::remove, Widget::setVisible(false)) may run, in
+    // animation time (dt * timeScale()): it then ends Completed, its values restored.
     static constexpr double kMaxExitSeconds = 5.0;
 
     // Counters for tests and profiling.

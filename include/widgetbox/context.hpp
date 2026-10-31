@@ -510,8 +510,12 @@ public:
     void setWakeHook(std::function<void()> hook);
     // Order inside update(): route events, posted jobs, timers, animations (Animator: widget
     // ticks, then animation instances, then due onFinish callbacks; time there is dt *
-    // animator().timeScale()), styles, layout, a stored deferred-flush error is rethrown, then
-    // each window's caret rectangle
+    // animator().timeScale(); exits that ended let their ghosts go and their removals happen),
+    // styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
+    // state changes queued and the restarts of theme-started animations whose widgets
+    // re-resolved their style), layout, the appear triggers of what became visible (so the first
+    // paint shows their first values), the hover refresh, a stored deferred-flush error is
+    // rethrown, then each window's caret rectangle
     // (PlatformBackend::setTextInputArea, while text input is active; a throw from it
     // propagates). A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
@@ -756,7 +760,8 @@ private:
     std::vector<FrameOutput> paintFrame();
     void destroyWindowNow(Window& w);
     void routeEvents();
-    // True if w or an ancestor is waiting for a deferred removal (O(depth): reads the flags).
+    // True if w or an ancestor is waiting for a deferred removal or for the exit that precedes
+    // its removal (O(depth): reads the flags).
     bool removalPending(const Widget& w) const;
 
     // The drag session (drag_drop.cpp). Input routing calls these.

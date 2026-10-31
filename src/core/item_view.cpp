@@ -383,7 +383,7 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
         }
         if (!next) break;
         next->view_ = nullptr;
-        next->remove();  // deferred while dispatching
+        next->remove(RemoveMode::Immediate);  // deferred while dispatching
     }
     invalidateLayout();
     return *this;
@@ -664,7 +664,7 @@ void ItemView::bindRows() {
                         return;
                     }
                 }
-                if (it->visible()) it->setVisible(false);
+                if (it->visible()) it->setVisible(false, RemoveMode::Immediate);
                 if (interrupted(gen)) {
                     if (!removalPendingFor(*this) && window()) requestAfterLayout();
                     return;
@@ -678,7 +678,7 @@ void ItemView::bindRows() {
             if (it->visible() || it->index_ != npos) continue;
             pool_.erase(pool_.begin() + static_cast<std::ptrdiff_t>(i));
             it->view_ = nullptr;
-            it->remove();  // deferred: runs no user code now
+            it->remove(RemoveMode::Immediate);  // deferred: runs no user code now
         }
         if (itemsHoldWidgets()) orderItems();
     }
