@@ -27,8 +27,9 @@
 // when initialize arrives), "crash-on-completion" (exits with code 4 at a completion request),
 // "hang" (records, answers nothing), "ignore-shutdown" (ignores shutdown, exit and end of
 // input), "flood" (floodCount window/logMessage notifications and, after every tenth,
-// a publishDiagnostics with version i / 10 + 1 for the first uri opened with didOpen, or
-// floodUri() when none was, all written after `initialized`),
+// a publishDiagnostics with version i / 10 + 1 for the first uri opened with didOpen, all
+// written once both `initialized` and that didOpen arrived, in whichever order: a client that
+// opens no document gets no flood),
 // "malformed-json" (each hover request gets a body `{"jsonrpc":` framed with its true length,
 // then a normal answer), "malformed-header" (`Content-Length: abc` after `initialized`),
 // "oversize" (a publishDiagnostics of about 2 MB after `initialized`), "stderr-flood"
@@ -98,8 +99,6 @@ public:
     static std::string frame(const Json& message);
     // The bytes "stderr-flood" writes (1 MiB, ending with a distinctive line).
     static std::string stderrFlood();
-    // The uri "flood" publishes for when no document was opened.
-    static constexpr std::string_view floodUri() { return "file:///flood.txt"; }
     // The id of the workspace/configuration request sent after `initialized`.
     static constexpr std::int64_t kConfigurationRequestId = 1000;
 
@@ -110,6 +109,8 @@ private:
     // from the mirror of its uri; null for anything else.
     Json featureAnswer(const std::string& method, const Json& params) const;
     void afterInitialized(std::string& out);
+    // Mode "flood": the whole flood for firstOpenUri_.
+    void flood(std::string& out);
     void exitNow(int code);
     // Applies one didChange content change (ranged in the options' encoding, or the full text).
     void applyChange(std::string& text, const Json& change) const;
@@ -131,6 +132,8 @@ private:
     std::map<std::string, std::string> mirror_;
     std::map<std::string, std::int64_t> versions_;
     std::string firstOpenUri_;
+    bool initialized_ = false;
+    bool flooded_ = false;
     std::vector<std::string> methods_;
     std::vector<Json> messages_;
     bool shutdown_ = false;

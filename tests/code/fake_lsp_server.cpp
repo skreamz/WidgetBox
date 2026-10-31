@@ -254,6 +254,7 @@ void FakeLspServer::handle(const Json& message, std::string& out) {
             mirror_[uri] = std::string(doc["text"].asString());
             versions_[uri] = doc["version"].asInt();
             publishBadWords(uri, out);
+            if (opt_.mode == "flood" && initialized_ && !flooded_) flood(out);
         } else if (method == "textDocument/didChange") {
             const Json& params = message["params"];
             const std::string uri(params["textDocument"]["uri"].asString());
@@ -472,7 +473,21 @@ Json FakeLspServer::featureAnswer(const std::string& method, const Json& params)
     return nullptr;
 }
 
+void FakeLspServer::flood(std::string& out) {
+    flooded_ = true;
+    for (std::size_t i = 0; i < opt_.floodCount; ++i) {
+        out += frame(logMessage(4, "flood " + std::to_string(i)));
+        if (i % 10 == 9) {
+            Json d = Json::object();
+            d.set("range", range(0, 0, 1));
+            d.set("message", "flood " + std::to_string(i));
+            out += frame(publish(firstOpenUri_, static_cast<std::int64_t>(i / 10 + 1), Json(Json::Array{std::move(d)})));
+        }
+    }
+}
+
 void FakeLspServer::afterInitialized(std::string& out) {
+    initialized_ = true;
     const std::string& mode = opt_.mode;
     if (mode == "normal" || mode == "ignore-shutdown" || mode == "malformed-json") {
         Json item = Json::object();
@@ -487,16 +502,7 @@ void FakeLspServer::afterInitialized(std::string& out) {
         out += frame(request);
         out += frame(logMessage(3, "fake server ready"));
     } else if (mode == "flood") {
-        const std::string floodTarget = firstOpenUri_.empty() ? std::string(floodUri()) : firstOpenUri_;
-        for (std::size_t i = 0; i < opt_.floodCount; ++i) {
-            out += frame(logMessage(4, "flood " + std::to_string(i)));
-            if (i % 10 == 9) {
-                Json d = Json::object();
-                d.set("range", range(0, 0, 1));
-                d.set("message", "flood " + std::to_string(i));
-                out += frame(publish(floodTarget, static_cast<std::int64_t>(i / 10 + 1), Json(Json::Array{std::move(d)})));
-            }
-        }
+        if (!firstOpenUri_.empty() && !flooded_) flood(out);  // else at the first didOpen
     } else if (mode == "malformed-header") {
         out += "Content-Length: abc\r\n\r\n{}";
     } else if (mode == "oversize") {

@@ -332,6 +332,35 @@ TEST_CASE("a flood is coalesced and drained within the per-update budget") {
     CHECK(stats.inboxPeakMessages <= RpcConnection::kMaxInboxMessages + 1);
 }
 
+TEST_CASE("the fake floods only once a document is open") {
+    // The fake itself (as widgetbox_fake_lsp runs it): `initialized` with nothing open writes no
+    // flood; the first didOpen after it writes the whole flood for that uri.
+    FakeLspServer::Options o = mode("flood");
+    o.floodCount = 20;
+    FakeLspServer server(o);
+    const auto count = [](std::string_view out, std::string_view what) {
+        std::size_t n = 0;
+        for (std::size_t at = out.find(what); at != std::string_view::npos; at = out.find(what, at + 1)) ++n;
+        return n;
+    };
+    const Json initialize = obj({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", Json::object()}});
+    CHECK(count(server.receive(FakeLspServer::frame(initialize)), "\"capabilities\"") == 1);
+    CHECK(server.receive(FakeLspServer::frame(obj({{"jsonrpc", "2.0"}, {"method", "initialized"}, {"params", Json::object()}}))).empty());
+    const std::string uri = "file:///late.py";
+    const Json open = obj({{"jsonrpc", "2.0"},
+                           {"method", "textDocument/didOpen"},
+                           {"params", obj({{"textDocument", obj({{"uri", uri}, {"languageId", "python"}, {"version", 1}, {"text", "x"}})}})}});
+    const std::string out = server.receive(FakeLspServer::frame(open));
+    CHECK(count(out, "window/logMessage") == 20);
+    CHECK(count(out, "textDocument/publishDiagnostics") == 2);
+    CHECK(count(out, uri) == 2);
+    // Once only.
+    const Json second = obj({{"jsonrpc", "2.0"},
+                             {"method", "textDocument/didOpen"},
+                             {"params", obj({{"textDocument", obj({{"uri", "file:///b.py"}, {"languageId", "python"}, {"version", 1}, {"text", "y"}})}})}});
+    CHECK(server.receive(FakeLspServer::frame(second)).empty());
+}
+
 TEST_CASE("a throwing handler does not stall the drain") {
     Harness h(mode("hang"));
     std::vector<std::int64_t> seen;

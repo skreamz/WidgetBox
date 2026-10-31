@@ -192,9 +192,19 @@ if(TARGET widgetbox_sdl3)
       target_compile_options(widgetbox_code_sdl3_tests PRIVATE "-Wno-#warnings")
     endif()
     add_dependencies(widgetbox_code_sdl3_tests widgetbox_test_child widgetbox_fake_lsp)
-    doctest_discover_tests(widgetbox_code_sdl3_tests TEST_PREFIX "code-sdl3: " ${_wb_sdl3_test_props})
+    # The fake's sanitizer reports go to files in tests/tmp (the cases set its log_path): a setup
+    # removes old ones, and a check run after every code-sdl3 case fails when there are any.
+    doctest_discover_tests(widgetbox_code_sdl3_tests TEST_PREFIX "code-sdl3: " ${_wb_sdl3_test_props}
+      FIXTURES_REQUIRED wb_fake_lsp_san)
     add_test(NAME widgetbox_code_sdl3_all COMMAND widgetbox_code_sdl3_tests)
-    set_tests_properties(widgetbox_code_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
+    set_tests_properties(widgetbox_code_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env}
+      FIXTURES_REQUIRED wb_fake_lsp_san)
+    add_test(NAME code-sdl3-fake-sanitizer-logs-clear COMMAND ${CMAKE_COMMAND}
+      -DDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp -DMODE=clear -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_sanitizer_logs.cmake)
+    add_test(NAME code-sdl3-fake-sanitizer-logs COMMAND ${CMAKE_COMMAND}
+      -DDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_sanitizer_logs.cmake)
+    set_tests_properties(code-sdl3-fake-sanitizer-logs-clear PROPERTIES FIXTURES_SETUP wb_fake_lsp_san)
+    set_tests_properties(code-sdl3-fake-sanitizer-logs PROPERTIES FIXTURES_CLEANUP wb_fake_lsp_san)
   endif()
 
   # GPU pixel tests: a separate executable that exits 77 (skipped) without an SDL_GPU device,

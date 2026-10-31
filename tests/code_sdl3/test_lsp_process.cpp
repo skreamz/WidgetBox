@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <condition_variable>
@@ -14,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -31,6 +33,8 @@
 #include "widgetbox/sdl3.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
+
+#include <SDL3/SDL.h>
 
 using wb::Key;
 using wb::TextPosition;
@@ -189,6 +193,20 @@ wb::Popup* popupTagged(wb::Window& w, std::string_view tag) {
     return nullptr;
 }
 
+// The fake's sanitizer reports go to files (WB_TEST_TMP_DIR/fake_lsp_san.<pid>), not into the
+// client's errorOutput(): ctest's code-sdl3-fake-sanitizer-logs check (run after every code-sdl3
+// case) fails and prints them. Our own options are kept, log_path is appended.
+std::vector<std::string> sanitizerLogEnvironment() {
+    std::vector<std::string> env;
+    const std::string logPath = std::string("log_path=") + WB_TEST_TMP_DIR + "/fake_lsp_san";
+    for (const char* name : {"ASAN_OPTIONS", "UBSAN_OPTIONS", "TSAN_OPTIONS"}) {
+        const char* current = SDL_getenv(name);
+        std::string value = current && *current ? std::string(current) + ":" + logPath : logPath;
+        env.push_back(std::string(name) + "=" + value);
+    }
+    return env;
+}
+
 // A window with a TextEdit and a CodeEditor on kUri ("lua"), served by an LspClient started
 // through the SDL ProcessLauncher on widgetbox_fake_lsp with `args`.
 struct Session {
@@ -212,6 +230,7 @@ struct Session {
         cfg.name = "fake";
         cfg.languageIds = {"lua"};
         cfg.command = {WB_FAKE_LSP};
+        cfg.environment = sanitizerLogEnvironment();
         for (std::string& a : args) cfg.command.push_back(std::move(a));
         client = LspClient::start(ctx, launcher, std::move(cfg));
         client->onStateChanged([this](LspState st) { states.push_back(st); });
@@ -418,6 +437,8 @@ TEST_CASE("a crash, a hang and an ignored shutdown are survived") {
         CHECK(s.states.back() == LspState::Stopped);
         CHECK(std::find(s.states.begin(), s.states.end(), LspState::Failed) == s.states.end());
         REQUIRE(waitUntil([&] { return s.child().exited.load(); }, 60));
+        // Killed by the client, not the fake's own orphan bound (exit code 7, after 60 s).
+        CHECK(s.child().exitCode.load() != 7);
     }
 }
 
@@ -441,11 +462,17 @@ TEST_CASE("a flood through a real pipe stays within the drain budget") {
     for (int i = 0; i < 200000 && !done(); ++i) {
         if (!typed && logs > 0) {
             // The app keeps taking input in the middle of the flood.
+            // Both updates are counted: the caret's within the budget, the typed one within the
+            // budget plus the one diagnostics change the edit itself may cause.
+            constexpr std::size_t kBudget = wb::code::detail::RpcConnection::kDrainMessagesPerUpdate;
             s.caret({1, 0});
+            CHECK(delivered <= kBudget);
+            maxPerUpdate = std::max(maxPerUpdate, std::exchange(delivered, 0));
             s.type("y");
             CHECK(s.te.document().lineText(1) == "y");
+            CHECK(delivered <= kBudget + 1);
+            delivered = 0;
             typed = true;
-            delivered = 0;  // an edit may move diagnostics: not a drained message
             continue;
         }
         s.ctx.update(0);
