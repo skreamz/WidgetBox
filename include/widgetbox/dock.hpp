@@ -271,15 +271,17 @@ public:
     std::vector<DockStack*> stacks() const;
     // The visible stack whose bounds hold the point, if any. The point, here and in dropSpotAt,
     // is in this area's own frame: window layout units unless the area or an ancestor has a
-    // render transform (map a window point with mapFromWindow).
-    DockStack* stackAt(Vec2 windowPoint) const;
+    // render transform (map a window point with mapFromWindow). The drop feedback (markers,
+    // preview) is drawn through the area's transforms, where it is hit. A transform between the
+    // area and its stacks is not supported.
+    DockStack* stackAt(Vec2 point) const;
     // The stack showing layout node `id`, if any.
     DockStack* stackOf(DockNodeId id) const;
 
-    // Where a dock drag of `data` at windowPoint would land in this area; nullopt when nothing
+    // Where a dock drag of `data` at `point` would land in this area; nullopt when nothing
     // there accepts it (another DockSpace's drag, a refused target, outside the area). Runs no
     // user code. `type` sizes the markers.
-    std::optional<DockDropSpot> dropSpotAt(Vec2 windowPoint, const DockDragData& data,
+    std::optional<DockDropSpot> dropSpotAt(Vec2 point, const DockDragData& data,
                                            PointerType type = PointerType::Mouse) const;
 
     // Widget::setTooltip, returning this type.

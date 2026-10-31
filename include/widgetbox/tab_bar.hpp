@@ -113,10 +113,10 @@ public:
     // Tab `index` in window units, after the strip's scroll (empty when out of range).
     Rect tabRect(std::size_t index) const;
     // The tab under a window point inside the strip, if any.
-    std::optional<std::size_t> tabAt(Vec2 windowPoint) const;
-    // Where a tab dropped at windowPoint would go: the number of tabs whose midpoint lies left
+    std::optional<std::size_t> tabAt(Vec2 point) const;
+    // Where a tab dropped at `point` would go: the number of tabs whose midpoint lies left
     // of it.
-    std::size_t insertionIndexAt(Vec2 windowPoint) const;
+    std::size_t insertionIndexAt(Vec2 point) const;
     // The part of the bar the tabs show in (the bounds less the overflow chevron).
     Rect stripRect() const;
     // The strip's horizontal scroll (0 while the tabs fit).
@@ -133,7 +133,7 @@ public:
     }
     // The hovered tab's TabInfo::tooltip, anchored at tabRect() (nullopt off the tabs and for a
     // tab without one).
-    std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const override;
+    std::optional<TooltipSpot> tooltipAt(Vec2 point) const override;
 
     // The user selected a tab (pointer, keys, the overflow menu).
     Signal<std::optional<std::size_t>> currentChanged;

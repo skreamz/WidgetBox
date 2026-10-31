@@ -115,7 +115,8 @@ float Painter::rasterStep(float s) {
 }
 
 void Painter::pushTransform(const Affine2& m) {
-    if (singularAt_ == static_cast<std::size_t>(-1) && !m.inverted()) singularAt_ = scratch_->transforms.size();
+    if (singularAt_ == static_cast<std::size_t>(-1) && !m.inverted())
+        singularAt_ = scratch_->transforms.size();
     scratch_->transforms.push_back(transform_ * m);
     updateTransform();
 }

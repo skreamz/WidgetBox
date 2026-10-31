@@ -737,10 +737,10 @@ public:
     std::vector<const TextDecoration*> decorationsAt(TextPosition p) const;
     // Over a gutter marker's cell: its tooltip (see "Gutters"); over a decorated cluster: its
     // decorations' tooltips (see "Decorations").
-    std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const override;
+    std::optional<TooltipSpot> tooltipAt(Vec2 point) const override;
 
     // The nearest caret stop of the nearest row to a window point (clamped into the text box).
-    TextPosition positionAt(Vec2 windowPoint) const;
+    TextPosition positionAt(Vec2 point) const;
     // Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
     // end); nullopt when p's row is not in the viewport (or a fold hides its line). `trailing` is
     // a caret's row affinity: at a wrapped row's break it gives a kCaretWidth box at the end of
@@ -933,7 +933,7 @@ protected:
     // The TextEdit's own menu for the text itself; nothing for a click in the gutter (that press
     // is gutterPressed's, whatever the menu); a target inside it (the find bar) is passed on to
     // the ancestors. A host menu set with setContextMenu is opened as Widget's default does.
-    std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> windowPoint) override;
+    std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }

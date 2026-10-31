@@ -113,12 +113,15 @@ bool Window::dispatch(Widget* target, const Event& e) { return dispatchConsumer(
 
 Widget* Window::dispatchConsumer(Widget* target, const Event& e) {
     Window* const win = target ? target->window_ : nullptr;
+    const bool transformed = target && detail::chainTransformed(*target);
     for (Widget* w = target; w; w = w->parent_) {
         // A handler moved the chain to another window (Widget::moveTo): the event belongs to
         // the old window (its coordinates are the old window's), so it bubbles no further.
         if (w->window_ != win) return nullptr;
         if (!w->enabled()) return nullptr;  // a handler may have disabled the rest of the chain
-        if (detail::handleInFrame(*w, e)) return w;  // positions in w's own frame
+        // Positions in w's own frame; an untransformed target chain (so every ancestor's) passes
+        // the event as it is, with one walk per dispatch.
+        if (transformed ? detail::handleInFrame(*w, e) : w->handleEvent(e)) return w;
     }
     return nullptr;
 }
@@ -498,6 +501,7 @@ void Window::routePointer(const PointerEvent& in) {
         detail::chainTransformed(*cap->widget) && !cap->widget->mapFromWindow(e.pos)) {
         Widget* lost = std::exchange(cap->widget, nullptr);
         refreshPressed(*lost);
+        if (within(tooltipSource_, *lost)) hideTooltip();  // as for a hidden capturer
         if (!touch) {
             if (hoverOwner_ == key && hover_ && within(hover_, *lost)) setHover(nullptr, key);
             rehoverOnRelease_ = key;

@@ -162,7 +162,8 @@ Rect Widget::visibleBoundsTransformed() const {
             if (!w.visible_) return false;
             if (const Widget* up = w.parent_) {
                 if (!clipIn(*up, clip)) return false;
-                if (up->clipsChildren()) clip = clip ? clip->intersect(up->childClipRect()) : up->childClipRect();
+                if (up->clipsChildren())
+                    clip = clip ? clip->intersect(up->childClipRect()) : up->childClipRect();
             } else if (w.window_) {
                 const Size s = w.window_->layoutSize();
                 clip = Rect{0, 0, s.w, s.h};

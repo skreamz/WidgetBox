@@ -112,7 +112,8 @@ struct LayoutParams {
 };
 
 // Where text input happens, for the platform's input method (the caret rectangle). Layout units:
-// `rect` is window-relative, `cursorX` is relative to rect.x.
+// `rect` is in the widget's own frame (the window maps it through render transforms before the
+// platform sees it), `cursorX` is relative to rect.x.
 struct TextInputArea {
     Rect rect;
     float cursorX;
@@ -256,10 +257,11 @@ public:
     // nothing (a tooltip hidden by a key-down or press stays hidden). The tooltip opens below the
     // spot's anchor, centred (Popup::openNear, the hovered widget as anchor). The point is in the
     // asked widget's own frame and the anchor is read in it too (the window maps it to the drawn
-    // box with mapRectToWindow); both are window units when nothing is transformed. Default: nullopt.
+    // box with mapRectToWindow); both are window units when nothing is transformed. Default:
+    // nullopt.
     // It runs during pointer routing: it must not change the widget tree and must not throw (a
     // throw counts as no answer).
-    virtual std::optional<TooltipSpot> tooltipAt(Vec2 /*windowPoint*/) const { return std::nullopt; }
+    virtual std::optional<TooltipSpot> tooltipAt(Vec2 /*point*/) const { return std::nullopt; }
 
     // The Menu shown for a context click on this widget or a descendant (null: none, and clears).
     // A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's
@@ -300,7 +302,9 @@ public:
     // anchor's drawn box when they are placed (at layout; a transform change alone does not
     // move an open popup). Painting still culls a subtree with its parent: a child translated
     // outside its parent's ink is not drawn while the parent is culled (off-screen or clipped
-    // away), so slide the parent, not only the child, in from outside the view.
+    // away), so slide the parent, not only the child, in from outside the view. A widget that
+    // moves its own bounds by pointer deltas (a dragged frame) should not carry a scale or
+    // rotation of its own while dragged: its frame moves with it, so the deltas drift.
     void setRenderTransform(const RenderTransform& t);
     RenderTransform renderTransform() const;
     // A multiplier on every vertex alpha of the widget and its subtree, clamped to [0, 1] (NaN
@@ -472,10 +476,11 @@ protected:
     // The chain must never lead back to this widget.
     virtual const Widget* themeSource() const { return nullptr; }
     // Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
-    // and returns false), with e as this widget's handleEvent received it. If e's pointer is captured by this widget or a descendant, the
-    // capture moves to this widget, keeping its buttons, and its release can no longer be a
-    // click. The old capturer receives a PointerAction::Cancel through its own handleEvent only
-    // (no bubbling), and Pressed is refreshed on both. Returns false (changing nothing) otherwise.
+    // and returns false), with e as this widget's handleEvent received it. If e's pointer is
+    // captured by this widget or a descendant, the capture moves to this widget, keeping its
+    // buttons, and its release can no longer be a click. The old capturer receives a
+    // PointerAction::Cancel through its own handleEvent only (no bubbling), and Pressed is
+    // refreshed on both. Returns false (changing nothing) otherwise.
     bool capturePointer(const PointerEvent& e);
     // Whether e's pointer is captured by this widget right now. False after the capture was
     // dropped (the widget was hidden or disabled) or moved to another widget.
@@ -597,10 +602,11 @@ protected:
     // The menu a context click or context-menu key on `target` (this widget or a descendant)
     // opens, asked by the window on target and then its ancestors in turn (see setContextMenu):
     // nullopt passes the question to the parent, a Menu opens (when it is in this window), and
-    // null opens nothing (the walk stops). windowPoint is the click's point in this widget's own
-    // frame (window layout units when nothing is transformed), nullopt from the keys. Default: contextMenu() when set, else nullopt. It runs no user code;
-    // it may only change this widget's own setContextMenu.
-    virtual std::optional<Menu*> contextMenuFor(Widget& /*target*/, std::optional<Vec2> /*windowPoint*/) {
+    // null opens nothing (the walk stops). `point` is the click's point in this widget's own
+    // frame (window layout units when nothing is transformed), nullopt from the keys. Default:
+    // contextMenu() when set, else nullopt. It runs no user code; it may only change this
+    // widget's own setContextMenu.
+    virtual std::optional<Menu*> contextMenuFor(Widget& /*target*/, std::optional<Vec2> /*point*/) {
         return contextMenu_ ? std::optional<Menu*>(contextMenu_) : std::nullopt;
     }
 

@@ -364,7 +364,8 @@ void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
     tooltipSpot_.reset();
     tooltipSpotStale_ = false;
     if (!hovered || k.type == PointerType::Touch || tearingDown_) return;
-    const Vec2 p = hoverPos_ && hoverPos_->key == k ? hoverPos_->pos : hovered->mapToWindow(hovered->bounds().center());
+    const Vec2 p =
+        hoverPos_ && hoverPos_->key == k ? hoverPos_->pos : hovered->mapToWindow(hovered->bounds().center());
     std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
     if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
     tooltipSpot_ = std::move(*spot);

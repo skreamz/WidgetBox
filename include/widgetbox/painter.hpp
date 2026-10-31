@@ -39,8 +39,8 @@ struct PainterScratchDeleter {
 // scale; a rotated clip clips to its bounding box). While a singular transform is pushed
 // (degenerate()), every primitive emits nothing. Singularity is judged per pushed transform,
 // not on their product, so nested tiny scales that are each invertible still draw: the rule
-// widget hit-testing and Widget::mapFromWindow follow, one level at a time. Shadows keep their own frame in `uv`
-// (DrawCmd), so they rotate and scale with the transform.
+// widget hit-testing and Widget::mapFromWindow follow, one level at a time. Shadows keep their
+// own frame in `uv` (DrawCmd), so they rotate and scale with the transform.
 // pushOpacity multiplies every vertex alpha (round(a * opacity)); nested opacities multiply.
 // Pops without a matching push are ignored.
 //

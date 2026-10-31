@@ -170,7 +170,7 @@ protected:
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     // Cells: the left and right quarters (halves without drops on items) before and after a
     // cell, a line in the spacing between them; a place after the last cell is the end.
-    std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const override;
+    std::optional<DropPlace> dropPlaceAt(Vec2 point) const override;
     // Ends a marquee of the dragging pointer.
     void itemDragStarted(const PointerEvent& p) override;
 

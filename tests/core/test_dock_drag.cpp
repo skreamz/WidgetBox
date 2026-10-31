@@ -1,8 +1,10 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "dock_detail.hpp"
@@ -758,4 +760,53 @@ TEST_CASE("docking a panel beside or at the edge while one is maximised shows it
     CHECK(f.space.maximized() == nullptr);
     CHECK(f.console.visibleBounds().w > 0);
     CHECK(changes == 1);
+}
+
+TEST_CASE("dock markers are drawn where they are hit through a translated DockSpace") {
+    Fixture f;
+    const wb::Vec2 shift{60, 40};
+    f.space.setRenderTransform({.translate = shift});
+    f.ctx.update(0);
+    const wb::Color glyph = f.ctx.theme().tokens().palette.onPrimary;
+    auto glyphExtent = [&](const wb::DrawList& dl) {
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        int n = 0;
+        for (const auto& v : dl.vertices) {
+            if ((v.color & 0xFFFFFFu) != (glyph.packABGR() & 0xFFFFFFu)) continue;
+            ++n;
+            x0 = std::min(x0, v.pos.x);
+            y0 = std::min(y0, v.pos.y);
+            x1 = std::max(x1, v.pos.x);
+            y1 = std::max(y1, v.pos.y);
+        }
+        return std::pair{n, Rect{x0, y0, x1 - x0, y1 - y0}};
+    };
+    REQUIRE(glyphExtent(f.ctx.paintWindow(f.win)).first == 0);  // the hot glyph's colour alone
+    // Drag console's tab off its bar, where the tab is drawn.
+    DockStack& s = stackOf(f.console);
+    const Vec2 tab = f.space.mapToWindow(centre(s.bar().tabRect(s.indexOfPage(f.console))));
+    f.ptr(PointerAction::Down, tab);
+    f.ptr(PointerAction::Move, {tab.x, tab.y + 40});
+    REQUIRE(f.ctx.dragActive());
+    // Onto the drawn Left marker beside scene's centre.
+    const Vec2 c = centre(content(stackOf(f.scene)));
+    const float step = DockSpace::kMarkerSize + DockSpace::kMarkerGap;
+    const Vec2 left{c.x - step, c.y};
+    f.dragTo(f.space.mapToWindow(left));
+    auto* o = dropOverlay(f.win);
+    REQUIRE(o != nullptr);
+    REQUIRE(o->hot());
+    const Rect hot = o->markers()[*o->hot()];  // in the area's frame
+    CHECK(hot.contains(left));
+    const Rect drawn = f.space.mapRectToWindow(hot);
+    const auto [n, ext] = glyphExtent(f.ctx.paintWindow(f.win));
+    REQUIRE(n > 0);
+    CHECK(ext.x >= drawn.x);
+    CHECK(ext.y >= drawn.y);
+    CHECK(ext.x + ext.w <= drawn.x + drawn.w);
+    CHECK(ext.y + ext.h <= drawn.y + drawn.h);
+    f.dropAt(f.space.mapToWindow(left));
+    const DockNode& m = f.space.dockLayout().main;
+    REQUIRE(m.children.size() == 3);
+    CHECK(m.children[0].panels == Strings{"console"});
 }
