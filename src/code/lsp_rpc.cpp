@@ -118,6 +118,7 @@ struct InMsg {
     Json value;          // params; a response's result or error object
     std::string uri;     // a queued publishDiagnostics' uri (coalescing)
     std::int64_t id = 0; // Response, TimedOut
+    std::size_t bytes = 0;  // the body's size, counted against the inbox's byte bound
     bool ok = false;     // Response
     std::string reason;  // Failed
     std::optional<int> code;  // Exited
@@ -139,7 +140,8 @@ struct RpcConnection::Core {
         : ctx(c),
           config(std::move(cfg)),
           maxMessage(config.maxMessageBytes == 0 ? kMaxMessageBytes : config.maxMessageBytes),
-          outboxCap(maxOutboxBytes(maxMessage)) {}
+          outboxCap(maxOutboxBytes(maxMessage)),
+          inboxCap(maxInboxBytes(maxMessage)) {}
 
     // Immutable after construction (read by both threads). ctx is used by the I/O thread only for
     // post(), and only while the post gate is open.
@@ -147,6 +149,7 @@ struct RpcConnection::Core {
     const RpcConfig config;
     const std::size_t maxMessage;
     const std::size_t outboxCap;
+    const std::size_t inboxCap;
     std::weak_ptr<State> drainTarget;  // set before the thread starts, never changed
 
     // The clock of timeouts and grace periods.
@@ -167,6 +170,7 @@ struct RpcConnection::Core {
     // I/O -> UI, under inMx.
     std::mutex inMx;
     std::deque<InMsg> inbox;
+    std::size_t inboxBytes = 0;  // the queued messages' InMsg::bytes
     std::uint64_t nextSeq = 0;
     std::unordered_map<std::string, std::uint64_t> queuedPublish;  // uri -> seq in the inbox
     std::set<std::string> openUris;
@@ -285,6 +289,7 @@ struct RpcConnection::State {
                 if (core.inbox.empty()) break;
                 m = std::move(core.inbox.front());
                 core.inbox.pop_front();
+                core.inboxBytes -= m.bytes;
                 if (!m.uri.empty()) {
                     auto it = core.queuedPublish.find(m.uri);
                     if (it != core.queuedPublish.end() && it->second == m.seq) core.queuedPublish.erase(it);
@@ -348,11 +353,16 @@ void RpcConnection::Core::deliver(InMsg m) {
     bool post = false;
     {
         std::lock_guard lock(inMx);
-        const bool full = inbox.size() >= kMaxInboxMessages;
+        // Full: kMaxInboxMessages queued, or bodies of inboxCap bytes (a stalled UI thread never
+        // lets the inbox hold thousands of large messages).
+        const bool full = inbox.size() >= kMaxInboxMessages || inboxBytes >= inboxCap;
         if (m.kind == InKind::Notification && m.method == kPublishDiagnostics) {
             m.uri = std::string(m.value["uri"].asString());
             if (auto it = queuedPublish.find(m.uri); it != queuedPublish.end()) {
-                inbox[static_cast<std::size_t>(it->second - inbox.front().seq)].value = std::move(m.value);
+                InMsg& queued = inbox[static_cast<std::size_t>(it->second - inbox.front().seq)];
+                inboxBytes = inboxBytes - queued.bytes + m.bytes;
+                queued.bytes = m.bytes;
+                queued.value = std::move(m.value);
                 coalesced.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
@@ -368,6 +378,7 @@ void RpcConnection::Core::deliver(InMsg m) {
         }
         m.seq = nextSeq++;
         if (!m.uri.empty()) queuedPublish[m.uri] = m.seq;
+        inboxBytes += m.bytes;
         inbox.push_back(std::move(m));
         raiseMax(inboxPeak, inbox.size());
         if (!drainPending) {
@@ -694,6 +705,7 @@ private:
             return;
         }
         const Json& msg = *parsed;
+        bodyBytes_ = body.size();
         const Json* method = msg.find("method");
         const Json* id = msg.find("id");
         if (method) {
@@ -728,9 +740,33 @@ private:
         return Json(std::move(members));
     }
 
+    // A signatureHelp result with at most kMaxSignatures signatures and kMaxSignatureParameters
+    // parameters in each (the rest counted truncated); the result itself when within both.
+    Json cappedSignatureHelp(const Json& result) {
+        const Json::Array& all = result["signatures"].asArray();
+        const std::size_t keep = std::min(all.size(), RpcConnection::kMaxSignatures);
+        const auto over = [](const Json& sig) {
+            return sig["parameters"].asArray().size() > RpcConnection::kMaxSignatureParameters;
+        };
+        if (all.size() == keep && std::none_of(all.begin(), all.end(), over)) return result;
+        s_.truncated.fetch_add(all.size() - keep, std::memory_order_relaxed);
+        Json::Array sigs;
+        sigs.reserve(keep);
+        constexpr std::size_t kParameters = RpcConnection::kMaxSignatureParameters;
+        for (std::size_t k = 0; k < keep; ++k)
+            sigs.push_back(over(all[k]) ? truncatedCopy(all[k], "parameters", kParameters, false) : all[k]);
+        Json::Object members;
+        members.reserve(result.size() + 1);
+        for (const auto& [key, value] : result.asObject())
+            if (key != "signatures") members.emplace_back(key, value);
+        members.emplace_back("signatures", Json(std::move(sigs)));
+        return Json(std::move(members));
+    }
+
     void notification(const Json& msg, std::string method) {
         InMsg m;
         m.kind = InKind::Notification;
+        m.bytes = bodyBytes_;
         const Json& params = msg["params"];
         if (method == kPublishDiagnostics && params["diagnostics"].size() > RpcConnection::kMaxDiagnosticsPerPublish) {
             m.value = truncatedCopy(params, "diagnostics", RpcConnection::kMaxDiagnosticsPerPublish, false);
@@ -818,12 +854,14 @@ private:
             shown.kind = InKind::Notification;
             shown.method = "window/showMessage";
             shown.value = params;
+            shown.bytes = bodyBytes_;
             s_.deliver(std::move(shown));
         }
         InMsg m;
         m.kind = InKind::ServerRequest;
         m.method = std::move(method);
         m.value = params;
+        m.bytes = bodyBytes_;
         s_.deliver(std::move(m));
     }
 
@@ -850,6 +888,7 @@ private:
         InMsg m;
         m.kind = InKind::Response;
         m.id = n;
+        m.bytes = bodyBytes_;
         const Json* error = msg.find("error");
         m.ok = error == nullptr;
         if (!m.ok) {
@@ -863,6 +902,8 @@ private:
                 m.value = truncatedCopy(list, "items", keep, true);
             } else if (method == "textDocument/completion" && result["items"].size() > keep) {
                 m.value = truncatedCopy(result, "items", keep, true);
+            } else if (method == "textDocument/signatureHelp") {
+                m.value = cappedSignatureHelp(result);
             } else {
                 m.value = result;
             }
@@ -943,6 +984,7 @@ private:
     std::string in_;
     std::size_t inPos_ = 0;
     std::size_t bodyLength_ = std::numeric_limits<std::size_t>::max();
+    std::size_t bodyBytes_ = 0;  // the size of the body being handled (InMsg::bytes)
     bool outClosed_ = false;
     bool errClosed_ = false;
     bool inputDead_ = false;

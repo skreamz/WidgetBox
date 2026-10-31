@@ -42,6 +42,9 @@ std::vector<TextPosition> fromLspPositions(const TextDocument& doc, const std::v
 inline constexpr std::size_t kMaxAdditionalEdits = 100;
 // The most locations a definition answer keeps (the rest are dropped).
 inline constexpr std::size_t kMaxLocations = 1000;
+// The most trigger characters kept per list (completion; signature help's trigger and retrigger
+// characters together); later ones are ignored.
+inline constexpr std::size_t kMaxTriggerCharacters = 64;
 
 // textDocument/completion's result (CompletionItem[] or CompletionList): at most `maxItems`
 // items are converted (`incomplete` set when more came, or when the list says so). Per item:
@@ -58,9 +61,12 @@ CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool 
 // range only when `sameRevision`. Null, or empty contents: nullopt.
 std::optional<HoverInfo> toHover(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision);
 // textDocument/signatureHelp's result: labels, documentation, parameters (a [start, end) UTF-16
-// offset pair into the label, converted to bytes, or a string: its first occurrence), the
+// offset pair into the label, converted to bytes, or a string: its first occurrence after the
+// previous string label's; once one is not found, later string labels get no range), the
 // active signature and parameter (a signature's own activeParameter wins). Null or no
-// signatures: nullopt.
+// signatures: nullopt. Linear in each label and its parameter count (one sorted sweep for the
+// offsets); the I/O thread caps the counts (RpcConnection::kMaxSignatures and
+// kMaxSignatureParameters).
 std::optional<SignatureHelpInfo> toSignatureHelp(const Json& result);
 // textDocument/definition's result (Location, Location[] or LocationLink[]): a location in `uri`
 // (this document) is converted with `doc` (ColumnUnits::Utf8Bytes); one in another uri keeps the
@@ -76,10 +82,12 @@ std::vector<TextReplace> toEdits(const TextDocument& doc, const Json& result, bo
 std::string markdownToPlain(std::string_view markdown, std::string* fenceLanguage);
 
 // Test hooks (process-wide, relaxed): the bytes markdownToPlain read (every markdown conversion:
-// hovers and documentation), and the bytes fromLspPositions read and walked plus one per
-// position. Both grow linearly with their input.
+// hovers and documentation), the bytes fromLspPositions read and walked plus one per position,
+// and the bytes toSignatureHelp read of labels and string parameter labels plus one per offset.
+// All grow linearly with their input.
 std::uint64_t markdownUnitsScanned();
 std::uint64_t positionUnitsScanned();
+std::uint64_t signatureUnitsScanned();
 
 // A line or character number from the server: negative, missing or non-numeric reads as 0.
 std::size_t lspNumber(const Json& v);

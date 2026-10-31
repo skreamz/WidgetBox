@@ -479,6 +479,58 @@ TEST_CASE("a completion answer is truncated on the I/O thread") {
     CHECK(h.conn->stats().truncated == 2 * (5000 - 2001));
 }
 
+TEST_CASE("a signature help answer is capped on the I/O thread") {
+    Harness h(mode("hang"));
+    Json params = Json::array();
+    for (int i = 0; i < 300; ++i) params.push(obj({{"label", Json(Json::Array{Json(0), Json(1)})}}));
+    Json sigs = Json::array();
+    sigs.push(obj({{"label", "f(x)"}, {"parameters", params}}));
+    for (int i = 1; i < 150; ++i) sigs.push(obj({{"label", "g" + std::to_string(i)}, {"parameters", params}}));
+    std::optional<RpcResult> answer;
+    const auto id = h.conn->request("textDocument/signatureHelp", Json::object(), [&](RpcResult r) { answer = std::move(r); });
+    h.server.sendFromServer(obj({{"jsonrpc", "2.0"},
+                                 {"id", id},
+                                 {"result", obj({{"signatures", sigs}, {"activeSignature", 3}, {"activeParameter", 1}})}}));
+    REQUIRE(pumpUntil(h.ctx, [&] { return answer.has_value(); }));
+    CHECK(answer->ok);
+    const Json& kept = answer->value["signatures"];
+    REQUIRE(kept.size() == RpcConnection::kMaxSignatures);
+    CHECK(kept[0]["label"].asString() == "f(x)");
+    CHECK(kept[99]["label"].asString() == "g99");
+    for (const Json& s : kept.asArray()) CHECK(s["parameters"].size() == RpcConnection::kMaxSignatureParameters);
+    CHECK(answer->value["activeSignature"].asInt() == 3);
+    CHECK(answer->value["activeParameter"].asInt() == 1);
+    // 50 signatures, and 44 parameters of each signature kept.
+    CHECK(h.conn->stats().truncated == 50 + 100 * (300 - RpcConnection::kMaxSignatureParameters));
+}
+
+TEST_CASE("the inbox is bounded by bytes as well as by messages") {
+    // 100 notifications of 16 KiB with a 64 KiB message limit, read before any update: about
+    // twice the limit queues, the rest are dropped; a response past the bound still queues.
+    RpcConfig cfg;
+    cfg.maxMessageBytes = std::size_t{64} << 10;
+    Harness h(mode("hang"), cfg);
+    const std::string text(std::size_t{16} << 10, 'x');
+    std::optional<RpcResult> answer;
+    const auto id = h.conn->request("textDocument/hover", Json::object(), [&](RpcResult r) { answer = std::move(r); });
+    for (int i = 0; i < 100; ++i) h.server.sendFromServer(note("window/logMessage", obj({{"type", 4}, {"message", text}})));
+    h.server.sendFromServer(obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", obj({{"contents", text}})}}));
+    REQUIRE(waitUntil([&] { return h.conn->stats().received == 101; }));
+    const auto stats = h.conn->stats();
+    const std::size_t queued = RpcConnection::maxInboxBytes(cfg.maxMessageBytes) / text.size() + 1;
+    CHECK(stats.dropped >= 100 - queued);
+    CHECK(stats.inboxPeakMessages <= queued + 1);
+    REQUIRE(pumpUntil(h.ctx, [&] { return answer.has_value(); }));
+    CHECK(answer->ok);
+    CHECK(answer->value["contents"].asString().size() == text.size());
+    CHECK(h.notesNamed("window/logMessage") + stats.dropped == 100);
+    // Drained, the inbox has room again.
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 4}, {"message", "after"}})));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.notesNamed("window/logMessage") + stats.dropped == 101; }));
+    CHECK(h.notes.back().second["message"].asString() == "after");
+    CHECK(h.conn->stats().dropped == stats.dropped);
+}
+
 TEST_CASE("a malformed body is skipped and counted") {
     Harness h(mode("malformed-json"));
     std::optional<RpcResult> got;

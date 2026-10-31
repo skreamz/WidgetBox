@@ -19,20 +19,6 @@ namespace {
 
 std::size_t utf8Length(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; }
 
-// The byte offset `units` UTF-16 code units into valid UTF-8 `text` (inside a surrogate pair:
-// rounded down; past the end: its size).
-std::size_t byteOfUtf16(std::string_view text, std::size_t units) {
-    std::size_t byte = 0, n = 0;
-    while (byte < text.size()) {
-        const std::size_t len = utf8Length(static_cast<unsigned char>(text[byte]));
-        const std::size_t w = len == 4 ? 2 : 1;
-        if (n + w > units) break;
-        n += w;
-        byte += len;
-    }
-    return std::min(byte, text.size());
-}
-
 std::string_view trimmed(std::string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' || s.front() == '\r'))
         s.remove_prefix(1);
@@ -66,6 +52,7 @@ std::optional<Fence> fenceOf(std::string_view line) {
 
 std::atomic<std::uint64_t> g_markdownUnits{0};
 std::atomic<std::uint64_t> g_positionUnits{0};
+std::atomic<std::uint64_t> g_signatureUnits{0};
 
 // Inline markdown of one line as plain text (see markdownToPlain), in time linear in the line:
 // backtick runs are found in one pass (a code span closes at the next run of the same length; a
@@ -236,6 +223,90 @@ bool sameUri(std::string_view a, std::string_view b) {
 }
 
 TextRange ordered(TextPosition a, TextPosition b) { return b < a ? TextRange{b, a} : TextRange{a, b}; }
+
+// The first occurrence of `needle` (not empty) in `hay` at or after `from` (npos when none), by
+// Knuth-Morris-Pratt: O(hay.size() - from + needle.size()) whatever the bytes, never the
+// O(hay x needle) of a naive search. `border` is scratch space; `scanned` counts the bytes read.
+std::size_t findLinear(std::string_view hay, std::string_view needle, std::size_t from,
+                       std::vector<std::size_t>& border, std::uint64_t& scanned) {
+    border.assign(needle.size(), 0);
+    for (std::size_t i = 1, k = 0; i < needle.size(); ++i) {
+        while (k > 0 && needle[i] != needle[k]) k = border[k - 1];
+        if (needle[i] == needle[k]) ++k;
+        border[i] = k;
+    }
+    scanned += needle.size();
+    for (std::size_t i = from, k = 0; i < hay.size(); ++i) {
+        while (k > 0 && hay[i] != needle[k]) k = border[k - 1];
+        if (hay[i] == needle[k]) ++k;
+        if (k == needle.size()) {
+            scanned += i + 1 - from;
+            return i + 1 - k;
+        }
+    }
+    if (from < hay.size()) scanned += hay.size() - from;
+    return std::string_view::npos;
+}
+
+// A signature's parameters in time linear in its label and their count: the [start, end) UTF-16
+// offset pairs are sorted and the label is walked once for all of them (inside a surrogate pair:
+// rounded down; past the end: the label's end); string labels are searched in order, each from
+// the previous one's end (servers list parameters in order), and once one is not found no later
+// string label is searched, so the label is read at most twice. `scanned` counts the bytes read
+// plus one per offset.
+std::vector<ParameterInfo> parametersOf(std::string_view label, const Json::Array& params, std::uint64_t& scanned) {
+    struct Offset {
+        std::size_t units, slot;  // slot: 2 * the parameter's index, + 1 for its end
+    };
+    std::vector<ParameterInfo> out;
+    std::vector<Offset> offsets;
+    std::vector<std::size_t> ranged;  // the parameters with an offset pair
+    std::vector<std::size_t> border;
+    std::size_t from = 0;
+    bool searching = true;
+    for (const Json& pj : params) {
+        if (pj.type() != Json::Type::Object) continue;
+        ParameterInfo p;
+        const Json& l = pj["label"];
+        if (l.type() == Json::Type::Array) {
+            ranged.push_back(out.size());
+            offsets.push_back({lspNumber(l[0]), 2 * out.size()});
+            offsets.push_back({lspNumber(l[1]), 2 * out.size() + 1});
+        } else if (const std::string_view text = l.asString(); searching && !text.empty()) {
+            const std::size_t at = findLinear(label, text, from, border, scanned);
+            if (at == std::string_view::npos) {
+                searching = false;
+            } else {
+                p.begin = at;
+                p.end = at + text.size();
+                from = p.end;
+            }
+        }
+        p.documentation = documentationOf(pj["documentation"]);
+        out.push_back(std::move(p));
+    }
+    if (offsets.empty()) return out;
+    std::sort(offsets.begin(), offsets.end(), [](const Offset& x, const Offset& y) { return x.units < y.units; });
+    std::vector<std::size_t> at(2 * out.size());
+    std::size_t byte = 0, units = 0;
+    for (const Offset& o : offsets) {
+        while (byte < label.size()) {
+            const std::size_t len = utf8Length(static_cast<unsigned char>(label[byte]));
+            const std::size_t w = len == 4 ? 2 : 1;
+            if (units + w > o.units) break;
+            units += w;
+            byte += len;
+            scanned += len;
+        }
+        at[o.slot] = std::min(byte, label.size());
+    }
+    scanned += offsets.size();
+    for (const std::size_t k : ranged) {
+        out[k].begin = std::min(at[2 * k], at[2 * k + 1]);
+        out[k].end = std::max(at[2 * k], at[2 * k + 1]);
+    }
+    return out;
+}
 
 }  // namespace
 
@@ -501,33 +572,16 @@ std::optional<SignatureHelpInfo> toSignatureHelp(const Json& result) {
     if (result.type() != Json::Type::Object) return std::nullopt;
     const Json::Array& sigs = result["signatures"].asArray();
     SignatureHelpInfo out;
+    std::uint64_t scanned = 0;
     for (const Json& sj : sigs) {
         if (sj.type() != Json::Type::Object) continue;
         SignatureInfo s;
         s.label = std::string(sj["label"].asString());
         s.documentation = documentationOf(sj["documentation"]);
-        for (const Json& pj : sj["parameters"].asArray()) {
-            if (pj.type() != Json::Type::Object) continue;
-            ParameterInfo p;
-            const Json& label = pj["label"];
-            if (label.type() == Json::Type::Array) {
-                const std::size_t a = byteOfUtf16(s.label, lspNumber(label[0]));
-                const std::size_t b = byteOfUtf16(s.label, lspNumber(label[1]));
-                p.begin = std::min(a, b);
-                p.end = std::max(a, b);
-            } else {
-                const std::string_view text = label.asString();
-                const std::size_t at = text.empty() ? std::string::npos : s.label.find(text);
-                if (at != std::string::npos) {
-                    p.begin = at;
-                    p.end = at + text.size();
-                }
-            }
-            p.documentation = documentationOf(pj["documentation"]);
-            s.parameters.push_back(std::move(p));
-        }
+        s.parameters = parametersOf(s.label, sj["parameters"].asArray(), scanned);
         out.signatures.push_back(std::move(s));
     }
+    g_signatureUnits.fetch_add(scanned, std::memory_order_relaxed);
     if (out.signatures.empty()) return std::nullopt;
     // The active signature (only signatures that were objects count, as converted).
     out.activeSignature = std::min(lspNumber(result["activeSignature"]), out.signatures.size() - 1);
@@ -605,6 +659,8 @@ std::vector<TextReplace> toEdits(const TextDocument& doc, const Json& result, bo
 std::uint64_t markdownUnitsScanned() { return g_markdownUnits.load(std::memory_order_relaxed); }
 
 std::uint64_t positionUnitsScanned() { return g_positionUnits.load(std::memory_order_relaxed); }
+
+std::uint64_t signatureUnitsScanned() { return g_signatureUnits.load(std::memory_order_relaxed); }
 
 std::string markdownToPlain(std::string_view markdown, std::string* fenceLanguage) {
     return plainOf(markdown, fenceLanguage, nullptr);

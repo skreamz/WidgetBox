@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +21,7 @@
 
 #include "fake_lsp_server.hpp"
 #include "fake_transport.hpp"
+#include "lsp_convert.hpp"
 #include "lsp_fixture.hpp"
 #include "lsp_rpc.hpp"
 #include "test_support.hpp"
@@ -251,6 +253,52 @@ TEST_CASE("features are empty until Running") {
     CHECK(n.client->features() == 0);
     REQUIRE(n.running());
     CHECK(n.client->features() != 0);
+}
+
+TEST_CASE("trigger characters are kept once each and capped") {
+    // 5 000 distinct four-byte characters after ".", "::" and a repeated ".": "::" counts as ':',
+    // repeats are dropped, and at most kMaxTriggerCharacters are kept (each found among at most
+    // that many, so the list costs linear time).
+    ClientHarness h(mode("hang"));
+    REQUIRE(waitUntil([&] { return h.received("initialize"); }));
+    Json triggers = Json(Json::Array{Json("."), Json("::"), Json(".")});
+    for (std::uint32_t cp = 0x10000; cp < 0x10000 + 5000; ++cp) {
+        std::string s;
+        s += static_cast<char>(0xF0 | (cp >> 18));
+        s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        s += static_cast<char>(0x80 | (cp & 0x3F));
+        triggers.push(std::move(s));
+    }
+    const Json caps = obj({{"completionProvider", obj({{"triggerCharacters", triggers}})},
+                           {"signatureHelpProvider", obj({{"triggerCharacters", Json(Json::Array{Json("("), Json(",")})},
+                                                          {"retriggerCharacters", Json(Json::Array{Json(","), Json(")")})}})}});
+    h.server.sendFromServer(obj({{"jsonrpc", "2.0"}, {"id", 1}, {"result", obj({{"capabilities", caps}})}}));
+    REQUIRE(h.running());
+    wb::code::DocumentInfo doc{.uri = "file:///a.lua", .languageId = "lua"};
+    const std::string completion = h.client->completionTriggers(doc);
+    std::size_t codePoints = 0;
+    for (const char c : completion) codePoints += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+    CHECK(completion.starts_with(".:\xF0\x90\x80\x80"));
+    CHECK(codePoints == wb::code::detail::kMaxTriggerCharacters);
+    CHECK(h.client->signatureTriggers(doc) == "(,)");
+}
+
+TEST_CASE("a throwing stateChanged slot leaves no queued state behind") {
+    // Starting and Stopping are queued for one posted job; the slot throws at Starting, and
+    // Stopping is still emitted from the next update (not at the next state change).
+    ManualClock clock;
+    ConfigHook hook([&](wb::code::detail::RpcConfig& c) { c.now = clock.fn(); });
+    ClientHarness h(mode("hang"));
+    h.client->onStateChanged([](LspState s) {
+        if (s == LspState::Starting) throw std::runtime_error("slot");
+    });
+    h.client->shutdown();
+    CHECK_THROWS_AS(h.ctx.update(0), std::runtime_error);
+    CHECK(h.states == std::vector<LspState>{LspState::Starting});
+    h.ctx.update(0);
+    CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Stopping});
+    CHECK(h.client->state() == LspState::Stopping);
 }
 
 TEST_CASE("a server exiting during initialize fails with its exit code and stderr") {

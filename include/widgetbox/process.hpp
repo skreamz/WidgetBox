@@ -27,8 +27,8 @@ struct IoResult {
 // What to launch. `args[0]` is the program, looked up on PATH by the implementation.
 // `environment` holds NAME=value entries added to the inherited environment (an entry without
 // '=' or with an empty name is ignored; the exact inherited set is the backend's, see its
-// header). Without
-// `captureStderr` the child's stderr is discarded. An empty `workingDirectory` inherits ours.
+// header). Without `captureStderr` the child's stderr is discarded. An empty `workingDirectory`
+// inherits ours.
 struct ProcessSpec {
     std::vector<std::string> args;
     std::string workingDirectory;

@@ -111,10 +111,11 @@ struct JsonError {
 // Strict RFC 8259: one value with surrounding whitespace. Trailing commas, comments, NaN, leading
 // zeros and unescaped control characters are errors; so are nesting beyond limits.maxDepth (at most
 // kMaxJsonDepth), input beyond limits.maxBytes and more than limits.maxValues values ("too many
-// values"; a value costs about 40 bytes plus its container's growth). \u escapes decode (a lone surrogate becomes U+FFFD) and invalid UTF-8 in
-// strings becomes U+FFFD, one per invalid byte. An integer literal within int64 is an Int, any
-// other number a Double, correctly rounded except for literals over 40 significant digits within about 1e-40 of a halfway point, which may be 1 ulp off (a literal beyond the double range is the error
-// "number out of range").
+// values"; a value costs about 40 bytes plus its container's growth). \u escapes decode (a lone
+// surrogate becomes U+FFFD) and invalid UTF-8 in strings becomes U+FFFD, one per invalid byte. An
+// integer literal within int64 is an Int, any other number a Double, correctly rounded except for
+// literals over 40 significant digits within about 1e-40 of a halfway point, which may be 1 ulp
+// off (a literal beyond the double range is the error "number out of range").
 // Cost is O(bytes); recursion is bounded by maxDepth.
 std::optional<Json> parseJson(std::string_view text, JsonError* error = nullptr,
                               const JsonLimits& limits = {});

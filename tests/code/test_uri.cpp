@@ -55,7 +55,11 @@ TEST_CASE("uriToPath rejects what a host should not open") {
     CHECK_FALSE(uriToPath("file:///a%00b"));        // an encoded NUL
     CHECK_FALSE(uriToPath("file:///a%2Fb"));        // an encoded '/' inside a segment
     CHECK_FALSE(uriToPath("file:///a%2fb"));
-    CHECK_FALSE(uriToPath("file:///a%5Cb"));        // an encoded '\\'
+#ifdef _WIN32
+    CHECK_FALSE(uriToPath("file:///a%5Cb"));        // an encoded '\\' (a separator on Windows)
+#endif
+    CHECK_FALSE(uriToPath("file:///C:/a%5Cb"));     // in a drive path
+    CHECK_FALSE(uriToPath("file://server/a%5Cb"));  // in a UNC path
     CHECK_FALSE(uriToPath("file://%2F%2Fevil/x"));  // in the authority too
     CHECK_FALSE(uriToPath("file:x"));               // relative
     CHECK_FALSE(uriToPath("file:x/y"));
@@ -68,6 +72,20 @@ TEST_CASE("uriToPath rejects what a host should not open") {
     // A lower-case drive letter comes back upper-case.
     CHECK(pathToUri("c:/lower") == "file:///c:/lower");
     CHECK(uriToPath(pathToUri("c:/lower")) == std::optional<std::string>("C:/lower"));
+}
+
+TEST_CASE("a backslash is a separator only in a Windows path") {
+    // Drive and UNC paths rewrite it everywhere; in a POSIX path it is an ordinary byte (except
+    // on Windows), so the path round-trips.
+    CHECK(pathToUri("C:\\a\\b") == "file:///C:/a/b");
+    CHECK(pathToUri("\\\\server\\share") == "file://server/share");
+#ifdef _WIN32
+    CHECK(pathToUri("/p/a\\b.lua") == "file:///p/a/b.lua");
+#else
+    CHECK(pathToUri("/p/a\\b.lua") == "file:///p/a%5Cb.lua");
+    CHECK(uriToPath("file:///p/a%5Cb.lua") == std::optional<std::string>("/p/a\\b.lua"));
+    CHECK(uriToPath(pathToUri("/p/a\\b.lua")) == std::optional<std::string>("/p/a\\b.lua"));
+#endif
 }
 
 TEST_CASE("round trips over a table of 12 paths") {

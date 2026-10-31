@@ -577,6 +577,71 @@ TEST_CASE("signature help maps label offsets and the active parameter") {
     CHECK(last["context"]["isRetrigger"].asBool());
 }
 
+TEST_CASE("toSignatureHelp converts a signature's parameters in one pass over its label") {
+    using wb::code::detail::signatureUnitsScanned;
+    SUBCASE("offset labels") {
+        // 5 000 [start, end) pairs on a 30 000-byte label with astral characters, listed back to
+        // front: the label is walked once (counted: a walk per offset would be about
+        // 10 000 x 15 000 bytes).
+        std::string label;
+        for (int i = 0; i < 5000; ++i) label += "x\xF0\x9F\x98\x80,";  // 6 bytes, 4 units
+        Json params = Json::array();
+        for (int i = 4999; i >= 0; --i) params.push(obj({{"label", Json(Json::Array{Json(4 * i), Json(4 * i + 3)})}}));
+        params.push(obj({{"label", Json(Json::Array{Json(2), Json(3)})}}));          // inside a pair: rounded down
+        params.push(obj({{"label", Json(Json::Array{Json(1 << 30), Json(0)})}}));    // past the end; reversed
+        const std::uint64_t before = signatureUnitsScanned();
+        const auto h = wb::code::detail::toSignatureHelp(
+            obj({{"signatures", Json(Json::Array{obj({{"label", label}, {"parameters", params}})})}}));
+        const std::uint64_t scanned = signatureUnitsScanned() - before;
+        CHECK(scanned <= label.size() + 2 * 5002);
+        CHECK(scanned >= label.size());  // it is counted
+        REQUIRE(h);
+        const auto& ps = h->signatures[0].parameters;
+        REQUIRE(ps.size() == 5002);
+        CHECK(ps[0].begin == 6 * 4999);
+        CHECK(ps[0].end == 6 * 4999 + 5);
+        CHECK(ps[4999].begin == 0);
+        CHECK(ps[4999].end == 5);
+        CHECK(ps[5000].begin == 1);
+        CHECK(ps[5000].end == 5);
+        CHECK(ps[5001].begin == 0);
+        CHECK(ps[5001].end == label.size());
+    }
+    SUBCASE("string labels") {
+        // 5 000 string labels, each searched on from the previous one's end; one that is not in
+        // the label ends the search (later string labels get no range), so a label is read at
+        // most twice in all (counted: a search per parameter from the start would be about
+        // 5 000 x 20 000 bytes).
+        std::string label = "f(";
+        Json params = Json::array();
+        for (int i = 0; i < 5000; ++i) {
+            const std::string name = "p" + std::to_string(i);
+            label += (i ? ", " : "") + name;
+            params.push(obj({{"label", name}}));
+        }
+        label += ")";
+        params.push(obj({{"label", "missing"}}));
+        params.push(obj({{"label", "p1"}}));
+        const std::uint64_t before = signatureUnitsScanned();
+        const auto h = wb::code::detail::toSignatureHelp(
+            obj({{"signatures", Json(Json::Array{obj({{"label", label}, {"parameters", params}})})}}));
+        const std::uint64_t scanned = signatureUnitsScanned() - before;
+        std::size_t needles = 0;
+        for (const Json& p : params.asArray()) needles += p["label"].asString().size();
+        CHECK(scanned <= 2 * label.size() + needles + params.size());
+        CHECK(scanned >= label.size());
+        REQUIRE(h);
+        const auto& ps = h->signatures[0].parameters;
+        REQUIRE(ps.size() == 5002);
+        CHECK(ps[0].begin == 2);
+        CHECK(ps[0].end == 4);
+        CHECK(ps[1].begin == 6);  // "p1", not the "p1" inside a later "p10"
+        CHECK(label.substr(ps[4999].begin, ps[4999].end - ps[4999].begin) == "p4999");
+        CHECK(ps[5000].begin == ps[5000].end);
+        CHECK(ps[5001].begin == ps[5001].end);
+    }
+}
+
 // ---- go-to-definition -----------------------------------------------------------------------------
 
 TEST_CASE("definition jumps within the document and reports another uri") {

@@ -80,15 +80,22 @@ bool offered(const Json& capability) {
     return capability.type() == Json::Type::Object || capability.asBool(false);
 }
 
-// The last code point of each trigger string ("::" as ":"), without repeats.
+// The last code point of each trigger string ("::" as ":"), without repeats, until `out` holds
+// kMaxTriggerCharacters: each is looked up among at most that many, so a list costs linear time.
 void appendTriggers(std::string& out, const Json& list) {
+    std::size_t count = 0;
+    for (const char c : out) count += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
     for (const Json& t : list.asArray()) {
+        if (count >= detail::kMaxTriggerCharacters) return;
         const std::string_view s = t.asString();
         if (s.empty()) continue;
         std::size_t start = s.size() - 1;
         while (start > 0 && (static_cast<unsigned char>(s[start]) & 0xC0) == 0x80) --start;
         const std::string_view last = s.substr(start);
-        if (out.find(last) == std::string::npos) out += last;
+        if (out.find(last) == std::string::npos) {
+            out += last;
+            ++count;
+        }
     }
 }
 
@@ -179,18 +186,36 @@ struct LspClient::Ops {
         if (fromHandler) {
             emitStates(c, m);
         } else if (!m.emitPosted) {
-            m.emitPosted = true;
-            m.ctx.post([w = c.weak_from_this()] {
-                if (const std::shared_ptr<LspClient> self = w.lock()) {
-                    self->impl_->emitPosted = false;
-                    emitStates(*self, *self->impl_);
-                }
-            });
+            postEmit(c, m);
         }
+    }
+
+    static void postEmit(LspClient& c, Impl& m) {
+        m.emitPosted = true;
+        m.ctx.post([w = c.weak_from_this()] {
+            if (const std::shared_ptr<LspClient> self = w.lock()) {
+                self->impl_->emitPosted = false;
+                emitStates(*self, *self->impl_);
+            }
+        });
     }
 
     // The caller holds a strong reference: a slot may drop every other one.
     static void emitStates(LspClient& c, Impl& m) {
+        // On unwind (a slot threw), the states still queued get a posted job of their own, so
+        // they are emitted from the next update and not at the next change (as the drain does).
+        struct Guard {
+            LspClient& client;
+            Impl& impl;
+            ~Guard() {
+                if (impl.pendingStates.empty() || impl.emitPosted) return;
+                try {
+                    postEmit(client, impl);
+                } catch (...) {
+                    // A throwing wake hook: the job is queued anyway (Context::post).
+                }
+            }
+        } guard{c, m};
         while (!m.pendingStates.empty()) {
             const LspState s = m.pendingStates.front();
             m.pendingStates.pop_front();

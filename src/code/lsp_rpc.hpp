@@ -101,9 +101,9 @@ struct RpcStats {
     std::uint64_t sent = 0;         // messages queued for the server (ours and our answers)
     std::uint64_t received = 0;     // framed messages read (malformed ones included)
     std::uint64_t malformed = 0;    // bodies that did not parse or were not objects (skipped)
-    std::uint64_t dropped = 0;      // notifications dropped past the inbox capacity
+    std::uint64_t dropped = 0;      // notifications dropped past the inbox capacity (count or bytes)
     std::uint64_t coalesced = 0;    // publishDiagnostics replaced by a later one for its uri
-    std::uint64_t truncated = 0;    // diagnostics and completion items cut on the I/O thread
+    std::uint64_t truncated = 0;    // diagnostics, completion items, signatures, parameters cut
     std::uint64_t cancelled = 0;    // $/cancelRequest sent (cancel() and timeouts)
     std::uint64_t lateAnswers = 0;  // answers to cancelled, timed-out or already answered ids
     std::uint64_t unknownIds = 0;   // answers to ids never issued
@@ -125,6 +125,10 @@ public:
     static constexpr std::size_t kMaxInboxMessages = 10000;
     static constexpr std::size_t kMaxDiagnosticsPerPublish = 10000;
     static constexpr std::size_t kMaxCompletionItems = CodeEditor::kMaxCompletionItems;
+    // A signatureHelp answer keeps at most kMaxSignatures signatures and kMaxSignatureParameters
+    // parameters in each (cut on the I/O thread, counted truncated).
+    static constexpr std::size_t kMaxSignatures = 100;
+    static constexpr std::size_t kMaxSignatureParameters = 256;
     static constexpr double kRequestTimeoutSeconds = 30;
     static constexpr double kInitializeTimeoutSeconds = 20;
     static constexpr double kShutdownGraceSeconds = 2;
@@ -135,6 +139,9 @@ public:
     // The outbox bound: a push past it fails the connection ("server stopped reading its input").
     static constexpr std::size_t maxOutboxBytes(std::size_t maxMessageBytes) { return maxMessageBytes * 2; }
     static constexpr std::size_t kMaxOutboxBytes = kMaxMessageBytes * 2;  // with the default limit
+    // The inbox's byte bound: past it (the queued bodies' sizes), notifications and server
+    // requests are dropped as past kMaxInboxMessages; responses never are.
+    static constexpr std::size_t maxInboxBytes(std::size_t maxMessageBytes) { return maxMessageBytes * 2; }
 
     // Starts the I/O thread. UI thread. A zero maxMessageBytes means kMaxMessageBytes. A null
     // transport makes a connection that has failed ("no transport"; the failed handler runs from

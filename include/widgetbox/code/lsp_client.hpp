@@ -45,7 +45,10 @@ namespace wb::code {
 // What to start and how to talk to it. `command[0]` is the program (looked up on PATH);
 // `languageIds` empty serves every document; `rootPath` (an absolute path, or empty) is the
 // workspace root and the server's working directory; `environment` holds NAME=value entries
-// added to ours; `settings` answers the server's workspace/configuration requests.
+// added to ours; `settings` answers the server's workspace/configuration requests. A timeout of
+// zero or less (or NaN, or over 1e9 s) means no deadline; `maxMessageBytes` 0 means the default,
+// 64 MiB (a larger frame fails the client; our queued output is bounded by twice it, and past
+// twice it of queued server messages, its notifications are dropped).
 struct LspServerConfig {
     std::string name{};
     std::vector<std::string> command{};
@@ -67,9 +70,9 @@ struct LspStats {
     std::uint64_t sent = 0;         // messages queued for the server (ours and our answers)
     std::uint64_t received = 0;     // messages read from it (malformed ones included)
     std::uint64_t malformed = 0;    // bodies that were not JSON objects (skipped)
-    std::uint64_t dropped = 0;      // notifications dropped past the inbox capacity
+    std::uint64_t dropped = 0;      // notifications dropped past the inbox capacity (count or bytes)
     std::uint64_t coalesced = 0;    // publishDiagnostics replaced by a later one for its uri
-    std::uint64_t truncated = 0;    // diagnostics and completion items cut on the I/O thread
+    std::uint64_t truncated = 0;    // diagnostics, completion items, signatures, parameters cut
     std::uint64_t cancelled = 0;    // $/cancelRequest sent
     std::uint64_t lateAnswers = 0;  // answers to cancelled or timed-out ids (dropped)
     std::uint64_t unknownIds = 0;   // answers to ids never issued (dropped)
@@ -151,7 +154,9 @@ public:
     // answers are cut on the I/O thread and marked incomplete) and at most 100 additional edits
     // per item (both counted in LspStats::truncated), and item ranges and additional edits only
     // when the document is still at the request's revision; formatting edits for an older
-    // revision are dropped. Every Reply's on-stale callback sends $/cancelRequest for its
+    // revision are dropped. Signature help keeps at most 100 signatures and 256 parameters per
+    // signature (cut on the I/O thread, counted in LspStats::truncated); each trigger list keeps
+    // at most 64 characters. Every Reply's on-stale callback sends $/cancelRequest for its
     // request, so the requests 2f-1 makes stale (superseded, ended sessions, moved carets, edits,
     // a removed service, a destroyed editor) are cancelled. Signature help has no trigger in its
     // Request: a server trigger character just before the position is sent as TriggerCharacter,

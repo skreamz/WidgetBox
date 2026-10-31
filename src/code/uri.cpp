@@ -43,15 +43,25 @@ std::optional<std::string> decode(std::string_view s) {
     return out;
 }
 
-// Whether `s` holds %2F or %5C (an encoded '/' or '\\'), in either case.
-bool hasEncodedSeparator(std::string_view s) {
+// Whether `s` holds an encoded '/' (%2F) or, with `backslash`, an encoded '\\' (%5C), in either
+// case.
+bool hasEncodedSeparator(std::string_view s, bool backslash) {
     for (std::size_t i = 0; i + 2 < s.size(); ++i) {
         if (s[i] != '%') continue;
         const char a = s[i + 1], b = s[i + 2];
-        if ((a == '2' && (b == 'F' || b == 'f')) || (a == '5' && (b == 'C' || b == 'c'))) return true;
+        if (a == '2' && (b == 'F' || b == 'f')) return true;
+        if (backslash && a == '5' && (b == 'C' || b == 'c')) return true;
     }
     return false;
 }
+
+// '\\' is a separator on Windows, and in a drive or UNC path everywhere; elsewhere it is an
+// ordinary byte of a POSIX file name.
+#ifdef _WIN32
+constexpr bool kBackslashSeparates = true;
+#else
+constexpr bool kBackslashSeparates = false;
+#endif
 
 // Valid UTF-8 (no overlong forms, surrogates or code points past U+10FFFF) with no NUL.
 bool validPathText(std::string_view s) {
@@ -101,10 +111,12 @@ bool equalsIgnoringCase(std::string_view a, std::string_view b) {
 
 std::string pathToUri(std::string_view absolutePath) {
     std::string p(absolutePath);
-    for (char& c : p)
-        if (c == '\\') c = '/';
-    const bool unc = p.starts_with("//");
     const bool drive = p.size() >= 2 && p[1] == ':' && isAlpha(p[0]);
+    if (kBackslashSeparates || drive || p.starts_with("\\\\")) {
+        for (char& c : p)
+            if (c == '\\') c = '/';
+    }
+    const bool unc = p.starts_with("//");
     // "file:" + "//server/share"; "file:///" + "C:/x"; "file://" + "/a/b".
     std::string out = unc ? "file:" : (drive || !p.starts_with('/')) ? "file:///" : "file://";
     static constexpr char kHex[] = "0123456789ABCDEF";
@@ -125,8 +137,10 @@ std::optional<std::string> uriToPath(std::string_view uri) {
     if (uri.size() < 5 || !equalsIgnoringCase(uri.substr(0, 5), "file:")) return std::nullopt;
     std::string_view rest = uri.substr(5);
     rest = rest.substr(0, rest.find_first_of("?#"));  // a query or fragment is not part of the path
-    // An encoded separator would make one segment two (or a host part of the path).
-    if (hasEncodedSeparator(rest)) return std::nullopt;
+    // An encoded separator would make one segment two (or a host part of the path); an encoded
+    // '\\' is refused where '\\' separates (on Windows; in drive and UNC paths, below).
+    if (hasEncodedSeparator(rest, kBackslashSeparates)) return std::nullopt;
+    const bool encodedBackslash = hasEncodedSeparator(rest, true);
     std::string_view authority;
     if (rest.starts_with("//")) {
         rest.remove_prefix(2);
@@ -140,11 +154,13 @@ std::optional<std::string> uriToPath(std::string_view uri) {
     std::optional<std::string> path = decode(rest);
     if (!host || !path || !validPathText(*host) || !validPathText(*path)) return std::nullopt;
     if (!host->empty() && !equalsIgnoringCase(*host, "localhost")) {
+        if (encodedBackslash) return std::nullopt;  // a UNC path
         return "//" + *host + (path->empty() ? std::string("/") : *path);
     }
     std::string& out = *path;
     // "/C:/x" and "/c:" are drive paths.
     if (out.size() >= 3 && out[0] == '/' && isAlpha(out[1]) && out[2] == ':' && (out.size() == 3 || out[3] == '/')) {
+        if (encodedBackslash) return std::nullopt;
         out.erase(0, 1);
         if (out[0] >= 'a' && out[0] <= 'z') out[0] = static_cast<char>(out[0] - 'a' + 'A');
     }
