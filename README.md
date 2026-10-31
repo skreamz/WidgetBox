@@ -456,7 +456,7 @@ code.addService(lua);  // destroy the client before the Context, or let the Code
 
 Desktop only: on Android and iOS `WIDGETBOX_CODE_LSP` is forced OFF and `WB_CODE_HAS_LSP` is 0 (the rest of the code module runs there). The tests never need a real server: an in-process fake and a fake server executable cover the protocol, the failures and real child processes.
 
-Known gaps: no named-pipe transport yet, automatic restarts, multi-root workspaces, `didSave`, file watching, semantic tokens, code actions, rename, references, symbols, inlay hints, progress UI, `completionItem/resolve`, range formatting or pull diagnostics. Two TextEdits with different documents under one uri are not both served (the second waits until the first closes it).
+Known gaps: no named-pipe transport yet; no automatic restarts, multi-root workspaces, `didSave`, file watching, semantic tokens, code actions, rename, references, symbols, inlay hints, progress UI, `completionItem/resolve`, range formatting or pull diagnostics. Two TextEdits with different documents under one uri are not both served (the second waits until the first closes it).
 
 Release notes (source changes for code written against Layer 2f-1):
 

@@ -385,7 +385,7 @@ code.onDefinitionRequested([&](const wb::code::Location& loc) {
 });
 ```
 
-`uriToPath` treats the server's uri as untrusted: only `file:` uris, nullopt for an invalid escape, an encoded NUL, `/` or `\`, a relative path or invalid UTF-8; `..` segments are kept, so a host that must stay inside a folder checks the path. `pathToUri` names documents and the root (`C:\x` and `//server/share` included).
+`uriToPath` treats the server's uri as untrusted: only `file:` uris, nullopt for an invalid escape, an encoded NUL or `/`, an encoded `\` on Windows or in a drive or UNC path, a relative path or invalid UTF-8; `..` segments are kept, so a host that must stay inside a folder checks the path. `pathToUri` names documents and the root (`C:\x` and `//server/share` included). `\` separates only in drive and UNC paths and on Windows; in a POSIX path it is a file-name byte (encoded `%5C`), so such a path round-trips.
 
 ### States and failures
 
@@ -446,8 +446,10 @@ Several CodeEditors on one `TextDocument` share its uri's `didOpen` and all show
 A server that fails to start, crashes, exits, hangs, ignores `shutdown`, floods, stops reading its input, or writes malformed headers, malformed JSON, invalid UTF-8, unknown or duplicate ids or oversized messages never crashes the app, never blocks the UI thread and never makes one update do unbounded work:
 
 - a body that is not JSON (or not an object, or past the JSON limits below) is skipped and counted `malformed`; invalid UTF-8 in strings becomes U+FFFD;
-- a `publishDiagnostics` for a uri already queued replaces the queued one (`coalesced`); past 10 000 queued messages, logs, `showMessage`, `$/progress`, telemetry, unknown notifications and publishes for a uri no editor has open are dropped (`dropped`), while responses are never dropped (they are bounded by our own requests);
-- a publish of more than 10 000 diagnostics, and a completion answer of more than `CodeEditor::kMaxCompletionItems` items, are cut on the I/O thread (`truncated`; the completion is marked incomplete), so the UI never builds a larger tree;
+- a `publishDiagnostics` for a uri already queued replaces the queued one (`coalesced`); past 10 000 queued messages, or queued bodies of twice `maxMessageBytes` (so a UI thread busy elsewhere never lets the inbox hold thousands of large messages), logs, `showMessage`, `$/progress`, telemetry, unknown notifications and publishes for a uri no editor has open are dropped (`dropped`), while responses are never dropped (they are bounded by our own requests);
+- a publish of more than 10 000 diagnostics, a completion answer of more than `CodeEditor::kMaxCompletionItems` items, and a signature help answer of more than 100 signatures or 256 parameters in a signature, are cut on the I/O thread (`truncated`; the completion is marked incomplete), so the UI never builds a larger tree;
+- a signature's parameter offsets are converted in one sorted sweep over its label, and string parameter labels are searched each from the previous one's end (once one is missing, later ones get no range), so the conversion is linear in the label however the parameters are written;
+- at most 64 trigger characters are kept per list (completion; signature help's trigger and retrigger characters together);
 - answers to ids never issued are dropped (`unknownIds`), and a second answer to one id is dropped (`lateAnswers`);
 - a server that never answers `initialize` fails after its timeout; one that ignores `shutdown` is sent `exit` and then killed; one that stops reading fails the client once our queued output passes its bound, never blocking a write;
 - the stderr tail is a 64 KiB ring, however much the server writes.
@@ -462,11 +464,14 @@ A server that fails to start, crashes, exits, hangs, ignores `shutdown`, floods,
 | Read per turn | 64 KiB from stdout and from stderr | |
 | The stderr tail | 64 KiB (`errorOutput()`); `failure()` quotes the last line, at most 300 bytes | |
 | Messages handled per update | 64 | |
-| Queued messages before notifications are dropped | 10 000 | |
+| Queued messages before notifications are dropped | 10 000, or queued bodies of twice `maxMessageBytes` | |
 | Diagnostics per publish | 10 000 | |
 | Completion items per answer | `CodeEditor::kMaxCompletionItems` (2 000) | `code_editor.hpp` |
 | `additionalTextEdits` per completion item | 100 (the rest dropped, counted `truncated`) | |
 | Definition locations per answer | 1 000 | |
+| Signatures per signature help answer | 100 (the rest dropped, counted `truncated`) | |
+| Parameters per signature | 256 (the rest dropped, counted `truncated`) | |
+| Trigger characters per list | 64 (later ones ignored) | |
 | Diagnostics versions remembered | `DiagnosticSink::kMaxRevisionLag` + 1 (257) | `language_service.hpp` |
 | Ranged changes before the whole text is sent | the document's size, at least 4 KiB, at most `maxMessageBytes` / 4 | |
 | Timeouts | `initialize` 20 s and other requests 30 s (`LspServerConfig`); `shutdown` grace 2 s, `exit` grace 1 s | |
