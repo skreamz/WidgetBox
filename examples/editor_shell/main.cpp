@@ -37,6 +37,13 @@
 //   the current one emphasised, F12 or Primary+click jumps to the member's name in the script's
 //   "local Engine = { ... }" line, and every unknown Engine.<name> gets a warning squiggle and
 //   gutter marker 0.3 s after the last edit.
+//   With WB_SHELL_LSP set (Layer 2f-2, desktop builds of widgetbox::code with its LSP client) the
+//   Script panel also talks to that language server: an LspClient started through
+//   App::processLauncher() with the command WB_SHELL_LSP (the program, never split) followed by
+//   WB_SHELL_LSP_ARGS split on spaces, its workspace root the build tree's tests/tmp/shell-lsp
+//   (WB_SHELL_LSP_ROOT, created when missing), added as a second service above the Engine API's.
+//   The end of the status line shows its state (or why it failed), Script's context menu offers
+//   Restart Language Server, and closing the shell shuts the server down first.
 // - Inspector, Console and Project are detachable: dropped off every target (outside the window
 //   too) they tear off into their own OS window where the platform has more than one (a
 //   window-sized ghost follows the pointer outside the windows), and their tabs drag back into
@@ -97,6 +104,7 @@
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/color.hpp>
@@ -134,6 +142,13 @@
 #include <widgetbox/code.hpp>
 
 #include "engine_api_service.hpp"
+#endif
+// The Script panel's language server (WB_SHELL_LSP): with widgetbox::code built with its LSP
+// client (desktop), which also gives the shell its workspace root (WB_SHELL_LSP_ROOT).
+#if WB_HAVE_CODE && defined(WB_CODE_HAS_LSP) && WB_CODE_HAS_LSP && defined(WB_SHELL_LSP_ROOT)
+#define WB_SHELL_HAS_LSP 1
+#else
+#define WB_SHELL_HAS_LSP 0
 #endif
 
 namespace {
@@ -180,6 +195,37 @@ wb::Button* buttonIn(const wb::Widget& w, std::string_view text) {
 
 #if WB_HAVE_CODE
 using editor_shell::EngineApiService;
+#endif
+
+#if WB_SHELL_HAS_LSP
+// WB_SHELL_LSP_ARGS: the server's options, separated by spaces (the program itself is
+// WB_SHELL_LSP, never split, so a path with spaces works).
+std::vector<std::string> splitOnSpaces(std::string_view text) {
+    std::vector<std::string> out;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == ' ') {
+            ++i;
+            continue;
+        }
+        const std::size_t end = std::min(text.find(' ', i), text.size());
+        out.emplace_back(text.substr(i, end - i));
+        i = end;
+    }
+    return out;
+}
+
+// The status line's text for the Script panel's language server.
+std::string lspStatusText(wb::code::LspState state, const std::string& failure) {
+    switch (state) {
+    case wb::code::LspState::Starting: return "Language server: starting";
+    case wb::code::LspState::Running: return "Language server: running";
+    case wb::code::LspState::Stopping: return "Language server: stopping";
+    case wb::code::LspState::Stopped: return "Language server: stopped";
+    case wb::code::LspState::Failed: return "Language server failed: " + failure;
+    }
+    return {};
+}
 #endif
 
 // The scene the Hierarchy shows: one SceneObject per item, described for the inspector by
@@ -675,14 +721,87 @@ int main() try {
     log.appendText("Ready");
     scene.activate();
 
-    auto& status = page.add<wb::Label>("Ready");
+    auto& statusLine = page.add<wb::Row>();
+    auto& status = statusLine.add<wb::Label>("Ready");
     status.setTag("muted");
+    status.layout().stretch = 1;
     // Each message is the status line's text and the Console's newest line (no line break after
     // it, so the last line is the newest message).
     auto say = [&status, &log](const std::string& text) {
         status.setText(text);
         log.appendText(log.document().length() > 0 ? "\n" + text : text);
     };
+
+#if WB_SHELL_HAS_LSP
+    // Script's language server (Layer 2f-2), when WB_SHELL_LSP names its program (and
+    // WB_SHELL_LSP_ARGS its options, split on spaces): an LspClient started through the App's
+    // process launcher for the Lua document, in the workspace root WB_SHELL_LSP_ROOT (created
+    // when missing), added as a second service above EngineApiService (priority 10). The end of
+    // the status line shows its state, or why it failed; "Restart Language Server" in Script's
+    // context menu replaces it with a new one. At exit it is shut down before the App goes.
+    const char* lspProgramEnv = SDL_getenv("WB_SHELL_LSP");
+    const std::string lspProgram = lspProgramEnv ? lspProgramEnv : "";
+    const char* lspArgsEnv = SDL_getenv("WB_SHELL_LSP_ARGS");
+    const std::vector<std::string> lspArgs = splitOnSpaces(lspArgsEnv ? lspArgsEnv : "");
+    const std::string lspRoot = WB_SHELL_LSP_ROOT;
+    const std::shared_ptr<wb::ProcessLauncher> launcher = app.processLauncher();
+    std::shared_ptr<wb::code::LspClient> scriptLsp;
+    wb::Label* lspStatus = nullptr;
+    std::function<void()> startScriptLsp;
+    wb::Command* restartLspCmd = nullptr;
+    if (!lspProgram.empty()) {
+        if (!SDL_CreateDirectory(lspRoot.c_str()))
+            say("Could not create the language server's root " + lspRoot + ": " + SDL_GetError());
+        lspStatus = &statusLine.add<wb::Label>(lspStatusText(wb::code::LspState::Starting, ""));
+        lspStatus->setTag("muted");
+        scriptCode.setUri(wb::code::pathToUri(lspRoot + "/main.lua"));
+        startScriptLsp = [&ctx, &scriptCode, &scriptLsp, &launcher, &lspProgram, &lspArgs, &lspRoot, lspStatus] {
+            wb::code::LspServerConfig config;
+            config.name = "Script language server";
+            config.command.push_back(lspProgram);
+            config.command.insert(config.command.end(), lspArgs.begin(), lspArgs.end());
+            config.languageIds = {"lua"};
+            config.rootPath = lspRoot;
+            scriptLsp = wb::code::LspClient::start(ctx, *launcher, std::move(config));
+            lspStatus->setText(lspStatusText(scriptLsp->state(), scriptLsp->failure()));
+            // The handler belongs to the client (its signal), so it never outlives it.
+            wb::code::LspClient* client = scriptLsp.get();
+            client->onStateChanged([client, lspStatus](wb::code::LspState state) {
+                lspStatus->setText(lspStatusText(state, client->failure()));
+            });
+            scriptCode.addService(scriptLsp, 10);
+        };
+        startScriptLsp();
+        // The CodeEditor holds its services: the old client leaves it first, then goes (its
+        // destructor stops its server and reaps it), and a new one takes its place.
+        restartLspCmd = &reg.add("script.lsp.restart", "Restart &Language Server");
+        restartLspCmd->onTriggered([&scriptCode, &scriptLsp, &startScriptLsp, &say] {
+            if (scriptLsp) {
+                scriptCode.removeService(*scriptLsp);
+                scriptLsp.reset();
+            }
+            startScriptLsp();
+            say("Restarted the language server");
+        });
+        scriptEdit.onContextMenuOpening([restartLspCmd](wb::Menu& menu, wb::TextPosition) {
+            menu.addSeparator();
+            menu.addCommand(*restartLspCmd);
+        });
+    }
+    // Asks the server to shut down and runs the loop until it exited (or failed), at most
+    // `seconds` of wall time; true when it stopped (or there is none).
+    auto stopScriptLsp = [&ctx, &scriptLsp](double seconds) {
+        if (!scriptLsp) return true;
+        scriptLsp->shutdown();
+        const std::uint64_t until = SDL_GetTicks() + static_cast<std::uint64_t>(seconds * 1000);
+        while (scriptLsp->state() != wb::code::LspState::Stopped &&
+               scriptLsp->state() != wb::code::LspState::Failed && SDL_GetTicks() < until) {
+            ctx.update(0.01);
+            SDL_Delay(5);
+        }
+        return scriptLsp->state() == wb::code::LspState::Stopped;
+    };
+#endif
 
     // The Window menu: a checkable item per panel. Scene cannot be closed.
     struct PanelCommand {
@@ -921,7 +1040,9 @@ int main() try {
     // pointer resting on Engine.spawn (its hover card); and the inspector's Description: a second
     // line and Primary+Enter (one undo entry), a click on the Hierarchy, then Primary+Z through
     // the shell's undo stack. Last Quit (the confirmation dialog stays open for the frames). A
-    // failed check returns 1.
+    // failed check returns 1. With WB_SHELL_LSP (the LSP smoke test, the fake language server)
+    // Script runs the language server's steps instead of the Engine API's (see there), and the
+    // client must have stopped cleanly after the frames.
     //
     // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
     // Command::trigger() rather than menu input: a menu item and its command share one path, and
@@ -1888,11 +2009,20 @@ int main() try {
         // reads Engine.spawn("hero", 1, 2)), Enter and Engine.bogus() (the frames run until the
         // diagnostics gutter marks that line with a warning, at most 5 s of App time), Alt+Up (the
         // line moves up) and Primary+/ (it is commented out). Then F12 on Engine.find and the
-        // pointer resting on Engine.spawn.
-        {
-            auto typeChars = [&](std::string_view text) {
-                for (const char c : text) type(std::string(1, c));
-            };
+        // pointer resting on Engine.spawn. With a language server (WB_SHELL_LSP) the run below
+        // takes its place, since the server's own answers (priority 10) join EngineApiService's.
+        auto typeChars = [&](std::string_view text) {
+            for (const char c : text) type(std::string(1, c));
+        };
+#if WB_SHELL_HAS_LSP
+        const bool scriptHasLsp = scriptLsp != nullptr;
+#else
+        const bool scriptHasLsp = false;
+#endif
+        const char* lspWanted = SDL_getenv("WB_SHELL_LSP");
+        check(!(lspWanted && *lspWanted) || scriptHasLsp,
+              "WB_SHELL_LSP is set but the Script panel has no language server");
+        if (!scriptHasLsp) {
             check(clickTab(script) && !scriptEdit.visibleBounds().empty(),
                   "a click on the Script tab did not show Script");
             if (const std::optional<wb::Rect> end = scriptEdit.rectAt({2, 0})) {
@@ -1960,6 +2090,89 @@ int main() try {
         ctx.update(0);
 #endif
 
+#if WB_SHELL_HAS_LSP
+        // Script with its language server (Layer 2f-2; the fake server of the LSP smoke test):
+        // the client reaches Running, "bad" typed at the end of the script (the server's warning
+        // squiggle appears), Enter and "al", Primary+Space (the list shows the server's alpha),
+        // Escape; then Restart Language Server: the old client leaves the CodeEditor and goes, the
+        // new one reaches Running, and the CodeEditor holds exactly one LSP service (one "bad
+        // word" warning). The server answers from its own process, so these steps run the loop
+        // in real time until their condition holds, each at most a generous hang guard. At exit
+        // the client is shut down (after app.run(), below).
+        if (scriptLsp) {
+            using wb::code::LspState;
+            auto waitFor = [&ctx](const auto& done, double seconds) {
+                const std::uint64_t until = SDL_GetTicks() + static_cast<std::uint64_t>(seconds * 1000);
+                while (!done() && SDL_GetTicks() < until) {
+                    ctx.update(0.01);
+                    SDL_Delay(5);
+                }
+                return done();
+            };
+            auto running = [&] {
+                return waitFor([&] { return scriptLsp->state() != LspState::Starting; }, 60) &&
+                       scriptLsp->state() == LspState::Running;
+            };
+            // The server's warnings on "bad" (one per occurrence and LSP service).
+            auto badWords = [&] {
+                std::size_t n = 0;
+                for (const wb::code::Diagnostic& d : scriptCode.diagnostics())
+                    if (d.message == "bad word" && d.severity == wb::code::Severity::Warning) ++n;
+                return n;
+            };
+            const bool started = running();
+            check(started, "the Script language server did not reach Running");
+            if (!started) std::fprintf(stderr, "editor_shell smoke: %s\n", scriptLsp->failure().c_str());
+            check(lspStatus->text() == "Language server: running",
+                  "the status line does not show the Script language server running");
+            check(clickTab(script) && !scriptEdit.visibleBounds().empty(),
+                  "a click on the Script tab did not show Script");
+            if (const std::optional<wb::Rect> line = scriptEdit.rectAt({2, 0})) {
+                press({line->x + 40, line->y + line->h / 2}, 0);
+            } else {
+                check(false, "Script rectAt({2, 0}) is not in view");
+            }
+            sendKey(wb::Key::End, primaryMods);
+            const std::size_t last = scriptEdit.document().lineCount() - 1;
+            check(scriptEdit.hasFocus() && scriptEdit.caret() == wb::TextPosition{last, 0},
+                  "Primary+End in Script did not put the caret at its end");
+            typeChars("bad");
+            check(waitFor([&] { return badWords() == 1; }, 30),
+                  "typing bad in Script did not show the language server's warning");
+            const std::vector<wb::code::Diagnostic> at = scriptCode.diagnosticsAt({last, 1});
+            check(at.size() == 1 && at[0].range == wb::TextRange{{last, 0}, {last, 3}},
+                  "the language server's warning is not on the typed bad");
+            sendKey(wb::Key::Enter, {});
+            typeChars("al");
+            check(scriptEdit.document().lineText(last + 1) == "al", "typing al on a new line in Script failed");
+            sendKey(wb::Key::Space, primaryMods);
+            auto showsAlpha = [&] {
+                const std::vector<std::string> labels = scriptCode.completionLabels();
+                return std::find(labels.begin(), labels.end(), "alpha") != labels.end();
+            };
+            check(waitFor(showsAlpha, 30), "Primary+Space after al did not list the language server's alpha");
+            sendKey(wb::Key::Escape, {});
+            check(!scriptCode.completionOpen(), "Escape did not close Script's completion list");
+
+            const std::weak_ptr<wb::code::LspClient> old = scriptLsp;
+            restartLspCmd->trigger();
+            check(waitFor([&] { return old.expired(); }, 10),
+                  "Restart Language Server did not release the old client");
+            check(scriptLsp && running(), "the restarted Script language server did not reach Running");
+            check(waitFor([&] { return badWords() >= 1; }, 30),
+                  "the restarted language server did not publish its warning");
+            for (int i = 0; i < 20; ++i) {  // a second LSP service would publish its own
+                ctx.update(0.01);
+                SDL_Delay(5);
+            }
+            check(badWords() == 1,
+                  "after Restart Language Server the CodeEditor does not hold exactly one LSP service");
+            check(lspStatus->text() == "Language server: running",
+                  "the status line does not show the restarted language server running");
+        }
+        ctx.update(0);
+#endif
+
         // The inspector's Description (a "text" editor) by real input: a click into it,
         // Primary+End, Enter and a second line, then Primary+Enter sets it as one undo entry
         // ("Edit Description"). A click on the Hierarchy moves focus out of the editor (its own
@@ -2009,7 +2222,17 @@ int main() try {
         if (!ok) return 1;
     }
 
-    return app.run();
+    const int runResult = app.run();
+#if WB_SHELL_HAS_LSP
+    // Closing with the server running: it is asked to shut down (and runs the loop until it
+    // exited, at most 10 s) before the App and its Context go.
+    if (!stopScriptLsp(10) && smoke) {
+        std::fprintf(stderr, "editor_shell smoke: the Script language server did not stop at exit: %s\n",
+                     scriptLsp->failure().c_str());
+        return 1;
+    }
+#endif
+    return runResult;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "editor_shell: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",
                  e.what());

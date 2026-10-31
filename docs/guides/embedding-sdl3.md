@@ -198,3 +198,23 @@ This cannot deadlock with worker threads calling `post()`: the wake hook runs af
 ## 9. Owning mode as an alternative
 
 If WidgetBox may own the device and the frame, use `sdl3::Renderer::createOwning()` and `claimWindow`, and let `Context::render()` acquire the swapchains, clear them, record and submit (SDR, VSYNC). Or use `wb::App`, which wraps a Context, a Platform, an owning renderer and the loop (including live resize) in one object; see `examples/hello_world`. Owning mode is not affected by the borrowing hazard: it acquires its command buffer only inside `render()`, after painting, so it needs no `prepareFrame`. Choose borrowing when the host must render its own content into the same frames or the same device.
+
+## 10. Child processes (`ProcessLauncher`)
+
+The code module's LSP client starts language servers through core's `wb::ProcessLauncher` interface (`<widgetbox/process.hpp>`; [code module guide](code.md), section 13). `wb::App::processLauncher()` returns the App's; an embedded host makes its own, which needs no SDL subsystem and may be a local:
+
+```cpp
+wb::sdl3::ProcessLauncher launcher;  // supported() is false on Android and iOS
+auto client = wb::code::LspClient::start(ctx, launcher, wb::code::clangdServer("/work/project"));
+```
+
+`start(spec)` launches `spec.args` (`args[0]` looked up on `PATH`) in `spec.workingDirectory` with `spec.environment` added to the C library's environment, and returns a `wb::ChildProcess` with non-blocking pipes (stderr only with `captureStderr`); it may be called from any thread. The launcher is needed only for the call: the child is the caller's. What the host must know (the full list is in `sdl3.hpp`):
+
+- **SIGPIPE.** The first `start()` sets `SIGPIPE` to ignored for the whole process, permanently, when it was still the default (a handler the host installed is kept), so a write to a dead child returns an error instead of killing the process. Children inherit it.
+- **SIGCHLD and reaping.** Do not set `SIGCHLD` to `SIG_IGN` or reap children you did not start (`waitpid(-1)`): a child's exit would never be seen.
+- **Only the direct child** is killed (by `kill()` and the destructor), never its descendants, so a server started through a wrapper script must `exec` it.
+- **Threads.** A `ChildProcess` is for one thread at a time. A host that uses one on a thread of its own calls `releaseThreadResources()` on that thread before it ends (it finishes the child and frees SDL's per-thread state); a wrapper around a `ChildProcess` forwards it. The LSP client's I/O thread does this itself.
+- **Teardown.** A child may outlive the App (an LSP client's transport finishing on a detached thread). `wb::App` closes the pipes of every live child right before `SDL_Quit`. **A host that calls `SDL_Quit` itself must destroy its children first**: shut its LSP clients down (`shutdown()`, then run the loop until each is `Stopped` or `Failed`) and destroy them before its Context and before `SDL_Quit`. A client destroyed while its server could not be reaped within the destructor's bounded wait (5 s) finishes that child on a detached thread, which only `wb::App`'s teardown guards against `SDL_Quit`.
+- **Wake hook.** The LSP client posts its results from its I/O thread with `Context::post`; a host loop that sleeps needs the wake hook of section 4, or results wait for the next event.
+
+A host that does not use the SDL backend implements `wb::ProcessLauncher` and `wb::ChildProcess` itself (non-blocking `read`, `readError`, `write`, `closeInput`, `kill`, `exitCode`, and the bytes-with-`Closed` rule of `IoResult`), or gives the LSP client an `LspTransport` of its own. Either must stay valid if it outlives the client, the Context and the platform library.

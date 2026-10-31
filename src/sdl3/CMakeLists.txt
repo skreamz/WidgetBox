@@ -36,6 +36,7 @@ add_library(widgetbox_sdl3 STATIC
   file_system.cpp
   gpu_core.cpp
   platform.cpp
+  process.cpp
   renderer.cpp
   shaders.cpp
   ${_wb_shader_sources})

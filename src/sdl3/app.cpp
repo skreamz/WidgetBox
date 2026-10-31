@@ -156,6 +156,7 @@ struct App::Impl {
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
+  std::shared_ptr<wb::ProcessLauncher> processLauncher;  // App::processLauncher, likewise
   // Device loss (see sdl3.hpp): the policy, the failure count seen by the last step, and when
   // the pending re-creation attempt is due (nowSeconds()), which caps the loop's wait.
   detail::DeviceLossPolicy deviceLoss;
@@ -189,19 +190,27 @@ struct App::Impl {
     if (sdlUp) {
       // Only what App initialized: a host that also uses SDL (audio, say) keeps its subsystems.
       SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
-      if (SDL_WasInit(0) == 0) SDL_Quit();
+      // Child processes still alive (a language server's transport finishing on a detached
+      // thread) lose their pipes first: SDL_Quit destroys what those are found through.
+      if (SDL_WasInit(0) == 0) sdl3::detail::quitWithChildProcesses([] { SDL_Quit(); });
     }
   }
 
   void init(AppOptions o) {
     if (envIs("WIDGETBOX_APP_HEADLESS", "1")) o.headless = true;
+    bool initialized = false;
+    // Under the child-process lock: a child released by an earlier App's quit may be destroyed
+    // on another thread right now (see quitWithChildProcesses).
+    sdl3::detail::initWithChildProcesses([&] {
 #ifdef SDL_PLATFORM_ANDROID
-    // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
-    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+      // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
+      SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
-    // TextField draws the composition inline; the OS draws only the candidate list.
-    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) throwSdlError();
+      // TextField draws the composition inline; the OS draws only the candidate list.
+      SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
+      initialized = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+    });
+    if (!initialized) throwSdlError();
     sdlUp = true;
     platform = std::make_unique<sdl3::Platform>();
     platform->createHidden = true;  // detached windows are shown after their first frame
@@ -609,6 +618,11 @@ sdl3::Platform& App::platform() { return *impl_->platform; }
 std::shared_ptr<wb::FileSystem> App::fileSystem() {
   if (!impl_->fileSystem) impl_->fileSystem = std::make_shared<sdl3::FileSystem>();
   return impl_->fileSystem;
+}
+
+std::shared_ptr<wb::ProcessLauncher> App::processLauncher() {
+  if (!impl_->processLauncher) impl_->processLauncher = std::make_shared<sdl3::ProcessLauncher>();
+  return impl_->processLauncher;
 }
 
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }

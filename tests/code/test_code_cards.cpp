@@ -1274,3 +1274,95 @@ TEST_CASE("a definition in this document given in UTF-16 columns is converted to
     CHECK(found[1].columns == wb::code::ColumnUnits::Utf16);
     CHECK(requested.empty());
 }
+
+// ---- 2f-2 Task 6 (P2): a superseded reply's on-stale callback that edits ------------------------
+
+namespace {
+
+// A host service whose requests must be at the document's revision now and inside the document.
+class CurrentRevisionService : public HostService {
+public:
+    static void checkCurrent(const wb::code::Request& r) {
+        REQUIRE(r.doc);
+        CHECK(r.revision == r.doc->document->revision());
+        CHECK(r.doc->document->clamp(r.position) == r.position);
+    }
+    void hover(const wb::code::Request& r, wb::code::Reply<std::optional<HoverInfo>> reply) override {
+        checkCurrent(r);
+        HostService::hover(r, std::move(reply));
+    }
+    void signatureHelp(const wb::code::Request& r, wb::code::Reply<std::optional<SignatureHelpInfo>> reply) override {
+        checkCurrent(r);
+        HostService::signatureHelp(r, std::move(reply));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("an editing onStale makes the next request at the document's revision") {
+    CodeFixture f(kCallText);
+    auto svc = std::make_shared<CurrentRevisionService>();
+    svc->featureSet = wb::code::FeatureSignatureHelp;
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({2, 4});
+    f.type("f");
+    f.type("(");
+    REQUIRE(svc->signatures.size() == 1);
+    int edits = 0;
+    svc->signatureReplies[0].onStale([&] {
+        ++edits;
+        f.te.document().replace({{2, 0}, {2, 0}}, "  ");  // before the caret, on its line
+    });
+    f.type("1");  // asks again: the pending reply is superseded and its callback edits first
+    CHECK(edits == 1);
+    CHECK(f.te.document().lineText(2) == "      f(1)");  // pairing closed the call
+    CHECK(f.te.caret() == TextPosition{2, 9});
+    // Every request after the edit (the caret's move across '(' asks again too) is at the
+    // document's revision and the primary caret (CurrentRevisionService checks each one).
+    REQUIRE(svc->signatures.size() >= 2);
+    for (std::size_t i = 1; i < svc->signatures.size(); ++i) {
+        CHECK(svc->signatures[i].revision == f.te.document().revision());
+        CHECK(svc->signatures[i].position == f.te.caret());
+    }
+    svc->signatureReplies.back()(twoInts(0));
+    CHECK(ed.signatureOpen());
+}
+
+TEST_CASE("an editing onStale ends a hover round") {
+    // The first service's hover request re-enters the editor and asks for a definition, which
+    // supersedes its pending definition reply; that reply's on-stale callback edits the
+    // document. The second service would get a hover request older than the document: the round
+    // ends instead. (The round's own superseded hover replies are flushed when the previous hover
+    // ends, before any new rest.)
+    struct Reentrant final : CurrentRevisionService {
+        CodeEditor* editor = nullptr;
+        void hover(const wb::code::Request& r, wb::code::Reply<std::optional<HoverInfo>> reply) override {
+            CurrentRevisionService::hover(r, std::move(reply));
+            editor->goToDefinition();
+        }
+    };
+    CodeFixture f(kHoverText);
+    auto first = std::make_shared<Reentrant>();
+    auto second = std::make_shared<CurrentRevisionService>();
+    CodeEditor ed(f.te, cpp());
+    first->editor = &ed;
+    ed.addService(first, 5);
+    ed.addService(second, 1);
+    f.caret({0, 0});
+    REQUIRE(ed.goToDefinition());
+    REQUIRE(first->definitionReplies.size() == 1);
+    int edits = 0;
+    first->definitionReplies[0].onStale([&] {
+        ++edits;
+        f.te.document().replace({{2, 0}, {2, 0}}, "/");
+    });
+    rest(f, {1, 8});
+    CHECK(edits == 1);
+    CHECK(f.te.document().lineText(2) == "/int z = y;");
+    REQUIRE(first->hovers.size() == 1);
+    // The round ended before the second service: it got no request at an older revision.
+    CHECK(second->hovers.empty());
+    CHECK(first->hoverReplies[0].stale());
+    CHECK_FALSE(ed.hoverOpen());
+}

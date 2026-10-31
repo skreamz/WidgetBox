@@ -48,21 +48,27 @@ add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 
 if(TARGET widgetbox_code)
   file(GLOB WB_CODE_TEST_SOURCES CONFIGURE_DEPENDS code/*.cpp)
+  # Without the LSP client, its tests and the fake server (fake_lsp_server.cpp) go too.
+  if(NOT WIDGETBOX_CODE_LSP)
+    list(FILTER WB_CODE_TEST_SOURCES EXCLUDE REGEX "/(fake_lsp_|test_lsp_)[^/]*$")
+  endif()
   wb_reject_semicolon_test_names(${WB_CODE_TEST_SOURCES})
 
   add_executable(widgetbox_code_tests ${WB_CODE_TEST_SOURCES})
   target_link_libraries(widgetbox_code_tests PRIVATE widgetbox::code doctest::doctest)
-  # Public headers only: test_support.hpp (FakePlatform, MonoTestFont) and the scratch helpers,
-  # never src/core or src/code.
+  # test_support.hpp (FakePlatform, MonoTestFont) and the scratch helpers; src/code only for the
+  # white-box LSP tests (lsp_rpc.hpp), never src/core.
   target_include_directories(widgetbox_code_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
-    "${CMAKE_CURRENT_SOURCE_DIR}/core")
+    "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/code")
   wb_set_warnings(widgetbox_code_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_code_tests PRIVATE "-Wno-#warnings")
   endif()
-  doctest_discover_tests(widgetbox_code_tests TEST_PREFIX "code: ")
+  # The LSP cases run threads: a deadlock fails at the TIMEOUT instead of hanging the run.
+  doctest_discover_tests(widgetbox_code_tests TEST_PREFIX "code: " PROPERTIES TIMEOUT 120)
   add_test(NAME widgetbox_code_all COMMAND widgetbox_code_tests)
+  set_tests_properties(widgetbox_code_all PROPERTIES TIMEOUT 600)
 endif()
 
 if(TARGET widgetbox_text)
@@ -135,6 +141,18 @@ if(TARGET widgetbox_sdl3)
   target_include_directories(widgetbox_sdl3_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${CMAKE_CURRENT_SOURCE_DIR}/common" "${PROJECT_SOURCE_DIR}/src/sdl3")
   wb_set_warnings(widgetbox_sdl3_tests)
+  # The child the process-launcher tests start. Its main is under tests/tools, which no glob picks
+  # up (the sdl3 tests already have a main).
+  add_executable(widgetbox_test_child tools/test_child_main.cpp)
+  target_include_directories(widgetbox_test_child PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common")
+  wb_set_warnings(widgetbox_test_child)
+  if(MSVC)
+    # test_child.hpp uses std::getenv (C4996 under /W4 /WX). widgetbox_fake_lsp, which calls
+    # runChildMode, has the same definition.
+    target_compile_definitions(widgetbox_test_child PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  add_dependencies(widgetbox_sdl3_tests widgetbox_test_child)
+  target_compile_definitions(widgetbox_sdl3_tests PRIVATE WB_TEST_CHILD="$<TARGET_FILE:widgetbox_test_child>")
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_sdl3_tests PRIVATE "-Wno-#warnings")
@@ -143,6 +161,51 @@ if(TARGET widgetbox_sdl3)
   add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
   # The whole suite under TSan can exceed the per-case 120 s.
   set_tests_properties(widgetbox_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
+
+  # The LSP client over real child processes (widgetbox::code with widgetbox::sdl3), against the
+  # fake LSP server executable and widgetbox_test_child.
+  if(TARGET widgetbox_code AND WIDGETBOX_CODE_LSP)
+    # FakeLspServer over stdio. Its main is under tests/tools, which no glob picks up; it calls
+    # runChildMode (tests/common/test_child.hpp) first.
+    add_executable(widgetbox_fake_lsp tools/fake_lsp_main.cpp code/fake_lsp_server.cpp)
+    target_link_libraries(widgetbox_fake_lsp PRIVATE widgetbox::code)
+    target_include_directories(widgetbox_fake_lsp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+      "${CMAKE_CURRENT_SOURCE_DIR}/code")
+    wb_set_warnings(widgetbox_fake_lsp)
+    if(MSVC)
+      # test_child.hpp uses std::getenv (C4996 under /W4 /WX).
+      target_compile_definitions(widgetbox_fake_lsp PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+
+    file(GLOB WB_CODE_SDL3_TEST_SOURCES CONFIGURE_DEPENDS code_sdl3/*.cpp)
+    wb_reject_semicolon_test_names(${WB_CODE_SDL3_TEST_SOURCES})
+    add_executable(widgetbox_code_sdl3_tests ${WB_CODE_SDL3_TEST_SOURCES})
+    target_link_libraries(widgetbox_code_sdl3_tests PRIVATE widgetbox::code widgetbox::sdl3 doctest::doctest)
+    target_compile_definitions(widgetbox_code_sdl3_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp"
+      WB_TEST_CHILD="$<TARGET_FILE:widgetbox_test_child>" WB_FAKE_LSP="$<TARGET_FILE:widgetbox_fake_lsp>")
+    # FakePlatform (tests/core), lsp_fixture.hpp (tests/code) and the white-box lsp_rpc.hpp.
+    target_include_directories(widgetbox_code_sdl3_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+      "${CMAKE_CURRENT_SOURCE_DIR}/core" "${CMAKE_CURRENT_SOURCE_DIR}/code" "${PROJECT_SOURCE_DIR}/src/code")
+    wb_set_warnings(widgetbox_code_sdl3_tests)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+      target_compile_options(widgetbox_code_sdl3_tests PRIVATE "-Wno-#warnings")
+    endif()
+    add_dependencies(widgetbox_code_sdl3_tests widgetbox_test_child widgetbox_fake_lsp)
+    # The fake's sanitizer reports go to files in tests/tmp (the cases set its log_path): a setup
+    # removes old ones, and a check run after every code-sdl3 case fails when there are any.
+    doctest_discover_tests(widgetbox_code_sdl3_tests TEST_PREFIX "code-sdl3: " ${_wb_sdl3_test_props}
+      FIXTURES_REQUIRED wb_fake_lsp_san)
+    add_test(NAME widgetbox_code_sdl3_all COMMAND widgetbox_code_sdl3_tests)
+    set_tests_properties(widgetbox_code_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env}
+      FIXTURES_REQUIRED wb_fake_lsp_san)
+    add_test(NAME code-sdl3-fake-sanitizer-logs-clear COMMAND ${CMAKE_COMMAND}
+      -DDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp -DMODE=clear -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_sanitizer_logs.cmake)
+    add_test(NAME code-sdl3-fake-sanitizer-logs COMMAND ${CMAKE_COMMAND}
+      -DDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp -DMODE=check -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_sanitizer_logs.cmake)
+    set_tests_properties(code-sdl3-fake-sanitizer-logs-clear PROPERTIES FIXTURES_SETUP wb_fake_lsp_san)
+    set_tests_properties(code-sdl3-fake-sanitizer-logs PROPERTIES FIXTURES_CLEANUP wb_fake_lsp_san)
+  endif()
 
   # GPU pixel tests: a separate executable that exits 77 (skipped) without an SDL_GPU device,
   # or fails when WB_REQUIRE_GPU is set. Listing its tests needs no GPU.

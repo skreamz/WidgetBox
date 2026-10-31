@@ -1,6 +1,6 @@
 # The code module (`widgetbox::code`)
 
-Layer 2f-1 adds `widgetbox::code`, an optional library that turns a `TextEdit` into a code editor: syntax highlighting with hand-written incremental lexers for Lua, Python, C++ and C#, auto-indent, bracket and quote pairing and line commands, and a language-service interface through which the host adds completion (with snippets), diagnostics, hover cards, signature help, go-to-definition and formatting. It is built from TextEdit's public hooks alone (the [TextEdit guide](text-edit.md), sections 8 to 15), so everything here is something a host could have written; the toolkit is complete without it. The LSP client that plugs a language server into the same interface is Layer 2f-2.
+Layer 2f-1 adds `widgetbox::code`, an optional library that turns a `TextEdit` into a code editor: syntax highlighting with hand-written incremental lexers for Lua, Python, C++ and C#, auto-indent, bracket and quote pairing and line commands, and a language-service interface through which the host adds completion (with snippets), diagnostics, hover cards, signature help, go-to-definition and formatting. It is built from TextEdit's public hooks alone (the [TextEdit guide](text-edit.md), sections 8 to 15), so everything here is something a host could have written; the toolkit is complete without it. Layer 2f-2 adds the LSP client that plugs a language server (clangd, Pyright, lua-language-server, csharp-ls, OmniSharp) into the same interface (section 13).
 
 ```cpp
 #include <widgetbox/code.hpp>
@@ -10,14 +10,15 @@ wb::code::CodeEditor code(edit, {.uri = "file:///game/main.lua", .lexer = wb::co
 code.addService(std::make_shared<MyEngineApi>(ctx));  // a wb::code::LanguageService of the host's
 ```
 
-The `widgetbox_editor_shell` example's Script panel is a Lua editor with a host service for a game's `Engine` API (section 6 walks through it), the `widgetbox_theme_switcher` example colours a C++ sample from its theme files, and the mobile smoke app highlights a line of Lua on the phone.
+The `widgetbox_editor_shell` example's Script panel is a Lua editor with a host service for a game's `Engine` API (section 6 walks through it), the `widgetbox_theme_switcher` example colours a C++ sample from its theme files, and the mobile smoke app highlights a line of Lua on the phone. With `WB_SHELL_LSP` naming a server program (and `WB_SHELL_LSP_ARGS` its options), the shell's Script panel also talks to that language server, shows its state in the status line and offers "Restart Language Server" in its context menu; the `example_editor_shell_lsp_smoke` test drives it with the fake server.
 
 ## 1. The module and its target
 
 - **Target.** `option(WIDGETBOX_CODE ... ON)` builds `widgetbox_code` (alias `widgetbox::code`, a static library like the rest) from `src/code/`. It links `widgetbox::core`, and `widgetbox::text` when that is built (for the embedded code font, section 9); it never links SDL. Its sources include only `widgetbox/...` public headers: no `src/core` path. The CI job `nocode` builds the toolkit with `-DWIDGETBOX_CODE=OFF` (every core, text and SDL test, the examples and the mobile smoke app pass without it) and the module with `-DWIDGETBOX_TEXT=OFF` (no embedded font) through the install check.
-- **Headers.** `<widgetbox/code.hpp>` includes `code/lexer.hpp`, `highlighter.hpp`, `editing.hpp`, `language_service.hpp`, `snippet.hpp`, `code_editor.hpp` and `code_font.hpp`. `<widgetbox/widgetbox.hpp>` does not. Namespace `wb::code`.
+- **Headers.** `<widgetbox/code.hpp>` includes `code/lexer.hpp`, `highlighter.hpp`, `editing.hpp`, `language_service.hpp`, `snippet.hpp`, `code_editor.hpp`, `code_font.hpp`, `json.hpp` and `uri.hpp`, and with the LSP client built (`WB_CODE_HAS_LSP`) `lsp_client.hpp` and `lsp_servers.hpp` (`lsp_transport.hpp` comes with them). `<widgetbox/widgetbox.hpp>` does not. Namespace `wb::code`.
+- **The LSP client** (section 13): `option(WIDGETBOX_CODE_LSP ... ON)`, forced OFF on Android and iOS, adds it to the same target and sets the public definition `WB_CODE_HAS_LSP` to 1 or 0; with it, `widgetbox_code` links `Threads::Threads` publicly.
 - **Install.** The package component `code`: `find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3 code)` then `target_link_libraries(app PRIVATE widgetbox::code)`. It depends on `core`, and on `text` when it was built with the font.
-- **Threads.** Everything in 2f-1 runs on the UI thread. A service that works on another thread posts its answer to the UI thread before calling the `Reply` (2f-2's LSP client does).
+- **Threads.** Everything in 2f-1 runs on the UI thread. A service that works on another thread posts its answer to the UI thread before calling the `Reply`, as the LSP client does: one I/O thread per server, everything else on the UI thread (section 13).
 - **Nothing in layout or paint.** All module code runs from plug-in hooks, document and TextEdit signals, and Context timers, and every public mutator that can reach widgets holds a `Context::DispatchGuard`. Host code (lexers, services, signal handlers) may throw, re-enter, or destroy the editor or the TextEdit; the module checks it is still alive after every call into host code, and an exception propagates with its state consistent.
 
 Core grew a few calls for the module, usable by any host that pushes data into a TextEdit (README release notes): `TextChange::remaining` (the changes still to come in the same `applyEdits`, undo or redo, so a handler batches per edit call), `TextEdit::spanGeneration()` (changes whenever the TextEdit drops every span: `setDocument`, even back to a document shown before, and the document's reset), `TextEdit::runAsInputEvent(fn)` (runs host code as an input event: `edited` is owed once, the caret revealed, the plug-ins' edit-joining rules apply) `TextEdit::spanMemoryBytes()` (the span layers' storage) and `TextEdit::pointerMoved` (the cluster under a hovering pointer as it changes, so the hover card follows the pointer between rests). `wb::text::FontSystem` gained `hasFamily`.
@@ -287,7 +288,7 @@ or in code, `fonts.addFont("Fira Code", bytes)` on the `FontSystem` and `theme->
 
 ## 10. Mobile
 
-Everything in 2f-1 runs on Android and iOS: the lexers, the Highlighter, the plug-ins, the services and their popups, and the embedded font. The mobile smoke app highlights a line of Lua and logs `WB_SMOKE code-ready` once a frame painted its keyword span, which the Android and iOS smoke scripts wait for. Touch reaches TextEdit's own gestures (2e-1); the module's keys (Primary+Space, F12, Tab through snippet stops) need a keyboard, and the completion list's rows take taps. The LSP client (2f-2) is desktop-only: phones have no language servers to launch.
+Everything in 2f-1 runs on Android and iOS: the lexers, the Highlighter, the plug-ins, the services and their popups, and the embedded font. The mobile smoke app highlights a line of Lua and logs `WB_SMOKE code-ready` once a frame painted its keyword span, which the Android and iOS smoke scripts wait for. Touch reaches TextEdit's own gestures (2e-1); the module's keys (Primary+Space, F12, Tab through snippet stops) need a keyboard, and the completion list's rows take taps. The LSP client (2f-2) is desktop-only: phones have no language servers to launch, so it is not built there (`WB_CODE_HAS_LSP` is 0; section 13, "Mobile").
 
 ## 11. Budgets
 
@@ -307,3 +308,198 @@ Counted, never timed (`tests/code/test_code_editor_perf.cpp`), on a 10 000-line 
 - Unicode identifiers: every byte from 0x80 is an identifier byte; no Unicode identifier classes.
 - Python's `match` subject split across lines reads as an identifier; lines below an off-screen state change converge over idle updates (section 3).
 - No hook reports a caret moved by code: a completion session sees it at the next key, layout that moves the view, input or answer.
+
+## 13. Language servers
+
+Layer 2f-2 adds an LSP client, `wb::code::LspClient` (`<widgetbox/code/lsp_client.hpp>`, with the presets in `lsp_servers.hpp`; `<widgetbox/code.hpp>` includes both when the client is built). It is a `LanguageService`: it starts a language server as a child process, talks JSON-RPC to it over its standard input and output on a background thread, and answers the editor's requests with the server's completion, hover, signature help, definitions, formatting and diagnostics. Everything in sections 5 and 7 applies to it as to a host service. It is built with `option(WIDGETBOX_CODE_LSP ... ON)` (`WB_CODE_HAS_LSP` is 1, a public definition), links `Threads::Threads` publicly (the installed package finds `Threads` for it), and makes no OS call: child processes come from a `wb::ProcessLauncher` (core's `<widgetbox/process.hpp>`, an interface; `wb::sdl3::ProcessLauncher` implements it).
+
+### Starting a client
+
+```cpp
+#include <widgetbox/app.hpp>
+#include <widgetbox/code.hpp>
+
+wb::App app{"Script editor"};
+wb::Context& ctx = app.context();
+// ... a window with a TextEdit `edit` ...
+const std::string root = "/home/me/game";  // the workspace root: an absolute path, or empty
+wb::code::CodeEditor code(edit, {.uri = wb::code::pathToUri(root + "/main.lua"), .lexer = wb::code::luaLexer()});
+
+std::shared_ptr<wb::code::LspClient> lua =
+    wb::code::LspClient::start(ctx, *app.processLauncher(), wb::code::luaLanguageServer(root));
+lua->onStateChanged([raw = lua.get()](wb::code::LspState s) {
+    if (s == wb::code::LspState::Failed) std::fprintf(stderr, "%s\n", raw->failure().c_str());
+});
+code.addService(lua);  // the editor shares ownership; see "Lifetime" below
+```
+
+- **`start(ctx, launcher, config)`** launches `ProcessSpec{config.command, workingDirectory = config.rootPath, config.environment, captureStderr = true}` and sends `initialize`. `command[0]` is the program, looked up on `PATH`; `environment` holds `NAME=value` entries added to the inherited environment; `settings` answers the server's `workspace/configuration` requests (by each item's dot-path section); `initializationOptions` goes into `initialize`. The launcher is used only inside the call (the child it returns is owned by the client), so a stack `wb::sdl3::ProcessLauncher` works too. `App::processLauncher()` returns the App's one launcher.
+- **An embedded SDL host** (no `wb::App`) constructs a `wb::sdl3::ProcessLauncher` itself ([embedding guide](embedding-sdl3.md), section 10). **A host without SDL** implements `wb::ProcessLauncher` and `wb::ChildProcess` (non-blocking reads and writes, `closeInput`, `kill`, `exitCode`; the contract is in `process.hpp`), or skips processes and passes any `LspTransport` to `start(ctx, std::move(transport), config)` (below).
+- **`start` never throws for server trouble.** A program that cannot be launched gives a client that is already `Failed` when `start` returns (`failure()` is `could not start '<program>': <the launcher's message>`), with no thread started; its `stateChanged(Failed)` follows from the next update, so a host can keep one code path for failures.
+- **Signals.** `stateChanged` is emitted for every state in order, from posted jobs (never from inside `start`, `shutdown` or any other call): `Starting` (from the update after `start`), then `Running` when `initialize` was answered, then `Stopping`/`Stopped` or `Failed`. `messageShown(type, text)` carries `window/showMessage` and `window/showMessageRequest` (LSP's MessageType, 1 error to 4 log; a request is answered `null`), `logged(type, text)` carries `window/logMessage`. A handler may throw (it leaves through `Context::update`) and may destroy the client.
+- **Queries.** `state()`, `failure()`, `errorOutput()` (the last 64 KiB of the server's stderr), `serverCapabilities()` (the `initialize` result's capabilities; null until Running), `positionEncoding()` (`"utf-16"` or `"utf-8"`, as negotiated), `stats()` (an `LspStats` snapshot by value: messages sent and received, malformed, dropped, coalesced, truncated, cancelled, late answers, unknown ids, stale diagnostics, drain jobs, completion items converted, sync units scanned).
+
+### Presets and installing servers
+
+The user installs the language servers; WidgetBox launches them and talks to them. The presets only name a server, its command, its language ids and (Pyright) its settings:
+
+| Preset | Command | Language ids |
+|---|---|---|
+| `clangdServer(root)` | `clangd` | `c`, `cpp` |
+| `pyrightServer(root)` | `pyright-langserver --stdio` (settings `{"python": {"analysis": {"autoSearchPaths": true}}}`) | `python` |
+| `luaLanguageServer(root)` | `lua-language-server` | `lua` |
+| `csharpLsServer(root)` | `csharp-ls` | `csharp` |
+| `omniSharpServer(root)` | `OmniSharp -lsp` | `csharp` |
+
+`serversForLanguage(languageId, root)` returns the presets for a language in the order to try them (C#: csharp-ls, then OmniSharp; empty for a language without one). The host finds out whether a server is installed by starting it:
+
+```cpp
+std::shared_ptr<wb::code::LspClient> client;
+for (wb::code::LspServerConfig& config : wb::code::serversForLanguage("csharp", root)) {
+    client = wb::code::LspClient::start(ctx, *app.processLauncher(), std::move(config));
+    if (client->state() != wb::code::LspState::Failed) break;  // launched; initialize is under way
+}
+```
+
+A preset is a plain `LspServerConfig`: change `command` for a server installed off `PATH`, add `environment` entries, set `initializationOptions` or `settings`.
+
+**Wrapper scripts must `exec` the server.** The client (and `wb::sdl3`'s `ChildProcess`) kills only its direct child, never that child's descendants. A shell script or launcher that forks the real server (`server "$@"`, or a pipeline such as `tee | server | tee`) instead of replacing itself with it (`exec server "$@"`) leaves the real server running, orphaned, whenever the client kills the wrapper (a restart, a failure, the client destroyed). A well-behaved server exits at the end of its input, which the client closes first; one that does not stays orphaned. Shebang scripts that `exec` and the usual launchers are fine.
+
+### Adding it to a CodeEditor
+
+`code.addService(client, priority)` as for any service (section 5): its answers merge with the host's by priority, so a host service for an engine API can sit beside the server. `handles(doc)` matches `config.languageIds` (empty: every document). `features()` is 0 until the server is Running, then what its capabilities offer (diagnostics always while Running); `completionTriggers` and `signatureTriggers` are the server's trigger characters (signature help's retrigger characters included). The editor reads features and triggers at each decision (section 5), so it uses the server as soon as it runs and stops when it stops.
+
+**Definitions in another file.** A definition in the editor's own uri is converted and jumped to by the editor. One in another uri reaches the host through `definitionRequested` with the server's line and column as they came: `Location::columns` is `ColumnUnits::Utf16` for a UTF-16 server (the default), `Utf8Bytes` for one that negotiated UTF-8. The host opens the file and converts the range on that document:
+
+```cpp
+code.onDefinitionRequested([&](const wb::code::Location& loc) {
+    const std::optional<std::string> path = wb::code::uriToPath(loc.uri);  // nullopt: not a file the host should open
+    if (!path) return;
+    wb::TextDocument& doc = openInEditor(*path);  // the host's: loads the file into a TextEdit
+    wb::TextRange r = loc.range;
+    if (loc.columns == wb::code::ColumnUnits::Utf16) {
+        r.start = doc.fromUtf16(r.start.line, r.start.column);
+        r.end = doc.fromUtf16(r.end.line, r.end.column);
+    }
+    showRange(doc, doc.clamp(r.start), doc.clamp(r.end));  // the host's
+});
+```
+
+`uriToPath` treats the server's uri as untrusted: only `file:` uris, nullopt for an invalid escape, an encoded NUL or `/`, an encoded `\` on Windows or in a drive or UNC path, a relative path or invalid UTF-8; `..` segments are kept, so a host that must stay inside a folder checks the path. `pathToUri` names documents and the root (`C:\x` and `//server/share` included). `\` separates only in drive and UNC paths and on Windows; in a POSIX path it is a file-name byte (encoded `%5C`), so such a path round-trips.
+
+### States and failures
+
+| State | Means |
+|---|---|
+| `Starting` | `initialize` was sent; no features yet |
+| `Running` | the server answered; features follow its capabilities |
+| `Stopping` | `shutdown()` was called |
+| `Stopped` | the server exited after `shutdown()` (final) |
+| `Failed` | see `failure()` (final) |
+
+`failure()` names the cause, then `"; stderr: "` and the last non-empty line of the server's stderr when it wrote one: `could not start '<program>': ...`, `server exited with code N` (an exit or crash while not stopping; the last response, publish and stderr written before the exit are still read), `initialize failed: <message>` (an error answer), `initialize timed out` (after `initializeTimeoutSeconds`, 20 s by default; the server is killed), `malformed message header` (a missing, non-numeric, negative, conflicting or overflowing `Content-Length`, or a header block over 8 KiB: the stream cannot be resynchronised), `message over N bytes` (a frame over `maxMessageBytes`), `server stopped reading its input` (our queued output passed twice `maxMessageBytes`), or the text of an exception on the I/O thread (a throwing wake hook, `bad_alloc`).
+
+On a failure the server is killed, and from then on **nothing from the server reaches the host**: no message, log, publish or answer, even one already queued. The requests still in flight are answered **empty**, so an editor round shared with other services ends and uses their answers, and every open document's diagnostics from this client are cleared. Stopping ends the same way: requests in flight are answered empty from the update after `shutdown()`, and at `Stopped` the diagnostics are cleared and nothing more arrives. There is no automatic restart.
+
+**Restarting** is the host's: remove the old client from the editor first, then drop it, then start and add a new one (the editor shell's "Restart Language Server" does this):
+
+```cpp
+code.removeService(*client);  // its pending replies go stale (and are cancelled), its diagnostics go
+client.reset();               // the destructor stops and reaps the server
+client = wb::code::LspClient::start(ctx, *app.processLauncher(), config);
+code.addService(client);
+```
+
+**Shutting down cleanly.** `shutdown()` sends `shutdown`, then `exit` on its answer or after a 2 s grace, closes the server's input, and kills it 1 s later if it is still running; the state becomes `Stopping` at once (emitted from the next update) and `Stopped` when the server has exited. While `initialize` is still pending it waits for that answer first. Run the loop until `Stopped` or `Failed` before the App goes (the editor shell does, for at most 10 s). Destroying a client without `shutdown()` is also safe; it just skips the polite part.
+
+### Lifetime
+
+- **Destroy the client before its `Context`, or let a `CodeEditor` own it.** A `CodeEditor` releases its services when its TextEdit is destroyed, which `~Context` does while it tears down its windows, before it drops its timers and posted jobs; so a client held only by the editor is safe. Destroying a client after its Context is undefined. With `wb::App`, a client declared after the App (a local of `main`) is destroyed first.
+- **The destructor never waits on the server for long.** It stops posting to the Context, sends `exit` if that fits in the pipe now, closes the server's input, kills the server and waits for the I/O thread to finish at most 5 s in all. If the teardown is still blocked (a child the system cannot reap at once), it detaches the I/O thread, which finishes the kill, the reap and the transport's destruction later. The detached thread touches only what it co-owns, never the Context.
+- **So a transport can outlive the client, its Context, the launcher and the App.** Every `LspTransport` and `ChildProcess` implementation must stay valid then: own or co-own what `terminate()`, `releaseThreadResources()` and its destructor use, or touch nothing those may have released. `wb::sdl3`'s children do: `wb::App` closes the pipes of every live child right before `SDL_Quit` (afterwards reads report `Closed` and writes `Error`, while kill, reap and destruction still work). A host that calls `SDL_Quit` itself must destroy its children first.
+
+### One document per uri
+
+Several CodeEditors on one `TextDocument` share its uri's `didOpen` and all show the server's diagnostics; `didClose` goes out when the last of them closes it. Two TextEdits with **different** documents under one uri are not both served: the first document opened under the uri is served, and the other editor's open **waits** (`handles()` is still true, since the editor asks only at open), with no sync, no diagnostics, and every request answered empty at once. When the served document's last editor closes it (and does not reopen it at once, as `setText` and `setDocument` on a single editor do), the uri moves to the waiting document: `didClose`, then `didOpen` with its text. So editors that all switch to a new document stay served. Use one `TextDocument` per file.
+
+### Threads
+
+- **One I/O thread per client** (`std::thread`; no thread pool). Only it calls the transport after `start`: it writes our queued messages, reads and frames the server's, parses the JSON, and answers the server's own requests (`workspace/configuration` from `settings`, `workspace/workspaceFolders` from the root, `client/registerCapability` and the like with `null`, anything else with "Method not found"). Every widget, document, `Reply`, signal and public member is the UI thread's; the threads meet only in a bounded outbox (serialised frames), a bounded inbox (parsed messages) and configuration copied before the thread starts.
+- **Results are posted.** The I/O thread posts one drain job (`Context::post`) when the inbox becomes non-empty; each job handles at most **64 messages** (`kDrainMessagesPerUpdate`) and posts itself again while more remain, so a flood spreads over updates and one update's work stays bounded. The answer's conversion (positions, completion items, markdown) runs on the UI thread, bounded as "Limits and constants" says.
+- **Wake hooks.** A post calls the Context's wake hook on the I/O thread. `wb::App` installs one. An **embedded host whose loop sleeps** (`SDL_WaitEvent`, a blocking OS wait) must install one too, `ctx.setWakeHook(platform.wakeHook())` or its own ([embedding guide](embedding-sdl3.md), section 4), or the server's answers wait for the next input event. The hook must be cheap and thread-safe; one that throws fails the client, not the process.
+- **Idle cost.** With no traffic the I/O thread sleeps on a condition variable between polls, backing off from 1 ms to 16 ms; any traffic or new request resets it.
+- **Hosts that run `wb::sdl3` children on their own threads** call `ChildProcess::releaseThreadResources()` on that thread before it ends (it finishes the child and frees SDL's per-thread state; the client's I/O thread does this itself). A `ChildProcess` or `LspTransport` that wraps another must forward the call.
+- **Processes and signals.** `wb::sdl3`'s first `start()` sets `SIGPIPE` to ignored for the whole process (when it was still the default; a handler the host installed is kept), so a write to a dead server returns an error instead of killing the app; children inherit it. The host must not ignore `SIGCHLD` or reap children it did not start (`waitpid(-1)`), or a server's exit is never seen: `shutdown()` then never reaches `Stopped`, and only the destructor's bounded wait ends the client. Only the direct child is killed (see the wrapper rule above).
+
+### Document sync and stale answers
+
+- **Sync.** Documents are synced as the server asks (`textDocumentSync`): incremental ranges (sync 2), the whole text (sync 1), or nothing (sync 0, which also sends no `didOpen`/`didClose`). The changes of one update go in one `didChange` with the changes in order, on a 0-delay Context timer or before any request for that document, so every request follows the changes it depends on and versions strictly increase per uri (also across a `didClose`/`didOpen` pair). `setText` and a missed change (a revision gap left by an earlier `changed` handler that threw) send the whole text; so does a queue of ranged changes costing more than the document (each change counts its inserted bytes plus 64; the threshold is the document's size, at least 4 KiB and at most a quarter of `maxMessageBytes`).
+- **Positions.** The client offers `utf-8` and `utf-16` and uses what the server picks (UTF-16 by default): columns go out through `TextDocument::utf16Column` or as byte columns and come back through `fromUtf16`, or as bytes snapped back to a code point; a position past a line's end or the last line is clamped into the document. Each line is read once per answer, however many positions it holds.
+- **Diagnostics** follow the document: each `didChange` records its version's revision, and a `publishDiagnostics` is published with the revision its `version` maps to, so the editor maps it forward through the edits since (squiggles stay right while the user types ahead of the server). A version older than the last 257 is dropped (`LspStats::stale`).
+- **Cancellation.** Every request registers `Reply::onStale` to send `$/cancelRequest`, so exactly the requests the editor makes stale are cancelled (superseded, a hover or session that ended, a caret moved before a definition, an edit before formatting, the service removed, the editor gone). An answer to a cancelled or timed-out request is dropped (`lateAnswers`); a request unanswered after `requestTimeoutSeconds` (30 s) is cancelled and answered empty.
+- **Answers** reach a `Reply` only while the client is Running and the reply is not stale. Completion items keep their `textEdit` ranges and `additionalTextEdits` only when the document is still at the request's revision; formatting edits for an older revision are dropped. An **error answer** delivers an empty result, so a round shared with other services ends, except to completion and signature help while this client's earlier answer for the document is showing (its list in the current session, its hint on that line): then nothing is delivered and the list or hint stays.
+- **Signature help** has no trigger in 2f-1's `Request`, so the client infers LSP's context: a server trigger character just before the position is `TriggerCharacter`; else a retrigger (`ContentChange`, `isRetrigger`) while its last answer for the document showed something on the request's line; else `Invoked`. The client cannot see the hint close, so after Escape a new request on the same line still counts as a retrigger (harmless to servers).
+- **Hover and documentation** are made plain from markdown (emphasis, inline code marks, headings and link targets dropped; fenced code kept, and a hover that is one fence shows as code in its language), in linear time.
+
+### Hostile servers
+
+A server that fails to start, crashes, exits, hangs, ignores `shutdown`, floods, stops reading its input, or writes malformed headers, malformed JSON, invalid UTF-8, unknown or duplicate ids or oversized messages never crashes the app, never blocks the UI thread and never makes one update do unbounded work:
+
+- a body that is not JSON (or not an object, or past the JSON limits below) is skipped and counted `malformed`; invalid UTF-8 in strings becomes U+FFFD;
+- a `publishDiagnostics` for a uri already queued replaces the queued one (`coalesced`); past 10 000 queued messages, or queued bodies of twice `maxMessageBytes` (so a UI thread busy elsewhere never lets the inbox hold thousands of large messages), logs, `showMessage`, `$/progress`, telemetry, unknown notifications and publishes for a uri no editor has open are dropped (`dropped`), while responses are never dropped (they are bounded by our own requests);
+- a publish of more than 10 000 diagnostics, a completion answer of more than `CodeEditor::kMaxCompletionItems` items, and a signature help answer of more than 100 signatures or 256 parameters in a signature, are cut on the I/O thread (`truncated`; the completion is marked incomplete), so the UI never builds a larger tree;
+- a signature's parameter offsets are converted in one sorted sweep over its label, and string parameter labels are searched each from the previous one's end (once one is missing, later ones get no range), so the conversion is linear in the label however the parameters are written;
+- at most 64 trigger characters are kept per list (completion; signature help's trigger and retrigger characters together);
+- answers to ids never issued are dropped (`unknownIds`), and a second answer to one id is dropped (`lateAnswers`);
+- a server that never answers `initialize` fails after its timeout; one that ignores `shutdown` is sent `exit` and then killed; one that stops reading fails the client once our queued output passes its bound, never blocking a write;
+- the stderr tail is a 64 KiB ring, however much the server writes.
+
+### Limits and constants
+
+| What | Value | Where |
+|---|---|---|
+| A message (frame) | 64 MiB (`LspServerConfig::maxMessageBytes`); larger fails the client | |
+| Our queued output | twice `maxMessageBytes`; past it, "server stopped reading its input" | |
+| A header block | 8 KiB | |
+| Read per turn | 64 KiB from stdout and from stderr | |
+| The stderr tail | 64 KiB (`errorOutput()`); `failure()` quotes the last line, at most 300 bytes | |
+| Messages handled per update | 64 | |
+| Queued messages before notifications are dropped | 10 000, or queued bodies of twice `maxMessageBytes` | |
+| Diagnostics per publish | 10 000 | |
+| Completion items per answer | `CodeEditor::kMaxCompletionItems` (2 000) | `code_editor.hpp` |
+| `additionalTextEdits` per completion item | 100 (the rest dropped, counted `truncated`) | |
+| Definition locations per answer | 1 000 | |
+| Signatures per signature help answer | 100 (the rest dropped, counted `truncated`) | |
+| Parameters per signature | 256 (the rest dropped, counted `truncated`) | |
+| Trigger characters per list | 64 (later ones ignored) | |
+| Diagnostics versions remembered | `DiagnosticSink::kMaxRevisionLag` + 1 (257) | `language_service.hpp` |
+| Ranged changes before the whole text is sent | the document's size, at least 4 KiB, at most `maxMessageBytes` / 4 | |
+| Timeouts | `initialize` 20 s and other requests 30 s (`LspServerConfig`); `shutdown` grace 2 s, `exit` grace 1 s | |
+| The destructor's wait for the I/O thread | 5 s in all, then the thread is detached | |
+| The I/O thread's idle poll | 1 ms, doubling to 16 ms | |
+| JSON nesting | `JsonLimits::maxDepth` 128 by default, never more than `kMaxJsonDepth` (512) | `json.hpp` |
+| JSON values per message | `JsonLimits::maxValues` 2 000 000 (about 40 bytes each) | `json.hpp` |
+
+**JSON** (`<widgetbox/code/json.hpp>`, built with or without the client, usable by hosts): `Json` (null, bool, int64, double, string, array, object in insertion order; reads never throw, a missing key reads as null or the fallback), `parseJson(text, error, limits)` (strict RFC 8259 in O(bytes), locale-independent numbers, the error's byte offset) and `dump()` (compact; `parse(dump(x))` gives `x` back exactly for finite doubles).
+
+### Other transports
+
+The client talks to an `LspTransport` (`<widgetbox/code/lsp_transport.hpp>`): `read` (the server's messages), `readError` (its diagnostic text; `Closed` when there is none), `write`, `closeInput`, `terminate` (force-stop and reap; idempotent), `exitCode` and `releaseThreadResources` (a no-op by default). `stdioTransport(launcher, spec)` is the one built in, a thin adapter over a `ChildProcess`. A **named pipe** or socket transport (Microsoft's Roslyn server talks over one) is another implementation passed to `start(ctx, std::move(transport), config)`:
+
+- every call, the destructor included, is made on the client's I/O thread only, one at a time, after `start`;
+- every call is non-blocking (return `NotReady` when nothing can move), except `terminate()`, which may wait for the reap;
+- a result may carry bytes together with `Closed` or `Error`: the client consumes the bytes first, and `Error` counts as closed;
+- `exitCode()` reports a value once the server is gone (after `terminate()` at the latest);
+- it must stay valid if it outlives the client, the Context and the App (see "Lifetime"), and a transport that wraps another must forward `releaseThreadResources()`.
+
+### Out of scope
+
+The named-pipe transport itself (the interface is ready), automatic restarts, multi-root workspaces, `didSave`/`willSave`, file watching (`workspace/didChangeWatchedFiles`), semantic tokens, code actions, rename, references, symbols, inlay hints, progress UI (`$/progress` is ignored), `completionItem/resolve`, range and on-type formatting, pull diagnostics (`textDocument/diagnostic`), and launching servers on phones.
+
+### Mobile
+
+On Android and iOS the client is not built: `WIDGETBOX_CODE_LSP` is forced OFF, `WB_CODE_HAS_LSP` is 0, and including `lsp_client.hpp` or `lsp_servers.hpp` is an `#error` naming the option (guard LSP code with `#if WB_CODE_HAS_LSP`). JSON and URIs are still built, and `wb::sdl3::ProcessLauncher::supported()` is false there. Phones have no language servers to launch (design §3); a host service (section 6) gives completion and diagnostics there.
+
+### Tests without a server
+
+The library's tests never need a language server: an in-process fake server over an in-memory transport, and `widgetbox_fake_lsp`, a test executable speaking LSP over stdio for the end-to-end runs through real child processes. The opt-in `WB_TEST_REAL_LSP=1 build-clang/tests/widgetbox_code_sdl3_tests -sf="*test_real_servers.cpp"` tries each preset that is installed (clangd answered completion on the development machine; the others report "could not start").

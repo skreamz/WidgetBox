@@ -366,15 +366,23 @@ bool CodeEditor::Impl::askCompletion(TriggerKind kind, const std::string& charac
             if (!*a || !te || info != req.doc || comp.serial != serial) break;
             if (!offers || e->removed || !e->open) continue;
             Service* raw = e.get();
-            const std::uint64_t revision = req.revision;
+            // The request's revision, read by the answer (a rebuilt request moves it).
+            const auto revision = std::make_shared<std::uint64_t>(req.revision);
             Reply<CompletionResult> reply = makeReply<CompletionResult>(
                 e->completion, [this, raw, serial, revision](CompletionResult&& r) {
-                    onCompletionAnswer(*raw, serial, revision, std::move(r));
+                    onCompletionAnswer(*raw, serial, *revision, std::move(r));
                 });
             asked = true;
             // The superseded reply's on-stale callback, before the new request.
             if (!flushStale(error)) break;
             if (!te || info != req.doc || comp.serial != serial || e->removed || !e->open) break;
+            if (te->document().revision() != req.revision) {
+                // An on-stale callback (or an earlier service's request) edited the document and
+                // the session goes on: the request is made again at the primary caret, so no
+                // service gets a request older than the document.
+                static_cast<Request&>(req) = request(te->caret());
+                *revision = req.revision;
+            }
             try {
                 svc->complete(req, std::move(reply));
             } catch (...) {

@@ -65,6 +65,11 @@ if("text" IN_LIST _wb_needed AND "text" IN_LIST _wb_installed)
   endif()
 endif()
 
+# widgetbox::code with its LSP client links Threads::Threads (one I/O thread per server).
+if("code" IN_LIST _wb_needed AND "code" IN_LIST _wb_installed AND "@WB_CODE_LINKS_THREADS@" STREQUAL "ON")
+  find_dependency(Threads)
+endif()
+
 # A fetched SDL3 is installed in this prefix and exported by SDL itself, and WidgetBoxTargets.cmake
 # requires the targets of that other export set, so it is searched for whenever sdl3 is installed.
 if("sdl3" IN_LIST _wb_installed AND ("sdl3" IN_LIST _wb_needed OR "@WB_SDL3_FETCHED@" STREQUAL "ON"))

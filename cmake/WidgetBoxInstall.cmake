@@ -131,6 +131,8 @@ endif()
 # only when text is installed whenever text is built. WB_CODE_LINKS_TEXT tells the config to find
 # text's dependencies for a code consumer.
 set(WB_CODE_LINKS_TEXT OFF)
+# WB_CODE_LINKS_THREADS: code built with its LSP client links Threads::Threads.
+set(WB_CODE_LINKS_THREADS OFF)
 if(TARGET widgetbox_code)
   if(TARGET widgetbox_text AND NOT "text" IN_LIST WB_INSTALLED_COMPONENTS)
     message(STATUS "WidgetBox: not installing code: it links widgetbox::text, which is not installed")
@@ -139,6 +141,9 @@ if(TARGET widgetbox_code)
     list(APPEND _wb_install_targets widgetbox_code)
     if(TARGET widgetbox_text)
       set(WB_CODE_LINKS_TEXT ON)
+    endif()
+    if(WIDGETBOX_CODE_LSP)
+      set(WB_CODE_LINKS_THREADS ON)
     endif()
   endif()
 endif()
