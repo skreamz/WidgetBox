@@ -76,6 +76,12 @@ struct AnimationTrack {
 //   lerp(v_i, v_i+1, keys[i].easing(local)), after the last the last value. Every track applies
 //   its first value from the instance's start (during the delay too). A track with no keys is
 //   dropped at start. A result that is not finite leaves the property unchanged.
+// - Tracks on the same property of the same target form a sequence, ordered by `start` (ties
+//   by track order): only the latest track that has started writes; before any has started,
+//   only the first one (its first value). So `fade 0 -> 1, then 1 -> 0` plays both steps, also
+//   backwards in a yoyo iteration.
+// - Do not modify an Animation while an instance runs on it (the instances read it every
+//   update): change a copy and start that. Theme reloads and editors replace the shared_ptr.
 // - The Animator cleans timings as normalize() does without changing the data: a start,
 //   duration, delay or stagger that is NaN, infinite or negative counts as 0. An iteration of 0
 //   seconds ends at once (also with repeat -1).
@@ -166,7 +172,8 @@ private:
 //
 // Lifetime: an instance whose target is destroyed drops that target's tracks and never calls
 // its onFinish (it runs on for its other targets); handles outlive their instances and the
-// Context.
+// Context. An onFinish that will not run is destroyed at the end of the next update (or of the
+// start() that displaced its instance), never inside ~Widget.
 //
 // Redraw on demand: while a tick ran or an unpaused instance past its delay advanced, the update
 // requests a redraw; delayed and paused instances do not, and Context::timeUntilNextTimer()
@@ -187,16 +194,21 @@ public:
 
     // Starts `animation` on `target`, applying every track's first value at once. A target in no
     // window of this Context (or being destroyed), or a null animation, gives an inert handle.
+    // An animation with nothing to animate (no track with keys on a property this stage
+    // animates, or a stagger on a widget with no visible children) ends at once, Completed:
+    // the handle is not running and its onFinish runs in the next update.
     // (Two overloads rather than `StartOptions options = {}`: GCC rejects a default argument of
     // a nested class with member initialisers inside its enclosing class.)
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation, StartOptions options);
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation);
-    // Stops (AnimationEnd::Stopped) every running instance that has `target` among its targets.
+    // Stops (AnimationEnd::Stopped) every running instance that has `target` among its targets
+    // or was started on it (a stagger started on a parent).
     void stopAll(Widget& target);
     // How many instances run (not ended; paused and delayed ones included).
     std::size_t running() const;
     // Scales the time every update gives instances and ticks. Default 1; 0 freezes them (no
-    // redraws). A NaN, negative or infinite value is ignored.
+    // redraws). A NaN, negative or infinite value is ignored. One update gives at most 1e9
+    // seconds, so a huge dt times a huge scale stays finite.
     void setTimeScale(float s);
     float timeScale() const;
 

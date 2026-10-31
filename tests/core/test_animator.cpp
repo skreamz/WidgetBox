@@ -673,3 +673,162 @@ TEST_CASE("destroying a window drops its animations and ticks") {
     CHECK(ctx.animator().running() == 0);
     CHECK_FALSE(ctx.timeUntilNextTimer());
 }
+
+// ---- Review round 1 ----
+
+namespace {
+// Opacity 0 -> 1 over [0, 0.5), then 1 -> 0 over [0.5, 1): a two-step sequence on one property.
+std::shared_ptr<wb::Animation> upDown() {
+    auto a = std::make_shared<wb::Animation>();
+    a->tracks = {track(AnimProperty::Opacity, 0, 1, 0.5f), track(AnimProperty::Opacity, 1, 0, 0.5f)};
+    a->tracks[1].start = 0.5f;
+    return a;
+}
+}  // namespace
+
+TEST_CASE("a sequence on one property plays each step in turn") {
+    Fixture f;
+    f.anim.start(f.panel, upDown());
+    CHECK(f.panel.opacity() == 0);
+    f.ctx.update(0.25);
+    CHECK(f.panel.opacity() == Approx(0.5));
+    f.ctx.update(0.25);
+    CHECK(f.panel.opacity() == Approx(1));
+    f.ctx.update(0.25);
+    CHECK(f.panel.opacity() == Approx(0.5));
+    f.ctx.update(0.5);
+    CHECK(f.panel.opacity() == 0);
+}
+
+TEST_CASE("a sequence on one property plays backwards in a yoyo iteration") {
+    Fixture f;
+    auto a = upDown();
+    a->repeat = 1;
+    a->yoyo = true;
+    auto h = f.anim.start(f.panel, a);
+    f.ctx.update(1.25);  // backwards, tau 0.75: the second step
+    CHECK(f.panel.opacity() == Approx(0.5));
+    f.ctx.update(0.25);  // tau 0.5
+    CHECK(f.panel.opacity() == Approx(1));
+    f.ctx.update(0.25);  // tau 0.25: the first step
+    CHECK(f.panel.opacity() == Approx(0.5));
+    f.ctx.update(0.5);
+    CHECK(f.panel.opacity() == 0);
+    CHECK_FALSE(h.running());
+}
+
+TEST_CASE("before a sequence starts only its first step shows") {
+    Fixture f;
+    auto a = upDown();
+    a->tracks[0].keys[0].value = 0.2f;
+    a->delay = 0.5f;
+    f.anim.start(f.panel, a);
+    CHECK(f.panel.opacity() == Approx(0.2));
+    f.ctx.update(0.25);
+    CHECK(f.panel.opacity() == Approx(0.2));
+    f.ctx.update(0.5);  // 0.25 into the first step: 0.2 + 0.8 * 0.5
+    CHECK(f.panel.opacity() == Approx(0.6));
+}
+
+TEST_CASE("a huge dt times a huge time scale stays finite") {
+    Fixture f;
+    auto a = fade();
+    a->repeat = -1;
+    auto h = f.anim.start(f.panel, a);
+    f.anim.setTimeScale(3e38f);
+    f.ctx.update(1e300);
+    f.ctx.update(1e300);
+    CHECK(h.running());
+    CHECK(std::isfinite(h.elapsed()));
+    CHECK(std::isfinite(f.panel.opacity()));
+}
+
+TEST_CASE("stopAll on a parent stops a stagger started on it") {
+    Fixture f;
+    auto& c0 = f.panel.add<wb::Panel>();
+    f.panel.add<wb::Panel>();
+    auto a = fade();
+    a->stagger = 0.1f;
+    auto h = f.anim.start(f.panel, a);
+    f.ctx.update(0.25);
+    f.anim.stopAll(f.panel);
+    CHECK_FALSE(h.running());
+    CHECK(c0.opacity() == Approx(0.25));
+}
+
+TEST_CASE("an animation with nothing to animate ends at once") {
+    Fixture f;
+    auto a = fade();
+    a->stagger = 0.1f;  // the panel has no children
+    a->repeat = -1;
+    std::optional<AnimationEnd> how;
+    auto h = f.anim.start(f.panel, a, {.onFinish = [&](AnimationEnd e) { how = e; }});
+    CHECK_FALSE(h.running());
+    CHECK_FALSE(how);
+    wb::test::clearRedraw(f.ctx);
+    f.ctx.update(0.1);
+    CHECK(how == AnimationEnd::Completed);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    auto empty = std::make_shared<wb::Animation>();
+    CHECK_FALSE(f.anim.start(f.panel, empty).running());
+}
+
+namespace {
+// Runs `fn` from its destructor (a capture of an onFinish).
+struct OnDestroy {
+    std::function<void()> fn;
+    explicit OnDestroy(std::function<void()> f) : fn(std::move(f)) {}
+    OnDestroy(const OnDestroy&) = delete;
+    ~OnDestroy() {
+        if (fn) fn();
+    }
+};
+}  // namespace
+
+TEST_CASE("an orphan's onFinish is destroyed in the next update, not inside ~Widget") {
+    Fixture f;
+    bool gone = false;
+    auto spy = std::make_shared<OnDestroy>([&] { gone = true; });
+    auto h = f.anim.start(f.panel, fade(), {.onFinish = [spy](AnimationEnd) {}});
+    spy.reset();
+    f.panel.remove();
+    CHECK_FALSE(h.running());
+    CHECK_FALSE(gone);
+    f.ctx.update(0);
+    CHECK(gone);
+}
+
+TEST_CASE("a displaced instance's onFinish is not destroyed in the middle of start") {
+    Fixture f;
+    auto& p2 = f.win.root().add<wb::Panel>();
+    auto spy = std::make_shared<OnDestroy>([&] { f.anim.stopAll(f.panel); });
+    auto a = std::make_shared<wb::Animation>();
+    a->tracks = {track(AnimProperty::Opacity, 0, 1), track(AnimProperty::TranslateX, 0, 1, 1, 1)};
+    f.anim.start(f.panel, a, {.extraTargets = {&p2}, .onFinish = [spy](AnimationEnd) {}});
+    spy.reset();
+    p2.remove();  // orphans a; it still runs on the panel
+    f.ctx.update(0.25);
+    auto b = f.anim.start(f.panel, fade(1, 0));  // takes the opacity: a ends, orphaned, and is freed
+    CHECK(f.panel.opacity() == 1);
+    // The spy's destructor ran stopAll(panel) only after b was fully started (or later).
+    f.ctx.update(0.25);
+    CHECK_FALSE(b.running());
+}
+
+TEST_CASE("cubic-bezier converges near a flat start") {
+    const wb::Easing e = wb::Easing::cubicBezier(0, 0, 0, 1);
+    for (float t : {0.001f, 0.01f, 0.2f}) {
+        // Reference: bisection on x(s) = t to double precision.
+        auto coord = [](double p1, double p2, double s) {
+            const double u = 1 - s;
+            return 3 * u * u * s * p1 + 3 * u * s * s * p2 + s * s * s;
+        };
+        double lo = 0, hi = 1;
+        for (int i = 0; i < 100; ++i) {
+            const double mid = (lo + hi) / 2;
+            (coord(0, 0, mid) < t ? lo : hi) = mid;
+        }
+        CAPTURE(t);
+        CHECK(e(t) == Approx(coord(0, 1, (lo + hi) / 2)).epsilon(1e-5));
+    }
+}

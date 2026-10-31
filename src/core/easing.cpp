@@ -47,6 +47,8 @@ double solveBezier(double x1, double y1, double x2, double y2, double t) {
         }
         s = std::clamp(s - (bezier(x1, x2, s) - t) / slope, 0.0, 1.0);
     }
+    // Newton can stall near a flat start (x1 = 0): bisect when it has not converged.
+    if (newton && std::abs(bezier(x1, x2, s) - t) > 1e-6) newton = false;
     if (!newton) {
         double lo = 0, hi = 1;
         s = t;

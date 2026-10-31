@@ -3,6 +3,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 #include "animation_detail.hpp"
@@ -88,11 +89,13 @@ float sample(const AnimationTrack& tr, float u, const Run& r, const Widget& w) {
     return keyValue(ks.back(), r, w);
 }
 
-// The track's u for a run at the instance's time T. atEnd: the end of the last iteration (for
-// repeat -1, of the current one).
-float trackU(const Instance& in, const AnimationTrack& tr, const Run& r, double time, bool atEnd) {
+// The run's track time (seconds since its track's start, within the current iteration) at the
+// instance's time T; negative before the track starts, -infinity before the run itself starts
+// (the delay and its stagger offset). atEnd: the end of the last iteration (for repeat -1, of
+// the current one).
+double trackTime(const Instance& in, const AnimationTrack& tr, const Run& r, double time, bool atEnd) {
     const double t = time - in.delay - r.offset;
-    if (t < 0 && !atEnd) return 0;  // the backwards fill: the first value from the start
+    if (t < 0 && !atEnd) return -std::numeric_limits<double>::infinity();
     const double iter = in.iteration;
     double tau = 0;
     if (iter > 0) {
@@ -109,7 +112,11 @@ float trackU(const Instance& in, const AnimationTrack& tr, const Run& r, double 
         const bool backwards = in.animation->yoyo && std::fmod(k, 2.0) == 1.0;
         tau = backwards ? iter - local : local;
     }
-    const double tt = tau - cleanTime(static_cast<double>(tr.start));
+    return tau - cleanTime(static_cast<double>(tr.start));
+}
+
+// u for a track time: 0 before the track starts (the backwards fill), 1 for a duration of 0.
+float trackU(const AnimationTrack& tr, double tt) {
     const double dur = cleanTime(static_cast<double>(tr.duration));
     if (tt < 0) return 0;
     if (dur <= 0) return 1;
@@ -184,12 +191,14 @@ void AnimatorCore::freeSlot(std::uint32_t slot) {
     releaseOwners(slot);
     for (Widget* w : in.targets)
         if (w && w->visual_ && w->visual_->animTargets > 0) --w->visual_->animTargets;
+    if (Widget* o = in.origin; o && o->visual_ && o->visual_->animTargets > 0) --o->visual_->animTargets;
     in.targets.clear();  // the vectors keep their capacity for the next start
     in.runs.clear();
-    // Destroyed last, once the slot is consistent: their destructors may call back in.
-    auto fn = std::move(in.onFinish);
+    // The callable's captures are user code: destroyed later, by bury().
+    if (in.onFinish) graveyard.push_back(std::move(in.onFinish));  // reserved
     in.onFinish = nullptr;
-    auto anim = std::move(in.animation);
+    in.origin = nullptr;
+    auto anim = std::move(in.animation);  // data only: no user code
     in.state = State::Free;
     if (++in.generation == 0) in.generation = 1;
     in.paused = in.fresh = in.orphaned = false;
@@ -225,7 +234,15 @@ bool AnimatorCore::evaluate(std::uint32_t slot, bool atEnd) {
         Widget* w = in.targets[r.target];
         if (!w) continue;
         const AnimationTrack& tr = a.tracks[r.track];
-        const float v = sample(tr, trackU(in, tr, r, in.elapsed, atEnd), r, *w);
+        const double tt = trackTime(in, tr, r, in.elapsed, atEnd);
+        // A sequence on one property: a later step writes once it has started, an earlier one
+        // until then (and the first one before any has started).
+        if (r.hasEarlier && tt < 0) continue;
+        if (r.next != kNoRun) {
+            const Run& nx = in.runs[r.next];
+            if (nx.live && trackTime(in, a.tracks[nx.track], nx, in.elapsed, atEnd) >= 0) continue;
+        }
+        const float v = sample(tr, trackU(tr, tt), r, *w);
         ++stats.trackEvaluations;
         if (writable(w)) write(*w, r.property, v);
         // A setter may have ended or recycled this instance (later stages' host properties).
@@ -248,9 +265,10 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
     } else {
         slot = static_cast<std::uint32_t>(slots.size());
         slots.push_back(std::make_unique<Instance>());
-        // Every slot may be free, or due, at once: neither push_back allocates later.
+        // Every slot may be free, due or buried at once: no push_back allocates later.
         freeSlots.reserve(slots.size());
         due.reserve(slots.size());
+        graveyard.reserve(slots.size());
     }
     Instance& in = *slots[slot];
     in.state = State::Running;
@@ -272,6 +290,8 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         for (const auto& c : target.children_)
             if (c->visible() && !c->dying_) in.targets.push_back(c.get());
         children = in.targets.size();
+        in.origin = &target;  // stopAll(target) finds it; counted like a target
+        ++target.visual().animTargets;
     } else {
         in.targets.push_back(&target);
     }
@@ -315,15 +335,25 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         }
     }
     ++stats.instancesStarted;
-    const AnimationHandle handle{weak_from_this(), slot, in.generation};
-    // Every track's first value applies now, so the first frame already shows it.
-    evaluate(slot, false);
+    const std::uint32_t generation = in.generation;
+    const AnimationHandle handle{weak_from_this(), slot, generation};
+    if (in.runs.empty()) {
+        // Nothing to animate (no keys, no visible children, or only properties this stage does
+        // not animate): it ends at once, Completed, and requests no redraws.
+        end(slot, AnimationEnd::Completed, false);
+    } else {
+        linkSequences(in);
+        // Every track's first value applies now, so the first frame already shows it.
+        evaluate(slot, false);
+    }
+    bury();  // displaced instances' callables, now that this one is complete
     return handle;
 }
 
 void AnimatorCore::step(double dt) {
     ++stats.updates;
-    const double scaled = cleanTime(dt) * static_cast<double>(timeScale);
+    const double scaled =
+        std::min(cleanTime(dt) * static_cast<double>(timeScale), AnimatorCore::kMaxStepSeconds);
     Context::DispatchGuard guard(ctx);
     bool animating = false;
     for (auto& in : slots) in->fresh = false;  // what the previous step started joins now
@@ -345,7 +375,6 @@ void AnimatorCore::step(double dt) {
                 w->visual_->ticking = false;
             }
         }
-        std::erase(ticks, nullptr);
         // Instances. Slots added meanwhile are fresh.
         const std::size_t nSlots = slots.size();
         for (std::size_t i = 0; i < nSlots; ++i) {
@@ -361,6 +390,7 @@ void AnimatorCore::step(double dt) {
                 end(slot, AnimationEnd::Completed, in.animation->fill == AnimFill::Revert);
         }
     }
+    std::erase(ticks, nullptr);
     if (animating) ctx.requestRedraw();
     // Callbacks of the instances that ended, in end order. Those queued meanwhile wait for the
     // next update; after a throw the rest stay queued.
@@ -385,19 +415,50 @@ void AnimatorCore::step(double dt) {
         throw;
     }
     due.erase(due.begin(), due.begin() + static_cast<std::ptrdiff_t>(nDue));
+    bury();
+}
+
+void AnimatorCore::bury() {
+    while (!graveyard.empty()) {
+        auto fn = std::move(graveyard.back());
+        graveyard.pop_back();
+    }  // fn is destroyed here, after leaving the vector
+}
+
+void AnimatorCore::linkSequences(Instance& in) {
+    const auto n = static_cast<std::uint32_t>(in.runs.size());
+    order.clear();
+    for (std::uint32_t i = 0; i < n; ++i) order.push_back(i);  // capacity kept between starts
+    const Animation& a = *in.animation;
+    auto key = [&](std::uint32_t i) {
+        const Run& r = in.runs[i];
+        return std::tuple(r.target, r.property, cleanTime(a.tracks[r.track].start), r.track, i);
+    };
+    std::sort(order.begin(), order.end(), [&](std::uint32_t x, std::uint32_t y) { return key(x) < key(y); });
+    for (std::uint32_t k = 0; k + 1 < n; ++k) {
+        Run& r = in.runs[order[k]];
+        Run& s = in.runs[order[k + 1]];
+        if (r.target != s.target || r.property != s.property) continue;
+        r.next = order[k + 1];
+        s.hasEarlier = true;
+    }
 }
 
 void AnimatorCore::widgetGone(Widget& w) {
     WidgetVisual* v = w.visual_.get();
     if (!v) return;
     if (v->ticking) {
-        std::replace(ticks.begin(), ticks.end(), &w, static_cast<Widget*>(nullptr));
+        // While ticks run, nulled (the step compacts); otherwise erased, so the list never grows
+        // (also while the time scale is 0).
+        if (stepping) std::replace(ticks.begin(), ticks.end(), &w, static_cast<Widget*>(nullptr));
+        else std::erase(ticks, &w);
         v->ticking = false;
     }
     if (v->animTargets == 0) return;
     for (std::size_t s = 0; s < slots.size(); ++s) {
         Instance& in = *slots[s];
         if (in.state == State::Free) continue;
+        if (in.origin == &w) in.origin = nullptr;  // not orphaned: its targets may live on
         bool hit = false;
         for (std::size_t t = 0; t < in.targets.size(); ++t) {
             if (in.targets[t] != &w) continue;
@@ -439,7 +500,8 @@ void AnimatorCore::stopAll(Widget& target) {
     for (std::size_t s = 0; s < slots.size(); ++s) {
         Instance& in = *slots[s];
         if (in.state != State::Running) continue;
-        if (std::find(in.targets.begin(), in.targets.end(), &target) == in.targets.end()) continue;
+        if (in.origin != &target && std::find(in.targets.begin(), in.targets.end(), &target) == in.targets.end())
+            continue;
         end(static_cast<std::uint32_t>(s), AnimationEnd::Stopped, in.animation->fill == AnimFill::Revert);
     }
 }

@@ -27,7 +27,7 @@ struct Easing {
 
     // t is clamped to [0, 1] (NaN counts as 0); 0 maps to exactly 0 and 1 to exactly 1.
     // CubicBezier solves x(s) = t with 8 Newton steps, falling back to 20 bisection steps when
-    // the slope is below 1e-6.
+    // the slope is below 1e-6 or Newton has not converged (|x(s) - t| > 1e-6).
     float operator()(float t) const;
 
     friend bool operator==(const Easing&, const Easing&) = default;

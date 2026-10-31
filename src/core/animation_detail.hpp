@@ -75,7 +75,15 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         bool live = true;           // false once taken by a newer instance or its target died
         float offset = 0;           // stagger: seconds after the instance's delay
         float before = 0;           // the property's value at the start (fromCurrent, Revert)
+        // Runs on the same (target, property) form a sequence ordered by track start (ties by
+        // track order): only the latest started one writes; before any has started, the first.
+        bool hasEarlier = false;    // a run of the sequence starts before this one
+        std::uint32_t next = kNoRun;  // the run of the sequence that starts after this one
     };
+    static constexpr std::uint32_t kNoRun = 0xFFFFFFFFu;
+    // The largest time step an update gives instances and ticks (a huge dt * timeScale would
+    // otherwise overflow to infinity).
+    static constexpr double kMaxStepSeconds = 1e9;
     enum class State : std::uint8_t { Free, Running, Ended };
     struct Instance {
         std::uint32_t generation = 1;  // bumped when the slot is freed
@@ -89,6 +97,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         double delay = 0, iteration = 0, maxOffset = 0;
         int repeat = 0;          // -1 forever
         std::shared_ptr<const Animation> animation;
+        // The widget start() was called on (a stagger's parent; null once destroyed): stopAll.
+        Widget* origin = nullptr;
         std::vector<Widget*> targets;  // null once destroyed (or never valid)
         std::vector<Run> runs;
         std::function<void(AnimationEnd)> onFinish;
@@ -100,7 +110,13 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     std::vector<std::uint32_t> freeSlots;
     // Ended instances awaiting their onFinish, in end order: (slot, generation).
     std::vector<AnimOwner> due;
-    std::vector<Widget*> ticks;  // null entries are compacted after the tick phase
+    std::vector<Widget*> ticks;  // null entries (set while ticking) are compacted every step
+    // onFinish callables of freed instances, destroyed at the end of the next step or start
+    // (never inside ~Widget or in the middle of a start: their captures' destructors are user
+    // code). Reserved to the pool size; only non-empty callables go here.
+    std::vector<std::function<void(AnimationEnd)>> graveyard;
+    // start(): run indices sorted into sequences (kept for its capacity).
+    std::vector<std::uint32_t> order;
     float timeScale = 1;
     bool stepping = false;       // ticks and the advance loop run (starts are fresh)
     Animator::Stats stats{};
@@ -137,6 +153,10 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // and its callback is queued (or the slot freed).
     void end(std::uint32_t slot, AnimationEnd how, bool revert);
     void freeSlot(std::uint32_t slot);
+    // Destroys the graveyard's callables one at a time (re-entrant pushes are fine).
+    void bury();
+    // Sets hasEarlier/next of the slot's runs (start()).
+    void linkSequences(Instance& in);
     void releaseOwners(std::uint32_t slot);
     // Total seconds of the instance (delay, the largest stagger offset and every iteration);
     // infinite for repeat -1 with a positive iteration.
