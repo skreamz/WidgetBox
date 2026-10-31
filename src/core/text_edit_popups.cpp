@@ -35,7 +35,7 @@ Popup* TextEdit::openPopupAt(Popup& popup, TextPosition at, Placement placement)
     const std::optional<Rect> r = d.rectAt(at, trailing);
     if (!r) return nullptr;
     const std::weak_ptr<int> token = d.alive;
-    popup.openNear(*this, *r, placement);
+    popup.openNear(*this, mapRectToWindow(*r), placement);  // the drawn rect
     if (token.expired() || !popup.isOpen()) return nullptr;  // refused (a teardown)
     Impl::TrackedPopup* t = d.findTracked(&popup);
     if (!t) {
@@ -111,7 +111,7 @@ void TextEdit::Impl::placePopups(const std::weak_ptr<int>& token) {
         }
         if (t->placed != r) {
             t->placed = r;
-            p->moveNear(*r);  // no raise: a menu opened later stays on top
+            p->moveNear(self.mapRectToWindow(*r));  // no raise: a menu opened later stays on top
         }
     }
 }

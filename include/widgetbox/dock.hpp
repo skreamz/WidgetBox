@@ -269,7 +269,9 @@ public:
     Window* osWindow() const;
     // Its stacks, in tree order (depth first).
     std::vector<DockStack*> stacks() const;
-    // The visible stack whose bounds hold the window point, if any.
+    // The visible stack whose bounds hold the point, if any. The point, here and in dropSpotAt,
+    // is in this area's own frame: window layout units unless the area or an ancestor has a
+    // render transform (map a window point with mapFromWindow).
     DockStack* stackAt(Vec2 windowPoint) const;
     // The stack showing layout node `id`, if any.
     DockStack* stackOf(DockNodeId id) const;

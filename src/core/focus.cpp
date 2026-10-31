@@ -137,7 +137,11 @@ void Window::sendTextInputArea() {
     const std::optional<TextInputArea> a = focused_->textInputArea();
     if (!a) return;
     const float s = ctx_->userScale();
-    const TextInputArea scaled{{a->rect.x * s, a->rect.y * s, a->rect.w * s, a->rect.h * s}, a->cursorX * s};
+    // The area is in the focused widget's frame: the platform gets its drawn box, with the caret
+    // mapped along (its x relative to the box).
+    const Rect box = focused_->mapRectToWindow(a->rect);
+    const float caretX = focused_->mapToWindow({a->rect.x + a->cursorX, a->rect.y}).x - box.x;
+    const TextInputArea scaled{{box.x * s, box.y * s, box.w * s, box.h * s}, caretX * s};
     if (sentArea_) {
         constexpr float kSlop = 0.5f;  // platform logical units
         const TextInputArea& o = *sentArea_;

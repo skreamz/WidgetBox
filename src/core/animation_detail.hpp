@@ -1,11 +1,18 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
+#include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/transform.hpp"
+
+namespace wb {
+class Widget;
+}  // namespace wb
 
 namespace wb::detail {
 
@@ -33,5 +40,18 @@ struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
 };
+
+// Input follows what is drawn (widget_visual.cpp).
+// m's inverse, counted by transformInversions(); nullopt when m is singular.
+std::optional<Affine2> invertCounted(const Affine2& m);
+// How many inversions invertCounted has run, process-wide (tests read differences).
+std::uint64_t transformInversions();
+// Whether w or an ancestor has a render transform other than the identity. O(depth).
+bool chainTransformed(const Widget& w);
+// w.handleEvent(e) with e in w's own frame: a pointer or scroll event is copied with its window
+// position mapped by w.mapFromWindow when w's chain is transformed (and not delivered, false,
+// through a singular chain); every other event, and every event for an untransformed chain, is
+// passed as it is.
+bool handleInFrame(Widget& w, const Event& e);
 
 }  // namespace wb::detail

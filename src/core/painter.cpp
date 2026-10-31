@@ -100,6 +100,7 @@ Painter::Painter(DrawList& list, float scale, Rect viewport, detail::PainterScra
 void Painter::start(Rect viewport) {
     scratch_->clips.clear();
     scratch_->transforms.clear();
+    singularAt_ = static_cast<std::size_t>(-1);
     scratch_->opacities.clear();
     scratch_->clips.push_back(scaled(viewport, base_));
 }
@@ -114,6 +115,7 @@ float Painter::rasterStep(float s) {
 }
 
 void Painter::pushTransform(const Affine2& m) {
+    if (singularAt_ == static_cast<std::size_t>(-1) && !m.inverted()) singularAt_ = scratch_->transforms.size();
     scratch_->transforms.push_back(transform_ * m);
     updateTransform();
 }
@@ -121,19 +123,22 @@ void Painter::pushTransform(const Affine2& m) {
 void Painter::popTransform() {
     if (scratch_->transforms.empty()) return;
     scratch_->transforms.pop_back();
+    if (scratch_->transforms.size() <= singularAt_) singularAt_ = static_cast<std::size_t>(-1);
     updateTransform();
 }
 
 void Painter::updateTransform() {
     transform_ = scratch_->transforms.empty() ? Affine2{} : scratch_->transforms.back();
-    // A singular transform, or one whose scale or residual is not finite in float, draws
-    // nothing; the raster scale is left as it was.
-    degenerate_ = !transform_.inverted().has_value();
+    // A singular pushed transform (judged per level, as hit-testing does), or a product whose
+    // scale or residual is not finite in float, draws nothing; the raster scale is left as it was.
+    degenerate_ = singularAt_ != static_cast<std::size_t>(-1);
     if (degenerate_) return;
     const float step = rasterStep(transform_.maxScale());
     const Affine2& m = transform_;
     const Affine2 residual{m.a / step, m.b / step, m.c / step, m.d / step, base_ * m.tx, base_ * m.ty};
-    degenerate_ = !(step > 0.f) || !std::isfinite(base_ * step) || !residual.inverted().has_value();
+    const bool finite = std::isfinite(residual.a) && std::isfinite(residual.b) && std::isfinite(residual.c) &&
+                        std::isfinite(residual.d) && std::isfinite(residual.tx) && std::isfinite(residual.ty);
+    degenerate_ = !(step > 0.f) || !std::isfinite(base_ * step) || !finite;
     if (degenerate_) return;
     scale_ = base_ * step;
     residual_ = residual;

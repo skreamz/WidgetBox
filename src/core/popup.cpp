@@ -287,7 +287,9 @@ void Popup::place(Rect area) {
         placeAtPoint(area);
         return;
     }
-    const Rect a = nearRect_ ? *nearRect_ : anchor_->bounds();
+    // The anchor's drawn box (its bounds through its render transforms): popups are not its
+    // children, so they are not transformed with it.
+    const Rect a = nearRect_ ? *nearRect_ : anchor_->mapRectToWindow(anchor_->bounds());
     std::optional<float> fixedWidth;
     if (matchAnchorWidth_) fixedWidth = a.w;
     Size size = detail::preferredSize(*this, {area.w, area.h}, fixedWidth);
@@ -362,7 +364,7 @@ void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
     tooltipSpot_.reset();
     tooltipSpotStale_ = false;
     if (!hovered || k.type == PointerType::Touch || tearingDown_) return;
-    const Vec2 p = hoverPos_ && hoverPos_->key == k ? hoverPos_->pos : hovered->bounds().center();
+    const Vec2 p = hoverPos_ && hoverPos_->key == k ? hoverPos_->pos : hovered->mapToWindow(hovered->bounds().center());
     std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
     if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
     tooltipSpot_ = std::move(*spot);
@@ -397,14 +399,18 @@ std::optional<std::optional<TooltipSpot>> Window::askTooltipSpot(Widget& hovered
 
 std::optional<TooltipSpot> Window::tooltipSpotFor(const Widget& hovered, Vec2 p) {
     for (const Widget* w = &hovered; w; w = w->parent_) {
+        // Asked in w's own frame; the answer's anchor comes back to the window as its drawn box.
+        const std::optional<Vec2> local = w->mapFromWindow(p);
+        if (!local) continue;
         std::optional<TooltipSpot> spot;
         try {
-            spot = w->tooltipAt(p);
+            spot = w->tooltipAt(*local);
         } catch (...) {
             continue;  // documented as never throwing: a throw counts as no answer
         }
         if (!spot) continue;
         if (spot->text.empty()) return TooltipSpot{};  // "no tooltip here": one value, any anchor
+        spot->anchor = w->mapRectToWindow(spot->anchor);
         return spot;
     }
     return std::nullopt;
@@ -462,7 +468,7 @@ Window::Dismiss Window::popupDismissedAt(Vec2 pos, PointerType type) const {
         Popup* p = *it;
         if (!p->isOpen()) continue;
         if (p->dismissible()) top = p;
-        else if (p->hitTestVisible() && p->visibleBounds().contains(pos)) return {};  // a popup above it
+        else if (p->hitTestVisible() && p->visibleAt(pos)) return {};  // a popup above it
     }
     if (!top) return {};
     // The chain's root: the outermost open dismissible popup of this window reached through
@@ -482,7 +488,7 @@ Window::Dismiss Window::popupDismissedAt(Vec2 pos, PointerType type) const {
     const Widget* hit = hitTest(pos, type);
     for (Popup* p : popups_) {
         if (!p->isOpen() || rootOf(p) != root) continue;
-        if (p->visibleBounds().contains(pos)) return {};
+        if (p->visibleAt(pos)) return {};
         if (const Widget* pass = p->passThrough(); pass && detail::within(hit, *pass)) return {};
     }
     return {root, false};

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -356,6 +357,7 @@ void Widget::tooltipSpotsChanged() {
 }
 
 Rect Widget::visibleBounds() const {
+    if (detail::chainTransformed(*this)) return visibleBoundsTransformed();
     Rect r = bounds_;
     for (const Widget* w = this; w; w = w->parent_) {
         if (!w->visible_) return {r.x, r.y, 0, 0};
@@ -371,7 +373,11 @@ Rect Widget::visibleBounds() const {
 bool Widget::capturePointer(const PointerEvent& e) {
     // Only meaningful from handleEvent while the window routes a pointer event.
     assert((!window_ || window_->pointerRouting_ > 0) && "capturePointer is for handleEvent during pointer routing");
-    return window_ && window_->pointerRouting_ > 0 && window_->transferCapture(*this, e);
+    if (!window_ || window_->pointerRouting_ == 0) return false;
+    // e is in this widget's frame (handleEvent's); the window works in window units.
+    PointerEvent windowEvent = e;
+    windowEvent.pos = mapToWindow(e.pos);
+    return window_->transferCapture(*this, windowEvent);
 }
 
 bool Widget::holdsCapture(const PointerEvent& e) const {

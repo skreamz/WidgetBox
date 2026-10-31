@@ -118,8 +118,9 @@ struct TextInputArea {
     float cursorX;
 };
 
-// A per-position tooltip (Widget::tooltipAt): the text, and the rect (window layout units) the
-// tooltip opens below, centred. An empty text means "no tooltip here".
+// A per-position tooltip (Widget::tooltipAt): the text, and the rect the tooltip opens below,
+// centred, in the answering widget's own frame (window layout units when it is not transformed).
+// An empty text means "no tooltip here".
 struct TooltipSpot {
     std::string text;
     Rect anchor;
@@ -191,13 +192,26 @@ public:
     Window* window() const { return window_; }
     Context* context() const;
 
-    Rect bounds() const { return bounds_; }  // layout units, window-relative
-    // The part of bounds() that can show: the bounds intersected with the childClipRect() of
-    // every ancestor whose clipsChildren() is true and, in a window, with the window's rect ({0, 0, layoutSize()}).
-    // Empty when nothing shows (clipped away, past the window edge, or the widget or an
-    // ancestor is hidden). Pointer inside tests (hover while captured, a click's release) and
-    // popup auto-close use it.
+    // Layout units, window-relative, as laid out. This is the widget's own frame: render
+    // transforms (setRenderTransform) of the widget or its ancestors move where it is drawn, not
+    // its bounds. Widget APIs that speak of window points or window layout units for a widget's
+    // own geometry (a row under a point, a part's rect) mean this frame, which is the window's
+    // when nothing in the chain is transformed; mapToWindow and mapFromWindow convert.
+    Rect bounds() const { return bounds_; }
+    // The part of bounds() that can show, in the widget's own frame (the frame of bounds() and
+    // of the positions its handleEvent receives): the bounds intersected with the childClipRect()
+    // of every ancestor whose clipsChildren() is true and, in a window, with the window's rect
+    // ({0, 0, layoutSize()}). Clips above a render transform are mapped down as bounding boxes
+    // (exact for translation and scale; under rotation visibleAt is exact). Empty when nothing
+    // shows (clipped away, past the window edge, the widget or an ancestor is hidden, or a
+    // transform of the chain is singular). Without transforms, the frame is the window's.
     Rect visibleBounds() const;
+    // Whether the window point (layout units) lands on the widget where it is drawn: inside the
+    // window, inside every clipping ancestor's childClipRect() and inside bounds(), each tested
+    // in its own frame through the render transforms, with nothing hidden and no singular
+    // transform on the way. Pointer inside tests (hover while captured, a click's release) and
+    // light dismiss use it. Opacity plays no part.
+    bool visibleAt(Vec2 windowPoint) const;
 
     // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
     // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
@@ -240,7 +254,9 @@ public:
     // widget, as above. An answer that differs from the pending or shown one (text or anchor)
     // hides the tooltip and restarts the Window::kTooltipDelay timer; the same answer changes
     // nothing (a tooltip hidden by a key-down or press stays hidden). The tooltip opens below the
-    // spot's anchor, centred (Popup::openNear, the hovered widget as anchor). Default: nullopt.
+    // spot's anchor, centred (Popup::openNear, the hovered widget as anchor). The point is in the
+    // asked widget's own frame and the anchor is read in it too (the window maps it to the drawn
+    // box with mapRectToWindow); both are window units when nothing is transformed. Default: nullopt.
     // It runs during pointer routing: it must not change the widget tree and must not throw (a
     // throw counts as no answer).
     virtual std::optional<TooltipSpot> tooltipAt(Vec2 /*windowPoint*/) const { return std::nullopt; }
@@ -277,6 +293,14 @@ public:
     // with a non-finite component is ignored. A change repaints and re-hit-tests the hover
     // after the next update. Kept in a block allocated on first use: a widget whose transform
     // and opacity were never set costs one null pointer.
+    // Input follows the drawing: hit-testing maps the pointer through each transform, and every
+    // pointer, scroll and drag position a widget is given is in its own frame (mapFromWindow).
+    // A widget is neither drawn nor hit when any level of its chain is singular (a scale of 0);
+    // a capture it holds is dropped at its pointer's next event. Popups and menus open at their
+    // anchor's drawn box when they are placed (at layout; a transform change alone does not
+    // move an open popup). Painting still culls a subtree with its parent: a child translated
+    // outside its parent's ink is not drawn while the parent is culled (off-screen or clipped
+    // away), so slide the parent, not only the child, in from outside the view.
     void setRenderTransform(const RenderTransform& t);
     RenderTransform renderTransform() const;
     // A multiplier on every vertex alpha of the widget and its subtree, clamped to [0, 1] (NaN
@@ -448,7 +472,7 @@ protected:
     // The chain must never lead back to this widget.
     virtual const Widget* themeSource() const { return nullptr; }
     // Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
-    // and returns false). If e's pointer is captured by this widget or a descendant, the
+    // and returns false), with e as this widget's handleEvent received it. If e's pointer is captured by this widget or a descendant, the
     // capture moves to this widget, keeping its buttons, and its release can no longer be a
     // click. The old capturer receives a PointerAction::Cancel through its own handleEvent only
     // (no bubbling), and Pressed is refreshed on both. Returns false (changing nothing) otherwise.
@@ -552,7 +576,8 @@ protected:
     // Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
     // Menu key does: only a menu of this window that is in the modal region's reach, after every
     // other open menu chain closes, opened from the keyboard (the first enabled item focused,
-    // mnemonics shown), but with its top-left at windowPoint (window layout units, flipped and
+    // mnemonics shown), but with its top-left at windowPoint (window layout units: map a point of
+    // this widget's frame with mapToWindow; flipped and
     // clamped into the window like a context click). For a widget that stands for many items (a
     // list's current row). Returns whether a menu opened; false outside a window. Runs user
     // code (the menu's aboutToOpen, closed handlers of the menus it closes).
@@ -572,8 +597,8 @@ protected:
     // The menu a context click or context-menu key on `target` (this widget or a descendant)
     // opens, asked by the window on target and then its ancestors in turn (see setContextMenu):
     // nullopt passes the question to the parent, a Menu opens (when it is in this window), and
-    // null opens nothing (the walk stops). windowPoint is the click's point (window layout units),
-    // nullopt from the keys. Default: contextMenu() when set, else nullopt. It runs no user code;
+    // null opens nothing (the walk stops). windowPoint is the click's point in this widget's own
+    // frame (window layout units when nothing is transformed), nullopt from the keys. Default: contextMenu() when set, else nullopt. It runs no user code;
     // it may only change this widget's own setContextMenu.
     virtual std::optional<Menu*> contextMenuFor(Widget& /*target*/, std::optional<Vec2> /*windowPoint*/) {
         return contextMenu_ ? std::optional<Menu*>(contextMenu_) : std::nullopt;
@@ -607,6 +632,8 @@ private:
     void setStateFlag(std::uint8_t flag, bool on);
     // Tells the window that this subtree can no longer be hovered, pressed or captured.
     void notifyUnavailable();
+    // visibleBounds() when the chain has a render transform (widget_visual.cpp).
+    Rect visibleBoundsTransformed() const;
     // Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
     bool focusRingShows() const;
     void snapStyle() const;

@@ -67,7 +67,7 @@ Size minimumOf(const Widget& w) {
 // Whether a visible DockArea of w's subtree holds the window point p.
 bool dockAreaAt(const Widget& w, Vec2 p) {
     if (!w.visible()) return false;
-    if (dynamic_cast<const DockArea*>(&w)) return w.visibleBounds().contains(p);
+    if (dynamic_cast<const DockArea*>(&w)) return w.visibleAt(p);
     for (const auto& c : w.children())
         if (dockAreaAt(*c, p)) return true;
     return false;
@@ -332,9 +332,11 @@ void DockFrame::moveFeedback(Vec2 p) {
     const std::size_t fi = space_->floatIndexOf(*this);
     // The dock area of this space actually under the pointer (this frame skipped): nothing when
     // another frame, another space's area, a dialog or a popup covers the point.
+    // p is in this frame's frame (handleEvent's): the hit-test takes the window point.
+    const Vec2 wp = mapToWindow(p);
     DockArea* a = nullptr;
     if (fi != kNpos)
-        for (Widget* x = detail::DockHitTest::at(*w, p, gesture_->type, this); x && !a; x = x->parent())
+        for (Widget* x = detail::DockHitTest::at(*w, wp, gesture_->type, this); x && !a; x = x->parent())
             if (auto* da = dynamic_cast<DockArea*>(x)) {
                 if (da->space() != space_) break;
                 a = da;
@@ -345,7 +347,12 @@ void DockFrame::moveFeedback(Vec2 p) {
     }
     DockDragData data{space_, {}, false};
     panelsIn(space_->layout_.floats[fi].root, data.panels);
-    DockArea::DropScan scan = a->scanDrop(p, data, gesture_->type, fi);
+    const std::optional<Vec2> inArea = a->mapFromWindow(wp);  // scanDrop works in the area's frame
+    if (!inArea) {
+        o->clear();
+        return;
+    }
+    DockArea::DropScan scan = a->scanDrop(*inArea, data, gesture_->type, fi);
     if (scan.markers.empty()) {
         o->clear();
         return;

@@ -18,6 +18,11 @@
 #include "widgetbox/widget.hpp"
 
 namespace wb {
+namespace detail {
+// How many matrix inversions hit-testing and mapping have run (widget_visual.cpp). Declared here
+// so that test_support.hpp needs no src/core header.
+std::uint64_t transformInversions();
+}  // namespace detail
 struct TestAccess {
     static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
@@ -41,6 +46,7 @@ struct TestAccess {
     static Rect childClipRect(const Widget& w) { return w.childClipRect(); }
 };
 namespace test {
+inline std::uint64_t transformInversions() { return ::wb::detail::transformInversions(); }
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -36,7 +37,9 @@ struct PainterScratchDeleter {
 // a rotating residual fillRect (and radius-0 fillRoundedRect) take the anti-aliased polygon path.
 // pushClip intersects with the axis-aligned box of the mapped rect (exact for translation and
 // scale; a rotated clip clips to its bounding box). While a singular transform is pushed
-// (degenerate()), every primitive emits nothing. Shadows keep their own frame in `uv`
+// (degenerate()), every primitive emits nothing. Singularity is judged per pushed transform,
+// not on their product, so nested tiny scales that are each invertible still draw: the rule
+// widget hit-testing and Widget::mapFromWindow follow, one level at a time. Shadows keep their own frame in `uv`
 // (DrawCmd), so they rotate and scale with the transform.
 // pushOpacity multiplies every vertex alpha (round(a * opacity)); nested opacities multiply.
 // Pops without a matching push are ignored.
@@ -152,6 +155,8 @@ private:
     float scale_;
     float opacity_ = 1;
     bool degenerate_ = false;
+    // The stack depth below the first singular transform pushed (none: SIZE_MAX).
+    std::size_t singularAt_ = static_cast<std::size_t>(-1);
     bool rotating_ = false;  // the residual has a rotation or shear component
     Residual residualKind_ = Residual::Identity;
     Affine2 transform_{};

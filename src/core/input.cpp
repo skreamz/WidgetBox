@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "tree_detail.hpp"
 #include "dock_detail.hpp"
 #include "toast_detail.hpp"
@@ -89,9 +90,16 @@ Widget* Window::hitTest(Vec2 p, PointerType type, const Widget* skip) const {
     return hit;
 }
 
-// The topmost widget containing p: children last-to-first, then the widget itself.
+// The topmost widget containing p: children last-to-first, then the widget itself. p arrives in
+// the frame of w's parent and is mapped into w's own frame by w's inverse transform (one
+// inversion per visited transformed widget) before the clip, claimsPointerAt and bounds tests.
 Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip) {
     if (!w.visible_ || &w == skip) return nullptr;  // nothing under a hidden widget is hit
+    if (w.visual_ && !w.visual_->transform.isIdentity()) {
+        const std::optional<Affine2> inv = detail::invertCounted(w.visual_->transform.matrix(w.bounds_));
+        if (!inv) return nullptr;  // a singular transform is never hit, nor is its subtree
+        p = inv->map(p);
+    }
     const bool clips = w.clipsChildren();
     if (clips && !w.bounds_.contains(p)) return nullptr;
     if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
@@ -110,7 +118,7 @@ Widget* Window::dispatchConsumer(Widget* target, const Event& e) {
         // the old window (its coordinates are the old window's), so it bubbles no further.
         if (w->window_ != win) return nullptr;
         if (!w->enabled()) return nullptr;  // a handler may have disabled the rest of the chain
-        if (w->handleEvent(e)) return w;
+        if (detail::handleInFrame(*w, e)) return w;  // positions in w's own frame
     }
     return nullptr;
 }
@@ -234,12 +242,12 @@ bool Window::moveCapture(Widget& to, const PointerEvent& e) {
     cap->primary = false;  // the gesture is no longer a click
     if (old != &to) refreshPressed(*old);
     refreshPressed(to);
-    if (mayHover(key)) setHover(to.visibleBounds().contains(e.pos) ? &to : nullptr, key);
+    if (mayHover(key)) setHover(to.visibleAt(e.pos) ? &to : nullptr, key);
     if (old != &to) applyCursor();  // the new capturer owns the cursor
     if (old != &to) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
-        old->handleEvent(cancel);  // the old capturer only: no bubbling
+        detail::handleInFrame(*old, cancel);  // the old capturer only: no bubbling
     }
     return true;
 }
@@ -387,7 +395,11 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fro
     if (target.window_ != this || ctx_->removalPending(target)) return false;
     for (Widget* w = &target; w; w = w->parent_) {
         if (!modals_.empty() && !inModalRegion(*w)) break;  // nothing outside the modal region
-        const std::optional<Menu*> pick = w->contextMenuFor(target, point);
+        // The point in w's own frame (a widget the pointer reached is never under a singular one).
+        std::optional<Vec2> local = point;
+        if (point) local = w->mapFromWindow(*point);
+        if (point && !local) continue;
+        const std::optional<Menu*> pick = w->contextMenuFor(target, local);
         if (!pick) continue;
         Menu* m = *pick;
         if (!m) return false;  // this widget opens nothing here
@@ -479,6 +491,20 @@ void Window::routePointer(const PointerEvent& in) {
         ctx_->dragPointer(*this, e);
         return;
     }
+    // A capturer whose chain became singular (a scale of 0) can no longer be reached: it loses
+    // the capture at its pointer's next event, which it never sees (captureDropped, as for a
+    // hidden capturer). The rest of the gesture is ignored and its release re-hovers.
+    if (e.action != PointerAction::Leave && cap != captures_.end() && cap->widget &&
+        detail::chainTransformed(*cap->widget) && !cap->widget->mapFromWindow(e.pos)) {
+        Widget* lost = std::exchange(cap->widget, nullptr);
+        refreshPressed(*lost);
+        if (!touch) {
+            if (hoverOwner_ == key && hover_ && within(hover_, *lost)) setHover(nullptr, key);
+            rehoverOnRelease_ = key;
+            applyCursor();
+        }
+        lost->captureDropped(key.type, key.id);  // records state only (no user code)
+    }
 
     switch (e.action) {
     case PointerAction::Down: {
@@ -559,7 +585,7 @@ void Window::routePointer(const PointerEvent& in) {
             // The press's drag starts here (the capturer gets Cancel instead of this Move).
             if (ctx_->dragPressMoved(*this, e)) return;
             // While captured, hover only applies to the capturer.
-            if (mayHover(key)) setHover(c->visibleBounds().contains(e.pos) ? c : nullptr, key);
+            if (mayHover(key)) setHover(c->visibleAt(e.pos) ? c : nullptr, key);
             dispatch(c, e);
             return;
         }
@@ -610,7 +636,7 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* now = cap->widget;
         bool stillCaptured = now == c;
         if (stillCaptured && e.action == PointerAction::Up && e.button == 0)
-            cap->primaryInside = c->visibleBounds().contains(e.pos);
+            cap->primaryInside = c->visibleAt(e.pos);
         cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
         if (cap->buttons) return;  // other buttons are still held: the capture continues
         const bool click = cap->primary && cap->primaryInside;

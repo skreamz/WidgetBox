@@ -458,7 +458,7 @@ void Toolbar::openOverflowMenu(bool fromKeyboard) {
         menu_->showBelow(*more, fromKeyboard);
     } else {
         const Rect b = more->bounds();
-        menu_->showAt(*more, {b.x + b.w, b.y}, fromKeyboard);
+        menu_->showAt(*more, more->mapToWindow({b.x + b.w, b.y}), fromKeyboard);
     }
 }
 

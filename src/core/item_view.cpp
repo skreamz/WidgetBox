@@ -1420,7 +1420,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
         const Rect b = bounds();
         const Vec2 at{std::clamp(r.x, b.x, b.x + std::max(0.f, b.w)),
                       std::clamp(r.y + r.h, b.y, b.y + std::max(0.f, b.h))};
-        return showContextMenuAt(at);
+        return showContextMenuAt(mapToWindow(at));  // the drawn point
     }
     if (count_ == 0 || other) return false;
     const std::size_t last = count_ - 1;

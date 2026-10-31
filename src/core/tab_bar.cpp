@@ -640,7 +640,7 @@ bool TabBar::handleKey(const KeyEvent& k) {
     case Key::Delete: return requestClose();
     case Key::Menu: {
         const Rect r = current_ ? tabRect(*current_) : bounds();
-        return showContextMenuAt({r.x, r.y + r.h});
+        return showContextMenuAt(mapToWindow({r.x, r.y + r.h}));  // the drawn point
     }
     default: return false;
     }
@@ -679,7 +679,7 @@ void TabBar::openOverflowMenu() {
         menuFill_ = menu_->aboutToOpen.connect([this](Widget&, Vec2) { fillOverflowMenu(); });
     }
     const Rect o = overflowRect();
-    menu_->showAt(*this, {o.x + o.w, o.y + o.h});
+    menu_->showAt(*this, mapToWindow({o.x + o.w, o.y + o.h}));
 }
 
 void TabBar::fillOverflowMenu() {

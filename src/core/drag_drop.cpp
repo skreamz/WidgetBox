@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
@@ -177,7 +178,10 @@ bool Widget::startDrag(const PointerEvent& e, DragData data, DragOptions options
     if (!c || !window_ || dying_ || c->dragActive() || window_->pointerRouting_ == 0 || c->removalPending(*this) ||
         !captureWithin(e))
         return false;
-    return c->beginDrag(*window_, *this, this, e, std::move(data), std::move(options));
+    // e is in this widget's frame (handleEvent's); the session works in window units.
+    PointerEvent windowEvent = e;
+    windowEvent.pos = mapToWindow(e.pos);
+    return c->beginDrag(*window_, *this, this, windowEvent, std::move(data), std::move(options));
 }
 
 bool Widget::startDrag(const PointerEvent& e, DragData data) { return startDrag(e, std::move(data), DragOptions{}); }
@@ -320,7 +324,10 @@ void Context::dragPressed(Window& w, Widget& capturer, const Widget* consumer, c
     // A drag-enabled item view between the capturer and the source, pressed on a row, drags
     // the row itself (a touch Down it leaves unconsumed, so enclosing scroll areas still pan).
     for (const Widget* x = &capturer; source && x && x != source; x = x->parent_)
-        if (auto* v = dynamic_cast<const ItemView*>(x); v && v->dragEnabled() && v->indexAt(e.pos)) source = nullptr;
+        if (auto* v = dynamic_cast<const ItemView*>(x); v && v->dragEnabled()) {
+            const std::optional<Vec2> at = v->mapFromWindow(e.pos);  // indexAt takes the view's frame
+            if (at && v->indexAt(*at)) source = nullptr;
+        }
     if (!source) {
         if (dragPress_ && dragPress_->window == &w && dragPress_->type == e.type && dragPress_->id == e.pointerId)
             dragPress_.reset();
@@ -417,7 +424,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     if (old != caller) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
-        old->handleEvent(cancel);  // the old capturer only: no bubbling
+        detail::handleInFrame(*old, cancel);  // the old capturer only: no bubbling
         if (drag_ != s) return true;
     }
     dragRetarget({&w, e.pos}, e.mods);
@@ -673,6 +680,10 @@ void Context::dragRetarget(DragSpot spot, Modifiers mods) {
     DropAction act = DropAction::Ignore;
     for (Widget* x = w.hitTest(pos, s->type); x; x = x->parent_) {
         if (!dragTargetable(*x, &w, false)) continue;
+        // Each target is asked in its own frame (a hit widget's chain is never singular).
+        const std::optional<Vec2> local = x->mapFromWindow(pos);
+        if (!local) continue;
+        ev.pos = *local;
         ev.source = s->source;
         const DropAction a = x->dragOver(ev);
         if (drag_ != s) return;  // the hook ended the drag
@@ -828,7 +839,8 @@ void Context::dragStartAutoScroll(DragSession& s) {
     if (s.timer != TimerId::Invalid) return;
     bool near = false;
     for (Widget* x = s.current->hitTest(s.pos, s.type); x && !near; x = x->parent_)
-        if (auto* a = dynamic_cast<ScrollArea*>(x)) near = nearScrollEdge(*a, s.pos);
+        if (auto* a = dynamic_cast<ScrollArea*>(x))
+            if (const std::optional<Vec2> at = a->mapFromWindow(s.pos)) near = nearScrollEdge(*a, *at);
     if (!near) return;
     s.lastStep = time_;
     s.timer = addTimer(ScrollArea::kAutoScrollFrame, [this] { dragAutoScrollStep(); });
@@ -843,8 +855,10 @@ void Context::dragAutoScrollStep() {
     s->lastStep = time_;
     bool moved = false;
     for (Widget* x = s->current->hitTest(s->pos, s->type); x && !moved; x = x->parent_)
-        if (auto* a = dynamic_cast<ScrollArea*>(x); a && nearScrollEdge(*a, s->pos))
-            moved = a->autoScroll(s->pos, static_cast<float>(dt));
+        if (auto* a = dynamic_cast<ScrollArea*>(x)) {
+            const std::optional<Vec2> at = a->mapFromWindow(s->pos);  // the area's own frame
+            if (at && nearScrollEdge(*a, *at)) moved = a->autoScroll(*at, static_cast<float>(dt));
+        }
     if (!moved) return;  // at the content's end, or the pointer left the edge: the steps stop
     dragRetarget({s->current, s->pos}, s->mods);  // the content moved under the pointer
     if (drag_ != s || s->timer != TimerId::Invalid) return;
@@ -916,11 +930,20 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
             }
         } else if (s->target && s->action != DropAction::Ignore) {
             Widget* const t = s->target;
-            const DragEvent ev{s->pos,  s->data, s->source, s->options.allowed,
+            // In the target's own frame; through a singular chain (scaled to 0 since the last
+            // Move) it is left instead of dropped on.
+            const std::optional<Vec2> local = t->mapFromWindow(s->pos);
+            const DragEvent ev{local.value_or(s->pos), s->data, s->source, s->options.allowed,
                                propose(s->options.allowed, s->mods, appleModifiers_),
                                s->type, s->mods, s->fromOs};
             try {
-                if (t->drop(ev, s->action)) result = s->action;
+                if (!local) {
+                    s->target = nullptr;
+                    s->targetGone.disconnect();
+                    t->dragLeave();
+                } else if (t->drop(ev, s->action)) {
+                    result = s->action;
+                }
             } catch (...) {
                 err = std::current_exception();
             }

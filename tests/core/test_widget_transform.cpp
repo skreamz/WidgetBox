@@ -317,3 +317,165 @@ TEST_CASE("untouched widgets allocate no visual block") {
     CHECK(wb::TestAccess::hasVisual(b));
     CHECK_FALSE(wb::TestAccess::hasVisual(p));
 }
+
+namespace {
+
+// Records the Painter's raster scale each time it paints.
+struct ScaleProbe : wb::Widget {
+    float seen = 0;
+    void paint(wb::Painter& p) override {
+        seen = p.scale();
+        p.fillRect(bounds(), wb::Color{9, 9, 9, 255});
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a transformed child inside a ScrollArea is clipped, culled and hit through both") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& sa = canvas.add<wb::ScrollArea>();
+    place(sa, {20, 20, 200, 100});
+    auto& col = sa.add<wb::Column>();
+    const wb::Color c{3, 250, 4, 255};
+    auto& sw = col.add<Swatch>(c);
+    sw.layout().preferred = wb::Size{100, 40};
+    sw.layout().crossAlign = wb::Align::Start;
+    auto& filler = col.add<wb::Widget>();
+    filler.layout().preferred = wb::Size{100, 400};
+    ctx.update(0);
+    sa.setScrollOffset({0, 10});
+    ctx.update(0);
+    const wb::Rect clip = wb::TestAccess::childClipRect(sa);
+    REQUIRE(clip.w > 0);
+    REQUIRE(sw.bounds().y == Approx(sa.bounds().y - 10));  // scrolled: partly above the viewport
+    // Translated 50 right: drawn inside the viewport, clipped to it.
+    sw.setRenderTransform({.translate = {50, 0}});
+    ctx.update(0);
+    {
+        const wb::DrawList& dl = ctx.paintWindow(win);
+        int seen = 0;
+        for (const auto& cmd : dl.commands) {
+            if (cmd.indexCount == 0) continue;
+            if (rgbOf(dl.vertices[dl.indices[cmd.indexOffset]].color) != rgbOf(c.packABGR())) continue;
+            ++seen;
+            CHECK(cmd.clip.x == Approx(clip.x));
+            CHECK(cmd.clip.y == Approx(clip.y));
+            CHECK(cmd.clip.w == Approx(clip.w));
+            CHECK(cmd.clip.h == Approx(clip.h));
+        }
+        CHECK(seen > 0);
+        CHECK(extentOf(dl, c).x0 == Approx(sw.bounds().x + 50));
+    }
+    // Hit where drawn and visible; not in the part scrolled above the viewport; not at the
+    // layout place the translation left.
+    const wb::Vec2 inside = sw.mapToWindow({sw.bounds().x + 40, sw.bounds().y + 20});
+    CHECK(sw.visibleAt(inside));
+    const wb::Vec2 above = sw.mapToWindow({sw.bounds().x + 40, sw.bounds().y + 5});
+    CHECK_FALSE(sw.visibleAt(above));
+    CHECK_FALSE(sw.visibleAt({sw.bounds().x + 20, sw.bounds().y + 20}));
+    ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Move, {}, inside});
+    ctx.update(0);
+    CHECK((sw.state() & wb::Hovered) != 0);
+    // The visible part in its own frame: the viewport mapped back by the translation.
+    const wb::Rect vb = sw.visibleBounds();
+    CHECK(vb.y == Approx(clip.y));
+    CHECK(vb.x == Approx(sw.bounds().x));
+    CHECK(vb.x + vb.w == Approx(std::min(sw.bounds().x + sw.bounds().w, clip.x + clip.w - 50)));
+    // Translated below the viewport: culled, and nothing there is hit.
+    sw.setRenderTransform({.translate = {0, 500}});
+    ctx.update(0);
+    CHECK(extentOf(ctx.paintWindow(win), c).count == 0);
+    CHECK(sw.visibleBounds().empty());
+    CHECK_FALSE(sw.visibleAt(sw.mapToWindow(sw.bounds().center())));
+}
+
+TEST_CASE("nested scales compose into the raster scale") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& outer = canvas.add<wb::Canvas>();
+    place(outer, {0, 0, 100, 100});
+    auto& inner = outer.add<wb::Canvas>();
+    place(inner, {0, 0, 50, 50});
+    auto& probe = inner.add<ScaleProbe>();
+    place(probe, {0, 0, 10, 10});
+    ctx.update(0);
+    ctx.paintWindow(win);
+    CHECK(probe.seen == 1);
+    outer.setRenderTransform({.scale = {2, 2}, .origin = {0, 0}});
+    inner.setRenderTransform({.scale = {2, 2}, .origin = {0, 0}});
+    ctx.update(0);
+    ctx.paintWindow(win);
+    CHECK(probe.seen == 4);  // shaped and rasterised at the drawn size
+    CHECK(probe.mapRectToWindow(probe.bounds()) == wb::Rect{0, 0, 40, 40});
+}
+
+TEST_CASE("painting, mapping and hit-testing share one singularity rule") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& outer = canvas.add<wb::Canvas>();
+    place(outer, {0, 0, 200, 200});
+    const wb::Color c{200, 3, 7, 255};
+    auto& sw = outer.add<Swatch>(c);
+    place(sw, {0, 0, 200, 200});
+    SUBCASE("two tiny scales, each invertible, draw and hit though their product is below 1e-12") {
+        outer.setRenderTransform({.scale = {5e-4f, 5e-4f}, .origin = {0, 0}});
+        sw.setRenderTransform({.scale = {5e-4f, 5e-4f}, .origin = {0, 0}});
+        ctx.update(0);
+        REQUIRE_FALSE(sw.windowTransform().inverted().has_value());  // the product is singular
+        CHECK(sw.mapFromWindow({0, 0}).has_value());
+        CHECK(sw.visibleAt(sw.mapToWindow({1, 1})));
+        CHECK(extentOf(ctx.paintWindow(win), c).count > 0);
+        ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Move, {}, sw.mapToWindow({1, 1})});
+        ctx.update(0);
+        CHECK((sw.state() & wb::Hovered) != 0);
+    }
+    SUBCASE("one singular level hides the subtree from all three") {
+        outer.setRenderTransform({.scale = {0, 1}, .origin = {0, 0}});
+        ctx.update(0);
+        CHECK_FALSE(sw.mapFromWindow({0, 0}).has_value());
+        CHECK_FALSE(sw.visibleAt({0, 10}));
+        CHECK(sw.visibleBounds().empty());
+        CHECK(extentOf(ctx.paintWindow(win), c).count == 0);
+        ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {0, 10}});
+        ctx.update(0);
+        CHECK((sw.state() & wb::Hovered) == 0);
+    }
+}
+
+TEST_CASE("opacity set and restored to 1 paints exactly as an untouched widget") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 200}});
+    auto& row = win.root().add<wb::Row>();
+    auto& b = row.add<wb::Button>("same");
+    row.add<wb::Panel>().layout().preferred = wb::Size{40, 20};
+    ctx.update(0);
+    const wb::DrawList before = ctx.paintWindow(win);
+    REQUIRE_FALSE(before.vertices.empty());
+    b.setOpacity(0.5f);
+    ctx.update(0);
+    ctx.paintWindow(win);
+    b.setOpacity(1);
+    ctx.update(0);
+    REQUIRE(wb::TestAccess::hasVisual(b));  // the block stays, at identity and opacity 1
+    const wb::DrawList& after = ctx.paintWindow(win);
+    REQUIRE(after.vertices.size() == before.vertices.size());
+    for (std::size_t i = 0; i < before.vertices.size(); ++i) {
+        CAPTURE(i);
+        CHECK(after.vertices[i].pos == before.vertices[i].pos);
+        CHECK(after.vertices[i].uv == before.vertices[i].uv);
+        CHECK(after.vertices[i].color == before.vertices[i].color);
+    }
+    CHECK(after.indices == before.indices);
+    REQUIRE(after.commands.size() == before.commands.size());
+    for (std::size_t i = 0; i < before.commands.size(); ++i) {
+        CAPTURE(i);
+        CHECK(after.commands[i].clip == before.commands[i].clip);
+        CHECK(after.commands[i].indexOffset == before.commands[i].indexOffset);
+        CHECK(after.commands[i].indexCount == before.commands[i].indexCount);
+        CHECK(after.commands[i].effect == before.commands[i].effect);
+    }
+}
