@@ -29,6 +29,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/painter.cpp
   src/core/transform.cpp
   src/core/widget.cpp
+  src/core/widget_visual.cpp
   src/core/context.cpp
   src/core/layout.cpp
   src/core/theme.cpp

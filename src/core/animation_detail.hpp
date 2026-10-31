@@ -27,4 +27,11 @@ struct PainterScratch {
 
 std::unique_ptr<PainterScratch, PainterScratchDeleter> makePainterScratch();
 
+// A widget's visual state beyond its style (Widget::visual_, allocated on first use): the render
+// transform and opacity. Later tasks add the animation bookkeeping here.
+struct WidgetVisual {
+    RenderTransform transform{};
+    float opacity = 1;
+};
+
 }  // namespace wb::detail

@@ -20,34 +20,7 @@
 
 namespace {
 
-// Counts measure and arrange calls and measures a settable size.
-struct Leaf : wb::Widget {
-    wb::Size size{20, 10};
-    int measures = 0, arranges = 0;
-    int* arrangeLog = nullptr;  // also counted here (outlives the leaf)
-    Leaf() = default;
-    explicit Leaf(wb::Size s) : size(s) {}
-    wb::Size measure(wb::Size) override {
-        ++measures;
-        return size;
-    }
-    void arrange(wb::Rect r) override {
-        ++arranges;
-        if (arrangeLog) ++*arrangeLog;
-        Widget::arrange(r);
-    }
-    void set(wb::Size s) {
-        size = s;
-        invalidateLayout();
-    }
-    void reset() { measures = arranges = 0; }
-    // Asks for afterLayout(), which runs `after` (if set).
-    void ask() { requestAfterLayout(); }
-    std::function<void(Leaf&)> after;
-    void afterLayout() override {
-        if (after) after(*this);
-    }
-};
+using Leaf = wb::test::CountingLeaf;
 
 // A root Row holding 10 Columns of 100 Leaves (20 x 10) each, side by side, in a 400 x 1200
 // window: a Column is 1000 high, so one leaf growing by 10 still fits and no Column distributes

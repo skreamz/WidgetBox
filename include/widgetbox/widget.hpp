@@ -20,6 +20,7 @@
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
+#include "widgetbox/transform.hpp"
 
 namespace wb {
 
@@ -37,6 +38,10 @@ namespace detail {
 struct DragHooks;
 struct DragHooksDeleter {
     void operator()(DragHooks* h) const noexcept;
+};
+struct WidgetVisual;
+struct WidgetVisualDeleter {
+    void operator()(WidgetVisual* v) const noexcept;
 };
 }  // namespace detail
 
@@ -265,6 +270,32 @@ public:
     Widget& setDragSource(std::function<bool(DragData&, DragOptions&)> prepare);
     Widget& setDropHandler(DropHandler handler);
     bool isDragSource() const;
+
+    // Render transform and opacity: how the widget and its subtree are drawn, applied at paint
+    // time around the layout (never relayouting). The transform maps the widget's own frame
+    // (its bounds(), as laid out) into its parent's: RenderTransform::matrix(bounds()). A call
+    // with a non-finite component is ignored. A change repaints and re-hit-tests the hover
+    // after the next update. Kept in a block allocated on first use: a widget whose transform
+    // and opacity were never set costs one null pointer.
+    void setRenderTransform(const RenderTransform& t);
+    RenderTransform renderTransform() const;
+    // A multiplier on every vertex alpha of the widget and its subtree, clamped to [0, 1] (NaN
+    // is ignored). Nested opacities multiply; overlapping children of a translucent parent show
+    // through each other (no group compositing). An effective opacity of 0 skips painting but
+    // not hit-testing (use setVisible(false) or setHitTestVisible(false)). A change repaints.
+    void setOpacity(float alpha);
+    float opacity() const;
+    // The product of this widget's and every ancestor's opacity().
+    float effectiveOpacity() const;
+    // The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
+    // root first: maps this widget's frame to window layout units. Identity when no widget of
+    // the chain is transformed. O(depth).
+    Affine2 windowTransform() const;
+    // A window point (layout units) in this widget's frame; nullopt through a singular chain.
+    std::optional<Vec2> mapFromWindow(Vec2 windowPoint) const;
+    Vec2 mapToWindow(Vec2 p) const;
+    // The axis-aligned box of r (this widget's frame) mapped to the window.
+    Rect mapRectToWindow(Rect r) const;
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
@@ -556,6 +587,7 @@ private:
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
+    detail::WidgetVisual& visual();
     void attach(std::unique_ptr<Widget> child, std::size_t index);
     // Why moveTo(newParent) may not run: nullptr when it may. `refused` is set for the cases
     // that return false (dying or awaiting removal) rather than throw.
@@ -609,6 +641,8 @@ private:
     std::shared_ptr<const Theme> theme_;
     // The drag source and drop handler (allocated on first use).
     std::unique_ptr<detail::DragHooks, detail::DragHooksDeleter> dragHooks_;
+    // The render transform and opacity (allocated on first use; widget_visual.cpp).
+    std::unique_ptr<detail::WidgetVisual, detail::WidgetVisualDeleter> visual_;
 
     // Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
     struct MeasureEntry {
