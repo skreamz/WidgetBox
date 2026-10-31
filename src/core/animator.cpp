@@ -19,11 +19,33 @@ namespace {
 float cleanTime(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 double cleanTime(double v) { return std::isfinite(v) && v > 0 ? v : 0.0; }
 
-bool owned(AnimProperty p) { return static_cast<std::size_t>(p) < detail::kOwnedProperties; }
-// The properties this stage animates; the others' tracks are dropped at start.
-bool supported(AnimProperty p) { return p <= AnimProperty::Opacity; }
+bool isColor(AnimProperty p) { return p >= AnimProperty::Background && p <= AnimProperty::BorderColor; }
+// Background, Foreground, BorderColor, Radius: Widget's style override fields 0..3.
+bool isStyle(AnimProperty p) { return p >= AnimProperty::Background && p <= AnimProperty::Radius; }
+std::uint8_t styleField(AnimProperty p) {
+    return static_cast<std::uint8_t>(static_cast<int>(p) - static_cast<int>(AnimProperty::Background));
+}
 
-float read(const Widget& w, AnimProperty p) {
+using Run = detail::AnimatorCore::Run;
+using Instance = detail::AnimatorCore::Instance;
+
+// The host property a Custom run drives; null when it is gone or removed.
+detail::HostProperty* hostProperty(const Widget& w, std::uint32_t index) {
+    detail::WidgetVisual* v = detail::AnimatorCore::visualOf(w);
+    return v && index < v->hostProperties.size() ? &v->hostProperties[index] : nullptr;
+}
+
+// The index of w's host property `name` (one with a setter), or nullopt.
+std::optional<std::uint32_t> findHostProperty(const Widget& w, const std::string& name) {
+    detail::WidgetVisual* v = detail::AnimatorCore::visualOf(w);
+    if (!v) return std::nullopt;
+    for (std::size_t i = 0; i < v->hostProperties.size(); ++i)
+        if (v->hostProperties[i].set && v->hostProperties[i].name == name) return static_cast<std::uint32_t>(i);
+    return std::nullopt;
+}
+
+// A float property's value. Custom calls the host getter (user code).
+float read(const Widget& w, AnimProperty p, std::uint32_t custom) {
     const RenderTransform t = w.renderTransform();
     switch (p) {
     case AnimProperty::TranslateX: return t.translate.x;
@@ -34,14 +56,39 @@ float read(const Widget& w, AnimProperty p) {
     case AnimProperty::OriginX: return t.origin.x;
     case AnimProperty::OriginY: return t.origin.y;
     case AnimProperty::Opacity: return w.opacity();
+    case AnimProperty::Radius: return w.style().radius;
+    case AnimProperty::Custom: {
+        detail::HostProperty* h = hostProperty(w, custom);
+        if (!h || !h->get) return 0;
+        const auto get = h->get;  // alive through the call
+        return (*get)();
+    }
     default: return 0;
     }
 }
 
-void write(Widget& w, AnimProperty p, float v) {
+Color readColor(const Widget& w, AnimProperty p) {
+    const Style& s = w.style();
+    return p == AnimProperty::Background ? s.background : p == AnimProperty::Foreground ? s.foreground : s.border;
+}
+
+// Writes a float property. Custom calls the host setter (user code).
+void write(Widget& w, const Run& r, float v) {
     if (!std::isfinite(v)) return;  // a non-finite result leaves the property unchanged
+    const AnimProperty p = r.property;
     if (p == AnimProperty::Opacity) {
         w.setOpacity(v);
+        return;
+    }
+    if (p == AnimProperty::Radius) {
+        detail::AnimatorCore::setStyleValue(w, styleField(p), {}, v);
+        return;
+    }
+    if (p == AnimProperty::Custom) {
+        detail::HostProperty* h = hostProperty(w, r.custom);
+        if (!h || !h->set) return;
+        const auto set = h->set;  // alive through the call, even if it replaces itself
+        (*set)(v);
         return;
     }
     RenderTransform t = w.renderTransform();
@@ -58,8 +105,16 @@ void write(Widget& w, AnimProperty p, float v) {
     w.setRenderTransform(t);
 }
 
-using Run = detail::AnimatorCore::Run;
-using Instance = detail::AnimatorCore::Instance;
+// The run's value from before its instance started (Revert).
+void restore(Widget& w, const Run& r) {
+    if (isStyle(r.property) && !r.hadOverride) {
+        detail::AnimatorCore::clearStyleValue(w, styleField(r.property));
+    } else if (isColor(r.property)) {
+        detail::AnimatorCore::setStyleValue(w, styleField(r.property), r.beforeColor, 0);
+    } else {
+        write(w, r, r.before);
+    }
+}
 
 float keyValue(const AnimationKey& k, const Run& r, const Widget& w) {
     if (k.fromCurrent) return r.before;
@@ -70,23 +125,38 @@ float keyValue(const AnimationKey& k, const Run& r, const Widget& w) {
     return k.value;
 }
 
-// The track's value at u in [0, 1]. A key whose `at` is below the previous key's (or NaN) counts
-// as the previous key's, so unnormalised data is deterministic.
-float sample(const AnimationTrack& tr, float u, const Run& r, const Widget& w) {
+Color keyColor(const AnimationKey& k, const Run& r) { return k.fromCurrent ? r.beforeColor : k.color; }
+
+// The track's value at u in [0, 1]: value(key) for each key, mixed by mix(a, b, t). A key whose
+// `at` is below the previous key's (or NaN) counts as the previous key's, so unnormalised data
+// is deterministic.
+template <class Value, class Mix>
+auto sampleKeys(const AnimationTrack& tr, float u, Value value, Mix mix) {
     const auto& ks = tr.keys;
     auto unit = [](float at, float floor) { return std::isnan(at) ? floor : std::clamp(at, floor, 1.f); };
     float prevAt = unit(ks.front().at, 0.f);
-    if (u <= prevAt) return keyValue(ks.front(), r, w);
+    if (u <= prevAt) return value(ks.front());
     for (std::size_t i = 0; i + 1 < ks.size(); ++i) {
         const float nextAt = unit(ks[i + 1].at, prevAt);
         if (u < nextAt) {  // so nextAt > prevAt
             const float local = (u - prevAt) / (nextAt - prevAt);
-            const float a = keyValue(ks[i], r, w), b = keyValue(ks[i + 1], r, w);
-            return a + (b - a) * ks[i].easing(local);
+            return mix(value(ks[i]), value(ks[i + 1]), ks[i].easing(local));
         }
         prevAt = nextAt;
     }
-    return keyValue(ks.back(), r, w);
+    return value(ks.back());
+}
+
+float sample(const AnimationTrack& tr, float u, const Run& r, const Widget& w) {
+    return sampleKeys(
+        tr, u, [&](const AnimationKey& k) { return keyValue(k, r, w); },
+        [](float a, float b, float t) { return a + (b - a) * t; });
+}
+
+Color sampleColor(const AnimationTrack& tr, float u, const Run& r) {
+    return sampleKeys(
+        tr, u, [&](const AnimationKey& k) { return keyColor(k, r); },
+        [](Color a, Color b, float t) { return wb::lerp(a, b, t); });
 }
 
 // The run's track time (seconds since its track's start, within the current iteration) at the
@@ -162,6 +232,19 @@ namespace detail {
 
 bool AnimatorCore::writable(const Widget* w) const { return w && !w->dying_ && !ctx.tearingDown_; }
 
+WidgetVisual* AnimatorCore::visualOf(const Widget& w) { return w.visual_.get(); }
+void AnimatorCore::setStyleValue(Widget& w, std::uint8_t field, Color c, float r) { w.setStyleOverride(field, c, r); }
+void AnimatorCore::clearStyleValue(Widget& w, std::uint8_t field) { w.clearStyleOverride(field); }
+void AnimatorCore::deferError(std::exception_ptr e) { ctx.deferError(std::move(e)); }
+
+AnimOwner* AnimatorCore::ownerOf(const Widget& w, const Run& r) {
+    WidgetVisual* v = w.visual_.get();
+    if (!v) return nullptr;
+    if (r.property == AnimProperty::Custom)
+        return r.custom < v->hostProperties.size() ? &v->hostProperties[r.custom].owner : nullptr;
+    return &v->owners[static_cast<std::size_t>(r.property)];
+}
+
 double AnimatorCore::total(const Instance& in) const {
     double t = in.delay + in.maxOffset;
     if (in.iteration > 0)
@@ -180,9 +263,8 @@ void AnimatorCore::releaseOwners(std::uint32_t slot) {
     Instance& in = *slots[slot];
     for (const Run& r : in.runs) {
         Widget* w = in.targets[r.target];
-        if (!w || !w->visual_ || !owned(r.property)) continue;
-        AnimOwner& o = w->visual_->owners[static_cast<std::size_t>(r.property)];
-        if (sameOwner(o, slot, in.generation)) o = {};
+        if (!w) continue;
+        if (AnimOwner* o = ownerOf(*w, r); o && sameOwner(*o, slot, in.generation)) *o = {};
     }
 }
 
@@ -211,16 +293,29 @@ void AnimatorCore::end(std::uint32_t slot, AnimationEnd how, bool revert) {
     if (in.state != State::Running) return;
     in.state = State::Ended;  // first: a setter called below sees it ended
     in.end = how;
+    const std::uint32_t generation = in.generation;
+    // The bookkeeping runs even when a host setter throws during the revert (then the rest of
+    // the revert is skipped and the exception propagates).
+    struct Finish {
+        AnimatorCore& core;
+        std::uint32_t slot, generation;
+        ~Finish() {
+            Instance& i = *core.slots[slot];
+            // A setter may have freed the slot meanwhile (its target destroyed).
+            if (i.generation != generation || i.state != State::Ended) return;
+            core.releaseOwners(slot);
+            if (i.onFinish && !i.orphaned) core.due.push_back({slot, generation});  // reserved
+            else core.freeSlot(slot);
+        }
+    } finish{*this, slot, generation};
     if (revert) {
         for (std::size_t i = 0; i < in.runs.size(); ++i) {
             const Run r = in.runs[i];
             Widget* w = in.targets[r.target];
-            if (r.live && writable(w)) write(*w, r.property, r.before);
+            if (r.live && writable(w)) restore(*w, r);
+            if (in.generation != generation) return;
         }
     }
-    releaseOwners(slot);
-    if (in.onFinish && !in.orphaned) due.push_back({slot, in.generation});  // reserved
-    else freeSlot(slot);
 }
 
 bool AnimatorCore::evaluate(std::uint32_t slot, bool atEnd) {
@@ -242,10 +337,16 @@ bool AnimatorCore::evaluate(std::uint32_t slot, bool atEnd) {
             const Run& nx = in.runs[r.next];
             if (nx.live && trackTime(in, a.tracks[nx.track], nx, in.elapsed, atEnd) >= 0) continue;
         }
-        const float v = sample(tr, trackU(tr, tt), r, *w);
+        const float u = trackU(tr, tt);
         ++stats.trackEvaluations;
-        if (writable(w)) write(*w, r.property, v);
-        // A setter may have ended or recycled this instance (later stages' host properties).
+        if (isColor(r.property)) {
+            const Color c = sampleColor(tr, u, r);
+            if (writable(w)) setStyleValue(*w, styleField(r.property), c, 0);
+        } else {
+            const float v = sample(tr, u, r, *w);
+            if (writable(w)) write(*w, r, v);
+        }
+        // A host setter may have ended or recycled this instance.
         if (in.generation != generation || in.state != State::Running) return false;
     }
     return true;
@@ -257,7 +358,10 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
     // Taking a property may end an older instance and destroy its onFinish (user code); the
     // first values may call setters. Removals wait until the start is done.
     Context::DispatchGuard guard(ctx);
-    const Animation& a = *animation;
+    // Kept alive through the start: a host getter may end this instance, which drops its
+    // reference (a refcount, no allocation).
+    const std::shared_ptr<const Animation> keep = animation;
+    const Animation& a = *keep;
     std::uint32_t slot;
     if (!freeSlots.empty()) {
         slot = freeSlots.back();
@@ -302,44 +406,84 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         if (w) ++w->visual().animTargets;
     in.maxOffset = children > 1 ? static_cast<double>(stagger) * static_cast<double>(children - 1) : 0.0;
 
+    // Whether a host getter (user code) ended or recycled this instance while it was built.
+    const std::uint32_t generation = in.generation;
+    auto alive = [&] { return in.generation == generation && in.state == State::Running; };
     auto addRun = [&](std::uint32_t track, std::size_t index, float offset) {
         if (index > 0xFFFF || index >= in.targets.size() || !in.targets[index]) return;
         Widget& w = *in.targets[index];
-        const AnimProperty p = a.tracks[track].property;
-        in.runs.push_back({.track = track, .target = static_cast<std::uint16_t>(index), .property = p,
-                           .offset = offset, .before = read(w, p)});
+        const AnimationTrack& tr = a.tracks[track];
+        const AnimProperty p = tr.property;
+        Run run{.track = track, .target = static_cast<std::uint16_t>(index), .property = p, .offset = offset};
+        if (p == AnimProperty::Custom) {
+            const std::optional<std::uint32_t> i = findHostProperty(w, tr.custom);
+            if (!i) return;  // the target has no such property: the track is dropped
+            run.custom = *i;
+            // The getter is user code: called only when a key or a Revert fill needs the value.
+            const bool needed = a.fill == AnimFill::Revert ||
+                                std::any_of(tr.keys.begin(), tr.keys.end(), [](const AnimationKey& k) { return k.fromCurrent; });
+            if (needed) {
+                run.before = read(w, p, run.custom);
+                if (!alive() || !in.targets[index]) return;
+            }
+        } else if (isColor(p)) {
+            run.beforeColor = readColor(w, p);
+        } else {
+            run.before = read(w, p, 0);
+        }
+        if (isStyle(p)) run.hadOverride = w.hasStyleOverride(styleField(p));
+        in.runs.push_back(run);
         // The newest instance wins the property.
-        AnimOwner& o = w.visual().owners[static_cast<std::size_t>(p)];
+        w.visual();  // the owner slots live in the visual block
+        AnimOwner* own = ownerOf(w, run);
+        if (!own) return;
+        const AnimOwner o = *own;
         if (o.generation != 0 && !sameOwner(o, slot, in.generation)) {
             if (Instance* old = find(o.slot, o.generation)) {
-                const std::uint32_t oldSlot = o.slot;
                 bool left = false;
                 for (Run& r : old->runs) {
-                    if (r.live && r.property == p && old->targets[r.target] == &w) r.live = false;
+                    if (r.live && r.property == p && old->targets[r.target] == &w &&
+                        (p != AnimProperty::Custom || r.custom == run.custom))
+                        r.live = false;
                     left |= r.live;
                 }
-                if (!left) end(oldSlot, AnimationEnd::Stopped, false);
+                if (!left) end(o.slot, AnimationEnd::Stopped, false);
             }
         }
-        o = {slot, in.generation};
+        *own = {slot, in.generation};
     };
-    for (std::size_t t = 0; t < a.tracks.size(); ++t) {
-        const AnimationTrack& tr = a.tracks[t];
-        if (tr.keys.empty() || !supported(tr.property)) continue;
-        const auto track = static_cast<std::uint32_t>(t);
-        if (tr.target == 0 && stagger > 0) {
-            for (std::size_t c = 0; c < children; ++c)
-                addRun(track, c, stagger * static_cast<float>(c));
-        } else {
-            addRun(track, tr.target == 0 ? 0 : base + tr.target - 1, 0);
+    try {
+        for (std::size_t t = 0; alive() && t < a.tracks.size(); ++t) {
+            const AnimationTrack& tr = a.tracks[t];
+            if (tr.keys.empty()) continue;
+            const auto track = static_cast<std::uint32_t>(t);
+            if (tr.target == 0 && stagger > 0) {
+                for (std::size_t c = 0; alive() && c < children; ++c)
+                    addRun(track, c, stagger * static_cast<float>(c));
+            } else {
+                addRun(track, tr.target == 0 ? 0 : base + tr.target - 1, 0);
+            }
         }
+    } catch (...) {
+        // A host getter threw: the instance ends without calling back, then the exception
+        // propagates from start().
+        if (alive()) {
+            in.orphaned = true;
+            end(slot, AnimationEnd::Stopped, false);
+        }
+        throw;
+    }
+    const AnimationHandle handle{weak_from_this(), slot, generation};
+    if (!alive()) {
+        // A getter ended it (stopAll, or a start that took every property it had).
+        ++stats.instancesStarted;
+        bury();
+        return handle;
     }
     ++stats.instancesStarted;
-    const std::uint32_t generation = in.generation;
-    const AnimationHandle handle{weak_from_this(), slot, generation};
     if (in.runs.empty()) {
-        // Nothing to animate (no keys, no visible children, or only properties this stage does
-        // not animate): it ends at once, Completed, and requests no redraws.
+        // Nothing to animate (no keys, no visible children, or only host properties the targets
+        // do not have): it ends at once, Completed, and requests no redraws.
         end(slot, AnimationEnd::Completed, false);
     } else {
         linkSequences(in);
@@ -432,13 +576,13 @@ void AnimatorCore::linkSequences(Instance& in) {
     const Animation& a = *in.animation;
     auto key = [&](std::uint32_t i) {
         const Run& r = in.runs[i];
-        return std::tuple(r.target, r.property, cleanTime(a.tracks[r.track].start), r.track, i);
+        return std::tuple(r.target, r.property, r.custom, cleanTime(a.tracks[r.track].start), r.track, i);
     };
     std::sort(order.begin(), order.end(), [&](std::uint32_t x, std::uint32_t y) { return key(x) < key(y); });
     for (std::uint32_t k = 0; k + 1 < n; ++k) {
         Run& r = in.runs[order[k]];
         Run& s = in.runs[order[k + 1]];
-        if (r.target != s.target || r.property != s.property) continue;
+        if (r.target != s.target || r.property != s.property || r.custom != s.custom) continue;
         r.next = order[k + 1];
         s.hasEarlier = true;
     }
@@ -592,14 +736,28 @@ void AnimationHandle::seek(float seconds) {
     if (const auto c = core_.lock()) c->seek(slot_, generation_, seconds);
 }
 
+namespace {
+// Stops h; an exception a host setter throws while reverting is stored for the next update.
+void stopDeferring(const std::weak_ptr<detail::AnimatorCore>& core, std::uint32_t slot,
+                   std::uint32_t generation) noexcept {
+    const auto c = core.lock();
+    if (!c) return;
+    try {
+        c->stop(slot, generation);
+    } catch (...) {
+        c->deferError(std::current_exception());
+    }
+}
+}  // namespace
+
 ScopedAnimation& ScopedAnimation::operator=(ScopedAnimation&& o) noexcept {
     if (this != &o) {
-        handle_.stop();
-        handle_ = std::exchange(o.handle_, {});
+        AnimationHandle old = std::exchange(handle_, std::exchange(o.handle_, {}));
+        stopDeferring(old.core_, old.slot_, old.generation_);
     }
     return *this;
 }
-ScopedAnimation::~ScopedAnimation() { handle_.stop(); }
+ScopedAnimation::~ScopedAnimation() { stopDeferring(handle_.core_, handle_.slot_, handle_.generation_); }
 
 // ---- Widget ticks ----
 

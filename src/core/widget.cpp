@@ -548,6 +548,9 @@ void Widget::snapStyle(const Theme& th) const {
     s.elapsed = 0;
     s.animating = false;
     s.resolved = true;
+    // Animated style values go on top of the fresh theme values.
+    if (visual_) visual_->styleApplied = false;
+    applyStyleOverrides();
 }
 
 void Widget::snapStyleTree(const Widget& w) {
@@ -571,6 +574,13 @@ bool sameLayout(const Style& a, const Style& b) {
 
 bool Widget::updateStyle(float dt, const Theme& th) {
     StyleState& s = style_;
+    // Animated style values: the transition runs on the theme's values underneath, and the
+    // overrides are written back on top whichever way this returns.
+    unapplyStyleOverrides();
+    struct Reapply {
+        const Widget& w;
+        ~Reapply() { w.applyStyleOverrides(); }
+    } reapply{*this};
     if (!s.resolved || s.parts.size() != styleParts().size()) {
         snapStyle(th);
         return false;

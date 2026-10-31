@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <functional>
+#include <string>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -48,13 +50,36 @@ struct AnimOwner {
     std::uint32_t generation = 0;
 };
 
+// A host property (Widget::setAnimatableProperty). The callables are shared so that a call keeps
+// them alive while the property is replaced or removed from inside it (a copy of the shared_ptr
+// does not allocate). Entries are never erased (an empty `set` marks a removed one), so the
+// index a running track holds stays valid.
+struct HostProperty {
+    std::string name;
+    std::shared_ptr<std::function<void(float)>> set;
+    std::shared_ptr<std::function<float()>> get;
+    AnimOwner owner{};  // the instance driving it
+};
+
+// The animated style values (AnimProperty::Background .. Radius), as fields 0..3.
+inline constexpr std::size_t kStyleFields = 4;
+
 // A widget's visual state beyond its style (Widget::visual_, allocated on first use): the render
-// transform and opacity, and the animation bookkeeping.
+// transform and opacity, the animation bookkeeping, the animated style values and the host
+// properties.
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
     // The instance driving each property (the newest wins; AnimatorCore).
     std::array<AnimOwner, kOwnedProperties> owners{};
+    // Animated style values: bit i set when field i (background, foreground, border, radius)
+    // is overridden. While `styleApplied`, Widget::style_.self.current holds the overrides and
+    // themeColors/themeRadius the values they replaced.
+    std::uint8_t styleOverrides = 0;
+    bool styleApplied = false;
+    std::array<Color, 3> overrideColors{}, themeColors{};
+    float overrideRadius = 0, themeRadius = 0;
+    std::vector<HostProperty> hostProperties;
     // How many pooled instances (running or awaiting their callback) list this widget among
     // their targets: ~Widget scans the pool only when it is not 0.
     std::uint32_t animTargets = 0;
@@ -75,6 +100,9 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         bool live = true;           // false once taken by a newer instance or its target died
         float offset = 0;           // stagger: seconds after the instance's delay
         float before = 0;           // the property's value at the start (fromCurrent, Revert)
+        Color beforeColor{};        // the same for a colour property
+        bool hadOverride = false;   // a style value: overridden at the start (Revert keeps one)
+        std::uint32_t custom = 0;   // Custom: the index into the target's hostProperties
         // Runs on the same (target, property) form a sequence ordered by track start (ties by
         // track order): only the latest started one writes; before any has started, the first.
         bool hasEarlier = false;    // a run of the sequence starts before this one
@@ -143,6 +171,17 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     void stop(std::uint32_t slot, std::uint32_t generation);
     void finish(std::uint32_t slot, std::uint32_t generation);
     void seek(std::uint32_t slot, std::uint32_t generation, double seconds);
+
+    // Stores e for the next Context::update() to rethrow (the deferred-error path): exceptions
+    // from starts and stops in destructors (AnimationBuilder, ScopedAnimation).
+    void deferError(std::exception_ptr e);
+    // Widget's private visual state, for animator.cpp's helpers (AnimatorCore is its friend).
+    static WidgetVisual* visualOf(const Widget& w);
+    static void setStyleValue(Widget& w, std::uint8_t field, Color c, float r);
+    static void clearStyleValue(Widget& w, std::uint8_t field);
+    // The owner slot of r's property on w (the host property's for Custom); null when w has no
+    // visual block or the host property is gone.
+    static AnimOwner* ownerOf(const Widget& w, const Run& r);
 
     // Internals (animator.cpp).
     bool writable(const Widget* w) const;

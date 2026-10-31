@@ -5,12 +5,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "widgetbox/color.hpp"
 #include "widgetbox/easing.hpp"
+#include "widgetbox/geometry.hpp"
 
 namespace wb {
 
@@ -22,10 +24,11 @@ struct AnimatorCore;
 
 // What a track animates. TranslateX/Y are layout units, ScaleX/Y factors, Rotate degrees
 // clockwise, OriginX/Y fractions of the widget's bounds (RenderTransform), Opacity the widget's
-// own opacity (Widget::setOpacity). Background, Foreground and BorderColor are colours, Radius
-// and Custom (a host property named by AnimationTrack::custom) floats.
-// Not yet animated (their tracks are dropped at start): Background, Foreground, BorderColor,
-// Radius and Custom.
+// own opacity (Widget::setOpacity). Background, Foreground and BorderColor are colours (the
+// keys' `color`), Radius and Custom (a host property named by AnimationTrack::custom, see
+// Widget::setAnimatableProperty) floats. The style values are overrides of the widget's own
+// Style (not its parts), kept until Widget::clearAnimatedStyle() or a Revert fill; they never
+// relayout. A Custom track whose name the target does not have is dropped at start.
 enum class AnimProperty : std::uint8_t {
     TranslateX, TranslateY, ScaleX, ScaleY, Rotate, OriginX, OriginY, Opacity, Background, Foreground,
     BorderColor, Radius, Custom
@@ -133,6 +136,7 @@ public:
 
 private:
     friend struct detail::AnimatorCore;
+    friend class ScopedAnimation;
     AnimationHandle(std::weak_ptr<detail::AnimatorCore> core, std::uint32_t slot, std::uint32_t generation)
         : core_(std::move(core)), slot_(slot), generation_(generation) {}
     std::weak_ptr<detail::AnimatorCore> core_;
@@ -141,6 +145,8 @@ private:
 };
 
 // Owns a handle and stops it on destruction (or on assignment of another). Move-only.
+// Stopping may call host setters (a Revert fill): an exception one throws there is stored and
+// rethrown from the next Context::update(), never from the destructor or the assignment.
 class ScopedAnimation {
 public:
     ScopedAnimation() = default;
@@ -194,9 +200,13 @@ public:
 
     // Starts `animation` on `target`, applying every track's first value at once. A target in no
     // window of this Context (or being destroyed), or a null animation, gives an inert handle.
-    // An animation with nothing to animate (no track with keys on a property this stage
-    // animates, or a stagger on a widget with no visible children) ends at once, Completed:
-    // the handle is not running and its onFinish runs in the next update.
+    // An animation with nothing to animate (no track with keys, other than Custom tracks whose
+    // host property the target lacks, or a stagger on a widget with no visible children) ends
+    // at once, Completed: the handle is not running and its onFinish runs in the next update.
+    // Starting reads a host getter for a Custom track that starts from the current value (or
+    // has a Revert fill) and applies the first values through the host setters: an exception
+    // either throws propagates from start() (a getter's ends the instance without calling
+    // back; a setter's leaves it running).
     // (Two overloads rather than `StartOptions options = {}`: GCC rejects a default argument of
     // a nested class with member initialisers inside its enclosing class.)
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation, StartOptions options);
@@ -228,9 +238,103 @@ public:
 private:
     friend class Context;
     friend class Widget;
+    friend class AnimationBuilder;
     explicit Animator(Context& ctx);
     detail::AnimatorCore& core() const { return *core_; }
     std::shared_ptr<detail::AnimatorCore> core_;
+};
+
+class AnimationBuilder;
+
+// A fluent way to write and start an animation:
+//
+//     animate(panel).slideFrom(Edge::Left).fade(0, 1);            // starts at the ';'
+//     animate(card).scaleTo(1.1f).then().scaleTo(1);               // 1 -> 1.1 -> 1
+//     animate(title).fade(0, 1).then().with(body).fade(0, 1);      // body after title
+//     animate(rows, 0.04f).slideFrom(Edge::Bottom, 20).fade(0, 1); // staggered
+//     auto h = animate(w).duration(2).ease(Ease::Linear).rotate(0, 360).repeat(-1).start();
+//
+// The targets must outlive the builder (it is meant to be a temporary). See AnimationBuilder.
+AnimationBuilder animate(Widget& target);
+// One builder for several targets: every track is added once per target, target i offset by
+// i * stagger seconds (a NaN, infinite or negative stagger counts as 0). Null entries are
+// skipped. The first target is the started widget, the others its extra targets.
+AnimationBuilder animate(std::span<Widget* const> targets, float stagger = 0);
+
+// Builds an Animation step by step.
+//
+// - duration (default 0.25 s), ease (default Ease::OutCubic) and delay (default 0) apply to the
+//   tracks added after them, in this step and the later ones (so write
+//   `duration(2).rotate(0, 360)`, not `rotate(0, 360).duration(2)`). The easing shapes each
+//   track's segment from its first key to its last. NaN, infinite or negative times count as 0.
+// - Tracks go into the current step, at the step's start plus delay. then() opens a step that
+//   starts where everything so far ends; with(w) sends the tracks added after it to w (its own
+//   target; with() on a builder over several targets sends them to w alone).
+// - The two-value forms go from `from` to `to`. The ...To forms start from the property's value
+//   when the animation starts, or, when an earlier track of this builder already animates the
+//   property on that target, from where that track ends (so `scaleTo(1.1).then().scaleTo(1)`
+//   goes 1 -> 1.1 -> 1).
+// - slideFrom(edge) translates from one own width (Left: -width, Right: +width) or height (Top,
+//   Bottom) away to 0, read at every update; slideFrom(edge, distance) from `distance` layout
+//   units away; slideTo(edge) from the current translation to one own size away. scale writes
+//   ScaleX and ScaleY, translate TranslateX and TranslateY. origin is a zero-length pair of
+//   OriginX/OriginY tracks at the step's start. color/colorTo take Background, Foreground or
+//   BorderColor (any other property is ignored). property animates a host property
+//   (Widget::setAnimatableProperty). keys adds a track with the given keys (none: ignored).
+// - repeat, yoyo, fill and startDelay (Animation::delay) apply to the whole animation;
+//   onFinish runs when the started instance ends (Animator::StartOptions::onFinish).
+// - build() returns the data and marks the builder built (a second build() returns the same
+//   data); start() starts it on the first target and returns the handle.
+// - The destructor starts the animation unless start() or build() ran, the builder was moved
+//   from, or an exception is unwinding (std::uncaught_exceptions() grew since the builder was
+//   made). Starting applies the first values and may call host setters: an exception thrown
+//   during the destructor's start is stored and rethrown from the next Context::update();
+//   start() propagates it.
+// - A moved-from builder is inert: its calls do nothing and its destructor starts nothing.
+class AnimationBuilder {
+public:
+    AnimationBuilder(AnimationBuilder&& o) noexcept;
+    AnimationBuilder& operator=(AnimationBuilder&&) = delete;
+    AnimationBuilder(const AnimationBuilder&) = delete;
+    AnimationBuilder& operator=(const AnimationBuilder&) = delete;
+    ~AnimationBuilder();
+
+    AnimationBuilder& duration(float seconds);
+    AnimationBuilder& ease(Easing e);
+    AnimationBuilder& delay(float seconds);
+    AnimationBuilder& translate(Vec2 from, Vec2 to);
+    AnimationBuilder& translateTo(Vec2 to);
+    AnimationBuilder& slideFrom(Edge edge);
+    AnimationBuilder& slideFrom(Edge edge, float distance);
+    AnimationBuilder& slideTo(Edge edge);
+    AnimationBuilder& fade(float from, float to);
+    AnimationBuilder& fadeTo(float to);
+    AnimationBuilder& scale(float from, float to);
+    AnimationBuilder& scaleTo(float to);
+    AnimationBuilder& rotate(float fromDegrees, float toDegrees);
+    AnimationBuilder& rotateTo(float degrees);
+    AnimationBuilder& origin(Vec2 fraction);
+    AnimationBuilder& color(AnimProperty p, Color from, Color to);
+    AnimationBuilder& colorTo(AnimProperty p, Color to);
+    AnimationBuilder& radius(float from, float to);
+    AnimationBuilder& property(std::string name, float from, float to);
+    AnimationBuilder& keys(AnimProperty p, std::vector<AnimationKey> keys);
+    AnimationBuilder& then();
+    AnimationBuilder& with(Widget& other);
+    AnimationBuilder& repeat(int count);
+    AnimationBuilder& yoyo(bool on = true);
+    AnimationBuilder& fill(AnimFill f);
+    AnimationBuilder& startDelay(float seconds);
+    AnimationBuilder& onFinish(std::function<void(AnimationEnd)> fn);
+    Animation build();
+    AnimationHandle start();
+
+private:
+    friend AnimationBuilder animate(Widget& target);
+    friend AnimationBuilder animate(std::span<Widget* const> targets, float stagger);
+    struct Impl;
+    explicit AnimationBuilder(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace wb

@@ -325,6 +325,18 @@ public:
     Vec2 mapToWindow(Vec2 p) const;
     // The axis-aligned box of r (this widget's frame) mapped to the window.
     Rect mapRectToWindow(Rect r) const;
+    // A host property animations can drive by name (AnimProperty::Custom, a theme's x-<name>):
+    // `set` receives each value (from the animation step, a start or a stop; never from layout
+    // or paint), `get` gives the value a key that starts from the current value reads (an empty
+    // `get` reads 0). Both are user code: they may remove widgets (deferred) or start and stop
+    // animations, and a throw propagates (see AnimationBuilder for the destructor's start).
+    // Registering a name again replaces it (also from inside its own setter); an empty `set`
+    // removes it, and its running tracks stop writing. Never relayouts by itself.
+    void setAnimatableProperty(std::string name, std::function<void(float)> set, std::function<float()> get);
+    // Drops the style values animations wrote (AnimProperty::Background, Foreground,
+    // BorderColor, Radius): style() is the theme's again at once. An animation still running
+    // on them writes them again at its next update. Repaints, never relayouts.
+    void clearAnimatedStyle();
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
     // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
@@ -655,6 +667,15 @@ private:
     bool focusRingShows() const;
     void snapStyle() const;
     void snapStyle(const Theme& th) const;
+    // Animated style values (widget_visual.cpp): the overrides are written into
+    // style_.self.current after every snap and style update ("applied"), and taken out again
+    // (the theme's values restored) before an update computes the next style.
+    void applyStyleOverrides() const;
+    void unapplyStyleOverrides() const;
+    // field: 0 background, 1 foreground, 2 border (c), 3 radius (r).
+    void setStyleOverride(std::uint8_t field, Color c, float r);
+    void clearStyleOverride(std::uint8_t field);
+    bool hasStyleOverride(std::uint8_t field) const;
     // Starts a transition when the state changed, then advances it. Returns true while animating.
     // `th` must be theme().
     bool updateStyle(float dt, const Theme& th);

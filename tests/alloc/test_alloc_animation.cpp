@@ -71,3 +71,40 @@ TEST_CASE("restarting a shared animation on a warm pool allocates nothing") {
     CHECK(finished == 120);
     CHECK(ctx.animator().running() == 0);
 }
+
+TEST_CASE("style colour, radius and host property tracks allocate nothing per frame") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& grid = win.root().add<wb::Panel>();
+    float sink = 0;
+    for (int i = 0; i < 20; ++i) {
+        auto& b = grid.add<wb::Button>("OK");
+        b.setAnimatableProperty("glow", [&sink](float v) { sink += v; }, [] { return 0.f; });
+        wb::animate(b)
+            .duration(0.4f)
+            .ease(wb::Ease::InOutCubic)
+            .colorTo(wb::AnimProperty::Background, wb::Color{255, 0, 0, 255})
+            .color(wb::AnimProperty::Foreground, wb::Color{0, 0, 0, 255}, wb::Color{255, 255, 255, 255})
+            .colorTo(wb::AnimProperty::BorderColor, wb::Color{0, 255, 0, 255})
+            .radius(0, 8)
+            .property("glow", 0, 1)
+            .then()
+            .duration(0.3f)
+            .radius(8, 2)
+            .repeat(-1)
+            .yoyo();
+    }
+    auto frame = [&] {
+        ctx.update(1.0 / 60);
+        return ctx.paintWindow(win).vertices.size();
+    };
+    for (int i = 0; i < 30; ++i) frame();
+    const auto evalsBefore = ctx.animator().stats().trackEvaluations;
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 120; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(ctx.animator().stats().trackEvaluations - evalsBefore >= 120u * 20u * 5u);
+    CHECK(ctx.animator().running() == 20);
+    CHECK(sink > 0);
+}

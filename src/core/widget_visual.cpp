@@ -186,4 +186,111 @@ Rect Widget::mapRectToWindow(Rect r) const {
     return m.isIdentity() ? r : m.mapBounds(r);
 }
 
+// ---- Host properties ----
+
+void Widget::setAnimatableProperty(std::string name, std::function<void(float)> set, std::function<float()> get) {
+    auto& props = visual().hostProperties;
+    auto it = std::find_if(props.begin(), props.end(), [&](const detail::HostProperty& h) { return h.name == name; });
+    if (!set) {
+        // Kept as an entry (running tracks hold its index); the callables go. The old ones may
+        // be running (a setter removing its own property): their shared_ptr copy keeps them.
+        if (it != props.end()) {
+            it->set.reset();
+            it->get.reset();
+        }
+        return;
+    }
+    auto s = std::make_shared<std::function<void(float)>>(std::move(set));
+    auto g = get ? std::make_shared<std::function<float()>>(std::move(get)) : nullptr;
+    if (it != props.end()) {
+        it->set = std::move(s);
+        it->get = std::move(g);
+    } else {
+        props.push_back({.name = std::move(name), .set = std::move(s), .get = std::move(g)});
+    }
+}
+
+// ---- Animated style values ----
+
+namespace {
+
+Color& styleColor(Style& s, std::size_t field) {
+    return field == 0 ? s.background : field == 1 ? s.foreground : s.border;
+}
+
+}  // namespace
+
+void Widget::applyStyleOverrides() const {
+    detail::WidgetVisual* v = visual_.get();
+    if (!v || v->styleApplied || v->styleOverrides == 0 || !style_.resolved) return;
+    Style& cur = style_.self.current;
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (!(v->styleOverrides & (1u << i))) continue;
+        Color& c = styleColor(cur, i);
+        v->themeColors[i] = c;
+        c = v->overrideColors[i];
+    }
+    if (v->styleOverrides & (1u << 3)) {
+        v->themeRadius = cur.radius;
+        cur.radius = v->overrideRadius;
+    }
+    v->styleApplied = true;
+}
+
+void Widget::unapplyStyleOverrides() const {
+    detail::WidgetVisual* v = visual_.get();
+    if (!v || !v->styleApplied) return;
+    Style& cur = style_.self.current;
+    for (std::size_t i = 0; i < 3; ++i)
+        if (v->styleOverrides & (1u << i)) styleColor(cur, i) = v->themeColors[i];
+    if (v->styleOverrides & (1u << 3)) cur.radius = v->themeRadius;
+    v->styleApplied = false;
+}
+
+bool Widget::hasStyleOverride(std::uint8_t field) const {
+    return visual_ && field < detail::kStyleFields && (visual_->styleOverrides & (1u << field));
+}
+
+void Widget::setStyleOverride(std::uint8_t field, Color c, float r) {
+    if (field >= detail::kStyleFields) return;
+    (void)style();  // resolved, with the existing overrides applied
+    detail::WidgetVisual& v = visual();
+    if (v.styleOverrides == 0) v.styleApplied = true;  // nothing was applied: now this one is
+    else applyStyleOverrides();                        // (already applied after style())
+    Style& cur = style_.self.current;
+    const auto bit = static_cast<std::uint8_t>(1u << field);
+    const bool fresh = !(v.styleOverrides & bit);
+    if (field < 3) {
+        Color& slot = styleColor(cur, field);
+        if (fresh) v.themeColors[field] = slot;
+        else if (v.overrideColors[field] == c) return;
+        v.overrideColors[field] = c;
+        slot = c;
+    } else {
+        if (fresh) v.themeRadius = cur.radius;
+        else if (v.overrideRadius == r) return;
+        v.overrideRadius = r;
+        cur.radius = r;
+    }
+    v.styleOverrides = static_cast<std::uint8_t>(v.styleOverrides | bit);
+    invalidatePaint();  // style values never relayout
+}
+
+void Widget::clearStyleOverride(std::uint8_t field) {
+    if (!hasStyleOverride(field)) return;
+    detail::WidgetVisual& v = *visual_;
+    if (v.styleApplied) {
+        Style& cur = style_.self.current;
+        if (field < 3) styleColor(cur, field) = v.themeColors[field];
+        else cur.radius = v.themeRadius;
+    }
+    v.styleOverrides = static_cast<std::uint8_t>(v.styleOverrides & ~(1u << field));
+    if (v.styleOverrides == 0) v.styleApplied = false;
+    invalidatePaint();
+}
+
+void Widget::clearAnimatedStyle() {
+    for (std::uint8_t i = 0; i < detail::kStyleFields; ++i) clearStyleOverride(i);
+}
+
 }  // namespace wb
