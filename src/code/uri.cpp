@@ -112,7 +112,9 @@ bool equalsIgnoringCase(std::string_view a, std::string_view b) {
 std::string pathToUri(std::string_view absolutePath) {
     std::string p(absolutePath);
     const bool drive = p.size() >= 2 && p[1] == ':' && isAlpha(p[0]);
-    if (kBackslashSeparates || drive || p.starts_with("\\\\")) {
+    bool rewrite = drive || p.starts_with("\\\\");
+    if constexpr (kBackslashSeparates) rewrite = true;  // not in the condition: MSVC C4127
+    if (rewrite) {
         for (char& c : p)
             if (c == '\\') c = '/';
     }
