@@ -10,12 +10,14 @@
 #include <vector>
 
 #include "code_fixture.hpp"
+#include "widgetbox/animation.hpp"
 #include "widgetbox/code.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
 // CodeEditor's hover card, signature help, go-to-definition and formatting, all through the
@@ -1365,4 +1367,40 @@ TEST_CASE("an editing onStale ends a hover round") {
     CHECK(second->hovers.empty());
     CHECK(first->hoverReplies[0].stale());
     CHECK_FALSE(ed.hoverOpen());
+}
+
+// A theme that puts an exit on every widget: the cards' own hides and removals skip it.
+TEST_CASE("the code cards' own hides and removals skip a theme's exits") {
+    CodeFixture f(kCallText);
+    auto out = std::make_shared<wb::Animation>();
+    out->name = "out";
+    out->tracks = {{.property = wb::AnimProperty::Opacity, .duration = 0.5f,
+                    .keys = {wb::AnimationKey{.at = 0, .value = 1}, wb::AnimationKey{.at = 1, .value = 0}}}};
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({""}, {.onDisappear = out});
+    f.ctx.setTheme(theme);
+    auto svc = signatureService();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({2, 4});
+    f.type("f");
+    f.type("(");
+    SignatureHelpInfo documented = twoInts(0);
+    documented.signatures[0].documentation = "Adds.";
+    svc->signatureReplies[0](documented);
+    REQUIRE(ed.signatureOpen());
+    f.ctx.update(0);
+    f.type("1");
+    svc->signatureReplies[1](twoInts(0));  // no documentation: its label hides
+    f.ctx.update(0);
+    auto exiting = [&](auto& self, const wb::Widget& w) -> std::size_t {
+        std::size_t n = w.exiting() ? 1 : 0;
+        for (const auto& c : w.children()) n += self(self, *c);
+        return n;
+    };
+    CHECK(exiting(exiting, f.win.overlay()) == 0);
+    f.key(Key::Escape);
+    f.ctx.update(0);
+    CHECK_FALSE(ed.signatureOpen());
+    CHECK(exiting(exiting, f.win.overlay()) + exiting(exiting, f.win.root()) == 0);
 }

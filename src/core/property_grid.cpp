@@ -565,7 +565,7 @@ PropertyGrid& PropertyGrid::setCategoriesShown(bool on) {
 
 PropertyGrid& PropertyGrid::setSearchVisible(bool on) {
     if (inTeardownHook_) return *this;
-    search_->setVisible(on);
+    search_->setVisible(on, RemoveMode::Immediate);
     invalidateLayout();
     return *this;
 }
@@ -916,7 +916,8 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     for (const auto& [name, c] : categories_)
         if (!newCats.contains(name)) c->remove(RemoveMode::Immediate);
     for (const auto& [p, f] : footers_)
-        if (auto it = newFooters.find(p); it == newFooters.end() || it->second.widget != f.widget) f.widget->remove(RemoveMode::Immediate);
+        if (auto it = newFooters.find(p); it == newFooters.end() || it->second.widget != f.widget)
+            f.widget->remove(RemoveMode::Immediate);
     rows_ = std::move(newRows);
     // Each element row's array row (painting asks for it every frame).
     for (const auto& [p, row] : rows_) {

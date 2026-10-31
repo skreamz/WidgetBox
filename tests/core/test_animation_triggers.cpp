@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -10,12 +11,17 @@
 
 #include "test_support.hpp"
 #include "widgetbox/animation.hpp"
+#include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/file_dialog.hpp"
+#include "widgetbox/file_system.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/property_grid.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
@@ -559,6 +565,44 @@ TEST_CASE("the toolkit's own removals skip exits") {
     ctx.update(0);
     CHECK(countExiting(win) == 0);
 
+    // The parked rows of the list are hidden, not ghosts.
+    for (const auto& c : list.children())
+        if (c->typeName() == "ListRow") CHECK_FALSE(c->exiting());
+
+    // The find bar's replace row, toggled and closed.
+    auto& te = col.add<wb::TextEdit>();
+    te.layout().preferred = wb::Size{300, 100};
+    ctx.update(0);
+    te.openFind(true);
+    ctx.update(0);
+    REQUIRE(te.findBar());
+    te.openFind(false);  // hides the replace row
+    ctx.update(0);
+    te.closeFind();
+    ctx.update(0);
+    CHECK(countExiting(win) == 0);
+
+    // The property grid's search row, the colour picker's optional rows.
+    auto& grid = col.add<wb::PropertyGrid>();
+    auto& picker = col.add<wb::ColorPicker>();
+    ctx.update(0);
+    picker.setAlphaEnabled(true).setHdr(true).setSwatches({wb::ColorF{1, 0, 0, 1}});
+    ctx.update(0);
+    grid.setSearchVisible(false);
+    picker.setAlphaEnabled(false).setHdr(false).setSwatches({});
+    ctx.update(0);
+    CHECK(countExiting(win) == 0);
+
+    // A file dialog opened and closed.
+    auto fs = std::make_shared<wb::MemoryFileSystem>();
+    fs->addDirectory("/home");
+    auto& dialog = win.overlay().add<wb::FileDialog>(fs, wb::FileDialogOptions{.startDirectory = "/home"});
+    dialog.open();
+    ctx.update(0);
+    dialog.reject();
+    ctx.update(0);
+    CHECK(countExiting(win) == 0);
+
     // Only what the test hides itself exits.
     anchor.setVisible(false);
     CHECK(countExiting(win) == 1);
@@ -566,7 +610,8 @@ TEST_CASE("the toolkit's own removals skip exits") {
 
 TEST_CASE("a theme change restarts a running theme animation by name") {
     auto t = darkCopy();
-    const auto pulse = anim("pulse", {track(AnimProperty::Opacity, 1, 0.5f, 1), track(AnimProperty::Custom, 0, 1, 1, "glow")}, -1);
+    const auto pulse =
+        anim("pulse", {track(AnimProperty::Opacity, 1, 0.5f, 1), track(AnimProperty::Custom, 0, 1, 1, "glow")}, -1);
     t->setAnimation(pulse);
     t->rule({"Button", "", wb::Hovered}, {.onEnter = pulse});
     Scene s(t);
@@ -585,7 +630,8 @@ TEST_CASE("a theme change restarts a running theme animation by name") {
     s.ctx.animator().start(code, anim("pulse", {track(AnimProperty::Rotate, 0, 10, 1)}, -1));
 
     auto t2 = darkCopy();
-    const auto pulse2 = anim("pulse", {track(AnimProperty::Opacity, 1, 0, 1), track(AnimProperty::Custom, 0, 2, 1, "glow")}, -1);
+    const auto pulse2 =
+        anim("pulse", {track(AnimProperty::Opacity, 1, 0, 1), track(AnimProperty::Custom, 0, 2, 1, "glow")}, -1);
     t2->setAnimation(pulse2);
     t2->rule({"Button", "", wb::Hovered}, {.onEnter = pulse2});
     t->assign(*t2);
@@ -673,5 +719,104 @@ TEST_CASE("an exit setter that removes or re-shows its widget is safe") {
     s.ctx.update(0.5);
     CHECK(bGone);  // shown during its removal's exit: removed
     CHECK(s.canvas->children().empty());
+    CHECK(s.ctx.animator().running() == 0);
+}
+
+TEST_CASE("a throwing exit setter still releases the widget and hides or removes it") {
+    auto t = darkCopy();
+    t->rule({"Button"}, {.onDisappear = anim("out", {track(AnimProperty::Custom, 1, 0, 0.5f, "x")})});
+    Scene s(t);
+    auto& a = s.add<wb::Button>({0, 0, 100, 20}, "a");
+    auto& b = s.add<wb::Button>({0, 30, 100, 20}, "b");
+    s.ctx.update(0);
+    for (wb::Button* w : {&a, &b})
+        w->setAnimatableProperty("x", [](float) { throw std::runtime_error("setter"); }, [] { return 1.f; });
+    a.focus();
+    REQUIRE(a.hasFocus());
+    int blurred = 0;
+    a.blurred.connect([&] { ++blurred; });
+    CHECK_NOTHROW(a.setVisible(false));
+    CHECK_FALSE(a.visible());
+    CHECK_FALSE(a.exiting());
+    CHECK(blurred == 1);
+    CHECK_FALSE(a.hasFocus());
+    CHECK_THROWS_AS(s.ctx.update(0), std::runtime_error);  // the deferred error
+    // remove(): pressed (captured) by the mouse, then removed.
+    ptr(s.ctx, *s.win, PointerAction::Down, {50, 40});
+    REQUIRE((b.state() & wb::Pressed) != 0);
+    bool destroyed = false;
+    b.destroyed.connect([&] { destroyed = true; });
+    CHECK_NOTHROW(b.remove());
+    CHECK(destroyed);
+    CHECK_THROWS_AS(s.ctx.update(0), std::runtime_error);
+    ptr(s.ctx, *s.win, PointerAction::Up, {50, 40});
+    s.ctx.update(0);
+    CHECK(s.ctx.animator().running() == 0);
+}
+
+TEST_CASE("an exit's pointer capture and hover are released at its start") {
+    auto t = darkCopy();
+    t->rule({"Button"}, {.onDisappear = out()});
+    Scene s(t);
+    auto& b = s.add<wb::Button>({0, 0, 100, 20}, "b");
+    s.ctx.update(0);
+    int clicks = 0;
+    b.onClick([&] { ++clicks; });
+    ptr(s.ctx, *s.win, PointerAction::Move, {50, 10});
+    ptr(s.ctx, *s.win, PointerAction::Down, {50, 10});
+    REQUIRE((b.state() & (wb::Pressed | wb::Hovered)) == (wb::Pressed | wb::Hovered));
+    b.setVisible(false);
+    CHECK(b.exiting());
+    CHECK((b.state() & (wb::Pressed | wb::Hovered)) == 0);
+    ptr(s.ctx, *s.win, PointerAction::Up, {50, 10});
+    CHECK(clicks == 0);
+}
+
+TEST_CASE("an exit setter that re-shows its widget cancels the exit") {
+    auto t = darkCopy();
+    t->rule({"Button"}, {.onDisappear = anim("out", {track(AnimProperty::Custom, 1, 0, 0.5f, "x")})});
+    Scene s(t);
+    auto& b = s.add<wb::Button>({0, 0, 100, 20}, "b");
+    s.ctx.update(0);
+    bool reshow = true;
+    b.setAnimatableProperty("x", [&](float) { if (std::exchange(reshow, false)) b.setVisible(true); }, [] { return 1.f; });
+    b.setVisible(false);
+    CHECK(b.visible());
+    CHECK_FALSE(b.exiting());
+    CHECK(s.ctx.animator().running() == 0);
+    b.setVisible(false);  // a later hide plays the exit
+    CHECK(b.exiting());
+}
+
+TEST_CASE("moving a hide's ghost ends its exit, and destroying its window mid-exit is safe") {
+    auto t = darkCopy();
+    t->rule({"Button"}, {.onDisappear = out(-1)});
+    Scene s(t);
+    auto& b = s.add<wb::Button>({0, 0, 100, 20}, "b");
+    auto& other = s.add<wb::Column>({0, 50, 100, 50});
+    s.ctx.update(0);
+    b.setVisible(false);
+    s.ctx.update(0.25);
+    REQUIRE(b.exiting());
+    CHECK(b.moveTo(other));
+    CHECK_FALSE(b.exiting());
+    CHECK_FALSE(b.visible());
+    CHECK(b.opacity() == 1);
+    // A second window with a removal and a hide mid-exit, destroyed.
+    auto& win2 = s.ctx.createWindow({.size{200, 200}});
+    auto& col = win2.root().add<wb::Column>();
+    auto& x = col.add<wb::Button>("x");
+    auto& y = col.add<wb::Button>("y");
+    s.ctx.update(0);
+    int destroyed = 0;
+    x.destroyed.connect([&] { ++destroyed; });
+    y.destroyed.connect([&] { ++destroyed; });
+    x.remove();
+    y.setVisible(false);
+    s.ctx.update(0.1);
+    REQUIRE(x.exiting());
+    s.ctx.destroyWindow(win2);
+    CHECK(destroyed == 2);
+    s.ctx.update(6);
     CHECK(s.ctx.animator().running() == 0);
 }

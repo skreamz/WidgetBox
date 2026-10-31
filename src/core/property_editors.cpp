@@ -644,12 +644,12 @@ public:
         field_->layout().preferred.w = 0;
         browse_ = &add<Button>("\u2026");
         browse_->onClick([this] { browse(); });
-        browse_->setVisible(ctx.grid().fileSystem() != nullptr);
+        browse_->setVisible(ctx.grid().fileSystem() != nullptr, RemoveMode::Immediate);
     }
     ~PropertyPathEditor() override { *alive_ = false; }
     PropertyTextField& field() { return *field_; }
     void setBrowsable(bool on) {
-        browse_->setVisible(on);
+        browse_->setVisible(on, RemoveMode::Immediate);
         invalidateLayout();
     }
 

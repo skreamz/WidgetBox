@@ -81,7 +81,12 @@ struct ThemeTokens {
 // - disappear: when the widget's own setVisible(false) or remove() runs while it is effectively
 //   visible in a window; it is painted as a ghost (exiting()) until the animation ends.
 // - enter, leave: on a state change, the new style's enter starts when it differs from the old
-//   style's, and the old style's leave starts when it differs from the new style's.
+//   style's, and the old style's leave starts when it differs from the new style's. Only state
+//   changes start them: not the state a widget is created in (its first resolve), not a change
+//   that comes with a re-resolve of the whole style (a theme change, hot reload or setTag in the
+//   same update), and never on a widget that is hidden (or under a hidden ancestor) or exiting.
+// The animations a trigger started restart when the widget re-resolves its style against a
+// changed theme (see Theme::setAnimation). Code-started animations are never touched.
 struct AnimationTriggers {
     std::shared_ptr<const Animation> appear{}, disappear{}, enter{}, leave{};
     friend bool operator==(const AnimationTriggers&, const AnimationTriggers&) = default;
@@ -110,9 +115,9 @@ struct Style {
 // Every Style field, optional. A set field overrides the style it is applied to.
 // shadow/skin are removed with clearShadow/clearSkin, which win over a value set in the
 // same patch. The triggers (onAppear, onDisappear, onEnter, onLeave) set that animation; an
-// engaged null clears one a lower-specificity rule set. The mixes are relative: they run after every absolute field and tint the colour
-// the style holds at that point (so a state rule's mix tints whatever lower-specificity rules
-// produced). Member initializers keep partial designated initialization warning-free.
+// engaged null clears one a lower-specificity rule set. The mixes are relative: they run after
+// every absolute field and tint the colour the style holds at that point (so a state rule's mix
+// tints whatever lower-specificity rules produced). Member initializers keep partial designated initialization warning-free.
 struct StylePatch {
     std::optional<Color> background{}, foreground{}, border{};
     std::optional<float> borderWidth{}, radius{};

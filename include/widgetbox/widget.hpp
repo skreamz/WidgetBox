@@ -198,7 +198,11 @@ public:
     // true, moveTo refuses); the removal follows when the exit ends, at most
     // Animator::kMaxExitSeconds of animation time later. Calling remove() again, remove(Immediate),
     // setVisible(true), removing an ancestor, or destroying its window or the Context removes it
-    // at once. RemoveMode::Immediate never plays the exit.
+    // at once (showing a widget whose removal waits for its exit does not keep it). An exit with
+    // nothing to animate is a plain removal. Focus, hover and captures leave (blurred fires)
+    // before the exit's first values are applied; if a host setter throws there, the widget is
+    // removed as if the exit had finished and the error comes out of the next Context::update().
+    // RemoveMode::Immediate never plays the exit.
     void remove(RemoveMode mode = RemoveMode::Animated);
 
     Widget* parent() const { return parent_; }
@@ -236,6 +240,9 @@ public:
     // widget is painted (never hit, focused or laid out) at its last bounds while exiting(); the
     // exit restores the values it changed when it ends. setVisible(true) during the exit stops it
     // (values restored) and plays the appear trigger again; setVisible(false, Immediate) ends it.
+    // An exit with nothing to animate is a plain hide; the subtree is released before the exit's
+    // first values are applied, and a host setter that throws there leaves a plain hide, its
+    // error rethrown by the next Context::update().
     // A widget that becomes effectively visible plays its appear trigger, and every newly visible
     // descendant its own (see AnimationTriggers).
     void setVisible(bool v);

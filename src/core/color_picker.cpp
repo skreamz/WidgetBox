@@ -781,9 +781,9 @@ ColorPicker& ColorPicker::setColor(ColorF c) {
 
 ColorPicker& ColorPicker::setAlphaEnabled(bool on) {
     alphaEnabled_ = on;
-    alphaStrip_->setVisible(on);
-    labels_[3]->setVisible(on);
-    fields_[3]->setVisible(on);
+    alphaStrip_->setVisible(on, RemoveMode::Immediate);
+    labels_[3]->setVisible(on, RemoveMode::Immediate);
+    fields_[3]->setVisible(on, RemoveMode::Immediate);
     showHex();
     return *this;
 }
@@ -791,7 +791,7 @@ ColorPicker& ColorPicker::setAlphaEnabled(bool on) {
 ColorPicker& ColorPicker::setHdr(bool on) {
     if (on == hdr_) return *this;
     hdr_ = on;
-    intensityRow_->setVisible(on);
+    intensityRow_->setVisible(on, RemoveMode::Immediate);
     adopt(fromColor(color_), nullptr);
     return *this;
 }
@@ -815,7 +815,7 @@ ColorPicker& ColorPicker::setSwatches(std::vector<ColorF> swatches) {
             edit(fromColor(next), nullptr);
         });
     }
-    swatchRow_->setVisible(!swatches_.empty());
+    swatchRow_->setVisible(!swatches_.empty(), RemoveMode::Immediate);
     return *this;
 }
 

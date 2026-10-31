@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -77,16 +78,36 @@ bool Widget::exiting() const { return visual_ && visual_->exiting; }
 
 bool Widget::canExit() const {
     const Context* c = context();
-    return c && !c->tearingDown_ && !window_->tearingDown_ && !exiting() && shownInWindow() &&
-           !c->removalPending(*this) && style().triggers.disappear;
+    if (!c || c->tearingDown_ || window_->tearingDown_ || exiting() || dying_ || c->removalPending(*this))
+        return false;
+    // Its own visibility is the caller's: checked before it hides the widget, not after.
+    for (const Widget* x = parent_; x; x = x->parent_)
+        if (!x->visible_ || x->dying_) return false;
+    return style().triggers.disappear != nullptr;
 }
 
 bool Widget::startExit(bool removes) {
-    Context* c = context();
-    if (!c) return false;
-    detail::AnimatorCore& core = c->animator().core();
-    const detail::AnimOwner o = core.startTrigger(*this, style().triggers.disappear, true);
-    if (o.generation == 0 || dying_ || exiting()) return false;
+    Context& c = *context();
+    detail::AnimatorCore& core = c.animator().core();
+    detail::AnimOwner o{};
+    try {
+        o = core.startTrigger(*this, style().triggers.disappear, true);
+    } catch (...) {
+        // A host setter threw while the exit's first values applied: the widget ends hidden (or
+        // removed) as if the exit had finished, and the error comes out of the next update().
+        c.deferError(std::current_exception());
+        return false;
+    }
+    if (o.generation == 0) return false;
+    if (dying_ || visible_ || exiting() || c.removalPending(*this)) {
+        // A setter re-showed, removed or hid it again meanwhile: this exit is moot.
+        try {
+            core.stop(o.slot, o.generation);
+        } catch (...) {
+            c.deferError(std::current_exception());
+        }
+        return false;
+    }
     detail::WidgetVisual& v = visual();
     v.exiting = true;
     v.exitRemoves = removes;
@@ -96,7 +117,13 @@ bool Widget::startExit(bool removes) {
 }
 
 void Widget::cancelExit() {
-    if (Context* c = context()) c->animator().core().cancelExit(*this);
+    Context* c = context();
+    if (!c) return;
+    try {
+        c->animator().core().cancelExit(*this);  // the exit is forgotten before its revert runs
+    } catch (...) {
+        c->deferError(std::current_exception());  // a revert setter threw: the next update rethrows
+    }
 }
 
 std::size_t Widget::indexOf(const Widget& child) const {
@@ -110,7 +137,9 @@ using detail::within;
 const char* Widget::moveRefusal(const Widget& newParent, bool& refused) const {
     refused = true;
     // A widget whose removal waits for its exit counts as being removed.
-    auto going = [](const Widget* x) { return x->dying_ || x->pendingRemoval_ || (x->visual_ && x->visual_->exitRemoves); };
+    auto going = [](const Widget* x) {
+        return x->dying_ || x->pendingRemoval_ || (x->visual_ && x->visual_->exitRemoves);
+    };
     for (const Widget* x = this; x; x = x->parent_)
         if (going(x)) return "wb::Widget::moveTo: the widget is being removed";
     for (const Widget* x = &newParent; x; x = x->parent_)
@@ -167,8 +196,15 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     }
     // Removals requested by the handlers below wait for this scope.
     Context::DispatchGuard guard(*context());
-    // A hide's ghost moved is done exiting (a removal's refuses the move above).
-    if (exiting()) cancelExit();
+    // A hide's ghost moved is done exiting (a removal's refuses the move above). The revert runs
+    // setters, so the refusals are checked again.
+    if (exiting()) {
+        cancelExit();
+        if (const char* why = moveRefusal(newParent, refused)) {
+            if (refused) return false;
+            throw std::logic_error(why);
+        }
+    }
     const bool wasShown = shownInWindow();
     struct Moving {
         bool& f;
@@ -319,24 +355,22 @@ void Widget::setWindow(Window* w) {
 
 void Widget::remove(RemoveMode mode) {
     if (!parent_ || dying_) return;  // window roots (and detached widgets) cannot be removed
-    if (exiting() || (mode == RemoveMode::Animated && canExit())) {
-        // The exit's revert or first values run setters (user code): removals wait for this
+    if (exiting() || (mode == RemoveMode::Animated && visible_ && canExit())) {
+        // Setters (the exit's revert or first values) are user code: removals wait for this
         // scope, which ends by removing this widget unless its exit now plays.
         Context& c = *context();
         Context::DispatchGuard guard(c);
         if (exiting()) {
             cancelExit();  // a removal during an exit removes at once
         } else {
-            // Hidden at once, as setVisible(false) hides, then removed when the exit ends.
+            // Hidden at once, as setVisible(false) hides; focus, hover and captures leave before
+            // any setter runs. Then removed when the exit ends.
             visible_ = false;
             invalidateLayout();
-            if (startExit(true)) {
-                if (!visible_) notifyUnavailable();  // last: its handlers may remove this widget
-                return;
-            }
-            visible_ = true;  // nothing to play: removed as usual
+            notifyUnavailable();
+            if (!visible_ && canExit() && startExit(true)) return;
         }
-        if (!dying_ && parent_) c.deferRemove(*this);
+        if (!dying_ && parent_) c.deferRemove(*this);  // nothing to play: removed as usual
         return;
     }
     if (auto* c = context(); c && c->dispatching()) {
@@ -403,8 +437,10 @@ void Widget::setVisible(bool v, RemoveMode mode) {
         Context::DispatchGuard guard(*context());
         visible_ = false;
         invalidateLayout();
-        startExit(false);  // nothing to play: a plain hide
-        if (!visible_) notifyUnavailable();  // last: its handlers may remove this widget
+        // The subtree is released (blurred fires) before any of the exit's setters runs; with
+        // nothing to play (or a throwing setter) it is a plain hide.
+        notifyUnavailable();
+        if (!visible_ && canExit()) startExit(false);
         return;
     }
     visible_ = v;
@@ -710,10 +746,12 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         // differs from the new one's. Started in the style phase, after the walk.
         const AnimationTriggers& was = s.self.to.triggers;
         const AnimationTriggers& is = next.triggers;
-        if (Context* c = context(); c && ((was.leave && was.leave != is.leave) || (is.enter && is.enter != was.enter))) {
+        const bool leave = was.leave && was.leave != is.leave;
+        const bool enter = is.enter && is.enter != was.enter;
+        if (Context* c = context(); c && (leave || enter)) {
             auto& queue = c->animator().core().triggerStarts;
-            if (was.leave && was.leave != is.leave) queue.push_back({this, was.leave});
-            if (is.enter && is.enter != was.enter) queue.push_back({this, is.enter});
+            if (leave) queue.push_back({this, was.leave});
+            if (enter) queue.push_back({this, is.enter});
         }
         s.self.to = std::move(next);
         s.self.animating = true;
@@ -767,7 +805,8 @@ bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
     // triggers started: queued for the style phase that follows the walk.
     if (w.visual_ && w.visual_->restartPending) {
         w.visual_->restartPending = false;
-        if (Context* c = w.context(); c && w.visual_->triggerInstances > 0) c->animator().core().restarts.push_back(&w);
+        if (Context* c = w.context(); c && w.visual_->triggerInstances > 0)
+            c->animator().core().restarts.push_back(&w);
     }
     for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th);
     return animating;

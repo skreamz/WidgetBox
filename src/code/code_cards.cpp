@@ -722,7 +722,7 @@ void CodeEditor::Impl::showSignature(const SignatureHelpInfo& help) {
     const auto set = [](Label* l, std::string text) {
         if (l->text() != text) l->setText(std::move(text));
         const bool shown = !l->text().empty();
-        if (l->visible() != shown) l->setVisible(shown);
+        if (l->visible() != shown) l->setVisible(shown, RemoveMode::Immediate);
     };
     set(sig.before, s.label.substr(0, begin));
     set(sig.param, s.label.substr(begin, end - begin));

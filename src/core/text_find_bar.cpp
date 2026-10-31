@@ -196,7 +196,7 @@ void TextFindBar::showReplace(bool on) {
     // Hiding the row that holds the focus would leave nothing focused.
     if (!on && focusWithin(*replaceRow_)) find_->focus();
     replaceShown_ = on;
-    replaceRow_->setVisible(on);
+    replaceRow_->setVisible(on, RemoveMode::Immediate);
     invalidateLayout();
 }
 

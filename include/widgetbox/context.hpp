@@ -514,7 +514,9 @@ public:
     // styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
     // state changes queued and the restarts of theme-started animations whose widgets
     // re-resolved their style), layout, the appear triggers of what became visible (so the first
-    // paint shows their first values), the hover refresh, a stored deferred-flush error is
+    // paint shows their first values; a host setter that throws there propagates and drops that
+    // update's remaining appear starts, while queued enter, leave and restart starts stay queued
+    // after a throw), the hover refresh, a stored deferred-flush error is
     // rethrown, then each window's caret rectangle
     // (PlatformBackend::setTextInputArea, while text input is active; a throw from it
     // propagates). A re-entrant

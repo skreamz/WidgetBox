@@ -585,6 +585,7 @@ void AnimatorCore::step(double dt) {
     }
     due.erase(due.begin(), due.begin() + static_cast<std::ptrdiff_t>(nDue));
     bury();
+    settleExits();  // an exit a callback stopped (or a newer instance took) goes this update
 }
 
 void AnimatorCore::bury() {
@@ -616,7 +617,8 @@ void AnimatorCore::linkSequences(Instance& in) {
 void AnimatorCore::widgetGone(Widget& w) {
     // Queued triggers: nulled, so a list being walked never dangles.
     if (w.appearQueued_) std::replace(appears.begin(), appears.end(), &w, static_cast<Widget*>(nullptr));
-    std::replace(appearing.begin(), appearing.end(), &w, static_cast<Widget*>(nullptr));
+    if (!appearing.empty())  // only while runAppears starts them
+        std::replace(appearing.begin(), appearing.end(), &w, static_cast<Widget*>(nullptr));
     for (TriggerStart& t : triggerStarts)
         if (t.widget == &w) t.widget = nullptr;
     WidgetVisual* v = w.visual_.get();
