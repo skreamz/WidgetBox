@@ -164,6 +164,23 @@ TEST_CASE("text is never magnified up to 16x") {
         p.pushTransform(Affine2::scaling({s, s}));
         CHECK(p.transform().maxScale() * p.baseScale() / p.scale() <= 1 + 1e-6f);
     }
+    // A non-uniform parent scale around a rotated child, and a shear: the largest stretch is
+    // the largest singular value, not a column's length.
+    {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1.f, {0, 0, 200, 200});
+        p.pushTransform(Affine2::scaling({2, 1}));
+        p.pushTransform(Affine2::rotation(45));
+        CHECK(p.transform().maxScale() == Approx(2.f));
+        CHECK(2.f * p.baseScale() / p.scale() <= 1 + 1e-6f);
+    }
+    {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1.f, {0, 0, 200, 200});
+        p.pushTransform(Affine2{1, 0, 1, 1, 0, 0});
+        CHECK(p.transform().maxScale() == Approx(1.6180340f));
+        CHECK(1.6180340f * p.baseScale() / p.scale() <= 1 + 1e-6f);
+    }
     // The documented stretch: the raster step caps at 16.
     wb::DrawList dl;
     wb::Painter p(dl, 1.f, {0, 0, 200, 200});
@@ -225,6 +242,9 @@ TEST_CASE("a shadow keeps its local frame in uv under rotation") {
     REQUIRE(turned.commands.size() == 1);
     CHECK(turned.commands.front().shadowRect.w == plain.commands.front().shadowRect.w);
     CHECK(turned.commands.front().shadowRect.h == plain.commands.front().shadowRect.h);
+    // Positioned where the centre lands (here the pivot, so it stays).
+    CHECK(turned.commands.front().shadowRect.center().x == Approx(c.x));
+    CHECK(turned.commands.front().shadowRect.center().y == Approx(c.y));
 }
 
 TEST_CASE("opacity multiplies vertex alpha and nests") {
@@ -273,6 +293,21 @@ TEST_CASE("a singular transform draws nothing") {
     CHECK(dl.vertices.size() == 4);
     REQUIRE(dl.commands.size() == 1);
     CHECK(dl.commands.front().clip == wb::Rect{0, 0, 200, 200});
+}
+
+TEST_CASE("a transform whose scale overflows float draws nothing") {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1.f, {0, 0, 200, 200});
+    p.pushTransform(Affine2{3e38f, 3e38f, -3e38f, 3e38f, 0, 0});
+    CHECK(p.degenerate());
+    CHECK(p.scale() == 1.f);
+    p.pushClip({0, 0, 10, 10});
+    p.fillRect({0, 0, 5, 5}, {255, 255, 255, 255});
+    p.popClip();
+    CHECK(dl.vertices.empty());
+    CHECK(dl.commands.empty());
+    p.popTransform();
+    CHECK_FALSE(p.degenerate());
 }
 
 TEST_CASE("pops without a push are ignored") {

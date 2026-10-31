@@ -25,7 +25,8 @@ struct Affine2 {
     bool isIdentity() const;
     // A pure translation: the linear part is exactly the identity.
     bool isTranslation() const;
-    // max(hypot(a, b), hypot(c, d)): the largest length a mapped unit axis takes.
+    // The largest factor the linear part stretches any direction by (its largest singular
+    // value, computed in double). Not finite when that overflows float.
     float maxScale() const;
 
     friend Affine2 operator*(const Affine2& l, const Affine2& r);

@@ -20,14 +20,16 @@ void* counted(std::size_t n) {
 
 std::size_t wb::test::allocations() { return gAllocations.load(std::memory_order_relaxed); }
 
+// As the standard requires: on failure, call the new-handler and retry; without one, throw.
 void* operator new(std::size_t n) {
-    if (void* p = counted(n)) return p;
-    throw std::bad_alloc();
+    for (;;) {
+        if (void* p = counted(n)) return p;
+        std::new_handler h = std::get_new_handler();
+        if (!h) throw std::bad_alloc();
+        h();
+    }
 }
-void* operator new[](std::size_t n) {
-    if (void* p = counted(n)) return p;
-    throw std::bad_alloc();
-}
+void* operator new[](std::size_t n) { return ::operator new(n); }
 void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return counted(n); }
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return counted(n); }
 void operator delete(void* p) noexcept { std::free(p); }

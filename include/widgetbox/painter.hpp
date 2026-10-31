@@ -41,8 +41,12 @@ struct PainterScratchDeleter {
 // pushOpacity multiplies every vertex alpha (round(a * opacity)); nested opacities multiply.
 // Pops without a matching push are ignored.
 //
+// The largest stretch is the transform's largest singular value (Affine2::maxScale), so a
+// sheared or non-uniformly scaled rotation is not magnified either. A transform whose scale or
+// residual is not finite in float counts as singular.
+//
 // This constructor allocates the Painter's own stacks; Context::paintWindow reuses a window's,
-// so its frames allocate nothing once warm.
+// so its frames allocate nothing once warm. A Painter is move-only (it owns those stacks).
 class Painter {
 public:
     // `viewport` is the initial clip, in layout units.

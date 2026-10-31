@@ -60,7 +60,15 @@ bool Affine2::isIdentity() const { return *this == Affine2{}; }
 
 bool Affine2::isTranslation() const { return a == 1 && b == 0 && c == 0 && d == 1; }
 
-float Affine2::maxScale() const { return std::max(std::hypot(a, b), std::hypot(c, d)); }
+// The largest singular value of the linear part (the spectral norm), in double:
+// sqrt((p + sqrt(p^2 - 4 det^2)) / 2) with p = a^2 + b^2 + c^2 + d^2. Column lengths would
+// under-estimate a sheared or non-uniformly scaled rotation (S(2, 1) R(45) stretches by 2).
+float Affine2::maxScale() const {
+    const double da = a, db = b, dc = c, dd = d;
+    const double p = da * da + db * db + dc * dc + dd * dd;
+    const double det = da * dd - db * dc;
+    return static_cast<float>(std::sqrt((p + std::sqrt(std::max(0.0, p * p - 4.0 * det * det))) * 0.5));
+}
 
 Affine2 operator*(const Affine2& l, const Affine2& r) {
     return {l.a * r.a + l.c * r.b,         l.b * r.a + l.d * r.b,

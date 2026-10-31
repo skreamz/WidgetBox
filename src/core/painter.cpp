@@ -126,12 +126,17 @@ void Painter::popTransform() {
 
 void Painter::updateTransform() {
     transform_ = scratch_->transforms.empty() ? Affine2{} : scratch_->transforms.back();
+    // A singular transform, or one whose scale or residual is not finite in float, draws
+    // nothing; the raster scale is left as it was.
     degenerate_ = !transform_.inverted().has_value();
-    if (degenerate_) return;  // nothing is emitted; the raster scale is left as it was
+    if (degenerate_) return;
     const float step = rasterStep(transform_.maxScale());
-    scale_ = base_ * step;
     const Affine2& m = transform_;
-    residual_ = {m.a / step, m.b / step, m.c / step, m.d / step, base_ * m.tx, base_ * m.ty};
+    const Affine2 residual{m.a / step, m.b / step, m.c / step, m.d / step, base_ * m.tx, base_ * m.ty};
+    degenerate_ = !(step > 0.f) || !std::isfinite(base_ * step) || !residual.inverted().has_value();
+    if (degenerate_) return;
+    scale_ = base_ * step;
+    residual_ = residual;
     rotating_ = residual_.b != 0.f || residual_.c != 0.f;
     if (residual_.isTranslation()) {
         // A slide stays pixel-aligned.
