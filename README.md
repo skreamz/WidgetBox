@@ -425,7 +425,7 @@ code.addService(std::make_shared<EngineApiService>(ctx));  // a wb::code::Langua
 
 The `widgetbox_editor_shell` example's Script panel is a Lua editor with a host service for a game's Engine API (completion with snippets, hover, signature help, go-to-definition and an unknown-member warning), driven by its smoke run through real input. The `widgetbox_theme_switcher` example's TextEdit is a C++ sample coloured by the theme files, and the mobile smoke app highlights a line of Lua on the phone (`WB_SMOKE code-ready`). Everything here runs on Android and iOS.
 
-Known gaps: no semantic tokens, server folding ranges, code actions, rename, references, symbols, inlay hints or code lens (the hooks exist); no built-in formatter per language (formatting is a service's); the line being composed by an IME is drawn plain (as TextField draws it) and coloured again at the commit. The LSP client is Layer 2f-2.
+Known gaps: no semantic tokens, server folding ranges, code actions, rename, references, symbols, inlay hints or code lens (the hooks exist); no built-in formatter per language (formatting is a service's); the line being composed by an IME is drawn plain (as TextField draws it) and coloured again at the commit. The LSP client is Layer 2f-2 (below).
 
 Release notes (source changes for code written against Layer 2e-2):
 
@@ -434,6 +434,37 @@ Release notes (source changes for code written against Layer 2e-2):
 - `wb::text::FontSystem` gained `hasFamily(family)`.
 - The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for the eleven syntax classes (`TextSpan.keyword` ... `TextSpan.decorator`; `$syntax-*` custom tokens in the example files), `TextEdit.code` and `Label.code-hover-code` (`"JetBrains Mono"`), `TextDecoration.snippet`, `Label.active-parameter` and `Label.code-signature-doc` ([theming](docs/guides/theming.md)). A TextEdit tagged `code` now uses JetBrains Mono when `widgetbox::code` registered it, and the default family otherwise.
 - `PlatformBackend` is unchanged: custom and embedded backends need no change.
+
+### Layer 2f-2: the LSP client
+
+Layer 2f-2 adds a Language Server Protocol client to `widgetbox::code`, as a language service: a `CodeEditor` that adds it gets a language server's completion, diagnostics, hover, signature help, go-to-definition and whole-document formatting through the same lists, squiggles and cards as a host service. It works with clangd, Pyright, lua-language-server and the stdio C# servers (csharp-ls, OmniSharp); the user installs them. The [code module guide](docs/guides/code.md), section 13, covers starting a client, the presets, states and failures, restarting, the lifetime rule, the threading model, the limits and how a host writes another transport.
+
+- **`LspClient`** (`<widgetbox/code/lsp_client.hpp>`): `LspClient::start(ctx, *app.processLauncher(), config)` launches the server and returns at once; one I/O thread per server talks JSON-RPC over the server's standard input and output, and every result is posted to the UI thread (at most 64 messages per update). A server that fails to start, crashes, hangs, floods, stops reading or writes malformed data never crashes or stalls the app: the client reports `Failed` with the cause and the server's last stderr line, answers its pending requests empty and clears its diagnostics. `shutdown()` stops it politely; the destructor never waits on the server for more than a bounded time.
+- **Presets** (`<widgetbox/code/lsp_servers.hpp>`): `clangdServer`, `pyrightServer`, `luaLanguageServer`, `csharpLsServer`, `omniSharpServer`, and `serversForLanguage(id, root)` in the order to try them.
+- **Transports** (`<widgetbox/code/lsp_transport.hpp>`): the client talks to an `LspTransport`; `stdioTransport` over a child process is built in, and a named-pipe transport can be added by a host without API changes.
+- **Child processes** (`<widgetbox/process.hpp>`, core): the `ProcessLauncher` and `ChildProcess` interfaces (non-blocking pipes, kill, exit code), implemented by `wb::sdl3::ProcessLauncher` over `SDL_CreateProcessWithProperties` (`App::processLauncher()`). No OS call outside the SDL3 backend.
+- **JSON and URIs** (`<widgetbox/code/json.hpp>`, `uri.hpp`): a strict, bounded, locale-independent JSON reader and writer, and `pathToUri`/`uriToPath`, built on every platform.
+- **The editor shell**: with `WB_SHELL_LSP` naming a server program (and `WB_SHELL_LSP_ARGS` its options), the Script panel talks to that server, shows its state in the status line and offers "Restart Language Server"; its smoke test runs it against the test suite's fake server.
+
+```cpp
+#include <widgetbox/code.hpp>
+
+wb::code::CodeEditor code(script, {.uri = wb::code::pathToUri(root + "/main.lua"), .lexer = wb::code::luaLexer()});
+auto lua = wb::code::LspClient::start(app.context(), *app.processLauncher(), wb::code::luaLanguageServer(root));
+code.addService(lua);  // destroy the client before the Context, or let the CodeEditor own it
+```
+
+Desktop only: on Android and iOS `WIDGETBOX_CODE_LSP` is forced OFF and `WB_CODE_HAS_LSP` is 0 (the rest of the code module runs there). The tests never need a real server: an in-process fake and a fake server executable cover the protocol, the failures and real child processes.
+
+Known gaps: no named-pipe transport yet, automatic restarts, multi-root workspaces, `didSave`, file watching, semantic tokens, code actions, rename, references, symbols, inlay hints, progress UI, `completionItem/resolve`, range formatting or pull diagnostics. Two TextEdits with different documents under one uri are not both served (the second waits until the first closes it).
+
+Release notes (source changes for code written against Layer 2f-1):
+
+- New core header `<widgetbox/process.hpp>` (`IoStatus`, `IoResult`, `ProcessSpec`, `ChildProcess`, `ProcessLauncher`), included by `<widgetbox/widgetbox.hpp>`. `wb::sdl3::ProcessLauncher` and `App::processLauncher()` are new. `ChildProcess::releaseThreadResources()` (a no-op by default): a host that uses `wb::sdl3` children on a thread of its own calls it before the thread ends, and wrappers forward it.
+- The SDL backend's first child-process launch sets `SIGPIPE` to ignored for the whole process when it was still the default (a host handler is kept). The host must not ignore `SIGCHLD` or reap children it did not start. Only the direct child is killed, so a server started through a wrapper script must `exec` it.
+- `wb::App` now runs `SDL_Init` under a lock shared with child processes, and closes the pipes of every child still alive right before `SDL_Quit` (a child may outlive the App). A host that calls `SDL_Quit` itself must destroy its children first.
+- New option `WIDGETBOX_CODE_LSP` (ON; forced OFF on Android and iOS) and the public definition `WB_CODE_HAS_LSP`. With it, `widgetbox::code` links `Threads::Threads` publicly and the installed package calls `find_dependency(Threads)` for the `code` component. `<widgetbox/code.hpp>` now also includes `json.hpp` and `uri.hpp`, and with the client `lsp_client.hpp` and `lsp_servers.hpp`.
+- `CodeEditor`: when a superseded reply's `onStale` callback edits the document, the next request is rebuilt at the document's current revision (completion and signature help) or the round ends (hover, definition, formatting), so no service receives a request older than the document.
 
 ## Theming
 
@@ -567,7 +598,7 @@ find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`), `sdl3` (`widgetbox::sdl3`, which links `text` when it was built) and `code` (`widgetbox::code`, the optional code-editing module, which links `text` when it was built, for its embedded font). The editor kit (Layer 2: menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`; the `widgetbox::editor` target the design once reserved is retired. The optional code-editing module (Layer 2f) is the separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
+- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`), `sdl3` (`widgetbox::sdl3`, which links `text` when it was built) and `code` (`widgetbox::code`, the optional code-editing module, which links `text` when it was built, for its embedded font, and `Threads::Threads` when it was built with the LSP client). The editor kit (Layer 2: menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`; the `widgetbox::editor` target the design once reserved is retired. The optional code-editing module (Layer 2f) is the separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
 - WidgetBox libraries are always static, also with `BUILD_SHARED_LIBS` ON.
 - A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
 - A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.

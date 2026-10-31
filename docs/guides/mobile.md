@@ -256,7 +256,11 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 5. **Docking:** long-press the "Panel B" tab at the top, then drag it into the right part of its stack and release. A drop preview shows the right half, and `WB_SMOKE dock=split` appears.
 6. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
 
-## 11. What Layer 4 adds
+## 11. The code module on phones
+
+`widgetbox::code` builds and runs on Android and iOS: the lexers, the highlighter, the editing plug-ins, host language services with their completion list, hover card and signature hint, and the embedded JetBrains Mono. The smoke app highlights a line of Lua (`code-ready`). The **LSP client is not built** there: phones cannot launch language servers, so `WIDGETBOX_CODE_LSP` is forced OFF (configure prints `WidgetBox: WIDGETBOX_CODE_LSP forced OFF`), `WB_CODE_HAS_LSP` is 0, and including `widgetbox/code/lsp_client.hpp` or `lsp_servers.hpp` is an `#error` naming the option. Guard LSP code with `#if WB_CODE_HAS_LSP`; `<widgetbox/code.hpp>` already does. JSON (`json.hpp`) and file URIs (`uri.hpp`) are still built, and `App::processLauncher()` exists but its `supported()` is false and `start` fails with a message. A phone app gets completion and diagnostics from a host service instead ([code module guide](code.md), sections 6 and 13).
+
+## 12. What Layer 4 adds
 
 Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 

@@ -19,6 +19,17 @@
 #include <sys/wait.h>
 #endif
 
+// ThreadSanitizer starts its symbolizer as a child of this process once it symbolizes a report,
+// suppressed ones included (tests/sanitizers/tsan.supp: libdbus inside SDL_Init/SDL_Quit), so
+// waitpid(-1) is not a test of our own children there.
+#if defined(__SANITIZE_THREAD__)
+#define WB_TEST_UNDER_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define WB_TEST_UNDER_TSAN 1
+#endif
+#endif
+
 using namespace wb;
 
 namespace {
@@ -186,7 +197,7 @@ TEST_CASE("kill and destruction reap a running child") {
   CHECK(*code != 0);
   auto another = launch({"--echo"});
   another.reset();
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(WB_TEST_UNDER_TSAN)
   // Destruction reaped it: this process has no child left, running or zombie (every other case
   // destroys its children too), so waitpid reports ECHILD.
   int status = 0;
