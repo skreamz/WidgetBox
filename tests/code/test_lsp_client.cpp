@@ -615,3 +615,78 @@ TEST_CASE("shutdown while initializing ends Failed when initialize times out") {
     REQUIRE(pumpUntil(h.ctx, [&] { return h.states.size() == 3; }));
     CHECK(h.states == std::vector<LspState>{LspState::Starting, LspState::Stopping, LspState::Failed});
 }
+
+// Decisions "Server presets": names, commands, language ids and settings only.
+TEST_CASE("presets name the standard servers") {
+    const std::string root = "/tmp/wb root";  // only a string: nothing is created there
+    struct Expected {
+        LspServerConfig config;
+        std::string name;
+        std::vector<std::string> command, languageIds;
+    };
+    const Expected expected[] = {
+        {wb::code::clangdServer(root), "clangd", {"clangd"}, {"c", "cpp"}},
+        {wb::code::pyrightServer(root), "pyright", {"pyright-langserver", "--stdio"}, {"python"}},
+        {wb::code::luaLanguageServer(root), "lua-language-server", {"lua-language-server"}, {"lua"}},
+        {wb::code::csharpLsServer(root), "csharp-ls", {"csharp-ls"}, {"csharp"}},
+        {wb::code::omniSharpServer(root), "OmniSharp", {"OmniSharp", "-lsp"}, {"csharp"}},
+    };
+    const LspServerConfig defaults;
+    for (const Expected& e : expected) {
+        CAPTURE(e.name);
+        CHECK(e.config.name == e.name);
+        CHECK(e.config.command == e.command);
+        CHECK(e.config.languageIds == e.languageIds);
+        CHECK(e.config.rootPath == root);
+        CHECK(e.config.environment.empty());
+        CHECK(e.config.initializationOptions.isNull());
+        CHECK(e.config.initializeTimeoutSeconds == defaults.initializeTimeoutSeconds);
+        CHECK(e.config.requestTimeoutSeconds == defaults.requestTimeoutSeconds);
+        CHECK(e.config.maxMessageBytes == defaults.maxMessageBytes);
+        if (e.name == "pyright") {
+            CHECK(e.config.settings ==
+                  obj({{"python", obj({{"analysis", obj({{"autoSearchPaths", true}})}})}}));
+            CHECK(e.config.settings.dump() == R"({"python":{"analysis":{"autoSearchPaths":true}}})");
+        } else {
+            CHECK(e.config.settings.isNull());
+        }
+    }
+}
+
+TEST_CASE("serversForLanguage lists the presets in the order to try them") {
+    const std::string root = "/tmp/wb root";
+    const auto names = [&](std::string_view languageId) {
+        std::vector<std::string> out;
+        for (const LspServerConfig& c : wb::code::serversForLanguage(languageId, root)) {
+            CHECK(c.rootPath == root);
+            CHECK(std::find(c.languageIds.begin(), c.languageIds.end(), languageId) != c.languageIds.end());
+            out.push_back(c.name);
+        }
+        return out;
+    };
+    CHECK(names("c") == std::vector<std::string>{"clangd"});
+    CHECK(names("cpp") == std::vector<std::string>{"clangd"});
+    CHECK(names("python") == std::vector<std::string>{"pyright"});
+    CHECK(names("lua") == std::vector<std::string>{"lua-language-server"});
+    CHECK(names("csharp") == std::vector<std::string>{"csharp-ls", "OmniSharp"});
+    const std::vector<LspServerConfig> csharp = wb::code::serversForLanguage("csharp", root);
+    REQUIRE(csharp.size() == 2);
+    CHECK(csharp[0].command == std::vector<std::string>{"csharp-ls"});
+    CHECK(csharp[1].command == std::vector<std::string>{"OmniSharp", "-lsp"});
+    CHECK(wb::code::serversForLanguage("ruby", root).empty());
+    CHECK(wb::code::serversForLanguage("", root).empty());
+}
+
+TEST_CASE("a preset whose server is not installed fails to start") {
+    wb::Context ctx;
+    RecordingLauncher launcher;
+    launcher.error = "not found";
+    auto client = LspClient::start(ctx, launcher, wb::code::luaLanguageServer("/tmp/wb root"));
+    REQUIRE(launcher.specs.size() == 1);
+    CHECK(launcher.specs[0].args == std::vector<std::string>{"lua-language-server"});
+    CHECK(launcher.specs[0].workingDirectory == "/tmp/wb root");
+    CHECK(client->state() == LspState::Failed);
+    CHECK(client->failure().find("could not start 'lua-language-server'") != std::string::npos);
+    CHECK(client->name() == "lua-language-server");
+    client.reset();
+}

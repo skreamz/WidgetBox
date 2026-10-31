@@ -25,7 +25,8 @@ target_compile_definitions(widgetbox_theme_switcher PRIVATE
 # "curve" editor, a Mesh path field that takes assets dragged from the Project list, search,
 # collapsible categories, and one undo entry per gesture (the smoke run browses an in-memory
 # file system, never the user's folders). Layer 2f-1: a Script panel, a Lua TextEdit with
-# widgetbox::code's CodeEditor and a host language service for the game's Engine API.
+# widgetbox::code's CodeEditor and a host language service for the game's Engine API. Layer 2f-2:
+# with WB_SHELL_LSP set, Script also talks to that language server (an LspClient).
 add_executable(widgetbox_editor_shell editor_shell/main.cpp)
 target_link_libraries(widgetbox_editor_shell PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_editor_shell)
@@ -46,6 +47,13 @@ foreach(_wb_ex IN ITEMS widgetbox_theme_switcher widgetbox_editor_shell)
     target_compile_definitions(${_wb_ex} PRIVATE WB_HAVE_CODE=0)
   endif()
 endforeach()
+# The Script panel talks to a language server when WB_SHELL_LSP names one (the program, never
+# split) with WB_SHELL_LSP_ARGS (its options, split on spaces); its workspace root is this
+# build-tree folder, created at startup when missing.
+if(TARGET widgetbox_code AND WIDGETBOX_CODE_LSP)
+  target_compile_definitions(widgetbox_editor_shell PRIVATE
+    WB_SHELL_LSP_ROOT="${CMAKE_BINARY_DIR}/tests/tmp/shell-lsp")
+endif()
 
 if(WIDGETBOX_BUILD_TESTS)
   foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell data_views)
@@ -59,6 +67,15 @@ if(WIDGETBOX_BUILD_TESTS)
   # test. A font diagnostic names the font file, not the .wbtheme, so this does not catch it.
   set_tests_properties(example_theme_switcher_smoke PROPERTIES
     FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
+  # The editor shell's Script panel with the fake language server (tests/tools/fake_lsp_main.cpp):
+  # a server squiggle, its completion, Restart Language Server, and a clean shutdown at close.
+  if(TARGET widgetbox_fake_lsp)
+    add_test(NAME example_editor_shell_lsp_smoke COMMAND widgetbox_editor_shell)
+    set_tests_properties(example_editor_shell_lsp_smoke PROPERTIES ENVIRONMENT
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3;\
+WB_SHELL_LSP=$<TARGET_FILE:widgetbox_fake_lsp>;WB_SHELL_LSP_ARGS=--mode normal"
+      TIMEOUT 120 ${_wb_sdl3_tsan_env})
+  endif()
 endif()
 
 # A host that owns its SDL window, its SDL_GPUDevice and its loop, and embeds WidgetBox with the

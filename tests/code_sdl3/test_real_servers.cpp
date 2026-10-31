@@ -1,7 +1,8 @@
 // Opt-in runs against real language servers (WB_TEST_REAL_LSP=1): each standard server that is
 // installed must start on a scratch project, answer a completion request and shut down. Without
 // the variable, or for a server that is not installed, the case only reports a MESSAGE: no test
-// ever requires a language server.
+// ever requires a language server. The servers tried are serversForLanguage's presets
+// (lsp_servers.hpp).
 
 #include <fstream>
 #include <memory>
@@ -17,6 +18,7 @@
 #include "scratch.hpp"
 #include "test_support.hpp"
 #include "widgetbox/code.hpp"
+#include "widgetbox/code/lsp_servers.hpp"
 #include "widgetbox/code/uri.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
@@ -32,39 +34,6 @@ using wb::code::LspState;
 using wb::code::test::pumpUntil;
 
 namespace {
-
-// The standard servers per language, in the order of Decisions "Server presets" (C#: csharp-ls
-// first). Task 8 adds them to the library as serversForLanguage (lsp_servers.hpp); until then
-// this list mirrors those presets.
-std::vector<LspServerConfig> presets(std::string_view languageId, const std::string& rootPath) {
-    const auto preset = [&](std::string name, std::vector<std::string> command, std::vector<std::string> ids) {
-        LspServerConfig c;
-        c.name = std::move(name);
-        c.command = std::move(command);
-        c.languageIds = std::move(ids);
-        c.rootPath = rootPath;
-        return c;
-    };
-    std::vector<LspServerConfig> out;
-    if (languageId == "c" || languageId == "cpp") {
-        out.push_back(preset("clangd", {"clangd"}, {"c", "cpp"}));
-    } else if (languageId == "python") {
-        LspServerConfig c = preset("pyright", {"pyright-langserver", "--stdio"}, {"python"});
-        wb::code::Json analysis = wb::code::Json::object();
-        analysis.set("autoSearchPaths", true);
-        wb::code::Json python = wb::code::Json::object();
-        python.set("analysis", std::move(analysis));
-        c.settings = wb::code::Json::object();
-        c.settings.set("python", std::move(python));
-        out.push_back(std::move(c));
-    } else if (languageId == "lua") {
-        out.push_back(preset("lua-language-server", {"lua-language-server"}, {"lua"}));
-    } else if (languageId == "csharp") {
-        out.push_back(preset("csharp-ls", {"csharp-ls"}, {"csharp"}));
-        out.push_back(preset("OmniSharp", {"OmniSharp", "-lsp"}, {"csharp"}));
-    }
-    return out;
-}
 
 struct Sample {
     std::string_view languageId;
@@ -96,7 +65,7 @@ TEST_CASE("real servers answer when installed") {
             std::ofstream f(path, std::ios::binary);
             f << sample.text;
         }
-        for (LspServerConfig& cfg : presets(sample.languageId, root)) {
+        for (LspServerConfig& cfg : wb::code::serversForLanguage(sample.languageId, root)) {
             const std::string name = cfg.name;
             CAPTURE(name);
             wb::test::FakePlatform platform;

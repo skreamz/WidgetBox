@@ -14,4 +14,5 @@
 #include "widgetbox/code/uri.hpp"
 #if defined(WB_CODE_HAS_LSP) && WB_CODE_HAS_LSP
 #include "widgetbox/code/lsp_client.hpp"
+#include "widgetbox/code/lsp_servers.hpp"
 #endif
