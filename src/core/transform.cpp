@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace wb {
@@ -67,7 +68,10 @@ float Affine2::maxScale() const {
     const double da = a, db = b, dc = c, dd = d;
     const double p = da * da + db * db + dc * dc + dd * dd;
     const double det = da * dd - db * dc;
-    return static_cast<float>(std::sqrt((p + std::sqrt(std::max(0.0, p * p - 4.0 * det * det))) * 0.5));
+    const double s = std::sqrt((p + std::sqrt(std::max(0.0, p * p - 4.0 * det * det))) * 0.5);
+    // Past float's range the cast is undefined: say infinity (the caller treats it as degenerate).
+    return s <= std::numeric_limits<float>::max() ? static_cast<float>(s)
+                                                  : std::numeric_limits<float>::infinity();
 }
 
 Affine2 operator*(const Affine2& l, const Affine2& r) {
