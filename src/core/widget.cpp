@@ -367,7 +367,12 @@ void Widget::remove(RemoveMode mode) {
             // any setter runs. Then removed when the exit ends.
             visible_ = false;
             invalidateLayout();
-            notifyUnavailable();
+            try {
+                notifyUnavailable();  // blurred / Dialog finished handlers are user code
+            } catch (...) {
+                if (!dying_ && parent_) c.deferRemove(*this);  // the removal still happens
+                throw;
+            }
             if (!visible_ && canExit() && startExit(true)) return;
         }
         if (!dying_ && parent_) c.deferRemove(*this);  // nothing to play: removed as usual

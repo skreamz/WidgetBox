@@ -755,6 +755,22 @@ TEST_CASE("a throwing exit setter still releases the widget and hides or removes
     CHECK(s.ctx.animator().running() == 0);
 }
 
+TEST_CASE("a throwing blurred handler during an animated remove() still removes the widget") {
+    auto t = darkCopy();
+    t->rule({"Button"}, {.onDisappear = out()});
+    Scene s(t);
+    auto& b = s.add<wb::Button>({0, 0, 100, 20}, "b");
+    s.ctx.update(0);
+    b.focus();
+    REQUIRE(b.hasFocus());
+    bool destroyed = false;
+    b.destroyed.connect([&] { destroyed = true; });
+    b.blurred.connect([] { throw std::runtime_error("blurred"); });
+    CHECK_THROWS_AS(b.remove(), std::runtime_error);
+    s.ctx.update(0);
+    CHECK(destroyed);
+}
+
 TEST_CASE("an exit's pointer capture and hover are released at its start") {
     auto t = darkCopy();
     t->rule({"Button"}, {.onDisappear = out()});
