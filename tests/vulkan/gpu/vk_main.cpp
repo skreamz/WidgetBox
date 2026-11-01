@@ -75,6 +75,23 @@ wb::vulkan::DeviceCreateInfo validatedInfo(const std::string& preferredDeviceNam
   return info;
 }
 
+// Device::create(validatedInfo(name)). `raised` gets the validation messages logged while it was
+// created ("" when none): a creation-time VUID is an error like any other, though no
+// ValidationScope is open yet.
+std::unique_ptr<wb::vulkan::Device> createValidated(const std::string& name, std::string& error,
+                                                    std::string& raised) {
+  std::size_t mark = 0;
+  {
+    const std::lock_guard lock(g_logMutex);
+    mark = g_log.size();
+  }
+  auto dev = wb::vulkan::Device::create(validatedInfo(name), &error);
+  const std::lock_guard lock(g_logMutex);
+  raised.clear();
+  for (std::size_t i = mark; i < g_log.size(); ++i) raised += g_log[i] + "\n";
+  return dev;
+}
+
 [[noreturn]] void failRun(const std::string& what) {
   std::fprintf(stderr, "%s\n", what.c_str());
   std::fflush(stderr);
@@ -158,8 +175,10 @@ struct VkGate final : doctest::IReporter {
     if (!hasPhysicalDevice(g_getInstanceProcAddr, why)) exitWithoutDevice("No Vulkan device", why);
 
     g_surfaceExtensions = headlessSurfaceExtensions(g_getInstanceProcAddr);
-    g_device = wb::vulkan::Device::create(validatedInfo(""), &why);
+    std::string raised;
+    g_device = createValidated("", why, raised);
     if (!g_device) failRun("A Vulkan device exists, but Device::create failed: " + why);
+    if (!raised.empty()) failRun("Vulkan validation while creating the shared device:\n" + raised);
     if (!g_device->validationActive()) {
       std::fprintf(stderr, "Note: no Vulkan validation layer is active (is VK_LAYER_KHRONOS_validation "
                            "installed?); Vulkan GPU tests run without validation.\n");
@@ -192,7 +211,8 @@ DOCTEST_REGISTER_LISTENER("widgetbox_vulkan_gpu_gate", 0, VkGate);
 // LeakSanitizer builds: third-party leaks these tests cannot fix (as tests/sdl3/gpu/gpu_main.cpp).
 // libdbus keeps allocations made during SDL video init, and Vulkan driver threads allocate
 // per-thread state under pthread_once in modules that are unloaded (so nameless) before
-// LeakSanitizer runs. WidgetBox never calls pthread_once.
+// LeakSanitizer runs. WidgetBox never calls pthread_once; a future std::call_once in WidgetBox
+// (built on pthread_once) would be exempt from this check too.
 extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
   return "leak:libdbus-1.so\nleak:pthread_once\n";
 }
@@ -308,9 +328,10 @@ SoleDevice::~SoleDevice() {
   const std::string name = dev ? std::string(dev->deviceName()) : std::string();
   const std::string late = destroyChecked(dev);
   CHECK_MESSAGE(late.empty(), "Vulkan validation while destroying the sole device:\n" << late);
-  std::string error;
-  g_device = Device::create(validatedInfo(name), &error);
+  std::string error, raised;
+  g_device = createValidated(name, error, raised);
   CHECK_MESSAGE(g_device != nullptr, "re-creating the shared device: " << error);
+  CHECK_MESSAGE(raised.empty(), "Vulkan validation while re-creating the shared device:\n" << raised);
 }
 
 AllocationDevice::AllocationDevice(std::vector<std::string> instanceExtensions) {
@@ -332,9 +353,10 @@ AllocationDevice::~AllocationDevice() {
   const std::string name = dev ? std::string(dev->deviceName()) : std::string();
   if (dev) dev->waitIdle();
   dev.reset();
-  std::string error;
-  g_device = Device::create(validatedInfo(name), &error);
+  std::string error, raised;
+  g_device = createValidated(name, error, raised);
   CHECK_MESSAGE(g_device != nullptr, "re-creating the shared device: " << error);
+  CHECK_MESSAGE(raised.empty(), "Vulkan validation while re-creating the shared device:\n" << raised);
 }
 
 std::size_t validationMessageCount() {
@@ -825,9 +847,10 @@ ParitySession::ParitySession() {
     dev = &device();
     return;
   }
-  std::string error;
-  own_ = Device::create(validatedInfo(name), &error);
+  std::string error, raised;
+  own_ = createValidated(name, error, raised);
   REQUIRE_MESSAGE(own_ != nullptr, "a Device on \"" << name << "\": " << error);
+  CHECK_MESSAGE(raised.empty(), "Vulkan validation while creating the parity Device:\n" << raised);
   REQUIRE_MESSAGE(own_->deviceName() == name, "wb::vulkan found \"" << own_->deviceName() << "\", not \"" << name << "\"");
   dev = own_.get();
 }

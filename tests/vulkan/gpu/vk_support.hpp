@@ -311,11 +311,13 @@ struct RenderFixture : VkFixture {
 // when two devices live in one process, and parity needs two (SDL cannot share a VkDevice). When
 // only NVIDIA devices exist the case is skipped (`skipped` says why) unless
 // WB_PARITY_ALLOW_NVIDIA=1; under ctest (WB_VK_SKIP_EXITS) the process then exits 77, "Not Run".
-// Any other device that SDL cannot be placed on fails the case: SDL is tried on every qualifying
-// device through its low-power and default rankings. The SDL_GPU "vulkan" device (debug off: it is the reference,
-// not under test) is created with or without PREFERLOWPOWER until SDL lands on that device, and
-// destroyed with the session; so is a second validated wb::vulkan Device, made only when the
-// device is not device()'s (logging to the same validation log; its teardown is checked).
+// SDL picks its device by its own ranking, so the session probes SDL's low-power ranking
+// (SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER) and its default one, each at most once, and uses the
+// first qualifying device (device()'s first) that either lands on; when neither reaches a
+// qualifying device the case fails, naming the devices wanted and the ones SDL chose. The SDL_GPU
+// "vulkan" device (debug off: it is the reference, not under test) is destroyed with the session;
+// so is a second validated wb::vulkan Device, made only when the device is not device()'s
+// (logging to the same validation log; its creation and teardown are checked).
 struct ParitySession {
     SDL_GPUDevice* sdl = nullptr;
     Device* dev = nullptr;
