@@ -3,7 +3,9 @@
 # requests a component that does not exist, and configuring must fail. With WB_CONSUMER_CORE_ONLY
 # it requests and links only core, which must work without SDL3 or the text dependencies, and
 # does not get wb_add_app. Otherwise it also builds consumer_app with the installed wb_add_app
-# (its module and Info.plist template), and links widgetbox::code when that is installed.
+# (its module and Info.plist template), and links widgetbox::code when that is installed. With
+# WB_CONSUMER_VULKAN it also requires vulkan, resolved with the system Vulkan headers, and builds
+# consumer_vulkan, which must not reference the Vulkan loader.
 cmake_minimum_required(VERSION 3.30)
 project(WidgetBoxInstallConsumer LANGUAGES CXX)
 
@@ -17,6 +19,13 @@ elseif(WB_CONSUMER_CORE_ONLY)
   add_executable(consumer_core core_main.cpp)
   target_link_libraries(consumer_core PRIVATE widgetbox::core)
   return()
+elseif(WB_CONSUMER_VULKAN)
+  find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS sdl3 vulkan OPTIONAL_COMPONENTS text code)
+  if(NOT TARGET Vulkan::Headers)
+    message(FATAL_ERROR "find_package(WidgetBox COMPONENTS vulkan) did not provide Vulkan::Headers")
+  endif()
+  add_executable(consumer_vulkan vulkan_main.cpp)
+  target_link_libraries(consumer_vulkan PRIVATE widgetbox::vulkan)
 else()
   find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS sdl3 OPTIONAL_COMPONENTS text code)
 endif()

@@ -216,7 +216,8 @@ if(JOB STREQUAL "msvc")
   wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -C Release ${_ctest_default})
 elseif(JOB STREQUAL "lavapipe")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
-  wb_ci_run("${CMAKE_COMMAND}" -E env WB_REQUIRE_GPU=1
+  # WB_REQUIRE_VALIDATION: the Vulkan GPU tests fail without VK_LAYER_KHRONOS_validation.
+  wb_ci_run("${CMAKE_COMMAND}" -E env WB_REQUIRE_GPU=1 WB_REQUIRE_VALIDATION=1
     "${_ctest}" --test-dir "${BUILD_DIR}" -L gpu --output-on-failure --no-tests=error)
   wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
 elseif(JOB STREQUAL "tsan")

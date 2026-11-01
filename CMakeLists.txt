@@ -14,6 +14,7 @@ endif()
 option(WIDGETBOX_BUILD_TESTS "Build WidgetBox tests" ${_wb_top})
 option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
 option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
+option(WIDGETBOX_BACKEND_VULKAN "Build the Vulkan renderer (wb::vulkan)" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
 option(WIDGETBOX_CODE "Build widgetbox::code (lexers, highlighting and language services for TextEdit)" ON)
 option(WIDGETBOX_CODE_LSP "Build the LSP client in widgetbox::code (desktop only)" ON)
@@ -170,6 +171,12 @@ endif()
 # needs SDL3.
 if(WIDGETBOX_CODE)
   add_subdirectory(src/code)
+endif()
+
+# wb::vulkan links core and the Vulkan headers only: never the loader, never SDL.
+if(WIDGETBOX_BACKEND_VULKAN)
+  include(WidgetBoxVulkan)
+  add_subdirectory(src/vulkan)
 endif()
 
 if(WIDGETBOX_BACKEND_SDL3)

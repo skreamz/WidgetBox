@@ -93,6 +93,26 @@ if(TARGET widgetbox_code)
   set_tests_properties(widgetbox_code_all PROPERTIES TIMEOUT 600)
 endif()
 
+if(TARGET widgetbox_vulkan)
+  # GPU-free cases of widgetbox::vulkan (dispatch, SPIR-V layout, ...): no loader, no device.
+  file(GLOB WB_VULKAN_TEST_SOURCES CONFIGURE_DEPENDS vulkan/*.cpp)
+  wb_reject_semicolon_test_names(${WB_VULKAN_TEST_SOURCES})
+
+  add_executable(widgetbox_vulkan_tests ${WB_VULKAN_TEST_SOURCES})
+  target_link_libraries(widgetbox_vulkan_tests PRIVATE widgetbox::vulkan doctest::doctest)
+  # White-box: the module's internal headers. VK_NO_PROTOTYPES as in the library, so a test can
+  # never reference a loader symbol.
+  target_include_directories(widgetbox_vulkan_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/vulkan")
+  target_compile_definitions(widgetbox_vulkan_tests PRIVATE VK_NO_PROTOTYPES)
+  wb_set_warnings(widgetbox_vulkan_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_vulkan_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_vulkan_tests TEST_PREFIX "vk: ")
+  add_test(NAME widgetbox_vulkan_all COMMAND widgetbox_vulkan_tests)
+endif()
+
 if(TARGET widgetbox_text)
   # Test-only fallback font (Hebrew), not shipped.
   FetchContent_Declare(wb_noto_hebrew
@@ -260,6 +280,40 @@ if(TARGET widgetbox_sdl3)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu/expect_gate_exit.cmake)
   set_tests_properties(widgetbox_sdl3_gpu_gate_skips_without_backend
     widgetbox_sdl3_gpu_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
+
+  # Vulkan GPU tests: wb::vulkan on a real device, the loader from SDL, validation as an
+  # assertion. Exits 77 (skipped) without a loader or a physical device, or fails when
+  # WB_REQUIRE_GPU is set; fails a run without the validation layer when WB_REQUIRE_VALIDATION is
+  # set. It links the allocation counter (alloc_counter.cpp replaces operator new), which cannot
+  # link under ThreadSanitizer (see widgetbox_alloc_tests), and gpu is never run under TSan.
+  if(TARGET widgetbox_vulkan AND NOT "${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    file(GLOB WB_VULKAN_GPU_TEST_SOURCES CONFIGURE_DEPENDS vulkan/gpu/*.cpp)
+    wb_reject_semicolon_test_names(${WB_VULKAN_GPU_TEST_SOURCES})
+
+    add_executable(widgetbox_vulkan_gpu_tests ${WB_VULKAN_GPU_TEST_SOURCES} alloc/alloc_counter.cpp)
+    target_link_libraries(widgetbox_vulkan_gpu_tests PRIVATE widgetbox::vulkan widgetbox::sdl3 doctest::doctest)
+    target_include_directories(widgetbox_vulkan_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${PROJECT_SOURCE_DIR}/src/vulkan")
+    target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE VK_NO_PROTOTYPES)
+    wb_set_warnings(widgetbox_vulkan_gpu_tests)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+      target_compile_options(widgetbox_vulkan_gpu_tests PRIVATE "-Wno-#warnings")
+    endif()
+    # As widgetbox_sdl3_gpu_tests: no backstop entry, one GPU case at a time, a hung driver fails.
+    doctest_discover_tests(widgetbox_vulkan_gpu_tests TEST_PREFIX "vkgpu: "
+      PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
+    # The no-device gate: a loader without drivers skips (77), unless WB_REQUIRE_GPU turns it into a
+    # failure (1).
+    add_test(NAME widgetbox_vulkan_gpu_gate_skips_without_device
+      COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_vulkan_gpu_tests> -DEXPECT=77 -DREQUIRE=OFF
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu/expect_vk_gate_exit.cmake)
+    add_test(NAME widgetbox_vulkan_gpu_gate_fails_when_required
+      COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_vulkan_gpu_tests> -DEXPECT=1 -DREQUIRE=ON
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu/expect_vk_gate_exit.cmake)
+    set_tests_properties(widgetbox_vulkan_gpu_gate_skips_without_device
+      widgetbox_vulkan_gpu_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
+  endif()
 
   # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
   # the pinned shader tools (network, several minutes on first run), so it is opt-in.

@@ -1,0 +1,441 @@
+#define DOCTEST_CONFIG_IMPLEMENT
+#include <doctest/doctest.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <vulkan/vulkan_core.h>  // before SDL_vulkan.h, which otherwise declares its own handles
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+
+#include "vk_support.hpp"
+
+// Vulkan GPU tests. Query runs (--list-test-cases, --count, ...) never touch SDL or Vulkan, so test
+// discovery works without a GPU. When tests are about to run, the listener below loads the
+// Vulkan loader through SDL (offscreen video driver), checks that a physical device exists and
+// creates the shared validated Device. Without a loader or a physical device the process exits
+// with 77 (ctest SKIP_RETURN_CODE), or 1 when WB_REQUIRE_GPU is set. When a device exists but
+// Device::create fails, it exits 1: a real error is never reported as a skip.
+//
+// Validation is an assertion: the Device is created with validation = true, and its debug
+// messenger's WARNING and ERROR messages go to a log. Every ValidationScope and VkFixture fails
+// its case on new messages, and main fails the run if destroying the device logs any. Without the
+// validation layer the run prints one line, and fails when WB_REQUIRE_VALIDATION is set.
+
+namespace {
+
+PFN_vkGetInstanceProcAddr g_getInstanceProcAddr = nullptr;
+std::unique_ptr<wb::vulkan::Device> g_device;
+
+std::mutex g_logMutex;
+std::vector<std::string> g_log;
+
+void logMessage(wb::vulkan::MessageSeverity severity, std::string_view text) {
+  const std::lock_guard lock(g_logMutex);
+  g_log.push_back(std::string(severity == wb::vulkan::MessageSeverity::Error ? "ERROR: " : "WARNING: ")
+                      .append(text));
+}
+
+bool envSet(const char* name) {
+  const char* value = SDL_getenv(name);
+  return value && *value;
+}
+
+[[noreturn]] void exitWithoutDevice(const char* what, const std::string& detail) {
+  const bool required = envSet("WB_REQUIRE_GPU");
+  const int code = required ? 1 : 77;
+  std::fprintf(stderr, "%s (%s): %s\n", what, required ? "failing, WB_REQUIRE_GPU is set" : "skipping",
+               detail.c_str());
+  std::fflush(stderr);
+  SDL_Quit();
+  std::exit(code);
+}
+
+[[noreturn]] void failRun(const std::string& what) {
+  std::fprintf(stderr, "%s\n", what.c_str());
+  std::fflush(stderr);
+  g_device.reset();
+  SDL_Quit();
+  std::exit(1);
+}
+
+// Whether the loader reaches at least one physical device: a bare 1.1 instance, enumerated and
+// destroyed. False (with `why`) when there is no driver at all (VK_ERROR_INCOMPATIBLE_DRIVER) or no
+// device, which is a skip, not a failure.
+bool hasPhysicalDevice(PFN_vkGetInstanceProcAddr gipa, std::string& why) {
+  wb::vulkan::detail::InstanceFns fns{};
+  if (!wb::vulkan::detail::loadInstance(gipa, VK_NULL_HANDLE, fns, why)) return false;
+  std::uint32_t count = 0;
+  fns.vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+  std::vector<VkExtensionProperties> extensions(count);
+  fns.vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data());
+  extensions.resize(count);
+  const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+  bool hasPortability = false;
+  for (const auto& e : extensions) hasPortability = hasPortability || std::strcmp(e.extensionName, portability) == 0;
+
+  VkApplicationInfo app{};
+  app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+  app.apiVersion = VK_API_VERSION_1_1;
+  VkInstanceCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+  ci.pApplicationInfo = &app;
+  if (hasPortability) {
+    ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    ci.enabledExtensionCount = 1;
+    ci.ppEnabledExtensionNames = &portability;
+  }
+  VkInstance instance = VK_NULL_HANDLE;
+  if (const VkResult r = fns.vkCreateInstance(&ci, nullptr, &instance); r != VK_SUCCESS) {
+    why = "vkCreateInstance failed (VkResult " + std::to_string(r) + ")";
+    return false;
+  }
+  if (!wb::vulkan::detail::loadInstance(gipa, instance, fns, why)) {
+    // Without vkDestroyInstance there is nothing to clean up with: a broken loader.
+    return false;
+  }
+  count = 0;
+  fns.vkEnumeratePhysicalDevices(instance, &count, nullptr);
+  fns.vkDestroyInstance(instance, nullptr);
+  if (count == 0) why = "the Vulkan loader reports no physical device";
+  return count > 0;
+}
+
+struct VkGate final : doctest::IReporter {
+  explicit VkGate(const doctest::ContextOptions&) {}
+
+  // Called only when doctest is about to run tests, never for query runs.
+  void test_run_start() override {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!SDL_Init(SDL_INIT_VIDEO)) exitWithoutDevice("No video driver", SDL_GetError());
+    if (!SDL_Vulkan_LoadLibrary(nullptr)) exitWithoutDevice("No Vulkan loader", SDL_GetError());
+    g_getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+    if (!g_getInstanceProcAddr) exitWithoutDevice("No Vulkan loader", SDL_GetError());
+    std::string why;
+    if (!hasPhysicalDevice(g_getInstanceProcAddr, why)) exitWithoutDevice("No Vulkan device", why);
+
+    wb::vulkan::DeviceCreateInfo info;
+    info.getInstanceProcAddr = g_getInstanceProcAddr;
+    info.validation = true;
+    info.onMessage = &logMessage;
+    g_device = wb::vulkan::Device::create(info, &why);
+    if (!g_device) failRun("A Vulkan device exists, but Device::create failed: " + why);
+    if (!g_device->validationActive()) {
+      std::fprintf(stderr, "Note: no Vulkan validation layer is active (is VK_LAYER_KHRONOS_validation "
+                           "installed?); Vulkan GPU tests run without validation.\n");
+      if (envSet("WB_REQUIRE_VALIDATION")) failRun("WB_REQUIRE_VALIDATION is set: failing the run.");
+    }
+    std::fprintf(stderr, "Vulkan device: %.*s, API %u.%u%s\n", static_cast<int>(g_device->deviceName().size()),
+                 g_device->deviceName().data(), VK_API_VERSION_MAJOR(g_device->apiVersion()),
+                 VK_API_VERSION_MINOR(g_device->apiVersion()),
+                 g_device->dynamicRendering() ? ", dynamic rendering" : "");
+  }
+
+  void report_query(const doctest::QueryData&) override {}
+  void test_run_end(const doctest::TestRunStats&) override {}
+  void test_case_start(const doctest::TestCaseData&) override {}
+  void test_case_reenter(const doctest::TestCaseData&) override {}
+  void test_case_end(const doctest::CurrentTestCaseStats&) override {}
+  void test_case_exception(const doctest::TestCaseException&) override {}
+  void subcase_start(const doctest::SubcaseSignature&) override {}
+  void subcase_end() override {}
+  void log_assert(const doctest::AssertData&) override {}
+  void log_message(const doctest::MessageData&) override {}
+  void test_case_skipped(const doctest::TestCaseData&) override {}
+};
+
+}  // namespace
+
+DOCTEST_REGISTER_LISTENER("widgetbox_vulkan_gpu_gate", 0, VkGate);
+
+#if defined(__GNUC__)
+// LeakSanitizer builds: third-party leaks these tests cannot fix (as tests/sdl3/gpu/gpu_main.cpp).
+// libdbus keeps allocations made during SDL video init, and Vulkan driver threads allocate
+// per-thread state under pthread_once in modules that are unloaded (so nameless) before
+// LeakSanitizer runs. WidgetBox never calls pthread_once.
+extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
+  return "leak:libdbus-1.so\nleak:pthread_once\n";
+}
+#endif
+
+namespace wb::vulkan::test {
+
+PFN_vkGetInstanceProcAddr getInstanceProcAddr() { return g_getInstanceProcAddr; }
+
+Device& device() {
+  REQUIRE(g_device != nullptr);
+  return *g_device;
+}
+
+std::unique_ptr<Device> allocationDevice(std::vector<std::string> instanceExtensions) {
+  DeviceCreateInfo info;
+  info.getInstanceProcAddr = g_getInstanceProcAddr;
+  info.instanceExtensions = std::move(instanceExtensions);
+  info.validation = false;
+  if (g_device) info.preferredDeviceName = std::string(g_device->deviceName());
+  std::string error;
+  auto dev = Device::create(info, &error);
+  if (!dev) FAIL_CHECK("allocationDevice: " << error);
+  return dev;
+}
+
+std::size_t validationMessageCount() {
+  const std::lock_guard lock(g_logMutex);
+  return g_log.size();
+}
+
+std::string validationMessagesSince(std::size_t index) {
+  const std::lock_guard lock(g_logMutex);
+  std::string out;
+  for (std::size_t i = index; i < g_log.size(); ++i) out.append(g_log[i]).append("\n");
+  return out;
+}
+
+bool loadDispatch(const Device& dev, Dispatch& out, std::string& error) {
+  return detail::loadInstance(g_getInstanceProcAddr, dev.instance(), out.instance, error) &&
+         detail::loadDevice(out.instance, dev.device(), out.device, error);
+}
+
+std::uint32_t texelBytes(VkFormat format) {
+  switch (format) {
+    case VK_FORMAT_R8_UNORM: return 1;
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+    case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 4;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
+    default: return 0;
+  }
+}
+
+VkFixture::VkFixture(Device& d) : dev(d) {
+  std::string error;
+  REQUIRE_MESSAGE(loadDispatch(dev, fns, error), error);
+  VkCommandPoolCreateInfo pi{};
+  pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+  pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  pi.queueFamilyIndex = dev.queueFamily();
+  REQUIRE(fns.device.vkCreateCommandPool(dev.device(), &pi, nullptr, &pool) == VK_SUCCESS);
+}
+
+VkFixture::~VkFixture() {
+  const VkDevice d = dev.device();
+  fns.device.vkDeviceWaitIdle(d);
+  for (VkImageView v : views_) fns.device.vkDestroyImageView(d, v, nullptr);
+  for (VkImage i : images_) fns.device.vkDestroyImage(d, i, nullptr);
+  for (VkDeviceMemory m : memories_) fns.device.vkFreeMemory(d, m, nullptr);
+  fns.device.vkDestroyCommandPool(d, pool, nullptr);
+  const std::string v = validationMessagesSince(validationStart_);
+  CHECK_MESSAGE(v.empty(), "Vulkan validation:\n" << v);
+}
+
+std::uint32_t VkFixture::memoryType(std::uint32_t typeBits, VkMemoryPropertyFlags required) const {
+  VkPhysicalDeviceMemoryProperties props{};
+  fns.instance.vkGetPhysicalDeviceMemoryProperties(dev.physicalDevice(), &props);
+  for (std::uint32_t i = 0; i < props.memoryTypeCount; ++i)
+    if ((typeBits & (1u << i)) && (props.memoryTypes[i].propertyFlags & required) == required) return i;
+  return UINT32_MAX;
+}
+
+VkCommandBuffer VkFixture::begin() {
+  VkCommandBufferAllocateInfo ai{};
+  ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  ai.commandPool = pool;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = 1;
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  REQUIRE(fns.device.vkAllocateCommandBuffers(dev.device(), &ai, &cmd) == VK_SUCCESS);
+  VkCommandBufferBeginInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  REQUIRE(fns.device.vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS);
+  return cmd;
+}
+
+void VkFixture::submitAndWait(VkCommandBuffer cmd) {
+  const VkDevice d = dev.device();
+  REQUIRE(fns.device.vkEndCommandBuffer(cmd) == VK_SUCCESS);
+  VkFenceCreateInfo fi{};
+  fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+  VkFence fence = VK_NULL_HANDLE;
+  REQUIRE(fns.device.vkCreateFence(d, &fi, nullptr, &fence) == VK_SUCCESS);
+  VkSubmitInfo si{};
+  si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  const VkResult submitted = fns.device.vkQueueSubmit(dev.queue(), 1, &si, fence);
+  const VkResult waited =
+      submitted == VK_SUCCESS ? fns.device.vkWaitForFences(d, 1, &fence, VK_TRUE, UINT64_MAX) : submitted;
+  fns.device.vkDestroyFence(d, fence, nullptr);
+  fns.device.vkFreeCommandBuffers(d, pool, 1, &cmd);
+  REQUIRE(submitted == VK_SUCCESS);
+  REQUIRE(waited == VK_SUCCESS);
+}
+
+VkImage VkFixture::makeImage(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage) {
+  const VkDevice d = dev.device();
+  VkImageCreateInfo ii{};
+  ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = format;
+  ii.extent = {extent.width, extent.height, 1};
+  ii.mipLevels = 1;
+  ii.arrayLayers = 1;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ii.usage = usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  VkImage image = VK_NULL_HANDLE;
+  REQUIRE(fns.device.vkCreateImage(d, &ii, nullptr, &image) == VK_SUCCESS);
+  images_.push_back(image);
+
+  VkMemoryRequirements req{};
+  fns.device.vkGetImageMemoryRequirements(d, image, &req);
+  std::uint32_t type = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (type == UINT32_MAX) type = memoryType(req.memoryTypeBits, 0);
+  REQUIRE(type != UINT32_MAX);
+  VkMemoryDedicatedAllocateInfo dedicated{};
+  dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+  dedicated.image = image;
+  VkMemoryAllocateInfo ai{};
+  ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  ai.pNext = &dedicated;
+  ai.allocationSize = req.size;
+  ai.memoryTypeIndex = type;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  REQUIRE(fns.device.vkAllocateMemory(d, &ai, nullptr, &memory) == VK_SUCCESS);
+  memories_.push_back(memory);
+  REQUIRE(fns.device.vkBindImageMemory(d, image, memory, 0) == VK_SUCCESS);
+  return image;
+}
+
+VkImageView VkFixture::viewOf(VkImage image, VkFormat format) {
+  VkImageViewCreateInfo vi{};
+  vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  vi.image = image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = format;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  VkImageView view = VK_NULL_HANDLE;
+  REQUIRE(fns.device.vkCreateImageView(dev.device(), &vi, nullptr, &view) == VK_SUCCESS);
+  views_.push_back(view);
+  return view;
+}
+
+std::vector<std::uint8_t> VkFixture::readback(VkImage image, VkFormat format, VkExtent2D extent,
+                                              VkImageLayout current) {
+  const VkDevice d = dev.device();
+  const std::uint32_t texel = texelBytes(format);
+  REQUIRE_MESSAGE(texel != 0, "readback: unsupported format " << static_cast<int>(format));
+  const VkDeviceSize size = VkDeviceSize{extent.width} * extent.height * texel;
+
+  VkBufferCreateInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  bi.size = size;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  VkBuffer buffer = VK_NULL_HANDLE;
+  REQUIRE(fns.device.vkCreateBuffer(d, &bi, nullptr, &buffer) == VK_SUCCESS);
+  VkMemoryRequirements req{};
+  fns.device.vkGetBufferMemoryRequirements(d, buffer, &req);
+  // Every implementation has a host-visible, host-coherent type.
+  const std::uint32_t type =
+      memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  VkMemoryAllocateInfo ai{};
+  ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  ai.allocationSize = req.size;
+  ai.memoryTypeIndex = type;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  const bool allocated = type != UINT32_MAX && fns.device.vkAllocateMemory(d, &ai, nullptr, &memory) == VK_SUCCESS;
+  if (!allocated) fns.device.vkDestroyBuffer(d, buffer, nullptr);
+  REQUIRE(allocated);
+  struct Release {
+    VkFixture& fx;
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    ~Release() {
+      fx.fns.device.vkDestroyBuffer(fx.dev.device(), buffer, nullptr);
+      fx.fns.device.vkFreeMemory(fx.dev.device(), memory, nullptr);
+    }
+  } release{*this, buffer, memory};
+  REQUIRE(fns.device.vkBindBufferMemory(d, buffer, memory, 0) == VK_SUCCESS);
+
+  VkCommandBuffer cmd = begin();
+  VkImageMemoryBarrier toSrc{};
+  toSrc.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  toSrc.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+  toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  toSrc.oldLayout = current;
+  toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  toSrc.image = image;
+  toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  fns.device.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                                  nullptr, 0, nullptr, 1, &toSrc);
+  VkBufferImageCopy copy{};
+  copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.imageExtent = {extent.width, extent.height, 1};
+  fns.device.vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+
+  VkBufferMemoryBarrier toHost{};
+  toHost.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+  toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  toHost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  toHost.buffer = buffer;
+  toHost.size = VK_WHOLE_SIZE;
+  VkImageMemoryBarrier back = toSrc;
+  back.srcAccessMask = 0;
+  back.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  back.newLayout = current;
+  const bool restore = current != VK_IMAGE_LAYOUT_UNDEFINED && current != VK_IMAGE_LAYOUT_PREINITIALIZED;
+  fns.device.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                  VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 1,
+                                  &toHost, restore ? 1u : 0u, &back);
+  submitAndWait(cmd);
+
+  void* mapped = nullptr;
+  REQUIRE(fns.device.vkMapMemory(d, memory, 0, size, 0, &mapped) == VK_SUCCESS);
+  std::vector<std::uint8_t> out(static_cast<std::size_t>(size));
+  std::memcpy(out.data(), mapped, out.size());
+  fns.device.vkUnmapMemory(d, memory);
+  return out;
+}
+
+}  // namespace wb::vulkan::test
+
+int main(int argc, char** argv) {
+  int result = doctest::Context(argc, argv).run();
+  if (g_device) {
+    g_device->waitIdle();
+    const std::size_t before = wb::vulkan::test::validationMessageCount();
+    g_device.reset();
+    const std::string late = wb::vulkan::test::validationMessagesSince(before);
+    if (!late.empty()) {
+      std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
+      result = 1;
+    }
+  }
+  if (g_getInstanceProcAddr) SDL_Vulkan_UnloadLibrary();
+  SDL_Quit();
+  return result;
+}
