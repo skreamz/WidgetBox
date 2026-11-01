@@ -532,11 +532,22 @@ void AnimatorCore::step(double dt) {
         for (std::size_t i = 0; i < nTicks; ++i) {
             Widget* w = ticks[i];
             if (!w) continue;
+            WidgetVisual& v = *w->visual_;
+            v.tickSlept += scaled;
+            if (v.tickSleep > 0) {
+                v.tickSleep -= scaled;
+                // Asleep: no tick, no redraw. A float wake time rounds within kWakeSlack.
+                if (v.tickSleep > kWakeSlack) continue;
+                v.tickSleep = 0;
+            }
             animating = true;
-            const bool more = w->tick(static_cast<float>(scaled));
+            const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
+            v.tickSlept = 0;
+            const bool more = w->tick(static_cast<float>(tickDt));
             if (!more && ticks[i] == w) {
                 ticks[i] = nullptr;
-                w->visual_->ticking = false;
+                v.ticking = false;
+                v.tickSleep = v.tickSlept = 0;
             }
         }
         // Instances. Slots added meanwhile are fresh.
@@ -634,6 +645,7 @@ void AnimatorCore::widgetGone(Widget& w) {
         if (stepping) std::replace(ticks.begin(), ticks.end(), &w, static_cast<Widget*>(nullptr));
         else std::erase(ticks, &w);
         v->ticking = false;
+        v->tickSleep = v->tickSlept = 0;
     }
     if (v->animTargets == 0) return;
     for (std::size_t s = 0; s < slots.size(); ++s) {
@@ -814,9 +826,14 @@ void AnimatorCore::cancelExit(Widget& w) {
 std::optional<double> AnimatorCore::nextWork() const {
     if (!due.empty()) return 0.0;
     if (!(timeScale > 0)) return std::nullopt;
-    for (Widget* w : ticks)
-        if (w) return 0.0;
     std::optional<double> best;
+    for (Widget* w : ticks) {
+        if (!w) continue;
+        const double sleep = w->visual_->tickSleep;
+        if (!(sleep > 0)) return 0.0;
+        const double wait = sleep / static_cast<double>(timeScale);
+        if (!best || wait < *best) best = wait;
+    }
     for (const auto& p : slots) {
         const Instance& in = *p;
         if (in.state != State::Running || in.paused) continue;
@@ -954,9 +971,25 @@ void Widget::startTicking() {
     Context* c = context();
     if (!c || dying_ || c->tearingDown_) return;
     detail::WidgetVisual& v = visual();
-    if (v.ticking) return;
+    if (v.ticking) {
+        v.tickSleep = 0;  // wakes a sleeper: its next tick's dt includes the time slept
+        return;
+    }
     v.ticking = true;
+    v.tickSleep = v.tickSlept = 0;
     c->animator().core().addTick(*this);
+}
+
+float Widget::wakeTicking() {
+    if (!visual_ || !visual_->ticking || !(visual_->tickSleep > 0)) return 0;
+    const auto slept = static_cast<float>(visual_->tickSlept);
+    visual_->tickSleep = visual_->tickSlept = 0;
+    return slept;
+}
+
+void Widget::sleepTicking(float seconds) {
+    if (!visual_ || !visual_->ticking || !(seconds > 0)) return;
+    visual_->tickSleep = std::min(static_cast<double>(seconds), detail::AnimatorCore::kMaxStepSeconds);
 }
 
 }  // namespace wb

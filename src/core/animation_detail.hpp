@@ -86,6 +86,9 @@ struct WidgetVisual {
     std::uint32_t animTargets = 0;
     // In AnimatorCore::ticks (Widget::startTicking).
     bool ticking = false;
+    // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
+    // so far (the next tick's dt includes them).
+    double tickSleep = 0, tickSlept = 0;
     // Triggers (Style::triggers): how many running instances a trigger started on this widget
     // (theme restarts look for them), and whether a style snap asked to restart them.
     std::uint32_t triggerInstances = 0;
@@ -122,6 +125,9 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // The largest time step an update gives instances and ticks (a huge dt * timeScale would
     // otherwise overflow to infinity).
     static constexpr double kMaxStepSeconds = 1e9;
+    // A sleeping tick (Widget::sleepTicking) wakes once at most this much of its sleep is left,
+    // so a wake time computed in float is not missed by a rounding error.
+    static constexpr double kWakeSlack = 1e-6;
     enum class State : std::uint8_t { Free, Running, Ended };
     struct Instance {
         std::uint32_t generation = 1;  // bumped when the slot is freed

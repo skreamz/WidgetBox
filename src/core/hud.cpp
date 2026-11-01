@@ -26,6 +26,16 @@ constexpr std::size_t kFill = 0, kLag = 1, kGain = 2;
 
 bool validSeconds(float s) { return std::isfinite(s) && s >= 0; }
 
+// Whether a running tween is still in its delay (showing `from`).
+bool waiting(const Tween& t) { return !t.done() && t.elapsed < t.delay; }
+
+// Moves a running tween's end to v on its own schedule: in its delay only `to` changes; once
+// moving it continues from where it is, arriving when it would have.
+void steer(Tween& t, float v) {
+    if (waiting(t)) t.to = v;
+    else t.retarget(v, t.delay + t.duration - t.elapsed);
+}
+
 }  // namespace
 
 float ValueBar::clampValue(float v) const { return std::clamp(v, min_, max_); }
@@ -58,6 +68,11 @@ ValueBar& ValueBar::setValue(float v) {
     if (std::isnan(v)) return *this;
     v = clampValue(v);
     if (v == value_) return *this;
+    // Asleep through a hold: catch up on the time slept before changing course.
+    if (const float slept = wakeTicking(); slept > 0) {
+        fill_.advance(slept);
+        trail_.advance(slept);
+    }
     const bool hit = v < value_;
     value_ = v;
     fill_.easing = trail_.easing = easing_;
@@ -71,11 +86,26 @@ ValueBar& ValueBar::setValue(float v) {
         trail_.delay = fillSeconds_ + lagDelay_;
         trail_.elapsed = 0;
     } else {
-        trail_.snap(v);
-        // The fill catches up after the delay; one still above the value (a heal during a
-        // drain) just eases down to it.
-        if (fill_.value() >= v) fill_.retarget(v, fillSeconds_);
-        else fill_.retarget(v, lagSeconds_, lagDelay_);
+        // The trail shows the gain at once, unless a lag is still pending above the new value
+        // (a heal during a drain): then it stays a lag, ending at v instead.
+        if (v >= trail_.value()) trail_.snap(v);
+        else steer(trail_, v);
+        // The fill catches up after lagDelay. Only hits restart that hold: a fill already
+        // heading up (regeneration) keeps its remaining delay, or keeps chasing the value. A
+        // fill still draining towards it (a heal during a drain) keeps its pace; one resting
+        // above it eases down.
+        const float shown = fill_.value();
+        const bool running = !fill_.done();
+        if (running && fill_.to > shown && v > shown) {
+            if (waiting(fill_)) fill_.to = v;
+            else fill_.retarget(v, lagSeconds_);
+        } else if (running && fill_.to < shown && v <= shown) {
+            steer(fill_, v);
+        } else if (shown >= v) {
+            fill_.retarget(v, fillSeconds_);
+        } else {
+            fill_.retarget(v, lagSeconds_, lagDelay_);
+        }
     }
     changed();
     return *this;
@@ -121,7 +151,17 @@ std::span<const std::string_view> ValueBar::styleParts() const { return kValueBa
 bool ValueBar::tick(float dt) {
     const bool a = fill_.advance(dt);
     const bool b = trail_.advance(dt);
-    return a || b;
+    if (!a && !b) return false;
+    // Nothing moves while every running tween is in its delay (the lag's hold, the fill's
+    // wait before a heal): sleep until the first one starts, without repainting meanwhile.
+    const bool moving = (a && !waiting(fill_)) || (b && !waiting(trail_));
+    if (!moving) {
+        float wake = std::numeric_limits<float>::infinity();
+        if (a) wake = std::min(wake, fill_.delay - fill_.elapsed);
+        if (b) wake = std::min(wake, trail_.delay - trail_.elapsed);
+        sleepTicking(wake);
+    }
+    return true;
 }
 
 void ValueBar::paintContent(Painter& p) {
@@ -139,12 +179,18 @@ void ValueBar::paintContent(Painter& p) {
         }
         return {};
     };
-    const float shown = fill_.value();
-    const float f = fraction(shown), t = fraction(trail_.value());
-    if (t > f) {
-        // Gaining while the fill is still below the value; otherwise what a hit took.
-        const Style& s = partStyle(shown < value_ ? kGain : kLag);
-        if (s.background.a > 0) p.fillRoundedRect(span(f, t), s.radius, s.background);
+    // By region: the gain is what the fill has yet to reach below the value (and the trail),
+    // the lag what the trail still shows above both the fill and the value.
+    const float f = fraction(fill_.value()), t = fraction(trail_.value()), v = fraction(value_);
+    const float gainEnd = std::min(v, t);
+    if (gainEnd > f) {
+        const Style& s = partStyle(kGain);
+        if (s.background.a > 0) p.fillRoundedRect(span(f, gainEnd), s.radius, s.background);
+    }
+    const float lagStart = std::max(f, v);
+    if (t > lagStart) {
+        const Style& s = partStyle(kLag);
+        if (s.background.a > 0) p.fillRoundedRect(span(lagStart, t), s.radius, s.background);
     }
     const Style& fs = partStyle(kFill);
     if (f > 0 && fs.background.a > 0) p.fillRoundedRect(span(0, f), fs.radius, fs.background);

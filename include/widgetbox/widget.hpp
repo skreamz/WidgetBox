@@ -475,8 +475,21 @@ protected:
     // Does nothing for a widget in no window (call it once the widget is in one). A destroyed
     // widget is never ticked. tick is user code: it may remove widgets (deferred), start
     // animations and throw (the exception propagates from update()).
+    // Calling it again while sleeping (see sleepTicking) wakes the widget: its next tick runs in
+    // the next update, its dt covering the time slept.
     void startTicking();
     virtual bool tick(float /*dt*/) { return false; }
+    // For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
+    // ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
+    // a dt covering the whole wait. Meanwhile the widget requests no redraw and
+    // Context::timeUntilNextTimer reports the wake, so the frame clock can sleep. Call it from
+    // tick (returning true) or anywhere while ticking; does nothing while not ticking or for
+    // a non-positive or NaN `seconds`. startTicking wakes it early.
+    void sleepTicking(float seconds);
+    // Wakes a sleeping widget (its next tick runs in the next update) and returns the animation
+    // seconds it slept, which that tick's dt then leaves out: a widget about to change its
+    // animated state applies them first. 0 when it is not sleeping.
+    float wakeTicking();
     // For a widget whose tooltipAt answers changed without the pointer moving (its data was
     // replaced or moved): when the window's tooltip, pending or shown, is a tooltipAt spot (not
     // the tooltip() chain) for this widget or a descendant, it hides, and the next pointer Move

@@ -102,7 +102,9 @@ TEST_CASE("a hit during the delay keeps the lag at its highest and restarts the 
     CHECK(f.bar.trailingValue() == 100);
     f.ctx.update(0.3);  // 0.85 s
     CHECK(f.bar.trailingValue() == Approx(70).epsilon(1e-3));
-    f.ctx.update(0.25);  // 1.1 s
+    f.ctx.update(0.25);  // 1.1 s (the sum of the steps may fall an ulp short)
+    CHECK(f.bar.trailingValue() == Approx(40).epsilon(1e-5));
+    f.ctx.update(0.01);
     CHECK(f.bar.trailingValue() == 40);
 }
 
@@ -121,18 +123,104 @@ TEST_CASE("a heal shows the gain at once and the fill catches up after the delay
     CHECK(f.bar.trailingValue() == 70);
 }
 
-TEST_CASE("a heal during a drain moves the fill straight to the value") {
+TEST_CASE("a heal during a drain keeps the drain's pace and the lag") {
     BarFixture f;
     f.bar.setValue(60);
     f.ctx.update(0.1);
     CHECK(f.bar.displayedValue() == Approx(80).epsilon(1e-4));
     f.bar.setValue(70);  // above the target, below the fill
-    CHECK(f.bar.trailingValue() == 70);
-    f.ctx.update(0.1);
+    // Still a loss against the trail: the lag stays, holding until 0.6 s after the hit.
+    CHECK(f.bar.trailingValue() == 100);
+    f.ctx.update(0.05);  // the drain still ends 0.2 s after the hit, at 70 now
     CHECK(f.bar.displayedValue() == Approx(75).epsilon(1e-3));
-    f.ctx.update(0.1);
+    f.ctx.update(0.05);
     CHECK(f.bar.displayedValue() == 70);
+    CHECK(f.bar.trailingValue() == 100);
+    f.ctx.update(0.4);  // 0.6 s after the hit
+    CHECK(f.bar.trailingValue() == Approx(100).epsilon(1e-4));
+    f.ctx.update(0.25);  // 0.85 s: half-way from 100 to 70
+    CHECK(f.bar.trailingValue() == Approx(85).epsilon(1e-3));
+    f.ctx.update(0.25);
     CHECK(f.bar.trailingValue() == 70);
+    CHECK(f.bar.displayedValue() == 70);
+}
+
+TEST_CASE("regeneration keeps the fill moving") {
+    BarFixture f;
+    f.bar.setValueImmediate(50);
+    const float dt = 1.f / 60;
+    float last = f.bar.displayedValue();
+    int moved = 0;
+    for (int i = 0; i < 60; ++i) {
+        f.bar.setValue(f.bar.value() + 0.25f);  // a heal every frame
+        f.ctx.update(dt);
+        CHECK(f.bar.displayedValue() >= last);  // never back down
+        CHECK(f.bar.trailingValue() == f.bar.value());  // the gain shows at once
+        if (i == 25) CHECK(f.bar.displayedValue() > 50);  // the delay (0.4 s) is not restarted
+        moved += f.bar.displayedValue() > last ? 1 : 0;
+        last = f.bar.displayedValue();
+    }
+    CHECK(f.bar.value() == Approx(65));
+    CHECK(moved >= 30);
+    CHECK(f.bar.displayedValue() > 57);
+    // Regeneration stops: the fill catches up.
+    f.run(1);
+    CHECK(f.bar.displayedValue() == f.bar.value());
+}
+
+TEST_CASE("regeneration while hit drains, holds the lag and then regenerates") {
+    BarFixture f;
+    f.bar.setValueImmediate(80);
+    const float dt = 1.f / 60;
+    auto frame = [&] {
+        f.bar.setValue(f.bar.value() + 0.1f);  // regeneration: 6 a second
+        f.ctx.update(dt);
+        CHECK(f.bar.displayedValue() <= f.bar.trailingValue());
+    };
+    for (int i = 0; i < 6; ++i) frame();
+    const float before = f.bar.value();  // 80.6; the fill is still waiting at 80
+    f.bar.setValue(40);  // the hit
+    for (int i = 0; i < 12; ++i) frame();  // 0.2 s: the drain keeps its pace under regeneration
+    CHECK(f.bar.displayedValue() == Approx(f.bar.value()).epsilon(1e-3));
+    CHECK(f.bar.trailingValue() == Approx(before));  // the lag holds what was there
+    for (int i = 0; i < 21; ++i) frame();  // 0.55 s: still inside the hold (0.6 s)
+    CHECK(f.bar.trailingValue() == Approx(before));
+    const float at055 = f.bar.displayedValue();
+    for (int i = 0; i < 60; ++i) frame();  // 1.55 s
+    CHECK(f.bar.displayedValue() > at055 + 2);  // regenerating again
+    CHECK(f.bar.trailingValue() < before - 20);  // the lag drained...
+    CHECK(f.bar.trailingValue() >= f.bar.value());  // ...down to the value, never below
+    for (int i = 0; i < 60; ++i) frame();
+    CHECK(f.bar.trailingValue() == f.bar.value());  // only the gain is left
+}
+
+TEST_CASE("a bar waiting out a hold does not repaint") {
+    BarFixture f;
+    f.bar.setValue(60);
+    f.ctx.update(0.2);  // the fill is done; the lag holds until 0.6 s
+    CHECK(f.bar.displayedValue() == Approx(60).epsilon(1e-4));
+    wb::test::clearRedraw(f.ctx);
+    f.ctx.update(0.1);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    REQUIRE(f.ctx.timeUntilNextTimer());
+    CHECK(*f.ctx.timeUntilNextTimer() == Approx(0.3).epsilon(1e-3));
+    f.ctx.update(0.2);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    f.ctx.update(0.15);  // 0.65 s: draining
+    CHECK(f.ctx.needsRedraw());
+    CHECK(f.bar.trailingValue() == Approx(96).epsilon(1e-3));
+    // A new hit during a hold wakes the bar at once.
+    f.ctx.update(1);
+    f.bar.setValue(40);
+    f.ctx.update(0.25);  // the fill is done, the lag holds
+    wb::test::clearRedraw(f.ctx);
+    f.ctx.update(0.05);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    f.bar.setValue(30);
+    f.ctx.update(0.1);
+    CHECK(f.ctx.needsRedraw());
+    CHECK(f.bar.displayedValue() == Approx(35).epsilon(1e-3));
+    CHECK(f.bar.trailingValue() == 60);
 }
 
 TEST_CASE("setValueImmediate snaps every bar") {
@@ -275,6 +363,72 @@ TEST_CASE("a heal paints the gain span") {
     CHECK(lags == 0);
 }
 
+TEST_CASE("a hit during a heal paints the lost health as lag") {
+    BarFixture f;
+    f.bar.layout().preferred = wb::Size{200, 10};
+    f.ctx.update(0);
+    const wb::Rect cb = f.bar.bounds().inset(f.bar.style().padding);
+    f.bar.setValueImmediate(40);
+    f.bar.setValue(70);  // heal: the gain shows 40..70
+    f.ctx.update(0.1);
+    f.bar.setValue(50);  // hit: 50..70 is lost
+    f.ctx.update(0.1);
+    CHECK(f.bar.displayedValue() > 40);
+    CHECK(f.bar.displayedValue() < 50);
+    CHECK(f.bar.trailingValue() == 70);
+    const std::uint32_t kRgb = 0x00FFFFFFu;
+    const std::uint32_t gain = f.bar.theme().resolve("ValueBar", "", 0, kParts[2]).background.packABGR() & kRgb;
+    const std::uint32_t lag = f.bar.theme().resolve("ValueBar", "", 0, kParts[1]).background.packABGR() & kRgb;
+    const wb::DrawList dl = f.ctx.paintWindow(f.win);
+    float gainHi = -1e9f, lagLo = 1e9f, lagHi = -1e9f;
+    for (const auto& v : dl.vertices) {
+        if ((v.color & kRgb) == gain) gainHi = std::max(gainHi, v.pos.x);
+        if ((v.color & kRgb) == lag) {
+            lagLo = std::min(lagLo, v.pos.x);
+            lagHi = std::max(lagHi, v.pos.x);
+        }
+    }
+    const float at50 = cb.x + 0.5f * cb.w, at70 = cb.x + 0.7f * cb.w;
+    CHECK(gainHi > cb.x);  // the gain still shows below the value
+    CHECK(gainHi <= at50 + 1);
+    CHECK(std::abs(lagLo - at50) <= 1);
+    CHECK(std::abs(lagHi - at70) <= 1);
+}
+
+TEST_CASE("vertical bars fill from the top or the bottom") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 400}});
+    auto& row = win.root().add<wb::Row>();
+    auto& bar = row.add<wb::ValueBar>();
+    bar.layout().crossAlign = wb::Align::Start;
+    bar.layout().preferred = wb::Size{10, 200};
+    bar.setRange(0, 100).setValueImmediate(100).setTiming(0.2f, 0.4f, 0.5f).setEasing(wb::Ease::Linear);
+    ctx.update(0);
+    const wb::Rect cb = bar.bounds().inset(bar.style().padding);
+    REQUIRE(cb.h == Approx(200));
+    bar.setValue(60);
+    for (int i = 0; i < 17; ++i) ctx.update(0.05);  // 0.85 s: fill 60, trail 80
+    const std::uint32_t kRgb = 0x00FFFFFFu;
+    const std::uint32_t fill = bar.theme().resolve("ValueBar", "", 0, kParts[0]).background.packABGR() & kRgb;
+    const std::uint32_t lag = bar.theme().resolve("ValueBar", "", 0, kParts[1]).background.packABGR() & kRgb;
+    auto check = [&](float fillLo, float fillHi, float lagLo, float lagHi) {
+        const wb::DrawList dl = ctx.paintWindow(win);
+        float fl = 1e9f, fh = -1e9f, ll = 1e9f, lh = -1e9f;
+        for (const auto& v : dl.vertices) {
+            if ((v.color & kRgb) == fill) { fl = std::min(fl, v.pos.y); fh = std::max(fh, v.pos.y); }
+            if ((v.color & kRgb) == lag) { ll = std::min(ll, v.pos.y); lh = std::max(lh, v.pos.y); }
+        }
+        CHECK(std::abs(fl - fillLo) <= 1);
+        CHECK(std::abs(fh - fillHi) <= 1);
+        CHECK(std::abs(ll - lagLo) <= 1);
+        CHECK(std::abs(lh - lagHi) <= 1);
+    };
+    bar.setFillFrom(wb::Edge::Top);
+    check(cb.y, cb.y + 0.6f * cb.h, cb.y + 0.6f * cb.h, cb.y + 0.8f * cb.h);
+    bar.setFillFrom(wb::Edge::Bottom);
+    check(cb.y + 0.4f * cb.h, cb.y + cb.h, cb.y + 0.2f * cb.h, cb.y + 0.4f * cb.h);
+}
+
 TEST_CASE("a settled bar stops ticking") {
     BarFixture f;
     f.bar.setValue(60);
@@ -368,7 +522,7 @@ TEST_CASE("a counter counts from the displayed value") {
 }
 
 TEST_CASE("grouping, prefix and suffix") {
-    wb::Counter c;
+    wb::Counter c = {};
     c.setGrouping(true).setPrefix("$").setSuffix(" pts");
     c.setValueImmediate(1234567);
     CHECK(c.displayedText() == "$1,234,567 pts");
@@ -419,7 +573,7 @@ TEST_CASE("counting never relayouts and measure reserves digits") {
     }
     CHECK(c.displayedValue() == 1234567);
     // One relayout: the Row measures it (at its two available sizes) and arranges it once.
-    CHECK(c.measures >= 1);
+    CHECK(c.measures == 2);
     CHECK(c.arranges == 1);
     CHECK(c.measure({1000, 1000}).w == Approx(7 * 8.4 + pad.left + pad.right));
     // A sign is reserved only while a value is negative; grouping adds the separators.

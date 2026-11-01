@@ -51,6 +51,60 @@ struct Probe : wb::Widget {
 
 }  // namespace
 
+namespace {
+// Sleeps `nap` seconds after its first tick, then ticks once more and stops; records each dt.
+struct Sleeper : wb::Widget {
+    std::vector<float> dts;
+    float nap = 0.5f;
+    void go() { startTicking(); }
+    bool tick(float dt) override {
+        dts.push_back(dt);
+        if (dts.size() == 1) {
+            sleepTicking(nap);
+            return true;
+        }
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("a sleeping tick neither ticks nor repaints until it wakes") {
+    Fixture f;
+    auto& s = f.panel.add<Sleeper>();
+    s.go();
+    f.ctx.update(0.1);
+    REQUIRE(s.dts.size() == 1);
+    CHECK(f.ctx.needsRedraw());
+    wb::test::clearRedraw(f.ctx);
+    REQUIRE(f.ctx.timeUntilNextTimer());
+    CHECK(*f.ctx.timeUntilNextTimer() == Approx(0.5));
+    f.ctx.update(0.2);
+    CHECK(s.dts.size() == 1);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK(*f.ctx.timeUntilNextTimer() == Approx(0.3));
+    f.anim.setTimeScale(2);
+    CHECK(*f.ctx.timeUntilNextTimer() == Approx(0.15));
+    f.ctx.update(0.2);  // 0.4 more seconds of animation time: it wakes with the whole wait
+    REQUIRE(s.dts.size() == 2);
+    CHECK(s.dts[1] == Approx(0.6));
+    CHECK(f.ctx.needsRedraw());
+    // startTicking wakes a sleeper early; its dt covers the time slept.
+    f.anim.setTimeScale(1);
+    s.dts.clear();
+    s.go();
+    f.ctx.update(0.1);
+    f.ctx.update(0.2);
+    REQUIRE(s.dts.size() == 1);
+    s.go();
+    f.ctx.update(0.05);
+    REQUIRE(s.dts.size() == 2);
+    CHECK(s.dts[1] == Approx(0.25));
+    wb::test::clearRedraw(f.ctx);
+    f.ctx.update(0.1);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+}
+
 TEST_CASE("an animation advances with update(dt) and holds its end") {
     Fixture f;
     auto h = f.anim.start(f.panel, fade());

@@ -17,22 +17,26 @@ namespace wb {
 // A game-style value bar: a health or mana bar whose fill eases to each new value, with a
 // second bar that shows what a change took or gave.
 //
-// A decrease (a hit): the fill eases to the new value over fillSeconds; the trailing value (the
-// part "lag", drawn from the fill's end to it) holds at the highest of its own value and the
-// fill's until fillSeconds + lagDelay after the latest hit (a further hit restarts the hold
-// from that hit), then eases to the new value over lagSeconds. An increase (a heal): the
-// trailing value (the part "gain") jumps to the new value; the fill holds for lagDelay, then
-// eases to it over lagSeconds. The span between the fill and the trailing value is drawn in the
-// part "gain" while the fill is below value(), in "lag" otherwise.
+// A decrease (a hit): the fill eases to the new value over fillSeconds; the trailing value
+// holds at the highest of its own value and the fill's until fillSeconds + lagDelay after the
+// latest hit (a further hit restarts the hold from that hit), then eases to the new value over
+// lagSeconds. An increase (a heal): the trailing value jumps to the new value (unless it is
+// still above it from a hit: it then stays, ending at the new value on its own schedule); the
+// fill holds for lagDelay, then eases to it over lagSeconds. Only hits restart a hold: a heal
+// while the fill already heads up (regeneration) keeps its remaining delay or its progress, and
+// a heal while the fill still drains keeps the drain's pace.
 //
-// Paint: the track (the widget's own background and radius, as every widget), then the lag or
-// gain span, then the fill (the part "fill"), each a rounded rect in its part's background and
-// radius, growing from the setFillFrom edge (default Left) inside the content box. Built-in
-// rules: the track $border, fill $primary, lag $warning, gain $success, radius 3.
+// Paint: the track (the widget's own background and radius, as every widget), then the part
+// "gain" from the fill up to min(value(), trailing) and the part "lag" from max(fill, value())
+// up to the trailing value, then the part "fill" up to the fill, each a rounded rect in its
+// part's background and radius, growing from the setFillFrom edge (default Left) inside the
+// content box. Built-in rules: the track $border, fill $primary, lag $warning, gain $success,
+// radius 3.
 //
 // A value change only repaints: it never relayouts, starts no Animator instance and allocates
-// nothing. The bar ticks (Widget::tick) only while a tween runs. Outside a window (before it is
-// added) a value change snaps every bar, as setValueImmediate does.
+// nothing. The bar ticks (Widget::tick) only while a tween runs, and sleeps (no repaint) while
+// every running tween only waits out its delay (Widget::sleepTicking). Outside a window (before
+// it is added) a value change snaps every bar, as setValueImmediate does.
 class ValueBar : public Widget {
 public:
     static constexpr float kDefaultFillSeconds = 0.15f, kDefaultLagDelay = 0.4f, kDefaultLagSeconds = 0.5f;
@@ -102,7 +106,8 @@ class Counter : public Widget {
 public:
     static constexpr float kDefaultSeconds = 0.6f;
 
-    explicit Counter(std::int64_t value = 0);
+    Counter() : Counter(0) {}
+    explicit Counter(std::int64_t value);
 
     // Counts to v (from the displayed value). Outside a window it jumps there.
     Counter& setValue(std::int64_t v);
