@@ -124,6 +124,16 @@ PixelDiff maxDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uin
 std::string str(const Px& p);
 // "max diff <d> at (x, y): <a> vs <b>".
 std::string str(const PixelDiff& d);
+// The counters of a wb::vulkan::Renderer::Stats, one "name value" per line.
+std::string str(const Renderer::Stats& s);
+// Texels of a 4-byte image that are not all zero.
+std::size_t nonZeroTexels(const std::vector<std::uint8_t>& img);
+
+// Writes a failed comparison under the build tree's tests/tmp: `a` and `b` (4-byte texels,
+// `extent`, BGRA byte order when `bgra`) as RGBA PAM images and `info` as text, in files named
+// after `tag` and a per-process number. Returns "wrote <paths>" for the failure message.
+std::string dumpFailure(std::string_view tag, const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b,
+                        VkExtent2D extent, bool bgra, const std::string& info);
 
 // A host colour attachment: a 1-sample image with COLOR_ATTACHMENT usage and its view, released
 // with the fixture.
@@ -196,13 +206,17 @@ struct RenderFixture : VkFixture {
 
 // The SDL3 reference of the parity cases (Decisions "Parity"): the process's SDL_GPU device with
 // the "vulkan" driver (created on first use, released after the run; not in debug mode, it is the
-// reference and not under test), or null with the reason in `error`.
+// reference and not under test), or null with the reason in `error`. WB_PARITY_SDL_LOW_POWER=1
+// asks SDL for its low-power device (a soak knob: on a hybrid laptop it puts the reference on the
+// other GPU, so parityDevice() makes a second Device).
 SDL_GPUDevice* sdlReferenceDevice(std::string* error = nullptr);
 // SDL_PROP_GPU_DEVICE_NAME_STRING of that device ("" when unknown).
 std::string sdlReferenceDeviceName();
 // The wb::vulkan Device on the SDL reference's physical device: device() when the names match,
 // otherwise a second validated Device made with preferredDeviceName = SDL's name (once per
-// process, logging to the same validation log). Fails the case when no such device exists.
+// process, logging to the same validation log). Fails the case when no such device exists. When
+// SDL cannot name its device (older than 3.4), device() if it is the only physical device, else
+// the case fails.
 Device& parityDevice();
 
 // wb::sdl3::Renderer (borrowing) on the SDL reference device, with targets and readback. Fails

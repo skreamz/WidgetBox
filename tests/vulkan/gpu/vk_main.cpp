@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -466,10 +467,68 @@ std::string str(const PixelDiff& d) {
          "): " + str(d.a) + " vs " + str(d.b);
 }
 
+std::string str(const Renderer::Stats& s) {
+  std::string out;
+  auto line = [&](const char* name, std::uint64_t v) { out.append(name).append(" ").append(std::to_string(v)).append("\n"); };
+  line("pipelinesCreated", s.pipelinesCreated);
+  line("imagesCreated", s.imagesCreated);
+  line("imagesLive", s.imagesLive);
+  line("buffersGrown", s.buffersGrown);
+  line("descriptorPoolsCreated", s.descriptorPoolsCreated);
+  line("renderPassesCreated", s.renderPassesCreated);
+  line("framebuffersCreated", s.framebuffersCreated);
+  line("uploadBytes", s.uploadBytes);
+  line("framesPrepared", s.framesPrepared);
+  line("drawCalls", s.drawCalls);
+  line("framesAllocated", s.framesAllocated);
+  line("queuedOpBytes", s.queuedOpBytes);
+  return out;
+}
+
+std::size_t nonZeroTexels(const std::vector<std::uint8_t>& img) {
+  std::size_t n = 0;
+  for (std::size_t i = 0; i + 3 < img.size(); i += 4) n += (img[i] | img[i + 1] | img[i + 2] | img[i + 3]) != 0;
+  return n;
+}
+
+std::string dumpFailure(std::string_view tag, const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b,
+                        VkExtent2D extent, bool bgra, const std::string& info) {
+  static const unsigned run = std::random_device{}();
+  std::string base = std::string(WB_TEST_TMP_DIR) + "/vkparity_" + std::to_string(run) + "_";
+  for (const char c : tag) base += (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ? c : '_';
+  auto writePam = [&](const std::string& path, const std::vector<std::uint8_t>& img) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::fprintf(f, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", extent.width,
+                 extent.height);
+    for (std::size_t i = 0; i + 3 < img.size(); i += 4) {
+      const std::uint8_t px[4]{img[i + (bgra ? 2 : 0)], img[i + 1], img[i + (bgra ? 0 : 2)], img[i + 3]};
+      std::fwrite(px, 1, 4, f);
+    }
+    return std::fclose(f) == 0;
+  };
+  const std::string pa = base + "_a.pam", pb = base + "_b.pam", pt = base + ".txt";
+  bool ok = writePam(pa, a) && writePam(pb, b);
+  if (std::FILE* f = std::fopen(pt.c_str(), "wb")) {
+    std::fputs(info.c_str(), f);
+    ok = std::fclose(f) == 0 && ok;
+  } else {
+    ok = false;
+  }
+  return ok ? "wrote " + pa + ", " + pb + " and " + pt : "could not write the failure dump under " WB_TEST_TMP_DIR;
+}
+
 SDL_GPUDevice* sdlReferenceDevice(std::string* error) {
   if (!g_sdlDeviceTried) {
     g_sdlDeviceTried = true;
-    g_sdlDevice = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+    if (envSet("WB_PARITY_SDL_LOW_POWER"))
+      SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, true);
+    g_sdlDevice = props ? SDL_CreateGPUDeviceWithProperties(props) : nullptr;
+    if (props) SDL_DestroyProperties(props);
     if (!g_sdlDevice) g_sdlDeviceError = std::string("SDL_CreateGPUDevice(\"vulkan\") failed: ") + SDL_GetError();
   }
   if (!g_sdlDevice && error) *error = g_sdlDeviceError;
@@ -491,7 +550,16 @@ Device& parityDevice() {
   std::string error;
   REQUIRE_MESSAGE(sdlReferenceDevice(&error) != nullptr, error);
   const std::string name = sdlReferenceDeviceName();
-  REQUIRE_MESSAGE(!name.empty(), "SDL does not report its GPU device's name");
+  if (name.empty()) {
+    // SDL older than 3.4 cannot name its device: comparable only when there is one device.
+    Dispatch fns;
+    REQUIRE_MESSAGE(loadDispatch(device(), fns, error), error);
+    std::uint32_t count = 0;
+    fns.instance.vkEnumeratePhysicalDevices(device().instance(), &count, nullptr);
+    REQUIRE_MESSAGE(count == 1, "SDL does not report its GPU device's name and there are " << count
+                                    << " physical devices: the parity reference cannot be matched");
+    return device();
+  }
   if (device().deviceName() == name) return device();
   if (!g_parityDevice) {
     DeviceCreateInfo info;

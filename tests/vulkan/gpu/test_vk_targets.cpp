@@ -89,6 +89,23 @@ wb::DrawList floatScene() {
     return dl;
 }
 
+// A host render pass and framebuffer the case creates, destroyed (after the GPU is idle) when
+// the case ends, also when a REQUIRE ends it early.
+struct HostPassObjects {
+    vt::VkFixture& f;
+    VkRenderPass rp = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    explicit HostPassObjects(vt::VkFixture& fixture) : f(fixture) {}
+    HostPassObjects(const HostPassObjects&) = delete;
+    HostPassObjects& operator=(const HostPassObjects&) = delete;
+    ~HostPassObjects() {
+        const VkDevice d = f.dev.device();
+        f.fns.device.vkDeviceWaitIdle(d);
+        if (fb) f.fns.device.vkDestroyFramebuffer(d, fb, nullptr);
+        if (rp) f.fns.device.vkDestroyRenderPass(d, rp, nullptr);
+    }
+};
+
 const std::byte kWhiteRgba[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
 
 // Pixels whose 5 x 5 neighbourhood in `img` (4-byte texels, `w` x `h`) has no step above 8 between
@@ -224,7 +241,8 @@ TEST_CASE("a 4x multisampled host pass resolves to the 1x image within 1 inside 
     rpi.pSubpasses = &subpass;
     rpi.dependencyCount = 2;
     rpi.pDependencies = deps;
-    VkRenderPass rp = VK_NULL_HANDLE;
+    HostPassObjects owned(f);
+    VkRenderPass& rp = owned.rp;
     REQUIRE(f.fns.device.vkCreateRenderPass(d, &rpi, nullptr, &rp) == VK_SUCCESS);
 
     const VkImage msImage = f.makeImage(kFormat, kSize, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_SAMPLE_COUNT_4_BIT);
@@ -238,7 +256,7 @@ TEST_CASE("a 4x multisampled host pass resolves to the 1x image within 1 inside 
     fbi.width = kSize.width;
     fbi.height = kSize.height;
     fbi.layers = 1;
-    VkFramebuffer fb = VK_NULL_HANDLE;
+    VkFramebuffer& fb = owned.fb;
     REQUIRE(f.fns.device.vkCreateFramebuffer(d, &fbi, nullptr, &fb) == VK_SUCCESS);
 
     TargetDesc desc;
@@ -295,9 +313,6 @@ TEST_CASE("a 4x multisampled host pass resolves to the 1x image within 1 inside 
         CHECK_MESSAGE(worst <= 1, "scene \"" << scene.name << "\": 4x vs 1x differs by " << worst << " at (" << worstX
                                              << ", " << worstY << ")");
     }
-    f.fns.device.vkDeviceWaitIdle(d);
-    f.fns.device.vkDestroyFramebuffer(d, fb, nullptr);
-    f.fns.device.vkDestroyRenderPass(d, rp, nullptr);
 }
 
 TEST_CASE("a host depth attachment is left untouched") {
@@ -322,8 +337,9 @@ TEST_CASE("a host depth attachment is left untouched") {
 
     TargetDesc desc;
     desc.format = kColor;
-    VkRenderPass rp = VK_NULL_HANDLE;
-    VkFramebuffer fb = VK_NULL_HANDLE;
+    HostPassObjects owned(f);
+    VkRenderPass& rp = owned.rp;
+    VkFramebuffer& fb = owned.fb;
     if (mode == Mode::RenderPass) {
         VkAttachmentDescription attachments[2]{};
         attachments[0].format = kColor;
@@ -459,7 +475,4 @@ TEST_CASE("a host depth attachment is left untouched") {
     for (const float v : depths) changed += v != 0.25f ? 1 : 0;
     CHECK_MESSAGE(changed == 0, changed << " depth texels changed, e.g. (32, 32) = " << depths[32 * 64 + 32]);
 
-    f.fns.device.vkDeviceWaitIdle(d);
-    if (fb) f.fns.device.vkDestroyFramebuffer(d, fb, nullptr);
-    if (rp) f.fns.device.vkDestroyRenderPass(d, rp, nullptr);
 }

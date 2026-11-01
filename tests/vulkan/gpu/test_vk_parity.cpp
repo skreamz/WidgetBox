@@ -22,12 +22,28 @@ struct FormatPair {
     VkFormat vk;
     SDL_GPUTextureFormat sdl;
     const char* name;
+    bool bgra = false;
 };
 
 constexpr FormatPair kRgba{VK_FORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM"};
-constexpr FormatPair kBgra{VK_FORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, "B8G8R8A8_UNORM"};
+constexpr FormatPair kBgra{VK_FORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, "B8G8R8A8_UNORM", true};
 constexpr FormatPair kSrgb{VK_FORMAT_R8G8B8A8_SRGB, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, "R8G8B8A8_SRGB"};
 constexpr VkExtent2D kSceneExtent{vt::kParitySize, vt::kParitySize};
+
+// What a failure dump records beside the images: both devices, how much the wb::vulkan renderer
+// recorded for this render (counters before and after it) and the non-clear texels of each image.
+std::string failureInfo(const RenderFixture& vf, const wb::vulkan::Renderer::Stats& before,
+                        const wb::vulkan::Renderer::Stats& after, const std::string& input,
+                        const std::vector<std::uint8_t>& reference, const std::vector<std::uint8_t>& actual,
+                        const vt::PixelDiff& d) {
+    std::string info = "a = SDL3 on \"" + vt::sdlReferenceDeviceName() + "\", b = wb::vulkan on \"" +
+                       std::string(vf.dev.deviceName()) + "\"\n" + vt::str(d) + "\ninput: " + input + "\nnon-zero texels a " + std::to_string(vt::nonZeroTexels(reference)) +
+                       ", b " + std::to_string(vt::nonZeroTexels(actual)) + "\nwb::vulkan stats before:\n" +
+                       vt::str(before) + "wb::vulkan stats after:\n" + vt::str(after);
+    return info;
+}
+
+const char* modeName(Mode mode) { return mode == Mode::RenderPass ? "renderpass" : "dynamic"; }
 
 // Renders every parity scene through both renderers on `format` (cleared to transparent black, so
 // alpha is compared too) and checks each within 1.
@@ -44,10 +60,16 @@ void checkScenes(const FormatPair& format, Mode mode) {
         wb::DrawList dl;
         scene.build(dl);
         const auto reference = sf.renderList(dl, format.sdl, kSceneExtent, {0, 0, 0, 0});
+        const wb::vulkan::Renderer::Stats before = vf.renderer->stats();
         const auto actual = vf.renderList(dl, format.vk, mode, {{0, 0, 0, 0}}, kSceneExtent);
         const vt::PixelDiff d = vt::maxDiff(reference, actual, kSceneExtent.width);
-        CHECK_MESSAGE(d.diff <= 1, "scene \"" << scene.name << "\" on " << std::string(format.name) << ", SDL3 vs wb::vulkan: "
-                                              << vt::str(d));
+        if (d.diff <= 1) continue;
+        const std::string dump =
+            vt::dumpFailure(std::string(scene.name) + "_" + format.name + "_" + modeName(mode), reference, actual,
+                            kSceneExtent, format.bgra,
+                            failureInfo(vf, before, vf.renderer->stats(), std::to_string(dl.commands.size()) + " draw commands", reference, actual, d));
+        CHECK_MESSAGE(d.diff <= 1, "scene \"" << scene.name << "\" on " << std::string(format.name)
+                                              << ", SDL3 vs wb::vulkan: " << vt::str(d) << "; " << dump);
     }
 }
 
@@ -107,6 +129,21 @@ TEST_CASE("a Context window matches the SDL3 renderer at 1x, 1.5x, 2x and 3x") {
         sf.submitAndWait(scmd);
         const auto reference = sf.download(st, extent);
 
+        // Crisp: the frame is painted at the target's pixel size, so at 1.5x and above the widgets
+        // reach past 240 x 160 (a window painted at 1x would leave that region background).
+        if (scale > 1.0f) {
+            const Px background = vf.px(reference, 0, 0);
+            std::size_t beyond = 0;
+            for (std::uint32_t y = 0; y < extent.height; ++y)
+                for (std::uint32_t x = 0; x < extent.width; ++x) {
+                    if (x < 240 && y < 160) continue;
+                    const std::size_t i = (std::size_t{y} * extent.width + x) * 4;
+                    beyond += Px{reference[i], reference[i + 1], reference[i + 2], reference[i + 3]} != background;
+                }
+            CHECK_MESSAGE(beyond > 0, "nothing drawn beyond 240 x 160 at " << scale << "x");
+        }
+
+        const wb::vulkan::Renderer::Stats before = vf.renderer->stats();
         wb::vulkan::Frame frame = vf.renderer->takeFrame();
         REQUIRE_FALSE(frame.empty());
         const wb::vulkan::TargetId target = vf.target(VK_FORMAT_R8G8B8A8_UNORM, Mode::RenderPass);
@@ -120,7 +157,13 @@ TEST_CASE("a Context window matches the SDL3 renderer at 1x, 1.5x, 2x and 3x") {
         const auto actual = vf.read(t);
 
         const vt::PixelDiff d = vt::maxDiff(reference, actual, extent.width);
-        CHECK_MESSAGE(d.diff <= 1, "Context window at " << scale << "x, SDL3 vs wb::vulkan: " << vt::str(d));
+        if (d.diff > 1) {
+            const std::string dump = vt::dumpFailure(
+                "context_" + std::to_string(static_cast<int>(scale * 10)), reference, actual, extent, false,
+                failureInfo(vf, before, vf.renderer->stats(), "the parity window", reference, actual, d));
+            CHECK_MESSAGE(d.diff <= 1, "Context window at " << scale << "x, SDL3 vs wb::vulkan: " << vt::str(d) << "; "
+                                                            << dump);
+        }
         ctx.setRenderer(nullptr);
     }
 }
