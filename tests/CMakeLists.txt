@@ -295,6 +295,11 @@ if(TARGET widgetbox_sdl3)
     target_include_directories(widgetbox_vulkan_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu"
       "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${PROJECT_SOURCE_DIR}/src/vulkan")
     target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE VK_NO_PROTOTYPES)
+    if(TARGET widgetbox_text)
+      # The parity window's text goes through wb::text when it is built.
+      target_link_libraries(widgetbox_vulkan_gpu_tests PRIVATE widgetbox::text)
+      target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_VK_HAS_TEXT=1)
+    endif()
     wb_set_warnings(widgetbox_vulkan_gpu_tests)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
       # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.

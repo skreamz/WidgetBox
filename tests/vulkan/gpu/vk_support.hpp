@@ -12,8 +12,11 @@
 #include <utility>
 #include <vector>
 
+#include <SDL3/SDL.h>
+
 #include "dispatch.hpp"
 #include "widgetbox/draw.hpp"
+#include "widgetbox/sdl3.hpp"
 #include "widgetbox/vulkan.hpp"
 
 namespace wb::vulkan::test {
@@ -75,13 +78,17 @@ struct VkFixture {
     VkCommandBuffer begin();
     // Ends, submits and waits for `cmd`, then frees it.
     void submitAndWait(VkCommandBuffer cmd);
-    // A 2D, 1-sample, optimal-tiling image in dedicated device-local memory, in UNDEFINED layout.
-    // TRANSFER_SRC is always added to `usage`, so readback works.
-    VkImage makeImage(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage);
-    VkImageView viewOf(VkImage image, VkFormat format);
+    // A 2D, optimal-tiling image in dedicated device-local memory, in UNDEFINED layout.
+    // TRANSFER_SRC is always added to `usage`, so readback works (of a 1-sample image).
+    VkImage makeImage(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage,
+                      VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
+    VkImageView viewOf(VkImage image, VkFormat format, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT);
     // The image's texels, tightly packed rows. The image goes back to `current` afterwards (or
     // stays TRANSFER_SRC_OPTIMAL when `current` is UNDEFINED).
-    std::vector<std::uint8_t> readback(VkImage image, VkFormat format, VkExtent2D extent, VkImageLayout current);
+    std::vector<std::uint8_t> readback(VkImage image, VkFormat format, VkExtent2D extent, VkImageLayout current,
+                                       VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT);
+    // The depth aspect of a D32_SFLOAT image, one float per texel; `current` as for readback.
+    std::vector<float> readbackDepth(VkImage image, VkExtent2D extent, VkImageLayout current);
 
     // A memory type index with `required` among `typeBits`, or UINT32_MAX.
     std::uint32_t memoryType(std::uint32_t typeBits, VkMemoryPropertyFlags required) const;
@@ -104,6 +111,19 @@ inline bool pxNear(const Px& a, const Px& b, int tolerance) {
         if (a[i] < b[i] - tolerance || a[i] > b[i] + tolerance) return false;
     return true;
 }
+
+// The largest per-channel difference between two images of 4-byte texels and the first pixel
+// where it occurs (x, y and both texels).
+struct PixelDiff {
+    int diff = 0;
+    int x = 0, y = 0;
+    Px a{}, b{};
+};
+PixelDiff maxDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, std::uint32_t width);
+// "{r, g, b, a}".
+std::string str(const Px& p);
+// "max diff <d> at (x, y): <a> vs <b>".
+std::string str(const PixelDiff& d);
 
 // A host colour attachment: a 1-sample image with COLOR_ATTACHMENT usage and its view, released
 // with the fixture.
@@ -172,6 +192,46 @@ struct RenderFixture : VkFixture {
     std::map<VkFormat, VkRenderPass> renderPasses_;
     std::map<std::pair<VkFormat, Mode>, TargetId> targets_;
     std::map<VkImageView, VkFramebuffer> framebuffers_;
+};
+
+// The SDL3 reference of the parity cases (Decisions "Parity"): the process's SDL_GPU device with
+// the "vulkan" driver (created on first use, released after the run; not in debug mode, it is the
+// reference and not under test), or null with the reason in `error`.
+SDL_GPUDevice* sdlReferenceDevice(std::string* error = nullptr);
+// SDL_PROP_GPU_DEVICE_NAME_STRING of that device ("" when unknown).
+std::string sdlReferenceDeviceName();
+// The wb::vulkan Device on the SDL reference's physical device: device() when the names match,
+// otherwise a second validated Device made with preferredDeviceName = SDL's name (once per
+// process, logging to the same validation log). Fails the case when no such device exists.
+Device& parityDevice();
+
+// wb::sdl3::Renderer (borrowing) on the SDL reference device, with targets and readback. Fails
+// the case on any SDL_LOG_CATEGORY_GPU warning logged while it is alive.
+struct SdlReference {
+    SDL_GPUDevice* device = nullptr;
+    std::unique_ptr<sdl3::Renderer> renderer;
+
+    SdlReference();
+    ~SdlReference();
+    SdlReference(const SdlReference&) = delete;
+    SdlReference& operator=(const SdlReference&) = delete;
+
+    // A colour-target texture released with the fixture.
+    SDL_GPUTexture* makeTarget(SDL_GPUTextureFormat format, VkExtent2D extent);
+    SDL_GPUCommandBuffer* acquire();
+    void submitAndWait(SDL_GPUCommandBuffer* cmd);
+    // The target's texels (4 bytes each, rows tightly packed).
+    std::vector<std::uint8_t> download(SDL_GPUTexture* t, VkExtent2D extent);
+    // Window 1 of `dl` into a fresh target cleared to `clear`, read back.
+    std::vector<std::uint8_t> renderList(const DrawList& dl, SDL_GPUTextureFormat format, VkExtent2D extent,
+                                         SDL_FColor clear);
+
+   private:
+    static void log(void* self, int category, SDL_LogPriority priority, const char* message);
+    std::vector<SDL_GPUTexture*> targets_;
+    SDL_LogOutputFunction prevLog_ = nullptr;
+    void* prevLogData_ = nullptr;
+    std::string warnings_;
 };
 
 // Runs the rest of the test case once per Mode, each in its own doctest SUBCASE, with `mode` set.

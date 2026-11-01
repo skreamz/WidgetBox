@@ -36,6 +36,12 @@ namespace {
 
 PFN_vkGetInstanceProcAddr g_getInstanceProcAddr = nullptr;
 std::unique_ptr<wb::vulkan::Device> g_device;
+// The parity cases' SDL reference device (made on first use) and, when SDL picked another
+// physical device than g_device, a validated Device on SDL's (see parityDevice).
+SDL_GPUDevice* g_sdlDevice = nullptr;
+bool g_sdlDeviceTried = false;
+std::string g_sdlDeviceError;
+std::unique_ptr<wb::vulkan::Device> g_parityDevice;
 
 std::mutex g_logMutex;
 std::vector<std::string> g_log;
@@ -217,7 +223,8 @@ std::uint32_t texelBytes(VkFormat format) {
     case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
     case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
     case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
-    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 4;
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+    case VK_FORMAT_D32_SFLOAT: return 4;
     case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
     case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
     default: return 0;
@@ -288,7 +295,8 @@ void VkFixture::submitAndWait(VkCommandBuffer cmd) {
   REQUIRE(waited == VK_SUCCESS);
 }
 
-VkImage VkFixture::makeImage(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage) {
+VkImage VkFixture::makeImage(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage,
+                             VkSampleCountFlagBits samples) {
   const VkDevice d = dev.device();
   VkImageCreateInfo ii{};
   ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -297,7 +305,7 @@ VkImage VkFixture::makeImage(VkFormat format, VkExtent2D extent, VkImageUsageFla
   ii.extent = {extent.width, extent.height, 1};
   ii.mipLevels = 1;
   ii.arrayLayers = 1;
-  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.samples = samples;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL;
   ii.usage = usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -326,13 +334,13 @@ VkImage VkFixture::makeImage(VkFormat format, VkExtent2D extent, VkImageUsageFla
   return image;
 }
 
-VkImageView VkFixture::viewOf(VkImage image, VkFormat format) {
+VkImageView VkFixture::viewOf(VkImage image, VkFormat format, VkImageAspectFlags aspect) {
   VkImageViewCreateInfo vi{};
   vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
   vi.image = image;
   vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
   vi.format = format;
-  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vi.subresourceRange = {aspect, 0, 1, 0, 1};
   VkImageView view = VK_NULL_HANDLE;
   REQUIRE(fns.device.vkCreateImageView(dev.device(), &vi, nullptr, &view) == VK_SUCCESS);
   views_.push_back(view);
@@ -340,7 +348,7 @@ VkImageView VkFixture::viewOf(VkImage image, VkFormat format) {
 }
 
 std::vector<std::uint8_t> VkFixture::readback(VkImage image, VkFormat format, VkExtent2D extent,
-                                              VkImageLayout current) {
+                                              VkImageLayout current, VkImageAspectFlags aspect) {
   const VkDevice d = dev.device();
   const std::uint32_t texel = texelBytes(format);
   REQUIRE_MESSAGE(texel != 0, "readback: unsupported format " << static_cast<int>(format));
@@ -387,11 +395,11 @@ std::vector<std::uint8_t> VkFixture::readback(VkImage image, VkFormat format, Vk
   toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   toSrc.image = image;
-  toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  toSrc.subresourceRange = {aspect, 0, 1, 0, 1};
   fns.device.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
                                   nullptr, 0, nullptr, 1, &toSrc);
   VkBufferImageCopy copy{};
-  copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.imageSubresource = {aspect, 0, 0, 1};
   copy.imageExtent = {extent.width, extent.height, 1};
   fns.device.vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
 
@@ -420,6 +428,176 @@ std::vector<std::uint8_t> VkFixture::readback(VkImage image, VkFormat format, Vk
   std::memcpy(out.data(), mapped, out.size());
   fns.device.vkUnmapMemory(d, memory);
   return out;
+}
+
+std::vector<float> VkFixture::readbackDepth(VkImage image, VkExtent2D extent, VkImageLayout current) {
+  const std::vector<std::uint8_t> bytes =
+      readback(image, VK_FORMAT_D32_SFLOAT, extent, current, VK_IMAGE_ASPECT_DEPTH_BIT);
+  std::vector<float> out(bytes.size() / sizeof(float));
+  std::memcpy(out.data(), bytes.data(), out.size() * sizeof(float));
+  return out;
+}
+
+PixelDiff maxDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, std::uint32_t width) {
+  PixelDiff worst;
+  REQUIRE(a.size() == b.size());
+  for (std::size_t i = 0; i + 3 < a.size(); i += 4) {
+    for (std::size_t c = 0; c < 4; ++c) {
+      const int d = std::abs(int{a[i + c]} - int{b[i + c]});
+      if (d <= worst.diff) continue;
+      const std::size_t texel = i / 4;
+      worst.diff = d;
+      worst.x = static_cast<int>(texel % width);
+      worst.y = static_cast<int>(texel / width);
+      worst.a = {a[i], a[i + 1], a[i + 2], a[i + 3]};
+      worst.b = {b[i], b[i + 1], b[i + 2], b[i + 3]};
+    }
+  }
+  return worst;
+}
+
+std::string str(const Px& p) {
+  return "{" + std::to_string(p[0]) + ", " + std::to_string(p[1]) + ", " + std::to_string(p[2]) + ", " +
+         std::to_string(p[3]) + "}";
+}
+
+std::string str(const PixelDiff& d) {
+  return "max diff " + std::to_string(d.diff) + " at (" + std::to_string(d.x) + ", " + std::to_string(d.y) +
+         "): " + str(d.a) + " vs " + str(d.b);
+}
+
+SDL_GPUDevice* sdlReferenceDevice(std::string* error) {
+  if (!g_sdlDeviceTried) {
+    g_sdlDeviceTried = true;
+    g_sdlDevice = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
+    if (!g_sdlDevice) g_sdlDeviceError = std::string("SDL_CreateGPUDevice(\"vulkan\") failed: ") + SDL_GetError();
+  }
+  if (!g_sdlDevice && error) *error = g_sdlDeviceError;
+  return g_sdlDevice;
+}
+
+std::string sdlReferenceDeviceName() {
+  SDL_GPUDevice* sdl = sdlReferenceDevice();
+  if (!sdl) return {};
+#if defined(SDL_PROP_GPU_DEVICE_NAME_STRING)  // SDL 3.4
+  const char* name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(sdl), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+  return name ? name : "";
+#else
+  return {};
+#endif
+}
+
+Device& parityDevice() {
+  std::string error;
+  REQUIRE_MESSAGE(sdlReferenceDevice(&error) != nullptr, error);
+  const std::string name = sdlReferenceDeviceName();
+  REQUIRE_MESSAGE(!name.empty(), "SDL does not report its GPU device's name");
+  if (device().deviceName() == name) return device();
+  if (!g_parityDevice) {
+    DeviceCreateInfo info;
+    info.getInstanceProcAddr = g_getInstanceProcAddr;
+    info.validation = true;
+    info.onMessage = &logMessage;
+    info.preferredDeviceName = name;
+    g_parityDevice = Device::create(info, &error);
+    REQUIRE_MESSAGE(g_parityDevice != nullptr, "a Device on SDL's \"" << name << "\": " << error);
+  }
+  REQUIRE_MESSAGE(g_parityDevice->deviceName() == name,
+                  "SDL uses \"" << name << "\", wb::vulkan found only \"" << g_parityDevice->deviceName() << "\"");
+  return *g_parityDevice;
+}
+
+SdlReference::SdlReference() {
+  std::string error;
+  device = sdlReferenceDevice(&error);
+  REQUIRE_MESSAGE(device != nullptr, error);
+  SDL_GetLogOutputFunction(&prevLog_, &prevLogData_);
+  SDL_SetLogOutputFunction(&SdlReference::log, this);
+  renderer = sdl3::Renderer::createBorrowing(device);
+  REQUIRE(renderer != nullptr);
+}
+
+SdlReference::~SdlReference() {
+  SDL_WaitForGPUIdle(device);
+  renderer.reset();
+  for (SDL_GPUTexture* t : targets_) SDL_ReleaseGPUTexture(device, t);
+  SDL_SetLogOutputFunction(prevLog_, prevLogData_);
+  CHECK_MESSAGE(warnings_.empty(), "SDL_GPU:\n" << warnings_);
+}
+
+void SdlReference::log(void* self, int category, SDL_LogPriority priority, const char* message) {
+  auto* f = static_cast<SdlReference*>(self);
+  if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_WARN) f->warnings_.append(message).append("\n");
+  if (f->prevLog_) f->prevLog_(f->prevLogData_, category, priority, message);
+}
+
+SDL_GPUTexture* SdlReference::makeTarget(SDL_GPUTextureFormat format, VkExtent2D extent) {
+  SDL_GPUTextureCreateInfo ti{};
+  ti.type = SDL_GPU_TEXTURETYPE_2D;
+  ti.format = format;
+  ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  ti.width = extent.width;
+  ti.height = extent.height;
+  ti.layer_count_or_depth = 1;
+  ti.num_levels = 1;
+  SDL_GPUTexture* t = SDL_CreateGPUTexture(device, &ti);
+  REQUIRE_MESSAGE(t != nullptr, SDL_GetError());
+  targets_.push_back(t);
+  return t;
+}
+
+SDL_GPUCommandBuffer* SdlReference::acquire() {
+  SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
+  REQUIRE_MESSAGE(cmd != nullptr, SDL_GetError());
+  return cmd;
+}
+
+void SdlReference::submitAndWait(SDL_GPUCommandBuffer* cmd) {
+  SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+  REQUIRE_MESSAGE(fence != nullptr, SDL_GetError());
+  const bool signalled = SDL_WaitForGPUFences(device, true, &fence, 1);
+  SDL_ReleaseGPUFence(device, fence);
+  REQUIRE_MESSAGE(signalled, SDL_GetError());
+}
+
+std::vector<std::uint8_t> SdlReference::download(SDL_GPUTexture* t, VkExtent2D extent) {
+  const Uint32 size = extent.width * extent.height * 4;
+  SDL_GPUTransferBufferCreateInfo bi{};
+  bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+  bi.size = size;
+  SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(device, &bi);
+  REQUIRE_MESSAGE(tb != nullptr, SDL_GetError());
+  SDL_GPUCommandBuffer* cmd = acquire();
+  SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+  SDL_GPUTextureRegion src{};
+  src.texture = t;
+  src.w = extent.width;
+  src.h = extent.height;
+  src.d = 1;
+  SDL_GPUTextureTransferInfo dst{};
+  dst.transfer_buffer = tb;
+  SDL_DownloadFromGPUTexture(cp, &src, &dst);
+  SDL_EndGPUCopyPass(cp);
+  submitAndWait(cmd);
+  std::vector<std::uint8_t> out(size);
+  const void* mapped = SDL_MapGPUTransferBuffer(device, tb, false);
+  if (mapped) std::memcpy(out.data(), mapped, size);
+  if (mapped) SDL_UnmapGPUTransferBuffer(device, tb);
+  SDL_ReleaseGPUTransferBuffer(device, tb);
+  REQUIRE_MESSAGE(mapped != nullptr, SDL_GetError());
+  return out;
+}
+
+std::vector<std::uint8_t> SdlReference::renderList(const DrawList& dl, SDL_GPUTextureFormat format,
+                                                   VkExtent2D extent, SDL_FColor clear) {
+  SDL_GPUTexture* t = makeTarget(format, extent);
+  SDL_GPUCommandBuffer* cmd = acquire();
+  renderer->beginFrame(cmd);
+  renderer->setTarget(WindowId{1}, {t, format, extent.width, extent.height, true, clear});
+  const FrameOutput fo{WindowId{1}, {static_cast<float>(extent.width), static_cast<float>(extent.height)}, 1, &dl};
+  renderer->render({&fo, 1});
+  submitAndWait(cmd);
+  return download(t, extent);
 }
 
 RenderFixture::RenderFixture(Device& d, const std::function<void(RendererCreateInfo&)>& tweak) : VkFixture(d) {
@@ -624,10 +802,13 @@ std::vector<std::uint8_t> RenderFixture::renderList(const DrawList& dl, VkFormat
 
 int main(int argc, char** argv) {
   int result = doctest::Context(argc, argv).run();
-  if (g_device) {
-    g_device->waitIdle();
+  if (g_sdlDevice) SDL_DestroyGPUDevice(g_sdlDevice);
+  g_sdlDevice = nullptr;
+  for (std::unique_ptr<wb::vulkan::Device>* dev : {&g_parityDevice, &g_device}) {
+    if (!*dev) continue;
+    (*dev)->waitIdle();
     const std::size_t before = wb::vulkan::test::validationMessageCount();
-    g_device.reset();
+    dev->reset();
     const std::string late = wb::vulkan::test::validationMessagesSince(before);
     if (!late.empty()) {
       std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
