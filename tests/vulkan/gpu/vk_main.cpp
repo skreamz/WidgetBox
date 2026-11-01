@@ -180,6 +180,34 @@ namespace wb::vulkan::test {
 // Destroys `dev` after the GPU is idle; the validation messages its teardown logs, or "".
 std::string destroyChecked(std::unique_ptr<Device>& dev);
 
+}  // namespace wb::vulkan::test
+
+namespace {
+
+// The end of every run: destroys the shared device (1 when that logs validation messages, else
+// `result`), unloads the loader and quits SDL.
+int teardown(int result) {
+  if (const std::string late = wb::vulkan::test::destroyChecked(g_device); !late.empty()) {
+    std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
+    result = 1;
+  }
+  if (g_getInstanceProcAddr) SDL_Vulkan_UnloadLibrary();
+  SDL_Quit();
+  return result;
+}
+
+// Ends the process as skipped (ctest SKIP_RETURN_CODE 77) after main's teardown, or with 1 when
+// the teardown logged validation messages.
+[[noreturn]] void exitSkipped(const std::string& why) {
+  std::fprintf(stderr, "%s\n", why.c_str());
+  std::fflush(stderr);
+  std::exit(teardown(77) == 77 ? 77 : 1);
+}
+
+}  // namespace
+
+namespace wb::vulkan::test {
+
 PFN_vkGetInstanceProcAddr getInstanceProcAddr() { return g_getInstanceProcAddr; }
 
 Device& device() {
@@ -614,47 +642,69 @@ std::string destroyChecked(std::unique_ptr<Device>& dev) {
   return validationMessagesSince(before);
 }
 
+void ParitySession::SdlDeleter::operator()(SDL_GPUDevice* d) const { SDL_DestroyGPUDevice(d); }
+
 ParitySession::ParitySession() {
   const std::vector<PhysicalInfo> devices = physicalDevices(device());
   const bool allowNvidia = envSet("WB_PARITY_ALLOW_NVIDIA");
-  const PhysicalInfo* chosen = nullptr;
+  // Every device parity may use, device()'s own first (then no second wb::vulkan Device is needed).
+  std::vector<const PhysicalInfo*> qualifying;
   for (const PhysicalInfo& d : devices) {
     if (d.nvidiaProprietary && !allowNvidia) continue;
-    // device()'s own device first: then no second wb::vulkan Device is needed.
-    if (!chosen || d.name == device().deviceName()) chosen = &d;
-    if (d.name == device().deviceName()) break;
+    if (d.name == device().deviceName()) qualifying.insert(qualifying.begin(), &d);
+    else qualifying.push_back(&d);
   }
-  if (!chosen) {
+  if (qualifying.empty()) {
     skipped = "skipped: NVIDIA multi-device driver issue (see docs/superpowers/notes/2026-10-21-layer1a-followups.md); "
               "every Vulkan device here uses the NVIDIA proprietary driver. WB_PARITY_ALLOW_NVIDIA=1 runs it.";
     return;
   }
-  name = chosen->name;
-  // SDL picks by its own ranking: ask for the low-power device first when the target is integrated.
-  const bool integrated = chosen->type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-  std::string seen;
-  for (const bool lowPower : {integrated, !integrated}) {
-    SDL_GPUDevice* candidate = createSdlDevice(lowPower);
+
+  // SDL chooses by its own ranking, so it can only land where its low-power or its default ranking
+  // puts it. Each ranking is probed at most once (its name is remembered); the first qualifying
+  // device one of them reaches is used.
+  std::optional<std::string> probed[2];  // SDL's device name per ranking ([1]: low power)
+  std::string failures;
+  bool unnamed = false;  // SDL older than 3.4: it cannot name its device
+  auto place = [&](bool lowPower, const std::string& want) {
+    const std::size_t k = lowPower ? 1 : 0;
+    if (probed[k] && *probed[k] != want) return false;
+    SdlDevice candidate(createSdlDevice(lowPower));
     if (!candidate) {
-      seen += std::string(seen.empty() ? "" : ", ") + "SDL_CreateGPUDevice failed: " + SDL_GetError();
-      continue;
+      probed[k] = std::string();
+      failures += std::string(failures.empty() ? "" : "; ") + "SDL_CreateGPUDevice failed: " + SDL_GetError();
+      return false;
     }
-    const std::string sdlName = sdlDeviceName(candidate);
-    if (sdlName.empty() && devices.size() == 1) {
-      sdl = candidate;  // SDL older than 3.4 cannot name its device: with one device, it is that one
+    std::string got = sdlDeviceName(candidate.get());
+    if (got.empty()) {
+      unnamed = true;
+      if (devices.size() == 1) got = want;  // one device: SDL's is that one
+    }
+    probed[k] = got;
+    if (got != want) return false;
+    sdlOwned_ = std::move(candidate);
+    return true;
+  };
+  for (const PhysicalInfo* q : qualifying) {
+    const bool integrated = q->type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    if (place(integrated, q->name) || place(!integrated, q->name)) {
+      name = q->name;
       break;
     }
-    if (sdlName == name) {
-      sdl = candidate;
-      break;
-    }
-    seen += std::string(seen.empty() ? "" : ", ") + "\"" + sdlName + "\"";
-    SDL_DestroyGPUDevice(candidate);
   }
-  if (!sdl) {
-    skipped = "skipped: SDL_GPU could not be placed on \"" + name + "\" (it chose " + seen + ")";
-    return;
+  if (!sdlOwned_) {
+    std::string wanted, chose;
+    for (const PhysicalInfo* q : qualifying) wanted += std::string(wanted.empty() ? "" : ", ") + "\"" + q->name + "\"";
+    for (const auto& n : probed)
+      if (n && !n->empty()) chose += std::string(chose.empty() ? "" : ", ") + "\"" + *n + "\"";
+    if (unnamed)
+      FAIL("SDL does not report its GPU device's name (older than 3.4) and there are " << devices.size()
+                                                                                       << " physical devices: the parity reference cannot be matched");
+    FAIL("SDL_GPU could not be placed on any parity device (" << wanted << "); it chose "
+                                                              << (chose.empty() ? "nothing" : chose)
+                                                              << (failures.empty() ? "" : "; " + failures));
   }
+  sdl = sdlOwned_.get();
   if (device().deviceName() == name) {
     dev = &device();
     return;
@@ -667,12 +717,17 @@ ParitySession::ParitySession() {
 }
 
 ParitySession::~ParitySession() {
-  if (sdl) SDL_DestroyGPUDevice(sdl);
+  sdlOwned_.reset();
+  sdl = nullptr;
   const std::string late = destroyChecked(own_);
   CHECK_MESSAGE(late.empty(), "Vulkan validation while destroying the parity device:\n" << late);
 }
 
 bool ParitySession::run() const {
+  // Under ctest (one case per process, WB_VK_SKIP_EXITS set by the registration) a skip is a real
+  // "Not Run": the process ends with 77 after main's teardown. A direct run of the whole binary
+  // keeps going, with the message.
+  if (!skipped.empty() && envSet("WB_VK_SKIP_EXITS")) exitSkipped(skipped);
   if (!skipped.empty()) MESSAGE(skipped);
   else MESSAGE("parity on \"" << name << "\"" << std::string(own_ ? " (a second wb::vulkan Device)" : ""));
   return skipped.empty();
@@ -970,12 +1025,6 @@ std::vector<std::uint8_t> RenderFixture::renderList(const DrawList& dl, VkFormat
 }  // namespace wb::vulkan::test
 
 int main(int argc, char** argv) {
-  int result = doctest::Context(argc, argv).run();
-  if (const std::string late = wb::vulkan::test::destroyChecked(g_device); !late.empty()) {
-    std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
-    result = 1;
-  }
-  if (g_getInstanceProcAddr) SDL_Vulkan_UnloadLibrary();
-  SDL_Quit();
-  return result;
+  const int result = doctest::Context(argc, argv).run();
+  return teardown(result);
 }

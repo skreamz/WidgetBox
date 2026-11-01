@@ -308,8 +308,10 @@ if(TARGET widgetbox_sdl3)
       target_compile_options(widgetbox_vulkan_gpu_tests PRIVATE "-Wno-#warnings")
     endif()
     # As widgetbox_sdl3_gpu_tests: no backstop entry, one GPU case at a time, a hung driver fails.
+    # WB_VK_SKIP_EXITS: a case that cannot run here (parity with only the NVIDIA proprietary
+    # driver) exits 77, so ctest reports it Not Run; direct runs of the binary keep going.
     doctest_discover_tests(widgetbox_vulkan_gpu_tests TEST_PREFIX "vkgpu: "
-      PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
+      PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ENVIRONMENT WB_VK_SKIP_EXITS=1)
     # The no-device gate: a loader without drivers skips (77), unless WB_REQUIRE_GPU turns it into a
     # failure (1).
     add_test(NAME widgetbox_vulkan_gpu_gate_skips_without_device

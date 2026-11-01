@@ -135,18 +135,21 @@ TEST_CASE("a Context window matches the SDL3 renderer at 1x, 1.5x, 2x and 3x") {
         sf.submitAndWait(scmd);
         const auto reference = sf.download(st, extent);
 
-        // Crisp: the frame is painted at the target's pixel size, so at 1.5x and above the widgets
-        // reach past 240 x 160 (a window painted at 1x would leave that region background).
+        // Crisp: the frame is painted at the target's pixel size. The window clears its background,
+        // so every texel of the target is painted; one painted at 1x would leave everything beyond
+        // 240 x 160 at the target's clear colour (opaque black).
         if (scale > 1.0f) {
-            const Px background = vf.px(reference, 0, 0);
-            std::size_t beyond = 0;
+            const Px clearColor{0, 0, 0, 255};
+            std::size_t beyond = 0, cleared = 0;
             for (std::uint32_t y = 0; y < extent.height; ++y)
                 for (std::uint32_t x = 0; x < extent.width; ++x) {
                     if (x < 240 && y < 160) continue;
                     const std::size_t i = (std::size_t{y} * extent.width + x) * 4;
-                    beyond += Px{reference[i], reference[i + 1], reference[i + 2], reference[i + 3]} != background;
+                    ++beyond;
+                    cleared += Px{reference[i], reference[i + 1], reference[i + 2], reference[i + 3]} == clearColor;
                 }
-            CHECK_MESSAGE(beyond > 0, "nothing drawn beyond 240 x 160 at " << scale << "x");
+            CHECK_MESSAGE(cleared == 0, cleared << " of " << beyond << " texels beyond 240 x 160 were never painted at "
+                                                << scale << "x");
         }
 
         const wb::vulkan::Renderer::Stats before = vf.renderer->stats();

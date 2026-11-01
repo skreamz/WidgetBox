@@ -220,8 +220,10 @@ struct RenderFixture : VkFixture {
 // device that does not use the NVIDIA proprietary driver (VkPhysicalDeviceDriverProperties::
 // driverID, else vendorID 0x10DE), device()'s own when it qualifies; that driver corrupts images
 // when two devices live in one process, and parity needs two (SDL cannot share a VkDevice). When
-// only NVIDIA devices exist the case is skipped (`skipped` says why; it is reported as not run)
-// unless WB_PARITY_ALLOW_NVIDIA=1. The SDL_GPU "vulkan" device (debug off: it is the reference,
+// only NVIDIA devices exist the case is skipped (`skipped` says why) unless
+// WB_PARITY_ALLOW_NVIDIA=1; under ctest (WB_VK_SKIP_EXITS) the process then exits 77, "Not Run".
+// Any other device that SDL cannot be placed on fails the case: SDL is tried on every qualifying
+// device through its low-power and default rankings. The SDL_GPU "vulkan" device (debug off: it is the reference,
 // not under test) is created with or without PREFERLOWPOWER until SDL lands on that device, and
 // destroyed with the session; so is a second validated wb::vulkan Device, made only when the
 // device is not device()'s (logging to the same validation log; its teardown is checked).
@@ -239,6 +241,11 @@ struct ParitySession {
     bool run() const;
 
    private:
+    struct SdlDeleter {
+        void operator()(SDL_GPUDevice* d) const;
+    };
+    using SdlDevice = std::unique_ptr<SDL_GPUDevice, SdlDeleter>;
+    SdlDevice sdlOwned_;  // owns `sdl`: a REQUIRE that ends the constructor early leaks nothing
     std::unique_ptr<Device> own_;
 };
 
