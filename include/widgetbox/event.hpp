@@ -20,7 +20,9 @@ enum class PointerAction { Down, Up, Move, Cancel, Leave };
 //   scrolls to the right, regardless of the platform's "natural scrolling" flag.
 
 // pos is window-relative: platform logical units when queued, layout units (divided by
-// userScale) when a widget's handleEvent sees it.
+// userScale) when a widget's handleEvent sees it, in that widget's own frame: mapped through the
+// render transforms of the widget and its ancestors (Widget::mapFromWindow), so the window
+// position itself when none is transformed.
 struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
 
 struct PointerEvent {

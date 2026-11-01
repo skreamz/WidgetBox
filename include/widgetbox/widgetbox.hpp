@@ -1,6 +1,7 @@
 #pragma once
 
 // Umbrella header: every public WidgetBox core header.
+#include "widgetbox/animation.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/color.hpp"
 #include "widgetbox/color_picker.hpp"
@@ -12,12 +13,14 @@
 #include "widgetbox/dock_layout.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/draw.hpp"
+#include "widgetbox/easing.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/file_dialog.hpp"
 #include "widgetbox/file_system.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/grid_view.hpp"
+#include "widgetbox/hud.hpp"
 #include "widgetbox/image.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
@@ -49,6 +52,7 @@
 #include "widgetbox/theme_file.hpp"
 #include "widgetbox/toast.hpp"
 #include "widgetbox/toolbar.hpp"
+#include "widgetbox/transform.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/undo.hpp"
 #include "widgetbox/widget.hpp"

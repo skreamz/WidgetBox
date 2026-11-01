@@ -21,7 +21,6 @@ struct main0_in
 {
     float2 vUv [[user(locn0)]];
     float4 vColor [[user(locn1)]];
-    float2 vPos [[user(locn2)]];
 };
 
 static inline __attribute__((always_inline))
@@ -132,23 +131,24 @@ fragment main0_out main0(main0_in in [[stage_in]], constant FragmentUniforms& _2
         {
             if (mode == 4)
             {
-                float2 param_1 = _283.shadowRect.xy;
-                float2 param_2 = _283.shadowRect.zw;
-                float2 param_3 = in.vPos;
+                float2 h = (_283.shadowRect.zw - _283.shadowRect.xy) * 0.5;
+                float2 param_1 = -h;
+                float2 param_2 = h;
+                float2 param_3 = in.vUv;
                 float param_4 = fast::max(_283.params.y, 0.5);
                 float param_5 = _283.params.x;
-                float _417 = shadow(param_1, param_2, param_3, param_4, param_5);
-                c.w *= _417;
+                float _422 = shadow(param_1, param_2, param_3, param_4, param_5);
+                c.w *= _422;
             }
         }
     }
     if (_283.flags.y != 0)
     {
         float3 param_6 = c.xyz;
-        float3 _430 = toLinear(param_6);
-        c.x = _430.x;
-        c.y = _430.y;
-        c.z = _430.z;
+        float3 _435 = toLinear(param_6);
+        c.x = _435.x;
+        c.y = _435.y;
+        c.z = _435.z;
     }
     out.outColor = float4(c.xyz * c.w, c.w);
     return out;

@@ -126,7 +126,7 @@ MenuItem::~MenuItem() {
     if (owner_ && icon_) owner_->iconsChanged();
     if (!submenu_) return;
     submenuGone_.disconnect();
-    std::exchange(submenu_, nullptr)->remove();
+    std::exchange(submenu_, nullptr)->remove(Transition::Immediate);
 }
 
 void MenuItem::setMarkup(const std::string& markup) {
@@ -379,11 +379,11 @@ void Menu::clear() {
         focus();
     std::vector<Widget*> kids;
     for (const auto& c : list_->children()) kids.push_back(c.get());
-    for (Widget* w : kids) w->remove();
+    for (Widget* w : kids) w->remove(Transition::Immediate);
 }
 
 Menu& Menu::showBelow(Widget& anchor, bool fromKeyboard) {
-    const Rect r = anchor.bounds();
+    const Rect r = anchor.mapRectToWindow(anchor.bounds());  // the drawn box
     show(anchor, std::nullopt, Placement::Below, {r.x, r.y + r.h},
          fromKeyboard ? FocusOnOpen::FirstItem : FocusOnOpen::Self, fromKeyboard);
     return *this;
@@ -651,11 +651,15 @@ void Menu::takePressFrom(Menu& from, const PointerEvent& e) {
     if (win->moveCapture(*this, e)) press_ = p;
 }
 
-bool Menu::pressEvent(const PointerEvent& e) {
-    if (e.action == PointerAction::Cancel) {
+bool Menu::pressEvent(const PointerEvent& local) {
+    if (local.action == PointerAction::Cancel) {
         press_.reset();
         return true;
     }
+    // The press is tracked in window units (pressTaken's origin, the hit-test, the hand-over to
+    // another title): handleEvent gave it in this menu's frame.
+    PointerEvent e = local;
+    e.pos = mapToWindow(local.pos);
     if (!press_->moved) {
         const Vec2 d = e.pos - press_->origin;
         press_->moved = d.x * d.x + d.y * d.y > kDragThreshold * kDragThreshold;
@@ -775,7 +779,7 @@ void Menu::windowChanged(Window* /*old*/) {
         if (!sub || sub->window() == win) continue;
         if (!sub->moveTo(win->overlay())) {  // the submenu is being removed: forget it
             it->submenuGone_.disconnect();
-            std::exchange(it->submenu_, nullptr)->remove();
+            std::exchange(it->submenu_, nullptr)->remove(Transition::Immediate);
         }
     }
 }

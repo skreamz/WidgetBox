@@ -16,6 +16,14 @@ wb_set_warnings(widgetbox_theme_switcher)
 target_compile_definitions(widgetbox_theme_switcher PRIVATE
   WB_THEME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/theme_switcher/themes")
 
+# The Layer 3a animation demo: a game HUD (ValueBar, Counter, transforms, the animate() builder)
+# and a .wbtheme with @animation blocks and triggers, read in place (WIDGETBOX_THEME_DIR overrides).
+add_executable(widgetbox_hud_demo hud_demo/main.cpp)
+target_link_libraries(widgetbox_hud_demo PRIVATE widgetbox::sdl3)
+wb_set_warnings(widgetbox_hud_demo)
+target_compile_definitions(widgetbox_hud_demo PRIVATE
+  WB_HUD_THEME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/hud_demo")
+
 # The Layer 2a editor chrome (menu bar, context menu, toolbar with its overflow menu, dialog,
 # toasts, undo) around a Layer 2c-1 DockSpace of Unity's default panels (tabs, splits, drag to
 # dock, floating frames, maximise, a Window menu, saved and restored layouts), at the editor
@@ -56,7 +64,7 @@ if(TARGET widgetbox_code AND WIDGETBOX_CODE_LSP)
 endif()
 
 if(WIDGETBOX_BUILD_TESTS)
-  foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell data_views)
+  foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell data_views hud_demo)
     add_test(NAME example_${_wb_ex}_smoke COMMAND widgetbox_${_wb_ex})
     set_tests_properties(example_${_wb_ex}_smoke PROPERTIES ENVIRONMENT
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3"
@@ -66,6 +74,8 @@ if(WIDGETBOX_BUILD_TESTS)
   # files (with a position, or a whole-file one such as an unreadable theme file) fails the smoke
   # test. A font diagnostic names the font file, not the .wbtheme, so this does not catch it.
   set_tests_properties(example_theme_switcher_smoke PROPERTIES
+    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
+  set_tests_properties(example_hud_demo_smoke PROPERTIES
     FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
   # The editor shell's Script panel with the fake language server (tests/tools/fake_lsp_main.cpp):
   # a server squiggle, its completion, Restart Language Server, and a clean shutdown at close.

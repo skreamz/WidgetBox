@@ -35,7 +35,7 @@ Popup* TextEdit::openPopupAt(Popup& popup, TextPosition at, Placement placement)
     const std::optional<Rect> r = d.rectAt(at, trailing);
     if (!r) return nullptr;
     const std::weak_ptr<int> token = d.alive;
-    popup.openNear(*this, *r, placement);
+    popup.openNear(*this, mapRectToWindow(*r), placement);  // the drawn rect
     if (token.expired() || !popup.isOpen()) return nullptr;  // refused (a teardown)
     Impl::TrackedPopup* t = d.findTracked(&popup);
     if (!t) {
@@ -111,7 +111,7 @@ void TextEdit::Impl::placePopups(const std::weak_ptr<int>& token) {
         }
         if (t->placed != r) {
             t->placed = r;
-            p->moveNear(*r);  // no raise: a menu opened later stays on top
+            p->moveNear(self.mapRectToWindow(*r));  // no raise: a menu opened later stays on top
         }
     }
 }
@@ -299,7 +299,7 @@ void TextEdit::windowChanged(Window* old) {
     if (!d.menu->moveTo(win->overlay())) {  // the menu is being removed: forget it
         d.menuGone.disconnect();
         d.menuFill.disconnect();
-        std::exchange(d.menu, nullptr)->remove();
+        std::exchange(d.menu, nullptr)->remove(Transition::Immediate);
     }
 }
 
@@ -317,7 +317,7 @@ TextEdit& TextEdit::setEditMenu(bool on) {
     Menu* m = std::exchange(d.menu, nullptr);
     if (contextMenu() == m) setContextMenu(nullptr);
     if (m->isOpen()) m->close();  // closing returns focus; removing an open popup would not
-    m->remove();
+    m->remove(Transition::Immediate);
     return *this;
 }
 

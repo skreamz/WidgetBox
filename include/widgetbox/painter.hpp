@@ -1,18 +1,55 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <span>
-#include <vector>
 
 #include "widgetbox/color.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/transform.hpp"
 
 namespace wb {
 
 struct GlyphRun;
+class Context;
+
+namespace detail {
+// The Painter's stacks and tessellation scratch (src/core/animation_detail.hpp).
+struct PainterScratch;
+struct PainterScratchDeleter {
+    void operator()(PainterScratch* s) const noexcept;
+};
+}  // namespace detail
 
 // Turns shapes into anti-aliased triangles in physical pixels. All Rect inputs are layout units,
 // multiplied by scale (dpiScale * userScale). Degenerate input (non-positive size) emits nothing.
+//
+// Transforms and opacity. pushTransform composes a layout-to-layout matrix M (the pushed one
+// applies first, then the current one, as a child's transform inside its parent's). Primitives
+// are then generated at the raster scale k = baseScale() * rasterStep(M.maxScale()) exactly as
+// without a transform (0.5 px fringes, pixel snapping, glyph origins rounded), and every vertex
+// goes through the residual R(q) = (M_linear / rasterStep) q + baseScale() * M_translation. Up to
+// a transform scale of 16 the residual never magnifies; above it the raster step stays 16 and the
+// residual stretches by s / 16 (bounded atlas and tessellation memory). A residual that is a pure
+// translation is rounded to whole physical pixels; the identity residual changes nothing. Under
+// a rotating residual fillRect (and radius-0 fillRoundedRect) take the anti-aliased polygon path.
+// pushClip intersects with the axis-aligned box of the mapped rect (exact for translation and
+// scale; a rotated clip clips to its bounding box). While a singular transform is pushed
+// (degenerate()), every primitive emits nothing. Singularity is judged per pushed transform,
+// not on their product, so nested tiny scales that are each invertible still draw: the rule
+// widget hit-testing and Widget::mapFromWindow follow, one level at a time. Shadows keep their
+// own frame in `uv` (DrawCmd), so they rotate and scale with the transform.
+// pushOpacity multiplies every vertex alpha (round(a * opacity)); nested opacities multiply.
+// Pops without a matching push are ignored.
+//
+// The largest stretch is the transform's largest singular value (Affine2::maxScale), so a
+// sheared or non-uniformly scaled rotation is not magnified either. A transform whose scale or
+// residual is not finite in float counts as singular.
+//
+// This constructor allocates the Painter's own stacks; Context::paintWindow reuses a window's,
+// so its frames allocate nothing once warm. A Painter is move-only (it owns those stacks).
 class Painter {
 public:
     // `viewport` is the initial clip, in layout units.
@@ -70,9 +107,36 @@ public:
 
     void pushClip(Rect r);
     void popClip();
+
+    void pushTransform(const Affine2& m);
+    void popTransform();
+    // alpha is clamped to [0, 1]; NaN counts as 1.
+    void pushOpacity(float alpha);
+    void popOpacity();
+    float opacity() const { return opacity_; }
+    // The composed layout-to-layout transform (identity when none is pushed).
+    const Affine2& transform() const { return transform_; }
+    // The raster scale k: layout units to the pixels primitives are generated at (and the scale
+    // text is shaped at). baseScale() * rasterStep(transform().maxScale()); baseScale() when no
+    // transform is pushed.
     float scale() const { return scale_; }
+    // The constructor's scale (dpiScale * userScale).
+    float baseScale() const { return base_; }
+    // True while a singular transform is pushed: every primitive emits nothing.
+    bool degenerate() const { return degenerate_; }
+
+    // The quarter-octave raster ladder: 2^(ceil(4 log2 s) / 4), clamped to [1/16, 16]. A value
+    // within 1e-4 (relative) of a ladder step snaps to it, so 1 is exactly 1. s <= 0 or not
+    // finite gives 0.
+    static float rasterStep(float s);
 
 private:
+    friend class Context;
+    // Context::paintWindow: paints with a window's reused scratch.
+    Painter(DrawList& list, float scale, Rect viewport, detail::PainterScratch& scratch);
+    void start(Rect viewport);
+    void updateTransform();
+
     // The glyphRun loop: every glyph in `c`, or each in glyphColors[i] when it is not empty
     // (alpha 0 skips the glyph).
     void glyphQuads(const GlyphRun& run, Vec2 originLayout, Color c,
@@ -81,11 +145,33 @@ private:
     std::uint32_t addVertex(Vec2 pos, Vec2 uv, std::uint32_t color);
     void addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c);
     void addQuadPx(Rect px, Rect uv, std::uint32_t color);
-    void fillPolygon(const std::vector<Vec2>& pts, float insetPx, Color c);
+    void fillPolygon(std::span<const Vec2> pts, float insetPx, Color c);
+    // Under a rotating residual, a transparent ring half a pixel wide outside the axis-aligned
+    // rectangle whose column edges are xs and row edges ys (physical pixels, at least two
+    // each), so its rotated edges are anti-aliased as fillPolygon's are. us and vs are the
+    // texture coordinates at those edges (the ring samples the edge texels); corners are the
+    // colours at the top-left, top-right, bottom-right and bottom-left, interpolated along the
+    // edges. Uses the current command.
+    void edgeFringe(std::span<const float> xs, std::span<const float> ys, std::span<const float> us,
+                    std::span<const float> vs, const Color (&corners)[4]);
+    Rect clip() const;
+
+    enum class Residual : std::uint8_t { Identity, Translation, Linear };
 
     DrawList* list_;
+    float base_;
     float scale_;
-    std::vector<Rect> clips_;  // physical pixels; never empty
+    float opacity_ = 1;
+    bool degenerate_ = false;
+    // The stack depth below the first singular transform pushed (none: SIZE_MAX).
+    std::size_t singularAt_ = static_cast<std::size_t>(-1);
+    bool rotating_ = false;  // the residual has a rotation or shear component
+    Residual residualKind_ = Residual::Identity;
+    Affine2 transform_{};
+    Affine2 residual_{};
+    // Owned by the public constructor; scratch_ points at it or at a window's.
+    std::unique_ptr<detail::PainterScratch, detail::PainterScratchDeleter> owned_;
+    detail::PainterScratch* scratch_;
 };
 
 }  // namespace wb

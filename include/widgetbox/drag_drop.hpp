@@ -187,7 +187,8 @@ private:
     std::vector<std::string> files_;
 };
 
-// What a target is asked and given. pos is relative to the target's window, in layout units;
+// What a target is asked and given. pos is in the target's own frame (layout units, relative to
+// its window unless a render transform maps it: Widget::mapFromWindow);
 // data lives for the session (keep no reference past the hook); source is null when it was
 // destroyed (or for an OS drop, where fromOs is true). proposed is the action the modifiers ask
 // for, within `allowed`.

@@ -13,12 +13,14 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/animation.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/painter.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/theme.hpp"
@@ -393,6 +395,8 @@ private:
     std::function<void()> closeHandler_;
     bool tearingDown_ = false;
     DrawList drawList_;
+    // The Painter stacks and tessellation scratch Context::paintWindow reuses frame to frame.
+    std::unique_ptr<detail::PainterScratch, detail::PainterScratchDeleter> painterScratch_;
     // Created before the root. Both raw pointers stay valid while destroyed handlers run during
     // teardown (the overlay's until its own step ends).
     Widget* overlayPtr_;
@@ -504,8 +508,16 @@ public:
     // reference is. Whatever a hook uses must outlive any concurrent post(), so own it through
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
-    // Order inside update(): route events, posted jobs, timers, styles, layout, a stored
-    // deferred-flush error is rethrown, then each window's caret rectangle
+    // Order inside update(): route events, posted jobs, timers, animations (Animator: widget
+    // ticks, then animation instances, then due onFinish callbacks; time there is dt *
+    // animator().timeScale(); exits that ended let their ghosts go and their removals happen),
+    // styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
+    // state changes queued and the restarts of theme-started animations whose widgets
+    // re-resolved their style), layout, the appear triggers of what became visible (so the first
+    // paint shows their first values; a host setter that throws there propagates and drops that
+    // update's remaining appear starts, while queued enter, leave and restart starts stay queued
+    // after a throw), the hover refresh, a stored deferred-flush error is
+    // rethrown, then each window's caret rectangle
     // (PlatformBackend::setTextInputArea, while text input is active; a throw from it
     // propagates). A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
@@ -544,7 +556,10 @@ public:
     TimerId addTimer(double delaySeconds, std::function<void()> fn);
     // Ignores unknown or already-fired ids.
     void cancelTimer(TimerId id);
-    // Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers.
+    // Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers
+    // and no animation work. Animations count too: a delayed instance's start (its remaining
+    // delay / timeScale; none while the time scale is 0), and 0 while an instance runs past its
+    // delay or an onFinish callback is due. So a host may sleep until then.
     std::optional<double> timeUntilNextTimer() const;
     // Firing a timer does not by itself request a redraw; a timer that changes what is shown
     // must call requestRedraw() (or change widget state, which does).
@@ -677,6 +692,10 @@ public:
 
     bool dispatching() const { return dispatchDepth_ > 0; }
 
+    // The animation runtime (animation.hpp), advanced by update().
+    Animator& animator() { return animator_; }
+    const Animator& animator() const { return animator_; }
+
     // Drag and drop (drag_drop.hpp has the session's rules). Whether a drag runs: from its start
     // until it has ended (false again inside `finished`).
     bool dragActive() const { return drag_ != nullptr; }
@@ -719,6 +738,7 @@ private:
     friend struct detail::DragEndHook;
     friend struct detail::PlatformChangeHook;
     friend struct detail::WindowGoingHook;
+    friend struct detail::AnimatorCore;
 
     struct Texture {
         TextureDesc desc;
@@ -742,7 +762,8 @@ private:
     std::vector<FrameOutput> paintFrame();
     void destroyWindowNow(Window& w);
     void routeEvents();
-    // True if w or an ancestor is waiting for a deferred removal (O(depth): reads the flags).
+    // True if w or an ancestor is waiting for a deferred removal or for the exit that precedes
+    // its removal (O(depth): reads the flags).
     bool removalPending(const Widget& w) const;
 
     // The drag session (drag_drop.cpp). Input routing calls these.
@@ -831,10 +852,16 @@ private:
 
     // Declared before windows_ so it outlives widget destructors.
     CommandRegistry commands_;
+    // Before windows_ too: ~Widget tells it (Context::forget).
+    Animator animator_{*this};
     std::vector<Widget*> pendingWidgets_;
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;
     std::vector<Window*> windowPtrs_;
+    // layoutWindows' round-1 list (a copy of windowPtrs_, since a hook may create a window),
+    // reused so a steady-state update allocates nothing. update() is not re-entrant and runs
+    // layout once.
+    std::vector<Window*> layoutRound_;
     // Internal (detail::DragEndHook): emitted when a drag session ends by any path except the
     // Context's teardown, after its cleanup and before the source's finished. Its slots are
     // internal and run no user code.

@@ -142,7 +142,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     replaceRow_->add<Button>("Replace All")
         .setTooltip("Replace all (Ctrl+Alt+Enter)")
         .onClick(act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); }));
-    replaceRow_->setVisible(false);
+    replaceRow_->setVisible(false, Transition::Immediate);
 
     find.onChange([&d](const std::string&) {
         d.find.note.clear();
@@ -196,7 +196,7 @@ void TextFindBar::showReplace(bool on) {
     // Hiding the row that holds the focus would leave nothing focused.
     if (!on && focusWithin(*replaceRow_)) find_->focus();
     replaceShown_ = on;
-    replaceRow_->setVisible(on);
+    replaceRow_->setVisible(on, Transition::Immediate);
     invalidateLayout();
 }
 
@@ -793,7 +793,7 @@ TextEdit& TextEdit::closeFind() {
         // The pattern as typed is kept (for F3 and the next openFind).
         if (d.find.debounceTimer != TimerId::Invalid) d.applyBarPattern();
         if (focusWithin(*bar)) focus();
-        bar->setVisible(false);
+        bar->setVisible(false, Transition::Immediate);
     }
     d.find.active = false;
     d.cancelFindTimers();

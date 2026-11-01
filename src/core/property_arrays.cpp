@@ -285,7 +285,7 @@ void PropertyGrid::showArrayCount(PropertyRow& row) {
     }
     if (row.plus_) {
         const PropertyDesc& d = row.desc();
-        row.plus_->setVisible(d.array && d.array->insert);
+        row.plus_->setVisible(d.array && d.array->insert, Transition::Immediate);
         row.plus_->setEnabled(structureEditable(row));
     }
 }

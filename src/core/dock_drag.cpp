@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "dock_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -490,13 +491,13 @@ void DockDropOverlay::afterLayout() {
     if (forMove_) {
         if (mover_) return;  // its frame removes it at the move's end
         clear();
-        remove();
+        remove(Transition::Immediate);
         return;
     }
     Context* c = context();
     if (!ended_ && c && c->dragActive()) return;
     clear();
-    remove();
+    remove(Transition::Immediate);
 }
 
 void DockDropOverlay::windowChanged(Window*) {
@@ -506,6 +507,20 @@ void DockDropOverlay::windowChanged(Window*) {
 }
 
 void DockDropOverlay::paintContent(Painter& p) {
+    // The rects are in the area's frame (where scanDrop hit-tests them): drawn through the area's
+    // render transforms, relative to this overlay's own, so they show where they are hit.
+    std::optional<Affine2> frame;
+    if (area_ && (chainTransformed(*area_) || chainTransformed(*this))) {
+        const std::optional<Affine2> own = windowTransform().inverted();
+        if (!own) return;
+        frame = *own * area_->windowTransform();
+    }
+    if (frame) p.pushTransform(*frame);
+    paintFeedback(p);
+    if (frame) p.popTransform();
+}
+
+void DockDropOverlay::paintFeedback(Painter& p) {
     if (preview_.w > 0 && preview_.h > 0) {
         const Style& s = partStyle(0);
         if (s.background.a > 0) p.fillRoundedRect(preview_, s.radius, s.background);

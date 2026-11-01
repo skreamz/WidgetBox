@@ -99,6 +99,8 @@ The widgets and their parts:
 | `PropertyCategory` (a property grid's collapsible category header: its background strip, the name in its foreground; focusable, with a focus ring) | `arrow` (the expand chevron, in its foreground) | hover |
 | `PropertyRow` (one property: the name column, then the editor; tag `drop` while a drag its field accepts is over it, a tag the host gave the row returning afterwards; its padding insets the name and the editor; an Object or Array row is focusable and draws its focus ring) | `arrow` (an Object or Array row's chevron, in its foreground), `grip` (the dots left of a movable array element's name, in its foreground), `insert` (the 2-unit insertion line of an element drag, above or below the row, in its background) | |
 | `Toast` (tags `info`, `success`, `warning`, `error`) | `accent`, `close` | `close`: hover (the toast's own hover: the x lights while the pointer is anywhere over the toast except its action button, not only over the x) |
+| `ValueBar` (a HUD value bar, [animation](animation.md) section 10: its own background and radius are the track) | `fill` (the current value), `lag` (what a hit took, trailing the fill), `gain` (what a heal gave, ahead of the fill), each its background and radius; built-in: `$primary`, `$warning`, `$success`, radius 3, over a `$border` track | |
+| `Counter` (a counting integer; drawn in its foreground and font; transparent, with no built-in rule) | none | |
 | `Image`, `Spacer`, `Row`, `Column`, `Grid`, `Canvas` | none | |
 
 **Virtual types: TextEdit's classes.** Three types name no widget. A TextEdit resolves them with the class a host gave its data as the tag, so a theme file restyles syntax colours and diagnostics with the rest of the UI (the [TextEdit guide](text-edit.md), sections 9 to 11):
@@ -159,7 +161,13 @@ A ScrollArea's ring is inset (a negative offset), so one that fills the window s
 
 **Font warnings.** Every font diagnostic is located at the `@font`'s path string in the theme file (`ThemeFontRef::file`, `line` and `column`) and names the font file in its message, for example `themes/dark.wbtheme:3:15: warning: cannot read font file 'themes/brand.ttf'`. `loadFont` returns `void`, so when `App::loadTheme`'s loader cannot register a font (the file is rejected, or `wb::text` is not the Context's font provider), it only logs the Warning ("the font file '<path>' was rejected", "fonts need a loader: '<path>' is not loaded"): `ThemeFile::diagnostics()` and `onDiagnostics` do not see it. The warnings `ThemeFile` produces itself (an unreadable font file, a changed font file, no `loadFont` at all) are in `diagnostics()`. A `loadFont` that throws gives an Error, and the theme is not applied. Follow-up: have `loadFont` return a Warning that `ThemeFile` adds to the parse's diagnostics.
 
-**Transitions.** `transition` is a time in seconds. When a widget's state changes, its style animates to the new style over the target rule's `transition` (colours and floats interpolate; the optional fields snap half-way). A part has its own `transition`. A theme change or a hot reload re-resolves without animating.
+**Transitions.** `transition` is a time in seconds. When a widget's state changes, its style animates to the new style over the target rule's `transition` (colours and floats interpolate; the optional fields snap half-way) along the target rule's `transition-ease` (`Style::transitionEase`, default `smoothstep`, the curve transitions have always used; any easing name of section 6, or `cubic-bezier(...)`). A part has its own `transition` and `transition-ease`. A theme change or a hot reload re-resolves without animating.
+
+```wbtheme
+Button:hover { background: mix(white, 8%); transition: 0.2; transition-ease: out-cubic }
+```
+
+Keyframe animations and the triggers that play them (`on-appear`, `on-disappear`, `on-enter`, `on-leave`) are section 6's `@animation`; the runtime is the [animation guide](animation.md).
 
 ## 5. Scoped themes
 
@@ -200,6 +208,7 @@ Button.primary { color: $on-primary }
 @tokens { name: value; ... }                known names set ThemeTokens; others are custom
 @import "relative/or/absolute.wbtheme";     inlined at this position
 @font "Family Name" "path.ttf";             registered through ThemeFileOptions::loadFont
+@animation name { settings and keyframes }  a named animation (Animations, below)
 selector-list { property: value; ... }      the ';' before '}' is optional
 ```
 
@@ -249,6 +258,8 @@ An unknown state (`Button:hovered`) is an error. Specificity and ties are sectio
 | `background`, `color`, `border-color` | a colour, `mix(c1, c2, p%)` and `alpha(c, p%)` (absolute), or `mix(c, p%)` (relative) | background / foreground / border (`backgroundMix` / `foregroundMix` / `borderMix` when relative) |
 | `border-width`, `radius`, `font-size` | number | borderWidth / radius / fontSize |
 | `transition` | number (seconds) | transitionSeconds |
+| `transition-ease` | an easing name or `cubic-bezier(x1, y1, x2, y2)` (Animations, below) | transitionEase |
+| `on-appear`, `on-disappear`, `on-enter`, `on-leave` | an animation defined earlier, or `none` (clears one a less specific rule set) | triggers.appear / disappear / enter / leave (`onAppear` / `onDisappear` / `onEnter` / `onLeave`) |
 | `padding` | 1, 2 or 4 numbers in CSS order (top right bottom left; 2 numbers are vertical then horizontal) | padding (`Insets`) |
 | `shadow` | `none`, `x y blur colour`, or a shadow token | shadow / clearShadow |
 | `skin` | `none`, or `nine-slice(image("path"[, x, y, w, h]), slices)` with 1, 2 or 4 slice numbers in CSS order | skin / clearSkin (`region` from x y w h) |
@@ -266,6 +277,53 @@ D { padding: 2 0; }
 
 Within one block a later declaration of the same property wins. The grammar has no arithmetic: `widgets.wbtheme` writes the paddings with `$panel-pad`, `$control-pad-x`, `$control-pad-y`, `$item-pad-x` and `$item-pad-y`; the Dropdown's right padding stays the literal 32 (the arrow's room), as in the built-in rules.
 
+### Animations
+
+An `@animation` block defines a named keyframe animation; rules play it through the trigger properties:
+
+```wbtheme
+@animation pop-in {
+    duration: 0.3;          // seconds, required, > 0
+    delay: 0.05;            // default 0
+    repeat: 2;              // a whole number up to 1000000, or infinite; default 0
+    yoyo: true;             // every odd iteration backwards; default false
+    fill: revert;           // hold (keep the last values) or revert; default hold
+    ease: out-back;         // the keys' default easing; default smoothstep
+    stagger: 0.04;          // > 0: plays on each visible child instead, child i offset by i * 0.04 s
+    from, 0% { opacity: 0; scale: 0.8; translate-y: 20% }
+    60%      { scale: 1.05; ease: in-out-quad }
+    to       { opacity: 1; scale: 1; translate-y: 0 }
+}
+Panel.menu   { on-appear: pop-in; on-disappear: fade-out }
+Button:hover { on-enter: wiggle; on-leave: settle; transition-ease: out-cubic }
+```
+
+**Keyframes.** A keyframe selector is a comma-separated list of percents (0% to 100%), `from` (0%) and `to` (100%). An offset named more than once (in one list or in several blocks) is one keyframe, and a later declaration of a property there wins. Each property becomes one track (start 0, the animation's duration). A property with no 0% key starts from its current value (so it continues from where an interrupted animation left it), and one with no 100% key returns to its underlying value, as in CSS: the value from before the animation started, or, when it interrupted another animation of that property, from before that one started (so a pop-in closed and reopened half way still ends at full size, never at the half-finished value). A key's `ease` shapes the segment from that key to the next; keys without one use the block's `ease`.
+
+**Animatable properties** (in keyframes):
+
+| Property | Value |
+|---|---|
+| `translate: x y`, `translate-x`, `translate-y` | numbers are layout units; a percent is a fraction of the widget's own width (x) or height (y) |
+| `scale: s` or `scale: sx sy`, `scale-x`, `scale-y` | numbers |
+| `rotate` | number (degrees, clockwise) |
+| `origin: fx fy` | numbers or percents: the fraction of the bounds that scale and rotation pivot on (default 50% 50%) |
+| `opacity` | number or percent |
+| `background`, `color`, `border-color` | absolute colours: literals, tokens, `mix(a, b, p%)`, `alpha(c, p%)`; a relative `mix(c, p%)` is an Error |
+| `radius` | number |
+| `x-<name>` | number: the host property `<name>` (`Widget::setAnimatableProperty`) |
+| `ease` | that keyframe's easing |
+
+Transforms, opacity and the style values never relayout ([animation](animation.md), sections 1 and 7).
+
+**Easing names:** `linear`, `smoothstep`, `in-quad`, `out-quad`, `in-out-quad`, `in-cubic`, `out-cubic`, `in-out-cubic`, `in-back`, `out-back`, `in-out-back`, `out-elastic`, `out-bounce`; CSS's `ease`, `ease-in`, `ease-out` and `ease-in-out` (the beziers (0.25, 0.1, 0.25, 1), (0.42, 0, 1, 1), (0, 0, 0.58, 1) and (0.42, 0, 0.58, 1)); and `cubic-bezier(x1, y1, x2, y2)`, whose x values must be from 0 to 1 (the y values may overshoot).
+
+**Triggers.** `on-appear` plays when the widget becomes visible in a window, `on-disappear` as an exit when its own `setVisible(false)` or `remove()` hides it (the toolkit's own hides and removals skip exits), `on-enter` when a state change brings in a style that names a different enter animation, and `on-leave` when a state change leaves a style whose leave animation the new one does not name. So `Button:hover { on-enter: wiggle; on-leave: settle }` plays `wiggle` when hovered and `settle` when the hover ends. A repeating enter (`repeat: infinite` or any count) stops and reverts when its state is left, after the leave has taken what it animates: `Button:hover { on-enter: pulse }` pulses only while hovered. A looping animation on a hidden widget requests no redraws. The full rules are in the [animation guide](animation.md), section 9. Triggers read the resolved style of the widget's state, never an interpolated one.
+
+**Names.** An animation must be defined before a rule names it, as tokens are (one scope in inlined order, across imports). Names are unique per parse: a second definition is an Error, except the same file imported twice (the same block at the same file, line and column), whose first definition stands. The parsed theme holds every animation by name (`Theme::animation(name)`, `animationNames()`), so code can start one that no rule names. The built-in themes define no animations and no triggers.
+
+**Limits.** A parse holds at most 1024 animations and 65 536 keys in all; an animation has at most 256 distinct keyframe offsets and animates at most 64 properties; one keyframe list names at most 256 offsets. Each is an Error, reported once. The key budget keeps a parse's memory and work linear in the source (one known exception: a declaration that only overwrites an existing value is not budgeted; linear, about 1 s per MB of such declarations).
+
 ### Diagnostics
 
 Every problem is a `ThemeDiagnostic {severity, file, line, column, message}`. Lines and columns are 1-based and columns count bytes (after a BOM). `format()` gives `<file>:<line>:<column>: error: <message>` (or `warning:`), and `<file>: error: <message>` for a problem with a whole file (line 0, such as an unreadable theme file). For example, this (from the parser's tests):
@@ -279,6 +337,7 @@ wb::ThemeParseResult r = wb::parseTheme("A { radius: ; }\nB { radius: 2 }");
 - Everything else is an **Error**: a syntax error, an unknown state, at-rule, token or `@base` value, a wrong value type or count, a relative mix in `@tokens`, an image without a resolver, an unreadable import or image, an import cycle.
 - After an Error the parser skips to the next `}` (or the end of the statement) and continues, so one run reports several problems. Inside `@tokens` it skips only the failed definition (to its `;`), so the later tokens are still defined; after an `@tokens` Error a reference to an undefined token is not reported again. A string's bad escape, control character or invalid UTF-8 is reported at that byte. It stops collecting after 50 diagnostics (the first Error is always kept).
 - Names quoted from the source in a message are cut to 64 bytes.
+- **Animations** add these Errors: `unknown animation '<name>'`, `animation '<name>' is already defined`, `an @animation needs a positive duration`, `a keyframe must be a percent from 0% to 100%, 'from' or 'to'`, `unknown easing '<name>'`, `expected an easing name`, `cubic-bezier x values must be from 0 to 1`, `expected a number`, `a relative mix() cannot be animated`, `delay cannot be negative`, `stagger cannot be negative`, `expected a whole number from 0 to 1000000, or infinite`, `expected true or false`, `expected hold or revert`, `'<property>' goes inside a keyframe (a from, to or percent block)`, `expected an animation name or none`, `expected an animation name after @animation`, `'none' cannot name an animation (it clears a trigger)`, and the limits: `too many animations (more than 1024)`, `an @animation has too many keyframes (more than 256)`, `a keyframe list names more than 256 offsets`, `an @animation animates too many properties (more than 64)`, `too many animation keys (more than 65536)`. And these Warnings (the item is skipped): `unknown animation property '<name>'`, `unknown animation setting '<name>'`. An animation whose block had an Error is still known by name, so the rules naming it add no further Errors (the parse fails anyway).
 - `ThemeParseResult::ok()` means no Error. A result that is not ok has **no theme**. Warnings do not stop a theme from loading.
 
 ## 7. Images: skins, regions and SVG
@@ -342,6 +401,8 @@ std::string statusText(const wb::ThemeFile& dark, const wb::ThemeFile& light) {
     return "Theme files OK - edit themes/*.wbtheme to restyle live";
 }
 ```
+
+**Running animations.** On a successful reload, every running animation a trigger started is restarted in the next update with the reloaded theme's animation of the same name at the same elapsed time, so retuning a looping animation's timing or keyframes shows at once without a restart. One whose name the new theme no longer defines stops, its values reverted. A failed reload keeps the previous theme, and the running animations keep running. Animations started from code are never touched. The same holds for `setTheme`, `setTag` and a switch to another theme (`themes::dark()` defines none, so switching to it stops the theme's animations with their values reverted).
 
 A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in place with `Theme::assign`, so `ctx.setTheme(file.theme())` and any scoped `setTheme` follow the file. Skin textures replaced by a reload are destroyed only during the next `Context::update()`, which also re-resolves every widget before anything paints again, so no frame, painted or prepared, draws a destroyed texture.
 

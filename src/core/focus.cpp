@@ -137,7 +137,11 @@ void Window::sendTextInputArea() {
     const std::optional<TextInputArea> a = focused_->textInputArea();
     if (!a) return;
     const float s = ctx_->userScale();
-    const TextInputArea scaled{{a->rect.x * s, a->rect.y * s, a->rect.w * s, a->rect.h * s}, a->cursorX * s};
+    // The area is in the focused widget's frame: the platform gets its drawn box, with the caret
+    // mapped along (its x relative to the box).
+    const Rect box = focused_->mapRectToWindow(a->rect);
+    const float caretX = focused_->mapToWindow({a->rect.x + a->cursorX, a->rect.y}).x - box.x;
+    const TextInputArea scaled{{box.x * s, box.y * s, box.w * s, box.h * s}, caretX * s};
     if (sentArea_) {
         constexpr float kSlop = 0.5f;  // platform logical units
         const TextInputArea& o = *sentArea_;
@@ -291,12 +295,15 @@ bool Window::navigateSpatial(Vec2 dir) {
         focusAndReveal(list.front());
         return true;
     }
-    const Vec2 from = focused_->bounds().center();
+    // Where each widget is drawn (render transforms included), so focus moves the way the
+    // player sees; a widget whose transform chain draws nothing is not a candidate.
+    const Vec2 from = focused_->mapRectToWindow(focused_->bounds()).center();
     Widget* best = nullptr;
     float bestScore = 0;
     for (Widget* c : list) {
         if (c == focused_) continue;
-        Vec2 to = c->bounds().center();
+        if (!c->drawn()) continue;
+        Vec2 to = c->mapRectToWindow(c->bounds()).center();
         float dx = to.x - from.x, dy = to.y - from.y;
         float primary = dx * dir.x + dy * dir.y;
         float perp = std::abs(dx * dir.y - dy * dir.x);

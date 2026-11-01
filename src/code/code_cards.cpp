@@ -361,8 +361,8 @@ void CodeEditor::Impl::cardsTearDown() {
     forgetHoverCard();
     forgetSignaturePopup();
     if (te) {  // an open popup removed closes without emitting closed
-        if (card) card->remove();
-        if (hint) hint->remove();
+        if (card) card->remove(Transition::Immediate);
+        if (hint) hint->remove(Transition::Immediate);
     }
 }
 
@@ -543,10 +543,10 @@ void CodeEditor::Impl::showHoverCard() {
         Label& l = *hov.labels[i];
         if (l.text() != *lines[i].text) l.setText(*lines[i].text);
         if (l.tag() != lines[i].tag) l.setTag(lines[i].tag);
-        if (!l.visible()) l.setVisible(true);
+        if (!l.visible()) l.setVisible(true, Transition::Immediate);
     }
     for (std::size_t i = lines.size(); i < hov.labels.size(); ++i)
-        if (hov.labels[i]->visible()) hov.labels[i]->setVisible(false);
+        if (hov.labels[i]->visible()) hov.labels[i]->setVisible(false, Transition::Immediate);
     if (hov.card->isOpen() && !hov.reposition) return;
     if (!te->openPopupAt(*hov.card, hov.at, hov.placement)) {
         hov.wantOpen = true;  // the row is not laid out yet: retried on viewChanged
@@ -562,7 +562,7 @@ bool CodeEditor::Impl::ensureHoverCard() {
     if (hov.card && hov.card->window() != w) {  // the TextEdit moved to another window
         detail::HoverCard* old = hov.card;
         forgetHoverCard();
-        old->remove();
+        old->remove(Transition::Immediate);
     }
     if (hov.card) return true;
     auto& card = w->overlay().add<detail::HoverCard>();
@@ -722,7 +722,7 @@ void CodeEditor::Impl::showSignature(const SignatureHelpInfo& help) {
     const auto set = [](Label* l, std::string text) {
         if (l->text() != text) l->setText(std::move(text));
         const bool shown = !l->text().empty();
-        if (l->visible() != shown) l->setVisible(shown);
+        if (l->visible() != shown) l->setVisible(shown, Transition::Immediate);
     };
     set(sig.before, s.label.substr(0, begin));
     set(sig.param, s.label.substr(begin, end - begin));
@@ -766,7 +766,7 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
     if (sig.popup && sig.popup->window() != w) {  // the TextEdit moved to another window
         Popup* old = sig.popup;
         forgetSignaturePopup();
-        old->remove();
+        old->remove(Transition::Immediate);
     }
     if (sig.popup) return true;
     Popup& popup = w->overlay().add<Popup>();
@@ -783,7 +783,7 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
     for (Label* l : {sig.doc, sig.paramDoc}) {
         l->setTag("code-signature-doc");
         l->setWrap(true);
-        l->setVisible(false);
+        l->setVisible(false, Transition::Immediate);
     }
     sig.popupGone = popup.destroyed.connect([this] { forgetSignaturePopup(); });
     sig.popup = &popup;

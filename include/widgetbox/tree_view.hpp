@@ -211,7 +211,7 @@ protected:
     std::string itemText(std::size_t index) override;
     // Parents and child indices (ItemView's drag and drop): the line is indented to the depth
     // of the place.
-    std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const override;
+    std::optional<DropPlace> dropPlaceAt(Vec2 point) const override;
     // A drop of this tree's items (or of another TreeView's over the same model) into a
     // dragged item or its subtree.
     bool refusesDrop(const DragEvent& e, const DropPosition& position) const override;

@@ -149,7 +149,7 @@ Dropdown::Dropdown(std::vector<std::string> items) : items_(std::move(items)) {}
 Dropdown::~Dropdown() {
     if (!popup_) return;
     popupGone_.disconnect();
-    std::exchange(popup_, nullptr)->remove();
+    std::exchange(popup_, nullptr)->remove(Transition::Immediate);
 }
 
 Dropdown& Dropdown::setItems(std::vector<std::string> items) {
@@ -211,7 +211,7 @@ void Dropdown::discardList() {
     close();  // runs focus handlers, which may remove the list themselves
     if (!popup_) return;
     popupGone_.disconnect();
-    std::exchange(popup_, nullptr)->remove();
+    std::exchange(popup_, nullptr)->remove(Transition::Immediate);
 }
 
 void Dropdown::syncChecked() {
@@ -227,7 +227,7 @@ void Dropdown::open() {
     // A list whose entries were removed from outside is rebuilt.
     if (popup_ && (!listArea() || listArea()->children().size() != items_.size())) {
         popupGone_.disconnect();
-        std::exchange(popup_, nullptr)->remove();
+        std::exchange(popup_, nullptr)->remove(Transition::Immediate);
     }
     if (!popup_) buildList(*win);
     syncChecked();
@@ -246,7 +246,7 @@ void Dropdown::windowChanged(Window* /*old*/) {
     if (!popup_ || !win || popup_->window() == win) return;
     if (!popup_->moveTo(win->overlay())) {  // the list is being removed: forget it
         popupGone_.disconnect();
-        std::exchange(popup_, nullptr)->remove();
+        std::exchange(popup_, nullptr)->remove(Transition::Immediate);
     }
 }
 

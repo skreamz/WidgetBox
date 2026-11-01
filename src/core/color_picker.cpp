@@ -516,11 +516,11 @@ ColorPicker::ColorPicker() {
     intensityField_->onEditBegun([this] { editBegun.emit(); })
         .onValueChanged([this](double v) { channelChanged(4, v); })
         .onEditEnded([this](bool c) { editEnded.emit(c); });
-    intensityRow_->setVisible(false);
+    intensityRow_->setVisible(false, Transition::Immediate);
 
     swatchRow_ = &root_->add<Row>();
     swatchRow_->setSpacing(4);
-    swatchRow_->setVisible(false);
+    swatchRow_->setVisible(false, Transition::Immediate);
 
     configureFields();
     syncControls(nullptr);
@@ -781,9 +781,9 @@ ColorPicker& ColorPicker::setColor(ColorF c) {
 
 ColorPicker& ColorPicker::setAlphaEnabled(bool on) {
     alphaEnabled_ = on;
-    alphaStrip_->setVisible(on);
-    labels_[3]->setVisible(on);
-    fields_[3]->setVisible(on);
+    alphaStrip_->setVisible(on, Transition::Immediate);
+    labels_[3]->setVisible(on, Transition::Immediate);
+    fields_[3]->setVisible(on, Transition::Immediate);
     showHex();
     return *this;
 }
@@ -791,7 +791,7 @@ ColorPicker& ColorPicker::setAlphaEnabled(bool on) {
 ColorPicker& ColorPicker::setHdr(bool on) {
     if (on == hdr_) return *this;
     hdr_ = on;
-    intensityRow_->setVisible(on);
+    intensityRow_->setVisible(on, Transition::Immediate);
     adopt(fromColor(color_), nullptr);
     return *this;
 }
@@ -806,7 +806,7 @@ ColorPicker& ColorPicker::setSwatches(std::vector<ColorF> swatches) {
     swatches_ = std::move(swatches);
     std::vector<Widget*> old;
     for (const auto& c : swatchRow_->children()) old.push_back(c.get());
-    for (Widget* w : old) w->remove();
+    for (Widget* w : old) w->remove(Transition::Immediate);
     for (const ColorF& c : swatches_) {
         auto& b = swatchRow_->add<detail::SwatchButton>(c);
         b.onClick([this, c] {
@@ -815,7 +815,7 @@ ColorPicker& ColorPicker::setSwatches(std::vector<ColorF> swatches) {
             edit(fromColor(next), nullptr);
         });
     }
-    swatchRow_->setVisible(!swatches_.empty());
+    swatchRow_->setVisible(!swatches_.empty(), Transition::Immediate);
     return *this;
 }
 
@@ -869,7 +869,7 @@ void ColorButton::forgetPopup() {
     pickerChanged_.disconnect();
     popupGone_.disconnect();
     picker_ = nullptr;
-    std::exchange(popup_, nullptr)->remove();
+    std::exchange(popup_, nullptr)->remove(Transition::Immediate);
 }
 
 ColorButton& ColorButton::setColor(ColorF c) {

@@ -57,7 +57,7 @@ public:
     static void setWaiting(Toast& t) {
         t.waiting_ = true;
         t.pauseTimer();
-        t.setVisible(false);
+        t.setVisible(false, Transition::Immediate);
     }
     static void show(Toast& t) {
         t.waiting_ = false;
@@ -215,13 +215,13 @@ void Toast::close() {
     pauseTimer();
     Context* c = context();
     if (!c) {  // not in a window (unreachable through notify): nothing to defer to
-        remove();
+        remove(Transition::Immediate);
         return;
     }
     Context::DispatchGuard guard(*c);  // the toast stays alive until the handlers have run
     closed.emit();
     Widget* p = parent();
-    remove();  // deferred by the guard
+    remove(Transition::Immediate);  // deferred by the guard
     if (auto* s = dynamic_cast<ToastStack*>(p); s && parent() == s) s->promote();
 }
 

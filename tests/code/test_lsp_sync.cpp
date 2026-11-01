@@ -844,13 +844,21 @@ TEST_CASE("an older version's publish lands on the same text after a line was in
     s.ctx.update(0);
     s.ctx.queueEvent(s.win.id(), wb::KeyEvent{wb::Key::Enter, true, false, {}});
     s.ctx.queueEvent(s.win.id(), wb::KeyEvent{wb::Key::Enter, false, false, {}});
-    const auto posts = std::make_shared<std::atomic<int>>(0);
+    // One snapshot, so both baselines are from the same instant (the session is idle here).
+    const auto baseline = s.client->stats();
+    const std::uint64_t received = baseline.received;
+    const std::uint64_t coalesced = baseline.coalesced;
     s.ctx.update(0);  // the Enter (its flush timer fires in this update too)
     REQUIRE(s.te.text() == "top\n\nxx bad bad\n");
-    s.ctx.setWakeHook([posts] { posts->fetch_add(1); });
+    // The server answers that didChange with its own publish for v + 1. Wait (with no update)
+    // until the client's I/O thread has read it into the inbox, then send the older one: read
+    // after it on the same thread, it replaces it there (coalesced), so the next drain delivers
+    // only version v's publish. Waiting for a wake instead raced: a v + 1 publish queued before
+    // the hook was set left its drain job pending, and the older one, coalesced into it, posted
+    // nothing (test_lsp_sync's timeout under load).
+    REQUIRE(waitUntil([&] { return s.client->stats().received > received; }));
     s.server.sendFromServer(publish(kUri, v, Json(Json::Array{diagnostic(lspRange(1, 7, 1, 10), "old")})));
-    REQUIRE(waitUntil([&] { return posts->load() >= 1; }));
-    s.ctx.setWakeHook({});
+    REQUIRE(waitUntil([&] { return s.client->stats().coalesced > coalesced; }));
     std::vector<std::vector<Diagnostic>> seen;
     s.editor->onDiagnosticsChanged([&] { seen.push_back(s.editor->diagnostics()); });
     REQUIRE(pumpUntil(s.ctx, [&] {

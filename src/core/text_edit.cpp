@@ -145,7 +145,7 @@ TextEdit::~TextEdit() {
     impl_->menuFill.disconnect();
     if (impl_->menu) {
         impl_->menuGone.disconnect();
-        std::exchange(impl_->menu, nullptr)->remove();
+        std::exchange(impl_->menu, nullptr)->remove(Transition::Immediate);
     }
 }
 

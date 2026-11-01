@@ -8,7 +8,7 @@ layout(location = 2) in vec4 inColor; // UBYTE4_NORM: straight alpha, sRGB-encod
 
 layout(location = 0) out vec2 vUv;
 layout(location = 1) out vec4 vColor;
-layout(location = 2) out vec2 vPos;   // physical px, for the shadow mode
+layout(location = 2) out vec2 vPos;   // physical px (ui.frag no longer reads it: shadows use vUv)
 
 layout(set = 1, binding = 0) uniform VertexUniforms {
     vec4 viewport; // xy: target size in px

@@ -74,6 +74,10 @@ Slider::thumb { background: white; border-color: $border; border-width: 1; radiu
 Slider::thumb:disabled { background: $text-muted; border-color: $text-muted; shadow: none }
 ProgressBar { background: $border; radius: 3 }
 ProgressBar::fill { background: $primary; radius: 3 }
+ValueBar { background: $border; radius: 3 }
+ValueBar::fill { background: $primary; radius: 3 }
+ValueBar::lag { background: $warning; radius: 3 }
+ValueBar::gain { background: $success; radius: 3 }
 // alpha() replaces the alpha: 50% is 0x80 and 70% is 0xB3.
 ScrollArea::thumb { background: alpha($text-muted, 50%); radius: 3 }
 ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }

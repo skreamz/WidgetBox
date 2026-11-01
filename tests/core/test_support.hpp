@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -17,6 +18,16 @@
 #include "widgetbox/widget.hpp"
 
 namespace wb {
+namespace detail {
+// How many matrix inversions hit-testing and mapping have run (widget_visual.cpp). Declared here
+// so that test_support.hpp needs no src/core header.
+std::uint64_t transformInversions();
+// How many host property entries w's visual block holds, removed ones included (widget_visual.cpp).
+std::size_t hostPropertyEntries(const Widget& w);
+// How many instance slots the animator has inspected while finding a widget's instances
+// (teardown, theme restarts, stopAll), process-wide (animator.cpp).
+std::uint64_t animatorSlotVisits();
+}  // namespace detail
 struct TestAccess {
     static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
@@ -35,8 +46,14 @@ struct TestAccess {
     static std::size_t renumbered(const TreeStore& t) { return t.renumbered_; }
     // The rows TreeView's drop lookups have read (dropPlaceAt, refusesDrop).
     static std::size_t dropRowReads(const TreeView& t) { return t.dropRowReads_; }
+    // Whether the widget's visual block (transform, opacity) has been allocated.
+    static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
+    static Rect childClipRect(const Widget& w) { return w.childClipRect(); }
 };
 namespace test {
+inline std::uint64_t transformInversions() { return ::wb::detail::transformInversions(); }
+inline std::size_t hostPropertyCount(const Widget& w) { return ::wb::detail::hostPropertyEntries(w); }
+inline std::uint64_t animatorSlotVisits() { return ::wb::detail::animatorSlotVisits(); }
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }
@@ -44,6 +61,35 @@ inline std::size_t ownedWindows(const Context& c) { return TestAccess::ownedWind
 inline std::size_t registeredTextures(const Context& c) { return TestAccess::textureCount(c); }
 // Widget::skipsTab (protected).
 inline bool skipsTab(const Widget& w) { return TestAccess::skipsTab(w); }
+
+// Counts measure and arrange calls and measures a settable size.
+struct CountingLeaf : Widget {
+    Size size{20, 10};
+    int measures = 0, arranges = 0;
+    int* arrangeLog = nullptr;  // also counted here (outlives the leaf)
+    CountingLeaf() = default;
+    explicit CountingLeaf(Size s) : size(s) {}
+    Size measure(Size) override {
+        ++measures;
+        return size;
+    }
+    void arrange(Rect r) override {
+        ++arranges;
+        if (arrangeLog) ++*arrangeLog;
+        Widget::arrange(r);
+    }
+    void set(Size s) {
+        size = s;
+        invalidateLayout();
+    }
+    void reset() { measures = arranges = 0; }
+    // Asks for afterLayout(), which runs `after` (if set).
+    void ask() { requestAfterLayout(); }
+    std::function<void(CountingLeaf&)> after;
+    void afterLayout() override {
+        if (after) after(*this);
+    }
+};
 
 // Records every call. Draw lists are deep-copied so they can be inspected after render returns.
 struct RecordingRenderer : RendererBackend {

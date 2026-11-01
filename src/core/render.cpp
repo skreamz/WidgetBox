@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
+#include "animation_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -63,11 +65,39 @@ void Widget::paint(Painter& p) {
 }
 
 // A culled widget takes its subtree with it: children are expected inside their parent's ink.
+// `clip` is in the frame of w's parent. A transformed widget is culled against the clip mapped
+// into its own frame (the bounding box of the inverse-mapped clip), and its subtree is painted
+// in that frame with the transform pushed; a singular transform culls the subtree. An effective
+// opacity of 0 culls it too. An exiting widget (a ghost) is painted although it is hidden.
 void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
-    if (!w.visible() || w.inkBounds().intersect(clip).empty()) return;
+    const detail::WidgetVisual* v = w.visual_.get();
+    // A ghost (an exit playing) is painted at its last bounds although it is hidden.
+    if (!w.visible() && !(v && v->exiting)) return;
+    const bool transformed = v && !v->transform.isIdentity();
+    const bool translucent = v && v->opacity < 1;
+    if (!transformed && !translucent) {
+        if (w.inkBounds().intersect(clip).empty()) return;
+        w.paint(p);
+        paintChildren(w, p, clip);
+        w.paintOverChildren(p);
+        return;
+    }
+    if (translucent && p.opacity() * v->opacity <= 0) return;
+    Affine2 m{};
+    if (transformed) {
+        m = v->transform.matrix(w.bounds());
+        const std::optional<Affine2> inverse = m.inverted();
+        if (!inverse) return;
+        clip = inverse->mapBounds(clip);
+    }
+    if (w.inkBounds().intersect(clip).empty()) return;
+    if (transformed) p.pushTransform(m);
+    if (translucent) p.pushOpacity(v->opacity);
     w.paint(p);
     paintChildren(w, p, clip);
     w.paintOverChildren(p);
+    if (translucent) p.popOpacity();
+    if (transformed) p.popTransform();
 }
 
 void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
@@ -89,7 +119,7 @@ const DrawList& Context::paintWindow(Window& w) {
         Size sz = w.layoutSize();
         if (sz.w > 0.f && sz.h > 0.f) {
             Rect view{0, 0, sz.w, sz.h};
-            Painter p(dl, w.dpiScale() * userScale(), view);
+            Painter p(dl, w.dpiScale() * userScale(), view, *w.painterScratch_);
             if (w.clearBackground_) p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
             Widget::paintTree(*w.rootPtr_, p, view);
             Widget::paintTree(*w.overlayPtr_, p, view);  // the view is the overlay's only clip

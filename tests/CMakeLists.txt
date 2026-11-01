@@ -46,6 +46,28 @@ doctest_discover_tests(widgetbox_core_tests)
 # Backstop: the whole suite as one ctest entry, so a case discovery misses still runs.
 add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 
+# Allocation counting: alloc_counter.cpp replaces the global operator new/delete for this
+# executable only, so each case can prove a steady-state frame allocates nothing.
+# Not under ThreadSanitizer: Clang links its runtime's operator new/delete with
+# --whole-archive, so a replacement cannot link (multiple definitions); TSan trees check threads,
+# not allocation counts.
+if(NOT "${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+file(GLOB WB_ALLOC_TEST_SOURCES CONFIGURE_DEPENDS alloc/*.cpp)
+wb_reject_semicolon_test_names(${WB_ALLOC_TEST_SOURCES})
+
+add_executable(widgetbox_alloc_tests ${WB_ALLOC_TEST_SOURCES})
+target_link_libraries(widgetbox_alloc_tests PRIVATE widgetbox::core doctest::doctest)
+target_include_directories(widgetbox_alloc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core")
+wb_set_warnings(widgetbox_alloc_tests)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+  target_compile_options(widgetbox_alloc_tests PRIVATE "-Wno-#warnings")
+endif()
+doctest_discover_tests(widgetbox_alloc_tests TEST_PREFIX "alloc: ")
+add_test(NAME widgetbox_alloc_all COMMAND widgetbox_alloc_tests)
+endif()
+
 if(TARGET widgetbox_code)
   file(GLOB WB_CODE_TEST_SOURCES CONFIGURE_DEPENDS code/*.cpp)
   # Without the LSP client, its tests and the fake server (fake_lsp_server.cpp) go too.

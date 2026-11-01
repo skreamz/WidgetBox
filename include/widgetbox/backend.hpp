@@ -77,6 +77,8 @@ struct PlatformCapabilities {
 //   registered format.
 // - A render target in an sRGB format blends in linear space, so only opaque colours are
 //   guaranteed to match a non-sRGB target there; translucent pixels differ.
+// - Effect::Shadow is evaluated in the shadow's own frame, from each vertex's `uv` and
+//   DrawCmd::shadowRect's size, never from vertex positions (see DrawCmd in draw.hpp).
 //
 // R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
 // are R8. RGBA8 pixel data is straight alpha.

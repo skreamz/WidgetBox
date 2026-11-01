@@ -50,7 +50,7 @@ TabBar::~TabBar() {
     menuFill_.disconnect();
     if (!menu_) return;
     menuGone_.disconnect();
-    std::exchange(menu_, nullptr)->remove();
+    std::exchange(menu_, nullptr)->remove(Transition::Immediate);
 }
 
 std::span<const std::string_view> TabBar::styleParts() const { return kParts; }
@@ -640,7 +640,7 @@ bool TabBar::handleKey(const KeyEvent& k) {
     case Key::Delete: return requestClose();
     case Key::Menu: {
         const Rect r = current_ ? tabRect(*current_) : bounds();
-        return showContextMenuAt({r.x, r.y + r.h});
+        return showContextMenuAt(mapToWindow({r.x, r.y + r.h}));  // the drawn point
     }
     default: return false;
     }
@@ -679,7 +679,7 @@ void TabBar::openOverflowMenu() {
         menuFill_ = menu_->aboutToOpen.connect([this](Widget&, Vec2) { fillOverflowMenu(); });
     }
     const Rect o = overflowRect();
-    menu_->showAt(*this, {o.x + o.w, o.y + o.h});
+    menu_->showAt(*this, mapToWindow({o.x + o.w, o.y + o.h}));
 }
 
 void TabBar::fillOverflowMenu() {
@@ -703,7 +703,7 @@ void TabBar::windowChanged(Window* /*old*/) {
     if (!menu_->moveTo(win->overlay())) {  // the menu is being removed: forget it
         menuGone_.disconnect();
         menuFill_.disconnect();
-        std::exchange(menu_, nullptr)->remove();
+        std::exchange(menu_, nullptr)->remove(Transition::Immediate);
     }
 }
 

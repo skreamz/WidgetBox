@@ -295,6 +295,10 @@ struct ItemDelegate {
 //   place that is gone or refused now refuses the drop, without asking the filter again) and emits
 //   dropped(event, position, action) from the drop hook; the host changes the model (a tree's host
 //   with TreeStore::move, which keeps expansion and selection through childMoved).
+// - Animation triggers: rows (and the TableView cell widgets bound with them) play a theme's
+//   on-appear only as part of their view appearing, never when the view creates, re-shows or
+//   recycles one for another row (scrolling does not replay it); rows the view parks or removes
+//   play no on-disappear.
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;
@@ -383,7 +387,7 @@ public:
     // Window layout units at the current offset, as of the last layout.
     Rect itemRect(std::size_t index) const;
     // The row under a window point inside the viewport, as of the last layout.
-    std::optional<std::size_t> indexAt(Vec2 windowPoint) const;
+    std::optional<std::size_t> indexAt(Vec2 point) const;
     // Reveals the row (the least scroll) at the next layout. A reorder before then (a sort)
     // reveals the same row's data at its new index; a user scroll before then (wheel, keys, a
     // pan, ScrollArea::autoScroll) drops the request.
@@ -398,7 +402,7 @@ public:
     // it) when that text is drawn elided, anchored at the row (the cell) clipped to the
     // viewport; nullopt where the text fits, for a row with a delegate's content and for a
     // cell holding a widget.
-    std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const override;
+    std::optional<TooltipSpot> tooltipAt(Vec2 point) const override;
 
 protected:
     explicit ItemView(std::string_view itemType);
@@ -527,10 +531,10 @@ protected:
     };
     // The row and side under a window point inside the viewport (none outside it), from the
     // rows' itemBox and dropOnItems(). Runs no user code.
-    std::optional<DropHit> dropHitAt(Vec2 windowPoint) const;
+    std::optional<DropHit> dropHitAt(Vec2 point) const;
     // The drop place under a window point (none: not a place). Default: a list's (dropHitAt; a
     // line across the content box). Runs no user code.
-    virtual std::optional<DropPlace> dropPlaceAt(Vec2 windowPoint) const;
+    virtual std::optional<DropPlace> dropPlaceAt(Vec2 point) const;
     // Bumped by every bookkeeping change (the rows, their keys) and pool reset: a subclass
     // memoises row reads by it. Runs no user code.
     std::uint64_t rowsGeneration() const { return gen_; }

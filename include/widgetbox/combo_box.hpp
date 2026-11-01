@@ -174,7 +174,7 @@ private:
 
     bool handleKey(const KeyEvent& k);
     // The arrow's room: the right kArrowWidth of the padding box, to the field's right edge.
-    bool onArrow(Vec2 windowPoint) const;
+    bool onArrow(Vec2 point) const;
     // Closes an open list, else opens it unfiltered.
     void toggle();
     // The item indices matching the text under the filter (every item when unfiltered).

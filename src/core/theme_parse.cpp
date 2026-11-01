@@ -7,14 +7,22 @@
 //
 // Robustness: every loop consumes a token or stops at the end token; recursion is bounded by
 // the import depth (16) and the colour-function nesting limit; inlining is capped at
-// kMaxImports files; diagnostics stop at kMaxDiagnostics (an Error is always kept).
+// kMaxImports files; diagnostics stop at kMaxDiagnostics (an Error is always kept); a parse
+// holds at most kMaxAnimations @animation blocks and kMaxAnimationKeys keys, each animation at
+// most kMaxKeyframes distinct offsets and kMaxAnimatedProperties properties, and a keyframe
+// list names at most kMaxKeyframes offsets (Errors past them), so each declaration writes at
+// most kMaxKeyframes values. Parsing runs no user code:
+// animations are plain data, shared by the rules that name them and stored with setAnimation.
 
 #include "widgetbox/theme_file.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -23,10 +31,23 @@
 #include <vector>
 
 #include "number_detail.hpp"
+#include "widgetbox/animation.hpp"
+#include "widgetbox/easing.hpp"
 #include "widgetbox/path.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
+
+namespace detail {
+namespace {
+// Relaxed: a count for tests (themes may be parsed on several threads).
+std::atomic<std::uint64_t> keyWrites{0};
+}  // namespace
+// Keyframe values written into @animation drafts (each new or replaced value, and each
+// fromCurrent key added): the work the key budget bounds. Declared by the tests.
+std::uint64_t themeAnimationKeyWrites();
+std::uint64_t themeAnimationKeyWrites() { return keyWrites.load(std::memory_order_relaxed); }
+}  // namespace detail
 
 namespace {
 
@@ -34,6 +55,12 @@ constexpr std::size_t kMaxDiagnostics = 50;
 constexpr std::size_t kMaxImportDepth = 16;
 constexpr int kMaxImports = 256;
 constexpr int kMaxFunctionNesting = 32;
+constexpr int kMaxAnimations = 1024;
+constexpr std::size_t kMaxKeyframes = 256;
+constexpr std::size_t kMaxAnimatedProperties = 64;
+// Keys in all the animations of one parse (imports included): with it, memory stays linear in
+// the source although a keyframe list writes each declaration to many keyframes.
+constexpr std::size_t kMaxAnimationKeys = 65536;
 
 using Severity = ThemeDiagnostic::Severity;
 
@@ -451,6 +478,65 @@ std::optional<Color> parseHex(std::string_view h) {
     }
 }
 
+// The easing names of the theme grammar (cubic-bezier(...) is parsed separately). The CSS
+// keywords are CSS's own curves.
+std::optional<Easing> easingNamed(std::string_view n) {
+    struct Named { std::string_view name; Ease ease; };
+    static constexpr Named kNamed[] = {
+        {"linear", Ease::Linear}, {"smoothstep", Ease::Smoothstep}, {"in-quad", Ease::InQuad},
+        {"out-quad", Ease::OutQuad}, {"in-out-quad", Ease::InOutQuad}, {"in-cubic", Ease::InCubic},
+        {"out-cubic", Ease::OutCubic}, {"in-out-cubic", Ease::InOutCubic}, {"in-back", Ease::InBack},
+        {"out-back", Ease::OutBack}, {"in-out-back", Ease::InOutBack}, {"out-elastic", Ease::OutElastic},
+        {"out-bounce", Ease::OutBounce},
+    };
+    for (const auto& e : kNamed)
+        if (e.name == n) return Easing{e.ease};
+    if (n == "ease") return Easing::cubicBezier(0.25f, 0.1f, 0.25f, 1);
+    if (n == "ease-in") return Easing::cubicBezier(0.42f, 0, 1, 1);
+    if (n == "ease-out") return Easing::cubicBezier(0, 0, 0.58f, 1);
+    if (n == "ease-in-out") return Easing::cubicBezier(0.42f, 0, 0.58f, 1);
+    return std::nullopt;
+}
+
+// ---- @animation blocks while they are parsed.
+
+// One animated property: a track. `custom` names a host property (x-<name>).
+struct AnimatedProperty {
+    AnimProperty property = AnimProperty::Opacity;
+    std::string custom{};
+    friend bool operator==(const AnimatedProperty&, const AnimatedProperty&) = default;
+};
+
+// One property's value in one keyframe.
+struct KeyValue {
+    std::size_t property = 0;  // index into AnimationDraft::properties
+    float value = 0;
+    Color color{};
+    bool ofSize = false;
+};
+
+// Every block naming one offset merges into one keyframe; a later value of a property replaces
+// the earlier one.
+struct Keyframe {
+    float at = 0;
+    std::optional<Easing> ease{};
+    std::vector<KeyValue> values{};
+};
+
+struct AnimationDraft {
+    std::vector<AnimatedProperty> properties{};  // in order of first appearance: the track order
+    std::vector<Keyframe> keyframes{};           // in order of first appearance
+    bool keyframesCapped = false, propertiesCapped = false;
+};
+
+// Where an @animation was defined: the same file and position defining it again is the same
+// file inlined twice (two imports of it), not a second definition.
+struct AnimationDefinition {
+    std::shared_ptr<const Animation> animation;
+    std::string file;
+    int line = 0, column = 0;
+};
+
 // ---- Shared parse state (one per parseTheme call, across every inlined file).
 
 enum class Base { None, Dark, Light, EditorDark, EditorLight };
@@ -465,6 +551,12 @@ struct State {
     std::vector<std::string> importStack;
     std::map<std::string, std::optional<std::string>, std::less<>> fileCache;
     std::map<std::string, std::optional<ResolvedImage>, std::less<>> imageCache;
+    // The @animation blocks parsed so far, by name (rules may name them), and in parse order.
+    std::map<std::string, AnimationDefinition, std::less<>> animations;
+    std::vector<std::shared_ptr<const Animation>> animationOrder;
+    int animationCount = 0;
+    std::size_t animationKeys = 0;  // keys created so far, against kMaxAnimationKeys
+    bool keysCapped = false;
     int imports = 0;
     bool hasError = false;
     bool stop = false;
@@ -622,6 +714,8 @@ private:
                 if (!importStatement()) skipStatement();
             } else if (t.text == "font") {
                 if (!fontStatement()) skipStatement();
+            } else if (t.text == "animation") {
+                animationStatement();
             } else {
                 error(t, "unknown at-rule '@" + clip(t.text) + "'");
                 skipStatement();
@@ -1024,6 +1118,18 @@ private:
             auto v = expectValue(Kind::String, 0);
             if (!v) return false;
             patch.fontFamily = v->text;
+        } else if (n == "transition-ease") {
+            auto e = easing();
+            if (!e) return false;
+            patch.transitionEase = *e;
+        } else if (n == "on-appear" || n == "on-disappear" || n == "on-enter" || n == "on-leave") {
+            auto a = animationReference();
+            if (!a) return false;
+            auto& field = n == "on-appear"      ? patch.onAppear
+                          : n == "on-disappear" ? patch.onDisappear
+                          : n == "on-enter"     ? patch.onEnter
+                                                : patch.onLeave;
+            field = std::move(*a);
         } else {
             diag(Severity::Warning, name, "unknown property '" + clip(n) + "'");
             skipDeclaration();
@@ -1154,6 +1260,465 @@ private:
             return std::nullopt;
         }
         return it->second;
+    }
+
+    // -- Animations.
+
+    // An easing name or cubic-bezier(x1, y1, x2, y2).
+    std::optional<Easing> easing() {
+        if (isCall("cubic-bezier")) {
+            next();
+            next();
+            float p[4] = {};
+            for (int k = 0; k < 4; ++k) {
+                if (k > 0 && !expect(Tok::Comma, "',' (cubic-bezier takes x1, y1, x2, y2)")) return std::nullopt;
+                const Token& t = peek();
+                auto n = expectValue(Kind::Number, 0);
+                if (!n) return std::nullopt;
+                // As in CSS: x outside [0, 1] would make the curve not a function of time.
+                if (k % 2 == 0 && !(n->number >= 0 && n->number <= 1)) {
+                    error(t, "cubic-bezier x values must be from 0 to 1");
+                    return std::nullopt;
+                }
+                p[k] = n->number;
+            }
+            if (!expect(Tok::RParen, "')' after cubic-bezier(x1, y1, x2, y2)")) return std::nullopt;
+            return Easing::cubicBezier(p[0], p[1], p[2], p[3]);
+        }
+        const Token& t = peek();
+        if (t.kind != Tok::Ident) {
+            error(t, "expected an easing name");
+            return std::nullopt;
+        }
+        auto e = easingNamed(t.text);
+        if (!e) {
+            error(t, "unknown easing '" + clip(t.text) + "'");
+            return std::nullopt;
+        }
+        next();
+        return e;
+    }
+
+    // An on-* value: an animation defined earlier (in this file or an import), or none (an
+    // engaged null, which clears the trigger).
+    std::optional<std::shared_ptr<const Animation>> animationReference() {
+        const Token& t = peek();
+        if (t.kind != Tok::Ident) {
+            error(t, "expected an animation name or none");
+            return std::nullopt;
+        }
+        next();
+        if (t.text == "none") return std::shared_ptr<const Animation>{};
+        auto it = st_.animations.find(t.text);
+        if (it == st_.animations.end()) {
+            error(t, "unknown animation '" + clip(t.text) + "'");
+            return std::nullopt;
+        }
+        return it->second.animation;
+    }
+
+    // @animation name { settings and keyframes }
+    void animationStatement() {
+        const Token& atTok = next();
+        const Token& name = peek();
+        if (name.kind != Tok::Ident) {
+            error(name, "expected an animation name after @animation");
+            skipStatement();
+            return;
+        }
+        next();
+        if (name.text == "none") {
+            error(name, "'none' cannot name an animation (it clears a trigger)");
+            skipStatement();
+            return;
+        }
+        if (!expect(Tok::LBrace, "'{' after the animation name")) {
+            skipStatement();
+            return;
+        }
+        if (auto it = st_.animations.find(name.text); it != st_.animations.end()) {
+            const AnimationDefinition& d = it->second;
+            if (d.file != path_ || d.line != name.line || d.column != name.column)
+                error(name, "animation '" + clip(name.text) + "' is already defined");
+            // Else the same file inlined again: its first definition stands (rules hold it).
+            skipBlock();
+            return;
+        }
+        if (++st_.animationCount > kMaxAnimations) {
+            if (st_.animationCount == kMaxAnimations + 1)
+                error(atTok, "too many animations (more than " + std::to_string(kMaxAnimations) + ")");
+            skipBlock();
+            return;
+        }
+
+        Animation anim;
+        anim.name = name.text;
+        std::optional<float> duration;
+        bool durationError = false;
+        Easing ease{Ease::Smoothstep};
+        AnimationDraft draft;
+        while (!st_.stop) {
+            const Token& t = peek();
+            if (t.kind == Tok::RBrace) {
+                next();
+                break;
+            }
+            if (t.kind == Tok::Semicolon) {
+                next();
+                continue;
+            }
+            if (t.kind == Tok::End) {
+                error(t, "expected '}'");
+                break;
+            }
+            if (t.kind == Tok::Ident && peek(1).kind == Tok::Colon) {
+                const std::size_t start = pos_;
+                if (!animationSetting(anim, duration, durationError, ease) &&
+                    (pos_ == start || toks_[pos_ - 1].kind != Tok::Semicolon))
+                    skipDeclaration();
+                continue;
+            }
+            keyframeBlock(draft);
+        }
+        if (!duration && !durationError) error(atTok, "an @animation needs a positive duration");
+
+        const float seconds = duration.value_or(0.f);
+        for (std::size_t p = 0; p < draft.properties.size() && !st_.keysCapped; ++p) {
+            AnimationTrack track{.property = draft.properties[p].property, .custom = draft.properties[p].custom,
+                                 .start = 0, .duration = seconds};
+            for (const Keyframe& f : draft.keyframes) {
+                for (const KeyValue& v : f.values) {
+                    if (v.property != p) continue;
+                    track.keys.push_back({.at = f.at, .value = v.value, .color = v.color, .ofSize = v.ofSize,
+                                          .easing = f.ease.value_or(ease)});
+                }
+            }
+            std::stable_sort(track.keys.begin(), track.keys.end(),
+                             [](const AnimationKey& a, const AnimationKey& b) { return a.at < b.at; });
+            // As in CSS, a property with no 0% (100%) key starts from (returns to) its value at
+            // the start. (A track always has a written key, so it needs at most these two.)
+            const bool needsStart = track.keys.empty() || track.keys.front().at > 0;
+            const bool needsEnd = track.keys.empty() || track.keys.back().at < 1;
+            if (!spendKeys(std::size_t{needsStart} + std::size_t{needsEnd}, atTok)) break;
+            if (needsStart)
+                track.keys.insert(track.keys.begin(), AnimationKey{.at = 0, .fromCurrent = true, .easing = ease});
+            if (needsEnd) track.keys.push_back(AnimationKey{.at = 1, .fromCurrent = true, .easing = ease});
+            detail::keyWrites.fetch_add(std::size_t{needsStart} + std::size_t{needsEnd}, std::memory_order_relaxed);
+            anim.tracks.push_back(std::move(track));
+        }
+        anim.normalize();
+        auto shared = std::make_shared<const Animation>(std::move(anim));
+        // Registered even after an Error (which fails the parse anyway), so the rules naming it
+        // do not report it unknown as well.
+        st_.animations.emplace(name.text, AnimationDefinition{shared, path_, name.line, name.column});
+        st_.animationOrder.push_back(std::move(shared));
+    }
+
+    // One `name: value` of an @animation. An unknown name warns and is skipped.
+    bool animationSetting(Animation& anim, std::optional<float>& duration, bool& durationError, Easing& ease) {
+        const Token& name = next();
+        next();  // ':'
+        const std::string& n = name.text;
+        const Token& first = peek();
+        if (n == "duration" || n == "delay" || n == "stagger") {
+            // A bad duration reports its own Error, not also "needs a positive duration".
+            if (n == "duration") durationError = true;
+            auto v = expectValue(Kind::Number, 0);
+            if (!v) return false;
+            if (n == "duration") {
+                if (!(v->number > 0)) {
+                    error(first, "an @animation needs a positive duration");
+                    return false;
+                }
+                durationError = false;
+                duration = v->number;
+            } else {
+                if (v->number < 0) {
+                    error(first, n + " cannot be negative");
+                    return false;
+                }
+                (n == "delay" ? anim.delay : anim.stagger) = v->number;
+            }
+        } else if (n == "repeat") {
+            static constexpr const char* kRepeat = "a whole number from 0 to 1000000, or infinite";
+            auto v = expectValue(std::nullopt, 0, kRepeat);
+            if (!v) return false;
+            if (v->kind == Kind::Ident && v->text == "infinite") {
+                anim.repeat = -1;
+            } else if (v->kind == Kind::Number && v->number >= 0 && v->number <= 1e6f &&
+                       static_cast<float>(static_cast<int>(v->number)) == v->number) {
+                anim.repeat = static_cast<int>(v->number);
+            } else {
+                error(first, std::string("expected ") + kRepeat);
+                return false;
+            }
+        } else if (n == "yoyo") {
+            auto v = expectValue(std::nullopt, 0, "true or false");
+            if (!v) return false;
+            if (v->kind != Kind::Ident || (v->text != "true" && v->text != "false")) {
+                error(first, "expected true or false");
+                return false;
+            }
+            anim.yoyo = v->text == "true";
+        } else if (n == "fill") {
+            auto v = expectValue(std::nullopt, 0, "hold or revert");
+            if (!v) return false;
+            if (v->kind != Kind::Ident || (v->text != "hold" && v->text != "revert")) {
+                error(first, "expected hold or revert");
+                return false;
+            }
+            anim.fill = v->text == "hold" ? AnimFill::Hold : AnimFill::Revert;
+        } else if (n == "ease") {
+            auto e = easing();
+            if (!e) return false;
+            ease = *e;
+        } else if (isKeyframeProperty(n)) {
+            error(name, "'" + clip(n) + "' goes inside a keyframe (a from, to or percent block)");
+            skipDeclaration();
+            return true;
+        } else {
+            diag(Severity::Warning, name, "unknown animation setting '" + clip(n) + "'");
+            skipDeclaration();
+            return true;
+        }
+        return endOfDeclaration();
+    }
+
+    static bool isKeyframeProperty(std::string_view n) {
+        for (std::string_view k : {"translate", "translate-x", "translate-y", "scale", "scale-x", "scale-y", "rotate",
+                                   "origin", "opacity", "background", "color", "border-color", "radius"})
+            if (n == k) return true;
+        return n.size() > 2 && n.starts_with("x-");
+    }
+
+    // Takes n keys from the parse's budget; past it, reports one Error (for the whole parse)
+    // and takes nothing.
+    bool spendKeys(std::size_t n, const Token& where) {
+        if (st_.keysCapped) return false;
+        if (n > kMaxAnimationKeys - st_.animationKeys) {
+            error(where, "too many animation keys (more than " + std::to_string(kMaxAnimationKeys) + ")");
+            st_.keysCapped = true;
+            return false;
+        }
+        st_.animationKeys += n;
+        return true;
+    }
+
+    // After a bad keyframe selector: skips to the end of its block (or to the ';' or '}' that
+    // shows there is none).
+    void skipKeyframe() {
+        while (!at(Tok::End) && !at(Tok::RBrace)) {
+            const Tok k = next().kind;
+            if (k == Tok::Semicolon) return;
+            if (k == Tok::LBrace) {
+                skipBlock();
+                return;
+            }
+        }
+    }
+
+    // offset[, offset...] { declarations }
+    void keyframeBlock(AnimationDraft& draft) {
+        std::vector<std::size_t> frames;  // distinct keyframe indices
+        std::size_t listed = 0;
+        while (true) {
+            const Token& t = peek();
+            std::optional<float> offset;
+            if (t.kind == Tok::Percent && t.number >= 0 && t.number <= 1) offset = t.number + 0.f;  // -0% is 0
+            else if (t.kind == Tok::Ident && t.text == "from") offset = 0.f;
+            else if (t.kind == Tok::Ident && t.text == "to") offset = 1.f;
+            if (!offset) {
+                error(t, "a keyframe must be a percent from 0% to 100%, 'from' or 'to'");
+                skipKeyframe();
+                return;
+            }
+            if (++listed > kMaxKeyframes) {
+                error(t, "a keyframe list names more than " + std::to_string(kMaxKeyframes) + " offsets");
+                skipKeyframe();
+                return;
+            }
+            auto it = std::find_if(draft.keyframes.begin(), draft.keyframes.end(),
+                                   [&](const Keyframe& f) { return f.at == *offset; });
+            if (it == draft.keyframes.end()) {
+                if (draft.keyframes.size() >= kMaxKeyframes) {
+                    if (!draft.keyframesCapped)
+                        error(t, "an @animation has too many keyframes (more than " + std::to_string(kMaxKeyframes) + ")");
+                    draft.keyframesCapped = true;
+                    skipKeyframe();
+                    return;
+                }
+                draft.keyframes.push_back({.at = *offset});
+                it = draft.keyframes.end() - 1;
+            }
+            const auto index = static_cast<std::size_t>(it - draft.keyframes.begin());
+            if (std::find(frames.begin(), frames.end(), index) == frames.end()) frames.push_back(index);
+            next();
+            if (at(Tok::LBrace)) break;
+            if (!expect(Tok::Comma, "',' or '{' after a keyframe offset")) {
+                skipKeyframe();
+                return;
+            }
+        }
+        next();  // '{'
+        while (!st_.stop) {
+            const Token& t = peek();
+            if (t.kind == Tok::RBrace) {
+                next();
+                return;
+            }
+            if (t.kind == Tok::Semicolon) {
+                next();
+                continue;
+            }
+            if (t.kind == Tok::End) {
+                error(t, "expected '}'");
+                return;
+            }
+            const std::size_t start = pos_;
+            if (!keyframeDeclaration(draft, frames) && (pos_ == start || toks_[pos_ - 1].kind != Tok::Semicolon))
+                skipDeclaration();
+        }
+    }
+
+    // A number, or (when percentOk) a percent (already a fraction). Reports "expected a number".
+    std::optional<Value> animatedNumber(bool percentOk) {
+        const Token& t = peek();
+        auto v = expectValue(std::nullopt, 0, "a number");
+        if (!v) return std::nullopt;
+        if (v->kind == Kind::Number || (percentOk && v->kind == Kind::Percent)) return v;
+        error(t, "expected a number");
+        return std::nullopt;
+    }
+
+    bool atDeclarationEnd() const { return at(Tok::Semicolon) || at(Tok::RBrace) || at(Tok::End); }
+
+    // One keyframe property, written to every keyframe the block's selector names.
+    bool keyframeDeclaration(AnimationDraft& draft, const std::vector<std::size_t>& frames) {
+        const Token& name = peek();
+        if (name.kind != Tok::Ident) {
+            error(name, "expected a property name");
+            return false;
+        }
+        next();
+        if (!expect(Tok::Colon, "':' after the property name")) return false;
+        const std::string& n = name.text;
+
+        // The values to write once the whole declaration has parsed.
+        struct Pending {
+            AnimatedProperty property;
+            KeyValue value;
+        };
+        std::vector<Pending> out;
+        auto number = [&](AnimProperty p, bool percentOk, std::string custom = {}) {
+            auto v = animatedNumber(percentOk);
+            if (!v) return false;
+            out.push_back({{p, std::move(custom)}, {.value = v->number}});
+            return true;
+        };
+        // A translation: layout units, or a percent of the own size.
+        auto length = [&](AnimProperty p) {
+            auto v = animatedNumber(true);
+            if (!v) return false;
+            out.push_back({{p}, {.value = v->number, .ofSize = v->kind == Kind::Percent}});
+            return true;
+        };
+
+        if (n == "ease") {
+            auto e = easing();
+            if (!e) return false;
+            if (!endOfDeclaration()) return false;
+            for (std::size_t f : frames) draft.keyframes[f].ease = *e;
+            return true;
+        }
+        if (n == "translate") {
+            if (!length(AnimProperty::TranslateX) || !length(AnimProperty::TranslateY)) return false;
+        } else if (n == "translate-x" || n == "translate-y") {
+            if (!length(n == "translate-x" ? AnimProperty::TranslateX : AnimProperty::TranslateY)) return false;
+        } else if (n == "scale") {
+            auto sx = animatedNumber(false);
+            if (!sx) return false;
+            float sy = sx->number;
+            if (!atDeclarationEnd()) {
+                auto v = animatedNumber(false);
+                if (!v) return false;
+                sy = v->number;
+            }
+            out.push_back({{AnimProperty::ScaleX}, {.value = sx->number}});
+            out.push_back({{AnimProperty::ScaleY}, {.value = sy}});
+        } else if (n == "scale-x" || n == "scale-y" || n == "rotate" || n == "radius") {
+            const AnimProperty p = n == "scale-x" ? AnimProperty::ScaleX
+                                   : n == "scale-y" ? AnimProperty::ScaleY
+                                   : n == "rotate"  ? AnimProperty::Rotate
+                                                    : AnimProperty::Radius;
+            if (!number(p, false)) return false;
+        } else if (n == "origin") {
+            if (!number(AnimProperty::OriginX, true) || !number(AnimProperty::OriginY, true)) return false;
+        } else if (n == "opacity") {
+            if (!number(AnimProperty::Opacity, true)) return false;
+        } else if (n == "background" || n == "color" || n == "border-color") {
+            const Token& first = peek();
+            auto v = colorOrMix();
+            if (!v) return false;
+            if (v->kind == Kind::RelativeMix) {
+                error(first, "a relative mix() cannot be animated");
+                return false;
+            }
+            const AnimProperty p = n == "background" ? AnimProperty::Background
+                                   : n == "color"    ? AnimProperty::Foreground
+                                                     : AnimProperty::BorderColor;
+            out.push_back({{p}, {.color = v->color}});
+        } else if (n.size() > 2 && n.starts_with("x-")) {
+            if (!number(AnimProperty::Custom, false, n.substr(2))) return false;
+        } else {
+            diag(Severity::Warning, name, "unknown animation property '" + clip(n) + "'");
+            skipDeclaration();
+            return true;
+        }
+        if (!endOfDeclaration()) return false;
+
+        // Checked before anything is written, so a declaration applies whole or not at all: the
+        // properties it adds against the cap, then the keys it creates against the budget.
+        std::size_t newProperties = 0, newKeys = 0;
+        for (const Pending& pending : out) {
+            auto p = std::find(draft.properties.begin(), draft.properties.end(), pending.property);
+            if (p == draft.properties.end()) {
+                ++newProperties;
+                newKeys += frames.size();
+                continue;
+            }
+            const auto index = static_cast<std::size_t>(p - draft.properties.begin());
+            for (std::size_t f : frames) {
+                const auto& values = draft.keyframes[f].values;
+                newKeys += std::none_of(values.begin(), values.end(),
+                                        [&](const KeyValue& kv) { return kv.property == index; });
+            }
+        }
+        if (draft.properties.size() + newProperties > kMaxAnimatedProperties) {
+            if (!draft.propertiesCapped)
+                error(name, "an @animation animates too many properties (more than " +
+                                std::to_string(kMaxAnimatedProperties) + ")");
+            draft.propertiesCapped = true;
+            return false;
+        }
+        if (!spendKeys(newKeys, name)) return false;
+
+        for (Pending& pending : out) {
+            auto p = std::find(draft.properties.begin(), draft.properties.end(), pending.property);
+            if (p == draft.properties.end()) {
+                draft.properties.push_back(std::move(pending.property));
+                p = draft.properties.end() - 1;
+            }
+            pending.value.property = static_cast<std::size_t>(p - draft.properties.begin());
+            for (std::size_t f : frames) {
+                auto& values = draft.keyframes[f].values;
+                auto old = std::find_if(values.begin(), values.end(),
+                                        [&](const KeyValue& kv) { return kv.property == pending.value.property; });
+                if (old != values.end()) *old = pending.value;
+                else values.push_back(pending.value);
+            }
+            detail::keyWrites.fetch_add(frames.size(), std::memory_order_relaxed);
+        }
+        return true;
     }
 
     // -- Values.
@@ -1372,6 +1937,7 @@ ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& op
         // @base dark/light/editor-*: the built-in rules come from the final tokens, before the file's.
         result.theme = st.base == Base::None ? std::make_shared<Theme>(st.tokens) : themes::fromTokens(st.tokens);
         for (auto& [sel, patch] : st.rules) result.theme->rule(std::move(sel), std::move(patch));
+        for (auto& a : st.animationOrder) result.theme->setAnimation(std::move(a));
     }
     return result;
 }

@@ -4,12 +4,14 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -45,12 +47,83 @@ bool Widget::removalPendingFor(const Widget& w) const {
     return c && c->removalPending(w);
 }
 
-void Widget::attach(std::unique_ptr<Widget> child, std::size_t index) {
+void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appear) {
     child->parent_ = this;
     child->setWindow(window_);
     index = std::min(index, children_.size());
+    Widget& c = *child;
     children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), std::move(child));
     invalidateLayout();
+    if (appear && c.shownInWindow()) c.queueAppear();
+}
+
+bool Widget::shownInWindow() const {
+    if (!window_) return false;
+    for (const Widget* x = this; x; x = x->parent_)
+        if (!x->visible_ || x->dying_) return false;
+    return true;
+}
+
+void Widget::queueAppear() {
+    Context* c = context();
+    if (!c || c->tearingDown_ || window_->tearingDown_) return;
+    // One entry per subtree: an ancestor's walk covers this widget.
+    for (const Widget* x = this; x; x = x->parent_)
+        if (x->appearQueued_) return;
+    appearQueued_ = true;
+    c->animator().core().appears.push_back(this);
+}
+
+bool Widget::exiting() const { return visual_ && visual_->exiting; }
+
+bool Widget::canExit() const {
+    const Context* c = context();
+    if (!c || c->tearingDown_ || window_->tearingDown_ || exiting() || dying_ || c->removalPending(*this))
+        return false;
+    // Its own visibility is the caller's: checked before it hides the widget, not after.
+    for (const Widget* x = parent_; x; x = x->parent_)
+        if (!x->visible_ || x->dying_) return false;
+    return style().triggers.disappear != nullptr;
+}
+
+bool Widget::startExit(bool removes) {
+    Context& c = *context();
+    detail::AnimatorCore& core = c.animator().core();
+    detail::AnimOwner o{};
+    try {
+        o = core.startTrigger(*this, style().triggers.disappear, true);
+    } catch (...) {
+        // A host setter threw while the exit's first values applied: the widget ends hidden (or
+        // removed) as if the exit had finished, and the error comes out of the next update().
+        c.deferError(std::current_exception());
+        return false;
+    }
+    if (o.generation == 0) return false;
+    if (dying_ || visible_ || exiting() || c.removalPending(*this)) {
+        // A setter re-showed, removed or hid it again meanwhile: this exit is moot.
+        try {
+            core.stop(o.slot, o.generation);
+        } catch (...) {
+            c.deferError(std::current_exception());
+        }
+        return false;
+    }
+    detail::WidgetVisual& v = visual();
+    v.exiting = true;
+    v.exitRemoves = removes;
+    v.exit = o;
+    core.exits.push_back(this);
+    return true;
+}
+
+void Widget::cancelExit() {
+    Context* c = context();
+    if (!c) return;
+    try {
+        c->animator().core().cancelExit(*this);  // the exit is forgotten before its revert runs
+    } catch (...) {
+        c->deferError(std::current_exception());  // a revert setter threw: the next update rethrows
+    }
 }
 
 std::size_t Widget::indexOf(const Widget& child) const {
@@ -63,10 +136,14 @@ using detail::within;
 
 const char* Widget::moveRefusal(const Widget& newParent, bool& refused) const {
     refused = true;
+    // A widget whose removal waits for its exit counts as being removed.
+    auto going = [](const Widget* x) {
+        return x->dying_ || x->pendingRemoval_ || (x->visual_ && x->visual_->exitRemoves);
+    };
     for (const Widget* x = this; x; x = x->parent_)
-        if (x->dying_ || x->pendingRemoval_) return "wb::Widget::moveTo: the widget is being removed";
+        if (going(x)) return "wb::Widget::moveTo: the widget is being removed";
     for (const Widget* x = &newParent; x; x = x->parent_)
-        if (x->dying_ || x->pendingRemoval_) return "wb::Widget::moveTo: the new parent is being removed";
+        if (going(x)) return "wb::Widget::moveTo: the new parent is being removed";
     refused = false;
     if (!parent_) return "wb::Widget::moveTo: the widget has no parent (a window root, an overlay or a detached top)";
     if (!window_ || !newParent.window_)
@@ -84,7 +161,7 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     auto self = std::move(*it);
     old->children_.erase(it);
     old->invalidateLayout();
-    newParent.attach(std::move(self), index);
+    newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
     if (old != &newParent) old->childDetached(*this);  // no user code
 }
 
@@ -119,6 +196,16 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     }
     // Removals requested by the handlers below wait for this scope.
     Context::DispatchGuard guard(*context());
+    // A hide's ghost moved is done exiting (a removal's refuses the move above). The revert runs
+    // setters, so the refusals are checked again.
+    if (exiting()) {
+        cancelExit();
+        if (const char* why = moveRefusal(newParent, refused)) {
+            if (refused) return false;
+            throw std::logic_error(why);
+        }
+    }
+    const bool wasShown = shownInWindow();
     struct Moving {
         bool& f;
         ~Moving() { f = false; }
@@ -163,8 +250,13 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
             }
         releaseIfUnavailable();
     };
+    // It appears when it was not shown in this window before (from under a hidden parent).
+    auto appearAfterMove = [&](bool before) {
+        if (!before && shownInWindow()) queueAppear();
+    };
     if (newParent.window_ == oldWin) {
         moveWithin(newParent);
+        appearAfterMove(wasShown);
         return true;
     }
 
@@ -212,7 +304,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         for (Dialog* d : lost) {  // removals are deferred, so every d is alive
             if (d->isOpen() || !d->visible()) continue;
             try {
-                d->setVisible(false);
+                d->setVisible(false, Transition::Immediate);
             } catch (...) {
                 context()->deferError(std::current_exception());  // rethrown by the next update()
             }
@@ -227,6 +319,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     if (newWin == oldWin) {  // a handler moved newParent into this window
         moveWithin(newParent);
         hideLost();
+        appearAfterMove(wasShown);
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
@@ -251,6 +344,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         return true;
     });
     runWindowChanged(*this, oldWin);
+    appearAfterMove(false);  // another window: it was not shown there
     return true;
 }
 
@@ -259,8 +353,31 @@ void Widget::setWindow(Window* w) {
     for (auto& c : children_) c->setWindow(w);
 }
 
-void Widget::remove() {
+void Widget::remove(Transition mode) {
     if (!parent_ || dying_) return;  // window roots (and detached widgets) cannot be removed
+    if (exiting() || (mode == Transition::Animated && visible_ && canExit())) {
+        // Setters (the exit's revert or first values) are user code: removals wait for this
+        // scope, which ends by removing this widget unless its exit now plays.
+        Context& c = *context();
+        Context::DispatchGuard guard(c);
+        if (exiting()) {
+            cancelExit();  // a removal during an exit removes at once
+        } else {
+            // Hidden at once, as setVisible(false) hides; focus, hover and captures leave before
+            // any setter runs. Then removed when the exit ends.
+            visible_ = false;
+            invalidateLayout();
+            try {
+                notifyUnavailable();  // blurred / Dialog finished handlers are user code
+            } catch (...) {
+                if (!dying_ && parent_) c.deferRemove(*this);  // the removal still happens
+                throw;
+            }
+            if (!visible_ && canExit() && startExit(true)) return;
+        }
+        if (!dying_ && parent_) c.deferRemove(*this);  // nothing to play: removed as usual
+        return;
+    }
     if (auto* c = context(); c && c->dispatching()) {
         c->deferRemove(*this);
         return;
@@ -297,12 +414,49 @@ void Widget::removeNow() {
     assert(!win || !win->focusWithinGone_);
 }
 
-void Widget::setVisible(bool v) {
+void Widget::setVisible(bool v) { setVisible(v, Transition::Animated); }
+
+void Widget::setVisible(bool v, Transition mode) {
+    if (exiting()) {
+        // The exit's revert runs setters (user code): removals wait for this scope.
+        Context& c = *context();
+        Context::DispatchGuard guard(c);
+        if (!v) {
+            if (mode == Transition::Immediate) cancelExit();  // the ghost goes now
+            return;
+        }
+        const bool removes = visual_->exitRemoves;
+        cancelExit();  // values restored
+        if (removes) {  // shown during a removal's exit: removed at once
+            if (!dying_ && parent_) c.deferRemove(*this);
+            return;
+        }
+        if (visible_) return;  // a setter showed it
+        visible_ = true;
+        invalidateLayout();
+        if (mode == Transition::Animated && shownInWindow()) queueAppear();  // it appears again
+        return;
+    }
     if (visible_ == v) return;
+    if (!v && mode == Transition::Animated && canExit()) {
+        Context::DispatchGuard guard(*context());
+        visible_ = false;
+        invalidateLayout();
+        // The subtree is released (blurred fires) before any of the exit's setters runs; with
+        // nothing to play (or a throwing setter) it is a plain hide.
+        notifyUnavailable();
+        if (!visible_ && canExit()) startExit(false);
+        return;
+    }
     visible_ = v;
     invalidateLayout();
+    if (v) {
+        // Immediate: a toolkit re-show (a recycled view row) that is not a new appearance.
+        if (mode == Transition::Animated && shownInWindow()) queueAppear();
+        return;
+    }
     // Last: its handlers (blurred, a Dialog's finished) may remove this widget.
-    if (!v) notifyUnavailable();
+    notifyUnavailable();
 }
 
 void Widget::setEnabled(bool e) {
@@ -356,6 +510,7 @@ void Widget::tooltipSpotsChanged() {
 }
 
 Rect Widget::visibleBounds() const {
+    if (detail::chainTransformed(*this)) return visibleBoundsTransformed();
     Rect r = bounds_;
     for (const Widget* w = this; w; w = w->parent_) {
         if (!w->visible_) return {r.x, r.y, 0, 0};
@@ -371,7 +526,11 @@ Rect Widget::visibleBounds() const {
 bool Widget::capturePointer(const PointerEvent& e) {
     // Only meaningful from handleEvent while the window routes a pointer event.
     assert((!window_ || window_->pointerRouting_ > 0) && "capturePointer is for handleEvent during pointer routing");
-    return window_ && window_->pointerRouting_ > 0 && window_->transferCapture(*this, e);
+    if (!window_ || window_->pointerRouting_ == 0) return false;
+    // e is in this widget's frame (handleEvent's); the window works in window units.
+    PointerEvent windowEvent = e;
+    windowEvent.pos = mapToWindow(e.pos);
+    return window_->transferCapture(*this, windowEvent);
 }
 
 bool Widget::holdsCapture(const PointerEvent& e) const {
@@ -428,10 +587,19 @@ bool Widget::translateChildren(Vec2 delta) {
 void Widget::scrollIntoView() {
     // The focus ring, when it shows, is revealed with the widget (it is drawn outside bounds()).
     const float ring = focusRingShows() ? std::max(0.f, style().focusRing.offset + style().focusRing.width) : 0.f;
+    // Where it is drawn: its rect goes through its own render transform and those of the
+    // widgets between it and each ancestor (not the ancestor's own, which moves the ancestor's
+    // viewport with its content), clipped on the way, in that ancestor's frame.
+    auto through = [](const Widget& w, Rect r) {
+        if (!w.visual_ || w.renderTransform().isIdentity()) return r;
+        return w.renderTransform().matrix(w.bounds_).mapBounds(r);
+    };
     for (Widget* p = parent_; p; p = p->parent_) {
-        Rect r{bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring};
-        for (const Widget* q = parent_; q != p; q = q->parent_)
+        Rect r = through(*this, {bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring});
+        for (const Widget* q = parent_; q != p; q = q->parent_) {
             if (q->clipsChildren()) r = r.intersect(q->childClipRect());
+            r = through(*q, r);
+        }
         p->reveal(r);
     }
 }
@@ -542,6 +710,13 @@ void Widget::snapStyle(const Theme& th) const {
     s.elapsed = 0;
     s.animating = false;
     s.resolved = true;
+    // The theme (or the tag) may have changed: the instances this widget's triggers started are
+    // restarted by name in the next style phase (never here: style() snaps lazily during
+    // measure and paint, where no user code may run).
+    if (visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
+    // Animated style values go on top of the fresh theme values.
+    if (visual_) visual_->styleApplied = false;
+    applyStyleOverrides();
 }
 
 void Widget::snapStyleTree(const Widget& w) {
@@ -550,11 +725,6 @@ void Widget::snapStyleTree(const Widget& w) {
 }
 
 namespace {
-float smoothstep(float t) {
-    t = std::clamp(t, 0.f, 1.f);
-    return t * t * (3.f - 2.f * t);
-}
-
 // Every Style field a built-in measure() reads (Separator measures its borderWidth).
 bool sameLayout(const Style& a, const Style& b) {
     return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
@@ -565,6 +735,13 @@ bool sameLayout(const Style& a, const Style& b) {
 
 bool Widget::updateStyle(float dt, const Theme& th) {
     StyleState& s = style_;
+    // Animated style values: the transition runs on the theme's values underneath, and the
+    // overrides are written back on top whichever way this returns.
+    unapplyStyleOverrides();
+    struct Reapply {
+        const Widget& w;
+        ~Reapply() { w.applyStyleOverrides(); }
+    } reapply{*this};
     if (!s.resolved || s.parts.size() != styleParts().size()) {
         snapStyle(th);
         return false;
@@ -578,7 +755,24 @@ bool Widget::updateStyle(float dt, const Theme& th) {
     if (std::uint8_t now = state(); now != s.resolvedState) {
         s.resolvedState = now;
         s.self.from = s.self.current;
-        s.self.to = th.resolve(typeName(), tag_, now);
+        Style next = th.resolve(typeName(), tag_, now);
+        // Enter and leave follow the cascade (the target styles, never interpolated ones): the
+        // new style's enter when it differs from the old one's, the old style's leave when it
+        // differs from the new one's. Started in the style phase, after the walk.
+        // A repeating enter whose state is left stops with revert, after the leave (which may
+        // take what it animates, starting from where the loop was).
+        const AnimationTriggers& was = s.self.to.triggers;
+        const AnimationTriggers& is = next.triggers;
+        const bool leave = was.leave && was.leave != is.leave;
+        const bool left = was.enter && was.enter != is.enter && visual_ && visual_->triggerInstances > 0;
+        const bool enter = is.enter && is.enter != was.enter;
+        if (Context* c = context(); c && (leave || left || enter)) {
+            auto& queue = c->animator().core().triggerStarts;
+            if (leave) queue.push_back({this, was.leave});
+            if (left) queue.push_back({this, was.enter, true});
+            if (enter) queue.push_back({this, is.enter});
+        }
+        s.self.to = std::move(next);
         s.self.animating = true;
         const auto names = styleParts();
         for (std::size_t i = 0; i < s.parts.size(); ++i) {
@@ -604,7 +798,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
             if (!sameLayout(t.current, t.to)) relayout = true;
             t.current = t.to;
         } else {
-            Style next = lerp(t.from, t.to, smoothstep(s.elapsed / duration));
+            Style next = lerp(t.from, t.to, t.to.transitionEase(s.elapsed / duration));
             if (!sameLayout(t.current, next)) relayout = true;
             t.current = std::move(next);
         }
@@ -626,6 +820,13 @@ bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
     // The theme passed down is what theme() would find, without walking the ancestors again.
     const Theme& th = w.theme_ ? *w.theme_ : inherited && !w.themeSource() ? *inherited : w.theme();
     bool animating = w.updateStyle(dt, th);
+    // A snap (this one or a lazy one since the last update) asked to restart the instances its
+    // triggers started: queued for the style phase that follows the walk.
+    if (w.visual_ && w.visual_->restartPending) {
+        w.visual_->restartPending = false;
+        if (Context* c = w.context(); c && w.visual_->triggerInstances > 0)
+            c->animator().core().restarts.push_back(&w);
+    }
     for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th);
     return animating;
 }

@@ -106,7 +106,8 @@ public:
 
     // The area whose feedback shows (null: none).
     DockArea* area() const { return area_; }
-    // The preview rect in window units (empty: none), the markers' rects and the one in use.
+    // The preview rect (empty: none), the markers' rects and the one in use, in area()'s own
+    // frame (window units unless a render transform maps it); painted through that frame.
     Rect preview() const { return preview_; }
     std::span<const Rect> markers() const { return markers_; }
     std::optional<std::size_t> hot() const { return hot_; }
@@ -135,6 +136,7 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void afterLayout() override;
+    void paintFeedback(Painter& p);  // paintContent's drawing, in the area's frame
     void windowChanged(Window* old) override;
 
 private:

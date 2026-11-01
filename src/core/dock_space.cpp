@@ -23,7 +23,7 @@ namespace detail {
 class DockParking final : public Widget {
 public:
     explicit DockParking(DockSpace& s) : space_(&s) {
-        setVisible(false);
+        setVisible(false, Transition::Immediate);
         setHitTestVisible(false);
     }
     std::string_view typeName() const override { return "DockParking"; }
@@ -360,13 +360,13 @@ DockSpace::~DockSpace() {
         if (detail::DockDropOverlay* o = detail::DockDropOverlay::of(*w);
             o && o->area() && (o->area()->space() == this || o->area()->space() == nullptr)) {
             o->clear();
-            o->remove();
+            o->remove(Transition::Immediate);
         }
     // Its frames and its tab menu live in the window's overlay.
-    for (DockFrame* f : frames) f->remove();
+    for (DockFrame* f : frames) f->remove(Transition::Immediate);
     tabMenuOpen_.disconnect();
     tabMenuGone_.disconnect();
-    if (Menu* m = std::exchange(tabMenu_, nullptr)) m->remove();
+    if (Menu* m = std::exchange(tabMenu_, nullptr)) m->remove(Transition::Immediate);
     // Its OS windows go (their panels with them; under ~Context no platform call is made).
     std::vector<std::unique_ptr<OsFloat>> os = std::exchange(osFloats_, {});
     for (auto& o : os) dropOsFloat(*o);
@@ -874,8 +874,8 @@ void DockSpace::reconcile() {
         bool inDead = false;
         for (const Widget* a = w->parent(); a && a != this && !inDead; a = a->parent()) inDead = deadSet.count(a) != 0;
         if (inDead) continue;  // goes with its dead ancestor
-        if (w->visible()) w->setVisible(false);
-        w->remove();
+        if (w->visible()) w->setVisible(false, Transition::Immediate);
+        w->remove(Transition::Immediate);
     }
 
     // 6. The active stack follows its panel; else (its stack is gone) the maximised panel's, else
@@ -1076,7 +1076,7 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
             f->place(floats[i].rect);
         }
         f->root_ = floats[i].root.id;
-        if (!f->visible()) f->setVisible(true);
+        if (!f->visible()) f->setVisible(true, Transition::Immediate);
         build(*trees[i], *f->area_, 0, live);
         f->requestAfterLayout();  // the clamp, once its content's minimum is known
         frames_.push_back(f);
@@ -1103,7 +1103,7 @@ DockPanel* DockSpace::snapPanel(const std::string& id) const {
 Widget* DockSpace::build(const Built& b, Widget& parent, std::size_t index, std::vector<Widget*>& live) {
     auto put = [&](Widget& w) {
         if (w.parent() != &parent || parent.indexOf(w) != index) w.moveTo(parent, index);
-        if (!w.visible()) w.setVisible(true);
+        if (!w.visible()) w.setVisible(true, Transition::Immediate);
         live.push_back(&w);
     };
     if (!b.node || b.node->kind == DockNode::Kind::Tabs) {

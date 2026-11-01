@@ -1,0 +1,41 @@
+// The HUD demo's look and animations. Edit this file while the example runs: the change shows
+// within half a second (a running animation is replaced by name).
+@base dark;
+
+// The menu's buttons slide in from the left one after another when the menu appears.
+@animation menu-in {
+    duration: 0.35;
+    stagger: 0.05;
+    ease: out-cubic;
+    from { translate-x: -100%; opacity: 0 }
+    to { translate-x: 0; opacity: 1 }
+}
+
+// A small shake when the pointer enters a button.
+@animation wiggle {
+    duration: 0.3;
+    from { rotate: 0 }
+    25% { rotate: -4 }
+    75% { rotate: 4 }
+    to { rotate: 0 }
+}
+
+// The pause panel fades out as it hides.
+@animation fade-out {
+    duration: 0.2;
+    to { opacity: 0 }
+}
+
+// The icon's spin, the file form of main.cpp's animate() call: no rule names it, but code can
+// fetch it by name (theme.animation("spin")) and start it with the Animator.
+@animation spin {
+    duration: 2;
+    ease: linear;
+    repeat: infinite;
+    from { rotate: 0 }
+    to { rotate: 360 }
+}
+
+Column.menu { on-appear: menu-in }
+Button:hover { on-enter: wiggle }
+Panel.pause { on-disappear: fade-out }

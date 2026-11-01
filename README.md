@@ -466,6 +466,40 @@ Release notes (source changes for code written against Layer 2f-1):
 - New option `WIDGETBOX_CODE_LSP` (ON; forced OFF on Android and iOS) and the public definition `WB_CODE_HAS_LSP`. With it, `widgetbox::code` links `Threads::Threads` publicly and the installed package calls `find_dependency(Threads)` for the `code` component. `<widgetbox/code.hpp>` now also includes `json.hpp` and `uri.hpp`, and with the client `lsp_client.hpp` and `lsp_servers.hpp`.
 - `CodeEditor`: when a superseded reply's `onStale` callback edits the document, the next request is rebuilt at the document's current revision (completion and signature help) or the round ends (hover, definition, formatting), so no service receives a request older than the document.
 
+### Layer 3a: animation
+
+Layer 3a adds motion for game UI and polished tools, with no relayout: a moving value repaints and nothing else. The [animation guide](docs/guides/animation.md) covers it all; the theme-file grammar is in the [theming guide](docs/guides/theming.md), section 6.
+
+- **Transforms and opacity** on every widget (`setRenderTransform`, `setOpacity`; `<widgetbox/transform.hpp>`), applied at paint time around the layout. Drawing stays crisp: primitives and text are generated at the transformed scale (up to 16x), slides stay pixel-aligned and rotated edges are anti-aliased. Input follows the drawing: a click lands on a rotated or scaled button where it is drawn.
+- **Animations** (`<widgetbox/animation.hpp>`, `<widgetbox/easing.hpp>`): keyframe tracks as plain data, an `Animator` driven by `Context::update(dt)` (time scale, redraw on demand, zero allocation per frame), handles, and a builder: `wb::animate(panel).slideFrom(wb::Edge::Left).fade(0, 1);`. The newest animation of a property wins. Style colours, radius and host properties (`setAnimatableProperty`) animate too; `Tween` and widget ticks serve custom widgets.
+- **Triggers**: `on-appear`, `on-disappear` (exit animations: the widget leaves as a ghost, at most 5 s), `on-enter` and `on-leave`, in code (`StylePatch`) or a theme file's `@animation` blocks, retimed live by hot reload; `transition-ease` shapes state transitions.
+- **HUD widgets** (`<widgetbox/hud.hpp>`): `ValueBar`, a health bar with a lagging damage bar and a heal bar, and `Counter`, a score that counts to each new value.
+
+```cpp
+wb::animate(card).scaleTo(1.1f).then().scaleTo(1);   // starts at the ';'
+health.setValue(health.value() - 17);                // the fill drains, the lag bar follows
+```
+
+```wbtheme
+@animation pop-in { duration: 0.3; ease: out-back; from { opacity: 0; scale: 0.8 } }
+Panel.menu { on-appear: pop-in }
+```
+
+The `widgetbox_hud_demo` example is a game HUD: a health bar and a score counter driven by buttons, an icon spun by the builder, a menu that staggers in and a pause panel that fades out, from `examples/hud_demo/hud.wbtheme` (edit it while the demo runs). Its smoke test (`example_hud_demo_smoke`) presses Damage and checks the bar. Desktop only, like the other examples except the hello world.
+
+Known limits: above a transform scale of 16 the drawing stretches by `s / 16`; rotated text from `wb::text`'s `FontSystem` is resampled (it has no SDF glyphs yet); a clip under rotation clips to its bounding box, and a translucent parent's overlapping children show through each other (3c's layers add exact clipping and group opacity); an open popup follows a moving anchor only at the next layout. Toast, Dialog, Popup and Menu closes do not play exits yet.
+
+Release notes (source changes for code written against Layer 2f-2):
+
+- **`Widget::remove()` now takes `Transition`, defaulting to `Transition::Animated`**, and `setVisible(bool)` means `setVisible(bool, Transition::Animated)`: on a widget whose style has an `on-disappear` animation, both play it before the widget goes. Nothing changes until a theme or style sets that trigger. The toolkit's own removals and hides pass `Transition::Immediate`; code that removes or hides widgets and needs them gone at once under such a theme does the same. New: `Widget::exiting()`, and `setVisible(true, Transition::Immediate)` shows without the appear animation.
+- **Positions are in the widget's own frame.** Every `PointerEvent`, `ScrollEvent` and `DragEvent` a widget receives, `tooltipAt`'s point and `contextMenuFor`'s point are in the frame of its `bounds()`, which is the window's whenever nothing in its chain is transformed (so existing code sees no change). `visibleBounds()` is in that frame too; window-space checks use the new `visibleAt(windowPoint)`. A widget that passes a handler position or own rect to a window API (`Popup::openAt`, `openNear`, `showContextMenuAt`) maps it with `mapToWindow`/`mapRectToWindow` (both identity without transforms).
+- **The `Effect::Shadow` `uv` contract** (`draw.hpp`, `backend.hpp`): each Shadow vertex's `uv` is its offset from the shadow rect's centre in the shadow's own frame, and backends evaluate the blurred rounded rect at `uv` against a rect of `shadowRect`'s size centred at 0, so shadows rotate with their widget. The SDL3 renderer's `ui.frag` (and its SPIR-V, MSL and DXIL) implement it; a custom backend that drew shadows from vertex positions must follow it.
+- `Painter` gained `pushTransform`/`popTransform`, `pushOpacity`/`popOpacity`, `transform()`, `opacity()`, `baseScale()`, `degenerate()` and `rasterStep`; `scale()` is now the raster scale under a transform (the base scale otherwise, as before). A Painter is move-only.
+- `Style` gained `transitionEase` (default `Ease::Smoothstep`, the previous curve) and `triggers`; `StylePatch` gained `transitionEase`, `onAppear`, `onDisappear`, `onEnter` and `onLeave`; `Theme` gained `setAnimation`, `animation(name)` and `animationNames()`.
+- `Context` gained `animator()`; `timeUntilNextTimer()` also reports delayed animation starts and sleeping ticks. `Widget` gained the transform, opacity and mapping functions, `setAnimatableProperty`, `clearAnimatedStyle`, and the protected `startTicking`, `tick`, `sleepTicking` and `wakeTicking`.
+- New public headers `transform.hpp`, `easing.hpp`, `animation.hpp` and `hud.hpp`, all included by `<widgetbox/widgetbox.hpp>`. No enumerator is named `None` (X11 defines it): `Ease::Linear`, `AnimFill::Hold`, `Transition::Immediate`.
+- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained the `ValueBar` rules (track, `fill`, `lag`, `gain`). The built-in themes define no animations or triggers.
+
 ## Theming
 
 Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:

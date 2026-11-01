@@ -610,7 +610,7 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
     auto& detail = popup.add<Label>(std::string());
     detail.setTag("code-completion-detail");
     detail.setElide(true);
-    detail.setVisible(false);
+    detail.setVisible(false, Transition::Immediate);
     comp.popup = &popup;
     comp.list = &list;
     comp.detail = &detail;
@@ -672,7 +672,7 @@ void CodeEditor::Impl::forgetCompletionPopup() {
 void CodeEditor::Impl::removeCompletionPopup() {
     Popup* p = comp.popup;
     forgetCompletionPopup();
-    if (p) p->remove();  // an open popup removed closes without emitting closed
+    if (p) p->remove(Transition::Immediate);  // an open popup removed closes without emitting closed
 }
 
 void CodeEditor::Impl::selectCompletionRow(std::size_t row) {
@@ -702,11 +702,11 @@ void CodeEditor::Impl::updateCompletionDetail() {
     const std::string* d = nullptr;
     if (row && *row < comp.shown.size()) d = &comp.entries[comp.shown[*row].entry].item->detail;
     if (!d || d->empty()) {
-        if (comp.detail->visible()) comp.detail->setVisible(false);
+        if (comp.detail->visible()) comp.detail->setVisible(false, Transition::Immediate);
         return;
     }
     if (comp.detail->text() != *d) comp.detail->setText(*d);
-    if (!comp.detail->visible()) comp.detail->setVisible(true);
+    if (!comp.detail->visible()) comp.detail->setVisible(true, Transition::Immediate);
 }
 
 void CodeEditor::Impl::endCompletion() {

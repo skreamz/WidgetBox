@@ -8,6 +8,7 @@
 #include <memory>
 #include <utility>
 
+#include "animation_detail.hpp"
 #include "overlay.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -35,7 +36,8 @@ public:
 
 Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
     : ctx_(&ctx), id_(id), size_(cleanSize(desc.size)), dpi_(validScale(desc.dpiScale) ? desc.dpiScale : 1.0f),
-      detached_(desc.detached), title_(desc.title), kind_(desc.kind), overlay_(detail::makeOverlay()),
+      detached_(desc.detached), title_(desc.title), kind_(desc.kind),
+      painterScratch_(detail::makePainterScratch()), overlay_(detail::makeOverlay()),
       root_(std::make_unique<RootWidget>()) {
     layoutEpoch_ = ctx.nextLayoutEpoch_++;
     overlayPtr_ = overlay_.get();
@@ -320,10 +322,12 @@ void Context::cancelTimer(TimerId id) {
 }
 
 std::optional<double> Context::timeUntilNextTimer() const {
-    if (timers_.empty()) return std::nullopt;
+    std::optional<double> next = animator_.core().nextWork();
+    if (timers_.empty()) return next;
     double due = timers_.front().due;
     for (const Timer& t : timers_) due = std::min(due, t.due);
-    return std::max(0.0, due - time_);
+    const double timer = std::max(0.0, due - time_);
+    return next ? std::min(*next, timer) : timer;
 }
 
 void Context::update(double dtSeconds) {
@@ -366,8 +370,16 @@ void Context::update(double dtSeconds) {
             fn();
         }
     }
+    // Animations (with their own DispatchGuard): widget ticks, instances, then due callbacks.
+    animator_.core().step(dtSeconds);
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
+    // Size-relative keys evaluated before the layout read the new bounds, before any paint.
+    animator_.core().runRelayouts();
+    // Appear triggers of what became visible, now that it is laid out (its first paint shows
+    // the first values) and before the hover refresh (a widget appearing under a resting
+    // pointer is hovered in this update).
+    animator_.core().runAppears();
     {
         // The refresh asks Widget::tooltipAt (user code): removals wait until every window's
         // hover is refreshed.
@@ -387,6 +399,9 @@ void Context::updateStyles(float dt) {
         animating |= Widget::updateStyleTree(*w->overlayPtr_, dt);
     }
     if (animating) requestRedraw();
+    // The enter and leave triggers the walk queued, and the theme restarts (inside a
+    // DispatchGuard).
+    animator_.core().runStyleTriggers();
 }
 
 void Context::setTheme(std::shared_ptr<const Theme> t) {
@@ -459,7 +474,8 @@ void Context::layoutWindows() {
         }
     };
     checkFonts();
-    round(std::vector<Window*>(windowPtrs_), true);  // a copy: a hook may create a window
+    layoutRound_.assign(windowPtrs_.begin(), windowPtrs_.end());  // a copy: a hook may create a window
+    round(layoutRound_, true);
     checkFonts();
     auto alive = [&](Window* w) {
         return std::find(pendingWindows_.begin(), pendingWindows_.end(), w) == pendingWindows_.end();
@@ -476,6 +492,7 @@ void Context::layoutWindows() {
         animating |= Widget::updateStyleTree(*w->overlayPtr_, 0.f);
     }
     if (animating) requestRedraw();
+    animator_.core().runStyleTriggers();  // what those style updates queued
     std::vector<Window*> again;
     for (Window* w : windowPtrs_)
         if (runsAgain(w)) again.push_back(w);
@@ -508,13 +525,14 @@ void Context::deferRemove(Widget& w) {
 void Context::forget(Widget& w) {
     if (w.pendingRemoval_) std::erase(pendingWidgets_, &w);
     dragForget(w);
+    animator_.core().widgetGone(w);
     if (w.window_) w.window_->onSubtreeUnavailable(w, true);
 }
 
 // O(depth): each queued widget carries its own flag.
 bool Context::removalPending(const Widget& w) const {
     for (const Widget* x = &w; x; x = x->parent_)
-        if (x->pendingRemoval_) return true;
+        if (x->pendingRemoval_ || (x->visual_ && x->visual_->exitRemoves)) return true;
     return false;
 }
 
