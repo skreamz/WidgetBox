@@ -38,6 +38,8 @@ namespace {
 PFN_vkGetInstanceProcAddr g_getInstanceProcAddr = nullptr;
 std::unique_ptr<wb::vulkan::Device> g_device;
 
+std::vector<std::string> g_surfaceExtensions;  // see wb::vulkan::test::surfaceExtensions
+
 std::mutex g_logMutex;
 std::vector<std::string> g_log;
 
@@ -66,6 +68,7 @@ bool envSet(const char* name) {
 wb::vulkan::DeviceCreateInfo validatedInfo(const std::string& preferredDeviceName) {
   wb::vulkan::DeviceCreateInfo info;
   info.getInstanceProcAddr = g_getInstanceProcAddr;
+  info.instanceExtensions = g_surfaceExtensions;
   info.validation = true;
   info.onMessage = &logMessage;
   info.preferredDeviceName = preferredDeviceName;
@@ -122,6 +125,25 @@ bool hasPhysicalDevice(PFN_vkGetInstanceProcAddr gipa, std::string& why) {
   return count > 0;
 }
 
+// VK_KHR_surface and VK_EXT_headless_surface when the loader offers both.
+std::vector<std::string> headlessSurfaceExtensions(PFN_vkGetInstanceProcAddr gipa) {
+  wb::vulkan::detail::InstanceFns fns{};
+  std::string why;
+  if (!wb::vulkan::detail::loadInstance(gipa, VK_NULL_HANDLE, fns, why)) return {};
+  std::uint32_t count = 0;
+  fns.vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+  std::vector<VkExtensionProperties> extensions(count);
+  fns.vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data());
+  extensions.resize(count);
+  auto has = [&](const char* name) {
+    for (const auto& e : extensions)
+      if (std::strcmp(e.extensionName, name) == 0) return true;
+    return false;
+  };
+  if (!has(VK_KHR_SURFACE_EXTENSION_NAME) || !has(VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME)) return {};
+  return {VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME};
+}
+
 struct VkGate final : doctest::IReporter {
   explicit VkGate(const doctest::ContextOptions&) {}
 
@@ -135,6 +157,7 @@ struct VkGate final : doctest::IReporter {
     std::string why;
     if (!hasPhysicalDevice(g_getInstanceProcAddr, why)) exitWithoutDevice("No Vulkan device", why);
 
+    g_surfaceExtensions = headlessSurfaceExtensions(g_getInstanceProcAddr);
     g_device = wb::vulkan::Device::create(validatedInfo(""), &why);
     if (!g_device) failRun("A Vulkan device exists, but Device::create failed: " + why);
     if (!g_device->validationActive()) {
@@ -215,6 +238,51 @@ Device& device() {
   return *g_device;
 }
 
+const std::vector<std::string>& surfaceExtensions() { return g_surfaceExtensions; }
+
+HeadlessSurface::HeadlessSurface(Device& d) : dev(d) {
+  if (g_surfaceExtensions.empty()) {
+    skipped = "skipped: the Vulkan loader offers no VK_EXT_headless_surface";
+    return;
+  }
+  detail::InstanceFns fns{};
+  std::string error;
+  REQUIRE_MESSAGE(detail::loadInstance(g_getInstanceProcAddr, dev.instance(), fns, error), error);
+  const auto create = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
+      g_getInstanceProcAddr(dev.instance(), "vkCreateHeadlessSurfaceEXT"));
+  REQUIRE(create != nullptr);
+  REQUIRE(fns.vkGetPhysicalDeviceSurfaceSupportKHR != nullptr);
+  VkHeadlessSurfaceCreateInfoEXT ci{};
+  ci.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT;
+  REQUIRE(create(dev.instance(), &ci, nullptr, &surface) == VK_SUCCESS);
+  VkBool32 presents = VK_FALSE;
+  const VkResult r =
+      fns.vkGetPhysicalDeviceSurfaceSupportKHR(dev.physicalDevice(), dev.queueFamily(), surface, &presents);
+  if (r != VK_SUCCESS || !presents) {
+    fns.vkDestroySurfaceKHR(dev.instance(), surface, nullptr);
+    surface = VK_NULL_HANDLE;
+    skipped = "skipped: \"" + std::string(dev.deviceName()) +
+              "\" cannot present to a headless surface (the NVIDIA proprietary driver has no "
+              "VK_EXT_headless_surface; VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json runs it on RADV)";
+  }
+}
+
+HeadlessSurface::~HeadlessSurface() {
+  if (!surface) return;
+  detail::InstanceFns fns{};
+  std::string error;
+  if (detail::loadInstance(g_getInstanceProcAddr, dev.instance(), fns, error))
+    fns.vkDestroySurfaceKHR(dev.instance(), surface, nullptr);
+}
+
+bool HeadlessSurface::run() const {
+  if (skipped.empty()) return true;
+  if (envSet("WB_REQUIRE_GPU")) FAIL(skipped << " (failing: WB_REQUIRE_GPU is set)");
+  if (envSet("WB_VK_SKIP_EXITS")) exitSkipped(skipped);
+  MESSAGE(skipped);
+  return false;
+}
+
 AllocationDevice::AllocationDevice(std::vector<std::string> instanceExtensions) {
   const std::string name(device().deviceName());
   const std::string late = destroyChecked(g_device);
@@ -252,8 +320,26 @@ std::string validationMessagesSince(std::size_t index) {
 }
 
 bool loadDispatch(const Device& dev, Dispatch& out, std::string& error) {
-  return detail::loadInstance(g_getInstanceProcAddr, dev.instance(), out.instance, error) &&
-         detail::loadDevice(out.instance, dev.device(), out.device, error);
+  out.device = {};
+  if (!detail::loadInstance(g_getInstanceProcAddr, dev.instance(), out.instance, error)) return false;
+  const PFN_vkGetDeviceProcAddr get = out.instance.vkGetDeviceProcAddr;
+  const VkDevice d = dev.device();
+#define WB_VK_TEST_LOAD(name)                                    \
+  out.device.name = reinterpret_cast<PFN_##name>(get(d, #name)); \
+  if (!out.device.name) {                                        \
+    error = "the Vulkan function " #name " is not available";    \
+    return false;                                                \
+  }
+  WB_VK_TEST_DEVICE_FNS(WB_VK_TEST_LOAD)
+#undef WB_VK_TEST_LOAD
+  // The core name on a 1.3 device, else the VK_KHR_dynamic_rendering one.
+  out.device.vkCmdBeginRendering = reinterpret_cast<PFN_vkCmdBeginRendering>(get(d, "vkCmdBeginRendering"));
+  if (!out.device.vkCmdBeginRendering)
+    out.device.vkCmdBeginRendering = reinterpret_cast<PFN_vkCmdBeginRendering>(get(d, "vkCmdBeginRenderingKHR"));
+  out.device.vkCmdEndRendering = reinterpret_cast<PFN_vkCmdEndRendering>(get(d, "vkCmdEndRendering"));
+  if (!out.device.vkCmdEndRendering)
+    out.device.vkCmdEndRendering = reinterpret_cast<PFN_vkCmdEndRendering>(get(d, "vkCmdEndRenderingKHR"));
+  return true;
 }
 
 std::uint32_t texelBytes(VkFormat format) {

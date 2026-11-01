@@ -186,6 +186,7 @@ namespace wb::vulkan {
 namespace detail {
 
 const RendererState& RendererAccess::state(const Renderer& renderer) { return renderer.impl_->state; }
+RendererState& RendererAccess::state(Renderer& renderer) { return renderer.impl_->state; }
 
 }  // namespace detail
 

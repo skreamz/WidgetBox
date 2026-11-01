@@ -30,6 +30,29 @@ PFN_vkGetInstanceProcAddr getInstanceProcAddr();
 // messages are appended to a log that ValidationScope and VkFixture read.
 Device& device();
 
+// VK_KHR_surface and VK_EXT_headless_surface when the loader offers both, else empty. device()
+// (and every Device the harness makes on its own) is created with them.
+const std::vector<std::string>& surfaceExtensions();
+
+// A VK_EXT_headless_surface surface on `dev` that dev's queue family presents to, destroyed with
+// the struct (the host side of a Presenter case). When there is none, `surface` is null and
+// `skipped` says why: the loader has no headless surfaces, or dev's device cannot present to one
+// (the NVIDIA proprietary driver has no VK_EXT_headless_surface; RADV has).
+struct HeadlessSurface {
+    Device& dev;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    std::string skipped;
+
+    explicit HeadlessSurface(Device& d = device());
+    ~HeadlessSurface();
+    HeadlessSurface(const HeadlessSurface&) = delete;
+    HeadlessSurface& operator=(const HeadlessSurface&) = delete;
+    // False when the case is skipped: a MESSAGE with the reason, or, under ctest
+    // (WB_VK_SKIP_EXITS), the process ends with 77 ("Not Run"). With WB_REQUIRE_GPU set a missing
+    // surface fails the case instead.
+    bool run() const;
+};
+
 // An unvalidated Device for allocation-counting cases (Decisions "Allocation tests": the
 // validation layer would allocate through the counter), on device()'s physical device. It is the
 // only wb::vulkan Device alive while it lives: device() is destroyed first (its teardown checked
@@ -63,10 +86,57 @@ struct ValidationScope {
     void resetBaseline() { start = validationMessageCount(); }
 };
 
+// The device commands the tests themselves call (the library's detail::DeviceFns holds only what
+// the library uses). vkCmdBeginRendering and vkCmdEndRendering fall back to their KHR names and
+// are null without dynamic rendering.
+#define WB_VK_TEST_DEVICE_FNS(X)     \
+    X(vkDeviceWaitIdle)              \
+    X(vkQueueSubmit)                 \
+    X(vkCreateCommandPool)           \
+    X(vkDestroyCommandPool)          \
+    X(vkAllocateCommandBuffers)      \
+    X(vkFreeCommandBuffers)          \
+    X(vkBeginCommandBuffer)          \
+    X(vkEndCommandBuffer)            \
+    X(vkCreateFence)                 \
+    X(vkDestroyFence)                \
+    X(vkWaitForFences)               \
+    X(vkAllocateMemory)              \
+    X(vkFreeMemory)                  \
+    X(vkMapMemory)                   \
+    X(vkUnmapMemory)                 \
+    X(vkCreateBuffer)                \
+    X(vkDestroyBuffer)               \
+    X(vkGetBufferMemoryRequirements) \
+    X(vkBindBufferMemory)            \
+    X(vkCreateImage)                 \
+    X(vkDestroyImage)                \
+    X(vkGetImageMemoryRequirements)  \
+    X(vkBindImageMemory)             \
+    X(vkCreateImageView)             \
+    X(vkDestroyImageView)            \
+    X(vkCreateRenderPass)            \
+    X(vkDestroyRenderPass)           \
+    X(vkCreateFramebuffer)           \
+    X(vkDestroyFramebuffer)          \
+    X(vkCmdPipelineBarrier)          \
+    X(vkCmdCopyImageToBuffer)        \
+    X(vkCmdClearColorImage)          \
+    X(vkCmdBeginRenderPass)          \
+    X(vkCmdEndRenderPass)
+
+#define WB_VK_TEST_MEMBER(name) PFN_##name name = nullptr;
+struct DeviceFns {
+    WB_VK_TEST_DEVICE_FNS(WB_VK_TEST_MEMBER)
+    PFN_vkCmdBeginRendering vkCmdBeginRendering = nullptr;
+    PFN_vkCmdEndRendering vkCmdEndRendering = nullptr;
+};
+#undef WB_VK_TEST_MEMBER
+
 // The instance and device function tables for `dev`, resolved through the process's loader.
 struct Dispatch {
     detail::InstanceFns instance{};
-    detail::DeviceFns device{};
+    DeviceFns device{};
 };
 bool loadDispatch(const Device& dev, Dispatch& out, std::string& error);
 

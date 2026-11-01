@@ -1,8 +1,9 @@
 #pragma once
 
-// The Vulkan functions wb::vulkan calls, resolved through the host's vkGetInstanceProcAddr and
-// then vkGetDeviceProcAddr. The module compiles with VK_NO_PROTOTYPES: nothing references a
-// loader symbol, so the library never links or loads the loader.
+// Exactly the Vulkan functions wb::vulkan calls (the tests keep their own table), resolved
+// through the host's vkGetInstanceProcAddr and then vkGetDeviceProcAddr. The module compiles with
+// VK_NO_PROTOTYPES: nothing references a loader symbol, so the library never links or loads the
+// loader.
 
 #include <string>
 
@@ -37,7 +38,7 @@
   X(vkGetPhysicalDeviceSurfaceFormatsKHR)           \
   X(vkGetPhysicalDeviceSurfacePresentModesKHR)
 
-// Device commands of Vulkan 1.1.
+// Device commands of Vulkan 1.1 the library calls.
 #define WB_VK_DEVICE_FNS(X)               \
   X(vkDestroyDevice)                      \
   X(vkGetDeviceQueue)                     \
@@ -48,7 +49,6 @@
   X(vkDestroyCommandPool)                 \
   X(vkResetCommandPool)                   \
   X(vkAllocateCommandBuffers)             \
-  X(vkFreeCommandBuffers)                 \
   X(vkBeginCommandBuffer)                 \
   X(vkEndCommandBuffer)                   \
   X(vkCreateFence)                        \
@@ -60,7 +60,6 @@
   X(vkAllocateMemory)                     \
   X(vkFreeMemory)                         \
   X(vkMapMemory)                          \
-  X(vkUnmapMemory)                        \
   X(vkFlushMappedMemoryRanges)            \
   X(vkCreateBuffer)                       \
   X(vkDestroyBuffer)                      \
@@ -93,8 +92,6 @@
   X(vkDestroyFramebuffer)                 \
   X(vkCmdPipelineBarrier)                 \
   X(vkCmdCopyBufferToImage)               \
-  X(vkCmdCopyImageToBuffer)               \
-  X(vkCmdClearColorImage)                 \
   X(vkCmdBeginRenderPass)                 \
   X(vkCmdEndRenderPass)                   \
   X(vkCmdClearAttachments)                \

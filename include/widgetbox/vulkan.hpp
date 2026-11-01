@@ -318,4 +318,96 @@ class Device {
     std::unique_ptr<Impl> impl_;
 };
 
+struct PresenterCreateInfo {
+    // The surface to present to (the Device's queue family must present to it). The host owns it
+    // and destroys it after the Presenter.
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    // The window present() draws.
+    WindowId window{};
+    // The swapchain's pixel size when the surface leaves it to the application (Wayland,
+    // headless); otherwise the surface's current extent wins. resize() changes it.
+    VkExtent2D extent{};
+    // FIFO; otherwise MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
+    bool vsync = true;
+    // R16G16B16A16_SFLOAT in VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT when the surface offers it
+    // (hdrActive()), else SDR.
+    bool hdr = false;
+    // What SDR white maps to on an HDR swapchain (paperWhiteNits / 80); see TargetDesc.
+    float sdrWhiteScale = 1.0f;
+    VkClearColorValue clearColor{{0, 0, 0, 1}};
+};
+
+// Presents one window of a Renderer's frames to a surface, for standalone apps: the swapchain,
+// its image views, and per frame-in-flight slot (the renderer's framesInFlight) a command pool, a
+// command buffer, a fence and an acquire semaphore, plus a present semaphore per swapchain image.
+// It declares its own target on the renderer (and another whenever the swapchain's format
+// changes). One Presenter per Renderer; the Renderer and the Device outlive it.
+//
+// SDR swapchains are B8G8R8A8_UNORM or R8G8B8A8_UNORM in SRGB_NONLINEAR (sRGB-encoded values
+// written as they are, like the SDL3 renderer's swapchain). Swapchains use the IDENTITY
+// pre-transform, so a rotated Android surface reports SUBOPTIMAL; a SUBOPTIMAL result recreates
+// the swapchain only when the surface's extent (or the requested one) differs from the
+// swapchain's.
+//
+// Threads: present, waitIdle, stats and the inject hooks on the render thread (the one that
+// prepares and draws the renderer's frames); resize, setPaused and paused from any thread.
+class Presenter {
+   public:
+    enum class Status : std::uint8_t {
+        Presented,  // drawn and queued for presentation
+        Skipped,    // paused, no swapchain, a zero extent or an empty frame: nothing recorded
+        OutOfDate,  // the swapchain was out of date and has been recreated; present the next frame
+        DeviceLost,
+        Failed,  // a frame from another renderer, a window not in the frame, or a Vulkan failure
+    };
+
+    // Null on failure, with the reason in *error when given: a renderer on another VkDevice or
+    // already presented by another Presenter, a device without VK_KHR_swapchain, a surface its
+    // queue family cannot present to or without a usable format, or a Vulkan object that failed.
+    static std::unique_ptr<Presenter> create(Device& device, Renderer& renderer, const PresenterCreateInfo& info,
+                                             std::string* error = nullptr);
+    // Waits for its submitted work, then destroys what it owns (not its targets).
+    ~Presenter();
+    Presenter(const Presenter&) = delete;
+    Presenter& operator=(const Presenter&) = delete;
+
+    // Waits for its slot's previous frame, records prepare and a clear-and-draw pass of the
+    // window into the acquired image, submits and presents. Out-of-date at acquire recreates the
+    // swapchain and returns OutOfDate (the frame's texture work is still submitted); out-of-date
+    // at present recreates before the next frame.
+    Status present(Frame& frame);
+    // The swapchain is recreated at this extent before the next frame; a zero extent (minimised)
+    // skips frames until a non-zero one.
+    void resize(VkExtent2D extent);
+    // While paused, present skips without recording; texture ops stay queued in the renderer.
+    void setPaused(bool paused);
+    bool paused() const;
+    // Waits for every frame it submitted.
+    void waitIdle();
+
+    VkFormat format() const;
+    VkColorSpaceKHR colorSpace() const;
+    VkExtent2D extent() const;
+    bool hdrActive() const;
+    // The renderer target of the current swapchain format.
+    TargetId target() const;
+
+    struct Stats {
+        std::uint64_t framesPresented = 0;
+        std::uint64_t swapchainsCreated = 0;
+        std::uint64_t fenceWaits = 0;  // waits on a slot's fence from an earlier present
+    };
+    const Stats& stats() const;
+
+    // Test hooks: the next n acquires report VK_ERROR_OUT_OF_DATE_KHR; the next n presents
+    // report VK_SUBOPTIMAL_KHR.
+    void injectOutOfDate(std::uint32_t n);
+    void injectSuboptimal(std::uint32_t n);
+
+   private:
+    struct Impl;
+    explicit Presenter(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
 }  // namespace wb::vulkan

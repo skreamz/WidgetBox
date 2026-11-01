@@ -1,0 +1,694 @@
+// wb::vulkan::Presenter: a swapchain on a host surface, presenting one window of a Renderer's
+// frames (decisions "Standalone presentation").
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "renderer_detail.hpp"
+
+namespace wb::vulkan {
+
+namespace {
+
+constexpr std::uint32_t kUndefinedExtent = 0xFFFFFFFFu;
+
+std::uint64_t pack(VkExtent2D e) { return (std::uint64_t{e.width} << 32) | e.height; }
+VkExtent2D unpack(std::uint64_t v) {
+  return {static_cast<std::uint32_t>(v >> 32), static_cast<std::uint32_t>(v & 0xFFFFFFFFu)};
+}
+bool sameExtent(VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height == b.height; }
+bool zeroExtent(VkExtent2D e) { return e.width == 0 || e.height == 0; }
+
+}  // namespace
+
+struct Presenter::Impl {
+  // A frame-in-flight slot: its command buffer is reused once its fence has signalled.
+  struct Slot {
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkSemaphore acquired = VK_NULL_HANDLE;
+    bool submitted = false;  // the fence belongs to a submission (never waited before the first)
+  };
+  // A renderer target the presenter declared for a swapchain format, and the render pass it was
+  // declared with (without dynamic rendering).
+  struct FormatTarget {
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    TargetId target{};
+    VkRenderPass renderPass = VK_NULL_HANDLE;
+  };
+  enum class Refresh : std::uint8_t { Ready, ZeroExtent, Failed, DeviceLost };
+
+  Impl(Renderer& r, detail::RendererState& s) : renderer(r), rs(s), ifn(s.ifn), dfn(s.dfn) {}
+  Impl(const Impl&) = delete;
+  Impl& operator=(const Impl&) = delete;
+  ~Impl();
+
+  Renderer& renderer;
+  detail::RendererState& rs;
+  const detail::InstanceFns& ifn;
+  const detail::DeviceFns& dfn;
+  VkInstance instance = VK_NULL_HANDLE;
+  VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueue queue = VK_NULL_HANDLE;
+  bool dynamicRendering = false;
+  bool attached = false;  // owns the renderer's presenterAttached flag
+  PresenterCreateInfo info{};
+
+  std::vector<Slot> slots;
+  std::uint32_t nextSlot = 0;
+
+  VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+  VkFormat format = VK_FORMAT_UNDEFINED;
+  VkColorSpaceKHR colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+  VkExtent2D extent{};
+  bool hdr = false;
+  const FormatTarget* current = nullptr;  // into targets, which never reallocates (reserved)
+  std::vector<VkImage> images;
+  std::vector<VkImageView> views;
+  std::vector<VkSemaphore> presentSemaphores;  // one per image: signalled by the submit, waited by the present
+  std::vector<VkFramebuffer> framebuffers;     // one per image, without dynamic rendering
+  std::vector<FormatTarget> targets;
+  // Query results, reused so a recreation does not allocate once they have grown.
+  std::vector<VkSurfaceFormatKHR> surfaceFormats;
+  std::vector<VkPresentModeKHR> presentModes;
+
+  std::atomic<std::uint64_t> requested{0};  // the extent resize() asked for, packed
+  std::atomic<bool> resized{false};
+  std::atomic<bool> paused{false};
+  bool outOfDate = true;     // recreate before the next frame
+  bool checkExtent = false;  // recreate before the next frame if the extent changed
+  bool lost = false;
+  std::uint32_t injectedOutOfDate = 0;
+  std::uint32_t injectedSuboptimal = 0;
+  Stats stats{};
+
+  bool createSlots(std::uint32_t count, std::string& error);
+  // Waits for the queue (and so for every frame and present that used the swapchain's objects).
+  void idle();
+  void destroySwapchainObjects();
+  // The extent a swapchain would have now: the surface's current extent, or the requested one
+  // clamped to the surface's limits.
+  VkExtent2D chooseExtent(const VkSurfaceCapabilitiesKHR& caps) const;
+  bool chooseFormat(std::string& error);
+  VkPresentModeKHR choosePresentMode();
+  const FormatTarget* targetFor(VkFormat f, std::string& error);
+  // Recreates the swapchain when out of date, or when checkExtent and the extent changed.
+  Refresh refresh(std::string& error);
+  Refresh createSwapchain(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D newExtent, std::string& error);
+  // Ends and submits `slot`'s command buffer without the acquire semaphore (a frame whose image
+  // was never acquired still has its texture work), then moves to the next slot.
+  Status submitBare(Slot& slot);
+  void recordPass(VkCommandBuffer cmd, std::uint32_t image, const Frame& frame, std::uint32_t slotIndex, bool& drawn);
+  Status present(Frame& frame);
+};
+
+Presenter::Impl::~Impl() {
+  if (device) {
+    idle();
+    destroySwapchainObjects();
+    if (swapchain) dfn.vkDestroySwapchainKHR(device, swapchain, rs.allocator());
+    for (Slot& s : slots) {
+      if (s.acquired) dfn.vkDestroySemaphore(device, s.acquired, rs.allocator());
+      if (s.fence) dfn.vkDestroyFence(device, s.fence, rs.allocator());
+      if (s.pool) dfn.vkDestroyCommandPool(device, s.pool, rs.allocator());
+    }
+    for (const FormatTarget& t : targets)
+      if (t.renderPass) dfn.vkDestroyRenderPass(device, t.renderPass, rs.allocator());
+  }
+  if (attached) rs.presenterAttached = false;
+}
+
+bool Presenter::Impl::createSlots(std::uint32_t count, std::string& error) {
+  slots.resize(count);
+  for (Slot& s : slots) {
+    VkCommandPoolCreateInfo pi{};
+    pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    pi.queueFamilyIndex = rs.info.queueFamily;
+    VkCommandBufferAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    VkFenceCreateInfo fi{};
+    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    VkSemaphoreCreateInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    if (dfn.vkCreateCommandPool(device, &pi, rs.allocator(), &s.pool) != VK_SUCCESS) {
+      s.pool = VK_NULL_HANDLE;
+    } else {
+      ai.commandPool = s.pool;
+      if (dfn.vkAllocateCommandBuffers(device, &ai, &s.cmd) == VK_SUCCESS &&
+          dfn.vkCreateFence(device, &fi, rs.allocator(), &s.fence) == VK_SUCCESS &&
+          dfn.vkCreateSemaphore(device, &si, rs.allocator(), &s.acquired) == VK_SUCCESS)
+        continue;
+    }
+    error = "wb::vulkan: creating the presenter's command buffers, fences and semaphores failed";
+    return false;
+  }
+  return true;
+}
+
+void Presenter::Impl::idle() {
+  dfn.vkQueueWaitIdle(queue);
+  // The queue is idle: every submitted fence has signalled.
+}
+
+void Presenter::Impl::destroySwapchainObjects() {
+  for (VkFramebuffer fb : framebuffers) dfn.vkDestroyFramebuffer(device, fb, rs.allocator());
+  framebuffers.clear();
+  for (VkImageView v : views) dfn.vkDestroyImageView(device, v, rs.allocator());
+  views.clear();
+  for (VkSemaphore s : presentSemaphores) dfn.vkDestroySemaphore(device, s, rs.allocator());
+  presentSemaphores.clear();
+  images.clear();
+}
+
+VkExtent2D Presenter::Impl::chooseExtent(const VkSurfaceCapabilitiesKHR& caps) const {
+  if (caps.currentExtent.width != kUndefinedExtent) return caps.currentExtent;
+  const VkExtent2D want = unpack(requested.load(std::memory_order_relaxed));
+  return {std::clamp(want.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+          std::clamp(want.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
+}
+
+bool Presenter::Impl::chooseFormat(std::string& error) {
+  std::uint32_t count = 0;
+  if (ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, info.surface, &count, nullptr) != VK_SUCCESS) {
+    error = "wb::vulkan: vkGetPhysicalDeviceSurfaceFormatsKHR failed";
+    return false;
+  }
+  surfaceFormats.resize(count);
+  if (count && ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, info.surface, &count,
+                                                        surfaceFormats.data()) < VK_SUCCESS) {
+    error = "wb::vulkan: vkGetPhysicalDeviceSurfaceFormatsKHR failed";
+    return false;
+  }
+  surfaceFormats.resize(count);
+  if (info.hdr) {
+    for (const VkSurfaceFormatKHR& sf : surfaceFormats) {
+      if (sf.format == VK_FORMAT_R16G16B16A16_SFLOAT && sf.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) {
+        format = sf.format;
+        colorSpace = sf.colorSpace;
+        hdr = true;
+        return true;
+      }
+    }
+  }
+  for (const VkSurfaceFormatKHR& sf : surfaceFormats) {
+    if ((sf.format == VK_FORMAT_B8G8R8A8_UNORM || sf.format == VK_FORMAT_R8G8B8A8_UNORM) &&
+        sf.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+      format = sf.format;
+      colorSpace = sf.colorSpace;
+      hdr = false;
+      return true;
+    }
+  }
+  error = "wb::vulkan: the surface offers neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM in SRGB_NONLINEAR";
+  return false;
+}
+
+VkPresentModeKHR Presenter::Impl::choosePresentMode() {
+  if (info.vsync) return VK_PRESENT_MODE_FIFO_KHR;  // always supported
+  std::uint32_t count = 0;
+  if (ifn.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, info.surface, &count, nullptr) != VK_SUCCESS)
+    return VK_PRESENT_MODE_FIFO_KHR;
+  presentModes.resize(count);
+  if (count && ifn.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, info.surface, &count,
+                                                             presentModes.data()) < VK_SUCCESS)
+    return VK_PRESENT_MODE_FIFO_KHR;
+  presentModes.resize(count);
+  for (VkPresentModeKHR want : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
+    if (std::ranges::find(presentModes, want) != presentModes.end()) return want;
+  return VK_PRESENT_MODE_FIFO_KHR;
+}
+
+const Presenter::Impl::FormatTarget* Presenter::Impl::targetFor(VkFormat f, std::string& error) {
+  for (const FormatTarget& t : targets)
+    if (t.format == f) return &t;
+  if (targets.size() == targets.capacity()) {
+    // `current` points into the vector; a format change is rare, so this never happens in practice.
+    error = "wb::vulkan: the presenter has declared a target for too many swapchain formats";
+    return nullptr;
+  }
+  FormatTarget t;
+  t.format = f;
+  TargetDesc desc;
+  desc.format = f;
+  desc.sdrWhiteScale = hdr ? info.sdrWhiteScale : 1.0f;
+  if (!dynamicRendering) {
+    // Cleared, stored and left for presentation; the external dependency orders the clear after
+    // the acquire semaphore's wait (at COLOR_ATTACHMENT_OUTPUT).
+    VkAttachmentDescription attachment{};
+    attachment.format = f;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &ref;
+    VkSubpassDependency dependency{};
+    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.srcAccessMask = 0;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo ri{};
+    ri.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    ri.attachmentCount = 1;
+    ri.pAttachments = &attachment;
+    ri.subpassCount = 1;
+    ri.pSubpasses = &subpass;
+    ri.dependencyCount = 1;
+    ri.pDependencies = &dependency;
+    if (dfn.vkCreateRenderPass(device, &ri, rs.allocator(), &t.renderPass) != VK_SUCCESS) {
+      error = "wb::vulkan: creating the presenter's render pass failed";
+      return nullptr;
+    }
+    desc.renderPass = t.renderPass;
+  }
+  const std::optional<TargetId> id = renderer.addTarget(desc, &error);
+  if (!id) {
+    if (t.renderPass) dfn.vkDestroyRenderPass(device, t.renderPass, rs.allocator());
+    return nullptr;
+  }
+  t.target = *id;
+  targets.push_back(t);
+  return &targets.back();
+}
+
+Presenter::Impl::Refresh Presenter::Impl::refresh(std::string& error) {
+  if (!outOfDate && !checkExtent) return Refresh::Ready;
+  VkSurfaceCapabilitiesKHR caps{};
+  const VkResult r = ifn.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, info.surface, &caps);
+  if (r == VK_ERROR_DEVICE_LOST) return Refresh::DeviceLost;
+  if (r != VK_SUCCESS) {
+    error = "wb::vulkan: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed (VkResult " + std::to_string(r) + ")";
+    return Refresh::Failed;
+  }
+  const VkExtent2D next = chooseExtent(caps);
+  if (zeroExtent(next)) return Refresh::ZeroExtent;
+  if (!outOfDate && swapchain && sameExtent(next, extent)) {
+    checkExtent = false;  // SUBOPTIMAL at the same extent (a rotated surface): keep the swapchain
+    return Refresh::Ready;
+  }
+  return createSwapchain(caps, next, error);
+}
+
+Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D newExtent,
+                                                          std::string& error) {
+  // The old swapchain's images, views and semaphores may still be in use by earlier frames and
+  // presents.
+  idle();
+  if (!chooseFormat(error)) return Refresh::Failed;
+  const FormatTarget* target = targetFor(format, error);
+  if (!target) return Refresh::Failed;
+
+  std::uint32_t imageCount = caps.minImageCount + 1;
+  if (caps.maxImageCount != 0) imageCount = std::min(imageCount, caps.maxImageCount);
+  VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  for (VkCompositeAlphaFlagBitsKHR bit :
+       {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR}) {
+    if (caps.supportedCompositeAlpha & bit) {
+      alpha = bit;
+      break;
+    }
+  }
+  // IDENTITY even when the surface is rotated (Android then reports SUBOPTIMAL, handled by
+  // checkExtent); the current transform only where IDENTITY is not supported.
+  const VkSurfaceTransformFlagBitsKHR transform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                                                      ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                                      : caps.currentTransform;
+
+  VkSwapchainCreateInfoKHR ci{};
+  ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+  ci.surface = info.surface;
+  ci.minImageCount = imageCount;
+  ci.imageFormat = format;
+  ci.imageColorSpace = colorSpace;
+  ci.imageExtent = newExtent;
+  ci.imageArrayLayers = 1;
+  ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  ci.preTransform = transform;
+  ci.compositeAlpha = alpha;
+  ci.presentMode = choosePresentMode();
+  ci.clipped = VK_TRUE;
+  ci.oldSwapchain = swapchain;
+  VkSwapchainKHR created = VK_NULL_HANDLE;
+  const VkResult r = dfn.vkCreateSwapchainKHR(device, &ci, rs.allocator(), &created);
+  // The old swapchain is retired whether or not creation succeeded.
+  destroySwapchainObjects();
+  if (swapchain) dfn.vkDestroySwapchainKHR(device, swapchain, rs.allocator());
+  swapchain = VK_NULL_HANDLE;
+  current = nullptr;
+  if (r == VK_ERROR_DEVICE_LOST) return Refresh::DeviceLost;
+  if (r != VK_SUCCESS) {
+    error = "wb::vulkan: vkCreateSwapchainKHR failed (VkResult " + std::to_string(r) + ")";
+    return Refresh::Failed;
+  }
+  swapchain = created;
+  extent = newExtent;
+  ++stats.swapchainsCreated;
+
+  std::uint32_t count = 0;
+  dfn.vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
+  images.resize(count);
+  if (dfn.vkGetSwapchainImagesKHR(device, swapchain, &count, images.data()) < VK_SUCCESS) {
+    error = "wb::vulkan: vkGetSwapchainImagesKHR failed";
+    return Refresh::Failed;
+  }
+  images.resize(count);
+  for (VkImage image : images) {
+    VkImageViewCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageView view = VK_NULL_HANDLE;
+    VkSemaphoreCreateInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    bool ok = dfn.vkCreateImageView(device, &vi, rs.allocator(), &view) == VK_SUCCESS;
+    if (ok) views.push_back(view);
+    ok = ok && dfn.vkCreateSemaphore(device, &si, rs.allocator(), &semaphore) == VK_SUCCESS;
+    if (ok) presentSemaphores.push_back(semaphore);
+    if (ok && target->renderPass) {
+      VkFramebufferCreateInfo fi{};
+      fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+      fi.renderPass = target->renderPass;
+      fi.attachmentCount = 1;
+      fi.pAttachments = &view;
+      fi.width = newExtent.width;
+      fi.height = newExtent.height;
+      fi.layers = 1;
+      VkFramebuffer fb = VK_NULL_HANDLE;
+      ok = dfn.vkCreateFramebuffer(device, &fi, rs.allocator(), &fb) == VK_SUCCESS;
+      if (ok) framebuffers.push_back(fb);
+    }
+    if (!ok) {
+      error = "wb::vulkan: creating the swapchain's image views, semaphores or framebuffers failed";
+      destroySwapchainObjects();
+      dfn.vkDestroySwapchainKHR(device, swapchain, rs.allocator());
+      swapchain = VK_NULL_HANDLE;
+      return Refresh::Failed;
+    }
+  }
+  current = target;
+  outOfDate = false;
+  checkExtent = false;
+  return Refresh::Ready;
+}
+
+Presenter::Status Presenter::Impl::submitBare(Slot& slot) {
+  dfn.vkEndCommandBuffer(slot.cmd);
+  dfn.vkResetFences(device, 1, &slot.fence);
+  VkSubmitInfo si{};
+  si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &slot.cmd;
+  const VkResult r = dfn.vkQueueSubmit(queue, 1, &si, slot.fence);
+  if (r == VK_ERROR_DEVICE_LOST) {
+    lost = true;
+    return Status::DeviceLost;
+  }
+  if (r != VK_SUCCESS) return Status::Failed;
+  slot.submitted = true;
+  nextSlot = (nextSlot + 1) % static_cast<std::uint32_t>(slots.size());
+  return Status::OutOfDate;
+}
+
+void Presenter::Impl::recordPass(VkCommandBuffer cmd, std::uint32_t image, const Frame& frame,
+                                 std::uint32_t slotIndex, bool& drawn) {
+  VkClearValue clear{};
+  clear.color = info.clearColor;
+  const VkRect2D area{{0, 0}, extent};
+  if (dynamicRendering) {
+    VkImageMemoryBarrier toAttachment{};
+    toAttachment.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toAttachment.srcAccessMask = 0;
+    toAttachment.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toAttachment.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toAttachment.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    toAttachment.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toAttachment.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toAttachment.image = images[image];
+    toAttachment.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // After the acquire semaphore's wait, which is at COLOR_ATTACHMENT_OUTPUT.
+    dfn.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &toAttachment);
+    VkRenderingAttachmentInfo attachment{};
+    attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    attachment.imageView = views[image];
+    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.clearValue = clear;
+    VkRenderingInfo ri{};
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea = area;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &attachment;
+    dfn.vkCmdBeginRendering(cmd, &ri);
+  } else {
+    VkRenderPassBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    bi.renderPass = current->renderPass;
+    bi.framebuffer = framebuffers[image];
+    bi.renderArea = area;
+    bi.clearValueCount = 1;
+    bi.pClearValues = &clear;
+    dfn.vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+  }
+  drawn = renderer.draw(frame, info.window, cmd, {current->target, extent, slotIndex});
+  if (dynamicRendering) {
+    dfn.vkCmdEndRendering(cmd);
+    VkImageMemoryBarrier toPresent{};
+    toPresent.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toPresent.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toPresent.dstAccessMask = 0;
+    toPresent.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toPresent.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toPresent.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toPresent.image = images[image];
+    toPresent.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // The present waits on the submit's semaphore, which covers every earlier command.
+    dfn.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &toPresent);
+  } else {
+    dfn.vkCmdEndRenderPass(cmd);
+  }
+}
+
+Presenter::Status Presenter::Impl::present(Frame& frame) {
+  if (lost) return Status::DeviceLost;
+  if (paused.load(std::memory_order_relaxed) || frame.empty()) return Status::Skipped;
+  if (resized.exchange(false, std::memory_order_relaxed)) checkExtent = true;
+  if (zeroExtent(unpack(requested.load(std::memory_order_relaxed)))) return Status::Skipped;
+
+  std::string error;  // only filled on failures, which may allocate
+  switch (refresh(error)) {
+    case Refresh::Ready: break;
+    case Refresh::ZeroExtent: return Status::Skipped;
+    case Refresh::Failed: return Status::Failed;
+    case Refresh::DeviceLost: lost = true; return Status::DeviceLost;
+  }
+  if (!swapchain || !current) return Status::Skipped;
+
+  const std::uint32_t slotIndex = nextSlot;
+  Slot& slot = slots[slotIndex];
+  if (slot.submitted) {
+    // The renderer's slot promise: this slot's previous frame has completed.
+    ++stats.fenceWaits;
+    const VkResult r = dfn.vkWaitForFences(device, 1, &slot.fence, VK_TRUE, UINT64_MAX);
+    if (r == VK_ERROR_DEVICE_LOST) {
+      lost = true;
+      return Status::DeviceLost;
+    }
+    if (r != VK_SUCCESS) return Status::Failed;
+  }
+  if (dfn.vkResetCommandPool(device, slot.pool, 0) != VK_SUCCESS) return Status::Failed;
+  VkCommandBufferBeginInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (dfn.vkBeginCommandBuffer(slot.cmd, &bi) != VK_SUCCESS) return Status::Failed;
+  // Before the acquire: a frame from another renderer is refused without touching the swapchain.
+  if (!renderer.prepare(frame, slot.cmd, slotIndex)) {
+    dfn.vkEndCommandBuffer(slot.cmd);  // never submitted; the next use resets the pool
+    return Status::Failed;
+  }
+
+  std::uint32_t image = 0;
+  VkResult acquired = VK_ERROR_OUT_OF_DATE_KHR;
+  if (injectedOutOfDate > 0) --injectedOutOfDate;
+  else acquired = dfn.vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
+  if (acquired == VK_ERROR_DEVICE_LOST) {
+    lost = true;
+    return Status::DeviceLost;
+  }
+  if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
+    // The texture work prepare recorded is submitted anyway: the renderer counts it as applied.
+    const Status bare = submitBare(slot);
+    if (bare != Status::OutOfDate) return bare;
+    if (acquired != VK_ERROR_OUT_OF_DATE_KHR) return Status::Failed;
+    outOfDate = true;
+    switch (refresh(error)) {
+      case Refresh::DeviceLost: lost = true; return Status::DeviceLost;
+      default: return Status::OutOfDate;  // a failed or zero-extent recreation retries next frame
+    }
+  }
+
+  bool drawn = false;
+  recordPass(slot.cmd, image, frame, slotIndex, drawn);
+  dfn.vkEndCommandBuffer(slot.cmd);
+  dfn.vkResetFences(device, 1, &slot.fence);
+  const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  VkSubmitInfo si{};
+  si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  si.waitSemaphoreCount = 1;
+  si.pWaitSemaphores = &slot.acquired;
+  si.pWaitDstStageMask = &waitStage;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &slot.cmd;
+  si.signalSemaphoreCount = 1;
+  si.pSignalSemaphores = &presentSemaphores[image];
+  const VkResult submitted = dfn.vkQueueSubmit(queue, 1, &si, slot.fence);
+  if (submitted == VK_ERROR_DEVICE_LOST) {
+    lost = true;
+    return Status::DeviceLost;
+  }
+  if (submitted != VK_SUCCESS) return Status::Failed;
+  slot.submitted = true;
+  nextSlot = (nextSlot + 1) % static_cast<std::uint32_t>(slots.size());
+
+  VkPresentInfoKHR pi{};
+  pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+  pi.waitSemaphoreCount = 1;
+  pi.pWaitSemaphores = &presentSemaphores[image];
+  pi.swapchainCount = 1;
+  pi.pSwapchains = &swapchain;
+  pi.pImageIndices = &image;
+  VkResult presented = dfn.vkQueuePresentKHR(queue, &pi);
+  if (presented == VK_SUCCESS && injectedSuboptimal > 0) {
+    --injectedSuboptimal;
+    presented = VK_SUBOPTIMAL_KHR;
+  }
+  if (presented == VK_ERROR_DEVICE_LOST) {
+    lost = true;
+    return Status::DeviceLost;
+  }
+  if (presented == VK_ERROR_OUT_OF_DATE_KHR) {
+    outOfDate = true;  // recreated before the next frame
+    return Status::OutOfDate;
+  }
+  if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) return Status::Failed;
+  // Recreated before the next frame only if the extent changed (never a storm while rotated).
+  if (presented == VK_SUBOPTIMAL_KHR || acquired == VK_SUBOPTIMAL_KHR) checkExtent = true;
+  ++stats.framesPresented;
+  return drawn ? Status::Presented : Status::Failed;
+}
+
+Presenter::Presenter(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+Presenter::~Presenter() = default;
+
+std::unique_ptr<Presenter> Presenter::create(Device& device, Renderer& renderer, const PresenterCreateInfo& info,
+                                             std::string* error) {
+  const auto fail = [&](std::string message) -> std::unique_ptr<Presenter> {
+    if (error) *error = std::move(message);
+    return nullptr;
+  };
+  detail::RendererState& rs = detail::RendererAccess::state(renderer);
+  if (rs.info.device != device.device())
+    return fail("wb::vulkan: the renderer was created on another VkDevice than the presenter's Device");
+  if (rs.info.queueFamily != device.queueFamily())
+    return fail("wb::vulkan: the renderer's queue family is not the Device's");
+  if (rs.presenterAttached)
+    return fail("wb::vulkan: the renderer already has a Presenter (one Presenter per Renderer: each waits only "
+                "its own fences, so a second would break the frame-in-flight slot promise)");
+  if (info.surface == VK_NULL_HANDLE) return fail("wb::vulkan: PresenterCreateInfo::surface is null");
+  if (!rs.dfn.vkCreateSwapchainKHR || !rs.dfn.vkAcquireNextImageKHR || !rs.dfn.vkQueuePresentKHR)
+    return fail("wb::vulkan: the device has no VK_KHR_swapchain");
+  if (!rs.ifn.vkGetPhysicalDeviceSurfaceSupportKHR || !rs.ifn.vkGetPhysicalDeviceSurfaceCapabilitiesKHR ||
+      !rs.ifn.vkGetPhysicalDeviceSurfaceFormatsKHR || !rs.ifn.vkGetPhysicalDeviceSurfacePresentModesKHR)
+    return fail("wb::vulkan: the instance has no VK_KHR_surface");
+  VkBool32 presents = VK_FALSE;
+  if (rs.ifn.vkGetPhysicalDeviceSurfaceSupportKHR(device.physicalDevice(), device.queueFamily(), info.surface,
+                                                  &presents) != VK_SUCCESS ||
+      !presents)
+    return fail("wb::vulkan: the Device's queue family cannot present to the surface");
+
+  auto impl = std::make_unique<Impl>(renderer, rs);
+  impl->instance = device.instance();
+  impl->physicalDevice = device.physicalDevice();
+  impl->device = device.device();
+  impl->queue = device.queue();
+  impl->dynamicRendering = rs.info.dynamicRendering;
+  impl->info = info;
+  impl->requested.store(pack(info.extent), std::memory_order_relaxed);
+  rs.presenterAttached = true;
+  impl->attached = true;
+  impl->targets.reserve(8);
+  impl->images.reserve(8);
+  impl->views.reserve(8);
+  impl->presentSemaphores.reserve(8);
+  impl->framebuffers.reserve(8);
+  impl->surfaceFormats.reserve(16);
+  impl->presentModes.reserve(8);
+
+  std::string why;
+  if (!impl->createSlots(static_cast<std::uint32_t>(rs.slots.size()), why)) return fail(why);
+  // A zero extent (a minimised window) leaves the swapchain to the first non-zero resize.
+  if (!zeroExtent(info.extent)) {
+    switch (impl->refresh(why)) {
+      case Impl::Refresh::Ready:
+      case Impl::Refresh::ZeroExtent: break;
+      case Impl::Refresh::Failed: return fail(why);
+      case Impl::Refresh::DeviceLost: return fail("wb::vulkan: the device was lost creating the swapchain");
+    }
+  }
+  return std::unique_ptr<Presenter>(new Presenter(std::move(impl)));
+}
+
+Presenter::Status Presenter::present(Frame& frame) { return impl_->present(frame); }
+
+void Presenter::resize(VkExtent2D extent) {
+  impl_->requested.store(pack(extent), std::memory_order_relaxed);
+  impl_->resized.store(true, std::memory_order_relaxed);
+}
+
+void Presenter::setPaused(bool paused) { impl_->paused.store(paused, std::memory_order_relaxed); }
+bool Presenter::paused() const { return impl_->paused.load(std::memory_order_relaxed); }
+
+void Presenter::waitIdle() {
+  for (Impl::Slot& s : impl_->slots)
+    if (s.submitted) impl_->dfn.vkWaitForFences(impl_->device, 1, &s.fence, VK_TRUE, UINT64_MAX);
+}
+
+VkFormat Presenter::format() const { return impl_->format; }
+VkColorSpaceKHR Presenter::colorSpace() const { return impl_->colorSpace; }
+VkExtent2D Presenter::extent() const { return impl_->extent; }
+bool Presenter::hdrActive() const { return impl_->hdr; }
+TargetId Presenter::target() const { return impl_->current ? impl_->current->target : TargetId{}; }
+const Presenter::Stats& Presenter::stats() const { return impl_->stats; }
+
+void Presenter::injectOutOfDate(std::uint32_t n) { impl_->injectedOutOfDate += n; }
+void Presenter::injectSuboptimal(std::uint32_t n) { impl_->injectedSuboptimal += n; }
+
+}  // namespace wb::vulkan

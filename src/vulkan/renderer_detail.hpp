@@ -2,7 +2,9 @@
 
 // wb::vulkan::Renderer's internals, shared by renderer.cpp (the API, prepare and draw),
 // pipelines.cpp (targets and pipelines), textures.cpp (images, buffers, descriptor sets and
-// external bindings), image_target.cpp (render to image) and formats.cpp. Render-thread state unless noted (decisions "Snapshots and threads").
+// external bindings), image_target.cpp (render to image), formats.cpp and presenter.cpp (the
+// function tables and the one-Presenter flag). Render-thread state unless noted (decisions
+// "Snapshots and threads").
 
 #include <cstddef>
 #include <cstdint>
@@ -149,6 +151,8 @@ struct RendererState {
 
   std::vector<Slot> slots;
   Renderer::Stats stats{};
+  // A Presenter presents this renderer's frames (one per renderer: each waits only its own fences).
+  bool presenterAttached = false;
 
   RendererState() = default;
   RendererState(const RendererState&) = delete;
@@ -214,9 +218,10 @@ struct RendererState {
                bool uniform, Reservation& out);
 };
 
-// The test suite's view of a renderer's internals (Renderer befriends it).
+// A renderer's internals for the test suite and the Presenter (Renderer befriends it).
 struct RendererAccess {
   static const RendererState& state(const Renderer& renderer);
+  static RendererState& state(Renderer& renderer);
 };
 
 // One window's geometry and uniforms written into a slot's rings, ready for recordDraws.

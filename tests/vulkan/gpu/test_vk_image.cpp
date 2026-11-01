@@ -75,7 +75,7 @@ VkImageMemoryBarrier barrier(VkImage image, VkImageLayout from, VkImageLayout to
 // in `to`.
 void recordClear(vt::VkFixture& f, VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkClearColorValue color,
                  VkImageLayout to) {
-    const wb::vulkan::detail::DeviceFns& d = f.fns.device;
+    const vt::DeviceFns& d = f.fns.device;
     const VkImageMemoryBarrier toDst = barrier(image, from, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                                VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     d.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
