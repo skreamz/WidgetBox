@@ -784,7 +784,8 @@ int SmokeApp::run() {
 // LeakSanitizer builds: third-party leaks the app cannot fix (as tests/vulkan/gpu/vk_main.cpp).
 // libdbus keeps allocations made during SDL video init, and Vulkan driver threads allocate
 // per-thread state under pthread_once in modules that are unloaded (so nameless) before
-// LeakSanitizer runs. WidgetBox never calls pthread_once.
+// LeakSanitizer runs. WidgetBox does not use pthread_once or std::call_once; a future
+// std::call_once in WidgetBox (built on pthread_once) would be exempt from this check too.
 extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
     return "leak:libdbus-1.so\nleak:pthread_once\n";
 }

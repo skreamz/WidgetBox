@@ -38,8 +38,8 @@ bool RendererState::createPipelineObjects(std::string& error) {
     }
   }
 
-  // The layout SDL_GPU's Vulkan backend gives the shared shader: set 0 empty, set 1 the vertex
-  // uniforms, set 2 the texture, set 3 the fragment uniforms.
+  // The layout the SDL3 GPU API's Vulkan backend gives the shared shader: set 0 empty, set 1 the
+  // vertex uniforms, set 2 the texture, set 3 the fragment uniforms.
   struct LayoutSpec {
     VkDescriptorSetLayout* out;
     VkDescriptorType type;

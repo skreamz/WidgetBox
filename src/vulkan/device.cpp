@@ -162,6 +162,7 @@ struct Device::Impl {
   std::uint32_t apiVersion = 0;
   bool dynamicRendering = false;
   bool validation = false;
+  bool surfaceExtension = false;  // VK_KHR_surface is enabled on the instance (VK_KHR_swapchain needs it)
   std::string name;
   std::function<VkSurfaceKHR(VkInstance)> surfaceFactory;
   // Renderers and Presenters holding objects on `device` (detail::ChildToken).
@@ -257,6 +258,7 @@ bool Device::Impl::createInstance(const DeviceCreateInfo& info, std::string& err
   const bool surfaceRequested = std::any_of(extensions.begin(), extensions.end(), [](const char* e) {
     return std::string_view(e) == VK_KHR_SURFACE_EXTENSION_NAME;
   });
+  surfaceExtension = surfaceRequested;
   if (surfaceRequested && hasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
     addUnique(extensions, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
 
@@ -362,7 +364,9 @@ bool Device::Impl::createDevice(std::string& error) {
   available.resize(count);
 
   std::vector<const char*> extensions;
-  if (hasExtension(available, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  // VK_KHR_swapchain requires VK_KHR_surface on the instance: an offscreen host has neither.
+  if (surfaceExtension && hasExtension(available, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+    extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
   // A portability (MoltenVK) device must have it enabled.
   if (hasExtension(available, kPortabilitySubset)) extensions.push_back(kPortabilitySubset);
 

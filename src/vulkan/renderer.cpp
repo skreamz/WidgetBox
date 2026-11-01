@@ -358,8 +358,8 @@ void Renderer::Impl::recordDraws(VkCommandBuffer cmd, const detail::Target& targ
   const detail::Reservation& v = staged.vertices;
   const detail::Reservation& u = staged.uniforms;
   f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target.pipeline);
-  // Flipped (core since 1.1): ui.vert writes D3D-style NDC, +y up, as SDL_GPU's Vulkan backend
-  // expects.
+  // Flipped (core since 1.1): ui.vert writes D3D-style NDC, +y up, as the SDL3 GPU API's Vulkan
+  // backend expects.
   const VkViewport vp{0.0f, static_cast<float>(staged.height), static_cast<float>(staged.width),
                       -static_cast<float>(staged.height), 0.0f, 1.0f};
   f.vkCmdSetViewport(cmd, 0, 1, &vp);

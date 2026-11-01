@@ -298,7 +298,7 @@ class Renderer final : public RendererBackend {
 enum class MessageSeverity : std::uint8_t { Info, Warning, Error };
 
 struct DeviceCreateInfo {
-    // The loader's entry point (from SDL_Vulkan_GetVkGetInstanceProcAddr, the NDK's libvulkan,
+    // The loader's entry point (from SDL3's Vulkan loader functions, the NDK's libvulkan,
     // MoltenVK, ...). Required.
     PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
     // Instance extensions the host needs (VK_KHR_surface and its platform's, for a surface). Each
@@ -327,9 +327,10 @@ struct DeviceCreateInfo {
 // Instance API version: the loader's, capped at 1.3; at least 1.1. Physical device: the first of
 // discrete, integrated, virtual and CPU (in that order) at Vulkan 1.1 or later whose name matches
 // preferredDeviceName when given, with a graphics queue family that presents to surface() when
-// createSurface is set. Enables VK_KHR_swapchain when available, VK_KHR_dynamic_rendering below
-// 1.3 when available, the dynamic rendering feature when supported, and the portability
-// extensions (MoltenVK) when present.
+// createSurface is set. Enables VK_KHR_swapchain when available and instanceExtensions include
+// VK_KHR_surface (a Presenter needs both), VK_KHR_dynamic_rendering below 1.3 when available, the
+// dynamic rendering feature when supported, and the portability extensions (MoltenVK) when
+// present.
 class Device {
    public:
     // Null on failure, with the reason in *error when given.

@@ -1,0 +1,241 @@
+# The Vulkan renderer (`wb::vulkan`)
+
+`wb::vulkan` is a second renderer beside the SDL3 one. It draws the same draw data with the same shaders, and its output matches the SDL3 renderer's within 1 per channel. It is built for engines that already have a Vulkan device:
+
+- **Embedded mode.** It records into the engine's command buffers and render passes. The engine keeps its swapchain, its queue and its frame structure.
+- **Render to image.** It can draw any window into an image the engine owns, for an in-world screen, say.
+- **External images.** Widgets can show the engine's own images.
+- **Standalone mode.** A `Presenter` owns a swapchain, for apps without an engine.
+
+The working example is `examples/vulkan_embedded/main.cpp`, built as `widgetbox_vulkan_embedded`. The reference is the header, `include/widgetbox/vulkan.hpp`. Every rule below is stated there too.
+
+## 1. What the module needs
+
+- **CMake.** The module is the target `widgetbox::vulkan` (static, like every WidgetBox library), behind `WIDGETBOX_BACKEND_VULKAN` (default ON). With `find_package`, the component is `vulkan`: `find_package(WidgetBox CONFIG REQUIRED COMPONENTS vulkan)`.
+- **The Vulkan headers only.** `widgetbox/vulkan.hpp` includes `<vulkan/vulkan_core.h>`. The headers are found in this order, and the first match wins:
+  1. `WIDGETBOX_VULKAN_HEADERS_TARGET`.
+  2. An existing `Vulkan::Headers` target.
+  3. `find_package(VulkanHeaders CONFIG)`.
+  4. `find_package(Vulkan)`'s `Vulkan::Headers`.
+  5. The pinned Vulkan-Headers `vulkan-sdk-1.4.363.0` tarball, checked by SHA256. It is never fetched with `WIDGETBOX_USE_SYSTEM_DEPS`. For offline builds, `FETCHCONTENT_SOURCE_DIR_WIDGETBOX_VULKAN_HEADERS` points the fetch at a local copy.
+
+  An installed WidgetBox does not ship the headers: the package config finds the consumer's own, and fails the `vulkan` component without them.
+- **No loader link.** WidgetBox never links or loads `libvulkan`, `vulkan-1` or MoltenVK. You pass `PFN_vkGetInstanceProcAddr`, and every function is resolved through it and `vkGetDeviceProcAddr`. The loader can come from SDL (`SDL_Vulkan_LoadLibrary`, `SDL_Vulkan_GetVkGetInstanceProcAddr`, as the example does), from the engine's own loader, from the NDK's `libvulkan` or from MoltenVK. The header does not define `VK_NO_PROTOTYPES`, so that choice stays yours.
+- **Vulkan 1.1 or later** on the device, with a graphics queue family.
+
+`wb::vulkan::Device` makes an instance, a physical device, a logical device and one graphics queue. It is meant for tests, examples and standalone apps; engines pass their own device. It does the following:
+
+- It picks the first discrete, integrated, virtual or CPU device (in that order) whose name matches `preferredDeviceName` when one is given, and which presents to the surface when `createSurface` is set.
+- It enables `VK_KHR_swapchain` when the device has it and `instanceExtensions` include `VK_KHR_surface`. An offscreen host passes no surface extensions and gets no swapchain.
+- It enables dynamic rendering when the device supports it (core 1.3, or `VK_KHR_dynamic_rendering`), and the portability extensions when they are present.
+- With `validation`, it enables `VK_LAYER_KHRONOS_validation` and `VK_EXT_debug_utils` where they are installed. Every WARNING and ERROR goes to `onMessage` and to `messageCount`.
+- `rendererInfo(framesInFlight)` returns a `RendererCreateInfo` for the device.
+
+## 2. Declaring targets
+
+A target is what WidgetBox draws into. It gets one pipeline, built when you declare the target and never later. Declare targets in `RendererCreateInfo::targets` (they get `TargetId{0}`, `{1}` and so on, in order) or with `addTarget`, which returns the next id.
+
+```cpp
+wb::vulkan::RendererCreateInfo info = myDeviceInfo;   // instance, physical device, device, queue family, apiVersion
+info.framesInFlight = 2;                              // 1..8
+info.pipelineCache = myPipelineCache;                 // optional
+info.targets.push_back({.format = swapchainFormat, .renderPass = myRenderPass, .subpass = 0});  // TargetId{0}
+info.targets.push_back({.format = VK_FORMAT_R8G8B8A8_UNORM});                                   // TargetId{1}: render to image
+auto renderer = wb::vulkan::Renderer::create(info, &error);   // null, with the reason, on failure
+```
+
+`TargetDesc` has these fields:
+
+- **`format`.** One of the supported formats, and it must support blending (`VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT` with optimal tiling). Otherwise `create` or `addTarget` fails with `target format <n> does not support blending`.
+  - UNORM: `R8G8B8A8`, `B8G8R8A8`, `A8B8G8R8_PACK32`, `A2B10G10R10_PACK32`, `A2R10G10B10_PACK32`.
+  - sRGB: `R8G8B8A8_SRGB`, `B8G8R8A8_SRGB`, `A8B8G8R8_SRGB_PACK32`.
+  - Float: `R16G16B16A16_SFLOAT`, `R32G32B32A32_SFLOAT`, `B10G11R11_UFLOAT_PACK32`.
+
+  Any other format fails with `unsupported target format <n>`.
+- **`samples`.** WidgetBox draws into a multisampled target with `draw`, and you resolve it. `renderToImage` needs 1 sample.
+- **`renderPass` and `subpass`.** WidgetBox draws inside your render pass, in that subpass. A null `renderPass` means dynamic rendering, when you enabled it (`RendererCreateInfo::dynamicRendering`). A null-`renderPass` target always works with `renderToImage`.
+- **`colorAttachmentCount`.** WidgetBox writes colour attachment 0 of the subpass. Every other attachment gets a write mask of 0.
+- **`depthFormat` and `stencilFormat`.** Under dynamic rendering, these describe what you bind. WidgetBox never reads or writes them, and there is no depth test.
+- **`sdrWhiteScale`.** The brightness of SDR white on float targets (section 6).
+
+## 3. The frame
+
+A frame has two calls on the render thread, around your render pass:
+
+```cpp
+// UI thread
+ctx.update(dt);
+ctx.render();                                  // copies every window's draw list into the open frame
+wb::vulkan::Frame frame = renderer->takeFrame();
+
+// Render thread, recording your command buffer `cmd` for frame-in-flight slot `slot`
+renderer->prepare(frame, cmd, slot);           // outside any render pass: texture creations, uploads, destructions
+// ... your own work ...
+vkCmdBeginRenderPass(cmd, ...);                // or vkCmdBeginRendering
+renderer->draw(frame, mainWindow.id(), cmd, {TargetId{0}, extent, slot});
+vkCmdEndRenderPass(cmd);
+// you submit and present; WidgetBox never submits in embedded mode
+```
+
+- **`prepare`** runs outside any render pass. In order, it records every texture operation the frame includes that is not applied yet: image creation, uploads through the slot's staging ring, and destruction. Calling it again for a frame it already prepared records nothing and returns true. A frame older than the last prepared one returns false.
+- **`draw`** runs inside your pass. It writes the window's vertices, indices and uniforms into the slot's mapped rings, which is a CPU copy and legal inside a pass, then binds and draws. It returns false and records nothing in these cases: the renderer is lost; the frame is empty, foreign or from before a `recreate`; the window is not in the frame; the target is unknown or retired; the extent is zero; the slot is out of range; or nothing was ever prepared.
+- **Skipping `prepare` on a frame is supported.** `draw` still draws the frame's geometry, with the textures as of the last `prepare`. The texture operations wait for the next `prepare`, so a new glyph shows one prepared frame later. **Never calling `prepare` is not supported:** nothing can be uploaded inside your render pass.
+- **The operation queue is bounded.** A full update of a texture supersedes the earlier pending updates of that texture, as the SDL3 renderer's upload queue does. So skipping `prepare` for many frames does not grow memory without bound. `Stats::queuedOpBytes` reports the pixel bytes waiting.
+- **No `prepareFrame` is needed.** Texture work is queued in the renderer and applied by `prepare`, so `Context::prepareFrame` (which the SDL3 borrowing renderer needs) has no use here.
+
+## 4. Slots and your promise
+
+`framesInFlight` slots each own a staging ring, a vertex ring, an index ring, a uniform ring and a list of deferred releases. You pick the slot for each frame. In return you promise two things:
+
+- **Before you record with slot `s` for a new frame number, the GPU work you recorded with `s` before has completed.** Wait on that slot's fence, as the example does.
+- **You submit command buffers to one queue, in recording order.**
+
+Releases are deferred on the same terms. A destroyed texture, a replaced external binding and a forgotten framebuffer are freed when the slot whose `prepare` applied them is next reset. A ring that runs out is replaced by one twice the size at the slot's next use. The call that overflowed uses a one-off buffer, released with the slot. Both count in `Stats::buffersGrown`.
+
+## 5. Render-thread hosts
+
+`render()` and `takeFrame()` turn each frame into an immutable snapshot: copies of the draw lists, plus the point in the texture-operation queue that the frame includes. The UI thread can then build the next frame while the render thread records this one.
+
+- `Frame::number()` is the frame's identity. It strictly increases with every non-empty `takeFrame`.
+- `Frame::opSequence()` is the last texture operation the frame includes. It repeats across frames that have no texture operations.
+- A `Frame` is a handle to pooled storage. The pool keeps `framesInFlight + 2` frames; more outstanding frames allocate and count in `Stats::framesAllocated`.
+- A `Frame` may outlive the renderer. It is then inert.
+
+The queue and the pool share one mutex, held only to move or swap vectors. Pixel copies and premultiplication happen outside it, on the UI thread's storage.
+
+| Thread | Calls |
+|---|---|
+| UI thread | `createTexture`, `updateTexture`, `destroyTexture`, `render`, `takeFrame`, `registerExternal`, `setExternal` |
+| Render thread (one at a time) | `prepare`, `draw`, `renderToImage`, `hasTexture`, `hasExternal`, `forgetImageView`, `stats` |
+| Either, while no `prepare` or `draw` runs | `addTarget`, `releaseDevice`, `recreate` (these two also while the Context makes no calls, as after `ctx.deviceLost()`) |
+| Any thread | `setDeviceLost`, `deviceLost` |
+
+`hasTexture` and `hasExternal` see the GPU side, so a texture operation shows in them after the next `prepare`. The UI and the Context stay single-threaded: only `Context::post` may be called from other threads.
+
+## 6. Colour encodings
+
+WidgetBox colours are straight alpha and sRGB-encoded, as in CSS. RGBA8 textures are premultiplied on upload, and blending is `ONE, ONE_MINUS_SRC_ALPHA`. The target's format decides what the shader writes:
+
+- **UNORM targets** get the encoded values as they are, so they match the SDL3 renderer exactly.
+- **`_SRGB` targets** get linear values, and the hardware encodes them. Fixed-function blending then happens in linear light, so translucent pixels differ from the sRGB-encoded result (50 % white over black reads 188, not 128). Opaque pixels match. The SDL3 renderer documents the same for `_SRGB` targets.
+- **Float targets** are scRGB-style linear light with BT.709 primaries, before tonemapping, and they also blend in linear light. SDR white is written as `sdrWhiteScale`: 1 by default, and `paperWhiteNits / 80` for an scRGB swapchain. A value that is not finite, or not above 0, means 1.
+- **HDR10 (PQ)** targets are not drawn into directly. Draw into a float target, then convert it in your own tonemap or encode pass.
+
+## 7. Render to image (in-world screens)
+
+`renderToImage(frame, window, cmd, target)` draws a window into your image, outside any render pass, after `prepare` of the same frame.
+
+- **The target.** `ImageTarget::target` must be declared with a null `renderPass` and 1 sample. The image needs `COLOR_ATTACHMENT` usage, and the view must be in the target's format. With dynamic rendering, the target also needs exactly one colour attachment and no depth or stencil format.
+- **Layouts.** It transitions the image from `oldLayout` to `COLOR_ATTACHMENT_OPTIMAL`, after all earlier commands. Then it clears the image to `clearColor` (with `clear`) or loads it, draws the window, and transitions it to `newLayout`, before all later commands. The default `newLayout`, `SHADER_READ_ONLY_OPTIMAL`, is ready to sample, for example as an external image in another window (section 8).
+- **Without dynamic rendering,** the renderer uses its own single-attachment render pass per such target (`Stats::renderPassesCreated`). It caches a framebuffer per (view, extent) (`Stats::framebuffersCreated`). Before you destroy a view it rendered into, call `forgetImageView(view)`: the cached framebuffer is released once the slot that last used it retires.
+- **Ownership.** The image belongs to you. The renderer never creates or destroys it, and queue-family ownership is yours too.
+
+A window that only goes to an image is an ordinary Context window with no OS window, such as `ctx.createWindow({.title = "terminal", .size = {360, 200}})`. It gets no input from the platform: forward input to it yourself if the in-world screen is interactive.
+
+## 8. External images
+
+`registerExternal(ctx, view, layout, width, height)` calls `ctx.createExternalTexture({width, height, RGBA8})` and binds your `VkImageView` under the new id. Widgets then draw it with `Painter::image` or `wb::Image`.
+
+- **Format and contents.** The image is sampled like WidgetBox's own RGBA8 textures after upload. So the view must have a non-sRGB format, and the contents must be premultiplied and sRGB-encoded.
+- **Layout.** The image must be in `layout` whenever a submitted frame samples it. Your barriers make sure of that; `renderToImage`'s `newLayout` can be one of them.
+- **Lifetime.** The renderer never destroys an external view. Keep it alive until the frames that sampled it have completed. Before you destroy it, call `ctx.destroyTexture(id)` or `setExternal(id, VK_NULL_HANDLE, ...)`.
+- **Rebinding.** `setExternal(id, view, layout)` binds another view under the same id. It applies from the next `prepare` whose frame includes it, and the old descriptor set is freed when the slot whose `prepare` applied the change retires. `createTexture` and `destroyTexture` on the id unbind it. `TextureId::Invalid` and `TextureId{1}` (the built-in white) are ignored.
+- **Descriptor sets.** Bindings take sets from pools of 256 sets each. A new pool is made when one is full (`Stats::descriptorPoolsCreated`).
+- **After device loss,** `recreate` forgets every binding, and the id is skipped until you bind it again with `setExternal`. The Context keeps the id: `ctx.resume()` never re-creates external textures.
+
+## 9. Standalone presentation (`Presenter`)
+
+For apps without an engine, `Presenter::create(device, renderer, info)` presents one window to a surface. It owns the following:
+
+- the swapchain and its image views;
+- per slot (the renderer's `framesInFlight`), a command pool, a command buffer, a fence and an acquire semaphore;
+- a present semaphore per swapchain image;
+- its own renderer target, declared again when the swapchain's format changes.
+
+`present(frame)` returns one of these statuses:
+
+| Status | Meaning |
+|---|---|
+| `Presented` | Drawn and queued for presentation. |
+| `Skipped` | Nothing recorded: paused, no surface or swapchain, a zero extent or an empty frame. |
+| `OutOfDate` | The swapchain was out of date and has been recreated (the frame's texture work was still submitted). Present the next frame. |
+| `DeviceLost` | Recover as in section 10. |
+| `SurfaceLost` | The surface reported `VK_ERROR_SURFACE_LOST_KHR` (acquire, present or swapchain creation, the surface-format query included). The swapchain is gone and the surface forgotten, as after `surfaceLost()`, and `present` skips until `setSurface`. Nothing else is lost. |
+| `Failed` | A frame from another renderer, a window not in the frame, or a Vulkan failure. A failed submit hands the slot's texture work back to the renderer, which records it again with a later frame. |
+
+- **Formats.** SDR picks `B8G8R8A8_UNORM` or `R8G8B8A8_UNORM` in `SRGB_NONLINEAR`. With `hdr`, it picks `R16G16B16A16_SFLOAT` in `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT` when the surface offers it (`hdrActive()`), and SDR otherwise.
+- **Present modes.** `vsync` uses FIFO. Without it, the Presenter takes MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
+- **Transform.** Swapchains use the IDENTITY pre-transform, so a rotated Android surface reports `SUBOPTIMAL`. That recreates the swapchain only when the extent changed, never on every frame.
+- **One Presenter per Renderer.** A second `Presenter::create` on the same renderer fails, because each Presenter waits only for its own fences and the slot promise would break. Several windows, each with its own Presenter, sharing one renderer, are a recorded follow-up.
+
+## 10. Device loss
+
+Vulkan reports a loss from submits, waits and presents. In embedded mode those are your calls; in standalone mode the `Presenter` makes them.
+
+**Embedded:**
+
+1. `renderer->setDeviceLost()`. From then on, `prepare`, `draw` and `renderToImage` return false and record nothing. Any thread may call it.
+2. `ctx.deviceLost()`.
+3. Optionally, `renderer->releaseDevice()`. It destroys everything the renderer made on the old device without waiting, and it is idempotent. Call it if you want to destroy the old device before you make the new one.
+4. Make the new device.
+5. `renderer->recreate(newInfo)`. The renderer object stays the same, so the Context keeps its pointer.
+6. `ctx.resume()`, which re-creates every registry texture.
+7. `setExternal` again for each external image.
+
+`newInfo.targets` lists **every live target you declared**, in id order: those from `create` and those from `addTarget`, each with its render pass on the new device. Leave out the targets a Presenter declared: `Presenter::recreate` declares them again. Each target must match the one it stands for in format, sample count, subpass, attachment count, depth and stencil formats, white scale and whether the render pass is null. If one is missing or does not match, `recreate` returns false with the reason and changes nothing.
+
+`recreate` destroys what is left on the old device (unless `releaseDevice` already did). It forgets every texture, external binding, cached framebuffer, queued operation and frame taken before it, then rebuilds every target under its id. **Keep the old `VkDevice` alive until `recreate` (or `releaseDevice`) returns.** `~Renderer` never waits for the GPU (you have waited first), and it is validation-clean on a lost device.
+
+**Standalone,** when `present` returns `DeviceLost`, recover in this order, so that no child outlives its `VkDevice`:
+
+```cpp
+ctx.deviceLost();
+presenter->releaseDevice();
+renderer->releaseDevice();
+device->recreateDevice();                       // false, with the reason, while a child still holds objects
+renderer->recreate(device->rendererInfo(2));    // plus your own live targets, if you declared any
+presenter->recreate(*device, *renderer);
+ctx.resume();
+// then setExternal again for each external image
+```
+
+`Device::recreateDevice` keeps the instance and the surfaces. `Device::injectDeviceLost`, `Renderer::injectRecreateFailure` and `Presenter::injectOutOfDate`/`injectSuboptimal` are test hooks. The tests prove recovery with injected loss, which waits for the device to be idle first. A real loss cannot be produced on demand, so the validation layer's behaviour after one is unverified.
+
+## 11. The Android lifecycle
+
+Android destroys the window's surface when the app goes to the background. With a `Presenter`, follow the SDL3 rule: an event watch (`SDL_AddEventWatch`), with the lifecycle applied on the thread that owns the Context and the device.
+
+- **Entering the background** (`SDL_EVENT_DID_ENTER_BACKGROUND`):
+  1. `presenter.setPaused(true)`.
+  2. `ctx.suspend()`.
+  3. `presenter.surfaceLost()`, which waits for its fences and destroys the swapchain.
+  4. `device.destroySurface(device.surface())`.
+- **Returning** (`SDL_EVENT_WILL_ENTER_FOREGROUND`):
+  1. `presenter.setSurface(device.createSurface())`.
+  2. `presenter.setPaused(false)`.
+  3. `ctx.resume()`.
+
+Textures, pipelines and the device survive; only the swapchain is rebuilt. Rotation is a resize: call `presenter.resize(newPixelSize)` when the window's pixel size changes. A watch that fires on another thread may call `setPaused(true)` there, which is safe from any thread. It must leave everything else to the owner thread's loop.
+
+**`SurfaceLost` is expected on Android.** Android destroys the surface in its `surfaceDestroyed` callback, and under SDL3 that callback does not wait for the app. SDL queues the pause, and your watch runs later, from your own event pump. So a present that races the callback may return `SurfaceLost`. The Presenter has then already let go of the swapchain and the surface, and it skips until `setSurface`. Keep following the steps above when the background event arrives (calling `surfaceLost()` again is harmless), and call `setSurface` when you return. Treat `SurfaceLost` in the foreground, with no pause following, as an error of your own loop.
+
+The Android CI job (`cmake -DJOB=android -P tools/ci/run.cmake`) runs `tests/mobile/vulkan_smoke_app.cpp` on the test emulator. It checks the first frame with a pixel probe, background and resume with no texture re-created, and rotation with no recreation storm. That app is the reference implementation of this section. [WidgetBox on phones](mobile.md) covers the rest of the lifecycle.
+
+## 12. iOS
+
+The SDL3 renderer (Metal through SDL_GPU) stays the tested iOS path, and `wb::App` uses it. `widgetbox::vulkan` compiles for iOS: the `ios` CI job builds it. `Device` enables `VK_KHR_portability_enumeration` (with `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`) and `VK_KHR_portability_subset` when they are present, so a host that picks MoltenVK can run it. Running on MoltenVK is a manual check per release and has not been done yet.
+
+## 13. Performance
+
+- **Pipelines ahead of time.** Pipelines, shader modules, render passes and descriptor set layouts are created only in `create`, `addTarget`, `recreate` and Presenter swapchain (re)creation, never inside a frame. `Stats::pipelinesCreated` proves it in the tests. Pass your `VkPipelineCache` in `RendererCreateInfo::pipelineCache` to reuse compiled pipelines across runs.
+- **Zero allocation per steady-state frame.** `update`, `render`, `takeFrame`, `prepare`, `draw` and `present` allocate nothing once warm. The allocation tests count operator new around those calls only, on an unvalidated device ("a steady-state frame allocates nothing", "a steady-state presented frame allocates nothing").
+- **What grows, and counts in `Stats`:** a bigger frame (ring replacements and one-off buffers in `buffersGrown`), a new texture (`imagesCreated`; `imagesLive` counts live texture images, not the built-in fallback white), a new external binding pool (`descriptorPoolsCreated`), a new render-to-image view (`framebuffersCreated`), and frames held past the pool (`framesAllocated`). `uploadBytes`, `framesPrepared` and `drawCalls` count work.
+- **Staging.** Each slot's staging ring starts at `stagingBytesPerSlot` (4 MB by default). A larger upload uses a one-off buffer released with the slot.
+
+## 14. Validation and testing
+
+The GPU tests (`vkgpu:` in ctest, label `gpu`) run on the installed drivers with `VK_LAYER_KHRONOS_validation` when it is installed. Any WARNING or ERROR fails the case, and destroying the test device must log nothing. With `WB_REQUIRE_VALIDATION=1` (the `lavapipe` CI job), a missing layer fails the run. The cases that need a surface use `VK_EXT_headless_surface`, which the NVIDIA proprietary driver lacks, so they skip there. Run them with RADV or lavapipe forced, for example `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json WB_REQUIRE_VALIDATION=1 ctest --test-dir build-clang -R "vkgpu:" --output-on-failure`.
+
+The harness keeps **one wb::vulkan `Device` alive at a time**. The NVIDIA proprietary driver 615.78.08 corrupts rendered images when two `VkDevice`s are alive in one process, and the same row-block corruption has been seen with one device in the process. The parity cases, which need SDL's device beside WidgetBox's, prefer a device that is not on the NVIDIA proprietary driver, and skip with a message where only that driver exists. The evidence and a draft bug report are in the [follow-up notes](../superpowers/notes/2026-10-21-layer1a-followups.md) ("NVIDIA multi-device image corruption"). Your own tests on that driver should expect it too.
+
+`widgetbox_vulkan_embedded` has a smoke test (`example_vulkan_embedded_smoke`, label `gpu`). It runs 60 frames into offscreen images with validation, presses a button, and fails on any validation message, on a refused call, or on a pipeline created inside a frame. It exits with 77 (skipped) without a Vulkan loader or device.

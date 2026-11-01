@@ -319,6 +319,8 @@ struct PresenterAccess {
   static void injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n);
   // The next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
   static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n);
+  // The next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.
+  static void injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n);
   // Later format choices see only the surface formats `keep` accepts (all when empty).
   static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep);
 };

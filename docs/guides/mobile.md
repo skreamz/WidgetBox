@@ -75,7 +75,7 @@ platform/android/gradlew -p platform/android assembleDebug \
   -Pwb.app=widgetbox_hello_world -Pwb.abis=x86_64 -Pwb.cmakeVersion=4.4.4
 ```
 
-The APK is `platform/android/app/build/outputs/apk/debug/app-debug.apk`. `cmake -DJOB=android -DSKIP_DEVICE=ON -P tools/ci/run.cmake` does all of this for both apps, as CI does. It writes `local.properties` when it is missing and copies the APKs to `build-ci-android/<app>.apk`.
+The APK is `platform/android/app/build/outputs/apk/debug/app-debug.apk`. `cmake -DJOB=android -DSKIP_DEVICE=ON -P tools/ci/run.cmake` does all of this for the hello world, the smoke app and the Vulkan smoke app, as CI does. It writes `local.properties` when it is missing and copies the APKs to `build-ci-android/<app>.apk`.
 
 **iOS (Xcode).** CMake's Xcode generator produces the project:
 
@@ -134,6 +134,13 @@ The user sees the app close. The state you saved on `DidEnterBackground` is what
 
 See "Lifecycle on phones" in `widgetbox/sdl3.hpp`.
 
+**Vulkan hosts** (`wb::vulkan` with a `Presenter`) follow the same watch rule, and the steps are these:
+
+- Entering the background: `presenter.setPaused(true)`, `ctx.suspend()`, `presenter.surfaceLost()` (it waits for its frames and destroys the swapchain), then `device.destroySurface(device.surface())`.
+- Returning: `presenter.setSurface(device.createSurface())`, `presenter.setPaused(false)`, then `ctx.resume()`.
+
+Textures, pipelines and the device survive; only the swapchain is rebuilt, and rotation is a `presenter.resize`. Android destroys the surface in its `surfaceDestroyed` callback, which under SDL3 does not wait for your watch. So a present just before the pause arrives may return `Presenter::Status::SurfaceLost`. That is expected: the Presenter skips until `setSurface`, and you keep following the steps above. See [The Vulkan renderer](vulkan.md), section 11.
+
 ## 4. GPU device loss
 
 SDL_GPU reports no device loss. A lost Vulkan surface is re-created by SDL_GPU itself and is not a device loss. So WidgetBox detects a loss by counting failed frames.
@@ -155,6 +162,8 @@ SDL_GPU reports no device loss. A lost Vulkan surface is re-created by SDL_GPU i
 6. Re-create and bind your external textures.
 
 See "Device loss" in `widgetbox/sdl3.hpp` and [Embedding WidgetBox in an SDL3 host](embedding-sdl3.md).
+
+**Vulkan hosts** get the loss from Vulkan itself (`VK_ERROR_DEVICE_LOST`, or `Presenter::Status::DeviceLost`) and recover with `Renderer::recreate`: see [The Vulkan renderer](vulkan.md), section 10.
 
 ## 5. Safe areas and orientation
 
@@ -213,14 +222,16 @@ Two scripts run the apps on a device the script owns and stop it afterwards. CI 
 **Android:**
 
 ```sh
-cmake -DJOB=android -P tools/ci/run.cmake   # builds both APKs, then runs both scripts; ends in "[ci:android] passed"
+cmake -DJOB=android -P tools/ci/run.cmake   # builds the three APKs, then runs the script on each; ends in "[ci:android] passed"
 # or one APK at a time:
 tools/mobile/android_smoke.sh build-ci-android/widgetbox_hello_world.apk org.widgetbox.hello hello
 tools/mobile/android_smoke.sh build-ci-android/widgetbox_mobile_smoke.apk org.widgetbox.mobilesmoke smoke
+tools/mobile/android_smoke.sh build-ci-android/widgetbox_vulkan_smoke.apk org.widgetbox.vulkansmoke vulkan
 ```
 
 - `hello` checks the first frame and that the process is still alive 5 s later. `WB_SMOKE_SCREENSHOT=<path>` also saves a screenshot.
 - `smoke` drives the smoke app through tap, a swipe over its 10 000-row list (`list-scrolled` once it passes one row), a long-press dock drag, keyboard (including Back to close it and a tap to bring it back), text, HOME and resume, rotation, and both Backs. For the dock drag the app logs `dock-ready <tabX> <tabY> <dropX> <dropY>` (tab B's centre and the right side zone of its stack, in screen pixels: on Android the app's surface starts below the status bar, so the app adds the surface's position on the screen); the script injects a long-press drag between them through its `adbx` helper with `input motionevent` (the press, a 1 s hold, the moves and the release) and waits for `dock=split`. Neither `input swipe` nor `input draganddrop` can do it: a swipe moves at once, so the tab strip scrolls instead, and `input draganddrop` holds only the system long-press timeout (400 ms by default, shorter than `kLongPressSeconds`), so it never docks on the API 33 image. After `dock-ready` it also waits for `textedit-ready`: the read-only `TextEdit` beside the dock space was laid out and painted (no input goes to it; it sits in the dock row, so no tap target moves). Then `code-ready`: a one-line read-only `TextEdit` of Lua under the editing widgets was painted with a `keyword` span from `widgetbox::code`'s highlighter (the [code module guide](code.md); an app built without the module logs it at its first frame).
+- `vulkan` drives `widgetbox_vulkan_smoke` (`tests/mobile/vulkan_smoke_app.cpp`, `wb::vulkan` with a `Presenter`): the first frame with a pixel probe, HOME and resume with no texture re-created, rotation with no swapchain recreation storm, and Back.
 - `ANDROID_SDK_ROOT` defaults to `$HOME/Android/Sdk` and must contain `platform-tools`, `emulator`, `cmdline-tools/latest` and the image `system-images;android-33;google_apis;x86_64`.
 
 **Emulator isolation (a hard rule for anything you add here).** Developers usually have their own emulators and phones attached. The smoke runs must never touch them:

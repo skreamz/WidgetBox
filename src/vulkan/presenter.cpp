@@ -104,6 +104,7 @@ struct Presenter::Impl {
   std::uint32_t injectedSubmitFailures = 0;    // PresenterAccess
   std::uint32_t injectedAcquireSurfaceLost = 0;  // PresenterAccess
   std::uint32_t injectedPresentSurfaceLost = 0;  // PresenterAccess
+  std::uint32_t injectedFormatsSurfaceLost = 0;  // PresenterAccess
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;  // PresenterAccess
   Stats stats{};
 
@@ -126,8 +127,9 @@ struct Presenter::Impl {
   // Waits for the queue (and so for every frame and present that used the swapchain's objects).
   void idle();
   void destroySwapchainObjects();
-  // The surface format a new swapchain gets (not yet committed to format, colorSpace and hdr).
-  std::optional<VkSurfaceFormatKHR> chooseFormat(std::string& error);
+  // The surface format a new swapchain gets in `chosen` (not yet committed to format, colorSpace
+  // and hdr): Ready, SurfaceLost (VK_ERROR_SURFACE_LOST_KHR from the query) or Failed.
+  Refresh chooseFormat(VkSurfaceFormatKHR& chosen, std::string& error);
   VkPresentModeKHR choosePresentMode();
   const FormatTarget* targetFor(VkFormat f, bool hdrFormat, std::string& error);
   // vkQueueSubmit, or an injected VK_ERROR_OUT_OF_HOST_MEMORY.
@@ -254,24 +256,31 @@ void Presenter::Impl::destroySwapchainObjects() {
   images.clear();
 }
 
-std::optional<VkSurfaceFormatKHR> Presenter::Impl::chooseFormat(std::string& error) {
+Presenter::Impl::Refresh Presenter::Impl::chooseFormat(VkSurfaceFormatKHR& chosen, std::string& error) {
   std::uint32_t count = 0;
-  if (ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, info.surface, &count, nullptr) != VK_SUCCESS) {
-    error = "wb::vulkan: vkGetPhysicalDeviceSurfaceFormatsKHR failed";
-    return std::nullopt;
+  VkResult r = VK_ERROR_SURFACE_LOST_KHR;
+  if (injectedFormatsSurfaceLost > 0) --injectedFormatsSurfaceLost;
+  else r = ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, info.surface, &count, nullptr);
+  if (r == VK_SUCCESS) {
+    surfaceFormats.resize(count);
+    if (count)
+      r = ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, info.surface, &count, surfaceFormats.data());
   }
-  surfaceFormats.resize(count);
-  if (count && ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, info.surface, &count,
-                                                        surfaceFormats.data()) < VK_SUCCESS) {
-    error = "wb::vulkan: vkGetPhysicalDeviceSurfaceFormatsKHR failed";
-    return std::nullopt;
+  // As the capabilities query: the surface went away (Android), not a failure.
+  if (r == VK_ERROR_SURFACE_LOST_KHR) return Refresh::SurfaceLost;
+  if (r < VK_SUCCESS) {
+    error = "wb::vulkan: vkGetPhysicalDeviceSurfaceFormatsKHR failed (VkResult " + std::to_string(r) + ")";
+    return Refresh::Failed;
   }
   surfaceFormats.resize(count);
   if (formatFilter) std::erase_if(surfaceFormats, [this](const VkSurfaceFormatKHR& sf) { return !formatFilter(sf); });
-  const std::optional<VkSurfaceFormatKHR> chosen = detail::chooseSurfaceFormat(surfaceFormats, info.hdr);
-  if (!chosen)
+  const std::optional<VkSurfaceFormatKHR> found = detail::chooseSurfaceFormat(surfaceFormats, info.hdr);
+  if (!found) {
     error = "wb::vulkan: the surface offers neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM in SRGB_NONLINEAR";
-  return chosen;
+    return Refresh::Failed;
+  }
+  chosen = *found;
+  return Refresh::Ready;
 }
 
 VkPresentModeKHR Presenter::Impl::choosePresentMode() {
@@ -382,11 +391,11 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
   // The old swapchain's images, views and semaphores may still be in use by earlier frames and
   // presents.
   idle();
-  const std::optional<VkSurfaceFormatKHR> chosen = chooseFormat(error);
-  if (!chosen) return Refresh::Failed;
-  const bool chosenHdr = chosen->colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+  VkSurfaceFormatKHR chosen{};
+  if (const Refresh formats = chooseFormat(chosen, error); formats != Refresh::Ready) return formats;
+  const bool chosenHdr = chosen.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
   // Declared on the renderer for a new format (a pipeline, counted in pipelinesCreated).
-  const FormatTarget* target = targetFor(chosen->format, chosenHdr, error);
+  const FormatTarget* target = targetFor(chosen.format, chosenHdr, error);
   if (!target) return Refresh::Failed;
 
   std::uint32_t imageCount = caps.minImageCount + 1;
@@ -411,8 +420,8 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
   ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
   ci.surface = info.surface;
   ci.minImageCount = imageCount;
-  ci.imageFormat = chosen->format;
-  ci.imageColorSpace = chosen->colorSpace;
+  ci.imageFormat = chosen.format;
+  ci.imageColorSpace = chosen.colorSpace;
   ci.imageExtent = newExtent;
   ci.imageArrayLayers = 1;
   ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -437,8 +446,8 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
   }
   swapchain = created;
   extent = newExtent;
-  format = chosen->format;
-  colorSpace = chosen->colorSpace;
+  format = chosen.format;
+  colorSpace = chosen.colorSpace;
   hdr = chosenHdr;
   ++stats.swapchainsCreated;
 
@@ -914,6 +923,10 @@ void PresenterAccess::injectAcquireSurfaceLost(Presenter& presenter, std::uint32
 
 void PresenterAccess::injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n) {
   presenter.impl_->injectedPresentSurfaceLost += n;
+}
+
+void PresenterAccess::injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n) {
+  presenter.impl_->injectedFormatsSurfaceLost += n;
 }
 
 void PresenterAccess::setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep) {

@@ -837,6 +837,37 @@ TEST_CASE("a lost surface returns SurfaceLost, skips until setSurface and recove
     lf.presenter.reset();  // before `next` destroys its surface
 }
 
+TEST_CASE("a surface lost while querying its formats returns SurfaceLost, not Failed") {
+    bool inPresent = true;
+    SUBCASE("recreation inside present") { inPresent = true; }
+    SUBCASE("setSurface") { inPresent = false; }
+    LifecycleFixture lf;
+    if (!lf.run()) return;
+    lf.window = buildScene(lf.ctx, lf.image, wb::TextureId::Invalid).id();
+    lf.present(lf.surface.surface);
+    CHECK(lf.frame() == Status::Presented);
+    const std::uint64_t swapchains = lf.presenter->stats().swapchainsCreated;
+
+    // vkGetPhysicalDeviceSurfaceFormatsKHR reports VK_ERROR_SURFACE_LOST_KHR during a swapchain
+    // creation: the same path as a lost surface at the capabilities query, acquire or present.
+    PresenterAccess::injectFormatsSurfaceLost(*lf.presenter, 1);
+    if (inPresent) {
+        lf.presenter->injectOutOfDate(1);  // the acquire's recreation queries the formats
+        CHECK(lf.frame() == Status::SurfaceLost);
+    } else {
+        CHECK_FALSE(lf.presenter->setSurface(lf.surface.surface));
+    }
+    CHECK_FALSE(lf.renderer->deviceLost());
+    // The surface is forgotten: skips until setSurface, with no swapchain made on it.
+    for (int i = 0; i < 3; ++i) CHECK(lf.frame() == Status::Skipped);
+    CHECK(lf.presenter->stats().swapchainsCreated == swapchains);
+
+    CHECK(lf.presenter->setSurface(lf.surface.surface));
+    CHECK(lf.frame() == Status::Presented);
+    CHECK(lf.presenter->stats().swapchainsCreated == swapchains + 1);
+    lf.presenter->waitIdle();
+}
+
 TEST_CASE("setSurface twice replaces the swapchain") {
     LifecycleFixture lf;
     if (!lf.run()) return;

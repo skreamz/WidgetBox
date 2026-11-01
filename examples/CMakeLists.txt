@@ -1,6 +1,6 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
 # The hello world is mobile-ready: wb_add_app builds it for the desktop, Android and iOS. The
-# others (theme switcher, editor shell, data views, embedded) are desktop-only.
+# others (theme switcher, editor shell, data views, embedded, vulkan embedded) are desktop-only.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   _WB_INTERNAL_WARNINGS)
 if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -104,5 +104,25 @@ if(WIDGETBOX_BUILD_TESTS)
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
     set_tests_properties(example_embedded_smoke PROPERTIES ENVIRONMENT_MODIFICATION
       "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+  endif()
+endif()
+
+# A Vulkan host (wb::vulkan): its SDL window, swapchain, render pass and command buffers, with a
+# scene image and a render-to-image "terminal" window shown as widgets. Its smoke test draws real
+# frames into offscreen images on a real Vulkan device (skipped, 77, without one).
+if(TARGET widgetbox_vulkan)
+  add_executable(widgetbox_vulkan_embedded vulkan_embedded/main.cpp)
+  target_link_libraries(widgetbox_vulkan_embedded PRIVATE widgetbox::vulkan widgetbox::sdl3)
+  wb_set_warnings(widgetbox_vulkan_embedded)
+  if(WIDGETBOX_BUILD_TESTS)
+    add_test(NAME example_vulkan_embedded_smoke COMMAND widgetbox_vulkan_embedded)
+    set_tests_properties(example_vulkan_embedded_smoke PROPERTIES
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_VULKAN_EMBEDDED_SMOKE_ITERATIONS=60"
+      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+    # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
+    if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
+      set_tests_properties(example_vulkan_embedded_smoke PROPERTIES ENVIRONMENT_MODIFICATION
+        "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+    endif()
   endif()
 endif()

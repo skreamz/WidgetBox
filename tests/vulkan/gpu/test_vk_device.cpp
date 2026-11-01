@@ -146,3 +146,17 @@ TEST_CASE("an allocation device comes up without validation") {
     CHECK(dev->messageCount(MessageSeverity::Info) == 0);
     CHECK(dev->apiVersion() >= VK_API_VERSION_1_1);
 }
+
+TEST_CASE("a Device without VK_KHR_surface on its instance enables no swapchain and logs nothing") {
+    // An offscreen host (no window): VK_KHR_swapchain needs VK_KHR_surface on the instance
+    // (VUID-vkCreateDevice-ppEnabledExtensionNames-01387), so it is left out.
+    vt::ValidationScope scope;
+    vt::SoleDevice sole([](DeviceCreateInfo& info) { info.instanceExtensions.clear(); });
+    REQUIRE(sole.dev != nullptr);
+    Device& dev = *sole.dev;
+    PFN_vkGetDeviceProcAddr getDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+        vt::getInstanceProcAddr()(dev.instance(), "vkGetDeviceProcAddr"));
+    REQUIRE(getDeviceProcAddr != nullptr);
+    CHECK(getDeviceProcAddr(dev.device(), "vkCreateSwapchainKHR") == nullptr);
+    CHECK(dev.waitIdle());
+}

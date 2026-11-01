@@ -162,6 +162,34 @@ int redRectMismatches(const RenderFixture& f, const std::vector<std::uint8_t>& i
     return bad;
 }
 
+// The image redRectMismatches expects (64 x 64): red inside the rect at (20, 20), `outside`
+// elsewhere.
+std::vector<std::uint8_t> redRectImage(const Px& outside) {
+    std::vector<std::uint8_t> img(std::size_t{64} * 64 * 4);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            const bool inside = x >= 20 && x < 30 && y >= 20 && y < 30;
+            const Px& p = inside ? kRedPx : outside;
+            for (std::size_t c = 0; c < 4; ++c)
+                img[(static_cast<std::size_t>(y) * 64 + static_cast<std::size_t>(x)) * 4 + c] =
+                    static_cast<std::uint8_t>(p[c]);
+        }
+    return img;
+}
+
+// Checks redRectMismatches(img) == 0; on a mismatch the expected and actual images and the
+// renderer's stats are dumped under tests/tmp, named after `tag`.
+void checkRedRect(RenderFixture& f, const std::vector<std::uint8_t>& img, const Px& outside, const std::string& tag) {
+    const int bad = redRectMismatches(f, img, outside);
+    if (bad == 0) return;
+    const std::vector<std::uint8_t> expected = redRectImage(outside);
+    const vt::PixelDiff d = vt::maxDiff(expected, img, 64);
+    const std::string dump = vt::dumpFailure(tag, expected, img, kExtent, false,
+                                             "a = expected, b = actual\n" + std::to_string(bad) + " mismatches\n" +
+                                                 vt::str(d) + "\n" + vt::str(f.renderer->stats()));
+    CHECK_MESSAGE(bad == 0, tag << ": " << bad << " mismatches, " << vt::str(d) << "; " << dump);
+}
+
 // Records `dl` as window 1 into `h` with renderToImage (prepared in `slot`), after the host clears
 // `h` (UNDEFINED) to `pre`, then submits and waits and reads `h` back.
 std::vector<std::uint8_t> renderListToImage(RenderFixture& f, const wb::DrawList& dl, TargetId target,
@@ -294,20 +322,22 @@ TEST_CASE("renderToImage without dynamic rendering uses the renderer's own rende
     // Loaded over blue, and cleared to blue over green: the same pixels.
     const auto loaded = renderListToImage(f, dl, target, h, kBlue, false, kRed);
     const auto cleared = renderListToImage(f, dl, target, h, kGreen, true, kBlue);
-    CHECK(redRectMismatches(f, loaded, kBluePx) == 0);
-    const vt::PixelDiff d = vt::maxDiff(loaded, cleared, kExtent.width);
-    CHECK_MESSAGE(d.diff == 0, "clear false vs clear true: " << vt::str(d));
+    checkRedRect(f, loaded, kBluePx, "own_pass_loaded");
+    checkRedRect(f, cleared, kBluePx, "own_pass_cleared");
     CHECK(f.renderer->stats().framebuffersCreated == 1);
 
     // Ten more frames into the same view reuse its framebuffer.
-    for (std::uint32_t i = 0; i < 10; ++i) renderListToImage(f, dl, target, h, kBlue, false, kRed, i % 2);
+    for (std::uint32_t i = 0; i < 10; ++i) {
+        const auto img = renderListToImage(f, dl, target, h, kBlue, false, kRed, i % 2);
+        checkRedRect(f, img, kBluePx, "own_pass_frame_" + std::to_string(i));
+    }
     CHECK(f.renderer->stats().framebuffersCreated == 1);
     CHECK(f.renderer->stats().renderPassesCreated == 1);
 
     // A forgotten view's framebuffer is released (with its slot) and made again on the next use.
     f.renderer->forgetImageView(h.view);
     const auto again = renderListToImage(f, dl, target, h, kBlue, false, kRed, 1);
-    CHECK(redRectMismatches(f, again, kBluePx) == 0);
+    checkRedRect(f, again, kBluePx, "own_pass_after_forget");
     CHECK(f.renderer->stats().framebuffersCreated == 2);
 }
 
