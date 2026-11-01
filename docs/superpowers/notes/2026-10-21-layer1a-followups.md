@@ -535,3 +535,31 @@ Open (3a):
 - The asan-sdl3 `code:` flake (`test_lsp_sync.cpp:852`, "an older version's publish lands on the same text after a line was inserted above", under load; and once the `widgetbox_code_all` backstop failing at 281 s, well under its 600 s timeout, while every case passed alone): not a wall-clock budget. The server answers the Enter's `didChange` with its own publish; when that arrived before the test set its wake hook, its drain job was already pending, so the test's older publish was coalesced into it and posted nothing, and the 10 s `waitUntil` for a wake could never succeed. A 100 ms sleep before the hook reproduced it every run. → done in Task 10: the test waits until the client has read the server's publish (`stats().received`), sends the older one and waits until it was coalesced over it. 600 runs at 24-way load passed. The backstop failure left no log; it is most likely the same race.
 
 Follow-ups, recorded by the plan: SDF (or MSDF) glyphs in `FontSystem`, so rotated text stays sharp; raster scales above 16x; exact rotated clipping and group opacity (3c's layers); Toast, Dialog, Popup and Menu exits; a timeline editor over the `Animation` data.
+
+## From Layer 3b
+
+Open (3b):
+- **NVIDIA multi-device image corruption (driver, outside WidgetBox).** On the NVIDIA proprietary driver 615.78.08 (open kernel module, GeForce RTX 5070 Laptop GPU), rendered images occasionally read back row-block scrambled or cleared when two or more VkDevices are alive in one process. It happens even when only one of them renders, and whether the renderer is wb::vulkan or SDL_GPU's. It never happened with a single device. RADV (Radeon 890M) is clean with two devices. Found by the 3b Task 5 parity cases, which need SDL's VkDevice beside wb::vulkan's.
+  - Reproduction: two `VkDevice`s on the NVIDIA GPU in one process (each from its own `VkInstance`); render a 128 x 128 scene on one, read it back, compare with the first render. Soak counts (one row per run of the parity file, or per render):
+
+    | condition | failed |
+    |---|---|
+    | parity file, SDL and wb::vulkan on NVIDIA, NVIDIA ICD only | 5 of 200 runs |
+    | parity file, both ICDs, both renderers on NVIDIA | 16 of 200 runs |
+    | parity file, both renderers on RADV (NVIDIA device idle) | 0 of 200 runs |
+    | parity file, RADV ICD only | 0 of 200 runs |
+    | parity file, NVIDIA started from runtime-suspended each run | 0 of 30 runs |
+    | one wb::vulkan device on NVIDIA | 0 of 10 000 renders |
+    | two wb::vulkan devices on NVIDIA, no SDL | 7 of 20 000 renders |
+    | two SDL_GPU devices on NVIDIA, SDL3 renderer only | 15 of 20 000 renders |
+    | one SDL_GPU device rendering, an idle wb::vulkan device alive | 8 of 10 000 renders |
+
+  - Evidence: `.superpowers/sdd/2026-11-01-layer3b-vulkan-renderer/task-5-evidence/` in the local SDD workspace, not in git (side-by-side PNGs, dump texts, soak counts) and the Task 5 report's fix rounds. Every failure began with the dGPU active, so runtime power management is not the trigger.
+  - Ruling (3b Task 5): treated as a driver defect. The parity cases run on a device that is not the NVIDIA proprietary driver (`VkPhysicalDeviceDriverProperties::driverID`, else vendorID 0x10DE), and are skipped with a message when only NVIDIA exists (`WB_PARITY_ALLOW_NVIDIA=1` forces them). Outside parity, the vkgpu harness keeps one wb::vulkan Device alive at a time (`AllocationDevice` releases the shared device while it lives).
+  - A bug report to NVIDIA is for the user to file. Draft:
+    > Title: Rendered images corrupted when two VkDevices are alive in one process (615.78.08, RTX 5070 Laptop)
+    > With two VkDevices (separate VkInstances) on the same NVIDIA GPU in one process, about 1 in 1500 renders of a 128x128 R8G8B8A8 target reads back with rows displaced in blocks, or as the clear colour, after a fence-waited submit and a correct copy-to-buffer barrier.
+    > It happens even when only one device submits work; with a single device it never happens (0 of 10 000), and RADV in the same process is unaffected.
+    > Validation (1.4.363) reports nothing. Reproduction: create device A and B, render and read back on A in a loop, compare with the first result.
+    > Linux 7.2, open kernel module 615.78.08, hybrid laptop (runtime D3 fine-grained enabled); a minimal repro program can be provided.
+  → open (user to report; re-test parity on NVIDIA with `WB_PARITY_ALLOW_NVIDIA=1` on each new driver)

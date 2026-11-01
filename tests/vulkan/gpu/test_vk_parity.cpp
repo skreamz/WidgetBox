@@ -1,7 +1,9 @@
 // Pixel parity with the SDL3 renderer (Decisions "Parity"): every scene, and a Context window at
 // four dpi scales, rendered through wb::sdl3::Renderer (on an SDL_GPU "vulkan" device) and through
 // wb::vulkan::Renderer on the same physical device, into cleared 1-sample targets of the same
-// format; every channel of every pixel within 1.
+// format; every channel of every pixel within 1. The device is vt::ParitySession's: not the
+// NVIDIA proprietary driver, whose images corrupt with two devices in one process (skipped with a
+// message when it is the only driver, unless WB_PARITY_ALLOW_NVIDIA=1).
 #include <cstdint>
 #include <span>
 #include <string>
@@ -32,11 +34,11 @@ constexpr VkExtent2D kSceneExtent{vt::kParitySize, vt::kParitySize};
 
 // What a failure dump records beside the images: both devices, how much the wb::vulkan renderer
 // recorded for this render (counters before and after it) and the non-clear texels of each image.
-std::string failureInfo(const RenderFixture& vf, const wb::vulkan::Renderer::Stats& before,
+std::string failureInfo(const vt::ParitySession& session, const RenderFixture& vf, const wb::vulkan::Renderer::Stats& before,
                         const wb::vulkan::Renderer::Stats& after, const std::string& input,
                         const std::vector<std::uint8_t>& reference, const std::vector<std::uint8_t>& actual,
                         const vt::PixelDiff& d) {
-    std::string info = "a = SDL3 on \"" + vt::sdlReferenceDeviceName() + "\", b = wb::vulkan on \"" +
+    std::string info = "a = SDL3 on \"" + session.name + "\", b = wb::vulkan on \"" +
                        std::string(vf.dev.deviceName()) + "\"\n" + vt::str(d) + "\ninput: " + input + "\nnon-zero texels a " + std::to_string(vt::nonZeroTexels(reference)) +
                        ", b " + std::to_string(vt::nonZeroTexels(actual)) + "\nwb::vulkan stats before:\n" +
                        vt::str(before) + "wb::vulkan stats after:\n" + vt::str(after);
@@ -48,12 +50,14 @@ const char* modeName(Mode mode) { return mode == Mode::RenderPass ? "renderpass"
 // Renders every parity scene through both renderers on `format` (cleared to transparent black, so
 // alpha is compared too) and checks each within 1.
 void checkScenes(const FormatPair& format, Mode mode) {
-    RenderFixture vf(vt::parityDevice());
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    RenderFixture vf(*session.dev);
     if (!vf.supports(mode)) {
         MESSAGE("the device has no dynamic rendering: this mode was not exercised");
         return;
     }
-    SdlReference sf;
+    SdlReference sf(session.sdl);
     vt::createParityTextures(*vf.renderer);
     vt::createParityTextures(*sf.renderer);
     for (const vt::ParityScene& scene : vt::parityScenes()) {
@@ -67,7 +71,7 @@ void checkScenes(const FormatPair& format, Mode mode) {
         const std::string dump =
             vt::dumpFailure(std::string(scene.name) + "_" + format.name + "_" + modeName(mode), reference, actual,
                             kSceneExtent, format.bgra,
-                            failureInfo(vf, before, vf.renderer->stats(), std::to_string(dl.commands.size()) + " draw commands", reference, actual, d));
+                            failureInfo(session, vf, before, vf.renderer->stats(), std::to_string(dl.commands.size()) + " draw commands", reference, actual, d));
         CHECK_MESSAGE(d.diff <= 1, "scene \"" << scene.name << "\" on " << std::string(format.name)
                                               << ", SDL3 vs wb::vulkan: " << vt::str(d) << "; " << dump);
     }
@@ -105,10 +109,12 @@ TEST_CASE("every parity scene matches the SDL3 renderer within 1 per channel") {
 }
 
 TEST_CASE("a Context window matches the SDL3 renderer at 1x, 1.5x, 2x and 3x") {
+    const vt::ParitySession session;
+    if (!session.run()) return;
     for (const float scale : {1.0f, 1.5f, 2.0f, 3.0f}) {
         CAPTURE(scale);
-        RenderFixture vf(vt::parityDevice());
-        SdlReference sf;
+        RenderFixture vf(*session.dev);
+        SdlReference sf(session.sdl);
         Tee tee(*sf.renderer, *vf.renderer);
         wb::Context ctx;
         ctx.setRenderer(&tee);
@@ -160,7 +166,7 @@ TEST_CASE("a Context window matches the SDL3 renderer at 1x, 1.5x, 2x and 3x") {
         if (d.diff > 1) {
             const std::string dump = vt::dumpFailure(
                 "context_" + std::to_string(static_cast<int>(scale * 10)), reference, actual, extent, false,
-                failureInfo(vf, before, vf.renderer->stats(), "the parity window", reference, actual, d));
+                failureInfo(session, vf, before, vf.renderer->stats(), "the parity window", reference, actual, d));
             CHECK_MESSAGE(d.diff <= 1, "Context window at " << scale << "x, SDL3 vs wb::vulkan: " << vt::str(d) << "; "
                                                             << dump);
         }
@@ -174,9 +180,11 @@ TEST_CASE("an sRGB target matches the SDL3 renderer's sRGB target within 1") {
 
     // Blending happens in linear light on both: 50 % white over black is 188, not 128 (the
     // documented difference from a UNORM target).
-    RenderFixture vf(vt::parityDevice());
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    RenderFixture vf(*session.dev);
     if (!vf.supports(mode)) return;
-    SdlReference sf;
+    SdlReference sf(session.sdl);
     vt::createParityTextures(*vf.renderer);
     vt::createParityTextures(*sf.renderer);
     wb::DrawList dl;

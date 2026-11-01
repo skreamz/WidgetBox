@@ -580,10 +580,12 @@ TEST_CASE("a steady-state frame allocates nothing") {
         INFO("validated device, not counted");
         steadyStateAllocations(vt::device());
     }
-    const std::unique_ptr<wb::vulkan::Device> dev = vt::allocationDevice();
-    REQUIRE(dev != nullptr);
-    const std::size_t counted = steadyStateAllocations(*dev);
-    CHECK_MESSAGE(counted == 0, "on " << dev->deviceName());
+    // The shared validated device is released while the allocation device lives (one device at
+    // a time), so the validated scenario above has finished with it.
+    const vt::AllocationDevice alloc;
+    REQUIRE(alloc.dev != nullptr);
+    const std::size_t counted = steadyStateAllocations(*alloc.dev);
+    CHECK_MESSAGE(counted == 0, "on " << alloc.dev->deviceName());
 }
 
 TEST_CASE("a render thread records frames the UI thread takes") {

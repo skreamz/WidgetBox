@@ -30,9 +30,20 @@ PFN_vkGetInstanceProcAddr getInstanceProcAddr();
 // messages are appended to a log that ValidationScope and VkFixture read.
 Device& device();
 
-// An unvalidated Device for allocation-counting cases (Decisions "Allocation tests"): the
-// validation layer would allocate through the counter. Null (and the case fails) on error.
-std::unique_ptr<Device> allocationDevice(std::vector<std::string> instanceExtensions = {});
+// An unvalidated Device for allocation-counting cases (Decisions "Allocation tests": the
+// validation layer would allocate through the counter), on device()'s physical device. It is the
+// only wb::vulkan Device alive while it lives: device() is destroyed first (its teardown checked
+// as main checks it) and re-created, validated, when the AllocationDevice goes. Two devices in one
+// process corrupt images on the NVIDIA proprietary driver (see the NVIDIA multi-device entry in
+// docs/superpowers/notes/2026-10-21-layer1a-followups.md). Nothing made on device() may be alive.
+// `dev` is null (and the case fails) on error.
+struct AllocationDevice {
+    std::unique_ptr<Device> dev;
+    explicit AllocationDevice(std::vector<std::string> instanceExtensions = {});
+    ~AllocationDevice();
+    AllocationDevice(const AllocationDevice&) = delete;
+    AllocationDevice& operator=(const AllocationDevice&) = delete;
+};
 
 // The validated device's WARNING and ERROR messages so far, and the text of those after `index`.
 std::size_t validationMessageCount();
@@ -204,20 +215,32 @@ struct RenderFixture : VkFixture {
     std::map<VkImageView, VkFramebuffer> framebuffers_;
 };
 
-// The SDL3 reference of the parity cases (Decisions "Parity"): the process's SDL_GPU device with
-// the "vulkan" driver (created on first use, released after the run; not in debug mode, it is the
-// reference and not under test), or null with the reason in `error`. WB_PARITY_SDL_LOW_POWER=1
-// asks SDL for its low-power device (a soak knob: on a hybrid laptop it puts the reference on the
-// other GPU, so parityDevice() makes a second Device).
-SDL_GPUDevice* sdlReferenceDevice(std::string* error = nullptr);
-// SDL_PROP_GPU_DEVICE_NAME_STRING of that device ("" when unknown).
-std::string sdlReferenceDeviceName();
-// The wb::vulkan Device on the SDL reference's physical device: device() when the names match,
-// otherwise a second validated Device made with preferredDeviceName = SDL's name (once per
-// process, logging to the same validation log). Fails the case when no such device exists. When
-// SDL cannot name its device (older than 3.4), device() if it is the only physical device, else
-// the case fails.
-Device& parityDevice();
+// Where a parity case runs (Decisions "Parity", with the controller's NVIDIA ruling): one
+// physical device for both the SDL3 reference and wb::vulkan, matched by name. It is the first
+// device that does not use the NVIDIA proprietary driver (VkPhysicalDeviceDriverProperties::
+// driverID, else vendorID 0x10DE), device()'s own when it qualifies; that driver corrupts images
+// when two devices live in one process, and parity needs two (SDL cannot share a VkDevice). When
+// only NVIDIA devices exist the case is skipped (`skipped` says why; it is reported as not run)
+// unless WB_PARITY_ALLOW_NVIDIA=1. The SDL_GPU "vulkan" device (debug off: it is the reference,
+// not under test) is created with or without PREFERLOWPOWER until SDL lands on that device, and
+// destroyed with the session; so is a second validated wb::vulkan Device, made only when the
+// device is not device()'s (logging to the same validation log; its teardown is checked).
+struct ParitySession {
+    SDL_GPUDevice* sdl = nullptr;
+    Device* dev = nullptr;
+    std::string name;     // the physical device both renderers use
+    std::string skipped;  // non-empty: the case does not run, for this reason
+
+    ParitySession();
+    ~ParitySession();
+    ParitySession(const ParitySession&) = delete;
+    ParitySession& operator=(const ParitySession&) = delete;
+    // False (after a MESSAGE with the reason) when the case is skipped.
+    bool run() const;
+
+   private:
+    std::unique_ptr<Device> own_;
+};
 
 // wb::sdl3::Renderer (borrowing) on the SDL reference device, with targets and readback. Fails
 // the case on any SDL_LOG_CATEGORY_GPU warning logged while it is alive.
@@ -225,7 +248,7 @@ struct SdlReference {
     SDL_GPUDevice* device = nullptr;
     std::unique_ptr<sdl3::Renderer> renderer;
 
-    SdlReference();
+    explicit SdlReference(SDL_GPUDevice* sdlDevice);
     ~SdlReference();
     SdlReference(const SdlReference&) = delete;
     SdlReference& operator=(const SdlReference&) = delete;

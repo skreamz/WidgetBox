@@ -139,7 +139,8 @@ TEST_CASE("a fixture image reads back what a clear wrote") {
 }
 
 TEST_CASE("an allocation device comes up without validation") {
-    auto dev = vt::allocationDevice();
+    const vt::AllocationDevice alloc;
+    const std::unique_ptr<Device>& dev = alloc.dev;
     REQUIRE(dev != nullptr);
     CHECK(!dev->validationActive());
     CHECK(dev->messageCount(MessageSeverity::Info) == 0);

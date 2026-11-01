@@ -37,12 +37,6 @@ namespace {
 
 PFN_vkGetInstanceProcAddr g_getInstanceProcAddr = nullptr;
 std::unique_ptr<wb::vulkan::Device> g_device;
-// The parity cases' SDL reference device (made on first use) and, when SDL picked another
-// physical device than g_device, a validated Device on SDL's (see parityDevice).
-SDL_GPUDevice* g_sdlDevice = nullptr;
-bool g_sdlDeviceTried = false;
-std::string g_sdlDeviceError;
-std::unique_ptr<wb::vulkan::Device> g_parityDevice;
 
 std::mutex g_logMutex;
 std::vector<std::string> g_log;
@@ -66,6 +60,16 @@ bool envSet(const char* name) {
   std::fflush(stderr);
   SDL_Quit();
   std::exit(code);
+}
+
+// The shared device's create info: validated, logging to g_log, on `preferredDeviceName` when set.
+wb::vulkan::DeviceCreateInfo validatedInfo(const std::string& preferredDeviceName) {
+  wb::vulkan::DeviceCreateInfo info;
+  info.getInstanceProcAddr = g_getInstanceProcAddr;
+  info.validation = true;
+  info.onMessage = &logMessage;
+  info.preferredDeviceName = preferredDeviceName;
+  return info;
 }
 
 [[noreturn]] void failRun(const std::string& what) {
@@ -131,11 +135,7 @@ struct VkGate final : doctest::IReporter {
     std::string why;
     if (!hasPhysicalDevice(g_getInstanceProcAddr, why)) exitWithoutDevice("No Vulkan device", why);
 
-    wb::vulkan::DeviceCreateInfo info;
-    info.getInstanceProcAddr = g_getInstanceProcAddr;
-    info.validation = true;
-    info.onMessage = &logMessage;
-    g_device = wb::vulkan::Device::create(info, &why);
+    g_device = wb::vulkan::Device::create(validatedInfo(""), &why);
     if (!g_device) failRun("A Vulkan device exists, but Device::create failed: " + why);
     if (!g_device->validationActive()) {
       std::fprintf(stderr, "Note: no Vulkan validation layer is active (is VK_LAYER_KHRONOS_validation "
@@ -177,6 +177,9 @@ extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
 
 namespace wb::vulkan::test {
 
+// Destroys `dev` after the GPU is idle; the validation messages its teardown logs, or "".
+std::string destroyChecked(std::unique_ptr<Device>& dev);
+
 PFN_vkGetInstanceProcAddr getInstanceProcAddr() { return g_getInstanceProcAddr; }
 
 Device& device() {
@@ -184,16 +187,28 @@ Device& device() {
   return *g_device;
 }
 
-std::unique_ptr<Device> allocationDevice(std::vector<std::string> instanceExtensions) {
+AllocationDevice::AllocationDevice(std::vector<std::string> instanceExtensions) {
+  const std::string name(device().deviceName());
+  const std::string late = destroyChecked(g_device);
+  CHECK_MESSAGE(late.empty(), "Vulkan validation while destroying the shared device:\n" << late);
   DeviceCreateInfo info;
   info.getInstanceProcAddr = g_getInstanceProcAddr;
   info.instanceExtensions = std::move(instanceExtensions);
   info.validation = false;
-  if (g_device) info.preferredDeviceName = std::string(g_device->deviceName());
+  info.preferredDeviceName = name;
   std::string error;
-  auto dev = Device::create(info, &error);
-  if (!dev) FAIL_CHECK("allocationDevice: " << error);
-  return dev;
+  dev = Device::create(info, &error);
+  if (!dev) FAIL_CHECK("AllocationDevice: " << error);
+}
+
+AllocationDevice::~AllocationDevice() {
+  // The shared device comes back on the physical device it was on.
+  const std::string name = dev ? std::string(dev->deviceName()) : std::string();
+  if (dev) dev->waitIdle();
+  dev.reset();
+  std::string error;
+  g_device = Device::create(validatedInfo(name), &error);
+  CHECK_MESSAGE(g_device != nullptr, "re-creating the shared device: " << error);
 }
 
 std::size_t validationMessageCount() {
@@ -518,67 +533,153 @@ std::string dumpFailure(std::string_view tag, const std::vector<std::uint8_t>& a
   return ok ? "wrote " + pa + ", " + pb + " and " + pt : "could not write the failure dump under " WB_TEST_TMP_DIR;
 }
 
-SDL_GPUDevice* sdlReferenceDevice(std::string* error) {
-  if (!g_sdlDeviceTried) {
-    g_sdlDeviceTried = true;
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
-    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
-    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
-    if (envSet("WB_PARITY_SDL_LOW_POWER"))
-      SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, true);
-    g_sdlDevice = props ? SDL_CreateGPUDeviceWithProperties(props) : nullptr;
-    if (props) SDL_DestroyProperties(props);
-    if (!g_sdlDevice) g_sdlDeviceError = std::string("SDL_CreateGPUDevice(\"vulkan\") failed: ") + SDL_GetError();
+namespace {
+
+struct PhysicalInfo {
+  std::string name;
+  VkPhysicalDeviceType type = VK_PHYSICAL_DEVICE_TYPE_OTHER;
+  bool nvidiaProprietary = false;
+};
+
+// Every physical device of `dev`'s instance, with its driver: driverID when the device reports
+// VkPhysicalDeviceDriverProperties (1.2 or VK_KHR_driver_properties), otherwise vendorID 0x10DE.
+std::vector<PhysicalInfo> physicalDevices(const Device& dev) {
+  Dispatch fns;
+  std::string error;
+  REQUIRE_MESSAGE(loadDispatch(dev, fns, error), error);
+  const auto props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+      g_getInstanceProcAddr(dev.instance(), "vkGetPhysicalDeviceProperties2"));
+  std::uint32_t count = 0;
+  fns.instance.vkEnumeratePhysicalDevices(dev.instance(), &count, nullptr);
+  std::vector<VkPhysicalDevice> handles(count);
+  fns.instance.vkEnumeratePhysicalDevices(dev.instance(), &count, handles.data());
+  handles.resize(count);
+  std::vector<PhysicalInfo> out;
+  for (const VkPhysicalDevice pd : handles) {
+    VkPhysicalDeviceProperties props{};
+    fns.instance.vkGetPhysicalDeviceProperties(pd, &props);
+    bool driverProps = props.apiVersion >= VK_API_VERSION_1_2;
+    if (!driverProps) {
+      std::uint32_t n = 0;
+      fns.instance.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr);
+      std::vector<VkExtensionProperties> exts(n);
+      fns.instance.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, exts.data());
+      for (std::uint32_t k = 0; k < n; ++k)
+        driverProps = driverProps || std::strcmp(exts[k].extensionName, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME) == 0;
+    }
+    PhysicalInfo info{props.deviceName, props.deviceType, props.vendorID == 0x10DE};
+    if (driverProps && props2) {
+      VkPhysicalDeviceDriverProperties driver{};
+      driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+      VkPhysicalDeviceProperties2 p2{};
+      p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+      p2.pNext = &driver;
+      props2(pd, &p2);
+      info.nvidiaProprietary = driver.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+    }
+    out.push_back(std::move(info));
   }
-  if (!g_sdlDevice && error) *error = g_sdlDeviceError;
-  return g_sdlDevice;
+  return out;
 }
 
-std::string sdlReferenceDeviceName() {
-  SDL_GPUDevice* sdl = sdlReferenceDevice();
-  if (!sdl) return {};
+std::string sdlDeviceName(SDL_GPUDevice* sdl) {
 #if defined(SDL_PROP_GPU_DEVICE_NAME_STRING)  // SDL 3.4
   const char* name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(sdl), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
   return name ? name : "";
 #else
+  (void)sdl;
   return {};
 #endif
 }
 
-Device& parityDevice() {
-  std::string error;
-  REQUIRE_MESSAGE(sdlReferenceDevice(&error) != nullptr, error);
-  const std::string name = sdlReferenceDeviceName();
-  if (name.empty()) {
-    // SDL older than 3.4 cannot name its device: comparable only when there is one device.
-    Dispatch fns;
-    REQUIRE_MESSAGE(loadDispatch(device(), fns, error), error);
-    std::uint32_t count = 0;
-    fns.instance.vkEnumeratePhysicalDevices(device().instance(), &count, nullptr);
-    REQUIRE_MESSAGE(count == 1, "SDL does not report its GPU device's name and there are " << count
-                                    << " physical devices: the parity reference cannot be matched");
-    return device();
-  }
-  if (device().deviceName() == name) return device();
-  if (!g_parityDevice) {
-    DeviceCreateInfo info;
-    info.getInstanceProcAddr = g_getInstanceProcAddr;
-    info.validation = true;
-    info.onMessage = &logMessage;
-    info.preferredDeviceName = name;
-    g_parityDevice = Device::create(info, &error);
-    REQUIRE_MESSAGE(g_parityDevice != nullptr, "a Device on SDL's \"" << name << "\": " << error);
-  }
-  REQUIRE_MESSAGE(g_parityDevice->deviceName() == name,
-                  "SDL uses \"" << name << "\", wb::vulkan found only \"" << g_parityDevice->deviceName() << "\"");
-  return *g_parityDevice;
+SDL_GPUDevice* createSdlDevice(bool lowPower) {
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  if (!props) return nullptr;
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+  SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, lowPower);
+  SDL_GPUDevice* sdl = SDL_CreateGPUDeviceWithProperties(props);
+  SDL_DestroyProperties(props);
+  return sdl;
 }
 
-SdlReference::SdlReference() {
+}  // namespace
+
+std::string destroyChecked(std::unique_ptr<Device>& dev) {
+  if (!dev) return {};
+  dev->waitIdle();
+  const std::size_t before = validationMessageCount();
+  dev.reset();
+  return validationMessagesSince(before);
+}
+
+ParitySession::ParitySession() {
+  const std::vector<PhysicalInfo> devices = physicalDevices(device());
+  const bool allowNvidia = envSet("WB_PARITY_ALLOW_NVIDIA");
+  const PhysicalInfo* chosen = nullptr;
+  for (const PhysicalInfo& d : devices) {
+    if (d.nvidiaProprietary && !allowNvidia) continue;
+    // device()'s own device first: then no second wb::vulkan Device is needed.
+    if (!chosen || d.name == device().deviceName()) chosen = &d;
+    if (d.name == device().deviceName()) break;
+  }
+  if (!chosen) {
+    skipped = "skipped: NVIDIA multi-device driver issue (see docs/superpowers/notes/2026-10-21-layer1a-followups.md); "
+              "every Vulkan device here uses the NVIDIA proprietary driver. WB_PARITY_ALLOW_NVIDIA=1 runs it.";
+    return;
+  }
+  name = chosen->name;
+  // SDL picks by its own ranking: ask for the low-power device first when the target is integrated.
+  const bool integrated = chosen->type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  std::string seen;
+  for (const bool lowPower : {integrated, !integrated}) {
+    SDL_GPUDevice* candidate = createSdlDevice(lowPower);
+    if (!candidate) {
+      seen += std::string(seen.empty() ? "" : ", ") + "SDL_CreateGPUDevice failed: " + SDL_GetError();
+      continue;
+    }
+    const std::string sdlName = sdlDeviceName(candidate);
+    if (sdlName.empty() && devices.size() == 1) {
+      sdl = candidate;  // SDL older than 3.4 cannot name its device: with one device, it is that one
+      break;
+    }
+    if (sdlName == name) {
+      sdl = candidate;
+      break;
+    }
+    seen += std::string(seen.empty() ? "" : ", ") + "\"" + sdlName + "\"";
+    SDL_DestroyGPUDevice(candidate);
+  }
+  if (!sdl) {
+    skipped = "skipped: SDL_GPU could not be placed on \"" + name + "\" (it chose " + seen + ")";
+    return;
+  }
+  if (device().deviceName() == name) {
+    dev = &device();
+    return;
+  }
   std::string error;
-  device = sdlReferenceDevice(&error);
-  REQUIRE_MESSAGE(device != nullptr, error);
+  own_ = Device::create(validatedInfo(name), &error);
+  REQUIRE_MESSAGE(own_ != nullptr, "a Device on \"" << name << "\": " << error);
+  REQUIRE_MESSAGE(own_->deviceName() == name, "wb::vulkan found \"" << own_->deviceName() << "\", not \"" << name << "\"");
+  dev = own_.get();
+}
+
+ParitySession::~ParitySession() {
+  if (sdl) SDL_DestroyGPUDevice(sdl);
+  const std::string late = destroyChecked(own_);
+  CHECK_MESSAGE(late.empty(), "Vulkan validation while destroying the parity device:\n" << late);
+}
+
+bool ParitySession::run() const {
+  if (!skipped.empty()) MESSAGE(skipped);
+  else MESSAGE("parity on \"" << name << "\"" << std::string(own_ ? " (a second wb::vulkan Device)" : ""));
+  return skipped.empty();
+}
+
+SdlReference::SdlReference(SDL_GPUDevice* sdlDevice) : device(sdlDevice) {
+  REQUIRE(device != nullptr);
   SDL_GetLogOutputFunction(&prevLog_, &prevLogData_);
   SDL_SetLogOutputFunction(&SdlReference::log, this);
   renderer = sdl3::Renderer::createBorrowing(device);
@@ -870,18 +971,9 @@ std::vector<std::uint8_t> RenderFixture::renderList(const DrawList& dl, VkFormat
 
 int main(int argc, char** argv) {
   int result = doctest::Context(argc, argv).run();
-  if (g_sdlDevice) SDL_DestroyGPUDevice(g_sdlDevice);
-  g_sdlDevice = nullptr;
-  for (std::unique_ptr<wb::vulkan::Device>* dev : {&g_parityDevice, &g_device}) {
-    if (!*dev) continue;
-    (*dev)->waitIdle();
-    const std::size_t before = wb::vulkan::test::validationMessageCount();
-    dev->reset();
-    const std::string late = wb::vulkan::test::validationMessagesSince(before);
-    if (!late.empty()) {
-      std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
-      result = 1;
-    }
+  if (const std::string late = wb::vulkan::test::destroyChecked(g_device); !late.empty()) {
+    std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
+    result = 1;
   }
   if (g_getInstanceProcAddr) SDL_Vulkan_UnloadLibrary();
   SDL_Quit();
