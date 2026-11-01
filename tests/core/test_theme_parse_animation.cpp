@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -14,6 +15,11 @@
 #include "widgetbox/widget.hpp"
 
 // Layer 3a: @animation blocks, keyframes, easing names and the trigger properties in .wbtheme.
+
+namespace wb::detail {
+// Keyframe values written by parseTheme, ever (theme_parse.cpp): a count for tests.
+std::uint64_t themeAnimationKeyWrites();
+}  // namespace wb::detail
 
 using doctest::Approx;
 using wb::AnimProperty;
@@ -355,6 +361,19 @@ TEST_CASE("animation diagnostics") {
         {"@animation a { duration: 1; to { opacity: ; } }", "t.wbtheme:1:43: error: expected a number\n"},
         {"@animation a { duration: 1; to { background: mix(white, 6%) } }",
          "t.wbtheme:1:46: error: a relative mix() cannot be animated\n"},
+        {"@animation a { duration: 1; opacity: 1 }",
+         "t.wbtheme:1:29: error: 'opacity' goes inside a keyframe (a from, to or percent block)\n"},
+        {"Button { transition-ease: cubic-bezier(5, 0, 0.5, 1) }",
+         "t.wbtheme:1:40: error: cubic-bezier x values must be from 0 to 1\n"},
+        {"Button { transition-ease: cubic-bezier(0, 0, -3, 1) }",
+         "t.wbtheme:1:46: error: cubic-bezier x values must be from 0 to 1\n"},
+        {"@animation a { duration: 1; delay: -1 }", "t.wbtheme:1:36: error: delay cannot be negative\n"},
+        {"@animation a { duration: 1; stagger: -0.5 }", "t.wbtheme:1:38: error: stagger cannot be negative\n"},
+        {"@animation a { duration: 1; repeat: 99999999 }",
+         "t.wbtheme:1:37: error: expected a whole number from 0 to 1000000, or infinite\n"},
+        {"@animation a { duration: 1; repeat: 1.5 }",
+         "t.wbtheme:1:37: error: expected a whole number from 0 to 1000000, or infinite\n"},
+        {"@animation a { duration: x }", "t.wbtheme:1:26: error: expected a number\n"},
     };
     for (const auto& c : cases) {
         INFO(c.source);
@@ -398,4 +417,79 @@ TEST_CASE("animation bounds against hostile input") {
     r = wb::parseTheme(anims, named("t.wbtheme"));
     CHECK_FALSE(r.ok());
     CHECK(formatted(r) == "t.wbtheme:1025:1: error: too many animations (more than 1024)\n");
+}
+
+namespace {
+
+// "@animation <name> { duration: 1; <256 distinct offsets> { x-p0: 1; ... x-p63: 1 } }":
+// 16384 keys (0% and 100% are named, so no fromCurrent keys are added).
+std::string fullAnimation(const std::string& name) {
+    std::string s = "@animation " + name + " { duration: 1; 0%";
+    const char* const quarters[] = {".0", ".25", ".5", ".75"};
+    for (int i = 1; i < 255; ++i) s += ", " + std::to_string(i / 4) + quarters[i % 4] + "%";
+    s += ", 100% {";
+    for (int p = 0; p < 64; ++p) s += " x-p" + std::to_string(p) + ": 1;";
+    return s + " } }\n";
+}
+
+}  // namespace
+
+TEST_CASE("the keys of one parse are counted against a budget") {
+    std::string four;
+    for (int i = 0; i < 4; ++i) four += fullAnimation("a" + std::to_string(i));
+    auto before = wb::detail::themeAnimationKeyWrites();
+    auto r = parseOk(four);
+    CHECK(wb::detail::themeAnimationKeyWrites() - before == 65536);
+    std::size_t keys = 0;
+    for (const auto& n : r.theme->animationNames())
+        for (const auto& t : r.theme->animation(n)->tracks) keys += t.keys.size();
+    CHECK(keys == 65536);
+
+    // One key more (a written one and its fromCurrent partner) is one Error.
+    auto over = wb::parseTheme(four + "@animation b { duration: 1; to { opacity: 1 } }", named("t.wbtheme"));
+    CHECK_FALSE(over.ok());
+    CHECK(formatted(over) == "t.wbtheme:5:34: error: too many animation keys (more than 65536)\n");
+
+    // Comma lists cannot multiply past it: 64 such animations write at most the budget.
+    std::string amp;
+    for (int i = 0; i < 64; ++i) amp += fullAnimation("m" + std::to_string(i));
+    before = wb::detail::themeAnimationKeyWrites();
+    over = wb::parseTheme(amp, named("t.wbtheme"));
+    CHECK(wb::detail::themeAnimationKeyWrites() - before <= 65536);
+    CHECK_FALSE(over.ok());
+    int errors = 0;
+    for (const auto& d : over.diagnostics) errors += d.severity == wb::ThemeDiagnostic::Severity::Error;
+    CHECK(errors == 1);
+}
+
+TEST_CASE("a repeated offset is one keyframe written once per declaration") {
+    std::string s = "@animation a { duration: 1; 0%";
+    for (int i = 0; i < 255; ++i) s += i % 2 ? ", 0%" : ", from";
+    s += " {";
+    for (int i = 0; i < 100; ++i) s += " opacity: 1;";
+    s += " } }";
+    const auto before = wb::detail::themeAnimationKeyWrites();
+    auto r = parseOk(s);
+    CHECK(wb::detail::themeAnimationKeyWrites() - before == 101);  // 100 writes and the fromCurrent key at 1
+    REQUIRE(r.theme->animation("a")->tracks.size() == 1);
+    CHECK(r.theme->animation("a")->tracks[0].keys.size() == 2);
+
+    // A list longer than the keyframe cap is an Error, so a list's work stays bounded.
+    std::string longList = "@animation a { duration: 1; 0%";
+    for (int i = 0; i < 300; ++i) longList += ", 0%";
+    longList += " { opacity: 1 } }";
+    auto bad = wb::parseTheme(longList, named("t.wbtheme"));
+    CHECK_FALSE(bad.ok());
+    CHECK(formatted(bad) == "t.wbtheme:1:1053: error: a keyframe list names more than 256 offsets\n");
+}
+
+TEST_CASE("a declaration past the property cap writes nothing") {
+    std::string s = "@animation a { duration: 1; from, to {";
+    for (int p = 0; p < 63; ++p) s += " x-p" + std::to_string(p) + ": 1;";
+    s += " scale: 2; } }";
+    const auto before = wb::detail::themeAnimationKeyWrites();
+    auto r = wb::parseTheme(s, named("t.wbtheme"));
+    CHECK_FALSE(r.ok());
+    CHECK(formatted(r).find("error: an @animation animates too many properties (more than 64)") != std::string::npos);
+    CHECK(wb::detail::themeAnimationKeyWrites() - before == 126);  // ScaleX is not written either
 }

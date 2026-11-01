@@ -8,13 +8,16 @@
 // Robustness: every loop consumes a token or stops at the end token; recursion is bounded by
 // the import depth (16) and the colour-function nesting limit; inlining is capped at
 // kMaxImports files; diagnostics stop at kMaxDiagnostics (an Error is always kept); a parse
-// holds at most kMaxAnimations @animation blocks, each with at most kMaxKeyframes distinct
-// offsets and kMaxAnimatedProperties properties (Errors past them). Parsing runs no user code:
+// holds at most kMaxAnimations @animation blocks and kMaxAnimationKeys keys, each animation at
+// most kMaxKeyframes distinct offsets and kMaxAnimatedProperties properties, and a keyframe
+// list names at most kMaxKeyframes offsets (Errors past them), so each declaration writes at
+// most kMaxKeyframes values. Parsing runs no user code:
 // animations are plain data, shared by the rules that name them and stored with setAnimation.
 
 #include "widgetbox/theme_file.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -35,6 +38,17 @@
 
 namespace wb {
 
+namespace detail {
+namespace {
+// Relaxed: a count for tests (themes may be parsed on several threads).
+std::atomic<std::uint64_t> keyWrites{0};
+}  // namespace
+// Keyframe values written into @animation drafts (each new or replaced value, and each
+// fromCurrent key added): the work the key budget bounds. Declared by the tests.
+std::uint64_t themeAnimationKeyWrites();
+std::uint64_t themeAnimationKeyWrites() { return keyWrites.load(std::memory_order_relaxed); }
+}  // namespace detail
+
 namespace {
 
 constexpr std::size_t kMaxDiagnostics = 50;
@@ -44,6 +58,9 @@ constexpr int kMaxFunctionNesting = 32;
 constexpr int kMaxAnimations = 1024;
 constexpr std::size_t kMaxKeyframes = 256;
 constexpr std::size_t kMaxAnimatedProperties = 64;
+// Keys in all the animations of one parse (imports included): with it, memory stays linear in
+// the source although a keyframe list writes each declaration to many keyframes.
+constexpr std::size_t kMaxAnimationKeys = 65536;
 
 using Severity = ThemeDiagnostic::Severity;
 
@@ -538,6 +555,8 @@ struct State {
     std::map<std::string, AnimationDefinition, std::less<>> animations;
     std::vector<std::shared_ptr<const Animation>> animationOrder;
     int animationCount = 0;
+    std::size_t animationKeys = 0;  // keys created so far, against kMaxAnimationKeys
+    bool keysCapped = false;
     int imports = 0;
     bool hasError = false;
     bool stop = false;
@@ -1253,8 +1272,14 @@ private:
             float p[4] = {};
             for (int k = 0; k < 4; ++k) {
                 if (k > 0 && !expect(Tok::Comma, "',' (cubic-bezier takes x1, y1, x2, y2)")) return std::nullopt;
+                const Token& t = peek();
                 auto n = expectValue(Kind::Number, 0);
                 if (!n) return std::nullopt;
+                // As in CSS: x outside [0, 1] would make the curve not a function of time.
+                if (k % 2 == 0 && !(n->number >= 0 && n->number <= 1)) {
+                    error(t, "cubic-bezier x values must be from 0 to 1");
+                    return std::nullopt;
+                }
                 p[k] = n->number;
             }
             if (!expect(Tok::RParen, "')' after cubic-bezier(x1, y1, x2, y2)")) return std::nullopt;
@@ -1358,7 +1383,7 @@ private:
         if (!duration && !durationError) error(atTok, "an @animation needs a positive duration");
 
         const float seconds = duration.value_or(0.f);
-        for (std::size_t p = 0; p < draft.properties.size(); ++p) {
+        for (std::size_t p = 0; p < draft.properties.size() && !st_.keysCapped; ++p) {
             AnimationTrack track{.property = draft.properties[p].property, .custom = draft.properties[p].custom,
                                  .start = 0, .duration = seconds};
             for (const Keyframe& f : draft.keyframes) {
@@ -1371,10 +1396,14 @@ private:
             std::stable_sort(track.keys.begin(), track.keys.end(),
                              [](const AnimationKey& a, const AnimationKey& b) { return a.at < b.at; });
             // As in CSS, a property with no 0% (100%) key starts from (returns to) its value at
-            // the start.
-            if (track.keys.empty() || track.keys.front().at > 0)
+            // the start. (A track always has a written key, so it needs at most these two.)
+            const bool needsStart = track.keys.empty() || track.keys.front().at > 0;
+            const bool needsEnd = track.keys.empty() || track.keys.back().at < 1;
+            if (!spendKeys(std::size_t{needsStart} + std::size_t{needsEnd}, atTok)) break;
+            if (needsStart)
                 track.keys.insert(track.keys.begin(), AnimationKey{.at = 0, .fromCurrent = true, .easing = ease});
-            if (track.keys.back().at < 1) track.keys.push_back(AnimationKey{.at = 1, .fromCurrent = true, .easing = ease});
+            if (needsEnd) track.keys.push_back(AnimationKey{.at = 1, .fromCurrent = true, .easing = ease});
+            detail::keyWrites.fetch_add(std::size_t{needsStart} + std::size_t{needsEnd}, std::memory_order_relaxed);
             anim.tracks.push_back(std::move(track));
         }
         anim.normalize();
@@ -1392,20 +1421,27 @@ private:
         const std::string& n = name.text;
         const Token& first = peek();
         if (n == "duration" || n == "delay" || n == "stagger") {
+            // A bad duration reports its own Error, not also "needs a positive duration".
+            if (n == "duration") durationError = true;
             auto v = expectValue(Kind::Number, 0);
             if (!v) return false;
             if (n == "duration") {
                 if (!(v->number > 0)) {
                     error(first, "an @animation needs a positive duration");
-                    durationError = true;
                     return false;
                 }
+                durationError = false;
                 duration = v->number;
             } else {
+                if (v->number < 0) {
+                    error(first, n + " cannot be negative");
+                    return false;
+                }
                 (n == "delay" ? anim.delay : anim.stagger) = v->number;
             }
         } else if (n == "repeat") {
-            auto v = expectValue(std::nullopt, 0, "a whole number or infinite");
+            static constexpr const char* kRepeat = "a whole number from 0 to 1000000, or infinite";
+            auto v = expectValue(std::nullopt, 0, kRepeat);
             if (!v) return false;
             if (v->kind == Kind::Ident && v->text == "infinite") {
                 anim.repeat = -1;
@@ -1413,7 +1449,7 @@ private:
                        static_cast<float>(static_cast<int>(v->number)) == v->number) {
                 anim.repeat = static_cast<int>(v->number);
             } else {
-                error(first, "expected a whole number or infinite");
+                error(first, std::string("expected ") + kRepeat);
                 return false;
             }
         } else if (n == "yoyo") {
@@ -1436,12 +1472,36 @@ private:
             auto e = easing();
             if (!e) return false;
             ease = *e;
+        } else if (isKeyframeProperty(n)) {
+            error(name, "'" + clip(n) + "' goes inside a keyframe (a from, to or percent block)");
+            skipDeclaration();
+            return true;
         } else {
             diag(Severity::Warning, name, "unknown animation setting '" + clip(n) + "'");
             skipDeclaration();
             return true;
         }
         return endOfDeclaration();
+    }
+
+    static bool isKeyframeProperty(std::string_view n) {
+        for (std::string_view k : {"translate", "translate-x", "translate-y", "scale", "scale-x", "scale-y", "rotate",
+                                   "origin", "opacity", "background", "color", "border-color", "radius"})
+            if (n == k) return true;
+        return n.size() > 2 && n.starts_with("x-");
+    }
+
+    // Takes n keys from the parse's budget; past it, reports one Error (for the whole parse)
+    // and takes nothing.
+    bool spendKeys(std::size_t n, const Token& where) {
+        if (st_.keysCapped) return false;
+        if (n > kMaxAnimationKeys - st_.animationKeys) {
+            error(where, "too many animation keys (more than " + std::to_string(kMaxAnimationKeys) + ")");
+            st_.keysCapped = true;
+            return false;
+        }
+        st_.animationKeys += n;
+        return true;
     }
 
     // After a bad keyframe selector: skips to the end of its block (or to the ';' or '}' that
@@ -1459,7 +1519,8 @@ private:
 
     // offset[, offset...] { declarations }
     void keyframeBlock(AnimationDraft& draft) {
-        std::vector<std::size_t> frames;
+        std::vector<std::size_t> frames;  // distinct keyframe indices
+        std::size_t listed = 0;
         while (true) {
             const Token& t = peek();
             std::optional<float> offset;
@@ -1468,6 +1529,11 @@ private:
             else if (t.kind == Tok::Ident && t.text == "to") offset = 1.f;
             if (!offset) {
                 error(t, "a keyframe must be a percent from 0% to 100%, 'from' or 'to'");
+                skipKeyframe();
+                return;
+            }
+            if (++listed > kMaxKeyframes) {
+                error(t, "a keyframe list names more than " + std::to_string(kMaxKeyframes) + " offsets");
                 skipKeyframe();
                 return;
             }
@@ -1484,7 +1550,8 @@ private:
                 draft.keyframes.push_back({.at = *offset});
                 it = draft.keyframes.end() - 1;
             }
-            frames.push_back(static_cast<std::size_t>(it - draft.keyframes.begin()));
+            const auto index = static_cast<std::size_t>(it - draft.keyframes.begin());
+            if (std::find(frames.begin(), frames.end(), index) == frames.end()) frames.push_back(index);
             next();
             if (at(Tok::LBrace)) break;
             if (!expect(Tok::Comma, "',' or '{' after a keyframe offset")) {
@@ -1609,16 +1676,35 @@ private:
         }
         if (!endOfDeclaration()) return false;
 
+        // Checked before anything is written, so a declaration applies whole or not at all: the
+        // properties it adds against the cap, then the keys it creates against the budget.
+        std::size_t newProperties = 0, newKeys = 0;
+        for (const Pending& pending : out) {
+            auto p = std::find(draft.properties.begin(), draft.properties.end(), pending.property);
+            if (p == draft.properties.end()) {
+                ++newProperties;
+                newKeys += frames.size();
+                continue;
+            }
+            const auto index = static_cast<std::size_t>(p - draft.properties.begin());
+            for (std::size_t f : frames) {
+                const auto& values = draft.keyframes[f].values;
+                newKeys += std::none_of(values.begin(), values.end(),
+                                        [&](const KeyValue& kv) { return kv.property == index; });
+            }
+        }
+        if (draft.properties.size() + newProperties > kMaxAnimatedProperties) {
+            if (!draft.propertiesCapped)
+                error(name, "an @animation animates too many properties (more than " +
+                                std::to_string(kMaxAnimatedProperties) + ")");
+            draft.propertiesCapped = true;
+            return false;
+        }
+        if (!spendKeys(newKeys, name)) return false;
+
         for (Pending& pending : out) {
             auto p = std::find(draft.properties.begin(), draft.properties.end(), pending.property);
             if (p == draft.properties.end()) {
-                if (draft.properties.size() >= kMaxAnimatedProperties) {
-                    if (!draft.propertiesCapped)
-                        error(name, "an @animation animates too many properties (more than " +
-                                        std::to_string(kMaxAnimatedProperties) + ")");
-                    draft.propertiesCapped = true;
-                    return true;  // the declaration itself ended cleanly
-                }
                 draft.properties.push_back(std::move(pending.property));
                 p = draft.properties.end() - 1;
             }
@@ -1630,6 +1716,7 @@ private:
                 if (old != values.end()) *old = pending.value;
                 else values.push_back(pending.value);
             }
+            detail::keyWrites.fetch_add(frames.size(), std::memory_order_relaxed);
         }
         return true;
     }
