@@ -316,42 +316,46 @@ bool Device::Impl::pickPhysicalDevice(const DeviceCreateInfo& info, std::string&
   ifn.vkEnumeratePhysicalDevices(instance, &count, devices.data());
   devices.resize(count);
 
-  int bestRank = 4;
+  // The best-ranked usable device, among those named `wanted` when it is not empty.
   std::uint32_t chosenVersion = 0;
-  for (VkPhysicalDevice pd : devices) {
-    VkPhysicalDeviceProperties props{};
-    ifn.vkGetPhysicalDeviceProperties(pd, &props);
-    const int rank = typeRank(props.deviceType);
-    if (rank < 0 || rank >= bestRank || props.apiVersion < VK_API_VERSION_1_1) continue;
-    if (!info.preferredDeviceName.empty() && info.preferredDeviceName != props.deviceName) continue;
+  const auto pick = [&](const std::string& wanted) {
+    int bestRank = 4;
+    for (VkPhysicalDevice pd : devices) {
+      VkPhysicalDeviceProperties props{};
+      ifn.vkGetPhysicalDeviceProperties(pd, &props);
+      const int rank = typeRank(props.deviceType);
+      if (rank < 0 || rank >= bestRank || props.apiVersion < VK_API_VERSION_1_1) continue;
+      if (!wanted.empty() && wanted != props.deviceName) continue;
 
-    std::uint32_t familyCount = 0;
-    ifn.vkGetPhysicalDeviceQueueFamilyProperties(pd, &familyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> families(familyCount);
-    ifn.vkGetPhysicalDeviceQueueFamilyProperties(pd, &familyCount, families.data());
-    for (std::uint32_t f = 0; f < familyCount; ++f) {
-      if (!(families[f].queueFlags & VK_QUEUE_GRAPHICS_BIT) || families[f].queueCount == 0) continue;
-      if (surface) {
-        VkBool32 presents = VK_FALSE;
-        if (ifn.vkGetPhysicalDeviceSurfaceSupportKHR(pd, f, surface, &presents) != VK_SUCCESS || !presents)
-          continue;
+      std::uint32_t familyCount = 0;
+      ifn.vkGetPhysicalDeviceQueueFamilyProperties(pd, &familyCount, nullptr);
+      std::vector<VkQueueFamilyProperties> families(familyCount);
+      ifn.vkGetPhysicalDeviceQueueFamilyProperties(pd, &familyCount, families.data());
+      for (std::uint32_t f = 0; f < familyCount; ++f) {
+        if (!(families[f].queueFlags & VK_QUEUE_GRAPHICS_BIT) || families[f].queueCount == 0) continue;
+        if (surface) {
+          VkBool32 presents = VK_FALSE;
+          if (ifn.vkGetPhysicalDeviceSurfaceSupportKHR(pd, f, surface, &presents) != VK_SUCCESS || !presents)
+            continue;
+        }
+        bestRank = rank;
+        physicalDevice = pd;
+        queueFamily = f;
+        chosenVersion = props.apiVersion;
+        name = props.deviceName;
+        break;
       }
-      bestRank = rank;
-      physicalDevice = pd;
-      queueFamily = f;
-      chosenVersion = props.apiVersion;
-      name = props.deviceName;
-      break;
     }
-  }
-  if (physicalDevice) {
+    return physicalDevice != VK_NULL_HANDLE;
+  };
+  // A preference: when no usable device has the name, the usual pick.
+  if ((!info.preferredDeviceName.empty() && pick(info.preferredDeviceName)) || pick({})) {
     apiVersion = std::min(apiVersion, majorMinor(chosenVersion));
     return true;
   }
 
   error = "no Vulkan 1.1 physical device with a graphics queue";
   if (surface) error += " that presents to the surface";
-  if (!info.preferredDeviceName.empty()) error += " named \"" + info.preferredDeviceName + "\"";
   error += " (" + std::to_string(count) + " physical device(s) found)";
   return false;
 }

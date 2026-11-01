@@ -160,3 +160,46 @@ TEST_CASE("a Device without VK_KHR_surface on its instance enables no swapchain 
     CHECK(getDeviceProcAddr(dev.device(), "vkCreateSwapchainKHR") == nullptr);
     CHECK(dev.waitIdle());
 }
+
+TEST_CASE("preferredDeviceName picks that device and falls back to the usual pick when none has it") {
+    // The shared device was picked without a preference (and re-created on the same device).
+    const std::string usual(vt::device().deviceName());
+    std::string other;  // another Vulkan 1.1 device, when there is one
+    {
+        const PFN_vkGetInstanceProcAddr gipa = vt::getInstanceProcAddr();
+        const VkInstance instance = vt::device().instance();
+        const auto enumerate =
+            reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(gipa(instance, "vkEnumeratePhysicalDevices"));
+        const auto properties =
+            reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(instance, "vkGetPhysicalDeviceProperties"));
+        REQUIRE(enumerate != nullptr);
+        REQUIRE(properties != nullptr);
+        std::uint32_t count = 0;
+        enumerate(instance, &count, nullptr);
+        std::vector<VkPhysicalDevice> devices(count);
+        enumerate(instance, &count, devices.data());
+        for (VkPhysicalDevice pd : devices) {
+            VkPhysicalDeviceProperties props{};
+            properties(pd, &props);
+            if (props.apiVersion >= VK_API_VERSION_1_1 && props.deviceName != usual && other.empty())
+                other = props.deviceName;
+        }
+    }
+    std::string want, expect;
+    SUBCASE("a name no device has") {
+        want = "no such Vulkan device";
+        expect = usual;
+    }
+    SUBCASE("another device's name") {
+        if (other.empty()) {
+            MESSAGE("one Vulkan device here: nothing else to prefer");
+            return;
+        }
+        want = other;
+        expect = other;
+    }
+    vt::ValidationScope scope;
+    vt::SoleDevice sole([&](DeviceCreateInfo& info) { info.preferredDeviceName = want; });
+    REQUIRE(sole.dev != nullptr);
+    CHECK(sole.dev->deviceName() == expect);
+}

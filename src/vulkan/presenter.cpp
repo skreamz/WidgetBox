@@ -907,7 +907,10 @@ VkFormat Presenter::format() const { return impl_->format; }
 VkColorSpaceKHR Presenter::colorSpace() const { return impl_->colorSpace; }
 VkExtent2D Presenter::extent() const { return impl_->extent; }
 bool Presenter::hdrActive() const { return impl_->hdr; }
-TargetId Presenter::target() const { return impl_->current ? impl_->current->target : TargetId{}; }
+std::optional<TargetId> Presenter::target() const {
+  if (!impl_->swapchain || !impl_->current) return std::nullopt;
+  return impl_->current->target;
+}
 const Presenter::Stats& Presenter::stats() const { return impl_->stats; }
 
 void Presenter::injectOutOfDate(std::uint32_t n) { impl_->injectedOutOfDate += n; }

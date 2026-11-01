@@ -393,7 +393,8 @@ private:
         return "frame " + std::to_string(f.number()) + " windows " + std::to_string(f.windows().size()) +
                ", swapchain " + std::to_string(e.width) + "x" + std::to_string(e.height) + " format " +
                std::to_string(presenter_->format()) + " target " +
-               std::to_string(static_cast<std::uint32_t>(presenter_->target())) + ", presented " +
+               (presenter_->target() ? std::to_string(static_cast<std::uint32_t>(*presenter_->target())) : "none") +
+               ", presented " +
                std::to_string(ps.framesPresented) + " swapchains " + std::to_string(ps.swapchainsCreated) +
                " fence waits " + std::to_string(ps.fenceWaits) + ", renderer lost " +
                std::to_string(renderer_->deviceLost() ? 1 : 0) + " prepared " + std::to_string(rs.framesPrepared) +

@@ -546,6 +546,7 @@ Rulings in force (3b):
 - Skip-prepare semantics (S11): skipping `prepare` on a frame is supported (`draw` uses the last prepared textures); never calling it is not. The op queue is bounded by collapsing superseded full updates, and its pixel bytes are `Stats::queuedOpBytes`.
 - Linear blending on `_SRGB` and float targets: translucent pixels differ from the `backend.hpp` sRGB-encoded result (as the SDL3 renderer documents); opaque pixels match. HDR10/PQ only through the host's own tonemap from a float target.
 - `Renderer::recreate`'s `info.targets` lists every live host target in id order, `addTarget` ones included; Presenter-owned targets are left out and re-declared by `Presenter::recreate`; a missing or mismatched target is refused (Task 8 ruling). `Stats::imagesLive` excludes the fallback white (Task 8 ruling).
+- API (user ruling, final review): `DeviceCreateInfo::preferredDeviceName` is a preference (no usable device of that name: the usual pick), and `Presenter::target()` returns `std::optional<TargetId>` (nullopt while there is no swapchain).
 - A failed Presenter submit hands the slot's applied texture work back to the renderer, which records it again with a later frame (Task 7/8 fix).
 - On Android under SDL3, a present racing `surfaceDestroyed` may return `Presenter::Status::SurfaceLost`; that is expected, and the host keeps following the lifecycle steps (Task 9 ruling).
 - The GPU harness keeps one wb::vulkan `Device` alive at a time; parity prefers a device off the NVIDIA proprietary driver (Task 5 ruling, below).

@@ -317,7 +317,8 @@ struct DeviceCreateInfo {
     std::function<void(MessageSeverity, std::string_view)> onMessage{};
     // Creates the surface the device's queue must present to, once the instance exists.
     std::function<VkSurfaceKHR(VkInstance)> createSurface{};
-    // Only a physical device with exactly this name (VkPhysicalDeviceProperties::deviceName).
+    // Prefer the physical device with exactly this name (VkPhysicalDeviceProperties::deviceName)
+    // when it is usable; otherwise (or when empty) the usual pick (see Device).
     std::string preferredDeviceName{};
 };
 
@@ -331,9 +332,9 @@ struct DeviceCreateInfo {
 // outlives its VkDevice. Objects the host made on the old device go before recreateDevice.
 //
 // Instance API version: the loader's, capped at 1.3; at least 1.1. Physical device: the first of
-// discrete, integrated, virtual and CPU (in that order) at Vulkan 1.1 or later whose name matches
-// preferredDeviceName when given, with a graphics queue family that presents to surface() when
-// createSurface is set. Enables VK_KHR_swapchain when available and instanceExtensions include
+// discrete, integrated, virtual and CPU (in that order) at Vulkan 1.1 or later with a graphics
+// queue family that presents to surface() when createSurface is set; among those, one named
+// preferredDeviceName when there is one. Enables VK_KHR_swapchain when available and instanceExtensions include
 // VK_KHR_surface (a Presenter needs both), VK_KHR_dynamic_rendering below 1.3 when available, the
 // dynamic rendering feature when supported, and the portability extensions (MoltenVK) when
 // present.
@@ -513,8 +514,9 @@ class Presenter {
     VkColorSpaceKHR colorSpace() const;
     VkExtent2D extent() const;
     bool hdrActive() const;
-    // The renderer target of the current swapchain format.
-    TargetId target() const;
+    // The renderer target of the current swapchain's format; nullopt while there is no swapchain
+    // (before the first non-zero extent, after surfaceLost or a lost surface, while released).
+    std::optional<TargetId> target() const;
 
     struct Stats {
         // Images queued for presentation, including a cleared image whose draw failed (Failed).

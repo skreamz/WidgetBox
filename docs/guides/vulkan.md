@@ -25,7 +25,7 @@ The working example is `examples/vulkan_embedded/main.cpp`, built as `widgetbox_
 
 `wb::vulkan::Device` makes an instance, a physical device, a logical device and one graphics queue. It is meant for tests, examples and standalone apps; engines pass their own device. It does the following:
 
-- It picks the first discrete, integrated, virtual or CPU device (in that order) whose name matches `preferredDeviceName` when one is given, and which presents to the surface when `createSurface` is set.
+- It picks the first discrete, integrated, virtual or CPU device (in that order) that presents to the surface when `createSurface` is set. `preferredDeviceName` is a preference: the device with exactly that name when one is usable, otherwise the usual pick (check `deviceName()` if you need that device).
 - It enables `VK_KHR_swapchain` when the device has it and `instanceExtensions` include `VK_KHR_surface`. An offscreen host passes no surface extensions and gets no swapchain.
 - It enables dynamic rendering when the device supports it (core 1.3, or `VK_KHR_dynamic_rendering`), and the portability extensions when they are present.
 - With `validation`, it enables `VK_LAYER_KHRONOS_validation` and `VK_EXT_debug_utils` where they are installed. Every WARNING and ERROR goes to `onMessage` and to `messageCount`.

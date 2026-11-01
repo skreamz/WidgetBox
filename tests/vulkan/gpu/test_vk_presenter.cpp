@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -600,13 +601,15 @@ TEST_CASE("a format change found during recreation declares a new target") {
         MESSAGE("the surface offers one UNORM format only: no format change to test");
         return;
     }
-    const wb::vulkan::TargetId firstTarget = f.presenter->target();
+    const std::optional<wb::vulkan::TargetId> firstTarget = f.presenter->target();
+    REQUIRE(firstTarget.has_value());
     const std::uint64_t pipelines = f.renderer->stats().pipelinesCreated;
     PresenterAccess::setFormatFilter(*f.presenter,
                                      [first](const VkSurfaceFormatKHR& sf) { return sf.format != first; });
     f.presenter->injectOutOfDate(1);
     CHECK(f.frame(1) == Status::OutOfDate);
     CHECK(f.presenter->format() == other);
+    REQUIRE(f.presenter->target().has_value());
     CHECK(f.presenter->target() != firstTarget);
     CHECK(f.renderer->stats().pipelinesCreated == pipelines + 1);
     CHECK(f.frame(2) == Status::Presented);

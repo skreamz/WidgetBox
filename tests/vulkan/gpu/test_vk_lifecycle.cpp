@@ -707,7 +707,8 @@ TEST_CASE("a destroyed Presenter's render-pass targets are never rebuilt") {
     lf.window = buildScene(lf.ctx, lf.image, wb::TextureId::Invalid).id();
     lf.present(lf.surface.surface);
     CHECK(lf.frame() == Status::Presented);
-    const TargetId presented = lf.presenter->target();
+    REQUIRE(lf.presenter->target().has_value());
+    const TargetId presented = *lf.presenter->target();
     lf.presenter.reset();  // destroys the render pass the target was declared with
     const auto& targets = RendererAccess::state(*lf.renderer).targets;
     REQUIRE(static_cast<std::size_t>(presented) < targets.size());
@@ -780,6 +781,23 @@ TEST_CASE("surfaceLost and setSurface resume presenting without re-creating any 
     CHECK(lf.presenter->stats().swapchainsCreated == swapchains + 1);
     lf.presenter->waitIdle();
     lf.presenter.reset();  // before `next` destroys its surface
+}
+
+TEST_CASE("Presenter::target is empty while there is no swapchain") {
+    LifecycleFixture lf;
+    if (!lf.run()) return;
+    lf.window = buildScene(lf.ctx, lf.image, wb::TextureId::Invalid).id();
+    lf.present(lf.surface.surface);
+    CHECK(lf.frame() == Status::Presented);
+    const std::optional<TargetId> presented = lf.presenter->target();
+    REQUIRE(presented.has_value());
+    CHECK(*presented != lf.target);  // its own, not the host's TargetId{0}
+    lf.presenter->surfaceLost();
+    CHECK_FALSE(lf.presenter->target().has_value());
+    CHECK(lf.presenter->setSurface(lf.surface.surface));
+    CHECK(lf.presenter->target() == presented);
+    CHECK(lf.frame() == Status::Presented);
+    lf.presenter->waitIdle();
 }
 
 TEST_CASE("a texture created while suspended appears after resume") {
