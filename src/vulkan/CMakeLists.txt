@@ -17,6 +17,7 @@ endforeach()
 add_library(widgetbox_vulkan STATIC
   device.cpp
   dispatch.cpp
+  frame_exchange.cpp
   shaders.cpp
   ${_wb_shader_sources})
 add_library(widgetbox::vulkan ALIAS widgetbox_vulkan)

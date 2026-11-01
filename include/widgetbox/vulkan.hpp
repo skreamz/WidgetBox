@@ -9,13 +9,22 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <vulkan/vulkan_core.h>
 
+#include "widgetbox/backend.hpp"
+
 namespace wb::vulkan {
+
+namespace detail {
+struct FrameData;
+struct FramePool;
+struct FrameAccess;
+}  // namespace detail
 
 // What WidgetBox draws into, declared when the renderer is created or with addTarget.
 struct TargetDesc {
@@ -52,6 +61,34 @@ struct RendererCreateInfo {
     const VkAllocationCallbacks* allocator = nullptr;
     std::size_t stagingBytesPerSlot = 4u << 20;
     std::vector<TargetDesc> targets{};
+};
+
+// One render() snapshot handed from the UI thread to the render thread: copies of every window's
+// draw list and the point in the texture-op queue the frame includes. A handle to pooled storage:
+// it holds a shared reference to the pool, so it may outlive the renderer (it is then inert) and
+// returning it to the pool happens when it is destroyed, on whichever thread does that.
+class Frame {
+   public:
+    Frame() noexcept;
+    Frame(Frame&&) noexcept;
+    Frame& operator=(Frame&&) noexcept;
+    ~Frame();
+    Frame(const Frame&) = delete;
+    Frame& operator=(const Frame&) = delete;
+
+    // No render() happened since the previous takeFrame (or a default or moved-from Frame).
+    bool empty() const;
+    // The frame's identity: strictly increases per non-empty takeFrame. 0 when empty.
+    std::uint64_t number() const;
+    // The last texture op this frame includes; repeats across frames without texture ops.
+    std::uint64_t opSequence() const;
+    // The windows rendered, in render() order.
+    std::span<const WindowId> windows() const;
+
+   private:
+    friend struct detail::FrameAccess;
+    std::shared_ptr<detail::FramePool> pool_;
+    detail::FrameData* data_ = nullptr;  // owned; returned to pool_ on destruction
 };
 
 enum class MessageSeverity : std::uint8_t { Info, Warning, Error };
