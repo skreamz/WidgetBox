@@ -283,6 +283,36 @@ bool HeadlessSurface::run() const {
   return false;
 }
 
+VkSurfaceKHR createHeadlessSurface(VkInstance instance) {
+  const auto create = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
+      g_getInstanceProcAddr(instance, "vkCreateHeadlessSurfaceEXT"));
+  if (!create) return VK_NULL_HANDLE;
+  VkHeadlessSurfaceCreateInfoEXT ci{};
+  ci.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT;
+  VkSurfaceKHR surface = VK_NULL_HANDLE;
+  return create(instance, &ci, nullptr, &surface) == VK_SUCCESS ? surface : VK_NULL_HANDLE;
+}
+
+SoleDevice::SoleDevice(const std::function<void(DeviceCreateInfo&)>& tweak) {
+  const std::string name(device().deviceName());
+  const std::string late = destroyChecked(g_device);
+  CHECK_MESSAGE(late.empty(), "Vulkan validation while destroying the shared device:\n" << late);
+  DeviceCreateInfo info = validatedInfo(name);
+  if (tweak) tweak(info);
+  std::string error;
+  dev = Device::create(info, &error);
+  if (!dev) FAIL_CHECK("SoleDevice: " << error);
+}
+
+SoleDevice::~SoleDevice() {
+  const std::string name = dev ? std::string(dev->deviceName()) : std::string();
+  const std::string late = destroyChecked(dev);
+  CHECK_MESSAGE(late.empty(), "Vulkan validation while destroying the sole device:\n" << late);
+  std::string error;
+  g_device = Device::create(validatedInfo(name), &error);
+  CHECK_MESSAGE(g_device != nullptr, "re-creating the shared device: " << error);
+}
+
 AllocationDevice::AllocationDevice(std::vector<std::string> instanceExtensions) {
   const std::string name(device().deviceName());
   const std::string late = destroyChecked(g_device);

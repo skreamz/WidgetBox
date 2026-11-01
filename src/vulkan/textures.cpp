@@ -238,12 +238,13 @@ void RendererState::destroyTexture(GpuTexture& texture) {
 }
 
 bool RendererState::upload(Slot& slot, VkCommandBuffer cmd, const GpuTexture& texture, int x, int y, int w, int h,
-                           std::span<const std::byte> pixels, bool fresh) {
+                           std::span<const std::byte> pixels, bool fresh, std::span<const std::byte>* stagedCopy) {
   Reservation staged;
   if (!reserve(slot, slot.staging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, pixels.size(), copyAlign, false, staged))
     return false;
   std::memcpy(staged.buffer.mapped + staged.offset, pixels.data(), pixels.size());
   flush(staged.buffer, staged.offset, pixels.size());
+  if (stagedCopy) *stagedCopy = {staged.buffer.mapped + staged.offset, pixels.size()};
 
   const VkImageMemoryBarrier toDst =
       fresh ? imageBarrier(texture.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -274,31 +275,42 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
     slot.releases.push_back(it->second);
     textures.erase(it);
   };
+  // What unapplySlot replays: the op, with its pixels at their staged copy.
+  const auto journal = [&](std::span<const std::byte> staged) {
+    TextureOp entry = op;
+    entry.pixels = staged;
+    slot.journal.push_back(entry);
+  };
   switch (op.kind) {
     case TextureOp::Create: {
       if (const auto it = textures.find(op.id); it != textures.end()) release(it);
       unbindExternal(slot, op.id);
+      journal({});  // the release and unbinding above, even when the creation below fails
       GpuTexture texture;
       if (!createTexture(op.desc, texture)) return;
       ++stats.imagesCreated;
       ++stats.imagesLive;
-      if (!upload(slot, cmd, texture, 0, 0, op.desc.width, op.desc.height, op.pixels, true)) {
+      std::span<const std::byte> staged;
+      if (!upload(slot, cmd, texture, 0, 0, op.desc.width, op.desc.height, op.pixels, true, &staged)) {
         slot.releases.push_back(texture);  // never sampled; released with the slot
         return;
       }
       textures.emplace(op.id, texture);
+      slot.journal.back().pixels = staged;
       return;
     }
     case TextureOp::Update: {
       const auto it = textures.find(op.id);
       if (it == textures.end()) return;
-      upload(slot, cmd, it->second, op.x, op.y, op.w, op.h, op.pixels, false);
+      std::span<const std::byte> staged;
+      if (upload(slot, cmd, it->second, op.x, op.y, op.w, op.h, op.pixels, false, &staged)) journal(staged);
       return;
     }
     case TextureOp::Destroy: {
       // An unknown id (never created, or its creation failed) is ignored.
       if (const auto it = textures.find(op.id); it != textures.end()) release(it);
       unbindExternal(slot, op.id);
+      journal({});
       return;
     }
     case TextureOp::Bind: {
@@ -306,6 +318,7 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
       // Frames in flight may still sample what is replaced: it is released at the slot's reset.
       if (const auto it = textures.find(op.id); it != textures.end()) release(it);
       unbindExternal(slot, op.id);
+      journal({});
       if (op.view == VK_NULL_HANDLE) return;
       External external{op.view, op.layout, allocateSet(textureLayout)};
       if (!external.set.set) return;  // no descriptor memory: the id is skipped like an unbound one

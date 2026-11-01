@@ -51,7 +51,13 @@ struct HeadlessSurface {
     // (WB_VK_SKIP_EXITS), the process ends with 77 ("Not Run"). With WB_REQUIRE_GPU set a missing
     // surface fails the case instead.
     bool run() const;
+    // Hands the surface to the caller (who destroys it, with Device::destroySurface say).
+    VkSurfaceKHR release() { return std::exchange(surface, VK_NULL_HANDLE); }
 };
+
+// A new VK_EXT_headless_surface surface on `instance`, or VK_NULL_HANDLE (a factory for
+// DeviceCreateInfo::createSurface).
+VkSurfaceKHR createHeadlessSurface(VkInstance instance);
 
 // An unvalidated Device for allocation-counting cases (Decisions "Allocation tests": the
 // validation layer would allocate through the counter), on device()'s physical device. It is the
@@ -66,6 +72,19 @@ struct AllocationDevice {
     ~AllocationDevice();
     AllocationDevice(const AllocationDevice&) = delete;
     AllocationDevice& operator=(const AllocationDevice&) = delete;
+};
+
+// A validated Device made from the shared device's create info adjusted by `tweak`, on device()'s
+// physical device, logging to the same log. Like AllocationDevice it is the only wb::vulkan
+// Device alive while it lives (device() is destroyed first and re-created after it, both
+// teardowns checked), and nothing made on device() may be alive. `dev` is null (and the case
+// fails) on error.
+struct SoleDevice {
+    std::unique_ptr<Device> dev;
+    explicit SoleDevice(const std::function<void(DeviceCreateInfo&)>& tweak);
+    ~SoleDevice();
+    SoleDevice(const SoleDevice&) = delete;
+    SoleDevice& operator=(const SoleDevice&) = delete;
 };
 
 // The validated device's WARNING and ERROR messages so far, and the text of those after `index`.

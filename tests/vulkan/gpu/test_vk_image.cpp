@@ -535,3 +535,37 @@ TEST_CASE("registerExternal rejects a null view or a non-positive size") {
     CHECK(f.renderer->registerExternal(ctx, x.view, kRead, 64, -1) == wb::TextureId::Invalid);
     ctx.setRenderer(nullptr);
 }
+
+TEST_CASE("an empty window drawn to an image keeps the slot's framebuffers until the slot retires") {
+    // An empty draw list still begins the slot: otherwise a framebuffer it recorded with and then
+    // forgot would be destroyed by the next non-empty draw of the same frame and slot, while the
+    // unsubmitted command buffer still uses it.
+    RenderFixture f(vt::device(), [](RendererCreateInfo& info) { info.dynamicRendering = false; });
+    const TargetId target = imageTarget(f);
+    const HostImage first = makeHostImage(f);
+    const HostImage second = makeHostImage(f);
+    const wb::DrawList red = redRectList();
+    // Frame 1, prepared in slot 0 and completed.
+    CHECK(redRectMismatches(f, renderListToImage(f, red, target, first, kBlue, true, kGreen), kGreenPx) == 0);
+
+    // Frame 2, not prepared: window 1 is empty, window 2 is the red rect, both in slot 0.
+    const wb::DrawList empty;
+    const wb::FrameOutput outputs[]{RenderFixture::frame(empty, kWindow), RenderFixture::frame(red, wb::WindowId{2})};
+    f.renderer->render(outputs);
+    Frame frame = f.renderer->takeFrame();
+    VkCommandBuffer cmd = f.begin();
+    CHECK(f.renderer->renderToImage(frame, kWindow, cmd, imageInfo(target, first, kRead, true, kBlue)));
+    f.renderer->forgetImageView(first.view);
+    CHECK(f.renderer->renderToImage(frame, wb::WindowId{2}, cmd,
+                                    imageInfo(target, second, VK_IMAGE_LAYOUT_UNDEFINED, true, kGreen)));
+    f.submitAndWait(cmd);
+    CHECK(f.px(f.readback(first.image, kUnorm, first.extent, kRead), 0, 0) == kBluePx);
+    CHECK(redRectMismatches(f, f.readback(second.image, kUnorm, second.extent, kRead), kGreenPx) == 0);
+
+    // The forgotten framebuffer goes when slot 0 begins its next frame.
+    const wb::vulkan::detail::RendererState& s = wb::vulkan::detail::RendererAccess::state(*f.renderer);
+    CHECK(s.slots[0].framebufferReleases.size() == 1);
+    for (const wb::vulkan::detail::CachedFramebuffer& fb : s.framebuffers) CHECK(fb.view != first.view);
+    CHECK(redRectMismatches(f, renderListToImage(f, red, target, second, kBlue, true, kGreen), kGreenPx) == 0);
+    CHECK(s.slots[0].framebufferReleases.empty());
+}

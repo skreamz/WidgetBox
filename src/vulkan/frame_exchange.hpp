@@ -62,6 +62,7 @@ struct WindowSnapshot {
 struct FrameData {
   std::uint64_t number = 0;
   std::uint64_t opSequence = 0;
+  std::uint64_t generation = 0;  // FrameExchange::generation() when it was taken
   std::vector<WindowId> windows;
   // The first windows.size() entries are this frame's; the rest only keep their capacity.
   std::vector<WindowSnapshot> snapshots;
@@ -150,6 +151,13 @@ class FrameExchange {
   // same number again is true); false for an older number.
   bool markPrepared(std::uint64_t frameNumber);
 
+  // The renderer's recreate, while neither thread calls the exchange: drops every queued op
+  // (staged, published and draining), the open frame and the textures the UI side knows, and
+  // starts a new generation, so frames taken before are no longer this generation's.
+  void reset();
+  // Either thread. Starts at 0; reset adds 1.
+  std::uint64_t generation() const { return generation_.load(std::memory_order_relaxed); }
+
   // Either thread. Frames allocated so far (growth past the pool).
   std::uint64_t framesAllocated() const;
   // Either thread. Pixel bytes of the queued, not yet visited ops.
@@ -220,6 +228,7 @@ class FrameExchange {
   std::uint64_t lastPrepared_ = 0;
 
   std::atomic<std::uint64_t> queuedBytes_{0};
+  std::atomic<std::uint64_t> generation_{0};
 };
 
 // A per-slot ring of byte offsets (staging, vertex, index or uniform buffer). allocate returns

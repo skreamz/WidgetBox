@@ -79,7 +79,8 @@ struct RendererCreateInfo {
 
 // One render() snapshot handed from the UI thread to the render thread: copies of every window's
 // draw list and the point in the texture-op queue the frame includes. A handle to pooled storage:
-// it holds a shared reference to the pool, so it may outlive the renderer (it is then inert) and
+// it holds a shared reference to the pool, so it may outlive the renderer (it is then inert, as
+// it is after the renderer's recreate) and
 // returning it to the pool happens when it is destroyed, on whichever thread does that.
 class Frame {
    public:
@@ -157,12 +158,20 @@ struct ImageTarget {
 // A binding applies from the next prepare whose frame includes it; a replaced binding's
 // descriptor set is freed when the slot whose prepare applied the change retires.
 //
+// Device loss: Vulkan reports it from the host's submits, waits and presents. The host calls
+// setDeviceLost() (prepare, draw and renderToImage then return false and record nothing),
+// ctx.deviceLost(), makes a new device, calls recreate(newInfo) (the same Renderer object, so the
+// Context keeps its pointer), ctx.resume() (which re-creates every registry texture) and binds
+// its externals again. The old VkDevice stays alive until recreate (or releaseDevice) returns.
+//
 // Threads: the UI thread calls createTexture, updateTexture, destroyTexture, render, takeFrame,
 // registerExternal and setExternal; the render thread (any one thread at a time) calls prepare,
 // draw, renderToImage, hasTexture, hasExternal, forgetImageView and stats (these see the GPU
-// side, so a texture op shows in hasTexture and hasExternal after the next prepare); addTarget
-// may be called from either while no prepare or draw runs. The destructor never waits for the
-// GPU: the host does that first.
+// side, so a texture op shows in hasTexture and hasExternal after the next prepare); addTarget,
+// releaseDevice and recreate may be called from either while no prepare or draw runs (and, for
+// releaseDevice and recreate, no UI-thread call either: after ctx.deviceLost() the Context makes
+// none); setDeviceLost and deviceLost from any thread. The destructor never waits for the GPU:
+// the host does that first; it is validation clean on a lost device.
 class Renderer final : public RendererBackend {
    public:
     // Null on failure, with the reason in *error when given: a missing handle or function, an
@@ -190,13 +199,15 @@ class Renderer final : public RendererBackend {
 
     // Render thread, outside any render pass: records the texture ops the frame includes and not
     // yet applied. True when recorded, and also for a frame already prepared (nothing is recorded
-    // again); false, recording nothing, for an empty frame, one from another renderer, a frame
-    // older than the last prepared one, a null command buffer or a slot >= framesInFlight.
+    // again); false, recording nothing, while the renderer is lost, and for an empty frame, one
+    // from another renderer or taken before the last recreate, a frame older than the last
+    // prepared one, a null command buffer or a slot >= framesInFlight.
     // Skipping prepare on a frame is supported: draw then uses the textures of the last prepare.
     bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot);
     // Render thread, inside the host's pass: records `window` of the frame. True when recorded
-    // (an empty draw list records nothing and is true); false, recording nothing, for an empty or
-    // foreign frame, a window not in the frame, an unknown target, a zero extent, a slot >=
+    // (an empty draw list records nothing and is true); false, recording nothing, while the
+    // renderer is lost, and for an empty, foreign or pre-recreate frame, a window not in the
+    // frame, an unknown or retired target (see recreate), a zero extent, a slot >=
     // framesInFlight, a null-renderPass target on a device without dynamic rendering, before the
     // first prepare, a draw list whose indices reach past its vertices, or when buffer memory runs
     // out.
@@ -230,6 +241,31 @@ class Renderer final : public RendererBackend {
     // External bindings are not textures (hasExternal).
     bool hasTexture(TextureId id) const;
 
+    // Any thread. From now on prepare, draw and renderToImage return false and record nothing,
+    // until a recreate succeeds.
+    void setDeviceLost();
+    bool deviceLost() const;
+    // Destroys every object the renderer made on its current device without waiting for the GPU
+    // (the host has, or the device is lost) and leaves the renderer lost. Idempotent. Standalone
+    // recovery calls it before Device::recreateDevice; an embedded host may call it to destroy the
+    // old device before it makes the new one.
+    void releaseDevice();
+    // Moves the renderer to the device in `info`: destroys what is left on the old device (unless
+    // releaseDevice already did), forgets every texture, external binding, cached framebuffer,
+    // queued texture op and frame taken before it (prepare and draw refuse those), and rebuilds
+    // every declared target under its id. `info.targets` must match the targets declared at
+    // create in order, count, format, sample count, subpass, attachment counts, depth and stencil
+    // formats, white scale and whether the render pass is null; their render passes are taken
+    // from `info` (the host's passes on the new device). Targets added with addTarget are rebuilt
+    // when their render pass is null; one added with a render pass is retired (draw refuses it:
+    // its pass belonged to the old device, so add it again), as are the targets of a Presenter
+    // that has destroyed its render passes (Presenter::recreate rebuilds its own). A mismatch, a
+    // missing handle, an apiVersion below 1.1 or framesInFlight outside 1..8 returns false with
+    // the reason in *error and changes nothing. Anything that then fails on the new device (a
+    // missing function, a queue family without graphics, a Vulkan object) returns false and leaves
+    // the renderer lost with nothing on either device; a later recreate may succeed.
+    bool recreate(const RendererCreateInfo& info, std::string* error = nullptr);
+
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
         std::uint64_t imagesCreated = 0;  // texture images (not the built-in fallback)
@@ -246,6 +282,10 @@ class Renderer final : public RendererBackend {
     };
     // Render thread.
     const Stats& stats() const;
+
+    // Test hook: the next recreate fails after destroying the old device's objects, as if a
+    // Vulkan object could not be built on the new device.
+    void injectRecreateFailure();
 
    private:
     friend struct detail::RendererAccess;
@@ -276,6 +316,12 @@ struct DeviceCreateInfo {
 
 // An instance, a physical device, a logical device and one graphics queue, for hosts that do not
 // have their own (tests, examples, standalone apps).
+//
+// Device loss, standalone (decisions "Device loss"): when Presenter::present returns DeviceLost,
+// call ctx.deviceLost(), presenter.releaseDevice(), renderer.releaseDevice(),
+// device.recreateDevice(), renderer.recreate(device.rendererInfo(...)) (with the same targets),
+// presenter.recreate(device, renderer) and ctx.resume(), then bind externals again; no child
+// outlives its VkDevice. Objects the host made on the old device go before recreateDevice.
 //
 // Instance API version: the loader's, capped at 1.3; at least 1.1. Physical device: the first of
 // discrete, integrated, virtual and CPU (in that order) at Vulkan 1.1 or later whose name matches
@@ -310,8 +356,28 @@ class Device {
     std::uint64_t messageCount(MessageSeverity atLeast) const;
     // This device as a RendererCreateInfo (no targets).
     RendererCreateInfo rendererInfo(std::uint32_t framesInFlight = 2) const;
-    // vkDeviceWaitIdle; false when it fails (a lost device).
+    // vkDeviceWaitIdle; false when it fails or the device is lost.
     bool waitIdle();
+
+    // A new surface from DeviceCreateInfo::createSurface (an Android resume), or VK_NULL_HANDLE
+    // without a factory or when it fails. It becomes surface() (destroyed with the Device) when
+    // surface() is null; otherwise the host destroys it with destroySurface.
+    VkSurfaceKHR createSurface();
+    // Destroys a surface of this instance (surface() becomes null when it is that one). The
+    // swapchains on it must be gone first (Presenter::surfaceLost).
+    void destroySurface(VkSurfaceKHR surface);
+    // Replaces the VkDevice (and its queue) with a new one on the same physical device and queue
+    // family, keeping the instance and the surfaces, after a device loss. False with the reason
+    // in *error while a Renderer or Presenter made on this device still holds objects on it
+    // (call their releaseDevice first; the device is then left as it was), or when the new device
+    // cannot be made (device() is then null and a later call may succeed).
+    bool recreateDevice(std::string* error = nullptr);
+    // The device is lost: injectDeviceLost was called, or waitIdle reported VK_ERROR_DEVICE_LOST,
+    // since it was created or recreated. A Presenter on it then returns DeviceLost.
+    bool lost() const;
+    // Test hook: waits for the device to be idle (a lost device runs nothing more), then reports
+    // it lost (lost(), waitIdle and Presenter::present) until recreateDevice.
+    void injectDeviceLost();
 
    private:
     struct Impl;
@@ -351,15 +417,21 @@ struct PresenterCreateInfo {
 // the swapchain only when the surface's extent (or the requested one) differs from the
 // swapchain's.
 //
-// Threads: present, waitIdle, stats and the inject hooks on the render thread (the one that
-// prepares and draws the renderer's frames); resize, setPaused and paused from any thread.
+// Android lifecycle (decisions "Android lifecycle"): entering the background,
+// presenter.setPaused(true), ctx.suspend(), presenter.surfaceLost(), device.destroySurface(old);
+// returning, presenter.setSurface(device.createSurface()), setPaused(false), ctx.resume().
+// Textures, pipelines and the device survive; only the swapchain is rebuilt.
+//
+// Threads: present, waitIdle, surfaceLost, setSurface, releaseDevice, recreate, stats and the
+// inject hooks on the render thread (the one that prepares and draws the renderer's frames);
+// resize, setPaused and paused from any thread.
 class Presenter {
    public:
     enum class Status : std::uint8_t {
         Presented,  // drawn and queued for presentation
-        Skipped,    // paused, no swapchain, a zero extent or an empty frame: nothing recorded
+        Skipped,    // paused, no surface or swapchain, a zero extent or an empty frame: nothing recorded
         OutOfDate,  // the swapchain was out of date and has been recreated; present the next frame
-        DeviceLost,
+        DeviceLost,  // the device is lost (the renderer is set lost too): recover as Device::recreateDevice says
         Failed,  // a frame from another renderer, a window not in the frame, or a Vulkan failure
     };
 
@@ -368,7 +440,8 @@ class Presenter {
     // queue family cannot present to or without a usable format, or a Vulkan object that failed.
     static std::unique_ptr<Presenter> create(Device& device, Renderer& renderer, const PresenterCreateInfo& info,
                                              std::string* error = nullptr);
-    // Waits for its submitted work, then destroys what it owns (not its targets).
+    // Waits for its submitted work, then destroys what it owns and retires the renderer targets
+    // declared with its render passes (draw refuses them; the renderer never rebuilds them).
     ~Presenter();
     Presenter(const Presenter&) = delete;
     Presenter& operator=(const Presenter&) = delete;
@@ -386,6 +459,26 @@ class Presenter {
     // While paused, present skips without recording; texture ops stay queued in the renderer.
     void setPaused(bool paused);
     bool paused() const;
+    // The surface is going away (an Android pause): waits for every frame it submitted and
+    // destroys the swapchain; present skips until setSurface. The host then destroys the surface.
+    void surfaceLost();
+    // Presents to `surface` from now on (the host owns it): waits for every frame it submitted,
+    // destroys the current swapchain (the previous surface is then no longer referenced) and
+    // creates one on `surface`. Textures and pipelines are kept (a new pipeline only for a new
+    // swapchain format). False for a null surface, one the device's queue family cannot present
+    // to or without a usable format, or a failed swapchain creation (present then skips until a
+    // setSurface succeeds).
+    bool setSurface(VkSurfaceKHR surface);
+    // Destroys everything it made on the device (swapchain, views, command pools, fences,
+    // semaphores, render passes) without waiting for the GPU, retires the renderer targets
+    // declared with its render passes, and leaves it lost (present returns DeviceLost).
+    // Idempotent. The first call of the standalone recovery (decisions "Device loss").
+    void releaseDevice();
+    // After Renderer::recreate: makes its objects on `device` (its current VkDevice) again,
+    // rebuilds its targets under their ids and creates the swapchain on its surface. False when
+    // `renderer` is not the one it was created with, is lost or is on another VkDevice, or when an
+    // object or the swapchain cannot be made (it stays lost; a later recreate may succeed).
+    bool recreate(Device& device, Renderer& renderer);
     // Waits for every frame it submitted.
     void waitIdle();
 

@@ -1,5 +1,11 @@
 // wb::vulkan::Presenter: a swapchain on a host surface, presenting one window of a Renderer's
-// frames (decisions "Standalone presentation").
+// frames (decisions "Standalone presentation", "Device loss", "Android lifecycle").
+//
+// Target ownership: a target the Presenter declares with one of its render passes (devices
+// without dynamic rendering) lives as long as that render pass. When the Presenter destroys its
+// render passes (releaseDevice, destruction) it retires those targets on the renderer, so neither
+// draw nor Renderer::recreate ever uses a destroyed render pass; Presenter::recreate makes new
+// passes and rebuilds its targets under the same ids.
 
 #include <algorithm>
 #include <atomic>
@@ -35,7 +41,7 @@ struct Presenter::Impl {
     bool submitted = false;  // the fence belongs to a submission (never waited before the first)
   };
   // A renderer target the presenter declared for a swapchain format, and the render pass it was
-  // declared with (without dynamic rendering).
+  // built with (without dynamic rendering; null while released).
   struct FormatTarget {
     VkFormat format = VK_FORMAT_UNDEFINED;
     TargetId target{};
@@ -43,7 +49,7 @@ struct Presenter::Impl {
   };
   enum class Refresh : std::uint8_t { Ready, ZeroExtent, Failed, DeviceLost };
 
-  Impl(Renderer& r, detail::RendererState& s) : renderer(r), rs(s), ifn(s.ifn), dfn(s.dfn) {}
+  Impl(Renderer& r, detail::RendererState& s) : renderer(r), rs(s), ifn(s.ifn) {}
   Impl(const Impl&) = delete;
   Impl& operator=(const Impl&) = delete;
   ~Impl();
@@ -51,7 +57,13 @@ struct Presenter::Impl {
   Renderer& renderer;
   detail::RendererState& rs;
   const detail::InstanceFns& ifn;
-  const detail::DeviceFns& dfn;
+  // Its own copy: the objects it made are destroyed through the device they were made on, even
+  // when the renderer has moved on.
+  detail::DeviceFns dfn{};
+  const VkAllocationCallbacks* allocator = nullptr;
+  Device* dev = nullptr;  // reports injected loss (Device::lost)
+  detail::ChildToken child;
+  bool released = false;  // releaseDevice: nothing of it is left on the device
   VkInstance instance = VK_NULL_HANDLE;
   VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
   VkDevice device = VK_NULL_HANDLE;
@@ -93,7 +105,19 @@ struct Presenter::Impl {
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;  // PresenterAccess
   Stats stats{};
 
+  // Takes the device's handles, functions and allocator (from the renderer's create info).
+  void adopt(Device& device);
   bool createSlots(std::uint32_t count, std::string& error);
+  // A clear-store-present render pass for `f` (devices without dynamic rendering), or null.
+  VkRenderPass createRenderPass(VkFormat f);
+  // Destroys everything it made on the device, without waiting; keeps the targets' formats and ids.
+  void destroyObjects();
+  // Retires the renderer targets declared with its render passes (before those are destroyed).
+  void retireTargets();
+  // The swapchain and what belongs to it, after waiting for the queue.
+  void dropSwapchain();
+  // Reports loss: present returns DeviceLost from now on, and the renderer is lost.
+  Status deviceLost();
   // Waits for the queue (and so for every frame and present that used the swapchain's objects).
   void idle();
   void destroySwapchainObjects();
@@ -108,25 +132,70 @@ struct Presenter::Impl {
   Refresh createSwapchain(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D newExtent, std::string& error);
   // Ends and submits `slot`'s command buffer without the acquire semaphore (a frame whose image
   // was never acquired still has its texture work), then moves to the next slot.
-  Status submitBare(Slot& slot);
+  Status submitBare(Slot& slot, std::uint32_t slotIndex);
   void recordPass(VkCommandBuffer cmd, std::uint32_t image, const Frame& frame, std::uint32_t slotIndex, bool& drawn);
   Status present(Frame& frame);
 };
 
 Presenter::Impl::~Impl() {
-  if (device) {
-    idle();
-    destroySwapchainObjects();
-    if (swapchain) dfn.vkDestroySwapchainKHR(device, swapchain, rs.allocator());
-    for (Slot& s : slots) {
-      if (s.acquired) dfn.vkDestroySemaphore(device, s.acquired, rs.allocator());
-      if (s.fence) dfn.vkDestroyFence(device, s.fence, rs.allocator());
-      if (s.pool) dfn.vkDestroyCommandPool(device, s.pool, rs.allocator());
-    }
-    for (const FormatTarget& t : targets)
-      if (t.renderPass) dfn.vkDestroyRenderPass(device, t.renderPass, rs.allocator());
+  if (!released) {
+    if (device) idle();
+    retireTargets();
+    destroyObjects();
   }
   if (attached) rs.presenterAttached = false;
+}
+
+void Presenter::Impl::adopt(Device& d) {
+  dev = &d;
+  instance = d.instance();
+  physicalDevice = d.physicalDevice();
+  device = d.device();
+  queue = d.queue();
+  dfn = rs.dfn;
+  allocator = rs.allocator();
+  dynamicRendering = rs.info.dynamicRendering;
+  child = detail::ChildToken::of(device);
+}
+
+void Presenter::Impl::destroyObjects() {
+  if (device) {
+    destroySwapchainObjects();
+    if (swapchain) dfn.vkDestroySwapchainKHR(device, swapchain, allocator);
+    for (Slot& s : slots) {
+      if (s.acquired) dfn.vkDestroySemaphore(device, s.acquired, allocator);
+      if (s.fence) dfn.vkDestroyFence(device, s.fence, allocator);
+      if (s.pool) dfn.vkDestroyCommandPool(device, s.pool, allocator);
+    }
+    for (FormatTarget& t : targets)
+      if (t.renderPass) dfn.vkDestroyRenderPass(device, t.renderPass, allocator);
+  }
+  for (FormatTarget& t : targets) t.renderPass = VK_NULL_HANDLE;
+  swapchain = VK_NULL_HANDLE;
+  current = nullptr;
+  slots.clear();
+  nextSlot = 0;
+  outOfDate = true;
+}
+
+void Presenter::Impl::retireTargets() {
+  for (const FormatTarget& t : targets)
+    if (t.renderPass) rs.retireTarget(t.target);
+}
+
+void Presenter::Impl::dropSwapchain() {
+  idle();
+  destroySwapchainObjects();
+  if (swapchain) dfn.vkDestroySwapchainKHR(device, swapchain, allocator);
+  swapchain = VK_NULL_HANDLE;
+  current = nullptr;
+  outOfDate = true;
+}
+
+Presenter::Status Presenter::Impl::deviceLost() {
+  lost = true;
+  renderer.setDeviceLost();
+  return Status::DeviceLost;
 }
 
 bool Presenter::Impl::createSlots(std::uint32_t count, std::string& error) {
@@ -144,13 +213,13 @@ bool Presenter::Impl::createSlots(std::uint32_t count, std::string& error) {
     fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     VkSemaphoreCreateInfo si{};
     si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    if (dfn.vkCreateCommandPool(device, &pi, rs.allocator(), &s.pool) != VK_SUCCESS) {
+    if (dfn.vkCreateCommandPool(device, &pi, allocator, &s.pool) != VK_SUCCESS) {
       s.pool = VK_NULL_HANDLE;
     } else {
       ai.commandPool = s.pool;
       if (dfn.vkAllocateCommandBuffers(device, &ai, &s.cmd) == VK_SUCCESS &&
-          dfn.vkCreateFence(device, &fi, rs.allocator(), &s.fence) == VK_SUCCESS &&
-          dfn.vkCreateSemaphore(device, &si, rs.allocator(), &s.acquired) == VK_SUCCESS)
+          dfn.vkCreateFence(device, &fi, allocator, &s.fence) == VK_SUCCESS &&
+          dfn.vkCreateSemaphore(device, &si, allocator, &s.acquired) == VK_SUCCESS)
         continue;
     }
     error = "wb::vulkan: creating the presenter's command buffers, fences and semaphores failed";
@@ -160,16 +229,16 @@ bool Presenter::Impl::createSlots(std::uint32_t count, std::string& error) {
 }
 
 void Presenter::Impl::idle() {
-  dfn.vkQueueWaitIdle(queue);
+  if (queue) dfn.vkQueueWaitIdle(queue);
   // The queue is idle: every submitted fence has signalled.
 }
 
 void Presenter::Impl::destroySwapchainObjects() {
-  for (VkFramebuffer fb : framebuffers) dfn.vkDestroyFramebuffer(device, fb, rs.allocator());
+  for (VkFramebuffer fb : framebuffers) dfn.vkDestroyFramebuffer(device, fb, allocator);
   framebuffers.clear();
-  for (VkImageView v : views) dfn.vkDestroyImageView(device, v, rs.allocator());
+  for (VkImageView v : views) dfn.vkDestroyImageView(device, v, allocator);
   views.clear();
-  for (VkSemaphore s : presentSemaphores) dfn.vkDestroySemaphore(device, s, rs.allocator());
+  for (VkSemaphore s : presentSemaphores) dfn.vkDestroySemaphore(device, s, allocator);
   presentSemaphores.clear();
   images.clear();
 }
@@ -223,38 +292,8 @@ const Presenter::Impl::FormatTarget* Presenter::Impl::targetFor(VkFormat f, bool
   desc.format = f;
   desc.sdrWhiteScale = hdrFormat ? info.sdrWhiteScale : 1.0f;
   if (!dynamicRendering) {
-    // Cleared, stored and left for presentation; the external dependency orders the clear after
-    // the acquire semaphore's wait (at COLOR_ATTACHMENT_OUTPUT).
-    VkAttachmentDescription attachment{};
-    attachment.format = f;
-    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &ref;
-    VkSubpassDependency dependency{};
-    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.dstSubpass = 0;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.srcAccessMask = 0;
-    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    VkRenderPassCreateInfo ri{};
-    ri.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    ri.attachmentCount = 1;
-    ri.pAttachments = &attachment;
-    ri.subpassCount = 1;
-    ri.pSubpasses = &subpass;
-    ri.dependencyCount = 1;
-    ri.pDependencies = &dependency;
-    if (dfn.vkCreateRenderPass(device, &ri, rs.allocator(), &t.renderPass) != VK_SUCCESS) {
+    t.renderPass = createRenderPass(f);
+    if (!t.renderPass) {
       error = "wb::vulkan: creating the presenter's render pass failed";
       return nullptr;
     }
@@ -262,12 +301,49 @@ const Presenter::Impl::FormatTarget* Presenter::Impl::targetFor(VkFormat f, bool
   }
   const std::optional<TargetId> id = renderer.addTarget(desc, &error);
   if (!id) {
-    if (t.renderPass) dfn.vkDestroyRenderPass(device, t.renderPass, rs.allocator());
+    if (t.renderPass) dfn.vkDestroyRenderPass(device, t.renderPass, allocator);
     return nullptr;
   }
   t.target = *id;
   targets.push_back(t);
   return &targets.back();
+}
+
+VkRenderPass Presenter::Impl::createRenderPass(VkFormat f) {
+  // Cleared, stored and left for presentation; the external dependency orders the clear after
+  // the acquire semaphore's wait (at COLOR_ATTACHMENT_OUTPUT).
+  VkAttachmentDescription attachment{};
+  attachment.format = f;
+  attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkSubpassDescription subpass{};
+  subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  subpass.colorAttachmentCount = 1;
+  subpass.pColorAttachments = &ref;
+  VkSubpassDependency dependency{};
+  dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+  dependency.dstSubpass = 0;
+  dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  dependency.srcAccessMask = 0;
+  dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  VkRenderPassCreateInfo ri{};
+  ri.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  ri.attachmentCount = 1;
+  ri.pAttachments = &attachment;
+  ri.subpassCount = 1;
+  ri.pSubpasses = &subpass;
+  ri.dependencyCount = 1;
+  ri.pDependencies = &dependency;
+  VkRenderPass pass = VK_NULL_HANDLE;
+  if (dfn.vkCreateRenderPass(device, &ri, allocator, &pass) != VK_SUCCESS) return VK_NULL_HANDLE;
+  return pass;
 }
 
 Presenter::Impl::Refresh Presenter::Impl::refresh(std::string& error) {
@@ -333,10 +409,10 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
   ci.clipped = VK_TRUE;
   ci.oldSwapchain = swapchain;
   VkSwapchainKHR created = VK_NULL_HANDLE;
-  const VkResult r = dfn.vkCreateSwapchainKHR(device, &ci, rs.allocator(), &created);
+  const VkResult r = dfn.vkCreateSwapchainKHR(device, &ci, allocator, &created);
   // The old swapchain is retired whether or not creation succeeded.
   destroySwapchainObjects();
-  if (swapchain) dfn.vkDestroySwapchainKHR(device, swapchain, rs.allocator());
+  if (swapchain) dfn.vkDestroySwapchainKHR(device, swapchain, allocator);
   swapchain = VK_NULL_HANDLE;
   current = nullptr;
   if (r == VK_ERROR_DEVICE_LOST) return Refresh::DeviceLost;
@@ -370,9 +446,9 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
     VkSemaphoreCreateInfo si{};
     si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     VkSemaphore semaphore = VK_NULL_HANDLE;
-    bool ok = dfn.vkCreateImageView(device, &vi, rs.allocator(), &view) == VK_SUCCESS;
+    bool ok = dfn.vkCreateImageView(device, &vi, allocator, &view) == VK_SUCCESS;
     if (ok) views.push_back(view);
-    ok = ok && dfn.vkCreateSemaphore(device, &si, rs.allocator(), &semaphore) == VK_SUCCESS;
+    ok = ok && dfn.vkCreateSemaphore(device, &si, allocator, &semaphore) == VK_SUCCESS;
     if (ok) presentSemaphores.push_back(semaphore);
     if (ok && target->renderPass) {
       VkFramebufferCreateInfo fi{};
@@ -384,13 +460,13 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
       fi.height = newExtent.height;
       fi.layers = 1;
       VkFramebuffer fb = VK_NULL_HANDLE;
-      ok = dfn.vkCreateFramebuffer(device, &fi, rs.allocator(), &fb) == VK_SUCCESS;
+      ok = dfn.vkCreateFramebuffer(device, &fi, allocator, &fb) == VK_SUCCESS;
       if (ok) framebuffers.push_back(fb);
     }
     if (!ok) {
       error = "wb::vulkan: creating the swapchain's image views, semaphores or framebuffers failed";
       destroySwapchainObjects();
-      dfn.vkDestroySwapchainKHR(device, swapchain, rs.allocator());
+      dfn.vkDestroySwapchainKHR(device, swapchain, allocator);
       swapchain = VK_NULL_HANDLE;
       return Refresh::Failed;
     }
@@ -409,7 +485,7 @@ VkResult Presenter::Impl::submit(const VkSubmitInfo& si, VkFence fence) {
   return dfn.vkQueueSubmit(queue, 1, &si, fence);
 }
 
-Presenter::Status Presenter::Impl::submitBare(Slot& slot) {
+Presenter::Status Presenter::Impl::submitBare(Slot& slot, std::uint32_t slotIndex) {
   dfn.vkEndCommandBuffer(slot.cmd);
   dfn.vkResetFences(device, 1, &slot.fence);
   slot.submitted = false;  // the fence is unsignalled: never waited until a submit succeeds
@@ -418,11 +494,14 @@ Presenter::Status Presenter::Impl::submitBare(Slot& slot) {
   si.commandBufferCount = 1;
   si.pCommandBuffers = &slot.cmd;
   const VkResult r = submit(si, slot.fence);
-  if (r == VK_ERROR_DEVICE_LOST) {
-    lost = true;
-    return Status::DeviceLost;
+  if (r == VK_ERROR_DEVICE_LOST) return deviceLost();
+  if (r != VK_SUCCESS) {
+    // The slot is used again without a fence wait: the earlier frames must be done with what its
+    // reset releases. The renderer applies the prepared texture work again next frame.
+    idle();
+    rs.unapplySlot(slotIndex);
+    return Status::Failed;
   }
-  if (r != VK_SUCCESS) return Status::Failed;  // the prepared texture work is lost with it
   slot.submitted = true;
   nextSlot = (nextSlot + 1) % static_cast<std::uint32_t>(slots.size());
   return Status::OutOfDate;
@@ -494,8 +573,8 @@ void Presenter::Impl::recordPass(VkCommandBuffer cmd, std::uint32_t image, const
 }
 
 Presenter::Status Presenter::Impl::present(Frame& frame) {
-  if (lost) return Status::DeviceLost;
-  if (paused.load(std::memory_order_relaxed) || frame.empty()) return Status::Skipped;
+  if (lost || dev->lost()) return deviceLost();
+  if (paused.load(std::memory_order_relaxed) || frame.empty() || info.surface == VK_NULL_HANDLE) return Status::Skipped;
   if (resized.exchange(false, std::memory_order_acquire)) checkExtent = true;
 
   std::string error;  // only filled on failures, which may allocate
@@ -503,7 +582,7 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
     case Refresh::Ready: break;
     case Refresh::ZeroExtent: return Status::Skipped;
     case Refresh::Failed: return Status::Failed;
-    case Refresh::DeviceLost: lost = true; return Status::DeviceLost;
+    case Refresh::DeviceLost: return deviceLost();
   }
   if (!swapchain || !current) return Status::Skipped;
 
@@ -513,10 +592,7 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
     // The renderer's slot promise: this slot's previous frame has completed.
     ++stats.fenceWaits;
     const VkResult r = dfn.vkWaitForFences(device, 1, &slot.fence, VK_TRUE, UINT64_MAX);
-    if (r == VK_ERROR_DEVICE_LOST) {
-      lost = true;
-      return Status::DeviceLost;
-    }
+    if (r == VK_ERROR_DEVICE_LOST) return deviceLost();
     if (r != VK_SUCCESS) return Status::Failed;
   }
   if (dfn.vkResetCommandPool(device, slot.pool, 0) != VK_SUCCESS) return Status::Failed;
@@ -534,18 +610,15 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
   VkResult acquired = VK_ERROR_OUT_OF_DATE_KHR;
   if (injectedOutOfDate > 0) --injectedOutOfDate;
   else acquired = dfn.vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
-  if (acquired == VK_ERROR_DEVICE_LOST) {
-    lost = true;
-    return Status::DeviceLost;
-  }
+  if (acquired == VK_ERROR_DEVICE_LOST) return deviceLost();
   if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
     // The texture work prepare recorded is submitted anyway: the renderer counts it as applied.
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) outOfDate = true;  // even if the submit fails
-    const Status bare = submitBare(slot);
+    const Status bare = submitBare(slot, slotIndex);
     if (bare != Status::OutOfDate) return bare;
     if (acquired != VK_ERROR_OUT_OF_DATE_KHR) return Status::Failed;
     switch (refresh(error)) {
-      case Refresh::DeviceLost: lost = true; return Status::DeviceLost;
+      case Refresh::DeviceLost: return deviceLost();
       default: return Status::OutOfDate;  // a failed or zero-extent recreation retries next frame
     }
   }
@@ -580,20 +653,19 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
       return Status::Failed;
     }
   }
-  if (submitted == VK_ERROR_DEVICE_LOST) {
-    lost = true;
-    return Status::DeviceLost;
-  }
+  if (submitted == VK_ERROR_DEVICE_LOST) return deviceLost();
   if (submitted != VK_SUCCESS) {
     // Nothing waits on the acquire semaphore: replace it, once the queue is idle, and recreate.
+    // The renderer applies the prepared texture work again next frame.
     idle();
-    dfn.vkDestroySemaphore(device, slot.acquired, rs.allocator());
+    rs.unapplySlot(slotIndex);
+    dfn.vkDestroySemaphore(device, slot.acquired, allocator);
     slot.acquired = VK_NULL_HANDLE;
     VkSemaphoreCreateInfo sci{};
     sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    if (dfn.vkCreateSemaphore(device, &sci, rs.allocator(), &slot.acquired) != VK_SUCCESS) {
+    if (dfn.vkCreateSemaphore(device, &sci, allocator, &slot.acquired) != VK_SUCCESS) {
       slot.acquired = VK_NULL_HANDLE;
-      lost = true;  // the slot is unusable; recovery is the device-loss path
+      deviceLost();  // the slot is unusable; recovery is the device-loss path
     }
     outOfDate = true;
     return Status::Failed;
@@ -616,10 +688,7 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
     --injectedSuboptimal;
     presented = VK_SUBOPTIMAL_KHR;
   }
-  if (presented == VK_ERROR_DEVICE_LOST) {
-    lost = true;
-    return Status::DeviceLost;
-  }
+  if (presented == VK_ERROR_DEVICE_LOST) return deviceLost();
   if (presented == VK_ERROR_OUT_OF_DATE_KHR) {
     outOfDate = true;  // recreated before the next frame
     return Status::OutOfDate;
@@ -661,12 +730,10 @@ std::unique_ptr<Presenter> Presenter::create(Device& device, Renderer& renderer,
       !presents)
     return fail("wb::vulkan: the Device's queue family cannot present to the surface");
 
+  if (renderer.deviceLost()) return fail("wb::vulkan: the renderer is lost (recreate it first)");
+
   auto impl = std::make_unique<Impl>(renderer, rs);
-  impl->instance = device.instance();
-  impl->physicalDevice = device.physicalDevice();
-  impl->device = device.device();
-  impl->queue = device.queue();
-  impl->dynamicRendering = rs.info.dynamicRendering;
+  impl->adopt(device);
   impl->info = info;
   impl->requested.store(pack(info.extent), std::memory_order_relaxed);
   rs.presenterAttached = true;
@@ -705,6 +772,84 @@ bool Presenter::paused() const { return impl_->paused.load(std::memory_order_rel
 void Presenter::waitIdle() {
   for (Impl::Slot& s : impl_->slots)
     if (s.submitted) impl_->dfn.vkWaitForFences(impl_->device, 1, &s.fence, VK_TRUE, UINT64_MAX);
+}
+
+void Presenter::surfaceLost() {
+  Impl& p = *impl_;
+  if (p.released) {
+    p.info.surface = VK_NULL_HANDLE;
+    return;
+  }
+  p.dropSwapchain();
+  p.info.surface = VK_NULL_HANDLE;
+}
+
+bool Presenter::setSurface(VkSurfaceKHR surface) {
+  Impl& p = *impl_;
+  if (surface == VK_NULL_HANDLE || p.released || p.lost) return false;
+  VkBool32 presents = VK_FALSE;
+  if (p.ifn.vkGetPhysicalDeviceSurfaceSupportKHR(p.physicalDevice, p.rs.info.queueFamily, surface, &presents) !=
+          VK_SUCCESS ||
+      !presents)
+    return false;
+  // A swapchain on another surface cannot be the new one's oldSwapchain: it goes first.
+  p.dropSwapchain();
+  p.info.surface = surface;
+  std::string error;
+  switch (p.refresh(error)) {
+    case Impl::Refresh::Ready:
+    case Impl::Refresh::ZeroExtent: return true;
+    case Impl::Refresh::Failed: return false;
+    case Impl::Refresh::DeviceLost: p.deviceLost(); return false;
+  }
+  return false;
+}
+
+void Presenter::releaseDevice() {
+  Impl& p = *impl_;
+  if (p.released) return;
+  p.retireTargets();
+  p.destroyObjects();
+  p.child.reset();
+  p.released = true;
+  p.lost = true;
+}
+
+bool Presenter::recreate(Device& device, Renderer& renderer) {
+  Impl& p = *impl_;
+  if (&renderer != &p.renderer || renderer.deviceLost() || p.rs.info.device != device.device() ||
+      p.rs.info.queueFamily != device.queueFamily())
+    return false;
+  releaseDevice();  // anything still on the old device goes first (nothing when already released)
+  p.adopt(device);
+  p.released = false;
+  std::string error;
+  bool ok = p.createSlots(static_cast<std::uint32_t>(p.rs.slots.size()), error);
+  // Its targets again, under their ids: with a new render pass each, or (dynamic rendering) as
+  // the renderer rebuilt them, unless it retired them.
+  for (Impl::FormatTarget& t : p.targets) {
+    if (!ok) break;
+    if (!p.dynamicRendering) {
+      t.renderPass = p.createRenderPass(t.format);
+      ok = t.renderPass != VK_NULL_HANDLE;
+    }
+    const auto index = static_cast<std::size_t>(t.target);
+    if (ok && (t.renderPass || p.rs.targets[index].retired)) ok = p.rs.rebuildTarget(t.target, t.renderPass, error);
+  }
+  if (ok && p.info.surface) {
+    switch (p.refresh(error)) {
+      case Impl::Refresh::Ready:
+      case Impl::Refresh::ZeroExtent: break;
+      case Impl::Refresh::Failed:
+      case Impl::Refresh::DeviceLost: ok = false; break;
+    }
+  }
+  if (!ok) {
+    releaseDevice();
+    return false;
+  }
+  p.lost = false;
+  return true;
 }
 
 VkFormat Presenter::format() const { return impl_->format; }

@@ -6,9 +6,11 @@
 // function tables and the one-Presenter flag). Render-thread state unless noted (decisions
 // "Snapshots and threads").
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -41,6 +43,31 @@ VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requ
 // "unsupported target format <n>" or "target format <n> does not support blending" when `format`
 // cannot be a target on `physicalDevice`; empty when it can.
 std::string targetFormatError(const InstanceFns& fns, VkPhysicalDevice physicalDevice, VkFormat format);
+
+// Live-child counting (Device::recreateDevice refuses while a child holds objects). A Device
+// registers its current VkDevice with its counter (device.cpp); a Renderer (found by its
+// RendererCreateInfo::device) and a Presenter hold a ChildToken while they have objects on it.
+struct DeviceChildren {
+  std::atomic<std::uint32_t> count{0};
+};
+
+class ChildToken {
+ public:
+  ChildToken() = default;
+  // Counts one child of the Device whose current VkDevice is `device`; an empty token when no
+  // Device owns it (a host's own device).
+  static ChildToken of(VkDevice device);
+  ChildToken(ChildToken&& other) noexcept;
+  ChildToken& operator=(ChildToken&& other) noexcept;
+  ChildToken(const ChildToken&) = delete;
+  ChildToken& operator=(const ChildToken&) = delete;
+  ~ChildToken();
+  // No longer counted.
+  void reset();
+
+ private:
+  std::shared_ptr<DeviceChildren> children_;
+};
 
 // A buffer in its own memory, persistently mapped when host-visible.
 struct GpuBuffer {
@@ -118,16 +145,31 @@ struct Slot {
   std::vector<GpuTexture> releases;  // destroyed or replaced textures, released at the reset
   std::vector<DescriptorRef> setReleases;  // unbound or replaced externals' sets, freed at the reset
   std::vector<VkFramebuffer> framebufferReleases;  // forgotten views' framebuffers, destroyed at the reset
+  // The texture ops the slot's last prepare applied, Create and Update pixels pointing at their
+  // staged copies (valid until the reset), and whether it uploaded the fallback white: what
+  // unapplySlot replays when that command buffer never reaches the queue.
+  std::vector<TextureOp> journal;
+  bool journalFallback = false;
 };
 
-// A declared target and its pipeline.
+// A declared target and its pipeline (null while the renderer is released, and for a retired
+// target: one whose render pass is gone, which draw refuses and recreate never rebuilds).
 struct Target {
-  TargetDesc desc{};
+  TargetDesc declared{};  // as declared (recreate compares and rebuilds from it)
+  TargetDesc desc{};      // as built
   wb::detail::OutputMode output = wb::detail::OutputMode::Encoded;
   VkPipeline pipeline = VK_NULL_HANDLE;
   // The renderer's own single-attachment render pass for a null-renderPass target on a device
   // without dynamic rendering (for renderToImage); draw refuses such a target.
   VkRenderPass ownRenderPass = VK_NULL_HANDLE;
+  bool retired = false;
+};
+
+// An op of a slot whose command buffer never reached the queue, applied again by the next
+// prepare; its pixels are bytes [offset, offset + bytes) of RendererState::replayArena.
+struct ReplayOp {
+  TextureOp op{};
+  std::size_t offset = 0, bytes = 0;
 };
 
 struct RendererState {
@@ -146,6 +188,7 @@ struct RendererState {
   VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
   std::vector<Target> targets;
+  std::size_t declaredAtCreate = 0;  // RendererCreateInfo::targets, the first targets
 
   // Descriptor pools (textures.cpp): 256 sets each, freeable, a new one when all are full.
   std::vector<VkDescriptorPool> pools;
@@ -162,6 +205,11 @@ struct RendererState {
 
   std::vector<Slot> slots;
   Renderer::Stats stats{};
+  // Ops of failed submits (unapplySlot), applied first by the next prepare.
+  std::vector<ReplayOp> replay;
+  std::vector<std::byte> replayArena;
+  // Counts the renderer as a child of a Device while it holds objects on it.
+  ChildToken child;
   // A Presenter presents this renderer's frames (one per renderer: each waits only its own fences).
   bool presenterAttached = false;
 
@@ -173,11 +221,35 @@ struct RendererState {
   VkDevice device() const { return info.device; }
   const VkAllocationCallbacks* allocator() const { return info.allocator; }
 
+  // renderer.cpp
+  // Takes `devInfo`'s device (its targets aside): loads its functions, checks the queue family
+  // and reads its limits, and makes the pipeline objects, the fallback white texture and the
+  // slots. On failure some objects may exist (releaseObjects destroys them).
+  bool initDevice(const RendererCreateInfo& devInfo, std::string& error);
+  // Destroys every object on the current device (none is waited for), forgets the textures,
+  // externals and cached framebuffers, keeps the targets' descriptions, and stops counting as a
+  // child. Idempotent.
+  void releaseObjects();
+  // Marks the texture work of `slot`'s last prepare unapplied: its ops are applied again (from
+  // copies of their staged pixels) by the next prepare, and the fallback white is uploaded again
+  // if that prepare did it. For a command buffer that never reached the queue; call it before
+  // the next prepare.
+  void unapplySlot(std::uint32_t slot);
+
   // pipelines.cpp
   bool createPipelineObjects(std::string& error);
-  // Validates `desc`, builds its pipeline (and own render pass) and appends it to `targets`.
+  // Validates `desc` and builds its pipeline (and own render pass) into `out`.
+  bool buildTarget(const TargetDesc& desc, Target& out, std::string& error);
+  // buildTarget, appended to `targets`.
   bool addTarget(const TargetDesc& desc, std::string& error);
+  // Destroys a target's pipeline (and own render pass); the description stays.
   void destroyTarget(Target& target);
+  // A target declared with a render pass that is going away: its pipeline is destroyed and it is
+  // never rebuilt by recreate (draw refuses it).
+  void retireTarget(TargetId id);
+  // Builds the target again with `renderPass` (a Presenter's pass on a new device), un-retiring
+  // it. False (and retired) when the pipeline cannot be built.
+  bool rebuildTarget(TargetId id, VkRenderPass renderPass, std::string& error);
 
   // textures.cpp
   // A memory type with `required` (and `preferred`, when one has it) among `typeBits`, or
@@ -198,11 +270,13 @@ struct RendererState {
   void destroyTexture(GpuTexture& texture);
   // Records the upload of `pixels` (tightly packed w x h) into the texture region at (x, y),
   // through `slot`'s staging ring or a one-off buffer. `fresh`: the image is in UNDEFINED layout.
+  // `staged`, when given, receives the staged copy of the pixels (valid until the slot's reset).
   bool upload(Slot& slot, VkCommandBuffer cmd, const GpuTexture& texture, int x, int y, int w, int h,
-              std::span<const std::byte> pixels, bool fresh);
+              std::span<const std::byte> pixels, bool fresh, std::span<const std::byte>* staged = nullptr);
   // Points a set-2 descriptor at `view`, sampled in `layout`.
   void writeImageSet(const DescriptorRef& ref, VkImageView view, VkImageLayout layout);
-  // Applies one texture op in `slot` (releases are deferred to the slot's reset).
+  // Applies one texture op in `slot` (releases are deferred to the slot's reset) and records it in
+  // the slot's journal.
   void apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op);
   // Removes the external bound under `id`, if any; its set is freed at `slot`'s reset.
   void unbindExternal(Slot& slot, TextureId id);
@@ -278,6 +352,9 @@ struct Renderer::Impl {
   std::vector<wb::detail::PlannedDraw> plan;
   std::function<std::optional<PixelFormat>(TextureId)> formatOf;
   std::uint64_t lastPrepared = 0;  // 0: no frame prepared yet (frame numbers start at 1)
+  // setDeviceLost, releaseDevice or a failed recreate: prepare, draw and renderToImage refuse.
+  std::atomic<bool> lost{false};
+  bool failNextRecreate = false;  // injectRecreateFailure
 };
 
 }  // namespace wb::vulkan

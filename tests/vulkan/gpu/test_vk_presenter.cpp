@@ -421,6 +421,35 @@ TEST_CASE("a failed submit leaves no fence or semaphore waiting and presenting r
     f.presenter->waitIdle();
 }
 
+TEST_CASE("texture work of a frame whose submits fail is applied again by a later frame") {
+    PresentFixture f;
+    if (!f.run()) return;
+    for (int i = 0; i < 3; ++i) CHECK(f.frame(i) == Status::Presented);
+    std::vector<std::byte> red(8 * 8 * 4);
+    for (std::size_t i = 0; i < red.size(); i += 4) {
+        red[i] = std::byte{255};
+        red[i + 3] = std::byte{255};
+    }
+    const wb::TextureId id = f.ctx.createTexture({8, 8, wb::PixelFormat::RGBA8}, red);
+    f.window->root().add<wb::Image>(id, wb::Size{32, 32});
+    SUBCASE("both submits of the frame fail") {
+        PresenterAccess::injectSubmitFailure(*f.presenter, 2);
+        CHECK(f.frame(3) == Status::Failed);
+    }
+    SUBCASE("the submit after an out-of-date acquire fails") {
+        f.presenter->injectOutOfDate(1);
+        PresenterAccess::injectSubmitFailure(*f.presenter, 1);
+        CHECK(f.frame(3) == Status::Failed);
+    }
+    // The texture was created on the CPU side, but its upload never reached the queue: the next
+    // frame uploads it again before sampling it (validation reports an image sampled in UNDEFINED).
+    CHECK(f.renderer->hasTexture(id));
+    const std::uint64_t uploaded = f.renderer->stats().uploadBytes;
+    for (int i = 4; i < 8; ++i) CHECK(f.frame(i) == Status::Presented);
+    CHECK(f.renderer->stats().uploadBytes >= uploaded + red.size());
+    f.presenter->waitIdle();
+}
+
 TEST_CASE("a format change found during recreation declares a new target") {
     PresentFixture f;
     if (!f.run()) return;

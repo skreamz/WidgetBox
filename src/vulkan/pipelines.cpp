@@ -1,6 +1,6 @@
 // Shader modules, descriptor set layouts, the pipeline layout, the sampler and one pipeline per
-// declared target (decisions "Shaders", "Targets and pipelines"). Created in create and addTarget
-// only, never inside a frame.
+// declared target (decisions "Shaders", "Targets and pipelines"). Created in create, addTarget,
+// recreate and Presenter (re)creation only, never inside a frame.
 
 #include <cstddef>
 #include <string>
@@ -95,6 +95,40 @@ bool RendererState::createPipelineObjects(std::string& error) {
 }
 
 bool RendererState::addTarget(const TargetDesc& desc, std::string& error) {
+  Target target;
+  if (!buildTarget(desc, target, error)) return false;
+  targets.push_back(target);
+  return true;
+}
+
+void RendererState::retireTarget(TargetId id) {
+  const auto index = static_cast<std::size_t>(id);
+  if (index >= targets.size()) return;
+  destroyTarget(targets[index]);
+  targets[index].retired = true;
+}
+
+bool RendererState::rebuildTarget(TargetId id, VkRenderPass renderPass, std::string& error) {
+  const auto index = static_cast<std::size_t>(id);
+  if (index >= targets.size()) {
+    error = "wb::vulkan: no target " + std::to_string(index);
+    return false;
+  }
+  Target& target = targets[index];
+  destroyTarget(target);
+  TargetDesc desc = target.declared;
+  desc.renderPass = renderPass;
+  Target rebuilt;
+  if (!buildTarget(desc, rebuilt, error)) {
+    target.retired = true;
+    return false;
+  }
+  target = rebuilt;
+  return true;
+}
+
+bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string& error) {
+  out = {};
   if (std::string why = targetFormatError(ifn, info.physicalDevice, desc.format); !why.empty()) {
     error = std::move(why);
     return false;
@@ -105,6 +139,7 @@ bool RendererState::addTarget(const TargetDesc& desc, std::string& error) {
   }
   const VkDevice d = device();
   Target target;
+  target.declared = desc;
   target.desc = desc;
   target.output = *outputModeFor(desc.format);
 
@@ -251,7 +286,7 @@ bool RendererState::addTarget(const TargetDesc& desc, std::string& error) {
     return false;
   }
   ++stats.pipelinesCreated;
-  targets.push_back(target);
+  out = target;
   return true;
 }
 

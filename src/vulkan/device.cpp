@@ -2,12 +2,16 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "dispatch.hpp"
+#include "renderer_detail.hpp"
 #include "widgetbox/vulkan.hpp"
 
 namespace wb::vulkan {
@@ -83,7 +87,63 @@ int typeRank(VkPhysicalDeviceType type) {
   }
 }
 
+// The Devices' current VkDevices and their live-child counters (detail::ChildToken).
+struct DeviceRegistry {
+  std::mutex mutex;
+  std::vector<std::pair<VkDevice, std::shared_ptr<detail::DeviceChildren>>> devices;
+};
+
+DeviceRegistry& registry() {
+  static DeviceRegistry r;
+  return r;
+}
+
+void registerDevice(VkDevice device, std::shared_ptr<detail::DeviceChildren> children) {
+  DeviceRegistry& r = registry();
+  const std::scoped_lock lock(r.mutex);
+  r.devices.emplace_back(device, std::move(children));
+}
+
+void unregisterDevice(VkDevice device) {
+  DeviceRegistry& r = registry();
+  const std::scoped_lock lock(r.mutex);
+  std::erase_if(r.devices, [device](const auto& e) { return e.first == device; });
+}
+
 }  // namespace
+
+namespace detail {
+
+ChildToken ChildToken::of(VkDevice device) {
+  DeviceRegistry& r = registry();
+  const std::scoped_lock lock(r.mutex);
+  ChildToken token;
+  for (const auto& [d, children] : r.devices) {
+    if (d != device) continue;
+    children->count.fetch_add(1, std::memory_order_relaxed);
+    token.children_ = children;
+  }
+  return token;
+}
+
+ChildToken::ChildToken(ChildToken&& other) noexcept : children_(std::move(other.children_)) {}
+
+ChildToken& ChildToken::operator=(ChildToken&& other) noexcept {
+  if (this != &other) {
+    reset();
+    children_ = std::move(other.children_);
+  }
+  return *this;
+}
+
+ChildToken::~ChildToken() { reset(); }
+
+void ChildToken::reset() {
+  if (children_) children_->count.fetch_sub(1, std::memory_order_relaxed);
+  children_.reset();
+}
+
+}  // namespace detail
 
 struct Device::Impl {
   detail::InstanceFns ifn{};
@@ -100,6 +160,10 @@ struct Device::Impl {
   bool dynamicRendering = false;
   bool validation = false;
   std::string name;
+  std::function<VkSurfaceKHR(VkInstance)> surfaceFactory;
+  // Renderers and Presenters holding objects on `device` (detail::ChildToken).
+  std::shared_ptr<detail::DeviceChildren> children = std::make_shared<detail::DeviceChildren>();
+  std::atomic<bool> lost{false};
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -107,10 +171,7 @@ struct Device::Impl {
 
   // Also undoes a partly finished create.
   ~Impl() {
-    if (device) {
-      dfn.vkDeviceWaitIdle(device);
-      dfn.vkDestroyDevice(device, nullptr);
-    }
+    destroyDevice();
     if (surface && ifn.vkDestroySurfaceKHR) ifn.vkDestroySurfaceKHR(instance, surface, nullptr);
     if (messenger) ifn.vkDestroyDebugUtilsMessengerEXT(instance, messenger, nullptr);
     if (instance && ifn.vkDestroyInstance) ifn.vkDestroyInstance(instance, nullptr);
@@ -119,7 +180,19 @@ struct Device::Impl {
   bool createInstance(const DeviceCreateInfo& info, std::string& error);
   bool pickPhysicalDevice(const DeviceCreateInfo& info, std::string& error);
   bool createDevice(std::string& error);
+  // Waits for the device to be idle (a lost one returns at once) and destroys it.
+  void destroyDevice();
 };
+
+void Device::Impl::destroyDevice() {
+  if (!device) return;
+  unregisterDevice(device);
+  dfn.vkDeviceWaitIdle(device);
+  dfn.vkDestroyDevice(device, nullptr);
+  device = VK_NULL_HANDLE;
+  queue = VK_NULL_HANDLE;
+  dfn = {};
+}
 
 bool Device::Impl::createInstance(const DeviceCreateInfo& info, std::string& error) {
   if (!detail::loadInstance(info.getInstanceProcAddr, VK_NULL_HANDLE, ifn, error)) return false;
@@ -348,6 +421,7 @@ bool Device::Impl::createDevice(std::string& error) {
   }
   dfn.vkGetDeviceQueue(device, queueFamily, 0, &queue);
   dynamicRendering = enableDynamicRendering && dfn.vkCmdBeginRendering && dfn.vkCmdEndRendering;
+  registerDevice(device, children);
   return true;
 }
 
@@ -359,6 +433,7 @@ std::unique_ptr<Device> Device::create(const DeviceCreateInfo& info, std::string
   std::string why;
   auto impl = std::make_unique<Impl>();
   impl->sink.onMessage = info.onMessage;
+  impl->surfaceFactory = info.createSurface;
   if (!info.getInstanceProcAddr) {
     why = "DeviceCreateInfo::getInstanceProcAddr is null: pass the loader's vkGetInstanceProcAddr";
   } else if (impl->createInstance(info, why) && impl->pickPhysicalDevice(info, why) && impl->createDevice(why)) {
@@ -399,6 +474,48 @@ RendererCreateInfo Device::rendererInfo(std::uint32_t framesInFlight) const {
   return info;
 }
 
-bool Device::waitIdle() { return impl_->dfn.vkDeviceWaitIdle(impl_->device) == VK_SUCCESS; }
+bool Device::waitIdle() {
+  if (!impl_->device) return false;
+  const VkResult r = impl_->dfn.vkDeviceWaitIdle(impl_->device);
+  if (r == VK_ERROR_DEVICE_LOST) impl_->lost.store(true, std::memory_order_relaxed);
+  return r == VK_SUCCESS && !lost();
+}
+
+VkSurfaceKHR Device::createSurface() {
+  if (!impl_->surfaceFactory) return VK_NULL_HANDLE;
+  const VkSurfaceKHR s = impl_->surfaceFactory(impl_->instance);
+  if (!impl_->surface) impl_->surface = s;
+  return s;
+}
+
+void Device::destroySurface(VkSurfaceKHR surface) {
+  if (surface == VK_NULL_HANDLE || !impl_->ifn.vkDestroySurfaceKHR) return;
+  impl_->ifn.vkDestroySurfaceKHR(impl_->instance, surface, nullptr);
+  if (surface == impl_->surface) impl_->surface = VK_NULL_HANDLE;
+}
+
+bool Device::recreateDevice(std::string* error) {
+  if (const std::uint32_t live = impl_->children->count.load(std::memory_order_relaxed); live > 0) {
+    if (error)
+      *error = "wb::vulkan: recreateDevice: " + std::to_string(live) +
+               " Renderer or Presenter object(s) still hold objects on the device; call their releaseDevice() first";
+    return false;
+  }
+  impl_->destroyDevice();
+  impl_->lost.store(false, std::memory_order_relaxed);
+  std::string why;
+  if (!impl_->createDevice(why)) {
+    if (error) *error = "wb::vulkan: recreateDevice: " + why;
+    return false;
+  }
+  return true;
+}
+
+bool Device::lost() const { return impl_->lost.load(std::memory_order_relaxed); }
+
+void Device::injectDeviceLost() {
+  if (impl_->device) impl_->dfn.vkDeviceWaitIdle(impl_->device);
+  impl_->lost.store(true, std::memory_order_relaxed);
+}
 
 }  // namespace wb::vulkan

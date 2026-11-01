@@ -33,33 +33,126 @@ bool indicesInRange(const DrawList& list) {
 
 int toInt(std::uint32_t v) { return static_cast<int>(std::min<std::uint32_t>(v, INT_MAX)); }
 
+// The checks create and recreate make before touching any device; empty when `info` passes.
+std::string infoError(const RendererCreateInfo& info) {
+  if (!info.getInstanceProcAddr || !info.instance || !info.physicalDevice || !info.device)
+    return "wb::vulkan: RendererCreateInfo needs getInstanceProcAddr, instance, physicalDevice and device";
+  if (info.apiVersion < VK_API_VERSION_1_1) return "wb::vulkan: the device's apiVersion must be at least 1.1";
+  if (info.framesInFlight < 1 || info.framesInFlight > kMaxFramesInFlight)
+    return "wb::vulkan: framesInFlight must be 1 to 8, not " + std::to_string(info.framesInFlight);
+  return {};
+}
+
+// recreate's rule: the same declaration, except the render pass handle (the host's pass on the
+// new device), which must be null exactly when it was.
+bool sameDeclaration(const TargetDesc& a, const TargetDesc& b) {
+  return a.format == b.format && a.samples == b.samples &&
+         (a.renderPass == VK_NULL_HANDLE) == (b.renderPass == VK_NULL_HANDLE) && a.subpass == b.subpass && a.colorAttachmentCount == b.colorAttachmentCount && a.depthFormat == b.depthFormat &&
+         a.stencilFormat == b.stencilFormat && a.sdrWhiteScale == b.sdrWhiteScale;
+}
+
 }  // namespace
 
 }  // namespace wb::vulkan
 
 namespace wb::vulkan::detail {
 
-RendererState::~RendererState() {
-  if (!dfn.vkDestroyBuffer) return;  // the device functions never loaded: nothing was created
-  const VkDevice d = device();
-  for (Slot& slot : slots) destroySlot(slot);
-  for (auto& [id, texture] : textures) destroyTexture(texture);
+RendererState::~RendererState() { releaseObjects(); }
+
+void RendererState::releaseObjects() {
+  child.reset();
+  replay.clear();
+  replayArena.clear();
+  if (dfn.vkDestroyBuffer) {  // otherwise the device functions never loaded: nothing was created
+    const VkDevice d = device();
+    for (Slot& slot : slots) destroySlot(slot);
+    for (auto& [id, texture] : textures) destroyTexture(texture);
+    for (auto& [id, external] : externals) freeSet(external.set);
+    for (CachedFramebuffer& fb : framebuffers) dfn.vkDestroyFramebuffer(d, fb.framebuffer, allocator());
+    destroyTexture(fallbackWhite);
+    for (Target& target : targets) destroyTarget(target);
+    for (VkDescriptorPool pool : pools) dfn.vkDestroyDescriptorPool(d, pool, allocator());
+    if (sampler) dfn.vkDestroySampler(d, sampler, allocator());
+    if (pipelineLayout) dfn.vkDestroyPipelineLayout(d, pipelineLayout, allocator());
+    for (VkDescriptorSetLayout layout : {emptyLayout, vertexUniformLayout, textureLayout, fragmentUniformLayout})
+      if (layout) dfn.vkDestroyDescriptorSetLayout(d, layout, allocator());
+    if (vertexShader) dfn.vkDestroyShaderModule(d, vertexShader, allocator());
+    if (fragmentShader) dfn.vkDestroyShaderModule(d, fragmentShader, allocator());
+  }
+  slots.clear();
   textures.clear();
-  for (auto& [id, external] : externals) freeSet(external.set);
   externals.clear();
-  for (CachedFramebuffer& fb : framebuffers) dfn.vkDestroyFramebuffer(d, fb.framebuffer, allocator());
+  // Keyed on the targets' own render passes, which are gone with them.
   framebuffers.clear();
-  destroyTexture(fallbackWhite);
-  for (Target& target : targets) destroyTarget(target);
-  for (VkDescriptorPool pool : pools) dfn.vkDestroyDescriptorPool(d, pool, allocator());
-  if (sampler) dfn.vkDestroySampler(d, sampler, allocator());
-  if (pipelineLayout) dfn.vkDestroyPipelineLayout(d, pipelineLayout, allocator());
-  for (VkDescriptorSetLayout layout : {emptyLayout, vertexUniformLayout, textureLayout, fragmentUniformLayout})
-    if (layout) dfn.vkDestroyDescriptorSetLayout(d, layout, allocator());
-  if (vertexShader) dfn.vkDestroyShaderModule(d, vertexShader, allocator());
-  if (fragmentShader) dfn.vkDestroyShaderModule(d, fragmentShader, allocator());
+  fallbackWhite = {};
+  fallbackUploaded = false;
+  pools.clear();
+  sampler = VK_NULL_HANDLE;
+  pipelineLayout = VK_NULL_HANDLE;
+  emptyLayout = vertexUniformLayout = textureLayout = fragmentUniformLayout = VK_NULL_HANDLE;
+  vertexShader = fragmentShader = VK_NULL_HANDLE;
+  stats.imagesLive = 0;
 }
 
+bool RendererState::initDevice(const RendererCreateInfo& devInfo, std::string& error) {
+  info = devInfo;
+  info.targets.clear();
+  if (!loadInstance(devInfo.getInstanceProcAddr, devInfo.instance, ifn, error)) return false;
+  if (!loadDevice(ifn, devInfo.device, dfn, error)) return false;
+
+  std::uint32_t familyCount = 0;
+  ifn.vkGetPhysicalDeviceQueueFamilyProperties(devInfo.physicalDevice, &familyCount, nullptr);
+  std::vector<VkQueueFamilyProperties> families(familyCount);
+  ifn.vkGetPhysicalDeviceQueueFamilyProperties(devInfo.physicalDevice, &familyCount, families.data());
+  if (devInfo.queueFamily >= familyCount || (families[devInfo.queueFamily].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0) {
+    error = "wb::vulkan: queue family " + std::to_string(devInfo.queueFamily) + " does not support graphics";
+    return false;
+  }
+
+  VkPhysicalDeviceProperties props{};
+  ifn.vkGetPhysicalDeviceProperties(devInfo.physicalDevice, &props);
+  uniformAlign = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 1);
+  nonCoherentAtom = std::max<VkDeviceSize>(props.limits.nonCoherentAtomSize, 1);
+  copyAlign = std::max<VkDeviceSize>(props.limits.optimalBufferCopyOffsetAlignment, 16);
+  ifn.vkGetPhysicalDeviceMemoryProperties(devInfo.physicalDevice, &memory);
+
+  if (!createPipelineObjects(error)) return false;
+  if (!createTexture({1, 1, PixelFormat::RGBA8}, fallbackWhite)) {
+    error = "wb::vulkan: creating the fallback white texture failed";
+    return false;
+  }
+  slots.resize(devInfo.framesInFlight);
+  for (Slot& slot : slots) {
+    if (!createSlot(slot, devInfo.stagingBytesPerSlot)) {
+      error = "wb::vulkan: creating a frame slot's buffers failed";
+      return false;
+    }
+  }
+  child = ChildToken::of(devInfo.device);
+  return true;
+}
+
+void RendererState::unapplySlot(std::uint32_t slotIndex) {
+  if (slotIndex >= slots.size()) return;
+  Slot& slot = slots[slotIndex];
+  // The staged copies stay valid until the slot's reset, which the next prepare does: copy them
+  // out now.
+  for (const TextureOp& entry : slot.journal) {
+    ReplayOp r;
+    r.op = entry;
+    r.op.pixels = {};
+    // A Create whose image or upload failed released and unbound the id, and that is all a
+    // replay can do again (its pixels were never staged).
+    if (r.op.kind == TextureOp::Create && entry.pixels.empty()) r.op.kind = TextureOp::Destroy;
+    r.offset = replayArena.size();
+    r.bytes = entry.pixels.size();
+    replayArena.insert(replayArena.end(), entry.pixels.begin(), entry.pixels.end());
+    replay.push_back(r);
+  }
+  slot.journal.clear();
+  if (slot.journalFallback) fallbackUploaded = false;
+  slot.journalFallback = false;
+}
 bool RendererState::createSlot(Slot& slot, std::size_t stagingBytes) {
   struct RingSpec {
     Ring& ring;
@@ -85,6 +178,7 @@ bool RendererState::createSlot(Slot& slot, std::size_t stagingBytes) {
   slot.releases.reserve(16);
   slot.setReleases.reserve(16);
   slot.framebufferReleases.reserve(4);
+  slot.journal.reserve(16);
   return true;
 }
 
@@ -117,6 +211,8 @@ void RendererState::beginSlot(Slot& slot, std::uint64_t frameNumber) {
   // The GPU work recorded with this slot has completed (the host's promise): its one-off buffers
   // and the textures, descriptor sets and framebuffers released through it go now.
   releaseSlotHoldings(slot);
+  slot.journal.clear();
+  slot.journalFallback = false;
 
   // A ring that overflowed since the last reset is replaced by one of the size it needed. The
   // overflow must be read before reset() clears it.
@@ -201,7 +297,8 @@ Renderer::Impl::Impl(std::uint32_t framesInFlight) : exchange(framesInFlight) {
 
 const detail::FrameData* Renderer::Impl::frameOf(const Frame& frame) const {
   const detail::FrameData* data = detail::FrameAccess::data(frame);
-  return data && exchange.owns(frame) ? data : nullptr;
+  // A frame taken before the last recreate belongs to the old device's textures.
+  return data && exchange.owns(frame) && data->generation == exchange.generation() ? data : nullptr;
 }
 
 bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target,
@@ -217,11 +314,13 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
 
   out.width = toInt(extent.width);
   out.height = toInt(extent.height);
-  wb::detail::planDraws(list, out.width, out.height, target.output, target.desc.sdrWhiteScale, formatOf, plan);
-  if (plan.empty()) return true;
-
+  // The slot is begun even for an empty plan: render to image records with its framebuffer (and
+  // marks the slot as its last user) either way, so a later reset of the slot within this frame
+  // would release what this command buffer uses.
   detail::Slot& slot = s.slots[slotIndex];
   s.beginSlot(slot, data.number);
+  wb::detail::planDraws(list, out.width, out.height, target.output, target.desc.sdrWhiteScale, formatOf, plan);
+  if (plan.empty()) return true;
   const VkDeviceSize vertexBytes = list.vertices.size() * sizeof(Vertex);
   const VkDeviceSize indexBytes = list.indices.size() * sizeof(std::uint32_t);
   out.uniformStride = alignUp(std::max(kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
@@ -288,49 +387,82 @@ Renderer::Renderer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Renderer::~Renderer() = default;
 
 std::unique_ptr<Renderer> Renderer::create(const RendererCreateInfo& info, std::string* error) {
-  std::string why;
+  std::string why = infoError(info);
   const auto fail = [&](std::string message) -> std::unique_ptr<Renderer> {
     if (error) *error = std::move(message);
     return nullptr;
   };
-  if (!info.getInstanceProcAddr || !info.instance || !info.physicalDevice || !info.device)
-    return fail("wb::vulkan: RendererCreateInfo needs getInstanceProcAddr, instance, physicalDevice and device");
-  if (info.apiVersion < VK_API_VERSION_1_1) return fail("wb::vulkan: the device's apiVersion must be at least 1.1");
-  if (info.framesInFlight < 1 || info.framesInFlight > kMaxFramesInFlight)
-    return fail("wb::vulkan: framesInFlight must be 1 to 8, not " + std::to_string(info.framesInFlight));
+  if (!why.empty()) return fail(why);
 
   auto impl = std::make_unique<Impl>(info.framesInFlight);
   detail::RendererState& s = impl->state;
-  s.info = info;
-  s.info.targets.clear();
-  if (!detail::loadInstance(info.getInstanceProcAddr, info.instance, s.ifn, why)) return fail(why);
-  if (!detail::loadDevice(s.ifn, info.device, s.dfn, why)) return fail(why);
-
-  std::uint32_t familyCount = 0;
-  s.ifn.vkGetPhysicalDeviceQueueFamilyProperties(info.physicalDevice, &familyCount, nullptr);
-  std::vector<VkQueueFamilyProperties> families(familyCount);
-  s.ifn.vkGetPhysicalDeviceQueueFamilyProperties(info.physicalDevice, &familyCount, families.data());
-  if (info.queueFamily >= familyCount || (families[info.queueFamily].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0)
-    return fail("wb::vulkan: queue family " + std::to_string(info.queueFamily) + " does not support graphics");
-
-  VkPhysicalDeviceProperties props{};
-  s.ifn.vkGetPhysicalDeviceProperties(info.physicalDevice, &props);
-  s.uniformAlign = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 1);
-  s.nonCoherentAtom = std::max<VkDeviceSize>(props.limits.nonCoherentAtomSize, 1);
-  s.copyAlign = std::max<VkDeviceSize>(props.limits.optimalBufferCopyOffsetAlignment, 16);
-  s.ifn.vkGetPhysicalDeviceMemoryProperties(info.physicalDevice, &s.memory);
-
-  if (!s.createPipelineObjects(why)) return fail(why);
-  if (!s.createTexture({1, 1, PixelFormat::RGBA8}, s.fallbackWhite))
-    return fail("wb::vulkan: creating the fallback white texture failed");
-  s.slots.resize(info.framesInFlight);
-  for (detail::Slot& slot : s.slots)
-    if (!s.createSlot(slot, info.stagingBytesPerSlot)) return fail("wb::vulkan: creating a frame slot's buffers failed");
+  if (!s.initDevice(info, why)) return fail(why);
   s.targets.reserve(info.targets.size() + 4);
   for (const TargetDesc& desc : info.targets)
     if (!s.addTarget(desc, why)) return fail(why);
+  s.declaredAtCreate = info.targets.size();
   return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));
 }
+
+void Renderer::setDeviceLost() { impl_->lost.store(true, std::memory_order_relaxed); }
+
+bool Renderer::deviceLost() const { return impl_->lost.load(std::memory_order_relaxed); }
+
+void Renderer::releaseDevice() {
+  impl_->lost.store(true, std::memory_order_relaxed);
+  impl_->state.releaseObjects();
+}
+
+bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
+  detail::RendererState& s = impl_->state;
+  std::string why = infoError(info);
+  const auto fail = [&](std::string message) {
+    if (error) *error = std::move(message);
+    return false;
+  };
+  if (!why.empty()) return fail(why);
+  if (info.targets.size() != s.declaredAtCreate)
+    return fail("wb::vulkan: recreate: info.targets has " + std::to_string(info.targets.size()) + " target(s), and " +
+                std::to_string(s.declaredAtCreate) + " were declared at create");
+  for (std::size_t i = 0; i < s.declaredAtCreate; ++i)
+    if (!sameDeclaration(info.targets[i], s.targets[i].declared))
+      return fail("wb::vulkan: recreate: info.targets[" + std::to_string(i) +
+                  "] differs from the target declared at create (only its render pass handle may change)");
+
+  // From here on nothing is left on the old device, whatever happens on the new one.
+  impl_->lost.store(true, std::memory_order_relaxed);
+  s.releaseObjects();
+  impl_->exchange.reset();
+  if (impl_->failNextRecreate) {
+    impl_->failNextRecreate = false;
+    return fail("wb::vulkan: recreate: injected failure (injectRecreateFailure)");
+  }
+  if (!s.initDevice(info, why)) {
+    s.releaseObjects();
+    return fail(why);
+  }
+  for (std::size_t i = 0; i < s.targets.size(); ++i) {
+    detail::Target& t = s.targets[i];
+    TargetDesc desc = t.declared;
+    if (i < s.declaredAtCreate) {
+      desc.renderPass = info.targets[i].renderPass;
+    } else if (t.retired || desc.renderPass != VK_NULL_HANDLE) {
+      // Its render pass belonged to the old device (or is gone): never built from it again.
+      t.retired = true;
+      continue;
+    }
+    detail::Target rebuilt;
+    if (!s.buildTarget(desc, rebuilt, why)) {
+      s.releaseObjects();
+      return fail(why);
+    }
+    t = rebuilt;
+  }
+  impl_->lost.store(false, std::memory_order_relaxed);
+  return true;
+}
+
+void Renderer::injectRecreateFailure() { impl_->failNextRecreate = true; }
 
 std::optional<TargetId> Renderer::addTarget(const TargetDesc& desc, std::string* error) {
   detail::RendererState& s = impl_->state;
@@ -358,6 +490,7 @@ Frame Renderer::takeFrame() { return impl_->exchange.take(); }
 
 bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
   detail::RendererState& s = impl_->state;
+  if (deviceLost()) return false;
   const detail::FrameData* data = impl_->frameOf(frame);
   if (!data || cmd == VK_NULL_HANDLE || slot >= s.slots.size()) return false;
   if (data->number == impl_->lastPrepared) return true;  // already prepared: nothing again
@@ -368,7 +501,16 @@ bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
   if (!s.fallbackUploaded) {
     const std::byte white[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
     s.fallbackUploaded = s.upload(sl, cmd, s.fallbackWhite, 0, 0, 1, 1, white, true);
+    sl.journalFallback = s.fallbackUploaded;
   }
+  // Ops of a command buffer that never reached the queue come first: they precede every op the
+  // exchange still holds.
+  for (detail::ReplayOp& r : s.replay) {
+    r.op.pixels = std::span<const std::byte>(s.replayArena).subspan(r.offset, r.bytes);
+    s.apply(sl, cmd, r.op);
+  }
+  s.replay.clear();
+  s.replayArena.clear();
   impl_->exchange.drainOps(data->opSequence, [&](const detail::TextureOp& op) { s.apply(sl, cmd, op); });
   impl_->exchange.markPrepared(data->number);
   impl_->lastPrepared = data->number;
@@ -378,11 +520,13 @@ bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
 
 bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, const DrawTarget& target) {
   detail::RendererState& s = impl_->state;
+  if (deviceLost()) return false;
   const detail::FrameData* data = impl_->frameOf(frame);
   if (!data || cmd == VK_NULL_HANDLE || target.slot >= s.slots.size()) return false;
   const auto targetIndex = static_cast<std::size_t>(target.target);
   if (targetIndex >= s.targets.size()) return false;
   const detail::Target& t = s.targets[targetIndex];
+  if (!t.pipeline) return false;  // retired
   // A null-renderPass target is drawn only under dynamic rendering (its own pass is renderToImage's).
   if (t.ownRenderPass) return false;
   if (target.extent.width == 0 || target.extent.height == 0) return false;

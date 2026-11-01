@@ -67,11 +67,13 @@ namespace wb::vulkan {
 
 bool Renderer::renderToImage(const Frame& frame, WindowId window, VkCommandBuffer cmd, const ImageTarget& target) {
   detail::RendererState& s = impl_->state;
+  if (deviceLost()) return false;
   const detail::FrameData* data = impl_->frameOf(frame);
   if (!data || cmd == VK_NULL_HANDLE || target.slot >= s.slots.size()) return false;
   const auto targetIndex = static_cast<std::size_t>(target.target);
   if (targetIndex >= s.targets.size()) return false;
   const detail::Target& t = s.targets[targetIndex];
+  if (!t.pipeline) return false;  // retired
   // A host render pass belongs inside the host's pass (draw); the host resolves multisampling.
   if (t.desc.renderPass != VK_NULL_HANDLE || t.desc.samples != VK_SAMPLE_COUNT_1_BIT) return false;
   const bool dynamic = t.ownRenderPass == VK_NULL_HANDLE;

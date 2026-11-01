@@ -349,8 +349,25 @@ Frame FrameExchange::take() {
   if (!open_) return Frame{};
   open_->number = ++lastNumber_;
   open_->opSequence = lastSequence_;
+  open_->generation = generation();
   publish();
   return FrameAccess::make(pool_, std::move(open_));
+}
+
+void FrameExchange::reset() {
+  if (open_) pool_->release(std::move(open_));
+  textures_.clear();
+  staged_.clear();
+  draining_.clear();
+  cursor_ = 0;
+  {
+    const std::scoped_lock lock(pool_->mutex);
+    // Handed back as spares (cleared when the UI thread takes one).
+    for (OpQueue& batch : published_) spares_.push_back(std::move(batch));
+    published_.clear();
+  }
+  queuedBytes_.store(0, std::memory_order_relaxed);
+  generation_.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool FrameExchange::mutexFreeForTest() const {
