@@ -10,6 +10,15 @@ else()
   target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_HAVE_CODE=0)
 endif()
 
+# The Vulkan smoke app (tests/mobile/vulkan_smoke_app.cpp): wb::vulkan on an SDL Vulkan surface,
+# for the Android script's mode `vulkan` and, headless, the desktop ctest below. Not on iOS, where
+# the SDL3 renderer is the tested path (the ios job only compiles widgetbox_vulkan).
+if(TARGET widgetbox_vulkan AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  wb_add_app(widgetbox_vulkan_smoke SOURCES vulkan_smoke_app.cpp BUNDLE_ID org.widgetbox.vulkansmoke
+    _WB_INTERNAL_WARNINGS)
+  target_link_libraries(widgetbox_vulkan_smoke PRIVATE widgetbox::vulkan)
+endif()
+
 if(WIDGETBOX_BUILD_TESTS)
   # Linux-runnable check of the iOS Info.plist template text.
   add_test(NAME widgetbox_ios_plist_template
@@ -27,5 +36,15 @@ if(WIDGETBOX_BUILD_TESTS)
       COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:widgetbox_mobile_smoke>
         -P ${CMAKE_CURRENT_SOURCE_DIR}/run_desktop_smoke.cmake)
     set_tests_properties(mobile_smoke_desktop PROPERTIES TIMEOUT 60 ${_wb_sdl3_tsan_env})
+
+    # The whole Vulkan sequence (first frame, background, foreground, a swapped window size) on
+    # SDL's offscreen driver, which needs VK_EXT_headless_surface: without a device that presents
+    # to one (the NVIDIA proprietary driver) the app prints why and exits with 77, "Not Run".
+    if(TARGET widgetbox_vulkan_smoke)
+      add_test(NAME widgetbox_vulkan_smoke_desktop
+        COMMAND widgetbox_vulkan_smoke --wb-vk-selftest)
+      set_tests_properties(widgetbox_vulkan_smoke_desktop PROPERTIES
+        LABELS gpu TIMEOUT 60 SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+    endif()
   endif()
 endif()

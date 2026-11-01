@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android smoke run on an isolated emulator.
 #
-#   tools/mobile/android_smoke.sh <apk> <package> <mode>      mode: hello | smoke
+#   tools/mobile/android_smoke.sh <apk> <package> <mode>      mode: hello | smoke | vulkan
 #
 # Starts its own headless emulator (AVD widgetbox-test, port 5580), installs <apk>, runs it and
 # waits for its log markers, then kills that emulator again. It addresses the device only as
@@ -19,8 +19,15 @@
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
 #           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
 #           "WB_SMOKE ..." markers.
+#   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
+#           with a pixel probe, HOME (the swapchain and the surface go) and resume (a new surface,
+#           no texture created again, the probe), rotation (a swapchain recreation, then 60
+#           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
+#           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail"
+#           or "WB_VK error" fails the run at once.
 #
-# The system Back (the second Back, which the app does not handle) either finishes the activity
+# The system Back (the second Back in smoke mode, which the app does not handle; the only one in
+# vulkan mode) either finishes the activity
 # (the app logs "quit code=0" and its process exits) or moves the task to the background (Android
 # 12+ for a root activity); both outcomes pass.
 #
@@ -28,12 +35,12 @@
 # temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only).
 set -euo pipefail
 
-usage() { echo "usage: $0 <apk> <package> hello|smoke" >&2; exit 2; }
+usage() { echo "usage: $0 <apk> <package> hello|smoke|vulkan" >&2; exit 2; }
 [[ $# -eq 3 ]] || usage
 APK=$1
 PACKAGE=$2
 MODE=$3
-[[ $MODE == hello || $MODE == smoke ]] || usage
+[[ $MODE == hello || $MODE == smoke || $MODE == vulkan ]] || usage
 [[ -f $APK ]] || { echo "android smoke: no such APK: $APK" >&2; exit 2; }
 
 export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
@@ -125,7 +132,7 @@ teardown() {
     if [[ -n $EMU_PID ]]; then
         # Only ever touch emulator-5580 when it is provably ours; otherwise kill only our PID.
         if is_ours; then
-            if [[ $MODE == smoke && $(adbx get-state 2>/dev/null) == device ]]; then
+            if [[ $MODE != hello && $(adbx get-state 2>/dev/null) == device ]]; then
                 # The next run starts in portrait.
                 adbx shell settings put system user_rotation 0
                 adbx shell settings put system accelerometer_rotation 1
@@ -307,6 +314,109 @@ if [[ $MODE == hello ]]; then
         adbx exec-out screencap -p >"$WB_SMOKE_SCREENSHOT"
         say "screenshot saved to $WB_SMOKE_SCREENSHOT"
     fi
+    say PASS
+    exit 0
+fi
+
+# --- vulkan ----------------------------------------------------------------------------------------
+if [[ $MODE == vulkan ]]; then
+    # The marker texts are those of tests/mobile/vulkan_smoke_app.cpp.
+    VK_FAIL='WB_VK (unavailable|probe=fail|error)'
+
+    # vk_wait <regex> <n> <seconds>: waits until the log holds at least n matching lines; a
+    # failure line from the app ends the run at once.
+    vk_wait() {
+        local re=$1 n=$2 end=$((SECONDS + $3)) out bad
+        while ((SECONDS < end)); do
+            require_alive
+            out=$(logs)
+            bad=$(grep -E -- "$VK_FAIL" <<<"$out" | tail -n 1 || true)
+            if [[ -n $bad ]]; then
+                echo "android smoke: the last 200 log lines:" >&2
+                tail -n 200 <<<"$out" >&2
+                dump_app_log
+                die "the app reported: $bad"
+            fi
+            if (($(grep -cE -- "$re" <<<"$out" || true) >= n)); then
+                say "saw /$re/ x$n: $(grep -E -- "$re" <<<"$out" | tail -n 1)"
+                return 0
+            fi
+            sleep 1
+        done
+        echo "android smoke: timed out after $3 s waiting for /$re/ x$n; the last 200 log lines:" >&2
+        logs | tail -n 200 >&2
+        dump_app_log
+        die "marker /$re/ not seen $n times"
+    }
+
+    # 1. The first frame, presented and probed.
+    adbx shell am start -n "$ACTIVITY"
+    vk_wait 'WB_VK first-frame probe=ok' 1 "$MARKER_TIMEOUT"
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+
+    # 2. HOME: the swapchain and the surface are gone.
+    adbx shell input keyevent KEYCODE_HOME
+    vk_wait 'WB_VK lifecycle=background surface-lost' 1 "$MARKER_TIMEOUT"
+
+    # 3. Back to the front: a new surface, the textures kept, the probe.
+    adbx shell am start -n "$ACTIVITY"
+    vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 1 "$MARKER_TIMEOUT"
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+
+    # 4. Rotate to landscape: a swapchain recreation, then 60 presented frames without another.
+    recreated=$(count 'WB_VK swapchain-recreated extent=')
+    steady=$(count 'WB_VK steady after-rotation recreations=')
+    adbx shell settings put system accelerometer_rotation 0
+    adbx shell settings put system user_rotation 1
+    vk_wait 'WB_VK swapchain-recreated extent=[0-9]+x[0-9]+' $((recreated + 1)) "$MARKER_TIMEOUT"
+    vk_wait 'WB_VK steady after-rotation recreations=[0-9]+' $((steady + 1)) "$MARKER_TIMEOUT"
+    line=$(logs | grep -E 'WB_VK steady after-rotation recreations=' | tail -n 1)
+    grep -qE 'recreations=0[[:space:]]*$' <<<"$line" || die "the swapchain kept being recreated: $line"
+
+    # 5. Back, the system action: the activity finishes (quit code=0, the process exits) or the
+    #    task moves to the background (surface lost, the process stays alive).
+    backgrounds=$(count 'WB_VK lifecycle=background')
+    adbx shell input keyevent KEYCODE_BACK
+    outcome=
+    grace=
+    end=$((SECONDS + MARKER_TIMEOUT))
+    while ((SECONDS < end)); do
+        require_alive
+        if logs | grep -E 'WB_VK quit code=0' >/dev/null; then
+            outcome=finished
+            break
+        fi
+        if (($(count 'WB_VK lifecycle=background') > backgrounds)); then
+            # A finishing activity is paused first: give its quit 10 s before calling it backgrounded.
+            grace=${grace:-$SECONDS}
+            if ((SECONDS - grace >= 10)); then
+                outcome=background
+                break
+            fi
+        fi
+        sleep 1
+    done
+    bad=$(logs | grep -E -- "$VK_FAIL|WB_VK quit code=[1-9]" | tail -n 1 || true)
+    [[ -z $bad ]] || { dump_app_log; die "the app reported: $bad"; }
+    case $outcome in
+    finished)
+        say "saw: $(logs | grep -E 'WB_VK quit code=0' | tail -n 1)"
+        end=$((SECONDS + 10))
+        while ((SECONDS < end)) && app_running; do sleep 1; done
+        app_running && die "$PACKAGE still running 10 s after quit code=0"
+        say "system Back finished the activity; $PACKAGE exited"
+        ;;
+    background)
+        say "saw: $(logs | grep -E 'WB_VK lifecycle=background' | tail -n 1)"
+        app_running || die "$PACKAGE moved to the background but its process is gone without quit code=0"
+        say "system Back moved the task to the background; $PACKAGE stays alive"
+        ;;
+    *)
+        logs | tail -n 200 >&2
+        dump_app_log
+        die "the system Back neither finished the activity nor moved it to the background"
+        ;;
+    esac
     say PASS
     exit 0
 fi
