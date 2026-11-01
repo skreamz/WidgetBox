@@ -110,7 +110,9 @@ FrameExchange::FrameExchange(std::uint32_t framesInFlight)
   // Steady state circulates three queues (staged, one published, draining); more published
   // batches only build up while prepare is skipped, which may grow these.
   published_.reserve(kReservedQueues);
-  spares_.reserve(kReservedQueues);
+  spares_.reserve(kReservedQueues + 2);
+  compactViews_.reserve(kReservedQueues);
+  discard_.reserve(kReservedQueues);
 }
 
 FrameExchange::~FrameExchange() = default;
@@ -234,6 +236,8 @@ void FrameExchange::appendPixels(std::span<const std::byte> pixels, bool premult
 void FrameExchange::publish() {
   if (staged_.ops.empty()) return;
   std::size_t dropped = 0;
+  bool compact = false;
+  std::uint64_t refillsSeen = 0;
   {
     const std::scoped_lock lock(pool_->mutex);
     // Published Updates superseded by a staged full update are marked dead, never removed or
@@ -266,12 +270,79 @@ void FrameExchange::publish() {
     if (!spares_.empty()) {
       staged_ = std::move(spares_.back());
       spares_.pop_back();
-    } else {
-      staged_ = OpQueue{};
+    }
+    // Spares past kReservedQueues are freed below, outside the lock.
+    while (spares_.size() > kReservedQueues) {
+      discard_.push_back(std::move(spares_.back()));
+      spares_.pop_back();
+    }
+    // Batches that still hold live ops keep their dead bytes until drained. When those outnumber
+    // the live ones (prepare skipped while full updates mix with other ops), the batches are
+    // compacted below: copied outside the lock, then swapped in if the render thread took none.
+    std::size_t arenaBytes = 0, liveBytes = 0;
+    for (const OpQueue& batch : published_) {
+      arenaBytes += batch.arena.size();
+      liveBytes += batch.liveBytes;
+    }
+    if (published_.size() > 1 && arenaBytes - liveBytes > liveBytes) {
+      compact = true;
+      refillsSeen = refills_;
+      compactViews_.clear();
+      for (const OpQueue& batch : published_)
+        compactViews_.push_back({batch.ops.data(), batch.ops.size(), batch.arena.data()});
     }
   }
   if (dropped > 0) queuedBytes_.fetch_sub(dropped, std::memory_order_relaxed);
   staged_.clear();  // a spare may hold stale ops; cleared here, outside the lock
+  discard_.clear();
+  if (compact) compactPublished(refillsSeen);
+}
+
+void FrameExchange::compactPublished(std::uint64_t refillsSeen) {
+  // The viewed ops and bytes stay alive and unchanged while this runs: the render thread only
+  // reads them and moves the vectors that own them (which keeps their storage and elements), it
+  // never clears a queue, queues are cleared and freed only by this thread, and ops are marked
+  // dead only by publish, on this thread.
+  compacted_.clear();
+  std::size_t bytes = 0;
+  for (const BatchView& view : compactViews_)
+    for (std::size_t k = 0; k < view.count; ++k)
+      if (!view.ops[k].dead) bytes += view.ops[k].pixelBytes;
+  compacted_.arena.reserve(bytes);
+  for (const BatchView& view : compactViews_) {
+    for (std::size_t k = 0; k < view.count; ++k) {
+      const QueuedOp& e = view.ops[k];
+      if (e.dead) continue;
+      QueuedOp copy = e;
+      copy.pixelOffset = compacted_.arena.size();
+      compacted_.arena.insert(compacted_.arena.end(), view.arena + e.pixelOffset,
+                              view.arena + e.pixelOffset + e.pixelBytes);
+      compacted_.ops.push_back(copy);
+      if (copyHook_) copyHook_(compacted_.arena.size());
+    }
+  }
+  compacted_.liveBytes = bytes;
+  {
+    const std::scoped_lock lock(pool_->mutex);
+    // Swapped in only when the render thread took no batch meanwhile (only this thread adds
+    // batches), so every op is still in exactly one place, in order.
+    if (refills_ == refillsSeen && published_.size() == compactViews_.size()) {
+      for (OpQueue& batch : published_) discard_.push_back(std::move(batch));
+      published_.clear();
+      published_.push_back(std::move(compacted_));
+    }
+  }
+  compactViews_.clear();
+  compacted_.clear();
+  discard_.clear();  // the replaced batches are freed outside the lock
+}
+
+std::size_t FrameExchange::retainedBytesForTest() const {
+  std::size_t bytes = staged_.arena.capacity() + compacted_.arena.capacity() + draining_.arena.capacity();
+  const std::scoped_lock lock(pool_->mutex);
+  for (const OpQueue& batch : published_) bytes += batch.arena.capacity();
+  for (const OpQueue& batch : spares_) bytes += batch.arena.capacity();
+  return bytes;
 }
 
 Frame FrameExchange::take() {
@@ -307,10 +378,12 @@ const TextureOp* FrameExchange::nextOp(std::uint64_t upToOpSequence) {
 }
 
 bool FrameExchange::refill() {
-  draining_.clear();  // outside the lock: the spare goes back clean
-  cursor_ = 0;
   const std::scoped_lock lock(pool_->mutex);
   if (published_.empty()) return false;
+  ++refills_;
+  // Handed back uncleared: a compaction on the UI thread may still be reading these ops and
+  // bytes, so only the UI thread clears a spare (when it takes one).
+  cursor_ = 0;
   spares_.push_back(std::move(draining_));
   draining_ = std::move(published_.front());
   published_.erase(published_.begin());

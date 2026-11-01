@@ -13,6 +13,9 @@
 // One mutex (in the shared FramePool) guards the frame pool, the published batches and the spare
 // queues, and is held only to move or swap queues or to mark published ops dead: O(ops), never
 // O(bytes). Emptied queues go back to the UI thread as spares, so steady state reuses capacity.
+// While prepare is skipped, superseded bytes in published batches are reclaimed by copying the
+// live ops into one new batch outside the lock and swapping it in (compactPublished), so the
+// arenas stay within a small factor of the live queued bytes plus one batch.
 
 #include <atomic>
 #include <cstddef>
@@ -123,10 +126,13 @@ class FrameExchange {
   // Frame when capture was not called since the last take (the ops then stay staged).
   Frame take();
   // UI thread, test hook: called after each chunk (at most 1 MiB) of an op's pixels is copied and
-  // premultiplied into the staged queue, with the bytes of that op copied so far.
+  // premultiplied into the staged queue, with the bytes of that op copied so far, and after each
+  // op a compaction of the published batches copies, with the bytes copied so far.
   void setCopyHook(std::function<void(std::size_t copied)> hook) { copyHook_ = std::move(hook); }
   // Any thread, test hook: whether the exchange's mutex was free (it is taken and released at once).
   bool mutexFreeForTest() const;
+  // Test hook, while the render thread is idle: arena bytes (capacity) every op queue holds.
+  std::size_t retainedBytesForTest() const;
 
   // Render thread. Calls visit(const TextureOp&) for every queued op with a sequence up to
   // `upToOpSequence` not visited yet, in sequence order. Only ops published by a take are seen;
@@ -171,6 +177,9 @@ class FrameExchange {
   void appendPixels(std::span<const std::byte> pixels, bool premultiply);
   // UI thread: hands the staged queue to the render thread (take).
   void publish();
+  // UI thread: replaces the published batches with one holding only their live ops, when the
+  // render thread took none of them since `refillsSeen` (otherwise the copy is dropped).
+  void compactPublished(std::uint64_t refillsSeen);
   // Render thread.
   const TextureOp* nextOp(std::uint64_t upToOpSequence);
   bool refill();
@@ -185,11 +194,22 @@ class FrameExchange {
   std::uint64_t lastSequence_ = 0;
   OpQueue staged_;
   std::function<void(std::size_t)> copyHook_;
+  // Published batches as publish saw them, for compactPublished.
+  struct BatchView {
+    const QueuedOp* ops;
+    std::size_t count;
+    const std::byte* arena;
+  };
+  std::vector<BatchView> compactViews_;
+  OpQueue compacted_;
+  std::vector<OpQueue> discard_;  // queues taken out under the lock, freed after it
 
   // Guarded by pool_->mutex: published batches, oldest first, and emptied queues for the UI
-  // thread to reuse (a spare may still hold stale ops; whoever takes one clears it).
+  // thread to reuse (a spare may still hold stale ops; only the UI thread clears one, when it
+  // takes it).
   std::vector<OpQueue> published_;
   std::vector<OpQueue> spares_;
+  std::uint64_t refills_ = 0;  // batches the render thread has taken
 
   // Render thread only.
   OpQueue draining_;

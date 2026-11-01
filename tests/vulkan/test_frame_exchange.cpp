@@ -188,6 +188,83 @@ TEST_CASE("frames without texture ops get distinct numbers and the same opSequen
   for (const Frame& f : frames) CHECK(ex.markPrepared(f.number()));
 }
 
+TEST_CASE("mixed ops every frame keep retained memory bounded while prepare is skipped") {
+  // Each frame fully updates A and partly updates B, then is taken and dropped without a drain:
+  // every published batch keeps a live op (B's) next to a superseded one (A's).
+  FrameExchange ex(2);
+  const TextureId a{5}, b{6};
+  const TextureDesc descA{256, 256, PixelFormat::RGBA8};
+  constexpr std::size_t kFull = 256 * 256 * 4;
+  ex.createTexture(a, descA, opaquePixels(256, 256, 0));
+  ex.createTexture(b, kDesc, opaquePixels(4, 4, 0));
+  const Frame created = captureAndTake(ex);
+  CHECK(drainKinds(ex, created.opSequence()).size() == 2);
+
+  std::uint64_t lastSequence = 0;
+  std::size_t maxRetained = 0;
+  for (int i = 0; i < 100; ++i) {
+    ex.updateTexture(a, 0, 0, 256, 256, opaquePixels(256, 256, static_cast<std::uint8_t>(i)));
+    ex.updateTexture(b, i % 4, 0, 1, 1, opaquePixels(1, 1, static_cast<std::uint8_t>(i)));
+    const Frame f = captureAndTake(ex);
+    lastSequence = f.opSequence();
+    CHECK(ex.queuedBytes() == kFull + 4u * static_cast<std::size_t>(i + 1));
+    maxRetained = std::max(maxRetained, ex.retainedBytesForTest());
+  }
+  // Live bytes are one full update of A plus 400 bytes of B; one batch is about one full update.
+  // Without compaction this would be 100 full updates.
+  CHECK(maxRetained <= 6 * kFull);
+
+  std::vector<TextureOp> seen;
+  ex.drainOps(lastSequence, [&](const TextureOp& op) { seen.push_back(op); });
+  REQUIRE(seen.size() == 101);
+  for (std::size_t k = 1; k < seen.size(); ++k) CHECK(seen[k - 1].sequence < seen[k].sequence);
+  std::size_t updatesOfA = 0;
+  for (std::size_t k = 0; k < seen.size(); ++k) {
+    if (seen[k].id != a) {
+      CHECK(std::ranges::equal(seen[k].pixels, opaquePixels(1, 1, static_cast<std::uint8_t>(k < 99 ? k : k - 1))));
+      continue;
+    }
+    ++updatesOfA;
+    CHECK(std::ranges::equal(seen[k].pixels, opaquePixels(256, 256, 99)));
+  }
+  CHECK(updatesOfA == 1);
+  CHECK(ex.queuedBytes() == 0);
+}
+
+TEST_CASE("a compaction the render thread overtakes is dropped and loses no op") {
+  // The copy hook drains (as the render thread would) in the middle of the compaction that the
+  // third frame's take starts, so the compacted copy must not be swapped in.
+  FrameExchange ex(2);
+  const TextureId a{5}, b{6};
+  const TextureDesc descA{64, 64, PixelFormat::RGBA8};
+  ex.createTexture(a, descA, opaquePixels(64, 64, 0));
+  ex.createTexture(b, kDesc, opaquePixels(4, 4, 0));
+  const Frame created = captureAndTake(ex);
+  CHECK(drainKinds(ex, created.opSequence()).size() == 2);
+
+  std::vector<Frame> frames;
+  std::vector<std::uint64_t> visited;
+  const auto record = [&](const TextureOp& op) { visited.push_back(op.sequence); };
+  for (int i = 1; i <= 3; ++i) {
+    ex.updateTexture(a, 0, 0, 64, 64, opaquePixels(64, 64, static_cast<std::uint8_t>(i)));
+    ex.updateTexture(b, 0, 0, 1, 1, opaquePixels(1, 1, static_cast<std::uint8_t>(i)));
+    int hookCalls = 0;
+    if (i == 3)
+      ex.setCopyHook([&](std::size_t) {
+        if (++hookCalls == 1) ex.drainOps(frames[1].opSequence(), record);
+      });
+    frames.push_back(captureAndTake(ex));
+    ex.setCopyHook({});
+    if (i == 3) CHECK(hookCalls > 0);  // the third take compacted
+  }
+  // Frames 1 and 2: A's updates are superseded, B's arrive.
+  const std::uint64_t base = created.opSequence();
+  CHECK(visited == std::vector<std::uint64_t>{base + 2, base + 4});
+  ex.drainOps(frames[2].opSequence(), record);
+  CHECK(visited == std::vector<std::uint64_t>{base + 2, base + 4, base + 5, base + 6});
+  CHECK(ex.queuedBytes() == 0);
+}
+
 TEST_CASE("superseded full updates collapse and queuedBytes reports the queue") {
   FrameExchange ex(2);
   const TextureId id{5};
@@ -336,8 +413,10 @@ TEST_CASE("a frame outlives its exchange safely") {
 TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
   constexpr int kFrames = 2000;
   constexpr TextureId kId{5};       // created, partly updated and destroyed on most frames
-  constexpr TextureId kFullId{6};   // fully updated on every seventh frame, so collapse runs too
+  constexpr TextureId kFullId{6};   // fully updated on every third frame, so collapse runs too
+  constexpr int kFull = 32;          // its size, so its superseded bytes outweigh the live ones
   const TextureDesc desc{4, 4, PixelFormat::RGBA8};
+  const TextureDesc fullDesc{kFull, kFull, PixelFormat::RGBA8};
   FrameExchange ex(2);
 
   // Pixel bytes of the op with this sequence (alpha 255, so premultiplying keeps them).
@@ -389,11 +468,15 @@ TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
       if (frame.empty() || frame.number() <= lastNumber || frame.opSequence() < lastOpSequence) ++failures;
       lastNumber = frame.number();
       lastOpSequence = frame.opSequence();
-      if (!ex.markPrepared(frame.number())) ++failures;
       const auto captured = FrameAccess::data(frame)->captured();
       if (captured.size() != 1 || captured[0].window != WindowId{1} || captured[0].list.vertices.size() != 1 ||
           captured[0].list.vertices[0].pos.x != static_cast<float>(frame.number()))
         ++failures;
+      // Prepare is skipped on seven frames in eight (their ops arrive with the next prepared
+      // one), so published batches build up and the UI thread compacts them while this thread
+      // takes batches.
+      if (frame.number() % 8 != 0) continue;
+      if (!ex.markPrepared(frame.number())) ++failures;
 
       ex.drainOps(frame.opSequence(), [&](const TextureOp& op) {
         ++opsSeen;
@@ -422,15 +505,16 @@ TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
     expected[static_cast<std::size_t>(++sequence)] = {kind, id, x, y, w, h};
     return sequence;
   };
-  ex.createTexture(kFullId, desc, pixelsFor(expect(TextureOp::Create, kFullId, 0, 0, 4, 4), 4, 4));
+  ex.createTexture(kFullId, fullDesc, pixelsFor(expect(TextureOp::Create, kFullId, 0, 0, kFull, kFull), kFull, kFull));
   for (int i = 1; i <= kFrames; ++i) {
     if (i % 5 != 0) {
       ex.createTexture(kId, desc, pixelsFor(expect(TextureOp::Create, kId, 0, 0, 4, 4), 4, 4));
       ex.updateTexture(kId, 1, 2, 2, 2, pixelsFor(expect(TextureOp::Update, kId, 1, 2, 2, 2), 2, 2));
       ex.destroyTexture(kId);
       expect(TextureOp::Destroy, kId, 0, 0, 0, 0);
-      if (i % 7 == 0)
-        ex.updateTexture(kFullId, 0, 0, 4, 4, pixelsFor(expect(TextureOp::Update, kFullId, 0, 0, 4, 4), 4, 4));
+      if (i % 3 == 0)
+        ex.updateTexture(kFullId, 0, 0, kFull, kFull,
+                         pixelsFor(expect(TextureOp::Update, kFullId, 0, 0, kFull, kFull), kFull, kFull));
     }
     list.vertices[0].pos.x = static_cast<float>(i);
     const FrameOutput out = outputFor(WindowId{1}, list);
@@ -454,7 +538,7 @@ TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
   CHECK(framesSeen == kFrames);
   CHECK(failures == 0);
   CHECK(opsSeen + opsSuperseded == sequence);
-  CHECK(sequence == 1 + 3u * (kFrames - kFrames / 5) + 228);  // 228 frames are 7k and not 5k
+  CHECK(sequence == 1 + 3u * (kFrames - kFrames / 5) + 533);  // 533 frames are 3k and not 5k
   CHECK(ex.queuedBytes() == 0);
   CHECK(ex.framesAllocated() <= 4);
 }
