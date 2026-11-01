@@ -27,6 +27,17 @@ namespace wb::vulkan::detail {
 // The output mode of a supported target format, or nullopt for any other format.
 std::optional<wb::detail::OutputMode> outputModeFor(VkFormat format);
 
+// The swapchain format Presenter picks from what the surface offers (`offered`, in the surface's
+// order): with `hdr`, R16G16B16A16_SFLOAT in EXTENDED_SRGB_LINEAR_EXT when offered; otherwise
+// (or as the fallback) the first B8G8R8A8_UNORM or R8G8B8A8_UNORM in SRGB_NONLINEAR. nullopt
+// when neither is offered (_SRGB formats are never picked).
+std::optional<VkSurfaceFormatKHR> chooseSurfaceFormat(std::span<const VkSurfaceFormatKHR> offered, bool hdr);
+
+// The extent a swapchain gets: the surface's currentExtent when it defines one, else `requested`
+// clamped to the surface's limits. Zero (skip frames) when the surface's extent is zero, or when
+// the surface leaves it to the application and `requested` is zero.
+VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested);
+
 // "unsupported target format <n>" or "target format <n> does not support blending" when `format`
 // cannot be a target on `physicalDevice`; empty when it can.
 std::string targetFormatError(const InstanceFns& fns, VkPhysicalDevice physicalDevice, VkFormat format);
@@ -222,6 +233,16 @@ struct RendererState {
 struct RendererAccess {
   static const RendererState& state(const Renderer& renderer);
   static RendererState& state(Renderer& renderer);
+};
+
+// Test hooks of a Presenter beyond its public inject* ones (Presenter befriends it).
+struct PresenterAccess {
+  // The next n presents report VK_ERROR_OUT_OF_DATE_KHR (after presenting).
+  static void injectPresentOutOfDate(Presenter& presenter, std::uint32_t n);
+  // The next n frame submits fail with VK_ERROR_OUT_OF_HOST_MEMORY without reaching the queue.
+  static void injectSubmitFailure(Presenter& presenter, std::uint32_t n);
+  // Later format choices see only the surface formats `keep` accepts (all when empty).
+  static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep);
 };
 
 // One window's geometry and uniforms written into a slot's rings, ready for recordDraws.

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <string>
 
 #include "renderer_detail.hpp"
@@ -20,6 +21,27 @@ std::optional<wb::detail::OutputMode> outputModeFor(VkFormat format) {
     case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return OutputMode::LinearScaled;
     default: return std::nullopt;
   }
+}
+
+std::optional<VkSurfaceFormatKHR> chooseSurfaceFormat(std::span<const VkSurfaceFormatKHR> offered, bool hdr) {
+  if (hdr) {
+    for (const VkSurfaceFormatKHR& sf : offered)
+      if (sf.format == VK_FORMAT_R16G16B16A16_SFLOAT && sf.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
+        return sf;
+  }
+  for (const VkSurfaceFormatKHR& sf : offered)
+    if ((sf.format == VK_FORMAT_B8G8R8A8_UNORM || sf.format == VK_FORMAT_R8G8B8A8_UNORM) &&
+        sf.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+      return sf;
+  return std::nullopt;
+}
+
+VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested) {
+  constexpr std::uint32_t kUndefined = 0xFFFFFFFFu;
+  if (caps.currentExtent.width != kUndefined) return caps.currentExtent;
+  if (requested.width == 0 || requested.height == 0) return {0, 0};
+  return {std::clamp(requested.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+          std::clamp(requested.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
 }
 
 std::string targetFormatError(const InstanceFns& fns, VkPhysicalDevice physicalDevice, VkFormat format) {

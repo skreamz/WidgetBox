@@ -30,6 +30,7 @@ struct FrameData;
 struct FramePool;
 struct FrameAccess;
 struct RendererAccess;
+struct PresenterAccess;
 }  // namespace detail
 
 // A declared target: RendererCreateInfo::targets get TargetId{0..n-1} in order, and each
@@ -325,7 +326,8 @@ struct PresenterCreateInfo {
     // The window present() draws.
     WindowId window{};
     // The swapchain's pixel size when the surface leaves it to the application (Wayland,
-    // headless); otherwise the surface's current extent wins. resize() changes it.
+    // headless); zero there skips frames until resize() gives one. A surface that defines its
+    // own current extent (Win32, X11, Android) uses that, so it may stay zero.
     VkExtent2D extent{};
     // FIFO; otherwise MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
     bool vsync = true;
@@ -376,8 +378,10 @@ class Presenter {
     // swapchain and returns OutOfDate (the frame's texture work is still submitted); out-of-date
     // at present recreates before the next frame.
     Status present(Frame& frame);
-    // The swapchain is recreated at this extent before the next frame; a zero extent (minimised)
-    // skips frames until a non-zero one.
+    // The swapchain is recreated at this extent before the next frame (where the surface leaves
+    // the extent to the application; elsewhere it rechecks the surface's own). A zero extent
+    // there skips frames until a non-zero one; a minimised window whose surface reports a zero
+    // extent skips by itself.
     void resize(VkExtent2D extent);
     // While paused, present skips without recording; texture ops stay queued in the renderer.
     void setPaused(bool paused);
@@ -393,6 +397,7 @@ class Presenter {
     TargetId target() const;
 
     struct Stats {
+        // Images queued for presentation, including a cleared image whose draw failed (Failed).
         std::uint64_t framesPresented = 0;
         std::uint64_t swapchainsCreated = 0;
         std::uint64_t fenceWaits = 0;  // waits on a slot's fence from an earlier present
@@ -405,6 +410,7 @@ class Presenter {
     void injectSuboptimal(std::uint32_t n);
 
    private:
+    friend struct detail::PresenterAccess;
     struct Impl;
     explicit Presenter(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;

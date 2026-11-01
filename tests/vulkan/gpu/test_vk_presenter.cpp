@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "alloc_counter.hpp"
+#include "renderer_detail.hpp"
 #include "vk_support.hpp"
 #include "widgetbox/widgetbox.hpp"
 
@@ -19,6 +20,7 @@ using wb::vulkan::Frame;
 using wb::vulkan::Presenter;
 using wb::vulkan::PresenterCreateInfo;
 using wb::vulkan::Renderer;
+using wb::vulkan::detail::PresenterAccess;
 using Status = wb::vulkan::Presenter::Status;
 
 namespace doctest {
@@ -365,4 +367,88 @@ TEST_CASE("a steady-state presented frame allocates nothing") {
     REQUIRE(alloc.dev != nullptr);
     const std::size_t counted = steadyPresentAllocations(*alloc.dev);
     CHECK_MESSAGE(counted == 0, "on " << alloc.dev->deviceName());
+}
+
+TEST_CASE("a zero create extent on a surface that leaves the extent open skips until resized") {
+    PresentFixture f(vt::device(), [](PresenterCreateInfo& pi) { pi.extent = {}; });
+    if (!f.run()) return;
+    CHECK(f.presenter->stats().swapchainsCreated == 0);
+    CHECK(f.frame(0) == Status::Skipped);
+    CHECK(f.frame(1) == Status::Skipped);
+    CHECK(f.presenter->stats().fenceWaits == 0);
+    f.presenter->resize(kExtent);
+    CHECK(f.frame(2) == Status::Presented);
+    CHECK(f.presenter->stats().swapchainsCreated == 1);
+    CHECK(f.presenter->extent().width == kExtent.width);
+}
+
+TEST_CASE("out-of-date at present recreates before the next frame") {
+    PresentFixture f;
+    if (!f.run()) return;
+    CHECK(f.frame(0) == Status::Presented);
+    PresenterAccess::injectPresentOutOfDate(*f.presenter, 1);
+    CHECK(f.frame(1) == Status::OutOfDate);
+    CHECK(f.presenter->stats().swapchainsCreated == 1);  // not yet: before the next frame
+    CHECK(f.frame(2) == Status::Presented);
+    CHECK(f.presenter->stats().swapchainsCreated == 2);
+    CHECK(f.presenter->stats().framesPresented == 2);
+    for (int i = 3; i < 6; ++i) CHECK(f.frame(i) == Status::Presented);
+    CHECK(f.presenter->stats().swapchainsCreated == 2);
+}
+
+TEST_CASE("a failed submit leaves no fence or semaphore waiting and presenting resumes") {
+    PresentFixture f;
+    if (!f.run()) return;
+    for (int i = 0; i < 3; ++i) CHECK(f.frame(i) == Status::Presented);
+    SUBCASE("the frame's submit fails once, the retry without the present semaphore succeeds") {
+        PresenterAccess::injectSubmitFailure(*f.presenter, 1);
+        CHECK(f.frame(3) == Status::Failed);
+    }
+    SUBCASE("both submits fail: the acquire semaphore is replaced") {
+        PresenterAccess::injectSubmitFailure(*f.presenter, 2);
+        CHECK(f.frame(3) == Status::Failed);
+    }
+    SUBCASE("the submit after an out-of-date acquire fails") {
+        f.presenter->injectOutOfDate(1);
+        PresenterAccess::injectSubmitFailure(*f.presenter, 1);
+        CHECK(f.frame(3) == Status::Failed);
+    }
+    f.presenter->waitIdle();  // returns: no slot waits on a fence nothing will signal
+    // Every slot is used again (the renderer has 2), each waiting only on fences of real submits.
+    for (int i = 4; i < 8; ++i) CHECK(f.frame(i) == Status::Presented);
+    CHECK(f.presenter->stats().swapchainsCreated == 2);
+    CHECK(f.presenter->stats().framesPresented == 7);
+    f.presenter->waitIdle();
+}
+
+TEST_CASE("a format change found during recreation declares a new target") {
+    PresentFixture f;
+    if (!f.run()) return;
+    CHECK(f.frame(0) == Status::Presented);
+    const VkFormat first = f.presenter->format();
+    const VkFormat other = first == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+    bool offered = false;
+    for (const VkSurfaceFormatKHR& sf : surfaceFormats(f))
+        offered = offered || (sf.format == other && sf.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+    if (!offered) {
+        MESSAGE("the surface offers one UNORM format only: no format change to test");
+        return;
+    }
+    const wb::vulkan::TargetId firstTarget = f.presenter->target();
+    const std::uint64_t pipelines = f.renderer->stats().pipelinesCreated;
+    PresenterAccess::setFormatFilter(*f.presenter, [first](const VkSurfaceFormatKHR& sf) { return sf.format != first; });
+    f.presenter->injectOutOfDate(1);
+    CHECK(f.frame(1) == Status::OutOfDate);
+    CHECK(f.presenter->format() == other);
+    CHECK(f.presenter->target() != firstTarget);
+    CHECK(f.renderer->stats().pipelinesCreated == pipelines + 1);
+    CHECK(f.frame(2) == Status::Presented);
+    // Back to the first format: its target is reused, no pipeline is built.
+    PresenterAccess::setFormatFilter(*f.presenter, {});
+    f.presenter->injectOutOfDate(1);
+    CHECK(f.frame(3) == Status::OutOfDate);
+    CHECK(f.presenter->format() == first);
+    CHECK(f.presenter->target() == firstTarget);
+    CHECK(f.renderer->stats().pipelinesCreated == pipelines + 1);
+    CHECK(f.frame(4) == Status::Presented);
 }
