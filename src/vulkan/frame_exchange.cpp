@@ -40,6 +40,10 @@ namespace wb::vulkan::detail {
 
 namespace {
 
+constexpr std::size_t kReservedQueues = 8;
+// Pixels are copied (and premultiplied) in chunks of this many bytes, a multiple of 4.
+constexpr std::size_t kCopyChunk = std::size_t{1} << 20;
+
 std::size_t pixelBytes(const TextureDesc& desc, int w, int h) {
   return static_cast<std::size_t>(w) * static_cast<std::size_t>(h) *
          static_cast<std::size_t>(bytesPerPixel(desc.format));
@@ -84,6 +88,7 @@ void FrameExchange::OpQueue::clear() {
   ops.clear();
   arena.clear();
   liveBytes = 0;
+  deadOps = 0;
 }
 
 void FrameExchange::OpQueue::compact() {
@@ -101,7 +106,12 @@ void FrameExchange::OpQueue::compact() {
 }
 
 FrameExchange::FrameExchange(std::uint32_t framesInFlight)
-    : pool_(std::make_shared<FramePool>(static_cast<std::size_t>(std::max<std::uint32_t>(framesInFlight, 1)) + 2)) {}
+    : pool_(std::make_shared<FramePool>(static_cast<std::size_t>(std::max<std::uint32_t>(framesInFlight, 1)) + 2)) {
+  // Steady state circulates three queues (staged, one published, draining); more published
+  // batches only build up while prepare is skipped, which may grow these.
+  published_.reserve(kReservedQueues);
+  spares_.reserve(kReservedQueues);
+}
 
 FrameExchange::~FrameExchange() = default;
 
@@ -184,54 +194,127 @@ void FrameExchange::enqueue(TextureOp op, std::span<const std::byte> pixels) {
   op.sequence = ++lastSequence_;
   const bool fullUpdate = op.kind == TextureOp::Update && op.x == 0 && op.y == 0 &&
                           op.w == op.desc.width && op.h == op.desc.height;
-  const std::scoped_lock lock(pool_->mutex);
   if (fullUpdate) {
-    // The earlier Updates of this id still on the UI side are superseded.
+    // The earlier staged Updates of this id are superseded (published ones are marked at publish).
     std::size_t dropped = 0;
-    std::erase_if(pending_.ops, [&](const QueuedOp& q) {
-      if (q.op.kind != TextureOp::Update || q.op.id != op.id) return false;
-      dropped += q.pixelBytes;
+    std::erase_if(staged_.ops, [&](const QueuedOp& e) {
+      if (e.op.kind != TextureOp::Update || e.op.id != op.id) return false;
+      dropped += e.pixelBytes;
       return true;
     });
     if (dropped > 0) {
-      pending_.liveBytes -= dropped;
+      staged_.liveBytes -= dropped;
       queuedBytes_.fetch_sub(dropped, std::memory_order_relaxed);
-      pending_.compact();
+      staged_.compact();
     }
   }
-  QueuedOp q{op, pending_.arena.size(), pixels.size()};
-  if (!pixels.empty()) {
-    pending_.arena.insert(pending_.arena.end(), pixels.begin(), pixels.end());
-    if (op.desc.format == PixelFormat::RGBA8)
-      wb::detail::premultiplyRgba8(std::span(pending_.arena).subspan(q.pixelOffset, q.pixelBytes));
-    pending_.liveBytes += pixels.size();
-    queuedBytes_.fetch_add(pixels.size(), std::memory_order_relaxed);
+  QueuedOp q{op, staged_.arena.size(), pixels.size()};
+  q.fullUpdate = fullUpdate;
+  if (!pixels.empty()) appendPixels(pixels, op.desc.format == PixelFormat::RGBA8);
+  staged_.ops.push_back(q);
+}
+
+void FrameExchange::appendPixels(std::span<const std::byte> pixels, bool premultiply) {
+  std::vector<std::byte>& arena = staged_.arena;
+  const std::size_t needed = arena.size() + pixels.size();
+  if (arena.capacity() < needed) arena.reserve(std::max(needed, arena.capacity() * 2));
+  for (std::size_t done = 0; done < pixels.size();) {
+    const std::size_t n = std::min(kCopyChunk, pixels.size() - done);
+    const std::size_t at = arena.size();
+    arena.insert(arena.end(), pixels.begin() + static_cast<std::ptrdiff_t>(done),
+                 pixels.begin() + static_cast<std::ptrdiff_t>(done + n));
+    if (premultiply) wb::detail::premultiplyRgba8(std::span(arena).subspan(at, n));
+    done += n;
+    if (copyHook_) copyHook_(done);
   }
-  pending_.ops.push_back(q);
+  staged_.liveBytes += pixels.size();
+  queuedBytes_.fetch_add(pixels.size(), std::memory_order_relaxed);
+}
+
+void FrameExchange::publish() {
+  if (staged_.ops.empty()) return;
+  std::size_t dropped = 0;
+  {
+    const std::scoped_lock lock(pool_->mutex);
+    // Published Updates superseded by a staged full update are marked dead, never removed or
+    // compacted here: the lock only moves queues and flips flags.
+    for (const QueuedOp& full : staged_.ops) {
+      if (!full.fullUpdate) continue;
+      for (OpQueue& batch : published_) {
+        for (QueuedOp& e : batch.ops) {
+          if (e.dead || e.op.kind != TextureOp::Update || e.op.id != full.op.id) continue;
+          e.dead = true;
+          ++batch.deadOps;
+          batch.liveBytes -= e.pixelBytes;
+          dropped += e.pixelBytes;
+        }
+      }
+    }
+    // A batch whose every op is dead goes back as a spare, so a texture fully updated every frame
+    // while prepare is skipped holds one batch, not one per frame.
+    std::size_t kept = 0;
+    for (std::size_t r = 0; r < published_.size(); ++r) {
+      if (published_[r].deadOps == published_[r].ops.size()) {
+        spares_.push_back(std::move(published_[r]));
+      } else {
+        if (kept != r) published_[kept] = std::move(published_[r]);
+        ++kept;
+      }
+    }
+    published_.erase(published_.begin() + static_cast<std::ptrdiff_t>(kept), published_.end());
+    published_.push_back(std::move(staged_));
+    if (!spares_.empty()) {
+      staged_ = std::move(spares_.back());
+      spares_.pop_back();
+    } else {
+      staged_ = OpQueue{};
+    }
+  }
+  if (dropped > 0) queuedBytes_.fetch_sub(dropped, std::memory_order_relaxed);
+  staged_.clear();  // a spare may hold stale ops; cleared here, outside the lock
 }
 
 Frame FrameExchange::take() {
   if (!open_) return Frame{};
   open_->number = ++lastNumber_;
   open_->opSequence = lastSequence_;
+  publish();
   return FrameAccess::make(pool_, std::move(open_));
 }
 
+bool FrameExchange::mutexFreeForTest() const {
+  if (!pool_->mutex.try_lock()) return false;
+  pool_->mutex.unlock();
+  return true;
+}
+
 const TextureOp* FrameExchange::nextOp(std::uint64_t upToOpSequence) {
-  if (cursor_ == draining_.ops.size()) {
-    draining_.clear();
-    cursor_ = 0;
-    {
-      const std::scoped_lock lock(pool_->mutex);
-      std::swap(pending_, draining_);
+  for (;;) {
+    if (cursor_ == draining_.ops.size()) {
+      if (!refill()) return nullptr;
+      continue;
     }
-    if (draining_.ops.empty()) return nullptr;
+    const QueuedOp& q = draining_.ops[cursor_];
+    if (q.op.sequence > upToOpSequence) return nullptr;
+    if (q.dead) {
+      ++cursor_;
+      continue;
+    }
+    current_ = q.op;
+    current_.pixels = std::span<const std::byte>(draining_.arena).subspan(q.pixelOffset, q.pixelBytes);
+    return &current_;
   }
-  const QueuedOp& q = draining_.ops[cursor_];
-  if (q.op.sequence > upToOpSequence) return nullptr;
-  current_ = q.op;
-  current_.pixels = std::span<const std::byte>(draining_.arena).subspan(q.pixelOffset, q.pixelBytes);
-  return &current_;
+}
+
+bool FrameExchange::refill() {
+  draining_.clear();  // outside the lock: the spare goes back clean
+  cursor_ = 0;
+  const std::scoped_lock lock(pool_->mutex);
+  if (published_.empty()) return false;
+  spares_.push_back(std::move(draining_));
+  draining_ = std::move(published_.front());
+  published_.erase(published_.begin());
+  return true;
 }
 
 void FrameExchange::opVisited() {
@@ -253,12 +336,15 @@ std::uint64_t FrameExchange::framesAllocated() const {
 std::uint64_t FrameExchange::queuedBytes() const { return queuedBytes_.load(std::memory_order_relaxed); }
 
 std::uint64_t SlotRing::allocate(std::uint64_t bytes, std::uint64_t alignment) {
-  const std::uint64_t align = alignment == 0 ? 1 : alignment;
+  // Demand saturates at 2^63, the largest power of two a uint64 holds.
+  constexpr std::uint64_t kMaxDemand = std::uint64_t{1} << 63;
+  const std::uint64_t align = alignment == 0 ? 1 : std::min(alignment, kMaxDemand);
   const auto alignUp = [align](std::uint64_t v) { return (v + align - 1) / align * align; };
-  demand_ = alignUp(demand_) + bytes;
+  const std::uint64_t start = alignUp(demand_);  // demand_ <= 2^63, so this cannot wrap
+  demand_ = start > kMaxDemand || bytes > kMaxDemand - start ? kMaxDemand : start + bytes;
   const std::uint64_t offset = alignUp(used_);
   if (offset > capacity_ || bytes > capacity_ - offset) {
-    overflowNeeded_ = std::max(overflowNeeded_, std::bit_ceil(std::max(demand_, capacity_ + 1)));
+    overflowNeeded_ = std::max(overflowNeeded_, std::bit_ceil(std::max(demand_, std::min(capacity_, kMaxDemand - 1) + 1)));
     return UINT64_MAX;
   }
   used_ = offset + bytes;

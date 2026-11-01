@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -129,6 +130,9 @@ TEST_CASE("takeFrame without a render returns an empty frame and keeps texture o
 
   const Frame next = captureAndTake(ex);
   REQUIRE_FALSE(next.empty());
+  CHECK(FrameAccess::pool(none) == nullptr);
+  FrameExchange other(2);
+  CHECK(FrameAccess::pool(next) != FrameAccess::pool(captureAndTake(other)));
   CHECK(drainKinds(ex, next.opSequence()) == std::vector{TextureOp::Create});
 }
 
@@ -208,6 +212,32 @@ TEST_CASE("superseded full updates collapse and queuedBytes reports the queue") 
   CHECK(ex.queuedBytes() == 0);
 }
 
+TEST_CASE("full updates every frame stay bounded while prepare is skipped") {
+  FrameExchange ex(2);
+  const TextureId id{5};
+  const TextureDesc desc{64, 64, PixelFormat::RGBA8};
+  ex.createTexture(id, desc, opaquePixels(64, 64, 0));
+  const Frame created = captureAndTake(ex);
+  CHECK(drainKinds(ex, created.opSequence()) == std::vector{TextureOp::Create});
+
+  // Every frame is taken (and so published) and dropped without a drain.
+  std::uint64_t lastSequence = 0;
+  for (int i = 0; i < 100; ++i) {
+    ex.updateTexture(id, 0, 0, 64, 64, opaquePixels(64, 64, static_cast<std::uint8_t>(i)));
+    const Frame f = captureAndTake(ex);
+    lastSequence = f.opSequence();
+    CHECK(ex.queuedBytes() == 16384);
+  }
+  std::vector<TextureOp> seen;
+  ex.drainOps(lastSequence, [&](const TextureOp& op) {
+    seen.push_back(op);
+    CHECK(std::vector<std::byte>(op.pixels.begin(), op.pixels.end()) == opaquePixels(64, 64, 99));
+  });
+  REQUIRE(seen.size() == 1);
+  CHECK(seen[0].sequence == lastSequence);
+  CHECK(ex.queuedBytes() == 0);
+}
+
 TEST_CASE("partial updates do not collapse and invalid texture calls queue nothing") {
   FrameExchange ex(2);
   const TextureId id{5};
@@ -246,7 +276,10 @@ TEST_CASE("dropping a frame unprepared loses its draws but not its texture ops")
 
 TEST_CASE("an external binding is a queued op") {
   FrameExchange ex(2);
-  const auto view = reinterpret_cast<VkImageView>(std::uintptr_t{0x2000});
+  // Any non-null handle, whether VkImageView is a pointer or (32-bit) a uint64_t.
+  VkImageView view{};
+  const std::uint32_t raw = 0x2000;
+  std::memcpy(&view, &raw, sizeof raw);
   ex.bindExternal(TextureId{8}, view, VK_IMAGE_LAYOUT_GENERAL);
   const Frame f = captureAndTake(ex);
   std::vector<TextureOp> seen;
@@ -294,6 +327,7 @@ TEST_CASE("a frame outlives its exchange safely") {
   }
   CHECK_FALSE(frame.empty());
   CHECK(frame.windows().size() == 1);
+  CHECK(FrameAccess::pool(frame) != nullptr);
   Frame moved = std::move(frame);
   CHECK(frame.empty());  // NOLINT(bugprone-use-after-move): a moved-from Frame is empty
   CHECK_FALSE(moved.empty());
@@ -301,7 +335,8 @@ TEST_CASE("a frame outlives its exchange safely") {
 
 TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
   constexpr int kFrames = 2000;
-  constexpr TextureId kId{5};
+  constexpr TextureId kId{5};       // created, partly updated and destroyed on most frames
+  constexpr TextureId kFullId{6};   // fully updated on every seventh frame, so collapse runs too
   const TextureDesc desc{4, 4, PixelFormat::RGBA8};
   FrameExchange ex(2);
 
@@ -309,6 +344,15 @@ TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
   const auto pixelsFor = [](std::uint64_t sequence, int w, int h) {
     return opaquePixels(w, h, static_cast<std::uint8_t>(sequence * 31u));
   };
+
+  // What each sequence is, written by the producer before the frame covering it is handed over
+  // and read by the render thread after (preallocated: never reallocated while both run).
+  struct Expected {
+    TextureOp::Kind kind = TextureOp::Create;
+    TextureId id{};
+    int x = 0, y = 0, w = 0, h = 0;
+  };
+  std::vector<Expected> expected(8000);
 
   // A two-entry hand-off: the producer blocks while both entries are full.
   std::mutex mutex;
@@ -319,10 +363,18 @@ TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
 
   // The render thread's findings, read after join (no doctest assertion off the main thread).
   int framesSeen = 0, failures = 0;
-  std::uint64_t opsSeen = 0;
+  std::uint64_t opsSeen = 0, opsSuperseded = 0;
 
   std::thread render([&] {
     std::uint64_t lastNumber = 0, lastSequence = 0, lastOpSequence = 0;
+    // Sequences skipped between visited ops may only be superseded full updates of kFullId.
+    const auto skipTo = [&](std::uint64_t to) {
+      for (std::uint64_t s = lastSequence + 1; s < to; ++s) {
+        const Expected& e = expected[static_cast<std::size_t>(s)];
+        if (e.kind != TextureOp::Update || e.id != kFullId) ++failures;
+        ++opsSuperseded;
+      }
+    };
     for (;;) {
       Frame frame;
       {
@@ -345,37 +397,40 @@ TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
 
       ex.drainOps(frame.opSequence(), [&](const TextureOp& op) {
         ++opsSeen;
-        if (op.sequence != lastSequence + 1 || op.id != kId) ++failures;
+        if (op.sequence <= lastSequence || op.sequence > frame.opSequence()) ++failures;
+        skipTo(op.sequence);
         lastSequence = op.sequence;
-        switch ((op.sequence - 1) % 3) {
-          case 0:
-            if (op.kind != TextureOp::Create || op.desc.width != 4 ||
-                !std::ranges::equal(op.pixels, pixelsFor(op.sequence, 4, 4)))
-              ++failures;
-            break;
-          case 1:
-            if (op.kind != TextureOp::Update || op.x != 1 || op.y != 2 || op.w != 2 || op.h != 2 ||
-                !std::ranges::equal(op.pixels, pixelsFor(op.sequence, 2, 2)))
-              ++failures;
-            break;
-          default:
-            if (op.kind != TextureOp::Destroy || !op.pixels.empty()) ++failures;
-            break;
+        const Expected& e = expected[static_cast<std::size_t>(op.sequence)];
+        if (op.kind != e.kind || op.id != e.id) ++failures;
+        if (op.kind == TextureOp::Destroy) {
+          if (!op.pixels.empty()) ++failures;
+        } else if (op.x != e.x || op.y != e.y || op.w != e.w || op.h != e.h ||
+                   !std::ranges::equal(op.pixels, pixelsFor(op.sequence, e.w, e.h))) {
+          ++failures;
         }
       });
-      if (lastSequence != frame.opSequence()) ++failures;
+      // Ops after the last visited one up to opSequence can only have been superseded.
+      skipTo(frame.opSequence() + 1);
+      lastSequence = frame.opSequence();
     }
   });
 
   DrawList list;
   list.vertices.resize(1);
   std::uint64_t sequence = 0;
+  const auto expect = [&](TextureOp::Kind kind, TextureId id, int x, int y, int w, int h) {
+    expected[static_cast<std::size_t>(++sequence)] = {kind, id, x, y, w, h};
+    return sequence;
+  };
+  ex.createTexture(kFullId, desc, pixelsFor(expect(TextureOp::Create, kFullId, 0, 0, 4, 4), 4, 4));
   for (int i = 1; i <= kFrames; ++i) {
     if (i % 5 != 0) {
-      ex.createTexture(kId, desc, pixelsFor(++sequence, 4, 4));
-      ex.updateTexture(kId, 1, 2, 2, 2, pixelsFor(++sequence, 2, 2));
+      ex.createTexture(kId, desc, pixelsFor(expect(TextureOp::Create, kId, 0, 0, 4, 4), 4, 4));
+      ex.updateTexture(kId, 1, 2, 2, 2, pixelsFor(expect(TextureOp::Update, kId, 1, 2, 2, 2), 2, 2));
       ex.destroyTexture(kId);
-      ++sequence;
+      expect(TextureOp::Destroy, kId, 0, 0, 0, 0);
+      if (i % 7 == 0)
+        ex.updateTexture(kFullId, 0, 0, 4, 4, pixelsFor(expect(TextureOp::Update, kFullId, 0, 0, 4, 4), 4, 4));
     }
     list.vertices[0].pos.x = static_cast<float>(i);
     const FrameOutput out = outputFor(WindowId{1}, list);
@@ -398,10 +453,95 @@ TEST_CASE("a UI thread and a render thread exchange 2000 frames") {
 
   CHECK(framesSeen == kFrames);
   CHECK(failures == 0);
-  CHECK(opsSeen == sequence);
-  CHECK(opsSeen == 3u * (kFrames - kFrames / 5));
+  CHECK(opsSeen + opsSuperseded == sequence);
+  CHECK(sequence == 1 + 3u * (kFrames - kFrames / 5) + 228);  // 228 frames are 7k and not 5k
   CHECK(ex.queuedBytes() == 0);
   CHECK(ex.framesAllocated() <= 4);
+}
+
+TEST_CASE("the render thread keeps draining and dropping frames while a large update is copied") {
+  // Counted, not timed: the copy hook stops the UI thread inside a 4096 x 4096 RGBA8 full
+  // update's copy and lets the render thread run its critical sections (a drain that swaps in a
+  // published batch, frame releases) before the copy goes on. Had the copy held the exchange's
+  // mutex, the render thread would find it taken.
+  constexpr int kSize = 4096;
+  const TextureId small{5}, big{6};
+  FrameExchange ex(2);
+  ex.createTexture(big, {kSize, kSize, PixelFormat::RGBA8}, opaquePixels(kSize, kSize, 0));
+  const Frame bigCreated = captureAndTake(ex);
+  CHECK(drainKinds(ex, bigCreated.opSequence()) == std::vector{TextureOp::Create});
+
+  // Three frames with a small op each, taken before the large update and drained during it.
+  std::vector<Frame> early;
+  ex.createTexture(small, kDesc, opaquePixels(4, 4, 1));
+  early.push_back(captureAndTake(ex));
+  for (int i = 0; i < 2; ++i) {
+    ex.updateTexture(small, 0, 0, 1, 1, opaquePixels(1, 1, static_cast<std::uint8_t>(i)));
+    early.push_back(captureAndTake(ex));
+  }
+
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool go = false, finished = false;
+  int hookCalls = 0;
+  // Render-thread results, read after join.
+  bool mutexWasFree = false;
+  std::uint64_t opsDrained = 0;
+  int framesDropped = 0;
+
+  std::thread render([&] {
+    {
+      std::unique_lock lock(mutex);
+      cv.wait(lock, [&] { return go; });
+    }
+    // Only use the exchange's blocking paths when its mutex is free, so a regression fails here
+    // instead of deadlocking.
+    mutexWasFree = ex.mutexFreeForTest();
+    if (mutexWasFree) {
+      for (Frame& f : early) {
+        ex.drainOps(f.opSequence(), [&](const TextureOp&) { ++opsDrained; });
+        f = Frame{};  // returns the frame to the pool, under the mutex
+        ++framesDropped;
+      }
+    }
+    {
+      const std::scoped_lock lock(mutex);
+      finished = true;
+    }
+    cv.notify_all();
+  });
+
+  ex.setCopyHook([&](std::size_t copied) {
+    ++hookCalls;
+    if (hookCalls != 2) return;  // mid-copy: one chunk done, many to go
+    CHECK(copied < static_cast<std::size_t>(kSize) * kSize * 4);
+    {
+      const std::scoped_lock lock(mutex);
+      go = true;
+    }
+    cv.notify_all();
+    std::unique_lock lock(mutex);
+    cv.wait(lock, [&] { return finished; });
+  });
+  const std::vector<std::byte> bigPixels = opaquePixels(kSize, kSize, 7);
+  ex.updateTexture(big, 0, 0, kSize, kSize, bigPixels);
+  ex.setCopyHook({});
+  render.join();
+
+  CHECK(hookCalls == 64);  // 64 MiB in 1 MiB chunks
+  CHECK(mutexWasFree);
+  CHECK(opsDrained == 3);
+  CHECK(framesDropped == 3);
+
+  const Frame f = captureAndTake(ex);
+  std::vector<TextureOp> seen;
+  ex.drainOps(f.opSequence(), [&](const TextureOp& op) {
+    seen.push_back(op);
+    CHECK(std::ranges::equal(op.pixels, bigPixels));
+  });
+  REQUIRE(seen.size() == 1);
+  CHECK(seen[0].kind == TextureOp::Update);
+  CHECK(ex.queuedBytes() == 0);
 }
 
 TEST_CASE("SlotRing aligns, resets and reports growth") {

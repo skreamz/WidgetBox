@@ -5,17 +5,24 @@
 //
 // The UI thread calls capture, the texture calls, bindExternal and take; the render thread (any
 // one thread at a time) calls drainOps and markPrepared and drops frames; framesAllocated and
-// queuedBytes may be called from either. One mutex (in the shared FramePool) guards the frame
-// pool and the queue the UI thread appends to; the render thread swaps that queue for its own
-// drained one, so both sides keep their vectors' capacity in steady state.
+// queuedBytes may be called from either.
+//
+// Ops move through three kinds of queue, each an op vector plus a pixel arena: the UI thread's
+// staged queue (pixels are copied, premultiplied, collapsed and compacted there, without a lock),
+// the published batches (one per take that had ops), and the render thread's draining queue.
+// One mutex (in the shared FramePool) guards the frame pool, the published batches and the spare
+// queues, and is held only to move or swap queues or to mark published ops dead: O(ops), never
+// O(bytes). Emptied queues go back to the UI thread as spares, so steady state reuses capacity.
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <vulkan/vulkan_core.h>
@@ -80,6 +87,9 @@ struct FrameAccess {
   static Frame make(std::shared_ptr<FramePool> pool, std::unique_ptr<FrameData> data);
   // Null for an empty frame.
   static const FrameData* data(const Frame& frame) { return frame.data_; }
+  // The pool of the exchange that made the frame (null for an empty frame), so a renderer can
+  // refuse a frame another exchange made.
+  static const FramePool* pool(const Frame& frame) { return frame.pool_.get(); }
 };
 
 class FrameExchange {
@@ -96,20 +106,31 @@ class FrameExchange {
   // UI thread. Queue texture ops. Create needs a valid id and size and exactly
   // width * height * bytesPerPixel pixel bytes, and replaces the texture; Update needs a created
   // texture and a non-empty region inside it with exactly matching pixel bytes. Calls that fail
-  // these checks queue nothing. An Update covering the whole texture drops the earlier Updates of
-  // that id still in the UI side of the queue.
+  // these checks queue nothing. An Update covering the whole texture supersedes the earlier
+  // Updates of that id not yet handed to the render thread: staged ones are dropped at once,
+  // published ones are marked dead when this one is published, and neither is visited or counted
+  // in queuedBytes any more. Such an Update may be one an already taken frame's opSequence covers:
+  // that frame, prepared later, shows the texture without it, and the superseding Update arrives
+  // with the first frame whose opSequence covers it (as the SDL UploadQueue behaves).
   void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels);
   void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels);
   void destroyTexture(TextureId id);
   // UI thread. Binds a host image view under `id` (a null view unbinds). The id takes no updates
   // until it is created again.
   void bindExternal(TextureId id, VkImageView view, VkImageLayout layout);
-  // UI thread. Closes the open frame (number = previous + 1, opSequence = the last queued op's)
-  // and returns it, or an empty Frame when capture was not called since the last take.
+  // UI thread. Closes the open frame (number = previous + 1, opSequence = the last queued op's),
+  // publishes the staged ops to the render thread, and returns the frame; or returns an empty
+  // Frame when capture was not called since the last take (the ops then stay staged).
   Frame take();
+  // UI thread, test hook: called after each chunk (at most 1 MiB) of an op's pixels is copied and
+  // premultiplied into the staged queue, with the bytes of that op copied so far.
+  void setCopyHook(std::function<void(std::size_t copied)> hook) { copyHook_ = std::move(hook); }
+  // Any thread, test hook: whether the exchange's mutex was free (it is taken and released at once).
+  bool mutexFreeForTest() const;
 
   // Render thread. Calls visit(const TextureOp&) for every queued op with a sequence up to
-  // `upToOpSequence` not visited yet, in sequence order.
+  // `upToOpSequence` not visited yet, in sequence order. Only ops published by a take are seen;
+  // a taken frame's ops always are. Superseded (dead) ops are skipped.
   template <class F>
   void drainOps(std::uint64_t upToOpSequence, F&& visit) {
     while (const TextureOp* op = nextOp(upToOpSequence)) {
@@ -131,20 +152,28 @@ class FrameExchange {
     TextureOp op;  // pixels empty while queued
     std::size_t pixelOffset = 0;
     std::size_t pixelBytes = 0;
+    bool fullUpdate = false;  // an Update covering the whole texture
+    bool dead = false;        // superseded after publishing: skipped, its bytes no longer counted
   };
   struct OpQueue {
     std::vector<QueuedOp> ops;
     std::vector<std::byte> arena;
-    std::size_t liveBytes = 0;  // arena bytes the ops still reference
+    std::size_t liveBytes = 0;  // arena bytes the live ops reference
+    std::size_t deadOps = 0;
     void clear();
-    // Drops dead arena bytes when they outnumber the live ones (ops keep their order).
+    // Drops unreferenced arena bytes when they outnumber the live ones (ops keep their order).
+    // Staged queues only: published ops are never dropped, only marked dead.
     void compact();
   };
 
-  // UI thread: assigns the next sequence and appends under the mutex.
+  // UI thread: assigns the next sequence and appends to the staged queue, without the lock.
   void enqueue(TextureOp op, std::span<const std::byte> pixels);
+  void appendPixels(std::span<const std::byte> pixels, bool premultiply);
+  // UI thread: hands the staged queue to the render thread (take).
+  void publish();
   // Render thread.
   const TextureOp* nextOp(std::uint64_t upToOpSequence);
+  bool refill();
   void opVisited();
 
   std::shared_ptr<FramePool> pool_;
@@ -154,9 +183,13 @@ class FrameExchange {
   std::unique_ptr<FrameData> open_;
   std::uint64_t lastNumber_ = 0;
   std::uint64_t lastSequence_ = 0;
+  OpQueue staged_;
+  std::function<void(std::size_t)> copyHook_;
 
-  // Guarded by pool_->mutex: the ops the UI thread queued since the render thread last swapped.
-  OpQueue pending_;
+  // Guarded by pool_->mutex: published batches, oldest first, and emptied queues for the UI
+  // thread to reuse (a spare may still hold stale ops; whoever takes one clears it).
+  std::vector<OpQueue> published_;
+  std::vector<OpQueue> spares_;
 
   // Render thread only.
   OpQueue draining_;
@@ -169,7 +202,8 @@ class FrameExchange {
 
 // A per-slot ring of byte offsets (staging, vertex, index or uniform buffer). allocate returns
 // UINT64_MAX past capacity and records the power-of-two size the ring needs; reset starts the
-// ring over at that size, so the owner replaces its buffer when overflowNeeded() is non-zero.
+// ring over at that size. The owner must read overflowNeeded() (or compare capacity() before and
+// after) and replace its buffer before handing out offsets again: reset clears the signal.
 class SlotRing {
  public:
   explicit SlotRing(std::uint64_t capacity) : capacity_(capacity) {}
