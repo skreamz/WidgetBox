@@ -1,0 +1,546 @@
+// Vulkan renderer for WidgetBox (wb::vulkan). Includes <vulkan/vulkan_core.h>.
+//
+// The library never links or loads the Vulkan loader: the host passes vkGetInstanceProcAddr and
+// every function is resolved through it and vkGetDeviceProcAddr. This header does not define
+// VK_NO_PROTOTYPES; the host decides whether it uses the loader's prototypes.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <vulkan/vulkan_core.h>
+
+#include "widgetbox/backend.hpp"
+
+namespace wb {
+class Context;
+}
+
+namespace wb::vulkan {
+
+namespace detail {
+struct FrameData;
+struct FramePool;
+struct FrameAccess;
+struct RendererAccess;
+struct PresenterAccess;
+}  // namespace detail
+
+// A declared target: RendererCreateInfo::targets get TargetId{0..n-1} in order, and each
+// Renderer::addTarget returns the next id.
+enum class TargetId : std::uint32_t {};
+
+// What WidgetBox draws into, declared when the renderer is created or with addTarget. The format
+// must be one of the supported target formats (UNORM 8-bit and 10-bit, _SRGB 8-bit, and the float
+// formats R16G16B16A16_SFLOAT, R32G32B32A32_SFLOAT and B10G11R11_UFLOAT_PACK32) and support
+// blending (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT with optimal tiling).
+struct TargetDesc {
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    // Null: dynamic rendering when the device has it enabled, and always usable with renderToImage.
+    // Otherwise WidgetBox writes colour attachment 0 of `subpass`; other attachments get a write
+    // mask of 0.
+    VkRenderPass renderPass = VK_NULL_HANDLE;
+    std::uint32_t subpass = 0;
+    std::uint32_t colorAttachmentCount = 1;
+    // What the host binds under dynamic rendering; never read or written.
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    VkFormat stencilFormat = VK_FORMAT_UNDEFINED;
+    // What SDR white maps to on float targets (non-finite or <= 0 means 1).
+    float sdrWhiteScale = 1.0f;
+};
+
+// The host's device, as the renderer uses it. Device::rendererInfo fills one for a Device.
+struct RendererCreateInfo {
+    PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    // Must support graphics. There is no VkQueue: the renderer never submits in embedded mode.
+    std::uint32_t queueFamily = 0;
+    // The version the host created the device with, at least 1.1.
+    std::uint32_t apiVersion = VK_API_VERSION_1_1;
+    // The host enabled dynamic rendering (core 1.3 or VK_KHR_dynamic_rendering).
+    bool dynamicRendering = false;
+    // 1..8.
+    std::uint32_t framesInFlight = 2;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    const VkAllocationCallbacks* allocator = nullptr;
+    std::size_t stagingBytesPerSlot = 4u << 20;
+    std::vector<TargetDesc> targets{};
+};
+
+// One render() snapshot handed from the UI thread to the render thread: copies of every window's
+// draw list and the point in the texture-op queue the frame includes. A handle to pooled storage:
+// it holds a shared reference to the pool, so it may outlive the renderer (it is then inert, as
+// it is after the renderer's recreate) and
+// returning it to the pool happens when it is destroyed, on whichever thread does that.
+class Frame {
+   public:
+    Frame() noexcept;
+    Frame(Frame&&) noexcept;
+    Frame& operator=(Frame&&) noexcept;
+    ~Frame();
+    Frame(const Frame&) = delete;
+    Frame& operator=(const Frame&) = delete;
+
+    // No render() happened since the previous takeFrame (or a default or moved-from Frame).
+    bool empty() const;
+    // The frame's identity: strictly increases per non-empty takeFrame. 0 when empty.
+    std::uint64_t number() const;
+    // The last texture op this frame includes; repeats across frames without texture ops.
+    std::uint64_t opSequence() const;
+    // The windows rendered, in render() order.
+    std::span<const WindowId> windows() const;
+
+   private:
+    friend struct detail::FrameAccess;
+    std::shared_ptr<detail::FramePool> pool_;
+    detail::FrameData* data_ = nullptr;  // owned; returned to pool_ on destruction
+};
+
+// Where Renderer::draw records a window: a declared target, the pixel size of the host's
+// attachment (also the viewport and the scissor bounds) and the frame-in-flight slot.
+struct DrawTarget {
+    TargetId target{};
+    VkExtent2D extent{};
+    std::uint32_t slot = 0;
+};
+
+// Where Renderer::renderToImage draws a window: a declared target with a null renderPass and 1
+// sample, the host's image and a view of it in the target's format (the image needs
+// COLOR_ATTACHMENT usage), its pixel size, the layout it is in when the recorded commands run
+// (oldLayout) and the one it is left in (newLayout), whether it is cleared to clearColor first
+// (otherwise its contents are loaded and drawn over), and the frame-in-flight slot.
+struct ImageTarget {
+    TargetId target{};
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    VkImageLayout oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    bool clear = true;
+    VkClearColorValue clearColor{};
+    std::uint32_t slot = 0;
+};
+
+// Draws WidgetBox frames into the host's command buffers on the host's device (embedded mode: it
+// never submits). Pass it to Context::setRenderer.
+//
+// A frame has two calls on the render thread: prepare(frame, cmd, slot) outside any render pass
+// records the frame's texture work (creations, uploads, destructions), then draw(frame, window,
+// cmd, target) inside the host's pass (a render pass with the target's renderPass and subpass, or
+// dynamic rendering) records one window. The slot promise: before the host records with slot `s`
+// after recording with another slot, records with `s` for a newer frame number, or calls prepare
+// with `s`, the GPU work it recorded with `s` before has completed; and command buffers are
+// submitted to one queue in recording order. Each of those begins a new use of the slot, which
+// reuses its buffers; so a prepare and the draws after it with one slot belong to one command
+// buffer (or several not yet waited for), and a later prepare with that slot is the next frame.
+// Redrawing the last Frame while nothing changed (an idle UI) is prepare (which records nothing)
+// then draw, as for a new frame: the renderer's memory stays flat however often it is redrawn.
+//
+// Render to image: renderToImage(frame, window, cmd, target) outside any pass draws a window into
+// a host image (an in-world screen, say), with dynamic rendering when the host enabled it and
+// otherwise with the renderer's own render pass and a framebuffer it caches per (view, extent).
+// The image and its view belong to the host; before destroying a view it rendered into, the host
+// calls forgetImageView(view), which releases the cached framebuffer once the slot that last
+// used it retires.
+//
+// External images: registerExternal binds a host VkImageView under a new texture id, which
+// widgets draw with Painter::image. It is sampled in TextureRGBA mode, so the view must have a
+// non-sRGB format and premultiplied, sRGB-encoded contents (as the renderer's own RGBA8 textures
+// after upload), and the image must be in the bound layout whenever a submitted frame samples it
+// (the host's barriers; renderToImage's newLayout is one). The renderer never creates or
+// destroys an external view: the host keeps it alive until the frames that sampled it have
+// completed, and before destroying it calls ctx.destroyTexture(id) or setExternal(id, null).
+// A binding applies from the next prepare whose frame includes it; a replaced binding's
+// descriptor set is freed when the slot whose prepare applied the change retires.
+//
+// Device loss: Vulkan reports it from the host's submits, waits and presents. The host calls
+// setDeviceLost() (prepare, draw and renderToImage then return false and record nothing),
+// ctx.deviceLost(), makes a new device, calls recreate(newInfo) (the same Renderer object, so the
+// Context keeps its pointer), ctx.resume() (which re-creates every registry texture) and binds
+// its externals again. The old VkDevice stays alive until recreate (or releaseDevice) returns.
+//
+// Threads: the UI thread calls createTexture, updateTexture, destroyTexture, render, takeFrame,
+// registerExternal and setExternal; the render thread (any one thread at a time) calls prepare,
+// draw, renderToImage, hasTexture, hasExternal, forgetImageView and stats (these see the GPU
+// side, so a texture op shows in hasTexture and hasExternal after the next prepare); addTarget,
+// releaseDevice and recreate may be called from either while no prepare or draw runs (and, for
+// releaseDevice and recreate, no UI-thread call either: after ctx.deviceLost() the Context makes
+// none); setDeviceLost and deviceLost from any thread. The destructor never waits for the GPU:
+// the host does that first; it is validation clean on a lost device.
+class Renderer final : public RendererBackend {
+   public:
+    // Null on failure, with the reason in *error when given: a missing handle or function, an
+    // apiVersion below 1.1, framesInFlight outside 1..8, a queue family without graphics, an
+    // unsupported target format ("unsupported target format <n>") or one without blending
+    // ("target format <n> does not support blending"), or a Vulkan object that failed.
+    static std::unique_ptr<Renderer> create(const RendererCreateInfo& info, std::string* error = nullptr);
+    ~Renderer() override;
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    // Declares one more target and builds its pipeline; the next TargetId, or nullopt with the
+    // reason in *error: the same format checks as create, and "the renderer is lost" while it
+    // is (setDeviceLost, releaseDevice or a failed recreate; recreate it first).
+    std::optional<TargetId> addTarget(const TargetDesc& desc, std::string* error = nullptr);
+
+    // RendererBackend (UI thread): queued, applied by the next prepare whose frame includes them.
+    void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
+    void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
+    void destroyTexture(TextureId id) override;
+    // Copies each window's draw list into the open frame.
+    void render(std::span<const FrameOutput> outputs) override;
+
+    // UI thread. The frame render() built since the last takeFrame, or an empty Frame.
+    Frame takeFrame();
+
+    // Render thread, outside any render pass: records the texture ops the frame includes and not
+    // yet applied. True when recorded, and also for a frame already prepared (nothing more is
+    // recorded for it); false, recording nothing, while the renderer is lost, and for an empty
+    // frame, one from another renderer or taken before the last recreate, a frame older than the
+    // last prepared one, a null command buffer or a slot >= framesInFlight.
+    // A prepare with a slot that has already drawn starts that slot's next use: it rewinds the
+    // slot's rings and frees its one-off buffers and releases, so the GPU work recorded with the
+    // slot before must have completed. A host with framesInFlight = 1 must therefore not skip
+    // prepare on a redraw (the buffers would grow without bound). Not allowed: a prepare again
+    // after a draw in the same command buffer, and mixing two slots within one frame.
+    // Skipping prepare on a new frame is supported: draw then uses the textures of the last prepare.
+    bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot);
+    // Render thread, inside the host's pass: records `window` of the frame. True when recorded
+    // (an empty draw list records nothing and is true); false, recording nothing, while the
+    // renderer is lost, and for an empty, foreign or pre-recreate frame, a window not in the
+    // frame, an unknown or retired target (see recreate), a zero extent, a slot >=
+    // framesInFlight, a null-renderPass target on a device without dynamic rendering, before the
+    // first prepare, a draw list whose indices reach past its vertices, or when buffer memory runs
+    // out.
+    bool draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, const DrawTarget& target);
+    // Render thread, outside any render pass and after prepare of the same frame: draws `window`
+    // into target.image. Transitions it from oldLayout to COLOR_ATTACHMENT_OPTIMAL (after all
+    // earlier commands), clears it when target.clear, draws, and transitions it to newLayout
+    // (before all later commands). True when recorded; false, recording nothing, for the cases
+    // draw refuses and for a target declared with a renderPass or with more than one sample (or,
+    // under dynamic rendering, with more than one colour attachment or a depth or stencil
+    // format), a null image or view, a newLayout of UNDEFINED or PREINITIALIZED, or a
+    // framebuffer that cannot be created.
+    bool renderToImage(const Frame& frame, WindowId window, VkCommandBuffer cmd, const ImageTarget& target);
+
+    // UI thread. Registers `view` with ctx.createExternalTexture({width, height, RGBA8}) and
+    // binds it under the new id (in `layout` when sampled); TextureId::Invalid, binding nothing,
+    // for a null view or a non-positive size.
+    TextureId registerExternal(Context& ctx, VkImageView view, VkImageLayout layout, int width, int height);
+    // UI thread. Binds `view` under `id` from the next prepare on, replacing a texture the
+    // renderer created under `id` or an earlier binding; a null view unbinds. Ignores
+    // TextureId::Invalid and TextureId{1} (the built-in white). destroyTexture(id) and
+    // createTexture(id, ...) unbind it.
+    void setExternal(TextureId id, VkImageView view, VkImageLayout layout);
+    // Render thread: a host view is bound under `id` (after the prepare that bound it).
+    bool hasExternal(TextureId id) const;
+    // Render thread: the host is about to destroy `view`; the framebuffer cached for it (render
+    // to image without dynamic rendering) is released when the slot that last used it retires.
+    void forgetImageView(VkImageView view);
+
+    // Render thread: the texture exists on the GPU side (after the prepare that created it).
+    // External bindings are not textures (hasExternal).
+    bool hasTexture(TextureId id) const;
+
+    // Any thread. From now on prepare, draw and renderToImage return false and record nothing,
+    // until a recreate succeeds.
+    void setDeviceLost();
+    bool deviceLost() const;
+    // Destroys every object the renderer made on its current device without waiting for the GPU
+    // (the host has, or the device is lost) and leaves the renderer lost. Idempotent. Standalone
+    // recovery calls it before Device::recreateDevice; an embedded host may call it to destroy the
+    // old device before it makes the new one.
+    void releaseDevice();
+    // Moves the renderer to the device in `info`: destroys what is left on the old device (unless
+    // releaseDevice already did), forgets every texture, external binding, cached framebuffer,
+    // queued texture op and frame taken before it (prepare and draw refuse those), and rebuilds
+    // every target under its id. `info.targets` lists the host's targets in id order: every one
+    // declared at create or with addTarget, leaving out a Presenter's. Each must match the one it
+    // stands for in format, sample count, subpass, attachment count, depth and stencil formats,
+    // white scale and whether the render pass is null; its render pass is taken from `info` (the
+    // host's pass on the new device). A Presenter's targets are its own: rebuilt here when their
+    // render pass is null, otherwise retired until Presenter::recreate rebuilds them (a target
+    // retired by a destroyed Presenter stays retired, and draw refuses it). A target missing from
+    // `info.targets` or not matching, a missing handle, an apiVersion below 1.1 or framesInFlight
+    // outside 1..8 returns false with the reason in *error and changes nothing. Anything that then
+    // fails on the new device (a missing function, a queue family without graphics, a Vulkan
+    // object) returns false and leaves the renderer lost with nothing on either device; a later
+    // recreate may succeed.
+    bool recreate(const RendererCreateInfo& info, std::string* error = nullptr);
+
+    struct Stats {
+        std::uint64_t pipelinesCreated = 0;
+        std::uint64_t imagesCreated = 0;  // texture images (not the built-in fallback)
+        std::uint64_t imagesLive = 0;
+        std::uint64_t buffersGrown = 0;  // ring replacements and one-off buffers
+        std::uint64_t descriptorPoolsCreated = 0;
+        std::uint64_t renderPassesCreated = 0;
+        std::uint64_t framebuffersCreated = 0;
+        std::uint64_t uploadBytes = 0;  // pixel bytes copied to textures
+        std::uint64_t framesPrepared = 0;
+        std::uint64_t drawCalls = 0;  // vkCmdDrawIndexed calls
+        std::uint64_t framesAllocated = 0;  // frames allocated past the pool
+        std::uint64_t queuedOpBytes = 0;  // pixel bytes of texture ops not yet prepared
+    };
+    // Render thread.
+    const Stats& stats() const;
+
+    // Test hook: the next recreate fails after destroying the old device's objects, as if a
+    // Vulkan object could not be built on the new device.
+    void injectRecreateFailure();
+
+   private:
+    friend struct detail::RendererAccess;
+    struct Impl;
+    explicit Renderer(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+enum class MessageSeverity : std::uint8_t { Info, Warning, Error };
+
+struct DeviceCreateInfo {
+    // The loader's entry point (from SDL3's Vulkan loader functions, the NDK's libvulkan,
+    // MoltenVK, ...). Required.
+    PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
+    // Instance extensions the host needs (VK_KHR_surface and its platform's, for a surface). Each
+    // must be available, or create fails naming it.
+    std::vector<std::string> instanceExtensions{};
+    // Enables VK_LAYER_KHRONOS_validation and VK_EXT_debug_utils when they are present (see
+    // Device::validationActive).
+    bool validation = false;
+    // Called with every WARNING and ERROR the debug messenger reports, from any thread.
+    std::function<void(MessageSeverity, std::string_view)> onMessage{};
+    // Creates the surface the device's queue must present to, once the instance exists.
+    std::function<VkSurfaceKHR(VkInstance)> createSurface{};
+    // Prefer the physical device with exactly this name (VkPhysicalDeviceProperties::deviceName)
+    // when it is usable; otherwise (or when empty) the usual pick (see Device).
+    std::string preferredDeviceName{};
+};
+
+// An instance, a physical device, a logical device and one graphics queue, for hosts that do not
+// have their own (tests, examples, standalone apps).
+//
+// Device loss, standalone (decisions "Device loss"): when Presenter::present returns DeviceLost,
+// call ctx.deviceLost(), presenter.releaseDevice(), renderer.releaseDevice(),
+// device.recreateDevice(), renderer.recreate(device.rendererInfo(...)) (with the same targets),
+// presenter.recreate(device, renderer) and ctx.resume(), then bind externals again; no child
+// outlives its VkDevice. Objects the host made on the old device go before recreateDevice.
+//
+// Instance API version: the loader's, capped at 1.3; at least 1.1. Physical device: the first of
+// discrete, integrated, virtual and CPU (in that order) at Vulkan 1.1 or later with a graphics
+// queue family that presents to surface() when createSurface is set; among those, one named
+// preferredDeviceName when there is one. Enables VK_KHR_swapchain when available and instanceExtensions include
+// VK_KHR_surface (a Presenter needs both), VK_KHR_dynamic_rendering below 1.3 when available, the
+// dynamic rendering feature when supported, and the portability extensions (MoltenVK) when
+// present.
+class Device {
+   public:
+    // Null on failure, with the reason in *error when given.
+    static std::unique_ptr<Device> create(const DeviceCreateInfo& info, std::string* error = nullptr);
+    // Waits for the device to be idle, then destroys it, the surface createSurface returned, the
+    // debug messenger and the instance.
+    ~Device();
+    Device(const Device&) = delete;
+    Device& operator=(const Device&) = delete;
+
+    VkInstance instance() const;
+    VkPhysicalDevice physicalDevice() const;
+    VkDevice device() const;
+    std::uint32_t queueFamily() const;
+    VkQueue queue() const;
+    // The version the device was created with: the lower of the instance's and the device's.
+    std::uint32_t apiVersion() const;
+    bool dynamicRendering() const;
+    std::string_view deviceName() const;
+    // The surface createSurface returned, or VK_NULL_HANDLE.
+    VkSurfaceKHR surface() const;
+    // The validation layer is enabled and its messages reach onMessage and messageCount.
+    bool validationActive() const;
+    // Messages of at least `atLeast` reported so far (only WARNING and ERROR are reported).
+    std::uint64_t messageCount(MessageSeverity atLeast) const;
+    // This device as a RendererCreateInfo (no targets).
+    RendererCreateInfo rendererInfo(std::uint32_t framesInFlight = 2) const;
+    // vkDeviceWaitIdle; false when it fails or the device is lost.
+    bool waitIdle();
+
+    // A new surface from DeviceCreateInfo::createSurface (an Android resume), or VK_NULL_HANDLE
+    // without a factory or when it fails. It becomes surface() (destroyed with the Device) when
+    // surface() is null; otherwise the host destroys it with destroySurface.
+    VkSurfaceKHR createSurface();
+    // Destroys a surface of this instance (surface() becomes null when it is that one). The
+    // swapchains on it must be gone first (Presenter::surfaceLost).
+    void destroySurface(VkSurfaceKHR surface);
+    // Replaces the VkDevice (and its queue) with a new one on the same physical device and queue
+    // family, keeping the instance and the surfaces, after a device loss. False with the reason
+    // in *error while a Renderer or Presenter made on this device still holds objects on it
+    // (call their releaseDevice first; the device is then left as it was), or when the new device
+    // cannot be made (device() is then null and a later call may succeed). Never concurrently
+    // with a call on a Renderer or Presenter made on this device.
+    bool recreateDevice(std::string* error = nullptr);
+    // The device is lost: injectDeviceLost was called, or waitIdle reported VK_ERROR_DEVICE_LOST,
+    // since it was created or recreated. A Presenter on it then returns DeviceLost.
+    bool lost() const;
+    // Test hook: waits for the device to be idle (a lost device runs nothing more), then reports
+    // it lost (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle
+    // needs every queue of the device externally synchronised: call it on the render thread, or
+    // while no thread submits.
+    void injectDeviceLost();
+
+   private:
+    struct Impl;
+    explicit Device(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+struct PresenterCreateInfo {
+    // The surface to present to (the Device's queue family must present to it). The host owns it
+    // and destroys it after the Presenter.
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    // The window present() draws.
+    WindowId window{};
+    // The swapchain's pixel size when the surface leaves it to the application (Wayland,
+    // headless); zero there skips frames until resize() gives one. A surface that defines its
+    // own current extent (Win32, X11, Android) uses that, so it may stay zero.
+    VkExtent2D extent{};
+    // FIFO; otherwise MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
+    bool vsync = true;
+    // R16G16B16A16_SFLOAT in VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT when the surface offers it
+    // (hdrActive()), else SDR.
+    bool hdr = false;
+    // What SDR white maps to on an HDR swapchain (paperWhiteNits / 80); see TargetDesc.
+    float sdrWhiteScale = 1.0f;
+    VkClearColorValue clearColor{{0, 0, 0, 1}};
+};
+
+// Presents one window of a Renderer's frames to a surface, for standalone apps: the swapchain,
+// its image views, and per frame-in-flight slot (the renderer's framesInFlight) a command pool, a
+// command buffer, a fence and an acquire semaphore, plus a present semaphore per swapchain image.
+// It declares its own target on the renderer (and another whenever the swapchain's format
+// changes). One Presenter per Renderer; the Renderer and the Device outlive it.
+//
+// SDR swapchains are B8G8R8A8_UNORM or R8G8B8A8_UNORM in SRGB_NONLINEAR (sRGB-encoded values
+// written as they are, like the SDL3 renderer's swapchain). Swapchains use the IDENTITY
+// pre-transform, so a rotated Android surface reports SUBOPTIMAL; a SUBOPTIMAL result recreates
+// the swapchain only when the surface's extent (or the requested one) differs from the
+// swapchain's.
+//
+// Android lifecycle (decisions "Android lifecycle"): entering the background,
+// presenter.setPaused(true), ctx.suspend(), presenter.surfaceLost(), device.destroySurface(old);
+// returning, presenter.setSurface(device.createSurface()), setPaused(false), ctx.resume().
+// Textures, pipelines and the device survive; only the swapchain is rebuilt. Android destroys the
+// surface in its surface-destroyed callback, and under SDL3 that callback does not wait for the
+// app: SDL queues the pause and the app's event watch runs later, from the app's own event pump.
+// So a present that races the callback may return SurfaceLost. That is expected: the Presenter
+// has then already let go of the swapchain and the surface (as after surfaceLost()) and skips
+// until setSurface; the host keeps following the steps above on the background event
+// (surfaceLost() again is harmless) and calls setSurface on returning.
+//
+// Threads: present, waitIdle, surfaceLost, setSurface, releaseDevice, recreate, stats and the
+// inject hooks on the render thread (the one that prepares and draws the renderer's frames);
+// resize, setPaused and paused from any thread. A host with a separate render thread hands
+// surfaceLost and setSurface to it, or stops it first: setPaused(true) does not wait for a present
+// that has already started.
+class Presenter {
+   public:
+    enum class Status : std::uint8_t {
+        Presented,  // drawn and queued for presentation
+        Skipped,    // paused, no surface or swapchain, a zero extent or an empty frame: nothing recorded
+        OutOfDate,  // the swapchain was out of date and has been recreated; present the next frame
+        DeviceLost,  // the device is lost (the renderer is set lost too): recover as Device::recreateDevice says
+        // The surface reported VK_ERROR_SURFACE_LOST_KHR (acquire, present or swapchain creation):
+        // the swapchain is gone and the surface forgotten, as after surfaceLost(); present skips
+        // until setSurface. Nothing else is lost (textures, pipelines, the device). On Android this
+        // is the expected result of a present racing the surface's destruction (see above).
+        SurfaceLost,
+        // A frame from another renderer, a window not in the frame, or a Vulkan failure. When the
+        // submit failed, the frame's texture work went back to the renderer, which records it
+        // again with the next prepare: present the next frame (or this one again) as usual.
+        Failed,
+    };
+
+    // Null on failure, with the reason in *error when given: a renderer on another VkDevice or
+    // already presented by another Presenter, a device without VK_KHR_swapchain, a surface its
+    // queue family cannot present to or without a usable format, or a Vulkan object that failed.
+    static std::unique_ptr<Presenter> create(Device& device, Renderer& renderer, const PresenterCreateInfo& info,
+                                             std::string* error = nullptr);
+    // Waits for its submitted work, then destroys what it owns and retires every renderer target
+    // it declared (draw refuses them; the renderer never rebuilds them).
+    ~Presenter();
+    Presenter(const Presenter&) = delete;
+    Presenter& operator=(const Presenter&) = delete;
+
+    // Waits for its slot's previous frame, records prepare and a clear-and-draw pass of the
+    // window into the acquired image, submits and presents. Out-of-date at acquire recreates the
+    // swapchain and returns OutOfDate (the frame's texture work is still submitted); out-of-date
+    // at present recreates before the next frame.
+    Status present(Frame& frame);
+    // The swapchain is recreated at this extent before the next frame (where the surface leaves
+    // the extent to the application; elsewhere it rechecks the surface's own). A zero extent
+    // there skips frames until a non-zero one; a minimised window whose surface reports a zero
+    // extent skips by itself.
+    void resize(VkExtent2D extent);
+    // While paused, present skips without recording; texture ops stay queued in the renderer.
+    void setPaused(bool paused);
+    bool paused() const;
+    // The surface is going away (an Android pause): waits for every frame it submitted and
+    // destroys the swapchain; present skips until setSurface. The host then destroys the surface.
+    void surfaceLost();
+    // Presents to `surface` from now on (the host owns it): waits for every frame it submitted,
+    // destroys the current swapchain (the previous surface is then no longer referenced) and
+    // creates one on `surface`. Textures and pipelines are kept (a new pipeline only for a new
+    // swapchain format). False for a null surface, one the device's queue family cannot present
+    // to or without a usable format, or a failed swapchain creation (present then skips until a
+    // setSurface succeeds).
+    bool setSurface(VkSurfaceKHR surface);
+    // Destroys everything it made on the device (swapchain, views, command pools, fences,
+    // semaphores, render passes) without waiting for the GPU, retires the renderer targets
+    // declared with its render passes, and leaves it lost (present returns DeviceLost).
+    // Idempotent. The first call of the standalone recovery (decisions "Device loss").
+    void releaseDevice();
+    // After Renderer::recreate: makes its objects on `device` (its current VkDevice) again,
+    // rebuilds its targets under their ids and creates the swapchain on its surface. False when
+    // `renderer` is not the one it was created with, is lost or is on another VkDevice, or when an
+    // object or the swapchain cannot be made (it stays lost; a later recreate may succeed).
+    bool recreate(Device& device, Renderer& renderer);
+    // Waits for every frame it submitted.
+    void waitIdle();
+
+    VkFormat format() const;
+    VkColorSpaceKHR colorSpace() const;
+    VkExtent2D extent() const;
+    bool hdrActive() const;
+    // The renderer target of the current swapchain's format; nullopt while there is no swapchain
+    // (before the first non-zero extent, after surfaceLost or a lost surface, while released).
+    std::optional<TargetId> target() const;
+
+    struct Stats {
+        // Images queued for presentation, including a cleared image whose draw failed (Failed).
+        std::uint64_t framesPresented = 0;
+        std::uint64_t swapchainsCreated = 0;
+        std::uint64_t fenceWaits = 0;  // waits on a slot's fence from an earlier present
+    };
+    const Stats& stats() const;
+
+    // Test hooks: the next n acquires report VK_ERROR_OUT_OF_DATE_KHR; the next n presents
+    // report VK_SUBOPTIMAL_KHR.
+    void injectOutOfDate(std::uint32_t n);
+    void injectSuboptimal(std::uint32_t n);
+
+   private:
+    friend struct detail::PresenterAccess;
+    struct Impl;
+    explicit Presenter(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace wb::vulkan

@@ -1,13 +1,16 @@
 # Install rules and the WidgetBox CMake package: find_package(WidgetBox CONFIG COMPONENTS ...)
-# with the components core, text, sdl3 and code as widgetbox::core, widgetbox::text,
-# widgetbox::sdl3 and widgetbox::code.
+# with the components core, text, sdl3, code and vulkan as widgetbox::core, widgetbox::text,
+# widgetbox::sdl3, widgetbox::code and widgetbox::vulkan.
 # Included at the end of the root CMakeLists.txt when WIDGETBOX_INSTALL is ON.
 #
 # A dependency can be exported only if the installed package can provide it again:
 #   - fetched FreeType and HarfBuzz are installed as internal archives in lib/widgetbox/
 #     (widgetbox::wb_freetype, widgetbox::wb_harfbuzz), so they never clash with system copies;
 #   - a fetched SDL3 is installed by SDL's own rules (SDL_INSTALL ON in WidgetBoxSDL3.cmake);
-#   - an imported package target is found again by WidgetBoxConfig.cmake.
+#   - an imported package target is found again by WidgetBoxConfig.cmake;
+#   - the Vulkan headers (fetched or not) are named Vulkan::Headers in the export
+#     ($<INSTALL_INTERFACE:Vulkan::Headers>, src/vulkan/CMakeLists.txt), and WidgetBoxConfig.cmake
+#     finds the consumer's own.
 # A component whose dependency is neither (a plain target the consumer defined before
 # add_subdirectory) is not installed, and a status line says why.
 include(GNUInstallDirs)
@@ -148,13 +151,31 @@ if(TARGET widgetbox_code)
   endif()
 endif()
 
+# vulkan: links core and the Vulkan headers only, which the installed package finds again, so it is
+# installed whenever it is built, unless this build has its own Vulkan::Headers target (the
+# consumer's add_subdirectory of Vulkan-Headers): the export's Vulkan::Headers would name it.
+if(TARGET widgetbox_vulkan)
+  wb_is_imported(_wb_vk_imported Vulkan::Headers)
+  if(TARGET Vulkan::Headers AND NOT _wb_vk_imported)
+    message(STATUS "WidgetBox: not installing vulkan: Vulkan::Headers is a target of this build, not an "
+                   "imported package, so the installed package cannot name the consumer's own")
+  else()
+    list(APPEND WB_INSTALLED_COMPONENTS vulkan)
+    list(APPEND _wb_install_targets widgetbox_vulkan)
+  endif()
+endif()
+
 install(TARGETS ${_wb_install_targets} EXPORT WidgetBoxTargets
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
-# The code module's headers go only with its library (-DWIDGETBOX_CODE=OFF, or code skipped
-# above), so a consumer never includes <widgetbox/code.hpp> only to fail at link time.
+# The code and vulkan modules' headers go only with their libraries (-DWIDGETBOX_CODE=OFF, code
+# skipped above, -DWIDGETBOX_BACKEND_VULKAN=OFF), so a consumer never includes <widgetbox/code.hpp>
+# or <widgetbox/vulkan.hpp> only to fail at link time.
 set(_wb_header_excludes "")
 if(NOT "code" IN_LIST WB_INSTALLED_COMPONENTS)
-  set(_wb_header_excludes PATTERN "code" EXCLUDE PATTERN "code.hpp" EXCLUDE)
+  list(APPEND _wb_header_excludes PATTERN "code" EXCLUDE PATTERN "code.hpp" EXCLUDE)
+endif()
+if(NOT "vulkan" IN_LIST WB_INSTALLED_COMPONENTS)
+  list(APPEND _wb_header_excludes PATTERN "vulkan.hpp" EXCLUDE)
 endif()
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/widgetbox"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" ${_wb_header_excludes})

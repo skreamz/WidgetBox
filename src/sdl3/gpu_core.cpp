@@ -266,7 +266,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     const RenderTarget* target;
     const DrawList* list;
     SDL_GPUGraphicsPipeline* pipeline;
-    std::vector<PlannedDraw> draws;
+    std::span<const PlannedDraw> draws;  // into plans_[index in passes]
     std::uint64_t firstIndex, firstVertex;
   };
   const auto formatOf = [this](TextureId id) -> std::optional<PixelFormat> {
@@ -282,13 +282,18 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     Pass pass{target, frame.drawList, nullptr, {}, indexCount, vertexCount};
     // A zero-size target draws nothing, but a clearing target is still cleared: a swapchain image
     // that was acquired must not be presented without a render pass.
-    if (pass.list && target->width != 0 && target->height != 0 && indicesInRange(*pass.list))
-      pass.draws = planDraws(*pass.list, toInt(target->width), toInt(target->height),
-                             isSrgbFormat(target->format), formatOf);
+    if (pass.list && target->width != 0 && target->height != 0 && indicesInRange(*pass.list)) {
+      // A pass skipped below leaves its slot to the next one, which replans into it.
+      if (plans_.size() <= passes.size()) plans_.resize(passes.size() + 1);
+      std::vector<PlannedDraw>& plan = plans_[passes.size()];
+      planDraws(*pass.list, toInt(target->width), toInt(target->height),
+                isSrgbFormat(target->format) ? OutputMode::Linear : OutputMode::Encoded, 1.f, formatOf, plan);
+      pass.draws = plan;
+    }
     if (pass.draws.empty() && !target->clear) continue;
     if (!pass.draws.empty()) {
       pass.pipeline = pipelineFor(target->format);
-      if (!pass.pipeline) pass.draws.clear();  // not a usable colour target: no geometry, clear only
+      if (!pass.pipeline) pass.draws = {};  // not a usable colour target: no geometry, clear only
     }
     if (pass.draws.empty() && !target->clear) continue;
     if (!pass.draws.empty()) {

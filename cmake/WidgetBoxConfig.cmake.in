@@ -5,7 +5,7 @@
 #   # or, for an app that also builds for Android and iOS:
 #   wb_add_app(app SOURCES main.cpp)
 #
-# Components: core, text, sdl3 and code (widgetbox::<component>), of which this install has
+# Components: core, text, sdl3, code and vulkan (widgetbox::<component>), of which this install has
 # @WB_INSTALLED_COMPONENTS@. No COMPONENTS means all installed ones. WidgetBox libraries are static.
 @PACKAGE_INIT@
 
@@ -16,7 +16,7 @@ list(JOIN _wb_installed ", " _wb_installed_text)
 
 # The requested components plus what they link: sdl3 -> text (when installed) -> core, and
 # code -> text (when it links it, for the code font) -> core. Only their dependencies are searched
-# for, so a core-only consumer needs neither SDL3 nor FreeType.
+# for, so a core-only consumer needs neither SDL3 nor FreeType (nor the Vulkan headers).
 set(_wb_requested ${WidgetBox_FIND_COMPONENTS})
 if(NOT _wb_requested)
   set(_wb_requested ${_wb_installed})
@@ -32,6 +32,7 @@ list(APPEND _wb_needed core)
 
 macro(_wb_cleanup)
   unset(_wb_c)
+  unset(_wb_vulkan_missing)
   unset(_wb_requested)
   unset(_wb_needed)
   unset(_wb_installed)
@@ -77,6 +78,30 @@ if("sdl3" IN_LIST _wb_installed AND ("sdl3" IN_LIST _wb_needed OR "@WB_SDL3_FETC
   find_dependency(SDL3 3.2 CONFIG HINTS "${PACKAGE_PREFIX_DIR}")
 endif()
 
+# widgetbox::vulkan includes <vulkan/vulkan_core.h> through Vulkan::Headers, which is never
+# installed with WidgetBox: the consumer's Vulkan-Headers package, else FindVulkan's (which needs the
+# loader library as well). find_dependency cannot fall back from one to the other (it returns from
+# this file on failure), hence the plain find_package calls. A consumer that asked for vulkan only
+# as an optional component gets WidgetBox_vulkan_FOUND FALSE instead of a failure.
+set(_wb_vulkan_missing OFF)
+if("vulkan" IN_LIST _wb_needed AND "vulkan" IN_LIST _wb_installed AND NOT TARGET Vulkan::Headers)
+  find_package(VulkanHeaders CONFIG QUIET)
+  if(NOT TARGET Vulkan::Headers)
+    find_package(Vulkan QUIET)
+  endif()
+  if(NOT TARGET Vulkan::Headers)
+    if(WidgetBox_FIND_COMPONENTS AND NOT WidgetBox_FIND_REQUIRED_vulkan)
+      set(_wb_vulkan_missing ON)
+    else()
+      set(WidgetBox_FOUND FALSE)
+      set(WidgetBox_NOT_FOUND_MESSAGE
+        "WidgetBox could not find the Vulkan headers (the VulkanHeaders package, or FindVulkan's Vulkan::Headers), needed by component vulkan")
+      _wb_cleanup()
+      return()
+    endif()
+  endif()
+endif()
+
 # Defines every installed target. A target whose dependencies were not searched for (say
 # widgetbox::sdl3 with a system SDL3, for a core-only consumer) only names them in its link
 # interface, which is resolved only if something links it.
@@ -89,7 +114,8 @@ if("sdl3" IN_LIST _wb_installed AND "sdl3" IN_LIST _wb_needed)
 endif()
 
 foreach(_wb_c IN LISTS _wb_requested)
-  if(_wb_c IN_LIST _wb_installed AND TARGET widgetbox::${_wb_c})
+  if(_wb_c IN_LIST _wb_installed AND TARGET widgetbox::${_wb_c}
+     AND NOT (_wb_c STREQUAL "vulkan" AND _wb_vulkan_missing))
     set(WidgetBox_${_wb_c}_FOUND TRUE)
   else()
     set(WidgetBox_${_wb_c}_FOUND FALSE)

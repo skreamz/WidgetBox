@@ -1,5 +1,5 @@
-# Regenerates the committed SDL_GPU shader bytecode from the GLSL sources. Maintainers only:
-# builds never need shader tools, because src/sdl3/shaders/compiled/ is committed.
+# Regenerates the committed UI shader bytecode from the GLSL sources. Maintainers only:
+# builds never need shader tools, because src/shaders/compiled/ is committed.
 #
 #   cmake [-DCHECK=ON] [-DTOOLS_DIR=<dir>] -P tools/compile_shaders.cmake
 #
@@ -31,7 +31,7 @@ if(NOT TOOLS_DIR)
   set(TOOLS_DIR "${_repo}/build-shadertools")
 endif()
 get_filename_component(TOOLS_DIR "${TOOLS_DIR}" ABSOLUTE BASE_DIR "${_repo}")
-set(_src_dir "${_repo}/src/sdl3/shaders")
+set(_src_dir "${_repo}/src/shaders")
 set(_out_dir "${_src_dir}/compiled")
 
 set(_tag "vulkan-sdk-1.4.363.0")

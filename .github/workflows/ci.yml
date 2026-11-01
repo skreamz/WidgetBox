@@ -122,11 +122,12 @@ jobs:
           curl -sSfL -o llvm.sh "$LLVM_SH_URL"
           echo "$LLVM_SH_SHA256  llvm.sh" | sha256sum -c
           sudo bash llvm.sh 23
+      # libvulkan-dev: vulkan_core.h and the loader FindVulkan needs (WIDGETBOX_USE_SYSTEM_DEPS=ON).
       - name: Install lavapipe, validation layers and system deps
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers libsdl3-dev \
-            libfreetype-dev libharfbuzz-dev ninja-build
+            libfreetype-dev libharfbuzz-dev libvulkan-dev ninja-build
       - name: Select lavapipe
         run: |
           icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)

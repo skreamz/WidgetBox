@@ -16,13 +16,14 @@
 #
 # The phone jobs build both mobile apps (the hello world and widgetbox_mobile_smoke) and then run
 # them on a device the job starts and stops itself; -DSKIP_DEVICE=ON builds only.
-#   android  NDK r30 library build (arm64-v8a), then both APKs (x86_64) with the Gradle wrapper,
-#            copied to BUILD_DIR/<app>.apk, then tools/mobile/android_smoke.sh on its own
-#            emulator (AVD widgetbox-test, emulator-5580; see the script). Needs ANDROID_SDK_ROOT
-#            (default $HOME/Android/Sdk) with NDK 30.0.16248370, JAVA_HOME (JDK 17), Ninja, and
-#            ANDROID_NDK_ROOT if the NDK lives elsewhere.
-#   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator, then
-#            tools/mobile/ios_smoke.sh on its own simulator device.
+#   android  NDK r30 library build (arm64-v8a, widgetbox_vulkan included), then the APKs (x86_64)
+#            of both apps and of widgetbox_vulkan_smoke with the Gradle wrapper, copied to
+#            BUILD_DIR/<app>.apk, then tools/mobile/android_smoke.sh on its own emulator (AVD
+#            widgetbox-test, emulator-5580; see the script), the Vulkan app in mode vulkan. Needs
+#            ANDROID_SDK_ROOT (default $HOME/Android/Sdk) with NDK 30.0.16248370, JAVA_HOME
+#            (JDK 17), Ninja, and ANDROID_NDK_ROOT if the NDK lives elsewhere.
+#   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator (widgetbox_vulkan is
+#            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device.
 
 cmake_minimum_required(VERSION 3.30)
 
@@ -120,7 +121,8 @@ if(JOB STREQUAL "android")
     message(FATAL_ERROR "[ci:android] ${_ndk} is not NDK 30.0.16248370 (${_ndk_rev})")
   endif()
 
-  # 1. The library and both app .so files with NDK Clang and every warning flag (-Werror).
+  # 1. The library (widgetbox_vulkan too) and the app .so files with NDK Clang and every warning
+  #    flag (-Werror).
   wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}/ndk" -G Ninja
     "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
     -DANDROID_STL=c++_static -DWIDGETBOX_BUILD_TESTS=OFF -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON
@@ -158,6 +160,11 @@ if(JOB STREQUAL "android")
     file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
       "${BUILD_DIR}/${_app}.apk")
   endforeach()
+  # The Vulkan smoke app's APK, a step of its own (it is not one of the _mobile_apps).
+  wb_ci_run("${_repo}/platform/android/gradlew" -p platform/android --no-daemon assembleDebug
+    -Pwb.app=widgetbox_vulkan_smoke -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
+  file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
+    "${BUILD_DIR}/widgetbox_vulkan_smoke.apk")
 
   # 4. Each app on the script's own emulator, which it starts and kills again.
   if(NOT SKIP_DEVICE)
@@ -165,6 +172,8 @@ if(JOB STREQUAL "android")
       org.widgetbox.hello hello)
     wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_mobile_smoke.apk"
       org.widgetbox.mobilesmoke smoke)
+    wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_vulkan_smoke.apk"
+      org.widgetbox.vulkansmoke vulkan)
   endif()
 
   message(STATUS "[ci:${JOB}] passed")
@@ -172,13 +181,14 @@ if(JOB STREQUAL "android")
 endif()
 
 if(JOB STREQUAL "ios")
-  # 1. The Xcode project for the simulator (arm64), and both app bundles.
+  # 1. The Xcode project for the simulator (arm64), and both app bundles. widgetbox_vulkan is only
+  #    compiled (a target to build, not an app: the bundle loop below never looks for it).
   wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}" -G Xcode -DCMAKE_SYSTEM_NAME=iOS
     -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64
     -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DWIDGETBOX_BUILD_TESTS=OFF
     -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON -DWIDGETBOX_INSTALL=OFF)
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Debug
-    --target ${_mobile_apps} -- -sdk iphonesimulator)
+    --target ${_mobile_apps} widgetbox_vulkan -- -sdk iphonesimulator)
 
   # The bundles land at BUILD_DIR/**/Debug-iphonesimulator/<app>.app.
   file(GLOB_RECURSE _bundles LIST_DIRECTORIES true "${BUILD_DIR}/*.app")
@@ -216,7 +226,8 @@ if(JOB STREQUAL "msvc")
   wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -C Release ${_ctest_default})
 elseif(JOB STREQUAL "lavapipe")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
-  wb_ci_run("${CMAKE_COMMAND}" -E env WB_REQUIRE_GPU=1
+  # WB_REQUIRE_VALIDATION: the Vulkan GPU tests fail without VK_LAYER_KHRONOS_validation.
+  wb_ci_run("${CMAKE_COMMAND}" -E env WB_REQUIRE_GPU=1 WB_REQUIRE_VALIDATION=1
     "${_ctest}" --test-dir "${BUILD_DIR}" -L gpu --output-on-failure --no-tests=error)
   wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
 elseif(JOB STREQUAL "tsan")
@@ -249,9 +260,9 @@ if(JOB STREQUAL "macos")
   if(NOT _metal_rc EQUAL 0)
     wb_ci_run(xcodebuild -downloadComponent MetalToolchain)
   endif()
-  file(GLOB _msl RELATIVE "${_repo}" "${_repo}/src/sdl3/shaders/compiled/*.msl")
+  file(GLOB _msl RELATIVE "${_repo}" "${_repo}/src/shaders/compiled/*.msl")
   if(NOT _msl)
-    message(FATAL_ERROR "[ci:macos] no .msl files under src/sdl3/shaders/compiled")
+    message(FATAL_ERROR "[ci:macos] no .msl files under src/shaders/compiled")
   endif()
   foreach(_s IN LISTS _msl)
     get_filename_component(_name "${_s}" NAME_WLE)

@@ -114,7 +114,8 @@ DOCTEST_REGISTER_LISTENER("widgetbox_gpu_gate", 0, GpuGate);
 // LeakSanitizer builds: third-party leaks these tests cannot fix. libdbus keeps allocations made
 // during SDL video init, and Vulkan driver threads allocate per-thread state under pthread_once
 // in modules that are unloaded (so nameless) before LeakSanitizer runs. WidgetBox never calls
-// pthread_once.
+// pthread_once; a future std::call_once in WidgetBox (built on pthread_once) would be exempt from
+// this check too.
 extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
   return "leak:libdbus-1.so\nleak:pthread_once\n";
 }

@@ -23,6 +23,17 @@ struct HiddenWindow {
 
 wb::FrameOutput frameFor(const wb::DrawList& dl, wb::WindowId id) { return {id, {64.f, 64.f}, 1, &dl}; }
 
+// A second owning renderer that tries to claim `window` first. Where the driver can present to
+// the offscreen driver's windows (VK_EXT_headless_surface: RADV, lavapipe) it holds the claim, and
+// SDL refuses a second claim of a claimed window; elsewhere the driver refuses every claim. Either
+// way the claim under test fails, on every driver. Destroy it before the window.
+std::unique_ptr<Renderer> claimedElsewhere(SDL_Window* window) {
+  auto blocker = Renderer::createOwning();
+  REQUIRE(blocker);
+  (void)blocker->claimWindow(wb::WindowId{99}, window);
+  return blocker;
+}
+
 }  // namespace
 
 TEST_CASE("createOwning creates its own device") {
@@ -62,6 +73,7 @@ TEST_CASE("claiming an offscreen window fails cleanly and render skips it") {
   auto r = Renderer::createOwning();
   REQUIRE(r);
   HiddenWindow w;
+  const auto blocker = claimedElsewhere(w.window);
   SDL_ClearError();
   CHECK_FALSE(r->claimWindow(wb::WindowId{1}, w.window));
   CHECK(std::string(SDL_GetError()) != "");
@@ -135,6 +147,7 @@ TEST_CASE("a failed claim holds no window, so destroying it and then the rendere
   REQUIRE(r);
   {
     HiddenWindow w;
+    const auto blocker = claimedElsewhere(w.window);  // released before the window dies
     CHECK_FALSE(r->claimWindow(wb::WindowId{1}, w.window));
   }  // the window dies first; the renderer holds no claim on it
   const std::byte px[4]{};

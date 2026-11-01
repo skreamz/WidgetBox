@@ -3,7 +3,13 @@
 # requests a component that does not exist, and configuring must fail. With WB_CONSUMER_CORE_ONLY
 # it requests and links only core, which must work without SDL3 or the text dependencies, and
 # does not get wb_add_app. Otherwise it also builds consumer_app with the installed wb_add_app
-# (its module and Info.plist template), and links widgetbox::code when that is installed.
+# (its module and Info.plist template), and links widgetbox::code when that is installed. With
+# WB_CONSUMER_VULKAN (an install that has vulkan) it also asks for vulkan, which resolves with this
+# machine's Vulkan headers, and builds consumer_vulkan, which must not reference the Vulkan loader.
+# A machine without Vulkan headers (CI runners that install none) skips consumer_vulkan, but only
+# after checking that the headers really cannot be found, so the package never hides headers it
+# should have found. WB_CONSUMER_VULKAN_BUILT (cache) tells check.cmake which happened. With
+# WB_CONSUMER_VULKAN_REQUIRED it requires vulkan, which must fail without headers.
 cmake_minimum_required(VERSION 3.30)
 project(WidgetBoxInstallConsumer LANGUAGES CXX)
 
@@ -17,6 +23,29 @@ elseif(WB_CONSUMER_CORE_ONLY)
   add_executable(consumer_core core_main.cpp)
   target_link_libraries(consumer_core PRIVATE widgetbox::core)
   return()
+elseif(WB_CONSUMER_VULKAN_REQUIRED)
+  find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS vulkan)
+  return()
+elseif(WB_CONSUMER_VULKAN)
+  find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS sdl3 OPTIONAL_COMPONENTS text code vulkan)
+  if(WidgetBox_vulkan_FOUND)
+    if(NOT TARGET Vulkan::Headers)
+      message(FATAL_ERROR "find_package(WidgetBox COMPONENTS vulkan) did not provide Vulkan::Headers")
+    endif()
+    add_executable(consumer_vulkan vulkan_main.cpp)
+    target_link_libraries(consumer_vulkan PRIVATE widgetbox::vulkan)
+  else()
+    # The package's own two-step lookup, repeated: if it finds headers, the package missed them.
+    find_package(VulkanHeaders CONFIG QUIET)
+    if(NOT TARGET Vulkan::Headers)
+      find_package(Vulkan QUIET)
+    endif()
+    if(TARGET Vulkan::Headers)
+      message(FATAL_ERROR "Vulkan::Headers is findable here, but find_package(WidgetBox) reported vulkan not found")
+    endif()
+    message(STATUS "consumer: no Vulkan headers on this machine, consumer_vulkan is not built")
+  endif()
+  set(WB_CONSUMER_VULKAN_BUILT ${WidgetBox_vulkan_FOUND} CACHE BOOL "consumer_vulkan was built" FORCE)
 else()
   find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS sdl3 OPTIONAL_COMPONENTS text code)
 endif()

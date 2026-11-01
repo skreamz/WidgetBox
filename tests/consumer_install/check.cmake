@@ -22,6 +22,13 @@ endif()
 # 1. Install.
 wb_run("install" "${CMAKE_COMMAND}" --install "${BIN}" --prefix "${STAGE}" ${_config_args})
 
+# widgetbox::vulkan is built (and so installed) exactly when WIDGETBOX_BACKEND_VULKAN is ON.
+file(STRINGS "${BIN}/CMakeCache.txt" _vulkan_option REGEX "^WIDGETBOX_BACKEND_VULKAN:BOOL=")
+set(_vulkan OFF)
+if(_vulkan_option MATCHES "=ON$")
+  set(_vulkan ON)
+endif()
+
 # 2. Configure and build the consumer against the prefix only.
 set(_args -S "${SOURCE}" -B "${_build}" -G "${GENERATOR}"
   "-DCMAKE_PREFIX_PATH=${STAGE}" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
@@ -41,7 +48,7 @@ if(CMAKE_VERSION VERSION_LESS 4.4)
 else()
   set(_no_warn_unused -Wno-unused-cli)
 endif()
-wb_run("consumer configure" "${CMAKE_COMMAND}" ${_args} ${_no_warn_unused})
+wb_run("consumer configure" "${CMAKE_COMMAND}" ${_args} -DWB_CONSUMER_VULKAN=${_vulkan} ${_no_warn_unused})
 wb_run("consumer build" "${CMAKE_COMMAND}" --build "${_build}" ${_config_args})
 
 # 3. Run it.
@@ -62,6 +69,34 @@ wb_find_exe(_exe "${_build}" consumer)
 wb_run("consumer run" "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=offscreen "${_exe}")
 wb_find_exe(_app_exe "${_build}" consumer_app)  # built by the installed wb_add_app
 wb_run("consumer_app run" "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=offscreen "${_app_exe}")
+
+# 3b. The vulkan consumer runs (Device::create without a loader fails cleanly) and never
+# references the loader: wb::vulkan resolves every function through the host's proc addr. Skipped
+# only when the consumer found no Vulkan headers on this machine (it checked that itself).
+set(_vulkan_built OFF)
+if(_vulkan)
+  file(STRINGS "${_build}/CMakeCache.txt" _vulkan_built_entry REGEX "^WB_CONSUMER_VULKAN_BUILT:BOOL=")
+  if(_vulkan_built_entry MATCHES "=(ON|TRUE|1)$")
+    set(_vulkan_built ON)
+  else()
+    message(STATUS "consumer_vulkan skipped: no Vulkan headers on this machine")
+  endif()
+endif()
+if(_vulkan_built)
+  wb_find_exe(_vulkan_exe "${_build}" consumer_vulkan)
+  wb_run("consumer_vulkan run" "${_vulkan_exe}")
+  find_program(_nm nm)
+  if(_nm AND NOT CMAKE_HOST_WIN32)
+    execute_process(COMMAND "${_nm}" -u "${_vulkan_exe}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _undefined
+      ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "nm -u ${_vulkan_exe} failed: ${_rc}\n${_err}")
+    endif()
+    if(_undefined MATCHES "(^|[ \n])_?vk[A-Z][A-Za-z0-9]*")
+      message(FATAL_ERROR "consumer_vulkan references the Vulkan loader (${CMAKE_MATCH_0}):\n${_undefined}")
+    endif()
+  endif()
+endif()
 
 # 4. A fetched SDL3 is installed with WidgetBox and resolves from the prefix.
 file(GLOB _sdl3_config_dirs LIST_DIRECTORIES true "${STAGE}/lib*/cmake/SDL3")
@@ -115,6 +150,15 @@ else()
   endif()
 endif()
 
+# 5c. widgetbox::vulkan and its header are installed exactly when it is built.
+if(_vulkan)
+  if(NOT _targets MATCHES "widgetbox::vulkan" OR NOT EXISTS "${STAGE}/include/widgetbox/vulkan.hpp")
+    message(FATAL_ERROR "WIDGETBOX_BACKEND_VULKAN is ON in ${BIN}, but widgetbox::vulkan or widgetbox/vulkan.hpp is not installed")
+  endif()
+elseif(_targets MATCHES "widgetbox::vulkan" OR EXISTS "${STAGE}/include/widgetbox/vulkan.hpp")
+  message(FATAL_ERROR "widgetbox::vulkan is not built, but ${STAGE} has its target or header")
+endif()
+
 # The test framework is not installed.
 if(EXISTS "${STAGE}/include/doctest")
   message(FATAL_ERROR "doctest was installed into ${STAGE}/include/doctest")
@@ -132,11 +176,33 @@ if(NOT _sdl3_config_dirs)
 endif()
 wb_run("core-only consumer configure" "${CMAKE_COMMAND}" ${_core_args} ${_no_warn_unused}
   -DWB_CONSUMER_CORE_ONLY=ON -DCMAKE_DISABLE_FIND_PACKAGE_Freetype=ON -DCMAKE_DISABLE_FIND_PACKAGE_harfbuzz=ON
-  -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -DCMAKE_DISABLE_FIND_PACKAGE_Threads=ON)
+  -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -DCMAKE_DISABLE_FIND_PACKAGE_Threads=ON
+  -DCMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=ON)
 wb_run("core-only consumer build" "${CMAKE_COMMAND}" --build "${_core_build}" ${_config_args})
 wb_find_exe(_core_exe "${_core_build}" consumer_core)
 wb_run("core-only consumer run" "${_core_exe}")
 file(REMOVE_RECURSE "${_core_build}")
+
+# 5d. Without Vulkan headers (hidden here, as on CI runners that install none): a consumer that
+# asks for vulkan optionally still configures, and one that requires it fails with the message.
+if(_vulkan)
+  set(_hide_vulkan -DCMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=ON)
+  set(_novk_args ${_args})
+  list(TRANSFORM _novk_args REPLACE "^${_build_re}$" "${_core_build}")
+  wb_run("headerless vulkan consumer configure" "${CMAKE_COMMAND}" ${_novk_args} ${_no_warn_unused}
+    -DWB_CONSUMER_VULKAN=ON ${_hide_vulkan})
+  file(STRINGS "${_core_build}/CMakeCache.txt" _novk_built REGEX "^WB_CONSUMER_VULKAN_BUILT:BOOL=")
+  if(_novk_built MATCHES "=(ON|TRUE|1)$")
+    message(FATAL_ERROR "the headerless consumer found widgetbox::vulkan: ${_novk_built}")
+  endif()
+  file(REMOVE_RECURSE "${_core_build}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" ${_novk_args} ${_no_warn_unused} -DWB_CONSUMER_VULKAN_REQUIRED=ON
+    ${_hide_vulkan} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+  if(_rc EQUAL 0 OR NOT "${_out}${_err}" MATCHES "could not find the Vulkan headers")
+    message(FATAL_ERROR "requiring vulkan without Vulkan headers did not fail with the message:\n${_out}${_err}")
+  endif()
+  file(REMOVE_RECURSE "${_core_build}")
+endif()
 
 # 6. A component that does not exist fails find_package with a clear message.
 execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} -DWB_CONSUMER_BOGUS=ON

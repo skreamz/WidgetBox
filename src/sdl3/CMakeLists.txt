@@ -1,7 +1,7 @@
 include(WidgetBoxEmbed)
 
 # The UI shader bytecode is committed (regenerate with tools/compile_shaders.cmake) and embedded here.
-set(_wb_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compiled")
+get_filename_component(_wb_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/compiled" ABSOLUTE)
 set(_wb_gen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(_wb_shader_sources "")
 foreach(_wb_stage IN ITEMS vert frag)

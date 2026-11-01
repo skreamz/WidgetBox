@@ -155,18 +155,34 @@ void Context::destroyTexture(TextureId id) {
     }
 }
 
-std::vector<FrameOutput> Context::paintFrame() {
-    std::vector<FrameOutput> outputs;
-    outputs.reserve(windowPtrs_.size());
+namespace {
+
+// Counts a scope's nesting depth (render() and paintFrame() reuse member vectors at depth 0 only).
+struct DepthScope {
+    explicit DepthScope(int& d) : depth(d) { ++depth; }
+    ~DepthScope() { --depth; }
+    DepthScope(const DepthScope&) = delete;
+    DepthScope& operator=(const DepthScope&) = delete;
+    int& depth;
+};
+
+}  // namespace
+
+void Context::paintFrame(std::vector<FrameOutput>& outputs) {
+    outputs.clear();
     fonts_->beginFrame();
-    auto wins = windowPtrs_;
+    // A copy: painting may create or destroy windows (destruction waits for the DispatchGuard).
+    std::vector<Window*> nested;
+    std::vector<Window*>& wins = paintFrameDepth_ == 0 ? paintWindows_ : nested;
+    const DepthScope depth(paintFrameDepth_);
+    wins.assign(windowPtrs_.begin(), windowPtrs_.end());
     const float scaleFactor = userScale_;
     for (Window* w : wins) {
         const DrawList& dl = paintWindow(*w);
         const float dpi = w->dpiScale();
         outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl});
     }
-    return outputs;
+    wins.clear();
 }
 
 void Context::prepareFrame() {
@@ -174,10 +190,8 @@ void Context::prepareFrame() {
         DispatchGuard guard(*this);  // a window destroyed while painting goes after, and discards the frame
         if (!suspended_ && !deviceLost_) {
             discardPreparedFrame();
-            auto outputs = paintFrame();
-            preparedIds_.reserve(outputs.size());
-            for (const FrameOutput& o : outputs) preparedIds_.push_back(o.window);
-            prepared_ = std::move(outputs);
+            paintFrame(prepared_);
+            for (const FrameOutput& o : prepared_) preparedIds_.push_back(o.window);
             framePrepared_ = true;
             preparedGeneration_ = redrawGeneration_;  // after painting, as render() clears after it
         }
@@ -192,10 +206,15 @@ void Context::render() {
         // second line of defence against a stale draw list.
         const bool usePrepared = framePrepared_ &&
                                  std::ranges::equal(preparedIds_, windowPtrs_, {}, {}, &Window::id);
-        std::vector<FrameOutput> outputs = usePrepared ? std::exchange(prepared_, {}) : std::vector<FrameOutput>{};
+        // Swapped, not copied: both vectors keep their capacity for later frames.
+        std::vector<FrameOutput> nested;
+        std::vector<FrameOutput>& outputs = renderDepth_ == 0 ? renderOutputs_ : nested;
+        const DepthScope depth(renderDepth_);
+        outputs.clear();
+        if (usePrepared) std::swap(outputs, prepared_);
         discardPreparedFrame();
         if (!suspended_ && !deviceLost_) {
-            if (!usePrepared) outputs = paintFrame();
+            if (!usePrepared) paintFrame(outputs);
             // Cleared before the call so a renderer that invalidates something asks for another frame.
             // A prepared frame keeps the requests made since it was painted.
             needsRedraw_ = usePrepared && redrawGeneration_ != preparedGeneration_;
@@ -203,6 +222,7 @@ void Context::render() {
         } else {
             needsRedraw_ = false;
         }
+        outputs.clear();  // the draw lists are valid only during the renderer call
     }
     rethrowDeferred();
 }
