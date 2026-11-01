@@ -451,6 +451,7 @@ private:
     // Swapchain recreations: the count last seen, and the open steady window.
     std::uint64_t swapchainsSeen_ = 0;
     bool steadyOpen_ = false;
+    VkExtent2D steadyExtent_{};
     std::uint64_t steadyBase_ = 0;
     std::uint64_t steadyFrames_ = 0;
     // --wb-vk-selftest progress.
@@ -566,10 +567,13 @@ void SmokeApp::afterPresent(Status status, Frame& f) {
         swapchainsSeen_ = swapchains;
         const VkExtent2D e = presenter_->extent();
         WB_VK_LOG("swapchain-recreated extent=%ux%u", e.width, e.height);
-        if (!steadyOpen_) {
+        // Each new extent (a real resize or rotation) restarts the window; a recreation at the
+        // extent the open window already has is what counts as a storm.
+        if (!steadyOpen_ || e.width != steadyExtent_.width || e.height != steadyExtent_.height) {
             steadyOpen_ = true;
             steadyBase_ = swapchains;
             steadyFrames_ = 0;
+            steadyExtent_ = e;
         }
     }
     if (status != Status::Presented) return;

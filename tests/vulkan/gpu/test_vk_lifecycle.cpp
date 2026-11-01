@@ -979,6 +979,7 @@ TEST_CASE("Device::createSurface calls the factory again and destroySurface forg
         vt::HeadlessSurface probe;
         if (!probe.run()) return;
     }
+    vt::ValidationScope scope;  // validation messages raised while the device is created count
     vt::SoleDevice sole([](wb::vulkan::DeviceCreateInfo& info) { info.createSurface = &vt::createHeadlessSurface; });
     REQUIRE(sole.dev != nullptr);
     wb::vulkan::Device& dev = *sole.dev;

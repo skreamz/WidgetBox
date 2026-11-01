@@ -204,11 +204,16 @@ class Renderer final : public RendererBackend {
     Frame takeFrame();
 
     // Render thread, outside any render pass: records the texture ops the frame includes and not
-    // yet applied. True when recorded, and also for a frame already prepared (nothing is recorded
-    // again); false, recording nothing, while the renderer is lost, and for an empty frame, one
-    // from another renderer or taken before the last recreate, a frame older than the last
-    // prepared one, a null command buffer or a slot >= framesInFlight.
-    // Skipping prepare on a frame is supported: draw then uses the textures of the last prepare.
+    // yet applied. True when recorded, and also for a frame already prepared (nothing more is
+    // recorded for it); false, recording nothing, while the renderer is lost, and for an empty
+    // frame, one from another renderer or taken before the last recreate, a frame older than the
+    // last prepared one, a null command buffer or a slot >= framesInFlight.
+    // A prepare with a slot that has already drawn starts that slot's next use: it rewinds the
+    // slot's rings and frees its one-off buffers and releases, so the GPU work recorded with the
+    // slot before must have completed. A host with framesInFlight = 1 must therefore not skip
+    // prepare on a redraw (the buffers would grow without bound). Not allowed: a prepare again
+    // after a draw in the same command buffer, and mixing two slots within one frame.
+    // Skipping prepare on a new frame is supported: draw then uses the textures of the last prepare.
     bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot);
     // Render thread, inside the host's pass: records `window` of the frame. True when recorded
     // (an empty draw list records nothing and is true); false, recording nothing, while the

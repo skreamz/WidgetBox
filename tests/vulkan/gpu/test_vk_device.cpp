@@ -164,7 +164,7 @@ TEST_CASE("a Device without VK_KHR_surface on its instance enables no swapchain 
 TEST_CASE("preferredDeviceName picks that device and falls back to the usual pick when none has it") {
     // The shared device was picked without a preference (and re-created on the same device).
     const std::string usual(vt::device().deviceName());
-    std::string other;  // another Vulkan 1.1 device, when there is one
+    std::vector<std::string> others;  // other Vulkan 1.1 devices (usable or not)
     {
         const PFN_vkGetInstanceProcAddr gipa = vt::getInstanceProcAddr();
         const VkInstance instance = vt::device().instance();
@@ -181,8 +181,8 @@ TEST_CASE("preferredDeviceName picks that device and falls back to the usual pic
         for (VkPhysicalDevice pd : devices) {
             VkPhysicalDeviceProperties props{};
             properties(pd, &props);
-            if (props.apiVersion >= VK_API_VERSION_1_1 && props.deviceName != usual && other.empty())
-                other = props.deviceName;
+            if (props.apiVersion >= VK_API_VERSION_1_1 && props.deviceName != usual)
+                others.push_back(props.deviceName);
         }
     }
     std::string want, expect;
@@ -191,12 +191,21 @@ TEST_CASE("preferredDeviceName picks that device and falls back to the usual pic
         expect = usual;
     }
     SUBCASE("another device's name") {
-        if (other.empty()) {
-            MESSAGE("one Vulkan device here: nothing else to prefer");
+        // Only a device Device::create can use (a graphics queue, a ranked type) can be preferred:
+        // take the first one that a preference for its name actually creates.
+        for (const std::string& name : others) {
+            vt::ValidationScope probeScope;
+            vt::SoleDevice probe([&](DeviceCreateInfo& info) { info.preferredDeviceName = name; });
+            if (probe.dev && probe.dev->deviceName() == name) {
+                want = name;
+                break;
+            }
+        }
+        if (want.empty()) {
+            MESSAGE("no other usable Vulkan device here: nothing else to prefer");
             return;
         }
-        want = other;
-        expect = other;
+        expect = want;
     }
     vt::ValidationScope scope;
     vt::SoleDevice sole([&](DeviceCreateInfo& info) { info.preferredDeviceName = want; });
