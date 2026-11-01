@@ -175,7 +175,6 @@ TEST_CASE("recreateDevice and Context deviceLost/resume re-upload every texture 
   renderFrame(s.ctx);
   const std::size_t n = s.renderer->textureCount();
   CHECK(n >= kSceneTextures);
-  SDL_GPUDevice* before = s.renderer->device();
 
   s.renderer->injectFrameFailures(3);
   for (int i = 0; i < 3; ++i) renderFrame(s.ctx);
@@ -183,8 +182,8 @@ TEST_CASE("recreateDevice and Context deviceLost/resume re-upload every texture 
 
   s.ctx.deviceLost();
   REQUIRE_MESSAGE(s.renderer->recreateDevice(), SDL_GetError());
+  // A new SDL_GPUDevice may reuse the freed one's address: the counts below prove the re-creation.
   CHECK(s.renderer->device() != nullptr);
-  CHECK(s.renderer->device() != before);
   CHECK(s.renderer->textureCount() == 0);
   CHECK(s.renderer->gpuTexturesCreated() == 0);
   CHECK(s.renderer->consecutiveFrameFailures() == 0);
@@ -257,7 +256,9 @@ TEST_CASE("a renderer whose re-creation failed is inert and destructs cleanly") 
     REQUIRE_MESSAGE(window != nullptr, SDL_GetError());
     CHECK(r->claimWindow(wb::WindowId{2}, window));
     CHECK(r->claimedWindows() == std::vector<wb::WindowId>{wb::WindowId{2}});
-    // The offscreen driver cannot present, so re-claiming fails the whole re-creation.
+    // A driver with VK_EXT_headless_surface (RADV, lavapipe) lets the offscreen driver claim
+    // windows, so the failure is injected rather than left to the re-claim.
+    r->injectRecreateFailure();
     CHECK_FALSE(r->recreateDevice());
     CHECK(r->device() == nullptr);
     r.reset();  // ASan: no device or core is touched
