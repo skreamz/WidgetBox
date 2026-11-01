@@ -33,6 +33,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/easing.cpp
   src/core/animator.cpp
   src/core/animation_builder.cpp
+  src/core/hud.cpp
   src/core/context.cpp
   src/core/layout.cpp
   src/core/theme.cpp

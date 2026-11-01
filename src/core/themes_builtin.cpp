@@ -93,6 +93,10 @@ void addRules(Theme& t) {
     t.rule({"Slider", "", Disabled, "thumb"}, {.background = p.textMuted, .border = p.textMuted, .clearShadow = true});
     t.rule({"ProgressBar"}, {.background = p.border, .radius = 3.f});
     t.rule({"ProgressBar", "", 0, "fill"}, {.background = p.primary, .radius = 3.f});
+    t.rule({"ValueBar"}, {.background = p.border, .radius = 3.f});
+    t.rule({"ValueBar", "", 0, "fill"}, {.background = p.primary, .radius = 3.f});
+    t.rule({"ValueBar", "", 0, "lag"}, {.background = p.warning, .radius = 3.f});
+    t.rule({"ValueBar", "", 0, "gain"}, {.background = p.success, .radius = 3.f});
     Color thumb = p.textMuted;
     thumb.a = 0x80;
     t.rule({"ScrollArea", "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
