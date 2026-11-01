@@ -75,7 +75,9 @@ std::string versionText(std::uint32_t v) {
 }
 
 // major.minor, without the patch: the version WidgetBox asks for.
-std::uint32_t majorMinor(std::uint32_t v) { return VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), 0); }
+std::uint32_t majorMinor(std::uint32_t v) {
+  return VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), 0);
+}
 
 int typeRank(VkPhysicalDeviceType type) {
   switch (type) {
@@ -94,7 +96,8 @@ struct DeviceRegistry {
 };
 
 DeviceRegistry& registry() {
-  static DeviceRegistry r;
+  // Never destroyed: a Device in a static that outlives main still unregisters at exit.
+  static DeviceRegistry& r = *new DeviceRegistry;
   return r;
 }
 
@@ -390,7 +393,8 @@ bool Device::Impl::createDevice(std::string& error) {
   const bool enableDynamicRendering = dynamicRenderingAvailable && dynamicFeatures.dynamicRendering == VK_TRUE;
   if (!enableDynamicRendering) {
     // The extension is not enabled without its feature.
-    std::erase_if(extensions, [](const char* e) { return std::string_view(e) == VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME; });
+    std::erase_if(extensions,
+                  [](const char* e) { return std::string_view(e) == VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME; });
   }
 
   const float priority = 1.0f;

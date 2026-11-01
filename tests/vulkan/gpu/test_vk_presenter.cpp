@@ -432,6 +432,7 @@ TEST_CASE("texture work of a frame whose submits fail is applied again by a late
     }
     const wb::TextureId id = f.ctx.createTexture({8, 8, wb::PixelFormat::RGBA8}, red);
     f.window->root().add<wb::Image>(id, wb::Size{32, 32});
+    const std::uint64_t uploaded = f.renderer->stats().uploadBytes;
     SUBCASE("both submits of the frame fail") {
         PresenterAccess::injectSubmitFailure(*f.presenter, 2);
         CHECK(f.frame(3) == Status::Failed);
@@ -441,13 +442,101 @@ TEST_CASE("texture work of a frame whose submits fail is applied again by a late
         PresenterAccess::injectSubmitFailure(*f.presenter, 1);
         CHECK(f.frame(3) == Status::Failed);
     }
+    SUBCASE("the same Frame is presented again after Failed") {
+        // Its prepare was already done once: the replay must not wait for a new frame number.
+        f.step(3);
+        f.ctx.update(1.0 / 60);
+        f.ctx.render();
+        Frame frame = f.renderer->takeFrame();
+        PresenterAccess::injectSubmitFailure(*f.presenter, 2);
+        CHECK(f.presenter->present(frame) == Status::Failed);
+        CHECK(f.presenter->present(frame) == Status::Presented);
+    }
     // The texture was created on the CPU side, but its upload never reached the queue: the next
-    // frame uploads it again before sampling it (validation reports an image sampled in UNDEFINED).
+    // prepare uploads it again before sampling it (validation reports an image sampled in
+    // UNDEFINED). Uploaded twice: by the failed frame and by the replay.
     CHECK(f.renderer->hasTexture(id));
-    const std::uint64_t uploaded = f.renderer->stats().uploadBytes;
     for (int i = 4; i < 8; ++i) CHECK(f.frame(i) == Status::Presented);
-    CHECK(f.renderer->stats().uploadBytes >= uploaded + red.size());
+    CHECK(f.renderer->stats().uploadBytes >= uploaded + 2 * red.size());
     f.presenter->waitIdle();
+}
+
+namespace {
+
+// A w x h RGBA8 texture of one opaque colour.
+std::vector<std::byte> solid(int w, int h, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    std::vector<std::byte> px(static_cast<std::size_t>(w * h) * 4);
+    for (std::size_t i = 0; i < px.size(); i += 4) {
+        px[i] = std::byte{r};
+        px[i + 1] = std::byte{g};
+        px[i + 2] = std::byte{b};
+        px[i + 3] = std::byte{255};
+    }
+    return px;
+}
+
+// Texels of a 4-byte RGBA image within 8 of `want` in every channel.
+std::size_t countNear(const std::vector<std::uint8_t>& img, const vt::Px& want) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i + 3 < img.size(); i += 4)
+        n += vt::pxNear({img[i], img[i + 1], img[i + 2], img[i + 3]}, want, 8);
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("replayed texture work keeps its order with later ops and survives two failed frames") {
+    PresentFixture f;
+    if (!f.run()) return;
+    const wb::TextureId shown = f.ctx.createTexture({8, 8, wb::PixelFormat::RGBA8}, solid(8, 8, 255, 0, 0));
+    f.window->root().add<wb::Image>(shown, wb::Size{32, 32}).setFit(wb::ImageFit::Fill);
+    for (int i = 0; i < 3; ++i) CHECK(f.frame(i) == Status::Presented);
+    REQUIRE(f.renderer->hasTexture(shown));
+
+    // Failed frame 1: a full Update of an existing image (replayed through the non-fresh path)
+    // and the Create of a texture that a later op destroys.
+    f.ctx.updateTexture(shown, 0, 0, 8, 8, solid(8, 8, 0, 255, 0));
+    const wb::TextureId doomed = f.ctx.createTexture({4, 4, wb::PixelFormat::RGBA8}, solid(4, 4, 255, 0, 0));
+    PresenterAccess::injectSubmitFailure(*f.presenter, 2);
+    CHECK(f.frame(3) == Status::Failed);
+    CHECK(f.renderer->hasTexture(doomed));
+    // Ops queued after the failure: a partial Update over the replayed one and the Destroy of the
+    // replayed Create. Failed frame 2 replays frame 1's ops before them, and fails too.
+    f.ctx.updateTexture(shown, 4, 0, 4, 8, solid(4, 8, 0, 0, 255));
+    f.ctx.destroyTexture(doomed);
+    PresenterAccess::injectSubmitFailure(*f.presenter, 2);
+    CHECK(f.frame(4) == Status::Failed);
+    for (int i = 5; i < 8; ++i) CHECK(f.frame(i) == Status::Presented);
+    CHECK_FALSE(f.renderer->hasTexture(doomed));
+    f.presenter->waitIdle();
+
+    // The texture shows the replayed full Update (green) under the later partial one (blue).
+    wb::vulkan::TargetDesc desc;
+    desc.format = VK_FORMAT_R8G8B8A8_UNORM;
+    std::string error;
+    const std::optional<wb::vulkan::TargetId> target = f.renderer->addTarget(desc, &error);
+    REQUIRE_MESSAGE(target.has_value(), error);
+    vt::VkFixture fx(f.dev);
+    const VkImage image = fx.makeImage(VK_FORMAT_R8G8B8A8_UNORM, kExtent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    wb::vulkan::ImageTarget it;
+    it.target = *target;
+    it.image = image;
+    it.view = fx.viewOf(image, VK_FORMAT_R8G8B8A8_UNORM);
+    it.extent = kExtent;
+    it.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    it.clearColor = {{0, 0, 0, 1}};
+    f.ctx.update(1.0 / 60);
+    f.ctx.render();
+    Frame frame = f.renderer->takeFrame();
+    VkCommandBuffer cmd = fx.begin();
+    CHECK(f.renderer->prepare(frame, cmd, 0));
+    CHECK(f.renderer->renderToImage(frame, f.window->id(), cmd, it));
+    fx.submitAndWait(cmd);
+    const std::vector<std::uint8_t> img =
+        fx.readback(image, VK_FORMAT_R8G8B8A8_UNORM, kExtent, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    CHECK(countNear(img, {0, 255, 0, 255}) >= 8 * 16);
+    CHECK(countNear(img, {0, 0, 255, 255}) >= 8 * 16);
+    CHECK(countNear(img, {255, 0, 0, 255}) == 0);
 }
 
 TEST_CASE("a format change found during recreation declares a new target") {
@@ -465,7 +554,8 @@ TEST_CASE("a format change found during recreation declares a new target") {
     }
     const wb::vulkan::TargetId firstTarget = f.presenter->target();
     const std::uint64_t pipelines = f.renderer->stats().pipelinesCreated;
-    PresenterAccess::setFormatFilter(*f.presenter, [first](const VkSurfaceFormatKHR& sf) { return sf.format != first; });
+    PresenterAccess::setFormatFilter(*f.presenter,
+                                     [first](const VkSurfaceFormatKHR& sf) { return sf.format != first; });
     f.presenter->injectOutOfDate(1);
     CHECK(f.frame(1) == Status::OutOfDate);
     CHECK(f.presenter->format() == other);

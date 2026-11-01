@@ -163,6 +163,7 @@ struct Target {
   // without dynamic rendering (for renderToImage); draw refuses such a target.
   VkRenderPass ownRenderPass = VK_NULL_HANDLE;
   bool retired = false;
+  bool presenterOwned = false;  // declared by a Presenter: not in RendererCreateInfo::targets on recreate
 };
 
 // An op of a slot whose command buffer never reached the queue, applied again by the next
@@ -188,7 +189,6 @@ struct RendererState {
   VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
   std::vector<Target> targets;
-  std::size_t declaredAtCreate = 0;  // RendererCreateInfo::targets, the first targets
 
   // Descriptor pools (textures.cpp): 256 sets each, freeable, a new one when all are full.
   std::vector<VkDescriptorPool> pools;

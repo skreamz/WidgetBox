@@ -47,7 +47,8 @@ std::string infoError(const RendererCreateInfo& info) {
 // new device), which must be null exactly when it was.
 bool sameDeclaration(const TargetDesc& a, const TargetDesc& b) {
   return a.format == b.format && a.samples == b.samples &&
-         (a.renderPass == VK_NULL_HANDLE) == (b.renderPass == VK_NULL_HANDLE) && a.subpass == b.subpass && a.colorAttachmentCount == b.colorAttachmentCount && a.depthFormat == b.depthFormat &&
+         (a.renderPass == VK_NULL_HANDLE) == (b.renderPass == VK_NULL_HANDLE) && a.subpass == b.subpass &&
+         a.colorAttachmentCount == b.colorAttachmentCount && a.depthFormat == b.depthFormat &&
          a.stencilFormat == b.stencilFormat && a.sdrWhiteScale == b.sdrWhiteScale;
 }
 
@@ -60,7 +61,6 @@ namespace wb::vulkan::detail {
 RendererState::~RendererState() { releaseObjects(); }
 
 void RendererState::releaseObjects() {
-  child.reset();
   replay.clear();
   replayArena.clear();
   if (dfn.vkDestroyBuffer) {  // otherwise the device functions never loaded: nothing was created
@@ -92,6 +92,7 @@ void RendererState::releaseObjects() {
   emptyLayout = vertexUniformLayout = textureLayout = fragmentUniformLayout = VK_NULL_HANDLE;
   vertexShader = fragmentShader = VK_NULL_HANDLE;
   stats.imagesLive = 0;
+  child.reset();  // nothing is left on the device
 }
 
 bool RendererState::initDevice(const RendererCreateInfo& devInfo, std::string& error) {
@@ -400,7 +401,6 @@ std::unique_ptr<Renderer> Renderer::create(const RendererCreateInfo& info, std::
   s.targets.reserve(info.targets.size() + 4);
   for (const TargetDesc& desc : info.targets)
     if (!s.addTarget(desc, why)) return fail(why);
-  s.declaredAtCreate = info.targets.size();
   return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));
 }
 
@@ -421,13 +421,20 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
     return false;
   };
   if (!why.empty()) return fail(why);
-  if (info.targets.size() != s.declaredAtCreate)
-    return fail("wb::vulkan: recreate: info.targets has " + std::to_string(info.targets.size()) + " target(s), and " +
-                std::to_string(s.declaredAtCreate) + " were declared at create");
-  for (std::size_t i = 0; i < s.declaredAtCreate; ++i)
-    if (!sameDeclaration(info.targets[i], s.targets[i].declared))
-      return fail("wb::vulkan: recreate: info.targets[" + std::to_string(i) +
-                  "] differs from the target declared at create (only its render pass handle may change)");
+  // info.targets lists the host's live targets (declared at create or with addTarget; not a
+  // Presenter's, nor a retired one) in id order, each with its render pass on the new device.
+  std::size_t hostTargets = 0;
+  for (const detail::Target& t : s.targets) {
+    if (t.presenterOwned || t.retired) continue;
+    if (hostTargets < info.targets.size() && !sameDeclaration(info.targets[hostTargets], t.declared))
+      return fail("wb::vulkan: recreate: info.targets[" + std::to_string(hostTargets) + "] differs from the target " +
+                  "it stands for (only its render pass handle may change)");
+    ++hostTargets;
+  }
+  if (info.targets.size() != hostTargets)
+    return fail("wb::vulkan: recreate: info.targets has " + std::to_string(info.targets.size()) +
+                " target(s), and the renderer has " + std::to_string(hostTargets) +
+                " (every target declared at create or with addTarget, in id order, except a Presenter's)");
 
   // From here on nothing is left on the old device, whatever happens on the new one.
   impl_->lost.store(true, std::memory_order_relaxed);
@@ -441,13 +448,14 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
     s.releaseObjects();
     return fail(why);
   }
-  for (std::size_t i = 0; i < s.targets.size(); ++i) {
-    detail::Target& t = s.targets[i];
+  std::size_t next = 0;  // the next of info.targets
+  for (detail::Target& t : s.targets) {
+    if (t.retired) continue;
     TargetDesc desc = t.declared;
-    if (i < s.declaredAtCreate) {
-      desc.renderPass = info.targets[i].renderPass;
-    } else if (t.retired || desc.renderPass != VK_NULL_HANDLE) {
-      // Its render pass belonged to the old device (or is gone): never built from it again.
+    if (!t.presenterOwned) {
+      desc.renderPass = info.targets[next++].renderPass;
+    } else if (desc.renderPass != VK_NULL_HANDLE) {
+      // A Presenter's pass belonged to the old device: Presenter::recreate rebuilds it.
       t.retired = true;
       continue;
     }
@@ -456,6 +464,7 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
       s.releaseObjects();
       return fail(why);
     }
+    rebuilt.presenterOwned = t.presenterOwned;
     t = rebuilt;
   }
   impl_->lost.store(false, std::memory_order_relaxed);
@@ -493,24 +502,36 @@ bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
   if (deviceLost()) return false;
   const detail::FrameData* data = impl_->frameOf(frame);
   if (!data || cmd == VK_NULL_HANDLE || slot >= s.slots.size()) return false;
-  if (data->number == impl_->lastPrepared) return true;  // already prepared: nothing again
   if (data->number < impl_->lastPrepared) return false;
 
   detail::Slot& sl = s.slots[slot];
+  // The fallback white and the ops of a command buffer that never reached the queue
+  // (unapplySlot): they precede every op the exchange still holds.
+  const auto applyPending = [&] {
+    if (!s.fallbackUploaded) {
+      const std::byte white[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
+      s.fallbackUploaded = s.upload(sl, cmd, s.fallbackWhite, 0, 0, 1, 1, white, true);
+      sl.journalFallback = s.fallbackUploaded;
+    }
+    for (detail::ReplayOp& r : s.replay) {
+      r.op.pixels = std::span<const std::byte>(s.replayArena).subspan(r.offset, r.bytes);
+      s.apply(sl, cmd, r.op);
+    }
+    s.replay.clear();
+    s.replayArena.clear();
+  };
+  if (data->number == impl_->lastPrepared) {
+    // Already prepared: nothing again, unless that prepare's command buffer never reached the
+    // queue (a frame presented again after Presenter::present returned Failed).
+    if (!s.replay.empty() || !s.fallbackUploaded) {
+      s.beginSlot(sl, data->number);
+      applyPending();
+    }
+    return true;
+  }
+
   s.beginSlot(sl, data->number);
-  if (!s.fallbackUploaded) {
-    const std::byte white[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
-    s.fallbackUploaded = s.upload(sl, cmd, s.fallbackWhite, 0, 0, 1, 1, white, true);
-    sl.journalFallback = s.fallbackUploaded;
-  }
-  // Ops of a command buffer that never reached the queue come first: they precede every op the
-  // exchange still holds.
-  for (detail::ReplayOp& r : s.replay) {
-    r.op.pixels = std::span<const std::byte>(s.replayArena).subspan(r.offset, r.bytes);
-    s.apply(sl, cmd, r.op);
-  }
-  s.replay.clear();
-  s.replayArena.clear();
+  applyPending();
   impl_->exchange.drainOps(data->opSequence, [&](const detail::TextureOp& op) { s.apply(sl, cmd, op); });
   impl_->exchange.markPrepared(data->number);
   impl_->lastPrepared = data->number;

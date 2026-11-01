@@ -253,17 +253,18 @@ class Renderer final : public RendererBackend {
     // Moves the renderer to the device in `info`: destroys what is left on the old device (unless
     // releaseDevice already did), forgets every texture, external binding, cached framebuffer,
     // queued texture op and frame taken before it (prepare and draw refuse those), and rebuilds
-    // every declared target under its id. `info.targets` must match the targets declared at
-    // create in order, count, format, sample count, subpass, attachment counts, depth and stencil
-    // formats, white scale and whether the render pass is null; their render passes are taken
-    // from `info` (the host's passes on the new device). Targets added with addTarget are rebuilt
-    // when their render pass is null; one added with a render pass is retired (draw refuses it:
-    // its pass belonged to the old device, so add it again), as are the targets of a Presenter
-    // that has destroyed its render passes (Presenter::recreate rebuilds its own). A mismatch, a
-    // missing handle, an apiVersion below 1.1 or framesInFlight outside 1..8 returns false with
-    // the reason in *error and changes nothing. Anything that then fails on the new device (a
-    // missing function, a queue family without graphics, a Vulkan object) returns false and leaves
-    // the renderer lost with nothing on either device; a later recreate may succeed.
+    // every target under its id. `info.targets` lists the host's targets in id order: every one
+    // declared at create or with addTarget, leaving out a Presenter's. Each must match the one it
+    // stands for in format, sample count, subpass, attachment count, depth and stencil formats,
+    // white scale and whether the render pass is null; its render pass is taken from `info` (the
+    // host's pass on the new device). A Presenter's targets are its own: rebuilt here when their
+    // render pass is null, otherwise retired until Presenter::recreate rebuilds them (a target
+    // retired by a destroyed Presenter stays retired, and draw refuses it). A target missing from
+    // `info.targets` or not matching, a missing handle, an apiVersion below 1.1 or framesInFlight
+    // outside 1..8 returns false with the reason in *error and changes nothing. Anything that then
+    // fails on the new device (a missing function, a queue family without graphics, a Vulkan
+    // object) returns false and leaves the renderer lost with nothing on either device; a later
+    // recreate may succeed.
     bool recreate(const RendererCreateInfo& info, std::string* error = nullptr);
 
     struct Stats {
@@ -370,13 +371,16 @@ class Device {
     // family, keeping the instance and the surfaces, after a device loss. False with the reason
     // in *error while a Renderer or Presenter made on this device still holds objects on it
     // (call their releaseDevice first; the device is then left as it was), or when the new device
-    // cannot be made (device() is then null and a later call may succeed).
+    // cannot be made (device() is then null and a later call may succeed). Never concurrently
+    // with a call on a Renderer or Presenter made on this device.
     bool recreateDevice(std::string* error = nullptr);
     // The device is lost: injectDeviceLost was called, or waitIdle reported VK_ERROR_DEVICE_LOST,
     // since it was created or recreated. A Presenter on it then returns DeviceLost.
     bool lost() const;
     // Test hook: waits for the device to be idle (a lost device runs nothing more), then reports
-    // it lost (lost(), waitIdle and Presenter::present) until recreateDevice.
+    // it lost (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle
+    // needs every queue of the device externally synchronised: call it on the render thread, or
+    // while no thread submits.
     void injectDeviceLost();
 
    private:
@@ -420,7 +424,9 @@ struct PresenterCreateInfo {
 // Android lifecycle (decisions "Android lifecycle"): entering the background,
 // presenter.setPaused(true), ctx.suspend(), presenter.surfaceLost(), device.destroySurface(old);
 // returning, presenter.setSurface(device.createSurface()), setPaused(false), ctx.resume().
-// Textures, pipelines and the device survive; only the swapchain is rebuilt.
+// Textures, pipelines and the device survive; only the swapchain is rebuilt. Android needs the
+// swapchain gone before the surface-destroyed callback returns: with a separate render thread,
+// the event watch blocks until the render thread has run surfaceLost.
 //
 // Threads: present, waitIdle, surfaceLost, setSurface, releaseDevice, recreate, stats and the
 // inject hooks on the render thread (the one that prepares and draws the renderer's frames);

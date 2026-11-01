@@ -123,6 +123,7 @@ bool RendererState::rebuildTarget(TargetId id, VkRenderPass renderPass, std::str
     target.retired = true;
     return false;
   }
+  rebuilt.presenterOwned = target.presenterOwned;
   target = rebuilt;
   return true;
 }

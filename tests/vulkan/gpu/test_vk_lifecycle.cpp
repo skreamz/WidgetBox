@@ -111,11 +111,21 @@ HostImage greenImage(vt::VkFixture& f, VkExtent2D extent = {16, 16}) {
 }
 
 // A null-renderPass RGBA8 target for renderToImage.
-TargetId imageTarget(Renderer& r) {
+TargetDesc imageDesc() {
     TargetDesc desc;
     desc.format = kUnorm;
+    return desc;
+}
+
+// `info` with the one target imageTarget adds (recreate lists the host's added targets too).
+RendererCreateInfo withImageTarget(RendererCreateInfo info) {
+    info.targets.push_back(imageDesc());
+    return info;
+}
+
+TargetId imageTarget(Renderer& r) {
     std::string error;
-    const std::optional<TargetId> id = r.addTarget(desc, &error);
+    const std::optional<TargetId> id = r.addTarget(imageDesc(), &error);
     REQUIRE_MESSAGE(id.has_value(), error);
     return *id;
 }
@@ -150,8 +160,8 @@ wb::Window& buildScene(wb::Context& ctx, wb::TextureId image, wb::TextureId exte
 #if defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT
     wb::text::install(ctx);
 #endif
-    wb::Window& w = ctx.createWindow(
-        {.size{static_cast<float>(kSceneExtent.width), static_cast<float>(kSceneExtent.height)}, .clearBackground = true});
+    const wb::Size size{static_cast<float>(kSceneExtent.width), static_cast<float>(kSceneExtent.height)};
+    wb::Window& w = ctx.createWindow({.size = size, .clearBackground = true});
     auto& panel = w.root().add<wb::Panel>();
     panel.add<wb::Label>("Score 42");
     panel.add<wb::Button>("OK");
@@ -232,7 +242,7 @@ TEST_CASE("an embedded host recovers from device loss and redraws the same pixel
         CHECK_FALSE(renderer->hasTexture(image));
     }  // the host's own objects go before its device is replaced
     REQUIRE_MESSAGE(dev.recreateDevice(&error), error);
-    REQUIRE_MESSAGE(renderer->recreate(dev.rendererInfo(2), &error), error);
+    REQUIRE_MESSAGE(renderer->recreate(withImageTarget(dev.rendererInfo(2)), &error), error);
     CHECK_FALSE(renderer->deviceLost());
     CHECK_FALSE(renderer->hasExternal(external));
     ctx.resume();
@@ -281,7 +291,7 @@ TEST_CASE("recreateDevice refuses while a child still holds objects") {
     error.clear();
     REQUIRE_MESSAGE(dev.recreateDevice(&error), error);
     CHECK(error.empty());
-    CHECK(renderer->recreate(dev.rendererInfo(2), &error));
+    CHECK(renderer->recreate(withImageTarget(dev.rendererInfo(2)), &error));
 }
 
 TEST_CASE("recreate keeps target ids and rejects mismatched targets") {
@@ -294,6 +304,15 @@ TEST_CASE("recreate keeps target ids and rejects mismatched targets") {
     f.makeRenderer([&](RendererCreateInfo& info) { info.targets = declared; });
     const TargetId added = imageTarget(*f.renderer);
     CHECK(added == TargetId{2});
+    // A target the host adds with its own render pass: on recreate it is listed with the pass on
+    // the new device (here the same one) and rebuilt under its id.
+    TargetDesc hostPass;
+    hostPass.format = kUnorm;
+    hostPass.renderPass = pass;
+    std::string error;
+    const std::optional<TargetId> addedWithPass = f.renderer->addTarget(hostPass, &error);
+    REQUIRE_MESSAGE(addedWithPass.has_value(), error);
+    CHECK(*addedWithPass == TargetId{3});
 
     // Draws `target` (declared with `pass`) into a fresh 64 x 64 RGBA8 target: a red frame.
     auto drawRed = [&](TargetId t) {
@@ -314,25 +333,36 @@ TEST_CASE("recreate keeps target ids and rejects mismatched targets") {
         return drawn && countNear(img, kRedPx) == 64 * 64;
     };
     CHECK(drawRed(TargetId{0}));
+    CHECK(drawRed(TargetId{3}));
     const std::uint64_t pipelines = f.renderer->stats().pipelinesCreated;
 
     RendererCreateInfo info = f.dev.rendererInfo(2);
     info.targets = declared;
-    std::string error;
+    info.targets.push_back(imageDesc());
+    info.targets.push_back(hostPass);
     SUBCASE("the same targets") {
         REQUIRE_MESSAGE(f.renderer->recreate(info, &error), error);
-        // Every declared target is rebuilt under its id: the two declared at create and the added one.
-        CHECK(f.renderer->stats().pipelinesCreated == pipelines + 3);
+        // Every target is rebuilt under its id: the two declared at create and the two added.
+        CHECK(f.renderer->stats().pipelinesCreated == pipelines + 4);
         CHECK(drawRed(TargetId{0}));
+        CHECK(drawRed(TargetId{3}));
         const std::optional<TargetId> next = f.renderer->addTarget(declared[1], &error);
-        CHECK(next == TargetId{3});
+        CHECK(next == TargetId{4});
+    }
+    SUBCASE("an added target left out") {
+        info.targets.pop_back();
+        CHECK_FALSE(f.renderer->recreate(info, &error));
+    }
+    SUBCASE("an added target with a null render pass where it had one") {
+        info.targets.back().renderPass = VK_NULL_HANDLE;
+        CHECK_FALSE(f.renderer->recreate(info, &error));
     }
     SUBCASE("a different format") {
         info.targets[1].format = VK_FORMAT_R8G8B8A8_SRGB;
         CHECK_FALSE(f.renderer->recreate(info, &error));
     }
-    SUBCASE("fewer targets") {
-        info.targets.pop_back();
+    SUBCASE("only the targets declared at create") {
+        info.targets.resize(2);
         CHECK_FALSE(f.renderer->recreate(info, &error));
     }
     SUBCASE("a render pass where a null one was declared") {
@@ -346,6 +376,7 @@ TEST_CASE("recreate keeps target ids and rejects mismatched targets") {
         MESSAGE(error);
         CHECK_FALSE(f.renderer->deviceLost());
         CHECK(drawRed(TargetId{0}));
+        CHECK(drawRed(TargetId{3}));
     }
 }
 
@@ -387,7 +418,7 @@ TEST_CASE("a failed recreate leaves the renderer failed and a later recreate suc
     ctx.deviceLost();
     f.renderer->injectRecreateFailure();
     std::string error;
-    CHECK_FALSE(f.renderer->recreate(f.dev.rendererInfo(2), &error));
+    CHECK_FALSE(f.renderer->recreate(withImageTarget(f.dev.rendererInfo(2)), &error));
     CHECK_FALSE(error.empty());
     MESSAGE(error);
     CHECK(f.renderer->deviceLost());
@@ -403,7 +434,7 @@ TEST_CASE("a failed recreate leaves the renderer failed and a later recreate suc
         f.submitAndWait(cmd);
     }
 
-    REQUIRE_MESSAGE(f.renderer->recreate(f.dev.rendererInfo(2), &error), error);
+    REQUIRE_MESSAGE(f.renderer->recreate(withImageTarget(f.dev.rendererInfo(2)), &error), error);
     CHECK_FALSE(f.renderer->deviceLost());
     ctx.resume();
     CHECK(countNear(renderWindow(*f.renderer, f, ctx, window, target), kRedPx) >= 32 * 32);
@@ -450,7 +481,7 @@ TEST_CASE("external ids are skipped after recreate until rebound") {
     SUBCASE("own render pass") { dynamic = false; }
     vt::RenderFixture f;
     if (dynamic && !f.dev.dynamicRendering()) return;
-    RendererCreateInfo info = f.dev.rendererInfo(2);
+    RendererCreateInfo info = withImageTarget(f.dev.rendererInfo(2));
     info.dynamicRendering = info.dynamicRendering && dynamic;
     if (!dynamic) f.makeRenderer([](RendererCreateInfo& i) { i.dynamicRendering = false; });
     const TargetId target = imageTarget(*f.renderer);
@@ -627,7 +658,8 @@ TEST_CASE("an injected device loss is recovered and redraws the same pixels") {
     r.releaseDevice();
     REQUIRE_MESSAGE(lf.dev.recreateDevice(&error), error);
     CHECK_FALSE(lf.dev.lost());
-    REQUIRE_MESSAGE(r.recreate(lf.dev.rendererInfo(2), &error), error);
+    // The Presenter's target is its own: info.targets lists only the host's image target.
+    REQUIRE_MESSAGE(r.recreate(withImageTarget(lf.dev.rendererInfo(2)), &error), error);
     REQUIRE(lf.presenter->recreate(lf.dev, r));
     lf.ctx.resume();
 
@@ -659,7 +691,7 @@ TEST_CASE("a destroyed Presenter's render-pass targets are never rebuilt") {
     std::string error;
     // Rebuilding from the destroyed render pass would be a validation error (or a crash).
     lf.ctx.deviceLost();
-    REQUIRE_MESSAGE(lf.renderer->recreate(lf.dev.rendererInfo(2), &error), error);
+    REQUIRE_MESSAGE(lf.renderer->recreate(withImageTarget(lf.dev.rendererInfo(2)), &error), error);
     CHECK(targets[static_cast<std::size_t>(presented)].pipeline == VK_NULL_HANDLE);
     lf.ctx.resume();
     vt::VkFixture f(lf.dev);

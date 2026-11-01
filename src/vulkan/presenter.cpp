@@ -305,6 +305,7 @@ const Presenter::Impl::FormatTarget* Presenter::Impl::targetFor(VkFormat f, bool
     return nullptr;
   }
   t.target = *id;
+  rs.targets[static_cast<std::size_t>(*id)].presenterOwned = true;
   targets.push_back(t);
   return &targets.back();
 }
@@ -380,7 +381,8 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
   if (caps.maxImageCount != 0) imageCount = std::min(imageCount, caps.maxImageCount);
   VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
   for (VkCompositeAlphaFlagBitsKHR bit :
-       {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+       {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
         VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR}) {
     if (caps.supportedCompositeAlpha & bit) {
       alpha = bit;
@@ -820,7 +822,10 @@ bool Presenter::recreate(Device& device, Renderer& renderer) {
   if (&renderer != &p.renderer || renderer.deviceLost() || p.rs.info.device != device.device() ||
       p.rs.info.queueFamily != device.queueFamily())
     return false;
-  releaseDevice();  // anything still on the old device goes first (nothing when already released)
+  // Anything still on the old device goes first (nothing when already released), once its frames
+  // are done.
+  if (!p.released) p.idle();
+  releaseDevice();
   p.adopt(device);
   p.released = false;
   std::string error;
