@@ -168,6 +168,20 @@ TEST_CASE("regeneration keeps the fill moving") {
     CHECK(f.bar.displayedValue() == f.bar.value());
 }
 
+TEST_CASE("regeneration keeps the fill moving under easings that start flat") {
+    for (wb::Ease e : {wb::Ease::InQuad, wb::Ease::InOutCubic, wb::Ease::Smoothstep}) {
+        CAPTURE(static_cast<int>(e));
+        BarFixture f;
+        f.bar.setEasing(e).setValueImmediate(50);
+        for (int i = 0; i < 120; ++i) {  // 2 s of +0.1 a frame: the value reaches 62
+            f.bar.setValue(f.bar.value() + 0.1f);
+            f.ctx.update(1.f / 60);
+        }
+        // A heal must not restart the fill's curve: on its flat start it would barely move.
+        CHECK(f.bar.displayedValue() > 58);
+    }
+}
+
 TEST_CASE("regeneration while hit drains, holds the lag and then regenerates") {
     BarFixture f;
     f.bar.setValueImmediate(80);

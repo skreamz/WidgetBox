@@ -97,8 +97,9 @@ ValueBar& ValueBar::setValue(float v) {
         const float shown = fill_.value();
         const bool running = !fill_.done();
         if (running && fill_.to > shown && v > shown) {
-            if (waiting(fill_)) fill_.to = v;
-            else fill_.retarget(v, lagSeconds_);
+            // Only the end moves: restarting the curve each heal would hold an easing that
+            // starts flat on its flat start.
+            fill_.to = v;
         } else if (running && fill_.to < shown && v <= shown) {
             steer(fill_, v);
         } else if (shown >= v) {
