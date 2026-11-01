@@ -759,7 +759,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         // Enter and leave follow the cascade (the target styles, never interpolated ones): the
         // new style's enter when it differs from the old one's, the old style's leave when it
         // differs from the new one's. Started in the style phase, after the walk.
-        // A looping enter whose state is left stops with revert, after the leave (which may
+        // A repeating enter whose state is left stops with revert, after the leave (which may
         // take what it animates, starting from where the loop was).
         const AnimationTriggers& was = s.self.to.triggers;
         const AnimationTriggers& is = next.triggers;

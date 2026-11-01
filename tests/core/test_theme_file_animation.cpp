@@ -330,3 +330,70 @@ TEST_CASE("an animation whose target is scaled to nothing requests no redraws") 
     parent.setRenderTransform({});
     CHECK(redrawsOver(ctx, win, 5) == 5);
 }
+
+TEST_CASE("an animation that grows its own target from scale 0 redraws every frame") {
+    wb::Context ctx;
+    ctx.setTheme(parsed(R"(@base dark;
+@animation pop { duration: 0.5; ease: linear; from { scale: 0 } }
+@animation hold { duration: 1; ease: linear; 0% { scale: 0 } 50% { scale: 0 } 100% { scale: 1 } }
+Panel.p { on-appear: pop }
+Panel.h { on-appear: hold })"));
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& p = win.root().add<wb::Panel>();
+    p.setTag("p");
+    p.setVisible(false, wb::Transition::Immediate);
+    ctx.update(0);
+    ctx.paintWindow(win);
+    // A theme on-appear starting at scale 0.
+    p.setVisible(true);
+    ctx.update(0);
+    REQUIRE(p.renderTransform().scale.x == 0);
+    ctx.paintWindow(win);
+    wb::test::clearRedraw(ctx);
+    auto wait = ctx.timeUntilNextTimer();
+    CHECK((wait && *wait == 0));
+    CHECK(redrawsOver(ctx, win, 10) == 10);
+    ctx.update(1);
+    CHECK(redrawsOver(ctx, win, 10) == 0);
+    // Code: scale(0, 1).
+    wb::animate(p).duration(0.5).ease(wb::Ease::Linear).scale(0, 1);
+    ctx.paintWindow(win);
+    wb::test::clearRedraw(ctx);
+    wait = ctx.timeUntilNextTimer();
+    CHECK((wait && *wait == 0));
+    CHECK(redrawsOver(ctx, win, 10) == 10);
+    ctx.update(1);
+    // A keyframe hold at scale 0, then a grow.
+    auto& h = win.root().add<wb::Panel>();
+    h.setTag("h");
+    ctx.update(0);
+    ctx.paintWindow(win);
+    CHECK(redrawsOver(ctx, win, 40) == 40);
+    wait = ctx.timeUntilNextTimer();
+    CHECK((wait && *wait == 0));
+}
+
+TEST_CASE("a finite repeating on-enter stops with revert when its state is left") {
+    wb::Context ctx;
+    ctx.setTheme(parsed(R"(@base dark;
+@animation pulse { duration: 0.4; repeat: 1000000; yoyo: true; from { scale: 1 } to { scale: 1.1 } }
+@animation wiggle { duration: 2; from { rotate: 0 } to { rotate: 10 } }
+Button:hover { on-enter: pulse }
+Button:pressed { on-enter: wiggle })"));
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& b = win.root().add<wb::Button>("OK");
+    ctx.update(0);
+    wb::test::setState(b, wb::Hovered);
+    for (int i = 0; i < 10; ++i) ctx.update(1.0 / 60);
+    REQUIRE(b.renderTransform().scale.x > 1.01f);
+    wb::test::setState(b, wb::Normal);
+    ctx.update(0);
+    CHECK(ctx.animator().running() == 0);
+    CHECK(b.renderTransform().scale.x == 1);
+    // A non-repeating enter still plays to its end.
+    wb::test::setState(b, wb::Pressed);
+    ctx.update(0.5);
+    wb::test::setState(b, wb::Normal);
+    ctx.update(0);
+    CHECK(ctx.animator().running() == 1);
+}

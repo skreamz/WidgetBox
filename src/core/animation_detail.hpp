@@ -246,7 +246,7 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // After layout, before the appear phase: evaluates the instances in `relayouts` again, so
     // their size-relative keys read the new bounds before the first paint.
     void runRelayouts();
-    // Stops (with revert) w's running looping instances that its style's enter trigger
+    // Stops (with revert) w's running repeating instances (repeat != 0) that its style's enter trigger
     // `animation` started (the state that named it was left).
     void stopEnter(Widget& w, const Animation* animation);
     // Ends the exits whose instance is no longer running: the ghost goes, and a removal
@@ -290,7 +290,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // The instance list of w (WidgetVisual::instances): adds or removes one reference of slot.
     static void listInstance(Widget& w, std::uint32_t slot);
     static void unlistInstance(Widget& w, std::uint32_t slot);
-    // Whether an instance has a live run whose target is drawn (Widget::drawn): only those
+    // Whether an instance has a live run whose target is drawn (Widget::drawn, its own transform
+    // left out): only those
     // request redraws and keep the app awake.
     bool drawsAny(const Instance& in) const;
     void compactTicks();

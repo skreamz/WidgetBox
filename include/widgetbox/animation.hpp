@@ -193,8 +193,9 @@ private:
 //
 // Redraw on demand: while a tick ran or an unpaused instance past its delay advanced with a
 // target that is drawn, the update requests a redraw; delayed and paused instances, and those
-// whose targets are not drawn (hidden, under a hidden ancestor, in no window, or under a
-// transform that draws nothing), do not, and changes they make request none.
+// whose targets are not drawn (hidden, under a hidden ancestor, in no window, or under an
+// ancestor's transform that draws nothing; a target's own transform does not count, since the
+// animation may be growing it from scale 0), do not, and changes they make request none.
 // Context::timeUntilNextTimer() reports the earliest delayed start and, for an instance whose
 // targets are not drawn, its end (none for an endless one: a looping animation on a hidden
 // widget lets the app sleep, and catches up when something wakes it).

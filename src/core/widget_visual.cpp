@@ -72,12 +72,13 @@ detail::WidgetVisual& Widget::visual() {
     return *visual_;
 }
 
-bool Widget::drawn() const {
+bool Widget::drawn(bool ownTransform) const {
     if (!window_) return false;
     for (const Widget* w = this; w; w = w->parent_) {
         if (w->dying_) return false;
         const detail::WidgetVisual* v = w->visual_.get();
         if (!w->visible_ && !(v && v->exiting)) return false;
+        if (w == this && !ownTransform) continue;
         if (auto own = ownMatrix(v, w->bounds_); own && !own->inverted()) return false;
     }
     return true;

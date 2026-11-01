@@ -759,7 +759,9 @@ bool AnimatorCore::drawsAny(const Instance& in) const {
         if (!r.live) continue;
         const Widget* w = in.targets[r.target];
         if (!w || w == last) continue;
-        if (w->drawn()) return true;
+        // Its own transform is left out: the instance may be driving it out of scale 0 (a
+        // pop-in from nothing, a hold at 0); a hidden or scaled-away ancestor still counts.
+        if (w->drawn(false)) return true;
         last = w;
     }
     return false;
@@ -999,7 +1001,7 @@ void AnimatorCore::stopEnter(Widget& w, const Animation* animation) {
         ++slotVisits;
         const std::uint32_t s = v->instances[k];
         Instance& in = *slots[s];
-        if (in.state != State::Running || in.trigger != &w || in.exit || in.repeat >= 0 ||
+        if (in.state != State::Running || in.trigger != &w || in.exit || in.repeat == 0 ||
             in.animation.get() != animation)
             continue;
         end(s, AnimationEnd::Stopped, true);

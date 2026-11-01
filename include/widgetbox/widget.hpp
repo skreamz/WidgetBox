@@ -699,8 +699,9 @@ private:
     bool shownInWindow() const;
     // Whether something of this widget is drawn: in a window, with this widget and every
     // ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
-    // Changes to a widget that is not drawn request no redraw. O(depth).
-    bool drawn() const;
+    // Changes to a widget that is not drawn request no redraw. O(depth). ownTransform false
+    // leaves this widget's own transform out (an animation may be growing it from scale 0).
+    bool drawn(bool ownTransform = true) const;
     // Whether its window has a layout pending (bounds may change before the next paint).
     bool layoutAwaited() const;
     // Queues this subtree's appear triggers for the next appear phase (Context::update).
