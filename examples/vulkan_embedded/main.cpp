@@ -261,6 +261,8 @@ struct Output {
   std::vector<VkFramebuffer> framebuffers;
   std::vector<VkSemaphore> rendered;       // swapchain mode
   bool outOfDate = false;
+  // A SUBOPTIMAL acquire or present: recreated before the next frame only if the extent changed.
+  bool checkExtent = false;
 };
 
 // Per frame-in-flight slot: the host's command buffer, its fence and the acquire semaphore.
@@ -337,6 +339,7 @@ public:
     // The renderer's slot promise: the work recorded with this slot before has completed.
     if (slot.submitted) check(vk_.vkWaitForFences(d_, 1, &slot.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     slot.submitted = false;
+    if (output_.checkExtent) checkExtent(windowPixels);
     if (output_.outOfDate && !recreateOutput(windowPixels)) return false;
 
     std::uint32_t image = frameIndex_ % static_cast<std::uint32_t>(output_.framebuffers.size());
@@ -347,7 +350,8 @@ public:
         output_.outOfDate = true;
         return false;
       }
-      if (r != VK_SUBOPTIMAL_KHR) check(r, "vkAcquireNextImageKHR");
+      if (r == VK_SUBOPTIMAL_KHR) output_.checkExtent = true;
+      else check(r, "vkAcquireNextImageKHR");
     }
 
     check(vk_.vkResetCommandPool(d_, slot.pool, 0), "vkResetCommandPool");
@@ -418,7 +422,8 @@ public:
       pi.pSwapchains = &output_.swapchain;
       pi.pImageIndices = &image;
       const VkResult r = vk_.vkQueuePresentKHR(dev_.queue(), &pi);
-      if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) output_.outOfDate = true;
+      if (r == VK_ERROR_OUT_OF_DATE_KHR) output_.outOfDate = true;
+      else if (r == VK_SUBOPTIMAL_KHR) output_.checkExtent = true;
       else check(r, "vkQueuePresentKHR");
     }
     return true;
@@ -507,9 +512,16 @@ private:
     ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
                           ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
                           : caps.currentTransform;
-    ci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
-                            ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
-                            : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    // The first mode the surface supports, opaque preferred (every surface supports at least one).
+    ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    for (const VkCompositeAlphaFlagBitsKHR bit :
+         {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+          VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR}) {
+      if (caps.supportedCompositeAlpha & bit) {
+        ci.compositeAlpha = bit;
+        break;
+      }
+    }
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     ci.clipped = VK_TRUE;
     check(vk_.vkCreateSwapchainKHR(d_, &ci, nullptr, &output_.swapchain), "vkCreateSwapchainKHR");
@@ -544,6 +556,19 @@ private:
     output_.rendered.clear();
     output_.offscreen.clear();
     output_.swapchain = VK_NULL_HANDLE;
+  }
+
+  // After a SUBOPTIMAL result: the swapchain is recreated only when the surface's extent changed.
+  // A rotated Android surface stays SUBOPTIMAL with the IDENTITY transform, so recreating on every
+  // SUBOPTIMAL would recreate every frame (wb::vulkan::Presenter uses the same rule).
+  void checkExtent(VkExtent2D windowPixels) {
+    output_.checkExtent = false;
+    if (smoke_ || output_.outOfDate) return;
+    VkSurfaceCapabilitiesKHR caps{};
+    check(vk_.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(dev_.physicalDevice(), dev_.surface(), &caps),
+          "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    const VkExtent2D extent = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : windowPixels;
+    if (extent.width != output_.extent.width || extent.height != output_.extent.height) output_.outOfDate = true;
   }
 
   // The swapchain at the window's new size (the format is kept: the renderer's target 0 was
