@@ -1,6 +1,6 @@
 // Memory, buffers, descriptor sets and textures: images in their own device-local memory, kept in
-// SHADER_READ_ONLY_OPTIMAL, uploaded through a slot's staging ring (decisions "The two-call
-// frame", "Slots and frames in flight").
+// SHADER_READ_ONLY_OPTIMAL, uploaded through a slot's staging ring, and host image views bound as
+// externals (decisions "The two-call frame", "Slots and frames in flight", "External images").
 
 #include <algorithm>
 #include <cstring>
@@ -212,16 +212,20 @@ bool RendererState::createTexture(const TextureDesc& desc, GpuTexture& out) {
     destroyTexture(out);
     return false;
   }
-  const VkDescriptorImageInfo imageInfo{sampler, out.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  writeImageSet(out.set, out.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  return true;
+}
+
+void RendererState::writeImageSet(const DescriptorRef& ref, VkImageView view, VkImageLayout layout) {
+  const VkDescriptorImageInfo imageInfo{sampler, view, layout};
   VkWriteDescriptorSet write{};
   write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  write.dstSet = out.set.set;
+  write.dstSet = ref.set;
   write.dstBinding = 0;
   write.descriptorCount = 1;
   write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   write.pImageInfo = &imageInfo;
-  dfn.vkUpdateDescriptorSets(d, 1, &write, 0, nullptr);
-  return true;
+  dfn.vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
 }
 
 void RendererState::destroyTexture(GpuTexture& texture) {
@@ -273,6 +277,7 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
   switch (op.kind) {
     case TextureOp::Create: {
       if (const auto it = textures.find(op.id); it != textures.end()) release(it);
+      unbindExternal(slot, op.id);
       GpuTexture texture;
       if (!createTexture(op.desc, texture)) return;
       ++stats.imagesCreated;
@@ -293,12 +298,35 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
     case TextureOp::Destroy: {
       // An unknown id (never created, or its creation failed) is ignored.
       if (const auto it = textures.find(op.id); it != textures.end()) release(it);
+      unbindExternal(slot, op.id);
       return;
     }
-    case TextureOp::Bind:
-      // External images (registerExternal) are not bound by this renderer yet.
+    case TextureOp::Bind: {
+      // Replaces a texture created under the id, or an earlier binding; a null view only unbinds.
+      // Frames in flight may still sample what is replaced: it is released at the slot's reset.
+      if (const auto it = textures.find(op.id); it != textures.end()) release(it);
+      unbindExternal(slot, op.id);
+      if (op.view == VK_NULL_HANDLE) return;
+      External external{op.view, op.layout, allocateSet(textureLayout)};
+      if (!external.set.set) return;  // no descriptor memory: the id is skipped like an unbound one
+      writeImageSet(external.set, op.view, op.layout);
+      externals.emplace(op.id, external);
       return;
+    }
   }
+}
+
+void RendererState::unbindExternal(Slot& slot, TextureId id) {
+  const auto it = externals.find(id);
+  if (it == externals.end()) return;
+  slot.setReleases.push_back(it->second.set);
+  externals.erase(it);
+}
+
+VkDescriptorSet RendererState::textureSet(TextureId id) const {
+  if (const auto it = textures.find(id); it != textures.end()) return it->second.set.set;
+  if (const auto it = externals.find(id); it != externals.end()) return it->second.set.set;
+  return VK_NULL_HANDLE;
 }
 
 }  // namespace wb::vulkan::detail

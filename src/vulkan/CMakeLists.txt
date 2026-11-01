@@ -19,6 +19,7 @@ add_library(widgetbox_vulkan STATIC
   dispatch.cpp
   formats.cpp
   frame_exchange.cpp
+  image_target.cpp
   pipelines.cpp
   renderer.cpp
   shaders.cpp

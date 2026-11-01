@@ -1,8 +1,8 @@
 #pragma once
 
 // wb::vulkan::Renderer's internals, shared by renderer.cpp (the API, prepare and draw),
-// pipelines.cpp (targets and pipelines), textures.cpp (images, buffers and descriptor sets) and
-// formats.cpp. Render-thread state unless noted (decisions "Snapshots and threads").
+// pipelines.cpp (targets and pipelines), textures.cpp (images, buffers, descriptor sets and
+// external bindings), image_target.cpp (render to image) and formats.cpp. Render-thread state unless noted (decisions "Snapshots and threads").
 
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +55,24 @@ struct GpuTexture {
   TextureDesc desc{0, 0, PixelFormat::RGBA8};
 };
 
+// A host image view bound under a texture id (Renderer::setExternal): sampled in `layout`
+// through its own set-2 descriptor set.
+struct External {
+  VkImageView view = VK_NULL_HANDLE;
+  VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  DescriptorRef set{};
+};
+
+// A framebuffer of a target's own render pass over a host view (render to image without dynamic
+// rendering), cached per (render pass, view, extent). `lastSlot` last recorded with it.
+struct CachedFramebuffer {
+  VkRenderPass renderPass = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VkExtent2D extent{};
+  VkFramebuffer framebuffer = VK_NULL_HANDLE;
+  std::uint32_t lastSlot = 0;
+};
+
 // A per-slot ring: the offsets (SlotRing) and the buffer they index.
 struct Ring {
   GpuBuffer buffer{};
@@ -85,6 +103,8 @@ struct Slot {
   DescriptorRef vertexSet{}, fragmentSet{};
   std::vector<OneOff> oneOffs;
   std::vector<GpuTexture> releases;  // destroyed or replaced textures, released at the reset
+  std::vector<DescriptorRef> setReleases;  // unbound or replaced externals' sets, freed at the reset
+  std::vector<VkFramebuffer> framebufferReleases;  // forgotten views' framebuffers, destroyed at the reset
 };
 
 // A declared target and its pipeline.
@@ -121,6 +141,11 @@ struct RendererState {
   std::unordered_map<TextureId, GpuTexture> textures;
   GpuTexture fallbackWhite{};  // bound for kWhiteTexture when the host never registered it
   bool fallbackUploaded = false;
+  // External bindings (textures.cpp); an id is never both a texture and an external.
+  std::unordered_map<TextureId, External> externals;
+
+  // Render to image without dynamic rendering (image_target.cpp).
+  std::vector<CachedFramebuffer> framebuffers;
 
   std::vector<Slot> slots;
   Renderer::Stats stats{};
@@ -160,12 +185,27 @@ struct RendererState {
   // through `slot`'s staging ring or a one-off buffer. `fresh`: the image is in UNDEFINED layout.
   bool upload(Slot& slot, VkCommandBuffer cmd, const GpuTexture& texture, int x, int y, int w, int h,
               std::span<const std::byte> pixels, bool fresh);
+  // Points a set-2 descriptor at `view`, sampled in `layout`.
+  void writeImageSet(const DescriptorRef& ref, VkImageView view, VkImageLayout layout);
   // Applies one texture op in `slot` (releases are deferred to the slot's reset).
   void apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op);
+  // Removes the external bound under `id`, if any; its set is freed at `slot`'s reset.
+  void unbindExternal(Slot& slot, TextureId id);
+  // The set-2 descriptor set `id` samples through (a texture or an external), or null.
+  VkDescriptorSet textureSet(TextureId id) const;
+
+  // image_target.cpp
+  // The framebuffer of `renderPass` over `view` at `extent` (made and cached on first use, with
+  // `slot` recorded as its last user), or null when it cannot be created.
+  VkFramebuffer framebufferFor(VkRenderPass renderPass, VkImageView view, VkExtent2D extent, std::uint32_t slot);
+  // Moves the framebuffers over `view` to their last slot's releases.
+  void forgetView(VkImageView view);
 
   // renderer.cpp
   bool createSlot(Slot& slot, std::size_t stagingBytes);
   void destroySlot(Slot& slot);
+  // Frees or destroys everything `slot` holds for release (its GPU work has completed).
+  void releaseSlotHoldings(Slot& slot);
   // Resets `slot` for `frameNumber` when another frame used it last.
   void beginSlot(Slot& slot, std::uint64_t frameNumber);
   // `bytes` from `ring` (aligned to `align`), or from a new one-off buffer released with the slot
@@ -174,4 +214,44 @@ struct RendererState {
                bool uniform, Reservation& out);
 };
 
+// The test suite's view of a renderer's internals (Renderer befriends it).
+struct RendererAccess {
+  static const RendererState& state(const Renderer& renderer);
+};
+
+// One window's geometry and uniforms written into a slot's rings, ready for recordDraws.
+struct StagedWindow {
+  Reservation vertices{}, indices{}, uniforms{};
+  VkDeviceSize uniformStride = 0;
+  int width = 0, height = 0;
+  bool empty = true;  // nothing to draw
+};
+
 }  // namespace wb::vulkan::detail
+
+namespace wb::vulkan {
+
+struct Renderer::Impl {
+  explicit Impl(std::uint32_t framesInFlight);
+  Impl(const Impl&) = delete;
+  Impl& operator=(const Impl&) = delete;
+
+  // The frame's data when it is non-empty and this renderer's, else null.
+  const detail::FrameData* frameOf(const Frame& frame) const;
+  // Plans `window` of `data` for `target` at `extent` and writes its vertices, indices and
+  // uniforms into `slot`'s rings (CPU copies only). False, with nothing to record, for a window
+  // not in the frame, indices past its vertices, or when buffer memory runs out.
+  bool stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target, VkExtent2D extent,
+                   std::uint32_t slot, detail::StagedWindow& out);
+  // Binds `target`'s pipeline and records the staged draws (inside a pass).
+  void recordDraws(VkCommandBuffer cmd, const detail::Target& target, const detail::StagedWindow& staged);
+
+  detail::RendererState state;
+  detail::FrameExchange exchange;
+  // Reused by every draw, so planning does not allocate once it has grown.
+  std::vector<wb::detail::PlannedDraw> plan;
+  std::function<std::optional<PixelFormat>(TextureId)> formatOf;
+  std::uint64_t lastPrepared = 0;  // 0: no frame prepared yet (frame numbers start at 1)
+};
+
+}  // namespace wb::vulkan

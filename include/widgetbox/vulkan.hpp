@@ -19,12 +19,17 @@
 
 #include "widgetbox/backend.hpp"
 
+namespace wb {
+class Context;
+}
+
 namespace wb::vulkan {
 
 namespace detail {
 struct FrameData;
 struct FramePool;
 struct FrameAccess;
+struct RendererAccess;
 }  // namespace detail
 
 // A declared target: RendererCreateInfo::targets get TargetId{0..n-1} in order, and each
@@ -107,6 +112,23 @@ struct DrawTarget {
     std::uint32_t slot = 0;
 };
 
+// Where Renderer::renderToImage draws a window: a declared target with a null renderPass and 1
+// sample, the host's image and a view of it in the target's format (the image needs
+// COLOR_ATTACHMENT usage), its pixel size, the layout it is in when the recorded commands run
+// (oldLayout) and the one it is left in (newLayout), whether it is cleared to clearColor first
+// (otherwise its contents are loaded and drawn over), and the frame-in-flight slot.
+struct ImageTarget {
+    TargetId target{};
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    VkImageLayout oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    bool clear = true;
+    VkClearColorValue clearColor{};
+    std::uint32_t slot = 0;
+};
+
 // Draws WidgetBox frames into the host's command buffers on the host's device (embedded mode: it
 // never submits). Pass it to Context::setRenderer.
 //
@@ -117,10 +139,29 @@ struct DrawTarget {
 // for a new frame number, the GPU work it recorded with `s` before has completed, and command
 // buffers are submitted to one queue in recording order.
 //
-// Threads: the UI thread calls createTexture, updateTexture, destroyTexture, render and
-// takeFrame; the render thread (any one thread at a time) calls prepare, draw, hasTexture and
-// stats; addTarget may be called from either while no prepare or draw runs. The destructor never
-// waits for the GPU: the host does that first.
+// Render to image: renderToImage(frame, window, cmd, target) outside any pass draws a window into
+// a host image (an in-world screen, say), with dynamic rendering when the host enabled it and
+// otherwise with the renderer's own render pass and a framebuffer it caches per (view, extent).
+// The image and its view belong to the host; before destroying a view it rendered into, the host
+// calls forgetImageView(view), which releases the cached framebuffer once the slot that last
+// used it retires.
+//
+// External images: registerExternal binds a host VkImageView under a new texture id, which
+// widgets draw with Painter::image. It is sampled in TextureRGBA mode, so the view must have a
+// non-sRGB format and premultiplied, sRGB-encoded contents (as the renderer's own RGBA8 textures
+// after upload), and the image must be in the bound layout whenever a submitted frame samples it
+// (the host's barriers; renderToImage's newLayout is one). The renderer never creates or
+// destroys an external view: the host keeps it alive until the frames that sampled it have
+// completed, and before destroying it calls ctx.destroyTexture(id) or setExternal(id, null).
+// A binding applies from the next prepare whose frame includes it; a replaced binding's
+// descriptor set is freed when the slot whose prepare applied the change retires.
+//
+// Threads: the UI thread calls createTexture, updateTexture, destroyTexture, render, takeFrame,
+// registerExternal and setExternal; the render thread (any one thread at a time) calls prepare,
+// draw, renderToImage, hasTexture, hasExternal, forgetImageView and stats (these see the GPU
+// side, so a texture op shows in hasTexture and hasExternal after the next prepare); addTarget
+// may be called from either while no prepare or draw runs. The destructor never waits for the
+// GPU: the host does that first.
 class Renderer final : public RendererBackend {
    public:
     // Null on failure, with the reason in *error when given: a missing handle or function, an
@@ -159,8 +200,33 @@ class Renderer final : public RendererBackend {
     // first prepare, a draw list whose indices reach past its vertices, or when buffer memory runs
     // out.
     bool draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, const DrawTarget& target);
+    // Render thread, outside any render pass and after prepare of the same frame: draws `window`
+    // into target.image. Transitions it from oldLayout to COLOR_ATTACHMENT_OPTIMAL (after all
+    // earlier commands), clears it when target.clear, draws, and transitions it to newLayout
+    // (before all later commands). True when recorded; false, recording nothing, for the cases
+    // draw refuses and for a target declared with a renderPass or with more than one sample (or,
+    // under dynamic rendering, with more than one colour attachment or a depth or stencil
+    // format), a null image or view, a newLayout of UNDEFINED or PREINITIALIZED, or a
+    // framebuffer that cannot be created.
+    bool renderToImage(const Frame& frame, WindowId window, VkCommandBuffer cmd, const ImageTarget& target);
+
+    // UI thread. Registers `view` with ctx.createExternalTexture({width, height, RGBA8}) and
+    // binds it under the new id (in `layout` when sampled); TextureId::Invalid, binding nothing,
+    // for a null view or a non-positive size.
+    TextureId registerExternal(Context& ctx, VkImageView view, VkImageLayout layout, int width, int height);
+    // UI thread. Binds `view` under `id` from the next prepare on, replacing a texture the
+    // renderer created under `id` or an earlier binding; a null view unbinds. Ignores
+    // TextureId::Invalid and TextureId{1} (the built-in white). destroyTexture(id) and
+    // createTexture(id, ...) unbind it.
+    void setExternal(TextureId id, VkImageView view, VkImageLayout layout);
+    // Render thread: a host view is bound under `id` (after the prepare that bound it).
+    bool hasExternal(TextureId id) const;
+    // Render thread: the host is about to destroy `view`; the framebuffer cached for it (render
+    // to image without dynamic rendering) is released when the slot that last used it retires.
+    void forgetImageView(VkImageView view);
 
     // Render thread: the texture exists on the GPU side (after the prepare that created it).
+    // External bindings are not textures (hasExternal).
     bool hasTexture(TextureId id) const;
 
     struct Stats {
@@ -181,6 +247,7 @@ class Renderer final : public RendererBackend {
     const Stats& stats() const;
 
    private:
+    friend struct detail::RendererAccess;
     struct Impl;
     explicit Renderer(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;

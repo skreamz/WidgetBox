@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "renderer_detail.hpp"
+#include "widgetbox/context.hpp"
 
 namespace wb::vulkan {
 
@@ -44,6 +45,10 @@ RendererState::~RendererState() {
   for (Slot& slot : slots) destroySlot(slot);
   for (auto& [id, texture] : textures) destroyTexture(texture);
   textures.clear();
+  for (auto& [id, external] : externals) freeSet(external.set);
+  externals.clear();
+  for (CachedFramebuffer& fb : framebuffers) dfn.vkDestroyFramebuffer(d, fb.framebuffer, allocator());
+  framebuffers.clear();
   destroyTexture(fallbackWhite);
   for (Target& target : targets) destroyTarget(target);
   for (VkDescriptorPool pool : pools) dfn.vkDestroyDescriptorPool(d, pool, allocator());
@@ -78,10 +83,12 @@ bool RendererState::createSlot(Slot& slot, std::size_t stagingBytes) {
   writeUniformSet(slot.fragmentSet, slot.uniforms.buffer.buffer, kFragmentUniformBytes);
   slot.oneOffs.reserve(8);
   slot.releases.reserve(16);
+  slot.setReleases.reserve(16);
+  slot.framebufferReleases.reserve(4);
   return true;
 }
 
-void RendererState::destroySlot(Slot& slot) {
+void RendererState::releaseSlotHoldings(Slot& slot) {
   for (OneOff& o : slot.oneOffs) {
     destroyBuffer(o.buffer);
     freeSet(o.vertexSet);
@@ -91,6 +98,14 @@ void RendererState::destroySlot(Slot& slot) {
   for (GpuTexture& t : slot.releases) destroyTexture(t);
   stats.imagesLive -= slot.releases.size();
   slot.releases.clear();
+  for (DescriptorRef& set : slot.setReleases) freeSet(set);
+  slot.setReleases.clear();
+  for (VkFramebuffer fb : slot.framebufferReleases) dfn.vkDestroyFramebuffer(device(), fb, allocator());
+  slot.framebufferReleases.clear();
+}
+
+void RendererState::destroySlot(Slot& slot) {
+  releaseSlotHoldings(slot);
   for (Ring* ring : {&slot.staging, &slot.vertices, &slot.indices, &slot.uniforms}) destroyBuffer(ring->buffer);
   freeSet(slot.vertexSet);
   freeSet(slot.fragmentSet);
@@ -100,16 +115,8 @@ void RendererState::beginSlot(Slot& slot, std::uint64_t frameNumber) {
   if (slot.frameNumber == frameNumber) return;
   slot.frameNumber = frameNumber;
   // The GPU work recorded with this slot has completed (the host's promise): its one-off buffers
-  // and the textures released through it go now.
-  for (OneOff& o : slot.oneOffs) {
-    destroyBuffer(o.buffer);
-    freeSet(o.vertexSet);
-    freeSet(o.fragmentSet);
-  }
-  slot.oneOffs.clear();
-  for (GpuTexture& t : slot.releases) destroyTexture(t);
-  stats.imagesLive -= slot.releases.size();
-  slot.releases.clear();
+  // and the textures, descriptor sets and framebuffers released through it go now.
+  releaseSlotHoldings(slot);
 
   // A ring that overflowed since the last reset is replaced by one of the size it needed. The
   // overflow must be read before reset() clears it.
@@ -176,24 +183,104 @@ bool RendererState::reserve(Slot& slot, Ring& ring, VkBufferUsageFlags usage, Vk
 
 namespace wb::vulkan {
 
-struct Renderer::Impl {
-  explicit Impl(std::uint32_t framesInFlight) : exchange(framesInFlight) {
-    formatOf = [this](TextureId id) -> std::optional<PixelFormat> {
-      const auto it = state.textures.find(id);
-      if (it == state.textures.end()) return std::nullopt;
-      return it->second.desc.format;
-    };
-  }
-  Impl(const Impl&) = delete;
-  Impl& operator=(const Impl&) = delete;
+namespace detail {
 
-  detail::RendererState state;
-  detail::FrameExchange exchange;
-  // Reused by every draw, so planning does not allocate once it has grown.
-  std::vector<wb::detail::PlannedDraw> plan;
-  std::function<std::optional<PixelFormat>(TextureId)> formatOf;
-  std::uint64_t lastPrepared = 0;  // 0: no frame prepared yet (frame numbers start at 1)
-};
+const RendererState& RendererAccess::state(const Renderer& renderer) { return renderer.impl_->state; }
+
+}  // namespace detail
+
+Renderer::Impl::Impl(std::uint32_t framesInFlight) : exchange(framesInFlight) {
+  formatOf = [this](TextureId id) -> std::optional<PixelFormat> {
+    if (const auto it = state.textures.find(id); it != state.textures.end()) return it->second.desc.format;
+    // Host images are sampled like the renderer's own RGBA8 textures.
+    if (state.externals.contains(id)) return PixelFormat::RGBA8;
+    return std::nullopt;
+  };
+}
+
+const detail::FrameData* Renderer::Impl::frameOf(const Frame& frame) const {
+  const detail::FrameData* data = detail::FrameAccess::data(frame);
+  return data && exchange.owns(frame) ? data : nullptr;
+}
+
+bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target,
+                                 VkExtent2D extent, std::uint32_t slotIndex, detail::StagedWindow& out) {
+  detail::RendererState& s = state;
+  out = {};
+  const detail::WindowSnapshot* snapshot = nullptr;
+  for (const detail::WindowSnapshot& w : data.captured())
+    if (w.window == window) snapshot = &w;
+  if (!snapshot) return false;
+  const DrawList& list = snapshot->list;
+  if (!indicesInRange(list)) return false;
+
+  out.width = toInt(extent.width);
+  out.height = toInt(extent.height);
+  wb::detail::planDraws(list, out.width, out.height, target.output, target.desc.sdrWhiteScale, formatOf, plan);
+  if (plan.empty()) return true;
+
+  detail::Slot& slot = s.slots[slotIndex];
+  s.beginSlot(slot, data.number);
+  const VkDeviceSize vertexBytes = list.vertices.size() * sizeof(Vertex);
+  const VkDeviceSize indexBytes = list.indices.size() * sizeof(std::uint32_t);
+  out.uniformStride = alignUp(std::max(kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
+  const VkDeviceSize uniformBytes = out.uniformStride * (plan.size() + 1);
+  detail::Reservation& v = out.vertices;
+  detail::Reservation& i = out.indices;
+  detail::Reservation& u = out.uniforms;
+  if (!s.reserve(slot, slot.vertices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertexBytes, kGeometryAlign, false, v) ||
+      !s.reserve(slot, slot.indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indexBytes, kGeometryAlign, false, i) ||
+      !s.reserve(slot, slot.uniforms, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, uniformBytes, s.uniformAlign, true, u))
+    return false;
+  // Dynamic offsets are 32-bit.
+  if (u.offset + uniformBytes > UINT32_MAX) return false;
+
+  // CPU copies into persistently mapped memory: legal inside the host's pass.
+  std::memcpy(v.buffer.mapped + v.offset, list.vertices.data(), vertexBytes);
+  std::memcpy(i.buffer.mapped + i.offset, list.indices.data(), indexBytes);
+  const float viewport[4]{static_cast<float>(out.width), static_cast<float>(out.height), 0, 0};
+  std::memcpy(u.buffer.mapped + u.offset, viewport, sizeof viewport);
+  for (std::size_t k = 0; k < plan.size(); ++k)
+    std::memcpy(u.buffer.mapped + u.offset + out.uniformStride * (k + 1), &plan[k].uniforms, sizeof plan[k].uniforms);
+  s.flush(v.buffer, v.offset, vertexBytes);
+  s.flush(i.buffer, i.offset, indexBytes);
+  s.flush(u.buffer, u.offset, uniformBytes);
+  out.empty = false;
+  return true;
+}
+
+void Renderer::Impl::recordDraws(VkCommandBuffer cmd, const detail::Target& target,
+                                 const detail::StagedWindow& staged) {
+  if (staged.empty) return;
+  detail::RendererState& s = state;
+  const detail::DeviceFns& f = s.dfn;
+  const detail::Reservation& v = staged.vertices;
+  const detail::Reservation& u = staged.uniforms;
+  f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target.pipeline);
+  // Flipped (core since 1.1): ui.vert writes D3D-style NDC, +y up, as SDL_GPU's Vulkan backend
+  // expects.
+  const VkViewport vp{0.0f, static_cast<float>(staged.height), static_cast<float>(staged.width),
+                      -static_cast<float>(staged.height), 0.0f, 1.0f};
+  f.vkCmdSetViewport(cmd, 0, 1, &vp);
+  f.vkCmdBindVertexBuffers(cmd, 0, 1, &v.buffer.buffer, &v.offset);
+  f.vkCmdBindIndexBuffer(cmd, staged.indices.buffer.buffer, staged.indices.offset, VK_INDEX_TYPE_UINT32);
+  const auto vertexOffset = static_cast<std::uint32_t>(u.offset);
+  f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 1, 1, &u.vertexSet.set, 1,
+                            &vertexOffset);
+  for (std::size_t k = 0; k < plan.size(); ++k) {
+    const wb::detail::PlannedDraw& d = plan[k];
+    const VkRect2D scissor{{d.scissor.x, d.scissor.y},
+                           {static_cast<std::uint32_t>(d.scissor.w), static_cast<std::uint32_t>(d.scissor.h)}};
+    f.vkCmdSetScissor(cmd, 0, 1, &scissor);
+    // planDraws names an unregistered texture only for kWhiteTexture.
+    const VkDescriptorSet texture = s.textureSet(d.texture);
+    const VkDescriptorSet sets[2]{texture ? texture : s.fallbackWhite.set.set, u.fragmentSet.set};
+    const auto fragmentOffset = static_cast<std::uint32_t>(u.offset + staged.uniformStride * (k + 1));
+    f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 2, 2, sets, 1, &fragmentOffset);
+    f.vkCmdDrawIndexed(cmd, d.indexCount, 1, d.indexOffset, 0, 0);
+  }
+  s.stats.drawCalls += plan.size();
+}
 
 Renderer::Renderer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
@@ -270,8 +357,8 @@ Frame Renderer::takeFrame() { return impl_->exchange.take(); }
 
 bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
   detail::RendererState& s = impl_->state;
-  const detail::FrameData* data = detail::FrameAccess::data(frame);
-  if (!data || !impl_->exchange.owns(frame) || cmd == VK_NULL_HANDLE || slot >= s.slots.size()) return false;
+  const detail::FrameData* data = impl_->frameOf(frame);
+  if (!data || cmd == VK_NULL_HANDLE || slot >= s.slots.size()) return false;
   if (data->number == impl_->lastPrepared) return true;  // already prepared: nothing again
   if (data->number < impl_->lastPrepared) return false;
 
@@ -290,8 +377,8 @@ bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
 
 bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, const DrawTarget& target) {
   detail::RendererState& s = impl_->state;
-  const detail::FrameData* data = detail::FrameAccess::data(frame);
-  if (!data || !impl_->exchange.owns(frame) || cmd == VK_NULL_HANDLE || target.slot >= s.slots.size()) return false;
+  const detail::FrameData* data = impl_->frameOf(frame);
+  if (!data || cmd == VK_NULL_HANDLE || target.slot >= s.slots.size()) return false;
   const auto targetIndex = static_cast<std::size_t>(target.target);
   if (targetIndex >= s.targets.size()) return false;
   const detail::Target& t = s.targets[targetIndex];
@@ -300,71 +387,26 @@ bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, co
   if (target.extent.width == 0 || target.extent.height == 0) return false;
   // The fallback white texture is uploaded by the first prepare; never preparing is unsupported.
   if (!s.fallbackUploaded) return false;
-  const detail::WindowSnapshot* snapshot = nullptr;
-  for (const detail::WindowSnapshot& w : data->captured())
-    if (w.window == window) snapshot = &w;
-  if (!snapshot) return false;
-  const DrawList& list = snapshot->list;
-  if (!indicesInRange(list)) return false;
-
-  const int width = toInt(target.extent.width), height = toInt(target.extent.height);
-  std::vector<wb::detail::PlannedDraw>& plan = impl_->plan;
-  wb::detail::planDraws(list, width, height, t.output, t.desc.sdrWhiteScale, impl_->formatOf, plan);
-  if (plan.empty()) return true;
-
-  detail::Slot& slot = s.slots[target.slot];
-  s.beginSlot(slot, data->number);
-  const VkDeviceSize vertexBytes = list.vertices.size() * sizeof(Vertex);
-  const VkDeviceSize indexBytes = list.indices.size() * sizeof(std::uint32_t);
-  const VkDeviceSize stride = alignUp(std::max(kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
-  const VkDeviceSize uniformBytes = stride * (plan.size() + 1);
-  detail::Reservation v, i, u;
-  if (!s.reserve(slot, slot.vertices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertexBytes, kGeometryAlign, false, v) ||
-      !s.reserve(slot, slot.indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indexBytes, kGeometryAlign, false, i) ||
-      !s.reserve(slot, slot.uniforms, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, uniformBytes, s.uniformAlign, true, u))
-    return false;
-  // Dynamic offsets are 32-bit.
-  if (u.offset + uniformBytes > UINT32_MAX) return false;
-
-  // CPU copies into persistently mapped memory: legal inside the host's pass.
-  std::memcpy(v.buffer.mapped + v.offset, list.vertices.data(), vertexBytes);
-  std::memcpy(i.buffer.mapped + i.offset, list.indices.data(), indexBytes);
-  const float viewport[4]{static_cast<float>(width), static_cast<float>(height), 0, 0};
-  std::memcpy(u.buffer.mapped + u.offset, viewport, sizeof viewport);
-  for (std::size_t k = 0; k < plan.size(); ++k)
-    std::memcpy(u.buffer.mapped + u.offset + stride * (k + 1), &plan[k].uniforms, sizeof plan[k].uniforms);
-  s.flush(v.buffer, v.offset, vertexBytes);
-  s.flush(i.buffer, i.offset, indexBytes);
-  s.flush(u.buffer, u.offset, uniformBytes);
-
-  const detail::DeviceFns& f = s.dfn;
-  f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, t.pipeline);
-  // Flipped (core since 1.1): ui.vert writes D3D-style NDC, +y up, as SDL_GPU's Vulkan backend
-  // expects.
-  const VkViewport vp{0.0f, static_cast<float>(height), static_cast<float>(width), -static_cast<float>(height),
-                      0.0f, 1.0f};
-  f.vkCmdSetViewport(cmd, 0, 1, &vp);
-  f.vkCmdBindVertexBuffers(cmd, 0, 1, &v.buffer.buffer, &v.offset);
-  f.vkCmdBindIndexBuffer(cmd, i.buffer.buffer, i.offset, VK_INDEX_TYPE_UINT32);
-  const auto vertexOffset = static_cast<std::uint32_t>(u.offset);
-  f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 1, 1, &u.vertexSet.set, 1,
-                            &vertexOffset);
-  for (std::size_t k = 0; k < plan.size(); ++k) {
-    const wb::detail::PlannedDraw& d = plan[k];
-    const VkRect2D scissor{{d.scissor.x, d.scissor.y},
-                           {static_cast<std::uint32_t>(d.scissor.w), static_cast<std::uint32_t>(d.scissor.h)}};
-    f.vkCmdSetScissor(cmd, 0, 1, &scissor);
-    // planDraws names an unregistered texture only for kWhiteTexture.
-    const auto it = s.textures.find(d.texture);
-    const VkDescriptorSet sets[2]{it != s.textures.end() ? it->second.set.set : s.fallbackWhite.set.set,
-                                  u.fragmentSet.set};
-    const auto fragmentOffset = static_cast<std::uint32_t>(u.offset + stride * (k + 1));
-    f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 2, 2, sets, 1, &fragmentOffset);
-    f.vkCmdDrawIndexed(cmd, d.indexCount, 1, d.indexOffset, 0, 0);
-  }
-  s.stats.drawCalls += plan.size();
+  detail::StagedWindow staged;
+  if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged)) return false;
+  impl_->recordDraws(cmd, t, staged);
   return true;
 }
+
+TextureId Renderer::registerExternal(Context& ctx, VkImageView view, VkImageLayout layout, int width, int height) {
+  if (view == VK_NULL_HANDLE || width <= 0 || height <= 0) return TextureId::Invalid;
+  const TextureId id = ctx.createExternalTexture({width, height, PixelFormat::RGBA8});
+  if (id != TextureId::Invalid) setExternal(id, view, layout);
+  return id;
+}
+
+void Renderer::setExternal(TextureId id, VkImageView view, VkImageLayout layout) {
+  // The built-in white (Context's TextureId{1}) is never replaced.
+  if (id == TextureId::Invalid || id == TextureId{1}) return;
+  impl_->exchange.bindExternal(id, view, layout);
+}
+
+bool Renderer::hasExternal(TextureId id) const { return impl_->state.externals.contains(id); }
 
 bool Renderer::hasTexture(TextureId id) const { return impl_->state.textures.contains(id); }
 

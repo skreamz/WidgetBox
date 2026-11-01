@@ -140,7 +140,7 @@ bool RendererState::addTarget(const TargetDesc& desc, std::string& error) {
     ++stats.renderPassesCreated;
     renderPass = target.ownRenderPass;
     target.desc.colorAttachmentCount = 1;
-    target.desc.samples = VK_SAMPLE_COUNT_1_BIT;
+    // The declared sample count stays in desc: renderToImage refuses a multisampled target.
   }
 
   VkPipelineShaderStageCreateInfo stages[2]{};
@@ -183,7 +183,7 @@ bool RendererState::addTarget(const TargetDesc& desc, std::string& error) {
 
   VkPipelineMultisampleStateCreateInfo multisample{};
   multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-  multisample.rasterizationSamples = target.desc.samples;
+  multisample.rasterizationSamples = target.ownRenderPass ? VK_SAMPLE_COUNT_1_BIT : target.desc.samples;
 
   VkPipelineDepthStencilStateCreateInfo depthStencil{};
   depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
