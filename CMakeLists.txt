@@ -79,6 +79,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/widgets.cpp
   src/core/widget_text.cpp
   src/core/render.cpp
+  src/core/render_plan.cpp
   src/core/input.cpp
   src/core/focus.cpp
   src/core/popup.cpp

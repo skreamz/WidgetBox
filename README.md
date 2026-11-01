@@ -573,7 +573,7 @@ See [WidgetBox on phones](docs/guides/mobile.md) for the Gradle and Xcode projec
 
 **Threading:** the UI is single-threaded. Only `Context::post` may be called from other threads. It queues the job and calls the wake hook, which pushes one coalesced SDL event, so a blocked loop wakes within milliseconds. From a worker thread, stop the app with `app.context().post([&] { app.quit(); })`.
 
-**Shaders:** the compiled shader bytecode is committed in `src/sdl3/shaders/compiled/`, so builds never need shader tools. Maintainers regenerate it with `cmake -P tools/compile_shaders.cmake` (add `-DCHECK=ON` to verify the committed files). The tools are pinned: glslang 16.6.0 (tag `vulkan-sdk-1.4.363.0`), SPIRV-Cross (the same tag) and DXC v1.9.2609. It runs on Linux x86_64 and Windows x64.
+**Shaders:** the compiled shader bytecode is committed in `src/shaders/compiled/`, so builds never need shader tools. Maintainers regenerate it with `cmake -P tools/compile_shaders.cmake` (add `-DCHECK=ON` to verify the committed files). The tools are pinned: glslang 16.6.0 (tag `vulkan-sdk-1.4.363.0`), SPIRV-Cross (the same tag) and DXC v1.9.2609. It runs on Linux x86_64 and Windows x64.
 
 ## Text
 

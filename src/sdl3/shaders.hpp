@@ -10,8 +10,8 @@ namespace wb::sdl3::detail {
 
 enum class ShaderStage { Vertex, Fragment };
 
-// One stage of the UI shader (src/sdl3/shaders/ui.{vert,frag}) in one bytecode format. The code
-// is embedded at configure time from src/sdl3/shaders/compiled/. MSL blobs are source text, and
+// One stage of the UI shader (src/shaders/ui.{vert,frag}) in one bytecode format. The code
+// is embedded at configure time from src/shaders/compiled/. MSL blobs are source text, and
 // code.data()[code.size()] is a NUL terminator, as SDL_CreateGPUShader expects.
 struct ShaderBlob {
   std::span<const std::uint8_t> code;

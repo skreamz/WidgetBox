@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include <SDL3/SDL_gpu.h>
 
@@ -79,6 +80,9 @@ private:
   std::map<TextureId, Texture> textures_;
   std::map<TextureId, SDL_GPUTexture*> externals_;  // host textures, sampled as RGBA8, never released
   UploadQueue uploads_;
+  // One plan per render pass of record(), reused frame to frame so planning does not allocate
+  // once the vectors have grown. Inner vectors move with their buffers when this one grows.
+  std::vector<std::vector<PlannedDraw>> plans_;
   Buffer vertices_, indices_;
   SDL_GPUTransferBuffer* transfer_ = nullptr;
   std::uint32_t transferCapacity_ = 0;

@@ -2,60 +2,31 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <optional>
 #include <span>
 #include <vector>
 
 #include <SDL3/SDL_gpu.h>
 
 #include "widgetbox/backend.hpp"
-#include "widgetbox/draw.hpp"
-#include "widgetbox/geometry.hpp"
+#include "widgetbox/detail/render_plan.hpp"
 
-// GPU-free translation of a DrawList into batches, and the staged texture upload queue. The SDL_GPU
-// renderer consumes both; nothing here touches SDL_GPU objects.
+// The staged texture upload queue and the SDL_GPU target-format query. The draw planner itself is
+// shared with the other renderers (widgetbox/detail/render_plan.hpp); nothing here touches
+// SDL_GPU objects.
 namespace wb::sdl3::detail {
 
-struct Scissor {
-  int x, y, w, h;
-};
-
-// Rounds the clip outward to whole pixels, then clamps to the target. nullopt when the result is
-// empty or any input is NaN.
-std::optional<Scissor> scissorFor(Rect clipPx, int targetW, int targetH);
-
-// Matches `flags.x` in shaders/ui.frag.
-enum class FragMode : std::int32_t { Solid = 0, TextureRGBA = 1, TextureCoverage = 2, Sdf = 3, Shadow = 4 };
-
-// Matches the std140 FragmentUniforms block in shaders/ui.frag.
-struct FragmentUniforms {
-  float shadowRect[4];  // x0, y0, x1, y1 in px
-  float params[4];      // x: corner radius, y: sigma
-  std::int32_t mode, outputLinear, pad0, pad1;
-};
-static_assert(sizeof(FragmentUniforms) == 48);
-
-struct PlannedDraw {
-  TextureId texture;
-  Scissor scissor;
-  std::uint32_t indexOffset, indexCount;
-  FragmentUniforms uniforms;
-};
-
-// The built-in 1x1 white texture the renderer registers under this id.
-inline constexpr TextureId kWhiteTexture{1};
-
-// One PlannedDraw per drawable command, in order. Empty, clipped-away and out-of-range commands
-// are skipped, as are Textured and SdfText commands whose texture is Invalid or unknown (formatOf
-// returns nullopt). Only an explicit kWhiteTexture id draws the white texture.
-std::vector<PlannedDraw> planDraws(const DrawList&, int targetW, int targetH, bool outputLinear,
-                                   const std::function<std::optional<PixelFormat>(TextureId)>& formatOf);
+// The shared planner (widgetbox/detail/render_plan.hpp), under the names this renderer uses.
+using wb::detail::FragmentUniforms;
+using wb::detail::FragMode;
+using wb::detail::kWhiteTexture;
+using wb::detail::OutputMode;
+using wb::detail::PlannedDraw;
+using wb::detail::planDraws;
+using wb::detail::premultiplyRgba8;
+using wb::detail::Scissor;
+using wb::detail::scissorFor;
 
 bool isSrgbFormat(SDL_GPUTextureFormat);
-
-// Straight to premultiplied alpha in place: c = (c * a + 127) / 255.
-void premultiplyRgba8(std::span<std::byte> rgba);
 
 struct PendingUpload {
   TextureId id;
