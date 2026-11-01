@@ -23,8 +23,8 @@
 #           with a pixel probe, HOME (the swapchain and the surface go) and resume (a new surface,
 #           no texture created again, the probe), rotation (a swapchain recreation, then 60
 #           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
-#           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail"
-#           or "WB_VK error" fails the run at once.
+#           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
+#           "WB_VK error" or "WB_VK validation" fails the run at once.
 #
 # The system Back (the second Back in smoke mode, which the app does not handle; the only one in
 # vulkan mode) either finishes the activity
@@ -321,7 +321,7 @@ fi
 # --- vulkan ----------------------------------------------------------------------------------------
 if [[ $MODE == vulkan ]]; then
     # The marker texts are those of tests/mobile/vulkan_smoke_app.cpp.
-    VK_FAIL='WB_VK (unavailable|probe=fail|error)'
+    VK_FAIL='WB_VK (unavailable|probe=fail|error|validation)'
 
     # vk_wait <regex> <n> <seconds>: waits until the log holds at least n matching lines; a
     # failure line from the app ends the run at once.

@@ -32,6 +32,7 @@ struct StringMaker<Status> {
             case Status::Skipped: return "Skipped";
             case Status::OutOfDate: return "OutOfDate";
             case Status::DeviceLost: return "DeviceLost";
+            case Status::SurfaceLost: return "SurfaceLost";
             case Status::Failed: return "Failed";
         }
         return "?";

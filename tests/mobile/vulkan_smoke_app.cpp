@@ -25,8 +25,8 @@
 // setPaused(false), ctx.resume(). Textures survive: the foreground marker reports how many
 // texture images the renderer created since the background (textures-created). SDL does not
 // hold Android's surfaceDestroyed callback until this thread has seen the pause, so the last
-// present before it may fail on the destroyed surface: that one failure is logged
-// ("present-failed-before-pause") and accepted only when the next event pump delivers the pause.
+// present before it may return SurfaceLost: logged ("present=surface-lost") and accepted, as the
+// Presenter documents; every Failed is still an error.
 //
 // Rotation is a resize. Every swapchain recreation other than the one setSurface makes logs
 // "swapchain-recreated"; 60 presented frames after the first recreation of a quiet period the
@@ -42,7 +42,7 @@
 // Flags: --wb-vk-selftest drives the whole sequence itself (the desktop ctest under
 // SDL_VIDEODRIVER=offscreen): after the first frame it pushes the background and foreground events
 // (SDL runs the watch inside SDL_PushEvent) and then swaps the window's width and height, and it
-// quits with 0 once every marker was logged (1 if that takes more than 1200 frames).
+// quits with 0 once every marker was logged (1 if that takes more than 1200 loop iterations).
 // --wb-vk-exit-after=<n> quits after n presented frames. On Android, Back is passed to the system
 // (SDL_SendAndroidBackButton).
 #include <array>
@@ -84,7 +84,7 @@ using Status = wb::vulkan::Presenter::Status;
 constexpr VkFormat kProbeFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr int kProbeEvery = 30;
 constexpr int kSteadyFrames = 60;
-constexpr std::uint64_t kSelftestFrameLimit = 1200;
+constexpr std::uint64_t kSelftestIterationLimit = 1200;
 
 // "unavailable": the environment has no usable Vulkan (exit 77), as opposed to a failure (1).
 struct Unavailable : std::runtime_error {
@@ -445,7 +445,6 @@ private:
     std::uint64_t presented_ = 0;
     bool loggedFirstFrame_ = false;
     bool background_ = false;
-    std::uint64_t backgrounds_ = 0;  // enterBackground calls
     bool awaitForeground_ = false;
     std::uint64_t imagesAtBackground_ = 0;
     // Swapchain recreations: the count last seen, and the open steady window.
@@ -455,6 +454,7 @@ private:
     std::uint64_t steadyFrames_ = 0;
     // --wb-vk-selftest progress.
     int selftestStage_ = 0;
+    std::uint64_t iterations_ = 0;  // frame() calls
     bool sawForeground_ = false, sawSteady_ = false;
 };
 
@@ -490,7 +490,6 @@ void SmokeApp::onLifecycle(Uint32 type) {
 void SmokeApp::enterBackground() {
     if (background_) return;
     background_ = true;
-    ++backgrounds_;
     awaitForeground_ = false;
     imagesAtBackground_ = renderer_->stats().imagesCreated;
     presenter_->setPaused(true);
@@ -548,19 +547,16 @@ void SmokeApp::afterPresent(Status status, Frame& f) {
         case Status::Skipped:
         case Status::OutOfDate: break;
         case Status::DeviceLost: throw std::runtime_error("Presenter::present: device lost");
-        case Status::Failed:
+        case Status::SurfaceLost:
             // Android destroys the surface in SDL's surfaceDestroyed callback (Java thread) right
-            // after queueing the pause, which this thread sees only at its next event pump; a
-            // present in between fails on the dead surface. Forgiven only when the pump then
-            // delivers the pause (the watch has run enterBackground); any other failure is one.
-            // The pump blocks while the app is paused, so it may return after the resume too.
-            const std::uint64_t before = backgrounds_;
-            SDL_PumpEvents();
-            if (backgrounds_ > before) {
-                WB_VK_LOG("present-failed-before-pause (the surface went before the pause event)");
-                return;
-            }
-            throw std::runtime_error("Presenter::present failed (" + describe(f) + ")");
+            // after queueing the pause, which this thread sees only at its next event pump: a
+            // present in between reports the surface lost. The Presenter then skips until
+            // setSurface, which only the foreground handler calls, so without the pause that
+            // follows no further marker would appear.
+            if (background_) throw std::runtime_error("Presenter::present: surface lost in the background");
+            WB_VK_LOG("present=surface-lost (before the pause)");
+            return;
+        case Status::Failed: throw std::runtime_error("Presenter::present failed (" + describe(f) + ")");
     }
 
     // Recreations (rotation, resize, out of date), counted before this frame's steady check.
@@ -676,7 +672,7 @@ void SmokeApp::frame() {
 
     if (flags_.selftest) {
         selftestStep();
-        if (presented_ > kSelftestFrameLimit) {
+        if (++iterations_ > kSelftestIterationLimit) {
             fail("selftest: the sequence did not finish");
             running_ = false;
         }
@@ -783,6 +779,16 @@ int SmokeApp::run() {
 }
 
 }  // namespace
+
+#if defined(__GNUC__)
+// LeakSanitizer builds: third-party leaks the app cannot fix (as tests/vulkan/gpu/vk_main.cpp).
+// libdbus keeps allocations made during SDL video init, and Vulkan driver threads allocate
+// per-thread state under pthread_once in modules that are unloaded (so nameless) before
+// LeakSanitizer runs. WidgetBox never calls pthread_once.
+extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
+    return "leak:libdbus-1.so\nleak:pthread_once\n";
+}
+#endif
 
 int main(int argc, char* argv[]) {
     int code = 1;

@@ -47,7 +47,7 @@ struct Presenter::Impl {
     TargetId target{};
     VkRenderPass renderPass = VK_NULL_HANDLE;
   };
-  enum class Refresh : std::uint8_t { Ready, ZeroExtent, Failed, DeviceLost };
+  enum class Refresh : std::uint8_t { Ready, ZeroExtent, Failed, DeviceLost, SurfaceLost };
 
   Impl(Renderer& r, detail::RendererState& s) : renderer(r), rs(s), ifn(s.ifn) {}
   Impl(const Impl&) = delete;
@@ -102,6 +102,8 @@ struct Presenter::Impl {
   std::uint32_t injectedSuboptimal = 0;
   std::uint32_t injectedPresentOutOfDate = 0;  // PresenterAccess
   std::uint32_t injectedSubmitFailures = 0;    // PresenterAccess
+  std::uint32_t injectedAcquireSurfaceLost = 0;  // PresenterAccess
+  std::uint32_t injectedPresentSurfaceLost = 0;  // PresenterAccess
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;  // PresenterAccess
   Stats stats{};
 
@@ -118,6 +120,9 @@ struct Presenter::Impl {
   void dropSwapchain();
   // Reports loss: present returns DeviceLost from now on, and the renderer is lost.
   Status deviceLost();
+  // VK_ERROR_SURFACE_LOST_KHR: as surfaceLost() (the swapchain goes, the surface is forgotten, so
+  // present skips until setSurface); returns SurfaceLost.
+  Status surfaceGone();
   // Waits for the queue (and so for every frame and present that used the swapchain's objects).
   void idle();
   void destroySwapchainObjects();
@@ -190,6 +195,12 @@ void Presenter::Impl::dropSwapchain() {
   swapchain = VK_NULL_HANDLE;
   current = nullptr;
   outOfDate = true;
+}
+
+Presenter::Status Presenter::Impl::surfaceGone() {
+  dropSwapchain();
+  info.surface = VK_NULL_HANDLE;
+  return Status::SurfaceLost;
 }
 
 Presenter::Status Presenter::Impl::deviceLost() {
@@ -352,6 +363,7 @@ Presenter::Impl::Refresh Presenter::Impl::refresh(std::string& error) {
   VkSurfaceCapabilitiesKHR caps{};
   const VkResult r = ifn.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, info.surface, &caps);
   if (r == VK_ERROR_DEVICE_LOST) return Refresh::DeviceLost;
+  if (r == VK_ERROR_SURFACE_LOST_KHR) return Refresh::SurfaceLost;
   if (r != VK_SUCCESS) {
     error = "wb::vulkan: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed (VkResult " + std::to_string(r) + ")";
     return Refresh::Failed;
@@ -418,6 +430,7 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(const VkSurfaceCapabil
   swapchain = VK_NULL_HANDLE;
   current = nullptr;
   if (r == VK_ERROR_DEVICE_LOST) return Refresh::DeviceLost;
+  if (r == VK_ERROR_SURFACE_LOST_KHR) return Refresh::SurfaceLost;
   if (r != VK_SUCCESS) {
     error = "wb::vulkan: vkCreateSwapchainKHR failed (VkResult " + std::to_string(r) + ")";
     return Refresh::Failed;
@@ -585,6 +598,7 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
     case Refresh::ZeroExtent: return Status::Skipped;
     case Refresh::Failed: return Status::Failed;
     case Refresh::DeviceLost: return deviceLost();
+    case Refresh::SurfaceLost: return surfaceGone();
   }
   if (!swapchain || !current) return Status::Skipped;
 
@@ -611,16 +625,24 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
   std::uint32_t image = 0;
   VkResult acquired = VK_ERROR_OUT_OF_DATE_KHR;
   if (injectedOutOfDate > 0) --injectedOutOfDate;
-  else acquired = dfn.vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
+  else if (injectedAcquireSurfaceLost > 0) {
+    --injectedAcquireSurfaceLost;
+    acquired = VK_ERROR_SURFACE_LOST_KHR;
+  } else acquired = dfn.vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
   if (acquired == VK_ERROR_DEVICE_LOST) return deviceLost();
   if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
-    // The texture work prepare recorded is submitted anyway: the renderer counts it as applied.
+    // The texture work prepare recorded is submitted anyway: the renderer counts it as applied
+    // (or, when the submit fails, applies it again with a later frame).
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) outOfDate = true;  // even if the submit fails
     const Status bare = submitBare(slot, slotIndex);
+    if (bare == Status::DeviceLost) return bare;
+    // The surface went away (Android destroys it before the app sees the pause).
+    if (acquired == VK_ERROR_SURFACE_LOST_KHR) return surfaceGone();
     if (bare != Status::OutOfDate) return bare;
     if (acquired != VK_ERROR_OUT_OF_DATE_KHR) return Status::Failed;
     switch (refresh(error)) {
       case Refresh::DeviceLost: return deviceLost();
+      case Refresh::SurfaceLost: return surfaceGone();
       default: return Status::OutOfDate;  // a failed or zero-extent recreation retries next frame
     }
   }
@@ -686,11 +708,15 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
   if (presented == VK_SUCCESS && injectedPresentOutOfDate > 0) {
     --injectedPresentOutOfDate;
     presented = VK_ERROR_OUT_OF_DATE_KHR;
+  } else if (presented == VK_SUCCESS && injectedPresentSurfaceLost > 0) {
+    --injectedPresentSurfaceLost;
+    presented = VK_ERROR_SURFACE_LOST_KHR;
   } else if (presented == VK_SUCCESS && injectedSuboptimal > 0) {
     --injectedSuboptimal;
     presented = VK_SUBOPTIMAL_KHR;
   }
   if (presented == VK_ERROR_DEVICE_LOST) return deviceLost();
+  if (presented == VK_ERROR_SURFACE_LOST_KHR) return surfaceGone();  // the frame's work was submitted
   if (presented == VK_ERROR_OUT_OF_DATE_KHR) {
     outOfDate = true;  // recreated before the next frame
     return Status::OutOfDate;
@@ -757,6 +783,7 @@ std::unique_ptr<Presenter> Presenter::create(Device& device, Renderer& renderer,
     case Impl::Refresh::ZeroExtent: break;
     case Impl::Refresh::Failed: return fail(why);
     case Impl::Refresh::DeviceLost: return fail("wb::vulkan: the device was lost creating the swapchain");
+    case Impl::Refresh::SurfaceLost: return fail("wb::vulkan: the surface was lost creating the swapchain");
   }
   return std::unique_ptr<Presenter>(new Presenter(std::move(impl)));
 }
@@ -803,6 +830,7 @@ bool Presenter::setSurface(VkSurfaceKHR surface) {
     case Impl::Refresh::ZeroExtent: return true;
     case Impl::Refresh::Failed: return false;
     case Impl::Refresh::DeviceLost: p.deviceLost(); return false;
+    case Impl::Refresh::SurfaceLost: p.surfaceGone(); return false;
   }
   return false;
 }
@@ -847,6 +875,9 @@ bool Presenter::recreate(Device& device, Renderer& renderer) {
       case Impl::Refresh::ZeroExtent: break;
       case Impl::Refresh::Failed:
       case Impl::Refresh::DeviceLost: ok = false; break;
+      case Impl::Refresh::SurfaceLost:
+        p.surfaceGone();  // the device is fine: present skips until setSurface
+        break;
     }
   }
   if (!ok) {
@@ -875,6 +906,14 @@ void PresenterAccess::injectPresentOutOfDate(Presenter& presenter, std::uint32_t
 
 void PresenterAccess::injectSubmitFailure(Presenter& presenter, std::uint32_t n) {
   presenter.impl_->injectedSubmitFailures += n;
+}
+
+void PresenterAccess::injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n) {
+  presenter.impl_->injectedAcquireSurfaceLost += n;
+}
+
+void PresenterAccess::injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n) {
+  presenter.impl_->injectedPresentSurfaceLost += n;
 }
 
 void PresenterAccess::setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep) {

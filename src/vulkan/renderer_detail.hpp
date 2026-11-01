@@ -315,6 +315,10 @@ struct PresenterAccess {
   static void injectPresentOutOfDate(Presenter& presenter, std::uint32_t n);
   // The next n frame submits fail with VK_ERROR_OUT_OF_HOST_MEMORY without reaching the queue.
   static void injectSubmitFailure(Presenter& presenter, std::uint32_t n);
+  // The next n acquires report VK_ERROR_SURFACE_LOST_KHR (instead of acquiring).
+  static void injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n);
+  // The next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
+  static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n);
   // Later format choices see only the surface formats `keep` accepts (all when empty).
   static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep);
 };

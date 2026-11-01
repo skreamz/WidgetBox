@@ -29,6 +29,7 @@ using wb::vulkan::Renderer;
 using wb::vulkan::RendererCreateInfo;
 using wb::vulkan::TargetDesc;
 using wb::vulkan::TargetId;
+using wb::vulkan::detail::PresenterAccess;
 using wb::vulkan::detail::RendererAccess;
 using Status = wb::vulkan::Presenter::Status;
 
@@ -41,6 +42,7 @@ struct StringMaker<Status> {
             case Status::Skipped: return "Skipped";
             case Status::OutOfDate: return "OutOfDate";
             case Status::DeviceLost: return "DeviceLost";
+            case Status::SurfaceLost: return "SurfaceLost";
             case Status::Failed: return "Failed";
         }
         return "?";
@@ -780,6 +782,59 @@ TEST_CASE("present after surfaceLost skips") {
     CHECK(lf.presenter->setSurface(lf.surface.surface));
     CHECK(lf.frame() == Status::Presented);
     lf.presenter->waitIdle();
+}
+
+TEST_CASE("a lost surface returns SurfaceLost, skips until setSurface and recovers without re-creating a texture") {
+    bool atAcquire = true;
+    SUBCASE("at acquire") { atAcquire = true; }
+    SUBCASE("at present") { atAcquire = false; }
+    LifecycleFixture lf;
+    if (!lf.run()) return;
+    lf.window = buildScene(lf.ctx, lf.image, wb::TextureId::Invalid).id();
+    lf.present(lf.surface.surface);
+    CHECK(lf.frame() == Status::Presented);
+    CHECK(lf.frame() == Status::Presented);
+    const std::uint64_t images = lf.renderer->stats().imagesCreated;
+    const std::uint64_t pipelines = lf.renderer->stats().pipelinesCreated;
+    const std::uint64_t swapchains = lf.presenter->stats().swapchainsCreated;
+    const std::uint64_t presented = lf.presenter->stats().framesPresented;
+
+    // Android under SDL3: the surface goes before the app has seen the pause.
+    if (atAcquire) PresenterAccess::injectAcquireSurfaceLost(*lf.presenter, 1);
+    else PresenterAccess::injectPresentSurfaceLost(*lf.presenter, 1);
+    CHECK(lf.frame() == Status::SurfaceLost);
+    CHECK_FALSE(lf.renderer->deviceLost());
+    CHECK_FALSE(lf.dev.lost());
+    // Then, until setSurface, nothing touches the old surface: no fence wait, no present.
+    const std::uint64_t waits = lf.presenter->stats().fenceWaits;
+    for (int i = 0; i < 3; ++i) CHECK(lf.frame() == Status::Skipped);
+    lf.presenter->resize(kSceneExtent);
+    CHECK(lf.frame() == Status::Skipped);
+    CHECK(lf.presenter->stats().fenceWaits == waits);
+    CHECK(lf.presenter->stats().swapchainsCreated == swapchains);
+    CHECK(lf.presenter->stats().framesPresented == presented);  // a lost present is not counted
+
+    // The pause arrives: the host's steps as usual (surfaceLost again is harmless) ...
+    lf.presenter->setPaused(true);
+    lf.ctx.suspend();
+    lf.presenter->surfaceLost();
+    lf.dev.destroySurface(lf.surface.release());
+    CHECK(lf.frame() == Status::Skipped);
+    // ... and returning.
+    vt::HeadlessSurface next(lf.dev);
+    REQUIRE(next.surface != VK_NULL_HANDLE);
+    CHECK(lf.presenter->setSurface(next.surface));
+    lf.presenter->setPaused(false);
+    lf.ctx.resume();
+    CHECK(lf.frame() == Status::Presented);
+    CHECK(lf.frame() == Status::Presented);
+    CHECK(lf.renderer->stats().imagesCreated == images);  // textures-created 0
+    CHECK(lf.renderer->stats().pipelinesCreated == pipelines);
+    CHECK(lf.presenter->stats().swapchainsCreated == swapchains + 1);
+    lf.presenter->waitIdle();
+    vt::VkFixture f(lf.dev);
+    CHECK(countNear(renderWindow(*lf.renderer, f, lf.ctx, lf.window, lf.target), kRedPx) >= 32 * 32);
+    lf.presenter.reset();  // before `next` destroys its surface
 }
 
 TEST_CASE("setSurface twice replaces the swapchain") {

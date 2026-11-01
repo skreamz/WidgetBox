@@ -424,9 +424,13 @@ struct PresenterCreateInfo {
 // Android lifecycle (decisions "Android lifecycle"): entering the background,
 // presenter.setPaused(true), ctx.suspend(), presenter.surfaceLost(), device.destroySurface(old);
 // returning, presenter.setSurface(device.createSurface()), setPaused(false), ctx.resume().
-// Textures, pipelines and the device survive; only the swapchain is rebuilt. Android needs the
-// swapchain gone before the surface-destroyed callback returns: with a separate render thread,
-// the event watch blocks until the render thread has run surfaceLost.
+// Textures, pipelines and the device survive; only the swapchain is rebuilt. Android destroys the
+// surface in its surface-destroyed callback, and under SDL3 that callback does not wait for the
+// app: SDL queues the pause and the app's event watch runs later, from the app's own event pump.
+// So a present that races the callback may return SurfaceLost. That is expected: the Presenter
+// has then already let go of the swapchain and the surface (as after surfaceLost()) and skips
+// until setSurface; the host keeps following the steps above on the background event
+// (surfaceLost() again is harmless) and calls setSurface on returning.
 //
 // Threads: present, waitIdle, surfaceLost, setSurface, releaseDevice, recreate, stats and the
 // inject hooks on the render thread (the one that prepares and draws the renderer's frames);
@@ -438,6 +442,11 @@ class Presenter {
         Skipped,    // paused, no surface or swapchain, a zero extent or an empty frame: nothing recorded
         OutOfDate,  // the swapchain was out of date and has been recreated; present the next frame
         DeviceLost,  // the device is lost (the renderer is set lost too): recover as Device::recreateDevice says
+        // The surface reported VK_ERROR_SURFACE_LOST_KHR (acquire, present or swapchain creation):
+        // the swapchain is gone and the surface forgotten, as after surfaceLost(); present skips
+        // until setSurface. Nothing else is lost (textures, pipelines, the device). On Android this
+        // is the expected result of a present racing the surface's destruction (see above).
+        SurfaceLost,
         Failed,  // a frame from another renderer, a window not in the frame, or a Vulkan failure
     };
 
