@@ -78,7 +78,7 @@ vkCmdEndRenderPass(cmd);
 ```
 
 - **`prepare`** runs outside any render pass. In order, it records every texture operation the frame includes that is not applied yet: image creation, uploads through the slot's staging ring, and destruction. Calling it again for a frame it already prepared records nothing and returns true. A frame older than the last prepared one returns false.
-- **`draw`** runs inside your pass. It writes the window's vertices, indices and uniforms into the slot's mapped rings, which is a CPU copy and legal inside a pass, then binds and draws. It returns false and records nothing in these cases: the renderer is lost; the frame is empty, foreign or from before a `recreate`; the window is not in the frame; the target is unknown or retired; the extent is zero; the slot is out of range; or nothing was ever prepared.
+- **`draw`** runs inside your pass. It writes the window's vertices, indices and uniforms into the slot's mapped rings, which is a CPU copy and legal inside a pass, then binds and draws. It returns false and records nothing in these cases: the renderer is lost; the frame is empty, foreign or from before a `recreate`; the window is not in the frame; the target is unknown or retired; the extent is zero; the slot is out of range; the target has a null `renderPass` and the device has no dynamic rendering (such a target is for `renderToImage`); nothing was ever prepared; the draw list's indices reach past its vertices; or buffer memory runs out. The header's comment on `draw` is the reference list.
 - **Skipping `prepare` on a frame is supported.** `draw` still draws the frame's geometry, with the textures as of the last `prepare`. The texture operations wait for the next `prepare`, so a new glyph shows one prepared frame later. **Never calling `prepare` is not supported:** nothing can be uploaded inside your render pass.
 - **The operation queue is bounded.** A full update of a texture supersedes the earlier pending updates of that texture, as the SDL3 renderer's upload queue does. So skipping `prepare` for many frames does not grow memory without bound. `Stats::queuedOpBytes` reports the pixel bytes waiting.
 - **Redrawing the last frame is the idle path.** An engine that redraws its scene every frame but calls `ctx.render()` only when `ctx.needsRedraw()` is true keeps the last `Frame` and draws it again: `prepare` (which records nothing for a frame it already prepared), then `draw`, exactly as for a new frame. Memory stays flat however often a frame is redrawn. With `framesInFlight = 1`, do not skip `prepare` on a redraw: it is what starts the slot's next use.
@@ -93,7 +93,7 @@ vkCmdEndRenderPass(cmd);
 
 Each of those events begins a new use of the slot, which rewinds its rings. So a `prepare` and the `draw` and `renderToImage` calls after it with one slot belong to one frame's command buffers: do not call `prepare` again with that slot until they have completed. Drawing the same frame (or an older one) again with the slot you just used continues the same use.
 
-Releases are deferred on the same terms. A destroyed texture, a replaced external binding and a forgotten framebuffer are freed when the slot whose `prepare` applied them is next reset. A ring that runs out is replaced by one twice the size at the slot's next use. The call that overflowed uses a one-off buffer, released with the slot. Both count in `Stats::buffersGrown`.
+Releases are deferred on the same terms. A destroyed texture, a replaced external binding and a forgotten framebuffer are freed when the slot whose `prepare` applied them is next reset. A ring that runs out is replaced at the slot's next use by one of the next power of two that fits what the slot asked of it. The call that overflowed uses a one-off buffer, released with the slot. Both count in `Stats::buffersGrown`.
 
 ## 5. Render-thread hosts
 
@@ -164,7 +164,7 @@ For apps without an engine, `Presenter::create(device, renderer, info)` presents
 | `OutOfDate` | The swapchain was out of date and has been recreated (the frame's texture work was still submitted). Present the next frame. |
 | `DeviceLost` | Recover as in section 10. |
 | `SurfaceLost` | The surface reported `VK_ERROR_SURFACE_LOST_KHR` (acquire, present or swapchain creation, the surface-format query included). The swapchain is gone and the surface forgotten, as after `surfaceLost()`, and `present` skips until `setSurface`. Nothing else is lost. |
-| `Failed` | A frame from another renderer, a window not in the frame, or a Vulkan failure. A failed submit hands the slot's texture work back to the renderer, which records it again with a later frame. |
+| `Failed` | A frame from another renderer, a window not in the frame, or a Vulkan failure. A failed submit hands the slot's texture work back to the renderer, which records it again with a later frame: present the next frame as usual. |
 
 - **Formats.** SDR picks `B8G8R8A8_UNORM` or `R8G8B8A8_UNORM` in `SRGB_NONLINEAR`. With `hdr`, it picks `R16G16B16A16_SFLOAT` in `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT` when the surface offers it (`hdrActive()`), and SDR otherwise.
 - **Present modes.** `vsync` uses FIFO. Without it, the Presenter takes MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
@@ -206,7 +206,7 @@ ctx.resume();
 
 ## 11. The Android lifecycle
 
-Android destroys the window's surface when the app goes to the background. With a `Presenter`, follow the SDL3 rule: an event watch (`SDL_AddEventWatch`), with the lifecycle applied on the thread that owns the Context and the device.
+Android destroys the window's surface when the app goes to the background. With a `Presenter`, follow the SDL3 rule: an event watch (`SDL_AddEventWatch`), with the lifecycle applied from your own loop. The Context calls (`suspend`, `resume`) belong to the UI thread. The Presenter calls (`surfaceLost`, `setSurface`), and `destroySurface` and `createSurface` around them, belong to the render thread, the one that calls `present`. Where those are one thread (as in the smoke app), that is simply your loop. A host with a separate render thread hands these calls to it, or stops it first: `setPaused(true)` does not wait for a `present` that has already started.
 
 - **Entering the background** (`SDL_EVENT_DID_ENTER_BACKGROUND`):
   1. `presenter.setPaused(true)`.
@@ -218,7 +218,7 @@ Android destroys the window's surface when the app goes to the background. With 
   2. `presenter.setPaused(false)`.
   3. `ctx.resume()`.
 
-Textures, pipelines and the device survive; only the swapchain is rebuilt. Rotation is a resize: call `presenter.resize(newPixelSize)` when the window's pixel size changes. A watch that fires on another thread may call `setPaused(true)` there, which is safe from any thread. It must leave everything else to the owner thread's loop.
+Textures, pipelines and the device survive; only the swapchain is rebuilt. Rotation is a resize: call `presenter.resize(newPixelSize)` when the window's pixel size changes. A watch that fires on another thread may call `setPaused(true)` there, which is safe from any thread. It must leave everything else to your loop, and the Presenter calls to the render thread.
 
 **`SurfaceLost` is expected on Android.** Android destroys the surface in its `surfaceDestroyed` callback, and under SDL3 that callback does not wait for the app. SDL queues the pause, and your watch runs later, from your own event pump. So a present that races the callback may return `SurfaceLost`. The Presenter has then already let go of the swapchain and the surface, and it skips until `setSurface`. Keep following the steps above when the background event arrives (calling `surfaceLost()` again is harmless), and call `setSurface` when you return. Treat `SurfaceLost` in the foreground, with no pause following, as an error of your own loop.
 
@@ -241,4 +241,4 @@ The GPU tests (`vkgpu:` in ctest, label `gpu`) run on the installed drivers with
 
 The harness keeps **one wb::vulkan `Device` alive at a time**. The NVIDIA proprietary driver 615.78.08 corrupts rendered images when two `VkDevice`s are alive in one process, and the same row-block corruption has been seen with one device in the process. The parity cases, which need SDL's device beside WidgetBox's, prefer a device that is not on the NVIDIA proprietary driver, and skip with a message where only that driver exists. The evidence and a draft bug report are in the [follow-up notes](../superpowers/notes/2026-10-21-layer1a-followups.md) ("NVIDIA multi-device image corruption"). Your own tests on that driver should expect it too.
 
-`widgetbox_vulkan_embedded` has a smoke test (`example_vulkan_embedded_smoke`, label `gpu`). It runs 60 frames into offscreen images with validation, presses a button, and fails on any validation message, on a refused call, or on a pipeline created inside a frame. It exits with 77 (skipped) without a Vulkan loader or device.
+`widgetbox_vulkan_embedded` has a smoke test (`example_vulkan_embedded_smoke`, label `gpu`). It runs 60 frames into offscreen images, with validation where the layer is installed, presses a button, and fails on any validation message, on a refused call, or on a pipeline created inside a frame. It exits with 77 (skipped) without a Vulkan loader or device.

@@ -441,7 +441,9 @@ struct PresenterCreateInfo {
 //
 // Threads: present, waitIdle, surfaceLost, setSurface, releaseDevice, recreate, stats and the
 // inject hooks on the render thread (the one that prepares and draws the renderer's frames);
-// resize, setPaused and paused from any thread.
+// resize, setPaused and paused from any thread. A host with a separate render thread hands
+// surfaceLost and setSurface to it, or stops it first: setPaused(true) does not wait for a present
+// that has already started.
 class Presenter {
    public:
     enum class Status : std::uint8_t {
@@ -454,7 +456,10 @@ class Presenter {
         // until setSurface. Nothing else is lost (textures, pipelines, the device). On Android this
         // is the expected result of a present racing the surface's destruction (see above).
         SurfaceLost,
-        Failed,  // a frame from another renderer, a window not in the frame, or a Vulkan failure
+        // A frame from another renderer, a window not in the frame, or a Vulkan failure. When the
+        // submit failed, the frame's texture work went back to the renderer, which records it
+        // again with the next prepare: present the next frame (or this one again) as usual.
+        Failed,
     };
 
     // Null on failure, with the reason in *error when given: a renderer on another VkDevice or

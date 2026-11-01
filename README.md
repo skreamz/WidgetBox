@@ -585,7 +585,7 @@ See [WidgetBox on phones](docs/guides/mobile.md) for the Gradle and Xcode projec
 - **Device loss:** `setDeviceLost`, then `recreate` on a new device, with every texture re-created by `ctx.resume()`.
 - Targets in UNORM, sRGB and float formats (scRGB HDR with a paper-white scale). Pipelines are built only when a target is declared, never mid-frame, and a steady-state frame allocates nothing.
 
-The `widgetbox_vulkan_embedded` example is a host with its own SDL window, swapchain, `VkRenderPass` (the Vulkan 1.1 path) and command buffers. It shows a host-rendered scene image and a render-to-image "terminal" window in its UI. Its smoke test (`example_vulkan_embedded_smoke`, label `gpu`) draws 60 validated frames offscreen, and is skipped without a Vulkan device. Desktop only. The SDL3 renderer stays the default for `wb::App` and the tested iOS path; `widgetbox::vulkan` compiles for iOS, for hosts that pick MoltenVK. See [The Vulkan renderer](docs/guides/vulkan.md).
+The `widgetbox_vulkan_embedded` example is a host with its own SDL window, swapchain, `VkRenderPass` (the Vulkan 1.1 path) and command buffers. It shows a host-rendered scene image and a render-to-image "terminal" window in its UI. Its smoke test (`example_vulkan_embedded_smoke`, label `gpu`) draws 60 frames offscreen, with validation where the layer is installed, and is skipped without a Vulkan device. Desktop only. The SDL3 renderer stays the default for `wb::App` and the tested iOS path; `widgetbox::vulkan` compiles for iOS, for hosts that pick MoltenVK. See [The Vulkan renderer](docs/guides/vulkan.md).
 
 ## Text
 

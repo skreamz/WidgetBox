@@ -2,7 +2,7 @@
 
 This guide is for a host that already owns its SDL window, its `SDL_GPUDevice` and its main loop (a game, an editor, a tool) and wants WidgetBox to draw its UI into the host's frames. The working example is `examples/embedded/main.cpp`, built as `widgetbox_embedded`. The headers are the reference: `widgetbox/sdl3.hpp` (Renderer, Platform) and `widgetbox/context.hpp` (Context).
 
-If you do not need to own the loop, use `wb::App` instead (see the last section). If your engine renders with Vulkan itself, with its own `VkDevice`, render passes and command buffers, embed `wb::vulkan` instead: see [The Vulkan renderer](vulkan.md) and the `widgetbox_vulkan_embedded` example. The `wb::sdl3::Platform` parts of this guide (sections 1, 4, 5, 6 and 8) apply there too.
+If you do not need to own the loop, use `wb::App` instead (see the last section). If your engine renders with Vulkan itself, with its own `VkDevice`, render passes and command buffers, embed `wb::vulkan` instead: see [The Vulkan renderer](vulkan.md) and the `widgetbox_vulkan_embedded` example. The `wb::sdl3::Platform` parts of this guide apply there too: sections 4, 6 and 8, and section 5's window callbacks, with your own swapchain in place of the window claim.
 
 ## 1. Objects and ownership
 
