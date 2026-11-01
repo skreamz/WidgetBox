@@ -72,12 +72,28 @@ detail::WidgetVisual& Widget::visual() {
     return *visual_;
 }
 
+bool Widget::drawn() const {
+    if (!window_) return false;
+    for (const Widget* w = this; w; w = w->parent_) {
+        if (w->dying_) return false;
+        const detail::WidgetVisual* v = w->visual_.get();
+        if (!w->visible_ && !(v && v->exiting)) return false;
+        if (auto own = ownMatrix(v, w->bounds_); own && !own->inverted()) return false;
+    }
+    return true;
+}
+
+bool Widget::layoutAwaited() const { return window_ && window_->layoutDirty_; }
+
 void Widget::setRenderTransform(const RenderTransform& t) {
     if (!finite(t.translate) || !finite(t.scale) || !std::isfinite(t.rotate) || !finite(t.origin))
         return;
     if (visual_ ? visual_->transform == t : t == RenderTransform{}) return;
+    // A redraw only when it was drawn before or is drawn now (a change that makes the chain
+    // singular still erases it).
+    const bool was = drawn();
     visual().transform = t;
-    invalidatePaint();
+    if (was || drawn()) invalidatePaint();
     if (window_) window_->hoverDirty_ = true;  // what is under a resting pointer may change
 }
 
@@ -88,7 +104,7 @@ void Widget::setOpacity(float alpha) {
     const float a = std::clamp(alpha, 0.f, 1.f);
     if (a == opacity()) return;
     visual().opacity = a;
-    invalidatePaint();  // opacity does not change hit-testing: the hover stays
+    if (drawn()) invalidatePaint();  // opacity does not change hit-testing: the hover stays
 }
 
 float Widget::opacity() const { return visual_ ? visual_->opacity : 1.f; }
@@ -285,7 +301,7 @@ void Widget::setStyleOverride(std::uint8_t field, Color c, float r) {
         cur.radius = r;
     }
     v.styleOverrides = static_cast<std::uint8_t>(v.styleOverrides | bit);
-    invalidatePaint();  // style values never relayout
+    if (drawn()) invalidatePaint();  // style values never relayout
 }
 
 void Widget::clearStyleOverride(std::uint8_t field) {
@@ -298,7 +314,7 @@ void Widget::clearStyleOverride(std::uint8_t field) {
     }
     v.styleOverrides = static_cast<std::uint8_t>(v.styleOverrides & ~(1u << field));
     if (v.styleOverrides == 0) v.styleApplied = false;
-    invalidatePaint();
+    if (drawn()) invalidatePaint();
 }
 
 void Widget::clearAnimatedStyle() {

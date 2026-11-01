@@ -98,7 +98,7 @@ ComboBox::~ComboBox() { dropList(); }
 void ComboBox::dropList() {
     if (!popup_) return;
     popupGone_.disconnect();
-    std::exchange(popup_, nullptr)->remove(RemoveMode::Immediate);
+    std::exchange(popup_, nullptr)->remove(Transition::Immediate);
 }
 
 detail::ComboList* ComboBox::list() const {

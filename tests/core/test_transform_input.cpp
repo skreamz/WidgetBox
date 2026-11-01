@@ -439,3 +439,48 @@ TEST_CASE("a hit-test inverts each visited transformed widget once") {
         else CHECK(used == 0);
     }
 }
+
+TEST_CASE("arrow and gamepad focus moves follow the drawn positions") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& row = win.root().add<wb::Row>();
+    auto& a = row.add<wb::Button>("A");
+    auto& b = row.add<wb::Button>("B");
+    auto& c = row.add<wb::Button>("C");
+    ctx.update(0);
+    // B is drawn left of A (a carousel slot moved by a transform); C is scaled to nothing.
+    b.setRenderTransform({.translate = {-(b.bounds().x - a.bounds().x) * 2, 0}});
+    c.setRenderTransform({.scale = {0, 0}});
+    ctx.update(0);
+    a.focus();
+    ctx.queueEvent(win.id(), wb::KeyEvent{.key = wb::Key::Right, .down = true});
+    ctx.update(0);
+    CHECK(win.focusedWidget() == &a);  // nothing drawn to its right can take focus
+    ctx.queueEvent(win.id(), wb::GamepadEvent{wb::GamepadButton::DPadLeft, true});
+    ctx.update(0);
+    CHECK(win.focusedWidget() == &b);
+}
+
+TEST_CASE("scrollIntoView reveals a widget where it is drawn") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& sa = canvas.add<wb::ScrollArea>();
+    place(sa, {0, 0, 200, 100});
+    auto& col = sa.add<wb::Column>();
+    std::vector<wb::Button*> buttons;
+    for (int i = 0; i < 10; ++i) {
+        buttons.push_back(&col.add<wb::Button>("b" + std::to_string(i)));
+        buttons.back()->layout().preferred.h = 40;
+    }
+    ctx.update(0);
+    // The first button is laid out in view but drawn 300 below (a slot moved by a transform).
+    buttons[0]->setRenderTransform({.translate = {0, 300}});
+    ctx.update(0);
+    buttons[0]->scrollIntoView();
+    ctx.update(0);
+    CHECK(sa.scrollOffset().y > 200);
+    const wb::Rect drawn = buttons[0]->mapRectToWindow(buttons[0]->bounds());
+    CHECK(drawn.y >= 0);
+    CHECK(drawn.y + drawn.h <= 100.5f);
+}

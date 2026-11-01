@@ -85,6 +85,10 @@ struct ThemeTokens {
 //   changes start them: not the state a widget is created in (its first resolve), not a change
 //   that comes with a re-resolve of the whole style (a theme change, hot reload or setTag in the
 //   same update), and never on a widget that is hidden (or under a hidden ancestor) or exiting.
+//   When the state that named an enter is left (the new style's enter differs), a looping one
+//   (repeat -1) that is still running stops with Revert, after the old style's leave started:
+//   a leave that animates the same properties takes them first, from where the loop was. A
+//   finite enter plays to its end.
 // The animations a trigger started restart when the widget re-resolves its style against a
 // changed theme (see Theme::setAnimation). Code-started animations are never touched.
 struct AnimationTriggers {

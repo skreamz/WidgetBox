@@ -11,6 +11,7 @@
 #include "test_support.hpp"
 #include "widgetbox/animation.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -885,4 +886,58 @@ TEST_CASE("cubic-bezier converges near a flat start") {
         CAPTURE(t);
         CHECK(e(t) == Approx(coord(0, 1, (lo + hi) / 2)).epsilon(1e-5));
     }
+}
+
+TEST_CASE("teardown, theme restarts and stopAll visit only each widget's own instances") {
+    constexpr int kN = 400;
+    auto loop = std::make_shared<wb::Animation>();
+    loop->name = "spin";
+    loop->tracks.push_back(track(AnimProperty::Rotate, 0, 360, 1));
+    loop->repeat = -1;
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->setAnimation(loop);
+    theme->rule({"Panel", "spin"}, {.onAppear = loop});
+    wb::Context ctx;
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{400, 300}});
+    std::vector<wb::Panel*> panels;
+    for (int i = 0; i < kN; ++i) {
+        auto& p = win.root().add<wb::Panel>();
+        p.setTag("spin");
+        panels.push_back(&p);
+    }
+    ctx.update(0);
+    REQUIRE(ctx.animator().running() == kN);
+
+    // A theme reload restarts each widget's trigger instance by name.
+    auto retuned = std::make_shared<wb::Animation>(*loop);
+    retuned->tracks[0].duration = 2;
+    auto next = std::make_shared<wb::Theme>(*theme);
+    next->setAnimation(retuned);
+    next->rule({"Panel", "spin"}, {.onAppear = retuned});
+    auto visits = wb::test::animatorSlotVisits();
+    ctx.setTheme(next);
+    ctx.update(0);
+    CHECK(ctx.animator().running() == kN);
+    CHECK(wb::test::animatorSlotVisits() - visits <= 4u * kN);
+
+    // stopAll on each widget.
+    visits = wb::test::animatorSlotVisits();
+    for (int i = 0; i < kN / 2; ++i) ctx.animator().stopAll(*panels[static_cast<std::size_t>(i)]);
+    CHECK(ctx.animator().running() == kN / 2);
+    CHECK(wb::test::animatorSlotVisits() - visits <= 4u * kN);
+
+    // Closing the window tears every animated widget down.
+    visits = wb::test::animatorSlotVisits();
+    ctx.destroyWindow(win);
+    ctx.update(0);
+    CHECK(ctx.animator().running() == 0);
+    CHECK(wb::test::animatorSlotVisits() - visits <= 4u * kN);
+}
+
+TEST_CASE("AnimProperty values are stable") {
+    // Theme files serialise names; these values may be stored by a timeline editor.
+    CHECK(static_cast<int>(AnimProperty::TranslateX) == 0);
+    CHECK(static_cast<int>(AnimProperty::Radius) == 11);
+    CHECK(static_cast<int>(AnimProperty::Custom) == 12);
 }

@@ -129,10 +129,12 @@ struct TooltipSpot {
     friend bool operator==(const TooltipSpot&, const TooltipSpot&) = default;
 };
 
-// How Widget::remove and Widget::setVisible(false) treat the widget's on-disappear animation
-// (Style::triggers.disappear): Animated plays it (the widget exits as a ghost first), Immediate
-// skips it. The toolkit's own removals and hides are Immediate.
-enum class RemoveMode : std::uint8_t { Animated, Immediate };
+// How a show, hide or removal treats the widget's appear and disappear animations
+// (Style::triggers.appear and .disappear; not the theme's state transitions): Animated plays
+// them (setVisible(true) plays appear; setVisible(false) and remove() play the exit as a ghost
+// first), Immediate skips them. The toolkit's own removals, hides and re-shows of its internal
+// parts are Immediate.
+enum class Transition : std::uint8_t { Animated, Immediate };
 
 class Widget {
 public:
@@ -192,7 +194,7 @@ public:
     bool moveTo(Widget& newParent, std::size_t index = npos);
 
     // Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
-    // RemoveMode::Animated (the default), on a widget that is effectively visible in a window and
+    // Transition::Animated (the default), on a widget that is effectively visible in a window and
     // whose style has a disappear trigger: it is hidden at once as setVisible(false) hides it,
     // plays the exit as a ghost (exiting()), and counts as awaiting removal (removalPendingFor is
     // true, moveTo refuses); the removal follows when the exit ends, at most
@@ -202,8 +204,8 @@ public:
     // nothing to animate is a plain removal. Focus, hover and captures leave (blurred fires)
     // before the exit's first values are applied; if a host setter throws there, the widget is
     // removed as if the exit had finished and the error comes out of the next Context::update().
-    // RemoveMode::Immediate never plays the exit.
-    void remove(RemoveMode mode = RemoveMode::Animated);
+    // Transition::Immediate never plays the exit.
+    void remove(Transition mode = Transition::Animated);
 
     Widget* parent() const { return parent_; }
     std::span<const std::unique_ptr<Widget>> children() const { return children_; }
@@ -234,7 +236,7 @@ public:
     // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
     // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
     // capture state for it and its descendants.
-    // setVisible(v) is setVisible(v, RemoveMode::Animated). Hiding a widget that is effectively
+    // setVisible(v) is setVisible(v, Transition::Animated). Hiding a widget that is effectively
     // visible in a window and whose style has a disappear trigger plays that animation: visible()
     // is false at once, the subtree becomes unavailable as above and leaves the layout, and the
     // widget is painted (never hit, focused or laid out) at its last bounds while exiting(); the
@@ -244,12 +246,12 @@ public:
     // first values are applied, and a host setter that throws there leaves a plain hide, its
     // error rethrown by the next Context::update().
     // A widget that becomes effectively visible plays its appear trigger, and every newly visible
-    // descendant its own (see AnimationTriggers). setVisible(true, RemoveMode::Immediate) shows
+    // descendant its own (see AnimationTriggers). setVisible(true, Transition::Immediate) shows
     // without playing them: the virtualized views (ListView, TreeView, TableView, GridView) re-show
     // recycled rows and cells that way, so scrolling never replays on-appear; a TabView page
     // switch uses setVisible(true) and plays the page's appear.
     void setVisible(bool v);
-    void setVisible(bool v, RemoveMode mode);
+    void setVisible(bool v, Transition mode);
     bool visible() const { return visible_; }
     // Whether an exit animation (remove() or setVisible(false)) is playing.
     bool exiting() const;
@@ -377,10 +379,12 @@ public:
     // scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
     bool hasFocus() const { return (state_ & Focused) != 0; }
-    // Asks each ancestor, innermost first, to reveal this widget: reveal() gets the widget's
-    // bounds (grown by the focus ring's offset + width while the ring shows) clipped by the
-    // clipping ancestors below that ancestor, read again after every inner one has scrolled.
-    // Keyboard and gamepad focus navigation call it.
+    // Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
+    // gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
+    // mapped through the render transforms of the widget and of the widgets between it and that
+    // ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
+    // ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
+    // focus navigation call it (and move focus by where widgets are drawn).
     void scrollIntoView();
 
     // Includes Disabled when the widget is effectively disabled.
@@ -693,6 +697,12 @@ private:
     void attach(std::unique_ptr<Widget> child, std::size_t index, bool appear = true);
     // Whether this widget and every ancestor are visible, in a window, with none dying.
     bool shownInWindow() const;
+    // Whether something of this widget is drawn: in a window, with this widget and every
+    // ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
+    // Changes to a widget that is not drawn request no redraw. O(depth).
+    bool drawn() const;
+    // Whether its window has a layout pending (bounds may change before the next paint).
+    bool layoutAwaited() const;
     // Queues this subtree's appear triggers for the next appear phase (Context::update).
     void queueAppear();
     // Whether remove() or setVisible(false) would play an exit: in a window of a live Context,

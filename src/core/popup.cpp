@@ -102,7 +102,7 @@ namespace {
 float cleanGap(float g) { return std::isfinite(g) && g > 0.f ? g : 0.f; }
 }  // namespace
 
-Popup::Popup() { setVisible(false, RemoveMode::Immediate); }
+Popup::Popup() { setVisible(false, Transition::Immediate); }
 
 Popup& Popup::setGap(float g) {
     gap_ = cleanGap(g);
@@ -232,7 +232,7 @@ void Popup::closeChain(bool returnFocus) {
     }
     open_ = false;
     const std::uint64_t generation = openGeneration_;
-    setVisible(false, RemoveMode::Immediate);  // purges the popup stack and clears focus inside (blurred fires)
+    setVisible(false, Transition::Immediate);  // purges the popup stack and clears focus inside (blurred fires)
     openChanged();
     // A blurred handler re-opened it: it never closed, or the handler's own close() (of that
     // re-opening) already emitted closed.
@@ -356,7 +356,7 @@ void Window::hideTooltip() {
     ctx_->cancelTimer(std::exchange(tooltipTimer_, TimerId::Invalid));
     tooltipSource_ = nullptr;
     // Hiding takes it off the popup stack without emitting closed: no user code runs.
-    if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false, RemoveMode::Immediate);
+    if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false, Transition::Immediate);
 }
 
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {

@@ -241,7 +241,7 @@ Toolbar::~Toolbar() {
     menuFill_.disconnect();
     if (!menu_) return;
     menuGone_.disconnect();
-    std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
+    std::exchange(menu_, nullptr)->remove(Transition::Immediate);
 }
 
 ToolButton& Toolbar::addCommand(Command& c) { return add<ToolButton>(c); }
@@ -403,7 +403,7 @@ void Toolbar::afterLayout() {
             if (!target) target = first;
             if (target) target->focus();  // user code: `more` stays alive (dispatch scope)
         }
-        if (overflow_ == more && more->visible() && !overflowNeeded_) more->setVisible(false, RemoveMode::Immediate);
+        if (overflow_ == more && more->visible() && !overflowNeeded_) more->setVisible(false, Transition::Immediate);
         return;
     }
     if (removalPendingFor(*this)) return;
@@ -417,7 +417,7 @@ void Toolbar::afterLayout() {
     ToolbarOverflow* more = overflow_;
     if (removalPendingFor(*more)) return;
     if (children().back().get() != more) more->moveTo(*this);  // kept last: the arrows reach it last
-    if (!more->visible()) more->setVisible(true);
+    if (!more->visible()) more->setVisible(true, Transition::Immediate);
     // A hidden item holding focus hands it to the button, so the keys do not go to an item
     // that is not shown.
     if (overflow_ == more && overflowFocusHidden()) more->focus();
@@ -480,7 +480,7 @@ void Toolbar::windowChanged(Window* /*old*/) {
     if (!menu_->moveTo(win->overlay())) {  // the menu is being removed: forget it
         menuGone_.disconnect();
         menuFill_.disconnect();
-        std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
+        std::exchange(menu_, nullptr)->remove(Transition::Immediate);
     }
 }
 

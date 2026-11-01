@@ -21,6 +21,8 @@
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/animation.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -1321,4 +1323,43 @@ TEST_CASE("rowFor takes a braced list of ids") {
     CHECK(f.grid.rowFor({"speed"}) == &f.row("speed"));
     CHECK(f.grid.rowFor({"speed", "x"}) == nullptr);
     CHECK(f.grid.rowFor({}) == nullptr);
+}
+
+TEST_CASE("an editor shown again after an error does not replay on-appear") {
+    Fixture f;
+    auto pop = std::make_shared<wb::Animation>();
+    pop->name = "pop";
+    pop->tracks.push_back({.property = wb::AnimProperty::Opacity, .duration = 1,
+                           .keys = {wb::AnimationKey{.at = 0, .value = 0}, wb::AnimationKey{.at = 1, .value = 1}}});
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"NumberField"}, {.onAppear = pop});
+    theme->rule({"Label", "property-error"}, {.onAppear = pop});
+    f.ctx.setTheme(theme);
+    bool fail = false;
+    f.onGet = [&](const std::string& id) {
+        if (fail && id == "speed") throw std::runtime_error("boom");
+    };
+    f.show();
+    f.ctx.update(5);  // the first appearances are done
+    REQUIRE(f.ctx.animator().running() == 0);
+    wb::PropertyRow& r = f.row("speed");
+    for (int i = 0; i < 2; ++i) {
+        fail = true;
+        f.grid.refresh();
+        f.ctx.update(0);
+        REQUIRE_FALSE(r.editor()->visible());
+        fail = false;
+        f.grid.refresh();
+        f.ctx.update(0);
+        REQUIRE(r.editor()->visible());
+    }
+    const auto started = f.ctx.animator().stats().instancesStarted;
+    fail = true;
+    f.grid.refresh();
+    f.ctx.update(0);  // the error label is shown again
+    fail = false;
+    f.grid.refresh();
+    f.ctx.update(0);  // the editor is shown again
+    CHECK(f.ctx.animator().stats().instancesStarted == started);
+    CHECK(r.editor()->opacity() == 1);
 }

@@ -7,9 +7,9 @@
 // hud.wbtheme lives next to this file (WB_HUD_THEME_DIR, or the WIDGETBOX_THEME_DIR environment
 // variable). Edit it while the example runs: the change shows within half a second.
 //
-// The smoke test (WIDGETBOX_APP_HEADLESS) presses Damage once and, after its frames, checks the
-// health bar: it returns 1 (hud-check-failed) unless the value is 83 and the lagging bar has
-// not fallen behind the fill.
+// The smoke test (WIDGETBOX_APP_HEADLESS) presses Damage once and, after its frames, checks that
+// the HUD animated: it returns 1 (hud-check-failed) unless the value is 83, the fill has moved
+// off 100 towards it, the lagging bar has not fallen behind the fill, and the icon has turned.
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -90,7 +90,7 @@ int main() try {
     auto& pause = hud.add<wb::Panel>();
     pause.setTag("pause");
     pause.add<wb::Label>("Paused");
-    pause.setVisible(false, wb::RemoveMode::Immediate);
+    pause.setVisible(false, wb::Transition::Immediate);
     pauseButton.onClick([&] {
         if (pause.visible()) {
             pause.setVisible(false);
@@ -105,7 +105,11 @@ int main() try {
     if (smoke) damage.clicked.emit();
     const int code = app.run();
     if (smoke && code == 0) {
-        if (health.value() != 83 || health.trailingValue() < health.displayedValue()) {
+        const float shown = health.displayedValue();
+        const bool animated = health.value() == 83 && shown < 100 && shown >= 83 &&
+                              health.trailingValue() >= shown && icon.renderTransform().rotate > 0 &&
+                              ctx.animator().running() > 0;
+        if (!animated) {
             SDL_Log("hud-check-failed");
             return 1;
         }

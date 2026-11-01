@@ -299,7 +299,7 @@ void TextEdit::windowChanged(Window* old) {
     if (!d.menu->moveTo(win->overlay())) {  // the menu is being removed: forget it
         d.menuGone.disconnect();
         d.menuFill.disconnect();
-        std::exchange(d.menu, nullptr)->remove(RemoveMode::Immediate);
+        std::exchange(d.menu, nullptr)->remove(Transition::Immediate);
     }
 }
 
@@ -317,7 +317,7 @@ TextEdit& TextEdit::setEditMenu(bool on) {
     Menu* m = std::exchange(d.menu, nullptr);
     if (contextMenu() == m) setContextMenu(nullptr);
     if (m->isOpen()) m->close();  // closing returns focus; removing an open popup would not
-    m->remove(RemoveMode::Immediate);
+    m->remove(Transition::Immediate);
     return *this;
 }
 

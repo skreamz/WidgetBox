@@ -240,6 +240,50 @@ void Painter::fillPolygon(std::span<const Vec2> pts, float insetPx, Color c) {
     }
 }
 
+void Painter::edgeFringe(std::span<const float> xs, std::span<const float> ys, std::span<const float> us,
+                         std::span<const float> vs, const Color (&corners)[4]) {
+    const std::size_t nx = xs.size(), ny = ys.size();
+    if (nx < 2 || ny < 2) return;
+    const float x0 = xs.front(), x1 = xs.back(), y0 = ys.front(), y1 = ys.back();
+    const bool uniform = corners[0] == corners[1] && corners[0] == corners[2] && corners[0] == corners[3];
+    // The colour at an edge point, bilinear between the corners.
+    auto colorAt = [&](float x, float y) {
+        if (uniform) return corners[0].packABGR();
+        const float fx = x1 > x0 ? (x - x0) / (x1 - x0) : 0.f, fy = y1 > y0 ? (y - y0) / (y1 - y0) : 0.f;
+        return lerp(lerp(corners[0], corners[1], fx), lerp(corners[3], corners[2], fx), fy).packABGR();
+    };
+    // One quad from the inner edge a-b (uv ua-ub) outwards by `out`.
+    auto side = [&](Vec2 a, Vec2 b, Vec2 ua, Vec2 ub, Vec2 out) {
+        if (a == b) return;
+        const std::uint32_t ca = colorAt(a.x, a.y), cb = colorAt(b.x, b.y);
+        const auto ia = addVertex(a, ua, ca), ib = addVertex(b, ub, cb);
+        const auto ob = addVertex(b + out, ub, transparent(cb)), oa = addVertex(a + out, ua, transparent(ca));
+        addTri(ia, ib, ob);
+        addTri(ia, ob, oa);
+    };
+    // A corner square from the corner p outwards along dx and dy.
+    auto corner = [&](Vec2 p, Vec2 uv, Vec2 dx, Vec2 dy) {
+        const std::uint32_t c = colorAt(p.x, p.y), clear = transparent(c);
+        const auto i = addVertex(p, uv, c), a = addVertex(p + dx, uv, clear), b = addVertex(p + dx + dy, uv, clear),
+                   d = addVertex(p + dy, uv, clear);
+        addTri(i, a, b);
+        addTri(i, b, d);
+    };
+    const float f = kFringe;
+    for (std::size_t i = 0; i + 1 < nx; ++i) {
+        side({xs[i], y0}, {xs[i + 1], y0}, {us[i], vs.front()}, {us[i + 1], vs.front()}, {0, -f});
+        side({xs[i], y1}, {xs[i + 1], y1}, {us[i], vs.back()}, {us[i + 1], vs.back()}, {0, f});
+    }
+    for (std::size_t j = 0; j + 1 < ny; ++j) {
+        side({x0, ys[j]}, {x0, ys[j + 1]}, {us.front(), vs[j]}, {us.front(), vs[j + 1]}, {-f, 0});
+        side({x1, ys[j]}, {x1, ys[j + 1]}, {us.back(), vs[j]}, {us.back(), vs[j + 1]}, {f, 0});
+    }
+    corner({x0, y0}, {us.front(), vs.front()}, {-f, 0}, {0, -f});
+    corner({x1, y0}, {us.back(), vs.front()}, {f, 0}, {0, -f});
+    corner({x1, y1}, {us.back(), vs.back()}, {f, 0}, {0, f});
+    corner({x0, y1}, {us.front(), vs.back()}, {-f, 0}, {0, f});
+}
+
 void Painter::fillGradient(Rect r, Color topLeft, Color topRight, Color bottomLeft, Color bottomRight) {
     if (degenerate_) return;
     const Rect px = scaled(r, scale_);
@@ -251,6 +295,11 @@ void Painter::fillGradient(Rect r, Color topLeft, Color topRight, Color bottomLe
     auto d = addVertex({px.x, px.y + px.h}, {}, bottomLeft.packABGR());
     addTri(a, b, c);
     addTri(a, c, d);
+    if (rotating_) {  // rotated edges are anti-aliased
+        const float xs[2] = {px.x, px.x + px.w}, ys[2] = {px.y, px.y + px.h}, zero[2] = {0, 0};
+        const Color corners[4] = {topLeft, topRight, bottomRight, bottomLeft};
+        edgeFringe(xs, ys, zero, zero, corners);
+    }
 }
 
 void Painter::fillRoundedRect(Rect r, float radius, Color c) {
@@ -400,6 +449,12 @@ void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint) {
     if (!validRect(px)) return;
     ensureCmd(tex, Effect::Textured);
     addQuadPx(px, uv, tint.packABGR());
+    if (rotating_) {  // rotated edges are anti-aliased
+        const float xs[2] = {px.x, px.x + px.w}, ys[2] = {px.y, px.y + px.h};
+        const float us[2] = {uv.x, uv.x + uv.w}, vs[2] = {uv.y, uv.y + uv.h};
+        const Color corners[4] = {tint, tint, tint, tint};
+        edgeFringe(xs, ys, us, vs, corners);
+    }
 }
 
 void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) {
@@ -429,6 +484,10 @@ void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Rect region,
         for (int i = 0; i < 3; ++i)
             addQuadPx({xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]},
                       {us[i], vs[j], us[i + 1] - us[i], vs[j + 1] - vs[j]}, col);
+    if (rotating_) {  // rotated edges are anti-aliased, each slice's edge texels sampled
+        const Color corners[4] = {tint, tint, tint, tint};
+        edgeFringe(xs, ys, us, vs, corners);
+    }
 }
 
 void Painter::glyphs(TextureId atlas, std::span<const Rect> dst, std::span<const Rect> uv, Color c,

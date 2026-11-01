@@ -170,3 +170,63 @@ TEST_CASE("exits and trigger animations allocate nothing per frame") {
     CHECK(ctx.animator().running() == 20);
     for (wb::Panel* g : ghosts) CHECK(g->exiting());
 }
+
+namespace {
+
+// Hovers and unhovers 10 Buttons `cycles` times under `theme` (20 frames each way, painted);
+// returns the allocations of the measured cycles, after 3 warm-up ones. `hovered` gets the
+// running instances at the end of a hover.
+std::size_t hoverCycles(const std::shared_ptr<wb::Theme>& theme, int cycles, std::size_t& hovered, wb::Context& ctx) {
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& grid = win.root().add<wb::Panel>();
+    std::vector<wb::Button*> buttons;
+    for (int i = 0; i < 10; ++i) buttons.push_back(&grid.add<wb::Button>("OK"));
+    ctx.update(0);
+    auto cycle = [&] {
+        for (wb::Button* b : buttons) wb::test::setState(*b, wb::Hovered);
+        for (int i = 0; i < 20; ++i) {  // the loops run while hovered
+            ctx.update(1.0 / 60);
+            ctx.paintWindow(win);
+        }
+        hovered = ctx.animator().running();
+        for (wb::Button* b : buttons) wb::test::setState(*b, wb::Normal);  // stops each loop
+        for (int i = 0; i < 20; ++i) {
+            ctx.update(1.0 / 60);
+            ctx.paintWindow(win);
+        }
+    };
+    for (int i = 0; i < 3; ++i) cycle();
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < cycles; ++i) cycle();
+    return wb::test::allocations() - before;
+}
+
+}  // namespace
+
+TEST_CASE("hovering in and out of looping enter animations allocates nothing") {
+    auto pulse = std::make_shared<wb::Animation>();
+    pulse->name = "pulse";
+    pulse->tracks = {track(wb::AnimProperty::ScaleX, 1, 1.1f, 0.3f), track(wb::AnimProperty::ScaleY, 1, 1.1f, 0.3f)};
+    pulse->repeat = -1;
+    pulse->yoyo = true;
+    auto settle = std::make_shared<wb::Animation>();
+    settle->name = "settle";
+    settle->tracks = {track(wb::AnimProperty::ScaleX, 1.1f, 1, 0.2f)};
+    auto animated = std::make_shared<wb::Theme>(*wb::themes::dark());
+    animated->setAnimation(pulse);
+    animated->setAnimation(settle);
+    animated->rule({"Button", "", wb::Hovered}, {.onEnter = pulse, .onLeave = settle});
+    // The same hovers without animations: what resolving the hovered styles costs.
+    auto plain = std::make_shared<wb::Theme>(*wb::themes::dark());
+    plain->rule({"Button", "", wb::Hovered}, {.radius = 2});
+    std::size_t hovered = 0, ignored = 0;
+    wb::Context ctx, base;
+    const auto evalsBefore = ctx.animator().stats().trackEvaluations;
+    const std::size_t withAnimations = hoverCycles(animated, 10, hovered, ctx);
+    const std::size_t without = hoverCycles(plain, 10, ignored, base);
+    CHECK(withAnimations == without);  // the animations add nothing
+    CHECK(hovered == 10);
+    CHECK(ctx.animator().running() == 0);
+    CHECK(ctx.animator().stats().trackEvaluations - evalsBefore >= 13u * 10u * 20u * 2u);
+}

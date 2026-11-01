@@ -71,7 +71,7 @@ Rect unite(Rect a, Rect b) {
 
 // Created hidden and shown by bindOne without the appear trigger: a row the view adds while
 // scrolling is not a new appearance (rows appear only with their view).
-ViewItem::ViewItem(Passkey, std::string_view type) : type_(type) { setVisible(false, RemoveMode::Immediate); }
+ViewItem::ViewItem(Passkey, std::string_view type) : type_(type) { setVisible(false, Transition::Immediate); }
 
 ViewItem::~ViewItem() {
     if (view_) view_->forget(*this);
@@ -385,7 +385,7 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
         }
         if (!next) break;
         next->view_ = nullptr;
-        next->remove(RemoveMode::Immediate);  // deferred while dispatching
+        next->remove(Transition::Immediate);  // deferred while dispatching
     }
     invalidateLayout();
     return *this;
@@ -572,7 +572,7 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     }
     item.stale_ = false;
     syncRow(item);  // the looks before the delegate's bind, which may read them
-    if (!item.visible()) item.setVisible(true, RemoveMode::Immediate);  // a recycled row: no appear
+    if (!item.visible()) item.setVisible(true, Transition::Immediate);  // a recycled row: no appear
     const std::uint64_t gen = gen_;
     bindItem(item, index);  // user code
     if (interrupted(gen)) {
@@ -666,7 +666,7 @@ void ItemView::bindRows() {
                         return;
                     }
                 }
-                if (it->visible()) it->setVisible(false, RemoveMode::Immediate);
+                if (it->visible()) it->setVisible(false, Transition::Immediate);
                 if (interrupted(gen)) {
                     if (!removalPendingFor(*this) && window()) requestAfterLayout();
                     return;
@@ -680,7 +680,7 @@ void ItemView::bindRows() {
             if (it->visible() || it->index_ != npos) continue;
             pool_.erase(pool_.begin() + static_cast<std::ptrdiff_t>(i));
             it->view_ = nullptr;
-            it->remove(RemoveMode::Immediate);  // deferred: runs no user code now
+            it->remove(Transition::Immediate);  // deferred: runs no user code now
         }
         if (itemsHoldWidgets()) orderItems();
     }

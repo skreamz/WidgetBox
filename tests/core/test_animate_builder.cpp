@@ -550,3 +550,29 @@ TEST_CASE("a removed host property's entry is reused by a new name") {
     CHECK(got == 1);
     CHECK(wb::test::hostPropertyCount(f.panel) == 1);
 }
+
+TEST_CASE("a size-relative slide on a widget not yet laid out shows its first values in its first frame") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& row = win.root().add<wb::Row>();
+    ctx.update(0);
+    auto& panel = row.add<wb::Panel>();
+    panel.layout().preferred = wb::Size{120, 50};
+    wb::animate(panel).duration(1).ease(wb::Ease::Linear).slideFrom(wb::Edge::Left);
+    ctx.update(1.0 / 60);  // laid out in this update, before anything paints
+    REQUIRE(panel.bounds().w == 120);
+    CHECK(panel.renderTransform().translate.x == Approx(-120 * (1 - 1.0 / 60)));
+    ctx.update(1.0 / 60);
+    CHECK(panel.renderTransform().translate.x == Approx(-120 * (1 - 2.0 / 60)));
+
+    // Shown after being hidden since before its first layout: the same.
+    auto& late = row.add<wb::Panel>();
+    late.layout().preferred = wb::Size{80, 50};
+    late.setVisible(false, wb::Transition::Immediate);
+    ctx.update(0);
+    late.setVisible(true);
+    wb::animate(late).duration(1).ease(wb::Ease::Linear).slideFrom(wb::Edge::Top);
+    ctx.update(0);
+    REQUIRE(late.bounds().h > 0);
+    CHECK(late.renderTransform().translate.y == Approx(-late.bounds().h));
+}

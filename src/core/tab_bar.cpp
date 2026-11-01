@@ -50,7 +50,7 @@ TabBar::~TabBar() {
     menuFill_.disconnect();
     if (!menu_) return;
     menuGone_.disconnect();
-    std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
+    std::exchange(menu_, nullptr)->remove(Transition::Immediate);
 }
 
 std::span<const std::string_view> TabBar::styleParts() const { return kParts; }
@@ -703,7 +703,7 @@ void TabBar::windowChanged(Window* /*old*/) {
     if (!menu_->moveTo(win->overlay())) {  // the menu is being removed: forget it
         menuGone_.disconnect();
         menuFill_.disconnect();
-        std::exchange(menu_, nullptr)->remove(RemoveMode::Immediate);
+        std::exchange(menu_, nullptr)->remove(Transition::Immediate);
     }
 }
 

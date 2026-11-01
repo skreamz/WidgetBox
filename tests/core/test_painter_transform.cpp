@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -341,4 +342,39 @@ TEST_CASE("nested transforms compose in layout units") {
     CHECK(dl.vertices.front().pos == wb::Vec2{12, 2});
     p.popTransform();
     CHECK(p.transform() == Affine2::translation({10, 0}));
+}
+
+TEST_CASE("rotated gradients, images and nine-slices get an anti-aliased fringe") {
+    const wb::Color c{200, 100, 50, 255};
+    auto count = [&](bool rotate, auto draw) {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1.f, {0, 0, 200, 200});
+        if (rotate) p.pushTransform(Affine2::rotation(30));
+        draw(p);
+        const auto clear = std::ranges::count_if(dl.vertices, [](const wb::Vertex& v) { return alphaOf(v) == 0; });
+        return std::pair{dl.vertices.size(), static_cast<std::size_t>(clear)};
+    };
+    auto gradient = [&](wb::Painter& p) { p.fillGradient({40, 60, 20, 10}, c, c, c, c); };
+    auto image = [&](wb::Painter& p) { p.image(wb::TextureId{7}, {10, 10, 20, 20}, {0, 0, 1, 1}, c); };
+    auto nine = [&](wb::Painter& p) { p.nineSlice(wb::TextureId{7}, {5, 40, 30, 30}, wb::Insets::all(4), {16, 16}, c); };
+    // Unrotated: the plain quads, untouched.
+    CHECK(count(false, gradient) == std::pair<std::size_t, std::size_t>{4, 0});
+    CHECK(count(false, image) == std::pair<std::size_t, std::size_t>{4, 0});
+    CHECK(count(false, nine) == std::pair<std::size_t, std::size_t>{36, 0});
+    // Rotated: a transparent ring around the outer edge.
+    for (auto r : {count(true, gradient), count(true, image), count(true, nine)}) {
+        CHECK(r.second > 0);
+        CHECK(r.first > r.second);
+    }
+    // The fringe of a textured quad samples its edge texels: its uvs stay inside the quad's.
+    wb::DrawList dl;
+    wb::Painter p(dl, 1.f, {0, 0, 200, 200});
+    p.pushTransform(Affine2::rotation(30));
+    p.image(wb::TextureId{7}, {10, 10, 20, 20}, {0.25f, 0.25f, 0.5f, 0.5f}, c);
+    for (const auto& v : dl.vertices) {
+        CHECK(v.uv.x >= 0.25f);
+        CHECK(v.uv.x <= 0.75f);
+        CHECK(v.uv.y >= 0.25f);
+        CHECK(v.uv.y <= 0.75f);
+    }
 }

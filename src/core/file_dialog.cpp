@@ -257,7 +257,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     for (const FileFilter& f : options_.filters) filterNames.push_back(f.name);
     filter_ = &bottom.add<Dropdown>(std::move(filterNames));
     filter_->setSelected(options_.filters.empty() ? -1 : static_cast<int>(filterIndex_));
-    filter_->setVisible(!options_.filters.empty(), RemoveMode::Immediate);
+    filter_->setVisible(!options_.filters.empty(), Transition::Immediate);
     filter_->onChange(guarded([](FileDialog& d, int index) {
         if (index < 0) return;
         d.filterIndex_ = static_cast<std::size_t>(index);
@@ -872,7 +872,7 @@ FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialog
         if (*answered) return;
         *answered = true;
         // Deferred (resultReady runs in a dispatch scope); a no-op while being removed.
-        d.remove(RemoveMode::Immediate);
+        d.remove(Transition::Immediate);
         if (onDone) {
             const auto fn = onDone;  // the slot may go with the dialog
             fn(r);
@@ -884,7 +884,7 @@ FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialog
         // Nothing is owed to `done`; the dialog leaves the modal stack now and the overlay soon.
         *answered = true;
         d.reject();
-        d.remove(RemoveMode::Immediate);
+        d.remove(Transition::Immediate);
         throw;
     }
     // Not opened: nothing would ever finish or remove it.

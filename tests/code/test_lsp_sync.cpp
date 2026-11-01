@@ -844,8 +844,10 @@ TEST_CASE("an older version's publish lands on the same text after a line was in
     s.ctx.update(0);
     s.ctx.queueEvent(s.win.id(), wb::KeyEvent{wb::Key::Enter, true, false, {}});
     s.ctx.queueEvent(s.win.id(), wb::KeyEvent{wb::Key::Enter, false, false, {}});
-    const std::uint64_t received = s.client->stats().received;  // the session is idle here
-    const std::uint64_t coalesced = s.client->stats().coalesced;
+    // One snapshot, so both baselines are from the same instant (the session is idle here).
+    const auto baseline = s.client->stats();
+    const std::uint64_t received = baseline.received;
+    const std::uint64_t coalesced = baseline.coalesced;
     s.ctx.update(0);  // the Enter (its flush timer fires in this update too)
     REQUIRE(s.te.text() == "top\n\nxx bad bad\n");
     // The server answers that didChange with its own publish for v + 1. Wait (with no update)

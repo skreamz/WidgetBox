@@ -29,19 +29,28 @@ struct AnimatorCore;
 // Widget::setAnimatableProperty) floats. The style values are overrides of the widget's own
 // Style (not its parts), kept until Widget::clearAnimatedStyle() or a Revert fill; they never
 // relayout. A Custom track whose name the target does not have is dropped at start.
+// The values are stable (new properties take new values; none is renumbered), but theme files
+// name properties, and data meant to outlive a version should too.
 enum class AnimProperty : std::uint8_t {
-    TranslateX, TranslateY, ScaleX, ScaleY, Rotate, OriginX, OriginY, Opacity, Background, Foreground,
-    BorderColor, Radius, Custom
+    TranslateX = 0, TranslateY = 1, ScaleX = 2, ScaleY = 3, Rotate = 4, OriginX = 5, OriginY = 6,
+    Opacity = 7, Background = 8, Foreground = 9, BorderColor = 10, Radius = 11, Custom = 12
 };
-// Hold keeps the last values when an animation ends; Revert restores the values its tracks had
-// when it started.
+// Hold keeps the last values when an animation ends; Revert restores each property's underlying
+// value: the one it had when the animation started, or, when the animation took the property
+// from another still running, the one that animation would have restored.
 enum class AnimFill : std::uint8_t { Hold, Revert };
 enum class AnimationEnd : std::uint8_t { Completed, Stopped };
+// A side of a widget's own box (slideFrom, ValueBar::setFillFrom). Popup's Placement (a side of
+// an anchor) and DockSide (which also has Center) are kept apart: they name other things.
 enum class Edge : std::uint8_t { Left, Top, Right, Bottom };
 
-// One keyframe. `at` is a fraction of the track's duration. `fromCurrent` takes the property's
-// value when the instance starts instead of `value`; `ofSize` makes `value` a fraction of the
-// target's own width (TranslateX) or height (TranslateY), read at every evaluation. `easing`
+// One keyframe. `at` is a fraction of the track's duration. `fromCurrent` takes a value from the
+// property instead of `value`: at offset 0 its value when the instance starts (so an animation
+// interrupting another continues from where it was), at a later offset its underlying value
+// (see AnimFill::Revert; so a key that "returns to the start" returns to the resting value, not
+// to a half-finished one an interrupted animation left). `ofSize` makes `value` a fraction of
+// the target's own width (TranslateX) or height (TranslateY), read at every evaluation (a
+// widget not laid out yet is evaluated again after its layout, before it is painted). `easing`
 // shapes the segment from this key to the next. `color` is the value of a colour property.
 struct AnimationKey {
     float at = 0;
@@ -173,17 +182,22 @@ private:
 // setter advance from the next update.
 //
 // The newest instance wins a property: starting an animation takes each (widget, property) it
-// animates from the instance that drove it, which drops that track; an instance left with no
-// tracks ends Stopped.
+// animates from the instance that drove it, which drops that track (and passes on the
+// property's underlying value: see AnimFill::Revert); an instance left with no tracks ends
+// Stopped.
 //
 // Lifetime: an instance whose target is destroyed drops that target's tracks and never calls
 // its onFinish (it runs on for its other targets); handles outlive their instances and the
 // Context. An onFinish that will not run is destroyed at the end of the next update (or of the
 // start() that displaced its instance), never inside ~Widget.
 //
-// Redraw on demand: while a tick ran or an unpaused instance past its delay advanced, the update
-// requests a redraw; delayed and paused instances do not, and Context::timeUntilNextTimer()
-// reports the earliest delayed start.
+// Redraw on demand: while a tick ran or an unpaused instance past its delay advanced with a
+// target that is drawn, the update requests a redraw; delayed and paused instances, and those
+// whose targets are not drawn (hidden, under a hidden ancestor, in no window, or under a
+// transform that draws nothing), do not, and changes they make request none.
+// Context::timeUntilNextTimer() reports the earliest delayed start and, for an instance whose
+// targets are not drawn, its end (none for an endless one: a looping animation on a hidden
+// widget lets the app sleep, and catches up when something wakes it).
 //
 // A running instance allocates nothing per update; ended instances return to a pool whose
 // vectors keep their capacity, so restarting an animation on a warm pool allocates nothing.
@@ -224,7 +238,7 @@ public:
 
     // The longest an exit animation (Widget::remove, Widget::setVisible(false)) may run, in
     // animation time (dt * timeScale()): it then ends Completed, its values restored.
-    static constexpr double kMaxExitSeconds = 5.0;
+    static constexpr float kMaxExitSeconds = 5.f;
 
     // Counters for tests and profiling.
     struct Stats {

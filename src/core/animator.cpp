@@ -20,12 +20,20 @@ namespace {
 float cleanTime(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 double cleanTime(double v) { return std::isfinite(v) && v > 0 ? v : 0.0; }
 
-bool isColor(AnimProperty p) { return p >= AnimProperty::Background && p <= AnimProperty::BorderColor; }
-// Background, Foreground, BorderColor, Radius: Widget's style override fields 0..3.
-bool isStyle(AnimProperty p) { return p >= AnimProperty::Background && p <= AnimProperty::Radius; }
+// Background, Foreground, BorderColor, Radius: Widget's style override fields 0..3 (by name, so
+// the enumerators' order does not matter).
+constexpr std::uint8_t kNoStyleField = 0xFF;
 std::uint8_t styleField(AnimProperty p) {
-    return static_cast<std::uint8_t>(static_cast<int>(p) - static_cast<int>(AnimProperty::Background));
+    switch (p) {
+    case AnimProperty::Background: return 0;
+    case AnimProperty::Foreground: return 1;
+    case AnimProperty::BorderColor: return 2;
+    case AnimProperty::Radius: return 3;
+    default: return kNoStyleField;
+    }
 }
+bool isStyle(AnimProperty p) { return styleField(p) != kNoStyleField; }
+bool isColor(AnimProperty p) { return isStyle(p) && p != AnimProperty::Radius; }
 
 using Run = detail::AnimatorCore::Run;
 using Instance = detail::AnimatorCore::Instance;
@@ -106,19 +114,24 @@ void write(Widget& w, const Run& r, float v) {
     w.setRenderTransform(t);
 }
 
-// The run's value from before its instance started (Revert).
+// The run's underlying value (Revert, exits): from before its instance started, or from before
+// the instances it displaced started.
 void restore(Widget& w, const Run& r) {
     if (isStyle(r.property) && !r.hadOverride) {
         detail::AnimatorCore::clearStyleValue(w, styleField(r.property));
     } else if (isColor(r.property)) {
-        detail::AnimatorCore::setStyleValue(w, styleField(r.property), r.beforeColor, 0);
-    } else {
-        write(w, r, r.before);
+        detail::AnimatorCore::setStyleValue(w, styleField(r.property), r.baseColor, 0);
+    } else if (r.baseKnown) {
+        write(w, r, r.base);
     }
 }
 
+// A fromCurrent key at offset 0 continues from the value at the start; one later returns to the
+// underlying value (Run::base).
+bool startsKey(const AnimationKey& k) { return !(k.at > 0); }
+
 float keyValue(const AnimationKey& k, const Run& r, const Widget& w) {
-    if (k.fromCurrent) return r.before;
+    if (k.fromCurrent) return startsKey(k) ? r.before : r.base;
     if (k.ofSize) {
         if (r.property == AnimProperty::TranslateX) return k.value * w.bounds().w;
         if (r.property == AnimProperty::TranslateY) return k.value * w.bounds().h;
@@ -126,7 +139,10 @@ float keyValue(const AnimationKey& k, const Run& r, const Widget& w) {
     return k.value;
 }
 
-Color keyColor(const AnimationKey& k, const Run& r) { return k.fromCurrent ? r.beforeColor : k.color; }
+Color keyColor(const AnimationKey& k, const Run& r) {
+    if (!k.fromCurrent) return k.color;
+    return startsKey(k) ? r.beforeColor : r.baseColor;
+}
 
 // The track's value at u in [0, 1]: value(key) for each key, mixed by mix(a, b, t). A key whose
 // `at` is below the previous key's (or NaN) counts as the previous key's, so unnormalised data
@@ -198,6 +214,9 @@ bool sameOwner(const detail::AnimOwner& a, std::uint32_t slot, std::uint32_t gen
     return a.generation == generation && a.slot == slot;
 }
 
+// detail::animatorSlotVisits (tests). Single-threaded UI; a plain counter.
+std::uint64_t slotVisits = 0;
+
 }  // namespace
 
 // ---- Animation ----
@@ -243,7 +262,8 @@ AnimOwner* AnimatorCore::ownerOf(const Widget& w, const Run& r) {
     if (!v) return nullptr;
     if (r.property == AnimProperty::Custom)
         return r.custom < v->hostProperties.size() ? &v->hostProperties[r.custom].owner : nullptr;
-    return &v->owners[static_cast<std::size_t>(r.property)];
+    const std::size_t i = ownedIndex(r.property);
+    return i < kOwnedProperties ? &v->owners[i] : nullptr;
 }
 
 double AnimatorCore::total(const Instance& in) const {
@@ -273,8 +293,8 @@ void AnimatorCore::freeSlot(std::uint32_t slot) {
     Instance& in = *slots[slot];
     releaseOwners(slot);
     for (Widget* w : in.targets)
-        if (w && w->visual_ && w->visual_->animTargets > 0) --w->visual_->animTargets;
-    if (Widget* o = in.origin; o && o->visual_ && o->visual_->animTargets > 0) --o->visual_->animTargets;
+        if (w) unlistInstance(*w, slot);
+    if (Widget* o = in.origin) unlistInstance(*o, slot);
     if (Widget* t = in.trigger; t && t->visual_ && t->visual_->triggerInstances > 0) --t->visual_->triggerInstances;
     in.trigger = nullptr;
     in.exit = false;
@@ -287,7 +307,7 @@ void AnimatorCore::freeSlot(std::uint32_t slot) {
     auto anim = std::move(in.animation);  // data only: no user code
     in.state = State::Free;
     if (++in.generation == 0) in.generation = 1;
-    in.paused = in.fresh = in.orphaned = false;
+    in.paused = in.fresh = in.orphaned = in.relayoutQueued = false;
     in.elapsed = 0;
     freeSlots.push_back(slot);  // reserved as the pool grew
 }
@@ -347,6 +367,12 @@ bool AnimatorCore::evaluate(std::uint32_t slot, bool atEnd) {
         }
         const float u = trackU(tr, tt);
         ++stats.trackEvaluations;
+        // A size-relative key read bounds that the coming layout may change: evaluated again
+        // after it, before anything paints (the list keeps its capacity).
+        if (r.ofSize && !in.relayoutQueued && w->layoutAwaited()) {
+            in.relayoutQueued = true;
+            relayouts.push_back({slot, generation});
+        }
         if (isColor(r.property)) {
             const Color c = sampleColor(tr, u, r);
             if (writable(w)) setStyleValue(*w, styleField(r.property), c, 0);
@@ -402,8 +428,8 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         for (const auto& c : target.children_)
             if (c->visible() && !c->dying_) in.targets.push_back(c.get());
         children = in.targets.size();
-        in.origin = &target;  // stopAll(target) finds it; counted like a target
-        ++target.visual().animTargets;
+        in.origin = &target;  // stopAll(target) finds it; listed like a target
+        listInstance(target, slot);
     } else {
         in.targets.push_back(&target);
     }
@@ -411,7 +437,7 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
     for (Widget* x : options.extraTargets)
         in.targets.push_back(x && x->context() == &ctx && !x->dying_ ? x : nullptr);
     for (Widget* w : in.targets)
-        if (w) ++w->visual().animTargets;
+        if (w) listInstance(*w, slot);
     in.maxOffset = children > 1 ? static_cast<double>(stagger) * static_cast<double>(children - 1) : 0.0;
 
     // Whether a host getter (user code) ended or recycled this instance while it was built.
@@ -423,13 +449,16 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         const AnimationTrack& tr = a.tracks[track];
         const AnimProperty p = tr.property;
         Run run{.track = track, .target = static_cast<std::uint16_t>(index), .property = p, .offset = offset};
+        run.ofSize = (p == AnimProperty::TranslateX || p == AnimProperty::TranslateY) &&
+                     std::any_of(tr.keys.begin(), tr.keys.end(), [](const AnimationKey& k) { return k.ofSize; });
         if (p == AnimProperty::Custom) {
             const std::optional<std::uint32_t> i = findHostProperty(w, tr.custom);
             if (!i) return;  // the target has no such property: the track is dropped
             run.custom = *i;
-            // The getter is user code: called only when a key or a Revert fill needs the value.
-            const bool needed = a.fill == AnimFill::Revert ||
+            // The getter is user code: called only when a key or a revert needs the value.
+            const bool needed = a.fill == AnimFill::Revert || startingExit ||
                                 std::any_of(tr.keys.begin(), tr.keys.end(), [](const AnimationKey& k) { return k.fromCurrent; });
+            run.baseKnown = needed;
             if (needed) {
                 run.before = read(w, p, run.custom);
                 if (!alive() || !in.targets[index]) return;
@@ -439,25 +468,37 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         } else {
             run.before = read(w, p, 0);
         }
+        run.base = run.before;
+        run.baseColor = run.beforeColor;
         if (isStyle(p)) run.hadOverride = w.hasStyleOverride(styleField(p));
-        in.runs.push_back(run);
-        // The newest instance wins the property.
+        // The newest instance wins the property: a running instance that drove it drops its
+        // run here and passes on its underlying value.
         w.visual();  // the owner slots live in the visual block
         AnimOwner* own = ownerOf(w, run);
         if (!own) return;
         const AnimOwner o = *own;
-        if (o.generation != 0 && !sameOwner(o, slot, in.generation)) {
-            if (Instance* old = find(o.slot, o.generation)) {
-                bool left = false;
-                for (Run& r : old->runs) {
-                    if (r.live && r.property == p && old->targets[r.target] == &w &&
-                        (p != AnimProperty::Custom || r.custom == run.custom))
-                        r.live = false;
-                    left |= r.live;
+        Instance* old = o.generation != 0 && !sameOwner(o, slot, in.generation) ? find(o.slot, o.generation) : nullptr;
+        if (old) {
+            bool left = false;
+            for (Run& r : old->runs) {
+                if (r.live && r.property == p && old->targets[r.target] == &w &&
+                    (p != AnimProperty::Custom || r.custom == run.custom)) {
+                    r.live = false;
+                    if (r.baseKnown) {
+                        run.base = r.base;
+                        run.baseColor = r.baseColor;
+                        run.hadOverride = r.hadOverride;
+                        run.baseKnown = true;
+                    }
                 }
-                if (!left) end(o.slot, AnimationEnd::Stopped, false);
+                left |= r.live;
             }
+            in.runs.push_back(run);  // reserved by an earlier start, or grows once
+            *own = {slot, in.generation};
+            if (!left) end(o.slot, AnimationEnd::Stopped, false);
+            return;
         }
+        in.runs.push_back(run);
         *own = {slot, in.generation};
     };
     try {
@@ -546,6 +587,7 @@ void AnimatorCore::step(double dt) {
             const bool more = w->tick(static_cast<float>(tickDt));
             if (!more && ticks[i] == w) {
                 ticks[i] = nullptr;
+                ++tickHoles;
                 v.ticking = false;
                 v.tickSleep = v.tickSlept = 0;
             }
@@ -558,16 +600,18 @@ void AnimatorCore::step(double dt) {
             if (in.state != State::Running || in.fresh || in.paused) continue;
             in.elapsed += scaled;
             if (in.elapsed >= in.delay) {  // delayed instances hold their first values
-                animating = true;
                 if (!evaluate(slot, false)) continue;
+                // Only what is drawn needs a redraw: an instance on hidden widgets (or under a
+                // transform that draws nothing) advances quietly.
+                if (!animating && drawsAny(in)) animating = true;
             }
             // An exit ends by kMaxExitSeconds of animation time (an endless one included).
             if (in.state == State::Running &&
-                (in.elapsed >= total(in) || (in.exit && in.elapsed >= Animator::kMaxExitSeconds)))
+                (in.elapsed >= total(in) || (in.exit && in.elapsed >= static_cast<double>(Animator::kMaxExitSeconds))))
                 end(slot, AnimationEnd::Completed, in.animation->fill == AnimFill::Revert);
         }
     }
-    std::erase(ticks, nullptr);
+    compactTicks();
     // The exits that ended (also by a stop or a newer instance) let their ghosts go; their
     // removals happen when this scope ends.
     settleExits();
@@ -640,15 +684,19 @@ void AnimatorCore::widgetGone(Widget& w) {
         v->exiting = v->exitRemoves = false;
     }
     if (v->ticking) {
-        // While ticks run, nulled (the step compacts); otherwise erased, so the list never grows
-        // (also while the time scale is 0).
-        if (stepping) std::replace(ticks.begin(), ticks.end(), &w, static_cast<Widget*>(nullptr));
-        else std::erase(ticks, &w);
+        // Nulled at its index (the step, or the next addTick, compacts).
+        if (v->tickIndex < ticks.size() && ticks[v->tickIndex] == &w) {
+            ticks[v->tickIndex] = nullptr;
+            ++tickHoles;
+        }
         v->ticking = false;
         v->tickSleep = v->tickSlept = 0;
     }
-    if (v->animTargets == 0) return;
-    for (std::size_t s = 0; s < slots.size(); ++s) {
+    // Only the instances that list w. None is freed below while w is still among its targets,
+    // origin or trigger, so w's own list does not change during the walk.
+    for (std::size_t k = 0; k < v->instances.size(); ++k) {
+        ++slotVisits;
+        const std::uint32_t s = v->instances[k];
         Instance& in = *slots[s];
         if (in.state == State::Free) continue;
         if (in.origin == &w) in.origin = nullptr;  // not orphaned: its targets may live on
@@ -665,17 +713,71 @@ void AnimatorCore::widgetGone(Widget& w) {
         in.orphaned = true;  // never calls back
         if (in.state == State::Running &&
             std::none_of(in.runs.begin(), in.runs.end(), [](const Run& r) { return r.live; }))
-            freeSlot(static_cast<std::uint32_t>(s));
+            freeSlot(s);
     }
-    v->animTargets = 0;
+    v->instances.clear();
 }
 
-void AnimatorCore::addTick(Widget& w) { ticks.push_back(&w); }
+void AnimatorCore::addTick(Widget& w) {
+    // Holes left by destroyed or finished tickers are compacted before the list grows past
+    // twice its live entries (not while the step walks it), so it never grows without bound.
+    if (!stepping && tickHoles > 0 && tickHoles * 2 >= ticks.size()) compactTicks();
+    w.visual_->tickIndex = static_cast<std::uint32_t>(ticks.size());
+    ticks.push_back(&w);
+}
+
+void AnimatorCore::compactTicks() {
+    if (tickHoles == 0) return;
+    std::size_t n = 0;
+    for (Widget* w : ticks) {
+        if (!w) continue;
+        w->visual_->tickIndex = static_cast<std::uint32_t>(n);
+        ticks[n++] = w;
+    }
+    ticks.resize(n);
+    tickHoles = 0;
+}
+
+void AnimatorCore::listInstance(Widget& w, std::uint32_t slot) { w.visual().instances.push_back(slot); }
+
+void AnimatorCore::unlistInstance(Widget& w, std::uint32_t slot) {
+    if (!w.visual_) return;
+    auto& list = w.visual_->instances;
+    // Most recent first: an instance that ends soon after its start is near the back.
+    for (std::size_t k = list.size(); k-- > 0;) {
+        if (list[k] != slot) continue;
+        list[k] = list.back();
+        list.pop_back();
+        return;
+    }
+}
+
+bool AnimatorCore::drawsAny(const Instance& in) const {
+    // One check per distinct target (usually one).
+    const Widget* last = nullptr;
+    for (const Run& r : in.runs) {
+        if (!r.live) continue;
+        const Widget* w = in.targets[r.target];
+        if (!w || w == last) continue;
+        if (w->drawn()) return true;
+        last = w;
+    }
+    return false;
+}
 
 // ---- Triggers ----
 
 AnimOwner AnimatorCore::startTrigger(Widget& w, std::shared_ptr<const Animation> animation, bool exit) {
-    const AnimationHandle h = start(w, std::move(animation), {});
+    AnimationHandle h;
+    {
+        struct Reset {
+            bool& f;
+            bool was;
+            ~Reset() { f = was; }
+        } reset{startingExit, startingExit};
+        startingExit = exit;  // a host getter reads the value its revert restores
+        h = start(w, std::move(animation), {});
+    }
     Instance* in = find(h.slot_, h.generation_);
     if (!in) return {};
     in->exit = exit;
@@ -708,8 +810,11 @@ void AnimatorCore::runStyleTriggers() {
             TriggerStart& t = triggerStarts[i];
             Widget* w = t.widget;
             auto a = std::move(t.animation);
+            if (!w) continue;
+            // A left enter's loop stops (after the leave queued before it took what it animates).
+            if (t.stop) stopEnter(*w, a.get());
             // A hidden widget or a ghost plays no enter or leave.
-            if (w && w->shownInWindow() && !ctx.removalPending(*w)) startTrigger(*w, std::move(a), false);
+            else if (w->shownInWindow() && !ctx.removalPending(*w)) startTrigger(*w, std::move(a), false);
         }
     } catch (...) {
         triggerStarts.erase(triggerStarts.begin(), triggerStarts.begin() + static_cast<std::ptrdiff_t>(i + 1));
@@ -722,8 +827,16 @@ void AnimatorCore::runStyleTriggers() {
 void AnimatorCore::restart(Widget& w) {
     WidgetVisual* v = w.visual_.get();
     if (!v || v->triggerInstances == 0 || !writable(&w)) return;
-    const std::size_t n = slots.size();
-    for (std::size_t s = 0; s < n && writable(&w); ++s) {
+    // w's own instances, from the back: an instance ended below leaves the list (its place
+    // taken by the last entry, already visited), and the replacements it starts are appended
+    // after the cursor, so each entry present at the start is visited once at most.
+    for (std::size_t k = v->instances.size(); k-- > 0 && writable(&w);) {
+        if (k >= v->instances.size()) {
+            k = v->instances.size();
+            continue;
+        }
+        ++slotVisits;
+        const std::uint32_t s = v->instances[k];
         Instance& in = *slots[s];
         if (in.state != State::Running || in.trigger != &w) continue;
         const std::shared_ptr<const Animation> now = in.animation;
@@ -735,7 +848,7 @@ void AnimatorCore::restart(Widget& w) {
             const AnimationTriggers& t = w.style().triggers;
             if (t.appear == now || t.disappear == now || t.enter == now || t.leave == now) continue;
         }
-        const auto slot = static_cast<std::uint32_t>(s);
+        const std::uint32_t slot = s;
         const std::uint32_t generation = in.generation;
         const double elapsed = in.elapsed;
         const bool exit = in.exit;
@@ -805,7 +918,7 @@ void AnimatorCore::settleExits() {
         v.exiting = v.exitRemoves = false;
         v.exit = {};
         ctx.requestRedraw();  // the ghost goes
-        if (removes) w->remove(RemoveMode::Immediate);
+        if (removes) w->remove(Transition::Immediate);
     }
     std::erase(exits, nullptr);
 }
@@ -837,23 +950,82 @@ std::optional<double> AnimatorCore::nextWork() const {
     for (const auto& p : slots) {
         const Instance& in = *p;
         if (in.state != State::Running || in.paused) continue;
-        if (in.elapsed >= in.delay) return 0.0;
-        const double wait = (in.delay - in.elapsed) / static_cast<double>(timeScale);
+        double until;  // animation seconds until this instance next needs an update
+        if (in.elapsed < in.delay) {
+            until = in.delay - in.elapsed;
+        } else if (drawsAny(in)) {
+            return 0.0;
+        } else {
+            // Nothing of it is drawn: it needs an update only to end (its callback, an exit's
+            // removal); an endless one on hidden widgets lets the app sleep.
+            double end = total(in);
+            if (in.exit) end = std::min(end, static_cast<double>(Animator::kMaxExitSeconds));
+            if (!std::isfinite(end)) continue;
+            until = std::max(end - in.elapsed, 0.0);
+        }
+        const double wait = until / static_cast<double>(timeScale);
         if (!best || wait < *best) best = wait;
     }
     return best;
 }
 
 void AnimatorCore::stopAll(Widget& target) {
-    if (!target.visual_ || target.visual_->animTargets == 0) return;
+    if (!target.visual_ || target.visual_->instances.empty()) return;
     Context::DispatchGuard guard(ctx);
-    for (std::size_t s = 0; s < slots.size(); ++s) {
+    // The instances that list target, from the back (see restart). Ending one keeps it listed
+    // while its callback is due; one already ended is skipped.
+    auto& list = target.visual_->instances;
+    for (std::size_t k = list.size(); k-- > 0;) {
+        if (k >= list.size()) {
+            k = list.size();
+            continue;
+        }
+        ++slotVisits;
+        const std::uint32_t s = list[k];
         Instance& in = *slots[s];
         if (in.state != State::Running) continue;
-        if (in.origin != &target && std::find(in.targets.begin(), in.targets.end(), &target) == in.targets.end())
-            continue;
-        end(static_cast<std::uint32_t>(s), AnimationEnd::Stopped, in.animation->fill == AnimFill::Revert);
+        end(s, AnimationEnd::Stopped, in.animation->fill == AnimFill::Revert);
     }
+}
+
+void AnimatorCore::stopEnter(Widget& w, const Animation* animation) {
+    WidgetVisual* v = w.visual_.get();
+    if (!v || v->triggerInstances == 0 || !animation || !writable(&w)) return;
+    for (std::size_t k = v->instances.size(); k-- > 0 && writable(&w);) {
+        if (k >= v->instances.size()) {
+            k = v->instances.size();
+            continue;
+        }
+        ++slotVisits;
+        const std::uint32_t s = v->instances[k];
+        Instance& in = *slots[s];
+        if (in.state != State::Running || in.trigger != &w || in.exit || in.repeat >= 0 ||
+            in.animation.get() != animation)
+            continue;
+        end(s, AnimationEnd::Stopped, true);
+    }
+}
+
+void AnimatorCore::runRelayouts() {
+    if (relayouts.empty()) return;
+    Context::DispatchGuard guard(ctx);  // setters are user code
+    // Entries queued meanwhile (a setter that relayouts) wait for the next update; after a
+    // throw the rest stay queued.
+    const std::size_t n = relayouts.size();
+    std::size_t i = 0;
+    try {
+        for (; i < n; ++i) {
+            const AnimOwner o = relayouts[i];
+            Instance* in = find(o.slot, o.generation);
+            if (!in || !in->relayoutQueued) continue;
+            in->relayoutQueued = false;
+            evaluate(o.slot, false);
+        }
+    } catch (...) {
+        relayouts.erase(relayouts.begin(), relayouts.begin() + static_cast<std::ptrdiff_t>(i + 1));
+        throw;
+    }
+    relayouts.erase(relayouts.begin(), relayouts.begin() + static_cast<std::ptrdiff_t>(n));
 }
 
 std::size_t AnimatorCore::runningCount() const {
@@ -888,6 +1060,8 @@ void AnimatorCore::seek(std::uint32_t slot, std::uint32_t generation, double sec
     Context::DispatchGuard guard(ctx);
     evaluate(slot, false);
 }
+
+std::uint64_t animatorSlotVisits() { return slotVisits; }
 
 }  // namespace detail
 

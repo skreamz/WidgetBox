@@ -34,7 +34,7 @@ using doctest::Approx;
 using wb::AnimProperty;
 using wb::PointerAction;
 using wb::PointerType;
-using wb::RemoveMode;
+using wb::Transition;
 
 namespace {
 
@@ -370,7 +370,7 @@ TEST_CASE("remove() during an exit removes at once") {
     s.ctx.update(1);
 }
 
-TEST_CASE("remove(RemoveMode::Immediate) skips the exit") {
+TEST_CASE("remove(Transition::Immediate) skips the exit") {
     auto t = darkCopy();
     t->rule({"Button"}, {.onDisappear = out()});
     Scene s(t);
@@ -379,9 +379,9 @@ TEST_CASE("remove(RemoveMode::Immediate) skips the exit") {
     s.ctx.update(0);
     bool destroyed = false;
     button.destroyed.connect([&] { destroyed = true; });
-    button.remove(RemoveMode::Immediate);
+    button.remove(Transition::Immediate);
     CHECK(destroyed);
-    hidden.setVisible(false, RemoveMode::Immediate);
+    hidden.setVisible(false, Transition::Immediate);
     CHECK_FALSE(hidden.exiting());
     CHECK(s.ctx.animator().running() == 0);
     // An Immediate hide of a ghost ends its exit.
@@ -389,7 +389,7 @@ TEST_CASE("remove(RemoveMode::Immediate) skips the exit") {
     s.ctx.update(0);
     hidden.setVisible(false);
     REQUIRE(hidden.exiting());
-    hidden.setVisible(false, RemoveMode::Immediate);
+    hidden.setVisible(false, Transition::Immediate);
     CHECK_FALSE(hidden.exiting());
     CHECK(hidden.opacity() == 1);
 }
@@ -432,7 +432,7 @@ TEST_CASE("an endless exit is cut at kMaxExitSeconds") {
     bool destroyed = false;
     button.destroyed.connect([&] { destroyed = true; });
     button.remove();
-    static_assert(wb::Animator::kMaxExitSeconds == 5.0);
+    static_assert(wb::Animator::kMaxExitSeconds == 5.f);
     for (int i = 0; i < 4; ++i) {
         s.ctx.update(1);
         CHECK_FALSE(destroyed);

@@ -367,7 +367,7 @@ void DockFrame::endFeedback() {
     moveOverlayGone_.disconnect();
     if (detail::DockDropOverlay* o = std::exchange(moveOverlay_, nullptr)) {
         o->clear();
-        o->remove(RemoveMode::Immediate);
+        o->remove(Transition::Immediate);
     }
 }
 
@@ -1189,13 +1189,13 @@ void DockSpace::windowChanged(Window* old) {
             std::erase(frames_, f);
             f->space_ = nullptr;
             f->area_->space_ = nullptr;
-            f->remove(RemoveMode::Immediate);
+            f->remove(Transition::Immediate);
         }
     }
     if (tabMenu_ && tabMenu_->window() != w && !tabMenu_->moveTo(w->overlay())) {
         tabMenuGone_.disconnect();
         tabMenuOpen_.disconnect();
-        std::exchange(tabMenu_, nullptr)->remove(RemoveMode::Immediate);
+        std::exchange(tabMenu_, nullptr)->remove(Transition::Immediate);
         refreshTabMenu();
     }
 }

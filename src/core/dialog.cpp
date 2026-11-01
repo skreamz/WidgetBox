@@ -68,7 +68,7 @@ Button* findDefault(const Widget& w, const Widget& top) {
 }  // namespace
 
 Dialog::Dialog(std::string title) : title_(std::move(title)) {
-    setVisible(false, RemoveMode::Immediate);
+    setVisible(false, Transition::Immediate);
     layout().anchors = {0, 0, 1, 1};
 }
 
@@ -201,7 +201,7 @@ void Dialog::close(int result) {
     const bool focusInside = !f || Window::themeChainReaches(*f, *this);
     open_ = false;
     win->popModal(*this);
-    setVisible(false, RemoveMode::Immediate);  // clears focus inside (blurred fires)
+    setVisible(false, Transition::Immediate);  // clears focus inside (blurred fires)
     if (generation_ != gen || isOpen()) return;  // a blurred handler re-opened it
     returnFocus(*win, focusInside);
     finished.emit(result);
@@ -454,7 +454,7 @@ void Dialog::afterLayout() {
 void Dialog::windowChanged(Window* /*old*/) {
     // Moved to another window: an open one was already rejected in the old window (moveTo's
     // pre-phase), so it only arrives hidden.
-    if (!isOpen() && visible()) setVisible(false, RemoveMode::Immediate);
+    if (!isOpen() && visible()) setVisible(false, Transition::Immediate);
 }
 
 Size Dialog::titleSize() const {
@@ -559,14 +559,14 @@ Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<
     for (std::size_t i = 0; i < buttons.size(); ++i)
         d.addButton(std::move(buttons[i].first), buttons[i].second, i + 1 == buttons.size());
     d.onFinished([&d, onDone = std::move(done)](int r) {
-        d.remove(RemoveMode::Immediate);  // deferred (close() runs in a dispatch scope); a no-op while being removed
+        d.remove(Transition::Immediate);  // deferred (close() runs in a dispatch scope); a no-op while being removed
         if (onDone) onDone(r);
     });
     d.open();
     // Not opened: nothing would ever remove it.
     if (!d.isOpen())
         w.context().post([alive = std::weak_ptr<Dialog*>(d.alive_)] {
-            if (const auto p = alive.lock()) (*p)->remove(RemoveMode::Immediate);
+            if (const auto p = alive.lock()) (*p)->remove(Transition::Immediate);
         });
     return d;
 }

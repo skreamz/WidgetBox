@@ -146,6 +146,14 @@ private:
     void addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c);
     void addQuadPx(Rect px, Rect uv, std::uint32_t color);
     void fillPolygon(std::span<const Vec2> pts, float insetPx, Color c);
+    // Under a rotating residual, a transparent ring half a pixel wide outside the axis-aligned
+    // rectangle whose column edges are xs and row edges ys (physical pixels, at least two
+    // each), so its rotated edges are anti-aliased as fillPolygon's are. us and vs are the
+    // texture coordinates at those edges (the ring samples the edge texels); corners are the
+    // colours at the top-left, top-right, bottom-right and bottom-left, interpolated along the
+    // edges. Uses the current command.
+    void edgeFringe(std::span<const float> xs, std::span<const float> ys, std::span<const float> us,
+                    std::span<const float> vs, const Color (&corners)[4]);
     Rect clip() const;
 
     enum class Residual : std::uint8_t { Identity, Translation, Linear };

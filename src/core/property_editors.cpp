@@ -449,7 +449,7 @@ public:
     ~PropertyFlagsButton() override {
         if (!popup_) return;
         popupGone_.disconnect();
-        std::exchange(popup_, nullptr)->remove(RemoveMode::Immediate);
+        std::exchange(popup_, nullptr)->remove(Transition::Immediate);
     }
     const std::vector<EnumItem>& enumItems() const { return items_; }
     Popup* popup() const { return popup_; }
@@ -471,7 +471,7 @@ protected:
         if (!popup_->moveTo(win->overlay())) {  // the popup is being removed: forget it
             popupGone_.disconnect();
             boxes_.clear();
-            std::exchange(popup_, nullptr)->remove(RemoveMode::Immediate);
+            std::exchange(popup_, nullptr)->remove(Transition::Immediate);
         }
     }
 
@@ -644,12 +644,12 @@ public:
         field_->layout().preferred.w = 0;
         browse_ = &add<Button>("\u2026");
         browse_->onClick([this] { browse(); });
-        browse_->setVisible(ctx.grid().fileSystem() != nullptr, RemoveMode::Immediate);
+        browse_->setVisible(ctx.grid().fileSystem() != nullptr, Transition::Immediate);
     }
     ~PropertyPathEditor() override { *alive_ = false; }
     PropertyTextField& field() { return *field_; }
     void setBrowsable(bool on) {
-        browse_->setVisible(on, RemoveMode::Immediate);
+        browse_->setVisible(on, Transition::Immediate);
         invalidateLayout();
     }
 

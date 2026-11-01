@@ -374,6 +374,8 @@ void Context::update(double dtSeconds) {
     animator_.core().step(dtSeconds);
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
+    // Size-relative keys evaluated before the layout read the new bounds, before any paint.
+    animator_.core().runRelayouts();
     // Appear triggers of what became visible, now that it is laid out (its first paint shows
     // the first values) and before the hover refresh (a widget appearing under a resting
     // pointer is hovered in this update).

@@ -304,7 +304,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         for (Dialog* d : lost) {  // removals are deferred, so every d is alive
             if (d->isOpen() || !d->visible()) continue;
             try {
-                d->setVisible(false, RemoveMode::Immediate);
+                d->setVisible(false, Transition::Immediate);
             } catch (...) {
                 context()->deferError(std::current_exception());  // rethrown by the next update()
             }
@@ -353,9 +353,9 @@ void Widget::setWindow(Window* w) {
     for (auto& c : children_) c->setWindow(w);
 }
 
-void Widget::remove(RemoveMode mode) {
+void Widget::remove(Transition mode) {
     if (!parent_ || dying_) return;  // window roots (and detached widgets) cannot be removed
-    if (exiting() || (mode == RemoveMode::Animated && visible_ && canExit())) {
+    if (exiting() || (mode == Transition::Animated && visible_ && canExit())) {
         // Setters (the exit's revert or first values) are user code: removals wait for this
         // scope, which ends by removing this widget unless its exit now plays.
         Context& c = *context();
@@ -414,15 +414,15 @@ void Widget::removeNow() {
     assert(!win || !win->focusWithinGone_);
 }
 
-void Widget::setVisible(bool v) { setVisible(v, RemoveMode::Animated); }
+void Widget::setVisible(bool v) { setVisible(v, Transition::Animated); }
 
-void Widget::setVisible(bool v, RemoveMode mode) {
+void Widget::setVisible(bool v, Transition mode) {
     if (exiting()) {
         // The exit's revert runs setters (user code): removals wait for this scope.
         Context& c = *context();
         Context::DispatchGuard guard(c);
         if (!v) {
-            if (mode == RemoveMode::Immediate) cancelExit();  // the ghost goes now
+            if (mode == Transition::Immediate) cancelExit();  // the ghost goes now
             return;
         }
         const bool removes = visual_->exitRemoves;
@@ -434,11 +434,11 @@ void Widget::setVisible(bool v, RemoveMode mode) {
         if (visible_) return;  // a setter showed it
         visible_ = true;
         invalidateLayout();
-        if (mode == RemoveMode::Animated && shownInWindow()) queueAppear();  // it appears again
+        if (mode == Transition::Animated && shownInWindow()) queueAppear();  // it appears again
         return;
     }
     if (visible_ == v) return;
-    if (!v && mode == RemoveMode::Animated && canExit()) {
+    if (!v && mode == Transition::Animated && canExit()) {
         Context::DispatchGuard guard(*context());
         visible_ = false;
         invalidateLayout();
@@ -452,7 +452,7 @@ void Widget::setVisible(bool v, RemoveMode mode) {
     invalidateLayout();
     if (v) {
         // Immediate: a toolkit re-show (a recycled view row) that is not a new appearance.
-        if (mode == RemoveMode::Animated && shownInWindow()) queueAppear();
+        if (mode == Transition::Animated && shownInWindow()) queueAppear();
         return;
     }
     // Last: its handlers (blurred, a Dialog's finished) may remove this widget.
@@ -587,10 +587,19 @@ bool Widget::translateChildren(Vec2 delta) {
 void Widget::scrollIntoView() {
     // The focus ring, when it shows, is revealed with the widget (it is drawn outside bounds()).
     const float ring = focusRingShows() ? std::max(0.f, style().focusRing.offset + style().focusRing.width) : 0.f;
+    // Where it is drawn: its rect goes through its own render transform and those of the
+    // widgets between it and each ancestor (not the ancestor's own, which moves the ancestor's
+    // viewport with its content), clipped on the way, in that ancestor's frame.
+    auto through = [](const Widget& w, Rect r) {
+        if (!w.visual_ || w.renderTransform().isIdentity()) return r;
+        return w.renderTransform().matrix(w.bounds_).mapBounds(r);
+    };
     for (Widget* p = parent_; p; p = p->parent_) {
-        Rect r{bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring};
-        for (const Widget* q = parent_; q != p; q = q->parent_)
+        Rect r = through(*this, {bounds_.x - ring, bounds_.y - ring, bounds_.w + 2 * ring, bounds_.h + 2 * ring});
+        for (const Widget* q = parent_; q != p; q = q->parent_) {
             if (q->clipsChildren()) r = r.intersect(q->childClipRect());
+            r = through(*q, r);
+        }
         p->reveal(r);
     }
 }
@@ -750,13 +759,17 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         // Enter and leave follow the cascade (the target styles, never interpolated ones): the
         // new style's enter when it differs from the old one's, the old style's leave when it
         // differs from the new one's. Started in the style phase, after the walk.
+        // A looping enter whose state is left stops with revert, after the leave (which may
+        // take what it animates, starting from where the loop was).
         const AnimationTriggers& was = s.self.to.triggers;
         const AnimationTriggers& is = next.triggers;
         const bool leave = was.leave && was.leave != is.leave;
+        const bool left = was.enter && was.enter != is.enter && visual_ && visual_->triggerInstances > 0;
         const bool enter = is.enter && is.enter != was.enter;
-        if (Context* c = context(); c && (leave || enter)) {
+        if (Context* c = context(); c && (leave || left || enter)) {
             auto& queue = c->animator().core().triggerStarts;
             if (leave) queue.push_back({this, was.leave});
+            if (left) queue.push_back({this, was.enter, true});
             if (enter) queue.push_back({this, is.enter});
         }
         s.self.to = std::move(next);
