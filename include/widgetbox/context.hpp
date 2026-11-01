@@ -758,8 +758,9 @@ private:
     // Stores e for rethrowDeferred() unless an error is already stored (the flushDeferred rule).
     void deferError(std::exception_ptr e);
     void discardPreparedFrame();
-    // fonts().beginFrame(), then paintWindow for every window (render() and prepareFrame()).
-    std::vector<FrameOutput> paintFrame();
+    // Clears `outputs` (keeping its capacity), then fonts().beginFrame() and paintWindow for every
+    // window, appending one FrameOutput each (render() and prepareFrame()).
+    void paintFrame(std::vector<FrameOutput>& outputs);
     void destroyWindowNow(Window& w);
     void routeEvents();
     // True if w or an ancestor is waiting for a deferred removal or for the exit that precedes
@@ -912,6 +913,13 @@ private:
     bool framePrepared_ = false;
     std::vector<FrameOutput> prepared_;
     std::vector<WindowId> preparedIds_;
+    // render()'s outputs and paintFrame()'s copy of the window list, reused frame to frame so a
+    // steady-state render() does not allocate. A render() or paintFrame() nested in another (a
+    // paint override or a renderer calling back) uses its own vectors instead.
+    std::vector<FrameOutput> renderOutputs_;
+    std::vector<Window*> paintWindows_;
+    int renderDepth_ = 0;
+    int paintFrameDepth_ = 0;
     // Counts requestRedraw() calls; prepareFrame() snapshots it so render() keeps a request made
     // after the frame was painted.
     std::uint64_t redrawGeneration_ = 0;

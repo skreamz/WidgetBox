@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,7 +27,14 @@ struct FramePool;
 struct FrameAccess;
 }  // namespace detail
 
-// What WidgetBox draws into, declared when the renderer is created or with addTarget.
+// A declared target: RendererCreateInfo::targets get TargetId{0..n-1} in order, and each
+// Renderer::addTarget returns the next id.
+enum class TargetId : std::uint32_t {};
+
+// What WidgetBox draws into, declared when the renderer is created or with addTarget. The format
+// must be one of the supported target formats (UNORM 8-bit and 10-bit, _SRGB 8-bit, and the float
+// formats R16G16B16A16_SFLOAT, R32G32B32A32_SFLOAT and B10G11R11_UFLOAT_PACK32) and support
+// blending (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT with optimal tiling).
 struct TargetDesc {
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
@@ -89,6 +97,93 @@ class Frame {
     friend struct detail::FrameAccess;
     std::shared_ptr<detail::FramePool> pool_;
     detail::FrameData* data_ = nullptr;  // owned; returned to pool_ on destruction
+};
+
+// Where Renderer::draw records a window: a declared target, the pixel size of the host's
+// attachment (also the viewport and the scissor bounds) and the frame-in-flight slot.
+struct DrawTarget {
+    TargetId target{};
+    VkExtent2D extent{};
+    std::uint32_t slot = 0;
+};
+
+// Draws WidgetBox frames into the host's command buffers on the host's device (embedded mode: it
+// never submits). Pass it to Context::setRenderer.
+//
+// A frame has two calls on the render thread: prepare(frame, cmd, slot) outside any render pass
+// records the frame's texture work (creations, uploads, destructions), then draw(frame, window,
+// cmd, target) inside the host's pass (a render pass with the target's renderPass and subpass, or
+// dynamic rendering) records one window. The slot promise: before the host records with slot `s`
+// for a new frame number, the GPU work it recorded with `s` before has completed, and command
+// buffers are submitted to one queue in recording order.
+//
+// Threads: the UI thread calls createTexture, updateTexture, destroyTexture, render and
+// takeFrame; the render thread (any one thread at a time) calls prepare, draw, hasTexture and
+// stats; addTarget may be called from either while no prepare or draw runs. The destructor never
+// waits for the GPU: the host does that first.
+class Renderer final : public RendererBackend {
+   public:
+    // Null on failure, with the reason in *error when given: a missing handle or function, an
+    // apiVersion below 1.1, framesInFlight outside 1..8, a queue family without graphics, an
+    // unsupported target format ("unsupported target format <n>") or one without blending
+    // ("target format <n> does not support blending"), or a Vulkan object that failed.
+    static std::unique_ptr<Renderer> create(const RendererCreateInfo& info, std::string* error = nullptr);
+    ~Renderer() override;
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    // Declares one more target and builds its pipeline; the next TargetId, or nullopt with the
+    // reason in *error (the same format checks as create).
+    std::optional<TargetId> addTarget(const TargetDesc& desc, std::string* error = nullptr);
+
+    // RendererBackend (UI thread): queued, applied by the next prepare whose frame includes them.
+    void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
+    void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
+    void destroyTexture(TextureId id) override;
+    // Copies each window's draw list into the open frame.
+    void render(std::span<const FrameOutput> outputs) override;
+
+    // UI thread. The frame render() built since the last takeFrame, or an empty Frame.
+    Frame takeFrame();
+
+    // Render thread, outside any render pass: records the texture ops the frame includes and not
+    // yet applied. True when recorded, and also for a frame already prepared (nothing is recorded
+    // again); false, recording nothing, for an empty frame, one from another renderer, a frame
+    // older than the last prepared one, a null command buffer or a slot >= framesInFlight.
+    // Skipping prepare on a frame is supported: draw then uses the textures of the last prepare.
+    bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot);
+    // Render thread, inside the host's pass: records `window` of the frame. True when recorded
+    // (an empty draw list records nothing and is true); false, recording nothing, for an empty or
+    // foreign frame, a window not in the frame, an unknown target, a zero extent, a slot >=
+    // framesInFlight, a null-renderPass target on a device without dynamic rendering, before the
+    // first prepare, a draw list whose indices reach past its vertices, or when buffer memory runs
+    // out.
+    bool draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, const DrawTarget& target);
+
+    // Render thread: the texture exists on the GPU side (after the prepare that created it).
+    bool hasTexture(TextureId id) const;
+
+    struct Stats {
+        std::uint64_t pipelinesCreated = 0;
+        std::uint64_t imagesCreated = 0;  // texture images (not the built-in fallback)
+        std::uint64_t imagesLive = 0;
+        std::uint64_t buffersGrown = 0;  // ring replacements and one-off buffers
+        std::uint64_t descriptorPoolsCreated = 0;
+        std::uint64_t renderPassesCreated = 0;
+        std::uint64_t framebuffersCreated = 0;
+        std::uint64_t uploadBytes = 0;  // pixel bytes copied to textures
+        std::uint64_t framesPrepared = 0;
+        std::uint64_t drawCalls = 0;  // vkCmdDrawIndexed calls
+        std::uint64_t framesAllocated = 0;  // frames allocated past the pool
+        std::uint64_t queuedOpBytes = 0;  // pixel bytes of texture ops not yet prepared
+    };
+    // Render thread.
+    const Stats& stats() const;
+
+   private:
+    struct Impl;
+    explicit Renderer(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
 };
 
 enum class MessageSeverity : std::uint8_t { Info, Warning, Error };

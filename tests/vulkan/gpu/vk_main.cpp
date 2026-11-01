@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -419,6 +420,204 @@ std::vector<std::uint8_t> VkFixture::readback(VkImage image, VkFormat format, Vk
   std::memcpy(out.data(), mapped, out.size());
   fns.device.vkUnmapMemory(d, memory);
   return out;
+}
+
+RenderFixture::RenderFixture(Device& d, const std::function<void(RendererCreateInfo&)>& tweak) : VkFixture(d) {
+  makeRenderer(tweak);
+}
+
+RenderFixture::~RenderFixture() {
+  const VkDevice d = dev.device();
+  fns.device.vkDeviceWaitIdle(d);
+  renderer.reset();
+  for (auto& [view, fb] : framebuffers_) fns.device.vkDestroyFramebuffer(d, fb, nullptr);
+  for (auto& [format, rp] : renderPasses_) fns.device.vkDestroyRenderPass(d, rp, nullptr);
+}
+
+void RenderFixture::makeRenderer(const std::function<void(RendererCreateInfo&)>& tweak) {
+  fns.device.vkDeviceWaitIdle(dev.device());
+  renderer.reset();
+  targets_.clear();
+  RendererCreateInfo info = dev.rendererInfo(2);
+  if (tweak) tweak(info);
+  std::string error;
+  renderer = Renderer::create(info, &error);
+  REQUIRE_MESSAGE(renderer != nullptr, error);
+}
+
+bool RenderFixture::supports(Mode mode) const { return mode == Mode::RenderPass || dev.dynamicRendering(); }
+
+VkRenderPass RenderFixture::renderPass(VkFormat format) {
+  if (const auto it = renderPasses_.find(format); it != renderPasses_.end()) return it->second;
+  VkAttachmentDescription attachment{};
+  attachment.format = format;
+  attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkSubpassDescription subpass{};
+  subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  subpass.colorAttachmentCount = 1;
+  subpass.pColorAttachments = &ref;
+  VkSubpassDependency deps[2]{};
+  deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+  deps[0].dstSubpass = 0;
+  deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[1].srcSubpass = 0;
+  deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+  deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[1].dstStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+  deps[1].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+  VkRenderPassCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  ci.attachmentCount = 1;
+  ci.pAttachments = &attachment;
+  ci.subpassCount = 1;
+  ci.pSubpasses = &subpass;
+  ci.dependencyCount = 2;
+  ci.pDependencies = deps;
+  VkRenderPass rp = VK_NULL_HANDLE;
+  REQUIRE(fns.device.vkCreateRenderPass(dev.device(), &ci, nullptr, &rp) == VK_SUCCESS);
+  renderPasses_.emplace(format, rp);
+  return rp;
+}
+
+TargetId RenderFixture::target(VkFormat format, Mode mode) {
+  if (const auto it = targets_.find({format, mode}); it != targets_.end()) return it->second;
+  TargetDesc desc;
+  desc.format = format;
+  if (mode == Mode::RenderPass) desc.renderPass = renderPass(format);
+  std::string error;
+  const std::optional<TargetId> id = renderer->addTarget(desc, &error);
+  REQUIRE_MESSAGE(id.has_value(), error);
+  targets_.emplace(std::pair{format, mode}, *id);
+  return *id;
+}
+
+HostTarget RenderFixture::makeTarget(VkFormat format, VkExtent2D extent) {
+  HostTarget t;
+  t.image = makeImage(format, extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+  t.view = viewOf(t.image, format);
+  t.format = format;
+  t.extent = extent;
+  return t;
+}
+
+void RenderFixture::beginPass(VkCommandBuffer cmd, const HostTarget& t, Mode mode, VkClearColorValue clear) {
+  VkClearValue clearValue{};
+  clearValue.color = clear;
+  if (mode == Mode::RenderPass) {
+    const VkRenderPass rp = renderPass(t.format);
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    if (const auto it = framebuffers_.find(t.view); it != framebuffers_.end()) {
+      fb = it->second;
+    } else {
+      VkFramebufferCreateInfo fi{};
+      fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+      fi.renderPass = rp;
+      fi.attachmentCount = 1;
+      fi.pAttachments = &t.view;
+      fi.width = t.extent.width;
+      fi.height = t.extent.height;
+      fi.layers = 1;
+      REQUIRE(fns.device.vkCreateFramebuffer(dev.device(), &fi, nullptr, &fb) == VK_SUCCESS);
+      framebuffers_.emplace(t.view, fb);
+    }
+    VkRenderPassBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    bi.renderPass = rp;
+    bi.framebuffer = fb;
+    bi.renderArea = {{0, 0}, t.extent};
+    bi.clearValueCount = 1;
+    bi.pClearValues = &clearValue;
+    fns.device.vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    return;
+  }
+  REQUIRE(fns.device.vkCmdBeginRendering != nullptr);
+  VkImageMemoryBarrier toAttachment{};
+  toAttachment.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  toAttachment.srcAccessMask = 0;
+  toAttachment.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  toAttachment.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  toAttachment.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  toAttachment.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  toAttachment.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  toAttachment.image = t.image;
+  toAttachment.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  fns.device.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                  &toAttachment);
+  VkRenderingAttachmentInfo color{};
+  color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+  color.imageView = t.view;
+  color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  color.clearValue = clearValue;
+  VkRenderingInfo ri{};
+  ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+  ri.renderArea = {{0, 0}, t.extent};
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachments = &color;
+  fns.device.vkCmdBeginRendering(cmd, &ri);
+}
+
+void RenderFixture::endPass(VkCommandBuffer cmd, Mode mode) {
+  if (mode == Mode::RenderPass) fns.device.vkCmdEndRenderPass(cmd);
+  else fns.device.vkCmdEndRendering(cmd);
+}
+
+Submitted RenderFixture::submit(VkCommandBuffer cmd) {
+  const VkDevice d = dev.device();
+  REQUIRE(fns.device.vkEndCommandBuffer(cmd) == VK_SUCCESS);
+  VkFenceCreateInfo fi{};
+  fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+  Submitted s{cmd, VK_NULL_HANDLE};
+  REQUIRE(fns.device.vkCreateFence(d, &fi, nullptr, &s.fence) == VK_SUCCESS);
+  VkSubmitInfo si{};
+  si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  REQUIRE(fns.device.vkQueueSubmit(dev.queue(), 1, &si, s.fence) == VK_SUCCESS);
+  return s;
+}
+
+void RenderFixture::wait(Submitted& s) {
+  const VkDevice d = dev.device();
+  const VkResult waited = fns.device.vkWaitForFences(d, 1, &s.fence, VK_TRUE, UINT64_MAX);
+  fns.device.vkDestroyFence(d, s.fence, nullptr);
+  fns.device.vkFreeCommandBuffers(d, pool, 1, &s.cmd);
+  s = {};
+  REQUIRE(waited == VK_SUCCESS);
+}
+
+std::vector<std::uint8_t> RenderFixture::read(const HostTarget& t) {
+  readWidth_ = t.extent.width;
+  return readback(t.image, t.format, t.extent, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+}
+
+std::vector<std::uint8_t> RenderFixture::renderList(const DrawList& dl, VkFormat format, Mode mode,
+                                                    VkClearColorValue clear, VkExtent2D extent) {
+  const TargetId id = target(format, mode);
+  const HostTarget t = makeTarget(format, extent);
+  const FrameOutput fo = frame(dl, WindowId{1}, static_cast<int>(extent.width), static_cast<int>(extent.height));
+  renderer->render({&fo, 1});
+  Frame frame = renderer->takeFrame();
+  VkCommandBuffer cmd = begin();
+  CHECK(renderer->prepare(frame, cmd, 0));
+  beginPass(cmd, t, mode, clear);
+  CHECK(renderer->draw(frame, WindowId{1}, cmd, {id, extent, 0}));
+  endPass(cmd, mode);
+  submitAndWait(cmd);
+  return read(t);
 }
 
 }  // namespace wb::vulkan::test

@@ -113,7 +113,7 @@ struct Device::Impl {
     }
     if (surface && ifn.vkDestroySurfaceKHR) ifn.vkDestroySurfaceKHR(instance, surface, nullptr);
     if (messenger) ifn.vkDestroyDebugUtilsMessengerEXT(instance, messenger, nullptr);
-    if (instance) ifn.vkDestroyInstance(instance, nullptr);
+    if (instance && ifn.vkDestroyInstance) ifn.vkDestroyInstance(instance, nullptr);
   }
 
   bool createInstance(const DeviceCreateInfo& info, std::string& error);

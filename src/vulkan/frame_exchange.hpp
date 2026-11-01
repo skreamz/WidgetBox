@@ -144,6 +144,8 @@ class FrameExchange {
       opVisited();
     }
   }
+  // Either thread. Whether `frame` came from this exchange's take (false for an empty frame).
+  bool owns(const Frame& frame) const { return frame.empty() ? false : FrameAccess::pool(frame) == pool_.get(); }
   // Render thread. True when `frameNumber` is not older than the last one marked (marking the
   // same number again is true); false for an older number.
   bool markPrepared(std::uint64_t frameNumber);

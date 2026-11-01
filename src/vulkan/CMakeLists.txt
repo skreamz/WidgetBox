@@ -17,8 +17,12 @@ endforeach()
 add_library(widgetbox_vulkan STATIC
   device.cpp
   dispatch.cpp
+  formats.cpp
   frame_exchange.cpp
+  pipelines.cpp
+  renderer.cpp
   shaders.cpp
+  textures.cpp
   ${_wb_shader_sources})
 add_library(widgetbox::vulkan ALIAS widgetbox_vulkan)
 set_target_properties(widgetbox_vulkan PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME vulkan)
