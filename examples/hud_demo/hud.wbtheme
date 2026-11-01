@@ -26,6 +26,8 @@
     to { opacity: 0 }
 }
 
+// The icon's spin, the file form of main.cpp's animate() call: no rule names it, but code can
+// fetch it by name (theme.animation("spin")) and start it with the Animator.
 @animation spin {
     duration: 2;
     ease: linear;

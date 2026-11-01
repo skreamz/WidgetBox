@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <exception>
 #include <string>
+#include <string_view>
 
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
@@ -71,8 +72,9 @@ int main() try {
     auto& score = top.add<wb::Counter>();
     score.setGrouping(true).setReserveDigits(7);
 
-    // The icon spins forever: duration and ease shape the track added after them.
-    auto spin = wb::animate(icon).duration(2).ease(wb::Ease::Linear).rotate(0, 360).repeat(-1).start();
+    // The icon spins forever: duration and ease shape the track added after them. The builder
+    // starts it when the statement ends.
+    wb::animate(icon).duration(2).ease(wb::Ease::Linear).rotate(0, 360).repeat(-1);
 
     auto& buttons = hud.add<wb::Row>();
     buttons.setSpacing(8);
@@ -98,7 +100,8 @@ int main() try {
         }
     });
 
-    const bool smoke = SDL_getenv("WIDGETBOX_APP_HEADLESS") != nullptr && SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS") != nullptr;
+    const bool smoke = SDL_getenv("WIDGETBOX_APP_HEADLESS") != nullptr &&
+                       SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS") != nullptr;
     if (smoke) damage.clicked.emit();
     const int code = app.run();
     if (smoke && code == 0) {
@@ -110,6 +113,7 @@ int main() try {
     }
     return code;
 } catch (const std::exception& e) {
-    std::fprintf(stderr, "hud_demo: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
+    std::fprintf(stderr, "hud_demo: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",
+                 e.what());
     return 1;
 }

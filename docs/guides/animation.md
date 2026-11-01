@@ -1,0 +1,235 @@
+# Animation
+
+Layer 3a adds motion to the widget tree without touching layout:
+
+- render transforms and opacity on every widget (`<widgetbox/transform.hpp>`, `Widget::setRenderTransform`, `Widget::setOpacity`), drawn crisp and hit where they are drawn;
+- easing curves and a one-value `Tween` (`<widgetbox/easing.hpp>`);
+- animations as plain data, the `Animator` that runs them, handles, and the `animate()` builder (`<widgetbox/animation.hpp>`);
+- triggers in styles and theme files: on-appear, on-disappear (exit animations), on-enter and on-leave ([theming](theming.md), section 6);
+- two HUD widgets, `ValueBar` and `Counter` (`<widgetbox/hud.hpp>`).
+
+Everything is in `widgetbox::core` and in the `<widgetbox/widgetbox.hpp>` umbrella. The `widgetbox_hud_demo` example shows all of it: a health bar and a score counter, a spinning icon from the builder, a menu that slides in from a theme file and a pause panel with a theme exit.
+
+```cpp
+#include <widgetbox/animation.hpp>
+
+wb::animate(panel).slideFrom(wb::Edge::Left).fade(0, 1);   // starts at the ';'
+```
+
+## 1. Transforms and opacity
+
+```cpp
+button.setRenderTransform({.translate = {0, -4}, .scale = {1.1f, 1.1f}, .rotate = 5});
+button.setOpacity(0.5f);
+```
+
+`RenderTransform` is `translate` (layout units), `scale`, `rotate` (degrees, clockwise on screen) and `origin`, the fraction of the widget's bounds that scale and rotation pivot on (default the centre, `{0.5, 0.5}`). Its matrix is `T(o + translate) * R(rotate) * S(scale) * T(-o)`; `Affine2` is the 2D affine map behind it. A widget's transform applies to it and its whole subtree; nested transforms compose. A call with a non-finite component is ignored.
+
+**What they change, and what not.** A transform and an opacity are applied when painting, around the layout: `bounds()`, `measure`, `arrange` and `scrollIntoView` see the widget as laid out, siblings do not move, and a change only repaints (it never relayouts). That is what makes a moving HUD cheap: a sliding panel or a pulsing button costs a repaint, no layout and no text shaping.
+
+**Crisp at any scale up to 16x.** The Painter does not draw at 1x and stretch. It generates every primitive at a raster scale `k = base * rasterStep(s)` (`base` is the DPI scale times the user zoom, `s` the transform's largest stretch) and then maps each vertex by the residual transform, which never magnifies. `rasterStep` is a quarter-octave ladder (`2^(ceil(4 log2 s) / 4)`, clamped to [1/16, 16]), so a scale animation shapes text at a handful of sizes, cached after its first loop. The rules:
+
+- A residual that is a pure translation is rounded to whole physical pixels: a slide stays pixel-aligned (hit-testing uses the exact value, at most half a pixel apart). An identity residual takes the untransformed path unchanged.
+- Text is shaped at the raster scale, so glyphs are rasterised at or above their drawn size.
+- Under rotation, rectangles take the anti-aliased polygon path, so rotated edges are smooth. Shadows rotate and scale with their widget (the `Effect::Shadow` `uv` contract in `draw.hpp`).
+- Clips stay axis-aligned scissors. Under translation and scale they are exact; under rotation a clipping descendant clips to its rotated clip's bounding box (3c's layers will clip exactly).
+
+**The documented deviations** (from the design's "never stretched"): above 16x the raster step stays 16, to bound atlas and tessellation memory, so the residual stretches by `s / 16`. Rotated text is sharp only for glyph runs whose effect is `Effect::SdfText` (a font provider with distance-field glyphs). `wb::text`'s `FontSystem` produces coverage glyphs only, so its rotated text is resampled (slightly soft). Both are follow-ups (SDF glyphs in `FontSystem`; scales above 16x). Everyday UI, a 1.1x hover or a 5-degree wiggle, never reaches either.
+
+**Opacity** is a per-widget multiplier, clamped to [0, 1] (NaN is ignored), applied to every vertex alpha of the widget and its subtree; nested opacities multiply (`effectiveOpacity()`). There is no group compositing: the overlapping children of a translucent parent show through each other. Fade a single widget, or children that do not overlap; 3c's layers will add group opacity. An effective opacity of 0 skips painting but not hit-testing (as in CSS): use `setVisible(false)` or `setHitTestVisible(false)` for an invisible widget that must not take input.
+
+**Culling.** Painting still culls a subtree with its parent: a child translated outside its parent's ink is not drawn while the parent is culled (off-screen or clipped away). Slide the parent, not only the child, in from outside the view.
+
+**Memory.** A widget whose transform and opacity were never set costs one null pointer: the state lives in a block allocated on first use.
+
+## 2. Input follows the drawing
+
+A click on a slid-in, scaled or rotated button lands where the button is drawn:
+
+- `Window::hitTest` maps the pointer through each transform on the way down. A widget whose chain has a singular level (a scale of 0) is neither drawn nor hit, and a capture it holds is dropped at its pointer's next event.
+- **Positions are in the widget's own frame.** Every `PointerEvent`, `ScrollEvent` and `DragEvent` a widget's `handleEvent` (or drop hook) receives, routed, bubbled, captured or a Cancel, has `pos` in that widget's frame, the frame of its `bounds()`. Without transforms it is the window's frame, bit for bit as before. A slider dragged inside a parent scaled 2x moves its thumb under the pointer.
+- `mapFromWindow(windowPoint)` (nullopt through a singular chain), `mapToWindow(p)`, `mapRectToWindow(r)` and `windowTransform()` convert. `visibleBounds()` is in the own frame; `visibleAt(windowPoint)` answers "is this window point on the widget where it is drawn".
+- `tooltipAt(point)` and `contextMenuFor(target, point)` receive the point in the asked widget's own frame, and a tooltip spot's anchor is read in it (the window maps it with `mapRectToWindow`).
+- The toolkit maps whatever it hands to the window or the platform: popup anchors (Dropdowns, ComboBoxes, menus, the TextEdit's completion and code cards), tooltip anchors, context-menu points, the IME caret rectangle and Menu's press-drag. A **custom widget that calls a window API from a handler** (`Popup::openAt`, `Popup::openNear`, `Widget::showContextMenuAt`) must map its own-frame rects with `mapRectToWindow` and points with `mapToWindow` first.
+- The hover is re-hit-tested after an update in which a transform changed, so a button sliding under a resting pointer becomes hovered.
+
+Documented gaps:
+
+- An **open popup** is placed at its anchor's drawn box when it is laid out; a transform change alone does not move it. A popup anchored to a widget that keeps moving re-places at the next layout.
+- **Transforms between a `DockArea` and its stacks** are not handled by docking (drop markers and drags assume the area's frame). Docking inside an animated transform is not a game-UI case.
+- A widget that moves its own bounds by pointer deltas (a dragged frame) should not carry a scale or rotation of its own while dragged: its frame moves with it and the deltas drift.
+- A handler that sets a render transform on an ancestor in the middle of a bubble: the next level of that one dispatch gets a position mapped before the change (theoretical; the next event is right).
+
+## 3. The frame clock
+
+`Context::update(dt)` is the clock. `dt` is cleaned as for timers (a NaN, infinite or negative `dt` counts as 0) and multiplied by `Animator::timeScale()` (default 1; 0 freezes everything; NaN, negative or infinite values are ignored). Each update, after the timers, the animation step runs: widget ticks, then animation instances, then the `onFinish` callbacks due, in end order. Then come the styles (enter and leave triggers, theme restarts), layout, and the appear starts, before anything paints, so a widget's first frame already shows its animation's first values.
+
+```cpp
+ctx.animator().setTimeScale(0.25f);   // slow motion; 0 pauses every animation and tick
+```
+
+**Redraw on demand.** While a tick or an unpaused instance past its delay runs, the update requests a redraw. Delayed instances, paused instances and sleeping ticks do not, and `Context::timeUntilNextTimer()` reports the earliest delayed start or wake in real seconds (animation time divided by the time scale; nothing while the scale is 0), so `wb::App` sleeps until it.
+
+**In tests**, drive the clock yourself: `ctx.update(1.0 / 60)` advances every animation by one 60 Hz frame, deterministically; the project's tests count frames, never wall-clock time.
+
+## 4. Animations as data
+
+An `Animation` is plain data, so a tool can build, save or edit it (a timeline editor is the intended consumer):
+
+```cpp
+auto pulse = std::make_shared<wb::Animation>();
+pulse->name = "pulse";
+pulse->repeat = -1;   // forever
+pulse->yoyo = true;   // every odd iteration backwards
+for (wb::AnimProperty p : {wb::AnimProperty::ScaleX, wb::AnimProperty::ScaleY})
+    pulse->tracks.push_back({.property = p, .duration = 0.5f,
+                             .keys = {{.at = 0, .value = 1, .easing = wb::Ease::InOutQuad}, {.at = 1, .value = 1.1f}}});
+wb::AnimationHandle h = ctx.animator().start(button, pulse);
+```
+
+- `AnimationTrack`: one property (`AnimProperty`: `TranslateX`, `TranslateY`, `ScaleX`, `ScaleY`, `Rotate`, `OriginX`, `OriginY`, `Opacity`, the style colours `Background`, `Foreground`, `BorderColor`, `Radius`, and `Custom`, a host property named by `custom`), of one target (`target` 0 is the started widget, i the i-th of `StartOptions::extraTargets`), from `start` for `duration` seconds within one iteration.
+- `AnimationKey`: `at` (a fraction of the track's duration), `value` (or `color`), `fromCurrent` (take the property's value when the instance starts), `ofSize` (`value` is a fraction of the target's own width for `TranslateX`, height for `TranslateY`, read at every evaluation), and `easing`, which shapes the segment from this key to the next.
+- `Animation`: `tracks`, `delay`, `repeat` (extra iterations; -1 forever), `yoyo`, `fill` (`Hold` keeps the last values; `Revert` restores the values from before the start) and `stagger` (started on a widget, the animation plays on each of its visible children instead, child i offset by `i * stagger`). `iterationSeconds()` and `totalSeconds()` give the timing; `normalize()` sorts keys, clamps `at` to [0, 1] and cleans timings.
+
+**Evaluation.** At track time τ, `u = τ / duration` clamped to [0, 1]; before the first key the first value, between keys `lerp(v_i, v_i+1, keys[i].easing(local))` (colours lerp too), after the last the last value. Every track applies its first value from the instance's start (during the delay too), so a later step never flashes an old value. Tracks on the same property of the same target form a sequence: only the latest one that has started writes. Degenerate data is safe: NaN, infinite or negative timings count as 0, a key whose `at` is below the previous key's counts as the previous key's, a track with no keys is dropped, and a non-finite result leaves the property unchanged.
+
+**Easing.** `Ease` names the curves: `Linear`, `Smoothstep` (the style transitions' curve), `InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `InBack`, `OutBack`, `InOutBack` (overshoot 1.70158), `OutElastic` (period 0.3), `OutBounce`, and `CubicBezier`, made by `Easing::cubicBezier(x1, y1, x2, y2)` as in CSS (the x values are clamped to [0, 1]; the y values may overshoot). Back, Elastic and Bounce leave [0, 1] in between.
+
+**Do not modify an `Animation` while an instance runs on it** (the instances read it every update). Change a copy and start that; theme reloads and editors replace the `shared_ptr`.
+
+## 5. The builder
+
+`animate(widget)` returns an `AnimationBuilder`; the chain starts at the end of the statement:
+
+```cpp
+wb::animate(panel).slideFrom(wb::Edge::Left).fade(0, 1);
+wb::animate(card).scaleTo(1.1f).then().scaleTo(1);                    // 1 -> 1.1 -> 1
+wb::animate(title).fade(0, 1).then().with(body).fade(0, 1);           // body after title
+wb::animate(icon).duration(2).ease(wb::Ease::Linear).rotate(0, 360).repeat(-1);
+wb::AnimationHandle h = wb::animate(toast).delay(3).slideTo(wb::Edge::Right).start();
+```
+
+- **Settings come before the tracks they shape.** `duration` (default 0.25 s) and `ease` (default `OutCubic`) apply to the tracks added after them, in this step and the later ones: write `duration(2).rotate(0, 360)`, not `rotate(0, 360).duration(2)`. `delay` applies to the tracks added after it in the current step; `then()` resets it to 0, while duration and ease carry on.
+- **Steps.** Tracks go into the current step. `then()` opens a step that starts where everything so far ends. `with(w)` sends the tracks added after it to another widget.
+- **Two-value forms** go from `from` to `to`: `translate`, `fade`, `scale` (ScaleX and ScaleY), `rotate`, `color` (`Background`, `Foreground` or `BorderColor`), `radius`, `property(name, from, to)` (a host property, section 7). `slideFrom(edge)` translates from one own width (Left, Right) or height (Top, Bottom) away to 0, read at every update; `slideFrom(edge, distance)` from `distance` layout units away; `slideTo(edge)` to one own size away. `origin(fraction)` sets the pivot; `keys(property, keys)` adds a track with your own keys.
+- **To forms continue.** `translateTo`, `fadeTo`, `scaleTo`, `rotateTo`, `colorTo`, `radiusTo` and `propertyTo` start from the property's value when the animation starts, or, when an earlier step already animates that property on that target, from where that step ends. So `scaleTo(1.1f).then().scaleTo(1)` goes 1 → 1.1 → 1, and an HP-style `propertyTo("hp", 40)` continues from wherever it is.
+- **Whole-animation settings:** `repeat`, `yoyo`, `fill`, `startDelay` (the animation's `delay`), and `onFinish`, which runs once when a started instance ends (`AnimationEnd::Completed` or `Stopped`).
+- **Several targets with a stagger:** `animate(targets, stagger)` adds every track once per target, target i offset by `i * stagger`:
+
+  ```cpp
+  std::array<wb::Widget*, 3> rows{&a, &b, &c};
+  wb::animate(rows, 0.04f).slideFrom(wb::Edge::Bottom, 20).fade(0, 1);
+  ```
+
+  A `then()` after staggered tracks starts after the last target's tracks end, so put each target's whole sequence in one step (with `delay()` offsets) when every target should run its steps back to back.
+- **Ending the chain.** `start()` starts it and returns the handle; `build()` returns the `Animation` and starts nothing (a second `build()` returns the same data; `onFinish` is not part of the data). Otherwise the destructor starts it, unless an exception is unwinding. A moved-from builder is inert. Do not keep a reference to the temporary: `auto& b = animate(w).fade(0, 1);` dangles at the `;` (write `auto b = animate(w); b.fade(0, 1);`).
+
+## 6. Handles, lifetime and "newest wins"
+
+`AnimationHandle` answers `running()`, `paused()` and `elapsed()`, and can `pause()`, `resume()`, `stop()` (end `Stopped`: values stay, or revert with `AnimFill::Revert`), `finish()` (jump to the end, end `Completed`) and `seek(seconds)`. Neither `stop()` nor `finish()` calls back synchronously: the `onFinish` runs in the next update. A handle is a weak reference: one for an ended instance, a destroyed widget or a destroyed `Context` is inert (false, 0, does nothing). `ScopedAnimation` owns a handle and stops it on destruction (`release()` gives it up); `Animator::stopAll(widget)` stops every instance on a widget.
+
+**Lifetime.** Completion callbacks, host setters and ticks are user code: they run inside a `DispatchGuard` and may remove or destroy any widget and start or stop animations. A widget destroyed mid-animation drops its tracks; an animation never calls back for a destroyed target (its `onFinish` does not run). Instances started from a callback, tick or setter advance from the next update. `~Widget` runs no user code.
+
+**Newest wins.** Each (widget, property) is driven by one instance: starting an animation takes the properties it animates from the instance that drove them, which drops those tracks (an instance left with no tracks ends `Stopped`). Hovering on and off quickly therefore never fights: the latest animation owns the scale.
+
+**Errors.** A throwing callback, tick or setter propagates from `update()` once the engine is consistent; the callbacks still due run in the next update. Where throwing is impossible, the error is deferred and rethrown from the next `Context::update()`: a host setter that throws during the builder's destructor start, a `ScopedAnimation`'s destructor stop, or an exit's first values. An explicit `start()` propagates directly. An instance whose start threw has ended without calling back (and without reverting the values already applied).
+
+## 7. Style values and host properties
+
+**Style values.** `Background`, `Foreground`, `BorderColor` and `Radius` animate the widget's own style (not its parts). They are overrides on top of the theme: the state transitions keep running underneath, `style()` and paint see the override, and `Widget::clearAnimatedStyle()` (or a `Revert` fill) brings the theme's values back. Padding, border width and font fields are never animated (they would relayout).
+
+**Host properties.** Anything the host owns can be animated by name:
+
+```cpp
+light.setAnimatableProperty("intensity",
+    [&](float v) { scene.setLightIntensity(v); },     // set: from the animation step, a start or a stop
+    [&] { return scene.lightIntensity(); });          // get: for keys that start from the current value
+wb::animate(light).property("intensity", 0, 1).then().propertyTo("intensity", 0.3f);
+```
+
+A theme file reaches it as `x-intensity` (section 6 of the [theming guide](theming.md)). The setter never runs from layout or paint; an empty `set` removes the property.
+
+## 8. Ticks and Tween for custom widgets
+
+A custom widget that animates its own state uses level 1 of the engine: `startTicking()` (protected) makes `tick(dt)` run in every update until it returns false, and each update in which a tick ran requests a redraw. `Tween` is one eased value:
+
+```cpp
+class Flash : public wb::Widget {
+public:
+    void hit() { glow_ = {.from = 1, .to = 0, .duration = 0.4f}; startTicking(); }
+
+protected:
+    bool tick(float dt) override { return glow_.advance(dt); }
+    void paintContent(wb::Painter& p) override {
+        p.fillRoundedRect(bounds(), 4, wb::Color{255, 64, 64, static_cast<std::uint8_t>(255 * glow_.value())});
+    }
+
+private:
+    wb::Tween glow_{};
+};
+```
+
+`Tween` has `from`, `to`, `duration`, `delay`, `elapsed` and `easing` (default `OutCubic`); `advance(dt)` returns whether it still runs (its delay included), `retarget(to, duration)` continues from the current value, `snap(v)` jumps. A widget with nothing to show for a while (a delay) calls `sleepTicking(seconds)`: its ticks pause, it requests no redraw, and `timeUntilNextTimer()` reports the wake. `wakeTicking()` wakes it early and returns the time slept, so a widget about to change course can first apply it. `startTicking` does nothing for a widget in no window: call it once the widget is in one.
+
+## 9. Triggers: appear, disappear, enter and leave
+
+A style can name animations to play (`Style::triggers`, `StylePatch::onAppear`, `onDisappear`, `onEnter`, `onLeave`; in a theme file `on-appear: pop-in`):
+
+```wbtheme
+Panel.menu   { on-appear: pop-in; on-disappear: fade-out }
+Button:hover { on-enter: wiggle; on-leave: settle }
+```
+
+- **Appear** plays when a widget becomes effectively visible in a window: added under visible ancestors, `setVisible(true)`, moved from under a hidden parent or from another window. The newly visible subtree is walked top-down and every widget with the trigger starts it, after that update's layout and before anything paints. A move between visible parents of one window does not replay it. `setVisible(true, RemoveMode::Immediate)` shows without playing appear: the virtualized views (ListView, TreeView, TableView, GridView) re-show recycled rows that way, so scrolling never replays on-appear. A TabView page switch is a real appear and plays it.
+- **Enter and leave** follow the state cascade: on a state change, the new style's enter starts when it differs from the old style's, and the old style's leave starts when it differs from the new one's. They do not play for the state a widget is created in, for a change that comes with a whole re-resolve (a theme change, hot reload or `setTag` in the same update), or on a widget that is hidden or exiting.
+- **Disappear (exits).** `remove()` and `setVisible(false)` on a widget that is effectively visible in a window and has a disappear trigger play it as an exit. The widget leaves the layout at once (siblings close the gap), focus, hover and captures leave (`blurred` fires), and it is painted as a ghost at its last bounds while `exiting()`, never hit. `remove()` then removes it when the exit ends; meanwhile `removalPendingFor` is true and `moveTo` refuses. An exit always restores the values it changed when it ends, so the next show starts clean, and it is cut after `Animator::kMaxExitSeconds` (5 s of animation time). An exit with nothing to animate is a plain hide or removal.
+
+`RemoveMode` chooses: `remove()` and `setVisible(false)` mean `RemoveMode::Animated`; `remove(RemoveMode::Immediate)` and `setVisible(false, RemoveMode::Immediate)` skip the exit. **The toolkit's own removals and hides are immediate** (rows, items, popup content, drag ghosts, cards, dock parts, toasts, dialogs, tooltips, Popup and Menu closes), so a theme that puts `on-disappear` on every widget never changes the toolkit's own child counts or delays a popup.
+
+The edge cases, as built:
+
+- `remove()` again, `remove(RemoveMode::Immediate)`, the parent's removal, or the window's or Context's destruction during an exit removes the widget at once. `setVisible(true)` during a `remove()` exit removes it at once too (the removal wins); during a `setVisible(false)` exit it stops the exit (values restored) and plays appear again.
+- A host setter that throws while an exit's first values are applied leaves a plain hide (or removal); the error comes out of the next `update()`. The values the exit's earlier tracks had already applied stay applied (open: see the notes).
+- A throwing appear start propagates from `update()` and drops that update's remaining appear starts.
+
+**Theme changes.** When a widget re-resolves against a changed theme (hot reload, `setTheme`, `setTag`, a different theme object), each running animation one of its triggers started is restarted in the next update with the new theme's animation of the same name, at the same elapsed time (so an artist retunes a looping animation live), or stopped with its values reverted when the new theme has none (unless the widget's new style still names that very animation object: it runs on). Code-started animations are never touched. The built-in themes define no animations and no triggers.
+
+## 10. ValueBar and Counter
+
+**ValueBar** is a game-style health or mana bar:
+
+```cpp
+auto& health = hud.add<wb::ValueBar>();
+health.setRange(0, 100).setValueImmediate(100);
+damage.onClick([&] { health.setValue(health.value() - 17); });
+```
+
+- **A hit** (a decrease): the fill eases to the value over `fillSeconds` (default 0.15); the trailing **lag** bar holds at the higher of its value and the fill's until `fillSeconds + lagDelay` (0.4) after the latest hit, then eases down over `lagSeconds` (0.5). Every hit restarts that hold, so frequent hits keep the lag held at its highest until they stop: what a burst took shows as one block.
+- **A heal** (an increase): the trailing **gain** bar jumps to the value; the fill holds for `lagDelay`, then eases up over `lagSeconds`. Only hits restart a hold: regeneration (a heal every frame while the fill already heads up) keeps the fill moving on its curve, and a heal while the fill still drains keeps the drain's pace.
+- `setTiming(fill, lagDelay, lag)`, `setEasing(e)` (default `OutCubic`; an overshooting easing such as `OutBack` may push the fill past the trailing bar for a few frames) and `setFillFrom(edge)` (default `Left`; `Top` and `Bottom` fill vertically). `displayedValue()` and `trailingValue()` read the bars.
+- Theme parts `fill`, `lag` and `gain` over the widget's own background (the track); built-in rules: track `$border`, fill `$primary`, lag `$warning`, gain `$success`, radius 3.
+
+**Counter** counts to each new integer value: a score, a coin total.
+
+```cpp
+auto& score = hud.add<wb::Counter>();
+score.setGrouping(true).setReserveDigits(7).setPrefix("$");
+score.setValue(score.value() + 1250);   // counts over 0.6 s
+```
+
+It counts from the displayed value over `seconds` (default 0.6) along the easing (default `OutCubic`), interpolated in `double` and clamped to the `int64_t` range; the last frame shows the exact value. The text is prefix, digits (with `,` every three when grouping, `-` for negatives) and suffix, right-aligned. `measure` reserves `max(reserveDigits, digits of value(), digits of the displayed value)` digits, so a count never relayouts; an overshooting easing (`OutBack`) may draw a digit past the reserve for a moment.
+
+Both widgets only repaint as they move: no relayout, no `Animator` instance per change, no allocation. They tick only while a tween runs, and a ValueBar holding its lag sleeps (no redraws) until the hold ends.
+
+## 11. Performance
+
+**Zero allocation per frame in steady state**, proven by `widgetbox_alloc_tests` (desktop): painting a static window, a moving, scaled, rotated and translucent subtree, a running looping animation, style colour, radius and host property tracks, exits and trigger animations, a draining ValueBar and a counting Counter all allocate nothing per frame after warm-up; restarting a shared animation (a theme's hover pulse) on a warm pool allocates nothing.
+
+What does allocate:
+
+- starting a new animation that is not shared: each builder chain builds a fresh `Animation`;
+- the first time a text size is shaped: the first frame at each raster step of a scale animation, the first draw of each Counter character;
+- a widget's first transform, opacity, ticks or animation (its visual block, once);
+- a `Painter` made with its public constructor allocates its stacks once per Painter (`Context::paintWindow` reuses each window's).
+
+Counted work: a moving value never runs layout; transforms and animated style values only repaint.
