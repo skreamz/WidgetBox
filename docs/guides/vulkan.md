@@ -81,14 +81,17 @@ vkCmdEndRenderPass(cmd);
 - **`draw`** runs inside your pass. It writes the window's vertices, indices and uniforms into the slot's mapped rings, which is a CPU copy and legal inside a pass, then binds and draws. It returns false and records nothing in these cases: the renderer is lost; the frame is empty, foreign or from before a `recreate`; the window is not in the frame; the target is unknown or retired; the extent is zero; the slot is out of range; or nothing was ever prepared.
 - **Skipping `prepare` on a frame is supported.** `draw` still draws the frame's geometry, with the textures as of the last `prepare`. The texture operations wait for the next `prepare`, so a new glyph shows one prepared frame later. **Never calling `prepare` is not supported:** nothing can be uploaded inside your render pass.
 - **The operation queue is bounded.** A full update of a texture supersedes the earlier pending updates of that texture, as the SDL3 renderer's upload queue does. So skipping `prepare` for many frames does not grow memory without bound. `Stats::queuedOpBytes` reports the pixel bytes waiting.
+- **Redrawing the last frame is the idle path.** An engine that redraws its scene every frame but calls `ctx.render()` only when `ctx.needsRedraw()` is true keeps the last `Frame` and draws it again: `prepare` (which records nothing for a frame it already prepared), then `draw`, exactly as for a new frame. Memory stays flat however often a frame is redrawn. With `framesInFlight = 1`, do not skip `prepare` on a redraw: it is what starts the slot's next use.
 - **No `prepareFrame` is needed.** Texture work is queued in the renderer and applied by `prepare`, so `Context::prepareFrame` (which the SDL3 borrowing renderer needs) has no use here.
 
 ## 4. Slots and your promise
 
 `framesInFlight` slots each own a staging ring, a vertex ring, an index ring, a uniform ring and a list of deferred releases. You pick the slot for each frame. In return you promise two things:
 
-- **Before you record with slot `s` for a new frame number, the GPU work you recorded with `s` before has completed.** Wait on that slot's fence, as the example does.
+- **Before you record with slot `s` after recording with another slot, record with `s` for a newer frame number, or call `prepare` with `s`, the GPU work you recorded with `s` before has completed.** Wait on that slot's fence, as the example does.
 - **You submit command buffers to one queue, in recording order.**
+
+Each of those events begins a new use of the slot, which rewinds its rings. So a `prepare` and the `draw` and `renderToImage` calls after it with one slot belong to one frame's command buffers: do not call `prepare` again with that slot until they have completed. Drawing the same frame (or an older one) again with the slot you just used continues the same use.
 
 Releases are deferred on the same terms. A destroyed texture, a replaced external binding and a forgotten framebuffer are freed when the slot whose `prepare` applied them is next reset. A ring that runs out is replaced by one twice the size at the slot's next use. The call that overflowed uses a one-off buffer, released with the slot. Both count in `Stats::buffersGrown`.
 

@@ -524,6 +524,83 @@ TEST_CASE("a frame prepared twice uploads once") {
 
 namespace {
 
+// 2000 small red rects: 160 KiB of vertices, so two draws overflow a slot's first vertex ring.
+wb::DrawList busyList() {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, kFull);
+    for (int i = 0; i < 2000; ++i)
+        p.fillRect({static_cast<float>(i % 60), static_cast<float>((i / 60) % 60), 4, 4}, {255, 0, 0, 255});
+    return dl;
+}
+
+// Draws `frame` (window 1) into `t` in `slot`, prepared first when `prepare`; submits and waits
+// (the slot promise). False when a call refused.
+bool redraw(RenderFixture& f, Frame& frame, const HostTarget& t, std::uint32_t slot, bool prepare) {
+    VkCommandBuffer cmd = f.begin();
+    bool ok = !prepare || f.renderer->prepare(frame, cmd, slot);
+    f.beginPass(cmd, t, Mode::RenderPass);
+    ok = f.renderer->draw(frame, kWindow, cmd, {f.target(kUnorm, Mode::RenderPass), t.extent, slot}) && ok;
+    f.endPass(cmd, Mode::RenderPass);
+    f.submitAndWait(cmd);
+    return ok;
+}
+
+}  // namespace
+
+TEST_CASE("one frame drawn again and again grows no buffer after warm-up") {
+    // The idle path of an embedded engine: it draws the last Frame again while nothing changed.
+    std::uint32_t slots = 2;
+    bool prepareEach = false;
+    SUBCASE("two slots, prepared once") {}
+    SUBCASE("two slots, prepared before every draw") { prepareEach = true; }
+    SUBCASE("one slot, prepared before every draw") {
+        slots = 1;
+        prepareEach = true;
+    }
+    RenderFixture f(vt::device(), [&](RendererCreateInfo& info) { info.framesInFlight = slots; });
+    const wb::DrawList dl = busyList();
+    const wb::FrameOutput fo = RenderFixture::frame(dl);
+    f.renderer->render({&fo, 1});
+    Frame frame = f.renderer->takeFrame();
+    const HostTarget t = f.makeTarget();
+    int refused = 0;
+    for (int i = 0; i < 8; ++i) refused += redraw(f, frame, t, i % slots, i == 0 || prepareEach) ? 0 : 1;
+    const wb::vulkan::Renderer::Stats warm = f.renderer->stats();
+    for (int i = 8; i < 208; ++i) refused += redraw(f, frame, t, i % slots, prepareEach) ? 0 : 1;
+    const wb::vulkan::Renderer::Stats& after = f.renderer->stats();
+    CHECK(refused == 0);
+    CHECK_MESSAGE(after.buffersGrown == warm.buffersGrown, "grown " << warm.buffersGrown << " -> "
+                                                                    << after.buffersGrown);
+    CHECK(after.framesPrepared == 1);
+    CHECK(f.px(f.read(t), 1, 1) == Px{255, 0, 0, 255});
+}
+
+TEST_CASE("an older frame drawn after a newer one in the same slot keeps the newer one's geometry") {
+    RenderFixture f;
+    const wb::DrawList red = fillList({255, 0, 0, 255}), blue = fillList({0, 0, 255, 255});
+    const wb::FrameOutput older = RenderFixture::frame(blue), newer = RenderFixture::frame(red);
+    f.renderer->render({&older, 1});
+    Frame olderFrame = f.renderer->takeFrame();
+    f.renderer->render({&newer, 1});
+    Frame newerFrame = f.renderer->takeFrame();
+    const TargetId target = f.target(kUnorm, Mode::RenderPass);
+    const HostTarget a = f.makeTarget(), b = f.makeTarget();
+    VkCommandBuffer cmd = f.begin();
+    CHECK(f.renderer->prepare(newerFrame, cmd, 0));
+    f.beginPass(cmd, a, Mode::RenderPass);
+    CHECK(f.renderer->draw(newerFrame, kWindow, cmd, {target, kExtent, 0}));
+    f.endPass(cmd, Mode::RenderPass);
+    // Same command buffer, same slot: the slot's work is not complete, so it must not be reset.
+    f.beginPass(cmd, b, Mode::RenderPass);
+    CHECK(f.renderer->draw(olderFrame, kWindow, cmd, {target, kExtent, 0}));
+    f.endPass(cmd, Mode::RenderPass);
+    f.submitAndWait(cmd);
+    CHECK(f.px(f.read(a), 32, 32) == Px{255, 0, 0, 255});
+    CHECK(f.px(f.read(b), 32, 32) == Px{0, 0, 255, 255});
+}
+
+namespace {
+
 // The steady-state scenario on `dev`: a Context window with widgets and a Counter changing every
 // frame; per frame update, render, takeFrame, prepare, a host pass with draw, submit and wait.
 // Returns the allocations counted around the WidgetBox calls of the 100 measured frames.
@@ -574,6 +651,52 @@ std::size_t steadyStateAllocations(wb::vulkan::Device& dev) {
 }
 
 }  // namespace
+
+namespace {
+
+// Draws one frame of busyList() 100 times after 8 warm-up draws, over two slots, prepared before
+// every draw (the idle path). Returns the allocations counted around prepare and draw.
+std::size_t redrawAllocations(wb::vulkan::Device& dev) {
+    RenderFixture f(dev);
+    const TargetId target = f.target(kUnorm, Mode::RenderPass);
+    const wb::DrawList dl = busyList();
+    const wb::FrameOutput fo = RenderFixture::frame(dl);
+    f.renderer->render({&fo, 1});
+    Frame frame = f.renderer->takeFrame();
+    const HostTarget t = f.makeTarget();
+    for (int i = 0; i < 8; ++i) CHECK(redraw(f, frame, t, static_cast<std::uint32_t>(i % 2), true));
+    std::size_t counted = 0;
+    int refused = 0;
+    for (int i = 0; i < 100; ++i) {
+        const std::uint32_t slot = static_cast<std::uint32_t>(i % 2);
+        VkCommandBuffer cmd = f.begin();
+        std::size_t before = wb::test::allocations();
+        const bool prepared = f.renderer->prepare(frame, cmd, slot);
+        counted += wb::test::allocations() - before;
+        f.beginPass(cmd, t, Mode::RenderPass);
+        before = wb::test::allocations();
+        const bool drawn = f.renderer->draw(frame, kWindow, cmd, {target, kExtent, slot});
+        counted += wb::test::allocations() - before;
+        f.endPass(cmd, Mode::RenderPass);
+        f.submitAndWait(cmd);
+        refused += prepared && drawn ? 0 : 1;
+    }
+    CHECK(refused == 0);
+    return counted;
+}
+
+}  // namespace
+
+TEST_CASE("drawing the last frame again allocates nothing") {
+    {
+        INFO("validated device, not counted");
+        redrawAllocations(vt::device());
+    }
+    const vt::AllocationDevice alloc;
+    REQUIRE(alloc.dev != nullptr);
+    const std::size_t counted = redrawAllocations(*alloc.dev);
+    CHECK_MESSAGE(counted == 0, "on " << alloc.dev->deviceName());
+}
 
 TEST_CASE("a steady-state frame allocates nothing") {
     {

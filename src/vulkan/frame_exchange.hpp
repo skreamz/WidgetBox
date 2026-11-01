@@ -245,6 +245,8 @@ class SlotRing {
   // Starts over, at overflowNeeded() bytes when the ring overflowed since the last reset.
   void reset();
   std::uint64_t capacity() const { return capacity_; }
+  // Bytes handed out since the last reset.
+  std::uint64_t used() const { return used_; }
   // The power-of-two capacity the next reset grows to, or 0 when nothing overflowed.
   std::uint64_t overflowNeeded() const { return overflowNeeded_; }
 

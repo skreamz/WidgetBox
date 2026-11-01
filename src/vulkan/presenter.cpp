@@ -5,7 +5,9 @@
 // without dynamic rendering) lives as long as that render pass. When the Presenter destroys its
 // render passes (releaseDevice, destruction) it retires those targets on the renderer, so neither
 // draw nor Renderer::recreate ever uses a destroyed render pass; Presenter::recreate makes new
-// passes and rebuilds its targets under the same ids.
+// passes and rebuilds its targets under the same ids. Its destruction retires every target it
+// declared, dynamic-rendering ones too (releaseDevice leaves those to Renderer::recreate, which
+// rebuilds them for Presenter::recreate).
 
 #include <algorithm>
 #include <atomic>
@@ -115,8 +117,10 @@ struct Presenter::Impl {
   VkRenderPass createRenderPass(VkFormat f);
   // Destroys everything it made on the device, without waiting; keeps the targets' formats and ids.
   void destroyObjects();
-  // Retires the renderer targets declared with its render passes (before those are destroyed).
-  void retireTargets();
+  // Retires the renderer targets declared with its render passes (before those are destroyed),
+  // or with `all` every target it declared (its destruction: nothing draws them again, and
+  // Renderer::recreate must not rebuild them).
+  void retireTargets(bool all = false);
   // The swapchain and what belongs to it, after waiting for the queue.
   void dropSwapchain();
   // Reports loss: present returns DeviceLost from now on, and the renderer is lost.
@@ -147,8 +151,10 @@ struct Presenter::Impl {
 Presenter::Impl::~Impl() {
   if (!released) {
     if (device) idle();
-    retireTargets();
+    retireTargets(true);
     destroyObjects();
+  } else {
+    retireTargets(true);  // the render-pass ones already are
   }
   if (attached) rs.presenterAttached = false;
 }
@@ -185,9 +191,9 @@ void Presenter::Impl::destroyObjects() {
   outOfDate = true;
 }
 
-void Presenter::Impl::retireTargets() {
+void Presenter::Impl::retireTargets(bool all) {
   for (const FormatTarget& t : targets)
-    if (t.renderPass) rs.retireTarget(t.target);
+    if (all || t.renderPass) rs.retireTarget(t.target);
 }
 
 void Presenter::Impl::dropSwapchain() {

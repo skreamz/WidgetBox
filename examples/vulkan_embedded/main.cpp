@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <widgetbox/layout.hpp>
@@ -700,6 +701,9 @@ int run(int iterations) {
   //    takeFrame on the UI thread and hands the Frame over (docs/guides/vulkan.md, section 5).
   Uint64 last = SDL_GetTicksNS();
   int frames = 0;
+  // The last Frame: drawn again while the UI has not changed (the scene image it samples changes
+  // every frame, its draw lists do not). Redrawing it is prepare then draw, as for a new one.
+  wb::vulkan::Frame frame;
   for (int i = 0; running && (!smoke || i < iterations); ++i) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -712,9 +716,11 @@ int run(int iterations) {
     const Uint64 now = SDL_GetTicksNS();
     ctx.update(static_cast<double>(now - last) / 1e9);
     last = now;
-    ctx.requestRedraw();  // the scene animates every frame
-    ctx.render();
-    wb::vulkan::Frame frame = renderer->takeFrame();
+    if (ctx.needsRedraw()) {
+      ctx.render();
+      wb::vulkan::Frame next = renderer->takeFrame();
+      if (!next.empty()) frame = std::move(next);
+    }
     if (frame.empty()) continue;
     if (host.drawFrame(*renderer, frame, mainWindow.id(), terminal.id(), static_cast<float>(ctx.time()),
                        pixelSize(sdl.window)))
@@ -723,6 +729,7 @@ int run(int iterations) {
       SDL_WaitEventTimeout(nullptr, 16);  // nothing shown (minimised): do not spin
   }
   device->waitIdle();
+  frame = wb::vulkan::Frame{};
 
   if (smoke) {
     const std::uint64_t messages = device->messageCount(wb::vulkan::MessageSeverity::Warning);

@@ -462,6 +462,53 @@ TEST_CASE("texture work of a frame whose submits fail is applied again by a late
     f.presenter->waitIdle();
 }
 
+TEST_CASE("presenting one Frame again and again grows no buffer after warm-up") {
+    PresentFixture f;
+    if (!f.run()) return;
+    f.step(0);
+    f.ctx.update(1.0 / 60);
+    f.ctx.render();
+    Frame frame = f.renderer->takeFrame();
+    int presented = 0;
+    for (int i = 0; i < 8; ++i) presented += f.presenter->present(frame) == Status::Presented ? 1 : 0;
+    const Renderer::Stats warm = f.renderer->stats();
+    for (int i = 0; i < 1000; ++i) presented += f.presenter->present(frame) == Status::Presented ? 1 : 0;
+    const Renderer::Stats& after = f.renderer->stats();
+    CHECK(presented == 1008);
+    CHECK_MESSAGE(after.buffersGrown == warm.buffersGrown,
+                  "grown " << warm.buffersGrown << " -> " << after.buffersGrown);
+    CHECK(after.framesPrepared == warm.framesPrepared);
+    f.presenter->waitIdle();
+}
+
+TEST_CASE("a Frame presented again after Failed stages its replay from the start of its slot") {
+    PresentFixture f;
+    if (!f.run()) return;
+    for (int i = 0; i < 3; ++i) CHECK(f.frame(i) == Status::Presented);
+    std::vector<std::byte> pixels(64 * 64 * 4, std::byte{255});
+    const wb::TextureId id = f.ctx.createTexture({64, 64, wb::PixelFormat::RGBA8}, pixels);
+    f.window->root().add<wb::Image>(id, wb::Size{32, 32});
+    f.step(3);
+    f.ctx.update(1.0 / 60);
+    f.ctx.render();
+    Frame frame = f.renderer->takeFrame();
+    const auto staged = [&] {
+        std::uint64_t used = 0;
+        for (const auto& slot : wb::vulkan::detail::RendererAccess::state(*f.renderer).slots)
+            used += slot.staging.offsets.used();
+        return used;
+    };
+    PresenterAccess::injectSubmitFailure(*f.presenter, 2);
+    CHECK(f.presenter->present(frame) == Status::Failed);
+    const std::uint64_t failed = staged();
+    CHECK(failed >= pixels.size());
+    // The failed command buffer never ran: the slot starts over instead of appending behind it.
+    CHECK(f.presenter->present(frame) == Status::Presented);
+    CHECK(staged() <= failed);
+    CHECK(f.renderer->hasTexture(id));
+    f.presenter->waitIdle();
+}
+
 namespace {
 
 // A w x h RGBA8 texture of one opaque colour.

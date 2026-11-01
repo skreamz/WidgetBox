@@ -80,6 +80,7 @@ void RendererState::releaseObjects() {
     if (fragmentShader) dfn.vkDestroyShaderModule(d, fragmentShader, allocator());
   }
   slots.clear();
+  lastSlot = UINT32_MAX;
   textures.clear();
   externals.clear();
   // Keyed on the targets' own render passes, which are gone with them.
@@ -153,6 +154,8 @@ void RendererState::unapplySlot(std::uint32_t slotIndex) {
   slot.journal.clear();
   if (slot.journalFallback) fallbackUploaded = false;
   slot.journalFallback = false;
+  // What it staged is dead: the next prepare starts the slot over instead of appending behind it.
+  slot.used = true;
 }
 bool RendererState::createSlot(Slot& slot, std::size_t stagingBytes) {
   struct RingSpec {
@@ -206,9 +209,13 @@ void RendererState::destroySlot(Slot& slot) {
   freeSet(slot.fragmentSet);
 }
 
-void RendererState::beginSlot(Slot& slot, std::uint64_t frameNumber) {
-  if (slot.frameNumber == frameNumber) return;
-  slot.frameNumber = frameNumber;
+void RendererState::beginSlot(std::uint32_t index, std::uint64_t frameNumber, bool prepare) {
+  Slot& slot = slots[index];
+  const bool sameUse = index == lastSlot && frameNumber <= slot.frameNumber && !(prepare && slot.used);
+  lastSlot = index;
+  if (sameUse) return;
+  slot.frameNumber = std::max(slot.frameNumber, frameNumber);
+  slot.used = false;
   // The GPU work recorded with this slot has completed (the host's promise): its one-off buffers
   // and the textures, descriptor sets and framebuffers released through it go now.
   releaseSlotHoldings(slot);
@@ -319,7 +326,8 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
   // marks the slot as its last user) either way, so a later reset of the slot within this frame
   // would release what this command buffer uses.
   detail::Slot& slot = s.slots[slotIndex];
-  s.beginSlot(slot, data.number);
+  s.beginSlot(slotIndex, data.number, false);
+  slot.used = true;
   wb::detail::planDraws(list, out.width, out.height, target.output, target.desc.sdrWhiteScale, formatOf, plan);
   if (plan.empty()) return true;
   const VkDeviceSize vertexBytes = list.vertices.size() * sizeof(Vertex);
@@ -476,7 +484,9 @@ void Renderer::injectRecreateFailure() { impl_->failNextRecreate = true; }
 std::optional<TargetId> Renderer::addTarget(const TargetDesc& desc, std::string* error) {
   detail::RendererState& s = impl_->state;
   std::string why;
-  if (!s.addTarget(desc, why)) {
+  // Released or a failed recreate: no pipeline objects, and maybe no device.
+  if (deviceLost() || !s.pipelineLayout) why = "wb::vulkan: addTarget: the renderer is lost (recreate it first)";
+  if (!why.empty() || !s.addTarget(desc, why)) {
     if (error) *error = std::move(why);
     return std::nullopt;
   }
@@ -520,17 +530,15 @@ bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
     s.replay.clear();
     s.replayArena.clear();
   };
+  // A redraw of the last frame (the idle path) begins a new use of the slot too.
+  s.beginSlot(slot, data->number, true);
   if (data->number == impl_->lastPrepared) {
     // Already prepared: nothing again, unless that prepare's command buffer never reached the
     // queue (a frame presented again after Presenter::present returned Failed).
-    if (!s.replay.empty() || !s.fallbackUploaded) {
-      s.beginSlot(sl, data->number);
-      applyPending();
-    }
+    if (!s.replay.empty() || !s.fallbackUploaded) applyPending();
     return true;
   }
 
-  s.beginSlot(sl, data->number);
   applyPending();
   impl_->exchange.drainOps(data->opSequence, [&](const detail::TextureOp& op) { s.apply(sl, cmd, op); });
   impl_->exchange.markPrepared(data->number);

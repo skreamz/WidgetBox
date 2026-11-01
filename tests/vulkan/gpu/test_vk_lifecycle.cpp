@@ -392,6 +392,7 @@ TEST_CASE("a loss between prepare and draw records nothing more") {
     f.renderer->render({&fo, 1});
     Frame frame = f.renderer->takeFrame();
     const vt::HostTarget host = f.makeTarget();
+    const TargetId target = f.target(kUnorm, vt::Mode::RenderPass);  // addTarget refuses once lost
     VkCommandBuffer cmd = f.begin();
     CHECK(f.renderer->prepare(frame, cmd, 0));
     const std::uint64_t draws = f.renderer->stats().drawCalls;
@@ -399,7 +400,7 @@ TEST_CASE("a loss between prepare and draw records nothing more") {
     CHECK(f.renderer->deviceLost());
     CHECK_FALSE(f.renderer->prepare(frame, cmd, 0));
     f.beginPass(cmd, host, vt::Mode::RenderPass);
-    CHECK_FALSE(f.renderer->draw(frame, kWindow, cmd, {f.target(kUnorm, vt::Mode::RenderPass), host.extent, 0}));
+    CHECK_FALSE(f.renderer->draw(frame, kWindow, cmd, {target, host.extent, 0}));
     f.endPass(cmd, vt::Mode::RenderPass);
     CHECK_FALSE(f.renderer->renderToImage(frame, kWindow, cmd, imageInfo(image, out)));
     CHECK(f.renderer->stats().drawCalls == draws);
@@ -441,6 +442,27 @@ TEST_CASE("a failed recreate leaves the renderer failed and a later recreate suc
     ctx.resume();
     CHECK(countNear(renderWindow(*f.renderer, f, ctx, window, target), kRedPx) >= 32 * 32);
     CHECK(f.renderer->hasTexture(image));
+}
+
+TEST_CASE("addTarget on a released or failed renderer is refused until a recreate succeeds") {
+    vt::RenderFixture f;
+    SUBCASE("after releaseDevice") { f.renderer->releaseDevice(); }
+    SUBCASE("after a failed recreate") {
+        f.renderer->setDeviceLost();
+        f.renderer->injectRecreateFailure();
+        CHECK_FALSE(f.renderer->recreate(f.dev.rendererInfo(2)));
+    }
+    TargetDesc desc;
+    desc.format = kUnorm;
+    const std::uint64_t pipelines = f.renderer->stats().pipelinesCreated;
+    std::string error;
+    CHECK_FALSE(f.renderer->addTarget(desc, &error).has_value());
+    CHECK_MESSAGE(error.find("lost") != std::string::npos, error);
+    CHECK(f.renderer->stats().pipelinesCreated == pipelines);
+    REQUIRE_MESSAGE(f.renderer->recreate(f.dev.rendererInfo(2), &error), error);
+    const std::optional<TargetId> id = f.renderer->addTarget(desc, &error);
+    REQUIRE_MESSAGE(id.has_value(), error);
+    CHECK(*id == TargetId{0});
 }
 
 TEST_CASE("frames taken before recreate are refused") {
@@ -702,6 +724,30 @@ TEST_CASE("a destroyed Presenter's render-pass targets are never rebuilt") {
     lf.present(lf.surface.surface);
     CHECK(lf.frame() == Status::Presented);
     lf.presenter->waitIdle();
+}
+
+TEST_CASE("a destroyed Presenter's targets are retired under dynamic rendering too") {
+    LifecycleFixture lf;
+    if (!lf.run()) return;
+    if (!lf.dev.dynamicRendering()) {
+        MESSAGE("the device has no dynamic rendering: covered by the render-pass case");
+        return;
+    }
+    lf.window = buildScene(lf.ctx, lf.image, wb::TextureId::Invalid).id();
+    for (int i = 0; i < 3; ++i) {
+        lf.present(lf.surface.surface);
+        CHECK(lf.frame() == Status::Presented);
+        lf.presenter.reset();
+    }
+    const std::uint64_t pipelines = lf.renderer->stats().pipelinesCreated;
+    std::string error;
+    lf.ctx.deviceLost();
+    REQUIRE_MESSAGE(lf.renderer->recreate(withImageTarget(lf.dev.rendererInfo(2)), &error), error);
+    // Only the host's render-to-image target: no orphan pipeline per destroyed Presenter.
+    CHECK(lf.renderer->stats().pipelinesCreated == pipelines + 1);
+    lf.ctx.resume();
+    vt::VkFixture f(lf.dev);
+    CHECK(countNear(renderWindow(*lf.renderer, f, lf.ctx, lf.window, lf.target), kRedPx) >= 32 * 32);
 }
 
 TEST_CASE("surfaceLost and setSurface resume presenting without re-creating any texture") {

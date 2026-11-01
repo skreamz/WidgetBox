@@ -138,8 +138,13 @@ struct ImageTarget {
 // records the frame's texture work (creations, uploads, destructions), then draw(frame, window,
 // cmd, target) inside the host's pass (a render pass with the target's renderPass and subpass, or
 // dynamic rendering) records one window. The slot promise: before the host records with slot `s`
-// for a new frame number, the GPU work it recorded with `s` before has completed, and command
-// buffers are submitted to one queue in recording order.
+// after recording with another slot, records with `s` for a newer frame number, or calls prepare
+// with `s`, the GPU work it recorded with `s` before has completed; and command buffers are
+// submitted to one queue in recording order. Each of those begins a new use of the slot, which
+// reuses its buffers; so a prepare and the draws after it with one slot belong to one command
+// buffer (or several not yet waited for), and a later prepare with that slot is the next frame.
+// Redrawing the last Frame while nothing changed (an idle UI) is prepare (which records nothing)
+// then draw, as for a new frame: the renderer's memory stays flat however often it is redrawn.
 //
 // Render to image: renderToImage(frame, window, cmd, target) outside any pass draws a window into
 // a host image (an in-world screen, say), with dynamic rendering when the host enabled it and
@@ -184,7 +189,8 @@ class Renderer final : public RendererBackend {
     Renderer& operator=(const Renderer&) = delete;
 
     // Declares one more target and builds its pipeline; the next TargetId, or nullopt with the
-    // reason in *error (the same format checks as create).
+    // reason in *error: the same format checks as create, and "the renderer is lost" while it
+    // is (setDeviceLost, releaseDevice or a failed recreate; recreate it first).
     std::optional<TargetId> addTarget(const TargetDesc& desc, std::string* error = nullptr);
 
     // RendererBackend (UI thread): queued, applied by the next prepare whose frame includes them.
@@ -456,8 +462,8 @@ class Presenter {
     // queue family cannot present to or without a usable format, or a Vulkan object that failed.
     static std::unique_ptr<Presenter> create(Device& device, Renderer& renderer, const PresenterCreateInfo& info,
                                              std::string* error = nullptr);
-    // Waits for its submitted work, then destroys what it owns and retires the renderer targets
-    // declared with its render passes (draw refuses them; the renderer never rebuilds them).
+    // Waits for its submitted work, then destroys what it owns and retires every renderer target
+    // it declared (draw refuses them; the renderer never rebuilds them).
     ~Presenter();
     Presenter(const Presenter&) = delete;
     Presenter& operator=(const Presenter&) = delete;

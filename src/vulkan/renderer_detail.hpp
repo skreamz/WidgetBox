@@ -134,10 +134,14 @@ struct Reservation {
   DescriptorRef vertexSet{}, fragmentSet{};
 };
 
-// One frame-in-flight slot. Reset (rings rewound or grown, releases done) when a new frame number
-// first uses it: the host promises the GPU work it recorded with this slot before has completed.
+// One frame-in-flight slot. Reset (rings rewound or grown, releases done) when a new use of it
+// begins (beginSlot): the host promises the GPU work it recorded with this slot before has
+// completed.
 struct Slot {
-  std::uint64_t frameNumber = 0;  // 0: never used
+  std::uint64_t frameNumber = 0;  // the newest frame recorded with it; 0: never used
+  // A draw or render to image recorded with it since its reset, or its last prepare was unapplied
+  // (that command buffer never ran): the next prepare with it begins a new use.
+  bool used = false;
   Ring staging, vertices, indices, uniforms;
   // Set 1 (VertexUniforms) and set 3 (FragmentUniforms) over `uniforms`, dynamic offsets.
   DescriptorRef vertexSet{}, fragmentSet{};
@@ -204,6 +208,7 @@ struct RendererState {
   std::vector<CachedFramebuffer> framebuffers;
 
   std::vector<Slot> slots;
+  std::uint32_t lastSlot = UINT32_MAX;  // the slot beginSlot saw last; UINT32_MAX: none yet
   Renderer::Stats stats{};
   // Ops of failed submits (unapplySlot), applied first by the next prepare.
   std::vector<ReplayOp> replay;
@@ -295,8 +300,12 @@ struct RendererState {
   void destroySlot(Slot& slot);
   // Frees or destroys everything `slot` holds for release (its GPU work has completed).
   void releaseSlotHoldings(Slot& slot);
-  // Resets `slot` for `frameNumber` when another frame used it last.
-  void beginSlot(Slot& slot, std::uint64_t frameNumber);
+  // Called before recording `frameNumber` with slot `index` (`prepare`: from prepare). Resets the
+  // slot when a new use of it begins (the slot promise): another slot was recorded with last, the
+  // frame is newer than any recorded with it, or `prepare` and the slot is `used`. Recording an
+  // older or the same frame with the slot just used continues that use (the same command buffer
+  // may still read its rings).
+  void beginSlot(std::uint32_t index, std::uint64_t frameNumber, bool prepare);
   // `bytes` from `ring` (aligned to `align`), or from a new one-off buffer released with the slot
   // (with its own uniform descriptor sets when `uniform`). False when no buffer could be made.
   bool reserve(Slot& slot, Ring& ring, VkBufferUsageFlags usage, VkDeviceSize bytes, VkDeviceSize align,
