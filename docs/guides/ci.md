@@ -16,8 +16,8 @@
 | `windows-msvc` | Visual Studio 2026 (MSVC, multi-config). CI only. |
 | `windows-mingw` | MSYS2 UCRT64 GCC, which exercises `-mbig-obj`. |
 | `macos-appleclang` | Apple Clang and Apple's libc++, plus `metal -c` over the committed `.msl` shaders. CI only. |
-| `android` | NDK r30 builds the library and both app `.so` files (arm64-v8a), Gradle builds the APKs (x86_64), and `tools/mobile/android_smoke.sh` runs the hello world and the smoke app on an emulator the job starts and kills itself. The runner's Android emulator is CI only (locally the same job uses the isolated `widgetbox-test` AVD on port 5580). |
-| `ios` | Xcode builds both apps for the simulator, and `tools/mobile/ios_smoke.sh` runs them headless on a simulator device it creates and deletes. CI only. Headless because the hosted runner's simulator has no GPU that SDL_GPU Metal accepts, so Metal rendering on iOS is verified by hand. |
+| `android` | NDK r30 builds the library and both app `.so` files (arm64-v8a), Gradle builds the APKs (x86_64), and `tools/mobile/android_smoke.sh` runs the hello world, the smoke app and the Vulkan smoke app (mode vulkan) on an emulator the job starts and kills itself. The runner's Android emulator is CI only (locally the same job uses the isolated `widgetbox-test` AVD on port 5580). |
+| `ios` | Xcode builds both apps for the simulator, and `tools/mobile/ios_smoke.sh` runs them headless on a simulator device it creates and deletes. CI only. Headless because the hosted runner's simulator has no GPU that SDL_GPU Metal accepts, so Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. |
 
 Pull requests and pushes run all 12. A manual run (`workflow_dispatch`) takes a `jobs` input, a comma-separated list of job ids with no spaces, or `all`; jobs not named show as skipped.
 

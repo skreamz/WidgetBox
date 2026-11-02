@@ -523,7 +523,7 @@ app.loadTheme("themes/brand.wbtheme");  // logs problems, keeps the last good th
 
 ## Phones
 
-The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Android is verified on an API 33 emulator. iOS is built and run only by CI, on a simulator without a GPU that SDL_GPU Metal accepts: CI runs the iOS apps headless (UIKit window, layout, painting into draw data, suspend and resume, no renderer), and Metal rendering on iOS is verified only by hand. Requirements:
+The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Metal). Android is verified on an API 33 emulator. iOS is built and run only by CI, on a simulator without a GPU that SDL_GPU Metal accepts: CI runs the iOS apps headless (UIKit window, layout, painting into draw data, suspend and resume, no renderer), and Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. Requirements:
 
 - **Android:** an Android SDK with NDK r30 (`30.0.16248370`), platform `android-36`, JDK 17, Ninja, CMake 3.28+ on `PATH`, and CMake 3.30+ as `cmake.dir`. Add WidgetBox as source (`add_subdirectory` or FetchContent), not with `find_package`.
 - **iOS:** macOS with Xcode and CMake 3.30+.
@@ -659,7 +659,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - Apple Clang 17
 - Android NDK r30 (Clang 21)
 
-CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is verified only by hand. Each job and what it proves, how to reproduce one locally, and how to read the status of `main`'s latest run (`cmake -DWAIT=ON -P tools/ci/main_status.cmake`) are in [docs/guides/ci.md](docs/guides/ci.md).
+CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. Each job and what it proves, how to reproduce one locally, and how to read the status of `main`'s latest run (`cmake -DWAIT=ON -P tools/ci/main_status.cmake`) are in [docs/guides/ci.md](docs/guides/ci.md).
 
 ## Third-party notices
 

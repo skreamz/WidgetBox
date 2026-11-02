@@ -24,7 +24,7 @@
 # draw data and the lifecycle but creates no renderer. CI sets it because the hosted runner's
 # simulator has no GPU that SDL_GPU Metal accepts ("Device does not meet the hardware requirements
 # for SDL_GPU Metal"). Every marker below is printed in headless mode too. The default is GPU
-# rendering; Metal rendering on iOS is then verified only by hand.
+# rendering; Metal rendering on iOS is then not verified by CI (the manual checklist has not been run yet).
 #
 # Tap, keyboard, rotation, Back and the long-press dock drag have no simctl driver: they are
 # manual on iOS (see the mobile guide). Environment: WB_SMOKE_WORKDIR (default: a new temporary

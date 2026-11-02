@@ -247,9 +247,9 @@ jobs:
 
   # Android: NDK r30 builds the library and both app .so files (arm64-v8a, every warning flag with
   # -Werror), the pinned Gradle wrapper builds both APKs (x86_64), and tools/mobile/android_smoke.sh
-  # runs the hello world and the smoke app on an emulator the job starts and kills itself (AVD
-  # widgetbox-test, emulator-5580; the runner has no other emulator, but the script still refuses
-  # any it did not start). Verified on first push: the KVM and sdkmanager steps, JAVA_HOME_17_X64
+  # runs the hello world, the smoke app and the Vulkan smoke app (mode vulkan, on SwiftShader) on
+  # an emulator the job starts and kills itself (AVD widgetbox-test, emulator-5580; the runner has
+  # no other emulator, but the script still refuses any it did not start). Verified on first push: the KVM and sdkmanager steps, JAVA_HOME_17_X64
   # on ubuntu-26.04, and the emulator on the runner.
   android:
     if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',android,')
