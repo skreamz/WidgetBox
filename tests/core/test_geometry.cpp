@@ -47,3 +47,24 @@ TEST_CASE("Color lerp can be called qualified") {
     const wb::Color a{0, 0, 0, 255}, b{200, 100, 50, 255};
     CHECK(wb::lerp(a, b, 0.5f) == wb::Color{100, 50, 25, 255});
 }
+TEST_CASE("OptionalFloat takes an int and behaves as an std::optional<float>") {
+    wb::OptionalFloat a = 96;
+    REQUIRE(a.has_value());
+    CHECK(*a == 96.f);
+    a = 24;
+    CHECK(a == 24.f);
+    a = 1.5f;
+    CHECK(a.value_or(0.f) == 1.5f);
+    a = std::nullopt;
+    CHECK_FALSE(a);
+    wb::OptionalFloat b;
+    CHECK(a == b);  // two disengaged values are equal
+    b = 3;
+    CHECK_FALSE(a == b);
+    a = 3;
+    CHECK(a == b);
+    const std::optional<float> plain = a;
+    CHECK(plain == 3.f);
+    wb::OptionalFloat c = plain;
+    CHECK(c == a);
+}

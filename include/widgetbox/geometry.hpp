@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
+#include <optional>
 
 namespace wb {
 
@@ -42,6 +44,25 @@ struct Rect {
     constexpr Vec2 center() const { return {x + w * 0.5f, y + h * 0.5f}; }
     constexpr bool empty() const { return w <= 0.f || h <= 0.f; }
     friend constexpr bool operator==(Rect, Rect) = default;
+};
+
+// An std::optional<float> that is also built from an integer, so `preferred.w = 96` and
+// `{.fontSize = 24}` convert in this constructor, in the caller's code. Through
+// std::optional<float>'s own converting template the int would become a float inside <optional>,
+// which MSVC /W4 reports there (C4244) even for a constant. It is an std::optional<float> in every
+// other way; two disengaged values compare equal.
+struct OptionalFloat : std::optional<float> {
+    constexpr OptionalFloat() noexcept = default;
+    constexpr OptionalFloat(std::nullopt_t) noexcept {}
+    constexpr OptionalFloat(float v) noexcept : std::optional<float>(v) {}
+    template <std::integral I>
+        requires(!std::same_as<I, bool>)
+    constexpr OptionalFloat(I v) noexcept : std::optional<float>(static_cast<float>(v)) {}
+    constexpr OptionalFloat(const std::optional<float>& o) noexcept : std::optional<float>(o) {}
+    template <std::same_as<OptionalFloat> T>
+    friend constexpr bool operator==(const T& a, const T& b) noexcept {
+        return static_cast<const std::optional<float>&>(a) == static_cast<const std::optional<float>&>(b);
+    }
 };
 
 }  // namespace wb
