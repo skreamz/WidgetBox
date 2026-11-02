@@ -8,10 +8,18 @@
 # machine's Vulkan headers, and builds consumer_vulkan, which must not reference the Vulkan loader.
 # A machine without Vulkan headers (CI runners that install none) skips consumer_vulkan, but only
 # after checking that the headers really cannot be found, so the package never hides headers it
-# should have found. WB_CONSUMER_VULKAN_BUILT (cache) tells check.cmake which happened. With
+# should have found. WB_CONSUMER_VULKAN_HEADERS_INCLUDE (a directory the parent fetched Vulkan-Headers
+# into) defines Vulkan::Headers before find_package, as a host with its own headers would.
+# WB_CONSUMER_VULKAN_BUILT (cache) tells check.cmake which happened. With
 # WB_CONSUMER_VULKAN_REQUIRED it requires vulkan, which must fail without headers.
 cmake_minimum_required(VERSION 3.30)
 project(WidgetBoxInstallConsumer LANGUAGES CXX)
+
+if(WB_CONSUMER_VULKAN_HEADERS_INCLUDE AND NOT TARGET Vulkan::Headers)
+  add_library(Vulkan::Headers INTERFACE IMPORTED)
+  set_target_properties(Vulkan::Headers PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${WB_CONSUMER_VULKAN_HEADERS_INCLUDE}")
+endif()
 
 if(WB_CONSUMER_BOGUS)
   find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS bogus)

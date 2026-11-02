@@ -1,5 +1,5 @@
 # cmake -DBIN=... -DCONFIG=... -DSTAGE=... -DGENERATOR=... -DCXX_COMPILER=... [-DCXX_FLAGS=...]
-#       [-DEXE_LINKER_FLAGS=...] -DSOURCE=... -P check.cmake
+#       [-DEXE_LINKER_FLAGS=...] [-DVULKAN_HEADERS_INCLUDE=<dir>] -DSOURCE=... -P check.cmake
 # Installs the WidgetBox build tree BIN into the prefix STAGE, then builds and runs the
 # find_package consumer in SOURCE against it. Never downloads anything.
 cmake_minimum_required(VERSION 3.30)
@@ -43,6 +43,9 @@ endif()
 if(EXE_LINKER_FLAGS)
   list(APPEND _args "-DCMAKE_EXE_LINKER_FLAGS=${EXE_LINKER_FLAGS}")
 endif()
+if(VULKAN_HEADERS_INCLUDE)  # the parent fetched Vulkan-Headers: the consumer defines Vulkan::Headers from them
+  list(APPEND _args "-DWB_CONSUMER_VULKAN_HEADERS_INCLUDE=${VULKAN_HEADERS_INCLUDE}")
+endif()
 # The consumer does not use FETCHCONTENT_FULLY_DISCONNECTED. CMake 4.4 deprecates the old flag.
 if(CMAKE_VERSION VERSION_LESS 4.4)
   set(_no_warn_unused --no-warn-unused-cli)
@@ -73,7 +76,8 @@ wb_run("consumer_app run" "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=offscreen "$
 
 # 3b. The vulkan consumer runs (Device::create without a loader fails cleanly) and never
 # references the loader: wb::vulkan resolves every function through the host's proc addr. Skipped
-# only when the consumer found no Vulkan headers on this machine (it checked that itself).
+# only when the consumer found no Vulkan headers on this machine (it checked that itself); a
+# parent that fetched its headers hands them over (VULKAN_HEADERS_INCLUDE), so it never skips.
 set(_vulkan_built OFF)
 if(_vulkan)
   file(STRINGS "${_build}/CMakeCache.txt" _vulkan_built_entry REGEX "^WB_CONSUMER_VULKAN_BUILT:BOOL=")
@@ -187,7 +191,9 @@ file(REMOVE_RECURSE "${_core_build}")
 # 5d. Without Vulkan headers (hidden here, as on CI runners that install none): a consumer that
 # asks for vulkan optionally still configures, and one that requires it fails with the message.
 if(_vulkan)
-  set(_hide_vulkan -DCMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=ON)
+  # The later -D wins: no handed-over headers either, or the consumer would define Vulkan::Headers.
+  set(_hide_vulkan -DCMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=ON
+    -DWB_CONSUMER_VULKAN_HEADERS_INCLUDE=)
   set(_novk_args ${_args})
   list(TRANSFORM _novk_args REPLACE "^${_build_re}$" "${_core_build}")
   wb_run("headerless vulkan consumer configure" "${CMAKE_COMMAND}" ${_novk_args} ${_no_warn_unused}
