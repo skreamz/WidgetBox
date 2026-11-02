@@ -108,13 +108,25 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/property_arrays.cpp
 )
 
+# The C++ standard feature every WidgetBox target requires. CMake has no C++26 mode for MSVC
+# (Modules/Compiler/MSVC-CXX.cmake stops at cxx_std_23, which it maps to /std:c++latest, MSVC's
+# C++26 mode), so MSVC asks for cxx_std_23. A CMake that learns MSVC C++26 takes the first branch.
+if("cxx_std_26" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+  set(WB_CXX_STANDARD_FEATURE cxx_std_26)
+elseif(MSVC)
+  set(WB_CXX_STANDARD_FEATURE cxx_std_23)
+  message(STATUS "WidgetBox: MSVC gets /std:c++latest (this CMake has no C++26 mode for MSVC)")
+else()
+  message(FATAL_ERROR "WidgetBox: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (CMake ${CMAKE_VERSION}) has no C++26 mode; a C++26 compiler is required")
+endif()
+
 add_library(widgetbox_core STATIC ${WIDGETBOX_CORE_SOURCES})
 add_library(widgetbox::core ALIAS widgetbox_core)
 include(GNUInstallDirs)
 target_include_directories(widgetbox_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_compile_features(widgetbox_core PUBLIC cxx_std_26)
+target_compile_features(widgetbox_core PUBLIC ${WB_CXX_STANDARD_FEATURE})
 set_target_properties(widgetbox_core PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME core)
 # Consumers' MSVC must read our sources and headers as UTF-8, not the active code page.
 target_compile_options(widgetbox_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
