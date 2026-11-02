@@ -47,11 +47,11 @@ The script reads the latest `main` push run of the `ci` workflow with `gh` (it n
 | Exit | Verdict | Meaning |
 |---|---|---|
 | 0 | `GREEN` | completed, every job succeeded, the run is for `origin/main` |
-| 1 | `RED` | a job failed, or (filtered run) no job ran: `NOTHING RAN` |
+| 1 | `RED` | a job failed, was cancelled or skipped (`CANCELLED/SKIPPED`), or no job ran (`NOTHING RAN`: zero jobs, or all filtered out) |
 | 2 | `PENDING` | queued or in progress |
-| 3 | `NOT STARTED` | failed jobs with no steps: billing or runner capacity, not code |
-| 4 | `STALE` | the latest run is not for `origin/main` |
-| 5 | `UNAVAILABLE` | `gh` missing or not authenticated |
+| 3 | `NOT STARTED` | failed jobs with no steps: billing or runner capacity, not code (cancelled or skipped jobs are not this) |
+| 4 | `STALE` | the latest run is not for `origin/main`; the line says how that run ended (`was RED`, `was GREEN`), so treat `was RED` as an open item |
+| 5 | `UNAVAILABLE` | `gh` missing or not authenticated, `git fetch origin main` failed (so `origin/main` may be behind), or git cannot resolve `origin/main` |
 
 A push with `[skip ci]` in its message creates no run, so between filtered rounds the default mode reports `STALE` by design, and that is not an open item. A round's dispatched run is read by id:
 

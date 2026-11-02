@@ -7,11 +7,16 @@
 # reads a given run instead (a filtered workflow_dispatch round: jobs that were filtered out print as
 # `skipped (filtered)` and do not count). Exit codes:
 #   0 GREEN        completed, every job success, headSha is origin/main (filtered: GREEN (filtered: ...))
-#   1 RED          a job failed (or, filtered, no job ran at all: NOTHING RAN)
+#   1 RED          a job failed, was cancelled or skipped (CANCELLED/SKIPPED), or no job ran at all
+#                  (NOTHING RAN: a run with zero jobs, or one whose every job was filtered out)
 #   2 PENDING      queued or in progress
 #   3 NOT STARTED  failed jobs with no steps at all: billing or runner capacity
-#   4 STALE        the run's headSha is not origin/main
-#   5 UNAVAILABLE  gh missing or not authenticated, or git cannot resolve origin/main
+#   4 STALE        the run's headSha is not origin/main (the verdict line says how that run ended,
+#                  e.g. "was RED", so an old red run is never hidden behind STALE)
+#   5 UNAVAILABLE  gh missing or not authenticated, `git fetch origin main` fails (origin/main could
+#                  be behind the real tip, so no verdict is safe), or git cannot resolve origin/main
+# gh is pointed at the repository of this script's own origin remote (--repo), so gh and git agree
+# whatever the current directory is.
 # -DWAIT=ON polls (60 s apart, at most 120 polls) until the run completes; a latest run for another
 # commit is polled too, until a run for origin/main is listed (STALE only when the bound runs out).
 # Tests replace gh and git: -DRUNS_JSON=<file> -DJOBS_JSON=<file> -DHEAD=<sha>.
@@ -64,6 +69,16 @@ else()
   get_filename_component(_repo "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
   execute_process(COMMAND "${_git}" fetch origin main --quiet WORKING_DIRECTORY "${_repo}"
     RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+  if(NOT _rc EQUAL 0)
+    unavailable("git fetch origin main failed; origin/main may be behind the real tip")
+  endif()
+  execute_process(COMMAND "${_git}" remote get-url origin WORKING_DIRECTORY "${_repo}"
+    RESULT_VARIABLE _rc OUTPUT_VARIABLE _origin OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  set(_repo_args "")
+  if(_rc EQUAL 0 AND _origin MATCHES "github\\.com[:/]([^/]+/[^/]+)$")
+    string(REGEX REPLACE "\\.git$" "" _slug "${CMAKE_MATCH_1}")
+    set(_repo_args --repo ${_slug})
+  endif()
   execute_process(COMMAND "${_git}" rev-parse origin/main WORKING_DIRECTORY "${_repo}"
     RESULT_VARIABLE _rc2 OUTPUT_VARIABLE HEAD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   if(NOT _rc2 EQUAL 0 OR NOT HEAD)
@@ -81,13 +96,13 @@ macro(fetch_run)
       string(JSON _run GET "${_list}" 0)
     endif()
   elseif(RUN)
-    execute_process(COMMAND "${_gh}" run view ${RUN} --json databaseId,headSha,status,conclusion,url,event
+    execute_process(COMMAND "${_gh}" run view ${RUN} ${_repo_args} --json databaseId,headSha,status,conclusion,url,event
       RESULT_VARIABLE _rc OUTPUT_VARIABLE _run ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
       unavailable("gh run view ${RUN} failed: ${_err}")
     endif()
   else()
-    execute_process(COMMAND "${_gh}" run list --branch main --workflow ci --event push --limit 1
+    execute_process(COMMAND "${_gh}" run list ${_repo_args} --branch main --workflow ci --event push --limit 1
         --json databaseId,headSha,status,conclusion,url,event
       RESULT_VARIABLE _rc OUTPUT_VARIABLE _list ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
@@ -111,7 +126,7 @@ if(WAIT AND NOT _fixture)
   while(_polls LESS _max_polls)
     json_get(_sha "${_run}" headSha)
     json_get(_status "${_run}" status)
-    if(_sha STREQUAL HEAD AND _status STREQUAL "completed")
+    if(_status STREQUAL "completed" AND (RUN OR _sha STREQUAL HEAD))
       break()
     endif()
     json_get(_id "${_run}" databaseId)
@@ -123,7 +138,7 @@ if(WAIT AND NOT _fixture)
     execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 60)
     math(EXPR _polls "${_polls} + 1")
     if(RUN OR _sha STREQUAL HEAD)
-      execute_process(COMMAND "${_gh}" run view ${_id} --json databaseId,headSha,status,conclusion,url,event
+      execute_process(COMMAND "${_gh}" run view ${_id} ${_repo_args} --json databaseId,headSha,status,conclusion,url,event
         RESULT_VARIABLE _rc OUTPUT_VARIABLE _run ERROR_VARIABLE _err)
       if(NOT _rc EQUAL 0)
         unavailable("gh run view ${_id} failed: ${_err}")
@@ -148,7 +163,7 @@ endif()
 if(_fixture)
   file(READ "${JOBS_JSON}" _jobs_doc)
 else()
-  execute_process(COMMAND "${_gh}" run view ${_id} --json jobs
+  execute_process(COMMAND "${_gh}" run view ${_id} ${_repo_args} --json jobs
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _jobs_doc ERROR_VARIABLE _err)
   if(NOT _rc EQUAL 0)
     unavailable("gh run view ${_id} --json jobs failed: ${_err}")
@@ -158,6 +173,7 @@ endif()
 set(_ran "")
 set(_failed "")
 set(_failed_with_steps 0)
+set(_stopped "")
 set(_not_success 0)
 string(JSON _njobs LENGTH "${_jobs_doc}" jobs)
 set(_i 0)
@@ -191,7 +207,9 @@ while(_i LESS _njobs)
     say("${_name}: ${_text}")
     if(NOT _jc STREQUAL "success")
       math(EXPR _not_success "${_not_success} + 1")
-      if(_jc)
+      if(_jc STREQUAL "cancelled" OR _jc STREQUAL "skipped")
+        list(APPEND _stopped "${_name} (${_jc})")
+      elseif(_jc)
         list(APPEND _failed "${_name}")
         if(_nsteps GREATER 0)
           math(EXPR _failed_with_steps "${_failed_with_steps} + 1")
@@ -204,18 +222,33 @@ endwhile()
 
 list(JOIN _ran ", " _ran_text)
 list(JOIN _failed ", " _failed_text)
+list(JOIN _stopped ", " _stopped_text)
+if(_failed AND _stopped)
+  set(_failed_text "${_failed_text}, ${_stopped_text}")
+endif()
 say("run ${_id} (${_event}) on ${_sha}: ${_status} ${_concl}  ${_url}")
 
 if(NOT _sha STREQUAL HEAD)
-  say("STALE: the run is for ${_sha}, origin/main is ${HEAD}")
+  if(NOT _status STREQUAL "completed")
+    set(_how "was still ${_status}")
+  elseif(_concl STREQUAL "success")
+    set(_how "was GREEN")
+  else()
+    set(_how "was RED: ${_concl}")
+  endif()
+  say("STALE (last run ${_id} for ${_sha} ${_how}): origin/main is ${HEAD}")
   finish(4)
 endif()
 if(NOT _status STREQUAL "completed")
   say("PENDING: the run is ${_status}")
   finish(2)
 endif()
-if(_filtered AND _ran STREQUAL "")
-  say("RED: NOTHING RAN: every job of this run was filtered out (skipped)")
+if(_ran STREQUAL "")
+  if(_njobs EQUAL 0)
+    say("RED: NOTHING RAN: the run has no jobs")
+  else()
+    say("RED: NOTHING RAN: every job of this run was filtered out (skipped)")
+  endif()
   finish(1)
 endif()
 if(_failed AND _failed_with_steps EQUAL 0)
@@ -223,6 +256,10 @@ if(_failed AND _failed_with_steps EQUAL 0)
       "That is a billing or runner-capacity failure, not a code failure: check the account's "
       "billing and spending limit (GitHub Settings > Billing), then re-run.")
   finish(3)
+endif()
+if(NOT _failed AND _stopped)
+  say("RED: CANCELLED/SKIPPED: ${_stopped_text} (not a billing failure; a cancelled or skipped job proves nothing)")
+  finish(1)
 endif()
 if(_not_success GREATER 0 OR NOT _concl STREQUAL "success")
   say("RED: ${_failed_text}")
