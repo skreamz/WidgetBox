@@ -12,6 +12,9 @@ block()
   FetchContent_MakeAvailable(doctest)
 endblock()
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
+# doctest otherwise forward-declares std::ostream; libstdc++ and libc++ headers pull in <ostream>
+# anyway, MSVC's do not, so stringifying a string_view or a pointer in a CHECK fails there.
+target_compile_definitions(doctest INTERFACE DOCTEST_CONFIG_USE_STD_HEADERS)
 
 # doctest_discover_tests splits test names at ';' (a CMake list separator), so such a case
 # would silently never run under ctest. Reject them at configure time.
